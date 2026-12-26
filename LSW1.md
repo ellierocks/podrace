@@ -103,6 +103,55 @@ The stop with no boundaries before the title, while the characters are set up, w
 271 ms. Measure loads with `YG_LOADTIME=1` and `YG_WATCH=80408E80`, and find what they spend their
 time on with `YG_GUESTPROF` and `Tools/orca/guest-profile.py`.
 
+### Loads against a real Wii
+
+Normal loads (Fast loads off) don't match a real Wii: they are slower. Measured on 2026-12-26 with
+`Tools/podrace/load-times.py` against 13 videos of full runs by six players, the loads into the 17
+levels take 3.3 s longer over a run than on a typical Wii, and none is faster than the fastest Wii.
+
+A load runs from the first frame of a level's crawl to the first frame Start can skip it, which is
+the frame "Please press START to begin" appears. The numbers are frames. Podrace's come from three
+runs of the record route with each level change moved by 0, 5 and 11 frames. "Typical" is the median,
+with each player counted once: the same load varies by about 7 frames between runs on one Wii, and
+by about 10 between Wiis. A load passes if it is within 1 frame of the typical Wii and never faster
+than the fastest. Three players take Invasion of Naboo after Count Dooku, so it and Escape from Naboo
+load from elsewhere, and their times for those two are left out.
+
+| Load | Wii | Wii typical | Podrace | Podrace typical | Difference | Verdict |
+|---|---:|---:|---:|---:|---:|---|
+| Negotiations | 157-169 | 161.25 | 169-170 | 169 | +7.75 | fail |
+| Invasion of Naboo | 160-181 | 171 | 173-184 | 183 | +12 | fail |
+| Battle over Coruscant | 57-64 | 61 | 65-71 | 71 | +10 | fail |
+| Chancellor in Peril | 224-244 | 238.5 | 233-239 | 237 | -1.5 | can't tell |
+| General Grievous | 87-98 | 94.5 | 93-109 | 108 | +13.5 | fail |
+| Defense of Kashyyyk | 98-109 | 105 | 118-120 | 119 | +14 | fail |
+| Ruin of the Jedi | 100-122 | 109 | 123 | 123 | +14 | fail |
+| Darth Vader | 91-107 | 102 | 110-114 | 112 | +10 | fail |
+| Discovery on Kamino | 145-156 | 153.5 | 160-167 | 166 | +12.5 | fail |
+| Droid Factory | 166-176 | 169 | 185-187 | 186 | +17 | fail |
+| Jedi Battle | 265-279 | 274 | 283-288 | 285 | +11 | fail |
+| Gunship Cavalry | 58-73 | 65 | 83-84 | 83 | +18 | fail |
+| Count Dooku | 166-182 | 174.5 | 185-186 | 186 | +11.5 | fail |
+| Escape from Naboo | 187-196 | 195 | 206-209 | 208 | +13 | fail |
+| Mos Espa Pod Race | 144-152 | 146 | 153-154 | 153 | +7 | fail |
+| Retake Theed Palace | 214-227 | 223.5 | 227-232 | 229 | +5.5 | fail |
+| Darth Maul | 172-184 | 173.75 | 193-194 | 194 | +20.25 | fail |
+
+A Wii number is good to 1 frame, or 2 where Start was pressed the moment it worked and the prompt
+never showed. The crawl moves 0.19 pixels a frame (at 360 lines) in both, so its position only
+confirms a time to 2 or 3 frames. Eight of the videos are by coolestto, who played from disc on a
+late black Wii. It loads about 3 frames faster than the typical one, and against it alone every load
+fails, by 4.2 s in total. The other players' discs and consoles are taken from the leaderboard,
+whose rules ban USB loaders. The loads into the Diner and between areas inside a level have not been
+measured.
+
+**The cause isn't settled, so the timing is unchanged.** `DVDInterface::ScheduleReads` charges a
+whole block when the game catches up with the drive's read-ahead, instead of what is left of it. In
+a model of the drive that replays the game's own reads, correcting that alone makes loads up to 21
+frames faster than the fastest Wii. No setting of seek, speed, latency, buffer or CPU time in the
+model brings more than 5 of the 17 loads within a frame. Totals can't show which reads are wrong. A
+homebrew test that times the same reads one by one on a real Wii would.
+
 The only movie player (`fn_8010CA18`, called from `main.s` and `levels.s`) is patched to return in
 every session (`GL5E4F.patches`), so no movie plays without boundaries.
 
