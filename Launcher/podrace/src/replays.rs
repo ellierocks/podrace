@@ -225,6 +225,10 @@ pub const FIRST_PLAYABLE_COMPAT: u32 = 65;
 /// before that plays with the old ones, or its loads would end sooner than they did in the run.
 pub const QUICK_LOADS_COMPAT: u32 = 112;
 
+/// The first `LINK_COMPAT` whose normal loads are fitted to a real Wii. A replay from before that
+/// plays with the slower ones it was recorded with.
+pub const WII_LOADS_COMPAT: u32 = 116;
+
 /// The game runs at 60 frames a second (NTSC).
 pub const FPS: u32 = 60;
 
@@ -262,6 +266,10 @@ pub struct Meta {
 impl Meta {
     pub fn quick_loads(&self) -> bool {
         self.link_compat.is_some_and(|compat| compat >= QUICK_LOADS_COMPAT)
+    }
+
+    pub fn wii_loads(&self) -> bool {
+        self.link_compat.is_some_and(|compat| compat >= WII_LOADS_COMPAT)
     }
 
     pub fn mod_names(&self) -> Vec<String> {
@@ -1253,6 +1261,9 @@ mod tests {
         assert!(!loaded[0].meta.quick_loads());
         for (compat, quick) in [(None, false), (Some(QUICK_LOADS_COMPAT - 1), false), (Some(QUICK_LOADS_COMPAT), true)] {
             assert_eq!(Meta { link_compat: compat, ..Meta::default() }.quick_loads(), quick);
+        }
+        for (compat, wii) in [(None, false), (Some(WII_LOADS_COMPAT - 1), false), (Some(WII_LOADS_COMPAT), true)] {
+            assert_eq!(Meta { link_compat: compat, ..Meta::default() }.wii_loads(), wii);
         }
         assert!(loaded[0].meta.solo && loaded[0].meta.codes && loaded[0].meta.dual_core);
 

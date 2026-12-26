@@ -2772,6 +2772,7 @@ impl App {
             nametags: replay.meta.nametags,
             fast_loads: replay.meta.fast_loads,
             quick_loads: replay.meta.quick_loads(),
+            wii_loads: replay.meta.wii_loads(),
             from_frame: from_frame.min(replay.frames.saturating_sub(1)),
         };
         self.start_playback(plan, title);

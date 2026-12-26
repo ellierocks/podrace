@@ -46,6 +46,8 @@ pub struct ReplayPlan {
     pub fast_loads: bool,
     /// Whether its Fast loads are the ones runs have now (replays::Meta::quick_loads).
     pub quick_loads: bool,
+    /// Whether its normal loads are the ones runs have now (replays::Meta::wii_loads).
+    pub wii_loads: bool,
     /// Whether the run was recorded with the names over the players.
     pub nametags: bool,
     /// The list of the mods it was recorded with (gc_mods.rs), if any were on.
@@ -282,6 +284,7 @@ pub fn open_dolphin(
         .arg(format!("Dolphin.Core.FastDiscSpeed={fast_loads}"))
         .env_remove("ORCA_SESSION")
         .env_remove("PODRACE_FAST_LOADS")
+        .env_remove("PODRACE_OLD_DISC_TIMING")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -348,6 +351,7 @@ impl Game {
             .env_remove("ORCA_LINK_SPECTATE")
             .env_remove("YG_DUAL_CORE")
             .env_remove("PODRACE_FAST_LOADS")
+            .env_remove("PODRACE_OLD_DISC_TIMING")
             .env_remove("ORCA_LINK_WATCH")
             .env_remove("ORCA_LINK_WATCH_OUT")
             .env_remove("ORCA_LINK_RECORD")
@@ -443,6 +447,9 @@ impl Game {
                     // 1 is Fast loads as they were in recordings before QUICK_LOADS_COMPAT.
                     let mode = if plan.quick_loads { "2" } else { "1" };
                     command.env("PODRACE_FAST_LOADS", mode);
+                }
+                if !plan.wii_loads {
+                    command.env("PODRACE_OLD_DISC_TIMING", "1");
                 }
                 if plan.dual_core {
                     command.env("YG_DUAL_CORE", "1");
@@ -736,7 +743,7 @@ mod tests {
         let fake_emu = root.join("fake-emu.sh");
         std::fs::write(
             &fake_emu,
-            "#!/bin/sh\nprintf '%s\\n' \"$PODRACE_LAUNCHER_CONFIG\" \"$@\" > \"$2/args\"\nprintf 'STATS=%s\\nPERF=%s\\nPARK=%s\\nDUAL=%s\\nSPECTATE=%s\\nFAST=%s\\nTAGS=%s\\nMODS=%s\\n' \"${ORCA_UX_STATS-unset}\" \"${ORCA_LINK_PERF-unset}\" \"${ORCA_LINK_PARK-unset}\" \"${YG_DUAL_CORE-unset}\" \"${ORCA_LINK_SPECTATE-unset}\" \"${PODRACE_FAST_LOADS-unset}\" \"${ORCA_NAMEPLATES-unset}\" \"${ORCA_GAME_MODS-unset}\"\nif [ \"$ORCA_LINK\" = 1 ]; then\nprintf '%s\\n' 'lk {\"signal\":{\"key\":\"test-key\"}}' 'lk {\"status\":\"playing\"}'\nfi\n",
+            "#!/bin/sh\nprintf '%s\\n' \"$PODRACE_LAUNCHER_CONFIG\" \"$@\" > \"$2/args\"\nprintf 'STATS=%s\\nPERF=%s\\nPARK=%s\\nDUAL=%s\\nSPECTATE=%s\\nFAST=%s\\nOLDDISC=%s\\nTAGS=%s\\nMODS=%s\\n' \"${ORCA_UX_STATS-unset}\" \"${ORCA_LINK_PERF-unset}\" \"${ORCA_LINK_PARK-unset}\" \"${YG_DUAL_CORE-unset}\" \"${ORCA_LINK_SPECTATE-unset}\" \"${PODRACE_FAST_LOADS-unset}\" \"${PODRACE_OLD_DISC_TIMING-unset}\" \"${ORCA_NAMEPLATES-unset}\" \"${ORCA_GAME_MODS-unset}\"\nif [ \"$ORCA_LINK\" = 1 ]; then\nprintf '%s\\n' 'lk {\"signal\":{\"key\":\"test-key\"}}' 'lk {\"status\":\"playing\"}'\nfi\n",
         )
         .unwrap();
         std::fs::set_permissions(&fake_emu, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -898,6 +905,7 @@ mod tests {
             dual_core: false,
             fast_loads: false,
             quick_loads: true,
+            wii_loads: true,
             nametags: true,
             mods: Some(list.clone()),
             from_frame: 0,
@@ -916,13 +924,16 @@ mod tests {
         };
         let out = run(&settings, Launch::Replay(&replay_dc));
         assert!(out.contains("FAST=2\n"), "got:\n{out}");
+        assert!(out.contains("OLDDISC=unset\n"), "got:\n{out}");
         // A recording from before quick loads keeps the load times it was made with.
         let replay_old = ReplayPlan {
             quick_loads: false,
+            wii_loads: false,
             ..replay_dc
         };
         let out = run(&settings, Launch::Replay(&replay_old));
         assert!(out.contains("FAST=1\n"), "got:\n{out}");
+        assert!(out.contains("OLDDISC=1\n"), "got:\n{out}");
         assert!(out.contains("DUAL=1\n"), "got:\n{out}");
 
         settings.resolution = 3;

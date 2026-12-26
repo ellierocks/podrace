@@ -235,6 +235,9 @@ std::optional<TestNetUplink> TestNetUplinkConfig();
 // (HW/DVD/DVDInterface.cpp) and <game>.quickloads.patches applies. A replay recorded before that
 // plays with 1, which only turns off Emulate Disc Speed and applies <game>.fastloads.patches.
 bool QuickLoads();
+// PODRACE_OLD_DISC_TIMING=1: the normal loads of a replay recorded before they were fitted to a
+// real Wii (HW/DVD/DVDInterface.cpp).
+bool OldDiscTiming();
 int TestSnapshotEvery();  // 0: unset
 bool TestFullSnapshots();
 bool TestNoAfp();
