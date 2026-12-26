@@ -4,6 +4,7 @@
 #include "window.h"
 
 void *snapshot_arena(unsigned size, const char *file, int line);
+void WINAPI snapshot_clear_room(BYTE *start, unsigned size);
 // Whether the next step, given Update's flag, can be undone. The opening menus, the pause menu, saves,
 // cutscenes and fades between rooms can: link_retry() confirms each file operation inside them. A
 // step with a load queued can't, and neither can one after a fade has finished, because the game may

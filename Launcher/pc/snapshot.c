@@ -130,6 +130,19 @@ static BOOL same(const BYTE *a, const BYTE *b, unsigned size) {
     return i == size || !memcmp(a + i, b + i, size - i);
 }
 
+// Writing an already clear page still dirties it for GetWriteWatch. Leave
+// those pages alone, including on Wine where first writes can fault.
+void WINAPI snapshot_clear_room(BYTE *start, unsigned size) {
+    static const BYTE zero[PAGE];
+    while (size) {
+        unsigned n = size < PAGE ? size : PAGE;
+        if (!same(start, zero, n))
+            memset(start, 0, n);
+        start += n;
+        size -= n;
+    }
+}
+
 static unsigned cut(const Range *ranges, unsigned count, unsigned n) {
     for (unsigned i = 0; i < count; ++i) {
         for (unsigned at = 0; at < ranges[i].size; at += PAGE, ++n) {

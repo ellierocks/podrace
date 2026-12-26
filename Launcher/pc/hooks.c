@@ -68,16 +68,20 @@ void pin_fpu(void) {
     }
 }
 
-// JP reloads the same character animations when leaving the diner. Keep only
-// raw bytes: the caller still builds each instance in its own game heap.
-// With the worker disabled these calls run serially on the game thread.
-static BYTE animation_bytes[2 * 1024 * 1024];
-static struct {
-    char path[96];
-    int offset, size;
-} animations[512];
-static unsigned animation_count;
-static int animation_used;
+// Keep immutable loose bytes, never the instances JP builds from them. Separate
+// budgets so visiting rooms can't evict the character animations shared by them.
+typedef struct {
+    BYTE bytes[2 * 1024 * 1024];
+    struct {
+        char path[128];
+        int offset, size;
+    } files[512];
+    unsigned count;
+    int used;
+} AssetCache;
+static AssetCache animations, rooms;
+static int (*load_buffer)(const char *, void *, int);
+static _Thread_local BOOL building_room;
 
 // NuFileLoadBuffer reports the file size even after a short read. Only keep
 // loose assets that NuFileRead actually filled in full.
@@ -90,39 +94,64 @@ static int read_buffer(int file, void *dst, int size) {
     return n;
 }
 
-static int load_animation(const char *path, void *dst, int capacity) {
-    int (*load)(const char *, void *, int) = (void *)0x4c1510;
-    // Leave archive and alternate loader modes to JP.
-    if (*(DWORD *)0x2c1b560 || *(DWORD *)0x2c1b56c || strncmp(path, "chars\\", 6))
-        return load(path, dst, capacity);
+static int cached_load(AssetCache *cache, const char *path, void *dst, int capacity) {
+    if (*(DWORD *)0x2c1b560 || *(DWORD *)0x2c1b56c)
+        return load_buffer(path, dst, capacity);
 
-    for (unsigned i = 0; i < animation_count; ++i) {
-        if (strcmp(animations[i].path, path) == 0) {
-            if (capacity < animations[i].size)
-                return load(path, dst, capacity);
-            memcpy(dst, animation_bytes + animations[i].offset, animations[i].size);
-            return animations[i].size;
+    for (unsigned i = 0; i < cache->count; ++i) {
+        if (strcmp(cache->files[i].path, path) == 0) {
+            if (capacity < cache->files[i].size)
+                return load_buffer(path, dst, capacity);
+            memcpy(dst, cache->bytes + cache->files[i].offset, cache->files[i].size);
+            return cache->files[i].size;
         }
     }
 
     read_destination = NULL;
-    int size = load(path, dst, capacity);
+    int size = load_buffer(path, dst, capacity);
     if (size <= 0 || size > capacity || read_destination != dst || read_size != size ||
-        (size_t)size > sizeof(animation_bytes) || strlen(path) >= sizeof(animations[0].path))
+        (size_t)size > sizeof(cache->bytes) || strlen(path) >= sizeof(cache->files[0].path))
         return size;
 
-    if (animation_count == ARRAYSIZE(animations) ||
-        animation_used + size > (int)sizeof(animation_bytes)) {
-        animation_count = 0;
-        animation_used = 0;
+    if (cache->count == ARRAYSIZE(cache->files) ||
+        cache->used + size > (int)sizeof(cache->bytes)) {
+        cache->count = 0;
+        cache->used = 0;
     }
-    unsigned i = animation_count++;
-    strcpy(animations[i].path, path);
-    animations[i].offset = animation_used;
-    animations[i].size = size;
-    memcpy(animation_bytes + animation_used, dst, size);
-    animation_used += size;
+    unsigned i = cache->count++;
+    strcpy(cache->files[i].path, path);
+    cache->files[i].offset = cache->used;
+    cache->files[i].size = size;
+    memcpy(cache->bytes + cache->used, dst, size);
+    cache->used += size;
     return size;
+}
+
+static int load_animation(const char *path, void *dst, int capacity) {
+    if (strncmp(path, "chars\\", 6))
+        return load_buffer(path, dst, capacity);
+    return cached_load(&animations, path, dst, capacity);
+}
+
+static int load_asset(const char *path, void *dst, int capacity) {
+    if (building_room && (!strncmp(path, "levels\\", 7) || !strncmp(path, "cut\\", 4)))
+        return cached_load(&rooms, path, dst, capacity);
+    return load_buffer(path, dst, capacity);
+}
+
+static BOOL room_loads(void) {
+    const BYTE entry[] = {0x55, 0x8b, 0xec, 0x83, 0xec, 0x08};
+    load_buffer = wrap(0x4c1510, entry, sizeof(entry), load_asset);
+    // JP clears the entire room buffer, even the unused tail. At this point
+    // EDX is its byte count and EBP its start. The next instruction replaces
+    // EDX and neither the flags nor EAX, ECX or EDI are live.
+    const BYTE stock[] = {0xc1, 0xe9, 0x02, 0x8b, 0xfd, 0xf3, 0xab, 0x8b,
+                          0xca, 0x83, 0xe1, 0x03, 0xf3, 0xaa};
+    BYTE call[sizeof(stock)] = {0x52, 0x55, 0xe8}; // push edx; push ebp; call stdcall
+    DWORD delta = (DWORD)snapshot_clear_room - 0x453dab;
+    memcpy(call + 3, &delta, sizeof(delta));
+    memset(call + 7, 0x90, sizeof(call) - 7);
+    return load_buffer && patch(0x453da4, stock, call, sizeof(call));
 }
 
 typedef void (*Load)(void);
@@ -147,7 +176,9 @@ static void load_now(Load load, Load done, void *data, DWORD size) {
 static void build_room(void *world) {
     BOOL reseeded = linked && link_room();
     replay_room_built(linked ? link_current() : replay_current(), reseeded);
+    building_room = TRUE;
     ((void (*)(void *))0x453f00)(world);
+    building_room = FALSE;
 }
 
 // ReadPads and the in-level drop-out loop both call ReadPad once per port.
@@ -669,6 +700,7 @@ static BOOL install(void) {
         return FALSE;
     if (steady &&
         (!keep_active() || !synced_controls() || !stream_ready() || !menu_clocks() ||
+         !room_loads() ||
          !redirect((BYTE *)0x528f58, 0x4a5e10, trig_table) || !camera_math() ||
          !redirect((BYTE *)0x433959, 0x4d38c0, push_apart_other) ||
          !redirect((BYTE *)0x433982, 0x4d2e10, push_apart_2d) ||

@@ -105,6 +105,15 @@ static void objects(void) {
 
 int main(void) {
     objects();
+    // Room buffers can start between pages and end with a partial block.
+    BYTE room[3 * PAGE + 19] = {0};
+    room[0] = room[sizeof(room) - 1] = 0x55;
+    room[1] = room[2 * PAGE + 1] = room[sizeof(room) - 2] = 0x80;
+    snapshot_clear_room(room + 1, sizeof(room) - 2);
+    assert(room[0] == 0x55 && room[sizeof(room) - 1] == 0x55);
+    for (unsigned i = 1; i < sizeof(room) - 1; ++i)
+        assert(room[i] == 0);
+
     // Stand in for JP's .data. Exercise the actual inclusion list, including
     // the gaps for the audio thread, loader and device state.
     BYTE *heap = snapshot_arena(4 * PAGE, NULL, 0);
