@@ -315,6 +315,38 @@ boundaries (`wall_us`) also jumps when a boundary drifts past the throttle's sle
 sees. Don't time Vulkan with `-p headless`: it never presents, so the GPU gets no work submitted and
 the CPU stalls on full vertex buffers.
 
+### Late corrections raise the Auto delay
+
+A re-run can't be made much cheaper (below), so on a bad link the way to fewer stops is fewer frames
+to re-run, and each frame of input delay is one less. The Auto delay used to go up only for stalls
+and slow links, so it sat at 2 while the picture kept stopping.
+
+- Each game counts the corrections that ended over a frame late, and how many would have at a frame
+  less delay and at one and two more, from what a frame of that re-run cost
+  (`Session::OnCorrected`). It sends the totals to its partner, whose delay is the one that helps.
+- The partner adds a frame once that would have helped in 6 of the last 10 seconds, up to 2 frames
+  (`LINK_CORRECTION_DELAY`), so 4 in all. The first 10 seconds and anything near a hitch don't count.
+- It comes back down when a frame less would stop the picture in at most 2 of the last 10 seconds.
+  One undone within a minute doubles the quiet run the next needs.
+- A delay the players picked never moves. The log has each change and why.
+
+Two linked games for 47 seconds, both players together, about 5,700 pictures a run (Null backend, a
+Ryzen 7 3700X also busy with other work). Old and new ran side by side:
+
+| Scene and link | Over 25 ms: before | Now | Over 33 ms: before | Now |
+|---|---:|---:|---:|---:|
+| Level 73, 45 ms hold, 20 ms jitter, 10% loss | 694 | 583 | 592 | 297 |
+| The same again, CPU cores swapped | 689 | 418 | 515 | 157 |
+| Level 101, same link | 396 | 277 | 105 | 77 |
+| Level 73, 28 ms hold, 10 ms jitter, 3% loss | 283 | 206 | 10 | 16 |
+| Level 73, 15 ms hold, 3 ms jitter, 1% loss | 0 | 4 | 0 | 3 |
+
+These include the 10 to 20 seconds before the delay goes up. On the last link it never moved from 2.
+
+What a re-run costs is 63% game code and 37% emulator, spread thin. Turning off exact NaN and FMA
+handling saves 4 to 6%, and dual core nothing. Skipping the level draw in all but the last re-run
+frame saves about 45%, but leaves RAM different after it every time, so it would desync.
+
 ## First-run shaders and JIT warm-up
 
 The GL5E4F pipeline UID seeds in `Data/Sys/Orca/ShaderUIDs` were recorded from a solo run

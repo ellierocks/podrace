@@ -57,6 +57,11 @@ constexpr size_t MAX_DELAY_NOTES = 16;
 // How many extra frames of the others' delay a stall's length is judged against (Packet::spared).
 // A longer stall couldn't be spared by any raise within max_delay anyway.
 constexpr int SPARED_FRAMES = 4;
+// The delays a late correction is judged at (Packet::overruns): a frame less than now, now, and one
+// and two frames more.
+constexpr int OVERRUN_DELAYS = 4;
+// Windows of late corrections the adaptive delay looks at (Session::AdaptDelay).
+constexpr int OVERRUN_WINDOWS = 10;
 // Windows of the adaptive delay's history (Session::AdaptDelay): the last 45 seconds.
 constexpr int NEED_WINDOWS = 45;
 using Pads = std::array<Pad, MAX_SEATS>;
@@ -153,7 +158,7 @@ struct Packet
   // The frame this sender is at, for time sync.
   int current_frame = 0;
   // Frames the sender re-ran in its last one-second window, counted from each rollback's first
-  // wrong frame (-1: no window yet). Telemetry only; the delay doesn't adapt to rollbacks.
+  // wrong frame (-1: no window yet). Telemetry only; the delay adapts to `overruns` instead.
   int resimulated = -1;
   // The sender's stalls that count for the delay, over the whole match (-1: not reported): only
   // once every peer's inputs were arriving, not while catching up, and not coinciding with a hitch
@@ -166,6 +171,10 @@ struct Packet
   // + 1 more frames of the others' delay would have prevented them. A running total per k, like
   // `stalls` (nullopt: not reported).
   std::optional<std::array<int, SPARED_FRAMES>> spared;
+  // The sender's corrections that ran on so long that a picture was missed (Session::OnCorrected),
+  // had the others' delay been k - 1 frames more, for k = 0 .. OVERRUN_DELAYS - 1. A running total
+  // per k (nullopt: not reported).
+  std::optional<std::array<int, OVERRUN_DELAYS>> overruns;
   // The sender's smoothed lead over the slowest other player, in tenths of a frame (nullopt:
   // nothing received yet). Both leads include the same transit time, so time sync halves their
   // difference and transit cancels out.
@@ -237,6 +246,8 @@ struct Config
   // delay never changes. Each player's delay is its own: every input travels explicitly, so peers
   // with different delays still agree on every frame.
   int max_delay = 6;
+  // How far above input_delay late corrections may raise the adaptive delay (0: they never do).
+  int correction_delay = 0;
   // The delay this player chose (the app's "delay N"), used exactly from the first frame (clamped
   // to 1..max_delay). nullopt: adaptive. SetFixedDelay changes it.
   std::optional<int> fixed_delay;
@@ -345,6 +356,8 @@ struct Stats
   // and how many a frame more of the others' delay would have spared (Packet::spared).
   int counted_stalls = 0;
   int spared_stalls = 0;
+  // Corrections that missed a picture (Packet::overruns), at the others' delay as it was.
+  int overruns = 0;
   // Typical relay round trip in ms: this player's median, and the slowest other player's as
   // reported (-1: not known yet). The link part of the delay follows these; single samples are too
   // noisy.
@@ -416,6 +429,9 @@ public:
   // A frame that was slow only because the game itself held it (a load, the same on every machine).
   // Counted apart and not reported to peers; stalls around it still don't count.
   void OnLoadHitch();
+  // A re-run just caught up: it ended `late_ms` after its new frame was due (negative: in time), at
+  // `frame_ms` for each frame re-run. Peers hear of the ones that missed a picture.
+  void OnCorrected(double late_ms, double frame_ms);
 
   // ---- Drop-in ---- The confirmed history: every seat's pads for frames [base, base + size). The
   // host starts with the log of its solo frames since its keyframe and sends a joiner what it
@@ -573,6 +589,8 @@ private:
   void ClearTimeSync();
   int HighestRemoteFrame(int seat) const;
   void AdaptDelay();
+  void TakeOverruns();
+  int OverrunWindows(int from, int to) const;
   void RaiseToLink();
   void NoteDelay(int from, std::string why);
   int DelayOfInput(int frame) const;
@@ -678,6 +696,15 @@ private:
   std::array<std::array<int, SPARED_FRAMES>, MAX_SEATS> m_peer_spared_seen{};
   std::array<bool, MAX_SEATS> m_peer_reports_spared{};
   std::array<int, MAX_SEATS> m_peer_stall_delay{INT_MAX, INT_MAX, INT_MAX, INT_MAX};
+  // Late corrections, as sent (Packet::overruns), each peer's reported counts and how much the last
+  // window already took. Then the last OVERRUN_WINDOWS windows' counts, how many of the newest were
+  // played at the current delay, and that delay.
+  std::array<int, OVERRUN_DELAYS> m_overruns{};
+  std::array<std::array<int, OVERRUN_DELAYS>, MAX_SEATS> m_peer_overruns{};
+  std::array<std::array<int, OVERRUN_DELAYS>, MAX_SEATS> m_peer_overruns_seen{};
+  std::array<std::array<int, OVERRUN_DELAYS>, OVERRUN_WINDOWS> m_overrun_history{};
+  int m_overrun_windows = 0;
+  int m_overrun_delay = -1;
   // The delay this player's inputs carry from each frame on, as (first frame, delay), oldest first.
   std::deque<std::pair<int, int>> m_delay_marks;
   // The furthest the others ran ahead of this player's sampling this window (their lag on its

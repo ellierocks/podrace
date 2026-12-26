@@ -18,7 +18,7 @@ namespace
 // Input delay, Slippi-style: two frames (Config::input_delay), and rollback hides the rest of the
 // link, spikes included. Delay costs every input all the time, while a rollback or stall costs only
 // the frames it touches, so the adaptive delay covers only what rollback can't and a little delay
-// cures. It rises for two reasons:
+// cures. It rises for these reasons:
 //
 // - The typical link (LatencyDelay): the median of this player's recent relay round trips and the
 //   slowest peer's reported median. A median ignores spikes in up to half the window but follows a
@@ -32,7 +32,12 @@ namespace
 //   caused by the other side's own stall, happen while catching up or within SETTLE_SECONDS of a
 //   plug-in, or while waiting for a peer's first packet.
 //
-// Rollbacks never move the delay; that's rollback doing its job.
+// - Late corrections, where the game asks for it (Config::correction_delay). A rollback that fits
+//   in the frame is rollback doing its job and never moves the delay. One that ends more than a
+//   frame late stops the picture. Each side reports how many of those it had, and would have had at
+//   other delays, since every frame of delay is a frame less to re-run. A frame is added once that
+//   would have helped in OVERRUN_RAISE of the last OVERRUN_WINDOWS windows, up to correction_delay
+//   frames. It stays while a frame less would stop the picture in more than OVERRUN_HOLD of them.
 //
 // The delay comes back down a frame per window: a link-driven raise once the link has wanted less
 // for LINK_HOLD_WINDOWS, a stall-driven one after STALL_HOLD_WINDOWS quiet windows. A step down
@@ -45,6 +50,8 @@ constexpr int EDGE_WINDOWS = 3;
 constexpr int RAISE_SPARED = 8;
 constexpr int ROOM_WINDOWS = 5;
 constexpr int LONE_WINDOWS = 1;
+constexpr int OVERRUN_RAISE = 6;
+constexpr int OVERRUN_HOLD = 2;
 constexpr int STALL_HOLD_WINDOWS = ROOM_WINDOWS;
 constexpr int MAX_STALL_HOLD_WINDOWS = 8 * STALL_HOLD_WINDOWS;
 constexpr int PROBATION_WINDOWS = 60;
@@ -688,6 +695,8 @@ void Session::AdmitSeat(int seat, int live_from, int history_from)
   m_peer_spared[seat].fill(0);
   m_peer_spared_seen[seat].fill(0);
   m_peer_reports_spared[seat] = false;
+  m_peer_overruns[seat].fill(0);
+  m_peer_overruns_seen[seat].fill(0);
   m_peer_stall_delay[seat] = INT_MAX;
   m_edge_frame[seat] = INT_MIN / 2;
   m_advantage[seat].reset();
@@ -2027,6 +2036,22 @@ void Session::OnLoadHitch()
   m_last_hitch_frame = m_frame;
 }
 
+void Session::OnCorrected(double late_ms, double frame_ms)
+{
+  // Like stalls: a hitch's, or settling after a plug-in, is no reason to raise.
+  if (CatchingUp() || AnySeatParked() || m_frame < SettleFrom() ||
+      m_last_hitch_frame >= m_frame - HITCH_FRAMES)
+  {
+    return;
+  }
+  for (int k = 0; k < OVERRUN_DELAYS; ++k)
+  {
+    if (late_ms - (k - 1) * frame_ms > 1000.0 / m_config.frame_rate)
+      ++m_overruns[k];
+  }
+  m_stats.overruns = m_overruns[1];
+}
+
 void Session::SetFixedDelay(std::optional<int> frames)
 {
   if (frames)
@@ -2118,12 +2143,43 @@ std::optional<int> Session::LatencyDelay(double margin_ms) const
   return std::clamp(wanted, m_config.input_delay, m_config.max_delay);
 }
 
+void Session::TakeOverruns()
+{
+  std::array<int, OVERRUN_DELAYS> window{};
+  for (int s = 0; s < m_config.seats; ++s)
+  {
+    for (int k = 0; k < OVERRUN_DELAYS; ++k)
+      window[k] = std::max(window[k], m_peer_overruns[s][k] - m_peer_overruns_seen[s][k]);
+    m_peer_overruns_seen[s] = m_peer_overruns[s];
+  }
+  // What other delays would have done is judged against the delay the inputs carried, so a change
+  // starts the evidence over, and the window it fell in is mixed.
+  if (AnySeatParked() || std::exchange(m_overrun_delay, m_delay) != m_delay)
+  {
+    m_overrun_windows = 0;
+    return;
+  }
+  std::shift_left(m_overrun_history.begin(), m_overrun_history.end(), 1);
+  m_overrun_history.back() = window;
+  m_overrun_windows = std::min(m_overrun_windows + 1, OVERRUN_WINDOWS);
+}
+
+int Session::OverrunWindows(int from, int to) const
+{
+  // In how many windows late corrections would have been fewer at delay `to` than at `from`, as
+  // indexes into Packet::overruns. `to` = OVERRUN_DELAYS: with any at all at `from`.
+  return static_cast<int>(std::count_if(
+      m_overrun_history.end() - m_overrun_windows, m_overrun_history.end(),
+      [&](const auto& window) { return window[from] > (to < OVERRUN_DELAYS ? window[to] : 0); }));
+}
+
 void Session::AdaptDelay()
 {
   // Once a "second" (frame_rate frames run); the rules are at the top of this file.
   m_window_start = m_frame;
   m_last_resimulated = m_guessed_frames - m_window_resimulated;
   m_window_resimulated = m_guessed_frames;
+  TakeOverruns();
   if (AnySeatParked())
   {
     for (int s = 0; s < m_config.seats; ++s)
@@ -2192,7 +2248,12 @@ void Session::AdaptDelay()
   }
   const bool room = tight == 0 && over <= LONE_WINDOWS;
   // Consecutive quiet windows: none where a frame less would have left under two frames of room.
-  const bool quiet = need < m_delay - 2 || need > m_delay;
+  // Nor any while a frame less would bring late corrections back.
+  const int correction_max =
+      std::min(m_config.input_delay + m_config.correction_delay, m_config.max_delay);
+  const bool corrections_hold = m_delay <= correction_max && m_config.correction_delay > 0 &&
+                                OverrunWindows(0, OVERRUN_DELAYS) > OVERRUN_HOLD;
+  const bool quiet = (need < m_delay - 2 || need > m_delay) && !corrections_hold;
   m_quiet_windows = quiet ? std::min(m_quiet_windows + 1, INT_MAX / 2) : 0;
   m_windows_since_lower = std::min(m_windows_since_lower + 1, INT_MAX / 2);
   // A step down that survived probation: halve the quiet run the next one needs, back toward
@@ -2226,51 +2287,66 @@ void Session::AdaptDelay()
       spared_windows = spared;
     }
   }
+  // The same for late corrections, up to correction_max.
+  int correct_for = 0;
+  for (int k = 1; m_delay + k <= correction_max && 1 + k < OVERRUN_DELAYS && correct_for == 0; ++k)
+  {
+    if (OverrunWindows(1, 1 + k) >= OVERRUN_RAISE)
+      correct_for = k;
+  }
   // A link-driven delay follows the link back down once it has wanted less for a few windows (e.g.
   // a first median inflated by a keyframe transfer); a stall-driven one waits out the quiet hold,
   // then steps down a frame per window while there is room.
   const bool link_down = m_delay_from_link && m_link_below_windows >= LINK_HOLD_WINDOWS;
   const int from = m_delay;
+  // Raises a frame. Needing to soon after a step down means that was wrong: undo it, and require a
+  // longer quiet run next time. Returns what to add to the note.
+  const auto raise = [&]() -> std::string {
+    m_quiet_windows = 0;
+    m_delay_from_link = false;
+    m_delay = std::clamp(m_delay + 1, link, m_config.max_delay);
+    if (m_windows_since_lower >= PROBATION_WINDOWS)
+    {
+      ++m_stats.delay_raises;
+      return "";
+    }
+    ++m_stats.delay_reverts;
+    m_hold_windows = std::min(m_hold_windows * 2, MAX_STALL_HOLD_WINDOWS);
+    m_windows_since_lower = INT_MAX / 2;
+    return fmt::format("; undoes a step down, the next one waits for {} quiet s", m_hold_windows);
+  };
   if (raise_for > 0)
   {
-    // Stalls soon after a step down mean it was wrong: undo it, and require a longer quiet run next
-    // time.
     std::string needs;
     for (int w = NEED_WINDOWS - m_evidence_windows; w < NEED_WINDOWS; ++w)
     {
       if (m_need_history[w] > m_delay)
         needs += fmt::format("{}{}", needs.empty() ? "" : " ", m_need_history[w]);
     }
-    m_quiet_windows = 0;
-    m_delay_from_link = false;
-    const int raised = std::clamp(m_delay + 1, link, m_config.max_delay);
-    const bool revert = m_windows_since_lower < PROBATION_WINDOWS;
-    if (revert)
-    {
-      ++m_stats.delay_reverts;
-      m_hold_windows = std::min(m_hold_windows * 2, MAX_STALL_HOLD_WINDOWS);
-      m_windows_since_lower = INT_MAX / 2;
-    }
-    else
-    {
-      ++m_stats.delay_raises;
-    }
-    m_delay = raised;
+    const std::string undone = raise();
     NoteDelay(from, fmt::format("{} frame{} more would have spared the others' stalls on this "
                                 "player's inputs in {} of the last {} s (the delays those "
                                 "seconds needed: {}){}",
                                 raise_for, raise_for == 1 ? "" : "s", spared_windows,
-                                m_evidence_windows, needs,
-                                revert ? fmt::format("; undoes a step down, the next one waits "
-                                                     "for {} quiet s",
-                                                     m_hold_windows) :
-                                         ""));
+                                m_evidence_windows, needs, undone));
   }
   else if (link > m_delay)
   {
     RaiseToLink();
   }
-  else if (m_delay > link_holds && room && (link_down || m_quiet_windows >= m_hold_windows))
+  else if (correct_for > 0)
+  {
+    const int windows = OverrunWindows(1, 1 + correct_for);
+    const std::string undone = raise();
+    NoteDelay(from, fmt::format("{} frame{} more would have kept the others' corrections from "
+                                "stopping their picture in {} of the last {} s{}",
+                                correct_for, correct_for == 1 ? "" : "s", windows,
+                                m_overrun_windows, undone));
+  }
+  else if (m_delay > link_holds && room && !corrections_hold &&
+           (link_down || (m_quiet_windows >= m_hold_windows &&
+                          (m_delay > correction_max || m_config.correction_delay == 0 ||
+                           m_overrun_windows == OVERRUN_WINDOWS))))
   {
     // Above what the link needs, with room for a frame less: step down one. Earlier windows are
     // spent (the lateness that raised it has passed).
@@ -2805,6 +2881,11 @@ void Session::ReceiveOne(const Packet& packet, bool input_only)
           std::max(m_peer_spared[s][k], std::clamp((*packet.spared)[k], 0, m_peer_stalls[s]));
     }
   }
+  if (packet.overruns)
+  {
+    for (int k = 0; k < OVERRUN_DELAYS; ++k)
+      m_peer_overruns[s][k] = std::max(m_peer_overruns[s][k], (*packet.overruns)[k]);
+  }
   if (packet.hitches > m_peer_hitches[s])
   {
     m_peer_hitches[s] = packet.hitches;
@@ -3169,6 +3250,8 @@ void Session::SendPacket()
   packet.resimulated = m_last_resimulated;
   packet.stalls = m_link_stalls;
   packet.spared = m_spared;
+  if (m_config.correction_delay > 0)
+    packet.overruns = m_overruns;
   packet.hitches = m_hitches;
   std::optional<double> lead;
   for (int s = 0; s < m_config.seats; ++s)

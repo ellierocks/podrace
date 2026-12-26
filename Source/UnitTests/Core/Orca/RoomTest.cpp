@@ -138,6 +138,7 @@ void ExpectSame(const Packet& a, const Packet& b)
   EXPECT_EQ(a.stalls, b.stalls);
   EXPECT_EQ(a.hitches, b.hitches);
   EXPECT_EQ(a.spared, b.spared);
+  EXPECT_EQ(a.overruns, b.overruns);
 }
 
 Packet Frames(int seat, int first, int count)
@@ -154,7 +155,8 @@ Packet Frames(int seat, int first, int count)
 
 TEST(OrcaRoom, PacketRoundTrips)
 {
-  const Packet sent = Sample();
+  Packet sent = Sample();
+  sent.overruns = std::array<int, OVERRUN_DELAYS>{9, 6, 4, 0};
   Packet got;
   ASSERT_TRUE(DecodePacket(EncodePacket(sent), &got));
   ExpectSame(sent, got);
@@ -170,6 +172,7 @@ TEST(OrcaRoom, PacketRoundTrips)
   EXPECT_EQ(got.stalls, -1);
   EXPECT_EQ(got.hitches, -1);
   EXPECT_FALSE(got.spared);
+  EXPECT_FALSE(got.overruns);
   const std::string text = EncodePacket(bare);
   EXPECT_EQ(text.find("\"r\""), std::string::npos);
   EXPECT_EQ(text.find("\"v\""), std::string::npos);
@@ -177,6 +180,7 @@ TEST(OrcaRoom, PacketRoundTrips)
   EXPECT_EQ(text.find("\"n\""), std::string::npos);
   EXPECT_EQ(text.find("\"j\""), std::string::npos);
   EXPECT_EQ(text.find("\"sp\""), std::string::npos);
+  EXPECT_EQ(text.find("\"or\""), std::string::npos);
 
   // A lead of zero, a quiet window and an instant relay still travel.
   bare.resimulated = 0;
@@ -2370,6 +2374,11 @@ TEST(OrcaRoom, RejectsMalformedPackets)
   EXPECT_EQ(telemetry("[1,2,2,3]", "[1,2,2,3,4]").spared, std::nullopt);
   EXPECT_EQ(telemetry("[1,2,2,3]", "[1,\"2\",2,3]").spared, std::nullopt);
   EXPECT_EQ(telemetry("\"sp\":[1,2,2,3]", "\"sp\":7").spared, std::nullopt);
+  using Overruns = std::array<int, OVERRUN_DELAYS>;
+  EXPECT_EQ(telemetry("\"r\":42", "\"or\":[999999999999,6.5,-4,0]").overruns,
+            (Overruns{1 << 20, 6, 0, 0}));
+  EXPECT_EQ(telemetry("\"r\":42", "\"or\":[9,6,4]").overruns, std::nullopt);
+  EXPECT_EQ(telemetry("\"r\":42", "\"or\":[9,null,4,0]").overruns, std::nullopt);
 
   // What would crash the JSON parser: deep nesting, and numbers that overflow a double.
   EXPECT_FALSE(DecodePacket(std::string(5000, '[') + std::string(5000, ']'), &got));
