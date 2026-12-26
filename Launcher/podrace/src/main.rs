@@ -2136,6 +2136,9 @@ impl App {
                 swapped,
                 fast_loads,
             } => {
+                // Any here are left from the last run: the server sends Start before this run's. An old
+                // offer would keep the new link from opening for 10 seconds or more.
+                self.pending_signals.clear();
                 lobby.ready = false;
                 lobby.restart = false;
                 lobby.starting = false;
@@ -3553,6 +3556,39 @@ mod tests {
         assert_eq!(link_generation(&Event::GameSignal(6, serde_json::Value::Null)), Some(6));
         assert_eq!(link_generation(&Event::GameExited(Kind::Solo, Some(0))), None);
         assert_eq!(link_generation(&Event::GameExited(Kind::Replay, None)), None);
+    }
+
+    // The fake emulator is a shell script.
+    #[cfg(unix)]
+    #[test]
+    fn a_new_run_does_not_get_the_last_runs_signals() {
+        use std::os::unix::fs::PermissionsExt;
+
+        use podrace_proto::ServerMsg;
+        use serde_json::json;
+
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = super::ui::previews::app(dir.path(), true);
+        let (emulator, heard) = (dir.path().join("emu.sh"), dir.path().join("heard"));
+        std::fs::write(&emulator, format!("#!/bin/sh\nexec cat > '{}'\n", heard.display())).unwrap();
+        std::fs::set_permissions(&emulator, std::fs::Permissions::from_mode(0o755)).unwrap();
+        app.settings.emulator = Some(emulator);
+        super::ui::previews::enter_room(&mut app, super::RoomMode::GameCube, 1, true);
+
+        app.on_server(ServerMsg::Signal { data: json!({"k": "old offer"}) });
+        assert_eq!(app.pending_signals.len(), 1);
+        app.on_server(ServerMsg::Start { delay: 0, run: "run".into(), swapped: false, fast_loads: false });
+        assert!(app.run.is_some(), "{:?}", app.error);
+        app.on_server(ServerMsg::Signal { data: json!({"k": "new offer"}) });
+
+        let until = Instant::now() + Duration::from_secs(5);
+        let mut text = String::new();
+        while !text.contains("new offer") && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(10));
+            text = std::fs::read_to_string(&heard).unwrap_or_default();
+        }
+        app.run.as_ref().unwrap().game.as_ref().unwrap().stop("stopped");
+        assert!(text.contains("new offer") && !text.contains("old offer"), "{text}");
     }
 
     #[test]
