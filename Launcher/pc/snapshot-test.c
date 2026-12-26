@@ -232,6 +232,21 @@ int main(void) {
     assert(*rng == 71);
     repair(heap, rng, audio);
     assert(!fallback);
+    // A room clear must cover writes on both sides of a watch reset and
+    // leave bytes outside the room alone, even on the same physical page.
+    snapshot_reset();
+    heap[0] = heap[1] = 0x55;
+    assert(snapshot_save(78, 78));
+    heap[3 * PAGE] = heap[3 * PAGE + 1] = 0x66;
+    snapshot_clear_room(heap + 1, 3 * PAGE);
+    assert(heap[0] == 0x55 && heap[3 * PAGE + 1] == 0x66);
+    for (unsigned i = 1; i <= 3 * PAGE; ++i)
+        assert(!heap[i]);
+    snapshot_load(78, &flag);
+    assert(heap[1] == 0x55);
+    snapshot_clear_room(heap, PAGE);
+    assert(!heap[1]);
+
     // A failed write watch requires a full restore, including pages with no undo.
     snapshot_reset();
     heap[0] = 11;
@@ -243,5 +258,7 @@ int main(void) {
     watch_failed = TRUE;
     snapshot_load(80, &flag);
     assert(fallback && flag == 80 && heap[0] == 11 && heap[PAGE] == 22);
+    snapshot_clear_room(heap, PAGE + 1);
+    assert(!heap[0] && !heap[PAGE]);
     return 0;
 }
