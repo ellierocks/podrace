@@ -18,6 +18,9 @@ To make or change a mod, follow [docs/pc-modding.md](docs/pc-modding.md) for the
   emulator, `Data/Sys`, `Launcher/pc` or `Launcher/podrace/src/game.rs`), bump `LINK_COMPAT` in
   `Launcher/proto/src/lib.rs` in the same pull request, or the release build fails. Check with
   `Tools/podrace/check-link-compat.sh`.
+- **Deploy the room server by hand.** A merge doesn't deploy it. After merging a change to
+  `Launcher/cloudflare/src`, run `npm ci && npm run deploy` there. An older one drops fields it
+  doesn't know, such as a room's mods, so players on the same version can't use them.
 - **Commit messages:** use Conventional Commits.
 
 ## Start on the change
