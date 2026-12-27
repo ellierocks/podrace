@@ -20,7 +20,7 @@ class System;
 
 // A two-player match over a direct link, set up by the Podrace launcher (Launcher/) rather than a
 // YouGame room. Both players boot the game together and the session runs from frame 0, so no
-// keyframe ever travels: the games start identical and stay that way on the synced inputs.
+// keyframe travels at startup. A confirmed desync can trigger a repair (LinkRepair.h).
 //
 // The launcher starts Orca with:
 //   ORCA_SESSION=1 ORCA_LINK=1
@@ -46,8 +46,8 @@ class System;
 //                              lk {"status":"<word>","detail":"..."}
 //   launcher -> Orca (stdin):  lk {"signal":{...}}      from the peer's Orca
 //                              lk {"stop":"<reason>"}   end the match and close the game
-// Status words: "linking", "linked" (with the path and round trip), "playing", "ended" (with the
-// reason). Anything else on stdin is ignored.
+// Status words: "linking", "linked" (with the path and round trip), "playing",
+// "repaired" (frame and duration), "ended" (with the reason). Anything else on stdin is ignored.
 namespace Rollback::LinkMatch
 {
 // ORCA_LINK=1 with a session and a valid seat and ids.

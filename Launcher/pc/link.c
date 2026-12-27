@@ -11,6 +11,7 @@
 #include "cost.h"
 #include "snapshot.h"
 #include "effects.h"
+#include "music.h"
 #include "lockstep.h"
 #include "mods.h"
 #include "pacing.h"
@@ -1172,6 +1173,7 @@ static void repair_replaying(unsigned frame) {
     smooth_before();
     replay_origin = frame;
     mods_load(frame);
+    music_repair();
     cost_begin();
 }
 

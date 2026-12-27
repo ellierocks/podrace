@@ -41,7 +41,7 @@ controller on port 2, and that is how LSW1 drop-in co-op already works.
 | Required PR checks: LINK_COMPAT, launcher tests, the Linux emulator and unit tests | done |
 | A beta update channel, with stable releases promoted by hand (`Tools/podrace/promote-release.sh`) | done |
 | Reconnecting through room and link drops: a dropped seat is held for 120 s and the run resumes | done |
-| Desync recovery | not planned until a desync is reported: a checksum mismatch ends the run cleanly |
+| Desync recovery | the guest takes the host’s game state at a confirmed boundary, and both recordings mark the repair |
 | Per-direction link loss and an "Export logs" bundle | done |
 | macOS | not planned |
 
@@ -483,10 +483,34 @@ YouGame's room servers are not ours to use, so Podrace brings its own (`Launcher
   Podrace version and disc, starts the emulator with the link's settings, and relays signalling
   between the emulator and the room server.
 - **The link** (`Source/Core/Core/Rollback/LinkMatch.cpp`, `Orca/Session/DirectLink.cpp`). Both
-  emulators boot the game at the same time and the session runs from frame 0, so no keyframe ever
-  travels. Inputs go peer to peer over UDP through libjuice: ICE with STUN, an optional TURN
+  emulators boot the game at the same time and the session runs from frame 0, so neither game needs
+  a starting keyframe. Inputs go peer to peer over UDP through libjuice: ICE with STUN, an optional TURN
   relay, and a key derived from both players' halves and the room. The protocol between launcher
   and emulator is documented in `LinkMatch.h`.
 
 In a run, the emulator's **Reset** hotkey (R by default) presses the synced reset button. The
 launcher's **Stop** ends the match on both sides and returns both players to the lobby.
+
+## Recovering a GameCube co-op run
+
+A confirmed RAM checksum mismatch starts a repair. Both sides log the frame and both hashes.
+Each proposes its next frame and repeats its checksum over the direct link, so one lost checksum
+packet doesn't leave the other player waiting. They hold at the later boundary after correcting
+any predictions through the preceding frame. The same session keeps its input history, queued
+pads and delay. The first new rollback snapshot starts at the repair, and pacing restarts there.
+
+Only during this hold, the guest sends hashes of 32 KiB blocks and the host sends back the
+differing blocks compressed together. They cover MEM1, locked L1, ARAM, FakeVMEM, the temporary
+session card and game registers. Both check the resulting state digest before continuing. Dolphin
+device objects and event queues stay local. A peer never supplies a Dolphin savestate to deserialize.
+The link retries missing chunks for up to ten seconds total. A failed repair, another mismatch
+within 600 frames or a third repair ends the match. The separate two-seat spectator mode still
+stops on a mismatch and reports it to the watcher.
+
+Both recordings keep the original inputs and checksum evidence. A desync marker names the
+boundary where the games matched again. Playback may stop at a differing checksum. Even if
+all recorded checksums match during playback, a marked run cannot earn Verified.
+
+To force one mismatch in a short headless pair, run
+`Tools/podrace/rollback-benchmark.py build/Binaries/dolphin-emu-nogui DISC NEW_DIRECTORY --test-repair --frames 2160 --hold-ms 0 --jitter-ms 0 --loss 0 --timeout 60`.
+The test changes one guest word after the frame 1800 save and checks both recordings and logs.

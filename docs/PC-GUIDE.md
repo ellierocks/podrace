@@ -90,7 +90,8 @@ Levels, cutscenes and gameplay are the original game's. Podrace changes how it r
 - **Starting is faster**, because the slow graphics card check is skipped.
 - **Online, recorded solo runs and replays:** the opening movies are skipped, and some loads finish at
   once instead of in the background.
-- **Online only:** level music and ambience are off. Cutscenes and sound effects still play.
+- **Online only:** level music and ambience play on each PC from that player's own Music setting.
+  Cutscenes and sound effects still play.
 
 ## Mods
 
