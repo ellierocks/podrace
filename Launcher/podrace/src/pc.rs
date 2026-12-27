@@ -131,6 +131,8 @@ pub struct Display {
     pub vsync: bool,
     /// Start through obs-gamecapture (crate::capture).
     pub obs_capture: bool,
+    /// Show OBS's timer in the game, through mangosplit-run (crate::capture).
+    pub mangosplit: bool,
 }
 
 /// The game's executable.
@@ -977,7 +979,12 @@ fn prepare_command(
     // also puts a small minidump beside it when the game crashes or freezes.
     command.env("PODRACE_PC_LOG", env_path(log, wine));
     command.current_dir(dir);
-    Ok(crate::capture::wrap(command, display.obs_capture))
+    let timer = match (link, replay) {
+        (_, Some(_)) => None,
+        (Some(_), None) => Some("pc-coop"),
+        (None, None) => Some("pc"),
+    };
+    Ok(crate::capture::wrap(command, display.obs_capture, timer.filter(|_| display.mangosplit)))
 }
 
 /// Starts the game solo from its own folder, as its shortcut does. `log` gets bounded output and
@@ -1270,6 +1277,7 @@ mod tests {
         refresh: None,
         vsync: true,
         obs_capture: false,
+        mangosplit: false,
     };
 
     fn fixture(exe: &[u8], data: bool) -> (tempfile::TempDir, String) {
@@ -1826,6 +1834,7 @@ mod tests {
         let fullscreen = Display {
             windowed: false,
             obs_capture: false,
+            mangosplit: false,
             resolution: Some((1280, 720)),
             refresh: None,
             vsync: true,

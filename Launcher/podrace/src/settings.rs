@@ -22,6 +22,8 @@ pub struct Settings {
     pub fullscreen: bool,
     /// Start either game through obs-gamecapture, for OBS's Game Capture on Linux (capture.rs).
     pub obs_capture: bool,
+    /// Start either game through mangosplit-run, for OBS's timer in the game on Linux (capture.rs).
+    pub mangosplit: bool,
     /// Dolphin's BackgroundInput: the game reads the controller while its window is behind another,
     /// such as a stream or a chat. On, as runners asked.
     pub background_input: bool,
@@ -119,6 +121,7 @@ impl Default for Settings {
             resolution: 1,
             fullscreen: false,
             obs_capture: false,
+            mangosplit: false,
             background_input: true,
             link_stats: "ping".into(),
             perf: "off".into(),
@@ -291,6 +294,7 @@ impl Settings {
             refresh: self.pc_refresh,
             vsync: self.pc_vsync,
             obs_capture: self.obs_capture,
+            mangosplit: self.mangosplit,
         }
     }
 

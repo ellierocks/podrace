@@ -624,6 +624,11 @@ that change a run, such as player names, fast loads and dual core, are on Play a
   On Linux, **OBS game capture** starts either game with `obs-gamecapture`, so OBS can record it with a
   Game Capture source. Install [obs-vkcapture](https://github.com/nowrep/obs-vkcapture) first, with its
   32-bit library too (`lib32-obs-vkcapture` on Arch) if your Wine runs the PC game as 32-bit.
+  **MangoSplit timer** shows OBS's LiveSplit One timer in either game, fullscreen too. It needs
+  MangoSplit's `mangosplit-run` on your PATH or in `~/.local/share/mangosplit/bin`, and the Vulkan backend
+  for the GameCube version. Starting a game also loads the splits and autosplitter you saved for it:
+  set them up in OBS, then run `mangosplit-obs --remember gc`, or `pc`, `gc-coop` or `pc-coop`. OBS is
+  left alone while its timer has a run on it.
 - **On screen** (GameCube): connection stats, a frame meter and on-screen messages. The PC
   version's **Show ping** is in the room.
 - **Sound and input** (GameCube): game volume and background input.
