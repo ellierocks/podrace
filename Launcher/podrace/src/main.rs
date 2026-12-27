@@ -1884,6 +1884,10 @@ impl App {
                             None => "the emulator crashed".to_string(),
                         }
                     };
+                    if reason.starts_with("Console samples matched") {
+                        self.notice = Some(reason);
+                        return;
+                    }
                     let damaged = !matches!(
                         reason.as_str(),
                         "closed" | "stopped" | "end of the replay" | "end of the clip"

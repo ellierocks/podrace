@@ -385,6 +385,21 @@ mod tests {
             let r = read(&path).unwrap();
             assert_eq!((r.frames, r.resets, r.finished), (90, 0, false));
         }
+        let renamed = root.path().join("renamed.podrace");
+        fs::rename(dest, &renamed).unwrap();
+        assert_eq!(
+            import(&run, root.path()).unwrap_err().kind(),
+            io::ErrorKind::AlreadyExists
+        );
+        assert_eq!(
+            replays::load(&renamed)
+                .unwrap()
+                .meta
+                .console
+                .unwrap()
+                .resets,
+            1
+        );
         let mut bad = original;
         bad[1100] ^= 1;
         fs::write(&path, bad).unwrap();

@@ -178,8 +178,12 @@ static u32 pad_read(volatile u8* pads)
 
 static void record(State* s)
 {
-  u32 busy = MEM(0x80408e80) != 0;
-  u32 load = busy | ((MEM(0x804093e4) != 0) << 1);
+  u32 queued = MEM(0x80408e80);
+  u32 busy = queued != 0;
+  u32 job = (MEM(0x80408e7c) - queued) & 15;
+  u32 retraces = MEM(0x8040a3f0);
+  u32 lag = MEM(0x80408fb0);
+  u32 load = busy | ((MEM(0x804093e4) != 0) << 1) | (job << 2) | ((lag > 2 ? 2 : lag) << 6);
   if (!busy || s->phase || s->stopped)
     poll_card(s);
   if (s->error || s->stopped)
@@ -199,7 +203,7 @@ static void record(State* s)
     b->run = s->run;
     b->first = s->frame;
     b->count = 0;
-    b->flags = 0;
+    b->flags = 2;
     b->boot = s->boot;
     b->level = level;
     b->reserved[0] = b->reserved[1] = 0;
@@ -229,7 +233,7 @@ static void record(State* s)
   f->level = level;
   f->target = target;
   f->load = load;
-  f->music = music;
+  f->music = (music != 0) | ((retraces > 3 ? 3 : retraces) << 1);
   f->tick = ticks();
   for (int p = 0; p < 2; p++)
   {
@@ -253,7 +257,10 @@ static void record(State* s)
   ++s->frame;
   s->held = (f->pads[0][1] & 0x74) == 0x74 ? s->held + 1 : 0;
   if (s->held >= 90)
-    s->stopped = b->flags = 1;
+    {
+    s->stopped = 1;
+    b->flags |= 1;
+  }
   // Preserve the exact frame of every input and loader transition. A held
   // pad costs nothing until the heartbeat, even on a long loading screen.
   int changed = !b->count;

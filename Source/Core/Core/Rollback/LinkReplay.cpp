@@ -360,6 +360,7 @@ int FrameForTrackX(float x, const BarLayout& layout)
 
 struct Player
 {
+  ConsoleReplay console;
   std::vector<Loopback::RecordedFrame> recording;
   std::unique_ptr<RingPort> port;
   SnapshotRing restore_ring{1};
@@ -467,6 +468,7 @@ void Start(Core::System& system, Player& player)
   const Settings& s = *TheSettings();
   player.started = true;
   auto loaded = PodraceReplay::Load(s.path);
+  player.console = std::move(loaded.console);
   player.recording = std::move(loaded.frames);
   if (player.recording.empty())
   {
@@ -1432,10 +1434,11 @@ std::optional<int> OnBoundary(Core::System& system,
                                                              "end of the clip";
     const std::string reason =
         player.seeked ? (base + " (seeked, not verified)") : base;
-    End(system, player, reason, false);
+    End(system, player, player.console.Empty() ? reason : player.console.Result(player.seeked), false);
     return std::nullopt;
   }
 
+  player.console.OnBoundary(system, frame);
   const auto& record = player.recording[frame];
   // Check every frame that carries a recorded RAM checksum (frame 0 is skipped because the old
   // session-based player starts comparing at frame 60, and runs split mid-session keep their

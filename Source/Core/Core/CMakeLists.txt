@@ -770,6 +770,8 @@ add_library(core
   Rollback/DiscRefs.cpp
   Rollback/DiscRefs.h
   Rollback/DiscRefsHash.h
+  Rollback/ConsoleReplay.cpp
+  Rollback/ConsoleReplay.h
   Rollback/PodraceReplay.cpp
   Rollback/PodraceReplay.h
   Rollback/SoloRun.cpp

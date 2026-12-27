@@ -18,6 +18,7 @@
 #include "Common/CommonTypes.h"
 #include "Common/IOFile.h"
 #include "Core/Orca/Session/Session.h"
+#include "Core/Rollback/ConsoleReplay.h"
 #include "Core/Rollback/DiscRefs.h"
 #include "Core/Rollback/Loopback.h"
 #include "Core/Rollback/Rollback.h"
@@ -71,6 +72,7 @@ constexpr u8 kTagDiscState = 0x06;
 constexpr u8 kTagProgress = 0x07;
 constexpr u8 kTagMarkers = 0x08;
 constexpr u8 kTagRooms = 0x09;
+constexpr u8 kTagConsole = 0x43; // One PAD1 sector following its FRAMES chunk.
 
 constexpr u8 kMarkerLevel = 1;
 constexpr u8 kMarkerLoad = 2;
@@ -115,6 +117,7 @@ constexpr int kFirstRunGraceFrames = 60 * 60;
 
 struct Loaded
 {
+  ConsoleReplay console;
   std::vector<Loopback::RecordedFrame> frames;
   std::optional<Rollback::MachineImage> initial_state;
   std::vector<Marker> markers;

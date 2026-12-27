@@ -14,6 +14,8 @@
 
 #include "Common/CommonPaths.h"
 #include "Common/FileUtil.h"
+#include "Common/Hash.h"
+#include "Common/Swap.h"
 #include "Common/IOFile.h"
 #include "Common/ScopeGuard.h"
 #include "Core/Rollback/DiscRefs.h"
@@ -1042,4 +1044,36 @@ TEST(PodraceReplayTest, ReplayCacheEvictsToATightBudgetAndReloadsFromDisk)
   EXPECT_FALSE(ram_only.Load(1800, &out));
   ASSERT_TRUE(ram_only.Load(0, &out));
   ExpectSameImage(out, images[0]);
+}
+
+TEST(PodraceReplayTest, ConsoleTimingRequiresContiguousIntactSamples)
+{
+  Rollback::ConsoleReplay console;
+  std::array<u8, 512> sector{};
+  const auto put = [&](size_t at, u32 value) { Common::WriteSwap32(sector.data() + at, value); };
+  const auto seal = [&] { put(508, Common::ComputeCRC32(sector.data(), 508)); };
+  put(0, 0x50414431);
+  put(4, 1);
+  put(496, 90);
+  sector[44] = 2;
+  sector[47] = 2;
+  put(76, 4);
+  seal();
+  EXPECT_FALSE(console.Append(sector, 89));
+  sector[60] ^= 1;
+  EXPECT_FALSE(console.Append(sector, 90));
+  seal();
+  ASSERT_TRUE(console.Append(sector, 90));
+  EXPECT_FALSE(console.Append(sector, 180));
+  put(8, 1);
+  put(12, 90);
+  put(48, 90);
+  put(76, 180);
+  seal();
+  EXPECT_FALSE(console.Append(sector, 180));
+  put(76, 179);
+  seal();
+  EXPECT_TRUE(console.Append(sector, 180));
+  EXPECT_EQ(console.Length(), 180u);
+  EXPECT_NE(console.Result(false).find("unverified"), std::string::npos);
 }
