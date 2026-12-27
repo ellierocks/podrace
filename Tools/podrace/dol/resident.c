@@ -240,6 +240,8 @@ static void record(State* s)
   f->animations[0] = animations >> 8;
   f->animations[1] = animations;
   f->card = MEM(0x8040a434);
+  for (int i = 0; i < 8; i++)
+    f->pushes[i] = ((volatile u8*)PUSHES)[i];
   // Two threads show loading screens, so the count jumps about there and means nothing.
   if (busy || retraces > 3)
     retraces = busy ? 1 : 3;
@@ -276,9 +278,9 @@ static void record(State* s)
   for (u32 i = 0; i < sizeof(Step); i++)
     if (!b->count || ((u8*)f)[i] != ((u8*)&last)[i])
     {
-      mask |= 1 << i;
+      mask |= 1u << i;
       // Pads need no time of their own.
-      if (i < 4 || i >= 20)
+      if (i < 4 || (i >= 20 && i < 23))
         mask |= TICK;
     }
   if (mask)
@@ -286,7 +288,7 @@ static void record(State* s)
     u8* out = b->events + used;
     u32 tick = ticks();
     *out++ = s->frame - 1 - b->first;
-    for (int i = 16; i >= 0; i -= 8)
+    for (int i = 24; i >= 0; i -= 8)
       *out++ = mask >> i;
     if (mask & TICK)
       for (int i = 24; i >= 0; i -= 8)
@@ -326,13 +328,16 @@ __attribute__((section(".text.start"))) void hook(void)
     STATE->cost = elapsed;
 }
 
-static void patch(u32 addr, u32 dest)
+static void patch(u32 addr, u32 original, u32 dest)
 {
+  if (MEM(addr) != original)
+    return;
   MEM(addr) = 0x48000001 | ((dest - addr) & 0x03fffffc);
   asm volatile("dcbst 0,%0; sync; icbi 0,%0; sync; isync" : : "r"(addr) : "memory");
 }
 
 extern void wrap(void);
+extern void pushes(void);
 #ifdef SCRIPT
 static int reset_button(void)
 {
@@ -342,15 +347,13 @@ static int reset_button(void)
 static void install(void)
 {
 #ifdef SCRIPT
-  if (MEM(0x800385ec) == 0x48128ea1)
-    patch(0x800385ec, (u32)reset_button);
+  patch(0x800385ec, 0x48128ea1, (u32)reset_button);
 #endif
-  if (MEM(0x800341b0) == 0x4813acd9)
-    patch(0x800341b0, (u32)pad_read);
-  if (MEM(0x80025c0c) == 0x4800e4d5)
-    patch(0x80025c0c, (u32)hook);
-  if (MEM(0x8015f244) == 0x3860001c)
-    patch(0x8015f244, (u32)wrap);
+  patch(0x800341b0, 0x4813acd9, (u32)pad_read);
+  patch(0x80025c0c, 0x4800e4d5, (u32)hook);
+  patch(0x80129c48, 0x80c10430, (u32)pushes);
+  patch(0x80129c68, 0x80c10430, (u32)pushes);
+  patch(0x8015f244, 0x3860001c, (u32)wrap);
 }
 
 // The SDK reloads its own text. Keep the original close callback in low memory
@@ -366,7 +369,7 @@ u32 finish_boot(void)
   }
   if (entry == 0x81300000 && MEM(0x8130402c) == 0x3860001c)
   {
-    patch(0x8130402c, (u32)wrap);
+    patch(0x8130402c, 0x3860001c, (u32)wrap);
     return entry;
   }
   ++STATE->boot;
@@ -378,11 +381,20 @@ asm(".text\n.global wrap\nwrap:\n"
     "lwz 3,200(1)\n lis 4,0x8000\n stw 3,0x27bc(4)\n"
     "lis 3,finish_boot@ha\n addi 3,3,finish_boot@l\n stw 3,200(1)\n"
     "li 3,28\n blr");
+// The game pushes apart characters that overlap, and reads which of them may move from a list on the
+// stack that it never fills in. So what an interrupt left there decides. Note which of the r4 words
+// are not zero. The caller has saved LR and needs only r1, r4 and r9 kept, and the list in r6.
+asm(".global pushes\npushes:\n"
+    "lwz 6,1072(1)\n cmpwi 4,0\n blelr\n mtctr 4\n slwi 10,4,2\n add 10,10,6\n"
+    "li 7,0\n li 8,0\n"
+    "1: lwzu 0,-4(10)\n addic 0,0,-1\n adde 7,7,7\n adde 8,8,8\n bdnz 1b\n"
+    "lis 10,0x8000\n stw 8,0x27d8(10)\n stw 7,0x27dc(10)\n blr");
 __attribute__((section(".text.init"))) void setup(void)
 {
 #ifdef MAILBOX
   exi[3] = 0;
   exi[0] = 0x1000;
 #endif
+  PUSHES[0] = PUSHES[1] = 0;
   install();
 }

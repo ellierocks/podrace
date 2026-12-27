@@ -19,17 +19,17 @@ fn word(data: &Block, at: usize) -> u32 {
 
 /// What the game had at one step, as in Tools/podrace/dol/journal.h: the level, three more bytes, two
 /// pads of eight, and three more.
-type Step = [u8; 23];
+type Step = [u8; 31];
 
 /// A block's events, each with the steps since the block's first. None if they don't add up.
 fn events(b: &Block) -> Option<Vec<(usize, Step)>> {
     let mut events: Vec<(usize, Step)> = Vec::new();
-    let mut step = [0; 23];
+    let mut step = [0; 31];
     let mut rest = &b[48..496];
     for i in 0..b[44] {
-        let (head, tail) = rest.split_at_checked(4)?;
-        let mask = u32::from_be_bytes([0, head[1], head[2], head[3]]);
-        rest = tail.get(if mask >> 23 != 0 { 4 } else { 0 }..)?;
+        let (head, tail) = rest.split_at_checked(5)?;
+        let mask = u32::from_be_bytes([head[1], head[2], head[3], head[4]]);
+        rest = tail.get(if mask >> 31 != 0 { 4 } else { 0 }..)?;
         for (lane, value) in step.iter_mut().enumerate() {
             if mask >> lane & 1 != 0 {
                 (*value, rest) = rest.split_first().map(|(v, r)| (*v, r))?;
@@ -38,7 +38,7 @@ fn events(b: &Block) -> Option<Vec<(usize, Step)>> {
         let at = usize::from(head[0]);
         let in_order = match events.last() {
             Some((before, _)) => at > *before,
-            None => at == 0 && mask == 0xff_ffff,
+            None => at == 0 && mask == u32::MAX,
         };
         if !in_order || at >= word(b, 496) as usize {
             return None;
@@ -363,15 +363,17 @@ mod tests {
                 (12, i * 90),
                 (16, i),
                 (48, 0x00ff_ffff),
-                (79, 0x0400_0010),
+                (52, 0xff00_0000),
+                (88, 0x0400_0000),
+                (92, 0x1000_0000),
                 (496, 90),
             ] {
                 b[offset..offset + 4].copy_from_slice(&value.to_be_bytes());
             }
             b[44] = 2;
             b[47] = i as u8;
-            b[56] = 123;
-            b[60] = 1;
+            b[57] = 123;
+            b[61] = 1;
             let crc = crc32fast::hash(&b[..508]);
             b[508..].copy_from_slice(&crc.to_be_bytes());
             file.write_all(&b).unwrap();

@@ -44,6 +44,7 @@ private:
     u8 load, timing;
     u16 animations;
     u8 card;
+    u64 pushes;
   };
   struct Sample
   {

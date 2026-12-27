@@ -24,15 +24,16 @@ typedef struct
   uint8_t pads[2][8];
   uint8_t animations[2];
   uint8_t card;
+  uint8_t pushes[8];
 } Step;
-_Static_assert(sizeof(Step) == 23, "one mask bit per byte");
-// An event: steps since the block's first step (1 byte), a mask (3 bytes, big endian), the time
+_Static_assert(sizeof(Step) == 31, "one mask bit per byte");
+// An event: steps since the block's first step (1 byte), a mask (4 bytes, big endian), the time
 // base if its top bit is set (4 bytes), then the bytes of Step whose bits are set, lowest first. The
 // first event in a block has all of them.
 enum
 {
-  TICK = 1 << 23,
-  EVENT = 4 + 4 + sizeof(Step),
+  TICK = 1u << 31,
+  EVENT = 5 + 4 + sizeof(Step),
   STEPS = 250
 };
 
@@ -57,6 +58,8 @@ typedef struct
 } State;
 _Static_assert(__builtin_offsetof(State, close) == 60, "wrap uses this offset");
 #define STATE ((State*)0x80002780)
+// Which characters could be pushed aside in the last step, the first in the last word's lowest bit
+#define PUSHES ((volatile uint32_t*)0x800027d8)
 #define RING ((Block*)0x80002800)
 #define MAGIC 0x50524731u  // PRG1
 #define DATA 0x50414431u   // PAD1

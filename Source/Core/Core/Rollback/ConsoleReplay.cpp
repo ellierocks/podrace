@@ -40,16 +40,16 @@ bool ConsoleReplay::Append(std::span<const u8> sector, size_t frames)
   }
   // The events of one block, as in Tools/podrace/dol/journal.h.
   constexpr size_t END = 496;
-  std::array<u8, 23> step{};
+  std::array<u8, 31> step{};
   std::vector<Event> events;
   size_t at = 48;
   for (size_t i = 0; i < sector[44]; ++i)
   {
-    if (at + 4 > END)
+    if (at + 5 > END)
       return false;
     const u32 offset = sector[at];
-    const u32 mask = word(at) & 0xffffff;
-    at += mask >> 23 ? 8 : 4;
+    const u32 mask = word(at + 1);
+    at += mask >> 31 ? 9 : 5;
     for (size_t lane = 0; lane < step.size(); ++lane)
     {
       if (!(mask >> lane & 1))
@@ -59,9 +59,10 @@ bool ConsoleReplay::Append(std::span<const u8> sector, size_t frames)
       step[lane] = sector[at++];
     }
     const u32 frame = m_length + offset;
-    if (at > END || frame >= frames || (i ? frame <= events.back().frame : mask != 0xffffff || offset))
+    if (at > END || frame >= frames || (i ? frame <= events.back().frame : mask != 0xffffffff || offset))
       return false;
-    events.push_back({frame, step[2], step[3], static_cast<u16>(step[20] << 8 | step[21]), step[22]});
+    events.push_back({frame, step[2], step[3], static_cast<u16>(step[20] << 8 | step[21]), step[22],
+                      Common::swap64(step.data() + 23)});
   }
   m_events.insert(m_events.end(), events.begin(), events.end());
   m_samples.push_back(
@@ -92,6 +93,9 @@ constexpr u32 CUTSCENE_STUB = 0x80002e00;
 constexpr u32 CUTSCENE_READY = 0x8011d968;
 constexpr u32 RESET_START = 0x80038610;
 constexpr u32 RESET_STATE = 0x804080f8;
+constexpr u32 RESET_POLL = 0x80009e04;
+constexpr u32 PUSHES = 0x80002e98;  // which characters may be pushed aside
+constexpr u32 PUSHES_STUB = 0x80002e10;
 constexpr u32 LAG_CAP = 0x800a1558;
 
 void PutCode(Core::System& system, u32 at, std::span<const u32> code)
@@ -174,6 +178,30 @@ void InstallHolds(Core::System& system)
     }
     stub += 64;
   }
+  // The game reads which overlapping characters may be pushed aside from a list on its stack that it
+  // never fills in. Fill it with what the console's stack held. Both callers have saved LR, need r1, r4
+  // and r9 kept, and want the list in r6.
+  if (mem.Read_U32(0x80129c48) == 0x80c10430 && mem.Read_U32(0x80129c68) == 0x80c10430)
+  {
+    PutCode(system, PUSHES_STUB,
+            std::array{0x80c10430u,   // lwz r6,1072(r1)
+                       0x2c040000u,   // cmpwi r4,0
+                       0x4c810020u,   // blelr
+                       0x7c8903a6u,   // mtctr r4
+                       0x3d408000u,   // lis r10,0x8000
+                       0x810a2e98u,   // lwz r8,PUSHES
+                       0x80ea2e9cu,   // lwz r7,PUSHES + 4
+                       0x3946fffcu,   // addi r10,r6,-4
+                       0x54e007feu,   // clrlwi r0,r7,31
+                       0x940a0004u,   // stwu r0,4(r10)
+                       0x54e7f87eu,   // srwi r7,r7,1
+                       0x5107f800u,   // rlwimi r7,r8,31,0,0
+                       0x5508f87eu,   // srwi r8,r8,1
+                       0x4200ffecu,   // bdnz
+                       0x4e800020u}); // blr
+    for (const u32 hook : {0x80129c48u, 0x80129c68u})
+      PutCode(system, hook, std::array{Branch(hook, PUSHES_STUB) | 1});
+  }
   // The main loop counts the retraces its last frame took, caps the count at 2 and makes the next
   // step that much longer. Give it the console's count there.
   if (mem.Read_U32(LAG_CAP) == 0x800d9570)
@@ -202,6 +230,8 @@ void ConsoleReplay::Apply(Core::System& system, u32 frame)
   mem.Write_U32(busy ? next.animations : 0xffffffff, ANIMATIONS);
   // Negative lets it through (see the condition's or).
   mem.Write_U32(busy && !(next.timing & 8) ? 0 : 0x80000000, MODEL_READY);
+  mem.Write_U32(static_cast<u32>(next.pushes >> 32), PUSHES);
+  mem.Write_U32(static_cast<u32>(next.pushes), PUSHES + 4);
   // A cutscene starts once its music has come in from the disc.
   if (mem.Read_U32(CUTSCENE_READY) == 0x2c030000)
   {
@@ -220,6 +250,15 @@ void ConsoleReplay::Apply(Core::System& system, u32 frame)
     PutCode(system, RESET_START, std::array{0x60000000u});
   if (((next.timing >> 4) & 7) && !((now.timing >> 4) & 7) && mem.Read_U32(RESET_STATE) == 0)
     mem.Write_U32(1, RESET_STATE);
+  // The fade also advances on every poll of a disc read, so on the console it ended as soon as the
+  // music's next read came. It reboots in the console's step instead.
+  const bool reboots = ((now.timing >> 4) & 7) && !((next.timing >> 4) & 7);
+  if (reboots)
+    mem.Write_U32(3, RESET_STATE);
+  const u32 fade = Branch(RESET_POLL, 0x80038210) | 1;
+  const u32 poll = reboots ? fade : 0x60000000;
+  if (const u32 code = mem.Read_U32(RESET_POLL); code != poll && (code == fade || code == 0x60000000))
+    PutCode(system, RESET_POLL, std::array{poll});
   // The game counts just before this boundary and caps just after it.
   mem.Write_U32(now.load >> 6, LAG);
   mem.Write_U32((now.timing >> 1) & 3, 0x8040a3f0);
@@ -249,7 +288,9 @@ ConsoleReplay::Sampled ConsoleReplay::Check(Core::System& system, u32 frame, std
                                     "P1 position", "P2 position", "P1 hearts", "P2 hearts"};
   for (size_t i = 0; i < actual.size(); ++i)
   {
-    if (actual[i] == sample->values[i])
+    // Before the first level the loader clears a bit of the seed, at a point the drive decides. The
+    // game sets it again before it uses it.
+    if (actual[i] == sample->values[i] || (i == 3 && actual[0] == 255))
       continue;
     *why = fmt::format("differs from the console at frame {}: {} {:08x} here, {:08x} there", frame,
                        labels[i], actual[i], sample->values[i]);

@@ -1074,7 +1074,9 @@ TEST(PodraceReplayTest, ConsoleTimingRequiresContiguousIntactSamples)
   sector[44] = 2;
   sector[47] = 2;
   put(48, 0x00ffffff);  // step 0: everything, with the time
-  put(79, 0x04000010);  // step 4: one pad byte
+  put(52, 0xff000000);
+  put(88, 0x04000000);  // step 4: one pad byte
+  put(92, 0x10000000);
   seal();
   EXPECT_FALSE(console.Append(sector, 89));
   sector[60] ^= 1;
@@ -1084,13 +1086,13 @@ TEST(PodraceReplayTest, ConsoleTimingRequiresContiguousIntactSamples)
   EXPECT_FALSE(console.Append(sector, 180));
   put(8, 1);
   put(12, 90);
-  for (const u32 bad : {0x5a000010u, 0x00000010u})  // past the block, and not after the event before
+  for (const u32 bad : {0x5a000000u, 0x00000000u})  // past the block, and not after the event before
   {
-    put(79, bad);
+    put(88, bad);
     seal();
     EXPECT_FALSE(console.Append(sector, 180));
   }
-  put(79, 0x59000010);
+  put(88, 0x59000000);
   sector[44] = 250;  // more events than fit
   seal();
   EXPECT_FALSE(console.Append(sector, 180));
