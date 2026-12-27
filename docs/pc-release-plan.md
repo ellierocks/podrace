@@ -9,7 +9,7 @@ the replay file is enough to verify the run, now and years from now.
 belongs in Podrace, what is right for the game and what counts on the leaderboard are her calls.
 Agents bring her facts and a recommendation when something is borderline, and build what she rules.
 
-Updated 25 December 2026, with 0.8.1. Measurements are in [pc-measurements.md](pc-measurements.md).
+Updated 26 December 2026, for 0.9.0. Measurements are in [pc-measurements.md](pc-measurements.md).
 
 ## The way to 1.0
 
@@ -135,7 +135,7 @@ written down in [pc-replay-format.md](pc-replay-format.md).
   plays up to that point.
 - [x] **Is written down:** a spec in `docs/`, where unknown chunks are skipped and old meanings never
   change. Every later Podrace opens every 1.0 file, and none are ever deleted by an update.
-- [x] Solo runs are recorded too, with **Record solo runs** on.
+- [x] Solo runs are recorded too, with **Save solo runs** on.
 
 **Playback**
 
@@ -159,7 +159,7 @@ record it, and a damaged or altered file is caught.
 
 ### 5. Replays that are good to watch (agent, for 0.9.0)
 
-Finding a moment in a run should be quick, and both versions should have the same controls. Today:
+Finding a moment in a run should be quick, and both versions should have the same controls. Before 0.9.0:
 
 - **PC:** playback only has **Stop**. There is no pause, seeking or speed.
 - **GameCube:** the bar has **Pause**, **Stop** and a timeline you click. Seeking forward plays
@@ -347,13 +347,14 @@ Podrace PC is for real speedruns, so a change must be felt by runners without ch
   player turns it on, and listed in the replay.
 - **Solo and co-op alike** where possible, so the two don't play differently.
 
-Podrace ships with these differences from the stock game. Ellie ruled on them on 22 December 2026:
+Podrace ships with these differences from the stock game. Ellie ruled on them on 22 December 2026, and
+extended the ruling to recorded solo runs on 26 December 2026:
 
 | Difference | Where | Ruling |
 |---|---|---|
-| The opening movies don't play (the Nvidia intro and the title screen's) | Co-op only | Fine |
-| Level music and ambience don't play; cutscenes and sound effects do | Co-op only | Fine for now; music is a game setting anyway |
-| Some loads finish at once instead of in the background | Co-op only | Fine unless it makes loads clearly faster. They're near instant on an SSD anyway, so just note it from the stock timing in priority 2 |
+| The opening movies don't play (the Nvidia intro and the title screen's) | Co-op, recorded solo runs and replays | Fine (extended to recorded solo runs and replays on 26 December 2026) |
+| Level music and ambience don't play; cutscenes and sound effects do | Co-op only | Fine for now; music is a game setting anyway (also ruled fine for recorded solo runs on 26 December 2026, though currently only applied in co-op) |
+| Some loads finish at once instead of in the background | Co-op, recorded solo runs and replays | Fine unless it makes loads clearly faster. They're near instant on an SSD anyway, so just note it from the stock timing in priority 2 (extended to recorded solo runs and replays on 26 December 2026) |
 | A repaired desync | Co-op only | The run counts, as long as repair is robust and stays a fallback |
 | A slow frame never makes one step move things further, so tricks that need lag act differently | Solo and co-op | Stays; no ruling yet. Co-op rollback needs it |
 | A stick pushed fully to a corner runs, where stock can drop to a walk. No faster than keys, and players already do it with Steam Input or DS4Windows | Solo and co-op | Stays; no ruling yet |

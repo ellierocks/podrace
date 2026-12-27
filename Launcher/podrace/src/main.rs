@@ -822,9 +822,7 @@ impl App {
     /// On closing: installs an update that's ready, for the next start.
     fn update_on_exit(&mut self) {
         self.pc_pads = None;
-        if pc::WINE {
-            self.finish_wine_games();
-        }
+        self.finish_pc_games();
         self.leave_on_exit();
         let (Some(update::Status::Ready(ready)), Some(exe)) = (self.update.take(), &self.exe)
         else {
@@ -857,9 +855,10 @@ impl App {
     }
 
     // on_exit already requested Stop for linked games and replays. Keep
-    // their pipes and the host's room lock alive until the game is done.
-    // A solo game plays on without Podrace, as on Windows.
-    fn finish_wine_games(&mut self) {
+    // their pipes and the host's room lock alive until the game is done,
+    // then keep the host's saves and finish the replay. A solo game plays
+    // on without Podrace.
+    fn finish_pc_games(&mut self) {
         if let Some(RunningGame::Pc(game)) = self.run.as_ref().and_then(|r| r.game.as_ref()) {
             if !game.wait_for_exit() {
                 return; // Leave the host recovery marker for the next room.
@@ -4109,5 +4108,135 @@ mod tests {
         assert!(!why.contains("Café mod"), "{why}");
         let list = super::mod_files::root(super::RoomMode::GameCube, &app.dirs.data).join("run-mods.txt");
         assert!(std::fs::read_to_string(list).unwrap().starts_with("moon "));
+    }
+
+    #[test]
+    fn closing_podrace_finishes_pc_coop_saves_replay_and_playback_cleanup() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = super::ui::previews::app(dir.path(), true);
+        let install_dir = dir.path().join("install");
+        std::fs::create_dir_all(&install_dir).unwrap();
+        app.settings.pc_game = Some(install_dir.clone());
+        app.pc_check = Some((
+            install_dir.clone(),
+            Ok(super::pc::Install {
+                root: install_dir.clone(),
+                exe: install_dir.join(super::pc::EXE_NAME),
+            }),
+        ));
+
+        // Seed host co-op saves in run_dir as a running PC co-op session leaves them.
+        let run_dir = super::pc_saves::run_dir(&app.dirs.data);
+        let slot_bytes = vec![0x5a; 532];
+        let code_bytes = vec![0x3c; 4];
+        let opts_bytes = vec![0xa5; 512];
+        std::fs::create_dir_all(run_dir.join("lsw_0")).unwrap();
+        std::fs::write(run_dir.join("lsw_0/LSW.BIN"), &slot_bytes).unwrap();
+        std::fs::write(run_dir.join("lsw_0/CODE.BIN"), &code_bytes).unwrap();
+        std::fs::write(run_dir.join(super::pc_saves::OPTIONS), &opts_bytes).unwrap();
+        super::pc_saves::mark_host(&run_dir).unwrap();
+
+        // Create an in-progress PC replay file with recorded frames but no footer yet.
+        let replay_root = super::pc_replays::root(&app.dirs.data);
+        let meta = super::pc_replays::PcMeta {
+            game: podrace_proto::PC_JP_1_0.into(),
+            version: super::VERSION.into(),
+            link_compat: Some(podrace_proto::LINK_COMPAT),
+            started: 1_796_481_845,
+            room: "ABCD".into(),
+            seat: 0,
+            me: "Alice".into(),
+            partner: "Bob".into(),
+            solo: false,
+            exe_sha256: super::pc::JP_SHA256.into(),
+            ..Default::default()
+        };
+        let replay_path = super::pc_replays::create(
+            &replay_root,
+            &meta,
+            &[],
+            &super::pc_saves::Saves::new(),
+        )
+        .unwrap();
+        super::pc_replays::tests::append_frames_chunk(
+            &replay_path,
+            1,
+            &[(0, 0); 60],
+            &[(1, 0x1234)],
+        );
+
+        let fake_runner = || {
+            #[cfg(unix)]
+            {
+                let mut cmd = std::process::Command::new("/bin/sh");
+                cmd.args(["-c", "read -r _"]);
+                cmd
+            }
+            #[cfg(windows)]
+            {
+                let mut cmd = std::process::Command::new("cmd");
+                cmd.args(["/C", "set /p _="]);
+                cmd
+            }
+        };
+
+        super::ui::previews::enter_room(&mut app, super::RoomMode::Pc, 0, true);
+        let game = super::pc::spawn_link(
+            fake_runner(),
+            &app.dirs.data.join("pc-run.log"),
+            1,
+            app.events_tx.clone(),
+            app.wake.clone(),
+        )
+        .unwrap();
+        let mut run = pc_run();
+        run.game = Some(super::RunningGame::Pc(game));
+        run.replay = Some(replay_path.clone());
+        app.run = Some(run);
+
+        // Mirror eframe::App::on_exit: request stop, then finish and clean up.
+        app.run.as_mut().unwrap().stop("the other player closed Podrace");
+        app.update_on_exit();
+
+        assert!(app.run.as_ref().unwrap().replay.is_none());
+        assert_eq!(
+            std::fs::read(super::pc_saves::host_dir(&app.dirs.data).join("lsw_0/LSW.BIN"))
+                .unwrap(),
+            slot_bytes
+        );
+        assert_eq!(
+            std::fs::read(install_dir.join(super::pc_saves::OPTIONS)).unwrap(),
+            opts_bytes
+        );
+        assert!(super::pc_replays::recorded_here(&app.dirs.data, &replay_path));
+        assert!(super::pc_replays::list_all(&app.dirs.data)[0].own);
+
+        // Closing during PC replay playback waits for exit and cleans up playback_dir.
+        app.run = None;
+        let playback_dir = super::pc_saves::playback_dir(&app.dirs.data);
+        std::fs::create_dir_all(&playback_dir).unwrap();
+        std::fs::write(playback_dir.join("marker.tmp"), b"temp").unwrap();
+        let replay_game = super::pc::spawn_replay(
+            fake_runner(),
+            &app.dirs.data.join("pc-replay.log"),
+            app.events_tx.clone(),
+            app.wake.clone(),
+        )
+        .unwrap();
+        replay_game.stop("closed");
+        app.pc_playback = Some(super::PcPlayback {
+            game: Some(replay_game),
+            path: replay_path,
+            title: "run".into(),
+            total_frames: 60,
+            stopping: true,
+            status: "playing".into(),
+            detail: "1/60".into(),
+            mismatch: None,
+            corrections: Vec::new(),
+            states: true,
+        });
+        app.update_on_exit();
+        assert!(!playback_dir.join("marker.tmp").exists());
     }
 }

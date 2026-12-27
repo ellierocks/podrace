@@ -88,8 +88,9 @@ Levels, cutscenes and gameplay are the original game's. Podrace changes how it r
   on a round stick only walks.
 - **Short taps count**, even ones shorter than a frame.
 - **Starting is faster**, because the slow graphics card check is skipped.
-- **Online only:** the opening movies are skipped, and level music and ambience are off. Cutscenes and
-  sound effects still play.
+- **Online, recorded solo runs and replays:** the opening movies are skipped, and some loads finish at
+  once instead of in the background.
+- **Online only:** level music and ambience are off. Cutscenes and sound effects still play.
 
 ## Mods
 
@@ -117,11 +118,60 @@ that were on, for both players, and **Watch** turns on the same ones.
 
 ## Replays
 
-Co-op runs are saved to **Replays**. Turn on **Save solo runs** to save solo ones too. **Watch** plays a
-run back and says whether its inputs alone reproduce it:
+Co-op runs are saved to **Replays** as `.podrace-pc` files. Turn on **Save solo runs** to save solo runs
+too. Recording a solo run also skips the opening movies and finishes background loads at once, so the file
+can be played back reliably.
 
-- **Verified:** they do, from start to end.
-- **Played with corrections:** it differed somewhere and was put right. Fine for watching.
+**Watch** opens the replay in a window with a floating control bar at the bottom. It hides itself after
+2.5 seconds of playing and comes back when you move the mouse, pause, jump or reach the end. Hover or drag
+the timeline to see the time, room name and split time (or level), and markers for levels, room splits,
+loads, pauses, desyncs and (in combined runs) restarts.
+
+| Action | Keys | Controller (Xbox / XInput) |
+|---|---|---|
+| Play / Pause | `Space` or `K` | `A` or `Start` |
+| Back / forward 5 seconds | `Left` / `Right` | D-pad `Left` / `Right` |
+| Back / forward 10 seconds | `J` / `L` | |
+| Back / forward one frame (pauses) | `,` / `.` | `X` / `Y` |
+| Previous / next level | `P` or `Page Up` / `N` or `Page Down` | `LB` / `RB` |
+| Slower / faster (`0.25x` to `8x`) | `-` or `[` / `+` or `]` | `Back` cycles speed |
+| Normal speed (`1x`) | `0` | |
+| Start / end of replay | `Home` / `End` | |
+| Show controls | Move mouse | `B` |
+| Stop | `Esc` or `Q` | |
+
+Click **Start from…** on any replay to see its room splits (and Any% time from New Game to Darth Maul,
+when present) and jump straight to a room or a typed time (`m:ss`).
+
+### Joining save-and-reset runs
+
+If a run spans multiple segments (save in Dexter's Diner, reset, continue into the next episode), Podrace
+can bundle them into one `.podrace-run` archive with unified room splits and Any% timing:
+
+- **Automatic on PC:** when a finished recording continues from your previous recording's save (same
+  players, mode, mods and matching save file), Podrace joins them automatically.
+- **Manual:** click **Combine into run** on the suggestion card, or **Combine…** at the top of
+  **Replays**. Click **Rooms…** on a combined run to jump straight to any room in any segment, or
+  **Export…** / **Import…** to share it as one file.
+
+Each transition between segments is checked and labelled: **Save verified** (ending and starting save
+hashes matched), **Sequence checked** (order, players and mods matched, without ending save hashes),
+**Check transition** (playable, but something like mods or the gap changed), or **Mismatch** (save file
+changed or timestamps went backwards).
+
+### What each result means
+
+When a replay reaches the end, Podrace reports whether the inputs alone reproduced it:
+
+- **Verified:** the inputs alone reproduced the whole run from start to end with no corrections, desyncs
+  or file damage.
+- **Played (seeked, not verified):** you jumped or used **Start from…**. Watch from the start without
+  jumping to verify the whole run.
+- **Played with corrections:** it differed somewhere and a saved state in the file put it right (each
+  place is listed). Fine for watching, not verified.
+- **Played, but the file has nothing to check it with:** too short or no hashes in the file.
+- **Incomplete or damaged:** the recording stopped early or is damaged; it plays up to that point and
+  doesn't count as verified.
 - **Failed:** it differed and couldn't go on.
 
 **Watch with corrections…** also uses the game states saved in a file you got from someone else, or from

@@ -1509,7 +1509,7 @@ fn copy_whole(src: &Path, dst: &Path) -> io::Result<()> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::io::{Seek, SeekFrom};
 
@@ -1579,7 +1579,7 @@ mod tests {
         out
     }
 
-    fn append_frames_chunk(path: &Path, first: u32, pads: &[(u16, u16)], hashes: &[(u32, u32)]) {
+    pub(crate) fn append_frames_chunk(path: &Path, first: u32, pads: &[(u16, u16)], hashes: &[(u32, u32)]) {
         let mut payload = Vec::new();
         payload.extend_from_slice(&first.to_le_bytes());
         payload.extend_from_slice(&(pads.len() as u16).to_le_bytes());
