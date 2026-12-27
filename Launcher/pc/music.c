@@ -150,13 +150,7 @@ static float clamp_gain(float gain) {
 }
 
 static float options_gain(float music, float master) {
-    float gain;
-    if (music <= 0.f)
-        return 0.f;
-    gain = music / 10.f;
-    if (master > 0.f)
-        gain *= master / 10.f;
-    return clamp_gain(gain);
+    return clamp_gain(music / 10.f) * clamp_gain(master / 10.f);
 }
 
 // Stream requests already include the master volume of the options both games loaded (the host's
@@ -387,7 +381,7 @@ static void read_local_gain(void) {
         master = *(float *)(opts + 0x1c0);
     }
     local_gain = options_gain(music, master);
-    if (music <= 0.f)
+    if (local_gain <= 0.f)
         muted = TRUE;
     last_gain_tick = GetTickCount();
 }
