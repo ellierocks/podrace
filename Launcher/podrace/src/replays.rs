@@ -225,9 +225,11 @@ pub const FIRST_PLAYABLE_COMPAT: u32 = 65;
 /// before that plays with the old ones, or its loads would end sooner than they did in the run.
 pub const QUICK_LOADS_COMPAT: u32 = 112;
 
-/// The first `LINK_COMPAT` whose normal loads are fitted to a real Wii. A replay from before that
-/// plays with the slower ones it was recorded with.
-pub const WII_LOADS_COMPAT: u32 = 117;
+/// The first `LINK_COMPAT` whose normal loads were fitted to videos of real Wiis.
+pub const FITTED_LOADS_COMPAT: u32 = 117;
+
+/// The first `LINK_COMPAT` whose normal loads use the drive measured on real Wiis.
+pub const WII_LOADS_COMPAT: u32 = 120;
 
 /// The game runs at 60 frames a second (NTSC).
 pub const FPS: u32 = 60;
@@ -268,8 +270,14 @@ impl Meta {
         self.link_compat.is_some_and(|compat| compat >= QUICK_LOADS_COMPAT)
     }
 
-    pub fn wii_loads(&self) -> bool {
-        self.link_compat.is_some_and(|compat| compat >= WII_LOADS_COMPAT)
+    /// `PODRACE_OLD_DISC_TIMING` for a replay whose normal loads aren't the ones runs have now, so
+    /// that they take as long as they did in the run.
+    pub fn old_disc_timing(&self) -> Option<&'static str> {
+        match self.link_compat {
+            Some(compat) if compat >= WII_LOADS_COMPAT => None,
+            Some(compat) if compat >= FITTED_LOADS_COMPAT => Some("2"),
+            _ => Some("1"),
+        }
     }
 
     pub fn mod_names(&self) -> Vec<String> {
@@ -1262,8 +1270,14 @@ mod tests {
         for (compat, quick) in [(None, false), (Some(QUICK_LOADS_COMPAT - 1), false), (Some(QUICK_LOADS_COMPAT), true)] {
             assert_eq!(Meta { link_compat: compat, ..Meta::default() }.quick_loads(), quick);
         }
-        for (compat, wii) in [(None, false), (Some(WII_LOADS_COMPAT - 1), false), (Some(WII_LOADS_COMPAT), true)] {
-            assert_eq!(Meta { link_compat: compat, ..Meta::default() }.wii_loads(), wii);
+        for (compat, old) in [
+            (None, Some("1")),
+            (Some(FITTED_LOADS_COMPAT - 1), Some("1")),
+            (Some(FITTED_LOADS_COMPAT), Some("2")),
+            (Some(WII_LOADS_COMPAT - 1), Some("2")),
+            (Some(WII_LOADS_COMPAT), None),
+        ] {
+            assert_eq!(Meta { link_compat: compat, ..Meta::default() }.old_disc_timing(), old);
         }
         assert!(loaded[0].meta.solo && loaded[0].meta.codes && loaded[0].meta.dual_core);
 

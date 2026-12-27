@@ -192,6 +192,8 @@ private:
   bool ExecuteReadCommand(u64 dvd_offset, u32 output_address, u32 dvd_length, u32 output_length,
                           const DiscIO::Partition& partition, ReplyType reply_type,
                           DIInterruptType* interrupt_type);
+  void ScheduleLsw1Reads(u64 offset, u32 length, const DiscIO::Partition& partition,
+                         u32 output_address, ReplyType reply_type);
   void ScheduleReads(u64 offset, u32 length, const DiscIO::Partition& partition, u32 output_address,
                      ReplyType reply_type);
 

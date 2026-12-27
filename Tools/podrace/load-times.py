@@ -9,11 +9,16 @@ which is the frame "Please press START to begin" appears.
   load-times.py podrace DISC -o podrace.json      play the record route headless, Fast loads off
   load-times.py footage VIDEO -o wii1.json        find and time the crawls in a 60 fps video
   load-times.py table podrace.json wii1.json ...  every load, with ranges and verdicts
+                                                  (--player coolestto for the ones to match)
   load-times.py frames DISC VIDEO wii1.json -o DIR
                                                   side by side images of both ends of every load
 
 Needs numpy, plus ffmpeg for videos and OpenCV for `frames`. Pass --jobs to use fewer cores.
 Podrace's numbers are emulated frames, so a busy machine slows a run down but doesn't change them.
+
+With the game's own Music option on, a level also reads its crawl's music from the disc, which takes
+a Wii about 35 frames a load. The filmed runs have it off, so `podrace` does too: pass --music for a
+video in which the fanfare plays.
 """
 import argparse
 import concurrent.futures
@@ -56,10 +61,13 @@ FOOTAGE_ERROR = 1
 # The game's own words: current level, level to load next, "continue the story", and 0 while a
 # level loads.
 LEVEL, NEXT_LEVEL, CONTINUE, LOADED = "804093AC", "804093B0", "804093FC", "804093E4"
+# The options' music volume (10), music switch and two zeros, a byte each.
+MUSIC, MUSIC_OFF = "803E02A0", "0x0A000000"
 
 
-def input_script(part, offset):
-    lines = ["500 540 1 DOWN", "560 563 1 A", "mash 700 920 1 60 START", "mash 730 920 1 60 A"]
+def input_script(part, offset, music):
+    lines = [] if music else [f"poke 1500 0x{MUSIC} {MUSIC_OFF}"]
+    lines += ["500 540 1 DOWN", "560 563 1 A", "mash 700 920 1 60 START", "mash 730 920 1 60 A"]
     frame = 2000 + offset  # The Diner's intro ignores a level change before this.
     for _, level, areas, status, continued in PARTS[part]:
         if continued:
@@ -79,7 +87,7 @@ def run_podrace(args, directory, part, offset, last=None, dump=None):
     """Plays a part. Returns [(level name, first crawl frame, frames until Start works)]."""
     directory = pathlib.Path(directory)
     directory.mkdir(parents=True, exist_ok=True)
-    script, end = input_script(part, offset)
+    script, end = input_script(part, offset, args.music)
     (directory / "input.txt").write_text(script)
     env = {k: v for k, v in os.environ.items() if not k.startswith(("YG_", "PODRACE_"))}
     env |= {"ORCA_SESSION": "1", "ORCA_MUSIC": "off", "YG_INPUT": str(directory / "input.txt"),
@@ -122,7 +130,7 @@ def podrace(args):
     missing = [name for name in ROUTE if len(result[name]) != len(args.offsets)]
     if missing:
         raise SystemExit(f"these levels did not load in every run: {', '.join(missing)}")
-    save(args.output, {"podrace": True, "loads": result})
+    save(args.output, {"podrace": True, "music": args.music, "loads": result})
 
 
 WIDTH, HEIGHT = 480, 360
@@ -201,7 +209,7 @@ def footage(args):
         for name, crawl in zip(args.loads, crawls):
             loads.setdefault(name, []).append(crawl[1])
         save(args.output, {"podrace": False, "player": args.player or pathlib.Path(args.video).stem,
-                           "crop": crop, "rate": rate, "loads": loads})
+                           "music": args.music, "crop": crop, "rate": rate, "loads": loads})
         return
     if len(crawls) > len(ROUTE):
         print(f"{len(crawls)} crawls: taking the last {len(ROUTE)}, as after a restarted run")
@@ -212,16 +220,18 @@ def footage(args):
     order = LATE_NABOO if crawls[1][1] < 100 else ROUTE
     timed = {n: c for n, c in zip(order, crawls) if order is ROUTE or n not in NOT_COMPARABLE}
     save(args.output, {"podrace": False, "player": args.player or pathlib.Path(args.video).stem,
-                       "crop": crop, "rate": rate, "loads": {n: [c[1]] for n, c in timed.items()},
+                       "music": args.music, "crop": crop, "rate": rate, "loads": {n: [c[1]] for n, c in timed.items()},
                        "starts": {n: c[0] for n, c in timed.items()}})
 
 
 def table(args):
     data = [json.loads(pathlib.Path(p).read_text()) for p in args.results]
     ours = [d["loads"] for d in data if d["podrace"]]
+    if len({d.get("music", False) for d in data}) > 1:
+        raise SystemExit("some of these have the game's music on and some off; compare like with like")
     consoles = {}
     for d in data:
-        if not d["podrace"]:
+        if not d["podrace"] and args.player in (None, d["player"]):
             consoles.setdefault(d["player"], []).append(d["loads"])
     total = 0
     print("| Load | Wii | Wii typical | Podrace | Podrace typical | Difference | Verdict |")
@@ -321,6 +331,7 @@ def main():
     p.add_argument("disc")
     p.add_argument("--offsets", type=int, nargs="+", default=[0, 5, 11],
                    help="frames to move each level change by, one run of the route each")
+    p.add_argument("--music", action="store_true", help="leave the game's Music option on")
     p.add_argument("-o", "--output", required=True)
     p.set_defaults(run=podrace)
     p = commands.add_parser("footage")
@@ -329,17 +340,20 @@ def main():
                    help="the game's picture as left,right,top,bottom (default: the right 3/4)")
     p.add_argument("--loads", nargs="+", choices=ROUTE, metavar="LOAD",
                    help="the video has just these loads, by name in this order, not a full run")
+    p.add_argument("--music", action="store_true", help="the fanfare plays over the crawls")
     p.add_argument("--player", help="whose console it is, the same name for each of their videos")
     p.add_argument("-o", "--output", required=True)
     p.set_defaults(run=footage)
     p = commands.add_parser("table")
     p.add_argument("results", nargs="+")
+    p.add_argument("--player", help="compare with this player's videos only")
     p.set_defaults(run=table)
     p = commands.add_parser("frames")
     p.add_argument("disc")
     p.add_argument("video")
     p.add_argument("wii")
     p.add_argument("--only", nargs="+", metavar="LOAD", help="just these loads, by name")
+    p.add_argument("--music", action="store_true", help="the video has the game's Music option on")
     p.add_argument("-o", "--output", required=True)
     p.set_defaults(run=frames)
     args = parser.parse_args()

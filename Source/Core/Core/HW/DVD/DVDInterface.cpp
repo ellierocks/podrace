@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <memory>
 #include <optional>
 #include <string>
@@ -76,9 +77,24 @@ constexpr u64 BUFFER_TRANSFER_RATE = 32 * 1024 * 1024;
 constexpr u64 LSW1_FAST_COMMAND_LATENCY_US = 20;
 constexpr u64 LSW1_FAST_TRANSFER_RATE = 128 * 1024 * 1024;
 
-// LSW1's normal loads, fitted to videos of 13 runs on six Wiis (LSW1.md, "Loads against a real
-// Wii"). Between the game's 4 KB reads the drive gains nothing by reading ahead. Seeks include the
-// wait for the disc to turn. Within 1 MiB the drive can move its lens instead of the whole laser.
+// LSW1's normal loads: the drive of two real Wiis, timed read by read (LSW1.md, "Loads against a
+// real Wii"). A command costs a fixed time, more for each byte sent, and more again if the read
+// isn't on whole sectors.
+constexpr u64 LSW1_WII_COMMAND_US = 300;
+constexpr u64 LSW1_WII_PARTIAL_SECTORS_US = 250;
+constexpr u64 LSW1_WII_TRANSFER_US_PER_MIB = 60 * 1024;
+// The drive's speed in hundredths of the speed DVDMath gives a GameCube disc.
+constexpr u64 LSW1_WII_SPEED_PERCENT = 92;
+// Whole 32 KB blocks the drive reads by itself past the last one asked for.
+constexpr u64 LSW1_WII_BLOCKS_AHEAD = 16;
+// A seek, with the average wait for the disc to turn. From 128 blocks (4 MiB) on, each doubling of
+// the distance adds the same again. The two Wiis' reads fit 41 ms best; 42 ms keeps every load
+// slower than the fastest filmed one.
+constexpr u64 LSW1_WII_SEEK_US = 42000;
+constexpr u64 LSW1_WII_SEEK_DOUBLING_US = 5000;
+constexpr u64 LSW1_WII_NEAR_BLOCKS = 128;
+
+// The same for replays recorded under LINK_COMPAT 117 to 119 (Orca::OldDiscTiming).
 constexpr u64 LSW1_READ_COMMAND_LATENCY_US = 700;
 constexpr u64 LSW1_SHORT_SEEK_US = 28000;
 constexpr u64 LSW1_LONG_SEEK_US = 37000;
@@ -1371,6 +1387,112 @@ void DVDInterface::FinishExecutingCommand(ReplyType reply_type, DIInterruptType 
   }
 }
 
+static u64 Lsw1SeekUs(u64 from, u64 to)
+{
+  const u64 distance = std::max(from, to) - std::min(from, to);
+  if (distance < LSW1_WII_NEAR_BLOCKS)
+    return LSW1_WII_SEEK_US;
+  // Straight lines between the doublings, so that every machine gets the same number.
+  const u64 doublings = std::bit_width(distance / LSW1_WII_NEAR_BLOCKS) - 1;
+  const u64 low = LSW1_WII_NEAR_BLOCKS << doublings;
+  return LSW1_WII_SEEK_US + LSW1_WII_SEEK_DOUBLING_US * doublings +
+         LSW1_WII_SEEK_DOUBLING_US * (distance - low) / low;
+}
+
+// LSW1's normal loads. The drive keeps reading after a command until it is LSW1_WII_BLOCKS_AHEAD
+// past it, so a later read waits only for what hasn't passed under the laser yet. It keeps the last
+// block asked for and the one before it.
+//
+// The buffer's members mean, in this timing: start_offset the oldest block kept, end_offset the end
+// of the last block asked for, and end_time when the drive had read that block. The start and end
+// times are equal only when there is no buffer.
+void DVDInterface::ScheduleLsw1Reads(u64 offset, u32 length, const DiscIO::Partition& partition,
+                                     u32 output_address, ReplyType reply_type)
+{
+  auto& dvd_thread = m_system.GetDVDThread();
+  const u64 now = m_system.GetCoreTiming().GetTicks();
+  const u64 ticks_per_second = m_system.GetSystemTimers().GetTicksPerSecond();
+  const u64 ticks_per_us = ticks_per_second / 1000000;
+
+  const u64 last_byte = offset + std::max<u32>(length, 1) - 1;
+  const u64 first = offset / DVD_ECC_BLOCK_SIZE;
+  const u64 last = last_byte / DVD_ECC_BLOCK_SIZE;
+  const u64 block_ticks = static_cast<u64>(ticks_per_second * DVDMath::CalculateRawDiscReadTime(
+                                                                  first * DVD_ECC_BLOCK_SIZE,
+                                                                  DVD_ECC_BLOCK_SIZE, false)) *
+                          100 / LSW1_WII_SPEED_PERCENT;
+
+  u64 command_us = LSW1_WII_COMMAND_US;
+  const bool whole_sectors =
+      offset % DVD_SECTOR_SIZE == 0 && (last_byte + 1) % DVD_SECTOR_SIZE == 0;
+  if (!whole_sectors && offset / DVD_SECTOR_SIZE != last_byte / DVD_SECTOR_SIZE)
+    command_us += LSW1_WII_PARTIAL_SECTORS_US;
+  const u64 command_done = now + command_us * ticks_per_us;
+
+  const bool has_buffer = m_read_buffer_start_time != m_read_buffer_end_time;
+  const u64 kept_from = m_read_buffer_start_offset / DVD_ECC_BLOCK_SIZE;
+  const u64 asked_end = m_read_buffer_end_offset / DVD_ECC_BLOCK_SIZE;
+  const u64 asked_time = m_read_buffer_end_time;
+
+  // When the last block of this read has passed under the laser.
+  u64 last_ready = 0;
+  bool seek = !has_buffer || first < kept_from;
+  u64 head = 0;
+  if (has_buffer)
+  {
+    const u64 since = now > asked_time ? now - asked_time : 0;
+    head = asked_end + std::min(since / block_ticks, LSW1_WII_BLOCKS_AHEAD);
+    if (!seek)
+    {
+      const u64 stop = asked_end + LSW1_WII_BLOCKS_AHEAD;
+      if (last < asked_end)
+        last_ready = asked_time;
+      else if (last < stop)
+        last_ready = asked_time + (last + 1 - asked_end) * block_ticks;
+      else
+        last_ready = std::max(now, asked_time + LSW1_WII_BLOCKS_AHEAD * block_ticks) +
+                     (last + 1 - stop) * block_ticks;
+
+      // Further on, the drive reads through if that is quicker than a seek.
+      seek = first > asked_end && last_ready > command_done +
+                                                   Lsw1SeekUs(head, first) * ticks_per_us +
+                                                   (last + 1 - first) * block_ticks;
+    }
+  }
+  if (seek)
+  {
+    last_ready = command_done +
+                 (has_buffer ? Lsw1SeekUs(head, first) : LSW1_WII_SEEK_US) * ticks_per_us +
+                 (last + 1 - first) * block_ticks;
+  }
+
+  const u32 total_length = length;
+  u64 done = command_done;
+  for (u64 block = first; block <= last; ++block)
+  {
+    const u32 chunk_length =
+        static_cast<u32>(std::min<u64>(length, (block + 1) * DVD_ECC_BLOCK_SIZE - offset));
+    if (seek || block >= asked_end)
+      done = std::max(done, last_ready - (last - block) * block_ticks);
+    done += chunk_length * LSW1_WII_TRANSFER_US_PER_MIB * ticks_per_us / (1024 * 1024);
+    dvd_thread.StartReadToEmulatedRAM(output_address, offset, chunk_length, partition,
+                                      block == last ? reply_type : ReplyType::NoReply, done - now);
+    output_address += chunk_length;
+    offset += chunk_length;
+    length -= chunk_length;
+  }
+  Rollback::Diag::AddDiscRead(total_length, done - now);
+
+  if (seek || last >= asked_end)
+  {
+    const u64 keep = std::max(seek ? first : kept_from, last - std::min<u64>(last, 1));
+    m_read_buffer_start_offset = keep * DVD_ECC_BLOCK_SIZE;
+    m_read_buffer_end_offset = (last + 1) * DVD_ECC_BLOCK_SIZE;
+    m_read_buffer_start_time = now;
+    m_read_buffer_end_time = last_ready;
+  }
+}
+
 // Determines from a given read request how much of the request is buffered,
 // and how much is required to be read from disc.
 void DVDInterface::ScheduleReads(u64 offset, u32 length, const DiscIO::Partition& partition,
@@ -1416,7 +1538,12 @@ void DVDInterface::ScheduleReads(u64 offset, u32 length, const DiscIO::Partition
 
   const bool fast_disc = Config::Get(Config::MAIN_FAST_DISC_SPEED);
   const bool lsw1_fast_loads = fast_disc && lsw1_wii_timing && Orca::QuickLoads();
-  const bool lsw1_normal_loads = !fast_disc && lsw1_wii_timing && !Orca::OldDiscTiming();
+  if (!fast_disc && lsw1_wii_timing && Orca::OldDiscTiming() == 0)
+  {
+    ScheduleLsw1Reads(offset, length, partition, output_address, reply_type);
+    return;
+  }
+  const bool lsw1_normal_loads = !fast_disc && lsw1_wii_timing && Orca::OldDiscTiming() == 2;
   if (fast_disc)
   {
     // The SUDTR setting makes us act as if all reads are buffered

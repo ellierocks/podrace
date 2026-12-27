@@ -533,10 +533,12 @@ bool QuickLoads()
   return quick && SessionActive();
 }
 
-bool OldDiscTiming()
+int OldDiscTiming()
 {
-  static const bool old = EnvIs("PODRACE_OLD_DISC_TIMING", "1");
-  return old && SessionActive();
+  static const int old = EnvIs("PODRACE_OLD_DISC_TIMING", "1") ? 1 :
+                         EnvIs("PODRACE_OLD_DISC_TIMING", "2") ? 2 :
+                                                                 0;
+  return SessionActive() ? old : 0;
 }
 
 int TestSnapshotEvery()
