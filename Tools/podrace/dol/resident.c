@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "journal.h"
+#include <stdbool.h>
 typedef uint32_t u32;
 typedef uint8_t u8;
 #define MEM(a) (*(volatile u32*)(a))
@@ -55,7 +56,8 @@ static u32 data_crc(const Block* b)
   return crc;
 }
 
-static void poll_card(State* s)
+// One step of a block write. Without the game's EXI library, in a reset, it lets go of the card itself.
+__attribute__((noinline)) static void poll_card(State* s, bool library)
 {
   if (s->saved == s->produced || (s->error && !s->phase))
     return;
@@ -144,13 +146,30 @@ poll:
 fail:
   s->error = s->phase;
 release:
-#ifndef MAILBOX
-  ((int (*)(int))0x8016470c)(1);
-  ((int (*)(int))0x80164e94)(1);
+#ifdef MAILBOX
+  (void)library;
+#else
+  if (library)
+  {
+    ((int (*)(int))0x8016470c)(1);
+    ((int (*)(int))0x80164e94)(1);
+  }
+  else
+    exi[0] &= 0x405;
 #endif
   s->phase = 0;
 }
 
+// A reset can come in the middle of a block. The card still waits for the rest and would take the next
+// command for data, so finish the block before the game starts again and sets up EXI.
+static void finish_write(State* s)
+{
+  // Up to 250 ms, the longest a card may be busy. Most blocks take under one.
+  for (u32 start = ticks(); s->phase; poll_card(s, false))
+    s->timeout = ticks() - start > 10125000 ? 120 : 0;
+}
+
+#ifndef SCRIPT  // The scripted test has no picture, and needs the room.
 __attribute__((noinline)) static void draw_status(State* s)
 {
   u32 err = s->error, stopped = s->stopped, held = s->held;
@@ -181,6 +200,7 @@ __attribute__((noinline)) static void draw_status(State* s)
     }
   }
 }
+#endif
 
 static void commit(State* s, Block* b)
 {
@@ -190,12 +210,18 @@ static void commit(State* s, Block* b)
   ++s->produced;
 }
 
+#ifdef SCRIPT
+enum
+{
+  RESET = 8410  // As the save ends, like a runner after an episode
+};
+#endif
 static u8 (*const raw)[12] = (void*)0x800029c0;
 static u32 pad_read(volatile u8* pads)
 {
   u32 result = ((u32 (*)(volatile u8*))0x8016ee88)(pads);
 #ifdef SCRIPT
-  u32 f = STATE->frame;
+  u32 f = STATE->frame + (STATE->boot ? 8900 - RESET : 0);
 #include "script.h"
 #endif
   for (int i = 0; i < 24; i++)
@@ -215,7 +241,7 @@ static void record(State* s, u32 rng)
   u32 load = busy | ((MEM(0x804093e4) != 0) << 1) | (job << 2) | ((lag > 2 ? 2 : lag) << 6);
   // Leave the loader the whole CPU while there is room to wait.
   if (!busy || s->phase || s->stopped || s->produced - s->saved >= BLOCKS / 2)
-    poll_card(s);
+    poll_card(s, true);
   if (s->error || s->stopped)
     return;
   if (s->produced - s->saved >= BLOCKS || s->produced >= s->limit)
@@ -367,7 +393,9 @@ __attribute__((section(".text.start"))) void hook(void)
   u32 elapsed = ticks() - start;
   if (elapsed > STATE->cost)
     STATE->cost = elapsed;
+#ifndef SCRIPT
   draw_status(STATE);
+#endif
 }
 
 static void patch(u32 addr, u32 original, u32 dest)
@@ -383,7 +411,7 @@ extern void pushes(void);
 #ifdef SCRIPT
 static int reset_button(void)
 {
-  return STATE->frame >= 8900 && STATE->frame < 8930;
+  return STATE->frame >= RESET && STATE->frame < RESET + 30;
 }
 #endif
 static void install(void)
@@ -403,6 +431,7 @@ static void install(void)
 u32 finish_boot(void)
 {
   u32 entry = ((u32 (*)(void))STATE->close)();
+  finish_write(STATE);
   if (STATE->produced - STATE->saved < BLOCKS && !STATE->error)
   {
     Block* b = RING + STATE->produced % BLOCKS;

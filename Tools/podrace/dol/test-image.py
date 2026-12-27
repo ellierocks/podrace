@@ -83,6 +83,8 @@ try:
     last = 0
     disk = open(d / "fat.img", "r+b", buffering=0)
     data = None
+    step = answered = moved = 0
+    interrupted = False
     while time.time() - start < 130:
         if control and word(0x29E0) == 4096 and word(0x2998) >= 3800:
             print(
@@ -105,6 +107,18 @@ try:
             )
             last = now
         op, a, n, r, v = struct.unpack(">5I", read(0x29E0, 20))
+        if word(0x2998) != step:
+            step = word(0x2998)
+            moved = now
+        # The script resets at step 8,410, as its save ends. Be a slow card around it, so the reset
+        # always comes in the middle of a block.
+        if 8210 <= step < 8500 and op == 0x1000 and r & 1:
+            if now - moved < 0.1:
+                if step - answered < 8:
+                    continue
+            elif phase:
+                interrupted = True
+            answered = step
         if op in (1, 2):
             assert n and a + n <= 131072 and r + 512 * n <= 0x1800000
             if op == 1:
@@ -176,7 +190,8 @@ try:
                 raise ValueError(r)
             write(0x29EC, bytes(4))
         elif op == 4096 and word(0x29B0) == 1 and word(0x2990) == word(0x2994):
-            assert word(0x2998) == 11390 and word(0x299C) == 1
+            assert word(0x2998) == 10900 and word(0x299C) == 1
+            assert interrupted, "The reset did not interrupt a write"
             print("finished", word(0x2994), word(0x2998), word(0x299C))
             break
         else:

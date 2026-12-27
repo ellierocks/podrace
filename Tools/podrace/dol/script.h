@@ -53,7 +53,8 @@
       {8220, 0x0100, 5},
       {8320, 0x0008, 4},
       {8360, 0x0100, 4},
-      // Reset is held for 8900-8929. Load Game, Game 1, confirm.
+      // Reset is held for 30 steps from RESET. Later steps count as if that were 8900.
+      // Load Game, Game 1, confirm.
       {10120, 0x0100, 4},
       {10240, 0x0100, 4},
       {10360, 0x0008, 4},

@@ -58,7 +58,9 @@ estimate, not a race timer.
 Each run reserves 2 MiB by default (or 16 MiB with X). After unmount, a
 three-sector queue feeds the game's slot B EXI channel one transaction phase
 per step. The recorder
-doesn't wait for completion in a loop. It stops recording on an error,
+doesn't wait for completion in a loop during play. When a soft reset comes in
+the middle of a block, it finishes that block before the game starts again,
+for 250 ms at most. It stops recording on an error,
 queue exhaustion or file capacity. The game carries on. Never exchange
 cards during play. On the next launch the DOL can trim the previous file's
 untouched trailing reservation. A power loss can lose the pending queue
@@ -105,9 +107,9 @@ input hook but without journal writes. It is not an untouched disc baseline.
 
 ### Emulator results
 
-The USA disc test made a FILE_V6 save on the private card, soft-reset once,
-loaded the save and closed a single 11,390-step file. The launcher converted
-it and headless playback matched all 111 samples through step 11,389.
+The USA disc test makes a FILE_V6 save on the private card, soft-resets once as
+the save ends and in the middle of a block, loads the save and closes a single
+10,900-step file.
 Changing one RNG sample and recalculating the sector CRC produced a reported
 difference at step 435. Of the first 26 loader edges, all matched one control
 run. Another control ended one load at step 2,772 instead of 2,771.
