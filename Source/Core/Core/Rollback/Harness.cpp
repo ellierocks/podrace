@@ -1283,6 +1283,31 @@ std::optional<GCPadStatus> InputOverride(int port, bool live)
   return out;
 }
 
+void ApplyScriptWrites(const Core::CPUThreadGuard& guard)
+{
+  if (!Active())
+    return;
+  const int frame_here = s_frame;
+  const bool first_pass_here = frame_here > s_max_frame;  // false on re-runs
+  for (const InputRule& r : Input())
+  {
+    if (r.poke && r.from == frame_here)
+      PowerPC::MMU::HostWrite<u32>(guard, r.poke_value, r.poke_address);
+    if (r.peek && first_pass_here && frame_here >= r.from && frame_here <= r.to)
+    {
+      static std::map<u32, u32> s_peeked;
+      const u32 value = PowerPC::MMU::HostRead<u32>(guard, r.poke_address);
+      const auto [it, added] = s_peeked.try_emplace(r.poke_address, value);
+      if (added || it->second != value)
+      {
+        it->second = value;
+        NOTICE_LOG_FMT(ROLLBACK, "Peek frame {}: [{:08x}] = {:08x}", frame_here, r.poke_address,
+                       value);
+      }
+    }
+  }
+}
+
 void OnFrameBoundary(const Core::CPUThreadGuard& guard)
 {
   if (!Active())
@@ -1322,24 +1347,6 @@ void OnFrameBoundary(const Core::CPUThreadGuard& guard)
 
   const int frame_here = s_frame;
   const bool first_pass_here = frame_here > s_max_frame;  // false on re-runs
-  // Script pokes land at the end of their frame on every pass, so a re-run matches the first.
-  for (const InputRule& r : Input())
-  {
-    if (r.poke && r.from == frame_here)
-      PowerPC::MMU::HostWrite<u32>(guard, r.poke_value, r.poke_address);
-    if (r.peek && first_pass_here && frame_here >= r.from && frame_here <= r.to)
-    {
-      static std::map<u32, u32> s_peeked;
-      const u32 value = PowerPC::MMU::HostRead<u32>(guard, r.poke_address);
-      const auto [it, added] = s_peeked.try_emplace(r.poke_address, value);
-      if (added || it->second != value)
-      {
-        it->second = value;
-        NOTICE_LOG_FMT(ROLLBACK, "Peek frame {}: [{:08x}] = {:08x}", frame_here, r.poke_address,
-                       value);
-      }
-    }
-  }
   if (first_pass_here)
     s_shown_frame.store(frame_here, std::memory_order_relaxed);
   // Call the in-game UI's frame hook as an online match would, before any save and on re-runs too.
