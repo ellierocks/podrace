@@ -29,6 +29,16 @@ pub fn name(level: i32) -> Option<&'static str> {
         .map(|&(_, _, name)| name)
 }
 
+/// A chapter's place in the story, from 0.
+pub fn index(level: i32) -> Option<usize> {
+    CHAPTERS.iter().position(|&(first, last, _)| (first..=last).contains(&level))
+}
+
+/// Whether this is the status screen that ends a chapter.
+pub fn is_status(level: i32) -> bool {
+    CHAPTERS.iter().any(|&(_, last, _)| last == level)
+}
+
 /// Human-readable label for any game level index, including hubs, title, endings and credits.
 pub fn level_label(level: i32) -> Option<&'static str> {
     if let Some(chapter) = name(level) {

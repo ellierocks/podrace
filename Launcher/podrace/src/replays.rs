@@ -15,6 +15,7 @@ use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use crate::console_replays;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -302,6 +303,8 @@ pub struct Replay {
     pub progress: Option<Progress>,
     /// The Gecko codes that were on, by name.
     pub code_names: Vec<String>,
+    /// The attempts in a console recording, oldest first. A file with a copy of one has only that.
+    pub attempts: Vec<console_replays::Attempt>,
 }
 
 /// The last PROGRESS chunk in a replay.
@@ -314,6 +317,18 @@ pub struct Progress {
 }
 
 impl Replay {
+    /// The attempt to show and play: the one that got furthest. None when the whole file is to be
+    /// played, as most are.
+    pub fn attempt(&self) -> Option<&console_replays::Attempt> {
+        let several = self.attempts.len() > 1;
+        console_replays::furthest(&self.attempts).filter(|a| several || (self.is_copy() && a.start > 0))
+    }
+
+    /// Whether the file has a copy of one attempt.
+    pub fn is_copy(&self) -> bool {
+        self.meta.console.as_ref().is_some_and(|c| c.attempt.is_some())
+    }
+
     /// A New Game that never got past the first level.
     pub fn is_reset(&self) -> bool {
         self.progress
@@ -347,18 +362,37 @@ impl Replay {
 pub struct PlaybackFiles {
     pub pads: PathBuf,
     pub codes: Option<PathBuf>,
+    /// The frames that the file lacks from the start of the recording.
+    pub skipped: u32,
+    /// The part to show, if not all: the first frame, and the last.
+    pub part: Option<(u32, u32)>,
     // Keep any extracted files alive until the emulator process has exited.
     _temp: Option<tempfile::TempDir>,
 }
 
 impl PlaybackFiles {
-    pub fn open(path: &Path) -> io::Result<Self> {
+    /// `attempt`: only that one, of a console recording.
+    pub fn open(path: &Path, attempt: Option<&console_replays::Attempt>) -> io::Result<Self> {
+        if let Some(attempt) = attempt.filter(|a| a.alone && a.start > 0) {
+            let replay = load(path).ok_or_else(|| io::Error::other("The recording is damaged"))?;
+            let temp = tempfile::tempdir()?;
+            let pads = temp.path().join("attempt.podrace");
+            console_replays::cut(&replay, attempt, &mut File::create(&pads)?)?;
+            let skipped = attempt.start;
+            return Ok(Self { pads, codes: None, skipped, part: None, _temp: Some(temp) });
+        }
+        let mut files = Self::open_whole(path)?;
+        files.part = attempt.map(|a| (a.start, a.end - 1));
+        Ok(files)
+    }
+
+    fn open_whole(path: &Path) -> io::Result<Self> {
         if crate::console_replays::journal(path) {
             let run = crate::console_replays::read(path)?;
             let temp = tempfile::tempdir()?;
             let pads = temp.path().join("console.podrace");
             crate::console_replays::convert(&run, &mut File::create(&pads)?)?;
-            return Ok(Self { pads, codes: None, _temp: Some(temp) });
+            return Ok(Self { pads, codes: None, skipped: 0, part: None, _temp: Some(temp) });
         }
         if is_pc_replay(path)? {
             return Err(io::Error::new(
@@ -386,6 +420,8 @@ impl PlaybackFiles {
         Ok(Self {
             pads: path.to_path_buf(),
             codes,
+            skipped: 0,
+            part: None,
             _temp: temp,
         })
     }
@@ -547,7 +583,16 @@ fn read_v2_codes(path: &Path) -> io::Result<Option<String>> {
     Ok(None)
 }
 
-fn load_v2(path: &Path) -> Option<(Meta, u32, u64, Option<Progress>, Option<String>)> {
+struct LoadedV2 {
+    meta: Meta,
+    frames: u32,
+    size: u64,
+    progress: Option<Progress>,
+    codes: Option<String>,
+    attempts: Vec<console_replays::Attempt>,
+}
+
+fn load_v2(path: &Path) -> Option<LoadedV2> {
     let file = File::open(path).ok()?;
     let file_len = file.metadata().ok()?.len();
     if file_len < HEADER_SIZE {
@@ -566,6 +611,7 @@ fn load_v2(path: &Path) -> Option<(Meta, u32, u64, Option<Progress>, Option<Stri
     let mut footer_frames: Option<u32> = None;
     let mut scanned_frames: u32 = 0;
     let mut progress: Option<Progress> = None;
+    let mut splitter = console_replays::Splitter::default();
 
     while pos + CHUNK_HEADER_SIZE <= file_len {
         let mut ch = [0u8; 5];
@@ -635,6 +681,14 @@ fn load_v2(path: &Path) -> Option<(Meta, u32, u64, Option<Progress>, Option<Stri
                 }
                 pos += len;
             }
+            console_replays::TAG_CONSOLE if len == 512 => {
+                let mut block: console_replays::Block = [0; 512];
+                if reader.read_exact(&mut block).is_err() {
+                    break;
+                }
+                splitter.add(&block);
+                pos += len;
+            }
             _ => {
                 pos += len;
                 if seek_skip(&mut reader, len).is_err() {
@@ -650,7 +704,14 @@ fn load_v2(path: &Path) -> Option<(Meta, u32, u64, Option<Progress>, Option<Stri
     }
     let meta = meta.unwrap_or_default();
     let codes = if meta.codes { codes_text } else { None };
-    Some((meta, frames, file_len, progress, codes))
+    let mut attempts = splitter.finish();
+    if let Some(copy) = meta.console.as_ref().and_then(|c| c.attempt.as_ref()) {
+        attempts.retain(|a| a.start == copy.start);
+        for attempt in &mut attempts {
+            attempt.number = copy.number;
+        }
+    }
+    Some(LoadedV2 { meta, frames, size: file_len, progress, codes, attempts })
 }
 
 pub fn load(path: &Path) -> Option<Replay> {
@@ -660,7 +721,7 @@ pub fn load(path: &Path) -> Option<Replay> {
     if crate::console_replays::journal(path) {
         return crate::console_replays::read(path).ok().map(|run| run.replay());
     }
-    let (meta, frames, size, progress, codes) = load_v2(path)?;
+    let LoadedV2 { meta, frames, size, progress, codes, attempts } = load_v2(path)?;
     let codes = crate::codes::parse(&codes.unwrap_or_default());
     Some(Replay {
         path: path.to_path_buf(),
@@ -669,6 +730,7 @@ pub fn load(path: &Path) -> Option<Replay> {
         size,
         progress,
         code_names: codes.into_iter().filter(|c| c.enabled).map(|c| c.name).collect(),
+        attempts,
     })
 }
 
@@ -989,6 +1051,7 @@ pub(crate) fn inspect_for_combine(path: &Path) -> io::Result<Option<(Replay, Vec
         size: file_len,
         progress,
         code_names: codes.into_iter().filter(|c| c.enabled).map(|c| c.name).collect(),
+        attempts: Vec::new(),
     };
     Ok(Some((replay, rooms, sha256)))
 }
@@ -1086,6 +1149,25 @@ pub fn finish(path: &Path) -> io::Result<()> {
         delete(path)?;
     }
     Ok(())
+}
+
+/// Whether this is a GameCube replay as Podrace keeps them.
+pub fn is_replay(path: &Path) -> bool {
+    is_v2(path).unwrap_or(false)
+}
+
+/// Adds a replay that someone shared.
+pub fn import(src: &Path, root: &Path) -> io::Result<PathBuf> {
+    if load(src).is_none() {
+        return Err(io::Error::other("The file is damaged or not a GameCube replay"));
+    }
+    fs::create_dir_all(root)?;
+    let dest = root.join(src.file_name().ok_or_else(|| io::Error::other("The file has no name"))?);
+    let mut temp = tempfile::NamedTempFile::new_in(root)?;
+    io::copy(&mut File::open(src)?, temp.as_file_mut())?;
+    temp.as_file_mut().sync_all()?;
+    temp.persist_noclobber(&dest).map_err(|e| e.error)?;
+    Ok(dest)
 }
 
 pub fn delete(path: &Path) -> io::Result<()> {
@@ -1293,7 +1375,7 @@ mod tests {
         }
         assert!(loaded[0].meta.solo && loaded[0].meta.codes && loaded[0].meta.dual_core);
 
-        let files = PlaybackFiles::open(&path).unwrap();
+        let files = PlaybackFiles::open(&path, None).unwrap();
         // v2 passes the single .podrace file directly without copying frames.
         assert_eq!(files.pads, path);
         let extracted_codes = files.codes.as_ref().unwrap().clone();
@@ -1321,7 +1403,7 @@ mod tests {
         let replay = load(&path).unwrap();
         assert_eq!(replay.frames, 120);
         assert_eq!(replay.meta.started, 100);
-        assert!(PlaybackFiles::open(&path).unwrap().codes.is_none());
+        assert!(PlaybackFiles::open(&path, None).unwrap().codes.is_none());
     }
 
     fn append_progress(path: &Path, new_game: bool, furthest: i32) {
@@ -1363,7 +1445,7 @@ mod tests {
             })
         );
         assert!(replay.is_reset());
-        assert!(PlaybackFiles::open(&path).unwrap().codes.is_none());
+        assert!(PlaybackFiles::open(&path, None).unwrap().codes.is_none());
 
         // Reaching Negotiations' status screen makes it a run; the last PROGRESS chunk counts.
         append_progress(&path, true, FIRST_LEVEL_CLEARED);

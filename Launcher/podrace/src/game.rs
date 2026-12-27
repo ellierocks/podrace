@@ -9,6 +9,7 @@ use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use crate::console_replays::Attempt;
 use crate::replays;
 use crate::settings::Settings;
 use crate::Event;
@@ -52,7 +53,9 @@ pub struct ReplayPlan {
     pub nametags: bool,
     /// The list of the mods it was recorded with (gc_mods.rs), if any were on.
     pub mods: Option<PathBuf>,
-    /// Optional starting frame (ORCA_LINK_REPLAY_FROM).
+    /// The one attempt to play, of a console recording with several.
+    pub attempt: Option<Attempt>,
+    /// Optional starting frame of the recording (ORCA_LINK_REPLAY_FROM).
     pub from_frame: u32,
     /// Whether the window stays open on the last frame. Not when another part of the run follows.
     pub hold: bool,
@@ -211,6 +214,11 @@ fn replay_env(command: &mut Command, plan: &ReplayPlan, files: &replays::Playbac
         .env("ORCA_LINK_REPLAY", &files.pads);
     for name in ["ORCA_LINK", "ORCA_LINK_GECKO", "PODRACE_FAST_LOADS", "PODRACE_OLD_DISC_TIMING", "YG_DUAL_CORE"] {
         command.env_remove(name);
+    }
+    if let Some((start, last)) = files.part {
+        command
+            .env("ORCA_LINK_REPLAY_START", start.to_string())
+            .env("ORCA_LINK_REPLAY_TO", last.to_string());
     }
     if let Some(list) = &plan.mods {
         command.env("ORCA_GAME_MODS", list);
@@ -478,6 +486,8 @@ impl Game {
             .env_remove("ORCA_LINK_REPLAY_FOLLOW")
             .env_remove("ORCA_LINK_REPLAY_CACHE")
             .env_remove("ORCA_LINK_REPLAY_FROM")
+            .env_remove("ORCA_LINK_REPLAY_START")
+            .env_remove("ORCA_LINK_REPLAY_TO")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
@@ -555,14 +565,16 @@ impl Game {
                 }
             }
             Launch::Replay(plan) => {
-                let files = replays::PlaybackFiles::open(&plan.path)
+                let files = replays::PlaybackFiles::open(&plan.path, plan.attempt.as_ref())
                     .map_err(|error| format!("Couldn't open the replay: {error}"))?;
                 command
                     .args(["-C", "Dolphin.Interface.CursorVisibility=1"])
                     .env("ORCA_LINK_REPLAY_VIEW", if plan.hold { "hold" } else { "close" });
                 replay_env(&mut command, plan, &files, names);
-                if plan.from_frame > 0 {
-                    command.env("ORCA_LINK_REPLAY_FROM", plan.from_frame.to_string());
+                let first = files.part.map_or(0, |(start, _)| start);
+                let from = plan.from_frame.saturating_sub(files.skipped).max(first);
+                if from > 0 {
+                    command.env("ORCA_LINK_REPLAY_FROM", from.to_string());
                 }
                 let cache = user.join("Cache/ReplaySeek");
                 play_ahead = PlayAhead::new(emulator, settings, &cache, disc, |command| {
@@ -862,7 +874,7 @@ mod tests {
         let fake_emu = root.join("fake-emu.sh");
         std::fs::write(
             &fake_emu,
-            "#!/bin/sh\nprintf '%s\\n' \"$PODRACE_LAUNCHER_CONFIG\" \"$@\" > \"$2/args\"\nprintf 'STATS=%s\\nPERF=%s\\nPARK=%s\\nDUAL=%s\\nSPECTATE=%s\\nFAST=%s\\nOLDDISC=%s\\nTAGS=%s\\nMODS=%s\\n' \"${ORCA_UX_STATS-unset}\" \"${ORCA_LINK_PERF-unset}\" \"${ORCA_LINK_PARK-unset}\" \"${YG_DUAL_CORE-unset}\" \"${ORCA_LINK_SPECTATE-unset}\" \"${PODRACE_FAST_LOADS-unset}\" \"${PODRACE_OLD_DISC_TIMING-unset}\" \"${ORCA_NAMEPLATES-unset}\" \"${ORCA_GAME_MODS-unset}\"\nif [ \"$ORCA_LINK\" = 1 ]; then\nprintf '%s\\n' 'lk {\"signal\":{\"key\":\"test-key\"}}' 'lk {\"status\":\"playing\"}'\nfi\n",
+            "#!/bin/sh\nprintf '%s\\n' \"$PODRACE_LAUNCHER_CONFIG\" \"$@\" > \"$2/args\"\nprintf 'STATS=%s\\nPERF=%s\\nPARK=%s\\nDUAL=%s\\nSPECTATE=%s\\nFAST=%s\\nOLDDISC=%s\\nTAGS=%s\\nMODS=%s\\nPART=%s-%s from %s\\n' \"${ORCA_UX_STATS-unset}\" \"${ORCA_LINK_PERF-unset}\" \"${ORCA_LINK_PARK-unset}\" \"${YG_DUAL_CORE-unset}\" \"${ORCA_LINK_SPECTATE-unset}\" \"${PODRACE_FAST_LOADS-unset}\" \"${PODRACE_OLD_DISC_TIMING-unset}\" \"${ORCA_NAMEPLATES-unset}\" \"${ORCA_GAME_MODS-unset}\" \"${ORCA_LINK_REPLAY_START-unset}\" \"${ORCA_LINK_REPLAY_TO-unset}\" \"${ORCA_LINK_REPLAY_FROM-unset}\"\nif [ \"$ORCA_LINK\" = 1 ]; then\nprintf '%s\\n' 'lk {\"signal\":{\"key\":\"test-key\"}}' 'lk {\"status\":\"playing\"}'\nfi\n",
         )
         .unwrap();
         std::fs::set_permissions(&fake_emu, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -1027,11 +1039,23 @@ mod tests {
             old_disc_timing: None,
             nametags: true,
             mods: Some(list.clone()),
+            attempt: None,
             from_frame: 0,
             hold: true,
         };
         let out = run(&settings, Launch::Replay(&replay_sc));
         assert!(out.contains(&with_mods), "got:\n{out}");
+        assert!(out.contains("PART=unset-unset from unset\n"), "got:\n{out}");
+
+        // One attempt of a console recording plays from its start to its last step.
+        let attempt = crate::console_replays::Attempt { start: 600, end: 900, ..Default::default() };
+        let mut replay_part = ReplayPlan { attempt: Some(attempt), ..replay_sc };
+        let out = run(&settings, Launch::Replay(&replay_part));
+        assert!(out.contains("PART=600-899 from 600\n"), "got:\n{out}");
+        replay_part.from_frame = 700;
+        let out = run(&settings, Launch::Replay(&replay_part));
+        assert!(out.contains("PART=600-899 from 700\n"), "got:\n{out}");
+        let replay_sc = ReplayPlan { attempt: None, from_frame: 0, ..replay_part };
         assert!(out.contains("TAGS=on\n"), "got:\n{out}");
         assert!(out.contains("FAST=unset\n"), "got:\n{out}");
         assert!(out.contains("DUAL=unset\n"), "got:\n{out}");

@@ -13,7 +13,10 @@ iso = str(args.iso.resolve(strict=True))
 d = Path(tempfile.mkdtemp(prefix="podrace-image-"))
 print(d, flush=True)
 control = args.dol.name == "podrace-control.dol"
-if not control and args.dol.name != "podrace-test.dol":
+# Three New Games with a reset between them, and no save.
+attempts = args.dol.name == "podrace-attempts.dol"
+steps, resets = (11390, 2) if attempts else (10940, 1)
+if not control and not attempts and args.dol.name != "podrace-test.dol":
     parser.error("Use a mailbox build")
 with (d / "fat.img").open("xb") as fat:
     fat.truncate(64 * 1024 * 1024)
@@ -112,7 +115,7 @@ try:
             moved = now
         # The script resets at step 8,450, just after its save. Be a slow card around it, so the reset
         # always comes in the middle of a block.
-        if 8250 <= step < 8540 and op == 0x1000 and r & 1:
+        if not attempts and 8250 <= step < 8540 and op == 0x1000 and r & 1:
             if now - moved < 0.1:
                 if step - answered < 8:
                     continue
@@ -194,8 +197,8 @@ try:
             time.sleep(0.05)
             if word(0x2990) != word(0x2994):
                 continue
-            assert word(0x2998) == 10940 and word(0x299C) == 1
-            assert interrupted, "The reset did not interrupt a write"
+            assert word(0x2998) == steps and word(0x299C) == resets
+            assert attempts or interrupted, "The reset did not interrupt a write"
             print("finished", word(0x2994), word(0x2998), word(0x299C))
             break
         else:
