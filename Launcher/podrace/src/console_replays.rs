@@ -6,7 +6,7 @@ use crate::{
 use sha2::{Digest, Sha256};
 use std::{
     fs::{self, File},
-    io::{self, BufReader, Read, Write},
+    io::{self, BufReader, Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
 };
 
@@ -17,9 +17,15 @@ const CARD_FLAG_PROBED: u32 = 1;
 const DENTRY_SIZE: usize = 64;
 const GC_BLOCK_SIZE: usize = 8192;
 const MAX_DIR_ENTRIES: usize = 127;
-const TAG_CONSOLE: u8 = 0x43;
+pub const TAG_CONSOLE: u8 = 0x43;
 const TAG_CONSOLE_SAVE: u8 = 0x44;
-type Block = [u8; SECTOR];
+/// The memory card states in journal.h's `card` that matter here (NGCCARD_STATE_*).
+const CARD_LOAD: u8 = 12;
+/// Creating, saving, formatting and deleting, from the call that starts one to the wait for it.
+const CARD_WRITES: [std::ops::RangeInclusive<u8>; 2] = [9..=10, 13..=20];
+const DINER: u8 = 123;
+const TITLE: u8 = 124;
+pub type Block = [u8; SECTOR];
 fn word(data: &Block, at: usize) -> u32 {
     u32::from_be_bytes(data[at..at + 4].try_into().unwrap())
 }
@@ -94,6 +100,153 @@ fn events(b: &Block) -> Option<Vec<(usize, Step)>> {
     (!events.is_empty()).then_some(events)
 }
 
+/// One try at a run: from the reset before a New Game, through every save, reset and Load Game after
+/// it, to the reset before the next New Game.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Attempt {
+    /// Its place in the recording, from 1.
+    pub number: u32,
+    /// The first step, and the one after the last.
+    pub start: u32,
+    pub end: u32,
+    /// The step that chose New Game, or Load Game when a recording starts with that.
+    pub chosen: u32,
+    pub resets: u32,
+    /// The last chapter it got to for the first time, as a level index, or -1.
+    pub level: i32,
+    /// It starts as the game boots, with the memory card as it was when the recording began. So it plays
+    /// without what came before it.
+    pub alone: bool,
+    /// The chapters it finished, and the chapters and levels it got to.
+    pub finished: u32,
+    pub entered: u32,
+    pub levels: u128,
+}
+
+impl Attempt {
+    pub fn frames(&self) -> u32 {
+        self.end - self.start
+    }
+
+    /// The last chapter it got to for the first time.
+    pub fn reached(&self) -> &'static str {
+        chapters::name(self.level).unwrap_or("Dexter's Diner")
+    }
+
+    /// How many chapters it finished.
+    pub fn cleared(&self) -> u32 {
+        self.finished.count_ones()
+    }
+
+    /// How far it got, to compare. Runs don't take the episodes in order, so a later chapter doesn't
+    /// count for more.
+    fn progress(&self) -> (u32, u32, u32, u32) {
+        (self.cleared(), self.entered.count_ones(), self.levels.count_ones(), self.end - self.chosen)
+    }
+}
+
+/// The attempt that got furthest.
+pub fn furthest(attempts: &[Attempt]) -> Option<&Attempt> {
+    attempts.iter().max_by_key(|a| a.progress())
+}
+
+/// Splits a recording into attempts, fed its blocks in order.
+#[derive(Default)]
+pub struct Splitter {
+    attempts: Vec<Attempt>,
+    boot: u32,
+    /// Where the game last booted, and whether the card was still untouched there.
+    booted: u32,
+    untouched: bool,
+    written: bool,
+    /// Where the game booted since the last attempt was played, if it did.
+    left: Option<u32>,
+    /// The title screen loaded a save, and whether it is on its way to the Diner.
+    loaded: bool,
+    leaving: bool,
+    frames: u32,
+}
+
+impl Splitter {
+    pub fn add(&mut self, b: &Block) {
+        if let Some(events) = events(b) {
+            self.add_events(b, &events);
+        }
+    }
+
+    fn add_events(&mut self, b: &Block, events: &[(usize, Step)]) {
+        let (first, boot) = (word(b, 12), word(b, 16));
+        if first == 0 {
+            self.untouched = true;
+        }
+        if boot != self.boot {
+            self.boot = boot;
+            self.booted = first;
+            self.untouched = !self.written;
+            (self.loaded, self.leaving) = (false, false);
+            self.left.get_or_insert(first);
+        }
+        for &(at, ref step) in events {
+            let (level, target, card) = (step[0], step[1], step[22]);
+            self.written |= CARD_WRITES.iter().any(|states| states.contains(&card));
+            self.loaded |= card == CARD_LOAD;
+            // New Game asks for the Diner at once. Load Game does once the card has been read.
+            let leaving = level == TITLE && target == DINER;
+            if leaving && !std::mem::replace(&mut self.leaving, leaving) {
+                self.start(first + at as u32);
+            }
+            self.leaving = leaving;
+            self.visit(i32::from(level as i8));
+        }
+        self.frames = first + word(b, 496);
+    }
+
+    /// The title screen starts a game at `frame`.
+    fn start(&mut self, frame: u32) {
+        let left = self.left.take();
+        if std::mem::take(&mut self.loaded) {
+            if let Some(attempt) = self.attempts.last_mut() {
+                attempt.resets += u32::from(left.is_some());
+                return;
+            }
+        }
+        if let Some(attempt) = self.attempts.last_mut() {
+            attempt.end = left.unwrap_or(frame);
+        }
+        // After a reset it starts there, with the title screen. Otherwise the title is still the last
+        // attempt's.
+        let booted = left.is_some() || self.attempts.is_empty();
+        self.attempts.push(Attempt {
+            number: self.attempts.len() as u32 + 1,
+            start: if booted { self.booted } else { frame },
+            chosen: frame,
+            level: -1,
+            alone: booted && self.untouched,
+            ..Default::default()
+        });
+    }
+
+    fn visit(&mut self, level: i32) {
+        let Some(attempt) = self.attempts.last_mut() else { return };
+        let Some(chapter) = chapters::index(level) else { return };
+        if attempt.entered >> chapter & 1 == 0 {
+            attempt.entered |= 1 << chapter;
+            attempt.level = level;
+        }
+        attempt.levels |= 1 << level;
+        if chapters::is_status(level) {
+            attempt.finished |= 1 << chapter;
+        }
+    }
+
+    pub fn finish(mut self) -> Vec<Attempt> {
+        if let Some(attempt) = self.attempts.last_mut() {
+            attempt.end = self.left.unwrap_or(self.frames);
+        }
+        self.attempts
+    }
+}
+
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Info {
     pub id: String,
@@ -105,6 +258,19 @@ pub struct Info {
     pub card_mbits: u16,
     #[serde(default)]
     pub save_count: u8,
+    /// The file is a copy of one attempt: the one that starts here. Any steps before it are only there
+    /// because the game needs them to get to it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attempt: Option<AttemptCopy>,
+}
+
+/// Which attempt of which recording a file has.
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub struct AttemptCopy {
+    /// The recording's `Info::id`.
+    pub of: String,
+    pub number: u32,
+    pub start: u32,
 }
 
 pub struct Run {
@@ -119,6 +285,7 @@ pub struct Run {
     pub save_count: u8,
     pub copied: bool,
     pub id: String,
+    pub attempts: Vec<Attempt>,
 }
 
 pub fn save_badge(card_mbits: u16, save_count: u8) -> Option<String> {
@@ -147,6 +314,7 @@ impl Run {
                 finished: self.finished,
                 card_mbits: self.card_mbits,
                 save_count: self.save_count,
+                attempt: None,
             }),
             link_compat: Some(podrace_proto::LINK_COMPAT),
             started: self.started,
@@ -165,7 +333,13 @@ impl Run {
             size: fs::metadata(&self.path).map_or(0, |m| m.len()),
             progress: None,
             code_names: vec![],
+            attempts: self.attempts.clone(),
         }
+    }
+
+    /// The attempt to show: the one that got furthest, if there are several.
+    pub fn attempt(&self) -> Option<&Attempt> {
+        furthest(&self.attempts).filter(|_| self.attempts.len() > 1)
     }
 
     fn filename(&self) -> String {
@@ -252,7 +426,9 @@ fn scan(path: &Path, mut visit: impl FnMut(ScanItem<'_>) -> io::Result<()>) -> i
         save_count,
         copied: false,
         id: String::new(),
+        attempts: Vec::new(),
     };
+    let mut splitter = Splitter::default();
     for seq in 0..sectors - 1 - save_sectors {
         match reader.read_exact(&mut b) {
             Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => break,
@@ -283,6 +459,7 @@ fn scan(path: &Path, mut visit: impl FnMut(ScanItem<'_>) -> io::Result<()>) -> i
                 run.level = level;
             }
         }
+        splitter.add_events(&b, &events);
         run.frames += length;
         hash.update(b);
         visit(ScanItem::Block(&b, &events))?;
@@ -295,6 +472,7 @@ fn scan(path: &Path, mut visit: impl FnMut(ScanItem<'_>) -> io::Result<()>) -> i
         return Err(io::Error::other("No intact console frames"));
     }
     run.id = format!("{:x}", hash.finalize());
+    run.attempts = splitter.finish();
     Ok(run)
 }
 
@@ -302,12 +480,21 @@ pub fn read(path: &Path) -> io::Result<Run> {
     scan(path, |_| Ok(()))
 }
 
+fn start_file(file: &mut File, meta: &Meta) -> io::Result<()> {
+    file.write_all(b"PODR\x02\0\0\0")?;
+    replays::write_chunk(file, 1, &serde_json::to_vec(meta)?)
+}
+
 fn write_console_save(file: &mut File, save: &ConsoleSave) -> io::Result<()> {
+    replays::write_chunk(file, TAG_CONSOLE_SAVE, &save_chunk(save))
+}
+
+fn save_chunk(save: &ConsoleSave) -> Vec<u8> {
     let mut payload = Vec::with_capacity(4 + save.gci.len());
     payload.extend_from_slice(&save.card_mbits.to_le_bytes());
     payload.extend_from_slice(&0u16.to_le_bytes());
     payload.extend_from_slice(&save.gci);
-    replays::write_chunk(file, TAG_CONSOLE_SAVE, &payload)
+    payload
 }
 
 // Match PodraceReplay::Writer's per-block XOR and lane transpose. Preserve the
@@ -331,43 +518,184 @@ fn frames(file: &mut File, b: &Block, events: &[(usize, Step)]) -> io::Result<()
     replays::write_chunk(file, TAG_CONSOLE, b)
 }
 
+/// The markers for each level the run gets to, and the end of the file.
+#[derive(Default)]
+struct Timeline {
+    markers: Vec<u8>,
+    last_level: Option<i32>,
+    frames: u32,
+}
+
+impl Timeline {
+    fn add(&mut self, b: &Block, events: &[(usize, Step)]) {
+        let first = word(b, 12);
+        self.frames = first + word(b, 496);
+        for &(at, ref step) in events {
+            let level = i32::from(step[0] as i8);
+            // Skip startup noise until the first named level. Keep later transitions,
+            // including a return to startup on reset, across PAD1 block boundaries.
+            if self.last_level == Some(level)
+                || (self.last_level.is_none() && chapters::level_label(level).is_none())
+            {
+                continue;
+            }
+            self.last_level = Some(level);
+            self.markers.extend_from_slice(&(first + at as u32).to_le_bytes());
+            self.markers.extend_from_slice(&[1, 0, 0, 0]); // Level, flags, reserved
+            self.markers.extend_from_slice(&level.to_le_bytes());
+        }
+    }
+
+    fn finish(self, file: &mut File) -> io::Result<()> {
+        if !self.markers.is_empty() {
+            replays::write_chunk(file, replays::TAG_MARKERS, &self.markers)?;
+        }
+        let mut end = self.frames.to_le_bytes().to_vec();
+        end.extend_from_slice(b"ENDR");
+        replays::write_chunk(file, 4, &end)
+    }
+}
+
+const CHANGED: &str = "The console replay changed. Refresh and try again.";
+
 pub fn convert(run: &Run, file: &mut File) -> io::Result<()> {
-    file.write_all(b"PODR\x02\0\0\0")?;
-    replays::write_chunk(file, 1, &serde_json::to_vec(&run.meta())?)?;
-    let mut markers = Vec::new();
-    let mut last_level = None;
+    start_file(file, &run.meta())?;
+    let mut timeline = Timeline::default();
     let current = scan(&run.path, |item| match item {
         ScanItem::Save(save) => write_console_save(file, save),
         ScanItem::Block(b, events) => {
-            let first = word(b, 12);
-            for &(at, ref step) in events {
-                let level = i32::from(step[0] as i8);
-                // Skip startup noise until the first named level. Keep later transitions,
-                // including a return to startup on reset, across PAD1 block boundaries.
-                if last_level == Some(level)
-                    || (last_level.is_none() && chapters::level_label(level).is_none())
-                {
-                    continue;
-                }
-                last_level = Some(level);
-                markers.extend_from_slice(&(first + at as u32).to_le_bytes());
-                markers.extend_from_slice(&[1, 0, 0, 0]); // Level, flags, reserved
-                markers.extend_from_slice(&level.to_le_bytes());
-            }
+            timeline.add(b, events);
             frames(file, b, events)
         }
     })?;
     if current.id != run.id {
-        return Err(io::Error::other(
-            "The console replay changed. Refresh and try again.",
-        ));
+        return Err(io::Error::other(CHANGED));
     }
-    if !markers.is_empty() {
-        replays::write_chunk(file, replays::TAG_MARKERS, &markers)?;
+    timeline.finish(file)
+}
+
+/// The starting save and blocks of a console recording, from the SD card or converted.
+fn contents(path: &Path) -> io::Result<(Option<Vec<u8>>, Vec<Block>)> {
+    let (mut save, mut blocks) = (None, Vec::new());
+    if journal(path) {
+        scan(path, |item| {
+            match item {
+                ScanItem::Save(s) => save = Some(save_chunk(s)),
+                ScanItem::Block(b, _) => blocks.push(*b),
+            }
+            Ok(())
+        })?;
+        return Ok((save, blocks));
     }
-    let mut end = run.frames.to_le_bytes().to_vec();
-    end.extend_from_slice(b"ENDR");
-    replays::write_chunk(file, 4, &end)
+    let mut reader = BufReader::new(File::open(path)?);
+    let size = reader.get_ref().metadata()?.len();
+    let mut at = reader.seek(SeekFrom::Start(8))?;
+    let mut head = [0; 5];
+    while at + 5 <= size {
+        reader.read_exact(&mut head)?;
+        let len = u32::from_le_bytes(head[1..].try_into().unwrap());
+        at += 5 + u64::from(len);
+        if at > size {
+            break;
+        }
+        match head[0] {
+            TAG_CONSOLE if len as usize == SECTOR => {
+                let mut b = [0; SECTOR];
+                reader.read_exact(&mut b)?;
+                blocks.push(b);
+            }
+            TAG_CONSOLE_SAVE if save.is_none() => {
+                let mut payload = vec![0; len as usize];
+                reader.read_exact(&mut payload)?;
+                save = Some(payload);
+            }
+            _ => reader.seek_relative(len.into())?,
+        }
+    }
+    Ok((save, blocks))
+}
+
+/// Writes a replay of one attempt. If it needs what came before it to play, that is in there too, and
+/// the attempt's start is noted.
+pub fn cut(replay: &Replay, attempt: &Attempt, file: &mut File) -> io::Result<()> {
+    let mut meta = replay.meta.clone();
+    let info = meta.console.as_mut().ok_or_else(|| io::Error::other("Not a console replay"))?;
+    let skipped = if attempt.alone { attempt.start } else { 0 };
+    // The console's clock doesn't run in the file. Steps are close enough to sort by.
+    meta.started += u64::from(skipped / replays::FPS);
+    info.attempt = Some(AttemptCopy {
+        of: info.id.clone(),
+        number: attempt.number,
+        start: attempt.start - skipped,
+    });
+    info.id = format!("{:x}", Sha256::digest(format!("{} {}", info.id, attempt.start)));
+    info.resets = attempt.resets;
+    info.level = attempt.level;
+    info.finished |= attempt.end < replay.frames;
+    start_file(file, &meta)?;
+
+    let (save, blocks) = contents(&replay.path)?;
+    if let Some(save) = &save {
+        replays::write_chunk(file, TAG_CONSOLE_SAVE, save)?;
+    }
+    let mut timeline = Timeline::default();
+    // A block never goes on over a reset, so only an attempt that ends without one loses its last few
+    // steps, on the title screen.
+    let mut kept = blocks
+        .into_iter()
+        .filter(|b| word(b, 12) >= skipped && word(b, 12) + word(b, 496) <= attempt.end)
+        .peekable();
+    let Some((seq, boot)) = kept.peek().map(|b| (word(b, 8), word(b, 16))) else {
+        return Err(io::Error::other(CHANGED));
+    };
+    for mut b in kept {
+        for (at, base) in [(8, seq), (12, skipped), (16, boot)] {
+            let value = word(&b, at).checked_sub(base).ok_or_else(|| io::Error::other(CHANGED))?;
+            b[at..at + 4].copy_from_slice(&value.to_be_bytes());
+        }
+        let crc = crc32fast::hash(&b[..508]);
+        b[508..].copy_from_slice(&crc.to_be_bytes());
+        let events = events(&b).ok_or_else(|| io::Error::other(CHANGED))?;
+        timeline.add(&b, &events);
+        frames(file, &b, &events)?;
+    }
+    timeline.finish(file)
+}
+
+/// What to call a file with one attempt.
+pub fn attempt_filename(replay: &Replay, attempt: &Attempt) -> String {
+    let (y, m, d, h, i, s) = replays::civil(replay.meta.started);
+    let (run, id) = replay.meta.console.as_ref().map_or((0, ""), |c| (c.number, &c.id[..c.id.len().min(8)]));
+    format!(
+        "Console {y:04}-{m:02}-{d:02} {h:02}-{i:02}-{s:02} Run {run} Attempt {} {id}.podrace",
+        attempt.number
+    )
+}
+
+/// Adds one attempt to the replays in `root`.
+pub fn import_attempt(replay: &Replay, attempt: &Attempt, root: &Path) -> io::Result<PathBuf> {
+    fs::create_dir_all(root)?;
+    let dest = root.join(attempt_filename(replay, attempt));
+    save_attempt(replay, attempt, &dest, false)?;
+    Ok(dest)
+}
+
+/// Writes one attempt to a file, whole or not at all.
+pub fn save_attempt(replay: &Replay, attempt: &Attempt, dest: &Path, replace: bool) -> io::Result<()> {
+    let same = |a: &Path, b: &Path| matches!((fs::canonicalize(a), fs::canonicalize(b)), (Ok(a), Ok(b)) if a == b);
+    if journal(dest) || same(dest, &replay.path) {
+        return Err(io::Error::other("That file is a whole recording. Choose another name."));
+    }
+    let dir = dest.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    let mut temp = tempfile::NamedTempFile::new_in(dir)?;
+    cut(replay, attempt, temp.as_file_mut())?;
+    temp.as_file_mut().sync_all()?;
+    if replace {
+        temp.persist(dest).map_err(|e| e.error)?;
+    } else {
+        temp.persist_noclobber(dest).map_err(|e| e.error)?;
+    }
+    Ok(())
 }
 
 pub fn import(run: &Run, root: &Path) -> io::Result<PathBuf> {
@@ -551,6 +879,159 @@ mod tests {
         }
     }
 
+    /// What a session does, a block of 100 steps each: the boot, then the level, the one asked for, and
+    /// the memory card's state from step 10 on.
+    type Scene = (u32, i8, i8, u8);
+    const IDLE: u8 = 11;
+    const NEW_GAME: [(i8, i8, u8); 3] = [(-1, -1, 1), (124, -1, IDLE), (124, 123, IDLE)];
+    const LOAD_GAME: [(i8, i8, u8); 4] =
+        [(-1, -1, 1), (124, -1, IDLE), (124, -1, CARD_LOAD), (124, 123, IDLE)];
+
+    fn session(boots: &[&[&[(i8, i8, u8)]]]) -> Vec<Scene> {
+        let scenes = |(boot, parts): (usize, &&[&[(i8, i8, u8)]])| {
+            let boot = boot as u32;
+            parts.concat().into_iter().map(move |(level, target, card)| (boot, level, target, card))
+        };
+        boots.iter().enumerate().flat_map(scenes).collect()
+    }
+
+    fn write_session(path: &Path, scenes: &[Scene]) {
+        fixture(path);
+        let bytes = fs::read(path).unwrap();
+        let mut file = File::create(path).unwrap();
+        file.write_all(&bytes[..SECTOR]).unwrap();
+        let mut before = (-1, -1, 1);
+        for (seq, &(boot, level, target, card)) in (0u32..).zip(scenes) {
+            let mut b: Block = bytes[SECTOR..2 * SECTOR].try_into().unwrap();
+            let last = seq as usize + 1 == scenes.len();
+            for (at, value) in [(8, seq), (12, seq * 100), (16, boot), (496, 100)] {
+                b[at..at + 4].copy_from_slice(&value.to_be_bytes());
+            }
+            b[44] = 2;
+            b[47] = 2 | u8::from(last);
+            b[48..496].fill(0);
+            b[49..53].fill(0xff);
+            for (at, (level, target, card)) in [(57, before), (93, (level, target, card))] {
+                (b[at], b[at + 1]) = (level as u8, target as u8);
+                b[if at == 57 { at + 22 } else { at + 2 }] = card;
+            }
+            b[88] = 10;
+            b[89..93].copy_from_slice(&0x0040_0003u32.to_be_bytes());
+            before = (level, target, card);
+            let crc = crc32fast::hash(&b[..508]);
+            b[508..].copy_from_slice(&crc.to_be_bytes());
+            file.write_all(&b).unwrap();
+        }
+    }
+
+    fn attempts_of(scenes: &[Scene]) -> Vec<Attempt> {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("run.podrace");
+        write_session(&path, scenes);
+        let run = read(&path).unwrap();
+        assert_eq!(run.frames as usize, scenes.len() * 100);
+        run.attempts
+    }
+
+    const EARLY: &[(i8, i8, u8)] = &[(123, -1, IDLE), (0, -1, IDLE), (2, -1, IDLE)];
+    /// Negotiations, then Darth Vader, and a save.
+    const VADER: &[(i8, i8, u8)] = &[
+        (0, -1, IDLE),
+        (6, -1, IDLE),
+        (111, -1, IDLE),
+        (115, -1, IDLE),
+        (115, -1, 13),
+        (115, -1, IDLE),
+    ];
+
+    #[test]
+    fn a_save_and_reset_stays_in_its_attempt_and_a_new_game_starts_one() {
+        let kamino: &[(i8, i8, u8)] = &[(123, -1, IDLE), (52, -1, IDLE)];
+        let dooku_only: &[(i8, i8, u8)] = &[(79, -1, IDLE)];
+        let scenes = session(&[
+            &[&NEW_GAME, EARLY],
+            &[&NEW_GAME, VADER],
+            &[&LOAD_GAME, kamino],
+            &[&NEW_GAME, dooku_only],
+        ]);
+        let attempts = attempts_of(&scenes);
+        let parts: Vec<_> = attempts.iter().map(|a| (a.start, a.end, a.resets, a.cleared())).collect();
+        assert_eq!(parts, [(0, 600, 0, 0), (600, 2100, 1, 2), (2100, 2500, 0, 0)]);
+        assert_eq!(attempts[1].chosen, 810);
+        assert_eq!(attempts[1].reached(), "Discovery on Kamino");
+        // The save was after the second one started.
+        assert_eq!(attempts.iter().map(|a| a.alone).collect::<Vec<_>>(), [true, true, false]);
+        assert_eq!(furthest(&attempts).unwrap().number, 2);
+    }
+
+    #[test]
+    fn attempts_start_and_end_at_the_right_resets() {
+        // Resets on the title screen belong to no attempt, and neither does the last one.
+        let title = &NEW_GAME[..2];
+        let attempts =
+            attempts_of(&session(&[&[title], &[&NEW_GAME, EARLY], &[title], &[&NEW_GAME, EARLY], &[title]]));
+        let parts: Vec<_> = attempts.iter().map(|a| (a.start, a.end)).collect();
+        assert_eq!(parts, [(200, 800), (1000, 1600)]);
+        // A recording can start by loading a save. Going back to the title without a reset is no boot.
+        let attempts = attempts_of(&session(&[&[&LOAD_GAME, EARLY, &NEW_GAME[1..], EARLY]]));
+        let parts: Vec<_> = attempts.iter().map(|a| (a.start, a.end, a.alone)).collect();
+        assert_eq!(parts, [(0, 810, true), (810, 1200, false)]);
+        // Nor does a recording need a game in it.
+        assert!(attempts_of(&session(&[&[title]])).is_empty());
+    }
+
+    #[test]
+    fn cuts_attempts_out_and_leaves_the_recording_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("session.podrace");
+        write_session(&path, &session(&[&[&NEW_GAME, EARLY], &[&NEW_GAME, VADER], &[&NEW_GAME, EARLY]]));
+        let original = fs::read(&path).unwrap();
+        let run = read(&path).unwrap();
+        let root = dir.path().join("Replays");
+        let whole = replays::load(&import(&run, &root).unwrap()).unwrap();
+        assert_eq!(whole.attempts, run.attempts);
+        assert_eq!(whole.attempt().unwrap().number, 2);
+
+        // From the card or from the copy of all of it, an attempt is the same but for when it was made.
+        for replay in [&run.replay(), &whole] {
+            let second = dir.path().join("second.podrace");
+            save_attempt(replay, &run.attempts[1], &second, true).unwrap();
+            let copy = replays::load(&second).unwrap();
+            assert_eq!((copy.frames, copy.attempts.len(), copy.attempts[0].number), (900, 1, 2));
+            assert!(copy.is_copy() && copy.attempt().is_none() && copy.attempts[0].alone);
+            let info = copy.meta.console.as_ref().unwrap();
+            assert_eq!((info.resets, info.level, info.finished), (0, 111, true));
+            assert_eq!(copy.meta.started, run.started + 10);
+            let (_, blocks) = contents(&second).unwrap();
+            let place = |b: &Block| (word(b, 8), word(b, 12), word(b, 16));
+            assert_eq!((place(&blocks[0]), place(&blocks[8])), ((0, 0, 0), (8, 800, 0)));
+            assert!(blocks.iter().all(|b| crc32fast::hash(&b[..508]) == word(b, 508)));
+
+            // The third one follows a save, so what came before it stays, and isn't shown.
+            let third = dir.path().join("third.podrace");
+            save_attempt(replay, &run.attempts[2], &third, true).unwrap();
+            let copy = replays::load(&third).unwrap();
+            assert_eq!((copy.frames, copy.attempts.len()), (2100, 1));
+            let shown = copy.attempt().unwrap();
+            assert_eq!((shown.number, shown.start, shown.end), (3, 1500, 2100));
+            let files = replays::PlaybackFiles::open(&third, Some(shown)).unwrap();
+            assert_eq!((files.skipped, files.part), (0, Some((1500, 2099))));
+        }
+        let files = replays::PlaybackFiles::open(&path, Some(&run.attempts[1])).unwrap();
+        assert_eq!((files.skipped, files.part), (600, None));
+        assert_eq!(replays::load(&files.pads).unwrap().frames, 900);
+
+        let copied = import_attempt(&whole, &run.attempts[1], &root).unwrap();
+        assert!(replays::load(&copied).unwrap().is_copy());
+        let again = import_attempt(&whole, &run.attempts[1], &root).unwrap_err();
+        assert_eq!(again.kind(), io::ErrorKind::AlreadyExists);
+        // A whole recording is never written over.
+        assert!(save_attempt(&run.replay(), &run.attempts[1], &path, true).is_err());
+        assert!(save_attempt(&whole, &run.attempts[1], &whole.path, true).is_err());
+        assert_eq!(fs::read(&path).unwrap(), original);
+        assert_eq!(replays::load(&whole.path).unwrap().frames, 2100);
+    }
+
     #[test]
     fn recovers_torn_sector_and_copies_once() {
         let card = tempfile::tempdir().unwrap();
@@ -576,7 +1057,7 @@ mod tests {
         assert_eq!(imported.warning(), None);
         imported.meta.link_compat = Some(replays::FIRST_PLAYABLE_COMPAT - 1);
         assert!(imported.warning().is_some());
-        let playback = replays::PlaybackFiles::open(&path).unwrap();
+        let playback = replays::PlaybackFiles::open(&path, None).unwrap();
         assert_eq!(fs::read(playback.pads).unwrap(), fs::read(&dest).unwrap());
         for n in [1024, 1025, 1280, 1535] {
             fs::write(&path, &original[..n]).unwrap();
@@ -837,5 +1318,13 @@ mod tests {
         convert(&run, &mut File::create_new(&dest).unwrap()).unwrap();
         assert_eq!(replays::load(&dest).unwrap().frames, run.frames);
         println!("{} {} frames, {} resets", dest.display(), run.frames, run.resets);
+        let replay = replays::load(&dest).unwrap();
+        assert_eq!(replay.attempts, run.attempts);
+        for attempt in &run.attempts {
+            let dest = path.with_extension(format!("attempt{}.podrace", attempt.number));
+            save_attempt(&replay, attempt, &dest, false).unwrap();
+            let copy = replays::load(&dest).unwrap();
+            println!("{} {} frames, shows {:?}, from {attempt:?}", dest.display(), copy.frames, copy.attempt());
+        }
     }
 }

@@ -5,6 +5,27 @@
     uint8_t frames;
     // Bit 15 of from selects stick coordinates instead of buttons.
   } __attribute__((packed)) keys[] = {
+#ifdef ATTEMPTS
+      // Three attempts: a reset in the Diner, one in Negotiations, then a last short one.
+      {1100, 0x0100, 4},
+      {2110 | 0x8000, 0x285a, 110},
+      // Reset at RESET. New Game is selected again on the blank card.
+      {3820, 0x0100, 4},
+      {4830 | 0x8000, 0x285a, 110},
+      {5010 | 0x8000, 0x5a00, 60},
+      {5070 | 0x8000, 0x5a, 90},
+      {5220, 0x0100, 4},
+      {5520, 0x1000, 4},
+      {8320 | 0x8000, 0x5a00, 30},
+      {8350 | 0x8000, 0xa6, 40},
+      {8400, 0x0100, 4},
+      {8440, 0x0400, 4},
+      {8480 | 0x8000, 0xa600, 40},
+      // Reset at RESET_AGAIN.
+      {9820, 0x0100, 4},
+      {10830 | 0x8000, 0x285a, 110},
+      {11300, 0x0074, 100},
+#else
       // Blank slot A: New Game is selected.
       {1100, 0x0100, 4},
       // Diner: collect 110 studs, Episode I door, Chapter 1 door, Story.
@@ -62,6 +83,7 @@
       // Walk into Episode I again, then hold L+R+Z+Down to finish the recording.
       {11110 | 0x8000, 0x285a, 110},
       {11300, 0x0074, 100},
+#endif
   };
   for (u32 i = 0; i < sizeof(keys) / sizeof(keys[0]); i++)
   {

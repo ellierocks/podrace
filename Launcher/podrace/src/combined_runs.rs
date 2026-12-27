@@ -904,7 +904,9 @@ pub fn detect_chains_from_gc(
     replays: &[replays::Replay],
     existing: &[CombinedRun],
 ) -> Vec<SuggestedChain> {
-    let candidates: Vec<ChainCandidate> = replays.iter().map(ChainCandidate::from_gc).collect();
+    let candidates: Vec<ChainCandidate> =
+        // A copy of one attempt overlaps the recording it's from.
+        replays.iter().filter(|r| !r.is_copy()).map(ChainCandidate::from_gc).collect();
     detect_chains_from_candidates(Platform::Gc, candidates, existing)
 }
 

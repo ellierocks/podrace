@@ -40,6 +40,9 @@ Podrace releases include `podrace.dol`. Save it to the SD card from
    Watch from boot and see whether the replay reproduces what you played.
    Keep the original. Partial means the last intact block has no finish flag.
 
+A recording can have many attempts. The launcher shows the furthest, and
+**All attempts** has the others. See [Attempts](#attempts).
+
 **Do not use for leaderboard runs yet.** The test device emulates SD traffic
 in shared memory. It cannot establish adapter compatibility, physical card
 latency, uninterrupted writes across a real reset or unchanged disc loads.
@@ -85,6 +88,28 @@ marked, and playback can continue. When every sample matches, the
 replay ends with "Console replay matched all samples". The samples do not cover
 every frame, memory card operation or clock.
 
+## Attempts
+
+`Splitter` in [console_replays.rs](../Launcher/podrace/src/console_replays.rs)
+finds the attempts from the levels, boot count and memory card states already in
+the journal, so this works for recordings made before it. On the title screen
+(level 124) both New Game and Load Game ask for the Diner (123), and Load Game
+first passes card state 12. Only New Game starts an attempt. It begins at the
+reset before it and ends at the last reset before the next New Game, so time
+spent on the title screen in between belongs to neither.
+
+The furthest attempt is the one that finished the most chapters, then entered the
+most chapters, then levels, then took longest. The order of the chapters doesn't
+count, since runs don't play them in order.
+
+After a reset the game boots from the disc, and only the memory card is left from
+before. So if nothing was written to the card before that reset, the attempt is
+cut out as a recording of its own: its PAD1 sectors are renumbered and their CRCs
+recomputed. It plays from boot and is checked in full. If something was written,
+the copy keeps everything up to the attempt's end, and
+the emulator plays the earlier part unseen (`ORCA_LINK_REPLAY_START`). The result
+then says it isn't verified. The original is never changed.
+
 ## Reproduce on Linux
 
 Build with Podman or Docker and the pinned devkitPPC image. The normal build has
@@ -94,9 +119,11 @@ neither scripted inputs nor a simulated SD device.
 out=$(mktemp -d)
 Tools/podrace/dol/build.sh "$out"
 Tools/podrace/dol/build.sh "$out" --test-image
+Tools/podrace/dol/build.sh "$out" --test-attempts
 Tools/podrace/dol/build.sh "$out" --control
 export EMU="$PWD/build/Binaries/dolphin-emu-nogui"
 python3 Tools/podrace/dol/test-image.py "$ISO" "$out/podrace-test.dol"
+python3 Tools/podrace/dol/test-image.py "$ISO" "$out/podrace-attempts.dol"
 python3 Tools/podrace/dol/test-image.py "$ISO" "$out/podrace-control.dol"
 ```
 
@@ -112,6 +139,9 @@ input hook but without journal writes. It is not an untouched disc baseline.
 The USA disc test makes a FILE_V6 save on the private card, soft-resets once as
 the save ends and in the middle of a block, loads the save and closes a single
 10,940-step file.
+The attempts test starts three New Games with a reset between them. The second and
+third, each cut out and played from boot, matched all their samples. This hasn't
+been checked with a recording from a real Wii.
 Changing one RNG sample and recalculating the sector CRC produced a reported
 difference at step 435. Of the first 26 loader edges, all matched one control
 run. Another control ended one load at step 2,772 instead of 2,771.

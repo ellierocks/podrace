@@ -1761,7 +1761,7 @@ pub(crate) mod tests {
         let renamed_pc = root.path().join("sneaky.podrace");
         fs::copy(&pc_path, &renamed_pc).unwrap();
         assert!(replays::load(&renamed_pc).is_none());
-        let err = replays::PlaybackFiles::open(&renamed_pc).err().unwrap();
+        let err = replays::PlaybackFiles::open(&renamed_pc, None).err().unwrap();
         assert!(
             err.to_string().contains("PC replay"),
             "expected clear wrong-kind error, got: {err}"

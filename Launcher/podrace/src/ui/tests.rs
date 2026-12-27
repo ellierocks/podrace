@@ -62,6 +62,7 @@ fn resets_fold_between_runs() {
             furthest,
         }),
         code_names: Vec::new(),
+        attempts: Vec::new(),
     };
     let list = vec![
         replay("Alex", Some(2)),
@@ -99,6 +100,7 @@ fn replay_card_renders_full_run_metadata_without_overflow() {
         size: 214 * 1024,
         progress: Some(replays::Progress { new_game: true, furthest: 40 }),
         code_names: Vec::new(),
+        attempts: Vec::new(),
     };
     let texts = rendered_text(600.0, 480.0, |ui| {
         replay_card(ui, &RunCard::gc(&replay), 0, None, true, None, None);
@@ -571,6 +573,7 @@ fn render_ui_previews() {
                 furthest: 40,
             }),
             code_names: Vec::new(),
+            attempts: Vec::new(),
         },
         replays::Replay {
             path: std::path::PathBuf::from("/tmp/2026-12-07_011900.podrace"),
@@ -589,6 +592,7 @@ fn render_ui_previews() {
                 furthest: 2,
             }),
             code_names: Vec::new(),
+            attempts: Vec::new(),
         },
         replays::Replay {
             path: std::path::PathBuf::from("/tmp/2026-12-07_011730.podrace"),
@@ -607,6 +611,7 @@ fn render_ui_previews() {
                 furthest: 2,
             }),
             code_names: Vec::new(),
+            attempts: Vec::new(),
         },
         replays::Replay {
             path: std::path::PathBuf::from("/tmp/2026-12-07_004500.podrace"),
@@ -621,6 +626,7 @@ fn render_ui_previews() {
             size: 482 * 1024,
             progress: None,
             code_names: Vec::new(),
+            attempts: Vec::new(),
         },
     ];
     let temp = tempfile::tempdir().unwrap();
