@@ -18,6 +18,13 @@
 #include <utility>
 #include <vector>
 
+#ifdef _WIN32
+#include <Windows.h>
+#else
+#include <cerrno>
+#include <unistd.h>
+#endif
+
 #include <fmt/format.h>
 #include <imgui.h>
 #include <picojson.h>
@@ -569,6 +576,25 @@ void PollCache(Player& player)
   s_ui_dirty.store(true, std::memory_order_relaxed);
 }
 
+// Not through the C library: a read waiting there holds a lock that exiting needs too, so a process
+// that was done would stay until its viewer closed.
+void WaitForStdinToClose()
+{
+  char buffer[64];
+#ifdef _WIN32
+  DWORD got = 0;
+  while (ReadFile(GetStdHandle(STD_INPUT_HANDLE), buffer, sizeof(buffer), &got, nullptr) && got > 0)
+  {
+  }
+#else
+  ssize_t got;
+  do
+  {
+    got = read(STDIN_FILENO, buffer, sizeof(buffer));
+  } while (got > 0 || (got < 0 && errno == EINTR));
+#endif
+}
+
 void Start(Core::System& system, Player& player)
 {
   const Settings& s = *TheSettings();
@@ -631,9 +657,7 @@ void Start(Core::System& system, Player& player)
   {
     // The launcher holds the other end, so this also closes when the launcher does.
     std::thread([] {
-      while (std::fgetc(stdin) != EOF)
-      {
-      }
+      WaitForStdinToClose();
       Core::QueueHostJob([](Core::System& host_system) { Core::Stop(host_system); });
     }).detach();
   }
