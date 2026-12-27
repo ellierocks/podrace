@@ -342,6 +342,10 @@ enum PlaybackResult {
     Closed,
 }
 
+fn verified_replay(title: &str) -> String {
+    format!("Verified: {title} played from start to end just as it was recorded.")
+}
+
 fn pc_failure(code: Option<i32>, log: &std::path::Path) -> String {
     let why = match code {
         Some(pc::CRASH_CODE) => "The PC game crashed.".into(),
@@ -459,6 +463,18 @@ struct Playback {
     title: String,
     status: String,
     detail: String,
+    /// It played from start to end just as it was recorded.
+    verified: bool,
+    /// Where and how it stopped matching the recording.
+    mismatch: Option<String>,
+}
+
+/// The emulator's reasons for closing a replay that mean nothing went wrong. A viewing with jumps
+/// adds why it proves nothing.
+fn ended_well(reason: &str) -> bool {
+    matches!(reason, "closed" | "stopped")
+        || reason.starts_with("end of the replay")
+        || reason.starts_with("end of the clip")
 }
 
 /// A saved PC replay playing in the PC game.
@@ -1865,33 +1881,39 @@ impl App {
             }
             Event::GameStatus(game::Kind::Replay, status, detail) => {
                 if let Some(playback) = &mut self.playback {
+                    playback.verified |=
+                        matches!(status.as_str(), "finished" | "ended") && detail == "end of the replay";
+                    if status == "failed" {
+                        playback.mismatch = Some(detail.clone());
+                    }
                     playback.status = status;
                     playback.detail = detail;
                 }
             }
             Event::GameExited(game::Kind::Replay, code) => {
                 if let Some(playback) = self.playback.take() {
+                    // Watched to the end before it was closed, whatever was looked at after that.
+                    let finished = playback.verified && playback.status != "ended";
                     if playback.stopping {
                         self.combined_playback = None;
+                        if finished {
+                            self.notice = Some(verified_replay(&playback.title));
+                        }
                         return;
                     }
                     let reason = if playback.status == "ended" {
                         playback.detail
+                    } else if let (Some(mismatch), Some(0)) = (playback.mismatch, code) {
+                        mismatch
                     } else {
                         match code {
+                            Some(0) if finished => "end of the replay".to_string(),
                             Some(0) => "closed".to_string(),
                             Some(code) => format!("the emulator stopped (code {code})"),
                             None => "the emulator crashed".to_string(),
                         }
                     };
-                    if reason.starts_with("Console samples matched") {
-                        self.notice = Some(reason);
-                        return;
-                    }
-                    let damaged = !matches!(
-                        reason.as_str(),
-                        "closed" | "stopped" | "end of the replay" | "end of the clip"
-                    );
+                    let damaged = !ended_well(&reason);
                     if self.advance_combined_gc_playback(&reason, damaged, &playback.game.log) {
                         return;
                     }
@@ -1900,6 +1922,8 @@ impl App {
                             "The replay stopped: {reason}. Log: {}",
                             playback.game.log.display()
                         ));
+                    } else if playback.verified {
+                        self.notice = Some(verified_replay(&playback.title));
                     }
                 }
             }
@@ -2760,10 +2784,16 @@ impl App {
             return;
         };
         self.combined_playback = None;
-        self.play_gc_file(&path, title, from_frame);
+        self.play_gc_file(&path, title, from_frame, true);
     }
 
-    fn play_gc_file(&mut self, path: &std::path::Path, title: String, from_frame: u32) -> bool {
+    fn play_gc_file(
+        &mut self,
+        path: &std::path::Path,
+        title: String,
+        from_frame: u32,
+        hold: bool,
+    ) -> bool {
         self.error = None;
         self.notice = None;
         if self.run.is_some() || self.lobby.is_some() {
@@ -2810,6 +2840,7 @@ impl App {
             quick_loads: replay.meta.quick_loads(),
             old_disc_timing: replay.meta.old_disc_timing(),
             from_frame: from_frame.min(replay.frames.saturating_sub(1)),
+            hold,
         };
         self.start_playback(plan, title);
         self.playback.is_some()
@@ -2838,6 +2869,8 @@ impl App {
                     title,
                     status: "starting".into(),
                     detail: String::new(),
+                    verified: false,
+                    mismatch: None,
                 })
             }
             Err(e) => self.error = Some(e),
@@ -3007,7 +3040,10 @@ impl App {
             combined_runs::overall_continuity(&manifest.segments) == combined_runs::Continuity::Mismatch;
         let seg_title = format!("{} (Segment {}/{})", manifest.title, start_seg + 1, total_segs);
         let started = match manifest.platform {
-            combined_runs::Platform::Gc => self.play_gc_file(&seg_path, seg_title, from_frame),
+            combined_runs::Platform::Gc => {
+                let hold = single_segment || start_seg + 1 == total_segs;
+                self.play_gc_file(&seg_path, seg_title, from_frame, hold)
+            }
             combined_runs::Platform::Pc => {
                 self.play_pc_file(&seg_path, seg_title, trusted, from_frame, pc_timeline.clone().map(|t| (t, start_seg)))
             }
@@ -3141,15 +3177,17 @@ impl App {
             ));
             return true;
         }
-        if !matches!(reason, "end of the replay" | "end of the clip") {
+        if !reason.starts_with("end of the") {
             return true;
         }
+        cp.all_verified &= reason == "end of the replay";
         let next = cp.current + 1;
         if next < cp.segment_paths.len() {
             let next_path = cp.segment_paths[next].clone();
             let seg_title = format!("{} (Segment {}/{})", cp.title, next + 1, cp.segment_paths.len());
             cp.current = next;
-            if self.play_gc_file(&next_path, seg_title, 0) {
+            let hold = next + 1 == cp.segment_paths.len();
+            if self.play_gc_file(&next_path, seg_title, 0, hold) {
                 self.combined_playback = Some(cp);
             }
             return true;
@@ -3158,6 +3196,11 @@ impl App {
         if cp.continuity_mismatch {
             self.error = Some(format!(
                 "Watched {} ({n} segments). Continuity check flagged a mismatch between segments.",
+                cp.title
+            ));
+        } else if cp.all_verified {
+            self.notice = Some(format!(
+                "Verified: each of the {n} parts of {} played from start to end just as it was recorded.",
                 cp.title
             ));
         } else {
@@ -4031,7 +4074,7 @@ mod tests {
             let mut file = std::fs::OpenOptions::new().append(true).open(&path).unwrap();
             std::io::Write::write_all(&mut file, &[3, 8, 0, 0, 0, 0, 0, 0, 0, 60, 0, 1, 0]).unwrap();
             assert_eq!(super::replays::load(&path).unwrap().meta.mods, meta.mods);
-            app.play_gc_file(&path, "a run".into(), 0);
+            app.play_gc_file(&path, "a run".into(), 0, true);
             app.error.take().unwrap()
         };
         let gone = used(&app, Some("ffff"));

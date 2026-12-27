@@ -19,8 +19,18 @@ class ConsoleReplay
 {
 public:
   bool Append(std::span<const u8> sector, size_t frames);
-  void OnBoundary(Core::System& system, u32 frame);
-  std::string Result(bool seeked) const;
+  enum class Sampled
+  {
+    Nothing,
+    Match,
+    FirstDifference,
+  };
+  // Compares the game with the console's sample for this frame, if it has one.
+  Sampled Check(Core::System& system, u32 frame, std::string* why);
+  // Gives the game the console's timing for this frame.
+  void Apply(Core::System& system, u32 frame);
+  bool Differs() const { return !m_difference.empty(); }
+  const std::string& Difference() const { return m_difference; }
   bool Empty() const { return m_samples.empty(); }
   u32 Length() const { return m_length; }
 
@@ -37,7 +47,7 @@ private:
   };
   std::vector<Event> m_events;
   std::vector<Sample> m_samples;
-  u32 m_run = 0, m_length = 0, m_matched = 0;
+  u32 m_run = 0, m_length = 0;
   std::string m_difference;
 };
 }  // namespace Rollback

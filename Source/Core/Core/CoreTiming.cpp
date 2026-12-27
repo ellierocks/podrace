@@ -24,6 +24,7 @@
 #include "Core/HW/SystemTimers.h"
 #include "Core/Orca/Perf.h"
 #include "Core/PowerPC/PowerPC.h"
+#include "Core/Rollback/LinkReplay.h"
 #include "Core/Rollback/Rollback.h"
 #include "Core/System.h"
 
@@ -420,7 +421,7 @@ bool CoreTimingManager::IsSpeedUnlimited() const
   // do a solo run's loads with Fast loads. The slice's start time, not GetTicks: this also runs on
   // the GPU thread, which mustn't read the CPU's downcount.
   return m_throttle_adj_clock_per_sec == 0 || Core::GetIsThrottlerTempDisabled() ||
-         Rollback::IsResimulating() ||
+         Rollback::IsResimulating() || Rollback::LinkReplay::Rushing() ||
          Rollback::IsFastLoad(static_cast<u64>(m_globals.global_timer));
 }
 
@@ -494,6 +495,9 @@ void CoreTimingManager::SleepUntil(TimePoint time_point)
 
 void CoreTimingManager::Throttle(const s64 target_cycle)
 {
+  if (Rollback::LinkReplay::Enabled() && Core::IsCPUThread())
+    Rollback::LinkReplay::OnThrottle(m_system);
+
   const TimePoint time = Clock::now();
 
   const bool already_throttled =

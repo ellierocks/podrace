@@ -726,6 +726,35 @@ bool SnapshotRing::LoadMachineImage(Core::System& system, MachineImage image, s6
   return LoadSlot(system, frame, true);
 }
 
+bool SnapshotRing::RestoreImage(Core::System& system, const MachineImage& image)
+{
+  auto& memory = system.GetMemory();
+  if (image.state.empty() || image.mem1.size() != memory.GetRamSize() ||
+      image.mem2.size() != (memory.GetEXRAM() ? memory.GetExRamSize() : 0) ||
+      image.l1_cache.size() != memory.GetL1CacheSize())
+  {
+    ERROR_LOG_FMT(CORE, "Rollback: a stored state doesn't fit this machine");
+    return false;
+  }
+  Reset(system);
+  if (system.IsDualCoreMode())
+    system.GetFifo().SyncGPU(Fifo::SyncGPUReason::Other, true);
+  // In LoadSlot's order, for the reasons it gives.
+  std::vector<u32> changed_code_lines;
+  RestoreRam(system, memory.GetRAM(), image.mem1, MEM1_VIRTUAL, changed_code_lines);
+  if (memory.GetEXRAM())
+    RestoreRam(system, memory.GetEXRAM(), image.mem2, MEM2_VIRTUAL, changed_code_lines);
+  std::memcpy(memory.GetL1Cache(), image.l1_cache.data(), image.l1_cache.size());
+  ForgetLearnedJitAddresses(system, changed_code_lines);
+  SnapshotScope scope;
+  VideoCommon_SetSnapshotRedisplays(true);
+  // Loading only reads the buffer.
+  const bool ok = State::LoadFromBufferForRollback(
+      system, std::span<u8>(const_cast<u8*>(image.state.data()), image.state.size()));
+  VideoCommon_SetSnapshotRedisplays(false);
+  return ok;
+}
+
 std::optional<u64> SnapshotRing::RamChecksum(s64 frame) const
 {
   const Slot* slot = Find(frame);

@@ -47,6 +47,12 @@ bool ConsoleReplay::Append(std::span<const u8> sector, size_t frames)
 
 namespace
 {
+bool IsGame()
+{
+  const auto* profile = Orca::ActiveProfile();
+  return profile && profile->game_id == Orca::UX::Lsw1::GAME_ID;
+}
+
 // The first three jobs signal completion in done(). Later jobs publish a
 // flag inside run() before returning. Yield there until the recorded swap.
 // These four sites have already saved LR and reload all volatile registers
@@ -96,34 +102,27 @@ void Schedule(Core::System& system, u32 job)
 }
 }  // namespace
 
-void ConsoleReplay::OnBoundary(Core::System& system, u32 frame)
+void ConsoleReplay::Apply(Core::System& system, u32 frame)
 {
-  if (Empty())
+  auto it = std::upper_bound(m_events.begin(), m_events.end(), frame,
+                             [](u32 f, const Event& e) { return f < e.frame; });
+  if (it == m_events.begin() || !IsGame())
     return;
-  const auto* profile = Orca::ActiveProfile();
-  if (!profile || profile->game_id != Orca::UX::Lsw1::GAME_ID)
-  {
-    m_difference = "Unsupported console game";
-    return;
-  }
   auto& mem = system.GetMemory();
-  if (!m_events.empty())
-  {
-    auto it = std::upper_bound(m_events.begin(), m_events.end(), frame,
-                               [](u32 f, const Event& e) { return f < e.frame; });
-    if (it != m_events.begin())
-    {
-      const auto& now = *(it - 1);
-      const auto& next = it != m_events.end() && it->frame == frame + 1 ? *it : now;
-      Schedule(system, (next.load & 1) ? (next.load >> 2) & 15 : 16);
-      mem.Write_U32(now.load >> 6, 0x80408fb0);
-      mem.Write_U32((now.timing >> 1) & 3, 0x8040a3f0);
-    }
-  }
+  const auto& now = *(it - 1);
+  const auto& next = it != m_events.end() && it->frame == frame + 1 ? *it : now;
+  Schedule(system, (next.load & 1) ? (next.load >> 2) & 15 : 16);
+  mem.Write_U32(now.load >> 6, 0x80408fb0);
+  mem.Write_U32((now.timing >> 1) & 3, 0x8040a3f0);
+}
+
+ConsoleReplay::Sampled ConsoleReplay::Check(Core::System& system, u32 frame, std::string* why)
+{
   const auto sample = std::lower_bound(m_samples.begin(), m_samples.end(), frame,
                                        [](const Sample& s, u32 f) { return s.frame < f; });
   if (sample == m_samples.end() || sample->frame != frame)
-    return;
+    return Sampled::Nothing;
+  auto& mem = system.GetMemory();
   const auto read = [&](u32 addr) { return mem.Read_U32(addr); };
   std::array<u32, 8> actual = {
       read(0x804093ac), read(0x80407b40), read(0x80407b48), read(0x80409134), 0, 0, 255, 255};
@@ -143,22 +142,14 @@ void ConsoleReplay::OnBoundary(Core::System& system, u32 frame)
   {
     if (actual[i] == sample->values[i])
       continue;
-    const auto why = fmt::format("Console mismatch at frame {} in {} (expected {:08x}, got {:08x})",
-                                 frame, labels[i], sample->values[i], actual[i]);
-    if (m_difference.empty())
-      m_difference = why;
-    NOTICE_LOG_FMT(ROLLBACK, "{}", why);
-    return;
+    *why = fmt::format("differs from the console at frame {}: {} {:08x} here, {:08x} there", frame,
+                       labels[i], actual[i], sample->values[i]);
+    NOTICE_LOG_FMT(ROLLBACK, "Console: {}", *why);
+    if (Differs())
+      return Sampled::Nothing;
+    m_difference = *why;
+    return Sampled::FirstDifference;
   }
-  ++m_matched;
-}
-
-std::string ConsoleReplay::Result(bool seeked) const
-{
-  if (!m_difference.empty())
-    return m_difference;
-  if (seeked || m_matched != m_samples.size())
-    return "Console playback incomplete or seeked, unverified";
-  return fmt::format("Console samples matched ({})", m_matched);
+  return Sampled::Match;
 }
 }  // namespace Rollback

@@ -106,6 +106,8 @@ public:
   // renames that) loads an image from another machine as `frame`; the NAND must already match it.
   static bool Capture(Core::System& system, MachineImage* image, bool stop_journal);
   bool LoadMachineImage(Core::System& system, MachineImage image, s64 frame);
+  // Restores an image Capture made on this machine, without keeping it. Forgets every snapshot.
+  bool RestoreImage(Core::System& system, const MachineImage& image);
 
 private:
   // `redisplay` shows the snapshot's frame again: true for keyframes, false for rollbacks.
