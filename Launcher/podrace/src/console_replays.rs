@@ -23,6 +23,15 @@ const TAG_CONSOLE_SAVE: u8 = 0x44;
 const CARD_LOAD: u8 = 12;
 /// Creating, saving, formatting and deleting, from the call that starts one to the wait for it.
 const CARD_WRITES: [std::ops::RangeInclusive<u8>; 2] = [9..=10, 13..=20];
+/// Those that save the game.
+const CARD_SAVE: std::ops::RangeInclusive<u8> = 13..=16;
+/// The bit of journal.h's `music` that is on while a cutscene waits for its own music, with the game's
+/// music off too. Two of Darth Maul's have some: his intro, which is a level of its own, and his outro,
+/// which starts in the room he dies in.
+const SCENE_MUSIC: u8 = 1 << 7;
+const MAUL_FIGHT: u8 = 49;
+/// The console's clock.
+const TICKS_PER_MS: u64 = 40_500;
 const DINER: u8 = 123;
 const TITLE: u8 = 124;
 pub type Block = [u8; SECTOR];
@@ -72,15 +81,29 @@ fn gci_count(data: &[u8]) -> Option<u8> {
 /// pads of eight, and three more.
 type Step = [u8; 31];
 
-/// A block's events, each with the steps since the block's first. None if they don't add up.
-fn events(b: &Block) -> Option<Vec<(usize, Step)>> {
-    let mut events: Vec<(usize, Step)> = Vec::new();
+/// A change in what the game had.
+struct Event {
+    /// Steps since the block's first.
+    at: usize,
+    /// The console's clock, which every change of the level or the music comes with.
+    clock: Option<u32>,
+    step: Step,
+}
+
+/// A block's events. None if they don't add up.
+fn events(b: &Block) -> Option<Vec<Event>> {
+    let mut events: Vec<Event> = Vec::new();
     let mut step = [0; 31];
     let mut rest = &b[48..496];
     for i in 0..b[44] {
         let (head, tail) = rest.split_at_checked(5)?;
         let mask = u32::from_be_bytes([head[1], head[2], head[3], head[4]]);
-        rest = tail.get(if mask >> 31 != 0 { 4 } else { 0 }..)?;
+        rest = tail;
+        let mut clock = None;
+        if mask >> 31 != 0 {
+            let (time, tail) = rest.split_first_chunk()?;
+            (clock, rest) = (Some(u32::from_be_bytes(*time)), tail);
+        }
         for (lane, value) in step.iter_mut().enumerate() {
             if mask >> lane & 1 != 0 {
                 (*value, rest) = rest.split_first().map(|(v, r)| (*v, r))?;
@@ -88,14 +111,14 @@ fn events(b: &Block) -> Option<Vec<(usize, Step)>> {
         }
         let at = usize::from(head[0]);
         let in_order = match events.last() {
-            Some((before, _)) => at > *before,
+            Some(before) => at > before.at,
             None => at == 0 && mask == u32::MAX,
         };
         if !in_order || at >= word(b, 496) as usize {
             return None;
         }
         debug_assert_eq!(events.len(), usize::from(i));
-        events.push((at, step));
+        events.push(Event { at, clock, step });
     }
     (!events.is_empty()).then_some(events)
 }
@@ -121,6 +144,9 @@ pub struct Attempt {
     pub finished: u32,
     pub entered: u32,
     pub levels: u128,
+    /// Milliseconds from New Game to Darth Maul's outro, by the console's clock, if it got there. It may
+    /// go on after that.
+    pub any_percent: Option<u32>,
 }
 
 impl Attempt {
@@ -139,13 +165,14 @@ impl Attempt {
     }
 
     /// How far it got, to compare. Runs don't take the episodes in order, so a later chapter doesn't
-    /// count for more.
-    fn progress(&self) -> (u32, u32, u32, u32) {
-        (self.cleared(), self.entered.count_ones(), self.levels.count_ones(), self.end - self.chosen)
+    /// count for more. A finished Any% beats anything else, and a faster one a slower one.
+    fn progress(&self) -> (u32, u32, u32, u32, u32) {
+        let run = self.any_percent.map_or(0, |ms| u32::MAX - ms);
+        (run, self.cleared(), self.entered.count_ones(), self.levels.count_ones(), self.end - self.chosen)
     }
 }
 
-/// The attempt that got furthest.
+/// The attempt that got furthest, or the fastest of those that finished Any%.
 pub fn furthest(attempts: &[Attempt]) -> Option<&Attempt> {
     attempts.iter().max_by_key(|a| a.progress())
 }
@@ -165,6 +192,16 @@ pub struct Splitter {
     loaded: bool,
     leaving: bool,
     frames: u32,
+    /// The console's clock when it was last noted, and its ticks since the recording began. It keeps
+    /// going through a reset.
+    clock: Option<u32>,
+    ticks: u64,
+    /// `ticks` at the last attempt's New Game, until it finishes Any% or stops being one run.
+    chosen: Option<u64>,
+    /// The last attempt has saved.
+    saved: bool,
+    /// A cutscene is starting its own music.
+    scene: bool,
 }
 
 impl Splitter {
@@ -174,7 +211,7 @@ impl Splitter {
         }
     }
 
-    fn add_events(&mut self, b: &Block, events: &[(usize, Step)]) {
+    fn add_events(&mut self, b: &Block, events: &[Event]) {
         let (first, boot) = (word(b, 12), word(b, 16));
         if first == 0 {
             self.untouched = true;
@@ -186,9 +223,15 @@ impl Splitter {
             (self.loaded, self.leaving) = (false, false);
             self.left.get_or_insert(first);
         }
-        for &(at, ref step) in events {
+        for &Event { at, clock, ref step } in events {
             let (level, target, card) = (step[0], step[1], step[22]);
+            if let Some(clock) = clock {
+                // It wraps every 106 seconds, and a block is far shorter.
+                self.ticks += u64::from(clock.wrapping_sub(self.clock.unwrap_or(clock)));
+                self.clock = Some(clock);
+            }
             self.written |= CARD_WRITES.iter().any(|states| states.contains(&card));
+            self.saved |= CARD_SAVE.contains(&card);
             self.loaded |= card == CARD_LOAD;
             // New Game asks for the Diner at once. Load Game does once the card has been read.
             let leaving = level == TITLE && target == DINER;
@@ -197,6 +240,11 @@ impl Splitter {
             }
             self.leaving = leaving;
             self.visit(i32::from(level as i8));
+            let scene = step[3] & SCENE_MUSIC != 0;
+            if scene && !self.scene && level == MAUL_FIGHT {
+                self.maul_dies();
+            }
+            self.scene = scene;
         }
         self.frames = first + word(b, 496);
     }
@@ -207,9 +255,15 @@ impl Splitter {
         if std::mem::take(&mut self.loaded) {
             if let Some(attempt) = self.attempts.last_mut() {
                 attempt.resets += u32::from(left.is_some());
+                // Without a save of its own, it goes on from some other run's.
+                self.chosen = self.chosen.filter(|_| self.saved);
                 return;
             }
+            self.chosen = None;
+        } else {
+            self.chosen = Some(self.ticks);
         }
+        self.saved = false;
         if let Some(attempt) = self.attempts.last_mut() {
             attempt.end = left.unwrap_or(frame);
         }
@@ -224,6 +278,13 @@ impl Splitter {
             alone: booted && self.untouched,
             ..Default::default()
         });
+    }
+
+    /// Darth Maul's outro starts, which is where Any% ends.
+    fn maul_dies(&mut self) {
+        if let (Some(attempt), Some(chosen)) = (self.attempts.last_mut(), self.chosen.take()) {
+            attempt.any_percent = u32::try_from((self.ticks - chosen) / TICKS_PER_MS).ok();
+        }
     }
 
     fn visit(&mut self, level: i32) {
@@ -334,12 +395,18 @@ impl Run {
             progress: None,
             code_names: vec![],
             attempts: self.attempts.clone(),
+            any_percent: None,
         }
     }
 
     /// The attempt to show: the one that got furthest, if there are several.
     pub fn attempt(&self) -> Option<&Attempt> {
         furthest(&self.attempts).filter(|_| self.attempts.len() > 1)
+    }
+
+    /// How long the run it shows took, if it finished Any%, in milliseconds.
+    pub fn any_percent(&self) -> Option<u32> {
+        furthest(&self.attempts)?.any_percent
     }
 
     fn filename(&self) -> String {
@@ -362,7 +429,7 @@ pub fn journal(path: &Path) -> bool {
 
 enum ScanItem<'a> {
     Save(&'a ConsoleSave),
-    Block(&'a Block, &'a [(usize, Step)]),
+    Block(&'a Block, &'a [Event]),
 }
 
 // Stop at the first uncommitted sector. Never seek past damage to join unrelated inputs.
@@ -451,7 +518,7 @@ fn scan(path: &Path, mut visit: impl FnMut(ScanItem<'_>) -> io::Result<()>) -> i
         let length = word(&b, 496);
         let Some(events) = events(&b) else { break };
         run.resets = boot;
-        for (_, step) in &events {
+        for Event { step, .. } in &events {
             let level = i32::from(step[0] as i8);
             if chapters::name(level).is_some()
                 || (chapters::name(run.level).is_none() && (level == 123 || run.level < 0))
@@ -499,11 +566,11 @@ fn save_chunk(save: &ConsoleSave) -> Vec<u8> {
 
 // Match PodraceReplay::Writer's per-block XOR and lane transpose. Preserve the
 // original sectors (including time-base samples) in a skippable extension.
-fn frames(file: &mut File, b: &Block, events: &[(usize, Step)]) -> io::Result<()> {
+fn frames(file: &mut File, b: &Block, events: &[Event]) -> io::Result<()> {
     let count = word(b, 496) as usize;
     let mut raw = vec![0; count * 16];
     let mut prev = [0; 16];
-    for &(at, ref step) in events {
+    for &Event { at, ref step, .. } in events {
         for lane in 0..16 {
             let value = step[4 + lane];
             raw[lane * count + at] = value ^ prev[lane];
@@ -527,10 +594,10 @@ struct Timeline {
 }
 
 impl Timeline {
-    fn add(&mut self, b: &Block, events: &[(usize, Step)]) {
+    fn add(&mut self, b: &Block, events: &[Event]) {
         let first = word(b, 12);
         self.frames = first + word(b, 496);
-        for &(at, ref step) in events {
+        for &Event { at, ref step, .. } in events {
             let level = i32::from(step[0] as i8);
             // Skip startup noise until the first named level. Keep later transitions,
             // including a return to startup on reset, across PAD1 block boundaries.
@@ -880,9 +947,10 @@ mod tests {
     }
 
     /// What a session does, a block of 100 steps each: the boot, then the level, the one asked for, and
-    /// the memory card's state from step 10 on.
+    /// the memory card's state from step 10 on. SCENE on top of that starts a cutscene with music.
     type Scene = (u32, i8, i8, u8);
     const IDLE: u8 = 11;
+    const SCENE: u8 = 0x80;
     const NEW_GAME: [(i8, i8, u8); 3] = [(-1, -1, 1), (124, -1, IDLE), (124, 123, IDLE)];
     const LOAD_GAME: [(i8, i8, u8); 4] =
         [(-1, -1, 1), (124, -1, IDLE), (124, -1, CARD_LOAD), (124, 123, IDLE)];
@@ -911,12 +979,16 @@ mod tests {
             b[47] = 2 | u8::from(last);
             b[48..496].fill(0);
             b[49..53].fill(0xff);
-            for (at, (level, target, card)) in [(57, before), (93, (level, target, card))] {
+            for (at, (level, target, card)) in [(57, before), (97, (level, target, card))] {
                 (b[at], b[at + 1]) = (level as u8, target as u8);
-                b[if at == 57 { at + 22 } else { at + 2 }] = card;
+                (b[at + 3], b[if at == 57 { at + 22 } else { at + 4 }]) = (card & SCENE, card & !SCENE);
             }
             b[88] = 10;
-            b[89..93].copy_from_slice(&0x0040_0003u32.to_be_bytes());
+            b[89..93].copy_from_slice(&0x8040_000fu32.to_be_bytes());
+            // A step is 20 ms here, unlike the 16.7 it would be from counting them.
+            for (at, step) in [(53, seq * 100), (93, seq * 100 + 10)] {
+                b[at..at + 4].copy_from_slice(&step.wrapping_mul(810_000).wrapping_sub(5).to_be_bytes());
+            }
             before = (level, target, card);
             let crc = crc32fast::hash(&b[..508]);
             b[508..].copy_from_slice(&crc.to_be_bytes());
@@ -978,6 +1050,40 @@ mod tests {
         assert_eq!(parts, [(0, 810, true), (810, 1200, false)]);
         // Nor does a recording need a game in it.
         assert!(attempts_of(&session(&[&[title]])).is_empty());
+    }
+
+    #[test]
+    fn any_percent_ends_at_mauls_outro_and_the_recording_goes_on() {
+        // His intro has music too, and so does Negotiations'.
+        let maul: &[(i8, i8, u8)] = &[
+            (0, -1, IDLE | SCENE),
+            (44, -1, IDLE | SCENE),
+            (49, -1, IDLE),
+            (49, -1, IDLE | SCENE),
+            (50, -1, IDLE),
+            (123, -1, IDLE),
+        ];
+        let saved = &[(115, -1, 13), (115, -1, IDLE)];
+        // Two finishes, the second one faster, and then a longer attempt that didn't.
+        let attempts = attempts_of(&session(&[
+            &[&NEW_GAME, saved],
+            &[&LOAD_GAME, maul, maul],
+            &[&NEW_GAME, maul],
+            &[&NEW_GAME, VADER, VADER],
+        ]));
+        let parts: Vec<_> = attempts.iter().map(|a| (a.start, a.end, a.any_percent)).collect();
+        // From the New Game at 210 to the outro at 1210, over a reset. The clock wraps on the way.
+        assert_eq!(parts[0], (0, 2100, Some((1210 - 210) * 20)));
+        assert_eq!(parts[1], (2100, 3000, Some(400 * 20)));
+        assert_eq!(parts[2].2, None);
+        assert_eq!(furthest(&attempts).unwrap().number, 2);
+
+        // A save from before the attempt isn't part of it, and a recording that starts with one has no
+        // New Game to count from.
+        let other = attempts_of(&session(&[&[&NEW_GAME, EARLY], &[&LOAD_GAME, maul]]));
+        assert_eq!((other.len(), other[0].any_percent), (1, None));
+        let resumed = attempts_of(&session(&[&[&LOAD_GAME, maul]]));
+        assert_eq!((resumed.len(), resumed[0].any_percent), (1, None));
     }
 
     #[test]

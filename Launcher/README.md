@@ -602,10 +602,15 @@ LSW1 autosplitter's start/NG+ reset trigger), so mid-run resets and save loads f
 All Episodes or 100% stay together in one file.
 
 A Wii recording (`podrace.dol`) can't start a new file, so it has every attempt since the Wii was turned
-on. The Replays page shows the one that got furthest, with a button for the latest. **All attempts** lists
+on. The Replays page shows the one that got furthest, or the fastest finished Any%, with a button for the latest. **All attempts** lists
 the rest. An attempt starts at the reset before a **New Game**. A save, a reset and **Load Game** stay in
 it. **Watch** plays only that attempt, and **Export…** (**Copy** for one on an SD card) saves it as its own
 replay. The recording itself is kept whole, and **Watch it all** plays it.
+
+A replay of a finished Any% shows its run time in green, from **New Game** to the start of Darth Maul's
+outro, and the recording's length below it. The recording goes on after that until you close the game or
+stop it. Every other replay shows its length. An emulator or PC run is timed by the game's frames and a Wii
+run by the Wii's own clock, through resets and loads.
 
 The Replays page has separate **Save co-op runs** and **Save solo runs** switches for both games. Turn off
 the one you don't want before a practice run. On PC, recording a solo run skips the opening movies and

@@ -160,24 +160,44 @@ pub fn derive_rooms_from_markers(markers: &[Marker], total_frames: u32) -> Vec<R
     out
 }
 
-/// Returns `(new_game_frame, maul_end_frame)` if the rooms list contains an Any% start and end.
+/// Returns `(new_game_frame, maul_end_frame)` of the fastest Any% in the rooms list, if there is one.
+/// Each starts at the last New Game before it.
 pub fn any_percent_bounds(rooms: &[RoomSplit]) -> Option<(u32, u32)> {
-    let start = rooms
-        .iter()
-        .find(|r| r.kind == RoomKind::NewGame)
-        .map(|r| r.start_frame)?;
-    let end = rooms
-        .iter()
-        .rev()
-        .find(|r| r.kind == RoomKind::RunEnd && r.flags & ROOM_FLAG_MAUL_END != 0)
-        .map(|r| r.start_frame)?;
-    (end > start).then_some((start, end))
+    let (mut start, mut best) = (None, None::<(u32, u32)>);
+    for r in rooms {
+        match r.kind {
+            RoomKind::NewGame => start = Some(r.start_frame),
+            RoomKind::RunEnd if r.flags & ROOM_FLAG_MAUL_END != 0 => {
+                let Some(start) = start.take().filter(|start| *start < r.start_frame) else { continue };
+                if best.is_none_or(|(from, to)| r.start_frame - start < to - from) {
+                    best = Some((start, r.start_frame));
+                }
+            }
+            _ => {}
+        }
+    }
+    best
 }
 
-/// Frames as "1:02:03.45" or "2:03.45" (centiseconds at 60 fps).
-pub fn format_split_time(frames: u32) -> String {
-    let cs = (frames % FPS) * 100 / FPS;
-    let secs = frames / FPS;
+/// How long the fastest Any% in the rooms list took, in milliseconds.
+pub fn any_percent(rooms: &[RoomSplit], gc: bool) -> Option<u32> {
+    any_percent_bounds(rooms).map(|(start, end)| frames_ms(end - start, gc))
+}
+
+/// How long frames take, in milliseconds. The GameCube shows 59.94 a second and the PC game 60.
+pub fn frames_ms(frames: u32, gc: bool) -> u32 {
+    (u64::from(frames) * if gc { 1001 } else { 1000 } / 60) as u32
+}
+
+/// Frames of the GameCube or PC game as `format_ms` writes them.
+pub fn format_split_time(frames: u32, gc: bool) -> String {
+    format_ms(frames_ms(frames, gc))
+}
+
+/// Milliseconds as "1:02:03.45" or "2:03.45".
+pub fn format_ms(ms: u32) -> String {
+    let cs = ms % 1000 / 10;
+    let secs = ms / 1000;
     let (h, m, s) = (secs / 3600, secs / 60 % 60, secs % 60);
     if h > 0 {
         format!("{h}:{m:02}:{s:02}.{cs:02}")
@@ -305,6 +325,8 @@ pub struct Replay {
     pub code_names: Vec<String>,
     /// The attempts in a console recording, oldest first. A file with a copy of one has only that.
     pub attempts: Vec<console_replays::Attempt>,
+    /// How long the Any% in an emulator recording took, in milliseconds, if one was finished.
+    pub any_percent: Option<u32>,
 }
 
 /// The last PROGRESS chunk in a replay.
@@ -322,6 +344,11 @@ impl Replay {
     pub fn attempt(&self) -> Option<&console_replays::Attempt> {
         let several = self.attempts.len() > 1;
         console_replays::furthest(&self.attempts).filter(|a| several || (self.is_copy() && a.start > 0))
+    }
+
+    /// How long the run it shows took, if it finished Any%, in milliseconds.
+    pub fn any_percent(&self) -> Option<u32> {
+        console_replays::furthest(&self.attempts).map_or(self.any_percent, |a| a.any_percent)
     }
 
     /// Whether the file has a copy of one attempt.
@@ -590,6 +617,7 @@ struct LoadedV2 {
     progress: Option<Progress>,
     codes: Option<String>,
     attempts: Vec<console_replays::Attempt>,
+    any_percent: Option<u32>,
 }
 
 fn load_v2(path: &Path) -> Option<LoadedV2> {
@@ -612,6 +640,7 @@ fn load_v2(path: &Path) -> Option<LoadedV2> {
     let mut scanned_frames: u32 = 0;
     let mut progress: Option<Progress> = None;
     let mut splitter = console_replays::Splitter::default();
+    let mut rooms = Vec::new();
 
     while pos + CHUNK_HEADER_SIZE <= file_len {
         let mut ch = [0u8; 5];
@@ -689,6 +718,14 @@ fn load_v2(path: &Path) -> Option<LoadedV2> {
                 splitter.add(&block);
                 pos += len;
             }
+            TAG_ROOMS => {
+                let mut buf = vec![0u8; len as usize];
+                if reader.read_exact(&mut buf).is_err() {
+                    break;
+                }
+                rooms.extend(decode_rooms(&buf));
+                pos += len;
+            }
             _ => {
                 pos += len;
                 if seek_skip(&mut reader, len).is_err() {
@@ -711,7 +748,8 @@ fn load_v2(path: &Path) -> Option<LoadedV2> {
             attempt.number = copy.number;
         }
     }
-    Some(LoadedV2 { meta, frames, size: file_len, progress, codes, attempts })
+    let any_percent = any_percent(&rooms, true);
+    Some(LoadedV2 { meta, frames, size: file_len, progress, codes, attempts, any_percent })
 }
 
 pub fn load(path: &Path) -> Option<Replay> {
@@ -721,7 +759,7 @@ pub fn load(path: &Path) -> Option<Replay> {
     if crate::console_replays::journal(path) {
         return crate::console_replays::read(path).ok().map(|run| run.replay());
     }
-    let LoadedV2 { meta, frames, size, progress, codes, attempts } = load_v2(path)?;
+    let LoadedV2 { meta, frames, size, progress, codes, attempts, any_percent } = load_v2(path)?;
     let codes = crate::codes::parse(&codes.unwrap_or_default());
     Some(Replay {
         path: path.to_path_buf(),
@@ -731,6 +769,7 @@ pub fn load(path: &Path) -> Option<Replay> {
         progress,
         code_names: codes.into_iter().filter(|c| c.enabled).map(|c| c.name).collect(),
         attempts,
+        any_percent,
     })
 }
 
@@ -1045,6 +1084,7 @@ pub(crate) fn inspect_for_combine(path: &Path) -> io::Result<Option<(Replay, Vec
         rooms = derive_rooms_from_markers(&markers, frames);
     }
     let replay = Replay {
+        any_percent: any_percent(&rooms, true),
         path: path.to_path_buf(),
         meta,
         frames,
@@ -1533,10 +1573,25 @@ mod tests {
         assert_eq!(splits[0].kind, RoomKind::NewGame);
         assert_eq!(splits[1].name, "Negotiations - Room 1");
         assert_eq!(splits[1].duration_frames(), 180);
-        assert_eq!(format_split_time(splits[1].duration_frames()), "0:03.00");
+        assert_eq!(format_split_time(splits[1].duration_frames(), false), "0:03.00");
         assert_eq!(splits[2].kind, RoomKind::ChapterEnd);
         assert_eq!(splits[3].kind, RoomKind::RunEnd);
         assert_eq!(any_percent_bounds(&splits), Some((10, 460)));
+        assert_eq!(load(&path).unwrap().any_percent(), Some(450 * 1001 / 60));
+        let at = |kind: RoomKind, frame: u32| RoomSplit {
+            start_frame: frame,
+            end_frame: frame,
+            level: 0,
+            kind,
+            flags: 3,
+            name: String::new(),
+        };
+        // A New Game after one that was given up, and a slower run after that.
+        let (new_game, maul) = (RoomKind::NewGame, RoomKind::RunEnd);
+        let runs = [at(new_game, 5), at(new_game, 100), at(maul, 300), at(new_game, 400), at(maul, 700)];
+        assert_eq!(any_percent_bounds(&runs), Some((100, 300)));
+        assert_eq!(any_percent_bounds(&runs[..2]), None);
+        assert_eq!(any_percent_bounds(&runs[2..3]), None);
     }
 
     #[test]

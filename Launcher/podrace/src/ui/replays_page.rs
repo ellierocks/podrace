@@ -536,6 +536,7 @@ impl App {
                     match preview {
                         Ok(manifest) => {
                             if let Some(ap) = &manifest.any_percent {
+                                let gc = platform == combined_runs::Platform::Gc;
                                 let rta = ap
                                     .rta_secs
                                     .map(|s| format!(" · RTA {}", replays::duration((s as u32).saturating_mul(replays::FPS))))
@@ -543,7 +544,7 @@ impl App {
                                 ui.label(
                                     RichText::new(format!(
                                         "Any% (New Game -> Darth Maul): {}{rta}",
-                                        replays::format_split_time(ap.gameplay_frames)
+                                        replays::format_split_time(ap.gameplay_frames, gc)
                                     ))
                                     .small()
                                     .color(GOOD),
@@ -636,15 +637,9 @@ impl App {
                                 watch_full = Some(run.path.clone());
                             }
                             ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                                let primary_time = match &m.any_percent {
-                                    Some(ap) => replays::format_split_time(ap.gameplay_frames),
-                                    None => replays::duration(m.total_frames),
-                                };
-                                ui.label(
-                                    RichText::new(primary_time)
-                                        .font(display(23.0))
-                                        .color(if m.any_percent.is_some() { GOOD } else { ACCENT }),
-                                );
+                                let any_percent =
+                                    m.any_percent.as_ref().map(|ap| replays::frames_ms(ap.gameplay_frames, !pc));
+                                main_time(ui, any_percent, m.total_frames, false);
                                 ui.separator();
                                 ui.add(
                                     egui::Label::new(
@@ -768,7 +763,7 @@ impl App {
                                 .show(ui, |ui| {
                                     ui.spacing_mut().item_spacing.y = 3.0;
                                     for r in &rooms {
-                                        let split = replays::format_split_time(r.room.duration_frames());
+                                        let split = replays::format_split_time(r.room.duration_frames(), !pc);
                                         let at = if pc {
                                             m.segments[..r.segment_index].iter().fold(r.room.start_frame, |t, seg| {
                                                 t.saturating_add(seg.frames)
@@ -1055,6 +1050,31 @@ enum AttemptAction {
     Toggle,
 }
 
+/// The time on a run's card: how long the run took if it finished Any%, or else how long it is.
+fn main_time(ui: &mut egui::Ui, any_percent: Option<u32>, frames: u32, console: bool) {
+    let (time, what, color, hint) = match any_percent {
+        Some(ms) => {
+            let clock = if console { "the console's clock" } else { "the game's frames" };
+            let hint = format!("From New Game to Darth Maul's outro, by {clock}. The recording can go on after that.");
+            (replays::format_ms(ms), "Any%", GOOD, hint)
+        }
+        None => {
+            let hint = "How long the recording is. A finished Any% shows its run time here.";
+            (replays::duration(frames), "length", ACCENT, hint.into())
+        }
+    };
+    ui.label(RichText::new(time).font(display(23.0)).color(color)).on_hover_text(&hint);
+    ui.label(RichText::new(what).small().color(if any_percent.is_some() { GOOD } else { WEAK })).on_hover_text(hint);
+}
+
+/// How an attempt went: its time if it finished Any%, or else its length.
+fn attempt_time(attempt: &Attempt) -> String {
+    match attempt.any_percent {
+        Some(ms) => format!("Any% {}", replays::format_ms(ms)),
+        None => replays::duration(attempt.frames()),
+    }
+}
+
 /// The rest of a recording with several attempts, under the one its card shows. `verbs` are the names of
 /// the buttons that play an attempt and that copy or export it, and what the second one does.
 fn attempts_rows(
@@ -1077,15 +1097,16 @@ fn attempts_rows(
                 action = Some(AttemptAction::Toggle);
             }
             if latest != shown {
-                let text = format!("{play} latest ({})", replays::duration(latest.frames()));
+                let text = format!("{play} latest ({})", attempt_time(latest));
                 let button = ui.add_enabled(blocked.is_none(), small(text));
                 let hint = format!("Attempt {} reached {}.", latest.number, latest.reached());
                 if button.on_hover_text(hint).on_disabled_hover_text(blocked.unwrap_or_default()).clicked() {
                     action = Some(AttemptAction::Play(Some(latest.clone())));
                 }
             }
-            let which = if latest == shown { "Furthest and latest" } else { "Furthest" };
-            let text = format!("{which} of {} attempts", attempts.len());
+            let which = if shown.any_percent.is_some() { "Best" } else { "Furthest" };
+            let latest = if latest == shown { " and latest" } else { "" };
+            let text = format!("{which}{latest} of {} attempts", attempts.len());
             ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                 ui.add(egui::Label::new(RichText::new(text).small().color(GOOD)).truncate());
             });
@@ -1109,7 +1130,7 @@ fn attempts_rows(
                     let mut text = format!(
                         "{}.   {}   ·   {}",
                         attempt.number,
-                        replays::duration(attempt.frames()),
+                        attempt_time(attempt),
                         attempt.reached()
                     );
                     for (count, what) in [(attempt.cleared(), "chapter"), (attempt.resets, "reset")] {
@@ -1137,6 +1158,11 @@ fn attempts_rows(
         });
     });
     action
+}
+
+/// Says that a run finished, and how long its recording is.
+fn finished_length(frames: u32) -> String {
+    format!("Any% finished   ·   Recording {}", replays::duration(frames))
 }
 
 /// Saves the console recorder to a card. `inline` sits in a line of small text.
@@ -1189,7 +1215,7 @@ fn console_card(
                 }
                 ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                     let frames = shown.map_or(run.frames, Attempt::frames);
-                    ui.label(RichText::new(replays::duration(frames)).font(display(23.0)).color(ACCENT));
+                    main_time(ui, run.any_percent(), frames, true);
                     ui.separator();
                     let attempt = shown.map_or(String::new(), |a| format!("   ·   Attempt {}", a.number));
                     ui.add(
@@ -1204,14 +1230,17 @@ fn console_card(
         // The console's own clock, which has no time zone.
         let date = replays::date(run.started);
         let date = date.trim_end_matches(" UTC");
-        let level = shown.map_or_else(
-            || crate::chapters::level_label(run.level).unwrap_or("Startup"),
-            Attempt::reached,
-        );
+        let level = if run.any_percent().is_some() {
+            finished_length(shown.map_or(run.frames, Attempt::frames))
+        } else if let Some(shown) = shown {
+            shown.reached().into()
+        } else {
+            crate::chapters::level_label(run.level).unwrap_or("Startup").into()
+        };
         ui.add(egui::Label::new(RichText::new(format!("{date}   ·   {level}")).color(WEAK)).wrap());
         let mut line = egui::text::LayoutJob::default();
         let font = FontId::proportional(13.0);
-        let (status, color) = if run.finished { ("Finished", GOOD) } else { ("Partial", ACCENT) };
+        let (status, color) = if run.finished { ("Complete", GOOD) } else { ("Partial", ACCENT) };
         line.append(status, 0.0, egui::TextFormat::simple(font.clone(), color));
         let resets = shown.map_or(run.resets, |a| a.resets);
         let plural = if resets == 1 { "" } else { "s" };
@@ -1424,6 +1453,8 @@ pub(super) struct RunCard<'a> {
     attempts_open: bool,
     /// The length of the whole recording.
     recorded: u32,
+    /// How long the run took, if it finished Any%, in milliseconds.
+    any_percent: Option<u32>,
 }
 
 impl<'a> RunCard<'a> {
@@ -1448,7 +1479,7 @@ impl<'a> RunCard<'a> {
                 badges.push((format!("Attempt {number}"), WEAK));
             }
             badges.push((format!("Resets {}", shown.map_or(info.resets, |a| a.resets)), WEAK));
-            badges.push((if info.finished { "Finished" } else { "Partial" }.into(), WEAK));
+            badges.push((if info.finished { "Complete" } else { "Partial" }.into(), WEAK));
             if let Some(save) = console_replays::save_badge(info.card_mbits, info.save_count) {
                 badges.push((save, WEAK));
             }
@@ -1481,6 +1512,7 @@ impl<'a> RunCard<'a> {
             attempts: if replay.is_copy() { &[] } else { &replay.attempts },
             attempts_open: false,
             recorded: replay.frames,
+            any_percent: replay.any_percent(),
         }
     }
 
@@ -1525,6 +1557,7 @@ impl<'a> RunCard<'a> {
             attempts: &[],
             attempts_open: false,
             recorded: replay.frames,
+            any_percent: replay.any_percent,
         }
     }
 }
@@ -1571,7 +1604,7 @@ pub(super) fn replay_card(
                     action = Some(ReplayAction::Watch(index, title(), false, 0, run.shown.cloned()));
                 }
                 ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                    ui.label(RichText::new(replays::duration(run.frames)).font(display(23.0)).color(ACCENT));
+                    main_time(ui, run.any_percent, run.frames, run.console);
                     ui.separator();
                     ui.add(egui::Label::new(RichText::new(&who).font(display(21.0)).color(TEXT)).truncate());
                 });
@@ -1584,7 +1617,9 @@ pub(super) fn replay_card(
         if partner.is_some() && !run.room.is_empty() {
             about.push_str(&format!("   ·   Room {}", run.room));
         }
-        if let Some(level) = run.level {
+        if run.any_percent.is_some() {
+            about.push_str(&format!("   ·   {}", finished_length(run.frames)));
+        } else if let Some(level) = run.level {
             about.push_str(&format!("   ·   Reached {level}"));
         }
         ui.add(egui::Label::new(RichText::new(about).color(WEAK)).wrap());
@@ -1710,11 +1745,11 @@ pub(super) fn replay_card(
                 .find(|r| r.kind == replays::RoomKind::NewGame)
                 .map(|r| r.start_frame)
                 .or(run.shown.map(|a| a.start));
-            if let Some((ng, end)) = replays::any_percent_bounds(&picker.rooms) {
+            if let Some(ms) = run.any_percent {
                 ui.label(
                     RichText::new(format!(
                         "Any% run time (New Game -> Darth Maul): {}",
-                        replays::format_split_time(end.saturating_sub(ng))
+                        replays::format_ms(ms)
                     ))
                     .small()
                     .color(GOOD),
@@ -1738,7 +1773,8 @@ pub(super) fn replay_card(
                     .show(ui, |ui| {
                         ui.spacing_mut().item_spacing.y = 3.0;
                         for r in &room_rows {
-                            let split = replays::format_split_time(r.end_frame.min(end).saturating_sub(r.start_frame));
+                            let frames = r.end_frame.min(end).saturating_sub(r.start_frame);
+                            let split = replays::format_split_time(frames, !run.pc);
                             let at = match run_start {
                                 Some(ng) if r.start_frame >= ng => {
                                     replays::duration(r.start_frame - ng)
@@ -1897,7 +1933,7 @@ mod tests {
         assert_eq!(count("Furthest of 4 attempts"), 1);
         assert_eq!(count("Play latest (13:00)"), 1);
         let has = |part: &str| texts.iter().any(|t| t.contains(part));
-        assert!(has("Finished") && has("Partial") && !has("UTC") && !has("Unverified"));
+        assert!(has("Complete") && has("Partial") && !has("UTC") && !has("Unverified"));
         for run in &app.console_runs {
             let save = console_replays::save_badge(run.card_mbits, run.save_count).unwrap();
             assert!(has(&save), "missing {save}: {texts:?}");
@@ -1930,6 +1966,37 @@ mod tests {
         }
         app.toggle_attempts(path);
         assert!(app.open_attempts.is_empty());
+    }
+
+    #[test]
+    fn a_finished_any_percent_shows_its_time_and_the_rest_their_length() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = previews::app(dir.path(), true);
+        app.settings.play_pc = false;
+        previews::add_attempts(&mut app);
+        app.console_runs = previews::console_runs();
+        previews::finish_any_percent(&mut app);
+        let mut shown = |pc: bool| {
+            app.settings.play_pc = pc;
+            let texts = rendered_text(624.0, 2400.0, |ui| {
+                app.console_replays(ui);
+                app.replay_list(ui, true);
+            });
+            for (label, rect) in &texts {
+                assert!(rect.right() <= 584.0, "{label} overflowed: {rect:?}");
+            }
+            texts.into_iter().map(|(text, _)| text).collect::<Vec<_>>()
+        };
+        let texts = shown(false);
+        let count = |label: &str| texts.iter().filter(|t| *t == label).count();
+        // The card on the SD card, the copy of it, and a run from the emulator.
+        assert_eq!((count("46:31.20"), count("Any%")), (3, 3), "{texts:?}");
+        assert_eq!(count("Best of 4 attempts"), 2);
+        // The other one on the card and the other whole run. The reset is folded away.
+        assert_eq!(count("length"), 2);
+        assert!(texts.iter().any(|t| t.ends_with("Any% finished   ·   Recording 50:00")), "{texts:?}");
+        let texts = shown(true);
+        assert!(texts.iter().any(|t| t == "40:12.05"), "{texts:?}");
     }
 
     #[test]

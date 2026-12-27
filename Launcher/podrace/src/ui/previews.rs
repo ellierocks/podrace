@@ -142,6 +142,7 @@ fn replay_list() -> Vec<replays::Replay> {
             progress: Some(replays::Progress { new_game: true, furthest: [114, 44, 2, 39][i as usize] }),
             code_names: if i == 0 { vec!["Nocuts Noships 3.9".into()] } else { Vec::new() },
             attempts: Vec::new(),
+            any_percent: None,
         })
         .collect()
 }
@@ -164,6 +165,7 @@ pub(crate) fn attempts() -> Vec<crate::console_replays::Attempt> {
                 finished,
                 entered,
                 levels: entered.into(),
+                any_percent: None,
             })
         })
         .collect()
@@ -175,6 +177,20 @@ pub(crate) fn add_attempts(app: &mut App) {
     let replay = &mut app.replays.as_mut().unwrap()[0];
     let path = std::mem::take(&mut replay.path);
     *replay = replays::Replay { path, ..run.replay() };
+}
+
+/// Finishes Any% in the first of the runs shown for each game, and in the second for the GameCube.
+pub(crate) fn finish_any_percent(app: &mut App) {
+    let time = Some(46 * 60_000 + 31_207);
+    let replays = app.replays.as_mut().unwrap();
+    if let Some(attempt) = replays[0].attempts.get_mut(2) {
+        attempt.any_percent = time;
+    }
+    replays[1].any_percent = time;
+    app.pc_replays.as_mut().unwrap()[0].any_percent = Some(40 * 60_000 + 12_050);
+    if let Some(run) = app.console_runs.first_mut() {
+        run.attempts[2].any_percent = time;
+    }
 }
 
 /// A whole run and one cut short, as read from an SD card.
@@ -223,6 +239,7 @@ fn pc_replay_list() -> Vec<pc_replays::PcReplay> {
             truncated: i == 2,
             desynced: i == 2,
             repairs: 1,
+            any_percent: None,
             own: i < 2,
         })
         .collect()
@@ -373,6 +390,12 @@ fn render_page_previews() {
         ("replays-attempts", |a, _| {
             a.page = Page::Replays;
             add_attempts(a);
+            a.open_attempts.insert(a.replays.as_ref().unwrap()[0].path.clone());
+        }),
+        ("replays-finished", |a, _| {
+            a.page = Page::Replays;
+            add_attempts(a);
+            finish_any_percent(a);
             a.open_attempts.insert(a.replays.as_ref().unwrap()[0].path.clone());
         }),
         ("replays-trust", |a, _| {

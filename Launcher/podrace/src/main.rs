@@ -3320,7 +3320,7 @@ impl App {
                     .manifest
                     .any_percent
                     .as_ref()
-                    .map(|ap| format!(" · Any% {}", replays::format_split_time(ap.gameplay_frames)))
+                    .map(|ap| format!(" · Any% {}", replays::format_split_time(ap.gameplay_frames, platform == combined_runs::Platform::Gc)))
                     .unwrap_or_default();
                 self.notice = Some(format!(
                     "Saved combined run \"{}\" ({} segments{extra}).",
