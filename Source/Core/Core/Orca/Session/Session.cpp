@@ -1320,6 +1320,39 @@ Step Session::OnBoundary(int completed_frame, const Pad& local_pad, const Pads* 
   if (m_dirty < m_frame && !(show_frame_first && m_frame + 1 - m_dirty <= m_config.max_rollback))
     return StartRollback();
 
+  if (auto* repair = m_config.repair; repair && repair->pending)
+  {
+    if (m_dirty < m_frame)
+      return StartRollback();
+    switch (repair->Poll(m_frame, FinalFrame(), m_local_checksums))
+    {
+    case ChecksumRepair::Action::Advance:
+      break;
+    case ChecksumRepair::Action::Hold:
+      return {StepKind::Stall, m_frame};
+    case ChecksumRepair::Action::Failed:
+      return Fail(repair->error);
+    case ChecksumRepair::Action::Restored:
+      // No predicted input before this boundary survives. Keep all sampled pads and acks,
+      // but never roll back through the repair or compare a late pre-repair checksum.
+      if (FinalFrame() != m_frame)
+        return Fail("The games could not agree on the repair frame");
+      m_game.ReleaseSnapshots();
+      m_saved.clear();
+      m_last_saved = -1;
+      if (!SaveOnce(m_frame))
+        return Fail("Could not save the repaired game");
+      m_peer_checksums.clear();
+      m_peer_checksum_frame[1 - m_config.local_seat] = m_frame;
+      m_pending_checksum.reset();
+      m_last_checksum_frame = m_frame - m_frame % m_config.checksum_every;
+      m_stalling = false;
+      ClearTimeSync();
+      m_game.ResetPacing();
+      break;
+    }
+  }
+
   // Parked spectator (including deterministic wake frames): wait for the active seat's confirmed
   // pad before running `m_frame`, so we never speculate, roll back, or count pacing waits as stalls.
   // When running dry during steady watching (not unparking), refill to PARK_WATCH_BUFFER frames so
@@ -2974,6 +3007,12 @@ void Session::CheckChecksums()
     }
     if (mine->second != it->second)
     {
+      if (m_config.repair)
+      {
+        m_config.repair->Mismatch(mine->first, mine->second, it->second);
+        it = m_peer_checksums.erase(it);
+        continue;
+      }
       Fail(fmt::format("Desync at frame {}: {:016x} here, {:016x} there", it->first.first, mine->second,
                        it->second));
       return;

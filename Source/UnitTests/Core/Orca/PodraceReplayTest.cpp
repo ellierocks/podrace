@@ -1059,3 +1059,27 @@ TEST(PodraceReplayTest, ReplayStatesInMemoryKeepToTheirBudget)
   EXPECT_EQ(cache.Count(), 1u);
   EXPECT_EQ(cache.Nearest(9000), std::optional<int>(0));
 }
+
+TEST(PodraceReplayTest, RepairedBoundaryIsMarkedEvenWithMatchingChecksums)
+{
+  TempDir tmp;
+  for (const char* name : {"repair.podrace", "repair.pads"})
+  {
+    const std::string path = (tmp.path / name).string();
+    Rollback::PodraceReplay::Writer writer;
+    ASSERT_TRUE(writer.Open(path));
+    for (int frame = 0; frame < 180; ++frame)
+    {
+      if (frame == 83)
+        writer.NoteRepair();
+      ASSERT_TRUE(writer.WriteFrame(frame, MakePads(frame), frame % 60 == 0 ? 17 : 0));
+    }
+    ASSERT_TRUE(writer.Close());
+    const auto loaded = Rollback::PodraceReplay::Load(path);
+    ASSERT_EQ(loaded.frames.size(), 180u);
+    ASSERT_EQ(loaded.markers.size(), 1u);
+    EXPECT_EQ(loaded.markers.front().kind, Rollback::PodraceReplay::kMarkerDesync);
+    EXPECT_EQ(loaded.markers.front().frame, 83u);
+    EXPECT_EQ(loaded.frames[120].checksum, 17u);
+  }
+}
