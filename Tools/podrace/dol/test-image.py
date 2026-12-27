@@ -84,11 +84,11 @@ try:
     disk = open(d / "fat.img", "r+b", buffering=0)
     data = None
     while time.time() - start < 130:
-        if control and word(0x27E0) == 4096 and word(0x2798) >= 3800:
+        if control and word(0x29E0) == 4096 and word(0x2998) >= 3800:
             print(
                 "control",
                 struct.unpack(
-                    ">" + str(word(0x2790)) + "I", read(0x2800, 4 * word(0x2790))
+                    ">" + str(word(0x2990)) + "I", read(0x2A00, 4 * word(0x2990))
                 ),
             )
             break
@@ -99,66 +99,85 @@ try:
                 hex(word(0x25C0C)),
                 word(0x407D70),
                 hex(word(0x4093AC)),
-                struct.unpack(">16I", read(0x2780, 64)),
-                hex(word(0x27E0)),
+                struct.unpack(">16I", read(0x2980, 64)),
+                hex(word(0x29E0)),
                 flush=True,
             )
             last = now
-        op, a, n, r, v = struct.unpack(">5I", read(0x27E0, 20))
+        op, a, n, r, v = struct.unpack(">5I", read(0x29E0, 20))
         if op in (1, 2):
             assert n and a + n <= 131072 and r + 512 * n <= 0x1800000
             if op == 1:
                 write(r, os.pread(disk.fileno(), 512 * n, 512 * a))
             else:
                 os.pwrite(disk.fileno(), read(r, 512 * n), 512 * a)
-            write(0x27E0, bytes(4))
+            write(0x29E0, bytes(4))
         elif op == 0x1000 and r & 1:
-            if r == 53:
-                sector = (v & 0xFFFFFF) << 8
+            if r == 49:
+                assert phase == 0 and v == 0xFFFFFFFF
                 phase = 1
+            elif r == 53:
+                assert phase == 1
+                sector = (v & 0xFFFFFF) << 8
+                phase = 2
             elif r == 21:
-                if phase == 1:
+                if phase == 2:
                     sector |= v >> 24
-                    phase = 2
-                elif phase == 3:
-                    assert v == 0xFFFE0000
-                    phase = 4
+                    phase = 3
                 elif phase == 5:
-                    assert (v >> 16) == binascii.crc_hqx(data, 0)
+                    assert v == 0xFFFE0000
                     phase = 6
+                elif phase == 7:
+                    assert (v >> 16) == binascii.crc_hqx(data, 0)
+                    phase = 8
                 else:
                     raise ValueError(phase)
             elif r == 7:
-                assert phase == 4 and n == 512 and 0x2800 <= a < 0x3000
+                assert phase == 6 and n == 512 and 0x2A00 <= a < 0x3000
                 data = read(a, 512)
                 assert zlib.crc32(data[:508]) == int.from_bytes(data[508:], "big")
-                phase = 5
+                phase = 7
             elif r == 1:
+                assert v == 0xFFFFFFFF
                 resp = 0
-                if phase == 2:
-                    phase = 3
-                elif phase == 6:
+                if phase == 3:
+                    # Simulate 1 leading 0xFF byte before R1 = 0x00.
+                    phase = 4
+                    resp = 0xFF
+                elif phase == 4:
+                    phase = 5
+                    resp = 0x00
+                elif phase == 8:
+                    # Simulate 1 leading 0xFF byte before data response 0xE5.
+                    phase = 9
+                    resp = 0xFF
+                elif phase == 9:
                     assert os.pread(disk.fileno(), 4, 512 * sector) in (
                         b"PAD0",
                         b"PAD1",
                     )
                     os.pwrite(disk.fileno(), data, 512 * sector)
-                    phase = 7
-                    resp = 5
-                elif phase == 7:
-                    phase = 8
-                elif phase == 8:
+                    phase = 10
+                    resp = 0xE5
+                elif phase == 10:
+                    # Simulate busy (0x00), then mid-byte DO release (0x7F), then idle (0xFF).
+                    phase = 11
+                    resp = 0x00
+                elif phase == 11:
+                    phase = 12
+                    resp = 0x7F
+                elif phase == 12:
                     phase = 0
-                    resp = 255
+                    resp = 0xFF
                 else:
                     raise ValueError(phase)
-                write(0x27F0, bytes((resp, 0, 0, 0)))
+                write(0x29F0, bytes((resp, 0, 0, 0)))
             else:
                 raise ValueError(r)
-            write(0x27EC, bytes(4))
-        elif op == 4096 and word(0x27B0) == 1 and word(0x2790) == word(0x2794):
-            assert word(0x2798) == 11390 and word(0x279C) == 1
-            print("finished", word(0x2794), word(0x2798), word(0x279C))
+            write(0x29EC, bytes(4))
+        elif op == 4096 and word(0x29B0) == 1 and word(0x2990) == word(0x2994):
+            assert word(0x2998) == 11390 and word(0x299C) == 1
+            print("finished", word(0x2994), word(0x2998), word(0x299C))
             break
         else:
             time.sleep(0.0002)

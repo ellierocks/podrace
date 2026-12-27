@@ -5,9 +5,10 @@
 // All fields on the card are big endian. The first sector is a run descriptor.
 enum
 {
+  QUICK_SECTORS = 4096,
   SECTORS = 32768,
   PAYLOAD = 448,
-  BLOCKS = 4
+  BLOCKS = 3
 };
 typedef struct
 {
@@ -57,10 +58,10 @@ typedef struct
   uint32_t close;
 } State;
 _Static_assert(__builtin_offsetof(State, close) == 60, "wrap uses this offset");
-#define STATE ((State*)0x80002780)
+#define STATE ((State*)0x80002980)
 // Which characters could be pushed aside in the last step, the first in the last word's lowest bit
-#define PUSHES ((volatile uint32_t*)0x800027d8)
-#define RING ((Block*)0x80002800)
+#define PUSHES ((volatile uint32_t*)0x800029d8)
+#define RING ((Block*)0x80002a00)
 #define MAGIC 0x50524731u  // PRG1
 #define DATA 0x50414431u   // PAD1
 

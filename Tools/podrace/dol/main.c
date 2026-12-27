@@ -20,7 +20,7 @@ int main(void)
     printf("  Requires the original USA LEGO Star Wars disc.\n");
   else
   {
-    memset(STATE, 0, 0x880);
+    memset(STATE, 0, 0x680);
     if (!prepare_card(STATE))
     {
       printf("  Recording unavailable. Check slot B and write protection.\n  "

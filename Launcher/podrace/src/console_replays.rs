@@ -135,8 +135,9 @@ fn scan(path: &Path, mut visit: impl FnMut(&Block) -> io::Result<()>) -> io::Res
     let mut reader = BufReader::new(File::open(path)?);
     let mut b = [0; SECTOR];
     reader.read_exact(&mut b)?;
+    let sectors = word(&b, 12);
     if &b[..4] != b"PRG1"
-        || word(&b, 12) != LIMIT
+        || !(2..=LIMIT).contains(&sectors)
         || word(&b, 4) == 0
         || &b[32..40] != b"GL5E4F\0\0"
     {
@@ -155,7 +156,7 @@ fn scan(path: &Path, mut visit: impl FnMut(&Block) -> io::Result<()>) -> io::Res
         copied: false,
         id: String::new(),
     };
-    for seq in 0..LIMIT - 1 {
+    for seq in 0..sectors - 1 {
         match reader.read_exact(&mut b) {
             Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => break,
             err => err?,
@@ -445,6 +446,21 @@ mod tests {
         assert_eq!(read(&path).unwrap().frames, 90);
         fs::write(&path, [0; 512]).unwrap();
         assert!(on_card(card.path(), root.path()).is_empty());
+    }
+
+    #[test]
+    fn reads_smaller_reservation_header() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("quick.podrace");
+        fixture(&path);
+        let mut bytes = fs::read(&path).unwrap();
+        bytes[12..16].copy_from_slice(&4096u32.to_be_bytes());
+        fs::write(&path, &bytes).unwrap();
+        let run = read(&path).unwrap();
+        assert_eq!((run.frames, run.resets, run.finished), (180, 1, true));
+        bytes[12..16].copy_from_slice(&1u32.to_be_bytes());
+        fs::write(&path, &bytes).unwrap();
+        assert!(read(&path).is_err());
     }
 
     #[test]
