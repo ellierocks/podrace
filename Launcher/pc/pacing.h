@@ -345,6 +345,38 @@ static inline double release_offset(double offset, double needed) {
     return needed >= offset - RELEASE_SHRINK_MS ? needed : offset - RELEASE_SHRINK_MS;
 }
 
+// A jump of more than this has to show on two frames in a row before it counts, so that one the
+// OS or a shader held up doesn't delay every frame after it.
+#define RELEASE_SPIKE_MS 0.5
+
+typedef struct {
+    double offset;
+    bool rising; // the last frame asked for a jump
+} ReleaseFilter;
+
+// `outlier`: the frame also replayed steps or followed a reset, which says nothing about the next.
+static inline double release_filter_update(ReleaseFilter *filter, double needed, bool outlier) {
+    if (outlier)
+        return filter->offset;
+    if (needed > RELEASE_MAX_MS)
+        needed = RELEASE_MAX_MS;
+    bool jump = needed > filter->offset + RELEASE_SPIKE_MS;
+    if (!jump || filter->rising)
+        filter->offset = release_offset(filter->offset, needed);
+    filter->rising = jump && !filter->rising;
+    return filter->offset;
+}
+
+// The partner's pads can correct a step while the next one waits for its time. Replaying then costs
+// nothing if it fits, and otherwise still ends sooner than starting it later would. The limit keeps
+// a run of packets from holding the next step up.
+#define PRE_CORRECT_MIN_SLACK_MS 1.0
+enum { PRE_CORRECT_MAX_PASSES = 2 };
+
+static inline bool pre_correct_allowed(double slack_ms, unsigned passes) {
+    return passes < PRE_CORRECT_MAX_PASSES && slack_ms >= PRE_CORRECT_MIN_SLACK_MS;
+}
+
 // Shift for the step's start that keeps releases `margin` ms before a fixed display's vblanks. The
 // display's 60 Hz is never exactly the timer's, and without this a frame drops each time they
 // drift apart by one. 0 when the rate doesn't fit: nothing can make those frames even.
@@ -374,7 +406,16 @@ void pacing_shutdown(void);
 double pacing_now_ms(void);
 LONGLONG pacing_now_ticks(void);
 LONGLONG pacing_ticks_per_sec(void);
-void pacing_wait(BOOL (*pending)(void));
+void pacing_wait(BOOL (*try_pre_correct)(void));
+// Waits for the next step's time. Before the last millisecond, and each time `wake_event` is set,
+// asks try_pre_correct whether to replay something first. If so this returns at once, and the
+// caller calls pacing_resume_wait() after the replay to wait for that same time.
+void pacing_wait_linked(HANDLE wake_event, BOOL (*try_pre_correct)(void));
+void pacing_resume_wait(HANDLE wake_event, BOOL (*try_pre_correct)(void));
+// The frame being measured did more than its own work, so don't learn from how long it took.
+void pacing_mark_outlier(void);
+// Starts the schedule over at the next step, such as after a device reset, with nothing to catch up.
+void pacing_reanchor(void);
 void pacing_set_speed(double speed);
 BOOL pacing_catching_up(void);
 void pacing_shift_clock(double delta_ms);

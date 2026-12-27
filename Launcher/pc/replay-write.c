@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Records what plays a run back: the pads of every step, and enough about the game to tell whether
 // a playback is right and to put it right. The game's thread only queues; one of our own writes.
+#ifndef REPLAY_WRITE_TEST
 #include "pacing.h"
 #include "repair.h"
 #include "replay-format.h"
@@ -10,6 +11,7 @@
 #include "tour.h"
 
 #include <bcrypt.h>
+#endif
 #include <stdatomic.h>
 #include <stdio.h>
 
@@ -35,20 +37,30 @@ typedef struct {
     uint8_t tag;
     uint32_t size;
     uint8_t *data;
+    StateCapture *capture;
+    uint32_t state_frame;
+    BOOL state_repair;
 } Blob;
 
-static BOOL active, trace, alone;
-static HANDLE file = INVALID_HANDLE_VALUE, wake, thread;
+static _Atomic BOOL active;
+static BOOL trace;
+#ifndef REPLAY_WRITE_TEST
+static BOOL alone;
+static HANDLE file = INVALID_HANDLE_VALUE;
+#endif
+static HANDLE wake, thread, encoded;
 static double began;
 static unsigned last, hash_every = HASH_EVERY;
 static Step steps[RING];
 static Blob blobs[BLOBS];
 static _Atomic uint32_t step_head, step_tail, blob_head, blob_tail;
-static _Atomic int stopping, closed, lost; // Lost: something didn't fit, so the file isn't whole.
+static _Atomic int stopping, producing, lost; // Lost: something didn't fit, so the file isn't whole.
+static _Atomic unsigned failed_repair_frame;
 static uint32_t crc, written_steps, written_hashes, written_states;
 
 static DWORD write_error;
 
+#ifndef REPLAY_WRITE_TEST
 static BOOL write_all(const void *data, DWORD size) {
     DWORD written = 0;
     if (!size || (WriteFile(file, data, size, &written, NULL) && written == size))
@@ -56,6 +68,7 @@ static BOOL write_all(const void *data, DWORD size) {
     write_error = GetLastError();
     return FALSE;
 }
+#endif
 
 static BOOL write_chunk(uint8_t tag, const uint8_t *data, uint32_t size) {
     uint8_t head[PODP_CHUNK_HEAD] = {tag}, tail[PODP_CHUNK_TAIL];
@@ -100,25 +113,59 @@ static BOOL write_steps(uint32_t from, uint32_t count) {
     return TRUE;
 }
 
+static SplitTracker room_splits;
+static double state_ms;
+static BOOL write_end_saves(void);
+
+static BOOL write_rooms(void) {
+    splits_finish(&room_splits, last);
+    uint8_t *data = NULL;
+    uint32_t size = splits_encode(&room_splits, &data);
+    BOOL ok = !size || write_chunk(PODP_ROOMS, data, size);
+    free(data);
+    return ok;
+}
+
+// The tail advances only after encoding, writing and freeing this entry. A failed
+// encode omits one optional checkpoint without contributing any bytes to the CRC.
+static BOOL drain_blobs(BOOL ok) {
+    for (uint32_t at; (at = atomic_load(&blob_tail)) != atomic_load(&blob_head);
+         atomic_store(&blob_tail, at + 1)) {
+        Blob b = blobs[at % BLOBS];
+        if (ok) {
+            if (!b.capture || state_encode(b.capture, &b.data, &b.size)) {
+                ok = write_chunk(b.tag, b.data, b.size);
+                written_states += ok && b.tag == PODP_STATE;
+            } else if (b.state_repair) {
+                atomic_store(&failed_repair_frame, b.state_frame);
+            }
+        }
+        free(b.data);
+        if (b.capture) {
+            state_capture_free(b.capture);
+            SetEvent(encoded);
+        }
+    }
+    return ok;
+}
+
 static DWORD WINAPI writer(void *unused) {
     (void)unused;
     BOOL ok = TRUE, stop, told = FALSE;
     do {
         WaitForSingleObject(wake, 500);
-        stop = atomic_load(&stopping); // Before looking, so that nothing queued by then is missed.
-        for (uint32_t at; (at = atomic_load(&blob_tail)) != atomic_load(&blob_head);
-             atomic_store(&blob_tail, at + 1)) {
-            Blob *b = &blobs[at % BLOBS];
-            ok = ok && write_chunk(b->tag, b->data, b->size);
-            written_states += b->tag == PODP_STATE;
-            free(b->data);
-        }
+        stop = atomic_load(&stopping) && !atomic_load(&producing);
+        ok = drain_blobs(ok);
         for (uint32_t at, count; (at = atomic_load(&step_tail)) != atomic_load(&step_head);
              atomic_store(&step_tail, at + count)) {
             count = atomic_load(&step_head) - at;
             if (count > MAX_BATCH)
                 count = MAX_BATCH;
             ok = ok && write_steps(at, count);
+        }
+        if (stop) {
+            ok = ok && write_rooms() && write_end_saves();
+            splits_free(&room_splits);
         }
         if (!ok && !told) {
             DWORD error = write_error;
@@ -136,6 +183,8 @@ static DWORD WINAPI writer(void *unused) {
         FlushFileBuffers(file);
     }
     CloseHandle(file);
+    if (trace && state_ms > 0)
+        fprintf(stderr, "Podrace PC: replay states took up to %.2f ms\n", state_ms);
     if (trace)
         fprintf(stderr, "Podrace PC: replay recorded frames=%u hashes=%u states=%u%s\n",
                 written_steps, written_hashes, written_states,
@@ -149,24 +198,55 @@ static void drop(const char *what) {
         fprintf(stderr, "Podrace PC: the replay is missing a %s, so it ends early\n", what);
 }
 
-// Takes `data`, from malloc.
-static void post(uint8_t tag, uint8_t *data, uint32_t size) {
+// A close from the command or network thread may race the game thread. Let an
+// already started producer finish before the writer takes the last batch.
+static void end_post(void) {
+    atomic_store(&producing, 0);
+    if (atomic_load(&stopping))
+        SetEvent(wake);
+}
+
+static BOOL begin_post(void) {
+    if (!active)
+        return FALSE;
+    atomic_store(&producing, 1);
+    if (!atomic_load(&stopping))
+        return TRUE;
+    end_post();
+    return FALSE;
+}
+
+static BOOL post_blob(Blob b) {
     uint32_t head = atomic_load(&blob_head);
-    if (!data || head - atomic_load(&blob_tail) >= BLOBS) {
-        free(data);
+    if ((!b.data && !b.capture) || head - atomic_load(&blob_tail) >= BLOBS) {
+        free(b.data);
+        if (b.capture)
+            state_capture_free(b.capture);
         drop("note");
-        return;
+        return FALSE;
     }
-    blobs[head % BLOBS] = (Blob){tag, size, data};
+    blobs[head % BLOBS] = b;
     atomic_store(&blob_head, head + 1);
     SetEvent(wake);
+    return TRUE;
+}
+
+static BOOL post(uint8_t tag, uint8_t *data, uint32_t size) {
+    return post_blob((Blob){.tag = tag, .size = size, .data = data});
+}
+
+static BOOL post_state(StateCapture *cap, uint32_t frame, BOOL repair) {
+    return post_blob((Blob){.tag = PODP_STATE, .capture = cap, .state_frame = frame, .state_repair = repair});
 }
 
 static void post_words(uint8_t tag, const uint32_t *words, unsigned count) {
+    if (!begin_post())
+        return;
     uint8_t *data = malloc(count * 4);
     for (unsigned i = 0; data && i < count; ++i)
         put_u32(data + i * 4, words[i]);
     post(tag, data, count * 4);
+    end_post();
 }
 
 static uint32_t elapsed(double at) { return at > began ? (uint32_t)(at - began) : 0; }
@@ -195,9 +275,8 @@ static void push(uint32_t frame, const PadWord pad[2], uint32_t hash, const uint
 // --- States --------------------------------------------------------------------------------------
 
 static unsigned state_from, state_at, repaired_at; // The last one's base and frame.
-static double state_ms;                            // The longest one took.
-static SplitTracker room_splits;
 
+#ifndef REPLAY_WRITE_TEST
 static void sample_splits(uint32_t frame) {
     SplitSample s;
     memset(&s, 0, sizeof(s));
@@ -252,10 +331,10 @@ static BOOL sha256_file_hex(const WCHAR *path, char hex[65]) {
     return TRUE;
 }
 
-static void post_end_saves(void) {
+static BOOL write_end_saves(void) {
     char *json = malloc(4096);
     if (!json)
-        return;
+        return TRUE;
     size_t used = (size_t)snprintf(json, 4096, "{\"slots\":{");
     BOOL first = TRUE;
     WIN32_FIND_DATAW fd;
@@ -291,13 +370,19 @@ static void post_end_saves(void) {
     }
     if (first) {
         free(json);
-        return;
+        return TRUE;
     }
     used += (size_t)snprintf(json + used, 4096 - used, "}}");
-    post(PODP_END_SAVES, (uint8_t *)json, (uint32_t)used);
+    BOOL ok = write_chunk(PODP_END_SAVES, (uint8_t *)json, (uint32_t)used);
+    free(json);
+    return ok;
 }
+#endif
 
 static BOOL keep_state(const ReplayHistory *h, uint32_t reason) {
+    unsigned retry_repair = atomic_exchange(&failed_repair_frame, 0);
+    if (retry_repair && (!repaired_at || retry_repair < repaired_at))
+        repaired_at = retry_repair;
     unsigned frame = h->confirmed < h->cursor ? h->confirmed : h->cursor, i = frame % h->length;
     if (!snapshot_has(frame) && reason == STATE_LEAVING && frame)
         i = --frame % h->length; // This step wasn't saved.
@@ -311,25 +396,31 @@ static BOOL keep_state(const ReplayHistory *h, uint32_t reason) {
             return FALSE;
     }
     double start = pacing_now_ms();
-    uint8_t *data;
-    uint32_t size;
-    if (!state_build(frame, reason, h->states[i][WORD_LEVEL], h->hashes[i], &data, &size))
-        return FALSE;
+    uint32_t level = h->states[i][WORD_LEVEL], hash = h->hashes[i];
+    StateCapture *cap = reason == STATE_LEAVING ? NULL : state_capture(frame, reason, level, hash);
+    uint32_t size = 0;
+    if (cap) {
+        if (!post_state(cap, frame, reason == STATE_REPAIR))
+            return FALSE;
+    } else {
+        uint8_t *data;
+        if (!state_build(frame, reason, level, hash, &data, &size) || !post(PODP_STATE, data, size))
+            return FALSE;
+    }
     state_from = base;
     state_at = frame;
     repaired_at = 0;
-    post(PODP_STATE, data, size);
     double took = pacing_now_ms() - start;
     if (took > state_ms)
         state_ms = took;
     if (trace)
-        fprintf(stderr, "Podrace PC: replay state frame=%u base=%u reason=%u bytes=%u ms=%.2f\n",
-                frame, base, reason, size, took);
+        fprintf(stderr, "Podrace PC: replay state frame=%u base=%u reason=%u %s=%u ms=%.2f\n",
+                frame, base, reason, size ? "bytes" : "queued", size ? size : 1, took);
     return TRUE;
 }
 
 void replay_confirm(const ReplayHistory *h) {
-    if (!active)
+    if (!begin_post())
         return;
     unsigned limit = h->confirmed < h->cursor ? h->confirmed : h->cursor;
     while (last < limit) {
@@ -339,13 +430,25 @@ void replay_confirm(const ReplayHistory *h) {
     if (limit)
         sample_splits(limit);
     keep_state(h, STATE_PLAY);
+    end_post();
+}
+
+void replay_flush_states(void) {
+    while (encoded && state_capture_pending())
+        WaitForSingleObject(encoded, INFINITE);
 }
 
 void replay_leave(const ReplayHistory *h) {
-    if (active)
+    // Outside the link lock. Even when the frame is a duplicate or close has
+    // stopped new posts, finish probing Direct3D objects before room teardown.
+    replay_flush_states();
+    if (begin_post()) {
         keep_state(h, STATE_LEAVING);
+        end_post();
+    }
 }
 
+#ifndef REPLAY_WRITE_TEST
 // --- What happened -------------------------------------------------------------------------------
 
 void replay_event(unsigned kind, unsigned seat, unsigned mismatch, unsigned at, unsigned through,
@@ -389,7 +492,7 @@ static void end_saving(void) {
     if (!saving)
         return;
     ReplayHistory h = alone_history();
-    keep_state(&h, STATE_LEAVING);
+    replay_leave(&h);
     snapshot_reset();
     saving = FALSE;
 }
@@ -503,9 +606,14 @@ BOOL replay_record(const WCHAR *path, BOOL by_itself) {
         quit_at = (unsigned)strtoul(every, NULL, 10);
     began = pacing_now_ms();
     if (!open_file(path) || !(wake = CreateEventW(NULL, FALSE, FALSE, NULL)) ||
+        !(encoded = CreateEventW(NULL, FALSE, FALSE, NULL)) ||
         !(thread = CreateThread(NULL, 64 * 1024, writer, NULL, 0, NULL))) {
         fprintf(stderr, "Podrace PC: could not record to the replay file (%lu)\n", GetLastError());
         fflush(stderr);
+        if (encoded)
+            CloseHandle(encoded);
+        if (wake)
+            CloseHandle(wake);
         if (file != INVALID_HANDLE_VALUE)
             CloseHandle(file);
         return FALSE;
@@ -522,24 +630,15 @@ BOOL replay_record(const WCHAR *path, BOOL by_itself) {
     return TRUE;
 }
 
+#endif
+
 void replay_close(void) {
     if (!active)
         return;
-    if (atomic_exchange(&closed, 1)) { // Another thread is ending the game too, and may be first.
-        WaitForSingleObject(thread, 2000);
-        return;
-    }
-    splits_finish(&room_splits, last);
-    uint8_t *room_data = NULL;
-    uint32_t room_size = splits_encode(&room_splits, &room_data);
-    if (room_size && room_data)
-        post(PODP_ROOMS, room_data, room_size);
-    splits_free(&room_splits);
-    post_end_saves();
     atomic_store(&stopping, 1);
     SetEvent(wake);
-    WaitForSingleObject(thread, 2000);
-    active = FALSE;
-    if (trace && state_ms > 0)
-        fprintf(stderr, "Podrace PC: replay states took up to %.2f ms\n", state_ms);
+    if (WaitForSingleObject(thread, 5000) == WAIT_OBJECT_0)
+        active = FALSE;
+    else
+        fprintf(stderr, "Podrace PC: replay writer did not finish before exit\n");
 }

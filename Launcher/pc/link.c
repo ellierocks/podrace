@@ -14,6 +14,7 @@
 #include "lockstep.h"
 #include "mods.h"
 #include "pacing.h"
+#include "present.h"
 #include "repair.h"
 #include "replay.h"
 #include "smooth.h"
@@ -32,7 +33,7 @@ enum {
     AGREE_MS = 5000,
 };
 static SOCKET sock;
-static HANDLE changed, transmit;
+static HANDLE changed, transmit, pace_wake;
 static CRITICAL_SECTION lock;
 static Packet local = {.magic = PACKET_MAGIC}, peer;
 static char run[17], me[17], other[17];
@@ -490,6 +491,8 @@ static int receive(DWORD now) {
     stats_record_packet(peer.last, p->last, peer.path_id, p->path_id);
     peer = *p;
     SetEvent(changed);
+    if (local.delay && peer.delay)
+        SetEvent(pace_wake);
     return 1;
 }
 
@@ -611,7 +614,8 @@ BOOL link_start(void) {
     start_repair();
     changed = CreateEventW(NULL, FALSE, FALSE, NULL);
     transmit = CreateEventW(NULL, FALSE, FALSE, NULL);
-    return changed && transmit && start_thread(network);
+    pace_wake = CreateEventW(NULL, FALSE, FALSE, NULL);
+    return changed && transmit && pace_wake && start_thread(network);
 }
 
 static uint32_t states[HISTORY][STATE_WORDS]; // What each hash covers.
@@ -646,6 +650,10 @@ static void report_state(unsigned frame, uint32_t hash, BOOL always) {
 static unsigned live, cursor, confirmed, first, depth, corrected, replayed, tested, replay_origin;
 static unsigned agreed, heard; // The last step held for a load, and the last whose sounds played.
 static BOOL verifying, desync, retry, fallback, repaired;
+// A correction in the wait before a step replays up to and including `live`, which was already
+// shown. The live step after it then starts as usual.
+static enum { PRE_IDLE, PRE_ARMED, PRE_REPLAYING } pre_state;
+static BOOL smooth_stepped; // For the step after `live`.
 static int *step_flag;
 static PadWord used[HISTORY][2];
 static uint32_t hashes[HISTORY];
@@ -665,7 +673,8 @@ double link_sample_ms(unsigned frame) {
 BOOL link_desynced(void) { return desync; }
 
 BOOL link_predicting(void) { return local.rollback && !fallback && !desync; }
-BOOL link_replaying(void) { return cursor < live || replay_skip_render(); }
+BOOL link_pre_correcting(void) { return pre_state != PRE_IDLE; }
+BOOL link_replaying(void) { return cursor < live || link_pre_correcting() || replay_skip_render(); }
 int link_seat(void) { return seat; }
 unsigned link_current(void) { return cursor; }
 void link_fallback(void) {
@@ -710,26 +719,37 @@ static void choose_pads(unsigned frame) {
     index[1 - seat] = pad_index(&remote, previous[1 - seat], frame, held);
 }
 
-// What the partner's pad did on a frame, once its index is ready.
-static PadWord partner_pad(unsigned frame) {
-    return pad_at(&remote, partner_index(frame - 1), partner_index(frame));
+static StepVerdict judge(const Packet *p, unsigned frame) {
+    if (!ready(p, partner_index(frame)))
+        return STEP_UNKNOWN;
+    PadWord pad = pad_at(p, partner_index(frame - 1), partner_index(frame));
+    return used[frame % HISTORY][1 - seat] == pad ? STEP_RIGHT : STEP_WRONG;
 }
 
-// At the end of the pacing wait the next step has not sampled its pads yet.
+static StepVerdict judge_newest(unsigned frame) { return judge(&peer, frame); }
+static StepVerdict judge_remote(unsigned frame) { return judge(&remote, frame); }
+
+// During the pacing wait the next step has not sampled its pads yet.
 // Look only at predictions already simulated, leaving confirmation to resolve().
 BOOL link_correction_pending(void) {
-    if (!first || !link_predicting() || !remote.rollback || confirmed >= live || !gameplay())
+    if (!first || !link_predicting() || !remote.rollback || verifying || repair_active() ||
+        present_is_recovering() || confirmed >= live || !gameplay())
         return FALSE;
-    BOOL pending = FALSE;
+    unsigned right;
     EnterCriticalSection(&lock);
-    for (unsigned f = confirmed + 1; f <= live && ready(&peer, partner_index(f)); ++f) {
-        if (used[f % HISTORY][1 - seat] != pad_at(&peer, partner_index(f - 1), partner_index(f))) {
-            pending = TRUE;
-            break;
-        }
-    }
+    unsigned wrong = first_wrong(confirmed, live + 1, judge_newest, &right);
     LeaveCriticalSection(&lock);
-    return pending;
+    return wrong && snapshot_has(wrong);
+}
+
+HANDLE link_wake_event(void) { return pace_wake; }
+
+// Memory can only go back inside Update, so this just makes the next link_frame() do it.
+BOOL link_arm_pre_correction(void) {
+    if (pre_state != PRE_IDLE || step_flag || !link_correction_pending())
+        return FALSE;
+    pre_state = PRE_ARMED;
+    return TRUE;
 }
 
 static BOOL waited; // For the replay: a wait has begun and no step has followed it yet.
@@ -759,6 +779,8 @@ static void wait_packet(void) {
         stats_wait_end(wait_end);
     EnterCriticalSection(&lock);
     pacing_shift_clock(wait_end - wait_start);
+    if (playing_wait)
+        pacing_mark_outlier();
 }
 
 static void rewind_to(unsigned frame) {
@@ -876,15 +898,12 @@ static BOOL refresh(unsigned frame, BOOL allow) {
 // Only a contiguous prefix of final inputs may commit. The first incorrect prediction before
 // `end`, or 0.
 static unsigned commit(unsigned end) {
-    while (confirmed + 1 < end && ready(&remote, partner_index(confirmed + 1))) {
-        unsigned f = confirmed + 1;
-        if (used[f % HISTORY][1 - seat] != partner_pad(f))
-            return f;
+    unsigned right, wrong = first_wrong(confirmed, end, judge_remote, &right);
+    while (confirmed < right)
         // A repair replays steps whose sounds the player has heard.
         if (++confirmed > heard)
             effects_commit(confirmed);
-    }
-    return 0;
+    return wrong;
 }
 
 static void check_gave_up(void) {
@@ -973,7 +992,60 @@ static void wait_locked(void) {
     LeaveCriticalSection(&lock);
 }
 
+static void rolled_back(unsigned steps, double elapsed) {
+    stats_record_rollback(steps, elapsed);
+    Smoothed by = smooth_after();
+    if (trace && (by.moved > 0 || by.turned > 0 || by.camera > 0))
+        fprintf(stderr, "PC smoothed %u steps=%u moved=%.4f turned=%.3f camera=%.4f\n", live, steps,
+                by.moved, by.turned, by.camera);
+}
+
+// Goes back for the correction that link_arm_pre_correction() found. No step begins, so `live` stays
+// and nothing is sent.
+static BOOL pre_correct(PadWord pads[2]) {
+    refresh(live, TRUE);
+    unsigned wrong = commit(live + 1);
+    if (!wrong)
+        wrong = live;
+    if (!first || !snapshot_has(wrong)) {
+        // The history ended since. Take the next step instead, on this seat's last pad, as the
+        // caller didn't read a new one.
+        pre_state = PRE_IDLE;
+        pads[seat] = local.input[live % HISTORY];
+        return FALSE;
+    }
+    if (trace)
+        fprintf(stderr, "PC correction %u depth=%u early\n", wrong, live + 1 - wrong);
+    ++corrected;
+    // The next live step's, which has to come before smooth_after() as in any other correction.
+    if (!smooth_stepped)
+        smooth_step(depth != 0);
+    smooth_stepped = TRUE;
+    smooth_before();
+    rewind_to(wrong);
+    pre_state = PRE_REPLAYING;
+    advance(pads, TRUE);
+    return TRUE;
+}
+
+// After `live` has run and drawn again, the game is where the next step starts. That step confirms
+// and publishes what this replayed.
+BOOL link_finish_pre_correction(void) {
+    if (pre_state != PRE_REPLAYING || cursor != live || step_flag)
+        return FALSE;
+    cost_mark(COST_DRAW);
+    unsigned steps = live + 1 - replay_origin;
+    double elapsed = cost_end(live, steps, TRUE);
+    ++replayed;
+    replay_ms += elapsed;
+    rolled_back(steps, elapsed);
+    pre_state = PRE_IDLE;
+    return TRUE;
+}
+
 void link_frame(PadWord pads[2]) {
+    if (pre_state == PRE_ARMED && pre_correct(pads))
+        return;
     if (link_replaying()) {
         cost_mark(COST_DRAW);
         ++replayed;
@@ -1004,7 +1076,7 @@ void link_frame(PadWord pads[2]) {
                 LeaveCriticalSection(&lock);
             }
         }
-        if (cursor < live) {
+        if (cursor < live || pre_state == PRE_REPLAYING) {
             // An irreversible operation or a desync ended the history partway through
             // this replay. Without snapshots a wrong prediction can't be undone.
             if (!first && !verifying && !ready(&remote, partner_index(cursor))) {
@@ -1020,11 +1092,8 @@ void link_frame(PadWord pads[2]) {
         double elapsed = cost_end(live, live - replay_origin, !verifying);
         replay_ms += elapsed;
         if (!verifying && live > replay_origin) {
-            stats_record_rollback(live - replay_origin, elapsed);
-            Smoothed by = smooth_after();
-            if (trace && (by.moved > 0 || by.turned > 0 || by.camera > 0))
-                fprintf(stderr, "PC smoothed %u steps=%u moved=%.4f turned=%.3f camera=%.4f\n", live,
-                        live - replay_origin, by.moved, by.turned, by.camera);
+            rolled_back(live - replay_origin, elapsed);
+            pacing_mark_outlier();
         }
         if (verifying && trace && playing()) {
             char costs[160];
@@ -1052,7 +1121,9 @@ void link_frame(PadWord pads[2]) {
             if (depth > WINDOW)
                 finish("Invalid sync test depth");
         }
-        smooth_step(depth != 0);
+        if (!smooth_stepped)
+            smooth_step(depth != 0);
+        smooth_stepped = FALSE;
         sampled_at[live % HISTORY] = pacing_now_ms();
         PadWord mask = pads[seat];
         if (!tour_script(live, &mask))
@@ -1216,7 +1287,7 @@ BOOL link_settle(PadWord pads[2]) {
     }
     rewind_to(cursor);
     retry = FALSE;
-    if (cursor == live)
+    if (cursor == live && pre_state != PRE_REPLAYING)
         confirmed = live;
     advance(pads, TRUE);
     return TRUE;

@@ -57,6 +57,7 @@ static struct {
 static Constants vertex_constants, pixel_constants;
 static D3DVIEWPORT9 want_viewport;
 static BOOL viewport_queued, deferred, filtering, recording;
+static volatile LONG filter_recovering;
 static IDirect3DDevice9 *filter_device;
 static DWORD filter_thread;
 static volatile LONG foreign_calls;
@@ -89,6 +90,12 @@ static void filter_forget(void) {
     vertex_constants.high = pixel_constants.high = 0;
     viewport_queued = deferred = FALSE;
     clear_known();
+}
+
+static void filter_set_recovering(BOOL now) {
+    InterlockedExchange(&filter_recovering, now ? 1 : 0);
+    if (now)
+        filter_forget();
 }
 
 static HRESULT apply(IDirect3DDevice9 *d, UINT at, DWORD value) {
@@ -220,7 +227,8 @@ static void flush(IDirect3DDevice9 *d) {
 // Whether to pass a call straight on. Loading and movies may call from other threads, and what
 // they set is unknown here.
 static BOOL unfiltered(IDirect3DDevice9 *d) {
-    if (!filtering || recording || d != filter_device)
+    if (!filtering || recording || InterlockedCompareExchange(&filter_recovering, 0, 0) ||
+        d != filter_device)
         return TRUE;
     if (GetCurrentThreadId() != filter_thread) {
         InterlockedExchange(&foreign_calls, 1);
@@ -405,35 +413,37 @@ static HRESULT WINAPI stretch(IDirect3DDevice9 *d, IDirect3DSurface9 *from, cons
 }
 
 static HRESULT WINAPI draw(IDirect3DDevice9 *d, D3DPRIMITIVETYPE type, UINT start, UINT count) {
-    unfiltered(d);
-    return link_replaying() ? D3D_OK : stock.DrawPrimitive(d, type, start, count);
+    if (!unfiltered(d) && link_replaying())
+        return D3D_OK;
+    return stock.DrawPrimitive(d, type, start, count);
 }
 
 static HRESULT WINAPI draw_indexed(IDirect3DDevice9 *d, D3DPRIMITIVETYPE type, INT base,
                                    UINT min_vertex, UINT vertices, UINT index, UINT count) {
-    unfiltered(d);
-    return link_replaying()
-               ? D3D_OK
-               : stock.DrawIndexedPrimitive(d, type, base, min_vertex, vertices, index, count);
+    if (!unfiltered(d) && link_replaying())
+        return D3D_OK;
+    return stock.DrawIndexedPrimitive(d, type, base, min_vertex, vertices, index, count);
 }
 
 // Drawing from memory unbinds the first stream, and the indices when there are any.
 static HRESULT WINAPI draw_up(IDirect3DDevice9 *d, D3DPRIMITIVETYPE type, UINT count,
                               const void *vertices, UINT stride) {
-    unfiltered(d);
-    if (link_replaying())
+    BOOL filtered = !unfiltered(d);
+    if (filtered && link_replaying())
         return D3D_OK;
-    cells[AT_STREAM].known = FALSE;
+    if (filtered)
+        cells[AT_STREAM].known = FALSE;
     return stock.DrawPrimitiveUP(d, type, count, vertices, stride);
 }
 
 static HRESULT WINAPI draw_indexed_up(IDirect3DDevice9 *d, D3DPRIMITIVETYPE type, UINT min_vertex,
                                       UINT vertices, UINT count, const void *indices, D3DFORMAT format,
                                       const void *data, UINT stride) {
-    unfiltered(d);
-    if (link_replaying())
+    BOOL filtered = !unfiltered(d);
+    if (filtered && link_replaying())
         return D3D_OK;
-    cells[AT_STREAM].known = cells[AT_INDICES].known = FALSE;
+    if (filtered)
+        cells[AT_STREAM].known = cells[AT_INDICES].known = FALSE;
     return stock.DrawIndexedPrimitiveUP(d, type, min_vertex, vertices, count, indices, format, data,
                                         stride);
 }
@@ -495,7 +505,8 @@ static const EffectCall stock_commit_changes = (EffectCall)0x58c926;
 static const EffectCall stock_end_pass = (EffectCall)0x579e1d;
 
 static BOOL skip_pass(void) {
-    return link_replaying() && filtering && GetCurrentThreadId() == filter_thread;
+    return link_replaying() && filtering && !InterlockedCompareExchange(&filter_recovering, 0, 0) &&
+           GetCurrentThreadId() == filter_thread;
 }
 
 static HRESULT WINAPI begin_pass(void *effect, UINT pass_index) {

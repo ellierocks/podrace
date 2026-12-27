@@ -1,5 +1,22 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
+
+// What the partner's pads say about a step that ran on a prediction.
+typedef enum { STEP_UNKNOWN, STEP_RIGHT, STEP_WRONG } StepVerdict;
+
+// The first wrong step after `confirmed` and before `end`, or 0. Only final pads right behind each
+// other count: `right` is the last step they bear out, or `confirmed`.
+static inline unsigned first_wrong(unsigned confirmed, unsigned end, StepVerdict (*judge)(unsigned frame),
+                                   unsigned *right) {
+    for (*right = confirmed; *right + 1 < end; ++*right) {
+        StepVerdict verdict = judge(*right + 1);
+        if (verdict != STEP_RIGHT)
+            return verdict == STEP_WRONG ? *right + 1 : 0;
+    }
+    return 0;
+}
+
+#ifdef _WIN32
 #include <windows.h>
 #include "pad-word.h"
 
@@ -12,6 +29,14 @@ BOOL link_desynced(void);
 BOOL link_predicting(void);
 BOOL link_replaying(void);
 BOOL link_correction_pending(void);
+// For the wait before the next step, which hasn't read its pads yet. link_arm_pre_correction() is
+// TRUE when a step has to be corrected now. The game's loop then has to go round, unpaced, with
+// link_pre_correcting() and link_replaying() TRUE, until link_finish_pre_correction() is TRUE after
+// a draw. The event is set when the partner's pads arrive.
+HANDLE link_wake_event(void);
+BOOL link_arm_pre_correction(void);
+BOOL link_pre_correcting(void);
+BOOL link_finish_pre_correction(void);
 BOOL link_retry(void);
 BOOL link_room(void); // Just before the game builds a room.
 unsigned link_current(void);
@@ -23,3 +48,4 @@ int link_seat(void);
 void link_reset(void);
 // hooks.c runs this on the game's thread while it waits for the partner.
 void link_waiting(void);
+#endif

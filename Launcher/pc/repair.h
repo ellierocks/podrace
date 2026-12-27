@@ -67,6 +67,13 @@ const char *repair_notice(int ping);
 // For a replay's states, which hold the game's memory as its changes since the room began.
 void repair_alone(void);    // Outside co-op, before the first snapshot.
 unsigned state_base(void);  // The frame the room began at, or 0.
+// The game thread takes an immutable copy, or gets NULL if the writer is backed up.
+// The writer owns the copy until it frees it, even when encoding fails.
+typedef struct StateCapture StateCapture;
+StateCapture *state_capture(unsigned frame, uint32_t reason, uint32_t level, uint32_t hash);
+BOOL state_encode(const StateCapture *cap, uint8_t **data, uint32_t *size);
+void state_capture_free(StateCapture *cap);
+BOOL state_capture_pending(void);
 // Of a kept frame. The caller frees the data.
 BOOL state_build(unsigned frame, uint32_t reason, uint32_t level, uint32_t hash, uint8_t **data,
                  uint32_t *size);

@@ -766,7 +766,13 @@ static HRESULT WINAPI hooked_present(IDirect3DDevice9 *device, const RECT *sourc
             if (frame_done[0])
                 cap_rest = CAP_REST_PRESENTS;
             release_frame_queries();
+            stats.has_present = FALSE;
+            stats.has_sample = FALSE;
             stats_invalidate();
+            if (result == D3DERR_DEVICELOST || result == D3DERR_DEVICENOTRESET)
+                pacing_reanchor();
+            else
+                pacing_mark_outlier();
         }
         return result;
     }
@@ -881,6 +887,7 @@ static HRESULT get_level(IDirect3DDevice9 *device) {
 // Returns once the device can be reset. The window needs its messages to get the focus back.
 static HRESULT wait_for_device(IDirect3DDevice9 *device) {
     HRESULT level;
+    double last_stats = pacing_now_ms();
     while ((level = get_level(device)) == D3DERR_DEVICELOST) {
         MSG msg;
         while (PeekMessageW(&msg, NULL, 0, 0, PM_REMOVE)) {
@@ -890,6 +897,11 @@ static HRESULT wait_for_device(IDirect3DDevice9 *device) {
             }
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
+        }
+        double now = pacing_now_ms();
+        if (now - last_stats >= 100.0) {
+            last_stats = now;
+            stats_maybe_report(now);
         }
         Sleep(20);
     }
@@ -917,7 +929,19 @@ static HRESULT WINAPI reset_device(IDirect3DDevice9 *device, D3DPRESENT_PARAMETE
     }
 }
 
-void present_recovering(BOOL now) { recovering = now; }
+void present_recovering(BOOL now) {
+    recovering = now;
+    filter_set_recovering(now);
+    if (now) {
+        release_frame_queries();
+        gpu_close();
+    }
+    stats.has_present = FALSE;
+    stats.has_sample = FALSE;
+    stats_invalidate();
+}
+
+BOOL present_is_recovering(void) { return recovering; }
 
 // Takes back a refresh rate the driver lists but won't set.
 static BOOL refused_refresh(HRESULT result, D3DPRESENT_PARAMETERS *display, UINT original) {

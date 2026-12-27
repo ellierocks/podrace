@@ -193,6 +193,50 @@ static void test_hitch_catchup_and_stall_cap(void) {
 
 #ifdef _WIN32
 static BOOL correction(void) { return TRUE; }
+
+static HANDLE arrived;
+static BOOL packet_in;
+static BOOL packet(void) {
+    BOOL was = packet_in;
+    packet_in = FALSE;
+    return was;
+}
+static DWORD WINAPI send_later(void *ms) {
+    Sleep((DWORD)(uintptr_t)ms);
+    packet_in = TRUE;
+    SetEvent(arrived);
+    return 0;
+}
+
+// A packet in the middle of the wait returns at once, and the wait resumes to the same time.
+static BOOL test_wake(void) {
+    arrived = CreateEventW(NULL, FALSE, FALSE, NULL);
+    pacing_reanchor();
+    pacing_wait_linked(arrived, packet);
+    double start = pacing_now_ms();
+    HANDLE thread = CreateThread(NULL, 0, send_later, (void *)4, 0, NULL);
+    pacing_wait_linked(arrived, packet);
+    double woke = pacing_now_ms() - start;
+    Sleep(3);
+    pacing_resume_wait(arrived, packet);
+    double fits = pacing_now_ms() - start;
+    // A replay that takes too long starts the step late but leaves the next one's time alone.
+    packet_in = TRUE;
+    pacing_wait_linked(arrived, packet);
+    double before = pacing_now_ms() - start;
+    Sleep(22);
+    pacing_resume_wait(arrived, packet);
+    double late = pacing_now_ms() - start;
+    pacing_wait_linked(arrived, packet);
+    double next = pacing_now_ms() - start;
+    WaitForSingleObject(thread, INFINITE);
+    CloseHandle(thread);
+    CloseHandle(arrived);
+    printf("woke at %.2f ms, resumed to %.2f; replay from %.2f to %.2f, next step at %.2f\n", woke, fits,
+           before, late, next);
+    return woke < 12.0 && fabs(fits - PACE_STEP_MS) < 1.5 && before < 19.0 && late > 38.0 &&
+           late < 45.0 && fabs(next - 3 * PACE_STEP_MS) < 1.5;
+}
 #endif
 
 #ifdef _WIN32
@@ -267,6 +311,50 @@ static void test_release_offset(void) {
     assert(fabs(offset - 1.5) < 1e-9);
 }
 
+static void test_release_filter(void) {
+    ReleaseFilter filter = {.offset = 4.0};
+    // Frames known to be out of the ordinary change nothing, however many there are.
+    for (int i = 0; i < 100; ++i)
+        assert(release_filter_update(&filter, i % 2 ? 9.0 : 1.0, true) == 4.0);
+    // One slow frame between quick ones doesn't either.
+    assert(release_filter_update(&filter, 9.0, false) == 4.0);
+    assert(fabs(release_filter_update(&filter, 2.0, false) - 3.98) < 1e-9);
+    assert(fabs(release_filter_update(&filter, 9.0, false) - 3.98) < 1e-9);
+    // An outlier between two slow frames neither confirms the first nor clears it.
+    assert(fabs(release_filter_update(&filter, 9.0, true) - 3.98) < 1e-9);
+    assert(release_filter_update(&filter, 8.0, false) == 8.0);
+    // Then it shrinks too slowly to see.
+    for (int i = 1; i <= 100; ++i)
+        assert(fabs(release_filter_update(&filter, 5.0, false) - (8.0 - i * RELEASE_SHRINK_MS)) < 1e-9);
+    // A small rise counts at once, and nothing passes the limit.
+    double before = filter.offset;
+    assert(release_filter_update(&filter, before + 0.4, false) == before + 0.4);
+    release_filter_update(&filter, 50.0, false);
+    assert(release_filter_update(&filter, 50.0, false) == RELEASE_MAX_MS);
+}
+
+static void test_pre_correction(void) {
+    assert(pre_correct_allowed(10.0, 0) && pre_correct_allowed(PRE_CORRECT_MIN_SLACK_MS, 1));
+    assert(!pre_correct_allowed(PRE_CORRECT_MIN_SLACK_MS - 0.01, 0));
+    assert(!pre_correct_allowed(-3.0, 0) && !pre_correct_allowed(10.0, PRE_CORRECT_MAX_PASSES));
+
+    // A packet to correct at every chance. Each step starts at its planned time, or right after a
+    // replay that didn't fit, and the schedule never moves.
+    PaceSchedule sched = {0};
+    double now = 0.0;
+    for (unsigned frame = 0; frame < 600; ++frame) {
+        double target = pace_plan_target(&sched, now, PACE_STEP_MS, 0.0);
+        assert(fabs(target - frame * PACE_STEP_MS) < 1e-6);
+        unsigned passes = 0;
+        for (; pre_correct_allowed(target - now, passes); ++passes)
+            now += frame % 3 ? 2.0 : 7.0;
+        assert(passes <= PRE_CORRECT_MAX_PASSES);
+        now = fmax(now, target);
+        assert(now - target < 7.0);
+        now += 4.0;
+    }
+}
+
 static void test_variable_choice(void) {
     static const unsigned ultrawide[] = {60, 100, 165}, common[] = {60, 120, 144}, office[] = {60, 75};
     assert(pick_variable(ultrawide, 3, 1) == 165 && pick_variable(ultrawide, 3, -1) == 165);
@@ -279,6 +367,8 @@ int main(void) {
     test_variable_release();
     test_fixed_release();
     test_release_offset();
+    test_release_filter();
+    test_pre_correction();
     test_variable_choice();
 #ifdef _WIN32
     test_picture();
@@ -317,10 +407,11 @@ int main(void) {
     double after_stall = pacing_now_ms();
     pacing_wait(NULL);
     double post_stall_gap = pacing_now_ms() - after_stall;
+    BOOL wakes = test_wake();
     pacing_shutdown();
     printf("120 intervals with 65 ms hitch in %.6f s (%d catch-up steps; post-150ms-stall %.3f ms)\n",
            elapsed_ms / 1000.0, caught, post_stall_gap);
-    if (caught < 2 || elapsed_ms < 1995.0 || elapsed_ms > 2040.0 || post_stall_gap < 14.0)
+    if (caught < 2 || elapsed_ms < 1995.0 || elapsed_ms > 2040.0 || post_stall_gap < 14.0 || !wakes)
         return 1;
 #else
     printf("pacing math tests passed\n");

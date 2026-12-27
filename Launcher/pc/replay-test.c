@@ -253,6 +253,148 @@ static void crc_slicing(void) {
     }
 }
 
+// Drive the real FIFO and shutdown path deterministically. The fake Windows wait
+// runs the consumer only when the game reaches a barrier.
+#define REPLAY_WRITE_TEST
+#define WINAPI
+#include "pad-word.h"
+typedef int HANDLE, BOOL;
+typedef unsigned long DWORD;
+enum { FALSE, TRUE, WAIT_OBJECT_0 = 0, INFINITE = -1 };
+typedef struct {
+    unsigned confirmed, cursor, length;
+    const PadWord (*used)[2];
+    const uint32_t *hashes;
+    const uint32_t (*states)[STATE_WORDS];
+    const double *times;
+} ReplayHistory;
+
+typedef StateHead StateCapture;
+static unsigned pending, waits, builds;
+static BOOL snapshot_has(unsigned frame) { return frame > 0; }
+static unsigned state_base(void) { return 1; }
+static double pacing_now_ms(void) { return 0; }
+static void sample_splits(unsigned frame) { (void)frame; }
+static StateCapture *state_capture(unsigned frame, uint32_t reason, uint32_t level, uint32_t hash) {
+    if (pending == 2)
+        return NULL;
+    StateCapture *cap = malloc(sizeof(*cap));
+    *cap = (StateHead){.frame = frame, .base = 1, .reason = reason, .level = level, .hash = hash};
+    ++pending;
+    return cap;
+}
+static BOOL state_capture_pending(void) { return pending != 0; }
+static void state_capture_free(StateCapture *cap) {
+    assert(pending);
+    --pending;
+    free(cap);
+}
+static BOOL state_encode(const StateCapture *cap, uint8_t **data, uint32_t *size) {
+    if (cap->frame == 65)
+        return FALSE;
+    *size = sizeof(*cap);
+    *data = memcpy(malloc(*size), cap, *size);
+    return TRUE;
+}
+static BOOL state_build(unsigned frame, uint32_t reason, uint32_t level, uint32_t hash,
+                        uint8_t **data, uint32_t *size) {
+    assert(reason == STATE_LEAVING ? !pending : pending == 2);
+    ++builds;
+    StateHead head = {.frame = frame, .base = 1, .reason = reason, .level = level, .hash = hash};
+    return state_encode(&head, data, size);
+}
+static BOOL write_all(const void *data, DWORD size) {
+    assert(length + size <= sizeof(file));
+    memcpy(file + length, data, size);
+    length += size;
+    return TRUE;
+}
+static void CloseHandle(void *f) { assert(f == file); }
+static void FlushFileBuffers(void *f) { assert(f == file); }
+static void SetEvent(HANDLE event) { (void)event; }
+static DWORD WaitForSingleObject(HANDLE event, int timeout);
+#include "replay-write.c"
+
+static BOOL write_end_saves(void) {
+    assert(!pending && blob_tail == blob_head);
+    return write_chunk(PODP_END_SAVES, (const uint8_t *)"{}", 2);
+}
+static DWORD WaitForSingleObject(HANDLE event, int timeout) {
+    if (event == encoded) {
+        assert(timeout == INFINITE && pending);
+        ++waits;
+        if (stopping)
+            writer(NULL);
+        else
+            assert(drain_blobs(TRUE));
+    } else if (event == thread) {
+        assert(timeout == 5000 && stopping && !producing);
+        writer(NULL);
+        assert(!pending && written_steps == 67);
+    } else {
+        assert(event == wake && timeout == 500);
+    }
+    return WAIT_OBJECT_0;
+}
+
+static void queued_states(void) {
+    begin(PODP_VERSION);
+    active = TRUE;
+    wake = 1;
+    thread = 2;
+    encoded = 3;
+    blob_head = blob_tail = UINT32_MAX - 1;
+    splits_init(&room_splits);
+    start_room(&room_splits, 1, 2, 0, "room");
+    ReplayHistory h = {61, 61, 1, (PadWord[1][2]){{0}}, (uint32_t[]){17},
+                       (uint32_t[1][STATE_WORDS]){{2}}, (double[]){0}};
+    replay_confirm(&h);
+    assert(pending == 1 && state_from == 1 && state_at == 61 && !written_states);
+    post_words(PODP_EVENT, (uint32_t[]){22}, 1);
+    for (unsigned frame = 62; frame <= 63; ++frame) {
+        repaired_at = h.confirmed = h.cursor = frame;
+        replay_confirm(&h);
+        assert(!repaired_at && state_at == frame);
+    }
+    assert(pending == 2 && builds == 1); // The third state was synchronous, still queued last.
+    replay_leave(&h); // Duplicate frame still waits for the preceding captures.
+    assert(waits == 1 && !pending && written_states == 3 && builds == 1);
+    h.confirmed = h.cursor = 64;
+    replay_leave(&h);
+    assert(builds == 2 && !pending);
+    // A failed async STATE_REPAIR encode (frame 65) flags a retry on the next confirmed frame.
+    repaired_at = h.confirmed = h.cursor = 65;
+    replay_confirm(&h);
+    assert(pending == 1 && !repaired_at);
+    replay_flush_states();
+    assert(waits == 2 && !pending && written_states == 4);
+    // Frame 66 is within STATE_EVERY, yet retries STATE_REPAIR automatically without waiting 1800 frames.
+    h.confirmed = h.cursor = 66;
+    replay_confirm(&h);
+    assert(pending == 1);
+    h.confirmed = h.cursor = 67;
+    replay_confirm(&h);
+    replay_close(); // Always joins and flushes pending states, steps, rooms, end_saves, footer.
+    assert(!active && !pending && written_states == 5 && written_steps == 67);
+    const unsigned tags[] = {PODP_STATE, PODP_EVENT, PODP_STATE, PODP_STATE, PODP_STATE, PODP_STATE,
+                             PODP_FRAMES, PODP_SUMMARY, PODP_ROOMS, PODP_END_SAVES, PODP_FOOTER};
+    const unsigned frames[] = {61, 62, 63, 64, 66}; // Failed encode of 65 left CRC untouched & retried at 66.
+    const unsigned reasons[] = {STATE_PLAY, STATE_REPAIR, STATE_REPAIR, STATE_LEAVING, STATE_REPAIR};
+    PodpReader r;
+    PodpChunk c;
+    assert(podp_open(&r, file, length));
+    unsigned n = 0;
+    for (unsigned i = 0; i < sizeof(tags) / sizeof(*tags); ++i) {
+        assert(podp_next(&r, &c) && c.tag == tags[i]);
+        if (c.tag == PODP_STATE) {
+            StateHead head;
+            assert(podp_state(&c, &head) && head.frame == frames[n] && head.reason == reasons[n]);
+            ++n;
+        }
+    }
+    assert(!podp_next(&r, &c) && !r.cut && !r.damaged);
+}
+
 int main(void) {
     crc_slicing();
     bytes();
@@ -260,5 +402,6 @@ int main(void) {
     damage();
     states();
     room_splits_test();
+    queued_states();
     puts("replay tests: ok");
 }

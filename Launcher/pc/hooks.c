@@ -70,16 +70,17 @@ void pin_fpu(void) {
 
 // Keep immutable loose bytes, never the instances JP builds from them. Separate
 // budgets so visiting rooms can't evict the character animations shared by them.
-typedef struct {
-    BYTE bytes[2 * 1024 * 1024];
-    struct {
-        char path[128];
-        int offset, size;
-    } files[512];
-    unsigned count;
-    int used;
-} AssetCache;
-static AssetCache animations, rooms;
+#include "asset-cache.h"
+#include "cost.h"
+enum {
+    ANIM_CACHE_BYTES = 16 * 1024 * 1024,
+    ANIM_CACHE_SLOTS = 2048,
+    ANIM_PREREAD_BUDGET = 12 * 1024 * 1024,
+    ROOM_CACHE_BYTES = 16 * 1024 * 1024,
+    ROOM_CACHE_SLOTS = 2048,
+};
+static AssetCache animations = ASSET_CACHE_INIT(ANIM_CACHE_BYTES, ANIM_CACHE_SLOTS);
+static AssetCache rooms = ASSET_CACHE_INIT(ROOM_CACHE_BYTES, ROOM_CACHE_SLOTS);
 static int (*load_buffer)(const char *, void *, int);
 static _Thread_local BOOL building_room;
 
@@ -98,43 +99,33 @@ static int cached_load(AssetCache *cache, const char *path, void *dst, int capac
     if (*(DWORD *)0x2c1b560 || *(DWORD *)0x2c1b56c)
         return load_buffer(path, dst, capacity);
 
-    for (unsigned i = 0; i < cache->count; ++i) {
-        if (strcmp(cache->files[i].path, path) == 0) {
-            if (capacity < cache->files[i].size)
-                return load_buffer(path, dst, capacity);
-            memcpy(dst, cache->bytes + cache->files[i].offset, cache->files[i].size);
-            return cache->files[i].size;
-        }
-    }
+    int cached_size = 0;
+    int hit = asset_cache_get(cache, path, dst, capacity, &cached_size);
+    if (hit == ASSET_CACHE_HIT)
+        return cached_size;
+    if (hit == ASSET_CACHE_TOO_SMALL)
+        return load_buffer(path, dst, capacity);
 
     read_destination = NULL;
     int size = load_buffer(path, dst, capacity);
-    if (size <= 0 || size > capacity || read_destination != dst || read_size != size ||
-        (size_t)size > sizeof(cache->bytes) || strlen(path) >= sizeof(cache->files[0].path))
+    if (size <= 0 || size > capacity || read_destination != dst || read_size != size)
         return size;
 
-    if (cache->count == ARRAYSIZE(cache->files) ||
-        cache->used + size > (int)sizeof(cache->bytes)) {
-        cache->count = 0;
-        cache->used = 0;
-    }
-    unsigned i = cache->count++;
-    strcpy(cache->files[i].path, path);
-    cache->files[i].offset = cache->used;
-    cache->files[i].size = size;
-    memcpy(cache->bytes + cache->used, dst, size);
-    cache->used += size;
+    asset_cache_put(cache, path, dst, (uint32_t)size);
     return size;
 }
 
 static int load_animation(const char *path, void *dst, int capacity) {
-    if (strncmp(path, "chars\\", 6))
+    if (!asset_path_has_prefix(path, "chars\\"))
         return load_buffer(path, dst, capacity);
+    if (!*(DWORD *)0x2c1b560 && !*(DWORD *)0x2c1b56c)
+        asset_cache_start_preread(&animations, "chars", ".ani", ANIM_PREREAD_BUDGET);
     return cached_load(&animations, path, dst, capacity);
 }
 
 static int load_asset(const char *path, void *dst, int capacity) {
-    if (building_room && (!strncmp(path, "levels\\", 7) || !strncmp(path, "cut\\", 4)))
+    if (building_room &&
+        (asset_path_has_prefix(path, "levels\\") || asset_path_has_prefix(path, "cut\\")))
         return cached_load(&rooms, path, dst, capacity);
     return load_buffer(path, dst, capacity);
 }
@@ -170,6 +161,7 @@ static void load_now(Load load, Load done, void *data, DWORD size) {
         done();
     crash_state(WATCH_LOAD, FALSE);
     replay_note(EVENT_LOADED, frame);
+    pacing_mark_outlier();
     pin_fpu();
 }
 
@@ -229,6 +221,12 @@ static void update(int *flag) {
         tour_door(replay_current(), 0);
         replay_step(NULL);
         return;
+    }
+    if (link_finish_pre_correction()) {
+        // Fallback if a hidden pre-correction draw skipped present(): clear the
+        // sampled latch and finish the interrupted wait before sampling live+1.
+        sampled = FALSE;
+        pacing_resume_wait(NULL, NULL);
     }
     link_step(flag);
     if (!sampled)
@@ -405,7 +403,9 @@ static int present(int a, int b) {
         present_clear_sample();
     }
     if (live_step && !present_fast_pair() && !replay_fast())
-        pacing_wait(linked ? link_correction_pending : NULL);
+        pacing_wait_linked(linked ? link_wake_event() : NULL, linked ? link_arm_pre_correction : NULL);
+    else if (linked && !live_step && link_finish_pre_correction())
+        pacing_resume_wait(link_wake_event(), link_arm_pre_correction);
     if (replay_playing())
         replay_pause_loop();
     pin_fpu();
@@ -414,13 +414,23 @@ static int present(int a, int b) {
 
 // The game resets a lost device here, such as after leaving fullscreen and coming back.
 static int __attribute__((fastcall)) reset_device(void *device) {
-    snapshot_device_reset(FALSE);
+    BOOL was_replaying = linked && link_replaying();
+    cost_stop();
+    replay_flush_states();
     present_recovering(TRUE);
+    snapshot_device_reset(FALSE);
     crash_state(WATCH_RESET, TRUE);
     int result = ((int(__attribute__((fastcall)) *)(void *))0x53a210)(device);
     crash_state(WATCH_RESET, FALSE);
-    present_recovering(FALSE);
     snapshot_device_reset(TRUE);
+    present_recovering(FALSE);
+    pacing_reanchor();
+    pin_fpu();
+    if (trace) {
+        fprintf(stderr, "Podrace PC: device reset complete (replaying=%d result=%d)\n",
+                was_replaying ? 1 : 0, result);
+        fflush(stderr);
+    }
     return result;
 }
 
@@ -740,6 +750,7 @@ static BOOL install(void) {
 BOOL WINAPI DllMain(HINSTANCE dll, DWORD event, LPVOID reserved) {
     (void)reserved;
     if (event == DLL_PROCESS_DETACH) {
+        asset_cache_stop_preread(&animations);
         stats_finish("exit");
         return TRUE;
     }

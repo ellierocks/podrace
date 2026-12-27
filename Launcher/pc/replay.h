@@ -92,6 +92,7 @@ typedef struct {
 } ReplayHistory;
 void replay_confirm(const ReplayHistory *history); // Once the step at the cursor has been saved.
 void replay_leave(const ReplayHistory *history);   // Before the saved steps are forgotten.
+void replay_flush_states(void);                    // Wait for queued async state captures before teardown/reset.
 
 // Cause is what differed: bits 0 to 17 are the words of the game's state (see repair.c)
 // and bit 18 is a mod's memory.
