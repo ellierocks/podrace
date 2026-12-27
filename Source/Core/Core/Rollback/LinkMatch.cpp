@@ -31,6 +31,7 @@
 #include "Core/Core.h"
 #include "Core/CoreTiming.h"
 #include "Core/HW/DSP.h"
+#include "Core/HW/EXI/EXI_DeviceMemoryCard.h"
 #include "Core/HW/Memmap.h"
 #include "Core/Orca/Games/Lsw1/DropOut.h"
 #include "Core/Orca/Games/Lsw1/GameMods.h"
@@ -347,6 +348,7 @@ struct Match
   DirectLink link;
   std::unique_ptr<LinkRepair> repair;
   int repaired_frame = -1;
+  std::array<u32, 2> repair_flags{};
   std::unique_ptr<LinkTransport> transport;
   std::unique_ptr<RingPort> port;
   std::unique_ptr<Orca::Net::Session> session;
@@ -545,6 +547,7 @@ LinkRepair::Memory RepairMemory(Core::System& system, Match& match)
   auto& mem = system.GetMemory();
   auto& dsp = system.GetDSP();
   auto& cpu = system.GetPPCState();
+  match.repair_flags = {cpu.cr.Get(), cpu.GetXER().Hex};
   LinkRepair::Memory areas{
       {mem.GetRAM(), mem.GetRamSize()},
       {mem.GetL1Cache(), mem.GetL1CacheSize()},
@@ -553,6 +556,8 @@ LinkRepair::Memory RepairMemory(Core::System& system, Match& match)
       {reinterpret_cast<u8*>(cpu.ps), sizeof(cpu.ps)},
       {reinterpret_cast<u8*>(&LR(cpu)), sizeof(u32)},
       {reinterpret_cast<u8*>(&CTR(cpu)), sizeof(u32)},
+      {reinterpret_cast<u8*>(match.repair_flags.data()), sizeof(match.repair_flags)},
+      ExpansionInterface::CEXIMemoryCard::SessionBytesForRepair(system),
   };
   if (mem.GetFakeVMEM())
     areas.emplace_back(mem.GetFakeVMEM(), mem.GetFakeVMemSize());
@@ -611,11 +616,16 @@ void Start(Core::System& system, Match& match)
         [&system, &match] { return RepairMemory(system, match); },
         [&system, &match](int frame, int ms) {
           if (TheSettings()->seat != 0)
+          {
+            auto& cpu = system.GetPPCState();
+            cpu.cr.Set(match.repair_flags[0]);
+            cpu.SetXER(UReg_XER{match.repair_flags[1]});
             system.GetJitInterface().ClearSafe();
+          }
           match.repaired_frame = frame;
           match.pending_pacing_reset = true;
           Status("repaired", fmt::format("frame {}, {} ms", frame, ms));
-          Core::DisplayMessage(fmt::format("The games differed. Matched again in {} ms.", ms), 4500);
+          Orca::UX::ShowNotice(fmt::format("The games differed. Matched again in {} ms.", ms));
         });
     config.repair = match.repair.get();
   }

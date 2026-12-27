@@ -1219,7 +1219,9 @@ TEST(LinkRepair, OneSidedDetectionWaitsForFinalInputsAndSurvivesLoss)
   {
     now += 1ms;
     if (host.pending)
+    {
       ASSERT_NE(host.PollAt(65, 65, {}, now), Action::Failed) << host.error;
+    }
     ASSERT_NE(guest.PollAt(65, 65, {}, now), Action::Failed) << guest.error;
     for (const auto& packet : to_host)
       host.Receive(packet);
@@ -1291,9 +1293,13 @@ TEST(LinkRepair, TwoSpacedRepairsThenStop)
     {
       now += 1ms;
       if (host.pending)
+      {
         ASSERT_NE(host.PollAt(frame, frame, {}, now), Repair::Action::Failed);
+      }
       if (guest.pending)
+      {
         ASSERT_NE(guest.PollAt(frame, frame, {}, now), Repair::Action::Failed);
+      }
       for (const auto& packet : to_guest)
         guest.Receive(packet);
       to_guest.clear();
