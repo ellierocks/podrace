@@ -5,6 +5,7 @@ add_library(audiocommon
   Enums.h
   Mixer.cpp
   Mixer.h
+  SessionAudioBuffer.h
   SurroundDecoder.cpp
   SurroundDecoder.h
   NullSoundStream.cpp

@@ -408,6 +408,8 @@ picojson::object PacketToJson(const Packet& packet)
     d["sp"] = CountsJson(*packet.spared);
   if (packet.overruns)
     d["or"] = CountsJson(*packet.overruns);
+  if (packet.tight_overruns)
+    d["to"] = CountsJson(*packet.tight_overruns);
   if (packet.checksum_frame)
   {
     d["x"] = picojson::value(static_cast<double>(*packet.checksum_frame));
@@ -610,6 +612,7 @@ bool PacketFromJson(const picojson::object& d, Packet* packet)
   // Stall lengths and late corrections (Packet::spared, Packet::overruns).
   out.spared = ClampedCounts<SPARED_FRAMES>(d, "sp");
   out.overruns = ClampedCounts<OVERRUN_DELAYS>(d, "or");
+  out.tight_overruns = ClampedCounts<TIGHT_DELAYS>(d, "to");
   if (d.count("x"))
   {
     const auto frame = Int(d, "x", 0, MAX_FRAME);
@@ -946,6 +949,7 @@ enum Flag : u32
   ParkWant = 1 << 20,
   ParkWake = 1 << 21,
   ParkWakePad = 1 << 22,
+  TightOverruns = 1 << 23,
 };
 constexpr size_t MAX_STREAMS = MAX_SEATS + (MAX_SEATS - 1);
 static_assert(MAX_SEATS == 4 && MAX_STREAMS <= 8 && MAX_PADS_IN_PACKET <= 127);
@@ -1021,7 +1025,7 @@ bool Read(std::string_view bytes, Packet* packet, std::optional<int> slot = std:
   for (int shift = 0; shift < 24; shift += 8)
     flags |= static_cast<u32>(in.Byte()) << shift;
   p.seat = in.Byte();
-  if (flags >= (1u << 23) || p.seat >= MAX_SEATS || (slot && p.seat != *slot))
+  if (flags >= (1u << 24) || p.seat >= MAX_SEATS || (slot && p.seat != *slot))
     return false;
   p.sequence = in.Number(MAX_FRAME - 1);
   p.first_frame = in.Number();
@@ -1040,6 +1044,9 @@ bool Read(std::string_view bytes, Packet* packet, std::optional<int> slot = std:
       n = in.Number(MAX_STALLS);
   if (flags & Overruns)
     for (int& n : p.overruns.emplace())
+      n = in.Number(MAX_STALLS);
+  if (flags & TightOverruns)
+    for (int& n : p.tight_overruns.emplace())
       n = in.Number(MAX_STALLS);
   if (flags & Advantage)
   {
@@ -1216,6 +1223,12 @@ std::string EncodeDirectPacket(const Packet& p)
   {
     flags |= Overruns;
     for (int n : *p.overruns)
+      number(std::clamp(n, 0, MAX_STALLS));
+  }
+  if (p.tight_overruns)
+  {
+    flags |= TightOverruns;
+    for (int n : *p.tight_overruns)
       number(std::clamp(n, 0, MAX_STALLS));
   }
   if (p.advantage)

@@ -61,6 +61,9 @@ constexpr int SPARED_FRAMES = 4;
 // The delays a late correction is judged at (Packet::overruns): a frame less than now, now, and one
 // and two frames more.
 constexpr int OVERRUN_DELAYS = 4;
+// Tight (half-frame, > 25 ms picture interval) corrections judged at delay - 1, delay, delay + 1,
+// used to decide when Auto delay may drop below input_delay (to 1) and rise back before stops.
+constexpr int TIGHT_DELAYS = 3;
 // Windows of late corrections the adaptive delay looks at (Session::AdaptDelay).
 constexpr int OVERRUN_WINDOWS = 10;
 // Windows of the adaptive delay's history (Session::AdaptDelay): the last 45 seconds.
@@ -178,6 +181,9 @@ struct Packet
   // had the others' delay been k - 1 frames more, for k = 0 .. OVERRUN_DELAYS - 1. A running total
   // per k (nullopt: not reported).
   std::optional<std::array<int, OVERRUN_DELAYS>> overruns;
+  // Corrections that ended over half a frame late (> 25 ms between pictures, before a full missed
+  // frame), had the others' delay been k - 1 frames more, for k = 0 .. TIGHT_DELAYS - 1.
+  std::optional<std::array<int, TIGHT_DELAYS>> tight_overruns;
   // The sender's smoothed lead over the slowest other player, in tenths of a frame (nullopt:
   // nothing received yet). Both leads include the same transit time, so time sync halves their
   // difference and transit cancels out.
@@ -242,9 +248,19 @@ struct Config
   int local_seat = 0;
   // Fixed local group, dormant unless explicitly configured.
   std::vector<int> co_seats;
-  // Frames between sampling a local input and the frame it applies to: the starting delay and the
-  // adaptive floor. Two, like Slippi: rollback hides the rest of a normal link.
+  // Frames between sampling a local input and the frame it applies to: the default starting delay
+  // (and the adaptive floor unless min_delay is set lower). Two, like Slippi: rollback hides the
+  // rest of a normal link.
   int input_delay = 2;
+  // Optional adaptive floor below input_delay (e.g. 1 on a good link with cheap re-runs). 0 uses
+  // input_delay, preserving the classic floor.
+  int min_delay = 0;
+  // Maximum direct round trip (ms) at which Auto may run below input_delay (0: no RTT gate beyond
+  // the rollback window). Hysteresis of +/- 2 * LINK_DEAD_BAND_MS applies around this threshold.
+  int low_delay_max_rtt_ms = 0;
+  // Optional connection-time RTT measurement (ms) to seed the adaptive delay from frame 0 instead
+  // of starting at input_delay and shifting early in the run. Ignored when fixed_delay is set.
+  std::optional<int> initial_rtt_ms;
   // Ceiling of the adaptive or chosen delay (100 ms at 60 Hz). At or below input_delay the adaptive
   // delay never changes. Each player's delay is its own: every input travels explicitly, so peers
   // with different delays still agree on every frame.
@@ -596,6 +612,8 @@ private:
   void AdaptDelay();
   void TakeOverruns();
   int OverrunWindows(int from, int to) const;
+  int TightOverrunWindows(int from, int to) const;
+  int EffectiveMinDelay() const;
   void RaiseToLink();
   void NoteDelay(int from, std::string why);
   int DelayOfInput(int frame) const;
@@ -708,6 +726,10 @@ private:
   std::array<std::array<int, OVERRUN_DELAYS>, MAX_SEATS> m_peer_overruns{};
   std::array<std::array<int, OVERRUN_DELAYS>, MAX_SEATS> m_peer_overruns_seen{};
   std::array<std::array<int, OVERRUN_DELAYS>, OVERRUN_WINDOWS> m_overrun_history{};
+  std::array<int, TIGHT_DELAYS> m_tight_overruns{};
+  std::array<std::array<int, TIGHT_DELAYS>, MAX_SEATS> m_peer_tight_overruns{};
+  std::array<std::array<int, TIGHT_DELAYS>, MAX_SEATS> m_peer_tight_overruns_seen{};
+  std::array<std::array<int, TIGHT_DELAYS>, OVERRUN_WINDOWS> m_tight_history{};
   int m_overrun_windows = 0;
   int m_overrun_delay = -1;
   // The delay this player's inputs carry from each frame on, as (first frame, delay), oldest first.

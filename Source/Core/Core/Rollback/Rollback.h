@@ -40,6 +40,8 @@ bool InRingSnapshotWithAram();
 // True while frames are re-run after a load: host rendering is skipped and their audio dropped.
 bool IsResimulating();
 void SetResimulating(bool resimulating);
+// Monotonic count of rollback re-runs started (host audio thread telemetry).
+u64 ResimulationCount();
 
 // A solo run with Fast loads that has gone 100 ms of emulated time (as of `ticks`) without a frame
 // boundary, i.e. is loading: emulation runs unthrottled and its sound is dropped until the next

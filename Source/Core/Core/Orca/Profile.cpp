@@ -263,9 +263,10 @@ void ForEachUniversalSetting(F&& f, bool fast_loads = false)
   f(Config::MAIN_TIMING_VARIANCE, Config::MAIN_TIMING_VARIANCE.GetDefaultValue());
   f(Config::MAIN_CORRECT_TIME_DRIFT, Config::MAIN_CORRECT_TIME_DRIFT.GetDefaultValue());
   f(Config::GFX_HACK_CAP_IMMEDIATE_XFB, false);
-  // The audio buffer bounds how far the throttle may fall behind before it skips ahead
-  // (CoreTiming's max fallback); kept at Dolphin's 80 ms like the other pacing settings.
-  f(Config::MAIN_AUDIO_BUFFER_SIZE, Config::MAIN_AUDIO_BUFFER_SIZE.GetDefaultValue());
+  // Session audio buffer floor in ms: solo stays low; co-op grows only when re-runs need it and
+  // shrinks slowly after (AudioCommon/SessionAudioBuffer.h). CoreTiming's 40 ms throttle-skip cap
+  // is kept separate so a smaller audio buffer doesn't alter pacing.
+  f(Config::MAIN_AUDIO_BUFFER_SIZE, SoloRun() ? 14 : 16);
   // Drawing-only, but it is a shader host-config bit that flips whenever the internal resolution
   // goes to or from native (VideoConfig::UseVertexRounding). With it on, a live `gfx res` or the
   // switch to Performance would reload every shader on the CPU thread mid-match, with no time

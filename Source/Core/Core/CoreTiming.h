@@ -130,6 +130,7 @@ public:
   void SetReplaySpeed(double speed);
 
   void RefreshConfig();
+  DT GetMaxThrottleSkipTime() const { return m_max_throttle_skip_time; }
 
   void DoState(PointerWrap& p);
 
