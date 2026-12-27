@@ -452,13 +452,11 @@ for GameCube, null audio sink).
 |---|---|
 | Raw rollback savestate size | 33.6 MiB |
 | Savestate save / load time | ~18 ms / ~22 ms |
-| zstd level-1 full keyframe (every 60 s) | ~4.2 MiB (compressed off-thread) |
-| XOR delta against prior keyframe (every 10 s & level change) | ~1.5–2.2 MiB |
+| Stored states, one every 2 s, each piece of memory kept once (2:35 run) | 53 MB for the run; about 0.3 MB for one more state |
+| Storing them ahead in the hidden process | ~340–370 fps (~6× realtime) |
 | Unseen fast-forward (rendering skipped via `SkipRenderFrame`) | ~230–300 fps (~4–5× realtime) |
-| Warm seek to cached point (`.seekcache` on disk, excl. ~2.4 s Dolphin boot) | ~50–150 ms |
-| Cold seek `0 -> 1750` (building `.seekcache` on first watch) | 7.47 s (42.6 MiB cache) |
-| Warm seek `-> 1750` / `-> 1200` (from `.seekcache`, incl. Dolphin boot) | 2.67 s / 2.43 s |
-| Single-frame step back (`,`, 24-frame `StepRing`) | ~25 ms |
+| Seek with states stored: restore, plus up to 2 s of game replayed | 40–670 ms |
+| Single-frame step back (`,`, last 60 frames in a `SnapshotRing`) | 1–2 ms |
 
 ### PC (`pc-jp-1.0`, `tour-solo.podrace-pc`, 4,200 frames across 4 rooms)
 

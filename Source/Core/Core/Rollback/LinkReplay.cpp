@@ -18,6 +18,13 @@
 #include <utility>
 #include <vector>
 
+#ifdef _WIN32
+#include <Windows.h>
+#else
+#include <cerrno>
+#include <unistd.h>
+#endif
+
 #include <fmt/format.h>
 #include <imgui.h>
 #include <picojson.h>
@@ -55,8 +62,8 @@ namespace Rollback::LinkReplay
 namespace
 {
 constexpr int CHECKSUM_EVERY = 60;
-constexpr int STEP_SKIP_FRAMES = 60 * 5;      // 5 s (Left/Right)
-constexpr int BIG_SKIP_FRAMES = 60 * 10;      // 10 s (J/L)
+constexpr int STEP_SKIP_FRAMES = 60 * 5;  // 5 s (Left/Right)
+constexpr int BIG_SKIP_FRAMES = 60 * 10;  // 10 s (J/L)
 constexpr s64 AUTO_HIDE_MS = 2500;
 
 // Stored states are this far apart, so a jump rarely has to replay more than this. A long replay
@@ -73,8 +80,8 @@ constexpr std::size_t STEP_RING_SLOTS = 60;
 // A seek that ends paused replays at least this much, so there is something to step back through.
 constexpr int STEP_BACK_FRAMES = 45;
 
-// A picture appears one frame after it is drawn, over what the frame before left in the frame buffer.
-// So this many are drawn before the one a seek goes to.
+// A picture appears one frame after it is drawn, over what the frame before left in the frame
+// buffer. So this many are drawn before the one a seek goes to.
 constexpr int ARRIVE_FRAMES = 3;
 
 // While the timeline is dragged the picture comes from the nearest state. Once the pointer rests
@@ -236,7 +243,7 @@ bool s_pointer_inside = false;
 int s_drag_frame = -1;
 BarLayout s_layout;
 std::vector<std::pair<int, int>> s_covered;  // The parts a seek reaches quickly
-std::string s_message;  // What the picture is held for at the end
+std::string s_message;                       // What the picture is held for at the end
 std::vector<PodraceReplay::Marker> s_markers;
 std::vector<PodraceReplay::RoomSplit> s_rooms;
 
@@ -411,7 +418,8 @@ int FrameForTrackX(float x, const BarLayout& layout)
   const int last = s_last.load();
   if (last <= start || layout.track_x1 <= layout.track_x0)
     return start;
-  const float frac = std::clamp((x - layout.track_x0) / (layout.track_x1 - layout.track_x0), 0.0f, 1.0f);
+  const float frac =
+      std::clamp((x - layout.track_x0) / (layout.track_x1 - layout.track_x0), 0.0f, 1.0f);
   return std::clamp(start + static_cast<int>(std::lround(frac * (last - start))), start, last);
 }
 
@@ -477,26 +485,32 @@ Player& ThePlayer()
 
 u64 CacheCompatHash(Core::System& system, bool has_initial_state)
 {
-  const std::string key =
-      fmt::format("v2|{}|dc={}|fl={}|init={}{}", Common::GetScmRevGitStr(),
-                  system.IsDualCoreMode() ? 1 : 0,
-                  Config::Get(Config::MAIN_FAST_DISC_SPEED) ? 1 : 0, has_initial_state ? 1 : 0,
-                  Orca::Lsw1::GameMods::Key());
+  // The launcher takes these from the replay, but another launcher version, or someone starting the
+  // emulator by hand, can choose differently for the same file.
+  std::string codes;
+  if (const std::string file = Orca::LinkCodesFile(); !file.empty())
+    File::ReadFileToString(file, codes);
+  const std::string key = fmt::format(
+      "v3|{}|dc={}|fl={}|quick={}|disc={}|init={}|tags={}|{}|{}|codes={:016x}{}",
+      Common::GetScmRevGitStr(), system.IsDualCoreMode() ? 1 : 0,
+      Config::Get(Config::MAIN_FAST_DISC_SPEED) ? 1 : 0, Orca::QuickLoads() ? 1 : 0,
+      Orca::OldDiscTiming(), has_initial_state ? 1 : 0, Orca::GetEnv("ORCA_NAMEPLATES"),
+      Orca::GetEnv("ORCA_NAME_P1"), Orca::GetEnv("ORCA_NAME_P2"),
+      XXH3_64bits(codes.data(), codes.size()), Orca::Lsw1::GameMods::Key());
   return XXH3_64bits(key.data(), key.size());
 }
 
-// A gamepad's buttons work as controls too. A pad mapped to the keyboard doesn't: its keys would act
-// twice, or act on keys that aren't controls.
+// A gamepad's buttons work as controls too. A pad mapped to the keyboard doesn't: its keys would
+// act twice, or act on keys that aren't controls.
 void PollControllerShortcuts(Player& player)
 {
   const s64 now = NowMs();
   if (!player.read_local_pad || now < player.next_pad_poll_ms)
     return;
   player.next_pad_poll_ms = now + 16;
-  const bool keyboard =
-      !UsesLocalGameCubeAdapter() &&
-      Pad::GetConfig()->GetController(0)->GetDefaultDevice().name.find("eyboard") !=
-          std::string::npos;
+  const bool keyboard = !ReadsLocalGameCubeAdapter() &&
+                        Pad::GetConfig()->GetController(0)->GetDefaultDevice().name.find(
+                            "eyboard") != std::string::npos;
   if (keyboard || !Host_RendererHasFocus())
   {
     player.prev_pad_buttons = 0xffff;
@@ -563,6 +577,25 @@ void PollCache(Player& player)
   s_ui_dirty.store(true, std::memory_order_relaxed);
 }
 
+// Not through the C library: a read waiting there holds a lock that exiting needs too, so a process
+// that was done would stay until its viewer closed.
+void WaitForStdinToClose()
+{
+  char buffer[64];
+#ifdef _WIN32
+  DWORD got = 0;
+  while (ReadFile(GetStdHandle(STD_INPUT_HANDLE), buffer, sizeof(buffer), &got, nullptr) && got > 0)
+  {
+  }
+#else
+  ssize_t got;
+  do
+  {
+    got = read(STDIN_FILENO, buffer, sizeof(buffer));
+  } while (got > 0 || (got < 0 && errno == EINTR));
+#endif
+}
+
 void Start(Core::System& system, Player& player)
 {
   const Settings& s = *TheSettings();
@@ -627,9 +660,7 @@ void Start(Core::System& system, Player& player)
   {
     // The launcher holds the other end, so this also closes when the launcher does.
     std::thread([] {
-      while (std::fgetc(stdin) != EOF)
-      {
-      }
+      WaitForStdinToClose();
       Core::QueueHostJob([](Core::System& host_system) { Core::Stop(host_system); });
     }).detach();
   }
@@ -798,8 +829,8 @@ void UpdateSeek(Player& player, int frame, bool new_target)
     if (std::exchange(player.arriving, false))
     {
       NOTICE_LOG_FMT(ROLLBACK, "Replay: at frame {} in {} ms, {} of them replayed", frame,
-                   now - s_seek_started_ms.load(std::memory_order_relaxed),
-                   new_target ? 0 : frame - player.seek_begin);
+                     now - s_seek_started_ms.load(std::memory_order_relaxed),
+                     new_target ? 0 : frame - player.seek_begin);
     }
     if (!s_dragging.load())
       ReportStatus(player, s_paused.load() ? "paused" : "playing");
@@ -876,6 +907,14 @@ bool Seek(Core::System& system, Player& player, int requested, int* frame, bool*
 
   if (player.rough)
   {
+    // Don't show an older picture on the way to a later one. The pointer may not even be moving:
+    // each click on the timeline starts like this.
+    const auto best = player.cache.Nearest(requested);
+    if (requested >= *frame && (!best || *best <= *frame + JUMP_WORTH))
+    {
+      player.target = std::min(player.target, requested);
+      return true;
+    }
     if (!Jump(system, player, requested, frame))
       return requested >= *frame;
     player.target = std::min(*frame + ARRIVE_FRAMES - 1, player.last);
@@ -1059,9 +1098,9 @@ void StoreStep(Core::System& system, Player& player, int frame)
 {
   if (!TheSettings()->view || player.watch.IsOpen() || player.rough)
     return;
-  const bool wanted =
-      player.seeking ? player.target - frame < static_cast<int>(STEP_RING_SLOTS) && s_paused.load() :
-                       Speed() <= 1.0 || s_paused.load();
+  const bool wanted = player.seeking ? player.target - frame < static_cast<int>(STEP_RING_SLOTS) &&
+                                           s_paused.load() :
+                                       Speed() <= 1.0 || s_paused.load();
   if (wanted)
     player.ring.Save(system, frame);
   else if (player.ring_running)
@@ -1214,8 +1253,7 @@ void DrawControls()
 
   // Guarantee zero overlap even on very narrow windows by scaling button widths proportionally.
   const float left_raw = btn_w_sm * 4 + btn_w_skip * 2 + btn_w_play + gap * 6;
-  const float right_raw =
-      btn_w_stop + btn_w_speed + (show_pm ? (btn_w_pm * 2 + gap * 3) : gap);
+  const float right_raw = btn_w_stop + btn_w_speed + (show_pm ? (btn_w_pm * 2 + gap * 3) : gap);
   const float min_mid = 8.0f;
   float scale = 1.0f;
   if (left_raw + right_raw + min_mid > track_w)
@@ -1303,8 +1341,8 @@ void DrawControls()
     if (end <= start || first >= last)
       continue;
     draw->AddRectFilled(ImVec2(x_for_frame(first), track_y - track_h * 0.5f),
-                        ImVec2(x_for_frame(end), track_y + track_h * 0.5f),
-                        col(115, 201, 255, 70), 2.5f);
+                        ImVec2(x_for_frame(end), track_y + track_h * 0.5f), col(115, 201, 255, 70),
+                        2.5f);
   }
 
   // Progress fill.
@@ -1351,7 +1389,8 @@ void DrawControls()
     draw->AddLine(ImVec2(mx, track_y - half_h), ImVec2(mx, track_y + half_h), mc, thick);
   }
 
-  // Little room-split markers along the track (subtle mint/ice ticks, green New Game, gold Run End).
+  // Little room-split markers along the track (subtle mint/ice ticks, green New Game, gold Run
+  // End).
   for (const auto& r : rooms)
   {
     const int rf = static_cast<int>(r.start_frame);
@@ -1399,7 +1438,8 @@ void DrawControls()
   // Hover / drag tooltip above the track.
   if (dragging || hover_track)
   {
-    const int tip_frame = dragging && drag_frame >= start ? drag_frame : FrameForTrackX(ptr_x, layout);
+    const int tip_frame =
+        dragging && drag_frame >= start ? drag_frame : FrameForTrackX(ptr_x, layout);
     const float tip_x = x_for_frame(tip_frame);
     std::string tip = Time(tip_frame - start);
     const PodraceReplay::RoomSplit* active_room = nullptr;
@@ -1457,8 +1497,8 @@ void DrawControls()
     StepForward,
     NextLevel,
   };
-  const auto draw_btn = [&](const NormRect& nr, Icon icon, const std::string& text,
-                            const char* tip, bool enabled = true, bool accent = false) {
+  const auto draw_btn = [&](const NormRect& nr, Icon icon, const std::string& text, const char* tip,
+                            bool enabled = true, bool accent = false) {
     const float x0 = nr.x0 * size.x;
     const float y0 = nr.y0 * size.y;
     const float x1 = nr.x1 * size.x;
@@ -1537,8 +1577,15 @@ void DrawControls()
   draw_btn(layout.btn_prev_level, Icon::PreviousLevel, {}, "Previous level (P)", can_go_back);
   draw_btn(layout.btn_back, Icon::None, "-5s", "Back 5 seconds (Left; J for 10)", can_go_back);
   draw_btn(layout.btn_step_back, Icon::StepBack, {}, "Back one frame (,)", can_go_back);
-  draw_btn(layout.btn_play, over ? Icon::Again : paused ? Icon::Play : Icon::Pause, {},
-           over ? "Watch again (Space)" : paused ? "Play (Space)" : "Pause (Space)", true, true);
+  draw_btn(layout.btn_play,
+           over   ? Icon::Again :
+           paused ? Icon::Play :
+                    Icon::Pause,
+           {},
+           over   ? "Watch again (Space)" :
+           paused ? "Play (Space)" :
+                    "Pause (Space)",
+           true, true);
   draw_btn(layout.btn_step_fwd, Icon::StepForward, {}, "Forward one frame (.)", !over);
   draw_btn(layout.btn_fwd, Icon::None, "+5s", "Forward 5 seconds (Right; L for 10)",
            destination < last && !over);
@@ -1573,8 +1620,8 @@ void DrawControls()
     std::string center = time;
     float used_font = small_font;
     for (const auto& [text, font_px] :
-         {std::pair{time + level + progress, font_size}, std::pair{time + level + progress, small_font},
-          std::pair{time + progress, small_font}})
+         {std::pair{time + level + progress, font_size},
+          std::pair{time + level + progress, small_font}, std::pair{time + progress, small_font}})
     {
       if (measure(text, font_px) > avail_center)
         continue;
@@ -1938,6 +1985,8 @@ std::optional<int> OnBoundary(Core::System& system,
         // One of the stored states may be wrong, so play up to here without them.
         WARN_LOG_FMT(ROLLBACK, "Replay: {}. Trying again from the start", why);
         player.retried = true;
+        player.rough = false;
+        player.unchecked_state.reset();
         player.cache.Distrust();
         player.ring.Reset(system);
         player.ring_running = false;

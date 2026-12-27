@@ -34,6 +34,7 @@ constexpr u8 kRecordMarker = 2;
 constexpr u8 kRecordBlock = 3;
 constexpr u8 kRecordState = 4;
 constexpr u8 kRecordComplete = 5;
+constexpr u8 kRecordDistrust = 6;
 constexpr size_t kMarkerSize = 12;
 constexpr size_t kStateFixedSize = 32;
 constexpr size_t kHashedChunkSize = 20;
@@ -74,6 +75,13 @@ void PutRecord(std::vector<u8>* out, u8 type, size_t length)
 {
   out->push_back(type);
   PutU32(out, static_cast<u32>(length));
+}
+
+// Exists while the states in the file at `path` are known to be wrong. Whoever writes the file next
+// drops them; until then nobody reads it. A file of its own, as only one process may write `path`.
+std::string DistrustPath(const std::string& path)
+{
+  return path + ".distrusted";
 }
 
 // The sections of an image, in the order they are stored.
@@ -168,12 +176,12 @@ void StateStore::OpenMemory(size_t budget)
 
 void StateStore::OpenReader(const std::string& path, const Identity& identity)
 {
+  Close();
   Open(path, identity, false);
 }
 
 void StateStore::Open(const std::string& path, const Identity& identity, bool keep_hashes)
 {
-  Close();
   m_keep_hashes = keep_hashes;
   m_path = path;
   m_identity = identity;
@@ -182,12 +190,12 @@ void StateStore::Open(const std::string& path, const Identity& identity, bool ke
 
 bool StateStore::OpenWriter(const std::string& path, const Identity& identity, size_t budget)
 {
-  Open(path, identity, true);
-  m_budget = budget;
-  const bool keep = m_reader.IsOpen();
-  const u64 end = m_end;
-  // Windows lets only one process write. Elsewhere the lock below does that.
-  m_writer.Open(path, keep ? "r+b" : "ab", File::SharedAccess::Read);
+  Close();
+  if (!File::Exists(path))
+    File::IOFile(path, "ab", File::SharedAccess::ReadWrite);
+  // Windows lets only one process write. Elsewhere the lock below does that. What is there is read
+  // only after that, as another process may have been adding to it until now.
+  m_writer.Open(path, "r+b", File::SharedAccess::Read);
   if (!m_writer.IsOpen())
     return false;
 #ifndef _WIN32
@@ -197,10 +205,17 @@ bool StateStore::OpenWriter(const std::string& path, const Identity& identity, s
     return false;
   }
 #endif
-  if (keep)
+  Open(path, identity, true);
+  m_budget = budget;
+  const u64 end = m_end;
+  const bool distrusted = File::Exists(DistrustPath(path));
+  if (m_reader.IsOpen())
   {
     // What another process was writing when it stopped may end in half a record.
     if (!m_writer.Resize(end) || !m_writer.Seek(static_cast<s64>(end), File::SeekOrigin::Begin))
+      return false;
+    m_writes = true;
+    if (distrusted && !AppendDistrust())
       return false;
   }
   else
@@ -218,6 +233,8 @@ bool StateStore::OpenWriter(const std::string& path, const Identity& identity, s
     Poll();
   }
   m_writes = m_reader.IsOpen();
+  if (m_writes && distrusted)
+    File::Delete(DistrustPath(path));
   return m_writes;
 }
 
@@ -243,8 +260,12 @@ bool StateStore::Poll()
   if (m_in_memory || m_path.empty())
     return false;
   std::scoped_lock lock(m_mutex, m_data_mutex);
-  if (!m_reader.IsOpen() && !ReadHeader())
-    return false;
+  if (!m_reader.IsOpen())
+  {
+    const bool writer = m_writer.IsOpen();
+    if ((!writer && File::Exists(DistrustPath(m_path))) || !ReadHeader())
+      return false;
+  }
   const u64 before = m_end;
   ReadRecords();
   return m_end != before;
@@ -271,8 +292,8 @@ void StateStore::ReadRecords()
       break;
     if (type == kRecordMarker && length == kMarkerSize && read(body, length))
     {
-      m_markers.push_back({GetU32(data.data()), data[4], data[5],
-                           static_cast<s32>(GetU32(data.data() + 8))});
+      m_markers.push_back(
+          {GetU32(data.data()), data[4], data[5], static_cast<s32>(GetU32(data.data() + 8))});
     }
     else if (type == kRecordBlock && length > 8 && read(body, 8))
     {
@@ -286,8 +307,12 @@ void StateStore::ReadRecords()
       for (u32 i = 0; i < count; ++i)
       {
         const u32 size = GetU32(data.data() + i * kHashedChunkSize + 16);
-        if (size > kMaxChunk)
-          return;
+        // Checked before adding, or many sizes could wrap around to the right total.
+        if (size == 0 || size > kMaxChunk || size > raw - offset)
+        {
+          offset = raw + 1;
+          break;
+        }
         chunks[i] = {static_cast<u32>(m_blocks.size()), offset, size};
         offset += size;
       }
@@ -318,6 +343,10 @@ void StateStore::ReadRecords()
     else if (type == kRecordComplete && length == 4 && read(body, length))
     {
       m_complete_to = static_cast<s32>(GetU32(data.data()));
+    }
+    else if (type == kRecordDistrust && length == 0)
+    {
+      ForgetIndexed();
     }
     else
     {
@@ -389,6 +418,16 @@ void StateStore::AppendComplete(int last_frame)
     return;
   std::lock_guard lock(m_mutex);
   m_complete_to = last_frame;
+}
+
+bool StateStore::AppendDistrust()
+{
+  std::vector<u8> data;
+  PutRecord(&data, kRecordDistrust, 0);
+  if (!Write(data))
+    return false;
+  ForgetAll();
+  return true;
 }
 
 bool StateStore::Append(int frame, const Rollback::MachineImage& image)
@@ -466,8 +505,8 @@ bool StateStore::Append(int frame, const Rollback::MachineImage& image)
       PutU64(&data, added[first].hash.high);
       PutU32(&data, static_cast<u32>(added[first].data.size()));
     }
-    blocks.push_back({base + data.size(), static_cast<u32>(compressed.size()),
-                      static_cast<u32>(raw.size())});
+    blocks.push_back(
+        {base + data.size(), static_cast<u32>(compressed.size()), static_cast<u32>(raw.size())});
     data.insert(data.end(), compressed.begin(), compressed.end());
   }
 
@@ -533,6 +572,18 @@ void StateStore::Forget(int frame)
 {
   std::lock_guard lock(m_mutex);
   m_states.erase(frame);
+}
+
+void StateStore::ForgetAll()
+{
+  std::lock_guard lock(m_mutex);
+  ForgetIndexed();
+}
+
+void StateStore::ForgetIndexed()
+{
+  std::erase_if(m_states, [](const auto& state) { return state.first != 0; });
+  m_complete_to.reset();
 }
 
 std::vector<PodraceReplay::Marker> StateStore::Markers() const
@@ -751,11 +802,14 @@ void ReplayCache::Init(const std::string& replay_path, const std::string& cache_
   StateStore::Identity identity{compat_hash};
   identity.replay_hash = HashReplayFile(replay_path, &identity.replay_size);
   m_writes_file = false;
+  m_distrusted = false;
+  m_file_path.clear();
   if (!cache_dir.empty() && identity.replay_hash != 0)
   {
     File::CreateFullPath(cache_dir + DIR_SEP);
     const std::string path =
         cache_dir + DIR_SEP + fmt::format("{:016x}.seekcache", identity.replay_hash);
+    m_file_path = path;
     if (role == Role::Write)
     {
       PruneCacheDirectory(cache_dir, path, disk_budget);
@@ -816,7 +870,10 @@ void ReplayCache::PruneCacheDirectory(const std::string& dir, const std::string&
     if (total <= budget)
       break;
     if (file.path != StringToPath(keep) && fs::remove(file.path, ec))
+    {
       total -= file.size;
+      fs::remove(StringToPath(DistrustPath(PathToString(file.path))), ec);
+    }
   }
 }
 
@@ -845,14 +902,14 @@ void ReplayCache::StoreAsync(int frame, Rollback::MachineImage image)
   if (!m_running || m_queue.size() >= kMaxQueue)
     return;
   ++m_queued_frames[frame];
-  m_queue.push_back([this, frame, image = std::make_shared<Rollback::MachineImage>(
-                                      std::move(image))] {
-    Own().Append(frame, *image);
-    std::lock_guard done(m_mutex);
-    if (--m_queued_frames[frame] == 0)
-      m_queued_frames.erase(frame);
-    m_spare = std::move(*image);
-  });
+  m_queue.push_back(
+      [this, frame, image = std::make_shared<Rollback::MachineImage>(std::move(image))] {
+        Own().Append(frame, *image);
+        std::lock_guard done(m_mutex);
+        if (--m_queued_frames[frame] == 0)
+          m_queued_frames.erase(frame);
+        m_spare = std::move(*image);
+      });
   m_cv.notify_one();
 }
 
@@ -890,7 +947,7 @@ void ReplayCache::MarkComplete(int last_frame)
 
 bool ReplayCache::Poll()
 {
-  return !m_writes_file && m_file.Poll();
+  return !m_writes_file && !m_distrusted && m_file.Poll();
 }
 
 std::vector<PodraceReplay::Marker> ReplayCache::Markers() const
@@ -946,14 +1003,24 @@ void ReplayCache::Distrust()
     std::unique_lock lock(m_mutex);
     m_done_cv.wait(lock, [&] { return m_queued_frames.empty(); });
   }
-  for (StateStore* store : {&m_file, &m_memory})
+  m_distrusted = true;
+  m_memory.ForgetAll();
+  m_file.ForgetAll();
+  if (m_file_path.empty())
+    return;
+  const auto mark = [this] { File::CreateEmptyFile(DistrustPath(m_file_path)); };
+  if (!m_writes_file)
   {
-    for (const int frame : store->Frames())
-    {
-      if (frame != 0)
-        store->Forget(frame);
-    }
+    mark();
+    return;
   }
+  std::lock_guard lock(m_mutex);
+  // Before anything stored from now on.
+  m_queue.push_back([this, mark] {
+    if (!m_file.AppendDistrust())
+      mark();
+  });
+  m_cv.notify_one();
 }
 
 std::vector<int> ReplayCache::Frames() const

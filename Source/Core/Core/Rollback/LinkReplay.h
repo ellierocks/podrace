@@ -22,17 +22,19 @@ class System;
 //   ORCA_LINK_REPLAY_START=<frame> first frame on the clip timeline (default 0)
 //   ORCA_LINK_REPLAY_FROM=<frame> frames before it run unseen, silent and unthrottled (default 0)
 //   ORCA_LINK_REPLAY_TO=<frame>   close the game after this frame (default: the recording's end)
-//   ORCA_LINK_REPLAY_VIEW=<hold|close> someone is watching: hold where the replay stops matching the
+//   ORCA_LINK_REPLAY_VIEW=<hold|close> someone is watching: hold where the replay stops matching
+//   the
 //                                 run and, with "hold", on the last frame, instead of closing there
-//   ORCA_LINK_REPLAY_PREPARE=1    nobody is: play it unseen as fast as possible, only to store states
+//   ORCA_LINK_REPLAY_PREPARE=1    nobody is: play it unseen as fast as possible, only to store
+//   states
 //                                 to seek to (ReplayCache.h), then close. Closes when stdin does
 //   ORCA_LINK_REPLAY_FOLLOW=1     another process prepares this replay; use its states as they come
 //   ORCA_LINK_REPLAY_CACHE=<dir>  where the states are (default: ReplaySeek in the user's cache)
 //   ORCA_LINK_WATCH, ORCA_LINK_WATCH_OUT  as in a link run (RamWatch.h): logs the replay's RAM, to
 //                                 split a recording made without it
 // and reads its status on stdout as LinkMatch's "lk" lines: "seeking" (detail
-// "<begin>/<frame>/<target>", a few times a second), "playing", "paused", "finished" and "failed" with
-// the reason while the last frame is held, and "ended" with the reason before the game closes.
+// "<begin>/<frame>/<target>", a few times a second), "playing", "paused", "finished" and "failed"
+// with the reason while the last frame is held, and "ended" with the reason before the game closes.
 namespace Rollback::LinkReplay
 {
 enum class ReplayKey

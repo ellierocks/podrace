@@ -165,6 +165,9 @@ std::optional<GCPadStatus> InputOverride(int port);
 std::optional<GCPadStatus> RawInputOverride(int port);
 // Whether the player's base configuration maps the first port to the GameCube adapter.
 bool UsesLocalGameCubeAdapter();
+// Whether the local pad is read from it now. With no pad in its port 1, Dolphin's port 1 mapping is
+// read instead.
+bool ReadsLocalGameCubeAdapter();
 
 // Any thread: this player pressed reset in a session. Their pad carries PAD_SYNCED_RESET for the
 // next half second of sampled frames, and every machine holds the reset button on exactly the

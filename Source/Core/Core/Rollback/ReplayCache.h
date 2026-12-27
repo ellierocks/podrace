@@ -37,6 +37,7 @@ namespace Rollback::LinkReplay
 //     4 State:    u32 frame + u32 section sizes[4] + u64 hash of the whole image + u32 count +
 //                 zstd(count * u32 chunk numbers, each as the difference from the one before)
 //     5 Complete: u32 last frame. The states cover the whole replay.
+//     6 Distrust: nothing. The states so far, but for the one at frame 0, turned out wrong.
 //
 // One process may append to a file while another reads it.
 class StateStore
@@ -70,11 +71,15 @@ public:
   bool Append(int frame, const Rollback::MachineImage& image);
   void AppendMarker(const PodraceReplay::Marker& marker);
   void AppendComplete(int last_frame);
+  // Makes every reader forget the states so far, now and later.
+  bool AppendDistrust();
 
   std::vector<int> Frames() const;
   bool Has(int frame) const;
   std::optional<int> Nearest(int target) const;
   void Forget(int frame);
+  // Every state but the one at frame 0.
+  void ForgetAll();
   std::vector<PodraceReplay::Marker> Markers() const;
   std::optional<int> CompleteTo() const;
   size_t Bytes() const { return m_end.load(std::memory_order_relaxed); }
@@ -116,6 +121,7 @@ private:
   };
 
   void Open(const std::string& path, const Identity& identity, bool keep_hashes);
+  void ForgetIndexed();  // With m_mutex held
   bool ReadHeader();
   void ReadRecords();
   bool ReadAt(u64 offset, u8* out, size_t size);
@@ -200,7 +206,8 @@ public:
   // The state at `frame`, waiting for it if it is still queued. Null if it is missing or damaged;
   // it is then forgotten. Valid until the next call.
   const Rollback::MachineImage* Load(int frame);
-  // Forgets every state but the one at frame 0, after they turned out wrong.
+  // Forgets every state but the one at frame 0, after they turned out wrong. Another process's file
+  // isn't read again, and the next viewing doesn't trust what is in it now either.
   void Distrust();
 
   size_t Count() const;
@@ -221,7 +228,9 @@ private:
 
   StateStore m_file;    // On disk: written here, or by another process
   StateStore m_memory;  // This process's own, when it doesn't write the file
+  std::string m_file_path;
   bool m_writes_file = false;
+  bool m_distrusted = false;
 
   mutable std::mutex m_mutex;
   std::condition_variable m_cv;

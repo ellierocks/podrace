@@ -78,7 +78,7 @@ impl App {
         if pc {
             ui.add_space(-8.0);
             ui.label(
-                RichText::new("The opening movies are skipped while recording solo runs.")
+                RichText::new("Recording skips the opening movies and finishes background loads at once.")
                     .small()
                     .color(WEAK),
             );
@@ -203,8 +203,8 @@ impl App {
 
     fn now_playing(&mut self, ui: &mut egui::Ui) {
         let (title, status, fraction) = if let Some(p) = &self.playback {
-            let progress = (p.status == "seeking").then(|| {
-                seek_progress(&p.detail).map_or(0.0, |(begin, at, target)| {
+            let progress = (p.watched.status == "seeking").then(|| {
+                seek_progress(&p.watched.detail).map_or(0.0, |(begin, at, target)| {
                     at.saturating_sub(begin) as f32 / target.saturating_sub(begin).max(1) as f32
                 })
             });
@@ -937,7 +937,7 @@ pub(super) fn record_solo_checkbox(ui: &mut egui::Ui, on: &mut bool) {
         ui,
         "Save solo runs",
         on,
-        "Save PC solo runs as replays. The opening movies are skipped while recording.",
+        "Save PC solo runs as replays. Opening movies are skipped and background loads finish at once while recording.",
     );
 }
 
@@ -1076,22 +1076,22 @@ pub(super) fn resets_card(ui: &mut egui::Ui, group: &[&replays::Replay], open: b
 }
 
 pub(super) fn playback_status(playback: &crate::Playback) -> String {
-    match playback.status.as_str() {
-        "preparing" => format!("Preparing shaders {}", playback.detail),
-        "seeking" => seek_progress(&playback.detail)
+    match playback.watched.status.as_str() {
+        "preparing" => format!("Preparing shaders {}", playback.watched.detail),
+        "seeking" => seek_progress(&playback.watched.detail)
             .map(|(_, _, target)| format!("Seeking to {}", replays::duration(target)))
             .unwrap_or_else(|| "Seeking in the recording".to_string()),
         "playing" => "Playing in the game window.".to_string(),
         "paused" => "Paused in the game window.".to_string(),
-        "finished" if playback.detail == "end of the replay" => {
+        "finished" if playback.watched.detail == "end of the replay" => {
             "Verified: it played from start to end just as it was recorded.".to_string()
         }
-        "finished" if playback.detail.contains("seeked") => {
+        "finished" if playback.watched.detail.contains("seeked") => {
             "At the end. Not verified: watch it without jumping to check the whole run.".to_string()
         }
-        "finished" => format!("At the {}.", playback.detail),
-        "failed" => format!("Stopped: {}.", playback.detail),
-        "ended" => playback.detail.clone(),
+        "finished" => format!("At the {}.", playback.watched.detail),
+        "failed" => format!("Stopped: {}.", playback.watched.detail),
+        "ended" => playback.watched.detail.clone(),
         _ => "Starting the game".to_string(),
     }
 }
