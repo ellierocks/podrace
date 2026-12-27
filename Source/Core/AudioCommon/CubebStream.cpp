@@ -6,6 +6,7 @@
 #include <cubeb/cubeb.h>
 
 #include "AudioCommon/CubebUtils.h"
+#include "AudioCommon/SessionAudioBuffer.h"
 #include "Common/CommonTypes.h"
 #include "Common/Logging/Log.h"
 #include "Core/Config/MainSettings.h"
@@ -95,12 +96,24 @@ bool CubebStream::Init()
       u32 minimum_latency = 0;
       if (cubeb_get_min_latency(m_ctx.get(), &params, &minimum_latency) != CUBEB_OK)
         ERROR_LOG_FMT(AUDIO, "Error getting minimum latency");
-      INFO_LOG_FMT(AUDIO, "Minimum latency: {} frames", minimum_latency);
+      const char* const backend_id = cubeb_get_backend_id(m_ctx.get());
+      const u32 requested_latency = AudioCommon::ChooseCubebLatencyFrames(
+          backend_id ? backend_id : "", params.rate, minimum_latency, m_stereo, BUFFER_SAMPLES);
+      const u32 fallback_latency = std::max(BUFFER_SAMPLES, minimum_latency);
+      INFO_LOG_FMT(AUDIO, "Minimum latency: {} frames (requesting {} frames on {})",
+                   minimum_latency, requested_latency, backend_id ? backend_id : "unknown");
 
-      return_value =
-          cubeb_stream_init(m_ctx.get(), &m_stream, "Dolphin Audio Output", nullptr, nullptr,
-                            nullptr, &params, std::max(BUFFER_SAMPLES, minimum_latency),
-                            DataCallback, StateCallback, this) == CUBEB_OK;
+      return_value = cubeb_stream_init(m_ctx.get(), &m_stream, "Dolphin Audio Output", nullptr,
+                                       nullptr, nullptr, &params, requested_latency, DataCallback,
+                                       StateCallback, this) == CUBEB_OK;
+      if (!return_value && requested_latency != fallback_latency)
+      {
+        WARN_LOG_FMT(AUDIO, "Cubeb stream init failed at {} frames; retrying with {} frames",
+                     requested_latency, fallback_latency);
+        return_value = cubeb_stream_init(m_ctx.get(), &m_stream, "Dolphin Audio Output", nullptr,
+                                         nullptr, nullptr, &params, fallback_latency, DataCallback,
+                                         StateCallback, this) == CUBEB_OK;
+      }
 
       // Create per-wiimote streams for audio routing (Wii games only, when enabled)
       if (return_value && Core::System::GetInstance().IsWii() &&

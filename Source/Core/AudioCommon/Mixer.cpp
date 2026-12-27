@@ -17,6 +17,7 @@
 #include "Core/Config/MainSettings.h"
 #include "Core/Core.h"
 #include "Core/BroadcastSink.h"
+#include "Core/Orca/Profile.h"
 #include "Core/Rollback/LinkReplay.h"
 #include "Core/Rollback/Rollback.h"
 #include "Core/System.h"
@@ -72,12 +73,59 @@ void Mixer::MixerFifo::Mix(s16* samples, std::size_t num_samples)
 
   // We need at least a double because the index jump has 24 bits of fractional precision.
   const double out_sample_rate = m_mixer->m_output_sample_rate;
-  double in_sample_rate = double(m_input_sample_rate_dividend) / m_input_sample_rate_divisor;
+  const double base_input_rate =
+      double(m_input_sample_rate_dividend) / m_input_sample_rate_divisor;
+  double in_sample_rate = base_input_rate;
 
   const double emulation_speed =
       m_mixer->m_config_emulation_speed * Rollback::LinkReplay::AudioSpeed();
   if (!m_mixer->m_config_audio_preserve_pitch && 0 < emulation_speed && emulation_speed != 1.0)
     in_sample_rate *= emulation_speed;
+
+  // Calculate the ideal length of the granule queue.
+  const std::size_t buffer_size_ms = m_mixer->m_config_audio_buffer_ms;
+  const bool use_session_buffer =
+      Orca::SessionActive() && base_input_rate >= 16000.0 && out_sample_rate > 0.0;
+  m_session_buffer_active = use_session_buffer;
+  std::size_t buffer_size_granules;
+  if (use_session_buffer)
+  {
+    AudioCommon::SessionAudioBuffer::Config cfg;
+    cfg.adaptive = !Rollback::LinkReplay::Enabled();
+    cfg.rollback_adaptive = !Orca::SoloRun() && !Rollback::LinkReplay::Enabled();
+    const double slow_scale =
+        (emulation_speed > 0.0 && emulation_speed < 1.0) ? (1.0 / std::max(emulation_speed, 0.5)) :
+                                                           1.0;
+    cfg.min_target_ms = std::max(10.0, static_cast<double>(buffer_size_ms) * slow_scale);
+    m_session_buffer.Configure(cfg);
+
+    const std::size_t head = m_queue_head.load(std::memory_order_acquire);
+    const std::size_t tail = m_queue_tail.load(std::memory_order_acquire);
+    const std::size_t queued = (head - tail) & GRANULE_QUEUE_MASK;
+    const double granule_ms = 1000.0 * static_cast<double>(GRANULE_OVERLAP) / in_sample_rate;
+    const double current_fill_ms = static_cast<double>(queued) * granule_ms;
+    const double callback_ms = 1000.0 * static_cast<double>(num_samples) / out_sample_rate;
+    const bool is_running = Core::GetState(Core::System::GetInstance()) == Core::State::Running;
+    const bool muted =
+        Rollback::IsFastLoad() || Rollback::LinkReplay::MuteAudio() || Rollback::IsLinkHeld();
+    const double rate_mul =
+        m_session_buffer.Update(current_fill_ms, callback_ms, is_running,
+                                Rollback::IsResimulating(), Rollback::ResimulationCount(), muted);
+    in_sample_rate *= rate_mul;
+    m_session_target_granules =
+        m_session_buffer.TargetGranules(in_sample_rate, GRANULE_OVERLAP, MAX_GRANULE_QUEUE_SIZE);
+    buffer_size_granules =
+        m_session_buffer.MaxQueueGranules(in_sample_rate, GRANULE_OVERLAP, MAX_GRANULE_QUEUE_SIZE);
+  }
+  else
+  {
+    const std::size_t buffer_size_samples = std::llround(buffer_size_ms * in_sample_rate / 1000.0);
+
+    // Limit the possible queue sizes to any number between 4 and 64.
+    buffer_size_granules = std::clamp((buffer_size_samples) / (GRANULE_SIZE >> 1),
+                                      static_cast<std::size_t>(4),
+                                      static_cast<std::size_t>(MAX_GRANULE_QUEUE_SIZE));
+  }
 
   const double base = static_cast<double>(1 << GRANULE_FRAC_BITS);
   const u32 index_jump = std::lround(base * in_sample_rate / out_sample_rate);
@@ -88,15 +136,6 @@ void Mixer::MixerFifo::Mix(s16* samples, std::size_t num_samples)
   const float fade_out_mul = -std::expm1(-DT_s(1.0) / (out_sample_rate * FADE_OUT_RC));
 
   const StereoPair volume{m_LVolume.load() / 256.0f, m_RVolume.load() / 256.0f};
-
-  // Calculate the ideal length of the granule queue.
-  const std::size_t buffer_size_ms = m_mixer->m_config_audio_buffer_ms;
-  const std::size_t buffer_size_samples = std::llround(buffer_size_ms * in_sample_rate / 1000.0);
-
-  // Limit the possible queue sizes to any number between 4 and 64.
-  const std::size_t buffer_size_granules =
-      std::clamp((buffer_size_samples) / (GRANULE_SIZE >> 1), static_cast<std::size_t>(4),
-                 static_cast<std::size_t>(MAX_GRANULE_QUEUE_SIZE));
 
   bool fade_audio = m_queue_fading.load(std::memory_order_relaxed);
 
@@ -575,8 +614,11 @@ bool Mixer::MixerFifo::Dequeue(Granule* granule)
   // Checks to see if the queue has gotten too long.
   if (granule_queue_size < ((head - tail) & GRANULE_QUEUE_MASK))
   {
-    // Jump the playhead to half the queue size behind the head.
-    const std::size_t gap = (granule_queue_size >> 1) + 1;
+    // Jump the playhead to the target fill (or half the queue size in non-session mode).
+    const std::size_t gap =
+        m_session_buffer_active ? (m_session_target_granules + 1) : ((granule_queue_size >> 1) + 1);
+    if (m_session_buffer_active)
+      m_session_buffer.OnOverflow();
     tail = (head - gap) & GRANULE_QUEUE_MASK;
   }
 
@@ -588,18 +630,35 @@ bool Mixer::MixerFifo::Dequeue(Granule* granule)
     const bool is_running = Core::GetState(Core::System::GetInstance()) == Core::State::Running;
     if (m_mixer->m_config_fill_audio_gaps && is_running)
     {
-      // Jump the playhead to half the queue size behind the head.
-      // This provides smoother audio playback than suddenly stopping.
-      const std::size_t gap = std::max<std::size_t>(2, granule_queue_size >> 1) - 1;
+      const bool held = Rollback::IsLinkHeld();
+      const bool muted = Rollback::IsFastLoad() || Rollback::LinkReplay::MuteAudio() || held;
+      std::size_t gap;
+      if (m_session_buffer_active)
+      {
+        if (!muted)
+          m_session_buffer.OnUnderflow(Rollback::IsResimulating(), Rollback::ResimulationCount());
+        double in_rate =
+            double(m_input_sample_rate_dividend) / std::max<u32>(m_input_sample_rate_divisor, 1);
+        const double speed = m_mixer->m_config_emulation_speed * Rollback::LinkReplay::AudioSpeed();
+        if (!m_mixer->m_config_audio_preserve_pitch && speed > 0.0 && speed != 1.0)
+          in_rate *= speed;
+        m_session_target_granules =
+            m_session_buffer.TargetGranules(in_rate, GRANULE_OVERLAP, MAX_GRANULE_QUEUE_SIZE);
+        gap = std::max<std::size_t>(2, m_session_target_granules);
+      }
+      else
+      {
+        // Jump the playhead to half the queue size behind the head.
+        // This provides smoother audio playback than suddenly stopping.
+        gap = std::max<std::size_t>(2, granule_queue_size >> 1) - 1;
+      }
       next_tail = (head - gap) & GRANULE_QUEUE_MASK;
 
-      // Orca: while frames re-run after a load (a rollback or a drop-in catch-up), their sound is
-      // dropped on purpose, so the queue stays empty until the re-run ends. Looping the last
-      // granules at full volume for that long is heard as the music stuttering; fade them out at
-      // once instead, and let the next real granule fade back in.
+      // Orca: while frames re-run after a load (a rollback or a drop-in catch-up), or while a link
+      // hold/repair pauses emulation, sound is dropped on purpose so the queue stays empty until it
+      // resumes. Fade out at once instead of looping stale audio.
       bool looping = m_queue_looping.load(std::memory_order_relaxed);
-      m_queue_fading.store(looping || Rollback::IsResimulating() || Rollback::IsFastLoad() ||
-                               Rollback::LinkReplay::MuteAudio(),
+      m_queue_fading.store(looping || Rollback::IsResimulating() || muted,
                            std::memory_order_relaxed);
       m_queue_looping.store(true, std::memory_order_relaxed);
     }

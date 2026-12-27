@@ -80,6 +80,8 @@ std::atomic<bool> s_in_ring_snapshot{false};
 std::atomic<bool> s_ring_cow_fake_vmem{false};
 std::atomic<bool> s_ring_aram_undo{false};
 std::atomic<bool> s_resimulating{false};
+std::atomic<u64> s_resimulation_count{0};
+std::atomic<bool> s_link_held{false};
 // Whether the frame now running is rendered, for the overlay's frame meter. CPU thread only.
 bool s_frame_shown = true;
 // Emulated ticks and host time when the frame now running began (after any load at its boundary),
@@ -272,7 +274,24 @@ bool IsResimulating()
 
 void SetResimulating(bool resimulating)
 {
-  s_resimulating.store(resimulating, std::memory_order_relaxed);
+  const bool prev = s_resimulating.exchange(resimulating, std::memory_order_relaxed);
+  if (resimulating && !prev)
+    s_resimulation_count.fetch_add(1, std::memory_order_relaxed);
+}
+
+u64 ResimulationCount()
+{
+  return s_resimulation_count.load(std::memory_order_relaxed);
+}
+
+bool IsLinkHeld()
+{
+  return s_link_held.load(std::memory_order_relaxed);
+}
+
+void SetLinkHeld(bool held)
+{
+  s_link_held.store(held, std::memory_order_relaxed);
 }
 
 bool IsFastLoad(u64 ticks)

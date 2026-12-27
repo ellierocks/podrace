@@ -63,6 +63,7 @@ struct DirectStats
   LinkKind kind = LinkKind::Relay;
   // Median of recent round trips measured on the link's own datagrams (-1: none yet).
   int rtt_ms = -1;
+  int rtt_samples = 0;
   // Candidate types of the selected pair, local/remote ("host/host"; "" until selected), and its
   // address family ("IPv4", "IPv6"; "" until selected).
   std::string pair;

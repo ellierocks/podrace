@@ -139,6 +139,7 @@ void ExpectSame(const Packet& a, const Packet& b)
   EXPECT_EQ(a.hitches, b.hitches);
   EXPECT_EQ(a.spared, b.spared);
   EXPECT_EQ(a.overruns, b.overruns);
+  EXPECT_EQ(a.tight_overruns, b.tight_overruns);
 }
 
 Packet Frames(int seat, int first, int count)
@@ -157,6 +158,7 @@ TEST(OrcaRoom, PacketRoundTrips)
 {
   Packet sent = Sample();
   sent.overruns = std::array<int, OVERRUN_DELAYS>{9, 6, 4, 0};
+  sent.tight_overruns = std::array<int, TIGHT_DELAYS>{7, 3, 1};
   Packet got;
   ASSERT_TRUE(DecodePacket(EncodePacket(sent), &got));
   ExpectSame(sent, got);
@@ -7243,6 +7245,7 @@ TEST(OrcaRoom, DirectPacketPreservesSessionFieldsExceptRelayHistory)
   sent.co = {{3, Frames(3, 20, 3).pads}, {0, {UNPLUGGED_PAD, UNPLUGGED_PAD, Pad{}}}};
   sent.ack = {0, -1, 128, 65536};
   sent.overruns = std::array<int, OVERRUN_DELAYS>{0, 127, 128, 1 << 20};
+  sent.tight_overruns = std::array<int, TIGHT_DELAYS>{12, 5, 1};
   sent.roster = std::array<SeatPlan, MAX_SEATS>{SeatPlan{0, NEVER, 0}, SeatPlan{30, NEVER, 20},
                                                 SeatPlan{}, SeatPlan{10, 19, 0}};
   sent.groups = std::array<int, MAX_SEATS>{1, 1, -1, 1};

@@ -7,6 +7,7 @@
 #include <atomic>
 #include <bit>
 
+#include "AudioCommon/SessionAudioBuffer.h"
 #include "AudioCommon/SurroundDecoder.h"
 #include "AudioCommon/WaveFile.h"
 #include "Common/CommonTypes.h"
@@ -146,6 +147,9 @@ private:
     Granule m_front, m_back;
 
     std::atomic<std::size_t> m_granule_queue_size{20};
+    std::size_t m_session_target_granules = 4;
+    bool m_session_buffer_active = false;
+    AudioCommon::SessionAudioBuffer m_session_buffer;
     std::array<Granule, MAX_GRANULE_QUEUE_SIZE> m_queue;
     std::atomic<std::size_t> m_queue_head{0};
     std::atomic<std::size_t> m_queue_tail{0};

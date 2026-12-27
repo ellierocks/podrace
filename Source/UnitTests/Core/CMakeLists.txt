@@ -179,6 +179,7 @@ endif()
 
 add_dolphin_test(OrcaHarnessInputTest Orca/HarnessInputTest.cpp)
 add_dolphin_test(OrcaVirtualPadOnlyTest Orca/VirtualPadOnlyTest.cpp)
+add_dolphin_test(OrcaAudioBufferTest Orca/AudioBufferTest.cpp)
 
 option(ORCA_FAST_TEST_BUILD "Skip optimization for large Orca test sources" OFF)
 if(ORCA_FAST_TEST_BUILD AND CMAKE_CXX_COMPILER_ID STREQUAL "GNU")

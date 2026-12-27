@@ -73,6 +73,9 @@ constexpr int TOS_EXPEDITED = 0xB8;
 // so an up link never looks down between inputs.
 constexpr auto UP_WINDOW = 500ms;
 constexpr auto KEEPALIVE_EVERY = 200ms;
+// Probe RTT quickly right after ICE selects a pair so Auto input delay starts from a measured link.
+constexpr auto INITIAL_RTT_PROBE_EVERY = 25ms;
+constexpr size_t INITIAL_RTT_SAMPLES = 3;
 // Rebuild rules. libjuice never re-nominates once it picks a pair and only fails one after 30 s
 // without consent, so Orca rebuilds when: an offer gets no answer in time; there is no path after
 // both descriptions; no datagram arrives while the relay still brings the peer's packets (a changed
@@ -2279,7 +2282,10 @@ struct DirectLink::Impl
         int loss_in;
         {
           std::lock_guard lock(peer.link->m);
-          idle = now - peer.link->last_tx >= KEEPALIVE_EVERY;
+          const auto keepalive_gap = peer.link->rtt_us.size() < INITIAL_RTT_SAMPLES ?
+                                         INITIAL_RTT_PROBE_EVERY :
+                                         KEEPALIVE_EVERY;
+          idle = now - peer.link->last_tx >= keepalive_gap;
           counts[0] = peer.link->packets_sent;
           counts[1] = peer.link->packets_received;
           loss_in = peer.link->loss_in_permille;
@@ -2394,6 +2400,7 @@ struct DirectLink::Impl
         const bool up = selected && peer.link->last_rx && now - *peer.link->last_rx < UP_WINDOW;
         s.kind = !up ? LinkKind::Relay : peer.turn ? LinkKind::Turn : LinkKind::Direct;
         s.rtt_ms = peer.link->MedianRttMs();
+        s.rtt_samples = static_cast<int>(peer.link->rtt_us.size());
         s.sent = peer.link->sent;
         s.received = peer.link->received;
         s.auth_drops = peer.link->auth_drops;

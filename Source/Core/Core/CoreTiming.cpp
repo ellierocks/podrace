@@ -23,6 +23,7 @@
 #include "Core/Core.h"
 #include "Core/HW/SystemTimers.h"
 #include "Core/Orca/Perf.h"
+#include "Core/Orca/Profile.h"
 #include "Core/PowerPC/PowerPC.h"
 #include "Core/Rollback/LinkReplay.h"
 #include "Core/Rollback/Rollback.h"
@@ -150,8 +151,13 @@ void CoreTimingManager::RefreshConfig()
   m_config_rush_frame_presentation = Config::Get(Config::MAIN_RUSH_FRAME_PRESENTATION);
 
   // We don't want to skip so much throttling that the audio buffer overfills.
+  // In Orca sessions, keep the Rush Frame Presentation throttle-skip limit at 40 ms independent of
+  // the smaller session audio buffer so pacing and hitch recovery stay unchanged.
+  constexpr auto SESSION_MAX_THROTTLE_SKIP_TIME = std::chrono::milliseconds{40};
   m_max_throttle_skip_time =
-      std::chrono::milliseconds{Config::Get(Config::MAIN_AUDIO_BUFFER_SIZE)} / 2;
+      Orca::SessionActive() ?
+          SESSION_MAX_THROTTLE_SKIP_TIME :
+          std::chrono::milliseconds{Config::Get(Config::MAIN_AUDIO_BUFFER_SIZE)} / 2;
 
   // A maximum fallback is used to prevent the system from sleeping for
   // too long or going full speed in an attempt to catch up to timings.

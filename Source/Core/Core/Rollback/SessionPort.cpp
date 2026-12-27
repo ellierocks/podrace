@@ -58,6 +58,7 @@ RingPort::~RingPort()
   if (m_ring)
     m_ring->Reset(m_system);
   Rollback::SetResimulating(false);
+  Rollback::SetLinkHeld(false);
   if (m_unthrottled)
     Core::SetIsThrottlerTempDisabled(false);
 }
@@ -254,6 +255,7 @@ Orca::Net::Step StepSessionImpl(
   std::optional<std::chrono::steady_clock::time_point> held_since;
   std::optional<std::chrono::steady_clock::time_point> stall_start;
   const auto finish = [&](Orca::Net::Step result) {
+    Rollback::SetLinkHeld(false);
     if (stall_budget)
       stall_budget->FinishStep(stall_start, std::chrono::steady_clock::now(), session.InputStalled(),
                                result.kind != Orca::Net::StepKind::Ended);
@@ -328,6 +330,7 @@ Orca::Net::Step StepSessionImpl(
     const auto poll_time = std::chrono::steady_clock::now();
     if (!stall_start)
       stall_start = step_start;
+    Rollback::SetLinkHeld(true);
     if (stopping() || budget_too_long(poll_time, *stall_start) || held_too_long())
     {
       end_wait(std::chrono::steady_clock::now());
