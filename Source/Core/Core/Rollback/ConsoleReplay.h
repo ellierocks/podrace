@@ -42,6 +42,8 @@ private:
   {
     u32 frame;
     u8 load, timing;
+    u16 animations;
+    u8 card;
   };
   struct Sample
   {

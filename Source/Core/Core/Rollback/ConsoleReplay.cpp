@@ -32,24 +32,38 @@ bool ConsoleReplay::Append(std::span<const u8> sector, size_t frames)
 {
   const auto word = [&](size_t p) { return Common::swap32(sector.data() + p); };
   if (sector.size() != 512 || word(0) != 0x50414431 || !word(4) || (m_run && word(4) != m_run) ||
-      word(8) != m_samples.size() || word(12) != m_length || word(496) == 0 || word(496) > 1024 ||
-      frames != size_t(m_length) + word(496) || sector[44] == 0 || sector[44] > 16 ||
-      word(48) != m_length || word(508) != Common::ComputeCRC32(sector.data(), 508))
+      word(8) != m_samples.size() || word(12) != m_length || word(496) == 0 || word(496) > 250 ||
+      frames != size_t(m_length) + word(496) || sector[44] == 0 || !(sector[47] & 2) ||
+      word(508) != Common::ComputeCRC32(sector.data(), 508))
+  {
     return false;
+  }
+  // The events of one block, as in Tools/podrace/dol/journal.h.
+  constexpr size_t END = 496;
+  std::array<u8, 23> step{};
+  std::vector<Event> events;
+  size_t at = 48;
   for (size_t i = 0; i < sector[44]; ++i)
   {
-    const size_t at = 48 + 28 * i;
-    if (word(at) >= frames || (i && word(at) <= word(at - 28)))
+    if (at + 4 > END)
       return false;
-  }
-  if (sector[47] & 2)
-  {
-    for (size_t i = 0; i < sector[44]; ++i)
+    const u32 offset = sector[at];
+    const u32 mask = word(at) & 0xffffff;
+    at += mask >> 23 ? 8 : 4;
+    for (size_t lane = 0; lane < step.size(); ++lane)
     {
-      const size_t at = 48 + 28 * i;
-      m_events.push_back({word(at), sector[at + 10], sector[at + 11]});
+      if (!(mask >> lane & 1))
+        continue;
+      if (at >= END)
+        return false;
+      step[lane] = sector[at++];
     }
+    const u32 frame = m_length + offset;
+    if (at > END || frame >= frames || (i ? frame <= events.back().frame : mask != 0xffffff || offset))
+      return false;
+    events.push_back({frame, step[2], step[3], static_cast<u16>(step[20] << 8 | step[21]), step[22]});
   }
+  m_events.insert(m_events.end(), events.begin(), events.end());
   m_samples.push_back(
       {m_length,
        {word(20), word(28), word(32), word(36), word(500), word(504), sector[24], sector[25]}});
@@ -71,7 +85,11 @@ constexpr u32 STUBS = 0x80002c00;
 constexpr u32 HELD_JOB = 0x80002e80;      // the loader's job that may not finish yet
 constexpr u32 RETRACES_LEFT = 0x80002e84; // before a held loader goes on anyway
 constexpr u32 LAG = 0x80002e88;
-constexpr u32 HOLD_MODEL = 0x80002e8c;    // a streamed character's model may not appear yet
+constexpr u32 MODEL_READY = 0x80002e8c;   // a streamed character's model may appear
+constexpr u32 ANIMATIONS = 0x80002e94;    // the newest texture animation, see below
+constexpr u32 CUTSCENE = 0x80002e90;      // a waiting cutscene may start
+constexpr u32 CUTSCENE_STUB = 0x80002e00;
+constexpr u32 CUTSCENE_READY = 0x8011d968;
 constexpr u32 RESET_START = 0x80038610;
 constexpr u32 RESET_STATE = 0x804080f8;
 constexpr u32 LAG_CAP = 0x800a1558;
@@ -95,39 +113,63 @@ constexpr u32 Branch(u32 from, u32 to)
 void InstallHolds(Core::System& system)
 {
   auto& mem = system.GetMemory();
+  // Each condition ends by skipping the wait.
+  using Condition = std::array<u32, 6>;
+  static constexpr Condition job = {
+      0x60000000,
+      0x3d208000,  // lis r9,0x8000
+      0x81492e80,  // lwz r10,HELD_JOB
+      0x816dabe4,  // lwz r11,the running job
+      0x7c0a5800,  // cmpw r10,r11
+      0x40820020,  // bne resume
+  };
+  static constexpr Condition model = {
+      0x60000000,
+      0x3d208000,  // lis r9,0x8000
+      0x814d963c,  // lwz r10,the character streamed in, or -1
+      0x81692e8c,  // lwz r11,MODEL_READY
+      0x7d4a5b79,  // or. r10,r10,r11
+      0x41800020,  // blt resume
+  };
+  static constexpr Condition animations = {
+      0x3d208000,  // lis r9,0x8000
+      0x81492e94,  // lwz r10,ANIMATIONS
+      0x816d81b4,  // lwz r11,the newest texture animation
+      0x556be43e,  // rlwinm r11,r11,28,16,31
+      0x7c0a5800,  // cmpw r10,r11
+      0x40820020,  // bne resume
+  };
   struct Site
   {
     u32 hook, original;
-    bool model;
+    const Condition& held;
   };
-  constexpr Site sites[] = {
-      {0x8009d490, 0x812dabe4, false},  // any job, before its done()
-      {0x8009cfc4, 0x3800ffff, false},  // a level is loaded
-      {0x800ca488, 0x38000001, false},  // a crawl is ready
-      {0x800ac8a8, 0x812d963c, false},  // a streamed character is loaded
-      {0x80092d94, 0xb2bc0000, true},   // its model goes into the table, before that
+  static constexpr Site sites[] = {
+      {0x8009d490, 0x812dabe4, job},  // any job, before its done()
+      {0x8009cfc4, 0x3800ffff, job},  // a level is loaded
+      {0x800ca488, 0x38000001, job},  // a crawl is ready
+      {0x800ac8a8, 0x812d963c, job},  // a streamed character is loaded
+      {0x80092d94, 0xb2bc0000, model},
+      {0x8002b1f4, 0x807b0074, animations},
+      {0x80028694, 0x812da924, animations},
   };
   u32 stub = STUBS;
-  for (const auto& [hook, original, model] : sites)
+  for (const auto& [hook, original, held] : sites)
   {
     if (mem.Read_U32(hook) == original)
     {
-      const u32 code[] = {
-          0x3d208000,                                    // lis r9,0x8000
-          model ? 0x814d963cu : 0x81492e80u,             // lwz r10,streaming / HELD_JOB
-          model ? 0x81692e8cu : 0x816dabe4u,             // lwz r11,HOLD_MODEL / the running job
-          model ? 0x7d4a5b79u : 0x7c0a5800u,             // or. r10,r10,r11 / cmpw r10,r11
-          model ? 0x4180001cu : 0x4082001cu,             // blt / bne resume
-          0x81492e84,                                    // lwz r10,RETRACES_LEFT
-          0x354affff,                                    // addic. r10,r10,-1
-          0x40810010,                                    // ble resume
-          0x91492e84,                                    // stw r10,RETRACES_LEFT
-          Branch(stub + 36, 0x8016c918) | 1,             // bl VIWaitForRetrace
-          Branch(stub + 40, stub),
-          original,
-          Branch(stub + 48, hook + 4),
-      };
-      PutCode(system, stub, code);
+      PutCode(system, stub, held);
+      const u32 wait = stub + 24;
+      PutCode(system, wait,
+              std::array{0x3d208000u,  // lis r9,0x8000
+                         0x81492e84u,  // lwz r10,RETRACES_LEFT
+                         0x354affffu,  // addic. r10,r10,-1
+                         0x40810010u,  // ble resume
+                         0x91492e84u,  // stw r10,RETRACES_LEFT
+                         Branch(wait + 20, 0x8016c918) | 1,  // bl VIWaitForRetrace
+                         Branch(wait + 24, stub),
+                         original,  // resume
+                         Branch(wait + 32, hook + 4)});
       PutCode(system, hook, std::array{Branch(hook, stub)});
     }
     stub += 64;
@@ -151,22 +193,32 @@ void ConsoleReplay::Apply(Core::System& system, u32 frame)
   if (it == m_events.begin() || !IsGame())
     return;
   auto& mem = system.GetMemory();
-  if (std::getenv("PODRACE_TRACE_PC"))
-    mem.Write_U32(frame + 1, 0x80002798);
   const auto& now = *(it - 1);
   const auto& next = it != m_events.end() && it->frame == frame + 1 ? *it : now;
   InstallHolds(system);
   const bool busy = next.load & 1;
   mem.Write_U32(0x802d5d94 + 1048 * (busy ? (next.load >> 2) & 15 : 16), HELD_JOB);
-  // Negative lets the model through (see the stub's or).
-  mem.Write_U32(busy && !(next.timing & 8) ? 0 : 0x80000000, HOLD_MODEL);
+  // The next step's newest animation: one the loader may not add to. No animation is all ones.
+  mem.Write_U32(busy ? next.animations : 0xffffffff, ANIMATIONS);
+  // Negative lets it through (see the condition's or).
+  mem.Write_U32(busy && !(next.timing & 8) ? 0 : 0x80000000, MODEL_READY);
+  // A cutscene starts once its music has come in from the disc.
+  if (mem.Read_U32(CUTSCENE_READY) == 0x2c030000)
+  {
+    PutCode(system, CUTSCENE_STUB,
+            std::array{0x3c608000u,  // lis r3,0x8000
+                       0x80632e90u,  // lwz r3,CUTSCENE
+                       0x2c030000u, Branch(CUTSCENE_STUB + 12, CUTSCENE_READY + 4)});
+    PutCode(system, CUTSCENE_READY, std::array{Branch(CUTSCENE_READY, CUTSCENE_STUB)});
+  }
+  mem.Write_U32(next.timing >> 7 ? 0 : 1, CUTSCENE);
   // Two seconds without a step means the game waits for the loader itself.
   mem.Write_U32(120, RETRACES_LEFT);
   // A timer interrupt looks at the reset button, so which step a reset starts in is chance. Only the
   // console's own step counts, and the fade and the reboot follow from there.
   if (mem.Read_U32(RESET_START) == 0x912d86b8)
     PutCode(system, RESET_START, std::array{0x60000000u});
-  if ((next.timing >> 4) && !(now.timing >> 4) && mem.Read_U32(RESET_STATE) == 0)
+  if (((next.timing >> 4) & 7) && !((now.timing >> 4) & 7) && mem.Read_U32(RESET_STATE) == 0)
     mem.Write_U32(1, RESET_STATE);
   // The game counts just before this boundary and caps just after it.
   mem.Write_U32(now.load >> 6, LAG);

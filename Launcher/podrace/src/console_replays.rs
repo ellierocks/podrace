@@ -17,6 +17,38 @@ fn word(data: &Block, at: usize) -> u32 {
     u32::from_be_bytes(data[at..at + 4].try_into().unwrap())
 }
 
+/// What the game had at one step, as in Tools/podrace/dol/journal.h: the level, three more bytes, two
+/// pads of eight, and three more.
+type Step = [u8; 23];
+
+/// A block's events, each with the steps since the block's first. None if they don't add up.
+fn events(b: &Block) -> Option<Vec<(usize, Step)>> {
+    let mut events: Vec<(usize, Step)> = Vec::new();
+    let mut step = [0; 23];
+    let mut rest = &b[48..496];
+    for i in 0..b[44] {
+        let (head, tail) = rest.split_at_checked(4)?;
+        let mask = u32::from_be_bytes([0, head[1], head[2], head[3]]);
+        rest = tail.get(if mask >> 23 != 0 { 4 } else { 0 }..)?;
+        for (lane, value) in step.iter_mut().enumerate() {
+            if mask >> lane & 1 != 0 {
+                (*value, rest) = rest.split_first().map(|(v, r)| (*v, r))?;
+            }
+        }
+        let at = usize::from(head[0]);
+        let in_order = match events.last() {
+            Some((before, _)) => at > *before,
+            None => at == 0 && mask == 0xff_ffff,
+        };
+        if !in_order || at >= word(b, 496) as usize {
+            return None;
+        }
+        debug_assert_eq!(events.len(), usize::from(i));
+        events.push((at, step));
+    }
+    (!events.is_empty()).then_some(events)
+}
+
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Info {
     pub id: String,
@@ -128,8 +160,7 @@ fn scan(path: &Path, mut visit: impl FnMut(&Block) -> io::Result<()>) -> io::Res
             || word(&b, 4) != run.number
             || word(&b, 8) != seq
             || word(&b, 12) != run.frames
-            || !(1..=16).contains(&b[44])
-            || !(1..=1024).contains(&word(&b, 496))
+            || !(1..=250).contains(&word(&b, 496))
             || crc32fast::hash(&b[..508]) != word(&b, 508)
         {
             break;
@@ -139,17 +170,10 @@ fn scan(path: &Path, mut visit: impl FnMut(&Block) -> io::Result<()>) -> io::Res
             break;
         }
         let length = word(&b, 496);
-        let records = (0..usize::from(b[44])).map(|i| 48 + 28 * i);
-        if word(&b, 48) != run.frames
-            || records.clone().any(|p| {
-                word(&b, p) >= run.frames + length || (p > 48 && word(&b, p) <= word(&b, p - 28))
-            })
-        {
-            break;
-        }
+        let Some(events) = events(&b) else { break };
         run.resets = boot;
-        for at in records {
-            let level = i32::from(b[at + 8] as i8);
+        for (_, step) in events {
+            let level = i32::from(step[0] as i8);
             if chapters::name(level).is_some()
                 || (chapters::name(run.level).is_none() && (level == 123 || run.level < 0))
             {
@@ -181,12 +205,10 @@ fn frames(file: &mut File, b: &Block) -> io::Result<()> {
     let count = word(b, 496) as usize;
     let mut raw = vec![0; count * 16];
     let mut prev = [0; 16];
-    for i in 0..usize::from(b[44]) {
-        let at = 48 + i * 28;
-        let frame = (word(b, at) - word(b, 12)) as usize;
+    for (at, step) in events(b).ok_or_else(|| io::Error::other("Damaged console block"))? {
         for lane in 0..16 {
-            let value = b[at + 12 + lane];
-            raw[lane * count + frame] = value ^ prev[lane];
+            let value = step[4 + lane];
+            raw[lane * count + at] = value ^ prev[lane];
             prev[lane] = value;
         }
     }
@@ -340,8 +362,8 @@ mod tests {
                 (8, i),
                 (12, i * 90),
                 (16, i),
-                (48, i * 90),
-                (76, i * 90 + 4),
+                (48, 0x00ff_ffff),
+                (79, 0x0400_0010),
                 (496, 90),
             ] {
                 b[offset..offset + 4].copy_from_slice(&value.to_be_bytes());
@@ -349,7 +371,6 @@ mod tests {
             b[44] = 2;
             b[47] = i as u8;
             b[56] = 123;
-            b[84] = 123;
             b[60] = 1;
             let crc = crc32fast::hash(&b[..508]);
             b[508..].copy_from_slice(&crc.to_be_bytes());

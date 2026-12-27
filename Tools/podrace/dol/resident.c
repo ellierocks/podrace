@@ -170,6 +170,8 @@ static u32 pad_read(volatile u8* pads)
   return result;
 }
 
+static Step last;
+static u32 used;
 static void record(State* s)
 {
   u32 queued = MEM(0x80408e80);
@@ -178,7 +180,8 @@ static void record(State* s)
   u32 retraces = MEM(0x8040a3f0);
   u32 lag = MEM(0x80408fb0);
   u32 load = busy | ((MEM(0x804093e4) != 0) << 1) | (job << 2) | ((lag > 2 ? 2 : lag) << 6);
-  if (!busy || s->phase || s->stopped)
+  // Leave the loader the whole CPU while there is room to wait.
+  if (!busy || s->phase || s->stopped || s->produced - s->saved >= BLOCKS / 2)
     poll_card(s);
   if (s->error || s->stopped)
     return;
@@ -197,6 +200,7 @@ static void record(State* s)
     b->run = s->run;
     b->first = s->frame;
     b->count = 0;
+    used = 0;
     b->flags = 2;
     b->boot = s->boot;
     b->level = level;
@@ -221,21 +225,26 @@ static void record(State* s)
       }
     }
   }
-  Frame next;
-  Frame* f = &next;
-  f->frame = s->frame;
+  Step next;
+  Step* f = &next;
   f->level = level;
   f->target = target;
   f->load = load;
-  // A character streamed in during play can be used once its model is in the table, before the
-  // loader reports the job done.
+  // While the game goes on, the loader adds a model's texture animations, then the model of a
+  // streamed character, and only then reports the job done.
   int streaming = MEM(0x8040907c);
   u32 published = 0;
   if (streaming >= 0 && streaming < 256)
     published = (*(volatile int16_t* volatile*)(MEM(0x80408df0) + 28))[streaming] != -1;
-  f->music = (music != 0) | ((retraces > 3 ? 3 : retraces) << 1) | (published << 3) |
-             ((MEM(0x804080f8) & 7) << 4);
-  f->tick = ticks();
+  u32 animations = MEM(0x80407bf4) >> 4;
+  f->animations[0] = animations >> 8;
+  f->animations[1] = animations;
+  f->card = MEM(0x8040a434);
+  // Two threads show loading screens, so the count jumps about there and means nothing.
+  if (busy || retraces > 3)
+    retraces = busy ? 1 : 3;
+  f->music = (music != 0) | (retraces << 1) | (published << 3) | ((MEM(0x804080f8) & 7) << 4) |
+             ((MEM(0x8040a770) != 0) << 7);
   for (int p = 0; p < 2; p++)
   {
     const volatile u8* pad = raw[p];
@@ -262,19 +271,35 @@ static void record(State* s)
     s->stopped = 1;
     b->flags |= 1;
   }
-  // Preserve the exact frame of every input and loader transition. A held
-  // pad costs nothing until the heartbeat, even on a long loading screen.
-  int changed = !b->count;
-  if (!changed)
+  // A held pad costs nothing until the heartbeat, even on a long loading screen.
+  u32 mask = b->count ? 0 : TICK;
+  for (u32 i = 0; i < sizeof(Step); i++)
+    if (!b->count || ((u8*)f)[i] != ((u8*)&last)[i])
+    {
+      mask |= 1 << i;
+      // Pads need no time of their own.
+      if (i < 4 || i >= 20)
+        mask |= TICK;
+    }
+  if (mask)
   {
-    const Frame* prev = &b->frames[b->count - 1];
-    for (unsigned j = 8; j < sizeof(next); j++)
-      changed |= ((const u8*)prev)[j] != ((const u8*)f)[j];
+    u8* out = b->events + used;
+    u32 tick = ticks();
+    *out++ = s->frame - 1 - b->first;
+    for (int i = 16; i >= 0; i -= 8)
+      *out++ = mask >> i;
+    if (mask & TICK)
+      for (int i = 24; i >= 0; i -= 8)
+        *out++ = tick >> i;
+    for (u32 i = 0; i < sizeof(Step); i++)
+      if (mask >> i & 1)
+        *out++ = ((u8*)f)[i];
+    used = out - b->events;
+    ++b->count;
+    last = next;
   }
-  if (changed)
-    b->frames[b->count++] = next;
-  if (b->count == FRAMES || (!busy && s->frame - b->first >= 90) || s->frame - b->first >= 1024 ||
-      s->stopped)
+  u32 steps = s->frame - b->first;
+  if (used > PAYLOAD - EVENT || (!busy && steps >= 90) || steps >= STEPS || s->stopped)
     commit(s, b);
 }
 

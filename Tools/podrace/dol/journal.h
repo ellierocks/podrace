@@ -6,7 +6,7 @@
 enum
 {
   SECTORS = 32768,
-  FRAMES = 16,
+  PAYLOAD = 448,
   BLOCKS = 4
 };
 typedef struct
@@ -17,12 +17,24 @@ typedef struct
   uint8_t reserved[472];
 } Header;
 
+// What the game had at one step. A block's events hold the bytes that changed since the event before.
 typedef struct
 {
-  uint32_t frame, tick;
   uint8_t level, target, load, music;
   uint8_t pads[2][8];
-} Frame;
+  uint8_t animations[2];
+  uint8_t card;
+} Step;
+_Static_assert(sizeof(Step) == 23, "one mask bit per byte");
+// An event: steps since the block's first step (1 byte), a mask (3 bytes, big endian), the time
+// base if its top bit is set (4 bytes), then the bytes of Step whose bits are set, lowest first. The
+// first event in a block has all of them.
+enum
+{
+  TICK = 1 << 23,
+  EVENT = 4 + 4 + sizeof(Step),
+  STEPS = 250
+};
 
 typedef struct
 {
@@ -31,7 +43,7 @@ typedef struct
   uint32_t rng, random, seed;
   uint32_t cost;
   uint8_t count, busy, music, flags;
-  Frame frames[FRAMES];
+  uint8_t events[PAYLOAD];
   uint32_t length, positions[2], crc;
 } Block;
 _Static_assert(sizeof(Block) == 512, "sector size");
