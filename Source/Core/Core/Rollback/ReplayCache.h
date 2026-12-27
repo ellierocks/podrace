@@ -7,215 +7,229 @@
 #include <condition_variable>
 #include <cstddef>
 #include <deque>
+#include <functional>
 #include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
 #include <string>
 #include <thread>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
 #include "Common/CommonTypes.h"
+#include "Common/IOFile.h"
 #include "Core/Rollback/PodraceReplay.h"
 #include "Core/Rollback/Rollback.h"
 
-struct ZSTD_CCtx_s;
-struct ZSTD_DCtx_s;
-
 namespace Rollback::LinkReplay
 {
-// Bidirectional checkpoint cache and local disk cache for GameCube replay seeking.
+// Game states of one replay, stored so that each different piece of memory is kept once: two states
+// a few seconds apart share nearly everything, so a state costs about half a megabyte instead of
+// ten. The data is a list of records that only grows, in a file or in memory:
 //
-// Checkpoints are stored in two tiers:
-//   - Keyframes (standalone zstd-1 compressed MachineImage) roughly every 60 s.
-//   - Delta checkpoints (per-section XOR against the nearest preceding keyframe, then zstd-1)
-//     every 10 s and on level transitions.
+//   Header (32 bytes): "PRSC" + u32 version + u64 compat + u64 replay hash + u64 replay size
+//   Records:           u8 type + u32 length + payload
+//     2 Marker:   u32 frame + u8 kind + u8 flags + u16 reserved + s32 value
+//     3 Block:    u32 count + u32 raw size + count * (u64 hash low + u64 hash high + u32 size) +
+//                 zstd(the chunks). Chunks are numbered in the order they are stored.
+//     4 State:    u32 frame + u32 section sizes[4] + u64 hash of the whole image + u32 count +
+//                 zstd(count * u32 chunk numbers, each as the difference from the one before)
+//     5 Complete: u32 last frame. The states cover the whole replay.
 //
-// Compression and disk persistence run on a single background worker thread so emulation never
-// stalls. Only states created locally on this machine are ever written to or read from the disk
-// cache; it is invalidated automatically whenever the replay file or build/settings stamp changes.
+// One process may append to a file while another reads it.
+class StateStore
+{
+public:
+  struct Identity
+  {
+    u64 compat = 0;
+    u64 replay_hash = 0;
+    u64 replay_size = 0;
+  };
+
+  StateStore();
+  ~StateStore();
+  StateStore(const StateStore&) = delete;
+  StateStore& operator=(const StateStore&) = delete;
+
+  // Keeps everything in memory, up to `budget` bytes.
+  void OpenMemory(size_t budget);
+  // Appends to `path`, keeping what is there if it is for this replay and starting over if not.
+  // False if it can't be written, or another process is writing it.
+  bool OpenWriter(const std::string& path, const Identity& identity, size_t budget);
+  // Reads `path` as another process writes it. It doesn't have to exist yet: see Poll.
+  void OpenReader(const std::string& path, const Identity& identity);
+  void Close();
+
+  // Reader: takes in what was appended since. True if there is anything new.
+  bool Poll();
+
+  // Writer thread only.
+  bool Append(int frame, const Rollback::MachineImage& image);
+  void AppendMarker(const PodraceReplay::Marker& marker);
+  void AppendComplete(int last_frame);
+
+  std::vector<int> Frames() const;
+  bool Has(int frame) const;
+  std::optional<int> Nearest(int target) const;
+  void Forget(int frame);
+  std::vector<PodraceReplay::Marker> Markers() const;
+  std::optional<int> CompleteTo() const;
+  size_t Bytes() const { return m_end.load(std::memory_order_relaxed); }
+
+  // The state at `frame`, or null if it is missing or damaged. It is made by changing the state
+  // of the previous call in place, so it stays valid only until the next one.
+  const Rollback::MachineImage* Load(int frame);
+
+private:
+  struct Block
+  {
+    u64 offset = 0;
+    u32 compressed = 0;
+    u32 raw = 0;
+  };
+  struct Chunk
+  {
+    u32 block = 0;
+    u32 offset = 0;
+    u32 size = 0;
+  };
+  struct State
+  {
+    std::array<u32, 4> sizes{};
+    u64 hash = 0;
+    u32 count = 0;
+    u64 offset = 0;
+    u32 compressed = 0;
+  };
+  struct Hash
+  {
+    u64 low = 0;
+    u64 high = 0;
+    bool operator==(const Hash&) const = default;
+  };
+  struct HashOfHash
+  {
+    size_t operator()(const Hash& hash) const { return static_cast<size_t>(hash.low); }
+  };
+
+  void Open(const std::string& path, const Identity& identity, bool keep_hashes);
+  bool ReadHeader();
+  void ReadRecords();
+  bool ReadAt(u64 offset, u8* out, size_t size);
+  bool Write(const std::vector<u8>& data);
+  bool Assemble(const State& state, const std::vector<u32>& ids);
+
+  mutable std::mutex m_mutex;  // The index below
+  std::vector<Block> m_blocks;
+  std::vector<Chunk> m_chunks;
+  std::map<int, State> m_states;
+  std::vector<PodraceReplay::Marker> m_markers;
+  std::optional<int> m_complete_to;
+  // Which chunk has these bytes. For a writer only, on its thread once open.
+  std::unordered_map<Hash, u32, HashOfHash> m_known;
+
+  Identity m_identity;
+  std::string m_path;
+  size_t m_budget = 0;
+  bool m_in_memory = false;
+  bool m_writes = false;
+  bool m_keep_hashes = false;
+  std::atomic<u64> m_end{0};
+  std::mutex m_data_mutex;  // The data itself. Taken after m_mutex when both are needed.
+  File::IOFile m_reader;
+  File::IOFile m_writer;
+  std::map<u64, std::vector<u8>> m_memory;  // Offset -> what was appended there
+
+  // The last state Load gave out, and which chunks it is made of.
+  Rollback::MachineImage m_image;
+  std::vector<u8> m_spare_state;
+  std::vector<u32> m_image_ids;
+  std::array<u32, 4> m_image_sizes{};
+};
+
+// The states a GameCube replay can jump to. Compression and file access for new states run on a
+// worker thread, so storing one never stalls the game. Only states made on this PC are ever read
+// back: the file sits in this user's cache folder, and one for another replay, build or setting is
+// ignored.
 class ReplayCache
 {
 public:
-  static constexpr size_t kDefaultRamBudget = 512ull << 20;   // 512 MiB
-  static constexpr size_t kDefaultDiskBudget = 2ull << 30;    // 2 GiB
-  static constexpr size_t kMaxStepFrames = 24;
+  static constexpr size_t kDefaultRamBudget = 512ull << 20;  // 512 MiB
+  static constexpr size_t kDefaultDiskBudget = 2ull << 30;   // 2 GiB
+
+  enum class Role
+  {
+    // Writes the file. If another process already does, or there is no `cache_dir`, keeps new
+    // states in memory.
+    Write,
+    // Another process plays the replay ahead and writes the file (LinkReplay's Preparing). Its
+    // states are used as they appear, and this process keeps its own in memory.
+    Follow,
+  };
 
   ReplayCache() = default;
   ~ReplayCache();
-
   ReplayCache(const ReplayCache&) = delete;
   ReplayCache& operator=(const ReplayCache&) = delete;
 
-  // Initializes the cache for `replay_path`. If `cache_dir` is non-empty, loads any existing
-  // compatible local `.seekcache` file (indexing disk offsets without reading blobs into RAM) and
-  // starts persisting new checkpoints/markers there.
   void Init(const std::string& replay_path, const std::string& cache_dir, u64 compat_hash,
-            size_t ram_budget = kDefaultRamBudget, size_t disk_budget = kDefaultDiskBudget);
-
-  // Flushes pending work, closes the disk cache file, and joins the worker thread.
+            Role role = Role::Write, size_t ram_budget = kDefaultRamBudget,
+            size_t disk_budget = kDefaultDiskBudget);
+  // Finishes queued work and joins the worker thread.
   void Close();
+  // Whether new states go to the file.
+  bool WritesFile() const { return m_writes_file; }
 
-  // Queues `image` at `frame` for background compression and persistence.
-  // If `is_keyframe` is false and the worker queue is already saturated during fast-forward,
-  // the delta may be skipped so emulation never stalls.
-  void StoreAsync(int frame, Rollback::MachineImage image, bool is_keyframe);
-
-  // Stores a marker in memory and persists it to the local disk cache.
+  // Queues `image` for storing. Dropped if the worker is too far behind.
+  void StoreAsync(int frame, Rollback::MachineImage image);
+  // An image whose buffers can be reused for the next capture.
+  Rollback::MachineImage TakeSpare();
   void StoreMarker(const PodraceReplay::Marker& marker);
+  void MarkComplete(int last_frame);
 
-  // Returns all markers loaded from the disk cache or stored in this session.
+  // Takes in what the other process stored since. True if there is anything new.
+  bool Poll();
+
   std::vector<PodraceReplay::Marker> Markers() const;
-
-  // True if a checkpoint at `frame` is already stored or queued.
   bool Has(int frame) const;
+  // The last state at or before `target`, or nullopt.
+  std::optional<int> Nearest(int target) const;
+  // The state at `frame`, waiting for it if it is still queued. Null if it is missing or damaged;
+  // it is then forgotten. Valid until the next call.
+  const Rollback::MachineImage* Load(int frame);
+  // Forgets every state but the one at frame 0, after they turned out wrong.
+  void Distrust();
 
-  // True if any checkpoint exists within `distance` frames of `frame`.
-  bool HasNear(int frame, int distance) const;
+  size_t Count() const;
+  int LastFrame() const;
+  std::optional<int> CompleteTo() const;
+  size_t FileBytes() const { return m_file.Bytes(); }
+  // The parts of the replay whose frames are at most `reach` past a state, in order.
+  std::vector<std::pair<int, int>> Covered(int reach) const;
 
-  // Largest cached checkpoint frame <= `target_frame`, or nullopt if none.
-  std::optional<int> NearestCheckpoint(int target_frame) const;
-
-  // Restores the checkpoint at `frame` into `out` (blocking briefly if it is still being
-  // compressed by the worker thread). Returns false if missing or damaged.
-  bool Load(int frame, Rollback::MachineImage* out);
-
-  // Synchronous tiny ring of recent frames for instant single-frame reverse stepping while paused.
-  // Each frame keeps only the 4 KiB pages that differ from the ring's anchor frame. `out` may hold
-  // an earlier image: its buffers are reused.
-  void StoreStepFrame(int frame, const Rollback::MachineImage& image);
-  bool LoadStepFrame(int frame, Rollback::MachineImage* out) const;
-  bool HasStepFrame(int frame) const;
-  void ClearStepFrames();
-
-  // Highest checkpoint frame currently available (for UI cached-range highlight), or -1.
-  int MaxCachedFrame() const;
-  // Total number of indexed checkpoints (RAM + disk).
-  size_t CheckpointCount() const;
-  // Current compressed bytes held in RAM (excluding raw keyframe LRU).
-  size_t RamBytes() const;
-
-  // Computes a fast identity hash of a replay file (size + head + tail) for cache keying.
+  // Identity of a replay file (size, head and tail) for naming its cache.
   static u64 HashReplayFile(const std::string& path, u64* out_size = nullptr);
 
 private:
-  struct Entry
-  {
-    int frame = -1;
-    int base_frame = -1;  // -1 if standalone keyframe
-    u32 state_size = 0;
-    u32 mem1_size = 0;
-    u32 mem2_size = 0;
-    u32 l1_size = 0;
-    u64 raw_hash = 0;
-    std::vector<u8> compressed;  // Empty if evicted from RAM (backed by disk_offset)
-    u64 disk_offset = 0;         // Byte offset of compressed payload in cache file (0 = not on disk)
-    u32 disk_size = 0;
-    u64 last_used = 0;
-  };
-
-  struct RawKeyframe
-  {
-    int frame = -1;
-    std::shared_ptr<const Rollback::MachineImage> image;
-    u64 last_used = 0;
-  };
-
-  struct WorkItem
-  {
-    enum class Kind
-    {
-      Checkpoint,
-      Marker,
-      Stop,
-    };
-    Kind kind = Kind::Checkpoint;
-    int frame = -1;
-    bool is_keyframe = false;
-    Rollback::MachineImage image;
-    PodraceReplay::Marker marker{};
-  };
-
-  // Consecutive pages of a section, rebuilt from the anchor's bytes `shift` further on.
-  struct StepRun
-  {
-    u32 pages = 0;
-    s32 shift = 0;
-    bool dirty = false;  // XOR'd with the next bytes of StepEntry::compressed
-  };
-
-  struct StepSection
-  {
-    size_t size = 0;
-    std::vector<StepRun> runs;
-  };
-
-  struct StepEntry
-  {
-    int frame = -1;
-    std::array<StepSection, 4> sections;  // state, mem1, mem2, l1_cache
-    std::vector<u8> compressed;           // The dirty pages; empty if there are none
-  };
-
-  struct ZstdDeleter
-  {
-    void operator()(ZSTD_CCtx_s* ctx) const;
-    void operator()(ZSTD_DCtx_s* ctx) const;
-  };
-  using CompressContext = std::unique_ptr<ZSTD_CCtx_s, ZstdDeleter>;
-  using DecompressContext = std::unique_ptr<ZSTD_DCtx_s, ZstdDeleter>;
-
   void WorkerLoop();
-  void LoadExistingCacheFile();
-  void PruneCacheDirectory() const;
-  bool EnsureDiskFileOpen();
-  void EvictRamLocked();
-  bool DecompressEntryLocked(Entry& entry, const Rollback::MachineImage* base,
-                             Rollback::MachineImage* out);
-  std::shared_ptr<const Rollback::MachineImage> LoadRawKeyframeLocked(int frame);
-  void RememberRawKeyframeLocked(int frame, std::shared_ptr<const Rollback::MachineImage> image);
-  bool ReadBlobFromDisk(u64 offset, u32 size, std::vector<u8>* out);
+  void PruneCacheDirectory(const std::string& dir, const std::string& keep, size_t budget) const;
+  std::vector<int> Frames() const;
+  StateStore& Own() { return m_writes_file ? m_file : m_memory; }
 
-  static StepSection DiffStepSection(const std::vector<u8>& image, const std::vector<u8>& anchor,
-                                     bool can_shift);
-  static u64 HashImage(const Rollback::MachineImage& image);
-
-  std::string m_cache_dir;
-  std::string m_cache_path;
-  u64 m_compat_hash = 0;
-  u64 m_replay_hash = 0;
-  u64 m_replay_size = 0;
-  size_t m_ram_budget = kDefaultRamBudget;
-  size_t m_disk_budget = kDefaultDiskBudget;
-  bool m_disk_enabled = false;
-  bool m_disk_header_written = false;
-  // Held while the cache file is open. Windows can't open it for reading during an append.
-  // Taken after m_mutex when both are needed.
-  std::mutex m_disk_mutex;
+  StateStore m_file;    // On disk: written here, or by another process
+  StateStore m_memory;  // This process's own, when it doesn't write the file
+  bool m_writes_file = false;
 
   mutable std::mutex m_mutex;
   std::condition_variable m_cv;
   std::condition_variable m_done_cv;
-  std::deque<WorkItem> m_queue;
-  std::map<int, Entry> m_entries;
-  std::map<int, int> m_queued_frames;  // frame -> refcount currently in queue
-  std::vector<RawKeyframe> m_raw_keyframes;
-  std::vector<PodraceReplay::Marker> m_markers;
-  size_t m_ram_bytes = 0;
-  u64 m_use_clock = 0;
-  int m_max_cached_frame = -1;
+  std::deque<std::function<void()>> m_queue;
+  std::map<int, int> m_queued_frames;  // Frame -> how many times it is queued
+  Rollback::MachineImage m_spare;
   bool m_running = false;
   std::thread m_worker;
-  CompressContext m_worker_cctx;  // Worker thread only
-  DecompressContext m_load_dctx;  // Guarded by m_mutex
-
-  // Step-back ring (CPU thread only; guarded by m_step_mutex for cleanliness).
-  mutable std::mutex m_step_mutex;
-  int m_step_anchor_frame = -1;
-  Rollback::MachineImage m_step_anchor;
-  std::deque<StepEntry> m_step_entries;
-  CompressContext m_step_cctx;
-  mutable DecompressContext m_step_dctx;
 };
 }  // namespace Rollback::LinkReplay

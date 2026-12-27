@@ -1035,6 +1035,14 @@ pub(super) fn playback_status(playback: &crate::Playback) -> String {
             .unwrap_or_else(|| "Seeking in the recording".to_string()),
         "playing" => "Playing in the game window.".to_string(),
         "paused" => "Paused in the game window.".to_string(),
+        "finished" if playback.detail == "end of the replay" => {
+            "Verified: it played from start to end just as it was recorded.".to_string()
+        }
+        "finished" if playback.detail.contains("seeked") => {
+            "At the end. Not verified: watch it without jumping to check the whole run.".to_string()
+        }
+        "finished" => format!("At the {}.", playback.detail),
+        "failed" => format!("Stopped: {}.", playback.detail),
         "ended" => playback.detail.clone(),
         _ => "Starting the game".to_string(),
     }

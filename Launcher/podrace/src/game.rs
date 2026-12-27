@@ -54,6 +54,8 @@ pub struct ReplayPlan {
     pub mods: Option<PathBuf>,
     /// Optional starting frame (ORCA_LINK_REPLAY_FROM).
     pub from_frame: u32,
+    /// Whether the window stays open on the last frame. Not when another part of the run follows.
+    pub hold: bool,
 }
 
 /// Maps the launcher's `link_stats` setting to Orca's `ORCA_UX_STATS` value (Overlay.cpp).
@@ -123,6 +125,110 @@ pub struct Game {
     child: Arc<Mutex<Child>>,
     stdin: Arc<Mutex<Option<ChildStdin>>>,
     pub log: PathBuf,
+}
+
+/// Plays a replay ahead of the window that is watched, unseen and silent, and stores its states in
+/// that window's cache, so jumps are quick on a first viewing too (LinkReplay.h).
+struct PlayAhead {
+    command: Command,
+    _user: tempfile::TempDir,
+    child: Option<Child>,
+}
+
+impl PlayAhead {
+    fn new(
+        emulator: &Path,
+        settings: &Settings,
+        cache: &Path,
+        disc: &Path,
+        env: impl FnOnce(&mut Command),
+    ) -> Option<PlayAhead> {
+        let user = tempfile::tempdir().ok()?;
+        let settings = Settings {
+            backend: "Null".into(),
+            ..settings.clone()
+        };
+        let mut command = emulator_command(emulator, &settings, user.path(), false);
+        command
+            .args(["-p", "headless", "-C", "Dolphin.DSP.Backend=No Audio Output"])
+            .args(["-C", "Dolphin.General.UseDiscordPresence=False", "-e"])
+            .arg(disc)
+            // It closes when this pipe does, so it never outlives the launcher.
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        env(&mut command);
+        command
+            .env("ORCA_LINK_REPLAY_PREPARE", "1")
+            .env("ORCA_LINK_REPLAY_CACHE", cache)
+            .env_remove("ORCA_LINK_REPLAY_VIEW")
+            .env_remove("ORCA_LINK_REPLAY_FOLLOW")
+            .env_remove("ORCA_LINK_REPLAY_FROM");
+        no_console(&mut command);
+        Some(PlayAhead {
+            command,
+            _user: user,
+            child: None,
+        })
+    }
+
+    /// Once the watched window plays, so starting this doesn't slow it down. Without it, jumps still
+    /// work, only slower.
+    fn start(&mut self) {
+        if self.child.is_none() {
+            self.child = self.command.spawn().ok();
+        }
+    }
+}
+
+impl Drop for PlayAhead {
+    fn drop(&mut self) {
+        if let Some(child) = &mut self.child {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
+
+fn no_console(command: &mut Command) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    #[cfg(not(windows))]
+    let _ = command;
+}
+
+/// What a replay and the process playing it ahead must both have, or their states would differ.
+fn replay_env(command: &mut Command, plan: &ReplayPlan, files: &replays::PlaybackFiles, names: &[String; 2]) {
+    command
+        .env("ORCA_SESSION", "1")
+        .env("ORCA_NAME_P1", names[0].trim())
+        .env("ORCA_NAME_P2", names[1].trim())
+        .env("ORCA_NAMEPLATES", if plan.nametags { "on" } else { "off" })
+        .env("ORCA_LINK_REPLAY", &files.pads);
+    for name in ["ORCA_LINK", "ORCA_LINK_GECKO", "PODRACE_FAST_LOADS", "PODRACE_OLD_DISC_TIMING", "YG_DUAL_CORE"] {
+        command.env_remove(name);
+    }
+    if let Some(list) = &plan.mods {
+        command.env("ORCA_GAME_MODS", list);
+    }
+    if let Some(codes) = &files.codes {
+        command.env("ORCA_LINK_GECKO", codes);
+    }
+    if plan.fast_loads {
+        // 1 is Fast loads as they were in recordings before QUICK_LOADS_COMPAT.
+        let mode = if plan.quick_loads { "2" } else { "1" };
+        command.env("PODRACE_FAST_LOADS", mode);
+    }
+    if let Some(timing) = plan.old_disc_timing {
+        command.env("PODRACE_OLD_DISC_TIMING", timing);
+    }
+    if plan.dual_core {
+        command.env("YG_DUAL_CORE", "1");
+    }
 }
 
 const EMULATOR_NAMES: &[&str] = &["podrace-emu", "dolphin-emu-nogui", "DolphinNoGUI"];
@@ -367,6 +473,11 @@ impl Game {
             .env_remove("ORCA_LINK_WATCH_OUT")
             .env_remove("ORCA_LINK_RECORD")
             .env_remove("ORCA_LINK_REPLAY")
+            .env_remove("ORCA_LINK_REPLAY_VIEW")
+            .env_remove("ORCA_LINK_REPLAY_PREPARE")
+            .env_remove("ORCA_LINK_REPLAY_FOLLOW")
+            .env_remove("ORCA_LINK_REPLAY_CACHE")
+            .env_remove("ORCA_LINK_REPLAY_FROM")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
@@ -380,6 +491,7 @@ impl Game {
             command.env("ORCA_GAME_MODS", list);
         }
         let mut replay_files = None;
+        let mut play_ahead = None;
         match launch {
             Launch::Link(plan) => {
                 command
@@ -447,33 +559,23 @@ impl Game {
                     .map_err(|error| format!("Couldn't open the replay: {error}"))?;
                 command
                     .args(["-C", "Dolphin.Interface.CursorVisibility=1"])
-                    .env("ORCA_LINK_REPLAY", &files.pads);
+                    .env("ORCA_LINK_REPLAY_VIEW", if plan.hold { "hold" } else { "close" });
+                replay_env(&mut command, plan, &files, names);
                 if plan.from_frame > 0 {
                     command.env("ORCA_LINK_REPLAY_FROM", plan.from_frame.to_string());
                 }
-                if let Some(codes) = &files.codes {
-                    command.env("ORCA_LINK_GECKO", codes);
-                }
-                if plan.fast_loads {
-                    // 1 is Fast loads as they were in recordings before QUICK_LOADS_COMPAT.
-                    let mode = if plan.quick_loads { "2" } else { "1" };
-                    command.env("PODRACE_FAST_LOADS", mode);
-                }
-                if let Some(timing) = plan.old_disc_timing {
-                    command.env("PODRACE_OLD_DISC_TIMING", timing);
-                }
-                if plan.dual_core {
-                    command.env("YG_DUAL_CORE", "1");
+                let cache = user.join("Cache/ReplaySeek");
+                play_ahead = PlayAhead::new(emulator, settings, &cache, disc, |command| {
+                    replay_env(command, plan, &files, names)
+                });
+                command.env("ORCA_LINK_REPLAY_CACHE", &cache);
+                if play_ahead.is_some() {
+                    command.env("ORCA_LINK_REPLAY_FOLLOW", "1");
                 }
                 replay_files = Some(files);
             }
         }
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-            command.creation_flags(CREATE_NO_WINDOW);
-        }
+        no_console(&mut command);
         let mut child = command
             .spawn()
             .map_err(|e| format!("Couldn't start the emulator {}: {e}", emulator.display()))?;
@@ -544,6 +646,11 @@ impl Game {
                             .and_then(|d| d.as_str())
                             .unwrap_or_default()
                             .to_string();
+                        if status == "ended" {
+                            play_ahead = None;
+                        } else if let Some(ahead) = &mut play_ahead {
+                            ahead.start();
+                        }
                         let _ = events.send(Event::GameStatus(kind, status.to_string(), detail));
                     }
                     if let Some(replay) = value.get("replay").and_then(|r| r.as_str()) {
@@ -561,6 +668,7 @@ impl Game {
                         Err(_) => break None,
                     }
                 };
+                drop(play_ahead);
                 drop(replay_files);
                 let _ = events.send(Event::GameExited(kind, code));
                 wake();
@@ -920,6 +1028,7 @@ mod tests {
             nametags: true,
             mods: Some(list.clone()),
             from_frame: 0,
+            hold: true,
         };
         let out = run(&settings, Launch::Replay(&replay_sc));
         assert!(out.contains(&with_mods), "got:\n{out}");

@@ -675,6 +675,7 @@ void PlatformX11::ProcessEvents()
         case XK_Page_Up: rk = RK::PageUp; break;
         case XK_Page_Down: rk = RK::PageDown; break;
         case XK_Home: rk = RK::Home; break;
+        case XK_End: rk = RK::End; break;
         case XK_q: case XK_Q: rk = RK::Q; break;
         case XK_Escape: rk = RK::Escape; break;
         default: break;

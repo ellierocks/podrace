@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cerrno>
+#include <chrono>
 #include <linux/input-event-codes.h>
 #include <poll.h>
 #include <unistd.h>
@@ -43,7 +44,8 @@ private:
                   uint32_t version);
   void Configure(int width, int height, wl_array* states);
   void UpdateSeat(uint32_t capabilities);
-  void UpdateKey(uint32_t key, bool pressed);
+  void UpdateKey(uint32_t key, bool pressed, bool repeat = false);
+  void RepeatHeldKey();
   bool DispatchEvents();
 
   wl_display* m_display = nullptr;
@@ -59,6 +61,11 @@ private:
   bool m_right_shift = false;
   bool m_left_alt = false;
   bool m_right_alt = false;
+  // Wayland leaves repeating a held key to the client.
+  uint32_t m_held_key = 0;
+  std::chrono::steady_clock::time_point m_next_repeat{};
+  std::chrono::milliseconds m_repeat_delay{400};
+  std::chrono::milliseconds m_repeat_every{40};
   xdg_wm_base* m_shell = nullptr;
   xdg_surface* m_shell_surface = nullptr;
   xdg_toplevel* m_toplevel = nullptr;
@@ -262,6 +269,7 @@ void PlatformWayland::UpdateSeat(uint32_t capabilities)
             [](void* data, wl_keyboard*, uint32_t, wl_surface*) {
               auto& self = *static_cast<PlatformWayland*>(data);
               self.m_left_shift = self.m_right_shift = self.m_left_alt = self.m_right_alt = false;
+              self.m_held_key = 0;
             },
         .key =
             [](void* data, wl_keyboard*, uint32_t, uint32_t, uint32_t key, uint32_t state) {
@@ -269,7 +277,13 @@ void PlatformWayland::UpdateSeat(uint32_t capabilities)
                   key, state == WL_KEYBOARD_KEY_STATE_PRESSED);
             },
         .modifiers = [](void*, wl_keyboard*, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t) {},
-        .repeat_info = [](void*, wl_keyboard*, int32_t, int32_t) {},
+        .repeat_info =
+            [](void* data, wl_keyboard*, int32_t rate, int32_t delay) {
+              auto& self = *static_cast<PlatformWayland*>(data);
+              // A rate of 0 turns repeating off.
+              self.m_repeat_every = std::chrono::milliseconds(rate > 0 ? 1000 / rate : 0);
+              self.m_repeat_delay = std::chrono::milliseconds(delay);
+            },
     };
     m_keyboard = wl_seat_get_keyboard(m_seat);
     wl_keyboard_add_listener(m_keyboard, &listener, this);
@@ -342,7 +356,7 @@ void PlatformWayland::ToggleFullscreen()
     xdg_toplevel_set_fullscreen(m_toplevel, nullptr);
 }
 
-void PlatformWayland::UpdateKey(uint32_t key, bool pressed)
+void PlatformWayland::UpdateKey(uint32_t key, bool pressed, bool repeat)
 {
   switch (key)
   {
@@ -360,7 +374,11 @@ void PlatformWayland::UpdateKey(uint32_t key, bool pressed)
     return;
   }
   if (!pressed)
+  {
+    if (key == m_held_key)
+      m_held_key = 0;
     return;
+  }
 
   auto& system = Core::System::GetInstance();
   const bool shift = m_left_shift || m_right_shift;
@@ -368,7 +386,8 @@ void PlatformWayland::UpdateKey(uint32_t key, bool pressed)
   {
     if (key == KEY_F)
     {
-      RequestFullscreenToggle();
+      if (!repeat)
+        RequestFullscreenToggle();
       return;
     }
     using RK = Rollback::LinkReplay::ReplayKey;
@@ -391,12 +410,20 @@ void PlatformWayland::UpdateKey(uint32_t key, bool pressed)
     case KEY_PAGEUP: rk = RK::PageUp; break;
     case KEY_PAGEDOWN: rk = RK::PageDown; break;
     case KEY_HOME: rk = RK::Home; break;
+    case KEY_END: rk = RK::End; break;
     case KEY_Q: rk = RK::Q; break;
     case KEY_ESC: rk = RK::Escape; break;
     default: break;
     }
-    if (rk && Rollback::LinkReplay::KeyEvent(*rk, false))
+    if (rk && Rollback::LinkReplay::KeyEvent(*rk, repeat))
+    {
+      if (!repeat)
+      {
+        m_held_key = key;
+        m_next_repeat = std::chrono::steady_clock::now() + m_repeat_delay;
+      }
       return;
+    }
   }
   if (key == KEY_ESC)
     RequestShutdown();
@@ -426,6 +453,15 @@ void PlatformWayland::UpdateKey(uint32_t key, bool pressed)
     else
       State::UndoSaveState(system);
   }
+}
+
+void PlatformWayland::RepeatHeldKey()
+{
+  const auto now = std::chrono::steady_clock::now();
+  if (m_held_key == 0 || m_repeat_every.count() <= 0 || now < m_next_repeat)
+    return;
+  m_next_repeat = now + m_repeat_every;
+  UpdateKey(m_held_key, true, true);
 }
 
 bool PlatformWayland::DispatchEvents()
@@ -462,6 +498,7 @@ void PlatformWayland::MainLoop()
     Core::HostDispatchJobs(Core::System::GetInstance());
     if (!DispatchEvents())
       Stop();
+    RepeatHeldKey();
     if (m_resize_pending && g_presenter)
     {
       m_resize_pending = false;
