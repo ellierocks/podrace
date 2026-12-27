@@ -21,6 +21,8 @@
 #define EMPTY 0x50414430u
 #define CHUNK 128
 static Header buffer[CHUNK] ATTRIBUTE_ALIGN(32);
+static u8 card_workarea[CARD_WORKAREA_SIZE] ATTRIBUTE_ALIGN(32);
+static u8 card_block[8192] ATTRIBUTE_ALIGN(32);
 static u32 run, reserve_sectors, base, mapped;
 static bool fragmented;
 static DISC_INTERFACE card;
@@ -28,6 +30,115 @@ static FN_MEDIUM_WRITESECTORS write_device;
 #ifdef MAILBOX
 #include "test-device.h"
 #endif
+
+// Probe and mount Slot A strictly read-only, copying only GL5E (LEGO Star Wars)
+// save files as packed GCI records (64-byte card_direntry + raw save blocks).
+static void read_slot_a_saves(u16* out_mbits, u8** out_data, u32* out_bytes, u16* out_sectors)
+{
+  *out_mbits = 0;
+  *out_data = NULL;
+  *out_bytes = 0;
+  *out_sectors = 0;
+
+  CARD_Init(NULL, NULL);
+  s32 mem_size = 0, sect_size = 0, ret = CARD_ERROR_BUSY;
+  for (int i = 0; i < 60 && ret == CARD_ERROR_BUSY; ++i)
+  {
+    ret = CARD_ProbeEx(CARD_SLOTA, &mem_size, &sect_size);
+    if (ret == CARD_ERROR_BUSY)
+      VIDEO_WaitVSync();
+  }
+  if (ret != CARD_ERROR_READY || mem_size < 4 || mem_size > 128 || sect_size != 8192)
+  {
+    printf("  Slot A: no memory card.\n");
+    return;
+  }
+  *out_mbits = (u16)mem_size;
+  ret = CARD_Mount(CARD_SLOTA, card_workarea, NULL);
+  if (ret < 0)
+  {
+    CARD_Unmount(CARD_SLOTA);
+    printf("  Slot A: %u-block card (unreadable, err %d).\n", (unsigned)(mem_size * 16 - 5),
+           (int)ret);
+    return;
+  }
+
+  u8* buf = NULL;
+  u32 used = 0, cap = 0, count = 0;
+  const u32 max_bytes = MAX_SAVE_SECTORS * 512u;
+  card_dir dir;
+  for (s32 r = CARD_FindFirst(CARD_SLOTA, &dir, true); r == CARD_ERROR_READY;
+       r = CARD_FindNext(&dir))
+  {
+    if (memcmp(dir.gamecode, "GL5E", 4) != 0)
+      continue;
+    card_direntry entry;
+    _Static_assert(sizeof(card_direntry) == 64, "GCI header size");
+    if (CARD_GetStatusEx(CARD_SLOTA, (s32)dir.fileno, &entry) != CARD_ERROR_READY)
+      continue;
+    if (memcmp(entry.gamecode, "GL5E", 4) != 0 || entry.length == 0 || entry.length > 2043)
+      continue;
+    u32 data_len = (u32)entry.length * 8192u;
+    u32 rec_len = 64u + data_len;
+    if (rec_len > max_bytes - used)
+    {
+      printf("  Slot A: GL5E saves exceed %u KiB limit, skipping extra.\n",
+             (unsigned)(max_bytes / 1024));
+      break;
+    }
+    card_file file;
+    if (CARD_OpenEntry(CARD_SLOTA, &dir, &file) != CARD_ERROR_READY)
+      continue;
+    if (file.len != (s32)data_len)
+    {
+      CARD_Close(&file);
+      continue;
+    }
+    if (used + rec_len > cap)
+    {
+      u32 next_cap = used + rec_len;
+      u8* next = realloc(buf, next_cap);
+      if (!next)
+      {
+        CARD_Close(&file);
+        break;
+      }
+      buf = next;
+      cap = next_cap;
+    }
+    memcpy(buf + used, &entry, 64);
+    bool read_ok = true;
+    for (u32 off = 0; off < data_len; off += 8192u)
+    {
+      if (CARD_Read(&file, card_block, 8192u, off) != CARD_ERROR_READY)
+      {
+        read_ok = false;
+        break;
+      }
+      memcpy(buf + used + 64u + off, card_block, 8192u);
+    }
+    CARD_Close(&file);
+    if (read_ok)
+    {
+      used += rec_len;
+      ++count;
+    }
+  }
+  CARD_Unmount(CARD_SLOTA);
+  if (used > 0)
+  {
+    *out_data = buf;
+    *out_bytes = used;
+    *out_sectors = (u16)((used + 511u) / 512u);
+    printf("  Slot A: %u-block card, %u GL5E save%s (%u KiB).\n", (unsigned)(mem_size * 16 - 5),
+           (unsigned)count, count == 1 ? "" : "s", (unsigned)((used + 1023u) / 1024u));
+  }
+  else
+  {
+    free(buf);
+    printf("  Slot A: %u-block card, no GL5E saves.\n", (unsigned)(mem_size * 16 - 5));
+  }
+}
 
 static bool sector_addressed(void)
 {
@@ -116,14 +227,21 @@ static bool trim(const char* path)
     return true;
   }
   u32 total = h.sectors;
-  if (fseek(f, 0, SEEK_END) != 0 || ftell(f) != (long)(total * 512) || fseek(f, 512, SEEK_SET) != 0)
+  u32 data_start = 1 + h.save_sectors;
+  if (data_start >= total || h.save_sectors > MAX_SAVE_SECTORS)
+  {
+    fclose(f);
+    return true;
+  }
+  if (fseek(f, 0, SEEK_END) != 0 || ftell(f) != (long)(total * 512) ||
+      fseek(f, (long)(data_start * 512), SEEK_SET) != 0)
   {
     fclose(f);
     return true;
   }
   u32 keep = total;
   bool found_empty = false;
-  for (u32 i = 1; i < total && !found_empty;)
+  for (u32 i = data_start; i < total && !found_empty;)
   {
     u32 want = total - i < CHUNK ? total - i : CHUNK;
     size_t got = fread(buffer, 512, want, f);
@@ -136,7 +254,8 @@ static bool trim(const char* path)
     {
       if (buffer[j].magic == DATA)
         continue;
-      Header expected = {.magic = EMPTY, .run = run, .started = i + j - 1, .sectors = total};
+      Header expected = {
+          .magic = EMPTY, .run = run, .started = i + j - data_start, .sectors = total};
       if (memcmp(&buffer[j], &expected, 512))
       {
         fclose(f);
@@ -154,7 +273,8 @@ static bool trim(const char* path)
     return true;
   }
   Header tail;
-  Header expected_tail = {.magic = EMPTY, .run = run, .started = total - 2, .sectors = total};
+  Header expected_tail = {
+      .magic = EMPTY, .run = run, .started = (total - 1) - data_start, .sectors = total};
   bool tail_ok = fseek(f, (long)((total - 1) * 512), SEEK_SET) == 0 && fread(&tail, 512, 1, f) == 1 &&
                  !memcmp(&tail, &expected_tail, 512);
   fclose(f);
@@ -214,6 +334,11 @@ bool prepare_card(State* state)
   strftime(stamp, sizeof(stamp), "%Y%m%d_%H%M%S", t);
   if (!mkdir_ok(month))
     return false;
+  u16 slot_a_mbits = 0, save_sectors = 0;
+  u8* save_buf = NULL;
+  u32 save_bytes = 0;
+  read_slot_a_saves(&slot_a_mbits, &save_buf, &save_bytes, &save_sectors);
+
   ++run;
   snprintf(path, sizeof(path), "%s/%s_%06u.podrace", month, stamp, (unsigned)run);
   printf("  Run %u   %s\n\n"
@@ -242,37 +367,65 @@ bool prepare_card(State* state)
     }
   }
 #endif
+  u32 data_start = 1 + save_sectors;
+  u32 expected_mapped = reserve_sectors - data_start;
   base = mapped = 0;
   fragmented = false;
   int fd = open(path, O_WRONLY | O_CREAT | O_EXCL, 0666);
   if (fd < 0)
+  {
+    free(save_buf);
     return false;
+  }
   printf("  Preparing %u MiB...\n", (unsigned)(reserve_sectors / 2048));
   bool ok = true;
   for (u32 i = 0; i < reserve_sectors && ok; i += CHUNK)
   {
     u32 n = reserve_sectors - i < CHUNK ? reserve_sectors - i : CHUNK;
     for (u32 j = 0; j < n; j++)
-      buffer[j] =
-          (Header){.magic = EMPTY, .run = run, .started = i + j - 1, .sectors = reserve_sectors};
-    if (!i)
-      buffer[0] = (Header){.magic = MAGIC,
-                           .run = run,
-                           .started = now,
-                           .sectors = reserve_sectors,
-                           .clock = 40500000,
-                           .console = *(vu32*)0x8000002c,
-                           .processor = mfpvr(),
-                           .flipper = *(volatile u32*)0xcc00302c,
-                           .disc = "GL5E4F"};
+    {
+      u32 sec = i + j;
+      if (sec == 0)
+      {
+        buffer[j] = (Header){.magic = MAGIC,
+                             .run = run,
+                             .started = now,
+                             .sectors = reserve_sectors,
+                             .clock = 40500000,
+                             .console = *(vu32*)0x8000002c,
+                             .processor = mfpvr(),
+                             .flipper = *(volatile u32*)0xcc00302c,
+                             .disc = "GL5E4F",
+                             .card_mbits = slot_a_mbits,
+                             .save_sectors = save_sectors,
+                             .save_bytes = save_bytes,
+                             .card_flags = CARD_FLAG_PROBED};
+      }
+      else if (sec < data_start)
+      {
+        u32 off = (sec - 1) * 512u;
+        u32 avail = off < save_bytes ? save_bytes - off : 0;
+        u32 copy = avail > 512u ? 512u : avail;
+        memset(&buffer[j], 0, 512);
+        if (copy)
+          memcpy(&buffer[j], save_buf + off, copy);
+      }
+      else
+      {
+        buffer[j] = (Header){.magic = EMPTY,
+                             .run = run,
+                             .started = sec - data_start,
+                             .sectors = reserve_sectors};
+      }
+    }
     ok = write(fd, buffer, n * 512) == (ssize_t)(n * 512);
     printf("\r  Preparing card... %3u%%", (unsigned)((i + n) * 100 / reserve_sectors));
   }
   printf("\n");
+  free(save_buf);
   ok = close(fd) == 0 && ok;
   fatUnmount("cardb");
-  if (!ok || !base || base > UINT32_MAX - reserve_sectors || fragmented ||
-      mapped != reserve_sectors - 1)
+  if (!ok || !base || base > UINT32_MAX - SECTORS || fragmented || mapped != expected_mapped)
   {
     printf("  Need %u MiB of contiguous writable space.\n", (unsigned)(reserve_sectors / 2048));
     return false;

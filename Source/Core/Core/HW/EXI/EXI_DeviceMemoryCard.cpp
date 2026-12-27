@@ -34,6 +34,8 @@
 #include "Core/HW/SystemTimers.h"
 #include "Core/Movie.h"
 #include "Core/Orca/Profile.h"
+#include "Core/Rollback/ConsoleReplay.h"
+#include "Core/Rollback/LinkReplay.h"
 #include "Core/System.h"
 #include "DiscIO/Enums.h"
 
@@ -254,20 +256,55 @@ void CEXIMemoryCard::SetupRawMemcard(u16 size_mb)
 
 // Orca: a card only the profile inserts (MemoryCard = A). Both players must boot the same card, so
 // it is blank, in memory only, the smallest size (59 blocks, which keeps snapshots small), and
-// formatted at the session's pinned clock instead of the host's. The flash ID, RTC bias and
-// language come from the session SRAM, as header_data's do.
+// formatted at the session's pinned clock instead of the host's. Console replay playback may
+// override the card size and import starting GL5E saves recorded from Slot A. The flash ID, RTC
+// bias and language come from the session SRAM, as header_data's do.
 void CEXIMemoryCard::SetupSessionMemcard(const Memcard::HeaderData& header_data)
 {
   const auto& sram = m_system.GetSRAM();
   const u64 format_time = static_cast<u64>(Config::Get(Config::MAIN_CUSTOM_RTC_VALUE)) -
                           ExpansionInterface::CEXIIPL::GC_EPOCH;
+  u16 size_mbits = Memcard::MBIT_SIZE_MEMORY_CARD_59;
+  std::vector<Memcard::Savefile> starting_saves;
+  if (m_card_slot == Slot::A && Rollback::LinkReplay::Enabled())
+  {
+    if (const auto& starting = Rollback::LinkReplay::StartingConsoleSave();
+        starting && starting->card_mbits > 0)
+    {
+      size_mbits = Rollback::ConsoleReplay::ClampCardMbits(starting->card_mbits);
+      starting_saves.reserve(starting->files.size());
+      for (const auto& file : starting->files)
+      {
+        Memcard::Savefile sf;
+        std::memcpy(&sf.dir_entry, file.dentry.data(), Memcard::DENTRY_SIZE);
+        const size_t block_count = file.data.size() / Memcard::BLOCK_SIZE;
+        sf.blocks.resize(block_count);
+        for (size_t i = 0; i < block_count; ++i)
+        {
+          std::memcpy(sf.blocks[i].m_block.data(), file.data.data() + i * Memcard::BLOCK_SIZE,
+                      Memcard::BLOCK_SIZE);
+        }
+        starting_saves.push_back(std::move(sf));
+      }
+    }
+  }
   Memcard::HeaderData session_header;
   Memcard::InitializeHeaderData(&session_header, sram.settings_ex.flash_id[Memcard::SLOT_A],
-                                Memcard::MBIT_SIZE_MEMORY_CARD_59, header_data.m_encoding != 0,
+                                size_mbits, header_data.m_encoding != 0,
                                 header_data.m_sram_bias, header_data.m_sram_language, format_time);
-  m_memory_card = std::make_unique<MemoryCard>(m_card_slot, Memcard::MBIT_SIZE_MEMORY_CARD_59,
-                                               session_header);
-  INFO_LOG_FMT(EXPANSIONINTERFACE, "Orca: blank session memory card in slot {}", m_card_slot);
+  m_memory_card =
+      std::make_unique<MemoryCard>(m_card_slot, size_mbits, session_header, starting_saves);
+  if (starting_saves.empty())
+  {
+    INFO_LOG_FMT(EXPANSIONINTERFACE, "Orca: blank {}-Mbit session memory card in slot {}",
+                 size_mbits, m_card_slot);
+  }
+  else
+  {
+    INFO_LOG_FMT(EXPANSIONINTERFACE,
+                 "Orca: {}-Mbit session memory card in slot {} with {} starting save(s)",
+                 size_mbits, m_card_slot, starting_saves.size());
+  }
 }
 
 CEXIMemoryCard::~CEXIMemoryCard()

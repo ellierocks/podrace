@@ -35,6 +35,8 @@ constexpr char kFooterMagic[4] = {'E', 'N', 'D', 'R'};
 constexpr int kZstdLevel = 3;
 // MEM1 (24 MiB) + ARAM (16 MiB) + FakeVMEM (32 MiB) + device state is well under 256 MiB.
 constexpr size_t kMaxStateRawBytes = 256ull << 20;
+// Packed GL5E GCI records from Slot A fit comfortably well under 4 MiB.
+constexpr size_t kMaxConsoleSaveBytes = 4ull << 20;
 
 // Set to 1 only by choosing New Game on the title menu, cleared once the intro finishes
 // (ellierocks767/autosplitters, lsw1).
@@ -1589,6 +1591,26 @@ Loaded Load(const std::string& path)
       continue;
     }
 
+    if (tag == kTagConsoleSave)
+    {
+      if (len > kMaxConsoleSaveBytes)
+      {
+        loaded.frames.clear();
+        loaded.error = "damaged console save data";
+        return loaded;
+      }
+      payload.resize(len);
+      if ((len > 0 && !file.ReadBytes(payload.data(), len)) ||
+          !loaded.console.SetStartingSave(payload))
+      {
+        loaded.frames.clear();
+        loaded.error = "damaged console save data";
+        return loaded;
+      }
+      pos += len;
+      continue;
+    }
+
     if (tag == kTagConsole)
     {
       std::array<u8, 512> sector{};
@@ -1673,5 +1695,48 @@ Loaded Load(const std::string& path)
     loaded.error = "missing console timing data";
   }
   return loaded;
+}
+
+std::optional<ConsoleReplay::StartingSave> LoadConsoleSave(const std::string& path)
+{
+  File::IOFile file(path, "rb");
+  if (!file.IsOpen())
+    return std::nullopt;
+
+  u8 header[kHeaderSize]{};
+  if (!file.ReadBytes(header, sizeof(header)) || std::memcmp(header, kMagic, 4) != 0 ||
+      !KnownVersion(ReadU16(header + 4)))
+  {
+    return std::nullopt;
+  }
+
+  const u64 file_size = file.GetSize();
+  u64 pos = kHeaderSize;
+  while (pos + kChunkHeaderSize <= file_size)
+  {
+    u8 chunk_hdr[kChunkHeaderSize]{};
+    if (!file.ReadBytes(chunk_hdr, sizeof(chunk_hdr)))
+      break;
+    const u8 tag = chunk_hdr[0];
+    const u32 len = ReadU32(chunk_hdr + 1);
+    pos += kChunkHeaderSize;
+    if (len > file_size - pos)
+      break;
+    if (tag == kTagConsoleSave)
+    {
+      if (len > kMaxConsoleSaveBytes)
+        return std::nullopt;
+      std::vector<u8> payload(len);
+      if (len > 0 && !file.ReadBytes(payload.data(), len))
+        return std::nullopt;
+      return ConsoleReplay::ParseStartingSave(payload);
+    }
+    if (tag == kTagFrames)
+      break;
+    pos += len;
+    if (!file.Seek(static_cast<s64>(pos), File::SeekOrigin::Begin))
+      break;
+  }
+  return std::nullopt;
 }
 }  // namespace Rollback::PodraceReplay

@@ -12,9 +12,57 @@ use std::{
 
 const SECTOR: usize = 512;
 const LIMIT: u32 = 32768;
+const MAX_SAVE_SECTORS: u32 = 1024;
+const CARD_FLAG_PROBED: u32 = 1;
+const DENTRY_SIZE: usize = 64;
+const GC_BLOCK_SIZE: usize = 8192;
+const MAX_DIR_ENTRIES: usize = 127;
+const TAG_CONSOLE: u8 = 0x43;
+const TAG_CONSOLE_SAVE: u8 = 0x44;
 type Block = [u8; SECTOR];
 fn word(data: &Block, at: usize) -> u32 {
     u32::from_be_bytes(data[at..at + 4].try_into().unwrap())
+}
+fn half(data: &Block, at: usize) -> u16 {
+    u16::from_be_bytes(data[at..at + 2].try_into().unwrap())
+}
+
+/// Starting Slot A memory card state extracted from a PRG1 journal (when probed).
+struct ConsoleSave {
+    /// 0 = no card in Slot A; otherwise card size in Mbits (4, 8, 16, 32, 64, 128).
+    card_mbits: u16,
+    /// Packed GCI records: each is a 64-byte big-endian DEntry (`GL5E`) + `block_count * 8192` bytes.
+    gci: Vec<u8>,
+}
+
+fn validate_gci_stream(data: &[u8]) -> bool {
+    let mut off = 0usize;
+    let mut count = 0usize;
+    while off < data.len() {
+        if count >= MAX_DIR_ENTRIES || data.len() - off < DENTRY_SIZE {
+            return false;
+        }
+        let dentry = &data[off..off + DENTRY_SIZE];
+        if &dentry[..4] != b"GL5E" {
+            return false;
+        }
+        let blocks = u16::from_be_bytes([dentry[0x38], dentry[0x39]]) as usize;
+        if blocks == 0 || blocks > 2043 {
+            return false;
+        }
+        let Some(rec_len) = blocks
+            .checked_mul(GC_BLOCK_SIZE)
+            .and_then(|n| n.checked_add(DENTRY_SIZE))
+        else {
+            return false;
+        };
+        if data.len() - off < rec_len {
+            return false;
+        }
+        off += rec_len;
+        count += 1;
+    }
+    true
 }
 
 /// What the game had at one step, as in Tools/podrace/dol/journal.h: the level, three more bytes, two
@@ -130,8 +178,13 @@ pub fn journal(path: &Path) -> bool {
         && &magic == b"PRG1"
 }
 
+enum ScanItem<'a> {
+    Save(&'a ConsoleSave),
+    Block(&'a Block),
+}
+
 // Stop at the first uncommitted sector. Never seek past damage to join unrelated inputs.
-fn scan(path: &Path, mut visit: impl FnMut(&Block) -> io::Result<()>) -> io::Result<Run> {
+fn scan(path: &Path, mut visit: impl FnMut(ScanItem<'_>) -> io::Result<()>) -> io::Result<Run> {
     let mut reader = BufReader::new(File::open(path)?);
     let mut b = [0; SECTOR];
     reader.read_exact(&mut b)?;
@@ -143,8 +196,40 @@ fn scan(path: &Path, mut visit: impl FnMut(&Block) -> io::Result<()>) -> io::Res
     {
         return Err(io::Error::other("Unknown console replay header"));
     }
+    let card_mbits = half(&b, 40);
+    let save_sectors = u32::from(half(&b, 42));
+    let save_bytes = word(&b, 44) as usize;
+    let card_flags = word(&b, 48);
+    if save_sectors > MAX_SAVE_SECTORS || 1 + save_sectors >= sectors {
+        return Err(io::Error::other("Invalid console save header"));
+    }
+    if save_sectors == 0 {
+        if save_bytes != 0 {
+            return Err(io::Error::other("Invalid console save length"));
+        }
+    } else if card_mbits == 0 || save_bytes == 0 || save_bytes.div_ceil(SECTOR) != save_sectors as usize
+    {
+        return Err(io::Error::other("Invalid console save header"));
+    }
+
     let mut hash = Sha256::new();
     hash.update(b);
+
+    let mut gci = Vec::new();
+    if save_sectors > 0 {
+        let mut raw = vec![0u8; save_sectors as usize * SECTOR];
+        reader.read_exact(&mut raw)?;
+        hash.update(&raw);
+        gci.extend_from_slice(&raw[..save_bytes]);
+        if !validate_gci_stream(&gci) {
+            return Err(io::Error::other("Damaged console starting save data"));
+        }
+    }
+    let has_console_save = (card_flags & CARD_FLAG_PROBED) != 0 || card_mbits != 0 || save_sectors != 0;
+    if has_console_save {
+        visit(ScanItem::Save(&ConsoleSave { card_mbits, gci }))?;
+    }
+
     let mut run = Run {
         path: path.into(),
         started: word(&b, 8).into(),
@@ -156,7 +241,7 @@ fn scan(path: &Path, mut visit: impl FnMut(&Block) -> io::Result<()>) -> io::Res
         copied: false,
         id: String::new(),
     };
-    for seq in 0..sectors - 1 {
+    for seq in 0..sectors - 1 - save_sectors {
         match reader.read_exact(&mut b) {
             Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => break,
             err => err?,
@@ -188,7 +273,7 @@ fn scan(path: &Path, mut visit: impl FnMut(&Block) -> io::Result<()>) -> io::Res
         }
         run.frames += length;
         hash.update(b);
-        visit(&b)?;
+        visit(ScanItem::Block(&b))?;
         run.finished = b[47] & 1 != 0;
         if run.finished {
             break;
@@ -203,6 +288,14 @@ fn scan(path: &Path, mut visit: impl FnMut(&Block) -> io::Result<()>) -> io::Res
 
 pub fn read(path: &Path) -> io::Result<Run> {
     scan(path, |_| Ok(()))
+}
+
+fn write_console_save(file: &mut File, save: &ConsoleSave) -> io::Result<()> {
+    let mut payload = Vec::with_capacity(4 + save.gci.len());
+    payload.extend_from_slice(&save.card_mbits.to_le_bytes());
+    payload.extend_from_slice(&0u16.to_le_bytes());
+    payload.extend_from_slice(&save.gci);
+    replays::write_chunk(file, TAG_CONSOLE_SAVE, &payload)
 }
 
 // Match PodraceReplay::Writer's per-block XOR and lane transpose. Preserve the
@@ -223,13 +316,16 @@ fn frames(file: &mut File, b: &Block) -> io::Result<()> {
     payload.extend_from_slice(&[2, 0]);
     payload.extend(zstd::bulk::compress(&raw, 1)?);
     replays::write_chunk(file, 3, &payload)?;
-    replays::write_chunk(file, 0x43, b)
+    replays::write_chunk(file, TAG_CONSOLE, b)
 }
 
 pub fn convert(run: &Run, file: &mut File) -> io::Result<()> {
     file.write_all(b"PODR\x02\0\0\0")?;
     replays::write_chunk(file, 1, &serde_json::to_vec(&run.meta())?)?;
-    let current = scan(&run.path, |b| frames(file, b))?;
+    let current = scan(&run.path, |item| match item {
+        ScanItem::Save(save) => write_console_save(file, save),
+        ScanItem::Block(b) => frames(file, b),
+    })?;
     if current.id != run.id {
         return Err(io::Error::other(
             "The console replay changed. Refresh and try again.",
@@ -461,6 +557,99 @@ mod tests {
         bytes[12..16].copy_from_slice(&1u32.to_be_bytes());
         fs::write(&path, &bytes).unwrap();
         assert!(read(&path).is_err());
+    }
+
+    fn make_gci(gamecode: &[u8; 4], filename: &str, blocks: u16, fill: u8) -> Vec<u8> {
+        let mut out = vec![0u8; DENTRY_SIZE + usize::from(blocks) * GC_BLOCK_SIZE];
+        out[0..4].copy_from_slice(gamecode);
+        out[4..6].copy_from_slice(b"4F");
+        out[6] = 0xff;
+        let name = filename.as_bytes();
+        out[8..8 + name.len()].copy_from_slice(name);
+        out[0x38..0x3a].copy_from_slice(&blocks.to_be_bytes());
+        out[0x3a..0x3c].copy_from_slice(&[0xff, 0xff]);
+        out[DENTRY_SIZE..].fill(fill);
+        out
+    }
+
+    fn find_chunk(podr: &[u8], want_tag: u8) -> Option<Vec<u8>> {
+        let mut pos = 8usize;
+        while pos + 5 <= podr.len() {
+            let tag = podr[pos];
+            let len = u32::from_le_bytes(podr[pos + 1..pos + 5].try_into().unwrap()) as usize;
+            pos += 5;
+            if pos + len > podr.len() {
+                return None;
+            }
+            if tag == want_tag {
+                return Some(podr[pos..pos + len].to_vec());
+            }
+            pos += len;
+        }
+        None
+    }
+
+    #[test]
+    fn converts_starting_slot_a_saves_and_preserves_legacy_compatibility() {
+        let dir = tempfile::tempdir().unwrap();
+        // 1. Legacy file (save_sectors == 0, card_flags == 0): emits no 0x44 chunk.
+        let legacy_path = dir.path().join("legacy.podrace");
+        fixture(&legacy_path);
+        let legacy_run = read(&legacy_path).unwrap();
+        let legacy_dest = dir.path().join("legacy.converted.podrace");
+        convert(&legacy_run, &mut File::create(&legacy_dest).unwrap()).unwrap();
+        let legacy_podr = fs::read(&legacy_dest).unwrap();
+        assert!(find_chunk(&legacy_podr, TAG_CONSOLE_SAVE).is_none());
+
+        // 2. Journal with a 16-Mbit (251-block) card and one 2-block GL5E save.
+        let gci = make_gci(b"GL5E", "FILE_V6", 2, 0x5a);
+        let save_sectors = gci.len().div_ceil(SECTOR);
+        let base_bytes = fs::read(&legacy_path).unwrap();
+        let mut with_save = Vec::new();
+        let mut hdr = base_bytes[..SECTOR].to_vec();
+        hdr[40..42].copy_from_slice(&16u16.to_be_bytes());
+        hdr[42..44].copy_from_slice(&(save_sectors as u16).to_be_bytes());
+        hdr[44..48].copy_from_slice(&(gci.len() as u32).to_be_bytes());
+        hdr[48..52].copy_from_slice(&CARD_FLAG_PROBED.to_be_bytes());
+        with_save.extend_from_slice(&hdr);
+        let mut padded = vec![0u8; save_sectors * SECTOR];
+        padded[..gci.len()].copy_from_slice(&gci);
+        with_save.extend_from_slice(&padded);
+        with_save.extend_from_slice(&base_bytes[SECTOR..]);
+
+        let save_path = dir.path().join("with_save.podrace");
+        fs::write(&save_path, &with_save).unwrap();
+        let save_run = read(&save_path).unwrap();
+        assert_eq!((save_run.frames, save_run.resets, save_run.finished), (180, 1, true));
+        assert_ne!(save_run.id, legacy_run.id);
+
+        let save_dest = dir.path().join("with_save.converted.podrace");
+        convert(&save_run, &mut File::create(&save_dest).unwrap()).unwrap();
+        assert_eq!(replays::load(&save_dest).unwrap().frames, 180);
+        let save_podr = fs::read(&save_dest).unwrap();
+        let chunk = find_chunk(&save_podr, TAG_CONSOLE_SAVE).unwrap();
+        assert_eq!(u16::from_le_bytes([chunk[0], chunk[1]]), 16);
+        assert_eq!(u16::from_le_bytes([chunk[2], chunk[3]]), 0);
+        assert_eq!(&chunk[4..], gci.as_slice());
+
+        // 3. No card in Slot A (card_flags = PROBED, card_mbits = 0, save_sectors = 0).
+        let mut no_card = base_bytes.clone();
+        no_card[48..52].copy_from_slice(&CARD_FLAG_PROBED.to_be_bytes());
+        let no_card_path = dir.path().join("no_card.podrace");
+        fs::write(&no_card_path, &no_card).unwrap();
+        let no_card_run = read(&no_card_path).unwrap();
+        let no_card_dest = dir.path().join("no_card.converted.podrace");
+        convert(&no_card_run, &mut File::create(&no_card_dest).unwrap()).unwrap();
+        let no_card_chunk = find_chunk(&fs::read(&no_card_dest).unwrap(), TAG_CONSOLE_SAVE).unwrap();
+        assert_eq!(no_card_chunk, [0, 0, 0, 0]);
+
+        // 4. Rejects non-GL5E save records.
+        let mut bad_save = with_save.clone();
+        bad_save[SECTOR] = b'G';
+        bad_save[SECTOR + 1] = b'Z';
+        let bad_path = dir.path().join("bad_save.podrace");
+        fs::write(&bad_path, &bad_save).unwrap();
+        assert!(read(&bad_path).is_err());
     }
 
     #[test]

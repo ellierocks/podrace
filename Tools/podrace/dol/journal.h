@@ -7,16 +7,23 @@ enum
 {
   QUICK_SECTORS = 4096,
   SECTORS = 32768,
+  MAX_SAVE_SECTORS = 1024,
   PAYLOAD = 448,
-  BLOCKS = 3
+  BLOCKS = 3,
+  CARD_FLAG_PROBED = 1
 };
 typedef struct
 {
   uint32_t magic, run, started, sectors;
   uint32_t clock, console, processor, flipper;
   char disc[8];
-  uint8_t reserved[472];
+  uint16_t card_mbits;
+  uint16_t save_sectors;
+  uint32_t save_bytes;
+  uint32_t card_flags;
+  uint8_t reserved[460];
 } Header;
+_Static_assert(sizeof(Header) == 512, "header sector size");
 
 // What the game had at one step. A block's events hold the bytes that changed since the event before.
 typedef struct

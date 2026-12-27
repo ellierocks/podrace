@@ -21,6 +21,8 @@
 #include "Core/HW/Sram.h"
 #include "Core/HW/SystemTimers.h"
 #include "Core/Movie.h"
+#include "Core/Orca/Profile.h"
+#include "Core/Rollback/LinkReplay.h"
 #include "Core/System.h"
 
 #include "DiscIO/Enums.h"
@@ -56,6 +58,19 @@ void ExpansionInterfaceManager::AddMemoryCard(Slot slot)
     else
     {
       memorycard_device = EXIDeviceType::None;
+    }
+  }
+  else if (slot == Slot::A && Orca::SessionActive() && Rollback::LinkReplay::Enabled())
+  {
+    if (const auto& starting = Rollback::LinkReplay::StartingConsoleSave();
+        starting && starting->card_mbits == 0)
+    {
+      memorycard_device = EXIDeviceType::None;
+      INFO_LOG_FMT(EXPANSIONINTERFACE, "Orca: console replay recorded no memory card in slot A");
+    }
+    else
+    {
+      memorycard_device = Config::Get(Config::GetInfoForEXIDevice(slot));
     }
   }
   else

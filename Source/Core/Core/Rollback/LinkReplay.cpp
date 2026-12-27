@@ -1126,6 +1126,18 @@ bool Enabled()
   return TheSettings().has_value();
 }
 
+const std::optional<ConsoleReplay::StartingSave>& StartingConsoleSave()
+{
+  static const std::optional<ConsoleReplay::StartingSave> save =
+      []() -> std::optional<ConsoleReplay::StartingSave> {
+    const auto& settings = TheSettings();
+    if (!settings)
+      return std::nullopt;
+    return PodraceReplay::LoadConsoleSave(settings->path);
+  }();
+  return save;
+}
+
 bool ShowSeekPreview()
 {
   return s_show_seek_preview;

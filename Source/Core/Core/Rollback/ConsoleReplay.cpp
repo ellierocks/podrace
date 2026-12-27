@@ -3,11 +3,13 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cstring>
 #include <fmt/format.h>
 
 #include "Common/Hash.h"
 #include "Common/Logging/Log.h"
 #include "Common/Swap.h"
+#include "Core/HW/GCMemcard/GCMemcard.h"
 #include "Core/HW/Memmap.h"
 #include "Core/Orca/Games/Lsw1/Nameplates.h"
 #include "Core/Orca/Profile.h"
@@ -26,6 +28,72 @@ bool ConsoleReplay::Playing()
 void ConsoleReplay::SetPlaying(bool playing)
 {
   s_playing.store(playing, std::memory_order_relaxed);
+}
+
+u16 ConsoleReplay::ClampCardMbits(u16 mbits)
+{
+  constexpr std::array<u16, 6> valid = {
+      Memcard::MBIT_SIZE_MEMORY_CARD_59,   Memcard::MBIT_SIZE_MEMORY_CARD_123,
+      Memcard::MBIT_SIZE_MEMORY_CARD_251,  Memcard::MBIT_SIZE_MEMORY_CARD_507,
+      Memcard::MBIT_SIZE_MEMORY_CARD_1019, Memcard::MBIT_SIZE_MEMORY_CARD_2043,
+  };
+  for (const u16 size : valid)
+  {
+    if (mbits <= size)
+      return size;
+  }
+  return valid.back();
+}
+
+std::optional<ConsoleReplay::StartingSave>
+ConsoleReplay::ParseStartingSave(std::span<const u8> payload)
+{
+  if (payload.size() < 4)
+    return std::nullopt;
+  const u16 card_mbits = static_cast<u16>(payload[0]) | (static_cast<u16>(payload[1]) << 8);
+  const u16 flags = static_cast<u16>(payload[2]) | (static_cast<u16>(payload[3]) << 8);
+  if (flags != 0)
+    return std::nullopt;
+  StartingSave out;
+  out.card_mbits = card_mbits;
+  size_t off = 4;
+  if (card_mbits == 0)
+  {
+    if (off != payload.size())
+      return std::nullopt;
+    return out;
+  }
+  const u16 max_blocks =
+      static_cast<u16>(Memcard::MbitToFreeBlocks(Memcard::MBIT_SIZE_MEMORY_CARD_2043));
+  while (off < payload.size())
+  {
+    if (out.files.size() >= Memcard::DIRLEN || payload.size() - off < Memcard::DENTRY_SIZE)
+      return std::nullopt;
+    StartingSave::File file;
+    std::memcpy(file.dentry.data(), payload.data() + off, Memcard::DENTRY_SIZE);
+    off += Memcard::DENTRY_SIZE;
+    if (std::memcmp(file.dentry.data(), "GL5E", 4) != 0)
+      return std::nullopt;
+    const u16 block_count = Common::swap16(file.dentry.data() + 0x38);
+    if (block_count == 0 || block_count > max_blocks)
+      return std::nullopt;
+    const size_t data_bytes = static_cast<size_t>(block_count) * Memcard::BLOCK_SIZE;
+    if (payload.size() - off < data_bytes)
+      return std::nullopt;
+    file.data.assign(payload.data() + off, payload.data() + off + data_bytes);
+    off += data_bytes;
+    out.files.push_back(std::move(file));
+  }
+  return out;
+}
+
+bool ConsoleReplay::SetStartingSave(std::span<const u8> payload)
+{
+  auto parsed = ParseStartingSave(payload);
+  if (!parsed)
+    return false;
+  m_starting_save = std::move(*parsed);
+  return true;
 }
 
 bool ConsoleReplay::Append(std::span<const u8> sector, size_t frames)
