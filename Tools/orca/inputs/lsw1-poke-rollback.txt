@@ -1,0 +1,46 @@
+# Checks that a scripted RAM write (poke) can't leak into a rewound frame. Link checksums cover every
+# 60th frame, and each poke below lands 1 to 3 frames after one. If a rollback at a poke's frame
+# writes it into the rewound state, that checksum differs and the pair stops with a desync.
+# Run: rollback-benchmark.py ... --input <this> --frames 2350 --hold-ms 50 --jitter-ms 25 --loss 5 --input-delay 0
+500 540 1 DOWN
+560 563 1 A
+mash 700 1500 1 60 START
+mash 730 1500 1 60 A
+fuzz 1560 99999 1 11
+fuzz 1560 99999 2 22
+poke 1621 0x801dc968 1621
+poke 1622 0x801dc968 1622
+poke 1623 0x801dc968 1623
+poke 1681 0x801dc968 1681
+poke 1682 0x801dc968 1682
+poke 1683 0x801dc968 1683
+poke 1741 0x801dc968 1741
+poke 1742 0x801dc968 1742
+poke 1743 0x801dc968 1743
+poke 1801 0x801dc968 1801
+poke 1802 0x801dc968 1802
+poke 1803 0x801dc968 1803
+poke 1861 0x801dc968 1861
+poke 1862 0x801dc968 1862
+poke 1863 0x801dc968 1863
+poke 1921 0x801dc968 1921
+poke 1922 0x801dc968 1922
+poke 1923 0x801dc968 1923
+poke 1981 0x801dc968 1981
+poke 1982 0x801dc968 1982
+poke 1983 0x801dc968 1983
+poke 2041 0x801dc968 2041
+poke 2042 0x801dc968 2042
+poke 2043 0x801dc968 2043
+poke 2101 0x801dc968 2101
+poke 2102 0x801dc968 2102
+poke 2103 0x801dc968 2103
+poke 2161 0x801dc968 2161
+poke 2162 0x801dc968 2162
+poke 2163 0x801dc968 2163
+poke 2221 0x801dc968 2221
+poke 2222 0x801dc968 2222
+poke 2223 0x801dc968 2223
+poke 2281 0x801dc968 2281
+poke 2282 0x801dc968 2282
+poke 2283 0x801dc968 2283

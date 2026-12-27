@@ -18,7 +18,7 @@
 enum {
     RING = 4096, // About 68 seconds of steps. A power of two, like BLOBS.
     BLOBS = 256,
-    BATCH = 30,
+    BATCH = 6, // Wake the writer every tenth of a second to narrow the tail lost on a crash.
     MAX_BATCH = 600,
     HASH_EVERY = 30,
     STATE_FIRST = 60,   // Steps from a room's start to its first state: it has settled by then.

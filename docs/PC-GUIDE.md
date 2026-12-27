@@ -101,6 +101,9 @@ Four are for practice. **Room timer** times each room, **Input display** shows w
 **Room retry** starts the room again when you hold Tag and press Pause, and **Hide scenes** leaves cutscenes and
 status screens out of Baby menu's Go To Scene list.
 
+**English menus** shows menus, prompts, names and the shop in English. Story text and hints stay Japanese.
+**Nocuts Noships** skips the cutscenes, intros and three vehicle chapters, but still gives you what you'd earn there.
+
 - **Changes the game:** in a room the host picks these for both of you. You both need the same build of
   each, and the room names one that doesn't match.
 - **Looks only:** each player picks their own.

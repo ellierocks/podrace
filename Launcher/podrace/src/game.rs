@@ -426,11 +426,11 @@ impl Game {
             Launch::Solo { .. } => Kind::Solo,
             Launch::Replay(_) => Kind::Replay,
         };
-        let log = logs.join(match kind {
+        let log = crate::pc::rotate_log(&logs.join(match kind {
             Kind::Link(_) => "podrace-run.log",
             Kind::Solo => "podrace-solo.log",
             Kind::Replay => "podrace-replay.log",
-        });
+        }));
 
         let timer = match &launch {
             Launch::Solo { .. } => Some("gc"),

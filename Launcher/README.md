@@ -550,7 +550,8 @@ with the round trip.
 
 Both versions have a **Mods** page, each with its own mods: one made for the GameCube version doesn't run in the PC
 version, or the other way round. It lists the mods that come with Podrace, all off at first, and the ones you tick run
-in every game. Podrace says which mod is missing, doesn't fit the game or clashes with another, and doesn't start the
+in every game. For the GameCube version those are Room timer, Input display, Room retry and Hide scenes, all for
+practice; [the PC guide](../docs/PC-GUIDE.md#mods) describes the PC version's. Podrace says which mod is missing, doesn't fit the game or clashes with another, and doesn't start the
 run.
 
 For the GameCube version the page also has your Gecko codes, and says under each name whether it is a full mod or a

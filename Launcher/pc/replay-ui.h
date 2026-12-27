@@ -6,7 +6,9 @@
 
 void replay_ui_attach(HWND hwnd);
 void replay_ui_lost(void);
-void replay_ui_draw(IDirect3DDevice9 *device, UINT width, UINT height);
+BOOL replay_ui_dragging(void);
+void replay_ui_draw(IDirect3DDevice9 *device, IDirect3DSurface9 *source, IDirect3DSurface9 *real,
+                    UINT width, UINT height);
 void replay_ui_touch(void);
 BOOL replay_ui_take_dirty(void);
 void replay_ui_poll_pad(void);

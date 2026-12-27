@@ -63,7 +63,7 @@ pub fn log_files(data: &Path) -> Vec<PathBuf> {
 
 /// Moves the last run's log and minidump aside as `pc-game.N.log`, with N going up, and deletes the
 /// oldest. Returns where this run logs: `log`, or a numbered file if something holds `log` open.
-fn rotate_log(log: &Path) -> PathBuf {
+pub fn rotate_log(log: &Path) -> PathBuf {
     let (Some(data), Some(stem)) = (log.parent(), log.file_stem().and_then(|s| s.to_str())) else {
         return log.to_path_buf();
     };
@@ -144,7 +144,7 @@ pub const JP_SHA256: &str = "e224197c7ca58891d8bc0f3da6a3d29ed9ff213f9b8ef52e370
 /// The exit code of the game's fast reset (Ctrl+Shift+R in hooks.c) when solo.
 pub const RESET_CODE: i32 = 4;
 
-/// Wine's runner maps Windows exceptions to this code (see runner.c).
+/// The runner's codes for a game that crashed and one that couldn't start (see runner.c).
 pub const CRASH_CODE: i32 = 125;
 pub const START_FAILED: i32 = 126;
 
@@ -569,6 +569,7 @@ pub struct ReplayPlan {
     pub states: bool,
     /// Optional starting frame (`PODRACE_PC_REPLAY_FROM`, 0 = start from frame 1).
     pub from_frame: u32,
+    pub run: Option<(crate::pc_replays::RunTimeline, usize)>,
 }
 
 /// Both use the same command pipe, bounded log and exit handling.
@@ -641,7 +642,7 @@ fn wait_for_stop(child: &Mutex<Child>, sleep: impl Fn(Duration)) {
     let _ = child.wait();
 }
 
-const LINK_VARS: [&str; 12] = [
+const LINK_VARS: [&str; 18] = [
     "PODRACE_PC_LINK",
     "PODRACE_PC_SEAT",
     "PODRACE_PC_RUN",
@@ -654,6 +655,12 @@ const LINK_VARS: [&str; 12] = [
     "PODRACE_PC_RECORD",
     "PODRACE_PC_REPLAY",
     "PODRACE_PC_REPLAY_STATES",
+    "PODRACE_PC_REPLAY_TIMELINE",
+    "PODRACE_PC_REPLAY_OFFSET",
+    "PODRACE_PC_REPLAY_TOTAL",
+    "PODRACE_PC_REPLAY_SPEED",
+    "PODRACE_PC_REPLAY_PAUSED",
+    "PODRACE_PC_REPLAY_SEEKED",
 ];
 
 /// Switches that only `Launcher/pc/pair.py` uses, for scripted runs and faults made on purpose. One
@@ -907,6 +914,15 @@ fn configure_env(
         }
     } else if let Some(plan) = replay {
         command.env("PODRACE_PC_REPLAY", env_path(&plan.path, wine));
+        if let Some((run, index)) = &plan.run {
+            command.env("PODRACE_PC_REPLAY_TIMELINE", env_path(&run.markers, wine))
+                .env("PODRACE_PC_REPLAY_OFFSET", run.starts[*index].to_string())
+                .env("PODRACE_PC_REPLAY_TOTAL", run.total.to_string())
+                .env("PODRACE_PC_REPLAY_PAUSED", if run.paused { "1" } else { "0" });
+            if let Some(speed) = run.speed {
+                command.env("PODRACE_PC_REPLAY_SPEED", speed.to_string());
+            }
+        }
         if plan.states {
             command.env("PODRACE_PC_REPLAY_STATES", "1");
         }
@@ -1541,6 +1557,7 @@ mod tests {
             mods: vec![shipped("baby-menu"), shipped("other")],
             states: false,
             from_frame: 0,
+            run: None,
         };
         let configure = |command: &mut Command, plan: &ReplayPlan| {
             configure_env(command, true, WINDOWED_768P, None, &plan.mods, None, None, Some(plan));
@@ -1568,9 +1585,20 @@ mod tests {
         assert_eq!(env(&command, "PODRACE_PC_REPLAY_STATES"), Some(None));
         plan.states = true;
         plan.from_frame = 1800;
+        plan.run = Some((crate::pc_replays::RunTimeline {
+            starts: vec![0, 4196],
+            total: 16251,
+            markers: "/tmp/timeline.txt".into(),
+            speed: Some(3),
+            paused: true,
+        }, 1));
         configure(&mut command, &plan);
         assert_eq!(env(&command, "PODRACE_PC_REPLAY_STATES"), Some(Some("1".into())));
         assert_eq!(env(&command, "PODRACE_PC_REPLAY_FROM"), Some(Some("1800".into())));
+        assert_eq!(env(&command, "PODRACE_PC_REPLAY_OFFSET"), Some(Some("4196".into())));
+        assert_eq!(env(&command, "PODRACE_PC_REPLAY_TOTAL"), Some(Some("16251".into())));
+        assert_eq!(env(&command, "PODRACE_PC_REPLAY_SPEED"), Some(Some("3".into())));
+        assert_eq!(env(&command, "PODRACE_PC_REPLAY_PAUSED"), Some(Some("1".into())));
     }
 
     #[cfg(unix)]
@@ -1845,6 +1873,7 @@ mod tests {
             mods: Vec::new(),
             states: false,
             from_frame: 0,
+            run: None,
         };
         configure_env(&mut command, false, fullscreen, None, &[], None, None, Some(&plan));
         let windowed = command
