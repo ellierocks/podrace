@@ -313,7 +313,7 @@ static u32 time_60_frames(void)
 int main(void)
 {
   start_screen();
-  printf("\n  LSW1 disc timer\n\n");
+  printf("\n  LSW1 disc timer, music off\n\n");
 
   s_groups = (const Group*)(s_table + 1);
   s_reads = (const Read*)(s_groups + s_table->variants * s_table->groups);
@@ -395,7 +395,7 @@ int main(void)
     for (u32 g = 0; g < s_table->groups && !stopped; ++g)
     {
       const Group* const group = &s_groups[pass->variant * s_table->groups + g];
-      printf("\x1b[2J\n  LSW1 disc timer\n\n  Pass %u of %u\n  %u of %u: %s\n\n"
+      printf("\x1b[2J\n  LSW1 disc timer, music off\n\n  Pass %u of %u\n  %u of %u: %s\n\n"
              "  Passes saved: %u    Reads tried again: %u\n\n  Hold B to stop early.\n",
              (unsigned)passes + 1, PASSES, (unsigned)g + 1, (unsigned)s_table->groups, group->name,
              (unsigned)passes, (unsigned)pass->retries);
@@ -434,7 +434,7 @@ int main(void)
     ++passes;
   }
 
-  printf("\x1b[2J\n  LSW1 disc timer\n\n  %s. %u passes saved to\n  %s\n\n"
+  printf("\x1b[2J\n  LSW1 disc timer, music off\n\n  %s. %u passes saved to\n  %s\n\n"
          "  You can turn the Wii off and take the card out.\n",
          stopped ? "STOPPED" : "DONE", (unsigned)passes, s_path);
   for (;;)

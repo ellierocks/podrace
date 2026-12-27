@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""The reads the disc timer makes: LSW1's own from the 17 level loads, then plain tests of the drive.
+"""The reads the disc timer makes: LSW1's own from the 17 level loads with its music off, then plain
+tests of the drive.
 
   table.py build -o table.bin                    what build.sh links into the tool
   table.py extract RECORDINGS LOGS -o reads.txt.gz
-      Cut the loads out of recordings of Podrace's disc reads. RECORDINGS holds base-OFFSET-PART.txt.gz,
+      Cut the loads out of recordings of Podrace's disc reads, made with the game's music off (its
+      word at 803E02A0 set to 0A000000). RECORDINGS holds base-OFFSET-PART.txt.gz,
       with the frame, start tick, disc offset, length and ticks taken of every read. LOGS holds
       OFFSET-PART/log.txt, from load-times.py's run_podrace with the same timing. Ticks are 486 MHz.
 """
@@ -145,7 +147,7 @@ def extract(args):
     spec = importlib.util.spec_from_file_location("load_times", HERE.parent / "load-times.py")
     load_times = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(load_times)
-    lines = ["# LSW1's disc reads in the 17 level loads, from Podrace (table.py extract).",
+    lines = ["# LSW1's disc reads in the 17 level loads, music off, from Podrace (table.py extract).",
              f"# load: recording, time outside its reads in {CLOCK} Hz ticks, frames it took, name.",
              f"# read: disc offset, length, wait since the last read ended in {CLOCK} Hz ticks.",
              f"# {LEAD_IN} reads come before each load."]
