@@ -19,8 +19,9 @@
 
 #define ROOT "cardb:/podrace/replays"
 #define EMPTY 0x50414430u
-static Header buffer[32] ATTRIBUTE_ALIGN(32);
-static u32 run, base, mapped;
+#define CHUNK 128
+static Header buffer[CHUNK] ATTRIBUTE_ALIGN(32);
+static u32 run, reserve_sectors, base, mapped;
 static bool fragmented;
 static DISC_INTERFACE card;
 static FN_MEDIUM_WRITESECTORS write_device;
@@ -47,7 +48,7 @@ static bool write_sectors(sec_t first, sec_t count, const void* data)
   {
     Header h;
     memcpy(&h, (const u8*)data + i * 512, 16);
-    if (h.magic != EMPTY || h.run != run || h.sectors != SECTORS)
+    if (h.magic != EMPTY || h.run != run || h.sectors != reserve_sectors)
       continue;
     if (!mapped)
       base = first + i;
@@ -108,21 +109,56 @@ static bool trim(const char* path)
   if (!f)
     return false;
   Header h;
-  if (fread(&h, 512, 1, f) != 1 || h.magic != MAGIC || h.run != run || h.sectors != SECTORS)
+  if (fread(&h, 512, 1, f) != 1 || h.magic != MAGIC || h.run != run || h.sectors < 2 ||
+      h.sectors > SECTORS)
   {
     fclose(f);
     return true;
   }
-  u32 keep = 1;
-  for (u32 i = 1; fread(&h, 512, 1, f) == 1; ++i)
+  u32 total = h.sectors;
+  if (fseek(f, 0, SEEK_END) != 0 || ftell(f) != (long)(total * 512) || fseek(f, 512, SEEK_SET) != 0)
   {
-    Header expected = {.magic = EMPTY, .run = run, .started = i - 1, .sectors = SECTORS};
-    if (memcmp(&h, &expected, 512))
-      keep = i + 1;
+    fclose(f);
+    return true;
   }
-  bool good = !ferror(f) && ftell(f) == SECTORS * 512;
+  u32 keep = total;
+  bool found_empty = false;
+  for (u32 i = 1; i < total && !found_empty;)
+  {
+    u32 want = total - i < CHUNK ? total - i : CHUNK;
+    size_t got = fread(buffer, 512, want, f);
+    if (got != want)
+    {
+      fclose(f);
+      return false;
+    }
+    for (u32 j = 0; j < want; ++j)
+    {
+      if (buffer[j].magic == DATA)
+        continue;
+      Header expected = {.magic = EMPTY, .run = run, .started = i + j - 1, .sectors = total};
+      if (memcmp(&buffer[j], &expected, 512))
+      {
+        fclose(f);
+        return true;
+      }
+      keep = i + j;
+      found_empty = true;
+      break;
+    }
+    i += want;
+  }
+  if (!found_empty || keep >= total)
+  {
+    fclose(f);
+    return true;
+  }
+  Header tail;
+  Header expected_tail = {.magic = EMPTY, .run = run, .started = total - 2, .sectors = total};
+  bool tail_ok = fseek(f, (long)((total - 1) * 512), SEEK_SET) == 0 && fread(&tail, 512, 1, f) == 1 &&
+                 !memcmp(&tail, &expected_tail, 512);
   fclose(f);
-  if (!good || keep >= SECTORS)
+  if (!tail_ok)
     return true;
   int fd = open(path, O_WRONLY);
   if (fd < 0)
@@ -160,8 +196,8 @@ bool prepare_card(State* state)
   if (statvfs(ROOT, &fs))
     return false;
   u32 free_mb = (uint64_t)fs.f_bavail * fs.f_frsize / (1024 * 1024);
-  printf("  %u MiB free. 16 MiB per run.\n", (unsigned)free_mb);
-  if (free_mb < 17)
+  printf("  %u MiB free.\n", (unsigned)free_mb);
+  if (free_mb < 3)
     return false;
   time_t now = time(NULL);
 #ifdef MAILBOX
@@ -180,59 +216,78 @@ bool prepare_card(State* state)
     return false;
   ++run;
   snprintf(path, sizeof(path), "%s/%s_%06u.podrace", month, stamp, (unsigned)run);
-  printf("  Run %u   %s\n\n  Hold L+R+Z+Down for 90 frames to finish.\n"
-         "  Release and wait 10 seconds before powering off.\n"
-         "  Leave the card in slot B during play.\n\n  Press A to reserve "
-         "space and start.\n",
+  printf("  Run %u   %s\n\n"
+         "  Stop: hold L+R+Z+Down until the top-left bar fills.\n"
+         "  Yellow = saving   Green = safe to power off   Red = SD error\n"
+         "  Leave the card in slot B during play.\n\n"
+         "  Press A to start (2 MiB, fast)\n"
+         "  Press X for long run (16 MiB)\n",
          (unsigned)run, stamp);
+  reserve_sectors = QUICK_SECTORS;
 #ifndef MAILBOX
-  do
+  for (;;)
   {
     VIDEO_WaitVSync();
     PAD_ScanPads();
-  } while (!(PAD_ButtonsDown(0) & PAD_BUTTON_A));
+    u16 down = PAD_ButtonsDown(0);
+    if (down & PAD_BUTTON_A)
+    {
+      reserve_sectors = QUICK_SECTORS;
+      break;
+    }
+    if ((down & PAD_BUTTON_X) && free_mb >= 17)
+    {
+      reserve_sectors = SECTORS;
+      break;
+    }
+  }
 #endif
+  base = mapped = 0;
+  fragmented = false;
   int fd = open(path, O_WRONLY | O_CREAT | O_EXCL, 0666);
   if (fd < 0)
     return false;
-  printf("  Preparing and checking the card...\n");
+  printf("  Preparing %u MiB...\n", (unsigned)(reserve_sectors / 2048));
   bool ok = true;
-  for (u32 i = 0; i < SECTORS && ok; i += 32)
+  for (u32 i = 0; i < reserve_sectors && ok; i += CHUNK)
   {
-    for (u32 j = 0; j < 32; j++)
-      buffer[j] = (Header){.magic = EMPTY, .run = run, .started = i + j - 1, .sectors = SECTORS};
+    u32 n = reserve_sectors - i < CHUNK ? reserve_sectors - i : CHUNK;
+    for (u32 j = 0; j < n; j++)
+      buffer[j] =
+          (Header){.magic = EMPTY, .run = run, .started = i + j - 1, .sectors = reserve_sectors};
     if (!i)
       buffer[0] = (Header){.magic = MAGIC,
                            .run = run,
                            .started = now,
-                           .sectors = SECTORS,
+                           .sectors = reserve_sectors,
                            .clock = 40500000,
                            .console = *(vu32*)0x8000002c,
                            .processor = mfpvr(),
                            .flipper = *(volatile u32*)0xcc00302c,
                            .disc = "GL5E4F"};
-    ok = write(fd, buffer, sizeof(buffer)) == sizeof(buffer);
+    ok = write(fd, buffer, n * 512) == (ssize_t)(n * 512);
+    printf("\r  Preparing card... %3u%%", (unsigned)((i + n) * 100 / reserve_sectors));
   }
+  printf("\n");
   ok = close(fd) == 0 && ok;
   fatUnmount("cardb");
-  if (!ok || !base || base > UINT32_MAX - SECTORS || fragmented || mapped != SECTORS - 1)
+  if (!ok || !base || base > UINT32_MAX - reserve_sectors || fragmented ||
+      mapped != reserve_sectors - 1)
   {
-    printf("  Need 16 MiB of contiguous writable space.\n");
+    printf("  Need %u MiB of contiguous writable space.\n", (unsigned)(reserve_sectors / 2048));
     return false;
   }
   if (!card.startup() || !sector_addressed())
     return false;
-  for (u32 i = 0; i < mapped; i += 32)
+  // Spot-check start, end and evenly spaced sectors across the contiguous span.
+  for (u32 s = 0; s < 16; ++s)
   {
-    u32 n = mapped - i < 32 ? mapped - i : 32;
-    if (!card.readSectors(base + i, n, buffer))
+    u32 idx = s == 0 ? 0 : s == 1 ? 1 : s == 15 ? mapped - 1 : (mapped - 1) * s / 15;
+    if (!card.readSectors(base + idx, 1, buffer))
       return false;
-    for (u32 j = 0; j < n; j++)
-    {
-      Header expected = {.magic = EMPTY, .run = run, .started = i + j, .sectors = SECTORS};
-      if (memcmp(&buffer[j], &expected, 512))
-        return false;
-    }
+    Header expected = {.magic = EMPTY, .run = run, .started = idx, .sectors = reserve_sectors};
+    if (memcmp(&buffer[0], &expected, 512))
+      return false;
   }
   state->run = run;
   state->started = now;

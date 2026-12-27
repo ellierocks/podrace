@@ -4,7 +4,7 @@
 // RAM.
 static bool transfer(u32 op, u32 sector, u32 count, const void* data)
 {
-  volatile u32* request = (volatile u32*)0x800027e0;
+  volatile u32* request = (volatile u32*)0x800029e0;
   request[1] = sector;
   request[2] = count;
   request[3] = (u32)data & 0x1ffffff;

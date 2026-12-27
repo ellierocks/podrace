@@ -8,19 +8,23 @@ data or the console's settings. Keep your normal card somewhere safe.
 
 ## First hardware test
 
-1. Back up a spare FAT32 SDHC card. Leave at least 17 MiB free and put
-   `podrace.dol` on it. Use an SD adapter in slot B. Keep it there until power off.
+1. Back up a spare FAT32 SDHC card. Leave at least 3 MiB free (17 MiB for a
+   16 MiB long run) and put `podrace.dol` on it. Use an SD adapter in slot B.
+   Keep it there until power off.
 2. Launch the DOL from Swiss in GameCube mode with the disc inserted. Use
-   standard video and disc settings. Press A to allocate the recording.
-   The program checks contiguous space and reads the reserved sectors back
-   before handing off to the disc. If setup fails, power off and retry with
-   another card. A failed allocation may leave a reservation on the card.
+   standard video and disc settings. Press **A** for a fast 2 MiB reservation
+   (1–5+ hours of play) or **X** for a 16 MiB long run. The program checks
+   contiguous space and spot-checks the reserved sectors before handing off to
+   the disc. If setup fails, power off and retry with another card. A failed
+   allocation may leave a reservation on the card.
 3. Play normally for a bit. There is no required route, save or reset.
    Recording starts at boot and continues through in-game soft resets.
-4. In a quiet area, hold **L + R + Z + Down** on controller 1 for at least
-   90 game steps (hold for several seconds). Release and let the game run
-   for another ten seconds before powering off. These inputs reach the game.
-   There is no on-screen recording indicator or write confirmation.
+4. Hold **L + R + Z + Down** on controller 1 until the top-left yellow bar
+   fills (90 game steps, about 1.5 seconds), then release. The bar stays
+   **yellow** while flushing the final blocks and turns **green** once the SD
+   card is idle and it is safe to power off. A **red** bar means an SD write
+   error stopped recording early (white ticks show the phase code). These
+   inputs still reach the game.
 5. Mount the SD on the computer and open **GameCube → Replays → Refresh**.
    Under **Console Replays**, Play uses a temporary conversion and Copy
    adds a local version. Neither writes to the SD. If the card isn't listed,
@@ -43,8 +47,9 @@ SDK's soft reboot. The apploader close wrapper reinstalls the hooks. Loader
 flips outside that call do not advance the index. The UI duration is a step
 estimate, not a race timer.
 
-Each run reserves 16 MiB. After unmount, a four-sector queue feeds the
-game's slot B EXI channel one transaction phase per step. The recorder
+Each run reserves 2 MiB by default (or 16 MiB with X). After unmount, a
+three-sector queue feeds the game's slot B EXI channel one transaction phase
+per step. The recorder
 doesn't wait for completion in a loop. It stops recording on an error,
 queue exhaustion or file capacity. The game carries on. Never exchange
 cards during play. On the next launch the DOL can trim the previous file's

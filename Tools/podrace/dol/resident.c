@@ -15,14 +15,14 @@ static inline u32 ticks(void)
 // Slot A and the disc have independent channels. Reject removal or a timed-out
 // transaction.
 #ifdef MAILBOX
-static volatile u32* const exi = (volatile u32*)0x800027e0;
+static volatile u32* const exi = (volatile u32*)0x800029e0;
 #else
 static volatile u32* const exi = (volatile u32*)0xcc006814;
 #endif
-static void send(u32 value, u32 n)
+static void xfer(u32 value, u32 ctrl)
 {
   exi[4] = value;
-  exi[3] = 5 | ((n - 1) << 4);
+  exi[3] = ctrl;
 }
 
 // SPI uses CRC7 on the five command bytes and CRC16-CCITT on the data.
@@ -60,7 +60,7 @@ static void poll_card(State* s)
   if (s->saved == s->produced || (s->error && !s->phase))
     return;
   Block* block = RING + s->saved % BLOCKS;
-  if (s->limit != SECTORS - 1 || s->saved >= s->limit || s->guard != ~s->sector || !s->sector ||
+  if (s->limit >= SECTORS || s->saved >= s->limit || s->guard != ~s->sector || !s->sector ||
       s->sector > 0xffffffffu - SECTORS || (exi[0] & 0x1800) != 0x1000)
   {
     s->error = 1;
@@ -88,26 +88,26 @@ static void poll_card(State* s)
       return;
     }
 #endif
-    s->timeout = 0;
-    send(0x58000000 | (sector >> 8), 4);  // SDHC CMD24
+    xfer(~0u, 0x31);  // Leading 0xff clocks before CMD24
     break;
   case 1:
-    send((sector << 24) | (command_crc(sector) << 16), 2);
+    xfer(0x58000000 | (sector >> 8), 0x35);  // SDHC CMD24
     break;
   case 2:
-    exi[3] = 1;
+    xfer((sector << 24) | (command_crc(sector) << 16), 0x15);
     break;
   case 3:
-    if (r == 0xff && ++s->timeout < 10)
-    {
-      exi[3] = 1;
-      return;
-    }
-    if (r)
-      goto fail;
-    send(0xfffe0000, 2);
+  case 7:
+    xfer(~0u, 1);
     break;
   case 4:
+    if ((r & 0x80) && ++s->timeout < 16)
+      goto poll;
+    if (r)
+      goto fail;
+    xfer(0xfffe0000, 0x15);
+    break;
+  case 5:
     for (int i = 0; i < 512; i += 32)
       asm volatile("dcbst 0,%0" : : "r"((u32)block + i) : "memory");
     asm volatile("sync" ::: "memory");
@@ -115,29 +115,31 @@ static void poll_card(State* s)
     exi[2] = 512;
     exi[3] = 7;
     break;
-  case 5:
-    send(data_crc(block) << 16, 2);
-    break;
   case 6:
-    exi[3] = 1;
-    break;
-  case 7:
-    if ((r & 31) != 5)
-      goto fail;
-    exi[3] = 1;
+    xfer(data_crc(block) << 16, 0x15);
     break;
   case 8:
-    if (!r && ++s->timeout < 40)
-    {
-      exi[3] = 1;
-      return;
-    }
-    if (r != 255)
+    if ((r & 0x10) && ++s->timeout < 16)
+      goto poll;
+    if ((r & 31) != 5)
       goto fail;
+    xfer(~0u, 1);
+    break;
+  case 9:
+    if (r != 0xff)
+    {
+      if (++s->timeout < 120)
+        goto poll;
+      goto fail;
+    }
     s->saved++;
     goto release;
   }
+  s->timeout = 0;
   ++s->phase;
+  return;
+poll:
+  xfer(~0u, 1);
   return;
 fail:
   s->error = s->phase;
@@ -149,6 +151,37 @@ release:
   s->phase = 0;
 }
 
+__attribute__((noinline)) static void draw_status(State* s)
+{
+  u32 err = s->error, stopped = s->stopped, held = s->held;
+  if (!(held | stopped | err))
+    return;
+  u32 wpl = (*(volatile uint16_t*)0xcc002048 >> 8) & 0x7f;
+  if (wpl - 20u > 28u)
+    return;
+  u32 stride = wpl * 8;
+  u32 fill = stopped || err ? 90 : (held > 90 ? 90 : held);
+  u32 color = err ? 0x515a51f0u
+                  : (stopped && s->saved == s->produced && !s->phase ? 0x91369122u : 0xd210d292u);
+  u32 reg = MEM(0xcc00201c);
+  u32 phys = (reg & 0x10000000u) ? ((reg & 0xffffffu) << 5) : (reg & 0x01ffffe0u);
+  for (int k = 0; k < 2; k++, phys = MEM(0x802f4bd8) & 0x01ffffe0u)
+  {
+    if (phys - 0x3100u > 0x01600000u)
+      continue;
+    volatile u32* fb = (volatile u32*)(0xc0000000u | phys) + 40 * stride + 24;
+    for (u32 y = 0; y < 16; y++, fb += stride)
+    {
+      u32 top = !y || y == 15;
+      for (u32 x = 0; x < 92; x++)
+        fb[x] = (top || !x || x == 91) ? 0xeb80eb80u : (x <= fill ? color : 0x10801080u);
+      if (err && y - 4u < 8u)
+        for (u32 t = 0; t < err && t < 11; t++)
+          fb[3 + t * 8] = 0xeb80eb80u;
+    }
+  }
+}
+
 static void commit(State* s, Block* b)
 {
   b->length = s->frame - b->first;
@@ -157,7 +190,7 @@ static void commit(State* s, Block* b)
   ++s->produced;
 }
 
-static u8 (*const raw)[12] = (void*)0x800027c0;
+static u8 (*const raw)[12] = (void*)0x800029c0;
 static u32 pad_read(volatile u8* pads)
 {
   u32 result = ((u32 (*)(volatile u8*))0x8016ee88)(pads);
@@ -216,11 +249,11 @@ static void record(State* s, u32 rng)
       u32 obj = MEM(0x801d5338 + 4 * i);
       b->positions[i] = 0;
       b->hearts[i] = 255;
-      if (obj >= 0x80003100 && obj <= 0x817ff000 && !(obj & 3))
+      if (obj - 0x80003100u <= 0x017fbf00u && !(obj & 3))
       {
         b->positions[i] = MEM(obj + 0x6c) ^ MEM(obj + 0x70) ^ MEM(obj + 0x74);
         u32 owner = MEM(obj + 0xeec);
-        if (owner >= 0x80003100 && owner <= 0x817ff800 && !(owner & 3))
+        if (owner - 0x80003100u <= 0x017fc700u && !(owner & 3))
           b->hearts[i] = *(volatile u8*)(owner + 0x7d7);
       }
     }
@@ -235,10 +268,10 @@ static void record(State* s, u32 rng)
   int streaming = MEM(0x8040907c);
   u32 published = 0;
   u32 models = MEM(0x80408df0);
-  if ((u32)streaming < 256 && models >= 0x80003100 && models <= 0x817fffe0 && !(models & 3))
+  if ((u32)streaming < 256 && models - 0x80003100u <= 0x017fcee0u && !(models & 3))
   {
     u32 table = MEM(models + 28);
-    if (table >= 0x80003100 && table <= 0x817ffe00 && !(table & 1))
+    if (table - 0x80003100u <= 0x017fcd00u && !(table & 1))
       published = ((volatile int16_t*)table)[streaming] != -1;
   }
   u32 animations = MEM(0x80407bf4) >> 4;
@@ -319,9 +352,9 @@ __attribute__((section(".text.start"))) void hook(void)
   // Same scripted pad and reset. Only log loader edges, without the journal or
   // EXI.
   u32 busy = MEM(0x80408e80) != 0;
-  if (busy != STATE->held && STATE->produced < 512)
+  if (busy != STATE->held && STATE->produced < 384)
   {
-    MEM(0x80002800 + STATE->produced * 4) = STATE->frame;
+    MEM(0x80002a00 + STATE->produced * 4) = STATE->frame;
     ++STATE->produced;
     STATE->held = busy;
   }
@@ -334,6 +367,7 @@ __attribute__((section(".text.start"))) void hook(void)
   u32 elapsed = ticks() - start;
   if (elapsed > STATE->cost)
     STATE->cost = elapsed;
+  draw_status(STATE);
 }
 
 static void patch(u32 addr, u32 original, u32 dest)
@@ -386,7 +420,7 @@ u32 finish_boot(void)
   return entry;
 }
 asm(".text\n.global wrap\nwrap:\n"
-    "lwz 3,200(1)\n lis 4,0x8000\n stw 3,0x27bc(4)\n"
+    "lwz 3,200(1)\n lis 4,0x8000\n stw 3,0x29bc(4)\n"
     "lis 3,finish_boot@ha\n addi 3,3,finish_boot@l\n stw 3,200(1)\n"
     "li 3,28\n blr");
 // The game pushes apart characters that overlap, and reads which of them may move from a list on the
@@ -396,7 +430,7 @@ asm(".global pushes\npushes:\n"
     "lwz 6,1072(1)\n cmpwi 4,0\n blelr\n mtctr 4\n slwi 10,4,2\n add 10,10,6\n"
     "li 7,0\n li 8,0\n"
     "1: lwzu 0,-4(10)\n addic 0,0,-1\n adde 7,7,7\n adde 8,8,8\n bdnz 1b\n"
-    "lis 10,0x8000\n stw 8,0x27d8(10)\n stw 7,0x27dc(10)\n blr");
+    "lis 10,0x8000\n stw 8,0x29d8(10)\n stw 7,0x29dc(10)\n blr");
 __attribute__((section(".text.init"))) void setup(void)
 {
 #ifdef MAILBOX
