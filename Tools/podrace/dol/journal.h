@@ -21,7 +21,9 @@ typedef struct
   uint16_t save_sectors;
   uint32_t save_bytes;
   uint32_t card_flags;
-  uint8_t reserved[460];
+  uint8_t drive_date[4];
+  uint32_t frames_60;
+  uint8_t reserved[452];
 } Header;
 _Static_assert(sizeof(Header) == 512, "header sector size");
 
@@ -48,11 +50,16 @@ enum
 typedef struct
 {
   uint32_t magic, run, seq, first, boot, level;
-  uint8_t hearts[2], reserved[2];
+  uint8_t hearts[2], timing, snapshots;
   uint32_t rng, random, seed;
   uint32_t cost;
   uint8_t count, busy, music, flags;
-  uint8_t events[PAYLOAD];
+  // PAD1 events grow forward. DVD snapshots grow backward in the unused tail.
+  union
+  {
+    uint8_t events[PAYLOAD];
+    uint32_t totals[PAYLOAD / 4];
+  };
   uint32_t length, positions[2], crc;
 } Block;
 _Static_assert(sizeof(Block) == 512, "sector size");
