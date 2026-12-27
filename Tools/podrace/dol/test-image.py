@@ -110,9 +110,9 @@ try:
         if word(0x2998) != step:
             step = word(0x2998)
             moved = now
-        # The script resets at step 8,410, as its save ends. Be a slow card around it, so the reset
+        # The script resets at step 8,450, just after its save. Be a slow card around it, so the reset
         # always comes in the middle of a block.
-        if 8210 <= step < 8500 and op == 0x1000 and r & 1:
+        if 8250 <= step < 8540 and op == 0x1000 and r & 1:
             if now - moved < 0.1:
                 if step - answered < 8:
                     continue
@@ -190,7 +190,7 @@ try:
                 raise ValueError(r)
             write(0x29EC, bytes(4))
         elif op == 4096 and word(0x29B0) == 1 and word(0x2990) == word(0x2994):
-            assert word(0x2998) == 10900 and word(0x299C) == 1
+            assert word(0x2998) == 10940 and word(0x299C) == 1
             assert interrupted, "The reset did not interrupt a write"
             print("finished", word(0x2994), word(0x2998), word(0x299C))
             break

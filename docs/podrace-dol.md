@@ -109,7 +109,7 @@ input hook but without journal writes. It is not an untouched disc baseline.
 
 The USA disc test makes a FILE_V6 save on the private card, soft-resets once as
 the save ends and in the middle of a block, loads the save and closes a single
-10,900-step file.
+10,940-step file.
 Changing one RNG sample and recalculating the sector CRC produced a reported
 difference at step 435. Of the first 26 loader edges, all matched one control
 run. Another control ended one load at step 2,772 instead of 2,771.

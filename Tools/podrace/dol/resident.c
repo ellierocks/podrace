@@ -213,7 +213,7 @@ static void commit(State* s, Block* b)
 #ifdef SCRIPT
 enum
 {
-  RESET = 8410  // As the save ends, like a runner after an episode
+  RESET = 8450  // Just after the save, like a runner after an episode
 };
 #endif
 static u8 (*const raw)[12] = (void*)0x800029c0;
