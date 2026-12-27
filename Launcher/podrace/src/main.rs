@@ -341,9 +341,13 @@ enum PlaybackResult {
 
 fn pc_failure(code: Option<i32>, log: &std::path::Path) -> String {
     let why = match code {
-        Some(pc::CRASH_CODE) => "The PC game crashed.",
-        Some(pc::START_FAILED) => "The PC game couldn't start. Check the game folder and Wine installation.",
-        _ => "The PC game stopped unexpectedly.",
+        Some(pc::CRASH_CODE) => "The PC game crashed.".into(),
+        Some(pc::START_FAILED) if pc::WINE => {
+            "The PC game couldn't start. Check the game folder and Wine installation.".into()
+        }
+        Some(pc::START_FAILED) => "The PC game couldn't start. Check the game folder.".into(),
+        Some(code) => format!("The PC game stopped unexpectedly (code {code})."),
+        None => "The PC game stopped unexpectedly.".to_string(),
     };
     format!("{why} Log: {}", log.display())
 }
@@ -883,23 +887,12 @@ impl App {
                     self.start_pc();
                 } else if let (Some(why), false) = (ended, status.success()) {
                     self.error = Some(format!("{why}. Log: {}", log.display()));
-                } else if pc::WINE && !status.success() {
-                    self.error = Some(pc_failure(code, &log));
                 } else if !status.success() {
-                    let why = match code {
-                        Some(code) => format!("ended unexpectedly (code {code})"),
-                        None => "crashed".to_string(),
-                    };
-                    self.error = Some(format!(
-                        "The PC game {why}. Log: {}",
-                        log.display()
-                    ));
+                    self.error = Some(pc_failure(code, &log));
                 }
             }
             Err(_) => {
-                if pc::WINE {
-                    self.error = Some(pc_failure(None, &game.log));
-                }
+                self.error = Some(pc_failure(None, &game.log));
                 let replay = game.replay.take();
                 self.pc_game = None;
                 if let Some(path) = replay {
@@ -1671,8 +1664,7 @@ impl App {
                         self.combined_playback = None;
                         return;
                     }
-                    if pc::WINE
-                        && playback.status != "ended"
+                    if playback.status != "ended"
                         && code != Some(0)
                         && playback.mismatch.is_none()
                     {
@@ -1935,7 +1927,7 @@ impl App {
                             log.unwrap_or_default()
                         ));
                     }
-                    if pc::WINE && pc_run && !run.stopping && code != Some(0) {
+                    if pc_run && !run.stopping && code != Some(0) {
                         let log = run.game.as_ref().map(|game| game.log().to_path_buf())
                             .unwrap_or_else(|| self.dirs.data.join("pc-run.log"));
                         if run.status != "ended" || code == Some(pc::CRASH_CODE)
@@ -2586,7 +2578,7 @@ impl App {
         self.run_generation += 1;
         let generation = self.run_generation;
         self.log.push(if delay == 0 {
-            "Run started with adaptive input delay.".to_string()
+            "Run started with automatic input delay.".to_string()
         } else {
             format!("Run started with input delay {delay}.")
         });
@@ -3475,7 +3467,7 @@ mod tests {
     use std::time::{Duration, Instant};
 
     #[test]
-    fn wine_failures_distinguish_kills_from_startup_and_crashes() {
+    fn pc_failures_distinguish_kills_from_startup_and_crashes() {
         use super::{pc, pc_failure};
         let log = std::path::Path::new("/data/pc-game.log");
         for (code, reason) in [
