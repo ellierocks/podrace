@@ -18,6 +18,9 @@
 #include "Common/Swap.h"
 #include "Common/IOFile.h"
 #include "Common/ScopeGuard.h"
+#include "Core/HW/EXI/EXI.h"
+#include "Core/HW/GCMemcard/GCMemcard.h"
+#include "Core/HW/GCMemcard/GCMemcardRaw.h"
 #include "Core/Rollback/DiscRefs.h"
 #include "Core/Rollback/DiscRefsHash.h"
 #include "Core/Rollback/Loopback.h"
@@ -1125,4 +1128,128 @@ TEST(PodraceReplayTest, RepairedBoundaryIsMarkedEvenWithMatchingChecksums)
     EXPECT_EQ(loaded.markers.front().frame, 83u);
     EXPECT_EQ(loaded.frames[120].checksum, 17u);
   }
+}
+
+TEST(PodraceReplayTest, ConsoleSaveChunkRoundTripsAndPopulatesInMemoryCard)
+{
+  EXPECT_EQ(Rollback::ConsoleReplay::ClampCardMbits(1), Memcard::MBIT_SIZE_MEMORY_CARD_59);
+  EXPECT_EQ(Rollback::ConsoleReplay::ClampCardMbits(4), Memcard::MBIT_SIZE_MEMORY_CARD_59);
+  EXPECT_EQ(Rollback::ConsoleReplay::ClampCardMbits(16), Memcard::MBIT_SIZE_MEMORY_CARD_251);
+  EXPECT_EQ(Rollback::ConsoleReplay::ClampCardMbits(20), Memcard::MBIT_SIZE_MEMORY_CARD_507);
+  EXPECT_EQ(Rollback::ConsoleReplay::ClampCardMbits(64), Memcard::MBIT_SIZE_MEMORY_CARD_1019);
+  EXPECT_EQ(Rollback::ConsoleReplay::ClampCardMbits(128), Memcard::MBIT_SIZE_MEMORY_CARD_2043);
+  EXPECT_EQ(Rollback::ConsoleReplay::ClampCardMbits(256), Memcard::MBIT_SIZE_MEMORY_CARD_2043);
+
+  // Build a 2-block GL5E GCI record.
+  Memcard::DEntry entry{};
+  std::memcpy(entry.m_gamecode.data(), "GL5E", 4);
+  std::memcpy(entry.m_makercode.data(), "4F", 2);
+  entry.m_unused_1 = 0xff;
+  std::memcpy(entry.m_filename.data(), "FILE_V6", 7);
+  entry.m_block_count = 2;
+  entry.m_unused_2 = {0xff, 0xff};
+
+  std::vector<u8> payload;
+  payload.push_back(16);
+  payload.push_back(0);
+  payload.push_back(0);
+  payload.push_back(0);
+  const auto* entry_bytes = reinterpret_cast<const u8*>(&entry);
+  payload.insert(payload.end(), entry_bytes, entry_bytes + Memcard::DENTRY_SIZE);
+  for (u32 b = 0; b < 2; ++b)
+  {
+    for (u32 i = 0; i < Memcard::BLOCK_SIZE; ++i)
+      payload.push_back(static_cast<u8>((b * 37 + i) & 0xff));
+  }
+
+  TempDir tmp;
+  const std::string path = (tmp.path / "console-save.podrace").string();
+  {
+    File::IOFile file(path, "wb");
+    ASSERT_TRUE(file.IsOpen());
+    const u8 hdr[8] = {'P', 'O', 'D', 'R', 2, 0, 0, 0};
+    ASSERT_TRUE(file.WriteBytes(hdr, sizeof(hdr)));
+    auto write_chunk = [&](u8 tag, std::span<const u8> data) {
+      u8 ch[5] = {tag, static_cast<u8>(data.size() & 0xff),
+                  static_cast<u8>((data.size() >> 8) & 0xff),
+                  static_cast<u8>((data.size() >> 16) & 0xff),
+                  static_cast<u8>((data.size() >> 24) & 0xff)};
+      ASSERT_TRUE(file.WriteBytes(ch, sizeof(ch)));
+      if (!data.empty())
+      {
+        ASSERT_TRUE(file.WriteBytes(data.data(), data.size()));
+      }
+    };
+    const std::string meta = R"({"solo":true})";
+    write_chunk(Rollback::PodraceReplay::kTagMeta,
+                {reinterpret_cast<const u8*>(meta.data()), meta.size()});
+    write_chunk(Rollback::PodraceReplay::kTagConsoleSave, payload);
+  }
+
+  const auto fast = Rollback::PodraceReplay::LoadConsoleSave(path);
+  ASSERT_TRUE(fast.has_value());
+  EXPECT_EQ(fast->card_mbits, Memcard::MBIT_SIZE_MEMORY_CARD_251);
+  ASSERT_EQ(fast->files.size(), 1u);
+  EXPECT_EQ(fast->files[0].data.size(), 2u * Memcard::BLOCK_SIZE);
+  EXPECT_EQ(std::memcmp(fast->files[0].dentry.data() + 8, "FILE_V6", 7), 0);
+
+  const auto full = Rollback::PodraceReplay::Load(path);
+  ASSERT_TRUE(full.console.GetStartingSave().has_value());
+  EXPECT_EQ(full.console.GetStartingSave()->card_mbits, Memcard::MBIT_SIZE_MEMORY_CARD_251);
+
+  // Build an in-memory session card with this starting save and verify it with GCMemcard::Open.
+  std::vector<Memcard::Savefile> savefiles(1);
+  std::memcpy(&savefiles[0].dir_entry, fast->files[0].dentry.data(), Memcard::DENTRY_SIZE);
+  savefiles[0].blocks.resize(2);
+  std::memcpy(savefiles[0].blocks[0].m_block.data(), fast->files[0].data.data(),
+              Memcard::BLOCK_SIZE);
+  std::memcpy(savefiles[0].blocks[1].m_block.data(),
+              fast->files[0].data.data() + Memcard::BLOCK_SIZE, Memcard::BLOCK_SIZE);
+  CardFlashId flash_id{};
+  Memcard::HeaderData mc_header{};
+  Memcard::InitializeHeaderData(&mc_header, flash_id, Memcard::MBIT_SIZE_MEMORY_CARD_251, false, 0,
+                                0, 123456);
+  MemoryCard raw_card(ExpansionInterface::Slot::A, Memcard::MBIT_SIZE_MEMORY_CARD_251, mc_header,
+                      savefiles);
+  const std::span<u8> raw_bytes = raw_card.SessionBytesForRepair();
+  ASSERT_EQ(raw_bytes.size(), static_cast<size_t>(Memcard::MBIT_SIZE_MEMORY_CARD_251) *
+                                  Memcard::MBIT_TO_BLOCKS * Memcard::BLOCK_SIZE);
+  const std::string card_path = (tmp.path / "session.raw").string();
+  {
+    File::IOFile card_file(card_path, "wb");
+    ASSERT_TRUE(card_file.IsOpen());
+    ASSERT_TRUE(card_file.WriteBytes(raw_bytes.data(), raw_bytes.size()));
+  }
+  auto [err, opened] = Memcard::GCMemcard::Open(card_path);
+  EXPECT_FALSE(err.HasCriticalErrors());
+  ASSERT_TRUE(opened.has_value());
+  EXPECT_EQ(opened->GetNumFiles(), 1u);
+  const auto exported = opened->ExportFile(0);
+  ASSERT_TRUE(exported.has_value());
+  EXPECT_EQ(std::memcmp(exported->dir_entry.m_filename.data(), "FILE_V6", 7), 0);
+  ASSERT_EQ(exported->blocks.size(), 2u);
+  EXPECT_EQ(exported->blocks[0].m_block, savefiles[0].blocks[0].m_block);
+  EXPECT_EQ(exported->blocks[1].m_block, savefiles[0].blocks[1].m_block);
+
+  // No-card marker (card_mbits == 0, empty save stream) is valid.
+  const std::array<u8, 4> no_card = {0, 0, 0, 0};
+  const auto parsed_none = Rollback::ConsoleReplay::ParseStartingSave(no_card);
+  ASSERT_TRUE(parsed_none.has_value());
+  EXPECT_EQ(parsed_none->card_mbits, 0u);
+  EXPECT_TRUE(parsed_none->files.empty());
+
+  // Reject non-GL5E saves, non-zero flags, truncated data, or saves attached to card_mbits == 0.
+  auto bad_game = payload;
+  bad_game[4] = 'G';
+  bad_game[5] = 'Z';
+  EXPECT_FALSE(Rollback::ConsoleReplay::ParseStartingSave(bad_game).has_value());
+  auto bad_flags = payload;
+  bad_flags[2] = 1;
+  EXPECT_FALSE(Rollback::ConsoleReplay::ParseStartingSave(bad_flags).has_value());
+  auto bad_trunc = payload;
+  bad_trunc.pop_back();
+  EXPECT_FALSE(Rollback::ConsoleReplay::ParseStartingSave(bad_trunc).has_value());
+  auto bad_no_card = payload;
+  bad_no_card[0] = 0;
+  EXPECT_FALSE(Rollback::ConsoleReplay::ParseStartingSave(bad_no_card).has_value());
 }

@@ -77,6 +77,23 @@ std::optional<GCMemcard> GCMemcard::Create(std::string filename, const CardFlash
   return std::move(card);
 }
 
+GCMemcard GCMemcard::CreateInMemory(const HeaderData& header_data, u16 size_mbits)
+{
+  GCMemcard card;
+  card.m_size_mb = size_mbits;
+  card.m_size_blocks = size_mbits * MBIT_TO_BLOCKS;
+  card.m_header_block = Header(header_data);
+  card.m_directory_blocks[0] = Directory();
+  card.m_directory_blocks[1] = Directory();
+  card.m_bat_blocks[0] = BlockAlloc(size_mbits);
+  card.m_bat_blocks[1] = BlockAlloc(size_mbits);
+  card.m_data_blocks.resize(card.m_size_blocks - MC_FST_BLOCKS);
+  card.m_active_directory = 0;
+  card.m_active_bat = 0;
+  card.m_valid = true;
+  return card;
+}
+
 std::pair<GCMemcardErrorCode, std::optional<GCMemcard>> GCMemcard::Open(std::string filename)
 {
   GCMemcardErrorCode error_code;
@@ -321,6 +338,21 @@ bool GCMemcard::Save()
   }
 
   return mcdFile.Close();
+}
+
+void GCMemcard::CopyToBuffer(u8* out, size_t size) const
+{
+  ASSERT(size == static_cast<size_t>(m_size_blocks) * BLOCK_SIZE);
+  std::memcpy(out + BLOCK_SIZE * 0, &m_header_block, BLOCK_SIZE);
+  std::memcpy(out + BLOCK_SIZE * 1, &m_directory_blocks[0], BLOCK_SIZE);
+  std::memcpy(out + BLOCK_SIZE * 2, &m_directory_blocks[1], BLOCK_SIZE);
+  std::memcpy(out + BLOCK_SIZE * 3, &m_bat_blocks[0], BLOCK_SIZE);
+  std::memcpy(out + BLOCK_SIZE * 4, &m_bat_blocks[1], BLOCK_SIZE);
+  for (u32 i = 0; i < m_size_blocks - MC_FST_BLOCKS; ++i)
+  {
+    std::memcpy(out + BLOCK_SIZE * (MC_FST_BLOCKS + i), m_data_blocks[i].m_block.data(),
+                BLOCK_SIZE);
+  }
 }
 
 static std::pair<u16, u16> CalculateMemcardChecksums(const u8* data, size_t size)

@@ -72,7 +72,8 @@ constexpr u8 kTagDiscState = 0x06;
 constexpr u8 kTagProgress = 0x07;
 constexpr u8 kTagMarkers = 0x08;
 constexpr u8 kTagRooms = 0x09;
-constexpr u8 kTagConsole = 0x43; // One PAD1 sector following its FRAMES chunk.
+constexpr u8 kTagConsole = 0x43;      // One PAD1 sector following its FRAMES chunk.
+constexpr u8 kTagConsoleSave = 0x44;  // Optional starting Slot A card_mbits + GL5E GCI records.
 
 constexpr u8 kMarkerLevel = 1;
 constexpr u8 kMarkerLoad = 2;
@@ -310,4 +311,7 @@ private:
 // STATE chunk), and falls back to Loopback::LoadRecording for legacy text `run.pads` files.
 // Stops cleanly at the last complete chunk if the recording was cut off by a crash.
 Loaded Load(const std::string& path);
+
+// Reads only the optional starting Slot A console save chunk (0x44) before hardware init.
+std::optional<ConsoleReplay::StartingSave> LoadConsoleSave(const std::string& path);
 }  // namespace Rollback::PodraceReplay

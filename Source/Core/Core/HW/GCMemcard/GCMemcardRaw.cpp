@@ -84,21 +84,25 @@ MemoryCard::MemoryCard(std::string filename, ExpansionInterface::Slot card_slot,
 }
 
 MemoryCard::MemoryCard(ExpansionInterface::Slot card_slot, u16 size_mbits,
-                       const Memcard::HeaderData& header)
+                       const Memcard::HeaderData& header,
+                       std::span<const Memcard::Savefile> initial_saves)
     : MemoryCardBase(card_slot, size_mbits)
 {
   m_nintendo_card_id = size_mbits;
   m_memory_card_size = size_mbits * SIZE_TO_Mb;
   m_memcard_data = std::make_unique<u8[]>(m_memory_card_size);
-  const Memcard::Header header_block(header);
-  const Memcard::Directory dir;
-  const Memcard::BlockAlloc bat(size_mbits);
-  std::memcpy(&m_memcard_data[Memcard::BLOCK_SIZE * 0], &header_block, Memcard::BLOCK_SIZE);
-  std::memcpy(&m_memcard_data[Memcard::BLOCK_SIZE * 1], &dir, Memcard::BLOCK_SIZE);
-  std::memcpy(&m_memcard_data[Memcard::BLOCK_SIZE * 2], &dir, Memcard::BLOCK_SIZE);
-  std::memcpy(&m_memcard_data[Memcard::BLOCK_SIZE * 3], &bat, Memcard::BLOCK_SIZE);
-  std::memcpy(&m_memcard_data[Memcard::BLOCK_SIZE * 4], &bat, Memcard::BLOCK_SIZE);
-  std::memset(&m_memcard_data[MC_HDR_SIZE], 0xFF, m_memory_card_size - MC_HDR_SIZE);
+  Memcard::GCMemcard card = Memcard::GCMemcard::CreateInMemory(header, size_mbits);
+  for (const Memcard::Savefile& save : initial_saves)
+  {
+    const auto ret = card.ImportFile(save);
+    if (ret != Memcard::GCMemcardImportFileRetVal::SUCCESS)
+    {
+      WARN_LOG_FMT(EXPANSIONINTERFACE,
+                   "Orca: failed to import starting save onto {}-Mbit session card (err {})",
+                   size_mbits, static_cast<int>(ret));
+    }
+  }
+  card.CopyToBuffer(m_memcard_data.get(), m_memory_card_size);
   // No flush thread: m_filename stays empty and nothing is ever written to the host.
 }
 

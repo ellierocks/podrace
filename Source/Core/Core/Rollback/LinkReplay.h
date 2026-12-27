@@ -5,6 +5,7 @@
 #include <functional>
 #include <optional>
 
+#include "Core/Rollback/ConsoleReplay.h"
 #include "InputCommon/GCPadStatus.h"
 
 namespace Core
@@ -62,6 +63,9 @@ enum class ReplayKey
 
 // ORCA_LINK_REPLAY is set in a session that isn't a link run.
 bool Enabled();
+
+// Starting Slot A memory card state carried by a console replay (read before hardware init), if any.
+const std::optional<ConsoleReplay::StartingSave>& StartingConsoleSave();
 
 // Controls drawn over the replay picture.
 void DrawControls();

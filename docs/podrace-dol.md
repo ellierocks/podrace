@@ -2,9 +2,13 @@
 
 This is an experimental GameCube executable for Swiss on a disc-compatible Wii.
 The supported starting point for testing is an original GL5E4F revision 0 disc
-and a blank, formatted 59-block GameCube memory card in A. Podrace starts
-playback with a fresh card. It does not copy an existing save, other games'
-data or the console's settings. Keep your normal card somewhere safe.
+with your normal GameCube memory card in slot A (or a blank card, or no card).
+Before booting the disc, `podrace.dol` mounts slot A strictly read-only and
+copies only `GL5E` (LEGO Star Wars) save files and the card size into the
+recording header. It never writes to slot A and never copies other games' saves
+or the console's settings. During console replay playback, Podrace initializes
+an in-memory slot A card of the recorded size with those starting `GL5E` saves
+(or no card if none was inserted).
 
 ## First hardware test
 
@@ -56,11 +60,14 @@ cards during play. On the next launch the DOL can trim the previous file's
 untouched trailing reservation. A power loss can lose the pending queue
 and current block. There is no guaranteed time bound during a stalled load.
 
-The big-endian PRG1 header identifies the run and disc. Each PAD1 sector has
-a sequence number, starting step, boot count, samples, delta events and CRC32.
-The launcher stops at the first gap, torn sector or invalid event. It converts
-the intact prefix to PODR v2 frames and preserves each sector in chunk 0x43.
-See [journal.h](../Tools/podrace/dol/journal.h) for the layout.
+The big-endian PRG1 header identifies the run, disc and slot A card state
+(`card_mbits`, `save_sectors`, `save_bytes`, `card_flags`), followed by any
+packed `GL5E` GCI records in sectors `1..save_sectors`. Each PAD1 sector starts
+at `1 + save_sectors` and has a sequence number, starting step, boot count,
+samples, delta events and CRC32. The launcher stops at the first gap, torn
+sector or invalid event. It converts the intact prefix to PODR v2 frames,
+preserves starting slot A saves in chunk 0x44, and preserves each PAD1 sector
+in chunk 0x43. See [journal.h](../Tools/podrace/dol/journal.h) for the layout.
 
 During console playback only, the emulator reads ahead and holds loader jobs,
 model publication, animations, cutscenes and resets to recorded steps. It

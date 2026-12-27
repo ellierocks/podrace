@@ -2,6 +2,7 @@
 #pragma once
 
 #include <array>
+#include <optional>
 #include <span>
 #include <string>
 #include <vector>
@@ -18,6 +19,24 @@ namespace Rollback
 class ConsoleReplay
 {
 public:
+  struct StartingSave
+  {
+    struct File
+    {
+      std::array<u8, 64> dentry{};
+      std::vector<u8> data;
+    };
+    // 0 = no memory card in Slot A; otherwise card size in Mbits (4, 8, 16, 32, 64, 128).
+    u16 card_mbits = 0;
+    std::vector<File> files;
+  };
+
+  static std::optional<StartingSave> ParseStartingSave(std::span<const u8> payload);
+  static u16 ClampCardMbits(u16 mbits);
+
+  bool SetStartingSave(std::span<const u8> payload);
+  const std::optional<StartingSave>& GetStartingSave() const { return m_starting_save; }
+
   bool Append(std::span<const u8> sector, size_t frames);
   enum class Sampled
   {
@@ -51,6 +70,7 @@ private:
     u32 frame;
     std::array<u32, 8> values;
   };
+  std::optional<StartingSave> m_starting_save;
   std::vector<Event> m_events;
   std::vector<Sample> m_samples;
   u32 m_run = 0, m_length = 0;
