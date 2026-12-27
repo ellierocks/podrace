@@ -756,6 +756,8 @@ const char* Doubt(const Player& player)
     return "starts from a saved state";
   if (player.console.Differs())
     return "differs from the console";
+  if (!player.console.Empty())
+    return "console samples only";
   if (player.checked == 0)
     return "nothing to check against";
   return nullptr;
@@ -771,6 +773,8 @@ const char* DoubtText(const Player& player)
     return "this recording starts from a saved state";
   if (player.console.Differs())
     return "it differs from what the console recorded";
+  if (!player.console.Empty())
+    return "console samples matched, but they only cover part of the game state";
   return "this recording has nothing to check against";
 }
 

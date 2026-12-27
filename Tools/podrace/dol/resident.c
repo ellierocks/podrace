@@ -172,7 +172,7 @@ static u32 pad_read(volatile u8* pads)
 
 static Step last;
 static u32 used;
-static void record(State* s)
+static void record(State* s, u32 rng)
 {
   u32 queued = MEM(0x80408e80);
   u32 busy = queued != 0;
@@ -207,7 +207,7 @@ static void record(State* s)
     b->reserved[0] = b->reserved[1] = 0;
     b->busy = busy;
     b->music = music;
-    b->rng = MEM(0x80407b40);
+    b->rng = rng;
     b->random = MEM(0x80407b48);
     b->seed = MEM(0x80409134);
     b->cost = s->cost;
@@ -234,8 +234,13 @@ static void record(State* s)
   // streamed character, and only then reports the job done.
   int streaming = MEM(0x8040907c);
   u32 published = 0;
-  if (streaming >= 0 && streaming < 256)
-    published = (*(volatile int16_t* volatile*)(MEM(0x80408df0) + 28))[streaming] != -1;
+  u32 models = MEM(0x80408df0);
+  if ((u32)streaming < 256 && models >= 0x80003100 && models <= 0x817fffe0 && !(models & 3))
+  {
+    u32 table = MEM(models + 28);
+    if (table >= 0x80003100 && table <= 0x817ffe00 && !(table & 1))
+      published = ((volatile int16_t*)table)[streaming] != -1;
+  }
   u32 animations = MEM(0x80407bf4) >> 4;
   f->animations[0] = animations >> 8;
   f->animations[1] = animations;
@@ -307,6 +312,8 @@ static void record(State* s)
 
 __attribute__((section(".text.start"))) void hook(void)
 {
+  // Showing the frame can draw a random number, and playback looks before that.
+  u32 rng = MEM(0x80407b40);
   ((void (*)(void))0x800340e0)();
 #ifdef CONTROL_RUN
   // Same scripted pad and reset. Only log loader edges, without the journal or
@@ -319,10 +326,11 @@ __attribute__((section(".text.start"))) void hook(void)
     STATE->held = busy;
   }
   ++STATE->frame;
+  (void)rng;
   return;
 #endif
   u32 start = ticks();
-  record(STATE);
+  record(STATE, rng);
   u32 elapsed = ticks() - start;
   if (elapsed > STATE->cost)
     STATE->cost = elapsed;

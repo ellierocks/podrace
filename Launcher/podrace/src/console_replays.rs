@@ -135,7 +135,11 @@ fn scan(path: &Path, mut visit: impl FnMut(&Block) -> io::Result<()>) -> io::Res
     let mut reader = BufReader::new(File::open(path)?);
     let mut b = [0; SECTOR];
     reader.read_exact(&mut b)?;
-    if &b[..4] != b"PRG1" || word(&b, 12) != LIMIT || word(&b, 4) == 0 {
+    if &b[..4] != b"PRG1"
+        || word(&b, 12) != LIMIT
+        || word(&b, 4) == 0
+        || &b[32..40] != b"GL5E4F\0\0"
+    {
         return Err(io::Error::other("Unknown console replay header"));
     }
     let mut hash = Sha256::new();
@@ -157,6 +161,7 @@ fn scan(path: &Path, mut visit: impl FnMut(&Block) -> io::Result<()>) -> io::Res
             err => err?,
         }
         if &b[..4] != b"PAD1"
+            || !matches!(b[47], 2 | 3)
             || word(&b, 4) != run.number
             || word(&b, 8) != seq
             || word(&b, 12) != run.frames
@@ -350,6 +355,7 @@ mod tests {
     fn fixture(path: &Path) {
         let mut h = [0; 512];
         h[..4].copy_from_slice(b"PRG1");
+        h[32..38].copy_from_slice(b"GL5E4F");
         h[4..8].copy_from_slice(&3u32.to_be_bytes());
         h[12..16].copy_from_slice(&LIMIT.to_be_bytes());
         let mut file = File::create(path).unwrap();
@@ -371,7 +377,7 @@ mod tests {
                 b[offset..offset + 4].copy_from_slice(&value.to_be_bytes());
             }
             b[44] = 2;
-            b[47] = i as u8;
+            b[47] = 2 | i as u8;
             b[57] = 123;
             b[61] = 1;
             let crc = crc32fast::hash(&b[..508]);
@@ -423,6 +429,16 @@ mod tests {
                 .resets,
             1
         );
+        let mut bad = original.clone();
+        bad[35] = b'P';
+        fs::write(&path, bad).unwrap();
+        assert!(read(&path).is_err());
+        let mut bad = original.clone();
+        bad[512 + 47] = 0;
+        let crc = crc32fast::hash(&bad[512..1020]);
+        bad[1020..1024].copy_from_slice(&crc.to_be_bytes());
+        fs::write(&path, bad).unwrap();
+        assert!(read(&path).is_err());
         let mut bad = original;
         bad[1100] ^= 1;
         fs::write(&path, bad).unwrap();

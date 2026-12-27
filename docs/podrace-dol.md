@@ -1,77 +1,98 @@
-# Podrace on a Wii in GameCube mode
+# Recording a USA disc on Wii
 
-## What a console replay needs
+This is an experimental GameCube executable for Swiss on a disc-compatible Wii.
+The supported starting point for testing is an original GL5E4F revision 0 disc
+and a blank, formatted 59-block GameCube memory card in A. Podrace starts
+playback with a fresh card. It does not copy an existing save, other games'
+data or the console's settings. Keep your normal card somewhere safe.
 
-**Confirmed from the GL5E4F profile and LSW1.md.** Start a monotonic run index at zero at
-0x80025C0C. Capture the result of the existing call to 0x800340E0 (PADRead buffer
-0x802292C0), including connection/errors, both sticks, analog triggers and buttons per port.
-Never poll again. Check the raw signed, calibrated SDK values against Podrace's SI encoding
-before converting. The counter at 0x80407D70 can restart. It cannot identify a frame across boots.
+## First hardware test
 
-Loader-only flips bypass the call. They add elapsed time and zero inputs. The opening crawl can
-keep swapping while the loader works (0x80408E80). Keep every such input. Record time-base
-deltas, retrace counts, load identifiers and first ready/Start-accepted boundaries separately.
-**Unproven** whether aligning readiness suffices. A faster emulator might accept Start early,
-a slower one might miss it. Compare async completion order and game state at each transition.
-Playback may need to reproduce completion events at recorded ticks. Padding or dropping inputs
-can change simulation, and elapsed race time cannot be inferred from the input count.
+1. Back up a spare FAT32 SDHC card. Leave at least 17 MiB free and put
+   `podrace.dol` on it. Use an SD adapter in slot B. Keep it there until power off.
+2. Launch the DOL from Swiss in GameCube mode with the disc inserted. Use
+   standard video and disc settings. Press A to allocate the recording.
+   The program checks contiguous space and reads the reserved sectors back
+   before handing off to the disc. If setup fails, power off and retry with
+   another card. A failed allocation may leave a reservation on the card.
+3. Start a new game. Save in the Diner, use the console's reset button,
+   then load the save. The recorder follows the game's soft reboot. Power
+   cycling, returning to Swiss or a hard reset ends the session.
+4. In a quiet area, hold **L + R + Z + Down** on controller 1 for at least
+   90 game steps (hold for several seconds). Release and let the game run
+   for another ten seconds before powering off. These inputs reach the game.
+   There is no on-screen recording indicator or write confirmation.
+5. Mount the SD on the computer and open **GameCube → Replays → Refresh**.
+   Under **Console Replays**, Play uses a temporary conversion and Copy
+   adds a local version. Neither writes to the SD. If the card isn't listed,
+   use Import on the file under `/podrace/replays/YYYY-MM/`.
+   Keep the original. Partial means the last intact block has no finish flag.
 
-**Partial evidence** from gc-functions.tsv and lsw1-decomp's numath/nurand.c and levels_2.c.
-NuRandInt and NuRand(NULL) have separate state (0x80407B40 and 0x80407B48, initially 0 and 1).
-One path resets both and libc srand to zero. This does not rule out other seeds, per-object generators or
-clock reads. Capture initial states at each boot, RTC, time base and timing of reseeds. Trace
-OSGetTime and direct time-base reads before assuming Podrace's pinned clock works.
+**Do not use for leaderboard runs yet.** The test device emulates SD traffic
+in shared memory. It cannot establish adapter compatibility, physical card
+latency, uninterrupted writes across a real reset or unchanged disc loads.
+Film a stock disc run and the same route with the DOL, including entry and
+exit of loads, save, reset and reload. Compare video frames and retain the
+SD file for playback. A matching replay alone cannot establish load parity.
 
-**Confirmed differences** (LSW1.md, Synced reset and Memory card). Podrace starts with a blank
-59-block A card. Existing saves, options including music, free space, slot presence and card
-latency can all matter. First validate with a dedicated blank A card and SD in B. Supporting
-other starts needs the relevant initial save/options and geometry plus replay-local writes across
-resets. Never export unrelated saves. The alarm at 0x800385D4 samples reset even between swaps.
-Record press/release ticks, observed reset and reboot index relative to the preceding boundary,
-including during loads. PAD_SYNCED_RESET (0x4000) only models boundary-held presses. Verify
-whether subframe injection is needed. A hot reset can discard the hook and pending buffer.
-Reinstallation and continuing the same run ID have to work without another manual Swiss launch.
+## What runs during play
 
-## Proposed storage and verification (unimplemented)
+The apploader boots the disc. A resident hook in low memory (0x80001820
+through 0x80002fff including buffers) wraps the existing frame call and
+copies the game's PADRead results for ports 1 and 2. It never polls for extra
+inputs or reads the disc during play. A monotonic step index survives the
+SDK's soft reboot. The apploader close wrapper reinstalls the hooks. Loader
+flips outside that call do not advance the index. The UI duration is a step
+estimate, not a race timer.
 
-Keep PODR v2 META and little-endian FRAMES with zstd pad blocks. Add versioned optional chunks
-for console identity/revision, initial conditions above, timed events keyed by run frame and boot,
-and checks of stable gameplay fields (RNG, level, player state and progress) before applying input.
-Reserve tags with the launcher before writing files. Require a capable player when events affect
-simulation. LinkReplay.cpp skips zero checksums and frame zero, otherwise compares RamChecksum
-over emulator memory. Console OS, timer and loader bytes differ. Skipping checks proves nothing.
-Validate field coverage against deliberate input changes before treating a match as evidence.
+Each run reserves 16 MiB. After unmount, a four-sector queue feeds the
+game's slot B EXI channel one transaction phase per step. The recorder
+doesn't wait for completion in a loop. It stops recording on an error,
+queue exhaustion or file capacity. The game carries on. Never exchange
+cards during play. On the next launch the DOL can trim the previous file's
+untouched trailing reservation. A power loss can lose the pending queue
+and current block. There is no guaranteed time bound during a stalled load.
 
-Preallocate one file before boot. Use sequenced, independently CRC-checked blocks and recover
-the contiguous committed prefix after a torn write. Test card stalls, removal and power loss.
-libfat and the timer's synchronous readback are unsuitable during play. No safe resident memory,
-reset survivor or bounded EXI scheduling window has been established. Launcher/gc's extra MiB
-exists only in Podrace. Until those issues are solved, keep the console path boot-only. Do not
-claim a seconds-only loss bound or show these runs as playable.
+The big-endian PRG1 header identifies the run and disc. Each PAD1 sector has
+a sequence number, starting step, boot count, samples, delta events and CRC32.
+The launcher stops at the first gap, torn sector or invalid event. It converts
+the intact prefix to PODR v2 frames and preserves each sector in chunk 0x43.
+See [journal.h](../Tools/podrace/dol/journal.h) for the layout.
 
-## Boot test
+During console playback only, the emulator reads ahead and holds loader jobs,
+model publication, animations, cutscenes and resets to recorded steps. It
+uses recorded retrace counts and character push flags. It compares level,
+RNG, player positions and hearts at block boundaries. A difference is
+marked, and playback can continue. Even matching samples leave the run
+unverified. They do not cover every frame, memory card operation or clock.
 
-Run `Tools/podrace/dol/build.sh` with Podman. It uses the disc timer's pinned devkitPPC
-image and produces `Tools/podrace/dol/podrace.dol`. Only the bootstrap is included.
-After drive setup and libogc shutdown it runs from 0x81000000 with a temporary stack
-below 0x81200000. The disc's own apploader loads the game. The bootstrap checks the
-frame hook instruction and transfers control without installing a hook or shrinking the arena.
-Boot reads and drive reset can affect startup timing. After shutdown a read or validation
-failure leaves a black screen. Power off if it stays black for a minute.
+## Reproduce on Linux
 
-1. Leave A empty. Put the DOL on the root of the Swiss SD card in slot B.
-2. Insert the USA disc, start Swiss in GameCube mode and press A on the DOL.
-3. Film through the slot A prompt. Choose Continue without Saving with the stick and A.
-   At the title press the Wii reset button once. Send the video and Swiss version, including
-   where reset lands. No file is written. Do not use this build for leaderboard runs.
+Build with Podman and the pinned devkitPPC image. The normal build has
+neither scripted inputs nor a simulated SD device.
 
-### Emulator evidence
+```sh
+out=$(mktemp -d)
+Tools/podrace/dol/build.sh "$out"
+Tools/podrace/dol/build.sh "$out" --test-image
+Tools/podrace/dol/build.sh "$out" --control
+export EMU="$PWD/build/Binaries/dolphin-emu-nogui"
+python3 Tools/podrace/dol/test-image.py "$ISO" "$out/podrace-test.dol"
+python3 Tools/podrace/dol/test-image.py "$ISO" "$out/podrace-control.dol"
+```
 
-Dolphin 2609, JIT64 single core, OpenGL, silent, separate private user directories,
-both EXI slots empty. Booted the USA RVZ directly and as Dolphin.Core.DefaultISO with
-the DOL as executable. Both reached the game's missing-card prompt. Read-only host
-samples of 0x80025C0C showed 0x4800E4D5 in both. During the licensing screen the swap
-counter at 0x80407D70 went from 33 to 153 over four wall seconds through the DOL
-and from 30 to 150 over four seconds directly. This checks that the game advances.
-It cannot establish equal load times. No recorder, SD recovery, reset continuity,
-playback checksum comparison, launcher import or real Wii test yet.
+Set ISO to the USA disc image path. The test needs mkfs.fat, a headless
+Podrace build and access to its child process's shared memory. Each invocation
+prints a private directory containing fat.img and a Dolphin user folder.
+Extract the recording with mcopy, then import it through the launcher.
+The control logs loader edges for the first 3,800 steps with the scripted
+input hook but without journal writes. It is not an untouched disc baseline.
+
+### Emulator results
+
+The USA disc test made a FILE_V6 save on the private card, soft-reset once,
+loaded the save and closed a single 11,390-step file. The launcher converted
+it and headless playback matched all 111 samples through step 11,389.
+Changing one RNG sample and recalculating the sector CRC produced a reported
+difference at step 435. Of the first 26 loader edges, all matched one control
+run. Another control ended one load at step 2,772 instead of 2,771.

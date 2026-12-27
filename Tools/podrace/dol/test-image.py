@@ -19,10 +19,11 @@ with (d / "fat.img").open("xb") as fat:
     fat.truncate(64 * 1024 * 1024)
 subprocess.run(["mkfs.fat", "-F32", d / "fat.img"], check=True)
 cmd = [
-    "dolphin-emu",
-    "-b",
+    os.environ.get("EMU", "dolphin-emu-nogui"),
+    "-p",
+    "headless",
     "-v",
-    "Vulkan",
+    "Null",
     "-u",
     str(d / "user"),
     "-C",
@@ -37,6 +38,12 @@ cmd = [
     "Dolphin.Core.SyncOnSkipIdle=False",
     "-C",
     "Dolphin.Core.CPUThread=False",
+    "-C",
+    "Dolphin.Core.FallbackRegion=1",
+    "-C",
+    "Dolphin.Core.SIDevice0=6",
+    "-C",
+    "Dolphin.Core.MemoryCardSize=0",
     "-C",
     "Dolphin.Core.SlotA=1",
     "-C",
@@ -76,7 +83,7 @@ try:
     last = 0
     disk = open(d / "fat.img", "r+b", buffering=0)
     data = None
-    while time.time() - start < 52:
+    while time.time() - start < 130:
         if control and word(0x27E0) == 4096 and word(0x2798) >= 3800:
             print(
                 "control",
@@ -150,6 +157,7 @@ try:
                 raise ValueError(r)
             write(0x27EC, bytes(4))
         elif op == 4096 and word(0x27B0) == 1 and word(0x2790) == word(0x2794):
+            assert word(0x2798) == 11390 and word(0x279C) == 1
             print("finished", word(0x2794), word(0x2798), word(0x279C))
             break
         else:
