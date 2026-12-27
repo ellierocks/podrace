@@ -41,6 +41,8 @@ static BOOL refuse(const char *format, ...) {
     fprintf(stderr, "Podrace PC: %s\n", why);
     fflush(stderr);
     tell_launcher("ended", "%s", why);
+    // Returning would only fail LoadLibrary, which looks like security software blocking the DLL.
+    TerminateProcess(GetCurrentProcess(), MODS_REFUSED);
     return FALSE;
 }
 

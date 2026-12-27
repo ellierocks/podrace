@@ -63,7 +63,7 @@ pub fn log_files(data: &Path) -> Vec<PathBuf> {
 
 /// Moves the last run's log and minidump aside as `pc-game.N.log`, with N going up, and deletes the
 /// oldest. Returns where this run logs: `log`, or a numbered file if something holds `log` open.
-fn rotate_log(log: &Path) -> PathBuf {
+pub fn rotate_log(log: &Path) -> PathBuf {
     let (Some(data), Some(stem)) = (log.parent(), log.file_stem().and_then(|s| s.to_str())) else {
         return log.to_path_buf();
     };
@@ -144,7 +144,7 @@ pub const JP_SHA256: &str = "e224197c7ca58891d8bc0f3da6a3d29ed9ff213f9b8ef52e370
 /// The exit code of the game's fast reset (Ctrl+Shift+R in hooks.c) when solo.
 pub const RESET_CODE: i32 = 4;
 
-/// Wine's runner maps Windows exceptions to this code (see runner.c).
+/// The runner's codes for a game that crashed and one that couldn't start (see runner.c).
 pub const CRASH_CODE: i32 = 125;
 pub const START_FAILED: i32 = 126;
 
