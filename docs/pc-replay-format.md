@@ -318,9 +318,17 @@ The result also says when the recording stopped early, is damaged, or had a desy
 
 ## Seeking and continuing a run
 
-Interactive seeks use snapshots made during this playback in the current room. Crossing a
-load backwards starts the game again from recorded inputs. A seek makes that viewing
-ineligible for verification. Play from the beginning without seeking to check the recording.
+Interactive playback keeps checkpoints in memory at safe room starts and every 120 frames
+where possible. Each one precedes its numbered input. A jump in either direction can load one
+from another room, then run the remaining inputs unseen through the requested frame. A short
+forward jump continues from the current picture. If the game cannot restore an earlier point
+it starts again from the recorded inputs, keeping the requested speed and pause setting.
+
+These checkpoints include live Direct3D resources owned by this process. They never leave it,
+and they work with untrusted recordings. File states keep their existing trust checks for
+corrections during uninterrupted playback. Seeking does not apply a file state. A jump, even
+to the first frame of another part of a combined run, makes that viewing ineligible for
+verification. Play from the beginning without seeking to check the recording.
 
 Menus, pauses and soft resets stay in the input stream. When a later recording continues a
 changed story save, Podrace can bundle consecutive local recordings in a separate

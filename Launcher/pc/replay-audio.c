@@ -20,7 +20,7 @@ static void start(ReplayStream s) {
 }
 
 // All three callers pass (2, slot, 3, track, 6, volume, ...). Two specify
-// a start time as well. Copy only arguments the caller actually passed.
+// an additional double as well. Copy only arguments the caller actually passed.
 static void open_long(DWORD a, DWORD b, DWORD c, DWORD d, DWORD e, DWORD f, DWORD g, DWORD h,
                       DWORD i, DWORD j, DWORD k) {
     start((ReplayStream){.args = {a, b, c, d, e, f, g, h, i, j, k}});

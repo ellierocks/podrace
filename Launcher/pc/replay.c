@@ -858,7 +858,9 @@ void replay_play_frame(PadWord out[2]) {
     if (seek_target && !is_seeking) {
         say("replay reached frame %u in %.1f ms", frame, pacing_now_ms() - seek_started);
         seek_target = 0;
-        replay_audio_resume();
+        // A drag can land many times. Leave audio quiet until release.
+        if (!replay_ui_dragging())
+            replay_audio_resume();
         pacing_reanchor();
         tell_launcher("playing", "%u/%u", run_offset + frame, run_total);
     }
@@ -948,10 +950,15 @@ void replay_pause_loop(void) {
         return;
     // pair.py drives the same controls a viewer uses, after each landing.
     if (test_next && *test_next && !seek_target && !req_seek) {
-        unsigned target = strtoul(test_next, &test_next, 10);
-        if (*test_next == ',')
-            ++test_next;
-        replay_request_seek(target);
+        char *start = test_next;
+        unsigned target = strtoul(start, &test_next, 10);
+        if (start == test_next)
+            test_next = NULL;
+        else {
+            if (*test_next == ',')
+                ++test_next;
+            replay_request_seek(target);
+        }
     }
     // Give the last picture time to register before returning the result to the launcher.
     if (!fast && frame + run_offset == run_total && !paused_flag && !req_seek) {
@@ -1002,6 +1009,8 @@ void replay_pause_loop(void) {
         MsgWaitForMultipleObjects(0, NULL, FALSE, 4, QS_ALLINPUT);
     }
     pacing_reanchor();
+    if (!req_seek)
+        replay_audio_resume();
     if (!req_seek && !paused_flag)
         tell_launcher("playing", "%u/%u", run_offset + frame, run_total);
     if (InterlockedCompareExchange(&req_step_fwd, 0, 0) > 0)
