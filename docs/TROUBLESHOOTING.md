@@ -27,7 +27,7 @@ The zip contains:
 | `about.txt` | The Podrace version, your OS, the emulator's path and the emulator's data folder. |
 | `settings.json` | Your launcher settings. A TURN user and password are replaced by `(set, not exported)`. |
 | `launcher.txt` | The launcher's own messages from this session, as shown under the lobby. |
-| `Logs/` | The emulator's logs (`podrace-run.log`, `podrace-solo.log`, `podrace-replay.log`) and, if present, the PC game's logs (`pc-game.log`, `pc-run.log`, `pc-replay.log`), those of up to ten earlier runs of each (`pc-game.N.log`) and any small minidumps from a crash or freeze (`.dmp`). A log over 8 MB keeps its last 8 MB, since the end of a run explains how it ended. |
+| `Logs/` | The emulator's logs (`podrace-run.log`, `podrace-solo.log`, `podrace-replay.log`) and, if present, the PC game's logs (`pc-game.log`, `pc-run.log`, `pc-replay.log`), up to ten earlier runs of each (`podrace-run.N.log`, `pc-game.N.log`, and so on) and any small minidumps from a PC crash or freeze (`.dmp`). A log over 8 MB keeps its last 8 MB, since the end of a run explains how it ended. |
 | `Config/Dolphin.ini`, `Config/GFX.ini` | The emulator options the run used. No other config files are included, because some hold logins. |
 
 The zip does not include your disc image, your replays, your Gecko codes, the files of mods you added or your memory cards.
@@ -195,6 +195,12 @@ and please report it. `DESYNC` means they no longer match, so stop and start the
 Open the log it names. If it says `LegoStarwars.exe is set to run as administrator`, turn that off in
 the file's *Properties → Compatibility*.
 
+**A PC mod stopped the game from starting**
+
+The launcher names the mod and what went wrong (a missing file, a mod that doesn't fit this build, or two
+mods that change the same place). Turn that mod off on **Mods**, or get an updated file. For a mod that
+comes with Podrace, update or reinstall Podrace.
+
 ### Solo runs and replays
 
 **The emulator isn't beside Podrace.**
@@ -205,18 +211,26 @@ If you keep the emulator elsewhere, set it under *Settings → Advanced*.
 **The replay stopped: it no longer matches the run (Desync at frame …)**
 
 If it stops about a second in, it was recorded with an older Podrace. GameCube replays from 0.7.0 only
-play in 0.7.0, because the game's data changed since. The files aren't damaged:
-[that version](https://github.com/ellierocks767/podrace/releases/tag/podrace-v0.7.0) still plays them.
-Take its zip, not the installer, and extract it into its own folder. It updates itself when you close
-it, so keep the zip and extract it again next time.
+play in 0.7.0, because the game's data changed since (0.8.0 and 0.8.1 replays still play). The files
+aren't damaged: [that version](https://github.com/ellierocks767/podrace/releases/tag/podrace-v0.7.0)
+still plays them. Take its zip, not the installer, and extract it into its own folder. It updates itself
+when you close it, so keep the zip and extract it again next time.
 
-Otherwise it was recorded with a different disc revision or with codes that rewrite the game. Use the
-same disc image as the recording.
+Otherwise it was recorded with a different disc revision, or with mods or codes that rewrite the game.
+Use the same disc image as the recording. While the replay window is still open, you can jump back and
+watch everything before the frame that stopped matching.
+
+**Not verified** or **Played (seeked, not verified)** after watching a replay
+
+**Verified** strictly means watching from start to end without jumping. Dragging the timeline, jumping, or
+using **Start from…** skips full verification. On GameCube, a mid-session split that starts from a saved
+state or an older recording with no checksums also can't be verified. Watch from the start without jumping
+to check the whole run.
 
 **Failed** after watching someone else's PC replay, or one Podrace has no record of making
 
 **Watch** doesn't use the game states in a file Podrace doesn't know is yours, so it can't put a
-difference right. That includes your own runs from an older beta, and ones you finished after closing
+difference right. That includes your own runs from an older beta, and solo runs you finished after closing
 Podrace.
 **Watch with corrections…** does. Only use it if you trust whoever made the file, because a file made to
 do harm could take over your PC that way.
