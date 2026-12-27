@@ -1,0 +1,34 @@
+#!/usr/bin/env bash
+set -euo pipefail
+here=$(cd "$(dirname "$0")" && pwd)
+out=$(realpath "${1:-$here}")
+image=docker.io/devkitpro/devkitppc@sha256:04bab308c032848c1ca5a09c02b4aaa4d505efd7996aab05b9a4eb15231b2868
+work=$(mktemp -d)
+trap 'rm -r "$work"' EXIT
+cp "$here/main.c" "$here/stage.c" "$here/../disc-timer/console.h" "$here"/{script.h,card.c,test-device.h,resident.c,resident.ld,journal.h} "$work"
+case "${2:-}" in
+  "") flags=; name=podrace ;;
+  --test-image) flags="-DMAILBOX -DSCRIPT"; name=podrace-test ;;
+  --control) flags="-DMAILBOX -DSCRIPT -DCONTROL_RUN"; name=podrace-control ;;
+  *) echo "Unknown build variant" >&2; exit 1 ;;
+esac
+podman run --rm --network none -e flags="$flags" -v "$work:/work:Z" -w /work "$image" bash -euc '
+  ogc=$DEVKITPRO/libogc
+
+  machine="-DGEKKO -DHW_DOL -mcpu=750 -meabi -mhard-float"
+  $DEVKITPPC/bin/powerpc-eabi-gcc $machine -Os -Wall -Wextra -Werror -nostdlib -ffreestanding \
+    -msdata=none $flags -Wl,-T,resident.ld resident.c -lgcc -o resident.elf
+  $DEVKITPPC/bin/powerpc-eabi-objcopy -O binary resident.elf resident.bin
+  setup=$($DEVKITPPC/bin/powerpc-eabi-nm resident.elf | grep " T setup" | cut -d" " -f1)
+  $DEVKITPPC/bin/powerpc-eabi-nm resident.elf | grep -q "^80001820 T hook$"
+  echo ".section .rodata; .global resident,resident_end; resident: .incbin \"resident.bin\"; resident_end:" > resident.s
+  $DEVKITPPC/bin/powerpc-eabi-gcc $machine -mogc -Os -DSETUP=0x$setup -Wall -Wextra -Werror -nostdlib -ffreestanding \
+    -msdata=none -Wl,-Ttext=0x81000000,-e,start stage.c -o stage.elf
+  $DEVKITPPC/bin/powerpc-eabi-nm stage.elf | grep -q "^81000000 T start$"
+  $DEVKITPPC/bin/powerpc-eabi-objcopy -O binary stage.elf stage.bin
+  echo ".section .rodata; .global stage,stage_end; stage: .incbin \"stage.bin\"; stage_end:" > stage.s
+  $DEVKITPPC/bin/powerpc-eabi-gcc $machine -mogc -O2 -std=gnu11 -Wall -Wextra -Werror \
+    -I$ogc/include $flags card.c main.c stage.s resident.s -L$ogc/lib/cube -lfat -logc -lm -o tool.elf
+  $DEVKITPRO/tools/bin/elf2dol tool.elf tool.dol'
+cp "$work/tool.dol" "$out/$name.dol"
+echo "$out/$name.dol"

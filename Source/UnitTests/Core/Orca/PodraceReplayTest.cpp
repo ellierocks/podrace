@@ -14,6 +14,8 @@
 
 #include "Common/CommonPaths.h"
 #include "Common/FileUtil.h"
+#include "Common/Hash.h"
+#include "Common/Swap.h"
 #include "Common/IOFile.h"
 #include "Common/ScopeGuard.h"
 #include "Core/Rollback/DiscRefs.h"
@@ -1058,6 +1060,47 @@ TEST(PodraceReplayTest, ReplayStatesInMemoryKeepToTheirBudget)
   cache.Distrust();
   EXPECT_EQ(cache.Count(), 1u);
   EXPECT_EQ(cache.Nearest(9000), std::optional<int>(0));
+}
+
+TEST(PodraceReplayTest, ConsoleTimingRequiresContiguousIntactSamples)
+{
+  Rollback::ConsoleReplay console;
+  std::array<u8, 512> sector{};
+  const auto put = [&](size_t at, u32 value) { Common::WriteSwap32(sector.data() + at, value); };
+  const auto seal = [&] { put(508, Common::ComputeCRC32(sector.data(), 508)); };
+  put(0, 0x50414431);
+  put(4, 1);
+  put(496, 90);
+  sector[44] = 2;
+  sector[47] = 2;
+  put(48, 0x00ffffff);  // step 0: everything, with the time
+  put(52, 0xff000000);
+  put(88, 0x04000000);  // step 4: one pad byte
+  put(92, 0x10000000);
+  seal();
+  EXPECT_FALSE(console.Append(sector, 89));
+  sector[60] ^= 1;
+  EXPECT_FALSE(console.Append(sector, 90));
+  seal();
+  ASSERT_TRUE(console.Append(sector, 90));
+  EXPECT_FALSE(console.Append(sector, 180));
+  put(8, 1);
+  put(12, 90);
+  for (const u32 bad : {0x5a000000u, 0x00000000u})  // past the block, and not after the event before
+  {
+    put(88, bad);
+    seal();
+    EXPECT_FALSE(console.Append(sector, 180));
+  }
+  put(88, 0x59000000);
+  sector[44] = 250;  // more events than fit
+  seal();
+  EXPECT_FALSE(console.Append(sector, 180));
+  sector[44] = 2;
+  seal();
+  EXPECT_TRUE(console.Append(sector, 180));
+  EXPECT_EQ(console.Length(), 180u);
+  EXPECT_FALSE(console.Differs());
 }
 
 TEST(PodraceReplayTest, RepairedBoundaryIsMarkedEvenWithMatchingChecksums)

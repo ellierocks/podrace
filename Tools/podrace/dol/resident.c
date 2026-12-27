@@ -1,0 +1,408 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+#include "journal.h"
+typedef uint32_t u32;
+typedef uint8_t u8;
+#define MEM(a) (*(volatile u32*)(a))
+
+static inline u32 ticks(void)
+{
+  u32 t;
+  asm volatile("mftb %0" : "=r"(t));
+  return t;
+}
+
+// One EXI operation per step. Keep the game's EXI driver aware of ownership.
+// Slot A and the disc have independent channels. Reject removal or a timed-out
+// transaction.
+#ifdef MAILBOX
+static volatile u32* const exi = (volatile u32*)0x800027e0;
+#else
+static volatile u32* const exi = (volatile u32*)0xcc006814;
+#endif
+static void send(u32 value, u32 n)
+{
+  exi[4] = value;
+  exi[3] = 5 | ((n - 1) << 4);
+}
+
+// SPI uses CRC7 on the five command bytes and CRC16-CCITT on the data.
+static u32 command_crc(u32 sector)
+{
+  u8 crc = 0;
+  for (int i = 4; i >= 0; i--)
+  {
+    u8 x = i == 4 ? 0x58 : sector >> (i * 8);
+    for (int bit = 0; bit < 8; bit++)
+    {
+      crc <<= 1;
+      if ((x ^ crc) & 0x80)
+        crc ^= 9;
+      x <<= 1;
+    }
+  }
+  return ((crc << 1) | 1) & 255;
+}
+
+static u32 data_crc(const Block* b)
+{
+  uint16_t crc = 0;
+  for (int i = 0; i < 512; i++)
+  {
+    u8 x = (crc >> 8) ^ ((const u8*)b)[i];
+    x ^= x >> 4;
+    crc = (crc << 8) ^ (x << 12) ^ (x << 5) ^ x;
+  }
+  return crc;
+}
+
+static void poll_card(State* s)
+{
+  if (s->saved == s->produced || (s->error && !s->phase))
+    return;
+  Block* block = RING + s->saved % BLOCKS;
+  if (s->limit != SECTORS - 1 || s->saved >= s->limit || s->guard != ~s->sector || !s->sector ||
+      s->sector > 0xffffffffu - SECTORS || (exi[0] & 0x1800) != 0x1000)
+  {
+    s->error = 1;
+    if (s->phase)
+      goto release;
+    return;
+  }
+  if (exi[3] & 1)
+  {
+    if (s->phase && ++s->timeout >= 60)
+      goto fail;
+    return;
+  }
+  u32 r = exi[4] >> 24;
+  u32 sector = s->sector + s->saved;
+  switch (s->phase)
+  {
+  case 0:
+#ifndef MAILBOX
+    if (!((int (*)(int, int, void*))0x80164da0)(1, 0, 0))
+      return;
+    if (!((int (*)(int, int, int))0x801645e0)(1, 0, 4))
+    {
+      ((int (*)(int))0x80164e94)(1);
+      return;
+    }
+#endif
+    s->timeout = 0;
+    send(0x58000000 | (sector >> 8), 4);  // SDHC CMD24
+    break;
+  case 1:
+    send((sector << 24) | (command_crc(sector) << 16), 2);
+    break;
+  case 2:
+    exi[3] = 1;
+    break;
+  case 3:
+    if (r == 0xff && ++s->timeout < 10)
+    {
+      exi[3] = 1;
+      return;
+    }
+    if (r)
+      goto fail;
+    send(0xfffe0000, 2);
+    break;
+  case 4:
+    for (int i = 0; i < 512; i += 32)
+      asm volatile("dcbst 0,%0" : : "r"((u32)block + i) : "memory");
+    asm volatile("sync" ::: "memory");
+    exi[1] = (u32)block & 0x1ffffff;
+    exi[2] = 512;
+    exi[3] = 7;
+    break;
+  case 5:
+    send(data_crc(block) << 16, 2);
+    break;
+  case 6:
+    exi[3] = 1;
+    break;
+  case 7:
+    if ((r & 31) != 5)
+      goto fail;
+    exi[3] = 1;
+    break;
+  case 8:
+    if (!r && ++s->timeout < 40)
+    {
+      exi[3] = 1;
+      return;
+    }
+    if (r != 255)
+      goto fail;
+    s->saved++;
+    goto release;
+  }
+  ++s->phase;
+  return;
+fail:
+  s->error = s->phase;
+release:
+#ifndef MAILBOX
+  ((int (*)(int))0x8016470c)(1);
+  ((int (*)(int))0x80164e94)(1);
+#endif
+  s->phase = 0;
+}
+
+static void commit(State* s, Block* b)
+{
+  b->length = s->frame - b->first;
+  b->crc = block_crc(b);
+  asm volatile("sync" ::: "memory");
+  ++s->produced;
+}
+
+static u8 (*const raw)[12] = (void*)0x800027c0;
+static u32 pad_read(volatile u8* pads)
+{
+  u32 result = ((u32 (*)(volatile u8*))0x8016ee88)(pads);
+#ifdef SCRIPT
+  u32 f = STATE->frame;
+#include "script.h"
+#endif
+  for (int i = 0; i < 24; i++)
+    ((u8*)raw)[i] = pads[i];
+  return result;
+}
+
+static Step last;
+static u32 used;
+static void record(State* s, u32 rng)
+{
+  u32 queued = MEM(0x80408e80);
+  u32 busy = queued != 0;
+  u32 job = (MEM(0x80408e7c) - queued) & 15;
+  u32 retraces = MEM(0x8040a3f0);
+  u32 lag = MEM(0x80408fb0);
+  u32 load = busy | ((MEM(0x804093e4) != 0) << 1) | (job << 2) | ((lag > 2 ? 2 : lag) << 6);
+  // Leave the loader the whole CPU while there is room to wait.
+  if (!busy || s->phase || s->stopped || s->produced - s->saved >= BLOCKS / 2)
+    poll_card(s);
+  if (s->error || s->stopped)
+    return;
+  if (s->produced - s->saved >= BLOCKS || s->produced >= s->limit)
+  {
+    s->error = 10;
+    return;
+  }
+  Block* b = RING + s->produced % BLOCKS;
+  u32 level = MEM(0x804093ac), target = MEM(0x804093b0);
+  u8 music = *(volatile u8*)0x803e02a1;
+  if (b->seq != s->produced || b->magic != DATA)
+  {
+    b->magic = DATA;
+    b->seq = s->produced;
+    b->run = s->run;
+    b->first = s->frame;
+    b->count = 0;
+    used = 0;
+    b->flags = 2;
+    b->boot = s->boot;
+    b->level = level;
+    b->reserved[0] = b->reserved[1] = 0;
+    b->busy = busy;
+    b->music = music;
+    b->rng = rng;
+    b->random = MEM(0x80407b48);
+    b->seed = MEM(0x80409134);
+    b->cost = s->cost;
+    for (int i = 0; i < 2; i++)
+    {
+      u32 obj = MEM(0x801d5338 + 4 * i);
+      b->positions[i] = 0;
+      b->hearts[i] = 255;
+      if (obj >= 0x80003100 && obj <= 0x817ff000 && !(obj & 3))
+      {
+        b->positions[i] = MEM(obj + 0x6c) ^ MEM(obj + 0x70) ^ MEM(obj + 0x74);
+        u32 owner = MEM(obj + 0xeec);
+        if (owner >= 0x80003100 && owner <= 0x817ff800 && !(owner & 3))
+          b->hearts[i] = *(volatile u8*)(owner + 0x7d7);
+      }
+    }
+  }
+  Step next;
+  Step* f = &next;
+  f->level = level;
+  f->target = target;
+  f->load = load;
+  // While the game goes on, the loader adds a model's texture animations, then the model of a
+  // streamed character, and only then reports the job done.
+  int streaming = MEM(0x8040907c);
+  u32 published = 0;
+  u32 models = MEM(0x80408df0);
+  if ((u32)streaming < 256 && models >= 0x80003100 && models <= 0x817fffe0 && !(models & 3))
+  {
+    u32 table = MEM(models + 28);
+    if (table >= 0x80003100 && table <= 0x817ffe00 && !(table & 1))
+      published = ((volatile int16_t*)table)[streaming] != -1;
+  }
+  u32 animations = MEM(0x80407bf4) >> 4;
+  f->animations[0] = animations >> 8;
+  f->animations[1] = animations;
+  f->card = MEM(0x8040a434);
+  for (int i = 0; i < 8; i++)
+    f->pushes[i] = ((volatile u8*)PUSHES)[i];
+  // Two threads show loading screens, so the count jumps about there and means nothing.
+  if (busy || retraces > 3)
+    retraces = busy ? 1 : 3;
+  f->music = (music != 0) | (retraces << 1) | (published << 3) | ((MEM(0x804080f8) & 7) << 4) |
+             ((MEM(0x8040a770) != 0) << 7);
+  for (int p = 0; p < 2; p++)
+  {
+    const volatile u8* pad = raw[p];
+    for (int j = 0; j < 8; j++)
+      f->pads[p][j] = pad[10] ? 0 : pad[j];
+    if (pad[10])
+      f->pads[p][0] = 0x80;
+    else
+    {
+      f->pads[p][0] &= 0x1f;
+      f->pads[p][1] &= 0x7f;
+    }
+  }
+#ifdef SCRIPT
+  if (s->frame >= 8900 && s->frame < 8930)
+    f->pads[0][0] |= 0x40;
+#endif
+  if (!(MEM(0xcc003000) & 0x10000))
+    f->pads[0][0] |= 0x40;
+  ++s->frame;
+  s->held = (f->pads[0][1] & 0x74) == 0x74 ? s->held + 1 : 0;
+  if (s->held >= 90)
+  {
+    s->stopped = 1;
+    b->flags |= 1;
+  }
+  // A held pad costs nothing until the heartbeat, even on a long loading screen.
+  u32 mask = b->count ? 0 : TICK;
+  for (u32 i = 0; i < sizeof(Step); i++)
+    if (!b->count || ((u8*)f)[i] != ((u8*)&last)[i])
+    {
+      mask |= 1u << i;
+      // Pads need no time of their own.
+      if (i < 4 || (i >= 20 && i < 23))
+        mask |= TICK;
+    }
+  if (mask)
+  {
+    u8* out = b->events + used;
+    u32 tick = ticks();
+    *out++ = s->frame - 1 - b->first;
+    for (int i = 24; i >= 0; i -= 8)
+      *out++ = mask >> i;
+    if (mask & TICK)
+      for (int i = 24; i >= 0; i -= 8)
+        *out++ = tick >> i;
+    for (u32 i = 0; i < sizeof(Step); i++)
+      if (mask >> i & 1)
+        *out++ = ((u8*)f)[i];
+    used = out - b->events;
+    ++b->count;
+    last = next;
+  }
+  u32 steps = s->frame - b->first;
+  if (used > PAYLOAD - EVENT || (!busy && steps >= 90) || steps >= STEPS || s->stopped)
+    commit(s, b);
+}
+
+__attribute__((section(".text.start"))) void hook(void)
+{
+  // Showing the frame can draw a random number, and playback looks before that.
+  u32 rng = MEM(0x80407b40);
+  ((void (*)(void))0x800340e0)();
+#ifdef CONTROL_RUN
+  // Same scripted pad and reset. Only log loader edges, without the journal or
+  // EXI.
+  u32 busy = MEM(0x80408e80) != 0;
+  if (busy != STATE->held && STATE->produced < 512)
+  {
+    MEM(0x80002800 + STATE->produced * 4) = STATE->frame;
+    ++STATE->produced;
+    STATE->held = busy;
+  }
+  ++STATE->frame;
+  (void)rng;
+  return;
+#endif
+  u32 start = ticks();
+  record(STATE, rng);
+  u32 elapsed = ticks() - start;
+  if (elapsed > STATE->cost)
+    STATE->cost = elapsed;
+}
+
+static void patch(u32 addr, u32 original, u32 dest)
+{
+  if (MEM(addr) != original)
+    return;
+  MEM(addr) = 0x48000001 | ((dest - addr) & 0x03fffffc);
+  asm volatile("dcbst 0,%0; sync; icbi 0,%0; sync; isync" : : "r"(addr) : "memory");
+}
+
+extern void wrap(void);
+extern void pushes(void);
+#ifdef SCRIPT
+static int reset_button(void)
+{
+  return STATE->frame >= 8900 && STATE->frame < 8930;
+}
+#endif
+static void install(void)
+{
+#ifdef SCRIPT
+  patch(0x800385ec, 0x48128ea1, (u32)reset_button);
+#endif
+  patch(0x800341b0, 0x4813acd9, (u32)pad_read);
+  patch(0x80025c0c, 0x4800e4d5, (u32)hook);
+  patch(0x80129c48, 0x80c10430, (u32)pushes);
+  patch(0x80129c68, 0x80c10430, (u32)pushes);
+  patch(0x8015f244, 0x3860001c, (u32)wrap);
+}
+
+// The SDK reloads its own text. Keep the original close callback in low memory
+// and wrap the stack slot that survives that reload.
+u32 finish_boot(void)
+{
+  u32 entry = ((u32 (*)(void))STATE->close)();
+  if (STATE->produced - STATE->saved < BLOCKS && !STATE->error)
+  {
+    Block* b = RING + STATE->produced % BLOCKS;
+    if (b->magic == DATA && b->seq == STATE->produced)
+      commit(STATE, b);
+  }
+  if (entry == 0x81300000 && MEM(0x8130402c) == 0x3860001c)
+  {
+    patch(0x8130402c, 0x3860001c, (u32)wrap);
+    return entry;
+  }
+  ++STATE->boot;
+  STATE->phase = 0;
+  install();
+  return entry;
+}
+asm(".text\n.global wrap\nwrap:\n"
+    "lwz 3,200(1)\n lis 4,0x8000\n stw 3,0x27bc(4)\n"
+    "lis 3,finish_boot@ha\n addi 3,3,finish_boot@l\n stw 3,200(1)\n"
+    "li 3,28\n blr");
+// The game pushes apart characters that overlap, and reads which of them may move from a list on the
+// stack that it never fills in. So what an interrupt left there decides. Note which of the r4 words
+// are not zero. The caller has saved LR and needs only r1, r4 and r9 kept, and the list in r6.
+asm(".global pushes\npushes:\n"
+    "lwz 6,1072(1)\n cmpwi 4,0\n blelr\n mtctr 4\n slwi 10,4,2\n add 10,10,6\n"
+    "li 7,0\n li 8,0\n"
+    "1: lwzu 0,-4(10)\n addic 0,0,-1\n adde 7,7,7\n adde 8,8,8\n bdnz 1b\n"
+    "lis 10,0x8000\n stw 8,0x27d8(10)\n stw 7,0x27dc(10)\n blr");
+__attribute__((section(".text.init"))) void setup(void)
+{
+#ifdef MAILBOX
+  exi[3] = 0;
+  exi[0] = 0x1000;
+#endif
+  PUSHES[0] = PUSHES[1] = 0;
+  install();
+}

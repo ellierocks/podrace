@@ -7,7 +7,7 @@ out=$(realpath "${1:-$here}")
 image=docker.io/devkitpro/devkitppc@sha256:04bab308c032848c1ca5a09c02b4aaa4d505efd7996aab05b9a4eb15231b2868
 work=$(mktemp -d)
 trap 'rm -r "$work"' EXIT
-cp "$here/main.c" "$work"
+cp "$here/main.c" "$here/console.h" "$work"
 python3 "$here/table.py" build -o "$work/table.bin"
 podman run --rm --network none -v "$work:/work:Z" -w /work "$image" bash -euc '
   ogc=$DEVKITPRO/libogc

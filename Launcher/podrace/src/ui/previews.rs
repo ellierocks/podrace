@@ -308,7 +308,12 @@ fn render_page_previews() {
                 ships: false,
             }];
         }),
-        ("replays", |a, _| a.page = Page::Replays),
+        ("replays", |a, _| {
+            a.page = Page::Replays;
+            if let Some(path) = std::env::var_os("PODRACE_CAPTURE") {
+                a.console_runs = vec![crate::console_replays::read(std::path::Path::new(&path)).unwrap()];
+            }
+        }),
         ("replays-trust", |a, _| {
             a.page = Page::Replays;
             let runs = a.pc_replays.as_mut().unwrap();

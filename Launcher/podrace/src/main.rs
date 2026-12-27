@@ -25,6 +25,7 @@ mod pc_pads;
 mod pc_replays;
 mod pc_saves;
 mod replays;
+mod console_replays;
 mod settings;
 mod shaders;
 mod ui;
@@ -58,6 +59,7 @@ pub enum Event {
     ReplaysListed(
         u64,
         Vec<replays::Replay>,
+        Vec<console_replays::Run>,
         Vec<combined_runs::CombinedRun>,
         Vec<combined_runs::SuggestedChain>,
     ),
@@ -612,6 +614,7 @@ struct App {
     dolphin: Option<std::process::Child>,
     /// The saved replays, newest first, once the Replays page has read them.
     replays: Option<Vec<replays::Replay>>,
+    console_runs: Vec<console_replays::Run>,
     gc_combined: Vec<combined_runs::CombinedRun>,
     gc_suggestions: Vec<combined_runs::SuggestedChain>,
     replays_loading: bool,
@@ -743,6 +746,7 @@ impl App {
             notice: None,
             dolphin: None,
             replays: None,
+            console_runs: Vec::new(),
             gc_combined: Vec::new(),
             gc_suggestions: Vec::new(),
             replays_loading: false,
@@ -1536,10 +1540,11 @@ impl App {
         let wake = self.wake.clone();
         std::thread::spawn(move || {
             let list = replays::list(&root);
+            let console_runs = console_replays::list(&root, &list);
             let combined = combined_runs::list(&root, combined_runs::Platform::Gc);
             let suggestions = combined_runs::detect_chains_from_gc(&list, &combined);
             if events
-                .send(Event::ReplaysListed(generation, list, combined, suggestions))
+                .send(Event::ReplaysListed(generation, list, console_runs, combined, suggestions))
                 .is_ok()
             {
                 wake();
@@ -1837,10 +1842,11 @@ impl App {
                     (_, Err(e)) => self.error = Some(e),
                 }
             }
-            Event::ReplaysListed(generation, list, combined, suggestions) => {
+            Event::ReplaysListed(generation, list, console_runs, combined, suggestions) => {
                 self.replays_loading = false;
                 if generation == self.replays_generation {
                     self.replays = Some(list);
+                    self.console_runs = console_runs;
                     self.gc_combined = combined;
                     self.gc_suggestions = suggestions;
                 }
@@ -2397,6 +2403,7 @@ impl App {
                 revision: self.disc_id.as_ref().map(|d| d.revision),
                 codes: codes.is_some(),
                 solo: false,
+                console: None,
                 dual_core,
                 fast_loads,
                 spectator: spectate,
@@ -3294,6 +3301,18 @@ impl App {
                     }
                 }
                 Err(e) => self.error = Some(format!("Couldn't import combined run: {e}")),
+            }
+            return;
+        }
+        if console_replays::journal(src) {
+            let root = replays::root(&self.dirs.data);
+            match console_replays::read(src).and_then(|run| console_replays::import(&run, &root)) {
+                Ok(_) => {
+                    self.notice = Some("Copied console run to GameCube Replays.".into());
+                    self.invalidate_replays();
+                    self.load_replays();
+                }
+                Err(e) => self.error = Some(format!("Could not copy console run: {e}")),
             }
             return;
         }
