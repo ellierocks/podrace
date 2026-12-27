@@ -234,6 +234,20 @@ public:
   virtual bool Connected() const = 0;
 };
 
+// Optional for fixed two-player links. While pending, keep exchanging inputs and correcting
+// predictions. Only Advance may run toward the agreed frame. Hold must not speculate past it,
+// replace queued pads, or count time spent repairing as network lag for adaptive delay.
+class ChecksumRepair
+{
+public:
+  enum class Action { Advance, Hold, Restored, Failed };
+  virtual ~ChecksumRepair() = default;
+  virtual void Mismatch(int frame, u64 local, u64 remote) = 0;
+  virtual Action Poll(int frame, int final, const std::map<int, u64>& checksums) = 0;
+  bool pending = false;
+  std::string error;
+};
+
 struct Config
 {
   int seats = 2;
@@ -300,6 +314,7 @@ struct Config
   // Allow two-player drop-out parking (ParkPlan): while one seat is parked, rollback snapshots and
   // stalls pause on the active seat and the parked peer replays inputs live without speculating.
   bool allow_park = false;
+  ChecksumRepair* repair = nullptr;
 };
 
 enum class StepKind

@@ -10,8 +10,10 @@
 #include <functional>
 #include <memory>
 #include <optional>
+#include <random>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #ifdef _WIN32
@@ -30,6 +32,7 @@
 #include "Core/Orca/Session/DirectLink.h"
 #include "Core/Orca/Session/YouGameRoom.h"
 #include "Core/Rollback/LinkMatch.h"
+#include "Core/Rollback/LinkRepair.h"
 
 using namespace Orca::Net;
 using namespace std::chrono_literals;
@@ -1165,4 +1168,185 @@ TEST(OrcaDirectLink, StalledPollThroughGateNeverTripsFloodDropOrRttWrap)
               static_cast<unsigned long long>(mesh.Stats(1, 0).floods), mesh.Stats(0, 1).rtt_ms);
   EXPECT_EQ(mesh.Stats(1, 0).floods, 0u);
   EXPECT_GT(mesh.Stats(0, 1).rtt_ms, 0);
+}
+
+TEST(LinkRepair, OneSidedDetectionWaitsForFinalInputsAndSurvivesLoss)
+{
+  using Repair = Rollback::LinkMatch::LinkRepair;
+  using Action = Repair::Action;
+  auto now = Repair::Clock::time_point{} + 1s;
+  std::vector<u8> original(65539);
+  std::mt19937 random(1234);
+  for (auto& byte : original)
+    byte = static_cast<u8>(random());
+  auto copy = original;
+  copy[0] ^= 42;
+  copy.back() ^= 1;
+  int host_finish = -1, guest_finish = -1;
+  int captures = 0;
+  std::vector<std::string> to_host, to_guest;
+  Repair host(
+      true, [&](const auto& p) { to_guest.push_back(p); },
+      [&] {
+        ++captures;
+        return Repair::Memory{original};
+      },
+      [&](int f, int) { host_finish = f; });
+  Repair guest(
+      false, [&](const auto& p) { to_host.push_back(p); },
+      [&] {
+        ++captures;
+        return Repair::Memory{copy};
+      },
+      [&](int f, int) { guest_finish = f; });
+  host.Mismatch(60, 17, 18);
+  ASSERT_EQ(host.PollAt(62, 61, {}, now), Action::Hold);
+  ASSERT_EQ(to_guest.size(), 1u);
+  const std::string old_offer = to_guest.front();
+  guest.Receive(old_offer);
+  to_guest.clear();
+  ASSERT_TRUE(guest.pending);
+  ASSERT_EQ(guest.PollAt(65, 64, {{60, 18}}, now), Action::Hold);
+  ASSERT_EQ(to_host.size(), 1u);
+  host.Receive(to_host.front());
+  to_host.clear();
+  EXPECT_EQ(host.PollAt(62, 62, {}, now), Action::Advance);
+  EXPECT_EQ(host.PollAt(65, 64, {}, now), Action::Hold);
+  EXPECT_EQ(captures, 0);
+
+  bool lost_data = false, lost_release = false;
+  for (int tick = 0; tick < 1500 && guest_finish < 0; ++tick)
+  {
+    now += 1ms;
+    if (host.pending)
+    {
+      ASSERT_NE(host.PollAt(65, 65, {}, now), Action::Failed) << host.error;
+    }
+    ASSERT_NE(guest.PollAt(65, 65, {}, now), Action::Failed) << guest.error;
+    for (const auto& packet : to_host)
+      host.Receive(packet);
+    to_host.clear();
+    std::reverse(to_guest.begin(), to_guest.end());
+    for (const auto& packet : to_guest)
+    {
+      ASSERT_LE(packet.size(), DirectLink::MAX_PAYLOAD);
+      if (packet[2] == 'D' && !std::exchange(lost_data, true))
+        continue;
+      if (packet[2] == 'G' && !std::exchange(lost_release, true))
+        continue;
+      guest.Receive(packet);
+      guest.Receive(packet);
+    }
+    to_guest.clear();
+  }
+  EXPECT_TRUE(lost_data && lost_release);
+  EXPECT_EQ(host_finish, 65);
+  EXPECT_EQ(guest_finish, 65);
+  EXPECT_EQ(copy, original);
+  EXPECT_EQ(captures, 2);
+  guest.Receive(old_offer);
+  EXPECT_FALSE(guest.pending);
+  guest.Mismatch(120, 11, 12);
+  EXPECT_EQ(guest.PollAt(121, 121, {}, now), Action::Failed);
+  EXPECT_NE(guest.error.find("keep going out of sync"), std::string::npos);
+}
+
+TEST(LinkRepair, IncompletePatchLeavesGuestUntouched)
+{
+  using Repair = Rollback::LinkMatch::LinkRepair;
+  auto now = Repair::Clock::time_point{} + 1s;
+  std::array<u8, 2> original{1, 2}, copy{0, 1};
+  const auto before = copy;
+  std::vector<std::string> to_guest;
+  Repair host(
+      true, [&](const auto& p) { to_guest.push_back(p); },
+      [&] { return Repair::Memory{{&original[0], 1}, {&original[1], 1}}; },
+      [](int, int) { ADD_FAILURE(); });
+  Repair guest(
+      false,
+      [&](std::string p) {
+        if (p[2] == 'D')
+        {
+          // Misreport the first byte as matching. The host will only send the second.
+          ASSERT_GE(p.size(), 16u);
+          p.replace(p.size() - 16, 8, p.substr(p.size() - 8));
+        }
+        host.Receive(p);
+      },
+      [&] { return Repair::Memory{{&copy[0], 1}, {&copy[1], 1}}; },
+      [](int, int) { ADD_FAILURE(); });
+  host.Mismatch(60, 1, 2);
+  guest.Mismatch(60, 2, 1);
+  for (int tick = 0; tick < 10 && guest.error.empty(); ++tick)
+  {
+    now += 1ms;
+    ASSERT_EQ(host.PollAt(62, 62, {}, now), Repair::Action::Hold);
+    for (const auto& packet : to_guest)
+      guest.Receive(packet);
+    to_guest.clear();
+    guest.PollAt(62, 62, {}, now);
+  }
+  EXPECT_NE(guest.error.find("still differed"), std::string::npos);
+  EXPECT_EQ(copy, before);
+}
+
+TEST(LinkRepair, LostConnectionTimesOutWithoutAdvancing)
+{
+  using Repair = Rollback::LinkMatch::LinkRepair;
+  const auto now = Repair::Clock::time_point{} + 1s;
+  for (bool host : {true, false})
+  {
+    Repair repair(
+        host, [](const auto&) {}, [] { return Repair::Memory{}; }, [](int, int) { ADD_FAILURE(); });
+    repair.Mismatch(60, 1, 2);
+    EXPECT_EQ(repair.PollAt(61, 61, {}, now), Repair::Action::Hold);
+    EXPECT_EQ(repair.PollAt(61, 61, {}, now + 10s), Repair::Action::Failed);
+    EXPECT_NE(repair.error.find("Timed out"), std::string::npos);
+  }
+}
+
+TEST(LinkRepair, TwoSpacedRepairsThenStop)
+{
+  using Repair = Rollback::LinkMatch::LinkRepair;
+  auto now = Repair::Clock::time_point{} + 1s;
+  std::vector<u8> original(1), copy(1);
+  std::vector<std::string> to_host, to_guest;
+  Repair host(
+      true, [&](const auto& p) { to_guest.push_back(p); }, [&] { return Repair::Memory{original}; },
+      [](int, int) {});
+  Repair guest(
+      false, [&](const auto& p) { to_host.push_back(p); }, [&] { return Repair::Memory{copy}; },
+      [](int, int) {});
+  for (int frame : {60, 720, 1380})
+  {
+    ++original.front();
+    guest.Mismatch(frame, 2, 1);
+    host.Mismatch(frame, 1, 2);
+    if (frame == 1380)
+    {
+      EXPECT_EQ(host.PollAt(frame, frame, {}, now), Repair::Action::Failed);
+      EXPECT_EQ(guest.PollAt(frame, frame, {}, now), Repair::Action::Failed);
+      break;
+    }
+    for (int tick = 0; tick < 500 && (host.pending || guest.pending); ++tick)
+    {
+      now += 1ms;
+      if (host.pending)
+      {
+        ASSERT_NE(host.PollAt(frame, frame, {}, now), Repair::Action::Failed);
+      }
+      if (guest.pending)
+      {
+        ASSERT_NE(guest.PollAt(frame, frame, {}, now), Repair::Action::Failed);
+      }
+      for (const auto& packet : to_guest)
+        guest.Receive(packet);
+      to_guest.clear();
+      for (const auto& packet : to_host)
+        host.Receive(packet);
+      to_host.clear();
+    }
+    ASSERT_FALSE(host.pending || guest.pending);
+    ASSERT_EQ(copy, original);
+  }
 }

@@ -53,7 +53,8 @@ std::string FormatRecordedFrame(int frame, const Orca::Net::Pads& pads, u64 chec
                      PadHex(pads[2]), PadHex(pads[3]), checksum);
 }
 
-std::vector<RecordedFrame> LoadRecording(const std::string& path)
+std::vector<RecordedFrame> LoadRecording(const std::string& path,
+                                         std::vector<u32>* repairs)
 {
   std::ifstream in;
   File::OpenFStream(in, path, std::ios_base::in);
@@ -61,6 +62,13 @@ std::vector<RecordedFrame> LoadRecording(const std::string& path)
   std::string line;
   while (std::getline(in, line))
   {
+    if (repairs && line.starts_with("# repair "))
+    {
+      u32 repaired;
+      if (std::istringstream(line.substr(9)) >> repaired)
+        repairs->push_back(repaired);
+      continue;
+    }
     std::istringstream fields(line);
     int frame = -1;
     std::array<std::string, Orca::Net::MAX_SEATS> pads;

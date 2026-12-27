@@ -30,6 +30,8 @@
 #include "Common/Logging/Log.h"
 #include "Core/Core.h"
 #include "Core/CoreTiming.h"
+#include "Core/HW/DSP.h"
+#include "Core/HW/EXI/EXI_DeviceMemoryCard.h"
 #include "Core/HW/Memmap.h"
 #include "Core/Orca/Games/Lsw1/DropOut.h"
 #include "Core/Orca/Games/Lsw1/GameMods.h"
@@ -41,12 +43,16 @@
 #include "Core/Orca/Session/PadCodec.h"
 #include "Core/Orca/Session/YouGameRoom.h"
 #include "Core/Orca/UX/Overlay.h"
+#include "Core/PowerPC/JitInterface.h"
+#include "Core/PowerPC/PowerPC.h"
+#include "Core/Rollback/LinkRepair.h"
 #include "Core/Rollback/PodraceReplay.h"
 #include "Core/Rollback/RamWatch.h"
 #include "Core/Rollback/Rollback.h"
 #include "Core/Rollback/SessionPort.h"
 #include "Core/Rollback/SoloRun.h"
 #include "Core/System.h"
+#include "VideoCommon/Fifo.h"
 #include "VideoCommon/PerformanceMetrics.h"
 #include "VideoCommon/Present.h"
 
@@ -294,7 +300,7 @@ void ReadStdin()
 class LinkTransport final : public Orca::Net::Transport
 {
 public:
-  explicit LinkTransport(DirectLink& link) : m_link(link) {}
+  LinkTransport(DirectLink& link, LinkRepair* repair) : m_link(link), m_repair(repair) {}
 
   void Send(const Orca::Net::Packet& packet) override
   {
@@ -318,6 +324,10 @@ public:
         m_last_received = Clock::now();
         packets.push_back(std::move(packet));
       }
+      else if (m_repair && received.slot == PeerSeat())
+      {
+        m_repair->Receive(received.payload);
+      }
     }
     return packets;
   }
@@ -328,6 +338,7 @@ public:
 
 private:
   DirectLink& m_link;
+  LinkRepair* m_repair;
   StallSendGate m_gate;
   std::optional<Clock::time_point> m_last_received;
 };
@@ -335,6 +346,9 @@ private:
 struct Match
 {
   DirectLink link;
+  std::unique_ptr<LinkRepair> repair;
+  int repaired_frame = -1;
+  std::array<u32, 2> repair_flags{};
   std::unique_ptr<LinkTransport> transport;
   std::unique_ptr<RingPort> port;
   std::unique_ptr<Orca::Net::Session> session;
@@ -523,6 +537,33 @@ void OpenRecordAndWatch(Match& match)
 
 bool EarlyCorrections();
 
+// Capture only fixed-size guest data. Dolphin's device streams include host-specific
+// objects and lengths that are unsafe to deserialize from a network peer.
+LinkRepair::Memory RepairMemory(Core::System& system, Match& match)
+{
+  if (system.IsDualCoreMode())
+    system.GetFifo().SyncGPU(Fifo::SyncGPUReason::Other, true);
+  match.port->ReleaseSnapshots();
+  auto& mem = system.GetMemory();
+  auto& dsp = system.GetDSP();
+  auto& cpu = system.GetPPCState();
+  match.repair_flags = {cpu.cr.Get(), cpu.GetXER().Hex};
+  LinkRepair::Memory areas{
+      {mem.GetRAM(), mem.GetRamSize()},
+      {mem.GetL1Cache(), mem.GetL1CacheSize()},
+      {dsp.GetARAMPtr(), dsp.GetARAMSize()},
+      {reinterpret_cast<u8*>(cpu.gpr), sizeof(cpu.gpr)},
+      {reinterpret_cast<u8*>(cpu.ps), sizeof(cpu.ps)},
+      {reinterpret_cast<u8*>(&LR(cpu)), sizeof(u32)},
+      {reinterpret_cast<u8*>(&CTR(cpu)), sizeof(u32)},
+      {reinterpret_cast<u8*>(match.repair_flags.data()), sizeof(match.repair_flags)},
+      ExpansionInterface::CEXIMemoryCard::SessionBytesForRepair(system),
+  };
+  if (mem.GetFakeVMEM())
+    areas.emplace_back(mem.GetFakeVMEM(), mem.GetFakeVMemSize());
+  return areas;
+}
+
 void Start(Core::System& system, Match& match)
 {
   const Settings& s = *TheSettings();
@@ -568,7 +609,27 @@ void Start(Core::System& system, Match& match)
                        (park_env == "1" || park_env == "on" || park_env == "true");
   config.allow_park = match.park_enabled;
   config.skip_save_before_rollback = true;
-  match.transport = std::make_unique<LinkTransport>(match.link);
+  if (!system.IsWii() && profile && profile->game_id == Orca::UX::Lsw1::GAME_ID)
+  {
+    match.repair = std::make_unique<LinkRepair>(
+        s.seat == 0, [&match](const std::string& data) { match.link.Send(data, PeerSeat()); },
+        [&system, &match] { return RepairMemory(system, match); },
+        [&system, &match](int frame, int ms) {
+          if (TheSettings()->seat != 0)
+          {
+            auto& cpu = system.GetPPCState();
+            cpu.cr.Set(match.repair_flags[0]);
+            cpu.SetXER(UReg_XER{match.repair_flags[1]});
+            system.GetJitInterface().ClearSafe();
+          }
+          match.repaired_frame = frame;
+          match.pending_pacing_reset = true;
+          Status("repaired", fmt::format("frame {}, {} ms", frame, ms));
+          Orca::UX::ShowNotice(fmt::format("The games differed. Matched again in {} ms.", ms));
+        });
+    config.repair = match.repair.get();
+  }
+  match.transport = std::make_unique<LinkTransport>(match.link, match.repair.get());
   match.port = std::make_unique<RingPort>(system, config.max_rollback, false);
   match.session = std::make_unique<Orca::Net::Session>(config, *match.port, *match.transport);
   if (g_presenter && !system.IsDualCoreMode() &&
@@ -631,6 +692,8 @@ void Record(Match& match, bool flush_all = false)
         }
       }
     }
+    if (match.recorded == match.repaired_frame)
+      match.record.NoteRepair();
     const Orca::Net::Pads* pads = session.LoggedPads(match.recorded);
     if (!pads)
       break;
@@ -1514,7 +1577,8 @@ std::optional<int> OnBoundary(Core::System& system,
                     match.session->ParkWaiting() && poll_time - step_start < PARK_WAIT_BANNER_DELAY;
                 const bool suppress_load_banner =
                     post_load_stall && poll_time - step_start < FAST_LOAD_BANNER_DELAY;
-                if (!suppress_park_banner && !suppress_load_banner &&
+                if (!(match.repair && match.repair->pending) && !suppress_park_banner &&
+                    !suppress_load_banner &&
                     poll_time - stall_published > std::chrono::milliseconds(10))
                 {
                   stall_published = poll_time;

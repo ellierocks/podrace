@@ -71,6 +71,19 @@ void CEXIMemoryCard::EventCompleteFindInstance(Core::System& system, u64 userdat
   }
 }
 
+std::span<u8> CEXIMemoryCard::SessionBytesForRepair(Core::System& system)
+{
+  std::span<u8> bytes;
+  if (Orca::SessionActive())
+  {
+    EventCompleteFindInstance(system, static_cast<u64>(Slot::A), [&](CEXIMemoryCard* card) {
+      // In a session the constructor always installs an in-memory raw card.
+      bytes = static_cast<MemoryCard&>(*card->m_memory_card).SessionBytesForRepair();
+    });
+  }
+  return bytes;
+}
+
 void CEXIMemoryCard::CmdDoneCallback(Core::System& system, u64 userdata, s64)
 {
   EventCompleteFindInstance(system, userdata,
