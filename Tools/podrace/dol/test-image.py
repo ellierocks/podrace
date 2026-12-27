@@ -190,6 +190,10 @@ try:
                 raise ValueError(r)
             write(0x29EC, bytes(4))
         elif op == 4096 and word(0x29B0) == 1 and word(0x2990) == word(0x2994):
+            # The last block is committed just after the stop is noted.
+            time.sleep(0.05)
+            if word(0x2990) != word(0x2994):
+                continue
             assert word(0x2998) == 10940 and word(0x299C) == 1
             assert interrupted, "The reset did not interrupt a write"
             print("finished", word(0x2994), word(0x2998), word(0x299C))

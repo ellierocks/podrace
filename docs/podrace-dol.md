@@ -76,7 +76,9 @@ preserves starting slot A saves in chunk 0x44, and preserves each PAD1 sector
 in chunk 0x43. See [journal.h](../Tools/podrace/dol/journal.h) for the layout.
 
 During console playback only, the emulator reads ahead and holds loader jobs,
-model publication, animations, cutscenes and resets to recorded steps. It
+model publication, animations, cutscenes, memory card work and resets to
+recorded steps. A save made during the run goes to the card in memory, stays
+there across a reset and loads from it. It
 uses recorded retrace counts and character push flags. It compares level,
 RNG, player positions and hearts at block boundaries. A difference is
 marked, and playback can continue. When every sample matches, the
