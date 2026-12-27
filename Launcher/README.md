@@ -616,8 +616,9 @@ frame stepping, Play/Pause (or Watch again at the end on GameCube), playback spe
 time, room name and split time (or level), and markers along the bar for levels, room splits, loads,
 pauses, desyncs and (in combined PC runs) restarts.
 
-- **Seeking on GameCube:** a background helper plays ahead and caches states on disk so jumps are quick
-  even on a first viewing. When a single replay reaches the end, the window stays open on the last frame
+- **Seeking on GameCube:** a background helper plays ahead and caches states on disk (up to 2 GB), so
+  jumps to any part it has reached are quick. On a first viewing, a jump past that point has to play the
+  rest unseen, which can take several seconds, or longer in a long run. When a single replay reaches the end, the window stays open on the last frame
   so you can read the result or jump back.
 - **Seeking on PC:** seeks jump to the nearest saved or cached state and play forward unseen. Jumping back
   across rooms restarts seamlessly to the chosen frame.
