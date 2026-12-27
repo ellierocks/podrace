@@ -91,7 +91,8 @@ void Mixer::MixerFifo::Mix(s16* samples, std::size_t num_samples)
   if (use_session_buffer)
   {
     AudioCommon::SessionAudioBuffer::Config cfg;
-    cfg.adaptive = !Orca::SoloRun() && !Rollback::LinkReplay::Enabled();
+    cfg.adaptive = !Rollback::LinkReplay::Enabled();
+    cfg.rollback_adaptive = !Orca::SoloRun() && !Rollback::LinkReplay::Enabled();
     const double slow_scale =
         (emulation_speed > 0.0 && emulation_speed < 1.0) ? (1.0 / std::max(emulation_speed, 0.5)) :
                                                            1.0;

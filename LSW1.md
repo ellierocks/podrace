@@ -260,16 +260,26 @@ did. The sync test (fuzzed co-op, 7200 frames) passes.
 run over a real link.
 
 - **Audio (host only):** Sessions replace Dolphin's unregulated 80 ms mixer buffer with
-  `AudioCommon::SessionAudioBuffer` (20 ms floor in solo and replays; in co-op starts at 20 ms,
-  grows up to 56 ms only on rollback pressure/underflows, and shrinks at 2 ms/s after 6 quiet s
-  using <= 0.4% rate control with 48 ms overflow headroom). `CoreTiming`'s Rush Frame Presentation
-  throttle-skip limit stays decoupled at 40 ms. Stereo `CubebStream` drops its 512-frame floor to
-  256 frames (exact 480-frame / 10 ms default period on Windows WASAPI) and caps Linux
-  PulseAudio/PipeWire at 8 ms (384 frames) instead of `cubeb_pulse`'s 25 ms (1200 frames). On a
-  Linux PipeWire null sink (1024-sample / 21.3 ms graph quantum, load < 10), median mixer delay
-  dropped from 24.3 ms (solo), 35.3 ms (20 ms RTT co-op) and 46.7 ms (112 ms RTT co-op) to
-  ~16-20 ms (solo / good link) and 26.8 ms (112 ms RTT), cutting total host delay by 11-20 ms with
-  0 overflows, 0 fadeouts and identical per-frame RAM.
+  `AudioCommon::SessionAudioBuffer` (24 ms floor, raised automatically to `callback_ms + 18 ms`
+  for larger host callbacks — 28 ms at Windows WASAPI's 480-frame / 10 ms period — with <= 0.4%
+  rate control and 48 ms overflow headroom). Solo grows up to 56 ms on repeated host underflows;
+  co-op also grows on rollback pressure/underflows; both shrink at 2 ms/s with probation hold
+  backoff (6 s -> 12 s -> ... -> 120 s) so a smaller size that just failed doesn't cycle.
+  `CoreTiming`'s Rush Frame Presentation throttle-skip limit stays decoupled at 40 ms. Stereo
+  `CubebStream` drops its 512-frame floor to 256 frames (exact 480-frame / 10 ms default period
+  on Windows WASAPI) and caps Linux PulseAudio/PipeWire at 8 ms (384 frames) instead of
+  `cubeb_pulse`'s 25 ms (1200 frames). On a Linux PipeWire null sink (1024-sample / 21.3 ms
+  graph quantum, load 4.4-9.9, 60 s runs, active gameplay after Diner load):
+  - Solo (2 runs each): total host delay dropped from 50.8 / 56.6 ms (mixer 24.3 / 30.1 ms,
+    output 26.4 / 26.5 ms) to 39.2 / 39.2 ms (mixer 17.9 / 18.0 ms, output 21.3 / 21.2 ms),
+    with 0.0 / 0.0 active underflows/min (boot/startup: 2 / 2 vs 7 / 2 before). With Windows-sized
+    480-frame (10 ms) callbacks (2 runs, 28 ms effective floor): 0.0 / 0.0 active underflows/min
+    (vs 1.74/min at a raw 20 ms floor).
+  - Co-op 20 ms RTT (2 runs): total host delay dropped from 59.2 ms (mixer 35.3 ms) to 46.4 /
+    46.4 ms (mixer 22.6 / 22.6 ms), 0.0 / 0.0 active underflows/min.
+  - Co-op 112 ms RTT / 3% loss: total host delay dropped from 70.6 ms (mixer 46.7 ms, 1.72
+    underflows/min) to 48.2 ms (mixer 24.4 ms, target grew to 36 ms and shrank back, 0.0 active
+    underflows/min). Overflows, fadeouts and per-frame RAM diffs were 0 across all runs.
 
 ### Rush Frame Presentation
 

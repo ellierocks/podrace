@@ -101,7 +101,7 @@ TEST_F(OrcaGraphicsSettings, GameAffectingSettingsFromOutsideAreIgnored)
   Boot();
 
   EXPECT_FALSE(Config::Get(Config::MAIN_PAUSE_ON_PANIC));
-  EXPECT_EQ(Config::Get(Config::MAIN_AUDIO_BUFFER_SIZE), 20);
+  EXPECT_EQ(Config::Get(Config::MAIN_AUDIO_BUFFER_SIZE), 24);
   EXPECT_FALSE(Config::Get(Config::GFX_HACK_VERTEX_ROUNDING));
   EXPECT_EQ(Config::Get(Config::MAIN_EMULATION_SPEED), 1.0f);
   EXPECT_EQ(Config::Get(Config::MAIN_GDB_PORT), -1);

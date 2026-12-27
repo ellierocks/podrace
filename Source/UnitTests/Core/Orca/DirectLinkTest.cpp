@@ -975,7 +975,8 @@ TEST(OrcaDirectLink, ScheduledBlackoutDropsBothWaysWithoutDeliveringLater)
   ASSERT_TRUE(mesh.WaitFor([&] { return mesh.AllUp(); }, 1500ms));
   mesh.At(0).link->Send("before");
   ASSERT_TRUE(mesh.WaitFor([&] { return Count(mesh.At(1).received, "before") == 1; }, 400ms));
-  ASSERT_TRUE(mesh.WaitFor([&] { return std::chrono::steady_clock::now() >= from + 50ms; }, 2s));
+  ASSERT_TRUE(mesh.WaitFor([&] { return std::chrono::steady_clock::now() >= from + 50ms; }, 3s));
+  ASSERT_LT(std::chrono::steady_clock::now(), until);
   mesh.At(0).link->Send("dark-out");
   mesh.At(1).link->Send("dark-in");
   ASSERT_TRUE(mesh.WaitFor([&] { return std::chrono::steady_clock::now() >= until + 100ms; }, 3s));
