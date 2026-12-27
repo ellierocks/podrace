@@ -30,6 +30,33 @@ class ConsoleLoads(unittest.TestCase):
         self.assertEqual(opening["frames"], 10)
         self.assertEqual(opening["end"] - opening["start"], 4)
 
+    def test_dvd_wrap_and_offsets(self):
+        data = journal()
+        data[1050:1052] = bytes([1, 3])
+        struct.pack_into(">III", data, 1024 + 472, 0xfffffffe, 0xfffff000, 5000000)
+        struct.pack_into(">III", data, 1024 + 460, 2, 12288, 6000000)
+        struct.pack_into(">I", data, 1532, zlib.crc32(data[1024:1532]))
+        rows = measure(samples(io.BytesIO(data)), {88: "Chancellor"})
+        opening, = [r for r in rows if r["kind"] == "opening"]
+        self.assertEqual((opening["reads"], opening["requested_bytes"]), (4, 16384))
+        self.assertEqual((opening["start_offset"], opening["end_offset"]), (5000000, 6000000))
+
+    def test_wrong_snapshot_count(self):
+        data = journal()
+        data[1050:1052] = bytes([1, 2])
+        struct.pack_into(">I", data, 1532, zlib.crc32(data[1024:1532]))
+        with self.assertRaisesRegex(ValueError, "DVD snapshots"):
+            list(samples(io.BytesIO(data)))
+
+    def test_partial(self):
+        data = journal()
+        data[1071] = 2
+        data[1536:1540] = b"PAD0"
+        struct.pack_into(">I", data, 1532, zlib.crc32(data[1024:1532]))
+        with self.assertRaisesRegex(ValueError, "incomplete recording"):
+            list(samples(io.BytesIO(data)))
+        self.assertEqual(len(list(samples(io.BytesIO(data), partial=True))), 3)
+
     def test_damage(self):
         data = journal()
         data[1100] ^= 1

@@ -2,7 +2,7 @@
 
 A small GameCube program that times LSW1's disc reads one by one on a real Wii, so Podrace's normal
 loads can be fitted to them ([LSW1.md](../../../LSW1.md), "Loads against a real Wii"). It repeats the
-17 level loads: the same reads in the same order, with the game's own pauses between them. After them
+17 level loads: the same reads in the same order, with pauses recorded in Podrace. After them
 come short tests of the drive: a repeated read, reading ahead, reading back, seeks and disc speed.
 
 The reads are the ones the game makes with **Music off** in its options, as most runners play. With
@@ -29,11 +29,20 @@ and it stops if it finds itself in Wii mode.
 
 ## Checking against a normal run
 
+For full runs use [podrace.dol](../../../docs/podrace-dol.md) with **X**.
+The standalone timer remains useful for isolated drive tests. Its scripted sequence stays
+out of the game.
+
 Use the original recording from podrace.dol, before launcher conversion. Play normally.
 The game records its loader flags and the console clock even when replay playback diverges.
 
     python3 Tools/podrace/load-times.py console RUN.podrace --player Ellie -o run.json
     python3 Tools/podrace/disc-timer/results.py LSW1T001.BIN --console run.json
+
+For new recordings the comparison also prints the differences in requested reads and bytes
+and the distance between the last requested offset at the opening and the nearest scripted
+lead-in. A different drive date triggers a warning. Matching dates do not identify a specific
+console. Equal totals do not guarantee identical order, drive state or scheduling.
 
 The trace reports elapsed 59.94 Hz frames alongside game steps. A step can span several
 retraces. The JSON keeps three overlapping intervals in `transitions`. Don't add them together.

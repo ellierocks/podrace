@@ -15,10 +15,18 @@ class Sample:
     busy: bool
     loaded: bool
     music: bool
+    reads: int | None = None
+    requested: int | None = None
+    offset: int | None = None
 
 
 def events(block, boot, first, length):
-    payload = block[48:496]
+    # Older PAD1 blocks have zeroes in both reserved bytes.
+    timing, count = block[26:28]
+    if timing > 1 or count > min(block[44], 448 // 12):
+        raise ValueError("invalid DVD snapshot header")
+    payload = block[48:496 - 12 * count]
+    snapshots = 0
     pos = 0
     last = -1
     state = bytearray(31)
@@ -36,16 +44,24 @@ def events(block, boot, first, length):
             pos += 4
         elif mask & 15:
             raise ValueError("untimed loader change")
+        old_load = state[2]
         for lane in range(31):
             if mask >> lane & 1:
                 state[lane] = payload[pos]
                 pos += 1
+        reads = requested = offset = None
+        if (timing or count) and (mask & 2 or (state[2] ^ old_load) & 3):
+            snapshots += 1
+            if timing:
+                reads, requested, offset = struct.unpack_from(">III", block, 496 - 12 * snapshots)
         if timed:
             yield Sample(boot, first + at, tick, state[0], state[1], bool(state[2] & 1),
-                         bool(state[2] & 2), bool(state[3] & 1))
+                         bool(state[2] & 2), bool(state[3] & 1), reads, requested, offset)
+    if snapshots != count:
+        raise ValueError("DVD snapshots do not match loader transitions")
 
 
-def samples(file):
+def samples(file, *, partial=False):
     header = file.read(512)
     if len(header) != 512 or header[:4] != b"PRG1" or header[32:40] != b"GL5E4F\0\0":
         raise ValueError("expected a raw USA podrace.dol recording, not a converted replay")
@@ -58,6 +74,8 @@ def samples(file):
     for seq in range(sectors - 1 - saves):
         b = file.read(512)
         if len(b) != 512 or b[:4] != b"PAD1":
+            if partial and seq and (not b or b[:4] == b"PAD0"):
+                return
             raise ValueError(f"incomplete recording at block {seq}")
         number, index, first, reset = struct.unpack_from(">4I", b, 4)
         length, = struct.unpack_from(">I", b, 496)
@@ -73,6 +91,8 @@ def samples(file):
         boot = reset
         if b[47] & 1:
             return
+    if not partial:
+        raise ValueError("recording reached capacity without a finish flag")
 
 
 def measure(stream, levels):
@@ -83,10 +103,15 @@ def measure(stream, levels):
 
     def finish(kind, start, end, status):
         sample, then = start
-        rows.append(dict(kind=kind, start=sample.frame, end=end.frame, level=sample.level,
+        totals = {}
+        if sample.reads is not None and end.reads is not None:
+            totals = dict(start_offset=sample.offset, end_offset=end.offset,
+                          reads=(end.reads - sample.reads) & 0xffffffff,
+                          requested_bytes=(end.requested - sample.requested) & 0xffffffff)
+        rows.append(dict(boot=sample.boot, kind=kind, start=sample.frame, end=end.frame, level=sample.level,
                          target=sample.target, busy=sample.busy, music=sample.music,
                          frames=round((elapsed - then) * 60000 / (40500000 * 1001), 3),
-                         status=status))
+                         status=status, **totals))
 
     for now in stream:
         if previous is None or now.boot != previous.boot:

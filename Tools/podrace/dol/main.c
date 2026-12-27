@@ -4,7 +4,7 @@
 extern const u8 resident[], resident_end[];
 #include <stdio.h>
 
-bool prepare_card(State* state);
+bool prepare_card(State* state, const u8* drive_date, u32 frames_60);
 extern const u8 stage[], stage_end[];
 
 int main(void)
@@ -12,7 +12,8 @@ int main(void)
   start_screen();
   printf("\n  Podrace  -  experimental console recording\n\n");
   FileHeader header = {0};
-  if (time_60_frames() > 55000000)
+  const u32 frames_60 = time_60_frames();
+  if (frames_60 > 55000000)
     printf("  Start from Swiss in GameCube mode.\n");
   else if (!start_drive(&header))
     printf("  Cannot read the disc.\n");
@@ -21,7 +22,7 @@ int main(void)
   else
   {
     memset(STATE, 0, 0x680);
-    if (!prepare_card(STATE))
+    if (!prepare_card(STATE, header.drive + 4, frames_60))
     {
       printf("  Recording unavailable. Check slot B and write protection.\n  "
              "Power off and retry.\n");

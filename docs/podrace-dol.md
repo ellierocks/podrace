@@ -20,11 +20,11 @@ Podrace releases include `podrace.dol`. Save it to the SD card from
    Keep it there until power off.
 2. Launch the DOL from Swiss in GameCube mode with the disc inserted. Use
    standard video and disc settings. Press **A** for a fast 2 MiB reservation
-   (1–5+ hours of play) or **X** for a 16 MiB long run. The program checks
+   for short tests or **X** for a 16 MiB full run. Both capture DVD timing. The program checks
    contiguous space and spot-checks the reserved sectors before handing off to
    the disc. If setup fails, power off and retry with another card. A failed
    allocation may leave a reservation on the card.
-3. Play normally for a bit. There is no required route, save or reset.
+3. Play normally. There is no required route, save or reset.
    Recording starts at boot and continues through in-game soft resets.
 4. Hold **L + R + Z + Down** on controller 1 until the top-left yellow bar
    fills (90 game steps, about 1.5 seconds), then release. The bar stays
@@ -44,6 +44,28 @@ Podrace releases include `podrace.dol`. Save it to the SD card from
 in shared memory. It cannot establish adapter compatibility, physical card
 latency, uninterrupted writes across a real reset or unchanged disc loads.
 A matching replay alone cannot establish load parity.
+
+## Timing a full run
+
+Choose **X** for a speedrun, play through saves and soft resets, then stop as above.
+Keep the original SD recording. The converted launcher replay omits the DVD samples.
+The recording includes save data. To share timing without sharing saves or inputs, generate
+the JSON below and share only that file. No separate benchmark is needed.
+
+    python3 Tools/podrace/load-times.py console RUN.podrace --player NAME -o run.json
+
+Use `--music` to select music-on openings. The transitions include both settings.
+Use `--partial` for a recording that ended without the stop combo. Only complete intervals
+before the first unused sector or end of file count. Corruption still fails validation.
+
+Each opening, room request and loader queue interval includes its boot number and duration.
+New recordings also give DVD request counts, requested bytes and the last requested disc
+offset at each boundary. Overlapping intervals can include the same requests. The counts
+include audio and background work. They measure SDK requests, including any retries through
+DVDLowRead. They cannot tell when an individual read completed or how long a player waited.
+A request crossing a sampling boundary may fall on either side. Compare like routes and music
+settings. See the [disc timer](../Tools/podrace/disc-timer/README.md) for comparison with
+older benchmark results.
 
 ## What runs during play
 
@@ -65,6 +87,18 @@ queue exhaustion or file capacity. The game carries on. Never exchange
 cards during play. On the next launch the DOL can trim the previous file's
 untouched trailing reservation. A power loss can lose the pending queue
 and current block. There is no guaranteed time bound during a stalled load.
+
+The DVDLowRead hook counts calls and bytes and remembers the latest requested offset.
+It replaces one checked instruction after the SDK saves LR and executes that instruction
+before returning. It issues no disc commands. If the instruction differs, the recording
+continues without DVD statistics. The header stores the drive date at byte 52 and time base
+ticks for 60 video fields at byte 56, both from startup checks already performed.
+
+PAD1 bytes 26 and 27 indicate counter availability and snapshot count. Snapshots grow
+backwards from byte 496, each three big-endian u32 values (requests, bytes, offset).
+Capture one at the first event and whenever the target, busy flag or LOADED flag changes.
+The block closes when the largest next event and its snapshot would no longer fit.
+Existing playback readers skip the unused event tail. No separate log competes for slot B.
 
 The big-endian PRG1 header identifies the run, disc and slot A card state
 (`card_mbits`, `save_sectors`, `save_bytes`, `card_flags`), followed by any

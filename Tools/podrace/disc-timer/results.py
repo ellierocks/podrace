@@ -5,6 +5,7 @@
   results.py LSW1T001.BIN                      the 17 loads and the drive tests
   results.py LSW1T001.BIN --video wii.json     also check the loads against video of the same Wii,
                                                timed with load-times.py footage --loads
+  results.py LSW1T001.BIN --console run.json   compare opening times and DVD request totals
   results.py LSW1T001.BIN --csv reads.csv      every read
 
 A load's time here is that of its reads plus what Podrace spends outside them (about 2 frames).
@@ -102,6 +103,33 @@ def show_loads(times, reference, source="Video"):
               (" Check route, music and timing boundaries before using these estimates." if bad else ""))
 
 
+def show_requests(reference, drive):
+    """Compare each opening independently, including repeated attempts after resets."""
+    if reference.get("drive") and reference["drive"] != drive:
+        print(f"Warning: recording drive {reference['drive']} differs from timer drive {drive}.")
+    variants = table.load_groups()
+    groups = {g.name: g.reads[g.lead:] for g in variants[0]}
+    lead = collections.defaultdict(set)
+    for variant in variants:
+        for group in variant:
+            lead[group.name].add(group.reads[group.lead - 1].offset)
+    print("\nOpening DVD requests (game minus timer, excluding timer lead-in)")
+    for row in reference.get("transitions", []):
+        if row["kind"] != "opening" or row["music"] or row["status"] not in groups:
+            continue
+        label = f'{row["status"]} at step {row["start"]}'
+        if "reads" not in row:
+            print(f"{label}: counters unavailable")
+            continue
+        reads = groups[row["status"]]
+        commands = row["reads"] - len(reads)
+        size = row["requested_bytes"] - sum(r.length for r in reads)
+        positions = lead[row["status"]]
+        distance = min(abs(row["start_offset"] - offset) for offset in positions)
+        print(f"{label}: {commands:+d} reads, {size:+d} bytes, "
+              f"start offset {distance / 1048576:.2f} MiB from nearest lead-in")
+
+
 def show_tests(passes):
     notes = collections.defaultdict(list)
     for groups in passes:
@@ -176,6 +204,8 @@ def main():
         raise SystemExit("no matching openings in the reference")
     show_loads(loads(passes), reference["loads"] if reference else None,
                "Console" if args.console else "Video")
+    if args.console:
+        show_requests(reference, header["drive"][4:8].hex())
     show_tests(passes)
     if args.csv:
         write_csv(args.csv, passes)

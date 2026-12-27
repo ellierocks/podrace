@@ -179,7 +179,7 @@ __attribute__((noinline)) static void draw_status(State* s)
   if (wpl - 20u > 28u)
     return;
   u32 stride = wpl * 8;
-  u32 fill = stopped || err ? 90 : (held > 90 ? 90 : held);
+  u32 fill = stopped || err ? 90 : held;
   u32 color = err ? 0x515a51f0u
                   : (stopped && s->saved == s->produced && !s->phase ? 0x91369122u : 0xd210d292u);
   u32 reg = MEM(0xcc00201c);
@@ -192,8 +192,9 @@ __attribute__((noinline)) static void draw_status(State* s)
     for (u32 y = 0; y < 16; y++, fb += stride)
     {
       u32 top = !y || y == 15;
-      for (u32 x = 0; x < 92; x++)
-        fb[x] = (top || !x || x == 91) ? 0xeb80eb80u : (x <= fill ? color : 0x10801080u);
+      fb[0] = fb[91] = 0xeb80eb80u;
+      for (u32 x = 1; x <= 90; x++)
+        fb[x] = top ? 0xeb80eb80u : (x <= fill ? color : 0x10801080u);
       if (err && y - 4u < 8u)
         for (u32 t = 0; t < err && t < 11; t++)
           fb[3 + t * 8] = 0xeb80eb80u;
@@ -229,7 +230,23 @@ static u32 pad_read(volatile u8* pads)
   return result;
 }
 
+// DVDLowRead has saved LR and still has the request size in r4 and byte offset in r5. r8 and r9 are
+// volatile scratch. Replay the displaced mr-equivalent without altering CR.
+// No DI access, waits, calls or journal writes in the SDK's read path.
+extern void count_read(void);
+volatile u32 dvd_totals[3];
+static u8 timing;
+asm(".global count_read\ncount_read:\n"
+    "lis 8,dvd_totals@ha\n lwz 9,dvd_totals@l(8)\n addi 9,9,1\n stw 9,dvd_totals@l(8)\n"
+    "lwz 9,dvd_totals+4@l(8)\n add 9,9,4\n stw 9,dvd_totals+4@l(8)\n"
+    "stw 5,dvd_totals+8@l(8)\n addi 25,4,0\n blr");
+
+#ifdef MAILBOX
 static Step last;
+#else
+// The test mailbox occupies this otherwise unused 32-byte slot before RING.
+#define last (*(Step*)0x800029e0)
+#endif
 static u32 used;
 static void record(State* s, u32 rng)
 {
@@ -263,7 +280,8 @@ static void record(State* s, u32 rng)
     b->flags = 2;
     b->boot = s->boot;
     b->level = level;
-    b->reserved[0] = b->reserved[1] = 0;
+    b->timing = timing;
+    b->snapshots = 0;
     b->busy = busy;
     b->music = music;
     b->rng = rng;
@@ -351,6 +369,13 @@ static void record(State* s, u32 rng)
   {
     u8* out = b->events + used;
     u32 tick = ticks();
+    if ((mask & 2) || ((load ^ last.load) & 3))
+    {
+      u32* totals = b->totals + PAYLOAD / 4 - 3 * ++b->snapshots;
+      totals[0] = dvd_totals[0];
+      totals[1] = dvd_totals[1];
+      totals[2] = dvd_totals[2];
+    }
     *out++ = s->frame - 1 - b->first;
     for (int i = 24; i >= 0; i -= 8)
       *out++ = mask >> i;
@@ -365,7 +390,8 @@ static void record(State* s, u32 rng)
     last = next;
   }
   u32 steps = s->frame - b->first;
-  if (used > PAYLOAD - EVENT || (!busy && steps >= 90) || steps >= STEPS || s->stopped)
+  if (used + 12 * b->snapshots > PAYLOAD - EVENT - 12 || (!busy && steps >= 90) ||
+      steps >= STEPS || s->stopped)
     commit(s, b);
 }
 
@@ -398,12 +424,13 @@ __attribute__((section(".text.start"))) void hook(void)
 #endif
 }
 
-static void patch(u32 addr, u32 original, u32 dest)
+static bool patch(u32 addr, u32 original, u32 dest)
 {
   if (MEM(addr) != original)
-    return;
+    return false;
   MEM(addr) = 0x48000001 | ((dest - addr) & 0x03fffffc);
   asm volatile("dcbst 0,%0; sync; icbi 0,%0; sync; isync" : : "r"(addr) : "memory");
+  return true;
 }
 
 extern void wrap(void);
@@ -418,6 +445,9 @@ static void install(void)
 {
 #ifdef SCRIPT
   patch(0x800385ec, 0x48128ea1, (u32)reset_button);
+#endif
+#ifndef CONTROL_RUN
+  timing = patch(0x8016b5fc, 0x3b240000, (u32)count_read);
 #endif
   patch(0x800341b0, 0x4813acd9, (u32)pad_read);
   patch(0x80025c0c, 0x4800e4d5, (u32)hook);
