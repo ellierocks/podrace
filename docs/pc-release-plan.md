@@ -352,7 +352,7 @@ Podrace ships with these differences from the stock game. Ellie ruled on them on
 | Difference | Where | Ruling |
 |---|---|---|
 | The opening movies don't play (the Nvidia intro and the title screen's) | Co-op only | Fine |
-| Level music and ambience don't play; cutscenes and sound effects do | Co-op only | Fine for now; music is a game setting anyway |
+| Level music and ambience play as output; the simulation still leaves those streams closed | Co-op only | Each PC uses its own Music setting |
 | Some loads finish at once instead of in the background | Co-op only | Fine unless it makes loads clearly faster. They're near instant on an SSD anyway, so just note it from the stock timing in priority 2 |
 | A repaired desync | Co-op only | The run counts, as long as repair is robust and stays a fallback |
 | A slow frame never makes one step move things further, so tricks that need lag act differently | Solo and co-op | Stays; no ruling yet. Co-op rollback needs it |

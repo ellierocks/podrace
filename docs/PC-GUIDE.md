@@ -88,8 +88,8 @@ Levels, cutscenes and gameplay are the original game's. Podrace changes how it r
   on a round stick only walks.
 - **Short taps count**, even ones shorter than a frame.
 - **Starting is faster**, because the slow graphics card check is skipped.
-- **Online only:** the opening movies are skipped, and level music and ambience are off. Cutscenes and
-  sound effects still play.
+- **Online only:** the opening movies are skipped. Level music and ambience play on each PC from that
+  player's own Music setting. Cutscenes and sound effects still play.
 
 ## Mods
 
