@@ -1,13 +1,16 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "console.h"
+#include "journal.h"
+extern const u8 resident[], resident_end[];
 #include <stdio.h>
 
+bool prepare_card(State* state);
 extern const u8 stage[], stage_end[];
 
 int main(void)
 {
   start_screen();
-  printf("\n  Podrace disc boot test (no recording)\n\n");
+  printf("\n  Podrace  -  experimental console recording\n\n");
   FileHeader header = {0};
   if (time_60_frames() > 55000000)
     printf("  Start from Swiss in GameCube mode.\n");
@@ -17,11 +20,23 @@ int main(void)
     printf("  Requires the original USA LEGO Star Wars disc.\n");
   else
   {
+    memset(STATE, 0, 0x880);
+    if (!prepare_card(STATE))
+    {
+      printf("  Recording unavailable. Check slot B and write protection.\n  "
+             "Power off and retry.\n");
+      for (;;)
+        VIDEO_WaitVSync();
+    }
+
     printf("  GL5E4F revision 0. Starting game...\n");
     // The game can reuse the framebuffer as soon as the apploader starts.
     VIDEO_SetBlack(TRUE);
     VIDEO_Flush();
     VIDEO_WaitVSync();
+    memcpy((void*)0x80001820, resident, resident_end - resident);
+    DCFlushRange((void*)0x80001820, 0x17e0);
+    ICInvalidateRange((void*)0x80001820, 0x17e0);
     SYS_ResetSystem(SYS_SHUTDOWN, 0, 0);
     IRQ_Disable();
     memcpy((void*)0x80000000, header.disc, 32);

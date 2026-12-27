@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-// The disc replaces libogc, including its stack. Run from a temporary gap below the apploader.
+// The disc replaces libogc, including its stack. Run from a temporary gap below
+// the apploader.
 typedef unsigned int u32;
 #define WORD(addr) (*(volatile u32*)(addr))
 
@@ -53,8 +54,8 @@ typedef void (*Entry)(Init*, Next*, Close*);
 
 void boot(void)
 {
-  // The apploader uses sc after cache writeback. libogc has shut down, so restore
-  // the IPL return stub before it can dispatch through a dead handler.
+  // The apploader uses sc after cache writeback. libogc has shut down, so
+  // restore the IPL return stub before it can dispatch through a dead handler.
   WORD(0x80000c00) = 0x4c000064;
   asm volatile("dcbst 0,%0; sync; icbi 0,%0; sync; isync" : : "r"(0x80000c00) : "memory");
   WORD(0x800030f0) = 0;  // No saved region from a previous reset.
@@ -69,8 +70,8 @@ void boot(void)
   u32 entry = WORD(0x81200010);
   u32 size = WORD(0x81200014);
   u32 trailer = WORD(0x81200018);
-  if (size > 0x100000 || trailer > 0x100000 || entry < 0x81200000 ||
-      entry >= 0x81200000 + size || (entry & 3))
+  if (size > 0x100000 || trailer > 0x100000 || entry < 0x81200000 || entry >= 0x81200000 + size ||
+      (entry & 3))
     stop();
   read_disc(0x81200000, (size + trailer + 31) & ~31u, 0x2460);
   Init init;
@@ -84,6 +85,7 @@ void boot(void)
   Game game = close();
   if (WORD(0x80025c0c) != 0x4800e4d5)
     stop();
+  ((void (*)(void))SETUP)();
   game();
   stop();
 }

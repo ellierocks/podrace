@@ -35,6 +35,9 @@ impl App {
                     );
                 }
                 self.now_playing(ui);
+                if !pc && !self.console_runs.is_empty() {
+                    self.console_replays(ui);
+                }
                 self.combine_picker_panel(ui);
                 self.suggested_chains(ui);
                 self.combined_runs_list(ui, installed);
@@ -131,7 +134,7 @@ impl App {
                     .on_hover_text(if pc {
                         "Add a .podrace-pc replay or .podrace-run archive."
                     } else {
-                        "Add a combined .podrace-run archive."
+                        "Copy a console replay or add a combined run."
                     })
                     .clicked() =>
                 {
@@ -143,8 +146,8 @@ impl App {
                         );
                     } else {
                         dialog = dialog.add_filter(
-                            "Podrace combined run",
-                            &[combined_runs::EXTENSION],
+                            "Console replay or combined run",
+                            &[replays::EXTENSION, combined_runs::EXTENSION],
                         );
                     }
                     if let Some(src) = dialog.pick_file() {
@@ -152,6 +155,38 @@ impl App {
                     }
                 }
                 _ => {}
+            }
+        }
+    }
+
+    fn console_replays(&mut self, ui: &mut egui::Ui) {
+        heading(ui, "Console Replays");
+        ui.label(RichText::new("Unverified playback · Keep the original SD recording.").color(WEAK));
+        let mut action = None;
+        let mut previous = None;
+        for run in &self.console_runs {
+            let (year, month, day, hour, minute, _) = replays::civil(run.started);
+            if previous != Some((year, month, day)) {
+                ui.add_space(6.0);
+                ui.strong(format!("{year:04}-{month:02}-{day:02}"));
+                previous = Some((year, month, day));
+            }
+            ui.horizontal_wrapped(|ui| {
+                ui.label(format!("{hour:02}:{minute:02}  ·  Run {}  ·  {}", run.number, run.detail()));
+                if ui.button("Play").clicked() {
+                    action = Some((run.path.clone(), true));
+                }
+                if ui.add_enabled(!run.copied, egui::Button::new(if run.copied { "Copied" } else { "Copy" })).clicked() {
+                    action = Some((run.path.clone(), false));
+                }
+            });
+        }
+        ui.separator();
+        if let Some((path, play)) = action {
+            if play {
+                self.play_gc_file(&path, "Console replay · Unverified".into(), 0);
+            } else {
+                self.import_any_replay(&path);
             }
         }
     }
@@ -1097,6 +1132,11 @@ impl<'a> RunCard<'a> {
                 badges.push((label.into(), WEAK));
             }
         }
+        if let Some(info) = &m.console {
+            badges.push((format!("Console #{}", info.number), WEAK));
+            badges.push((format!("Resets {}", info.resets), WEAK));
+            badges.push((if info.finished { "Finished" } else { "Partial" }.into(), WEAK));
+        }
         let codes = &replay.code_names;
         Self {
             path: &replay.path,
@@ -1108,7 +1148,8 @@ impl<'a> RunCard<'a> {
             frames: replay.frames,
             size: replay.size,
             version: &m.version,
-            level: replay.progress.and_then(|p| crate::chapters::name(p.furthest)),
+            level: m.console.as_ref().and_then(|c| crate::chapters::level_label(c.level))
+                .or_else(|| replay.progress.and_then(|p| crate::chapters::name(p.furthest))),
             badges,
             extras: [("Mods", &m.mod_names()), ("Gecko codes", codes)]
                 .into_iter()

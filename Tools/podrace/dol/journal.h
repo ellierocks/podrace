@@ -1,0 +1,63 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+#pragma once
+#include <stdint.h>
+
+// All fields on the card are big endian. The first sector is a run descriptor.
+enum
+{
+  SECTORS = 32768,
+  FRAMES = 16,
+  BLOCKS = 4
+};
+typedef struct
+{
+  uint32_t magic, run, started, sectors;
+  uint32_t clock, console, processor, flipper;
+  char disc[8];
+  uint8_t reserved[472];
+} Header;
+
+typedef struct
+{
+  uint32_t frame, tick;
+  uint8_t level, target, load, music;
+  uint8_t pads[2][8];
+} Frame;
+
+typedef struct
+{
+  uint32_t magic, run, seq, first, boot, level;
+  uint8_t hearts[2], reserved[2];
+  uint32_t rng, random, seed;
+  uint32_t cost;
+  uint8_t count, busy, music, flags;
+  Frame frames[FRAMES];
+  uint32_t length, positions[2], crc;
+} Block;
+_Static_assert(sizeof(Block) == 512, "sector size");
+
+typedef struct
+{
+  uint32_t run, started, sector, limit;
+  volatile uint32_t produced, saved;
+  uint32_t frame, boot, cost, phase, timeout, held, stopped, error, guard;
+  uint32_t close;
+} State;
+_Static_assert(__builtin_offsetof(State, close) == 60, "wrap uses this offset");
+#define STATE ((State*)0x80002780)
+#define RING ((Block*)0x80002800)
+#define MAGIC 0x50524731u  // PRG1
+#define DATA 0x50414431u   // PAD1
+
+static inline uint32_t block_crc(const Block* b)
+{
+  const uint8_t* bytes = (const uint8_t*)b;
+  uint32_t crc = ~0u;
+  for (int i = 0; i < 508; i++)
+  {
+    crc ^= bytes[i];
+    for (int j = 0; j < 8; j++)
+      crc = (crc >> 1) ^ (0xedb88320u & -(crc & 1));
+  }
+  return ~crc;
+}
