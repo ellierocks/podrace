@@ -175,7 +175,13 @@ impl App {
             });
             (&p.title, playback_status(p), progress)
         } else if let Some(p) = &self.pc_playback {
-            let progress = pc_play_progress(&p.detail).map(|(at, total)| at as f32 / total.max(1) as f32);
+            let progress = if p.status == "seeking" {
+                seek_progress(&p.detail).map(|(begin, at, target)| {
+                    at.saturating_sub(begin) as f32 / target.saturating_sub(begin).max(1) as f32
+                })
+            } else {
+                pc_play_progress(&p.detail).map(|(at, total)| at as f32 / total.max(1) as f32)
+            };
             (&p.title, pc_playback_status(p), progress)
         } else {
             return;
@@ -681,7 +687,14 @@ impl App {
                                     ui.spacing_mut().item_spacing.y = 3.0;
                                     for r in &rooms {
                                         let split = replays::format_split_time(r.room.duration_frames());
-                                        let at = replays::duration(r.run_frame);
+                                        let at = if pc {
+                                            m.segments[..r.segment_index].iter().fold(r.room.start_frame, |t, seg| {
+                                                t.saturating_add(seg.frames)
+                                            })
+                                        } else {
+                                            r.run_frame
+                                        };
+                                        let at = replays::duration(at);
                                         let text = format!(
                                             "S{} · {}  ·  {}  (@ {at})",
                                             r.segment_index + 1,
@@ -1047,6 +1060,12 @@ pub(super) fn pc_play_progress(detail: &str) -> Option<(u32, u32)> {
 
 pub(super) fn pc_playback_status(playback: &crate::PcPlayback) -> String {
     match playback.status.as_str() {
+        "paused" => pc_play_progress(&playback.detail)
+            .map(|(at, total)| format!("Paused at {} / {} (frame {at}).", replays::duration(at), replays::duration(total)))
+            .unwrap_or_else(|| "Paused in the game window.".to_string()),
+        "seeking" => seek_progress(&playback.detail)
+            .map(|(_, at, target)| format!("Seeking to {} · now at {}", replays::duration(target), replays::duration(at)))
+            .unwrap_or_else(|| "Seeking in the recording…".to_string()),
         "playing" => match pc_play_progress(&playback.detail) {
             Some((at, total)) => format!(
                 "Playing in the game window ({} / {}).",
@@ -1422,6 +1441,14 @@ pub(super) fn replay_card(
 mod tests {
     use super::*;
     use crate::ui::tests::rendered_text;
+
+    #[test]
+    fn pc_transport_distinguishes_position_from_seek_progress() {
+        assert_eq!(pc_play_progress("3085/4196"), Some((3085, 4196)));
+        assert_eq!(pc_play_progress("3085/3240/3447"), None);
+        assert_eq!(seek_progress("3085/3240/3447"), Some((3085, 3240, 3447)));
+        assert_eq!(seek_progress("3085/4196"), None);
+    }
 
     #[test]
     fn recording_switches_and_delete_confirmation_fit_at_minimum_width() {

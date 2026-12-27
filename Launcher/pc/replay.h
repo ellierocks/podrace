@@ -30,6 +30,7 @@ enum {
     REPLAY_MARKER_LOAD = 2,
     REPLAY_MARKER_PAUSE = 3,
     REPLAY_MARKER_DESYNC = 4,
+    REPLAY_MARKER_RESTART = 5,
 };
 
 typedef struct {

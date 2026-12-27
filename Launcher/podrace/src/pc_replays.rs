@@ -250,6 +250,8 @@ pub enum OpenError {
     NoFrames,
 }
 
+impl std::error::Error for OpenError {}
+
 impl From<io::Error> for OpenError {
     fn from(err: io::Error) -> Self {
         Self::Io(err)
@@ -674,12 +676,11 @@ pub fn recorded_here(data: &Path, path: &Path) -> bool {
         && pc::sha256_file(path).is_ok_and(|found| sums.any(|(sum, _)| sum == found))
 }
 
-/// Drops recordings shorter than one second (e.g. a failed start or immediate close), and returns
-/// any other.
+/// Drop clean immediate closes. Preserve every readable frame after a crash.
 pub fn finish(path: &Path) -> io::Result<Option<PcReplay>> {
     // A sharing violation or read error says nothing about the length of a run.
     match load_checked(path) {
-        Ok(replay) if replay.frames >= FPS => Ok(Some(replay)),
+        Ok(replay) if replay.frames >= FPS || replay.truncated => Ok(Some(replay)),
         Ok(_) | Err(OpenError::NoFrames) => fs::remove_file(path).map(|()| None),
         Err(OpenError::Io(e)) if e.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(OpenError::Io(e)) => Err(e),
@@ -1413,6 +1414,54 @@ pub fn open_for_playback(path: &Path) -> Result<PcPlaybackData, OpenError> {
     })
 }
 
+/// The combined player counts every input, including title screens before New Game.
+/// Any% timing uses a different origin. Never rely on lengths supplied by an archive.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RunTimeline {
+    pub starts: Vec<u32>,
+    pub total: u32,
+    pub markers: PathBuf,
+    pub speed: Option<u32>,
+    pub paused: bool,
+}
+
+impl RunTimeline {
+    pub fn build(paths: &[PathBuf], dir: &Path) -> io::Result<Self> {
+        let mut run = Self { markers: dir.join("timeline.txt"), ..Default::default() };
+        let mut out = io::BufWriter::new(File::create(&run.markers)?);
+        for path in paths {
+            let frames = open_for_playback(path).map_err(io::Error::other)?.frames;
+            let base = run.total;
+            run.total = base.checked_add(frames).filter(|&n| n <= i32::MAX as u32)
+                .ok_or_else(|| io::Error::other("Combined replay is too long"))?;
+            run.starts.push(base);
+            writeln!(out, "{} 5 -1", base + 1)?;
+            for marker in timeline(path).map_err(io::Error::other)? {
+                if !(1..=frames).contains(&marker.frame) {
+                    continue;
+                }
+                let kind = match marker.kind {
+                    replays::MarkerKind::Level => 1,
+                    replays::MarkerKind::Load => 2,
+                    replays::MarkerKind::Pause => 3,
+                    replays::MarkerKind::Desync => 4,
+                };
+                writeln!(out, "{} {kind} {}", base + marker.frame, marker.level)?;
+            }
+        }
+        out.flush()?;
+        Ok(run)
+    }
+
+    pub fn locate(&self, frame: u32) -> Option<(usize, u32)> {
+        if frame == 0 || frame > self.total {
+            return None;
+        }
+        let index = self.starts.partition_point(|&base| base < frame).checked_sub(1)?;
+        Some((index, frame - self.starts[index]))
+    }
+}
+
 /// Validates and copies an external `.podrace-pc` file into Podrace's PC replays folder.
 pub fn import(src: &Path, root: &Path) -> Result<PathBuf, OpenError> {
     let data = open_for_playback(src)?;
@@ -1652,6 +1701,22 @@ mod tests {
         fs::write(&path, b"bad header").unwrap();
         assert!(finish(&path).is_err());
         assert_eq!(fs::read(path).unwrap(), b"bad header");
+    }
+
+    #[test]
+    fn joined_timeline_keeps_menus_and_maps_both_sides_of_a_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = create(dir.path(), &sample_meta(), &[], &sample_saves()).unwrap();
+        append_frames_chunk(&path, 1, &[(0, 0); 30], &[(1, 1)]);
+        assert!(finish(&path).unwrap().unwrap().truncated);
+        append_footer(&path, 30, 1);
+        let run = RunTimeline::build(&[path.clone(), path], dir.path()).unwrap();
+        assert_eq!(run.locate(0), None);
+        assert_eq!(run.locate(30), Some((0, 30)));
+        assert_eq!(run.locate(31), Some((1, 1)));
+        assert_eq!(run.locate(60), Some((1, 30)));
+        assert_eq!(run.locate(61), None);
+        assert_eq!(fs::read_to_string(run.markers).unwrap(), "1 5 -1\n31 5 -1\n");
     }
 
     #[test]

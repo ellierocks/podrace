@@ -762,20 +762,18 @@ static HRESULT WINAPI hooked_present(IDirect3DDevice9 *device, const RECT *sourc
         if (real) {
             D3DSURFACE_DESC desc;
             if (SUCCEEDED(real->lpVtbl->GetDesc(real, &desc))) {
-                // In plain windowed mode without `picture`, keep a clean copy of the frame before
-                // drawing the overlay so pause redraws never double-blend.
-                if (!picture) {
-                    if (!replay_frozen)
-                        device->lpVtbl->CreateRenderTarget(device, desc.Width, desc.Height, desc.Format,
-                                                           D3DMULTISAMPLE_NONE, 0, FALSE, &replay_frozen, NULL);
-                    if (replay_frozen)
-                        stock.StretchRect(device, real, NULL, replay_frozen, NULL, D3DTEXF_NONE);
+                // Preserve the full-size picture for layout and paused redraws.
+                if (!replay_frozen) {
+                    device->lpVtbl->CreateRenderTarget(device, desc.Width, desc.Height, desc.Format,
+                                                       D3DMULTISAMPLE_NONE, 0, FALSE, &replay_frozen, NULL);
                 }
+                if (replay_frozen)
+                    stock.StretchRect(device, real, NULL, replay_frozen, NULL, D3DTEXF_NONE);
                 IDirect3DSurface9 *prev_rt = NULL;
                 stock.GetRenderTarget(device, 0, &prev_rt);
                 if (prev_rt != real)
                     stock.SetRenderTarget(device, 0, real);
-                replay_ui_draw(device, desc.Width, desc.Height);
+                replay_ui_draw(device, replay_frozen, real, desc.Width, desc.Height);
                 if (prev_rt) {
                     if (prev_rt != real)
                         stock.SetRenderTarget(device, 0, prev_rt);
@@ -1251,7 +1249,7 @@ void present_replay_redraw(void) {
         stock.GetRenderTarget(display_device, 0, &prev_rt);
         if (prev_rt != real)
             stock.SetRenderTarget(display_device, 0, real);
-        replay_ui_draw(display_device, desc.Width, desc.Height);
+        replay_ui_draw(display_device, replay_frozen, real, desc.Width, desc.Height);
         if (prev_rt) {
             if (prev_rt != real)
                 stock.SetRenderTarget(display_device, 0, prev_rt);
