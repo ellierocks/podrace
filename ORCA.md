@@ -599,11 +599,23 @@ matching `ellierocks767/autosplitters`), the recorder closes the finished run an
 sessions stay split into one file per run while mid-run resets and save loads (All Episodes, 100%,
 NG+) stay in the same file.
 
+A save, a soft reset and **Load Game** leave that flag alone, so they stay in one file
+(`Tools/orca/inputs/lsw1-save-continue.txt`). A session's memory card starts blank and lives in memory
+only, so a run can't go on after the emulator closes, and a GameCube run never needs joining.
+
 `ORCA_LINK_REPLAY=<file.podrace>` (with `ORCA_SESSION=1`) plays a `.podrace` file directly (or a
-legacy `run.pads` text file) in one window with Pause, Stop and a seekable timeline
-(`LinkReplay.cpp`), loading `STATE` if present and checking every recorded RAM checksum. It reports
-on stdout as `lk` lines: `seeking` (`detail` is `<begin>/<frame>/<target>`), `playing`, `paused`,
-then `ended` with the reason.
+legacy `run.pads` text file) in one window with playback controls (`LinkReplay.cpp`), loading `STATE`
+if present and checking every recorded RAM checksum. It reports on stdout as `lk` lines: `seeking`
+(`detail` is `<begin>/<frame>/<target>`), `playing`, `paused`, `finished` or `failed` while it holds the
+last picture, then `ended` with the reason. Only `end of the replay` means that the inputs alone gave the
+whole run; a viewing with jumps, or a file that starts from a `STATE`, says why it doesn't.
+
+Seeking restores the nearest stored state and plays the rest unseen. The states are in
+`<user>/Cache/ReplaySeek/<replay hash>.seekcache` (`ReplayCache.h`), which keeps each different piece of
+memory once. The launcher starts a second, hidden emulator (`ORCA_LINK_REPLAY_PREPARE=1`, Null video,
+no sound, low priority) that plays the replay ahead and stores them, and the watched one
+(`ORCA_LINK_REPLAY_VIEW=hold`, `ORCA_LINK_REPLAY_FOLLOW=1`) uses them as they appear. The file is made
+for one build, one replay and one set of mods, and is never part of a replay.
 
 ```bash
 ORCA_SESSION=1 ORCA_LINK_REPLAY=2026-12-07_012000.podrace \
