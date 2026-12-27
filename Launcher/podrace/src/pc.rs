@@ -991,6 +991,17 @@ fn prepare_command(
     } else {
         command.env_remove("PODRACE_PC_LOCAL_PIPE");
     }
+    // Co-op loads the host's options so the two games stay the same. Music is output only, so each
+    // PC still reads its own Music setting from the install.
+    if link.is_some() {
+        if let Some(path) = entry(&install.root, crate::pc_saves::OPTIONS) {
+            command.env("PODRACE_PC_OPTIONS", env_path(&path, wine));
+        } else {
+            command.env_remove("PODRACE_PC_OPTIONS");
+        }
+    } else {
+        command.env_remove("PODRACE_PC_OPTIONS");
+    }
     // The runner writes the end of the run here itself if Podrace has closed by then. On Windows it
     // also puts a small minidump beside it when the game crashes or freezes.
     command.env("PODRACE_PC_LOG", env_path(log, wine));

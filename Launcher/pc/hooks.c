@@ -10,6 +10,7 @@ static BOOL trace;
 #include "link.h"
 #include "snapshot.h"
 #include "effects.h"
+#include "music.h"
 #include "mods.h"
 #include "pacing.h"
 #include "present.h"
@@ -409,6 +410,8 @@ static int present(int a, int b) {
         pacing_resume_wait(link_wake_event(), link_arm_pre_correction);
     if (replay_playing())
         replay_pause_loop();
+    if (linked && live_step)
+        music_shown();
     pin_fpu();
     return result;
 }
