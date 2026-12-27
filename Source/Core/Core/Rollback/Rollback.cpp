@@ -976,6 +976,8 @@ void OnFrameBoundary(const Core::CPUThreadGuard& guard)
     Orca::UX::ApplyToggledGamePatches(guard);
   }
 
+  Harness::ApplyScriptWrites(guard);
+
   // An online match runs its session here.
   if (Orca::Online::Enabled())
   {
