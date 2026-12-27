@@ -15,12 +15,22 @@ PresentPacer::PresentPacer(const Tuning& tuning) : m_tuning(tuning)
 {
   m_tuning.window = std::max<std::size_t>(m_tuning.window, 1);
   m_tuning.quantile_permille = std::clamp(m_tuning.quantile_permille, 0, 1000);
+  m_tuning.outlier_late = std::max(m_tuning.outlier_late, m_tuning.latest);
   m_arrivals.reserve(m_tuning.window);
   m_scratch.reserve(m_tuning.window);
 }
 
+void PresentPacer::Reset()
+{
+  m_arrivals.clear();
+  m_next = 0;
+  m_offset = Duration{};
+}
+
 PresentPacer::Duration PresentPacer::Next(Duration arrival)
 {
+  if (arrival > m_tuning.outlier_late)
+    return m_offset;
   arrival = std::clamp(arrival, m_tuning.earliest, m_tuning.latest);
   const bool first = m_arrivals.empty();
   if (m_arrivals.size() < m_tuning.window)

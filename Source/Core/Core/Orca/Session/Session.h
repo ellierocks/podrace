@@ -6,6 +6,7 @@
 #include <algorithm>
 
 #include <array>
+#include <chrono>
 #include <climits>
 #include <cstddef>
 #include <deque>
@@ -86,6 +87,8 @@ public:
   virtual std::optional<u64> SnapshotChecksum(int frame) = 0;
   // After a stall: restart frame pacing from now, so the emulator doesn't race to make up the time.
   virtual void ResetPacing() = 0;
+  // Move the next host deadline later without holding the boundary or changing emulated time.
+  virtual void DelayPacing(std::chrono::microseconds /*delta*/) {}
   // Records only the RAM checksum at the start of `frame` when `frame` is already final (needs no
   // rollback snapshot). Default falls back to Save(frame) for test mocks.
   virtual bool SaveChecksum(int frame) { return Save(frame); }
@@ -255,8 +258,10 @@ struct Config
   // windows is this many frames, so sessions fed the same packets decide alike. Also converts round
   // trips from ms to frames.
   int frame_rate = 60;
-  // Request a one-frame wait (StepKind::Wait) while this player runs ahead of the others.
+  // Slow down when this player runs ahead of the others. Above this many frames of lead, give
+  // back a whole frame (StepKind::Wait). A clock that only supports whole frames can set this to 1.
   bool time_sync = true;
+  int time_sync_wait_lead = 3;
   // True when OnRoundTrip() receives direct peer-to-peer RTTs (DirectLink) rather than each
   // player's RTT to a relay: one-way transit is half the direct RTT, not half the sum of both.
   bool direct_rtt = false;
@@ -307,8 +312,7 @@ enum class StepKind
   // without running anything (give up if the emulator is stopping).
   Stall,
   // Time sync: this player is ahead, so it gives one frame back. Hold for one frame period, then
-  // call OnBoundary again with the same frame; pacing resets so the frame isn't made up. At most
-  // one per 30 frames.
+  // call OnBoundary again with the same frame; pacing resets so the frame isn't made up.
   Wait,
   // The session ended (see Session::Error).
   Ended,
@@ -586,6 +590,7 @@ private:
   void ApplyPark(int from_seat, const ParkPlan& incoming);
   void UpdatePark();
   void MaybeReleaseSnapshots();
+  void ResetSyncWindow();
   void ClearTimeSync();
   int HighestRemoteFrame(int seat) const;
   void AdaptDelay();
@@ -762,6 +767,8 @@ private:
   double m_balance_sum = 0;
   int m_balance_samples = 0;
   int m_sync_start = 0;
+  int m_slow_frames = 0;
+  std::chrono::microseconds m_slow_nudge{};
   bool m_wait_pending = false;
   bool m_waiting = false;
 

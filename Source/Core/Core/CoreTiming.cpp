@@ -440,6 +440,14 @@ void CoreTimingManager::ResetThrottleToNow()
   ResetThrottle(static_cast<s64>(GetTicks()));
 }
 
+void CoreTimingManager::DelayPacing(std::chrono::microseconds delta)
+{
+  // Throttle and TakeBoundarySleep both derive their deadlines from this CPU-thread reference.
+  // A rollback saves and restores it, and ResetThrottle discards the adjustment.
+  if (!IsSpeedUnlimited())
+    m_throttle_reference_time += delta;
+}
+
 void CoreTimingManager::SetReplaySpeed(double speed)
 {
   m_replay_speed = speed > 0.0 ? speed : 0.0;

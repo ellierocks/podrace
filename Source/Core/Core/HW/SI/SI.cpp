@@ -27,6 +27,8 @@
 #include "Core/HW/SystemTimers.h"
 #include "Core/Movie.h"
 #include "Core/NetPlayProto.h"
+#include "Core/Orca/Profile.h"
+#include "Core/Rollback/Rollback.h"
 #include "Core/System.h"
 
 #include "InputCommon/ControllerInterface/ControllerInterface.h"
@@ -520,10 +522,11 @@ void SerialInterfaceManager::UpdateDevices()
   // succession, in order to optimize networking
   NetPlay::SetSIPollBatching(true);
 
-  // Update inputs at the rate of SI
-  // Typically 120hz but is variable
+  // Orca overrides every GC port, even during boot. Live pads are polled at frame boundaries,
+  // and hotkeys and shortcuts have their own host polls. Still update SI below on every pass.
   g_controller_interface.SetCurrentInputChannel(ciface::InputChannel::SerialInterface);
-  g_controller_interface.UpdateInput();
+  if (!Rollback::IsResimulating() && !Orca::SessionActive())
+    g_controller_interface.UpdateInput();
 
   // Update channels and set the status bit if there's new data
   for (u32 i = 0; i != MAX_SI_CHANNELS; ++i)

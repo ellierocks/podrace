@@ -124,3 +124,36 @@ TEST(OrcaPresentPacing, NeverWaitsPastTheDueTime)
   PresentPacer early;
   EXPECT_EQ(early.Next(-500ms), early.GetTuning().earliest);
 }
+
+TEST(OrcaPresentPacing, ResetClearsHistoryAndSnapsToNextArrival)
+{
+  PresentPacer pacer;
+  for (int i = 0; i < 200; ++i)
+    pacer.Next(0ms);
+  EXPECT_EQ(pacer.Offset(), 0ms);
+
+  pacer.Reset();
+  EXPECT_EQ(pacer.Offset(), 0ms);
+  // Immediately recovers to the post-load arrival instead of taking 3-4 seconds to decay.
+  EXPECT_EQ(pacer.Next(-14ms), -14ms);
+  EXPECT_EQ(pacer.Offset(), -14ms);
+}
+
+TEST(OrcaPresentPacing, LoadHitchOutliersDoNotPoisonWindow)
+{
+  std::mt19937 rng(4);
+  PresentPacer pacer;
+  for (int i = 0; i < 300; ++i)
+    pacer.Next(Bare(rng));
+  const Duration before = pacer.Offset();
+  EXPECT_LT(before, -12500us);
+
+  // A burst of post-load/stall arrivals past outlier_late must present immediately without
+  // entering the window or dragging the offset up.
+  for (int i = 0; i < 30; ++i)
+    EXPECT_EQ(pacer.Next(250ms), before);
+  EXPECT_EQ(pacer.Offset(), before);
+
+  for (int i = 0; i < 60; ++i)
+    EXPECT_LT(pacer.Next(Bare(rng)), -12500us);
+}

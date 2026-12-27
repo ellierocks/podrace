@@ -173,6 +173,11 @@ public:
     return it->second;
   }
   void ResetPacing() override { ++m_pacing_resets; }
+  void DelayPacing(std::chrono::microseconds delta) override
+  {
+    EXPECT_FALSE(m_resimulating);
+    m_pacing_delay += delta;
+  }
   double SaveMs() const override { return save_ms; }
   double NowMs() const override { return now_ms; }
 
@@ -212,6 +217,7 @@ public:
   Pads m_pads{};
   bool m_resimulating = false;
   int m_pacing_resets = 0;
+  std::chrono::microseconds m_pacing_delay{};
   std::optional<int> m_corrupt_at;
 };
 
@@ -459,6 +465,8 @@ struct Match
 {
   explicit Match(Config config, int latency, int jitter)
   {
+    // This clock only has whole ticks. RelayMatch below models sub-frame pacing.
+    config.time_sync_wait_lead = 1;
     net.latency = latency;
     net.jitter = jitter;
     config.local_seat = 0;
@@ -1123,6 +1131,7 @@ private:
         }
       }
       p.game.now_ms = static_cast<double>(at) / MS;
+      const auto delay_before = p.game.m_pacing_delay;
       const Step step = session.OnBoundary(p.completed, PadAt(p, at));
       for (std::string& note : session.TakeDelayNotes())
         p.notes.push_back(std::move(note));
@@ -1167,7 +1176,8 @@ private:
           continue;
         }
       }
-      p.pace = std::max((reset ? at : p.pace) + p.period, at - 100 * MS);
+      const Micros nudge = (p.game.m_pacing_delay - delay_before).count();
+      p.pace = std::max((reset ? at : p.pace) + p.period + nudge, at - 100 * MS);
       p.next_call = std::max(p.pace, at);
       // A hitch: this frame takes that much longer; the throttle makes up what it can afterwards.
       if (p.next_hitch < p.hitches.size() && p.hitches[p.next_hitch].first <= at)
@@ -1763,6 +1773,90 @@ TEST(OrcaSessionDelay, StepsDownOnlyWithHeadroomAndUndoesAWrongOne)
     EXPECT_EQ(p->session.GetStats().delay_reverts, 1);
   }
   EXPECT_GT(match.CompareConfirmed(), 3000);
+}
+
+namespace
+{
+// Report the same frame as us, with a peer-reported deficit in tenths of a frame. Half the
+// difference between the two reports is our lead. Supply every input, so there is no rollback.
+void TickWithLead(Player& player, FakeNet& net, int lead)
+{
+  Packet packet;
+  packet.seat = 1;
+  packet.current_frame = player.session.CurrentFrame();
+  packet.first_frame = packet.current_frame;
+  packet.pads.push_back(Pad{});
+  packet.ack[0] = packet.current_frame;
+  packet.advantage = -20 * lead;
+  net.queues[0].push_back({net.now, std::move(packet)});
+  player.Tick(net.now++);
+}
+}  // namespace
+
+TEST(OrcaSessionTimeSync, ModerateLeadSlowsFreshFramesUntilBalanced)
+{
+  using namespace std::chrono_literals;
+  FakeNet net;
+  Player player(Config{}, net, 0);
+  for (int i = 0; i < 45; ++i)
+  {
+    const auto before = player.game.m_pacing_delay;
+    TickWithLead(player, net, 2);
+    ASSERT_EQ(player.first_steps.back().kind, StepKind::Run) << player.session.Error();
+    const auto nudge = player.game.m_pacing_delay - before;
+    if (i < 29)
+      EXPECT_EQ(nudge, 0us);
+    else if (i < 44)
+    {
+      EXPECT_GE(nudge, 500us);
+      EXPECT_LE(nudge, 2ms);
+    }
+    else
+    {
+      EXPECT_EQ(nudge, 0us);
+    }
+  }
+  const auto delay = player.game.m_pacing_delay;
+  for (int i = 0; i < 45; ++i)
+    TickWithLead(player, net, 0);
+  EXPECT_EQ(player.session.CurrentFrame(), 90);
+  EXPECT_EQ(player.game.m_pacing_delay, delay);
+  EXPECT_EQ(player.game.m_pacing_resets, 0);
+  EXPECT_EQ(player.session.GetStats().waits, 0);
+}
+
+TEST(OrcaSessionTimeSync, StallResetDiscardsUnfinishedCorrection)
+{
+  Config config;
+  config.max_rollback = 0;  // One missing packet stalls immediately.
+  FakeNet net;
+  Player player(config, net, 0);
+  for (int i = 0; i < 35; ++i)
+    TickWithLead(player, net, 2);
+  const auto delay = player.game.m_pacing_delay;
+  ASSERT_GT(delay.count(), 0);
+  player.Tick(net.now++);
+  ASSERT_EQ(player.first_steps.back().kind, StepKind::Stall);
+  for (int i = 0; i < 10; ++i)
+    TickWithLead(player, net, 2);
+  EXPECT_EQ(player.session.CurrentFrame(), 45);
+  EXPECT_EQ(player.game.m_pacing_resets, 1);
+  EXPECT_EQ(player.game.m_pacing_delay, delay);
+}
+
+TEST(OrcaSessionTimeSync, LargeLeadWaitsBeforeSampling)
+{
+  FakeNet net;
+  Player player(Config{}, net, 0);
+  for (int i = 0; i < 30; ++i)
+    TickWithLead(player, net, 4);
+  player.Tick(net.now++);
+  ASSERT_EQ(player.first_steps.back().kind, StepKind::Wait);
+  EXPECT_EQ(player.session.CurrentFrame(), 30);
+  TickWithLead(player, net, 0);
+  EXPECT_EQ(player.session.CurrentFrame(), 31);
+  EXPECT_EQ(player.game.m_pacing_resets, 1);
+  EXPECT_EQ(player.game.m_pacing_delay.count(), 0);
 }
 
 TEST(OrcaSessionTimeSync, FastSideWaits)
@@ -2770,8 +2864,9 @@ RelayMatch::Side T3SideB()
 
 TEST(OrcaSessionRelay, SlowJitteryLinkStallsRarely)
 {
-  // A's stalls come from late bursts on its way in, so only B's delay can help: B raises to 3, A
-  // stays at 2, and B never steps back down into A's stalls.
+  // With fractional time-sync starting at a 0.5-frame lead, A's 1% fast clock no longer drifts a
+  // full frame ahead into B's jitter bursts, so A stalls rarely (or not at all) and neither side
+  // needs hard waits or unnecessary delay raises.
   RelayMatch match(Config{}, T3SideA(), T3SideB());
   match.Play(1800);
   const int early_stalls = match.SessionOf(0).GetStats().stalls;
@@ -2780,24 +2875,22 @@ TEST(OrcaSessionRelay, SlowJitteryLinkStallsRarely)
   match.ExpectClean();
   const Stats& a = match.SessionOf(0).GetStats();
   const Stats& b = match.SessionOf(1).GetStats();
-  // Nearly all of A's stalls come in the first thirty seconds, before B's raise.
-  EXPECT_LE(a.stalls, 30);
+  EXPECT_LE(a.stalls, 10);
   EXPECT_LE(a.stalls - early_stalls, 6);
   EXPECT_LE(b.stalls, 5);
-  // B raised on A's stalls; A's delay stays where the round trips put it.
-  EXPECT_GE(b.delay_raises, 1);
-  EXPECT_GE(match.SessionOf(1).Delay(), 3);
+  EXPECT_EQ(a.waits, 0);
+  EXPECT_EQ(b.waits, 0);
   EXPECT_EQ(b.delay_reverts, 0);
   EXPECT_EQ(a.delay_raises, 0);
   EXPECT_EQ(match.SessionOf(0).Delay(), 2);
+  EXPECT_LE(match.SessionOf(1).Delay(), 3);
   EXPECT_GT(match.CompareConfirmed(), 11000);
 }
 
 TEST(OrcaSessionRelay, JitterBothWaysEitherSideFast)
 {
-  // A's jitter both ways, either clock fast: the fast side runs up to a frame ahead and stalls,
-  // and the other side raises once the stalls are sustained. Most come in the first twenty
-  // seconds; an occasional one after raises nothing.
+  // A's jitter both ways, either clock fast: fractional time-sync keeps the fast side close to
+  // balanced so stalls stay low and delay stays at the link's median (3) instead of climbing to 4.
   for (const bool a_fast : {true, false})
   {
     RelayMatch::Side a = T3SideA();
@@ -2815,11 +2908,13 @@ TEST(OrcaSessionRelay, JitterBothWaysEitherSideFast)
     for (int i = 0; i < 2; ++i)
     {
       const int stalls = match.SessionOf(i).GetStats().stalls;
-      EXPECT_LE(early[i], 60) << "a_fast " << a_fast << " side " << i;
+      EXPECT_LE(early[i], 30) << "a_fast " << a_fast << " side " << i;
       EXPECT_LE(stalls - early[i], 20) << "a_fast " << a_fast << " side " << i;
+      EXPECT_EQ(match.SessionOf(i).GetStats().waits, 0) << "a_fast " << a_fast << " side " << i;
     }
-    // The slow side's delay rises for the fast side's stalls (both rise for the link's median).
-    EXPECT_GE(match.SessionOf(a_fast ? 1 : 0).Delay(), 4);
+    // Both rise for the link's median without needing an extra stall-driven bump to 4.
+    EXPECT_GE(match.SessionOf(a_fast ? 1 : 0).Delay(), 3);
+    EXPECT_LE(match.SessionOf(a_fast ? 1 : 0).Delay(), 4);
     EXPECT_GT(match.CompareConfirmed(), 11000);
   }
 }
@@ -2983,8 +3078,7 @@ TEST(OrcaSessionRelay, SpikesEveryFewSecondsKeepTwo)
   }
 }
 
-// A fast clock keeps time sync waiting again and again. Those waits say nothing about the link,
-// so no delay moves.
+// A fast clock needs frequent pacing corrections. They say nothing about the link.
 TEST(OrcaSessionRelay, SteadySmallWaitsRaiseNothing)
 {
   RelayMatch::Side a = CleanMac();
@@ -2995,7 +3089,8 @@ TEST(OrcaSessionRelay, SteadySmallWaitsRaiseNothing)
   match.Play(12000);
   match.Print("fast clock, jitter");
   match.ExpectClean();
-  EXPECT_GT(match.SessionOf(0).GetStats().waits, 100);
+  EXPECT_GT(match.GameOf(0).m_pacing_delay.count(), 100 * RelayMatch::FRAME_US);
+  EXPECT_EQ(match.SessionOf(0).GetStats().waits, 0);
   for (int i = 0; i < 2; ++i)
   {
     EXPECT_EQ(match.SessionOf(i).GetStats().delay_raises, 0) << "side " << i << Notes(match);
@@ -6419,6 +6514,7 @@ std::array<u64, 2> SingleSeatGolden(int scenario)
       Config config = DropInConfig(seat, seat == 0 ? 300 : 240);
       config.per_peer_inputs = true;
       config.time_sync = true;
+      config.time_sync_wait_lead = 1;  // The golden mesh advances only in whole ticks.
       player.session = std::make_unique<Session>(config, player.game, player.transport);
       player.session->SetValuesHeld(4);
       for (int sample = 0; sample < 3; ++sample)
@@ -8120,6 +8216,7 @@ TEST(OrcaSessionPark, HighPingDropInAndForcedUnparkAvoidStallsAndRebalanceFast)
 
     const int stalls0_before = h.p[0].session->GetStats().stalls;
     const int stalls1_before = h.p[1].session->GetStats().stalls;
+    const int waits0_before = h.p[0].session->GetStats().waits;
     const int wake_tick = h.tick;
     const Pad start_pad{PAD_WIRE_START_HIGH, 0, 0, 0, 0, 0, 0, 0};
     int active_unpark_tick = -1;
@@ -8170,6 +8267,7 @@ TEST(OrcaSessionPark, HighPingDropInAndForcedUnparkAvoidStallsAndRebalanceFast)
     SCOPED_TRACE(fmt::format("one_way={} ({}ms RTT) forced={} delay={}", one_way, rtt_ms,
                              forced_unpark, delay));
     // Neither side stalls on unpark even at 300 ms RTT.
+    EXPECT_GT(h.p[0].session->GetStats().waits, waits0_before);
     EXPECT_EQ(h.p[0].session->GetStats().stalls, stalls0_before);
     EXPECT_EQ(h.p[1].session->GetStats().stalls, stalls1_before);
     // Wake is never held back by MAX_WAKE_WAIT_FRAMES just because RTT exceeds max_rollback.

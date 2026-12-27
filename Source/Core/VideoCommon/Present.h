@@ -50,6 +50,15 @@ public:
   // Orca, next-gen dual core: while on, a frame whose time hasn't come waits in the presenter, so
   // the video thread goes on with the commands behind it and the CPU thread isn't held up.
   void SetDefersPresents(bool defers) { m_defers_presents.store(defers); }
+  // Orca, single-core link match with early corrections: while on, CPU-thread presents skip
+  // PresentPacer and SleepUntil so HoldForSample keeps the inter-frame slack for early rollbacks.
+  void SetBypassPresentPacing(bool bypass)
+  {
+    m_bypass_present_pacing.store(bypass, std::memory_order_relaxed);
+  }
+  // Orca: clears SmoothEarlyPresentation's pacer state on the next present so a load hitch or
+  // stall doesn't poison pacing for seconds afterwards. Callable from any thread.
+  void ResetPresentPacing() { m_reset_present_pacing.store(true, std::memory_order_release); }
   // Shows the pending frame if its time has come, or at its time if `now`. Video thread.
   void PresentPending(bool now = false);
 
@@ -100,6 +109,7 @@ public:
   void ReleaseXFBContentLock();
 
   std::atomic<bool> m_defers_presents = false;
+  std::atomic<bool> m_bypass_present_pacing = false;
   // Video thread only.
   struct PendingPresent
   {
@@ -254,6 +264,7 @@ private:
   DT m_presentation_time_offset{};
   // Orca: SmoothEarlyPresentation's rule for Immediate XFB frames.
   PresentPacer m_present_pacer;
+  std::atomic<bool> m_reset_present_pacing{false};
 
   // Calculated from the previous swap time and current refresh rate.
   // Can be used for presentation of ImmediateXFB swaps which don't have timing information.

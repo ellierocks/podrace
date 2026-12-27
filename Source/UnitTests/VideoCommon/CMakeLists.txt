@@ -14,3 +14,4 @@ else()
 endif()
 
 add_dolphin_test(MetalShaderCacheTest MetalShaderCacheTest.cpp)
+add_dolphin_test(ShaderUidCacheTest ShaderUidCacheTest.cpp)

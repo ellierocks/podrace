@@ -142,19 +142,18 @@ void CSIDevice_GCController::HandleMoviePadStatus(Movie::MovieManager& movie, in
 
 GCPadStatus CSIDevice_GCController::GetPadStatus()
 {
-  GCPadStatus pad_status = {};
+  const auto pad = Rollback::InputOverride(m_device_number);
+  GCPadStatus pad_status = pad.value_or(GCPadStatus{});
 
   // For netplay, the local controllers are polled in GetNetPads(), and
   // the remote controllers receive their status there as well
-  if (!NetPlay::IsNetPlayRunning())
-  {
+  if (!pad && !NetPlay::IsNetPlayRunning())
     pad_status = Pad::GetStatus(m_device_number);
-  }
 
+  // Keep the movie's poll/lag counters and input display current. Playback or NetPlay may
+  // replace the status, but the session or harness always has the final say, including origin.
   HandleMoviePadStatus(m_system.GetMovie(), m_device_number, &pad_status);
-
-  // Rollback: the session (remote players) or the test harness supplies this port's input.
-  if (const auto pad = Rollback::InputOverride(m_device_number))
+  if (pad)
     pad_status = *pad;
 
   // Our GCAdapter code sets PAD_GET_ORIGIN when a new device has been connected.

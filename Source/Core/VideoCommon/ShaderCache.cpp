@@ -1055,6 +1055,437 @@ ShaderCache::InsertGXUberPipeline(const GXUberPipelineUid& config,
   return entry.first.get();
 }
 
+void PackSerializedGXPipelineUid(const SerializedGXPipelineUid& in,
+                                 std::span<u8, PORTABLE_GX_PIPELINE_UID_SIZE> out)
+{
+  std::memset(out.data(), 0, out.size());
+
+  auto write_u32 = [&](size_t offset, u32 value) {
+    out[offset + 0] = static_cast<u8>(value & 0xFF);
+    out[offset + 1] = static_cast<u8>((value >> 8) & 0xFF);
+    out[offset + 2] = static_cast<u8>((value >> 16) & 0xFF);
+    out[offset + 3] = static_cast<u8>((value >> 24) & 0xFF);
+  };
+
+  auto write_attr = [&](size_t offset, const AttributeFormat& attr) {
+    write_u32(offset + 0, static_cast<u32>(attr.type));
+    write_u32(offset + 4, static_cast<u32>(attr.components));
+    write_u32(offset + 8, static_cast<u32>(attr.offset));
+    out[offset + 12] = attr.enable ? 1 : 0;
+    out[offset + 13] = attr.integer ? 1 : 0;
+  };
+
+  auto write_lighting = [&](size_t offset, const LightingUidData& lighting) {
+    const u32 word0 = (static_cast<u32>(lighting.matsource) & 0xF) |
+                      ((static_cast<u32>(lighting.enablelighting) & 0xF) << 4) |
+                      ((static_cast<u32>(lighting.ambsource) & 0xF) << 8) |
+                      ((static_cast<u32>(lighting.diffusefunc) & 0xFF) << 12) |
+                      ((static_cast<u32>(lighting.attnfunc) & 0xFF) << 20);
+    write_u32(offset + 0, word0);
+    write_u32(offset + 4, lighting.light_mask);
+  };
+
+  struct BitWriter
+  {
+    u8* base;
+    size_t bit_pos = 0;
+
+    void Write(u32 value, size_t bits)
+    {
+      for (size_t i = 0; i < bits; ++i)
+      {
+        if ((value >> i) & 1U)
+          base[bit_pos >> 3] |= static_cast<u8>(1U << (bit_pos & 7));
+        ++bit_pos;
+      }
+    }
+  };
+
+  // 0..243: PortableVertexDeclaration (244 bytes)
+  write_u32(0, static_cast<u32>(in.vertex_decl.stride));
+  size_t attr_off = 4;
+  write_attr(attr_off, in.vertex_decl.position);
+  attr_off += 16;
+  for (const auto& normal : in.vertex_decl.normals)
+  {
+    write_attr(attr_off, normal);
+    attr_off += 16;
+  }
+  for (const auto& color : in.vertex_decl.colors)
+  {
+    write_attr(attr_off, color);
+    attr_off += 16;
+  }
+  for (const auto& texcoord : in.vertex_decl.texcoords)
+  {
+    write_attr(attr_off, texcoord);
+    attr_off += 16;
+  }
+  write_attr(attr_off, in.vertex_decl.posmtx);
+
+  // 244..271: vertex_shader_uid_data (28 bytes)
+  const auto& vs = *in.vs_uid.GetUidData();
+  const u32 vs_word0 = (static_cast<u32>(vs.components) & 0x3FFF) |
+                       ((static_cast<u32>(vs.position_has_3_elems) & 0x1) << 14) |
+                       ((static_cast<u32>(vs.dualTexTrans_enabled) & 0x1) << 15) |
+                       ((static_cast<u32>(vs.numTexGens) & 0xF) << 16) |
+                       ((static_cast<u32>(vs.numColorChans) & 0x3) << 20) |
+                       ((static_cast<u32>(vs.vs_expand) & 0x3) << 22) |
+                       ((static_cast<u32>(vs.pad) & 0xFF) << 24);
+  write_u32(244, vs_word0);
+  for (size_t i = 0; i < 8; ++i)
+  {
+    const auto& tg = vs.texGenInfo[i];
+    out[248 + i * 2] = static_cast<u8>((static_cast<u32>(tg.texcoord_elem_count) & 0x3) |
+                                       ((static_cast<u32>(tg.inputform) & 0x1) << 2) |
+                                       ((static_cast<u32>(tg.sourcerow) & 0xF) << 3) |
+                                       ((tg.is_regular_texgen ? 1U : 0U) << 7));
+    if (tg.is_regular_texgen)
+    {
+      out[248 + i * 2 + 1] =
+          static_cast<u8>((static_cast<u32>(tg.regular.postmtx_index) & 0x3F) |
+                          ((static_cast<u32>(tg.regular.postmtx_normalize) & 0x1) << 6) |
+                          ((static_cast<u32>(tg.regular.projection) & 0x1) << 7));
+    }
+    else
+    {
+      out[248 + i * 2 + 1] =
+          static_cast<u8>((static_cast<u32>(tg.other.texgentype) & 0x3) |
+                          ((static_cast<u32>(tg.other.emboss_sourceshift) & 0x7) << 2) |
+                          ((static_cast<u32>(tg.other.emboss_lightshift) & 0x7) << 5));
+    }
+  }
+  write_lighting(264, vs.lighting);
+
+  // 272: geometry_shader_uid_data (1 byte)
+  const auto& gs = *in.gs_uid.GetUidData();
+  out[272] = static_cast<u8>((static_cast<u32>(gs.numTexGens) & 0xF) |
+                             ((static_cast<u32>(gs.primitive_type) & 0x3) << 4));
+
+  // 273..553: pixel_shader_uid_data (281 bytes)
+  const auto& ps = *in.ps_uid.GetUidData();
+  constexpr u32 WIRE_PS_HEADER_SIZE = 17;
+  constexpr u32 WIRE_PS_STAGE_SIZE = 16;
+  constexpr u32 WIRE_PS_FULL_SIZE = 281;
+  const u32 ps_stagehash_off = static_cast<u32>(offsetof(pixel_shader_uid_data, stagehash));
+  const u32 ps_stage_size = static_cast<u32>(sizeof(ps.stagehash[0]));
+  u32 wire_num_values = WIRE_PS_FULL_SIZE;
+  if (ps.num_values < sizeof(pixel_shader_uid_data))
+  {
+    const u32 stages =
+        ps.num_values >= ps_stagehash_off ? (ps.num_values - ps_stagehash_off) / ps_stage_size : 0;
+    wire_num_values = WIRE_PS_HEADER_SIZE + WIRE_PS_STAGE_SIZE * stages;
+  }
+  write_u32(273, wire_num_values);
+
+  BitWriter ps_bits{out.data() + 277};
+  ps_bits.Write(ps.pad0, 4);
+  ps_bits.Write(ps.useDstAlpha, 1);
+  ps_bits.Write(ps.no_dual_src, 1);
+  ps_bits.Write(static_cast<u32>(ps.Pretest), 2);
+  ps_bits.Write(ps.nIndirectStagesUsed, 4);
+  ps_bits.Write(ps.genMode_numtexgens, 4);
+  ps_bits.Write(ps.genMode_numtevstages, 4);
+  ps_bits.Write(ps.genMode_numindstages, 3);
+  ps_bits.Write(static_cast<u32>(ps.alpha_test_comp0), 3);
+  ps_bits.Write(static_cast<u32>(ps.alpha_test_comp1), 3);
+  ps_bits.Write(static_cast<u32>(ps.alpha_test_logic), 2);
+  ps_bits.Write(static_cast<u32>(ps.fog_proj), 1);
+
+  ps_bits.Write(static_cast<u32>(ps.fog_fsel), 3);
+  ps_bits.Write(ps.fog_RangeBaseEnabled, 1);
+  ps_bits.Write(static_cast<u32>(ps.ztex_op), 2);
+  ps_bits.Write(ps.per_pixel_depth, 1);
+  ps_bits.Write(static_cast<u32>(ps.ztest), 3);
+  ps_bits.Write(ps.bounding_box, 1);
+  ps_bits.Write(ps.zfreeze, 1);
+  ps_bits.Write(ps.numColorChans, 2);
+  ps_bits.Write(ps.rgba6_format, 1);
+  ps_bits.Write(ps.dither, 1);
+  ps_bits.Write(ps.uint_output, 1);
+  ps_bits.Write(ps.blend_enable, 1);
+  ps_bits.Write(static_cast<u32>(ps.blend_src_factor), 3);
+  ps_bits.Write(static_cast<u32>(ps.blend_src_factor_alpha), 3);
+  ps_bits.Write(static_cast<u32>(ps.blend_dst_factor), 3);
+  ps_bits.Write(static_cast<u32>(ps.blend_dst_factor_alpha), 3);
+  ps_bits.Write(ps.blend_subtract, 1);
+  ps_bits.Write(ps.blend_subtract_alpha, 1);
+
+  ps_bits.Write(ps.emulate_logic_op_with_blend, 1);
+  ps_bits.Write(ps.logic_op_enable, 1);
+  ps_bits.Write(ps.logic_op_mode, 4);
+  ps_bits.Write(ps.texMtxInfo_n_projection, 8);
+  ps_bits.Write(ps.tevindref_bi0, 3);
+  ps_bits.Write(ps.tevindref_bc0, 3);
+  ps_bits.Write(ps.tevindref_bi1, 3);
+  ps_bits.Write(ps.tevindref_bc1, 3);
+  ps_bits.Write(ps.tevindref_bi2, 3);
+  ps_bits.Write(ps.tevindref_bc2, 3);
+  ps_bits.Write(ps.tevindref_bi3, 3);
+  ps_bits.Write(ps.tevindref_bc3, 3);
+
+  for (size_t i = 0; i < 16; ++i)
+  {
+    const auto& st = ps.stagehash[i];
+    BitWriter st_bits{out.data() + 290 + i * 16};
+    st_bits.Write(st.cc, 24);
+    st_bits.Write(st.ac, 24);
+    st_bits.Write(st.tevorders_texmap, 3);
+    st_bits.Write(st.tevorders_texcoord, 3);
+    st_bits.Write(st.tevorders_enable, 1);
+    st_bits.Write(static_cast<u32>(st.tevorders_colorchan), 3);
+    st_bits.Write(st.pad1, 7);
+    st_bits.Write(st.tevind, 21);
+    st_bits.Write(static_cast<u32>(st.ras_swap_r), 2);
+    st_bits.Write(static_cast<u32>(st.ras_swap_g), 2);
+    st_bits.Write(static_cast<u32>(st.ras_swap_b), 2);
+    st_bits.Write(static_cast<u32>(st.ras_swap_a), 2);
+    st_bits.Write(st.pad2, 2);
+    st_bits.Write(static_cast<u32>(st.tex_swap_r), 2);
+    st_bits.Write(static_cast<u32>(st.tex_swap_g), 2);
+    st_bits.Write(static_cast<u32>(st.tex_swap_b), 2);
+    st_bits.Write(static_cast<u32>(st.tex_swap_a), 2);
+    st_bits.Write(static_cast<u32>(st.tevksel_kc), 5);
+    st_bits.Write(static_cast<u32>(st.tevksel_ka), 5);
+    st_bits.Write(st.pad3, 14);
+  }
+  write_lighting(546, ps.lighting);
+
+  // 554..565: rasterization, depth, blending state (12 bytes)
+  write_u32(554, in.rasterization_state_bits);
+  write_u32(558, in.depth_state_bits);
+  write_u32(562, in.blending_state_bits);
+}
+
+bool UnpackSerializedGXPipelineUid(std::span<const u8, PORTABLE_GX_PIPELINE_UID_SIZE> in,
+                                   SerializedGXPipelineUid& out)
+{
+  std::memset(reinterpret_cast<u8*>(&out), 0, sizeof(out));
+
+  auto read_u32 = [&](size_t offset) -> u32 {
+    return static_cast<u32>(in[offset + 0]) | (static_cast<u32>(in[offset + 1]) << 8) |
+           (static_cast<u32>(in[offset + 2]) << 16) | (static_cast<u32>(in[offset + 3]) << 24);
+  };
+
+  auto read_attr = [&](size_t offset, AttributeFormat& attr) -> bool {
+    const u32 type = read_u32(offset + 0);
+    const u32 components = read_u32(offset + 4);
+    const u32 attr_offset = read_u32(offset + 8);
+    const u8 enable = in[offset + 12];
+    const u8 integer = in[offset + 13];
+    if (enable > 1 || integer > 1)
+      return false;
+    if (enable != 0 && (type > 7 || components < 1 || components > 4))
+      return false;
+    attr.type = static_cast<ComponentFormat>(type);
+    attr.components = static_cast<int>(components);
+    attr.offset = static_cast<int>(attr_offset);
+    attr.enable = enable != 0;
+    attr.integer = integer != 0;
+    return true;
+  };
+
+  auto read_lighting = [&](size_t offset, LightingUidData& lighting) {
+    const u32 word0 = read_u32(offset + 0);
+    lighting.matsource = word0 & 0xF;
+    lighting.enablelighting = (word0 >> 4) & 0xF;
+    lighting.ambsource = (word0 >> 8) & 0xF;
+    lighting.diffusefunc = (word0 >> 12) & 0xFF;
+    lighting.attnfunc = (word0 >> 20) & 0xFF;
+    lighting.light_mask = read_u32(offset + 4);
+  };
+
+  struct BitReader
+  {
+    const u8* base;
+    size_t bit_pos = 0;
+
+    u32 Read(size_t bits)
+    {
+      u32 value = 0;
+      for (size_t i = 0; i < bits; ++i)
+      {
+        if ((base[bit_pos >> 3] >> (bit_pos & 7)) & 1U)
+          value |= (1U << i);
+        ++bit_pos;
+      }
+      return value;
+    }
+  };
+
+  // 0..243: PortableVertexDeclaration
+  out.vertex_decl.stride = static_cast<int>(read_u32(0));
+  size_t attr_off = 4;
+  if (!read_attr(attr_off, out.vertex_decl.position))
+    return false;
+  attr_off += 16;
+  for (auto& normal : out.vertex_decl.normals)
+  {
+    if (!read_attr(attr_off, normal))
+      return false;
+    attr_off += 16;
+  }
+  for (auto& color : out.vertex_decl.colors)
+  {
+    if (!read_attr(attr_off, color))
+      return false;
+    attr_off += 16;
+  }
+  for (auto& texcoord : out.vertex_decl.texcoords)
+  {
+    if (!read_attr(attr_off, texcoord))
+      return false;
+    attr_off += 16;
+  }
+  if (!read_attr(attr_off, out.vertex_decl.posmtx))
+    return false;
+
+  // 244..271: vertex_shader_uid_data
+  auto& vs = *out.vs_uid.GetUidData();
+  const u32 vs_word0 = read_u32(244);
+  vs.components = vs_word0 & 0x3FFF;
+  vs.position_has_3_elems = (vs_word0 >> 14) & 0x1;
+  vs.dualTexTrans_enabled = (vs_word0 >> 15) & 0x1;
+  vs.numTexGens = (vs_word0 >> 16) & 0xF;
+  vs.numColorChans = (vs_word0 >> 20) & 0x3;
+  vs.vs_expand = static_cast<VSExpand>((vs_word0 >> 22) & 0x3);
+  vs.pad = (vs_word0 >> 24) & 0xFF;
+  for (size_t i = 0; i < 8; ++i)
+  {
+    auto& tg = vs.texGenInfo[i];
+    const u8 b0 = in[248 + i * 2];
+    const u8 b1 = in[248 + i * 2 + 1];
+    tg.texcoord_elem_count = b0 & 0x3;
+    tg.inputform = static_cast<TexInputForm>((b0 >> 2) & 0x1);
+    tg.sourcerow = static_cast<SourceRow>((b0 >> 3) & 0xF);
+    tg.is_regular_texgen = ((b0 >> 7) & 0x1) != 0;
+    if (tg.is_regular_texgen)
+    {
+      tg.regular.postmtx_index = b1 & 0x3F;
+      tg.regular.postmtx_normalize = (b1 >> 6) & 0x1;
+      tg.regular.projection = static_cast<TexSize>((b1 >> 7) & 0x1);
+    }
+    else
+    {
+      tg.other.texgentype = static_cast<TexGenType>(b1 & 0x3);
+      tg.other.emboss_sourceshift = (b1 >> 2) & 0x7;
+      tg.other.emboss_lightshift = (b1 >> 5) & 0x7;
+    }
+  }
+  read_lighting(264, vs.lighting);
+
+  // 272: geometry_shader_uid_data
+  auto& gs = *out.gs_uid.GetUidData();
+  gs.numTexGens = in[272] & 0xF;
+  gs.primitive_type = (in[272] >> 4) & 0x3;
+
+  // 273..553: pixel_shader_uid_data
+  auto& ps = *out.ps_uid.GetUidData();
+  const u32 wire_num_values = read_u32(273);
+
+  BitReader ps_bits{in.data() + 277};
+  ps.pad0 = ps_bits.Read(4);
+  ps.useDstAlpha = ps_bits.Read(1);
+  ps.no_dual_src = ps_bits.Read(1);
+  ps.Pretest = static_cast<AlphaTestResult>(ps_bits.Read(2));
+  ps.nIndirectStagesUsed = ps_bits.Read(4);
+  ps.genMode_numtexgens = ps_bits.Read(4);
+  ps.genMode_numtevstages = ps_bits.Read(4);
+  ps.genMode_numindstages = ps_bits.Read(3);
+  ps.alpha_test_comp0 = static_cast<CompareMode>(ps_bits.Read(3));
+  ps.alpha_test_comp1 = static_cast<CompareMode>(ps_bits.Read(3));
+  ps.alpha_test_logic = static_cast<AlphaTestOp>(ps_bits.Read(2));
+  ps.fog_proj = static_cast<FogProjection>(ps_bits.Read(1));
+
+  ps.fog_fsel = static_cast<FogType>(ps_bits.Read(3));
+  ps.fog_RangeBaseEnabled = ps_bits.Read(1);
+  ps.ztex_op = static_cast<ZTexOp>(ps_bits.Read(2));
+  ps.per_pixel_depth = ps_bits.Read(1);
+  ps.ztest = static_cast<EmulatedZ>(ps_bits.Read(3));
+  ps.bounding_box = ps_bits.Read(1);
+  ps.zfreeze = ps_bits.Read(1);
+  ps.numColorChans = ps_bits.Read(2);
+  ps.rgba6_format = ps_bits.Read(1);
+  ps.dither = ps_bits.Read(1);
+  ps.uint_output = ps_bits.Read(1);
+  ps.blend_enable = ps_bits.Read(1);
+  ps.blend_src_factor = static_cast<SrcBlendFactor>(ps_bits.Read(3));
+  ps.blend_src_factor_alpha = static_cast<SrcBlendFactor>(ps_bits.Read(3));
+  ps.blend_dst_factor = static_cast<DstBlendFactor>(ps_bits.Read(3));
+  ps.blend_dst_factor_alpha = static_cast<DstBlendFactor>(ps_bits.Read(3));
+  ps.blend_subtract = ps_bits.Read(1);
+  ps.blend_subtract_alpha = ps_bits.Read(1);
+
+  ps.emulate_logic_op_with_blend = ps_bits.Read(1);
+  ps.logic_op_enable = ps_bits.Read(1);
+  ps.logic_op_mode = ps_bits.Read(4);
+  ps.texMtxInfo_n_projection = ps_bits.Read(8);
+  ps.tevindref_bi0 = ps_bits.Read(3);
+  ps.tevindref_bc0 = ps_bits.Read(3);
+  ps.tevindref_bi1 = ps_bits.Read(3);
+  ps.tevindref_bc1 = ps_bits.Read(3);
+  ps.tevindref_bi2 = ps_bits.Read(3);
+  ps.tevindref_bc2 = ps_bits.Read(3);
+  ps.tevindref_bi3 = ps_bits.Read(3);
+  ps.tevindref_bc3 = ps_bits.Read(3);
+
+  constexpr u32 WIRE_PS_HEADER_SIZE = 17;
+  constexpr u32 WIRE_PS_STAGE_SIZE = 16;
+  constexpr u32 WIRE_PS_FULL_SIZE = 281;
+  const u32 stages = ps.genMode_numtevstages + 1;
+  if (ps.genMode_numtexgens > 8 || vs.numTexGens != ps.genMode_numtexgens ||
+      gs.numTexGens != ps.genMode_numtexgens)
+  {
+    return false;
+  }
+  if (wire_num_values == WIRE_PS_FULL_SIZE)
+  {
+    ps.num_values = static_cast<u32>(sizeof(pixel_shader_uid_data));
+  }
+  else if (wire_num_values == WIRE_PS_HEADER_SIZE + WIRE_PS_STAGE_SIZE * stages)
+  {
+    ps.num_values = static_cast<u32>(offsetof(pixel_shader_uid_data, stagehash) +
+                                     sizeof(ps.stagehash[0]) * stages);
+  }
+  else
+  {
+    return false;
+  }
+
+  for (size_t i = 0; i < 16; ++i)
+  {
+    auto& st = ps.stagehash[i];
+    BitReader st_bits{in.data() + 290 + i * 16};
+    st.cc = st_bits.Read(24);
+    st.ac = st_bits.Read(24);
+    st.tevorders_texmap = st_bits.Read(3);
+    st.tevorders_texcoord = st_bits.Read(3);
+    st.tevorders_enable = st_bits.Read(1);
+    st.tevorders_colorchan = static_cast<RasColorChan>(st_bits.Read(3));
+    st.pad1 = st_bits.Read(7);
+    st.tevind = st_bits.Read(21);
+    st.ras_swap_r = static_cast<ColorChannel>(st_bits.Read(2));
+    st.ras_swap_g = static_cast<ColorChannel>(st_bits.Read(2));
+    st.ras_swap_b = static_cast<ColorChannel>(st_bits.Read(2));
+    st.ras_swap_a = static_cast<ColorChannel>(st_bits.Read(2));
+    st.pad2 = st_bits.Read(2);
+    st.tex_swap_r = static_cast<ColorChannel>(st_bits.Read(2));
+    st.tex_swap_g = static_cast<ColorChannel>(st_bits.Read(2));
+    st.tex_swap_b = static_cast<ColorChannel>(st_bits.Read(2));
+    st.tex_swap_a = static_cast<ColorChannel>(st_bits.Read(2));
+    st.tevksel_kc = static_cast<KonstSel>(st_bits.Read(5));
+    st.tevksel_ka = static_cast<KonstSel>(st_bits.Read(5));
+    st.pad3 = st_bits.Read(14);
+  }
+  read_lighting(546, ps.lighting);
+
+  // 554..565: rasterization, depth, blending state
+  out.rasterization_state_bits = read_u32(554);
+  out.depth_state_bits = read_u32(558);
+  out.blending_state_bits = read_u32(562);
+  return true;
+}
+
 void ShaderCache::LoadPipelineUIDCache()
 {
   constexpr u32 CACHE_FILE_MAGIC = 0x44495550;  // PUID
@@ -1072,17 +1503,20 @@ void ShaderCache::LoadPipelineUIDCache()
     }
 
     const u64 size = file.GetSize();
-    if (size < CACHE_HEADER_SIZE || (size - CACHE_HEADER_SIZE) % sizeof(SerializedGXPipelineUid))
+    if (size < CACHE_HEADER_SIZE || (size - CACHE_HEADER_SIZE) % PORTABLE_GX_PIPELINE_UID_SIZE)
       return false;
 
-    const u64 count = (size - CACHE_HEADER_SIZE) / sizeof(SerializedGXPipelineUid);
+    const u64 count = (size - CACHE_HEADER_SIZE) / PORTABLE_GX_PIPELINE_UID_SIZE;
     for (u64 i = 0; i < count; ++i)
     {
+      std::array<u8, PORTABLE_GX_PIPELINE_UID_SIZE> raw;
+      if (!file.ReadBytes(raw.data(), raw.size()))
+        return false;
       SerializedGXPipelineUid uid;
-      if (!file.ReadBytes(&uid, sizeof(uid)))
+      if (!UnpackSerializedGXPipelineUid(raw, uid))
         return false;
       if (AddSerializedGXPipelineUID(uid) && append_new)
-        m_gx_pipeline_uid_cache_file.WriteBytes(&uid, sizeof(uid));
+        m_gx_pipeline_uid_cache_file.WriteBytes(raw.data(), raw.size());
     }
     return true;
   };
@@ -1232,7 +1666,9 @@ void ShaderCache::AppendGXPipelineUID(const GXPipelineUid& config)
 
   SerializedGXPipelineUid disk_uid;
   SerializePipelineUid(config, disk_uid);
-  if (!m_gx_pipeline_uid_cache_file.WriteBytes(&disk_uid, sizeof(disk_uid)))
+  std::array<u8, PORTABLE_GX_PIPELINE_UID_SIZE> raw;
+  PackSerializedGXPipelineUid(disk_uid, raw);
+  if (!m_gx_pipeline_uid_cache_file.WriteBytes(raw.data(), raw.size()))
   {
     WARN_LOG_FMT(VIDEO, "Writing pipeline UID to cache failed, closing file.");
     m_gx_pipeline_uid_cache_file.Close();

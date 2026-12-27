@@ -49,6 +49,7 @@ public:
   void SetResimulating(bool resimulating) override;
   std::optional<u64> SnapshotChecksum(int frame) override;
   void ResetPacing() override;
+  void DelayPacing(std::chrono::microseconds delta) override;
   double SaveMs() const override { return m_save_ms; }
 
   // What port `port` (0-3) reports this frame. The local pad also comes from the session, so both

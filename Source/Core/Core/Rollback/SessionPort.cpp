@@ -217,6 +217,11 @@ void RingPort::ResetPacing()
   m_system.GetCoreTiming().ResetThrottleToNow();
 }
 
+void RingPort::DelayPacing(std::chrono::microseconds delta)
+{
+  m_system.GetCoreTiming().DelayPacing(delta);
+}
+
 namespace
 {
 Orca::Net::Step StepSessionImpl(
