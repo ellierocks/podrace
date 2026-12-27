@@ -652,6 +652,8 @@ struct App {
     confirm_states: Option<std::path::PathBuf>,
     /// The replay whose "Start from…" level/time picker is open.
     start_from: Option<StartFrom>,
+    /// The recordings whose list of attempts is open.
+    open_attempts: std::collections::HashSet<std::path::PathBuf>,
     /// Folded runs of resets the player opened, by their newest replay's path.
     open_resets: std::collections::HashSet<std::path::PathBuf>,
     /// How this copy was installed, so how it updates.
@@ -778,6 +780,7 @@ impl App {
             confirm_delete: None,
             confirm_states: None,
             start_from: None,
+            open_attempts: Default::default(),
             open_resets: Default::default(),
             install,
             exe: std::env::current_exe().ok(),
@@ -2849,8 +2852,14 @@ fn compatible_players(
 }
 
 impl App {
-    /// Plays a saved full-run replay from the beginning (or `from_frame`).
-    fn play_replay(&mut self, index: usize, title: String, from_frame: u32) {
+    /// Plays a saved full-run replay from the beginning (or `from_frame`), or one attempt in it.
+    fn play_replay(
+        &mut self,
+        index: usize,
+        title: String,
+        from_frame: u32,
+        attempt: Option<console_replays::Attempt>,
+    ) {
         let Some(path) = self
             .replays
             .as_ref()
@@ -2860,7 +2869,7 @@ impl App {
             return;
         };
         self.combined_playback = None;
-        self.play_gc_file(&path, title, from_frame, true);
+        self.play_gc_file(&path, title, from_frame, true, attempt);
     }
 
     fn play_gc_file(
@@ -2869,6 +2878,7 @@ impl App {
         title: String,
         from_frame: u32,
         hold: bool,
+        attempt: Option<console_replays::Attempt>,
     ) -> bool {
         self.error = None;
         self.notice = None;
@@ -2915,6 +2925,7 @@ impl App {
             fast_loads: replay.meta.fast_loads,
             quick_loads: replay.meta.quick_loads(),
             old_disc_timing: replay.meta.old_disc_timing(),
+            attempt,
             from_frame: from_frame.min(replay.frames.saturating_sub(1)),
             hold,
         };
@@ -3115,7 +3126,7 @@ impl App {
         let started = match manifest.platform {
             combined_runs::Platform::Gc => {
                 let hold = single_segment || start_seg + 1 == total_segs;
-                self.play_gc_file(&seg_path, seg_title, from_frame, hold)
+                self.play_gc_file(&seg_path, seg_title, from_frame, hold, None)
             }
             combined_runs::Platform::Pc => {
                 self.play_pc_file(&seg_path, seg_title, trusted, from_frame, pc_timeline.clone().map(|t| (t, start_seg)))
@@ -3260,7 +3271,7 @@ impl App {
             let seg_title = format!("{} (Segment {}/{})", cp.title, next + 1, cp.segment_paths.len());
             cp.current = next;
             let hold = next + 1 == cp.segment_paths.len();
-            if self.play_gc_file(&next_path, seg_title, 0, hold) {
+            if self.play_gc_file(&next_path, seg_title, 0, hold, None) {
                 self.combined_playback = Some(cp);
             }
             return true;
@@ -3374,7 +3385,56 @@ impl App {
             }
             return;
         }
+        if replays::is_replay(src) {
+            match replays::import(src, &replays::root(&self.dirs.data)) {
+                Ok(_) => {
+                    self.notice = Some("Added the replay to GameCube Replays.".into());
+                    self.invalidate_replays();
+                    self.load_replays();
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                    self.error = Some("There's already a replay with that name in GameCube Replays.".into())
+                }
+                Err(e) => self.error = Some(format!("Couldn't import the replay: {e}")),
+            }
+            return;
+        }
         self.import_pc_replay(src);
+    }
+
+    /// Adds one attempt of a recording on an SD card to the GameCube replays.
+    fn copy_attempt(&mut self, replay: &replays::Replay, attempt: &console_replays::Attempt) {
+        self.error = None;
+        match console_replays::import_attempt(replay, attempt, &replays::root(&self.dirs.data)) {
+            Ok(_) => {
+                self.notice = Some(format!("Copied attempt {} to GameCube Replays.", attempt.number));
+                self.invalidate_replays();
+                self.load_replays();
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                self.error = Some(format!("Attempt {} is already in GameCube Replays.", attempt.number))
+            }
+            Err(e) => self.error = Some(format!("Couldn't copy attempt {}: {e}", attempt.number)),
+        }
+    }
+
+    /// Saves one attempt of a console recording as a file to share.
+    fn export_attempt(
+        &mut self,
+        replay: &replays::Replay,
+        attempt: &console_replays::Attempt,
+        dst: &std::path::Path,
+    ) {
+        self.error = None;
+        match console_replays::save_attempt(replay, attempt, dst, true) {
+            Ok(()) => {
+                self.notice = Some(format!("Exported attempt {} to {}.", attempt.number, dst.display()));
+                // It may have been saved among them.
+                self.invalidate_replays();
+                self.load_replays();
+            }
+            Err(e) => self.error = Some(format!("Couldn't export attempt {}: {e}", attempt.number)),
+        }
     }
 
     fn import_pc_replay(&mut self, src: &std::path::Path) {
@@ -4261,7 +4321,7 @@ mod tests {
             let mut file = std::fs::OpenOptions::new().append(true).open(&path).unwrap();
             std::io::Write::write_all(&mut file, &[3, 8, 0, 0, 0, 0, 0, 0, 0, 60, 0, 1, 0]).unwrap();
             assert_eq!(super::replays::load(&path).unwrap().meta.mods, meta.mods);
-            app.play_gc_file(&path, "a run".into(), 0, true);
+            app.play_gc_file(&path, "a run".into(), 0, true, None);
             app.error.take().unwrap()
         };
         let gone = used(&app, Some("ffff"));

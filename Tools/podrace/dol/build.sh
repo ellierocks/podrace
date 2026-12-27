@@ -14,6 +14,7 @@ cp "$here/main.c" "$here/stage.c" "$here/../disc-timer/console.h" "$here"/{scrip
 case "${2:-}" in
   "") flags=; name=podrace ;;
   --test-image) flags="-DMAILBOX -DSCRIPT"; name=podrace-test ;;
+  --test-attempts) flags="-DMAILBOX -DSCRIPT -DATTEMPTS"; name=podrace-attempts ;;
   --control) flags="-DMAILBOX -DSCRIPT -DCONTROL_RUN"; name=podrace-control ;;
   *) echo "Unknown build variant" >&2; exit 1 ;;
 esac

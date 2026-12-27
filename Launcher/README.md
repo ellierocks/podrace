@@ -593,13 +593,19 @@ codes. A code that rewrites the game's own code while you play can make the two 
 
 Both versions save each run as a single compact, crash-durable file: `.podrace` for GameCube and
 `.podrace-pc` for PC, with controller inputs, metadata, mods (and Gecko codes on GameCube) and room
-splits. To share a single run, copy its `.podrace` file to another player's Replays folder, or use
+splits. To share a single run, send its `.podrace` file, which another player adds with **Import…**, or use
 **Export…** / **Import…** for `.podrace-pc` files and combined runs. Updating to the single-file
 GameCube format clears older v1 replay folders automatically on first launch.
 
 On GameCube, runs split into a new `.podrace` file only when you start a **New Game** (matching the
 LSW1 autosplitter's start/NG+ reset trigger), so mid-run resets and save loads for categories like
 All Episodes or 100% stay together in one file.
+
+A Wii recording (`podrace.dol`) can't start a new file, so it has every attempt since the Wii was turned
+on. The Replays page shows the one that got furthest, with a button for the latest. **All attempts** lists
+the rest. An attempt starts at the reset before a **New Game**. A save, a reset and **Load Game** stay in
+it. **Watch** plays only that attempt, and **Export…** (**Copy** for one on an SD card) saves it as its own
+replay. The recording itself is kept whole, and **Watch it all** plays it.
 
 The Replays page has separate **Save co-op runs** and **Save solo runs** switches for both games. Turn off
 the one you don't want before a practice run. On PC, recording a solo run skips the opening movies and
@@ -682,8 +688,8 @@ timeline or using **Start from…** never counts as verified.
 
 - **Verified:** played from start to end without jumping, matching every recorded checksum.
 - **Not verified:** reached the end, but couldn't verify the whole run—because you jumped or used
-  **Start from…**, the recording started from a saved state (a mid-session split), or the file has no
-  checksums to check against.
+  **Start from…**, the recording started from a saved state (a mid-session split), the file has no
+  checksums to check against, or it's a Wii attempt that needed what came before it played unseen.
 - **Stopped / Desync:** from that frame on, the replay no longer matched the recording. The window stays
   open so you can still jump back and watch everything before that frame.
 

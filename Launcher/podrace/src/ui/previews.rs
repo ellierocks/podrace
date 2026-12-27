@@ -141,8 +141,40 @@ fn replay_list() -> Vec<replays::Replay> {
             size: 3_400_000,
             progress: Some(replays::Progress { new_game: true, furthest: [114, 44, 2, 39][i as usize] }),
             code_names: if i == 0 { vec!["Nocuts Noships 3.9".into()] } else { Vec::new() },
+            attempts: Vec::new(),
         })
         .collect()
+}
+
+/// A session of attempts, of which the third got furthest.
+pub(crate) fn attempts() -> Vec<crate::console_replays::Attempt> {
+    [(9, 0x1_0001, 0x1, 112, 0), (2, 1, 0, 2, 0), (50, 0x1_f801, 0x1_f801, 115, 1), (13, 3, 1, 8, 0)]
+        .into_iter()
+        .zip(1..)
+        .scan(0, |start, ((minutes, entered, finished, level, resets), number)| {
+            let from = std::mem::replace(start, *start + minutes * 60 * 60);
+            Some(crate::console_replays::Attempt {
+                number,
+                start: from,
+                end: *start,
+                chosen: from + 1100,
+                resets,
+                level,
+                alone: number < 4,
+                finished,
+                entered,
+                levels: entered.into(),
+            })
+        })
+        .collect()
+}
+
+/// Makes the newest replay a console recording with several attempts.
+pub(crate) fn add_attempts(app: &mut App) {
+    let run = &console_runs()[0];
+    let replay = &mut app.replays.as_mut().unwrap()[0];
+    let path = std::mem::take(&mut replay.path);
+    *replay = replays::Replay { path, ..run.replay() };
 }
 
 /// A whole run and one cut short, as read from an SD card.
@@ -162,6 +194,7 @@ pub(crate) fn console_runs() -> Vec<crate::console_replays::Run> {
                 id: format!("{number:064}"),
                 card_mbits,
                 save_count,
+                attempts: if finished { attempts() } else { Vec::new() },
             }
         })
         .collect()
@@ -336,6 +369,11 @@ fn render_page_previews() {
                 Some(path) => vec![crate::console_replays::read(std::path::Path::new(&path)).unwrap()],
                 None => console_runs(),
             };
+        }),
+        ("replays-attempts", |a, _| {
+            a.page = Page::Replays;
+            add_attempts(a);
+            a.open_attempts.insert(a.replays.as_ref().unwrap()[0].path.clone());
         }),
         ("replays-trust", |a, _| {
             a.page = Page::Replays;

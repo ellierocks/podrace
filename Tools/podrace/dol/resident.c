@@ -214,7 +214,12 @@ static void commit(State* s, Block* b)
 #ifdef SCRIPT
 enum
 {
+#ifdef ATTEMPTS
+  RESET = 2600,
+  RESET_AGAIN = 8600
+#else
   RESET = 8450  // Just after the save, like a runner after an episode
+#endif
 };
 #endif
 static u8 (*const raw)[12] = (void*)0x800029c0;
@@ -222,7 +227,11 @@ static u32 pad_read(volatile u8* pads)
 {
   u32 result = ((u32 (*)(volatile u8*))0x8016ee88)(pads);
 #ifdef SCRIPT
+#ifdef ATTEMPTS
+  u32 f = STATE->frame;
+#else
   u32 f = STATE->frame + (STATE->boot ? 8900 - RESET : 0);
+#endif
 #include "script.h"
 #endif
   for (int i = 0; i < 24; i++)
@@ -438,6 +447,10 @@ extern void pushes(void);
 #ifdef SCRIPT
 static int reset_button(void)
 {
+#ifdef ATTEMPTS
+  if (STATE->frame - RESET_AGAIN < 30)
+    return true;
+#endif
   return STATE->frame >= RESET && STATE->frame < RESET + 30;
 }
 #endif
