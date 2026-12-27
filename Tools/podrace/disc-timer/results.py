@@ -24,7 +24,7 @@ FILE_HEADER = struct.Struct(">4sIIIIIII32s32s")
 PASS_HEADER = struct.Struct(">4sIIIII")
 ERROR_BIT = 0x80000000
 # How far outside the tool's own range a video may be. A video is good to a frame at either end.
-VIDEO_SLACK = 2
+REFERENCE_SLACK = 2
 
 
 def read(path):
@@ -79,26 +79,27 @@ def loads(passes):
     return result
 
 
-def show_loads(times, video):
-    print("| Load | Wii tool, frames | Typical |" + (" Video | Agrees |" if video else ""))
-    print("|---|---:|---:|" + ("---:|---|" if video else ""))
+def show_loads(times, reference, source="Video"):
+    print("| Load | Wii tool, frames | Typical |" + (f" {source} | Difference | Agrees |" if reference else ""))
+    print("|---|---:|---:|" + ("---:|---:|---|" if reference else ""))
     bad = checked = 0
     for name, frames in times.items():
         row = f"| {name} | {min(frames):.1f}-{max(frames):.1f} | {statistics.median(frames):.1f} |"
-        if video:
-            seen = video.get(name)
+        if reference:
+            seen = reference.get(name)
             if seen:
                 typical = statistics.median(seen)
-                good = min(frames) - VIDEO_SLACK <= typical <= max(frames) + VIDEO_SLACK
+                good = min(frames) - REFERENCE_SLACK <= typical <= max(frames) + REFERENCE_SLACK
                 checked += 1
                 bad += not good
-                row += f" {min(seen)}-{max(seen)}, typical {typical:g} | {'yes' if good else 'NO'} |"
+                delta = typical - statistics.median(frames)
+                row += f" {min(seen)}-{max(seen)}, typical {typical:g} | {delta:+.1f} | {'yes' if good else 'NO'} |"
             else:
-                row += " | |"
+                row += " | | |"
         print(row)
-    if video:
-        print(f"\n{checked - bad} of {checked} filmed loads agree." +
-              (" Don't use this file: the tool changes the timing." if bad else ""))
+    if reference:
+        print(f"\n{checked - bad} of {checked} opening medians agree." +
+              (" Check route, music and timing boundaries before using these estimates." if bad else ""))
 
 
 def show_tests(passes):
@@ -156,7 +157,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("results")
-    parser.add_argument("--video")
+    comparison = parser.add_mutually_exclusive_group()
+    comparison.add_argument("--video")
+    comparison.add_argument("--console", help="JSON from load-times.py console")
     parser.add_argument("--csv")
     args = parser.parse_args()
     header, passes = read(args.results)
@@ -165,8 +168,14 @@ def main():
           f"{header['frames_60'] / table.CLOCK:.4f} s.\n")
     if not passes:
         raise SystemExit("no complete pass in this file")
-    video = json.loads(pathlib.Path(args.video).read_text())["loads"] if args.video else None
-    show_loads(loads(passes), video)
+    path = args.console or args.video
+    reference = json.loads(pathlib.Path(path).read_text()) if path else None
+    if reference and reference.get("music"):
+        raise SystemExit("the timer uses music-off reads; choose a music-off reference")
+    if reference and not reference["loads"]:
+        raise SystemExit("no matching openings in the reference")
+    show_loads(loads(passes), reference["loads"] if reference else None,
+               "Console" if args.console else "Video")
     show_tests(passes)
     if args.csv:
         write_csv(args.csv, passes)

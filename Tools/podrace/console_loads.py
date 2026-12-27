@@ -1,0 +1,119 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""Measure loader flags in raw podrace.dol journals (dol/journal.h)."""
+from dataclasses import dataclass
+import struct
+import zlib
+
+
+@dataclass(frozen=True)
+class Sample:
+    boot: int
+    frame: int
+    tick: int
+    level: int
+    target: int
+    busy: bool
+    loaded: bool
+    music: bool
+
+
+def events(block, boot, first, length):
+    payload = block[48:496]
+    pos = 0
+    last = -1
+    state = bytearray(31)
+    if not block[44]:
+        raise ValueError("empty block")
+    for i in range(block[44]):
+        at, mask = struct.unpack_from(">BI", payload, pos)
+        pos += 5
+        if not last < at < length or (not i and (at or mask != 0xffffffff)):
+            raise ValueError("invalid step")
+        last = at
+        timed = mask >> 31
+        if timed:
+            tick, = struct.unpack_from(">I", payload, pos)
+            pos += 4
+        elif mask & 15:
+            raise ValueError("untimed loader change")
+        for lane in range(31):
+            if mask >> lane & 1:
+                state[lane] = payload[pos]
+                pos += 1
+        if timed:
+            yield Sample(boot, first + at, tick, state[0], state[1], bool(state[2] & 1),
+                         bool(state[2] & 2), bool(state[3] & 1))
+
+
+def samples(file):
+    header = file.read(512)
+    if len(header) != 512 or header[:4] != b"PRG1" or header[32:40] != b"GL5E4F\0\0":
+        raise ValueError("expected a raw USA podrace.dol recording, not a converted replay")
+    run, _, sectors, clock = struct.unpack_from(">4I", header, 4)
+    saves, = struct.unpack_from(">H", header, 42)
+    if not (run and saves <= 1024 and saves + 2 <= sectors <= 32768 and clock == 40500000):
+        raise ValueError("unsupported journal header or time base")
+    file.seek(512 * (1 + saves))
+    frame = boot = 0
+    for seq in range(sectors - 1 - saves):
+        b = file.read(512)
+        if len(b) != 512 or b[:4] != b"PAD1":
+            raise ValueError(f"incomplete recording at block {seq}")
+        number, index, first, reset = struct.unpack_from(">4I", b, 4)
+        length, = struct.unpack_from(">I", b, 496)
+        if ((number, index, first) != (run, seq, frame) or not boot <= reset <= boot + 1
+                or not 1 <= length <= 250 or b[47] not in (2, 3)
+                or zlib.crc32(b[:508]) != int.from_bytes(b[508:], "big")):
+            raise ValueError(f"invalid journal block {seq}")
+        try:
+            yield from events(b, reset, first, length)
+        except (IndexError, struct.error) as error:
+            raise ValueError(f"truncated events in block {seq}") from error
+        frame += length
+        boot = reset
+        if b[47] & 1:
+            return
+
+
+def measure(stream, levels):
+    """Keep chapter openings, target requests and background work on separate timelines."""
+    rows = []
+    previous = opening = request = work = None
+    elapsed = 0
+
+    def finish(kind, start, end, status):
+        sample, then = start
+        rows.append(dict(kind=kind, start=sample.frame, end=end.frame, level=sample.level,
+                         target=sample.target, busy=sample.busy, music=sample.music,
+                         frames=round((elapsed - then) * 60000 / (40500000 * 1001), 3),
+                         status=status))
+
+    for now in stream:
+        if previous is None or now.boot != previous.boot:
+            previous = now
+            opening = request = work = None
+            continue
+        # The 32-bit time base wraps every 106 seconds. Each block starts with a timestamp.
+        elapsed += (now.tick - previous.tick) & 0xffffffff
+        if now.busy != previous.busy:
+            if now.busy:
+                work = now, elapsed
+            elif work:
+                finish("queue", work, now, "idle")
+                work = None
+        if now.target != previous.target:
+            if request:
+                finish("request", request, now, "cleared" if now.target == 255 else "replaced")
+            request = None if now.target == 255 else (now, elapsed)
+        if previous.loaded and not now.loaded and now.level in levels:
+            opening = now, elapsed
+        if opening:
+            first = opening[0]
+            if (now.level != first.level or now.music != first.music
+                    or now.target not in (255, first.level)):
+                opening = None
+            elif now.loaded:
+                finish("opening", opening, now, levels[first.level])
+                opening = None
+        previous = now
+    return sorted(rows, key=lambda r: r["start"])
