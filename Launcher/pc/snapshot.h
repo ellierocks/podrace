@@ -27,3 +27,7 @@ int snapshot_view(unsigned frame, const BYTE **pages);
 // Puts back every page that base() has, undoes what changed since the last save, and starts a
 // new history.
 BOOL snapshot_rebase(const BYTE *(*base)(unsigned page));
+
+// Local replay checkpoints. 0 = never written, 1 = written since last checkpoint,
+// 2 = already copied. Does not reset the undo ring's write watch.
+BYTE *snapshot_changes(void);

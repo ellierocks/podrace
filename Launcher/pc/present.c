@@ -1085,6 +1085,8 @@ static HRESULT WINAPI hooked_reset(IDirect3DDevice9 *device, D3DPRESENT_PARAMETE
     gpu_close();
     filter_forget();
     stats_invalidate();
+    if (replay_playing())
+        replay_device_reset();
     output_close(device);
     configure(display);
     HRESULT result = reset_game(device, display);
@@ -1241,9 +1243,7 @@ void present_replay_redraw(void) {
         return;
     D3DSURFACE_DESC desc;
     if (SUCCEEDED(real->lpVtbl->GetDesc(real, &desc))) {
-        if (picture)
-            output_show(display_device);
-        else if (replay_frozen)
+        if (replay_frozen)
             stock.StretchRect(display_device, replay_frozen, NULL, real, NULL, D3DTEXF_NONE);
         IDirect3DSurface9 *prev_rt = NULL;
         stock.GetRenderTarget(display_device, 0, &prev_rt);

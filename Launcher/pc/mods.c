@@ -449,3 +449,8 @@ void mod_log(const char *text) {
     fprintf(stderr, "Podrace PC: %.400s\n", text);
     fflush(stderr);
 }
+
+BYTE *mods_local(unsigned *size) {
+    *size = own.size;
+    return own.data;
+}

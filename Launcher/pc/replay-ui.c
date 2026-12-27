@@ -414,7 +414,7 @@ void replay_ui_draw(IDirect3DDevice9 *device, IDirect3DSurface9 *source, IDirect
                   rgba_a(115, 201, 255, 65, bar_alpha));
     }
 
-    uint32_t shown_frame = (dragging && drag_frame >= 1) ? drag_frame : st.frame;
+    uint32_t shown_frame = (dragging && drag_frame >= 1) ? drag_frame : st.seeking ? st.target : st.frame;
     float pfrac = shown_frame > 1 ? (float)(shown_frame - 1) / span : 0.0f;
     if (pfrac > 1.0f) pfrac = 1.0f;
     float cur_x = track_x0 + track_w * pfrac;
