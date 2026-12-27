@@ -194,6 +194,15 @@ def footage(args):
     crawls = find_crawls(rows)
     for start, frames, seen in crawls:
         print(f"{int(start / rate) // 60}:{start / rate % 60:05.2f}  {frames}{'' if seen else ' ~'}")
+    if args.loads:
+        if len(crawls) != len(args.loads):
+            raise SystemExit(f"found {len(crawls)} crawls, not {len(args.loads)}: check --crop")
+        loads = {}
+        for name, crawl in zip(args.loads, crawls):
+            loads.setdefault(name, []).append(crawl[1])
+        save(args.output, {"podrace": False, "player": args.player or pathlib.Path(args.video).stem,
+                           "crop": crop, "rate": rate, "loads": loads})
+        return
     if len(crawls) > len(ROUTE):
         print(f"{len(crawls)} crawls: taking the last {len(ROUTE)}, as after a restarted run")
         crawls = crawls[-len(ROUTE):]
@@ -318,6 +327,8 @@ def main():
     p.add_argument("video")
     p.add_argument("--crop", type=crop_argument,
                    help="the game's picture as left,right,top,bottom (default: the right 3/4)")
+    p.add_argument("--loads", nargs="+", choices=ROUTE, metavar="LOAD",
+                   help="the video has just these loads, by name in this order, not a full run")
     p.add_argument("--player", help="whose console it is, the same name for each of their videos")
     p.add_argument("-o", "--output", required=True)
     p.set_defaults(run=footage)

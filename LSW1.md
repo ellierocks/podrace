@@ -154,8 +154,9 @@ with a model that replays the game's reads, keeping every load slower than the f
 by leaving each load out in turn, then measured in the emulator. A long seek of 36 ms is closer
 overall but once loaded Negotiations a frame faster than any Wii.
 
-What is left differs by level in a way totals can't explain. A homebrew test that times the same
-reads one by one on a real Wii would show it. A replay from before 117 plays with
+What is left differs by level in a way totals can't explain.
+[Tools/podrace/disc-timer](Tools/podrace/disc-timer/README.md) times the same reads one by one on a
+real Wii to show it. A replay from before 117 plays with
 `PODRACE_OLD_DISC_TIMING=1` (`Orca::OldDiscTiming`), and with it the load times it was recorded with.
 
 The only movie player (`fn_8010CA18`, called from `main.s` and `levels.s`) is patched to return in
