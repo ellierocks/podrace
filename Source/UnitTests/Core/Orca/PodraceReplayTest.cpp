@@ -943,6 +943,105 @@ TEST(PodraceReplayTest, DamagedReplayStatesAreNeverRestored)
   }
 }
 
+TEST(PodraceReplayTest, ReplayStateSizesThatWrapAroundAreRefused)
+{
+  // A block of 16 KB whose table lists `count` pieces of 16 KB, then a marker.
+  const auto crafted = [](u32 count) {
+    std::string out;
+    const auto u32le = [&](u32 v) {
+      for (int i = 0; i < 4; ++i)
+        out.push_back(static_cast<char>(v >> (i * 8)));
+    };
+    out.push_back(3);
+    u32le(8 + count * 20 + 1);
+    u32le(count);
+    u32le(16384);
+    for (u32 i = 0; i < count; ++i)
+    {
+      out.append(16, 'h');
+      u32le(16384);
+    }
+    out.push_back('z');
+    out.push_back(2);
+    u32le(12);
+    out.append(12, '\0');
+    return out;
+  };
+  // One piece fits. 2^18 + 1 of them add up to the same in 32 bits.
+  for (const u32 count : {1u, 2u, (1u << 18) + 1})
+  {
+    SCOPED_TRACE(count);
+    const CacheFixture f;
+    {
+      ReplayCache cache;
+      cache.Init(f.replay, f.dir, 1);
+      f.Store(cache, 0, 4);
+    }
+    {
+      File::IOFile file(f.File().string(), "ab");
+      ASSERT_TRUE(file.WriteString(crafted(count)));
+    }
+    ReplayCache viewer;
+    viewer.Init(f.replay, f.dir, 1, ReplayCache::Role::Follow);
+    EXPECT_EQ(viewer.Markers().size(), count == 1 ? 1u : 0u);
+    f.ExpectAll(viewer, 4);
+    // The one that writes goes on from the last good record.
+    ReplayCache cache;
+    cache.Init(f.replay, f.dir, 1);
+    f.Store(cache, 4, 8);
+    f.ExpectAll(cache, 8);
+  }
+}
+
+TEST(PodraceReplayTest, WrongReplayStatesAreNotTrustedAgain)
+{
+  const CacheFixture f;
+  {
+    ReplayCache ahead;
+    ahead.Init(f.replay, f.dir, 1);
+    f.Store(ahead, 0, 4);
+    ReplayCache viewer;
+    viewer.Init(f.replay, f.dir, 1, ReplayCache::Role::Follow);
+    EXPECT_EQ(viewer.Count(), 4u);
+    viewer.Distrust();
+    EXPECT_EQ(viewer.Count(), 1u);
+    // What the other process stores after that isn't read either. Its own states still work.
+    f.Store(ahead, 4, 6);
+    ahead.MarkComplete(1700);
+    EXPECT_FALSE(viewer.Poll());
+    EXPECT_EQ(viewer.Count(), 1u);
+    f.Store(viewer, 1, 3);
+    f.ExpectAll(viewer, 3);
+  }
+
+  // The next viewing waits until the one playing ahead has dropped them.
+  ReplayCache viewer;
+  viewer.Init(f.replay, f.dir, 1, ReplayCache::Role::Follow);
+  EXPECT_FALSE(viewer.Poll());
+  EXPECT_EQ(viewer.Count(), 0u);
+  {
+    ReplayCache ahead;
+    ahead.Init(f.replay, f.dir, 1);
+    ASSERT_TRUE(ahead.WritesFile());
+    EXPECT_EQ(ahead.Count(), 1u);
+    EXPECT_EQ(ahead.CompleteTo(), std::nullopt);
+    f.Store(ahead, 1, 5);
+    EXPECT_TRUE(viewer.Poll());
+    f.ExpectAll(viewer, 5);
+
+    // The one that writes can find out too, and whoever reads along hears of it.
+    ahead.Distrust();
+    f.Store(ahead, 1, 3);
+    EXPECT_TRUE(viewer.Poll());
+    f.ExpectAll(viewer, 3);
+    EXPECT_EQ(viewer.Count(), 3u);
+  }
+  ReplayCache reopened;
+  reopened.Init(f.replay, f.dir, 1);
+  EXPECT_EQ(reopened.Count(), 3u);
+  f.ExpectAll(reopened, 3);
+}
+
 TEST(PodraceReplayTest, ReplayStatesInMemoryKeepToTheirBudget)
 {
   const CacheFixture f;
