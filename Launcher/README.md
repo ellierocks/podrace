@@ -496,9 +496,10 @@ purchase the game opens its save menu.
 ### Input delay
 
 **Auto** (the default) starts at 2 frames, and each game raises or lowers its own delay to suit
-the link as you play, up to 6. Picking a number holds the delay there for both players. With lower
-delay the game is more responsive but rolls back more; raise it if the game stutters on a
-long-distance link.
+the link as you play, up to 6. If your partner's picture keeps stopping while their game corrects
+wrong guesses, on a bad link or a slow PC, yours goes up by a frame or two, and comes back down once
+that stops. Picking a number holds the delay there for both players. With lower delay the game is
+more responsive but rolls back more; raise it if the game stutters on a long-distance link.
 
 ## Connecting
 

@@ -1206,7 +1206,8 @@ where a little delay cures it:
     frame period more than the game itself took) or a frame a game load slowed here, when this
     player's own stall set them off, while a controller is catching up, or in the first 10 s after
     a plug-in.
-- Rollbacks and time-sync waits never move the delay.
+- Rollbacks and time-sync waits never move the delay. A Podrace link run lets late ones do so
+  (`Config::correction_delay`; LSW1.md, "Late corrections raise the Auto delay").
 - **Coming down.** A link-raised delay follows the link down after 3 s. A stall-raised one steps
   down after 5 quiet seconds, then a frame each further quiet second while each packet's reach (how
   far the friend ran past this player's inputs, plus the delay) shows two frames of room. Stalls

@@ -330,6 +330,37 @@ std::string CleanLabel(const std::string& raw, size_t max)
   return out;
 }
 
+// Running totals a packet reports, one per k: read back with each clamped like the other counts, or
+// none at all if there aren't N or anything isn't a number.
+template <size_t N>
+picojson::value CountsJson(const std::array<int, N>& counts)
+{
+  picojson::array out;
+  for (const int n : counts)
+    out.emplace_back(static_cast<double>(n));
+  return picojson::value(out);
+}
+
+template <size_t N>
+std::optional<std::array<int, N>> ClampedCounts(const picojson::object& o, const std::string& key)
+{
+  const auto it = o.find(key);
+  if (it == o.end() || !it->second.is<picojson::array>())
+    return std::nullopt;
+  const auto& in = it->second.get<picojson::array>();
+  if (in.size() != N)
+    return std::nullopt;
+  std::array<int, N> out{};
+  for (size_t k = 0; k < N; ++k)
+  {
+    if (!in[k].is<double>() || std::isnan(in[k].get<double>()))
+      return std::nullopt;
+    out[k] =
+        static_cast<int>(std::clamp(in[k].get<double>(), 0.0, static_cast<double>(MAX_STALLS)));
+  }
+  return out;
+}
+
 picojson::object PacketToJson(const Packet& packet)
 {
   picojson::object d;
@@ -372,12 +403,9 @@ picojson::object PacketToJson(const Packet& packet)
   if (packet.hitches >= 0)
     d["j"] = picojson::value(static_cast<double>(packet.hitches));
   if (packet.spared)
-  {
-    picojson::array spared;
-    for (const int n : *packet.spared)
-      spared.emplace_back(static_cast<double>(n));
-    d["sp"] = picojson::value(spared);
-  }
+    d["sp"] = CountsJson(*packet.spared);
+  if (packet.overruns)
+    d["or"] = CountsJson(*packet.overruns);
   if (packet.checksum_frame)
   {
     d["x"] = picojson::value(static_cast<double>(*packet.checksum_frame));
@@ -577,26 +605,9 @@ bool PacketFromJson(const picojson::object& d, Packet* packet)
     out.stalls = *stalls;
   if (const auto hitches = ClampedInt(d, "j", 0, MAX_STALLS))
     out.hitches = *hitches;
-  // Stall lengths (Packet::spared): SPARED_FRAMES numbers, each clamped like the counts above, or
-  // none at all if the length is wrong or anything isn't a number.
-  if (const auto sp = d.find("sp"); sp != d.end() && sp->second.is<picojson::array>() &&
-                                    sp->second.get<picojson::array>().size() == SPARED_FRAMES)
-  {
-    std::array<int, SPARED_FRAMES> spared{};
-    bool numbers = true;
-    for (int k = 0; k < SPARED_FRAMES && numbers; ++k)
-    {
-      const picojson::value& v = sp->second.get<picojson::array>()[k];
-      numbers = v.is<double>() && !std::isnan(v.get<double>());
-      if (numbers)
-      {
-        spared[k] =
-            static_cast<int>(std::clamp(v.get<double>(), 0.0, static_cast<double>(MAX_STALLS)));
-      }
-    }
-    if (numbers)
-      out.spared = spared;
-  }
+  // Stall lengths and late corrections (Packet::spared, Packet::overruns).
+  out.spared = ClampedCounts<SPARED_FRAMES>(d, "sp");
+  out.overruns = ClampedCounts<OVERRUN_DELAYS>(d, "or");
   if (d.count("x"))
   {
     const auto frame = Int(d, "x", 0, MAX_FRAME);

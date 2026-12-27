@@ -227,7 +227,7 @@ pub const QUICK_LOADS_COMPAT: u32 = 112;
 
 /// The first `LINK_COMPAT` whose normal loads are fitted to a real Wii. A replay from before that
 /// plays with the slower ones it was recorded with.
-pub const WII_LOADS_COMPAT: u32 = 116;
+pub const WII_LOADS_COMPAT: u32 = 117;
 
 /// The game runs at 60 frames a second (NTSC).
 pub const FPS: u32 = 60;

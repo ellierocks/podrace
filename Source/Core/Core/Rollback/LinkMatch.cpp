@@ -72,6 +72,8 @@ constexpr std::chrono::milliseconds RTT_SAMPLE_PERIOD{1000};
 // absorb jitter without stalling, while keeping steady-state input delay and rollbacks unchanged.
 constexpr int LINK_MAX_ROLLBACK = 12;
 constexpr int LINK_TARGET_ROLLBACK = 7;
+// How many frames the Auto delay may add while late corrections keep stopping the other's picture.
+constexpr int LINK_CORRECTION_DELAY = 2;
 // Consecutive dropped-out gameplay frames before advertising park readiness (~3 s so short
 // drop-out/drop-in strats never park), and cooldown after a local wake (~1 s).
 constexpr int PARK_STABLE_FRAMES = 180;
@@ -337,6 +339,9 @@ struct Match
   // When this boundary may sample its pad and go on, while it holds the throttle's sleep
   // (HoldForSample).
   std::optional<Clock::time_point> hold_until;
+  // When the correction being re-run began, and how many frames it re-runs.
+  Clock::time_point correction_start{};
+  int correction_frames = 0;
   // The frame the drop-out policy last ran for: once a frame, whatever is re-run.
   int park_policy_frame = -1;
   // ORCA_LINK_RECORD=<file>: the run's final pads, for replaying it offline (Record).
@@ -539,6 +544,7 @@ void Start(Core::System& system, Match& match)
   config.input_delay = s.delay > 0 ? s.delay : 2;
   if (s.delay > 0)
     config.fixed_delay = s.delay;
+  config.correction_delay = LINK_CORRECTION_DELAY;
   const Orca::Profile* profile = Orca::ActiveProfile();
   const std::string park_env = Orca::GetEnv("ORCA_LINK_PARK");
   match.park_enabled = profile && profile->game_id == Orca::UX::Lsw1::GAME_ID &&
@@ -644,7 +650,7 @@ void LogLinkCounters(const Match& match, std::string_view when)
       ROLLBACK,
       "Link {}: {} links built (last: {}), {} {}{}{}; this link's packets: {} sent, the "
       "peer got {}; the peer sent {}, {} arrived; recent loss {} out, {} in; {} refused, {} over "
-      "the rate",
+      "the rate; input delay {}, {} corrections missed a picture",
       when, link->builds, link->reason.empty() ? "-" : link->reason,
       link->kind == Orca::Net::LinkKind::Relay ? "down" :
       link->kind == Orca::Net::LinkKind::Turn  ? "relay" :
@@ -652,7 +658,8 @@ void LogLinkCounters(const Match& match, std::string_view when)
       link->pair.empty() ? "?" : link->pair, link->family.empty() ? "" : " " + link->family,
       link->v4_only ? ", IPv4 only" : "", link->packets_sent, link->peer_received, link->peer_sent,
       link->packets_received, pct(link->loss_out_permille), pct(link->loss_in_permille),
-      link->auth_drops + link->replays, link->floods);
+      link->auth_drops + link->replays, link->floods, match.session ? match.session->Delay() : 0,
+      match.session ? match.session->GetStats().overruns : 0);
 }
 
 void End(Match& match, const std::string& reason, bool error)
@@ -891,6 +898,15 @@ HoldForSample(Core::System& system, Match& match,
   // A re-run that ends past the hold, or that began after it, has made this frame late already.
   const bool late = session.Resimulating() && session.AtNewestFrame(match.running) &&
                     (!match.hold_until || Clock::now() > *match.hold_until);
+  if (session.Resimulating() && session.AtNewestFrame(match.running) && match.correction_frames > 0)
+  {
+    // One that began after the hold began when its new frame was due.
+    using Ms = std::chrono::duration<double, std::milli>;
+    const auto end = Clock::now();
+    session.OnCorrected(Ms(end - match.hold_until.value_or(match.correction_start)).count(),
+                        Ms(end - match.correction_start).count() / match.correction_frames);
+    match.correction_frames = 0;
+  }
   if (!match.hold_until)
   {
     if (late && EarlyCorrections())
@@ -1492,6 +1508,8 @@ std::optional<int> OnBoundary(Core::System& system,
     if (step.kind == Orca::Net::StepKind::Rollback)
     {
       const int depth = running_before - step.frame + 1;
+      match.correction_start = Clock::now();
+      match.correction_frames = depth;
       Orca::Perf::NoteRollback(depth);
       match.stats_rbmax = std::max(match.stats_rbmax, depth);
     }

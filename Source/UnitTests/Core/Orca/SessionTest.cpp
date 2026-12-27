@@ -2618,6 +2618,84 @@ TEST(OrcaSessionDelay, StallsWeighByWhatARaiseWouldSpare)
   EXPECT_TRUE(session.Error().empty()) << session.Error();
 }
 
+// Late corrections on the other machine raise this player's delay a frame at a time, only while
+// that frame would help in most seconds, and only as far as Config::correction_delay. It comes back
+// once a frame less wouldn't bring them back.
+TEST(OrcaSessionDelay, LateCorrectionsRaiseThenDecay)
+{
+  Config config;
+  config.correction_delay = 2;
+  Match match(config, 1, 0);
+  Session& a = match.a->session;
+  Session& b = match.b->session;
+  // Each second, `count` corrections on A end `late_ms` past their frame, at 5 ms a frame.
+  const auto play = [&](int seconds, int count, double late_ms) {
+    for (int s = 0; s < seconds; ++s)
+    {
+      for (int i = 0; i < count; ++i)
+        a.OnCorrected(late_ms, 5);
+      match.Play(60);
+    }
+  };
+  // While settling after the start, and in time or barely late: nothing counts.
+  play(9, 3, 30);
+  match.Play(120);
+  play(15, 3, 11);
+  EXPECT_EQ(a.GetStats().overruns, 0);
+  EXPECT_EQ(b.Delay(), 2);
+  // So late that two frames more wouldn't help, or only every third second: not worth a frame.
+  play(15, 3, 40);
+  EXPECT_EQ(a.GetStats().overruns, 45);
+  EXPECT_EQ(b.Delay(), 2);
+  for (int i = 0; i < 8; ++i)
+  {
+    play(1, 3, 20);
+    match.Play(120);
+  }
+  EXPECT_EQ(b.Delay(), 2);
+  // Every second, two frames too long, then one: up to 4, and never further.
+  play(8, 3, 25);
+  EXPECT_EQ(b.Delay(), 3);
+  play(8, 3, 20);
+  EXPECT_EQ(b.Delay(), 4);
+  EXPECT_EQ(b.GetStats().delay_raises, 2);
+  play(20, 3, 20);
+  EXPECT_EQ(b.Delay(), 4);
+  // In time now, but not with a frame less: stays.
+  play(30, 3, 14);
+  EXPECT_EQ(b.Delay(), 4);
+  // In time either way: back to 2. A's own delay never moved, and both stayed in sync.
+  play(30, 3, 5);
+  ExpectClean(match);
+  EXPECT_EQ(b.Delay(), 2);
+  EXPECT_EQ(b.GetStats().delay_lowers, 2);
+  EXPECT_EQ(b.GetStats().delay_reverts, 0);
+  EXPECT_EQ(a.Delay(), 2);
+  EXPECT_EQ(a.GetStats().delay_raises, 0);
+  EXPECT_GT(match.CompareConfirmed(), 8000);
+}
+
+TEST(OrcaSessionDelay, LateCorrectionsLeaveAChosenDelayAndOtherSessionsAlone)
+{
+  for (const bool chosen : {true, false})
+  {
+    Config config;
+    config.correction_delay = chosen ? 2 : 0;
+    if (chosen)
+      config.fixed_delay = 3;
+    Match match(config, 1, 0);
+    match.Play(700);
+    for (int s = 0; s < 20; ++s)
+    {
+      for (int i = 0; i < 3; ++i)
+        match.a->session.OnCorrected(20, 5);
+      match.Play(60);
+    }
+    ExpectClean(match);
+    EXPECT_EQ(match.b->session.Delay(), chosen ? 3 : 2);
+  }
+}
+
 // One player changes its chosen delay several times mid-match: a longer delay fills the frames it
 // skips, a shorter one drops samples for taken frames, and both machines stay in sync.
 TEST(OrcaSessionDelay, ChosenDelayChangesMidMatchStayInSync)
