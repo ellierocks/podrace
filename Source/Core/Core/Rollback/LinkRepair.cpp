@@ -216,12 +216,18 @@ bool LinkRepair::ApplyPatch()
       return false;
     next = index + 1;
     changes.emplace_back(index, rest.data());
+    const u64 hash = XXH3_64bits(rest.data(), m_blocks[index].size());
+    std::memcpy(m_hashes.data() + index * sizeof(hash), &hash, sizeof(hash));
     rest.remove_prefix(m_blocks[index].size());
   }
+  // The machine is held, so the unchanged block hashes are still current. Check the whole
+  // candidate before writing any of it, including the temporary memory card.
+  m_digest = XXH3_64bits(m_hashes.data(), m_hashes.size());
+  if (m_digest != expected)
+    return false;
   for (const auto& [index, data] : changes)
     std::memcpy(m_blocks[index].data(), data, m_blocks[index].size());
-  Fingerprint();
-  return m_digest == expected;
+  return true;
 }
 
 LinkRepair::Action LinkRepair::Fail(std::string reason)

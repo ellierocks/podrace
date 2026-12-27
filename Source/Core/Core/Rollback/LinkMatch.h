@@ -47,8 +47,7 @@ class System;
 //   launcher -> Orca (stdin):  lk {"signal":{...}}      from the peer's Orca
 //                              lk {"stop":"<reason>"}   end the match and close the game
 // Status words: "linking", "linked" (with the path and round trip), "playing",
-// "repaired" (frame and duration), "ended" (with the
-// reason). Anything else on stdin is ignored.
+// "repaired" (frame and duration), "ended" (with the reason). Anything else on stdin is ignored.
 namespace Rollback::LinkMatch
 {
 // ORCA_LINK=1 with a session and a valid seat and ids.

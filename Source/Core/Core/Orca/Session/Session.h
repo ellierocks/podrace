@@ -234,8 +234,9 @@ public:
   virtual bool Connected() const = 0;
 };
 
-// Optional for fixed two-player links. Keep exchanging inputs and correcting predictions
-// while the two machines converge on a final boundary, then hold there for the transfer.
+// Optional for fixed two-player links. While pending, keep exchanging inputs and correcting
+// predictions. Only Advance may run toward the agreed frame. Hold must not speculate past it,
+// replace queued pads, or count time spent repairing as network lag for adaptive delay.
 class ChecksumRepair
 {
 public:

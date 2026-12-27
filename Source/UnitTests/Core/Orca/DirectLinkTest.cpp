@@ -1251,6 +1251,45 @@ TEST(LinkRepair, OneSidedDetectionWaitsForFinalInputsAndSurvivesLoss)
   EXPECT_NE(guest.error.find("keep going out of sync"), std::string::npos);
 }
 
+TEST(LinkRepair, IncompletePatchLeavesGuestUntouched)
+{
+  using Repair = Rollback::LinkMatch::LinkRepair;
+  auto now = Repair::Clock::time_point{} + 1s;
+  std::array<u8, 2> original{1, 2}, copy{0, 1};
+  const auto before = copy;
+  std::vector<std::string> to_guest;
+  Repair host(
+      true, [&](const auto& p) { to_guest.push_back(p); },
+      [&] { return Repair::Memory{{&original[0], 1}, {&original[1], 1}}; },
+      [](int, int) { ADD_FAILURE(); });
+  Repair guest(
+      false,
+      [&](std::string p) {
+        if (p[2] == 'D')
+        {
+          // Misreport the first byte as matching. The host will only send the second.
+          ASSERT_GE(p.size(), 16u);
+          p.replace(p.size() - 16, 8, p.substr(p.size() - 8));
+        }
+        host.Receive(p);
+      },
+      [&] { return Repair::Memory{{&copy[0], 1}, {&copy[1], 1}}; },
+      [](int, int) { ADD_FAILURE(); });
+  host.Mismatch(60, 1, 2);
+  guest.Mismatch(60, 2, 1);
+  for (int tick = 0; tick < 10 && guest.error.empty(); ++tick)
+  {
+    now += 1ms;
+    ASSERT_EQ(host.PollAt(62, 62, {}, now), Repair::Action::Hold);
+    for (const auto& packet : to_guest)
+      guest.Receive(packet);
+    to_guest.clear();
+    guest.PollAt(62, 62, {}, now);
+  }
+  EXPECT_NE(guest.error.find("still differed"), std::string::npos);
+  EXPECT_EQ(copy, before);
+}
+
 TEST(LinkRepair, LostConnectionTimesOutWithoutAdvancing)
 {
   using Repair = Rollback::LinkMatch::LinkRepair;
