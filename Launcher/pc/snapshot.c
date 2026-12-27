@@ -56,6 +56,7 @@ static unsigned latest, saves, loads, watch_steps;
 static LONGLONG saving, loading, total;
 static BYTE *arena, **shadow;
 static void **dirty;
+static BYTE *touched;
 static unsigned length;
 static BOOL watch_failed, loaded, solo;
 static Range terrain[4];
@@ -109,6 +110,7 @@ void *snapshot_arena(unsigned size, const char *file, int line) {
     }
     for (unsigned i = 0; i < whole / PAGE; ++i)
         shadow[i] = initial + i * PAGE;
+    touched = calloc(whole / PAGE, 1);
     if (whole > size)
         mods_place(arena + size);
     audit_arena(arena, size);
@@ -128,19 +130,6 @@ static BOOL same(const BYTE *a, const BYTE *b, unsigned size) {
             return FALSE;
     }
     return i == size || !memcmp(a + i, b + i, size - i);
-}
-
-// Writing an already clear page still dirties it for GetWriteWatch. Leave
-// those pages alone, including on Wine where first writes can fault.
-void WINAPI snapshot_clear_room(BYTE *start, unsigned size) {
-    static const BYTE zero[PAGE];
-    while (size) {
-        unsigned n = size < PAGE ? size : PAGE;
-        if (!same(start, zero, n))
-            memset(start, 0, n);
-        start += n;
-        size -= n;
-    }
 }
 
 static unsigned cut(const Range *ranges, unsigned count, unsigned n) {
@@ -211,6 +200,33 @@ static BOOL written(ULONG_PTR *count, BOOL reset) {
     return !watch_failed;
 }
 
+// VirtualAlloc starts zeroed. Accumulate the write history of both room slots
+// before each watch reset, without assuming either is idle. Restores only copy
+// saved arena contents, so an untouched page can only be restored to zero.
+static void remember_writes(ULONG_PTR count) {
+    if (touched)
+        for (ULONG_PTR i = 0; i < count; ++i)
+            touched[((BYTE *)dirty[i] - arena) / PAGE] = 1;
+}
+
+void WINAPI snapshot_clear_room(BYTE *start, unsigned size) {
+    static const BYTE zero[PAGE];
+    unsigned offset = (DWORD)start - (DWORD)arena;
+    ULONG_PTR count;
+    BOOL tracked = touched && offset < length && size <= length - offset && written(&count, FALSE);
+    if (tracked)
+        remember_writes(count);
+    while (size) {
+        unsigned n = min(size, PAGE - offset % PAGE);
+        // Writing an already clear page still dirties it for GetWriteWatch.
+        if ((!tracked || touched[offset / PAGE]) && !same(start, zero, n))
+            memset(start, 0, n);
+        start += n;
+        offset += n;
+        size -= n;
+    }
+}
+
 // The arena and ring live for the process. Only the index moves when a slot grows.
 // Its buffers can be in use by the shadow or any other slot after a rewind.
 static BOOL reserve(Snapshot *s, unsigned capacity) {
@@ -260,6 +276,8 @@ BOOL snapshot_save(unsigned frame, int flag) {
         watch_steps = 0;
     if (!written(&count, reset))
         return FALSE;
+    if (reset)
+        remember_writes(count);
     cost_mark(COST_WATCH);
     Snapshot *s = &ring[latest % SLOTS];
     s->count = 0;
@@ -355,6 +373,8 @@ void snapshot_load(unsigned frame, int *flag) {
             memcpy(blocks[i].base, shadow[arena_pages + i], blocks[i].size);
     // Exclude restore writes so overlapping replays cannot keep old pages dirty forever.
     watch_steps = 0;
+    if (watched)
+        remember_writes(count);
     if (!watched || ResetWriteWatch(arena, length))
         link_fallback();
     *flag = ring[frame % SLOTS].flag;
