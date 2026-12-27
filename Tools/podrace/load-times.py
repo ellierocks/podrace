@@ -7,6 +7,7 @@ A load is timed from the first frame of a level's opening crawl to the first fra
 which is the frame "Please press START to begin" appears.
 
   load-times.py podrace DISC -o podrace.json      play the record route headless, Fast loads off
+  load-times.py console RAW -o wii.json          time a raw podrace.dol recording
   load-times.py footage VIDEO -o wii1.json        find and time the crawls in a 60 fps video
   load-times.py table podrace.json wii1.json ...  every load, with ranges and verdicts
                                                   (--player coolestto for the ones to match)
@@ -224,6 +225,29 @@ def footage(args):
                        "starts": {n: c[0] for n, c in timed.items()}})
 
 
+def console(args):
+    import console_loads
+
+    try:
+        with open(args.recording, "rb") as file:
+            rows = console_loads.measure(console_loads.samples(file), LEVELS)
+    except ValueError as error:
+        raise SystemExit(str(error)) from error
+    loads = {}
+    for row in rows:
+        target = "-" if row["target"] == 255 else row["target"]
+        steps = row["end"] - row["start"]
+        if row["kind"] == "opening" and row["music"] == args.music:
+            # Match run_podrace's inclusive count. Keep elapsed times in the trace.
+            loads.setdefault(row["status"], []).append(round(row["frames"] + 1, 3))
+        print(f'{row["start"]:6} {row["kind"]:7} {row["level"]} -> {target} '
+              f'{steps} steps, {row["frames"]:.1f} frames, {row["status"]}'
+              + (" (queue busy at request)" if row["kind"] == "request" and row["busy"] else ""))
+    print(f'{sum(map(len, loads.values()))} openings with music {"on" if args.music else "off"}')
+    save(args.output, {"podrace": False, "player": args.player or pathlib.Path(args.recording).stem,
+                       "music": args.music, "loads": loads, "transitions": rows})
+
+
 def table(args):
     data = [json.loads(pathlib.Path(p).read_text()) for p in args.results]
     ours = [d["loads"] for d in data if d["podrace"]]
@@ -334,6 +358,12 @@ def main():
     p.add_argument("--music", action="store_true", help="leave the game's Music option on")
     p.add_argument("-o", "--output", required=True)
     p.set_defaults(run=podrace)
+    p = commands.add_parser("console")
+    p.add_argument("recording")
+    p.add_argument("--player")
+    p.add_argument("--music", action="store_true", help="select music-on openings instead")
+    p.add_argument("-o", "--output", required=True)
+    p.set_defaults(run=console)
     p = commands.add_parser("footage")
     p.add_argument("video")
     p.add_argument("--crop", type=crop_argument,

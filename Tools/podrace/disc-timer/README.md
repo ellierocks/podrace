@@ -27,27 +27,37 @@ adapter. The card has to be FAT32; Swiss also reads exFAT, but this doesn't.
 Don't use Nintendont or run it straight from the Homebrew Channel. It has to run in GameCube mode,
 and it stops if it finds itself in Wii mode.
 
-## Checking it against video
+## Checking against a normal run
 
-The numbers only count if the untouched game loads as fast on the same Wii, so film that too:
+Use the original recording from podrace.dol, before launcher conversion. Play normally.
+The game records its loader flags and the console clock even when replay playback diverges.
 
-1. Start the disc from the Disc Channel, not Swiss, load a save and turn Music off in the options.
-2. Record at 60 frames a second, with a capture card if possible.
-3. From the Diner, enter these in Story mode: Negotiations, Escape from Naboo, Battle over
-   Coruscant, Discovery on Kamino. Wait 10 seconds in the Diner before each.
-4. Don't press anything from the moment the crawl appears until "Please press START to begin" shows.
-   Then leave the level for the Diner.
-5. Do all four three times, in that order.
+    python3 Tools/podrace/load-times.py console RUN.podrace --player Ellie -o run.json
+    python3 Tools/podrace/disc-timer/results.py LSW1T001.BIN --console run.json
 
-## Reading the results
+The trace reports elapsed 59.94 Hz frames alongside game steps. A step can span several
+retraces. The JSON keeps three overlapping intervals in `transitions`. Don't add them together.
 
-    Tools/podrace/load-times.py footage VIDEO -o wii.json --loads \
-      Negotiations "Escape from Naboo" "Battle over Coruscant" "Discovery on Kamino" ...
-    Tools/podrace/disc-timer/results.py LSW1T001.BIN --video wii.json --csv reads.csv
+- `opening` measures the chapter's LOADED flag going low until it goes high. For comparison
+  with Podrace, `loads` includes the first frame too. Only music-off openings count by default.
+  Use `--music` for a music-on recording when comparing with music-on Podrace.
+- `request` tracks a target until it clears or another target replaces it. Check the busy flag
+  at the request and the surrounding queue intervals for overlapping room loads.
+- `queue` measures continuous loader work, which can happen while the player moves.
+  Neither a request nor a busy queue proves the player was blocked.
 
-`--loads` names every load in the video, in order, so the four names three times here. If a filmed
-load is more than 2 frames outside the tool's range, the tool changes the timing on that Wii and its
-numbers can't be used.
+Resets and interrupted openings never count as completed loads. Compare the same route and
+settings. In particular, a wrong warp during a chapter cannot extend its earlier opening.
+The game flag is a proxy for Start becoming available. Footage of the same run can check it.
+
+## Checking against video
+
+    python3 Tools/podrace/load-times.py footage VIDEO -o wii.json
+    python3 Tools/podrace/disc-timer/results.py LSW1T001.BIN --video wii.json --csv reads.csv
+
+For a partial video, pass `--loads` followed by the chapter names in order to `footage`.
+Difference is the observed median minus the timer median in frames. Agreement allows two
+frames outside the timer range. A mismatch alone doesn't identify its cause.
 
 ## Building
 
@@ -62,6 +72,5 @@ of commit `1c8b0cfde8`.
 
 - Each pause is as long as it was in Podrace. A pause where the game waited for the next frame would
   be a little different on a drive with other timing.
-- The first build ran on two Wiis from Swiss, ten passes each with no failed reads, and the two agreed
-  within about 3 frames on every load. That was with music on. The music-off reads have only run in
-  an emulator.
+- The timer replays a fixed disc request sequence. It cannot reproduce changes in the route,
+  the loader queue or when a player reaches a door. Use the recording for those transitions.
