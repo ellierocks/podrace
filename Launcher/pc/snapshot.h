@@ -21,6 +21,7 @@ void snapshot_report(unsigned replayed, double replay_ms);
 // For a desync repair. Pages count through the arena, then through the blocks of the globals.
 unsigned snapshot_arena_pages(void);
 unsigned snapshot_pages(void);
+unsigned snapshot_fixed_pages(void); // Arena and globals before the collision workspaces.
 BYTE *snapshot_place(unsigned page, unsigned *size);
 // Points at each page as it was at a kept frame, until the next save or load. Returns its flag.
 int snapshot_view(unsigned frame, const BYTE **pages);

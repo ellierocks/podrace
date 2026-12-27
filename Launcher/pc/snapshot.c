@@ -422,6 +422,13 @@ void snapshot_device_reset(BOOL done) {
 
 unsigned snapshot_arena_pages(void) { return length / PAGE; }
 
+unsigned snapshot_fixed_pages(void) {
+    unsigned pages = length / PAGE;
+    for (unsigned i = 0; i < ARRAYSIZE(image); ++i)
+        pages += (image[i].size + PAGE - 1) / PAGE;
+    return pages;
+}
+
 unsigned snapshot_pages(void) { return length / PAGE + block_count; }
 
 BYTE *snapshot_place(unsigned page, unsigned *size) {

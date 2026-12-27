@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Local to one interactive JP playback. Never serialized or populated from a replay file.
 #include "replay-cache.h"
+#include "replay-audio.h"
 #include "code.h"
 #include "mods.h"
 #include "snapshot.h"
 #include <d3d9.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -88,11 +90,12 @@ BOOL replay_cache_install(void) {
 }
 
 typedef struct {
-    unsigned refs, count, bytes;
+    unsigned refs, count;
+    uint64_t bytes;
     IUnknown *textures[TEXTURES * 2];
     Buffer buffers[];
 } Assets;
-static size_t asset_bytes;
+static uint64_t asset_bytes;
 
 static void references(const Assets *assets, BOOL add) {
     for (unsigned i = 0; i < ARRAYSIZE(assets->textures) + assets->count; ++i) {
@@ -107,6 +110,23 @@ static void references(const Assets *assets, BOOL add) {
     }
 }
 
+// Adjacent images often share most of JP's texture table even after a room
+// load. Charge unchanged slots to the older set only, including mipmaps.
+static uint64_t estimate(const Assets *a, const Assets *previous) {
+    uint64_t bytes = sizeof(*a) + a->count * sizeof(Buffer);
+    for (unsigned i = 0; i < a->count; ++i)
+        bytes += a->buffers[i].size;
+    for (unsigned i = 0; i < ARRAYSIZE(a->textures); ++i) {
+        if (previous && previous->textures[i] == a->textures[i])
+            continue;
+        IDirect3DTexture9 *t = (IDirect3DTexture9 *)a->textures[i];
+        D3DSURFACE_DESC desc;
+        if (t && SUCCEEDED(t->lpVtbl->GetLevelDesc(t, 0, &desc)))
+            bytes += (uint64_t)desc.Width * desc.Height * 6;
+    }
+    return bytes;
+}
+
 static Assets *retain(Assets *previous) {
     IUnknown *textures[TEXTURES * 2];
     for (unsigned i = 0; i < TEXTURES; ++i) {
@@ -116,8 +136,11 @@ static Assets *retain(Assets *previous) {
         textures[i * 2] = slot[8];
         textures[i * 2 + 1] = slot[9];
     }
+    unsigned first;
+    uintptr_t base = (uintptr_t)snapshot_place(0, &first);
     for (unsigned i = 0; i < active_count; ++i)
-        if (*active[i].slot != active[i].object)
+        if ((uintptr_t)active[i].slot - base > snapshot_arena_pages() * first - sizeof(void *) ||
+            *active[i].slot != active[i].object)
             return NULL;
     size_t bytes = active_count * sizeof(Buffer);
     if (previous && previous->count == active_count && !memcmp(previous->buffers, active, bytes) &&
@@ -132,16 +155,7 @@ static Assets *retain(Assets *previous) {
     a->count = active_count;
     memcpy(a->textures, textures, sizeof(textures));
     memcpy(a->buffers, active, bytes);
-    // Charge each set in full even where two rooms share textures. Include mipmaps.
-    a->bytes = sizeof(*a) + bytes;
-    for (unsigned i = 0; i < active_count; ++i)
-        a->bytes += active[i].size;
-    for (unsigned i = 0; i < ARRAYSIZE(textures); ++i) {
-        IDirect3DTexture9 *t = (IDirect3DTexture9 *)textures[i];
-        D3DSURFACE_DESC desc;
-        if (t && SUCCEEDED(t->lpVtbl->GetLevelDesc(t, 0, &desc)))
-            a->bytes += desc.Width * desc.Height * 6;
-    }
+    a->bytes = estimate(a, previous);
     references(a, TRUE);
     asset_bytes += a->bytes;
     return a;
@@ -166,7 +180,7 @@ typedef struct {
 static const Range extra[] = {
     RANGE(0x77c000, 0x77c2a8), RANGE(0x2c006c0, 0x2c1b588),
     RANGE(0x2ee1838, 0x2f519e8), RANGE(0x2f53d00, 0x2fcbb00),
-    RANGE(0x3015070, 0x3017560), RANGE(0x3312700, 0x331f830),
+    RANGE(0x3312700, 0x331f830),
 };
 
 enum { PAGE = 4096, RAM = 384 << 20, GRAPHICS = 512 << 20 };
@@ -179,35 +193,53 @@ typedef struct Image {
     unsigned frame, count, bytes;
     int flag;
     Assets *assets;
+    ReplayAudio audio;
     Page *pages[];
 } Image;
 static Image *newest;
 static size_t used;
 static BOOL rescan;
 
-// Terrain blocks are not in the arena. Never write through a past layout.
+// JP allocates these four collision workspaces lazily at 49895b..4989ca.
+// They start out absent on the title screen. Keep their allocation across a
+// return to the title, and never write through a pointer from an old layout.
+static BYTE **const terrain[] = {
+    (BYTE **)0x79b920, (BYTE **)0x79b924, (BYTE **)0x79b8d8, (BYTE **)0x79b780,
+};
+static const unsigned sizes[] = {0xc800, 0xc800, 0x2000, 0x600};
 static Range *layout;
-static unsigned blocks, count;
+static unsigned count, fixed;
 
-static BOOL same_layout(void) {
-    if (!layout || blocks != snapshot_pages())
-        return FALSE;
-    for (unsigned i = snapshot_arena_pages(); i < blocks; ++i) {
-        unsigned n;
-        if (snapshot_place(i, &n) != layout[i].ptr || n != layout[i].size)
+static BOOL update_layout(void) {
+    unsigned n = fixed;
+    for (unsigned i = 0; i < ARRAYSIZE(terrain); ++i) {
+        BYTE *ptr = *terrain[i];
+        if (!ptr && !i && count == fixed)
+            return TRUE;
+        if (!ptr)
             return FALSE;
+        for (unsigned j = 0; j < sizes[i]; j += PAGE, ++n) {
+            if (n < count && layout[n].ptr != ptr + j)
+                return FALSE;
+            layout[n] = (Range){ptr + j, min(PAGE, sizes[i] - j)};
+        }
     }
+    count = n;
     return TRUE;
 }
 
 static BOOL make_layout(void) {
     unsigned local;
     BYTE *own = mods_local(&local);
-    blocks = count = snapshot_pages();
+    unsigned blocks = snapshot_fixed_pages();
+    fixed = blocks + (local + PAGE - 1) / PAGE;
     for (unsigned i = 0; i < ARRAYSIZE(extra); ++i)
-        count += (extra[i].size + PAGE - 1) / PAGE;
-    count += (local + PAGE - 1) / PAGE;
-    layout = malloc(count * sizeof(*layout));
+        fixed += (extra[i].size + PAGE - 1) / PAGE;
+    count = fixed;
+    unsigned capacity = fixed;
+    for (unsigned i = 0; i < ARRAYSIZE(sizes); ++i)
+        capacity += (sizes[i] + PAGE - 1) / PAGE;
+    layout = malloc(capacity * sizeof(*layout));
     if (!layout)
         return FALSE;
     for (unsigned i = 0; i < blocks; ++i)
@@ -253,12 +285,33 @@ unsigned replay_cache_nearest(unsigned target) {
 unsigned replay_cache_last(void) { return replay_cache_nearest(UINT_MAX); }
 void replay_cache_undo(void) { rescan = TRUE; }
 
+static void evict(void) {
+    Image **oldest = &newest;
+    Image *next = NULL;
+    while ((*oldest)->older) {
+        next = *oldest;
+        oldest = &next->older;
+    }
+    if (next && next->assets != (*oldest)->assets) {
+        Assets *a = next->assets;
+        asset_bytes -= a->bytes;
+        a->bytes = estimate(a, NULL);
+        asset_bytes += a->bytes;
+    }
+    discard(*oldest);
+    *oldest = NULL;
+}
+
+static BOOL low_memory(void) {
+    // Leave address space for the next room, its renderer and the undo ring.
+    MEMORYSTATUSEX status = {.dwLength = sizeof(status)};
+    return GlobalMemoryStatusEx(&status) && status.ullAvailVirtual < (512u << 20);
+}
+
 void replay_cache_save(unsigned frame, int flag) {
     if (disabled || replay_cache_nearest(frame) == frame)
         return;
-    if (layout && !same_layout())
-        replay_cache_clear();
-    if (!layout && !make_layout())
+    if ((!layout && !make_layout()) || !update_layout())
         return;
     BYTE *changes = snapshot_changes();
     if (!changes)
@@ -271,6 +324,7 @@ void replay_cache_save(unsigned frame, int flag) {
     s->bytes = bytes;
     s->frame = frame;
     s->flag = flag;
+    s->audio = replay_audio;
     s->assets = retain(newest ? newest->assets : NULL);
     if (!s->assets) {
         discard(s);
@@ -279,12 +333,11 @@ void replay_cache_save(unsigned frame, int flag) {
     unsigned arena = snapshot_arena_pages();
     static const BYTE zero[PAGE];
     for (unsigned i = 0; i < count; ++i) {
-        Page *p = newest ? newest->pages[i] : NULL;
+        Page *p = newest && i < newest->count ? newest->pages[i] : NULL;
         Range r = layout[i];
-        if (i >= arena || !newest || rescan || changes[i] == 1) {
-            if (!memcmp(r.ptr, p ? p->data : zero, r.size)) {
-                // Reuse the previous page.
-            } else if (p && !memcmp(r.ptr, zero, r.size)) {
+        if ((i >= arena || !newest || rescan || changes[i] == 1) &&
+            memcmp(r.ptr, p ? p->data : zero, r.size)) {
+            if (p && !memcmp(r.ptr, zero, r.size)) {
                 p = NULL;
             } else {
                 p = malloc(sizeof(*p));
@@ -307,20 +360,15 @@ void replay_cache_save(unsigned frame, int flag) {
     rescan = FALSE;
     s->older = newest;
     newest = s;
-    while (newest && (used > RAM || asset_bytes > GRAPHICS)) {
-        Image **oldest = &newest;
-        while ((*oldest)->older)
-            oldest = &(*oldest)->older;
-        discard(*oldest);
-        *oldest = NULL;
-    }
+    while (newest && (used > RAM || asset_bytes > GRAPHICS || low_memory()))
+        evict();
 }
 
 BOOL replay_cache_load(unsigned frame, int *flag) {
     Image *s = newest;
     while (s && s->frame != frame)
         s = s->older;
-    if (!s || !same_layout())
+    if (!s || !update_layout())
         return FALSE;
     Assets *live = retain(newest->assets);
     if (!live)
@@ -330,14 +378,20 @@ BOOL replay_cache_load(unsigned frame, int *flag) {
     drop(live);
     active_count = s->assets->count;
     memcpy(active, s->assets->buffers, active_count * sizeof(Buffer));
+    BYTE *keep[ARRAYSIZE(terrain)];
+    for (unsigned i = 0; i < ARRAYSIZE(terrain); ++i)
+        keep[i] = *terrain[i];
     static const BYTE zero[PAGE];
     for (unsigned i = 0; i < count; ++i) {
         Range r = layout[i];
-        const BYTE *data = s->pages[i] ? s->pages[i]->data : zero;
+        const BYTE *data = i < s->count && s->pages[i] ? s->pages[i]->data : zero;
         if (memcmp(r.ptr, data, r.size))
             memcpy(r.ptr, data, r.size);
     }
+    for (unsigned i = 0; i < ARRAYSIZE(terrain); ++i)
+        *terrain[i] = keep[i];
     *flag = s->flag;
+    replay_audio = s->audio;
     rescan = TRUE;
     fprintf(stderr, "Podrace PC: restored frame %u (cache %u MiB, graphics estimate %u MiB)\n",
             frame, (unsigned)(used >> 20), (unsigned)(asset_bytes >> 20));

@@ -10,6 +10,7 @@
 #include "repair.h"
 #include "replay-ui.h"
 #include "replay-cache.h"
+#include "replay-audio.h"
 #include "snapshot.h"
 #include "tour.h"
 
@@ -438,8 +439,10 @@ static double next_progress_ms;
 static double next_pump_ms;
 static double seek_started;
 static uint32_t undo_start, undo_end;
+static ReplayAudio undo_audio[2 * WINDOW + 1];
 static BOOL new_history = TRUE;
 static BOOL skip_render;
+static char test_seeks[512], *test_next;
 
 static DWORD WINAPI playback_commands(void *unused) {
     (void)unused;
@@ -572,7 +575,10 @@ static BOOL init_playback(const WCHAR *path) {
         if (t)
             CloseHandle(t);
     }
-    if (!fast && !strict && !replay_cache_install())
+    DWORD length = GetEnvironmentVariableA("PODRACE_PC_TEST_SEEKS", test_seeks, sizeof(test_seeks));
+    if (!fast && length && length < sizeof(test_seeks) && !env_flag(L"PODRACE_PC_REPLAY_SEEKED"))
+        test_next = test_seeks;
+    if (!fast && !strict && (!replay_cache_install() || !replay_audio_install()))
         return refuse(INVALID_HANDLE_VALUE, "Could not install replay checkpoints");
     playing = TRUE;
     repair_alone();
@@ -756,6 +762,7 @@ static void capture_local_checkpoints(void) {
         if (!undo_start || (undo_end != frame && undo_end + 1 != frame))
             undo_start = frame;
         undo_end = frame;
+        undo_audio[frame % ARRAYSIZE(undo_audio)] = replay_audio;
     }
 }
 
@@ -766,23 +773,31 @@ static BOOL can_undo(uint32_t target) {
 // A saved state precedes its numbered input. A scan from the current picture
 // instead starts with the next input.
 static BOOL handle_seek_request(uint32_t target) {
-    seek_started = pacing_now_ms();
+    if (target != seek_target) {
+        seek_started = pacing_now_ms();
+        next_progress_ms = 0;
+    }
     seeked = TRUE;
     seek_target = target;
     seek_begin = frame;
     seek_percent = 0;
-    next_progress_ms = 0;
     pacing_reanchor();
     if (target <= frame && !new_history && snapshot_allowed(step_flag) && can_undo(target)) {
         snapshot_load(target, step_flag);
         replay_cache_undo();
+        replay_audio = undo_audio[target % ARRAYSIZE(undo_audio)];
         undo_end = frame = target;
         reset_cursors_to(frame);
         return TRUE;
     }
     unsigned best = replay_cache_nearest(target);
-    if (best && step_flag && (target <= frame || best > frame + 30) &&
-        replay_cache_load(best, step_flag)) {
+    BOOL jump = best && (target <= frame || best > frame + 30);
+    if (jump && !snapshot_allowed(step_flag) && frame < frame_count) {
+        // Loading screens sample input outside Update. Finish that loop unseen.
+        InterlockedCompareExchange(&req_seek, (LONG)target, 0);
+        return FALSE;
+    }
+    if (jump && snapshot_allowed(step_flag) && replay_cache_load(best, step_flag)) {
         leave_history();
         seek_begin = frame = best;
         reset_cursors_to(frame);
@@ -796,7 +811,7 @@ static BOOL handle_seek_request(uint32_t target) {
     DWORD was_paused = InterlockedCompareExchange(&paused_flag, 0, 0) ? 1u : 0u;
     DWORD spd = (DWORD)InterlockedCompareExchange(&speed_idx, 0, 0) & 7u;
     DWORD code = REPLAY_SEEK_MAGIC | (spd << 25) | (was_paused << 24) | (target & 0x00ffffffu);
-    say("replay seeking backward across rooms to frame %u (seamless restart)", target);
+    say("replay seeking backward across rooms to frame %u (restart)", target);
     tell_launcher("seeking", "%u/%u/%u", run_offset + 1, run_offset + 1, run_offset + target);
     TerminateProcess(GetCurrentProcess(), code);
     return FALSE;
@@ -825,6 +840,8 @@ void replay_play_frame(PadWord out[2]) {
     if (!fast)
         replay_ui_poll_pad();
     LONG pending_seek = InterlockedExchange(&req_seek, 0);
+    if (!fast && !strict && (pending_seek || seek_target))
+        replay_audio_silence();
     BOOL restored = pending_seek > 0 && handle_seek_request((uint32_t)pending_seek);
 
     if (!restored && ++frame > frame_count)
@@ -837,10 +854,11 @@ void replay_play_frame(PadWord out[2]) {
     capture_local_checkpoints();
     tour_step(frame);
     // Update seek & render-skip state.
-    BOOL is_seeking = seek_target > 0 && frame < seek_target;
+    BOOL is_seeking = seek_target > 0 && (frame < seek_target || req_seek);
     if (seek_target && !is_seeking) {
         say("replay reached frame %u in %.1f ms", frame, pacing_now_ms() - seek_started);
         seek_target = 0;
+        replay_audio_resume();
         pacing_reanchor();
         tell_launcher("playing", "%u/%u", run_offset + frame, run_total);
     }
@@ -928,6 +946,13 @@ void replay_pause_loop(void) {
     // The device also presents during startup, before the first recorded input.
     if (!playing || !frame)
         return;
+    // pair.py drives the same controls a viewer uses, after each landing.
+    if (test_next && *test_next && !seek_target && !req_seek) {
+        unsigned target = strtoul(test_next, &test_next, 10);
+        if (*test_next == ',')
+            ++test_next;
+        replay_request_seek(target);
+    }
     // Give the last picture time to register before returning the result to the launcher.
     if (!fast && frame + run_offset == run_total && !paused_flag && !req_seek) {
         double until = pacing_now_ms() + 750.0;

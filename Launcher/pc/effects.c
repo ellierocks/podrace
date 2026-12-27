@@ -303,14 +303,18 @@ BOOL effects_fix_sounds(Redirect redirect) {
            redirect((BYTE *)0x4e70ca, 0x4e5f40, load_long_sound);
 }
 
-BOOL effects_install(Redirect redirect) {
-    music_install();
-    return install_streams(redirect) && redirect_quit() &&
+BOOL effects_install_output(Redirect redirect) {
+    return install_streams(redirect) &&
            redirect((BYTE *)0x4bddfe, 0x4e71c0, positioned) &&
            redirect((BYTE *)0x4bde34, 0x4e7450, positioned) &&
            redirect((BYTE *)0x4bdede, 0x4e7190, one_shot) &&
            redirect((BYTE *)0x4bdf16, 0x4e7190, one_shot) &&
-           redirect((BYTE *)0x4bdf86, 0x4e72a0, loop) &&
+           redirect((BYTE *)0x4bdf86, 0x4e72a0, loop);
+}
+
+BOOL effects_install(Redirect redirect) {
+    music_install();
+    return effects_install_output(redirect) && redirect_quit() &&
            redirect((BYTE *)0x4fe162, 0x4fe8a0, save_game) &&
            redirect((BYTE *)0x4fea0f, 0x4fe8a0, save_game) &&
            redirect((BYTE *)0x4fe219, 0x4fe990, delete_game) &&
