@@ -5,6 +5,11 @@ loads can be fitted to them ([LSW1.md](../../../LSW1.md), "Loads against a real 
 17 level loads: the same reads in the same order, with the game's own pauses between them. After them
 come short tests of the drive: a repeated read, reading ahead, reading back, seeks and disc speed.
 
+The reads are the ones the game makes with **Music off** in its options, as most runners play. With
+music on, the opening crawl's fanfare streams from the disc during each load and the drive keeps
+moving between the two. Zulice's Wii takes about 10 s longer over the 17 loads that way. The tool
+doesn't run the game or read its options, so the setting in a save makes no difference.
+
 It only reads the disc. It drives the disc interface itself with interrupts off, as nothing else is
 running, and writes to the SD card between passes. Ten passes take about 15 minutes.
 
@@ -26,7 +31,7 @@ and it stops if it finds itself in Wii mode.
 
 The numbers only count if the untouched game loads as fast on the same Wii, so film that too:
 
-1. Start the disc from the Disc Channel, not Swiss, and load a save.
+1. Start the disc from the Disc Channel, not Swiss, load a save and turn Music off in the options.
 2. Record at 60 frames a second, with a capture card if possible.
 3. From the Diner, enter these in Story mode: Negotiations, Escape from Naboo, Battle over
    Coruscant, Discovery on Kamino. Wait 10 seconds in the Diner before each.
@@ -49,13 +54,14 @@ numbers can't be used.
 `build.sh` needs podman and makes the `.dol` with devkitPro's image, pinned and without network.
 `reads.txt.gz` holds the loads' reads (offsets, lengths and pauses, no game data), cut by
 `table.py extract` from recordings of Podrace. `table.py` also defines the drive tests. A results file
-can only be read with the `table.py` and `reads.txt.gz` its tool was built from.
+can only be read with the `table.py` and `reads.txt.gz` its tool was built from. The first build, which
+doesn't say "music off" on screen, timed the loads with music on: read its files with this folder as
+of commit `1c8b0cfde8`.
 
 ## What it can't show
 
 - Each pause is as long as it was in Podrace. A pause where the game waited for the next frame would
-  be a little different on a drive with other timing, and so would the order of the music's reads.
-- It has run in an emulator, not yet on a console. There, its times were within 1 us of the
-  emulated drive's, and with the timing the reads were recorded under its loads came within 3 frames
-  of the recorded ones, most within half a frame. The start from Swiss, a real drive and a real SD
-  adapter are untested.
+  be a little different on a drive with other timing.
+- The first build ran on two Wiis from Swiss, ten passes each with no failed reads, and the two agreed
+  within about 3 frames on every load. That was with music on. The music-off reads have only run in
+  an emulator.
