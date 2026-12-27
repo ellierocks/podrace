@@ -353,7 +353,8 @@ void replay_ui_draw(IDirect3DDevice9 *device, IDirect3DSurface9 *source, IDirect
                            {0, bottom, (LONG)width, (LONG)height}};
             for (unsigned i = 0; i < ARRAYSIZE(bars); ++i)
                 if (!IsRectEmpty(&bars[i]))
-                    device->lpVtbl->ColorFill(device, real, &bars[i], D3DCOLOR_XRGB(9, 12, 17));
+                    // Black beside the picture, like the bars it already has.
+                    device->lpVtbl->ColorFill(device, real, &bars[i], i < 2 ? D3DCOLOR_XRGB(0, 0, 0) : D3DCOLOR_XRGB(9, 12, 17));
         }
     }
     float pad_x = 14.0f;
