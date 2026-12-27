@@ -179,3 +179,4 @@ endif()
 
 add_dolphin_test(OrcaHarnessInputTest Orca/HarnessInputTest.cpp)
 add_dolphin_test(OrcaVirtualPadOnlyTest Orca/VirtualPadOnlyTest.cpp)
+add_dolphin_test(OrcaAudioBufferTest Orca/AudioBufferTest.cpp)

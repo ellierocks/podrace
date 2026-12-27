@@ -52,11 +52,11 @@ public:
   struct Config
   {
     bool adaptive = false;
-    double min_target_ms = 14.0;
+    double min_target_ms = 16.0;
     double max_target_ms = 56.0;
     // Extra headroom above target_ms before MixerFifo's hard overflow jump triggers, so Rush Frame
     // Presentation bursts never drop audio.
-    double overflow_headroom_ms = 28.0;
+    double overflow_headroom_ms = 48.0;
     // Below this fill during/just after a rollback, grow proactively before underflowing.
     double low_water_ms = 4.5;
     double grow_step_ms = 10.0;
@@ -90,6 +90,7 @@ public:
     m_target_ms = m_config.min_target_ms;
     m_smoothed_fill_ms = m_target_ms;
     m_ewma_initialized = false;
+    m_was_muted = false;
     m_quiet_s = 0.0;
     m_grow_cooldown_s = 0.0;
     m_recent_rollback_s = 10.0;
@@ -106,7 +107,18 @@ public:
     m_last_resim_count = resim_count;
 
     if (!is_running || muted || callback_ms <= 0.0)
+    {
+      if (muted || !is_running)
+        m_was_muted = true;
       return 1.0;
+    }
+
+    if (m_was_muted)
+    {
+      // Re-anchor EWMA after a replay seek, fast load, or repair/stall hold.
+      m_ewma_initialized = false;
+      m_was_muted = false;
+    }
 
     const double dt_s = callback_ms / 1000.0;
     m_quiet_s += dt_s;
@@ -220,9 +232,10 @@ public:
 
 private:
   Config m_config;
-  double m_target_ms = 14.0;
-  double m_smoothed_fill_ms = 14.0;
+  double m_target_ms = 16.0;
+  double m_smoothed_fill_ms = 16.0;
   bool m_ewma_initialized = false;
+  bool m_was_muted = false;
   double m_quiet_s = 0.0;
   double m_grow_cooldown_s = 0.0;
   double m_recent_rollback_s = 10.0;

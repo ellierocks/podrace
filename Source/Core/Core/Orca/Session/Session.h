@@ -611,6 +611,7 @@ private:
   int HighestRemoteFrame(int seat) const;
   void AdaptDelay();
   void TakeOverruns();
+  void ResetCorrectionHistory();
   int OverrunWindows(int from, int to) const;
   int TightOverrunWindows(int from, int to) const;
   int EffectiveMinDelay() const;

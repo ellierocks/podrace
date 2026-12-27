@@ -42,6 +42,10 @@ bool IsResimulating();
 void SetResimulating(bool resimulating);
 // Monotonic count of rollback re-runs started (host audio thread telemetry).
 u64 ResimulationCount();
+// True while a link session is held at a boundary (stall or desync repair hold).
+// Host audio uses this to fade cleanly instead of looping stale audio or growing the buffer.
+bool IsLinkHeld();
+void SetLinkHeld(bool held);
 
 // A solo run with Fast loads that has gone 100 ms of emulated time (as of `ticks`) without a frame
 // boundary, i.e. is loading: emulation runs unthrottled and its sound is dropped until the next

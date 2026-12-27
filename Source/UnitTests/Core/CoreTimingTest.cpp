@@ -5,6 +5,8 @@
 
 #include <array>
 #include <bitset>
+#include <chrono>
+#include <cstdlib>
 #include <string>
 
 #include "Common/Config/Config.h"
@@ -13,6 +15,7 @@
 #include "Core/ConfigManager.h"
 #include "Core/Core.h"
 #include "Core/CoreTiming.h"
+#include "Core/Orca/Profile.h"
 #include "Core/PowerPC/PowerPC.h"
 #include "Core/System.h"
 #include "UICommon/UICommon.h"
@@ -392,4 +395,45 @@ TEST(CoreTiming, Overclocking)
   AdvanceAndCheck(system, 3, 80);  // (1600 - 800) / 10
   Config::SetCurrent(Config::MAIN_OVERCLOCK, 1.0f);
   AdvanceAndCheck(system, 4, MAX_SLICE_LENGTH);
+}
+
+TEST(CoreTiming, SessionThrottleSkipLimitIndependentOfAudioBuffer)
+{
+  auto& system = Core::System::GetInstance();
+  ScopeInit guard(system);
+  ASSERT_TRUE(guard.UserDirectoryExists());
+
+  const auto set_session_env = [](const char* val) {
+#ifdef _WIN32
+    _putenv_s("ORCA_SESSION", val ? val : "");
+#else
+    if (val)
+      setenv("ORCA_SESSION", val, 1);
+    else
+      unsetenv("ORCA_SESSION");
+#endif
+    Orca::InvalidateSessionEnvironmentCache();
+  };
+  const char* prev = std::getenv("ORCA_SESSION");
+  const std::string saved = prev ? prev : "";
+  const bool had_prev = prev != nullptr;
+
+  auto& core_timing = system.GetCoreTiming();
+
+  // Outside a session: Rush Frame Presentation skip limit follows AudioBufferSize / 2.
+  set_session_env(nullptr);
+  Config::SetCurrent(Config::MAIN_AUDIO_BUFFER_SIZE, 16);
+  core_timing.RefreshConfig();
+  EXPECT_EQ(std::chrono::duration_cast<std::chrono::milliseconds>(
+                core_timing.GetMaxThrottleSkipTime()),
+            std::chrono::milliseconds{8});
+
+  // Inside a session: throttle-skip limit stays 40 ms even when AudioBufferSize is 16 ms.
+  set_session_env("1");
+  core_timing.RefreshConfig();
+  EXPECT_EQ(std::chrono::duration_cast<std::chrono::milliseconds>(
+                core_timing.GetMaxThrottleSkipTime()),
+            std::chrono::milliseconds{40});
+
+  set_session_env(had_prev ? saved.c_str() : nullptr);
 }

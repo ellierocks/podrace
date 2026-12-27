@@ -78,9 +78,9 @@ constexpr int LINK_CORRECTION_DELAY = 2;
 // Maximum direct RTT (ms) where Auto may drop to 1 frame of input delay (with +/- 8 ms hysteresis:
 // starts/drops to 1 below 67 ms, rises back to 2 above 83 ms).
 constexpr int LINK_LOW_DELAY_MAX_RTT_MS = 75;
-// How long Start() may wait once ICE is up for the initial 3 RTT probes before picking Auto delay.
-constexpr std::chrono::milliseconds INITIAL_RTT_MIN_WAIT{400};
-constexpr std::chrono::milliseconds INITIAL_RTT_MAX_WAIT{1500};
+// Prestart() brings ICE up while the disc boots, so RTT samples are normally already ready at
+// Start(). If not yet ready, wait at most this long so frame 0 isn't delayed noticeably.
+constexpr std::chrono::milliseconds INITIAL_RTT_MAX_WAIT{250};
 // Consecutive dropped-out gameplay frames before advertising park readiness (~3 s so short
 // drop-out/drop-in strats never park), and cooldown after a local wake (~1 s).
 constexpr int PARK_STABLE_FRAMES = 180;
@@ -559,31 +559,25 @@ void Start(Core::System& system, Match& match)
   }
 
   std::optional<int> initial_rtt;
+  int initial_rtt_wait_ms = 0;
   if (s.delay == 0)
   {
     const auto wait_start = Clock::now();
-    std::optional<Clock::time_point> linked_at;
     while (!s_stop_requested && Core::GetState(system) != Core::State::Stopping)
     {
       if (const auto st = match.link.Stats(s.peer); st && st->kind != Orca::Net::LinkKind::Relay)
       {
-        const auto now = Clock::now();
-        if (!linked_at)
-          linked_at = now;
         if (st->rtt_ms >= 0)
           initial_rtt = st->rtt_ms;
-        if (st->rtt_samples >= 3 || (initial_rtt && now - *linked_at >= INITIAL_RTT_MIN_WAIT) ||
-            now - *linked_at >= INITIAL_RTT_MAX_WAIT)
-        {
+        if (st->rtt_samples >= 3)
           break;
-        }
       }
-      else if (Clock::now() - wait_start >= FIRST_INPUT_WAIT)
-      {
+      if (Clock::now() - wait_start >= INITIAL_RTT_MAX_WAIT)
         break;
-      }
       match.link.WaitForPacket(std::chrono::milliseconds(5));
     }
+    initial_rtt_wait_ms = static_cast<int>(
+        std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - wait_start).count());
   }
 
   Orca::Net::Config config;
@@ -622,9 +616,10 @@ void Start(Core::System& system, Match& match)
   NOTICE_LOG_FMT(ROLLBACK, "Link: match {} as port {} with {}, input delay {}", s.room, s.seat + 1,
                  s.peer,
                  s.delay > 0 ? fmt::to_string(s.delay) :
-                 initial_rtt ? fmt::format("adaptive (starting at {}, initial RTT {} ms)",
-                                           match.session->Delay(), *initial_rtt) :
-                               fmt::format("adaptive (starting at {})", match.session->Delay()));
+                 initial_rtt ? fmt::format("adaptive (starting at {}, initial RTT {} ms, waited {} ms)",
+                                           match.session->Delay(), *initial_rtt, initial_rtt_wait_ms) :
+                               fmt::format("adaptive (starting at {}, waited {} ms)",
+                                           match.session->Delay(), initial_rtt_wait_ms));
 }
 
 void ReportReplay(const std::string& path)

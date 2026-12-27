@@ -2088,8 +2088,8 @@ void Session::OnLoadHitch()
 
 void Session::OnCorrected(double late_ms, double frame_ms)
 {
-  // Like stalls: a hitch's, or settling after a plug-in, is no reason to raise.
-  if (CatchingUp() || AnySeatParked() || m_frame < SettleFrom() ||
+  // Like stalls: a hitch's, held stall, or settling after a plug-in is no reason to raise.
+  if (CatchingUp() || AnySeatParked() || m_stalling || m_frame < SettleFrom() ||
       m_last_hitch_frame >= m_frame - HITCH_FRAMES)
   {
     return;
@@ -2208,6 +2208,19 @@ std::optional<int> Session::LatencyDelay(double margin_ms) const
   return std::clamp(wanted, min_d, m_config.max_delay);
 }
 
+void Session::ResetCorrectionHistory()
+{
+  m_overrun_windows = 0;
+  m_overrun_delay = -1;
+  m_overrun_history = {};
+  m_tight_history = {};
+  for (int s = 0; s < m_config.seats; ++s)
+  {
+    m_peer_overruns_seen[s] = m_peer_overruns[s];
+    m_peer_tight_overruns_seen[s] = m_peer_tight_overruns[s];
+  }
+}
+
 void Session::TakeOverruns()
 {
   std::array<int, OVERRUN_DELAYS> window{};
@@ -2225,8 +2238,9 @@ void Session::TakeOverruns()
     m_peer_tight_overruns_seen[s] = m_peer_tight_overruns[s];
   }
   // What other delays would have done is judged against the delay the inputs carried, so a change
-  // starts the evidence over, and the window it fell in is mixed.
-  if (AnySeatParked() || std::exchange(m_overrun_delay, m_delay) != m_delay)
+  // starts the evidence over, and the window it fell in is mixed. Don't accumulate zero-filled
+  // settling windows (when OnCorrected ignores corrections) as clean evidence.
+  if (AnySeatParked() || m_frame < SettleFrom() || std::exchange(m_overrun_delay, m_delay) != m_delay)
   {
     m_overrun_windows = 0;
     return;
