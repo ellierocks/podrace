@@ -81,6 +81,10 @@ void RewindTo(int frame);
 // new timeline (a fresh start, a join's restore of the origin, a way back to the player's own
 // game): the frames from it run for the first time, though their numbers ran before.
 void Restart();
+// Makes the input script's pokes for the frame that just ended, on every pass, and logs its peeks.
+// Call it before the session: a poke has to be in the state the session saves here, and mustn't land
+// in the earlier state it may put back. Either mistake changes RAM on one side only.
+void ApplyScriptWrites(const Core::CPUThreadGuard& guard);
 void OnFrameBoundary(const Core::CPUThreadGuard& guard);
 // The last first-pass frame the harness reached, or -1. Safe from any thread.
 int ShownFrame();

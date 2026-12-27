@@ -5,13 +5,14 @@
 #include <d3d9.h>
 #include <stdio.h>
 #include "game-start.h"
+#include "mods.h"
 #include "stock.h"
 #include "watch.h"
 
 int watch_pads(void);
 
-// Kept distinct from ordinary game exits and fast reset in pc.rs.
-enum { WINE_CRASH = 125, WINE_START_FAILED = 126 };
+// Kept distinct from ordinary game exits and fast reset in pc.rs, on Windows too.
+enum { CRASHED = 125, START_FAILED = 126 };
 
 // The path of a file beside this helper.
 static BOOL beside(WCHAR *path, DWORD size, const WCHAR *file) {
@@ -161,7 +162,7 @@ int wmain(int argc, WCHAR **argv) {
             (has_err && !SetHandleInformation(std_err, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT))) {
             fprintf(stderr, "Podrace PC: link stdio handles unavailable (%lu)\n", GetLastError());
             fflush(stderr);
-            return on_wine() ? WINE_START_FAILED : 1;
+            return START_FAILED;
         }
         startup.dwFlags = STARTF_USESTDHANDLES;
         startup.hStdInput = std_in;
@@ -192,13 +193,14 @@ int wmain(int argc, WCHAR **argv) {
     BOOL replaying = !linked && GetEnvironmentVariableW(L"PODRACE_PC_REPLAY", NULL, 0) > 1;
     DWORD result = 2;
     const char *failure = NULL;
+    BOOL refused = FALSE; // A mod did not fit, and mods.c has said which and why.
 
     GameImage image = {0};
     if (!prepare_image(&image)) {
         watch_log("LegoStarwars.exe does not match Japanese 1.0");
         if (linked)
             puts("lk {\"status\":\"ended\",\"detail\":\"Expected the Japanese 1.0 executable\"}");
-        return on_wine() ? WINE_START_FAILED : 1;
+        return START_FAILED;
     }
     for (;;) {
         // Pass the reason for using the original to the game's address-space diagnostic.
@@ -238,11 +240,12 @@ int wmain(int argc, WCHAR **argv) {
                 puts("lk {\"status\":\"ended\",\"detail\":\"PC startup failed\"}");
                 fflush(stdout);
             }
-            return on_wine() ? WINE_START_FAILED : 1;
+            return START_FAILED;
         }
 
         result = 2;
         failure = NULL;
+        refused = FALSE;
         watch_open(child.hProcess, child.dwProcessId, child.dwThreadId);
         if (!AssignProcessToJobObject(job, child.hProcess)) {
             fprintf(stderr, "Podrace PC: AssignProcessToJobObject failed (%lu)\n", GetLastError());
@@ -260,6 +263,7 @@ int wmain(int argc, WCHAR **argv) {
                 result = exit_code;
             else
                 TerminateProcess(child.hProcess, result);
+            refused = result == MODS_REFUSED;
             watch_log("game exited with code %lu (0x%08lX) before it started", result, result);
         } else {
             // A cutscene or XInput-only play can look idle to Windows. Keep the
@@ -280,7 +284,7 @@ int wmain(int argc, WCHAR **argv) {
 
         // A policy or missing import can also stop the cached executable during loader
         // initialization. Retry only before the game's main thread has ever run.
-        if (failure && image.file) {
+        if (failure && image.file && !refused) {
             CloseHandle(image.file);
             image.file = NULL;
             image.fallback = "cached startup failed";
@@ -309,9 +313,9 @@ int wmain(int argc, WCHAR **argv) {
         failure = "Missing game DLL. Check Bink and 32-bit DirectX or Wine components";
     else if (result == 0xc000007bu)
         failure = "Invalid game DLL. Check that Bink and DirectX components are 32-bit";
-    if (failure)
+    if (failure && !refused)
         watch_log("%s", failure);
-    if (linked) {
+    if (linked && !refused) {
         if (result == 3 && !failure) {
             // The DLL already emitted its specific `ended` status line.
             result = 2;
@@ -323,11 +327,9 @@ int wmain(int argc, WCHAR **argv) {
     }
     // Unix keeps only the low byte. Never turn an exception into success
     // or the solo fast-reset request (4). watch_run logged the full code.
-    if (on_wine()) {
-        if (failure)
-            return WINE_START_FAILED;
-        if ((result >> 30) == 3)
-            return WINE_CRASH;
-    }
+    if (failure)
+        return START_FAILED;
+    if ((result >> 30) == 3)
+        return CRASHED;
     return (int)result;
 }

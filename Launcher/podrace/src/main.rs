@@ -84,6 +84,7 @@ pub enum Event {
     PcReplayStatus(String, String),
     /// A running PC replay exited.
     PcReplayExited(Option<i32>),
+    PcRunJoined(Result<(), String>),
 }
 
 /// The two versions of the game. A room is for one of them, and so are its mods.
@@ -343,9 +344,13 @@ enum PlaybackResult {
 
 fn pc_failure(code: Option<i32>, log: &std::path::Path) -> String {
     let why = match code {
-        Some(pc::CRASH_CODE) => "The PC game crashed.",
-        Some(pc::START_FAILED) => "The PC game couldn't start. Check the game folder and Wine installation.",
-        _ => "The PC game stopped unexpectedly.",
+        Some(pc::CRASH_CODE) => "The PC game crashed.".into(),
+        Some(pc::START_FAILED) if pc::WINE => {
+            "The PC game couldn't start. Check the game folder and Wine installation.".into()
+        }
+        Some(pc::START_FAILED) => "The PC game couldn't start. Check the game folder.".into(),
+        Some(code) => format!("The PC game stopped unexpectedly (code {code})."),
+        None => "The PC game stopped unexpectedly.".to_string(),
     };
     format!("{why} Log: {}", log.display())
 }
@@ -370,6 +375,9 @@ fn playback_result(playback: &PcPlayback, code: Option<i32>) -> PlaybackResult {
         .map_or((playback.detail.as_str(), None), |(result, notes)| (result, Some(notes)));
     if matches!(result, "closed" | "stopped") {
         return Closed;
+    }
+    if let Some(reason) = result.strip_prefix("Could not play: ") {
+        return Failed(format!("{reason}."));
     }
     if result == "Verified" && notes.is_none() && playback.corrections.is_empty() {
         return Verified;
@@ -500,6 +508,7 @@ struct CombinedPlayback {
     platform: combined_runs::Platform,
     _temp: tempfile::TempDir,
     segment_paths: Vec<std::path::PathBuf>,
+    pc_timeline: Option<pc_replays::RunTimeline>,
     current: usize,
     single_segment: bool,
     all_verified: bool,
@@ -887,23 +896,12 @@ impl App {
                     self.start_pc();
                 } else if let (Some(why), false) = (ended, status.success()) {
                     self.error = Some(format!("{why}. Log: {}", log.display()));
-                } else if pc::WINE && !status.success() {
-                    self.error = Some(pc_failure(code, &log));
                 } else if !status.success() {
-                    let why = match code {
-                        Some(code) => format!("ended unexpectedly (code {code})"),
-                        None => "crashed".to_string(),
-                    };
-                    self.error = Some(format!(
-                        "The PC game {why}. Log: {}",
-                        log.display()
-                    ));
+                    self.error = Some(pc_failure(code, &log));
                 }
             }
             Err(_) => {
-                if pc::WINE {
-                    self.error = Some(pc_failure(None, &game.log));
-                }
+                self.error = Some(pc_failure(None, &game.log));
                 let replay = game.replay.take();
                 self.pc_game = None;
                 if let Some(path) = replay {
@@ -1452,6 +1450,16 @@ impl App {
         let finished = pc_replays::finish(&path).and_then(|replay| {
             if replay.is_some() {
                 pc_replays::remember(&self.dirs.data, &path)?;
+                let data = self.dirs.data.clone();
+                let events = self.events_tx.clone();
+                let wake = self.wake.clone();
+                std::thread::spawn(move || {
+                    let result = combined_runs::join_pc_continuation(&data, &path);
+                    if !matches!(result, Ok(None)) {
+                        let _ = events.send(Event::PcRunJoined(result.map(|_| ()).map_err(|e| e.to_string())));
+                        wake();
+                    }
+                });
             }
             Ok(replay)
         });
@@ -1639,6 +1647,12 @@ impl App {
                     }
                 }
             }
+            Event::PcRunJoined(result) => {
+                if let Err(reason) = result {
+                    self.log.push(format!("Couldn’t join the PC recordings. {reason}"));
+                }
+                self.invalidate_pc_replays();
+            }
             Event::PcReplayStarted(started) => match started {
                 Ok(game) => {
                     if let Some(playback) = &mut self.pc_playback {
@@ -1657,7 +1671,11 @@ impl App {
             }
             Event::PcReplayStatus(status, detail) => {
                 if let Some(playback) = &mut self.pc_playback {
-                    if status == "mismatch" {
+                    if status == "transport" {
+                        if let Some(run) = self.combined_playback.as_mut().and_then(|cp| cp.pc_timeline.as_mut()) {
+                            run.speed = detail.parse().ok();
+                        }
+                    } else if status == "mismatch" {
                         if playback.mismatch.is_none() {
                             playback.mismatch = Some(detail);
                         }
@@ -1676,8 +1694,11 @@ impl App {
                         self.combined_playback = None;
                         return;
                     }
-                    if pc::WINE
-                        && playback.status != "ended"
+                    if playback.status == "jump" && code == Some(0) {
+                        self.jump_pc_run(&playback.detail);
+                        return;
+                    }
+                    if playback.status != "ended"
                         && code != Some(0)
                         && playback.mismatch.is_none()
                     {
@@ -1702,6 +1723,9 @@ impl App {
                             self.notice = Some(format!(
                                 "Verified: {title} played back exactly as it was recorded."
                             ));
+                        }
+                        PlaybackResult::Unclear(why) if why.starts_with("Played (seeked") => {
+                            self.notice = Some(format!("Watched {title}. {why}"));
                         }
                         PlaybackResult::Unclear(why) => {
                             self.error = Some(format!("Watched {title}. {why}"));
@@ -1941,7 +1965,7 @@ impl App {
                             log.unwrap_or_default()
                         ));
                     }
-                    if pc::WINE && pc_run && !run.stopping && code != Some(0) {
+                    if pc_run && !run.stopping && code != Some(0) {
                         let log = run.game.as_ref().map(|game| game.log().to_path_buf())
                             .unwrap_or_else(|| self.dirs.data.join("pc-run.log"));
                         if run.status != "ended" || code == Some(pc::CRASH_CODE)
@@ -2593,7 +2617,7 @@ impl App {
         self.run_generation += 1;
         let generation = self.run_generation;
         self.log.push(if delay == 0 {
-            "Run started with adaptive input delay.".to_string()
+            "Run started with automatic input delay.".to_string()
         } else {
             format!("Run started with input delay {delay}.")
         });
@@ -2828,7 +2852,7 @@ impl App {
             return;
         };
         self.combined_playback = None;
-        self.play_pc_file(&path, title, trusted, from_frame);
+        self.play_pc_file(&path, title, trusted, from_frame, None);
     }
 
     fn play_pc_file(
@@ -2837,6 +2861,7 @@ impl App {
         title: String,
         trusted: bool,
         from_frame: u32,
+        run: Option<(pc_replays::RunTimeline, usize)>,
     ) -> bool {
         self.error = None;
         self.notice = None;
@@ -2899,6 +2924,7 @@ impl App {
             mods,
             states,
             from_frame: from_frame.min(opened.frames),
+            run,
         };
         self.pc_playback = Some(PcPlayback {
             game: None,
@@ -2961,14 +2987,25 @@ impl App {
             return;
         };
         let total_segs = segment_paths.len();
-        let single_segment = segment_index.is_some();
+        let single_segment = segment_index.is_some() && manifest.platform == combined_runs::Platform::Gc;
+        let pc_timeline = if manifest.platform == combined_runs::Platform::Pc {
+            match pc_replays::RunTimeline::build(&segment_paths, temp.path()) {
+                Ok(run) => Some(run),
+                Err(e) => {
+                    self.error = Some(format!("Couldn't read the run timeline. {e}"));
+                    return;
+                }
+            }
+        } else {
+            None
+        };
         let continuity_mismatch =
             combined_runs::overall_continuity(&manifest.segments) == combined_runs::Continuity::Mismatch;
         let seg_title = format!("{} (Segment {}/{})", manifest.title, start_seg + 1, total_segs);
         let started = match manifest.platform {
             combined_runs::Platform::Gc => self.play_gc_file(&seg_path, seg_title, from_frame),
             combined_runs::Platform::Pc => {
-                self.play_pc_file(&seg_path, seg_title, trusted, from_frame)
+                self.play_pc_file(&seg_path, seg_title, trusted, from_frame, pc_timeline.clone().map(|t| (t, start_seg)))
             }
         };
         if started {
@@ -2978,12 +3015,35 @@ impl App {
                 platform: manifest.platform,
                 _temp: temp,
                 segment_paths,
+                pc_timeline,
                 current: start_seg,
                 single_segment,
-                all_verified: !single_segment && from_frame == 0,
+                all_verified: segment_index.is_none() && from_frame == 0,
                 continuity_mismatch,
                 trusted,
             });
+        }
+    }
+
+    fn jump_pc_run(&mut self, detail: &str) {
+        let Some(mut cp) = self.combined_playback.take() else { return };
+        let Some(run) = cp.pc_timeline.as_mut() else { return };
+        let mut args = detail.split('/').map(str::parse::<u32>);
+        let (Some(Ok(frame)), Some(Ok(speed)), Some(Ok(paused))) = (args.next(), args.next(), args.next()) else {
+            self.error = Some("Invalid replay jump.".into());
+            return;
+        };
+        let Some((index, local)) = run.locate(frame) else {
+            self.error = Some("That position is outside the recording.".into());
+            return;
+        };
+        run.speed = Some(speed);
+        run.paused = paused != 0;
+        cp.current = index;
+        cp.all_verified = false;
+        let title = format!("{} (Segment {}/{})", cp.title, index + 1, cp.segment_paths.len());
+        if self.play_pc_file(&cp.segment_paths[index], title, cp.trusted, local, Some((run.clone(), index))) {
+            self.combined_playback = Some(cp);
         }
     }
 
@@ -3022,7 +3082,11 @@ impl App {
             let seg_title = format!("{} (Segment {}/{})", cp.title, next + 1, cp.segment_paths.len());
             cp.current = next;
             let trusted = cp.trusted;
-            if self.play_pc_file(&next_path, seg_title, trusted, 0) {
+            if let Some(run) = &mut cp.pc_timeline {
+                run.paused = false;
+            }
+            let timeline = cp.pc_timeline.clone().map(|run| (run, next));
+            if self.play_pc_file(&next_path, seg_title, trusted, 0, timeline) {
                 self.combined_playback = Some(cp);
             }
             return true;
@@ -3030,7 +3094,7 @@ impl App {
         let n = cp.segment_paths.len();
         if cp.all_verified && !cp.continuity_mismatch {
             self.notice = Some(format!(
-                "Verified: {} ({n} segments) played back cleanly from start to end.",
+                "All {n} recordings of {} verified separately. Time between recordings is unverified.",
                 cp.title
             ));
         } else if cp.continuity_mismatch {
@@ -3494,7 +3558,7 @@ mod tests {
     use std::time::{Duration, Instant};
 
     #[test]
-    fn wine_failures_distinguish_kills_from_startup_and_crashes() {
+    fn pc_failures_distinguish_kills_from_startup_and_crashes() {
         use super::{pc, pc_failure};
         let log = std::path::Path::new("/data/pc-game.log");
         for (code, reason) in [
@@ -3530,6 +3594,11 @@ mod tests {
             play(status, detail, corrections, code, true)
         };
         assert_eq!(result("ended", "Verified", &[], Some(0)), Verified);
+        assert!(matches!(result("ended", "Played (seeked, not verified)", &[], Some(6)), Unclear(_)));
+        assert_eq!(
+            play("ended", "Could not play: This replay needs a newer Podrace", &[], Some(2), false),
+            Failed("This replay needs a newer Podrace.".into())
+        );
         assert_eq!(
             result("ended", "Verified; the recording stops early", &[], Some(0)),
             Unclear("It played exactly as recorded. Also: the recording stops early.".into())

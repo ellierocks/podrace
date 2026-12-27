@@ -316,6 +316,20 @@ follows that flag only if the file has a DESYNC and the seeds are the ones a rep
 
 The result also says when the recording stopped early, is damaged, or had a desync.
 
+## Seeking and continuing a run
+
+Interactive seeks use snapshots made during this playback in the current room. Crossing a
+load backwards starts the game again from recorded inputs. A seek makes that viewing
+ineligible for verification. Play from the beginning without seeking to check the recording.
+
+Menus, pauses and soft resets stay in the input stream. When a later recording continues a
+changed story save, Podrace can bundle consecutive local recordings in a separate
+`.podrace-run` archive. It keeps the originals. The players, mode, mods and save digests
+must agree. A missing ending digest after a crash leaves the recordings separate.
+
+The combined timeline counts inputs from the first menu, including each restart. It omits
+time outside the game. Each segment verifies separately and the gap remains unverified.
+
 ## What it proves
 
 - Checksums catch accidental damage. They don't stop someone from editing a file and writing new ones.
