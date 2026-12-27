@@ -74,10 +74,14 @@ constexpr double LINK_DEAD_BAND_MS = 4.0;
 constexpr int HITCH_FRAMES = 30;
 // No working relay is ten seconds away.
 constexpr int MAX_RTT_MS = 10000;
-// Time sync averages this many frames, waits at most once per that many, and only when it is more
-// than this many frames ahead on average; anything less is jitter.
+// Ignore up to half a frame of jitter for smooth fractional pacing (and up to a full frame for
+// hard whole-frame waits). Proportional fractional nudges spread up to one 60 Hz frame across 15
+// fresh frames (~0.56-1.11 ms/frame) so equilibrium lead stays near zero without 33 ms freezes.
 constexpr int TIME_SYNC_FRAMES = 30;
 constexpr double TIME_SYNC_LEAD = 1.0;
+constexpr double TIME_SYNC_SLOW_LEAD = 0.5;
+constexpr int TIME_SYNC_SLOW_FRAMES = 15;
+constexpr double TIME_SYNC_FRAME_US = 16667.0;
 // Input lateness. An honest packet carries its sender's inputs up to its own frame plus its delay
 // less one, whatever the link: both come from the same packet. A player whose inputs keep coming
 // after its own frame, by more than LATE_SLACK frames on average for LATE_WINDOWS windows of
@@ -1391,7 +1395,13 @@ Step Session::OnBoundary(int completed_frame, const Pad& local_pad, const Pads* 
   }
   // After a stall or a wait, the time it held is not made up.
   if (m_stalling || m_waiting)
+  {
+    // A stall can absorb the whole lead. Discard any unfinished fractional correction and
+    // measure again before slowing down, even if the stall ended on the window's last frame.
+    if (m_slow_frames > 0)
+      ResetSyncWindow();
     m_game.ResetPacing();
+  }
   m_stalling = false;
   m_waiting = false;
 
@@ -1740,6 +1750,15 @@ int Session::HighestRemoteFrame(int seat) const
   return std::max(m_received[seat], map_max);
 }
 
+void Session::ResetSyncWindow()
+{
+  m_balance_sum = 0;
+  m_balance_samples = 0;
+  m_sync_start = m_frame;
+  m_slow_frames = 0;
+  m_slow_nudge = {};
+}
+
 void Session::ClearTimeSync()
 {
   for (int s = 0; s < m_config.seats; ++s)
@@ -1749,9 +1768,7 @@ void Session::ClearTimeSync()
     m_remote_advantage[s].reset();
     ResetLateness(s);
   }
-  m_balance_sum = 0;
-  m_balance_samples = 0;
-  m_sync_start = m_frame;
+  ResetSyncWindow();
   m_wait_pending = false;
   m_park_rebalance_waits = 0;
   m_stats.frame_advantage = 0;
@@ -2381,7 +2398,10 @@ void Session::TrackAdvantage()
   // (its frame minus the other's last reported one). Both leads include the same relay transit, so
   // half their difference is how far ahead this side really is.
   if (!m_config.time_sync || CatchingUp() || AnySeatParked())
+  {
+    m_slow_frames = 0;
     return;
+  }
   std::optional<double> balance;
   for (int s = 0; s < m_config.seats; ++s)
   {
@@ -2410,20 +2430,43 @@ void Session::TrackAdvantage()
     const int peer = m_config.seats == 2 ? 1 - m_config.local_seat : m_config.local_seat;
     sync_frames = std::clamp(RoundTripFrames(peer) + 4, PARK_FAST_SYNC_FRAMES, TIME_SYNC_FRAMES);
   }
-  if (m_frame - m_sync_start < sync_frames)
-    return;
-  m_sync_start = m_frame;
-  if (m_balance_samples > 0)
+  if (m_frame - m_sync_start >= sync_frames)
   {
+    if (m_balance_samples == 0)
+    {
+      ResetSyncWindow();
+      return;
+    }
     const double average = m_balance_sum / m_balance_samples;
     m_stats.frame_advantage = average;
+    ResetSyncWindow();
     if (average <= TIME_SYNC_LEAD)
       m_park_rebalance_waits = 0;
-    else if (m_park_rebalance_waits == 0)
-      m_wait_pending = true;
+    if (m_park_rebalance_waits == 0)
+    {
+      if (average > m_config.time_sync_wait_lead)
+      {
+        m_wait_pending = true;
+      }
+      else if (average > TIME_SYNC_SLOW_LEAD && m_config.time_sync_wait_lead > TIME_SYNC_LEAD)
+      {
+        const double give_frames = std::min(average, 1.0);
+        m_slow_frames = TIME_SYNC_SLOW_FRAMES;
+        m_slow_nudge = std::chrono::microseconds(
+            static_cast<long long>(std::lround(give_frames * TIME_SYNC_FRAME_US /
+                                               TIME_SYNC_SLOW_FRAMES)));
+      }
+    }
   }
-  m_balance_sum = 0;
-  m_balance_samples = 0;
+  // Only fresh frames reach here. Stop early if no peer balance is available or the peer has
+  // caught up.
+  if (!balance || *balance <= 0.0)
+    m_slow_frames = 0;
+  if (m_slow_frames > 0)
+  {
+    --m_slow_frames;
+    m_game.DelayPacing(m_slow_nudge);
+  }
 }
 
 Pads Session::PadsFor(int frame)

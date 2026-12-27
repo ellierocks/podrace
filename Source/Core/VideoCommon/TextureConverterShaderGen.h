@@ -21,15 +21,19 @@ struct UidData
   u32 NumValues() const { return sizeof(UidData); }
   EFBCopyFormat dst_format;
 
-  u32 efb_has_alpha : 1;
-  u32 is_depth_copy : 1;
-  u32 is_intensity : 1;
-  u32 scale_by_half : 1;
-  u32 all_copy_filter_coefs_needed : 1;
-  u32 copy_filter_can_overflow : 1;
-  u32 apply_gamma : 1;
+  u8 efb_has_alpha : 1;
+  u8 is_depth_copy : 1;
+  u8 is_intensity : 1;
+  u8 scale_by_half : 1;
+  u8 all_copy_filter_coefs_needed : 1;
+  u8 copy_filter_can_overflow : 1;
+  u8 apply_gamma : 1;
+  u8 pad : 1;
 };
 #pragma pack()
+
+static_assert(sizeof(UidData) == 5,
+              "TextureConversionShaderGen::UidData must be 5 bytes across compilers");
 
 using TCShaderUid = ShaderUid<UidData>;
 

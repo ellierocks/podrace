@@ -418,7 +418,7 @@ fn advanced_graphics(ui: &mut egui::Ui, s: &mut Settings) {
         });
         row(ui, "Backend multithreading", |ui| {
             ui.checkbox(&mut s.backend_multithreading, "")
-                .on_hover_text("Record graphics commands on a worker thread with Vulkan or Direct3D 12.");
+                .on_hover_text("Record graphics commands on a worker thread with Vulkan.");
         });
     });
 }

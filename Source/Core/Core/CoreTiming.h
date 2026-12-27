@@ -16,6 +16,7 @@
 // inside callback:
 //   ScheduleEvent(periodInCycles - cyclesLate, callback, "whatever")
 
+#include <chrono>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -115,6 +116,7 @@ public:
   std::pair<s64, TimePoint> GetThrottleReference() const;
   void SetThrottleReference(const std::pair<s64, TimePoint>& reference);
   void ResetThrottleToNow();
+  void DelayPacing(std::chrono::microseconds delta);
 
   // Orca link runs (CPU thread): the once-a-frame sleep can't start a rollback, so the frame
   // boundary sleeps instead (LinkMatch.cpp, HoldForSample). After LeaveSleepToBoundary, Throttle

@@ -68,6 +68,7 @@
 #include "InputCommon/ControllerInterface/ControllerInterface.h"
 #include "InputCommon/GCAdapter.h"
 #include "InputCommon/LocalInput.h"
+#include "VideoCommon/Present.h"
 #include "VideoCommon/VideoState.h"
 
 namespace Rollback
@@ -86,8 +87,9 @@ bool s_frame_shown = true;
 // and the fraction of a frame held over to the next hold. CPU thread only.
 u64 s_frame_start_ticks = 0;
 std::chrono::steady_clock::time_point s_frame_start_wall{};
-// Fast loads in a solo run: the emulated tick past which no boundary means a load (IsFastLoad),
-// never while it is the maximum. Set at boundaries, read by the throttle on any thread.
+// Fast loads in solo and linked runs: the emulated tick past which no boundary means a load
+// (IsFastLoad), never while it is the maximum. Set at boundaries, read by the throttle on any
+// thread.
 std::atomic<u64> s_fast_load_after{~u64{0}};
 std::atomic<bool> s_in_fast_load{false};
 double s_frame_held_ms = 0;
@@ -1131,13 +1133,17 @@ void OnFrameBoundary(const Core::CPUThreadGuard& guard)
     Orca::Activity::OnBoundary(!IsResimulating());
   s_frame_start_ticks = guard.GetSystem().GetCoreTiming().GetTicks();
   s_frame_start_wall = std::chrono::steady_clock::now();
-  // Fast loads in a solo run: LSW1's loader draws its screens by calling the flip itself, so no
-  // boundary fires while it loads (LSW1.md, "Loading screens"). Past 100 ms of emulated time
-  // without one, the throttle lets go until the next boundary. A slow frame is at most a few
-  // fields. Solo only: in a link run the faster machine would then wait at every load's end.
-  s_in_fast_load.store(false, std::memory_order_relaxed);
+  // Fast loads: LSW1's loader draws its screens by calling the flip itself, so no boundary fires
+  // while it loads (LSW1.md, "Loading screens"). Past 100 ms of emulated time without one, the
+  // throttle lets go until the next boundary. A slow frame is at most a few fields. Never arm
+  // during resimulation (which is already unthrottled and muted).
+  const bool was_fast_load = s_in_fast_load.exchange(false, std::memory_order_relaxed);
+  if (g_presenter && (was_fast_load || s_frame_held_ms >= 100.0))
+    g_presenter->ResetPresentPacing();
+  const bool allow_fast_load = (Orca::SoloRun() || LinkMatch::Enabled()) && !IsResimulating() &&
+                               Config::Get(Config::MAIN_FAST_DISC_SPEED);
   s_fast_load_after.store(
-      Orca::SoloRun() && Config::Get(Config::MAIN_FAST_DISC_SPEED) ?
+      allow_fast_load ?
           s_frame_start_ticks + guard.GetSystem().GetSystemTimers().GetTicksPerSecond() / 10 :
           ~u64{0},
       std::memory_order_relaxed);

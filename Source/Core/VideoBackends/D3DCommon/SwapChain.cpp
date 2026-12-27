@@ -71,6 +71,12 @@ SwapChain::SwapChain(const WindowSystemInfo& wsi, IDXGIFactory* dxgi_factory, IU
 
 SwapChain::~SwapChain()
 {
+  if (m_frame_latency_waitable_object)
+  {
+    CloseHandle(m_frame_latency_waitable_object);
+    m_frame_latency_waitable_object = nullptr;
+  }
+
   // Can't destroy swap chain while it's fullscreen.
   if (m_swap_chain && GetFullscreenState(m_swap_chain.Get()))
     m_swap_chain->SetFullscreenState(FALSE, nullptr);
@@ -88,8 +94,13 @@ bool SwapChain::WantsHDR()
 
 u32 SwapChain::GetSwapChainFlags() const
 {
+  u32 flags = 0;
   // This flag is necessary if we want to use a flip-model swapchain without locking the framerate
-  return m_allow_tearing_supported ? DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING : 0;
+  if (m_allow_tearing_supported)
+    flags |= DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING;
+  if (m_waitable_object_supported)
+    flags |= DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT;
+  return flags;
 }
 
 bool SwapChain::CreateSwapChain(bool stereo, bool hdr)
@@ -105,11 +116,13 @@ bool SwapChain::CreateSwapChain(bool stereo, bool hdr)
   m_hdr = false;
 
   // Try using the Win8 version if available.
+  m_waitable_object_supported = false;
   Microsoft::WRL::ComPtr<IDXGIFactory2> dxgi_factory2;
   HRESULT hr = m_dxgi_factory.As(&dxgi_factory2);
   if (SUCCEEDED(hr))
   {
     m_allow_tearing_supported = IsTearingSupported(dxgi_factory2.Get());
+    m_waitable_object_supported = !m_disable_waitable_object;
 
     DXGI_SWAP_CHAIN_DESC1 swap_chain_desc = {};
     swap_chain_desc.Width = m_width;
@@ -129,6 +142,15 @@ bool SwapChain::CreateSwapChain(bool stereo, bool hdr)
     hr = dxgi_factory2->CreateSwapChainForHwnd(m_d3d_device.Get(),
                                                static_cast<HWND>(m_wsi.render_surface),
                                                &swap_chain_desc, nullptr, nullptr, &swap_chain1);
+    if (FAILED(hr) && m_waitable_object_supported)
+    {
+      // Fall back if the driver refuses combining FRAME_LATENCY_WAITABLE_OBJECT with this mode.
+      m_waitable_object_supported = false;
+      swap_chain_desc.Flags = GetSwapChainFlags();
+      hr = dxgi_factory2->CreateSwapChainForHwnd(m_d3d_device.Get(),
+                                                 static_cast<HWND>(m_wsi.render_surface),
+                                                 &swap_chain_desc, nullptr, nullptr, &swap_chain1);
+    }
     if (FAILED(hr))
     {
       // Flip-model discard swapchains aren't supported on Windows 8, so here we fall back to
@@ -148,6 +170,7 @@ bool SwapChain::CreateSwapChain(bool stereo, bool hdr)
   if (FAILED(hr))
   {
     hdr = false;
+    m_waitable_object_supported = false;
 
     DXGI_SWAP_CHAIN_DESC desc = {};
     desc.BufferDesc.Width = m_width;
@@ -173,6 +196,21 @@ bool SwapChain::CreateSwapChain(bool stereo, bool hdr)
       PanicAlertFmt("Failed to create swap chain: {}", Common::HRWrap(hr));
     return false;
   }
+
+  // Keep DXGI from queueing up to 3 frames ahead of scanout.
+  if (m_waitable_object_supported)
+  {
+    Microsoft::WRL::ComPtr<IDXGISwapChain2> swap_chain2;
+    if (SUCCEEDED(m_swap_chain.As(&swap_chain2)))
+    {
+      if (FAILED(swap_chain2->SetMaximumFrameLatency(1)))
+        WARN_LOG_FMT(VIDEO, "IDXGISwapChain2::SetMaximumFrameLatency(1) failed");
+      m_frame_latency_waitable_object = swap_chain2->GetFrameLatencyWaitableObject();
+    }
+  }
+  Microsoft::WRL::ComPtr<IDXGIDevice1> dxgi_device1;
+  if (SUCCEEDED(m_d3d_device.As(&dxgi_device1)))
+    dxgi_device1->SetMaximumFrameLatency(1);
 
   // We handle fullscreen ourselves.
   hr = m_dxgi_factory->MakeWindowAssociation(static_cast<HWND>(m_wsi.render_surface),
@@ -228,6 +266,12 @@ bool SwapChain::CreateSwapChain(bool stereo, bool hdr)
       PanicAlertFmt("Failed to create swap chain buffers");
     }
     DestroySwapChainBuffers();
+    if (m_frame_latency_waitable_object)
+    {
+      CloseHandle(m_frame_latency_waitable_object);
+      m_frame_latency_waitable_object = nullptr;
+    }
+    m_waitable_object_supported = false;
     m_swap_chain.Reset();
     return false;
   }
@@ -242,6 +286,13 @@ bool SwapChain::CreateSwapChain(bool stereo, bool hdr)
 void SwapChain::DestroySwapChain()
 {
   DestroySwapChainBuffers();
+
+  if (m_frame_latency_waitable_object)
+  {
+    CloseHandle(m_frame_latency_waitable_object);
+    m_frame_latency_waitable_object = nullptr;
+  }
+  m_waitable_object_supported = false;
 
   // Can't destroy swap chain while it's fullscreen.
   if (m_swap_chain && GetFullscreenState(m_swap_chain.Get()))
@@ -352,7 +403,17 @@ bool SwapChain::GetFullscreen() const
 
 void SwapChain::SetFullscreen(bool request)
 {
-  m_swap_chain->SetFullscreenState(request, nullptr);
+  HRESULT hr = m_swap_chain->SetFullscreenState(request, nullptr);
+  if (FAILED(hr) && request && m_waitable_object_supported)
+  {
+    // D3D11 disallows SetFullscreenState(TRUE) on FRAME_LATENCY_WAITABLE_OBJECT swap chains.
+    // Recreate without the waitable flag for exclusive fullscreen; IDXGIDevice1 still caps
+    // frame latency to 1.
+    m_disable_waitable_object = true;
+    DestroySwapChain();
+    if (CreateSwapChain(m_stereo, m_hdr))
+      m_swap_chain->SetFullscreenState(TRUE, nullptr);
+  }
 }
 
 bool SwapChain::CheckForFullscreenChange()
@@ -360,6 +421,13 @@ bool SwapChain::CheckForFullscreenChange()
   if (m_fullscreen_request != m_has_fullscreen)
   {
     HRESULT hr = m_swap_chain->SetFullscreenState(m_fullscreen_request, nullptr);
+    if (FAILED(hr) && m_fullscreen_request && m_waitable_object_supported)
+    {
+      m_disable_waitable_object = true;
+      DestroySwapChain();
+      if (CreateSwapChain(m_stereo, m_hdr))
+        hr = m_swap_chain->SetFullscreenState(TRUE, nullptr);
+    }
     if (SUCCEEDED(hr))
     {
       m_has_fullscreen = m_fullscreen_request;
@@ -376,6 +444,12 @@ bool SwapChain::CheckForFullscreenChange()
   }
 
   return false;
+}
+
+void SwapChain::WaitForFrameLatency() const
+{
+  if (m_frame_latency_waitable_object)
+    WaitForSingleObjectEx(m_frame_latency_waitable_object, 100, FALSE);
 }
 
 bool SwapChain::Present()

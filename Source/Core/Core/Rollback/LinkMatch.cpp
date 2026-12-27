@@ -48,6 +48,7 @@
 #include "Core/Rollback/SoloRun.h"
 #include "Core/System.h"
 #include "VideoCommon/PerformanceMetrics.h"
+#include "VideoCommon/Present.h"
 
 namespace Rollback::LinkMatch
 {
@@ -88,6 +89,12 @@ constexpr int PARK_CATCHUP_START_BUFFERED = 12;
 constexpr int PARK_CATCHUP_STOP_BUFFERED = 3;
 // Suppress normal short spectator pacing waits from showing the link stall banner.
 constexpr std::chrono::milliseconds PARK_WAIT_BANNER_DELAY{500};
+// Suppress the link stall banner briefly after a fast load so a faster machine waiting out the
+// peer's load delta doesn't flash a stall overlay.
+constexpr std::chrono::milliseconds FAST_LOAD_BANNER_DELAY{500};
+// A faster machine can run up to StallLimit() speculative frames (max input delay 6 + max
+// rollback 12) after a load before stalling on the slower peer; cover that whole window.
+constexpr int FAST_LOAD_BANNER_FRAMES = LINK_MAX_ROLLBACK + 10;
 
 // Spectator mode (ORCA_LINK_SPECTATE): the wire tags of the host's frames and the watcher's acks.
 constexpr char SPECTATE_FRAMES = 'F';
@@ -375,6 +382,10 @@ struct Match
   std::optional<Orca::Net::Pad> latched_wake_pad;
   bool was_parked = false;
   bool was_local_parked = false;
+  // Frame where a load hitch or fast load last finished, for post-load stall banner grace, and
+  // whether a CPU pacing reset from that load still needs to apply on the next fresh Run.
+  std::optional<int> last_fast_load_frame;
+  bool pending_pacing_reset = false;
   // Spectator mode (ORCA_LINK_SPECTATE).
   struct Spectate
   {
@@ -399,6 +410,8 @@ struct Match
 
   ~Match()
   {
+    if (g_presenter)
+      g_presenter->SetBypassPresentPacing(false);
     stop = true;
     if (pump.joinable())
       pump.join();
@@ -506,6 +519,8 @@ void OpenRecordAndWatch(Match& match)
     match.watch.Open(Orca::GetEnv("ORCA_LINK_WATCH"), out);
 }
 
+bool EarlyCorrections();
+
 void Start(Core::System& system, Match& match)
 {
   const Settings& s = *TheSettings();
@@ -554,6 +569,11 @@ void Start(Core::System& system, Match& match)
   match.transport = std::make_unique<LinkTransport>(match.link);
   match.port = std::make_unique<RingPort>(system, config.max_rollback, false);
   match.session = std::make_unique<Orca::Net::Session>(config, *match.port, *match.transport);
+  if (g_presenter && !system.IsDualCoreMode() &&
+      !g_presenter->m_defers_presents.load(std::memory_order_relaxed) && EarlyCorrections())
+  {
+    g_presenter->SetBypassPresentPacing(true);
+  }
   OpenRecordAndWatch(match);
   NOTICE_LOG_FMT(ROLLBACK, "Link: match {} as port {} with {}, input delay {}", s.room, s.seat + 1,
                  s.peer, s.delay > 0 ? fmt::to_string(s.delay) : "adaptive");
@@ -667,6 +687,8 @@ void End(Match& match, const std::string& reason, bool error)
   if (match.ended)
     return;
   match.ended = true;
+  if (g_presenter)
+    g_presenter->SetBypassPresentPacing(false);
   Record(match, true);
   if (match.session)
     match.watch.Write(match.session->FinalFrame());
@@ -1153,6 +1175,8 @@ std::optional<int> SpectateHost(Core::System& system, Match& match,
   if (frame % SPECTATE_CHECKSUM_EVERY == 0)
     checksum = SpectateRamChecksum(system);
   SpectatePlay(system, match, frame, pads, checksum);
+  if (Rollback::IsFastLoad())
+    match.port->ResetPacing();
 
   // A watcher quiet for longer than it waits for the host has ended its game (it left, or lost
   // the link): the host plays on alone and stops keeping frames for it.
@@ -1296,6 +1320,8 @@ std::optional<int> SpectateWatcher(Core::System& system, Match& match)
       PublishSpectateStats(match, 0);
     sp.buffering = false;
     match.port->ResetPacing();
+    if (g_presenter)
+      g_presenter->ResetPresentPacing();
   }
 
   // Far behind (after a hitch here, or the link coming back): run unseen at full speed until
@@ -1328,6 +1354,8 @@ std::optional<int> SpectateWatcher(Core::System& system, Match& match)
   sp.checksums.erase(sp.checksums.begin(), sp.checksums.upper_bound(frame));
   const FramePads pads = sp.received.extract(frame).mapped();
   SpectatePlay(system, match, frame, pads, checksum);
+  if (!match.port->CatchingUp() && Rollback::IsFastLoad())
+    match.port->ResetPacing();
   if (!match.port->CatchingUp() && frame % 60 == 0)
     PublishSpectateStats(match, 0);
   return std::nullopt;
@@ -1367,14 +1395,31 @@ std::optional<int> OnBoundary(Core::System& system,
       match.session->OnRoundTrip(link_stats->rtt_ms);
     }
   }
+  const bool fast_load = Rollback::IsFastLoad();
+  bool load_hitch = false;
   if (match.last_return && now - *match.last_return > HITCH_TIME)
   {
     const auto held = std::chrono::duration_cast<Clock::duration>(
         std::chrono::duration<double, std::milli>(LastFrameHeldMs()));
-    if (now - *match.last_return - held > HITCH_TIME)
-      match.session->OnLocalHitch();
-    else
+    if (fast_load || now - *match.last_return - held <= HITCH_TIME)
+    {
       match.session->OnLoadHitch();
+      load_hitch = true;
+    }
+    else
+    {
+      match.session->OnLocalHitch();
+    }
+  }
+  else if (fast_load)
+  {
+    match.session->OnLoadHitch();
+    load_hitch = true;
+  }
+  if (load_hitch)
+  {
+    match.last_fast_load_frame = match.session->CurrentFrame();
+    match.pending_pacing_reset = true;
   }
 
   const std::optional<Orca::Net::Step> early = HoldForSample(system, match, local_pad);
@@ -1459,9 +1504,15 @@ std::optional<int> OnBoundary(Core::System& system,
                     match.session->SetParkPolicy(false, false, true, match.latched_wake_pad);
                   }
                 }
+                const bool post_load_stall =
+                    match.last_fast_load_frame &&
+                    std::abs(match.session->CurrentFrame() - *match.last_fast_load_frame) <=
+                        FAST_LOAD_BANNER_FRAMES;
                 const bool suppress_park_banner =
                     match.session->ParkWaiting() && poll_time - step_start < PARK_WAIT_BANNER_DELAY;
-                if (!suppress_park_banner &&
+                const bool suppress_load_banner =
+                    post_load_stall && poll_time - step_start < FAST_LOAD_BANNER_DELAY;
+                if (!suppress_park_banner && !suppress_load_banner &&
                     poll_time - stall_published > std::chrono::milliseconds(10))
                 {
                   stall_published = poll_time;
@@ -1498,6 +1549,18 @@ std::optional<int> OnBoundary(Core::System& system,
   }
   if (step.kind == Orca::Net::StepKind::Run || step.kind == Orca::Net::StepKind::Rollback)
   {
+    if (step.kind == Orca::Net::StepKind::Run && !match.session->Resimulating() &&
+        (match.pending_pacing_reset || waited > std::chrono::nanoseconds::zero()))
+    {
+      match.pending_pacing_reset = false;
+      match.port->ResetPacing();
+      if (g_presenter)
+        g_presenter->ResetPresentPacing();
+    }
+    else if (waited > std::chrono::nanoseconds::zero() && g_presenter)
+    {
+      g_presenter->ResetPresentPacing();
+    }
     if (!match.heard_peer && match.session->GetStats().confirmed_frame >= 0)
     {
       match.heard_peer = true;

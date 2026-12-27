@@ -33,6 +33,9 @@ public:
     // `latest`, and a stray early estimate can't drag the offset down.
     Duration earliest = std::chrono::milliseconds(-34);
     Duration latest = Duration::zero();
+    // Arrivals later than this (e.g. a load hitch or stall) aren't normal pacing jitter: present
+    // at once without recording them into the window.
+    Duration outlier_late = std::chrono::milliseconds(100);
   };
 
   PresentPacer();
@@ -41,6 +44,8 @@ public:
   // Takes one frame's arrival minus its due time (negative: early) and returns the offset from
   // its due time to present at. A frame that arrives after that presents at once.
   Duration Next(Duration arrival);
+  // Clears recent arrivals and resets the offset so the next frame starts fresh.
+  void Reset();
 
   Duration Offset() const { return m_offset; }
   const Tuning& GetTuning() const { return m_tuning; }

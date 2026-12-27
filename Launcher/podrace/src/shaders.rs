@@ -27,8 +27,7 @@ struct Kind {
     valid_record: fn(&[u8]) -> bool,
 }
 
-/// "PUID", GX_PIPELINE_UID_VERSION 9; records are sizeof(SerializedGXPipelineUid) as GCC and Clang
-/// lay it out. See `KINDS` for Windows.
+/// "PUID", GX_PIPELINE_UID_VERSION 9; records are canonical 566-byte portable pipeline UIDs.
 const PIPELINES: Kind = Kind {
     suffix: "uidcache",
     header: &[0x50, 0x55, 0x49, 0x44, 9, 0, 0, 0],
@@ -45,16 +44,11 @@ const EFB_COPIES: Kind = Kind {
     valid_record: |_| true,
 };
 /// Whether this platform has shaders to share, so whether to ask about it (see `KINDS`).
-pub const SHARED: bool = !cfg!(windows);
+pub const SHARED: bool = true;
 
-/// The caches shared on this platform. MSVC pads the bitfields in a pipeline record (636 bytes, not
-/// 566) under the same header, so a Windows cache read as `PIPELINES` is cut into garbage. Its EFB
-/// copy records are 8 bytes, not 5, and say so, so they never match either. Until the emulator writes
-/// one layout everywhere, Windows shares nothing.
-#[cfg(not(windows))]
+/// The caches shared on all platforms. The emulator serializes both caches in one canonical
+/// compiler-independent layout (566-byte pipelines and 5-byte EFB copies).
 const KINDS: &[&Kind] = &[&PIPELINES, &EFB_COPIES];
-#[cfg(windows)]
-const KINDS: &[&Kind] = &[&EFB_COPIES];
 
 /// Records per upload, as the server takes them.
 const UPLOAD_BATCH: usize = 500;

@@ -21,6 +21,7 @@
 #include "Core/Host.h"
 #include "Core/Orca/GpuDiagnostics.h"
 #include "Core/Orca/Perf.h"
+#include "Core/Rollback/Rollback.h"
 #include "Core/System.h"
 
 #include "InputCommon/ControllerInterface/ControllerInterface.h"
@@ -1210,12 +1211,17 @@ void Presenter::Present(PresentInfo* present_info, bool window_requested)
 
     if (present_info != nullptr)
     {
-      const auto present_time =
-          m_pending_present_time ?
-              *m_pending_present_time :
-              GetUpdatedPresentationTime(present_info->intended_present_time);
+      const bool bypass_pacing = !m_pending_present_time && Core::IsCPUThread() &&
+                                 m_bypass_present_pacing.load(std::memory_order_relaxed);
+      if (!bypass_pacing)
+      {
+        const auto present_time =
+            m_pending_present_time ?
+                *m_pending_present_time :
+                GetUpdatedPresentationTime(present_info->intended_present_time);
 
-      Core::System::GetInstance().GetCoreTiming().SleepUntil(present_time);
+        Core::System::GetInstance().GetCoreTiming().SleepUntil(present_time);
+      }
 
       // Perhaps in the future a more accurate time can be acquired from the various backends.
       present_info->actual_present_time = Clock::now();
@@ -1258,6 +1264,15 @@ TimePoint Presenter::GetUpdatedPresentationTime(TimePoint intended_presentation_
 {
   const auto now = Clock::now();
   const auto arrival_offset = std::min(now - intended_presentation_time, DT{});
+
+  if (Rollback::IsFastLoad())
+    return now;
+
+  if (m_reset_present_pacing.exchange(false, std::memory_order_acquire))
+  {
+    m_present_pacer.Reset();
+    m_presentation_time_offset = arrival_offset;
+  }
 
   if (!Config::Get(Config::MAIN_SMOOTH_EARLY_PRESENTATION))
   {

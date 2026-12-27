@@ -3,6 +3,9 @@
 
 #pragma once
 
+#include <array>
+#include <span>
+
 #include "VideoCommon/GeometryShaderGen.h"
 #include "VideoCommon/NativeVertexFormat.h"
 #include "VideoCommon/PixelShaderGen.h"
@@ -89,5 +92,16 @@ struct SerializedGXUberPipelineUid
   u32 blending_state_bits = 0;
 };
 #pragma pack(pop)
+
+// Canonical compiler-independent wire size of a version-9 SerializedGXPipelineUid record.
+// MSVC pads the bitfields inside geometry_shader_uid_data and pixel_shader_uid_data to 636 bytes,
+// whereas GCC/Clang lay them out in 566 bytes. All pipeline UID cache files use this 566-byte
+// format so seeds and shared caches work identically across Windows, Linux, and macOS.
+constexpr size_t PORTABLE_GX_PIPELINE_UID_SIZE = 566;
+
+void PackSerializedGXPipelineUid(const SerializedGXPipelineUid& in,
+                                 std::span<u8, PORTABLE_GX_PIPELINE_UID_SIZE> out);
+bool UnpackSerializedGXPipelineUid(std::span<const u8, PORTABLE_GX_PIPELINE_UID_SIZE> in,
+                                   SerializedGXPipelineUid& out);
 
 }  // namespace VideoCommon

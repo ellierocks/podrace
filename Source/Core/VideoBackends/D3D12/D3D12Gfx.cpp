@@ -379,6 +379,7 @@ bool Gfx::BindBackbuffer(const ClearColor& clear_color)
     }
     return false;
   }
+  m_swap_chain->WaitForFrameLatency();
   SetAndClearFramebuffer(m_swap_chain->GetCurrentFramebuffer(), clear_color);
   return true;
 }

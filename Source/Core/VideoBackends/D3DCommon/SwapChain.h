@@ -45,6 +45,10 @@ public:
   // Presents the swap chain to the screen.
   virtual bool Present();
 
+  // Waits on the flip-model frame-latency handle before starting a new frame's backbuffer draw,
+  // keeping at most one frame queued in DXGI instead of the default three.
+  void WaitForFrameLatency() const;
+
   bool ChangeSurface(void* native_handle);
   bool ResizeSwapChain();
 
@@ -77,8 +81,11 @@ protected:
   bool m_stereo = false;
   bool m_hdr = false;
   bool m_allow_tearing_supported = false;
+  bool m_waitable_object_supported = false;
+  bool m_disable_waitable_object = false;
   bool m_has_fullscreen = false;
   bool m_fullscreen_request = false;
+  HANDLE m_frame_latency_waitable_object = nullptr;
 
   // Orca: the last resize's outcome, so the game's log notes each change once (ResizeSwapChain),
   // frames since buffers were last there (ResizeRetryDue), and what the backend's
