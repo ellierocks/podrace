@@ -622,8 +622,11 @@ pauses, desyncs and (in combined PC runs) restarts.
   jumps to any part it has reached are quick. On a first viewing, a jump past that point has to play the
   rest unseen, which can take several seconds, or longer in a long run. When a single replay reaches the end, the window stays open on the last frame
   so you can read the result or jump back.
-- **Seeking on PC:** seeks jump to the nearest saved or cached state and play forward unseen. Jumping back
-  across rooms restarts seamlessly to the chosen frame.
+- **Seeking on PC** works in both directions across rooms you've watched or passed through in this
+  viewing. Drag the bar to preview nearby frames and release to land on the exact frame. Going farther
+  ahead for the first time holds the picture and shows **Seeking** while the game catches up. It can
+  take several seconds. Jumping before the first checkpoint, including **Home**, or back to a point
+  dropped from memory can restart the game. Switching parts of a combined run also opens a new game.
 
 | Action | Keys (both games) | GameCube controller | PC controller (XInput) |
 |---|---|---|---|

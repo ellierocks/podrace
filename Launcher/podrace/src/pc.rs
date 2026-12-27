@@ -927,7 +927,8 @@ fn configure_env(
             command.env("PODRACE_PC_REPLAY_STATES", "1");
         }
         if plan.from_frame > 0 {
-            command.env("PODRACE_PC_REPLAY_FROM", plan.from_frame.to_string());
+            command.env("PODRACE_PC_REPLAY_FROM", plan.from_frame.to_string())
+                .env("PODRACE_PC_REPLAY_SEEKED", "1");
         } else {
             command.env_remove("PODRACE_PC_REPLAY_FROM");
         }
@@ -1606,6 +1607,10 @@ mod tests {
         configure(&mut command, &plan);
         assert_eq!(env(&command, "PODRACE_PC_REPLAY_STATES"), Some(Some("1".into())));
         assert_eq!(env(&command, "PODRACE_PC_REPLAY_FROM"), Some(Some("1800".into())));
+        // Even a jump to the first frame of a different segment must stay unverified.
+        plan.from_frame = 1;
+        configure(&mut command, &plan);
+        assert_eq!(env(&command, "PODRACE_PC_REPLAY_SEEKED"), Some(Some("1".into())));
         assert_eq!(env(&command, "PODRACE_PC_REPLAY_OFFSET"), Some(Some("4196".into())));
         assert_eq!(env(&command, "PODRACE_PC_REPLAY_TOTAL"), Some(Some("16251".into())));
         assert_eq!(env(&command, "PODRACE_PC_REPLAY_SPEED"), Some(Some("3".into())));
