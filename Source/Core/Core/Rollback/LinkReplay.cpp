@@ -451,6 +451,7 @@ struct Player
   bool seeking = false;
   bool loaded_initial_state = false;
   bool has_initial_state = false;
+  bool repaired = false;
   bool seeked = false;
   bool jumped = false;
   bool retried = false;
@@ -604,6 +605,9 @@ void Start(Core::System& system, Player& player)
   player.console = std::move(loaded.console);
   ConsoleReplay::SetPlaying(!player.console.Empty());
   player.recording = std::move(loaded.frames);
+  player.repaired = std::ranges::any_of(loaded.markers, [](const auto& marker) {
+    return marker.kind == PodraceReplay::kMarkerDesync;
+  });
   player.ring.Reset(system);
   if (player.recording.empty())
   {
@@ -744,6 +748,8 @@ void SampleLiveMarkers(Core::System& system, Player& player, int frame, bool* le
 // Why reaching the end doesn't show that the inputs alone gave the whole run, or null if it does.
 const char* Doubt(const Player& player)
 {
+  if (player.repaired)
+    return "games repaired";
   if (player.seeked)
     return "seeked";
   if (player.has_initial_state)
@@ -757,6 +763,8 @@ const char* Doubt(const Player& player)
 
 const char* DoubtText(const Player& player)
 {
+  if (player.repaired)
+    return "the games were matched again during this run";
   if (player.seeked)
     return "only a viewing without jumps checks the whole run";
   if (player.has_initial_state)

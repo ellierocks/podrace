@@ -713,6 +713,8 @@ static HRESULT WINAPI hooked_present(IDirect3DDevice9 *device, const RECT *sourc
     }
 
     BOOL is_main = (device == display_device && GetCurrentThreadId() == main_thread_id);
+    if (!is_main && device == display_device && replay_skip_render())
+        return S_OK; // A movie or loading screen during a replay seek.
     if (is_main)
         learn_size(present_start);
     // Keep drawing and running the input latch on every step. Show an occasional
@@ -1085,6 +1087,8 @@ static HRESULT WINAPI hooked_reset(IDirect3DDevice9 *device, D3DPRESENT_PARAMETE
     gpu_close();
     filter_forget();
     stats_invalidate();
+    if (replay_playing())
+        replay_device_reset();
     output_close(device);
     configure(display);
     HRESULT result = reset_game(device, display);
@@ -1241,15 +1245,20 @@ void present_replay_redraw(void) {
         return;
     D3DSURFACE_DESC desc;
     if (SUCCEEDED(real->lpVtbl->GetDesc(real, &desc))) {
-        if (picture)
-            output_show(display_device);
-        else if (replay_frozen)
+        if (replay_frozen)
             stock.StretchRect(display_device, replay_frozen, NULL, real, NULL, D3DTEXF_NONE);
         IDirect3DSurface9 *prev_rt = NULL;
         stock.GetRenderTarget(display_device, 0, &prev_rt);
         if (prev_rt != real)
             stock.SetRenderTarget(display_device, 0, real);
+        // The game is skipping draws while seeking. Submit just the controls,
+        // leaving its deferred state queued for the first frame we show.
+        BOOL was_filtering = filtering;
+        filtering = FALSE;
+        if (!replay_frozen)
+            display_device->lpVtbl->ColorFill(display_device, real, NULL, 0xff000000);
         replay_ui_draw(display_device, replay_frozen, real, desc.Width, desc.Height);
+        filtering = was_filtering;
         if (prev_rt) {
             if (prev_rt != real)
                 stock.SetRenderTarget(display_device, 0, prev_rt);

@@ -5,6 +5,10 @@ Use --backend Vulkan --platform x11 for windowed presentation metrics on Linux.
 Run the same command with a second build and --reference <first output> to check
 confirmed pads and any common recorded RAM checkpoints. See summary.json for each peer's
 frame pacing, rollback counts, and snapshot timings.
+
+For a short recovery test use --test-repair --frames 2160 --hold-ms 0 --jitter-ms 0
+--loss 0 --timeout 60. The guest writes one RAM word after the frame 1800 save.
+Both games must record the same repair frame, inputs and subsequent RAM checksums.
 """
 
 import argparse
@@ -21,14 +25,25 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 
 
-def compare_recordings(host, guest, end_frame):
+def compare_recordings(host, guest, end_frame, test_repair=False):
+    repairs = []
     records = []
     for path in (host, guest):
         rows = {}
+        markers = []
         for line in path.read_text(encoding="utf-8").splitlines():
+            if line.startswith("# repair "):
+                markers.append(int(line.split()[-1]))
+                continue
             frame, *pad_and_hash = line.split()
             rows[int(frame)] = pad_and_hash
         records.append(rows)
+        repairs.append(markers)
+    if test_repair:
+        if repairs[0] != repairs[1] or len(repairs[0]) != 1 or repairs[0][0] < 1860:
+            raise RuntimeError(f"Expected one shared repair after the poke, got {repairs}")
+    elif any(repairs):
+        raise RuntimeError(f"Unexpected repair in recording: {repairs}")
 
     frames = sorted(records[0].keys() & records[1].keys())
     if not frames or frames[0] != 0 or frames != list(range(frames[-1] + 1)):
@@ -36,6 +51,8 @@ def compare_recordings(host, guest, end_frame):
     if frames[-1] < end_frame - 60:
         raise RuntimeError(f"Recording ended early at frame {frames[-1]}")
     checksums = 0
+    differences = []
+    after_repair = 0
     for frame in frames:
         *host, host_hash = records[0][frame]
         *guest, guest_hash = records[1][frame]
@@ -43,9 +60,19 @@ def compare_recordings(host, guest, end_frame):
             raise RuntimeError(f"Confirmed pads differ at frame {frame}")
         if int(host_hash, 16) and int(guest_hash, 16):
             if host_hash != guest_hash:
-                raise RuntimeError(f"RAM checksums differ at frame {frame}")
+                differences.append(frame)
+                continue
+            if test_repair and frame > repairs[0][0]:
+                after_repair += 1
             checksums += 1
-    return {"confirmed_frames": len(frames), "matching_checksums": checksums}
+    if differences != ([1860] if test_repair else []):
+        raise RuntimeError(f"Unexpected RAM checksum differences at {differences}")
+    summary = {"confirmed_frames": len(frames), "matching_checksums": checksums}
+    if test_repair:
+        if after_repair < 3:
+            raise RuntimeError(f"Only {after_repair} matching checksums after repair")
+        summary.update(repaired_frame=repairs[0][0], matches_after_repair=after_repair)
+    return summary
 
 
 def run(args):
@@ -132,6 +159,12 @@ def run(args):
                     "ORCA_LINK_RECORD": str(output / f"seat{seat}.pads"),
                     "ORCA_PROFILE_OUT": str(output / f"seat{seat}.csv"),
                 }
+                if args.test_repair and seat == 1:
+                    script = output / "guest-input.txt"
+                    script.write_text(
+                        args.input.read_text() + "\npoke 1801 0x801dc968 1801\n", encoding="utf-8"
+                    )
+                    config["YG_INPUT"] = str(script)
                 for name in ("CONFIG", "CACHE", "DATA", "STATE"):
                     directory = output / f"seat{seat}-xdg" / name.lower()
                     directory.mkdir(parents=True)
@@ -201,7 +234,9 @@ def run(args):
                 child.stdout.close()
     if any(child.returncode for child in processes) or errors or len(playing) != 2:
         raise RuntimeError("Both peers must finish a linked run successfully")
-    summary = compare_recordings(output / "seat0.pads", output / "seat1.pads", args.frames)
+    summary = compare_recordings(
+        output / "seat0.pads", output / "seat1.pads", args.frames, args.test_repair
+    )
     if args.reference:
         summary["reference"] = compare_recordings(
             args.reference / "seat0.pads", output / "seat0.pads", args.frames
@@ -211,6 +246,16 @@ def run(args):
     for seat in range(2):
         stdout = (output / f"seat{seat}.stdout").read_text(encoding="utf-8").splitlines()
         stderr = (output / f"seat{seat}.stderr").read_text(encoding="utf-8").splitlines()
+        if args.test_repair:
+            reports = [json.loads(line[3:]) for line in stdout if line.startswith("lk ")]
+            repairs = [r["detail"] for r in reports if r.get("status") == "repaired"]
+            if len(repairs) != 1 or not re.fullmatch(
+                rf"frame {summary['repaired_frame']}, (\d+) ms", repairs[0]
+            ):
+                raise RuntimeError(f"Seat {seat} did not report its repair: {repairs}")
+            if not any("Desync at frame 1860:" in line for line in stderr):
+                raise RuntimeError(f"Seat {seat} lost the desync evidence")
+            summary.setdefault("repair_ms", []).append(int(repairs[0].split()[-2]))
         live_checksums.append(
             max(
                 (
@@ -253,6 +298,7 @@ def main():
     parser.add_argument(
         "--reference", type=Path, help="prior output to check for pad and RAM parity"
     )
+    parser.add_argument("--test-repair", action="store_true", help="force a guest desync at 1860")
     parser.add_argument("--game-mods", type=Path, help="ORCA_GAME_MODS list for both players")
     parser.add_argument(
         "--env",
@@ -273,6 +319,8 @@ def main():
     parser.add_argument("--timeout", type=float, default=100)
     parser.add_argument("--cpu", nargs=2, metavar=("HOST", "GUEST"), help="Linux taskset masks")
     args = parser.parse_args()
+    if args.test_repair and (args.frames < 2100 or args.reference):
+        parser.error("--test-repair needs at least 2100 frames and no reference")
     if not 0 <= args.measure_from < args.frames or args.timeout <= 0:
         parser.error("require 0 <= --measure-from < --frames and a positive timeout")
     if min(args.hold_ms, args.jitter_ms) < 0 or not 0 <= args.input_delay <= 6:

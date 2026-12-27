@@ -79,8 +79,8 @@ Windows folder. It's never loaded and can be deleted.
 The game's special graphics effects are open on any GPU whose Direct3D 9 shaders support them. Stock
 JP 1.0 asks DxDiag for the display card at every boot and shows these options only on NVIDIA
 cards from its own list. Podrace skips that slow query, so the game also starts faster. Set the
-effects in the game's video options. In co-op both games use the host's options, and level music and
-ambience are off. Cutscenes and sound effects still play.
+effects in the game's video options. In co-op both games use the host's options. Level music and
+ambience play on each PC from that player's own Music setting. Cutscenes and sound effects still play.
 
 With **PC** chosen, the **Controls** page lists the keyboard and each connected controller, by name. Press a button on a
 controller to see which one it is. Pick one for each player, then click an action and press the key
@@ -620,8 +620,11 @@ pauses, desyncs and (in combined PC runs) restarts.
   jumps to any part it has reached are quick. On a first viewing, a jump past that point has to play the
   rest unseen, which can take several seconds, or longer in a long run. When a single replay reaches the end, the window stays open on the last frame
   so you can read the result or jump back.
-- **Seeking on PC:** seeks jump to the nearest saved or cached state and play forward unseen. Jumping back
-  across rooms restarts seamlessly to the chosen frame.
+- **Seeking on PC** works in both directions across rooms you've watched or passed through in this
+  viewing. Drag the bar to preview nearby frames and release to land on the exact frame. Going farther
+  ahead for the first time holds the picture and shows **Seeking** while the game catches up. It can
+  take several seconds. Jumping before the first checkpoint, including **Home**, or back to a point
+  dropped from memory can restart the game. Switching parts of a combined run also opens a new game.
 
 | Action | Keys (both games) | GameCube controller | PC controller (XInput) |
 |---|---|---|---|

@@ -204,6 +204,8 @@ public:
   void NoteProgress(const Lsw1Progress& progress);
   // The current (first) file's run starts at a New Game, though it didn't split.
   void NoteNewGame();
+  // The next frame starts from a repaired game. Queue before its pads, even on a crash.
+  void NoteRepair();
 
   // Finishes the current replay file and opens a fresh sibling `.podrace` file starting from
   // `state` (with frame numbering reset to 0 and metadata `started` updated to `started_unix`).

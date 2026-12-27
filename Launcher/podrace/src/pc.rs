@@ -927,7 +927,8 @@ fn configure_env(
             command.env("PODRACE_PC_REPLAY_STATES", "1");
         }
         if plan.from_frame > 0 {
-            command.env("PODRACE_PC_REPLAY_FROM", plan.from_frame.to_string());
+            command.env("PODRACE_PC_REPLAY_FROM", plan.from_frame.to_string())
+                .env("PODRACE_PC_REPLAY_SEEKED", "1");
         } else {
             command.env_remove("PODRACE_PC_REPLAY_FROM");
         }
@@ -990,6 +991,17 @@ fn prepare_command(
         command.env("PODRACE_PC_LOCAL_PIPE", "1");
     } else {
         command.env_remove("PODRACE_PC_LOCAL_PIPE");
+    }
+    // Co-op loads the host's options so the two games stay the same. Music is output only, so each
+    // PC still reads its own Music setting from the install.
+    if link.is_some() {
+        if let Some(path) = entry(&install.root, crate::pc_saves::OPTIONS) {
+            command.env("PODRACE_PC_OPTIONS", env_path(&path, wine));
+        } else {
+            command.env_remove("PODRACE_PC_OPTIONS");
+        }
+    } else {
+        command.env_remove("PODRACE_PC_OPTIONS");
     }
     // The runner writes the end of the run here itself if Podrace has closed by then. On Windows it
     // also puts a small minidump beside it when the game crashes or freezes.
@@ -1595,6 +1607,10 @@ mod tests {
         configure(&mut command, &plan);
         assert_eq!(env(&command, "PODRACE_PC_REPLAY_STATES"), Some(Some("1".into())));
         assert_eq!(env(&command, "PODRACE_PC_REPLAY_FROM"), Some(Some("1800".into())));
+        // Even a jump to the first frame of a different segment must stay unverified.
+        plan.from_frame = 1;
+        configure(&mut command, &plan);
+        assert_eq!(env(&command, "PODRACE_PC_REPLAY_SEEKED"), Some(Some("1".into())));
         assert_eq!(env(&command, "PODRACE_PC_REPLAY_OFFSET"), Some(Some("4196".into())));
         assert_eq!(env(&command, "PODRACE_PC_REPLAY_TOTAL"), Some(Some("16251".into())));
         assert_eq!(env(&command, "PODRACE_PC_REPLAY_SPEED"), Some(Some("3".into())));

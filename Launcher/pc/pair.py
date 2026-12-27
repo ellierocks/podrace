@@ -267,6 +267,13 @@ def launch_seat(args, root, seat, run, me, peer, base_env, extra_env=None):
     if args.d3d9:
         shutil.copyfile(args.d3d9, folder / "d3d9.dll")
     link_data_dir(args.exe.parent / "lego_data", folder / "lego_data")
+    if args.options:
+        # Co-op loads the host's options so the two games stay the same. Each seat still
+        # hears its own Music setting from --options.
+        host = Path(args.options[0]).resolve()
+        own = Path(args.options[seat]).resolve()
+        shutil.copyfile(host, folder / "SWLEGO.BIN")
+        extra_env = dict(extra_env or {}, PODRACE_PC_OPTIONS=str(own))
     if args.resume:
         shutil.copytree(args.saves, folder, dirs_exist_ok=True)
         script = resume(seat)
@@ -685,6 +692,8 @@ def pair_local(args, root):
                 seat_env["PODRACE_PC_TEST_DIVERGE"] = ",".join(map(str, diverge))
             if seat == 1 and args.drift_test:
                 seat_env["PODRACE_PC_TEST_DRIFT"] = "1000"
+            if args.music and args.music[seat] == "off":
+                seat_env["PODRACE_PC_MUSIC"] = "0"
             game = launch_seat(
                 args, root, seat, run, ids[seat], ids[1 - seat], env, seat_env or None
             )
@@ -934,7 +943,9 @@ def play(args, root):
     """Play a replay to its end, and report what the game said of it."""
     extra = {
         "PODRACE_PC_REPLAY": str(args.play.resolve()),
-        "PODRACE_PC_REPLAY_FAST": "1",
+        "PODRACE_PC_REPLAY_FAST": "0" if args.seeks else "1",
+        "PODRACE_PC_REPLAY_FROM": str(args.seeks[0]) if args.seeks else "",
+        "PODRACE_PC_TEST_SEEKS": ",".join(map(str, args.seeks[1:])) if args.seeks else "",
         "PODRACE_PC_REPLAY_STATES": "" if args.untrusted else "1",
         "PODRACE_PC_LINK": "",
         "PODRACE_PC_SCRIPT": "",
@@ -948,6 +959,7 @@ def play(args, root):
         threading.Thread(target=pump_stream, args=(stream, 0, kind, events), daemon=True).start()
     deadline = time.monotonic() + args.timeout
     ended, streams = None, 2
+    reached, restored, clean = [], 0, False
     try:
         while streams:
             if time.monotonic() >= deadline:
@@ -962,6 +974,13 @@ def play(args, root):
             text = line.decode(errors="replace").strip()
             if '"status":"playing"' not in text:
                 print(text, flush=True)
+            if args.seeks:
+                if match := re.match(r"Podrace PC: replay reached frame (\d+)", text):
+                    reached.append(int(match[1]))
+                if text.startswith("Podrace PC: restored frame "):
+                    restored += 1
+                if text.startswith("Podrace PC: replay seeked "):
+                    clean = " mismatches=0 " in text and " hashes=0 " not in text
             if kind == "stdout" and text.startswith("lk ") and '"status":"ended"' in text:
                 ended = json.loads(text[3:])
         game.wait(10)
@@ -973,6 +992,8 @@ def play(args, root):
         raise RuntimeError(f"The replay never ended (rc={game.returncode})")
     if game.returncode != args.expect:
         raise RuntimeError(f"Expected exit code {args.expect}, not {game.returncode}")
+    if args.seeks and (reached != args.seeks or not clean or not restored):
+        raise RuntimeError(f"Seek check failed: reached={reached}, restored={restored}, clean={clean}")
     print(f"Replay ended: {ended.get('detail')}", flush=True)
 
 
@@ -1230,12 +1251,26 @@ def build_parser():
     parser.add_argument("--gait", action="store_true", help="show Player 1's speed at several stick tilts")
     parser.add_argument("--d3d9", type=Path, help="d3d9.dll to put beside the game, such as DXVK's")
     parser.add_argument("--no-sound", action="store_true", help="run in Wine without a sound device")
+    parser.add_argument(
+        "--music",
+        type=lambda text: text.split(","),
+        metavar="P1,P2",
+        help="each seat's co-op music output, on or off, such as on,off",
+    )
+    parser.add_argument(
+        "--options",
+        type=lambda text: text.split(","),
+        metavar="P1,P2",
+        help="each seat's SWLEGO.BIN, so co-op music can follow different Music settings",
+    )
     parser.add_argument("--record", type=Path, help="record seat 0's confirmed inputs to a .podrace-pc replay")
     parser.add_argument("--record-guest", type=Path, help="the same for seat 1")
     parser.add_argument("--solo", action="store_true", help="play P1's script alone, recording it to --record")
     parser.add_argument("--play", type=Path, metavar="FILE", help="play a replay to its end instead, unpaced")
     parser.add_argument("--untrusted", action="store_true", help="with --play, don't load the file's game states")
     parser.add_argument("--expect", type=int, default=0, help="the exit code --play must end with")
+    parser.add_argument("--seeks", type=lambda text: [int(frame) for frame in text.split(",")], metavar="FRAMES",
+                        help="with --play --expect 6, seek to these frames in order, then play to the end")
     parser.add_argument("--shots", type=lambda text: [int(frame) for frame in text.split(",")], metavar="FRAMES",
                         help="save a picture of both games at these frames, such as 1400,1590,3300")
     parser.add_argument("--shots-to", type=Path, default=Path("."), metavar="DIR", help="where --shots puts them")
@@ -1243,6 +1278,8 @@ def build_parser():
 
 
 def validate_args(parser, args):
+    if args.seeks and (not args.play or args.expect != 6 or min(args.seeks) <= 1 or len(args.seeks) < 2):
+        parser.error("--seeks needs --play --expect 6 and at least two frames after the first")
     if args.rooms:
         args.tour = True
         args.frames = FIRST_ROOM + args.room_frames * len(args.rooms)
@@ -1281,6 +1318,10 @@ def validate_args(parser, args):
         parser.error("Blackout/timeout simulation requires local two-seat mode")
     if args.timeout_test and args.blackout_frame == 1200:
         args.blackout_frame = 120
+    if args.music and (len(args.music) != 2 or any(v not in ("on", "off") for v in args.music)):
+        parser.error("--music wants two values, on or off, such as on,off")
+    if args.options and (len(args.options) != 2 or not all(Path(p).is_file() for p in args.options)):
+        parser.error("--options wants two existing SWLEGO.BIN files, such as p1.bin,p2.bin")
     return args
 
 

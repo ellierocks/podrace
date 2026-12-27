@@ -6,6 +6,7 @@
 #include <deque>
 #include <memory>
 #include <mutex>
+#include <span>
 #include <string>
 #include <thread>
 #include <utility>
@@ -28,6 +29,14 @@ public:
   ~MemoryCard() override;
   void FlushThread();
   void MakeDirty();
+  std::span<u8> SessionBytesForRepair()
+  {
+    if (!m_filename.empty() || m_flush_thread.joinable())
+      return {};
+    // The first post-repair snapshot must hash the new content.
+    m_rollback_hash = 0;
+    return {m_memcard_data.get(), m_memory_card_size};
+  }
 
   s32 Read(u32 src_address, s32 length, u8* dest_address) override;
   s32 Write(u32 dest_address, s32 length, const u8* src_address) override;

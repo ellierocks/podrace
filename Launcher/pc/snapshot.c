@@ -422,6 +422,13 @@ void snapshot_device_reset(BOOL done) {
 
 unsigned snapshot_arena_pages(void) { return length / PAGE; }
 
+unsigned snapshot_fixed_pages(void) {
+    unsigned pages = length / PAGE;
+    for (unsigned i = 0; i < ARRAYSIZE(image); ++i)
+        pages += (image[i].size + PAGE - 1) / PAGE;
+    return pages;
+}
+
 unsigned snapshot_pages(void) { return length / PAGE + block_count; }
 
 BYTE *snapshot_place(unsigned page, unsigned *size) {
@@ -476,4 +483,12 @@ void snapshot_report(unsigned replayed, double replay_ms) {
                 "replayed=%u replay_us=%.1f\n",
                 (double)total / saves, saves, saving * us / saves, loads,
                 loads ? loading * us / loads : 0, replayed, replayed ? replay_ms * 1000 / replayed : 0);
+}
+
+BYTE *snapshot_changes(void) {
+    ULONG_PTR count;
+    if (!touched || !written(&count, FALSE))
+        return NULL;
+    remember_writes(count);
+    return touched;
 }
