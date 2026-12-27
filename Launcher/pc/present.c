@@ -461,6 +461,65 @@ static void set_refresh(D3DPRESENT_PARAMETERS *display) {
     }
 }
 
+// The game makes its window white, and shows it at a size of its own long before there is a picture.
+// In Wine it stays hidden until configure or cover_monitor has given it its real place.
+HWND WINAPI present_create_window(DWORD ex, LPCSTR class, LPCSTR title, DWORD style, int x, int y, int w, int h,
+                                  HWND parent, HMENU menu, HINSTANCE instance, void *param) {
+    HWND window = CreateWindowExA(ex, class, title, style, x, y, w, h, parent, menu, instance, param);
+    if (window)
+        SetClassLongPtrW(window, GCLP_HBRBACKGROUND, (LONG_PTR)GetStockObject(BLACK_BRUSH));
+    return window;
+}
+
+BOOL WINAPI present_show_window(HWND window, int how) {
+    return !display_window && wine_runtime ? FALSE : ShowWindow(window, how);
+}
+
+// Wine hears from the desktop, such as that the window got another size, only while a program reads its
+// messages. It keeps that in messages of its own above 0x7fffffff, which no program sends or receives.
+// So this takes none of the game's.
+static void hear_desktop(void) {
+    MSG msg;
+    // The first look may only bring in what the desktop said. The next one acts on it.
+    for (int i = 0; i < 2; ++i)
+        PeekMessageW(&msg, display_window, 0x80000000, 0xffffffff, PM_REMOVE);
+}
+
+// Shows the hidden window over the whole monitor, so it never starts as an ordinary one that a tiling
+// desktop places first. Hyprland ignores a window that is fullscreen before it appears and gives it a
+// tile, usually within 30 ms, so then ask again. Other desktops leave it as it is, so don't wait long.
+static void cover_monitor(void) {
+    RECT r = monitor_rect(), now;
+    if (!wine_runtime || IsWindowVisible(display_window) || IsRectEmpty(&r))
+        return;
+    SetWindowLongW(display_window, GWL_STYLE, WS_POPUP);
+    SetWindowPos(display_window, HWND_TOP, r.left, r.top, r.right - r.left, r.bottom - r.top,
+                 SWP_FRAMECHANGED | SWP_SHOWWINDOW);
+    double shown = pacing_now_ms();
+    do {
+        Sleep(1);
+        hear_desktop();
+        GetWindowRect(display_window, &now);
+    } while (EqualRect(&now, &r) && pacing_now_ms() - shown < 50.0);
+    if (cfg_trace)
+        fprintf(stderr, "Podrace PC: display: window %ldx%ld on a %ldx%ld monitor after %.1f ms\n",
+                now.right - now.left, now.bottom - now.top, r.right - r.left, r.bottom - r.top,
+                pacing_now_ms() - shown);
+    if (!EqualRect(&now, &r))
+        SetWindowPos(display_window, HWND_TOP, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_FRAMECHANGED);
+}
+
+static double last_pumped;
+
+void present_pumped(void) { last_pumped = pacing_now_ms(); }
+
+// The game reads no messages from its start until the opening movie, and would draw at a size the
+// window no longer has until then.
+static void learn_size(double now) {
+    if (wine_runtime && now - last_pumped >= 100.0)
+        hear_desktop();
+}
+
 static void configure(D3DPRESENT_PARAMETERS *display) {
     if (cfg_width && cfg_height) {
         display->BackBufferWidth = cfg_width;
@@ -472,16 +531,17 @@ static void configure(D3DPRESENT_PARAMETERS *display) {
     // Keep the same interval if Wine has to fall back to a borderless window.
     BOOL sync = cfg_fullscreen_vsync && !cfg_use_window && (cfg_borderless || !display->Windowed);
     display->PresentationInterval = sync ? D3DPRESENT_INTERVAL_ONE : D3DPRESENT_INTERVAL_IMMEDIATE;
-    if (!cfg_use_window && !cfg_borderless)
+    if (!cfg_use_window && !cfg_borderless) {
+        cover_monitor();
         return;
+    }
     display->Windowed = TRUE;
     display->FullScreen_RefreshRateInHz = 0;
     display->BackBufferFormat = D3DFMT_UNKNOWN;
-    // The game's window class paints itself white, which shows until the first frame does.
-    SetClassLongPtrW(display_window, GCLP_HBRBACKGROUND, (LONG_PTR)GetStockObject(BLACK_BRUSH));
     // Wine may leave an exclusive mode at the top left of a larger desktop.
     // Keep the requested render size and let D3D scale it to the monitor.
     if (cfg_borderless) {
+        cover_monitor();
         RECT r = monitor_rect();
         SetWindowLongW(display_window, GWL_STYLE, WS_POPUP | WS_VISIBLE);
         SetWindowPos(display_window, HWND_TOP, r.left, r.top, r.right - r.left, r.bottom - r.top,
@@ -490,9 +550,13 @@ static void configure(D3DPRESENT_PARAMETERS *display) {
         return;
     }
     DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
+    // The picture fits a window of any size there, and a tiling desktop floats one of a fixed size.
+    if (cfg_fit_window)
+        style |= WS_THICKFRAME;
     RECT bounds = {0, 0, (LONG)display->BackBufferWidth, (LONG)display->BackBufferHeight};
     AdjustWindowRect(&bounds, style, FALSE);
-    SetWindowLongW(display_window, GWL_STYLE, style | WS_VISIBLE);
+    // A hidden window appears only with its place, not with its style.
+    SetWindowLongW(display_window, GWL_STYLE, style | (IsWindowVisible(display_window) ? WS_VISIBLE : 0));
     SetWindowPos(display_window, HWND_NOTOPMOST, 80, 80, bounds.right - bounds.left,
                  bounds.bottom - bounds.top, SWP_FRAMECHANGED | SWP_SHOWWINDOW);
 }
@@ -649,6 +713,8 @@ static HRESULT WINAPI hooked_present(IDirect3DDevice9 *device, const RECT *sourc
     }
 
     BOOL is_main = (device == display_device && GetCurrentThreadId() == main_thread_id);
+    if (is_main)
+        learn_size(present_start);
     // Keep drawing and running the input latch on every step. Show an occasional
     // live picture so the runner can still detect a freeze during an unpaced test.
     if (is_main && fast_pair && !link_replaying()) {
@@ -1160,6 +1226,8 @@ static HRESULT WINAPI hooked_create(IDirect3D9 *api, UINT adapter, D3DDEVTYPE ty
         if (replay_playing())
             replay_ui_attach(display_window);
         log_startup(api, adapter, *out, &real);
+        if (wine_runtime)
+            hear_desktop();
     }
     pin_fpu();
     return result;

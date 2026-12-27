@@ -296,6 +296,7 @@ static BOOL WINAPI wine_peek(MSG *msg, HWND window, UINT first, UINT last, UINT 
         closing = NULL;
     }
     BOOL got = PeekMessageA(msg, window, first, last, remove);
+    present_pumped();
     if (got && msg->message == WM_QUIT && (remove & PM_REMOVE))
         closing = game;
     return got;
@@ -656,6 +657,9 @@ static BOOL install(void) {
                redirect((BYTE *)0x45665a, 0x4faaa0, trace_pad) &&
                redirect((BYTE *)0x4b48f3, 0x4faaa0, trace_pad) && mods_install();
     }
+    if (!replace_import("user32.dll", "CreateWindowExA", (void *)present_create_window) ||
+        !replace_import("user32.dll", "ShowWindow", (void *)present_show_window))
+        return FALSE;
     BOOL use_window = GetEnvironmentVariableW(L"PODRACE_WINDOWED", NULL, 0) != 0 ||
                       GetEnvironmentVariableW(L"PODRACE_PC_REPLAY", NULL, 0) != 0;
     UINT width = 0, height = 0;
