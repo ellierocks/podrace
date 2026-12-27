@@ -4505,7 +4505,7 @@ protected:
             extra_direct[slot]->OnSignal("me", data.get<picojson::object>());
       }
       // Link setup must not leave game inputs in flight when the session is constructed.
-      direct.Send(EncodePacket(NeutralPacket(0, 0)));
+      direct.Send(EncodeDirectPacket(NeutralPacket(0, 0)));
       room->Receive();
       return room->Direct().transport == 1;
     }, 10s));
@@ -4535,7 +4535,7 @@ protected:
             packet.current_frame = frame;
             packet.ack[local_seat] = ack[slot];
             packet.pads.resize(frame + 32 - packet.first_frame);
-            extra_direct[slot]->Send(EncodePacket(packet));
+            extra_direct[slot]->Send(EncodeDirectPacket(packet));
           }
           ++tick;
           std::this_thread::sleep_for(2ms);
@@ -4630,7 +4630,7 @@ protected:
       std::this_thread::sleep_for(duration);
       direct.Test("on");
       const auto recovered = NeutralPacket(next_input, 16);
-      const auto packet = EncodePacket(recovered);
+      const auto packet = EncodeDirectPacket(recovered);
       if (peer_away)
         Action(room_code, fmt::format(R"({{"message":{}}})", PresenceRoster("back")));
       // Repeated UDP packets, as the session does, until StepSession has received them.
@@ -6464,7 +6464,7 @@ TEST_P(OrcaRoomStallRuntime, RollbackSplitsOneOutageWithoutSpendingAnotherRecove
     std::this_thread::sleep_for(1200ms);
     while (!partial_done)
     {
-      direct.Send(EncodePacket(partial));
+      direct.Send(EncodeDirectPacket(partial));
       std::this_thread::sleep_for(2ms);
     }
   });
@@ -6490,7 +6490,7 @@ TEST_P(OrcaRoomStallRuntime, RollbackSplitsOneOutageWithoutSpendingAnotherRecove
     std::this_thread::sleep_for(1100ms);
     while (!remaining_done)
     {
-      direct.Send(EncodePacket(remaining));
+      direct.Send(EncodeDirectPacket(remaining));
       std::this_thread::sleep_for(2ms);
     }
   });
@@ -7236,6 +7236,66 @@ TEST(OrcaRoom, CoSeatPacketRoundTrips)
   EXPECT_EQ(EncodePacket(sent).find("\"rg\""), std::string::npos);
 }
 
+TEST(OrcaRoom, DirectPacketPreservesSessionFieldsExceptRelayHistory)
+{
+  Packet sent = Sample();
+  sent.sequence = NEVER;
+  sent.co = {{3, Frames(3, 20, 3).pads}, {0, {UNPLUGGED_PAD, UNPLUGGED_PAD, Pad{}}}};
+  sent.ack = {0, -1, 128, 65536};
+  sent.overruns = std::array<int, OVERRUN_DELAYS>{0, 127, 128, 1 << 20};
+  sent.roster = std::array<SeatPlan, MAX_SEATS>{SeatPlan{0, NEVER, 0}, SeatPlan{30, NEVER, 20},
+                                                SeatPlan{}, SeatPlan{10, 19, 0}};
+  sent.groups = std::array<int, MAX_SEATS>{1, 1, -1, 1};
+  sent.start_gate = {100, NEVER};
+  sent.departed[2] = {10, 19, 17, Frames(2, 17, 2).pads};
+  sent.departed[3] = {0, 30, 10, {}};
+  sent.history_ack = 0;
+  sent.values_ack = 3;
+  sent.leaving = true;
+  sent.park = ParkPlan{3, 1, 105, NEVER, 2, sent.pads[0]};
+  sent.park_want = 4;
+  sent.park_wake = 3;
+  sent.park_wake_pad = sent.pads[1];
+  const std::string wire = EncodeDirectPacket(sent);
+  sent.history_seat = 2;
+  sent.history_first = 20;
+  sent.history.resize(MAX_HISTORY_IN_PACKET);
+  EXPECT_EQ(EncodeDirectPacket(sent), wire);
+
+  Packet got;
+  ASSERT_TRUE(DecodeDirectPacket(wire, sent.seat, &got));
+  ExpectSame(sent, got);
+  EXPECT_EQ(got.sequence, sent.sequence);
+  EXPECT_EQ(got.co, sent.co);
+  EXPECT_EQ(got.roster, sent.roster);
+  EXPECT_EQ(got.groups, sent.groups);
+  EXPECT_EQ(got.start_gate, sent.start_gate);
+  ASSERT_EQ(got.departed.size(), sent.departed.size());
+  for (const auto& [seat, stay] : sent.departed)
+  {
+    ASSERT_TRUE(got.departed.contains(seat));
+    const auto& decoded = got.departed.at(seat);
+    EXPECT_EQ(decoded.from, stay.from);
+    EXPECT_EQ(decoded.until, stay.until);
+    EXPECT_EQ(decoded.first_frame, stay.first_frame);
+    EXPECT_EQ(decoded.pads, stay.pads);
+  }
+  EXPECT_EQ(got.history_ack, sent.history_ack);
+  EXPECT_EQ(got.history_seat, -1);
+  EXPECT_EQ(got.history_first, 0);
+  EXPECT_TRUE(got.history.empty());
+  EXPECT_EQ(got.values_ack, sent.values_ack);
+  EXPECT_TRUE(got.leaving);
+  EXPECT_EQ(got.park, sent.park);
+  EXPECT_EQ(got.park_want, sent.park_want);
+  EXPECT_EQ(got.park_wake, sent.park_wake);
+  EXPECT_EQ(got.park_wake_pad, sent.park_wake_pad);
+
+  for (size_t n = 0; n < wire.size(); ++n)
+    EXPECT_FALSE(DecodeDirectPacket(wire.substr(0, n), sent.seat, &got)) << n;
+  ExpectSame(sent, got);
+}
+
 TEST(OrcaRoom, DirectTrimKeepsEveryCoSeatAligned)
 {
   for (const int count : {1, 3})
@@ -7247,10 +7307,17 @@ TEST(OrcaRoom, DirectTrimKeepsEveryCoSeatAligned)
     const std::string payload = EncodeDirectPacket(sent);
     EXPECT_LE(payload.size(), DirectLink::MAX_PAYLOAD);
     Packet got;
-    ASSERT_TRUE(DecodePacket(payload, &got));
+    ASSERT_TRUE(DecodeDirectPacket(payload, sent.seat, &got));
     EXPECT_EQ(got.first_frame, sent.first_frame);
     ASSERT_GT(got.pads.size(), 1u);
-    ASSERT_LT(got.pads.size(), sent.pads.size());
+    // Even when every pad changes, two ports fit in full. Four fill the datagram.
+    if (count == 1)
+      ASSERT_EQ(got.pads.size(), sent.pads.size());
+    else
+    {
+      ASSERT_LT(got.pads.size(), sent.pads.size());
+      EXPECT_GT(payload.size() + 1 + MAX_SEATS * sizeof(Pad), DirectLink::MAX_PAYLOAD);
+    }
     EXPECT_EQ(got.pads, (std::vector<Pad>(sent.pads.begin(),
                                         sent.pads.begin() + got.pads.size())));
     ASSERT_EQ(got.co.size(), sent.co.size());
@@ -7575,7 +7642,7 @@ TEST(OrcaRoom, CoPacketsFollowTheCurrentRosterOnRelayAndDirect)
     wrong.co[0].first = 2;
     const auto step = [direct](const Packet& packet, int time) {
       return RoomTestStep{direct ? RK::DirectPacket : RK::Message, time,
-          direct ? EncodePacket(packet) : fmt::format(
+          direct ? EncodeDirectPacket(packet) : fmt::format(
               R"({{"t":"msg","from":"peer","d":{}}})", EncodePacket(packet)), 1};
     };
     const auto trace = TraceEstablishedCoRoomForTest(TraceOptions(false), {
@@ -7689,7 +7756,7 @@ TEST(OrcaRoom, HostGroupsFollowCurrentRoomOwnershipOnRelayAndDirect)
     valid.groups = std::array<int, MAX_SEATS>{0, 1, 1, 0};
     const auto step = [direct](const Packet& packet, int time) {
       return RoomTestStep{direct ? RK::DirectPacket : RK::Message, time,
-          direct ? EncodePacket(packet) : fmt::format(
+          direct ? EncodeDirectPacket(packet) : fmt::format(
               R"({{"t":"msg","from":"peer","d":{}}})", EncodePacket(packet)), 0};
     };
     Packet wrong_co = valid;
@@ -7732,7 +7799,7 @@ TEST(OrcaRoom, VacantCoSeatInputsStopWhenTheSlotIsTakenAgain)
     packet.co = {{3, Frames(3, 40, 3).pads}};
     const auto step = [direct](const Packet& value, int time) {
       return RoomTestStep{direct ? RK::DirectPacket : RK::Message, time,
-          direct ? EncodePacket(value) : fmt::format(
+          direct ? EncodeDirectPacket(value) : fmt::format(
               R"({{"t":"msg","from":"peer","d":{}}})", EncodePacket(value)), 1};
     };
     picojson::value replacement;
@@ -7900,7 +7967,7 @@ TEST(OrcaRoom, RetakenCoSeatKeepsTheFormerOwnersLeadPacket)
     packet.co = {{3, Frames(3, 40, 3).pads}};
     const auto step = [direct](const Packet& value, int time) {
       return RoomTestStep{direct ? RK::DirectPacket : RK::Message, time,
-          direct ? EncodePacket(value) : fmt::format(
+          direct ? EncodeDirectPacket(value) : fmt::format(
               R"({{"t":"msg","from":"peer","d":{}}})", EncodePacket(value)), 1};
     };
     const auto trace = TraceEstablishedCoRoomForTest(TraceOptions(false), {

@@ -13,19 +13,50 @@
 #include "Core/HW/Memmap.h"
 #include "Core/System.h"
 
+#include "VideoCommon/BPStructs.h"
 #include "VideoCommon/CPMemory.h"
 #include "VideoCommon/Fifo.h"
 #include "VideoCommon/GeometryShaderManager.h"
 #include "VideoCommon/PixelShaderManager.h"
 #include "VideoCommon/VertexLoaderManager.h"
 #include "VideoCommon/VertexManagerBase.h"
+#include "VideoCommon/VideoState.h"
 #include "VideoCommon/XFMemory.h"
 #include "VideoCommon/XFStateManager.h"
 
-static void XFMemWritten(XFStateManager& xf_state_manager, u32 transferSize, u32 baseAddress)
+static void XFMemWritten(XFStateManager& xf_state_manager, u32 transferSize, u32 baseAddress,
+                         bool skipping)
 {
+  if (skipping)
+  {
+    VideoCommon_BeginSkippedWrite();
+    return;
+  }
   g_vertex_manager->Flush();
   xf_state_manager.InvalidateXFRange(baseAddress, baseAddress + transferSize);
+}
+
+// Orca: XFRegWritten on a skipped frame (BPStructs.h). The caller writes xfmem either way.
+static void XFRegWrittenSkipped(XFStateManager& xf_state_manager, u32 address, u32 value)
+{
+  VideoCommon_BeginSkippedWrite();
+  switch (address)
+  {
+  case XFMEM_VTXSPECS:
+    VertexLoaderManager::g_needs_cp_xf_consistency_check = true;
+    break;
+  // These also set the CP's copy of the matrix indices.
+  case XFMEM_SETMATRIXINDA:
+    xf_state_manager.SetTexMatrixChangedA(value);
+    VertexLoaderManager::g_needs_cp_xf_consistency_check = true;
+    break;
+  case XFMEM_SETMATRIXINDB:
+    xf_state_manager.SetTexMatrixChangedB(value);
+    VertexLoaderManager::g_needs_cp_xf_consistency_check = true;
+    break;
+  default:
+    break;
+  }
 }
 
 static void XFRegWritten(Core::System& system, XFStateManager& xf_state_manager, u32 address,
@@ -236,6 +267,7 @@ void LoadXFReg(u16 base_address, u8 transfer_size, const u8* data)
 
   auto& system = Core::System::GetInstance();
   auto& xf_state_manager = system.GetXFStateManager();
+  const bool skipping = VideoCommon_IsSkippingRender();
 
   // write to XF mem
   if (base_address < XFMEM_REGISTERS_START)
@@ -249,7 +281,7 @@ void LoadXFReg(u16 base_address, u8 transfer_size, const u8* data)
       base_address = XFMEM_REGISTERS_START;
     }
 
-    XFMemWritten(xf_state_manager, xf_mem_transfer_size, xf_mem_base);
+    XFMemWritten(xf_state_manager, xf_mem_transfer_size, xf_mem_base, skipping);
     for (u32 i = 0; i < xf_mem_transfer_size; i++)
     {
       ((u32*)&xfmem)[xf_mem_base + i] = Common::swap32(data);
@@ -266,7 +298,10 @@ void LoadXFReg(u16 base_address, u8 transfer_size, const u8* data)
       if (address == XFMEM_SETNUMTEXGENS)
         value = ClampNumTexGenWrite(value);
 
-      XFRegWritten(system, xf_state_manager, address, value);
+      if (skipping)
+        XFRegWrittenSkipped(xf_state_manager, address, value);
+      else
+        XFRegWritten(system, xf_state_manager, address, value);
       ((u32*)&xfmem)[address] = value;
 
       data += 4;
@@ -303,7 +338,7 @@ void LoadIndexedXF(CPArray array, u32 index, u16 address, u8 size)
     if (currData[i] != Common::swap32(newData[i]))
     {
       changed = true;
-      XFMemWritten(xf_state_manager, size, address);
+      XFMemWritten(xf_state_manager, size, address, VideoCommon_IsSkippingRender());
       break;
     }
   }

@@ -334,12 +334,151 @@ TEST(OrcaDirectLink, DirectPacketsOnlyForTheSendersSeat)
   EXPECT_EQ(got.pads, packet.pads);
   // A friend's link speaks for its own seat only.
   EXPECT_FALSE(DecodeDirectPacket(EncodePacket(packet), 2, &got));
+  EXPECT_FALSE(DecodeDirectPacket(EncodeDirectPacket(packet), 2, &got));
+  EXPECT_FALSE(DecodeDirectPacket(EncodePacket(packet) + "junk", 1, &got));
+  EXPECT_FALSE(DecodeDirectPacket(EncodePacket(packet) + std::string(DirectLink::MAX_PAYLOAD, ' '),
+                                  1, &got));
   // History travels through the relay alone.
   packet.history_seat = 2;
   packet.history_first = 0;
   packet.history.resize(1);
   EXPECT_FALSE(DecodeDirectPacket(EncodePacket(packet), 1, &got));
   EXPECT_FALSE(DecodeDirectPacket("{not json", 1, &got));
+}
+
+TEST(OrcaDirectLink, BinaryPacketWireAndAckOnly)
+{
+  Packet got;
+  got.park_wake = 1;
+  const std::string empty = EncodeDirectPacket(Packet{});
+  EXPECT_EQ(empty, std::string(1, '\x01') + std::string(10, '\0'));
+  ASSERT_TRUE(DecodeDirectPacket(empty, 0, &got));
+  EXPECT_EQ(got.park_wake, 0);
+  EXPECT_TRUE(got.pads.empty());
+  EXPECT_EQ(got.ack, Packet{}.ack);
+  EXPECT_FALSE(got.checksum_frame);
+  EXPECT_FALSE(got.rtt);
+  EXPECT_FALSE(got.advantage);
+
+  Packet sent;
+  sent.seat = 1;
+  sent.sequence = 128;
+  sent.ack[0] = 255;
+  sent.checksum_frame = 0;
+  sent.checksum = 0xfedcba9876543210ull;
+  const std::string wire = EncodeDirectPacket(sent);
+  // Version, flags, seat, sequence, first/current, ack, checksum frame, LE64, three counts.
+  EXPECT_EQ(wire, std::string("\x01\x01\x18\x00\x01\x80\x01\x00\x00\xff\x01\x00"
+                              "\x10\x32\x54\x76\x98\xba\xdc\xfe\x00\x00\x00",
+                              23));
+  ASSERT_TRUE(DecodeDirectPacket(wire, 1, &got));
+  EXPECT_EQ(got.ack, sent.ack);
+  EXPECT_EQ(got.sequence, sent.sequence);
+  EXPECT_EQ(got.checksum_frame, sent.checksum_frame);
+  EXPECT_EQ(got.checksum, sent.checksum);
+  EXPECT_TRUE(got.pads.empty());
+
+  sent.checksum = 0;
+  sent.advantage = 0;
+  sent.rtt = 0;
+  ASSERT_TRUE(DecodeDirectPacket(EncodeDirectPacket(sent), 1, &got));
+  EXPECT_EQ(got.checksum_frame, 0);
+  EXPECT_EQ(got.checksum, 0u);
+  EXPECT_EQ(got.advantage, 0);
+  EXPECT_EQ(got.rtt, 0);
+}
+
+TEST(OrcaDirectLink, HeldPadsCostOneBytePerFrameAcrossPorts)
+{
+  Packet sent;
+  sent.pads.assign(MAX_PADS_IN_PACKET, Pad{0, 255, 128, 127, 3, 4, 5, 6});
+  sent.co = {{3, std::vector<Pad>(MAX_PADS_IN_PACKET, UNPLUGGED_PAD)}};
+  const size_t held = EncodeDirectPacket(sent).size();
+  EXPECT_EQ(held, 12u + MAX_PADS_IN_PACKET + 2 * sizeof(Pad));
+  // One changing port doesn't force a resend of the other port.
+  for (size_t i = 0; i < sent.pads.size(); ++i)
+    sent.pads[i][0] = static_cast<u8>(i / 2);
+  const std::string wire = EncodeDirectPacket(sent);
+  EXPECT_EQ(wire.size(), held + (MAX_PADS_IN_PACKET / 2 - 1) * sizeof(Pad));
+  EXPECT_GT(EncodePacket(sent).size(), DirectLink::MAX_PAYLOAD);
+  EXPECT_LT(wire.size() * 5, EncodePacket(sent).size());
+  Packet got;
+  ASSERT_TRUE(DecodeDirectPacket(wire, 0, &got));
+  EXPECT_EQ(got.pads, sent.pads);
+  EXPECT_EQ(got.co, sent.co);
+}
+
+TEST(OrcaDirectLink, BinaryPacketFitsExactlyOneDatagram)
+{
+  // 14 bytes of metadata, 64 masks and 34 changes on each of four ports.
+  Packet sent;
+  for (int i = 0; i < MAX_PADS_IN_PACKET; ++i)
+    sent.pads.push_back(Pad{static_cast<u8>(std::min(i, 33))});
+  for (int seat = 1; seat < MAX_SEATS; ++seat)
+    sent.co.emplace_back(seat, sent.pads);
+  std::string wire = EncodeDirectPacket(sent);
+  ASSERT_EQ(wire.size(), DirectLink::MAX_PAYLOAD);
+  Packet got;
+  ASSERT_TRUE(DecodeDirectPacket(wire, 0, &got));
+  EXPECT_EQ(got.pads, sent.pads);
+  EXPECT_EQ(got.co, sent.co);
+
+  // A two-byte sequence would exceed the limit even though the entire body is valid.
+  wire.replace(5, 1, "\x80\x01");
+  EXPECT_FALSE(DecodeDirectPacket(wire, 0, &got));
+  sent.sequence = 128;
+  const std::string trimmed = EncodeDirectPacket(sent);
+  ASSERT_EQ(trimmed.size(), DirectLink::MAX_PAYLOAD);
+  ASSERT_TRUE(DecodeDirectPacket(trimmed, 0, &got));
+  EXPECT_EQ(got.sequence, sent.sequence);
+  EXPECT_EQ(got.pads.size(), MAX_PADS_IN_PACKET - 1);
+  for (const auto& [seat, pads] : got.co)
+    EXPECT_EQ(pads, got.pads);
+}
+
+TEST(OrcaDirectLink, BinaryPacketRejectsInvalidMetadataAndPadMasks)
+{
+  Packet sent;
+  sent.pads = {Pad{}, Pad{}};
+  sent.co = {{2, sent.pads}};
+  const std::string wire = EncodeDirectPacket(sent);
+  ASSERT_EQ(wire.size(), 30u);
+  Packet got;
+  got.sequence = 42;
+  const auto reject = [&](const std::string& bad) {
+    EXPECT_FALSE(DecodeDirectPacket(bad, 0, &got));
+    EXPECT_EQ(got.sequence, 42);
+  };
+  const auto corrupt = [&](size_t at, u8 value) {
+    std::string bad = wire;
+    bad[at] = static_cast<char>(value);
+    reject(bad);
+  };
+  corrupt(0, 2);     // Unknown version.
+  corrupt(3, 0x80);  // Reserved flag.
+  corrupt(4, MAX_SEATS);
+  corrupt(8, 255);  // Live count.
+  corrupt(9, 255);  // Co-seat count.
+  corrupt(10, 0);   // Duplicate lead.
+  corrupt(10, MAX_SEATS);
+  corrupt(11, 255);  // Departed count.
+  corrupt(12, 2);    // First frame repeats a missing pad.
+  corrupt(29, 4);    // Missing stream.
+  reject(wire + "x");
+  reject(wire.substr(0, 5) + std::string(5, '\xff') + wire.substr(6));
+  reject(wire.substr(0, 5) + std::string("\x80\0", 2) + wire.substr(6));
+  reject(wire + std::string(DirectLink::MAX_PAYLOAD + 1 - wire.size(), '\0'));
+  sent.co[0].second.clear();
+  EXPECT_TRUE(EncodeDirectPacket(sent).empty());
+
+  Packet request;
+  request.departed[3] = {2, 4, 3, {Pad{}}};
+  std::string stay = EncodeDirectPacket(request);
+  ASSERT_EQ(stay.size(), 25u);
+  stay[15] = 2;  // Two frames run past the end of the stay.
+  reject(stay);
+  stay[15] = static_cast<char>(255);
+  reject(stay);
 }
 
 // Two Orcas link over this machine: the lower id offers, the link comes up on host candidates,
@@ -359,11 +498,18 @@ TEST(OrcaDirectLink, TwoOrcasLinkAndRebuild)
   ASSERT_FALSE(mesh.Signals().empty());
   EXPECT_EQ(mesh.Signals().front().at("k").get<std::string>(), "dl");
 
-  mesh.At(0).link->Send("from a");
+  Packet sent;
+  sent.pads = {Pad{0, 255, 128, 127, 0, 1, 2, 3}, Pad{}, Pad{}};
+  const std::string inputs = EncodeDirectPacket(sent);
+  mesh.At(0).link->Send(inputs);
   mesh.At(1).link->Send("from b");
   ASSERT_TRUE(mesh.WaitFor([&] {
-    return Count(mesh.At(1).received, "from a") == 1 && Count(mesh.At(0).received, "from b") == 1;
+    return Count(mesh.At(1).received, inputs) == 1 && Count(mesh.At(0).received, "from b") == 1;
   }));
+  const auto& received = mesh.At(1).received.front();
+  Packet got;
+  ASSERT_TRUE(DecodeDirectPacket(received.payload, received.slot, &got));
+  EXPECT_EQ(got.pads, sent.pads);
   EXPECT_EQ(mesh.At(1).received.front().from, mesh.At(0).id);
   EXPECT_EQ(mesh.At(1).received.front().slot, 0);
   EXPECT_EQ(mesh.At(0).received.front().slot, 1);

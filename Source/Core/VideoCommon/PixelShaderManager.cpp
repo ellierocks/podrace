@@ -7,6 +7,7 @@
 
 #include "Common/ChunkFile.h"
 #include "Common/CommonTypes.h"
+#include "VideoCommon/BPStructs.h"
 #include "VideoCommon/FramebufferManager.h"
 #include "VideoCommon/VideoCommon.h"
 #include "VideoCommon/VideoConfig.h"
@@ -526,6 +527,42 @@ void PixelShaderManager::SetBoundingBoxActive(bool active)
   dirty = true;
 }
 
+void PixelShaderManager::ResyncFromState()
+{
+  SetGenModeChanged();  // the indirect stages too
+  for (int i = 0; i < 3; ++i)
+    SetIndMatrixChanged(i);
+  SetIndTexScaleChanged(false);
+  SetIndTexScaleChanged(true);
+  for (u8 i = 0; i < 8; ++i)
+  {
+    SetTevOrder(i, bpmem.tevorders[i].hex);
+    SetTevKSel(i, bpmem.tevksel.ksel[i].hex);
+    SetTexCoordChanged(i);
+  }
+  for (int i = 0; i < 16; ++i)
+  {
+    SetTevCombiner(i, 0, bpmem.combiners[i].colorC.hex);
+    SetTevCombiner(i, 1, bpmem.combiners[i].alphaC.hex);
+  }
+
+  SetAlpha();
+  SetAlphaTestChanged();
+  SetZModeControl();  // before the blend mode, which reads rgba6_format
+  SetBlendModeChanged();
+  SetDestAlphaChanged();
+
+  SetZTextureBias();
+  SetZTextureOpChanged();
+  if (bpmem.ztex2.type <= ZTexFormat::U24)  // an invalid type raises an alert
+    SetZTextureTypeChanged();
+
+  SetFogColorChanged();
+  SetFogParamChanged();
+  SetFogRangeAdjustChanged();
+  SetViewportChanged();
+}
+
 void PixelShaderManager::DoState(PointerWrap& p)
 {
   p.Do(m_fog_range_adjusted_changed);
@@ -540,5 +577,6 @@ void PixelShaderManager::DoState(PointerWrap& p)
     // Fixup the current state from global GPU state
     // NOTE: This requires that all GPU memory has been loaded already.
     Dirty();
+    VideoCommon_MarkHostStateStale();
   }
 }

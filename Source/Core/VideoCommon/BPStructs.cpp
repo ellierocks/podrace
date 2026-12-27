@@ -20,6 +20,7 @@
 #include "Core/HW/VideoInterface.h"
 #include "Core/System.h"
 
+#include "VideoCommon/AbstractGfx.h"
 #include "VideoCommon/BPFunctions.h"
 #include "VideoCommon/BPMemory.h"
 #include "VideoCommon/BoundingBox.h"
@@ -35,6 +36,7 @@
 #include "VideoCommon/TMEM.h"
 #include "VideoCommon/TextureCacheBase.h"
 #include "VideoCommon/TextureDecoder.h"
+#include "VideoCommon/VertexLoaderManager.h"
 #include "VideoCommon/VertexManagerBase.h"
 #include "VideoCommon/VideoBackendBase.h"
 #include "VideoCommon/VideoCommon.h"
@@ -48,15 +50,65 @@ using namespace BPFunctions;
 static constexpr Common::EnumMap<float, GammaCorrection::Invalid2_2> s_gammaLUT = {1.0f, 1.7f, 2.2f,
                                                                                    2.2f};
 
+// Orca: the host state doesn't match the registers (BPStructs.h).
+static bool s_host_state_stale = false;
+
 void BPInit()
 {
   memset(reinterpret_cast<u8*>(&bpmem), 0, sizeof(bpmem));
   bpmem.bpMask = 0xFFFFFF;
+  s_host_state_stale = false;
+}
+
+// Whether a write to this register does more than update bpmem and the host state that
+// VideoCommon_ResyncAfterSkipRender works out from it.
+static bool IsNeededOnSkippedFrame(u8 address)
+{
+  switch (address)
+  {
+  case BPMEM_SETDRAWDONE:  // PE interrupts and tokens
+  case BPMEM_PE_TOKEN_ID:
+  case BPMEM_PE_TOKEN_INT_ID:
+  case BPMEM_TRIGGER_EFB_COPY:  // guest RAM's placeholder, the copy textures, end-of-frame events
+  case BPMEM_CLEARBBOX1:        // read back by the guest through the pixel engine
+  case BPMEM_CLEARBBOX2:
+  case BPMEM_CLEAR_PIXEL_PERF:  // read back by the guest
+  case BPMEM_LOADTLUT1:         // TMEM
+  case BPMEM_PRELOAD_MODE:
+  case BPMEM_TEXINVALIDATE:
+  // Each of these holds either a TEV color or a konst color, whichever was written last, so bpmem
+  // can't give back the other one: PixelShaderManager's constants are its only copy.
+  case BPMEM_TEV_COLOR_RA:
+  case BPMEM_TEV_COLOR_RA + 2:
+  case BPMEM_TEV_COLOR_RA + 4:
+  case BPMEM_TEV_COLOR_RA + 6:
+  case BPMEM_TEV_COLOR_BG:
+  case BPMEM_TEV_COLOR_BG + 2:
+  case BPMEM_TEV_COLOR_BG + 4:
+  case BPMEM_TEV_COLOR_BG + 6:
+    return true;
+  default:
+    // The texture units' registers: TMEM tracks them (TMEM::ConfigurationChanged).
+    return (address & 0xc0) == 0x80;
+  }
+}
+
+// What a draw done or a token flushes.
+static void FlushAtSyncPoint(bool skipping)
+{
+  // Also on a skipped frame: pending copies go to guest RAM, and a texture the game overwrites
+  // after this must not stay bound. Each is a few checks when there is nothing to do.
+  g_texture_cache->FlushEFBCopies();
+  g_texture_cache->FlushStaleBinds();
+  g_framebuffer_manager->InvalidatePeekCache(false);
+  // Only reads EFB tiles back early; a peek reads any that are missing.
+  if (!skipping)
+    g_framebuffer_manager->RefreshPeekCache();
 }
 
 static void BPWritten(PixelShaderManager& pixel_shader_manager, XFStateManager& xf_state_manager,
                       GeometryShaderManager& geometry_shader_manager, const BPCmd& bp,
-                      int cycles_into_future)
+                      int cycles_into_future, bool skipping)
 {
   /*
   ----------------------------------------------------------------------------------------------------------------
@@ -92,9 +144,15 @@ static void BPWritten(PixelShaderManager& pixel_shader_manager, XFStateManager& 
     }
   }
 
-  FlushPipeline();
+  if (skipping)
+    VideoCommon_BeginSkippedWrite();
+  else
+    FlushPipeline();
 
   ((u32*)&bpmem)[bp.address] = bp.newvalue;
+
+  if (skipping && !IsNeededOnSkippedFrame(bp.address))
+    return;
 
   switch (bp.address)
   {
@@ -194,10 +252,7 @@ static void BPWritten(PixelShaderManager& pixel_shader_manager, XFStateManager& 
     case 0x02:
     {
       INCSTAT(g_stats.this_frame.num_draw_done);
-      g_texture_cache->FlushEFBCopies();
-      g_texture_cache->FlushStaleBinds();
-      g_framebuffer_manager->InvalidatePeekCache(false);
-      g_framebuffer_manager->RefreshPeekCache();
+      FlushAtSyncPoint(skipping);
       auto& system = Core::System::GetInstance();
       if (!system.GetFifo().UseDeterministicGPUThread())
         system.GetPixelEngine().SetFinish(cycles_into_future);  // may generate interrupt
@@ -213,10 +268,7 @@ static void BPWritten(PixelShaderManager& pixel_shader_manager, XFStateManager& 
   case BPMEM_PE_TOKEN_ID:  // Pixel Engine Token ID
   {
     INCSTAT(g_stats.this_frame.num_token);
-    g_texture_cache->FlushEFBCopies();
-    g_texture_cache->FlushStaleBinds();
-    g_framebuffer_manager->InvalidatePeekCache(false);
-    g_framebuffer_manager->RefreshPeekCache();
+    FlushAtSyncPoint(skipping);
     auto& system = Core::System::GetInstance();
     if (!system.GetFifo().UseDeterministicGPUThread())
     {
@@ -229,10 +281,7 @@ static void BPWritten(PixelShaderManager& pixel_shader_manager, XFStateManager& 
   case BPMEM_PE_TOKEN_INT_ID:  // Pixel Engine Interrupt Token ID
   {
     INCSTAT(g_stats.this_frame.num_token_int);
-    g_texture_cache->FlushEFBCopies();
-    g_texture_cache->FlushStaleBinds();
-    g_framebuffer_manager->InvalidatePeekCache(false);
-    g_framebuffer_manager->RefreshPeekCache();
+    FlushAtSyncPoint(skipping);
     auto& system = Core::System::GetInstance();
     if (!system.GetFifo().UseDeterministicGPUThread())
     {
@@ -848,6 +897,11 @@ void LoadBPReg(u8 reg, u32 value, int cycles_into_future)
 {
   auto& system = Core::System::GetInstance();
 
+  // Read once: next-gen dual core's CPU thread can start a skip at any time.
+  const bool skipping = VideoCommon_IsSkippingRender();
+  if (!skipping)
+    VideoCommon_ResyncAfterSkipRender();
+
   int oldval = ((u32*)&bpmem)[reg];
   int newval = (oldval & ~bpmem.bpMask) | (value & bpmem.bpMask);
   if (reg == BPMEM_GENMODE)
@@ -861,7 +915,7 @@ void LoadBPReg(u8 reg, u32 value, int cycles_into_future)
     bpmem.bpMask = 0xFFFFFF;
 
   BPWritten(system.GetPixelShaderManager(), system.GetXFStateManager(),
-            system.GetGeometryShaderManager(), bp, cycles_into_future);
+            system.GetGeometryShaderManager(), bp, cycles_into_future, skipping);
 }
 
 void LoadBPRegPreprocess(u8 reg, u32 value, int cycles_into_future)
@@ -1427,4 +1481,38 @@ void BPReload()
                       bpmem.zcontrol.zformat);
   if (g_vertex_manager)
     g_vertex_manager->SetAllShaderUidsChanged();
+}
+
+void VideoCommon_BeginSkippedWrite()
+{
+  // Stale state means nothing is buffered: skipped primitives aren't loaded, others resync first,
+  // and a load flushes.
+  if (s_host_state_stale)
+    return;
+  FlushPipeline();
+  s_host_state_stale = true;
+}
+
+void VideoCommon_MarkHostStateStale()
+{
+  s_host_state_stale = true;
+}
+
+void VideoCommon_ResyncAfterSkipRender()
+{
+  if (!s_host_state_stale) [[likely]]
+    return;
+  if (!g_gfx || !g_vertex_manager || !g_framebuffer_manager || !g_gfx->GetCurrentFramebuffer())
+    return;
+  s_host_state_stale = false;
+
+  auto& system = Core::System::GetInstance();
+  system.GetPixelShaderManager().ResyncFromState();
+  system.GetGeometryShaderManager().ResyncFromState();
+  // VertexShaderManager works its constants out from these flags at the next draw. It takes the
+  // vertex format from the next primitive, which must not count as unchanged after a load.
+  system.GetXFStateManager().ResyncFromState();
+  VertexLoaderManager::ForgetCurrentVertexFormat();
+  // Every shader UID, the rasterization, depth and blend state, the viewport and the EFB's format.
+  BPReload();
 }

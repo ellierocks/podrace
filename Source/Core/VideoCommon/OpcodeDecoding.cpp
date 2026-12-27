@@ -20,6 +20,7 @@
 #include "Core/HW/Memmap.h"
 #include "Core/System.h"
 #include "VideoCommon/BPMemory.h"
+#include "VideoCommon/BPStructs.h"
 #include "VideoCommon/CPMemory.h"
 #include "VideoCommon/CommandProcessor.h"
 #include "VideoCommon/DataReader.h"
@@ -71,6 +72,7 @@ public:
       else if (sub_command == VCD_LO || sub_command == VCD_HI)
       {
         VertexLoaderManager::g_main_vat_dirty = BitSet8::AllTrue(CP_NUM_VAT_REG);
+        VertexLoaderManager::g_main_vat_size_known = BitSet8(0);
         VertexLoaderManager::g_vat_indexed_reads_fit = BitSet8(0);
         VertexLoaderManager::g_bases_dirty = true;
         VertexLoaderManager::g_needs_cp_xf_consistency_check = true;
@@ -79,6 +81,7 @@ public:
                sub_command == CP_VAT_REG_C)
       {
         VertexLoaderManager::g_main_vat_dirty[command & CP_VAT_MASK] = true;
+        VertexLoaderManager::g_main_vat_size_known[command & CP_VAT_MASK] = false;
         VertexLoaderManager::g_vat_indexed_reads_fit[command & CP_VAT_MASK] = false;
         VertexLoaderManager::g_needs_cp_xf_consistency_check = true;
       }
@@ -137,11 +140,14 @@ public:
     const u32 size = vertex_size * num_vertices;
 
     // Orca: on a skipped frame, load nothing; the size is already known.
-    const u32 bytes =
-        (!is_preprocess && VideoCommon_IsSkippingRender()) ?
-            size :
-            VertexLoaderManager::RunVertices<is_preprocess>(vat, primitive, num_vertices,
-                                                            vertex_data);
+    u32 bytes = size;
+    if (is_preprocess || !VideoCommon_IsSkippingRender())
+    {
+      if constexpr (!is_preprocess)
+        VideoCommon_ResyncAfterSkipRender();
+      bytes = VertexLoaderManager::RunVertices<is_preprocess>(vat, primitive, num_vertices,
+                                                              vertex_data);
+    }
 
     ASSERT(bytes == size);
 
@@ -259,6 +265,11 @@ public:
 
   OPCODE_CALLBACK(u32 GetVertexSize(u8 vat))
   {
+    if constexpr (!is_preprocess)
+    {
+      if (VideoCommon_IsSkippingRender())
+        return VertexLoaderManager::GetMainVertexSize(vat);
+    }
     VertexLoaderBase* loader = VertexLoaderManager::RefreshLoader<is_preprocess>(vat);
     return loader->m_vertex_size;
   }

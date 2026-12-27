@@ -55,18 +55,28 @@ int EnvHeat(const char* name, int fallback)
   const char* value = std::getenv(name);
   return value && *value ? std::clamp(std::atoi(value), 0, 255) : fallback;
 }
-// On 4 KB x86 pages, decay transient pages faster so post-load copy spikes cool down quickly;
-// keep 16 KB Apple Silicon defaults where faults are relatively more expensive.
+// On 4 KB x86 pages, a VEH/signal fault plus VirtualProtect/mprotect TLB shootdown costs far more
+// than comparing 4 KB in OpenReusing, so keep warm pages writable longer to avoid 1-2 Hz fault
+// thrashing on timers, AI, camera and HUD state while still cooling well within 256 snapshots.
+// Keep 16 KB Apple Silicon defaults.
 const u8 HEAT_AFTER_FAULT = static_cast<u8>(
-    EnvHeat("YG_COW_FAULT_HEAT", PageSize() <= 4096 ? 16 : 64));
+    EnvHeat("YG_COW_FAULT_HEAT", PageSize() <= 4096 ? 48 : 64));
 const u8 HEAT_WHILE_CHANGING = static_cast<u8>(
-    EnvHeat("YG_COW_HEAT", PageSize() <= 4096 ? 64 : 255));
+    EnvHeat("YG_COW_HEAT", PageSize() <= 4096 ? 192 : 255));
+// Batch cold-page write-protection sweeps to amortize cross-core TLB shootdowns. Flush once at
+// least REPROTECT_BATCH_PAGES have cooled, or after REPROTECT_MAX_INTERVAL snapshots with pending
+// cold pages (bounded so cold pages always re-protect well before 260 empty snapshots, and
+// preserving immediate re-protection when YG_COW_FAULT_HEAT=0).
+constexpr std::size_t REPROTECT_BATCH_PAGES = 32;
+const u32 REPROTECT_MAX_INTERVAL =
+    HEAT_AFTER_FAULT == 0 ? 1 : (PageSize() <= 4096 && HEAT_WHILE_CHANGING <= 240 ? 16 : 4);
 
 struct ViewInfo
 {
   u8* base;
   u8* end;
   std::size_t first_page;
+  std::size_t page_count;
 };
 
 // LockBehindOthers yields to callers waiting on lock() so faults, snapshots and restores on the
@@ -114,6 +124,8 @@ struct Tracker
   std::vector<u32> cold_pages;  // scratch for batched write protection
   std::vector<u8*> aliases;
   u32 cooling_phase = 0;
+  std::size_t pending_cold_count = 0;
+  u32 cold_wait_snapshots = 0;
   bool paused = false;
   bool just_resumed = false;
   // Per page: remaining heat, and whether a fault (not a snapshot copy) saved it since the newest
@@ -204,8 +216,10 @@ bool BuildViews(const Tracker& t, const std::vector<View>& views, std::vector<Vi
                       end);
         return false;
       }
+      const std::size_t page_count = static_cast<std::size_t>(end - start) / t.page_size;
       out->push_back(ViewInfo{base, base + (end - start),
-                              t.area_first_page[a] + (start - area.physical_address) / t.page_size});
+                              t.area_first_page[a] + (start - area.physical_address) / t.page_size,
+                              page_count});
     }
   }
   if (out->size() > MAX_VIEWS)
@@ -225,13 +239,18 @@ bool ProtectAll(Tracker& t)
     ok &= Protect(view.base, static_cast<std::size_t>(view.end - view.base), false);
   std::fill(t.open_in.begin(), t.open_in.end(), 0);
   t.open_pages.clear();
+  t.pending_cold_count = 0;
+  t.cold_wait_snapshots = 0;
   return ok;
 }
 
 // Re-protects `pages` (open, sorted) in each view where they are writable, one call per run of
-// adjacent pages.
+// adjacent pages. Any page whose protection failed stays in `t.open_in` and `t.open_pages` so it
+// remains tracked by the snapshot log.
 void Reprotect(Tracker& t, const std::vector<u32>& pages)
 {
+  if (pages.empty())
+    return;
   for (std::size_t v = 0; v < t.views.size(); ++v)
   {
     const u64 bit = u64{1} << v;
@@ -244,6 +263,7 @@ void Reprotect(Tracker& t, const std::vector<u32>& pages)
         ++i;
         continue;
       }
+      const std::size_t start_idx = i;
       const std::size_t first = pages[i];
       std::size_t last = first;
       ++i;
@@ -252,18 +272,47 @@ void Reprotect(Tracker& t, const std::vector<u32>& pages)
         last = pages[i];
         ++i;
       }
-      Protect(view.base + (first - view.first_page) * t.page_size,
-              (last - first + 1) * t.page_size, false);
+      if (Protect(view.base + (first - view.first_page) * t.page_size,
+                  (last - first + 1) * t.page_size, false))
+      {
+        for (std::size_t k = start_idx; k < i; ++k)
+          t.open_in[pages[k]] &= ~bit;
+      }
     }
   }
+  std::size_t reprotected = 0;
   for (const u32 page : pages)
-    t.open_in[page] = 0;
-  t.counters.pages_reprotected += pages.size();
+  {
+    if (t.open_in[page] == 0)
+      ++reprotected;
+    else
+      t.open_pages.push_back(page);
+  }
+  t.counters.pages_reprotected += reprotected;
+  ++t.counters.reprotect_sweeps;
 }
 
-// At a snapshot or restore, re-protect pages that have cooled down.
-void SettleOpenPages(Tracker& t)
+// At a snapshot or restore, either batch-reprotect pages that have cooled down or track how many
+// are waiting for the next sweep.
+void SettleOpenPages(Tracker& t, bool sweep_cold)
 {
+  if (!sweep_cold)
+  {
+    std::size_t cold_count = 0;
+    for (const u32 page : t.open_pages)
+    {
+      t.fault_recorded[page] = 0;
+      if (t.heat[page] == 0)
+        ++cold_count;
+    }
+    t.pending_cold_count = cold_count;
+    if (cold_count > 0)
+      ++t.cold_wait_snapshots;
+    else
+      t.cold_wait_snapshots = 0;
+    return;
+  }
+
   t.cold_pages.clear();
   std::size_t hot_count = 0;
   for (const u32 page : t.open_pages)
@@ -275,8 +324,13 @@ void SettleOpenPages(Tracker& t)
       t.cold_pages.push_back(page);
   }
   t.open_pages.resize(hot_count);
-  std::sort(t.cold_pages.begin(), t.cold_pages.end());
-  Reprotect(t, t.cold_pages);
+  t.pending_cold_count = 0;
+  t.cold_wait_snapshots = 0;
+  if (!t.cold_pages.empty())
+  {
+    std::sort(t.cold_pages.begin(), t.cold_pages.end());
+    Reprotect(t, t.cold_pages);
+  }
 }
 
 // Saves the hot pages into the newest log now, since they stay writable and will not fault.
@@ -289,8 +343,9 @@ void CopyHotPages(Tracker& t)
   }
 }
 
-// Saves `page` into the newest log (if not saved yet) and makes it writable in view `v`. False if
-// it was already writable there, meaning the fault was not caused by our protection.
+// Saves `page` into the newest log (if not saved yet) and makes it writable in view `v` and any
+// sibling views covering the same guest page. False if it was already writable in `v`, meaning the
+// fault was not caused by our protection.
 bool OpenPage(Tracker& t, std::size_t v, std::size_t page)
 {
   const u64 bit = u64{1} << v;
@@ -308,6 +363,22 @@ bool OpenPage(Tracker& t, std::size_t v, std::size_t page)
   if (t.open_in[page] == 0)
     t.open_pages.push_back(static_cast<u32>(page));
   t.open_in[page] |= bit;
+
+  // Now that the pre-image is recorded, open sibling views covering the same page (e.g. m_ram and
+  // DBAT fastmem mappings) so CPU and host/DMA writes don't each trigger separate VEH faults.
+  for (std::size_t other = 0; other < t.views.size(); ++other)
+  {
+    if (other == v)
+      continue;
+    const u64 other_bit = u64{1} << other;
+    if (t.open_in[page] & other_bit)
+      continue;
+    const ViewInfo& sibling = t.views[other];
+    if (page < sibling.first_page || page >= sibling.first_page + sibling.page_count)
+      continue;
+    if (Protect(sibling.base + (page - sibling.first_page) * t.page_size, t.page_size, true))
+      t.open_in[page] |= other_bit;
+  }
   return true;
 }
 
@@ -331,6 +402,8 @@ void ResetLocked(Tracker& t)
   t.cold_pages.clear();
   t.aliases.clear();
   t.cooling_phase = 0;
+  t.pending_cold_count = 0;
+  t.cold_wait_snapshots = 0;
   t.paused = false;
   t.just_resumed = false;
   t.heat.clear();
@@ -343,6 +416,8 @@ bool ProtectColdPagesLocked(Tracker& t)
   std::fill(t.open_in.begin(), t.open_in.end(), 0);
   std::fill(t.fault_recorded.begin(), t.fault_recorded.end(), 0);
   t.open_pages.clear();
+  t.pending_cold_count = 0;
+  t.cold_wait_snapshots = 0;
   bool ok = true;
   for (std::size_t v = 0; v < t.views.size(); ++v)
   {
@@ -503,6 +578,8 @@ void Pause(const void* owner)
   std::fill(t.open_in.begin(), t.open_in.end(), 0);
   std::fill(t.fault_recorded.begin(), t.fault_recorded.end(), 0);
   t.open_pages.clear();
+  t.pending_cold_count = 0;
+  t.cold_wait_snapshots = 0;
 }
 
 bool Resume(const void* owner)
@@ -578,24 +655,42 @@ u64 Snapshot()
   constexpr u32 COOLING_INTERVAL = 4;
   if (!t.just_resumed)
     t.cooling_phase = (t.cooling_phase + 1) % COOLING_INTERVAL;
+  const bool sweep_cold =
+      !t.just_resumed &&
+      (HEAT_AFTER_FAULT == 0 || t.pending_cold_count >= REPROTECT_BATCH_PAGES ||
+       (t.pending_cold_count > 0 && t.cold_wait_snapshots + 1 >= REPROTECT_MAX_INTERVAL));
   // Compare once for both heat and reuse. Keep the same staggered cooling schedule so
   // infrequently written pages pay the same fault cost as before.
   const u64 id = t.log->OpenReusing([&](u32 page, const u8* pre_image) {
     if (!t.open_in[page])
       return false;
     const bool changed = std::memcmp(pre_image, t.aliases[page], t.page_size) != 0;
-    if (!t.fault_recorded[page] && page % COOLING_INTERVAL == t.cooling_phase)
+    if (!t.fault_recorded[page])
     {
-      t.heat[page] =
-          changed ? HEAT_WHILE_CHANGING :
-                    static_cast<u8>(std::max(0, t.heat[page] - static_cast<int>(COOLING_INTERVAL)));
+      if (changed && t.heat[page] == 0)
+      {
+        t.heat[page] = HEAT_WHILE_CHANGING;
+      }
+      else if (page % COOLING_INTERVAL == t.cooling_phase)
+      {
+        t.heat[page] =
+            changed ?
+                HEAT_WHILE_CHANGING :
+                static_cast<u8>(std::max(0, t.heat[page] - static_cast<int>(COOLING_INTERVAL)));
+      }
     }
-    return !changed && t.heat[page] > 0;
+    return !changed && (t.heat[page] > 0 || !sweep_cold);
   });
   if (t.just_resumed)
+  {
     t.just_resumed = false;
+    t.pending_cold_count = 0;
+    t.cold_wait_snapshots = 0;
+  }
   else
-    SettleOpenPages(t);
+  {
+    SettleOpenPages(t, sweep_cold);
+  }
   CopyHotPages(t);
   return id;
 }
@@ -632,7 +727,7 @@ bool RestoreWithDiff(
       std::memcpy(live + offset, pre_image + offset, RESTORE_BLOCK);
     }
   });
-  SettleOpenPages(t);
+  SettleOpenPages(t, t.pending_cold_count >= REPROTECT_BATCH_PAGES);
   // Keep the oldest pre-image per writable page and fill any gaps from restored RAM.
   t.log->RewindTo(id, t.open_pages);
   CopyHotPages(t);
@@ -866,19 +961,37 @@ bool HandleFault(uintptr_t address)
     const std::size_t last = static_cast<std::size_t>(view.end - view.base) / t.page_size - 1;
     // A store straddling two pages may report an address in either one (arm64 allows that), so if
     // this page is already writable, try a protected neighbour within one access.
+    static thread_local uintptr_t last_boundary_retry = 0;
     if (OpenPage(t, v, view.first_page + index) ||
         (in_page >= t.page_size - MAX_ACCESS && index < last &&
          OpenPage(t, v, view.first_page + index + 1)) ||
         (in_page < MAX_ACCESS && index > 0 && OpenPage(t, v, view.first_page + index - 1)))
     {
+      last_boundary_retry = 0;
       ++t.counters.faults;
       return true;
     }
-    // Already writable with no protected neighbour: another thread opened it while we waited, so
-    // retry. Not near the view's ends, though, where the fault may be fastmem's.
-    return (t.open_in[view.first_page + index] & (u64{1} << v)) &&
-           offset >= MAX_ACCESS &&
-           offset + MAX_ACCESS <= static_cast<std::size_t>(view.end - view.base);
+    // Already writable with no protected neighbour: another thread opened this view (or a sibling
+    // view) while we waited, so retry. Near the view's ends, where a straddling store may actually
+    // belong to fastmem's guard region, allow at most one retry per address before handing off.
+    if (!(t.open_in[view.first_page + index] & (u64{1} << v)))
+    {
+      last_boundary_retry = 0;
+      return false;
+    }
+    if (offset >= MAX_ACCESS &&
+        offset + MAX_ACCESS <= static_cast<std::size_t>(view.end - view.base))
+    {
+      last_boundary_retry = 0;
+      return true;
+    }
+    if (last_boundary_retry != address)
+    {
+      last_boundary_retry = address;
+      return true;
+    }
+    last_boundary_retry = 0;
+    return false;
   }
   return false;
 }

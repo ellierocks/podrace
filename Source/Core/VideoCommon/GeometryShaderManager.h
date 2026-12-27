@@ -16,6 +16,7 @@ public:
   void Init();
   void Dirty();
   void DoState(PointerWrap& p);
+  void ResyncFromState();  // Orca: every constant that BP and XF writes update
 
   void SetConstants(PrimitiveType prim);
   void SetViewportChanged();

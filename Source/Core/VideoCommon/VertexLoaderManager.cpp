@@ -65,6 +65,8 @@ static Common::EnumMap<u32, CPArray::TexCoord7> s_array_before;
 
 BitSet8 g_main_vat_dirty;
 BitSet8 g_vat_indexed_reads_fit;
+BitSet8 g_main_vat_size_known;
+static std::array<u32, CP_NUM_VAT_REG> s_main_vertex_sizes;
 BitSet8 g_preprocess_vat_dirty;
 bool g_bases_dirty;  // Main only
 std::array<VertexLoaderBase*, CP_NUM_VAT_REG> g_main_vertex_loaders;
@@ -313,6 +315,7 @@ void MarkMainDirty()
 {
   g_bases_dirty = true;
   g_main_vat_dirty = BitSet8::AllTrue(8);
+  g_main_vat_size_known = BitSet8(0);
   g_vat_indexed_reads_fit = BitSet8(0);
   g_needs_cp_xf_consistency_check = true;
 }
@@ -698,6 +701,33 @@ template int RunVertices<true>(int vtx_attr_group, OpcodeDecoder::Primitive prim
 NativeVertexFormat* GetCurrentVertexFormat()
 {
   return s_current_vtx_fmt;
+}
+
+void ForgetCurrentVertexFormat()
+{
+  s_current_vtx_fmt = nullptr;
+}
+
+u32 GetMainVertexSize(int vtx_attr_group)
+{
+  if (!g_main_vat_dirty[vtx_attr_group])
+    return g_main_vertex_loaders[vtx_attr_group]->m_vertex_size;
+
+  if (!g_main_vat_size_known[vtx_attr_group])
+  {
+    const VAT& vat = g_main_cp_state.vtx_attr[vtx_attr_group];
+    // Sizing an invalid color format raises an alert: use the loader, which is only built once.
+    if (vat.GetColorFormat(0) > ColorFormat::RGBA8888 ||
+        vat.GetColorFormat(1) > ColorFormat::RGBA8888) [[unlikely]]
+    {
+      return RefreshLoader<false>(vtx_attr_group)->m_vertex_size;
+    }
+    // What the loaders' own m_vertex_size is set from.
+    s_main_vertex_sizes[vtx_attr_group] =
+        VertexLoaderBase::GetVertexSize(g_main_cp_state.vtx_desc, vat);
+    g_main_vat_size_known[vtx_attr_group] = true;
+  }
+  return s_main_vertex_sizes[vtx_attr_group];
 }
 
 }  // namespace VertexLoaderManager

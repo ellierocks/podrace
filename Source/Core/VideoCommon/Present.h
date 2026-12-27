@@ -17,6 +17,7 @@
 
 #include <array>
 #include <atomic>
+#include <condition_variable>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -61,6 +62,10 @@ public:
   void ResetPresentPacing() { m_reset_present_pacing.store(true, std::memory_order_release); }
   // Shows the pending frame if its time has come, or at its time if `now`. Video thread.
   void PresentPending(bool now = false);
+  // Orca, next-gen dual core: while on, the video thread aborts/skips present-deadline sleeps
+  // (and defers starting a new PresentPending) so a rollback load's WaitForSwap/SyncGPU does
+  // not stall on frame-pacing timers. Callable from any thread.
+  void SetAbortPresentSleep(bool abort);
 
   void SetNextSwapEstimatedTime(u64 ticks, TimePoint host_time);
 
@@ -259,12 +264,16 @@ private:
   // Updates state for the SmoothEarlyPresentation setting if enabled.
   // Returns the desired presentation time regardless.
   TimePoint GetUpdatedPresentationTime(TimePoint intended_presentation_time);
+  void SleepUntilPresentTime(TimePoint present_time);
 
   // Used by the SmoothEarlyPresentation setting.
   DT m_presentation_time_offset{};
   // Orca: SmoothEarlyPresentation's rule for Immediate XFB frames.
   PresentPacer m_present_pacer;
   std::atomic<bool> m_reset_present_pacing{false};
+  std::mutex m_present_sleep_mutex;
+  std::condition_variable m_present_sleep_cv;
+  std::atomic<bool> m_abort_present_sleep{false};
 
   // Calculated from the previous swap time and current refresh rate.
   // Can be used for presentation of ImmediateXFB swaps which don't have timing information.
