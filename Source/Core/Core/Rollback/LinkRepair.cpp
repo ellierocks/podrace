@@ -7,7 +7,6 @@
 #include <cstring>
 #include <utility>
 
-#include <fmt/format.h>
 #include <xxh3.h>
 #include <zstd.h>
 
@@ -109,7 +108,9 @@ void LinkRepair::Receive(std::string_view packet)
     error = "The other game could not finish the repair";
     return;
   }
-  if (m_blocks.empty())
+  // The guest can send its fingerprints immediately after its offer. Keep them
+  // even if the host is still finishing a rollback to the agreed frame.
+  if (m_blocks.empty() && !(m_host && kind == 'D'))
     return;
   const int target = std::max(m_proposal, m_peer_proposal);
   if (kind == 'C' && m_host && index == u32(target) && !m_out.empty() && packet.size() == 8 &&
