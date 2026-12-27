@@ -41,6 +41,7 @@
 #include "Core/IOS/IOS.h"
 #include "Core/Movie.h"
 #include "Core/Orca/Profile.h"
+#include "Core/Rollback/ConsoleReplay.h"
 #include "Core/Rollback/Diag.h"
 #include "Core/System.h"
 
@@ -1536,8 +1537,11 @@ void DVDInterface::ScheduleReads(u64 offset, u32 length, const DiscIO::Partition
   dvd_offset = Common::AlignDown(dvd_offset, DVD_ECC_BLOCK_SIZE);
   const u64 first_block = dvd_offset;
 
-  const bool fast_disc = Config::Get(Config::MAIN_FAST_DISC_SPEED);
-  const bool lsw1_fast_loads = fast_disc && lsw1_wii_timing && Orca::QuickLoads();
+  // Playing back a console's run, loads are held to the console's own steps, so be ready early.
+  const bool console_replay = Rollback::ConsoleReplay::Playing();
+  const bool fast_disc = Config::Get(Config::MAIN_FAST_DISC_SPEED) || console_replay;
+  const bool lsw1_fast_loads =
+      fast_disc && lsw1_wii_timing && (Orca::QuickLoads() || console_replay);
   if (!fast_disc && lsw1_wii_timing && Orca::OldDiscTiming() == 0)
   {
     ScheduleLsw1Reads(offset, length, partition, output_address, reply_type);

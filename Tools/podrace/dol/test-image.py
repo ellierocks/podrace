@@ -1,0 +1,169 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""Serve a fresh private FAT32 image to the mailbox DOL in Linux Dolphin."""
+
+import os, subprocess, time, struct, argparse, binascii, zlib, tempfile
+from pathlib import Path
+
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument("iso", type=Path)
+parser.add_argument("dol", type=Path)
+args = parser.parse_args()
+iso = str(args.iso.resolve(strict=True))
+d = Path(tempfile.mkdtemp(prefix="podrace-image-"))
+print(d, flush=True)
+control = args.dol.name == "podrace-control.dol"
+if not control and args.dol.name != "podrace-test.dol":
+    parser.error("Use a mailbox build")
+with (d / "fat.img").open("xb") as fat:
+    fat.truncate(64 * 1024 * 1024)
+subprocess.run(["mkfs.fat", "-F32", d / "fat.img"], check=True)
+cmd = [
+    os.environ.get("EMU", "dolphin-emu-nogui"),
+    "-p",
+    "headless",
+    "-v",
+    "Null",
+    "-u",
+    str(d / "user"),
+    "-C",
+    "Dolphin.DSP.Backend=No Audio Output",
+    "-C",
+    "Dolphin.Core.DefaultISO=" + iso,
+    "-C",
+    "Dolphin.Core.EmulationSpeed=0.0",
+    "-C",
+    "GFX.Hardware.VSync=False",
+    "-C",
+    "Dolphin.Core.SyncOnSkipIdle=False",
+    "-C",
+    "Dolphin.Core.CPUThread=False",
+    "-C",
+    "Dolphin.Core.FallbackRegion=1",
+    "-C",
+    "Dolphin.Core.SIDevice0=6",
+    "-C",
+    "Dolphin.Core.MemoryCardSize=0",
+    "-C",
+    "Dolphin.Core.SlotA=1",
+    "-C",
+    "Dolphin.Core.SlotB=255",
+    "-e",
+    args.dol.resolve(strict=True),
+]
+p = subprocess.Popen(cmd, stdout=open(d / "boot.log", "w"), stderr=subprocess.STDOUT)
+start = time.time()
+try:
+    while time.time() - start < 6:
+        fd = next(
+            (
+                x
+                for x in Path(f"/proc/{p.pid}/fd").glob("*")
+                if "shm/dolphin" in str(x.resolve())
+            ),
+            None,
+        )
+        if fd:
+            break
+        time.sleep(0.02)
+    if not fd:
+        raise SystemExit("No fd")
+    f = open(fd, "r+b", buffering=0)
+
+    def read(addr, n=4):
+        return os.pread(f.fileno(), n, addr)
+
+    def write(addr, b):
+        os.pwrite(f.fileno(), b, addr)
+
+    def word(addr):
+        return int.from_bytes(read(addr), "big")
+
+    phase = 0
+    last = 0
+    disk = open(d / "fat.img", "r+b", buffering=0)
+    data = None
+    while time.time() - start < 130:
+        if control and word(0x27E0) == 4096 and word(0x2798) >= 3800:
+            print(
+                "control",
+                struct.unpack(
+                    ">" + str(word(0x2790)) + "I", read(0x2800, 4 * word(0x2790))
+                ),
+            )
+            break
+        now = time.time()
+        if now - last > 1:
+            print(
+                round(now - start, 1),
+                hex(word(0x25C0C)),
+                word(0x407D70),
+                hex(word(0x4093AC)),
+                struct.unpack(">16I", read(0x2780, 64)),
+                hex(word(0x27E0)),
+                flush=True,
+            )
+            last = now
+        op, a, n, r, v = struct.unpack(">5I", read(0x27E0, 20))
+        if op in (1, 2):
+            assert n and a + n <= 131072 and r + 512 * n <= 0x1800000
+            if op == 1:
+                write(r, os.pread(disk.fileno(), 512 * n, 512 * a))
+            else:
+                os.pwrite(disk.fileno(), read(r, 512 * n), 512 * a)
+            write(0x27E0, bytes(4))
+        elif op == 0x1000 and r & 1:
+            if r == 53:
+                sector = (v & 0xFFFFFF) << 8
+                phase = 1
+            elif r == 21:
+                if phase == 1:
+                    sector |= v >> 24
+                    phase = 2
+                elif phase == 3:
+                    assert v == 0xFFFE0000
+                    phase = 4
+                elif phase == 5:
+                    assert (v >> 16) == binascii.crc_hqx(data, 0)
+                    phase = 6
+                else:
+                    raise ValueError(phase)
+            elif r == 7:
+                assert phase == 4 and n == 512 and 0x2800 <= a < 0x3000
+                data = read(a, 512)
+                assert zlib.crc32(data[:508]) == int.from_bytes(data[508:], "big")
+                phase = 5
+            elif r == 1:
+                resp = 0
+                if phase == 2:
+                    phase = 3
+                elif phase == 6:
+                    assert os.pread(disk.fileno(), 4, 512 * sector) in (
+                        b"PAD0",
+                        b"PAD1",
+                    )
+                    os.pwrite(disk.fileno(), data, 512 * sector)
+                    phase = 7
+                    resp = 5
+                elif phase == 7:
+                    phase = 8
+                elif phase == 8:
+                    phase = 0
+                    resp = 255
+                else:
+                    raise ValueError(phase)
+                write(0x27F0, bytes((resp, 0, 0, 0)))
+            else:
+                raise ValueError(r)
+            write(0x27EC, bytes(4))
+        elif op == 4096 and word(0x27B0) == 1 and word(0x2790) == word(0x2794):
+            assert word(0x2798) == 11390 and word(0x279C) == 1
+            print("finished", word(0x2794), word(0x2798), word(0x279C))
+            break
+        else:
+            time.sleep(0.0002)
+    else:
+        raise TimeoutError("No completed recording")
+finally:
+    p.kill()
+    p.wait()

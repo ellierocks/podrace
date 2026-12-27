@@ -238,6 +238,8 @@ pub const FPS: u32 = 60;
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Meta {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub console: Option<crate::console_replays::Info>,
     pub version: String,
     /// `podrace_proto::LINK_COMPAT` when the run was recorded.
     pub link_compat: Option<u32>,
@@ -320,6 +322,9 @@ impl Replay {
 
     /// Why this recording won't play the way it was played, if it's from before the last change.
     pub fn warning(&self) -> Option<String> {
+        if self.meta.console.is_some() {
+            return Some("Unverified console inputs. Loads, saves or resets can put playback out of sync.".into());
+        }
         if self.meta.link_compat.is_some_and(|c| c >= FIRST_PLAYABLE_COMPAT) {
             return None;
         }
@@ -351,6 +356,13 @@ pub struct PlaybackFiles {
 
 impl PlaybackFiles {
     pub fn open(path: &Path) -> io::Result<Self> {
+        if crate::console_replays::journal(path) {
+            let run = crate::console_replays::read(path)?;
+            let temp = tempfile::tempdir()?;
+            let pads = temp.path().join("console.podrace");
+            crate::console_replays::convert(&run, &mut File::create(&pads)?)?;
+            return Ok(Self { pads, codes: None, _temp: Some(temp) });
+        }
         if is_pc_replay(path)? {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
@@ -436,7 +448,7 @@ fn is_v2(path: &Path) -> io::Result<bool> {
     }
 }
 
-fn write_chunk(file: &mut File, tag: u8, payload: &[u8]) -> io::Result<()> {
+pub(crate) fn write_chunk(file: &mut File, tag: u8, payload: &[u8]) -> io::Result<()> {
     let len = u32::try_from(payload.len())
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "replay chunk too large"))?;
     let mut header = [0u8; 5];
@@ -647,6 +659,9 @@ fn load_v2(path: &Path) -> Option<(Meta, u32, u64, Option<Progress>, Option<Stri
 pub fn load(path: &Path) -> Option<Replay> {
     if !path.is_file() || path.extension()?.to_str()? != EXTENSION {
         return None;
+    }
+    if crate::console_replays::journal(path) {
+        return crate::console_replays::read(path).ok().map(|run| run.replay());
     }
     let (meta, frames, size, progress, codes) = load_v2(path)?;
     let codes = crate::codes::parse(&codes.unwrap_or_default());

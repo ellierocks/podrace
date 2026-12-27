@@ -1589,6 +1589,19 @@ Loaded Load(const std::string& path)
       continue;
     }
 
+    if (tag == kTagConsole)
+    {
+      std::array<u8, 512> sector{};
+      if (len != sector.size() || !file.ReadBytes(sector.data(), len) ||
+          !loaded.console.Append(sector, loaded.frames.size()))
+      {
+        loaded.frames.clear();
+        loaded.error = "damaged console timing data";
+        return loaded;
+      }
+      pos += len;
+      continue;
+    }
     if (tag != kTagFrames)
     {
       pos += len;
@@ -1653,6 +1666,11 @@ Loaded Load(const std::string& path)
       if (offset < frame_count)
         loaded.frames[base + offset].checksum = checksum;
     }
+  }
+  if (!loaded.console.Empty() && loaded.console.Length() != loaded.frames.size())
+  {
+    loaded.frames.clear();
+    loaded.error = "missing console timing data";
   }
   return loaded;
 }

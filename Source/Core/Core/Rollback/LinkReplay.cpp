@@ -425,6 +425,7 @@ int FrameForTrackX(float x, const BarLayout& layout)
 
 struct Player
 {
+  ConsoleReplay console;
   std::vector<Loopback::RecordedFrame> recording;
   std::unique_ptr<RingPort> port;
   SnapshotRing ring{STEP_RING_SLOTS};
@@ -601,6 +602,8 @@ void Start(Core::System& system, Player& player)
   const Settings& s = *TheSettings();
   player.started = true;
   auto loaded = PodraceReplay::Load(s.path);
+  player.console = std::move(loaded.console);
+  ConsoleReplay::SetPlaying(!player.console.Empty());
   player.recording = std::move(loaded.frames);
   player.repaired = std::ranges::any_of(loaded.markers, [](const auto& marker) {
     return marker.kind == PodraceReplay::kMarkerDesync;
@@ -676,6 +679,7 @@ void Start(Core::System& system, Player& player)
 void End(Core::System& system, Player& player, const std::string& reason, bool error)
 {
   player.ended = true;
+  ConsoleReplay::SetPlaying(false);
   s_frame.store(-1, std::memory_order_relaxed);
   s_target.store(-1, std::memory_order_relaxed);
   s_mute_audio.store(false, std::memory_order_relaxed);
@@ -750,6 +754,10 @@ const char* Doubt(const Player& player)
     return "seeked";
   if (player.has_initial_state)
     return "starts from a saved state";
+  if (player.console.Differs())
+    return "differs from the console";
+  if (!player.console.Empty())
+    return "console samples only";
   if (player.checked == 0)
     return "nothing to check against";
   return nullptr;
@@ -763,6 +771,10 @@ const char* DoubtText(const Player& player)
     return "only a viewing without jumps checks the whole run";
   if (player.has_initial_state)
     return "this recording starts from a saved state";
+  if (player.console.Differs())
+    return "it differs from what the console recorded";
+  if (!player.console.Empty())
+    return "console samples matched, but they only cover part of the game state";
   return "this recording has nothing to check against";
 }
 
@@ -1029,6 +1041,30 @@ bool MatchesRun(Core::System& system, Player& player, int frame, std::string* wh
     player.unchecked_state.reset();
   }
   return true;
+}
+
+// A console's run has samples of the game instead of checksums. A difference is shown and marked, and
+// the rest can still be watched, but it is never verified after that.
+void ApplyConsole(Core::System& system, Player& player, int frame)
+{
+  if (player.console.Empty())
+    return;
+  std::string why;
+  switch (player.console.Check(system, static_cast<u32>(frame), &why))
+  {
+  case ConsoleReplay::Sampled::Match:
+    ++player.checked;
+    break;
+  case ConsoleReplay::Sampled::FirstDifference:
+    WARN_LOG_FMT(ROLLBACK, "Replay: {}", why);
+    AddMarkerSorted(
+        PodraceReplay::Marker{static_cast<u32>(frame), PodraceReplay::kMarkerDesync, 0, 0});
+    Core::DisplayMessage(why, 10000);
+    break;
+  case ConsoleReplay::Sampled::Nothing:
+    break;
+  }
+  player.console.Apply(system, static_cast<u32>(frame));
 }
 
 // Stores a state to seek to, where the replay has none nearby.
@@ -1923,7 +1959,11 @@ std::optional<int> OnBoundary(Core::System& system,
                                   "end of the replay" :
                                   "end of the clip";
       const char* const doubt = Doubt(player);
-      const std::string reason = doubt ? fmt::format("{} ({}, not verified)", end, doubt) : end;
+      const std::string reason =
+          player.console.Differs() ?
+              fmt::format("{} ({}, not verified)", end, player.console.Difference()) :
+          doubt ? fmt::format("{} ({}, not verified)", end, doubt) :
+                  end;
       if (s.prepare)
         player.cache.MarkComplete(player.last);
       if (!s.hold)
@@ -2033,6 +2073,7 @@ std::optional<int> OnBoundary(Core::System& system,
   UpdateSeek(player, frame, new_target);
   StoreState(system, player, frame, level_changed);
   StoreStep(system, player, frame);
+  ApplyConsole(system, player, frame);
   player.port->SetPads(frame, player.recording[frame].pads);
   player.boundary_ticks = system.GetCoreTiming().GetTicks();
   return moved ? std::optional<int>(frame) : std::nullopt;

@@ -1,0 +1,59 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+#pragma once
+
+#include <array>
+#include <span>
+#include <string>
+#include <vector>
+#include "Common/CommonTypes.h"
+
+namespace Core
+{
+class System;
+}
+namespace Rollback
+{
+// The .dol's big-endian PAD1 sectors survive conversion to PODR. Playback uses
+// timing inputs only. Never restore an observed RNG, level or player state.
+class ConsoleReplay
+{
+public:
+  bool Append(std::span<const u8> sector, size_t frames);
+  enum class Sampled
+  {
+    Nothing,
+    Match,
+    FirstDifference,
+  };
+  // Compares the game with the console's sample for this frame, if it has one.
+  Sampled Check(Core::System& system, u32 frame, std::string* why);
+  // Gives the game the console's timing for this frame.
+  void Apply(Core::System& system, u32 frame);
+  // Whether the running game plays a console's run back. Loads then come from an instant drive.
+  static bool Playing();
+  static void SetPlaying(bool playing);
+  bool Differs() const { return !m_difference.empty(); }
+  const std::string& Difference() const { return m_difference; }
+  bool Empty() const { return m_samples.empty(); }
+  u32 Length() const { return m_length; }
+
+private:
+  struct Event
+  {
+    u32 frame;
+    u8 load, timing;
+    u16 animations;
+    u8 card;
+    u64 pushes;
+  };
+  struct Sample
+  {
+    u32 frame;
+    std::array<u32, 8> values;
+  };
+  std::vector<Event> m_events;
+  std::vector<Sample> m_samples;
+  u32 m_run = 0, m_length = 0;
+  std::string m_difference;
+};
+}  // namespace Rollback
