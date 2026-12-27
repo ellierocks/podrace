@@ -105,59 +105,73 @@ time on with `YG_GUESTPROF` and `Tools/orca/guest-profile.py`.
 
 ### Loads against a real Wii
 
-Normal loads (Fast loads off) are close to a real Wii's but don't match it. Since `LINK_COMPAT` 117
-the loads into the 17 levels take 1.1 s longer over a run than on a typical Wii (3.3 s before), and
-none is faster than the fastest Wii. Measured on 2026-12-26 with `Tools/podrace/load-times.py`
-against 13 videos of full runs by six players.
+Normal loads (Fast loads off) use a drive measured on two real Wiis, since `LINK_COMPAT` 120. They
+aim at coolestto's Wii, the fastest one confirmed to play from disc, and no load is faster than the
+fastest time in its 8 filmed runs. Over the 17 levels Podrace takes 2592 frames, against 2536 to 2577
+in those runs (the medians add up to 2559.5). Measured on 2026-12-26 with
+`Tools/podrace/load-times.py`.
+
+**Music counts.** With the game's own Music option on, each crawl also reads its fanfare
+(`Titles.gcm`) from the disc, and the drive goes back and forth between it and the level. That costs a
+Wii about 10 s over the 17 loads. With it off (`lbl_803E02A1`) the crawl never starts the music. Of the
+filmed runs only an older one of Zulice's has it on: the fanfare plays 18 times in it, and no more
+than 4 times in the run checked from each other player, never at coolestto's crawls. So compare with
+the same setting. The table before `LINK_COMPAT` 120 compared
+Podrace with music on with Wiis with it off, and hid that Podrace with it off was about 5 s a run
+faster than coolestto.
 
 A load runs from the first frame of a level's crawl to the first frame Start can skip it, which is
-the frame "Please press START to begin" appears. The numbers are frames. Podrace's come from ten runs
-of the record route with each level change moved by 0 to 13 frames. "Typical" is the median, with each
-player counted once: the same load varies by about 7 frames between runs on one Wii, and by about 10
-between Wiis. A load passes if it is within 1 frame of the typical Wii and never faster than the
-fastest. Three players take Invasion of Naboo after Count Dooku, so it and Escape from Naboo load
-from elsewhere, and their times for those two are left out.
+the frame "Please press START to begin" appears. The numbers are frames. Podrace's come from runs of
+the record route with each level change moved by 0 to 14 frames (seven runs with music off, two with it
+on). "Before" is `LINK_COMPAT` 119 with music off.
 
-| Load | Wii | Wii typical | Podrace | Podrace typical | Difference before | Difference | Verdict |
-|---|---:|---:|---:|---:|---:|---:|---|
-| Negotiations | 157-169 | 161.25 | 162 | 162 | +7.75 | +0.75 | pass |
-| Invasion of Naboo | 160-181 | 171 | 164 | 164 | +12 | -7 | fail |
-| Battle over Coruscant | 57-64 | 61 | 64 | 64 | +10 | +3 | fail |
-| Chancellor in Peril | 224-244 | 238.5 | 231-232 | 231 | -1.5 | -7.5 | fail |
-| General Grievous | 87-98 | 94.5 | 103 | 103 | +13.5 | +8.5 | fail |
-| Defense of Kashyyyk | 98-109 | 105 | 110 | 110 | +14 | +5 | fail |
-| Ruin of the Jedi | 100-122 | 109 | 115-117 | 117 | +14 | +8 | fail |
-| Darth Vader | 91-107 | 102 | 109 | 109 | +10 | +7 | fail |
-| Discovery on Kamino | 145-156 | 153.5 | 154 | 154 | +12.5 | +0.5 | pass |
-| Droid Factory | 166-176 | 169 | 182 | 182 | +17 | +13 | fail |
-| Jedi Battle | 265-279 | 274 | 283-285 | 283 | +11 | +9 | fail |
-| Gunship Cavalry | 58-73 | 65 | 73 | 73 | +18 | +8 | fail |
-| Count Dooku | 166-182 | 174.5 | 178-179 | 178 | +11.5 | +3.5 | fail |
-| Escape from Naboo | 187-196 | 195 | 199 | 199 | +13 | +4 | fail |
-| Mos Espa Pod Race | 144-152 | 146 | 149 | 149 | +7 | +3 | fail |
-| Retake Theed Palace | 214-227 | 223.5 | 224 | 224 | +5.5 | +0.5 | pass |
-| Darth Maul | 172-184 | 173.75 | 182-185 | 182 | +20.25 | +8.25 | fail |
+| Load | coolestto | Median | Before | Podrace | Difference before | Difference | Podrace, music on | Zulice, music on |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Negotiations | 157-163 | 160.5 | 138 | 161 | -22.5 | +0.5 | 208 | 206 |
+| Invasion of Naboo | 160-174 | 166.5 | 140 | 169 | -26.5 | +2.5 | 217 | 214 |
+| Battle over Coruscant | 57-60 | 58 | 49 | 58 | -9 | +0 | 82 | 85 |
+| Chancellor in Peril | 224-234 | 231 | 202 | 226 | -29 | -5 | 283 | 283 |
+| General Grievous | 87-92 | 89 | 80 | 88 | -9 | -1 | 125 | 128 |
+| Defense of Kashyyyk | 99-105 | 102 | 87 | 102 | -15 | +0 | 139 | 143 |
+| Ruin of the Jedi | 100-113 | 106.5 | 94 | 109 | -12.5 | +2.5 | 146 | 150 |
+| Darth Vader | 91-98 | 93.5 | 85.5 | 93 | -8 | -0.5 | 130 | 129 |
+| Discovery on Kamino | 145-152 | 147.5 | 131 | 147-148 | -16.5 | -0.5 | 194 | 192 |
+| Droid Factory | 166-176 | 169 | 152 | 175 | -17 | +6 | 219 | 218 |
+| Jedi Battle | 265-276 | 271.5 | 249 | 275 | -22.5 | +3.5 | 330 | 338 |
+| Gunship Cavalry | 64-67 | 65 | 55 | 67 | -10 | +2 | 67 | 109 |
+| Count Dooku | 166-180 | 168.5 | 149 | 175 | -19.5 | +6.5 | 221 | 231 |
+| Escape from Naboo | 187-195 | 191.5 | 167 | 195 | -24.5 | +3.5 | 242 | 236 |
+| Mos Espa Pod Race | 144-150 | 146.5 | 125 | 149 | -21.5 | +2.5 | 192.5 | 187 |
+| Retake Theed Palace | 214-226 | 219.5 | 194 | 224 | -25.5 | +4.5 | 280 | 285 |
+| Darth Maul | 172-175 | 173.5 | 152 | 179 | -21.5 | +5.5 | 230 | 227 |
 
-A Wii number is good to 1 frame, or 2 where Start was pressed the moment it worked and the prompt
-never showed. The crawl moves 0.19 pixels a frame (at 360 lines) in both, so its position only
-confirms a time to 2 or 3 frames. Eight of the videos are by coolestto, who played from disc on a
-late black Wii that loads about 3 frames faster than the typical one. The other players' discs and
-consoles are taken from the leaderboard, whose rules ban USB loaders. The loads into the Diner and
-between areas inside a level have not been measured on a Wii.
+The average difference from coolestto's median went from 18.2 frames to 2.7. A video is good to 1
+frame, and the same load varies by about 7 frames between coolestto's own runs. Podrace's hardly vary,
+because its seeks always wait the average time for the disc to turn.
 
-**The drive.** Dolphin's drive reads ahead into a buffer and works out where the disc has turned to
-after every seek. With this game's 4 KB reads that made seeks too slow, and no setting of it came
-close to every load. `DVDInterface::ScheduleReads` now gives LSW1's normal loads four fixed costs,
-the same for every level: 700 us for a command, the disc's own read speed for each new 32 KB block,
-and 28 ms for a seek within 1 MiB or 37 ms for a longer one. The numbers were fitted to the table
-with a model that replays the game's reads, keeping every load slower than the fastest Wii, checked
-by leaving each load out in turn, then measured in the emulator. A long seek of 36 ms is closer
-overall but once loaded Negotiations a frame faster than any Wii.
+**The drive.** [Tools/podrace/disc-timer](Tools/podrace/disc-timer/README.md) timed the game's reads
+one by one on Ellie's and Zulice's Wiis. The two agree, and `DVDInterface::ScheduleLsw1Reads` is what
+they do, the same for every level:
 
-What is left differs by level in a way totals can't explain.
-[Tools/podrace/disc-timer](Tools/podrace/disc-timer/README.md) times the same reads one by one on a
-real Wii to show it. A replay from before 117 plays with
-`PODRACE_OLD_DISC_TIMING=1` (`Orca::OldDiscTiming`), and with it the load times it was recorded with.
+- A command takes 0.3 ms, plus 0.06 ms for each KB, plus 0.25 ms if it isn't on whole sectors.
+- The disc turns at a GameCube drive's speed (0.92 of Dolphin's figures for it), not a Wii disc's.
+- The drive keeps reading by itself, up to 16 blocks of 32 KB past the last one asked for, and keeps
+  the block before it. A read a little further on waits for the disc or seeks, whichever is sooner.
+- A seek takes 42 ms, and 5 ms more for each doubling of its distance beyond 4 MiB.
+
+Nothing in it was fitted to a level. With 41 ms seeks, which fit the two timed Wiis best, the model
+already gives coolestto's loads to within 3 frames on average, so that Wii's drive is no faster than
+theirs. The extra 1 ms keeps Chancellor in Peril from beating the fastest filmed time. The music on
+column follows from the same numbers.
+
+**Still off.** Droid Factory, Count Dooku and Darth Maul are 5 to 7 frames slow and Chancellor in
+Peril is 5 fast. Gunship Cavalry takes 67 frames with music on or off, where Zulice's took 109 with it
+on; why isn't known. The loads into the Diner and between areas inside a level have not been measured
+on a Wii. A disc timer file from coolestto's own Wii would be the way to refine the numbers.
+
+**Older replays** keep the load times they were recorded with (`Orca::OldDiscTiming`):
+`PODRACE_OLD_DISC_TIMING=1` is Dolphin's own drive, from before `LINK_COMPAT` 117, and `2` is the one
+117 to 119 had.
 
 The only movie player (`fn_8010CA18`, called from `main.s` and `levels.s`) is patched to return in
 every session (`GL5E4F.patches`), so no movie plays without boundaries.

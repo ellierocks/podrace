@@ -46,8 +46,8 @@ pub struct ReplayPlan {
     pub fast_loads: bool,
     /// Whether its Fast loads are the ones runs have now (replays::Meta::quick_loads).
     pub quick_loads: bool,
-    /// Whether its normal loads are the ones runs have now (replays::Meta::wii_loads).
-    pub wii_loads: bool,
+    /// The older normal loads it was recorded with, if not today's (replays::Meta::old_disc_timing).
+    pub old_disc_timing: Option<&'static str>,
     /// Whether the run was recorded with the names over the players.
     pub nametags: bool,
     /// The list of the mods it was recorded with (gc_mods.rs), if any were on.
@@ -448,8 +448,8 @@ impl Game {
                     let mode = if plan.quick_loads { "2" } else { "1" };
                     command.env("PODRACE_FAST_LOADS", mode);
                 }
-                if !plan.wii_loads {
-                    command.env("PODRACE_OLD_DISC_TIMING", "1");
+                if let Some(timing) = plan.old_disc_timing {
+                    command.env("PODRACE_OLD_DISC_TIMING", timing);
                 }
                 if plan.dual_core {
                     command.env("YG_DUAL_CORE", "1");
@@ -905,7 +905,7 @@ mod tests {
             dual_core: false,
             fast_loads: false,
             quick_loads: true,
-            wii_loads: true,
+            old_disc_timing: None,
             nametags: true,
             mods: Some(list.clone()),
             from_frame: 0,
@@ -928,12 +928,12 @@ mod tests {
         // A recording from before quick loads keeps the load times it was made with.
         let replay_old = ReplayPlan {
             quick_loads: false,
-            wii_loads: false,
+            old_disc_timing: Some("2"),
             ..replay_dc
         };
         let out = run(&settings, Launch::Replay(&replay_old));
         assert!(out.contains("FAST=1\n"), "got:\n{out}");
-        assert!(out.contains("OLDDISC=1\n"), "got:\n{out}");
+        assert!(out.contains("OLDDISC=2\n"), "got:\n{out}");
         assert!(out.contains("DUAL=1\n"), "got:\n{out}");
 
         settings.resolution = 3;
