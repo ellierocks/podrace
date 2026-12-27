@@ -288,7 +288,7 @@ static bool trim(const char* path)
   return done;
 }
 
-bool prepare_card(State* state)
+bool prepare_card(State* state, const u8* drive_date, u32 frames_60)
 {
   card = __io_gcsdb;
 #ifdef MAILBOX
@@ -346,7 +346,7 @@ bool prepare_card(State* state)
          "  Yellow = saving   Green = safe to power off   Red = SD error\n"
          "  Leave the card in slot B during play.\n\n"
          "  Press A to start (2 MiB, fast)\n"
-         "  Press X for long run (16 MiB)\n",
+         "  Press X for a full run (16 MiB) - DVD timing automatic\n",
          (unsigned)run, stamp);
   reserve_sectors = QUICK_SECTORS;
 #ifndef MAILBOX
@@ -399,7 +399,9 @@ bool prepare_card(State* state)
                              .card_mbits = slot_a_mbits,
                              .save_sectors = save_sectors,
                              .save_bytes = save_bytes,
-                             .card_flags = CARD_FLAG_PROBED};
+                             .card_flags = CARD_FLAG_PROBED,
+                             .frames_60 = frames_60};
+        memcpy(buffer[j].drive_date, drive_date, 4);
       }
       else if (sec < data_start)
       {

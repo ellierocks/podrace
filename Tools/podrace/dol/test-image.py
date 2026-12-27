@@ -88,6 +88,7 @@ try:
     data = None
     step = answered = moved = 0
     interrupted = False
+    dvd = {}
     while time.time() - start < 130:
         if control and word(0x29E0) == 4096 and word(0x2998) >= 3800:
             print(
@@ -153,6 +154,13 @@ try:
                 assert phase == 6 and n == 512 and 0x2A00 <= a < 0x3000
                 data = read(a, 512)
                 assert zlib.crc32(data[:508]) == int.from_bytes(data[508:], "big")
+                assert data[26] == 1 and 0 < data[27] <= data[44]
+                boot = int.from_bytes(data[16:20], "big")
+                totals = dvd.setdefault(boot, [])
+                for i in range(data[27]):
+                    pair = struct.unpack_from(">II", data, 484 - 12 * i)
+                    assert not totals or all(x >= y for x, y in zip(pair, totals[-1]))
+                    totals.append(pair)
                 phase = 7
             elif r == 1:
                 assert v == 0xFFFFFFFF
@@ -199,6 +207,9 @@ try:
                 continue
             assert word(0x2998) == steps and word(0x299C) == resets
             assert attempts or interrupted, "The reset did not interrupt a write"
+            assert set(dvd) == set(range(resets + 1))
+            for counts in dvd.values():
+                assert all(x > y for x, y in zip(counts[-1], counts[0]))
             print("finished", word(0x2994), word(0x2998), word(0x299C))
             break
         else:

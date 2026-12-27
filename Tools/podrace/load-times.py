@@ -230,7 +230,9 @@ def console(args):
 
     try:
         with open(args.recording, "rb") as file:
-            rows = console_loads.measure(console_loads.samples(file), LEVELS)
+            header = file.read(512)
+            file.seek(0)
+            rows = console_loads.measure(console_loads.samples(file, partial=args.partial), LEVELS)
     except ValueError as error:
         raise SystemExit(str(error)) from error
     loads = {}
@@ -242,9 +244,13 @@ def console(args):
             loads.setdefault(row["status"], []).append(round(row["frames"] + 1, 3))
         print(f'{row["start"]:6} {row["kind"]:7} {row["level"]} -> {target} '
               f'{steps} steps, {row["frames"]:.1f} frames, {row["status"]}'
+              + (f', {row["reads"]} DVD reads, {row["requested_bytes"]} bytes'
+                 if "reads" in row else "")
               + (" (queue busy at request)" if row["kind"] == "request" and row["busy"] else ""))
     print(f'{sum(map(len, loads.values()))} openings with music {"on" if args.music else "off"}')
     save(args.output, {"podrace": False, "player": args.player or pathlib.Path(args.recording).stem,
+                       "drive": header[52:56].hex() if any(header[52:56]) else None,
+                       "ticks_60_fields": int.from_bytes(header[56:60], "big") or None,
                        "music": args.music, "loads": loads, "transitions": rows})
 
 
@@ -360,6 +366,8 @@ def main():
     p.set_defaults(run=podrace)
     p = commands.add_parser("console")
     p.add_argument("recording")
+    p.add_argument("--partial", action="store_true",
+                   help="allow unfinished runs up to the first unused sector")
     p.add_argument("--player")
     p.add_argument("--music", action="store_true", help="select music-on openings instead")
     p.add_argument("-o", "--output", required=True)
