@@ -15,5 +15,6 @@ void present_clear_sample(void);
 void *__attribute__((thiscall)) present_find_mode(void *device, UINT width, UINT height);
 // While the game resets a lost device.
 void present_recovering(BOOL now);
+BOOL present_is_recovering(void);
 // Redraws the frozen last game frame + live replay controls while paused.
 void present_replay_redraw(void);

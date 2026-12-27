@@ -363,6 +363,246 @@ static void test_asked_to_close(void) {
     DestroyWindow(window);
 }
 
+static void write_test_file(const char *path, const BYTE *data, DWORD size) {
+    HANDLE hf = CreateFileA(path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    assert(hf != INVALID_HANDLE_VALUE);
+    if (size > 0) {
+        DWORD written = 0;
+        assert(WriteFile(hf, data, size, &written, NULL) && written == size);
+    }
+    CloseHandle(hf);
+}
+
+static void test_asset_cache(void) {
+    assert(asset_path_has_prefix("chars\\quigon\\idle.an3", "chars\\"));
+    assert(asset_path_has_prefix("CHARS/QuiGon/Idle.AN3", "chars\\"));
+    assert(!asset_path_has_prefix("chars", "chars\\"));
+    assert(!asset_path_has_prefix(NULL, "chars\\"));
+
+    // Lazy allocation, normalization, duplicate put no-op, capacity fallback.
+    AssetCache c = ASSET_CACHE_INIT(100, 8);
+    BYTE out[128];
+    int sz = 0;
+    assert(c.data == NULL);
+    assert(asset_cache_get(&c, "chars\\QuiGon\\Idle.AN3", out, sizeof(out), &sz) == ASSET_CACHE_MISS);
+    assert(c.data == NULL);
+
+    BYTE a[40], b[40], cc[30], d[30], e[40], f[50];
+    for (unsigned i = 0; i < sizeof(a); ++i) a[i] = (BYTE)(0x10 + i);
+    for (unsigned i = 0; i < sizeof(b); ++i) b[i] = (BYTE)(0x40 + i);
+    for (unsigned i = 0; i < sizeof(cc); ++i) cc[i] = (BYTE)(0x70 + i);
+    for (unsigned i = 0; i < sizeof(d); ++i) d[i] = (BYTE)(0x90 + i);
+    for (unsigned i = 0; i < sizeof(e); ++i) e[i] = (BYTE)(0xb0 + i);
+    for (unsigned i = 0; i < sizeof(f); ++i) f[i] = (BYTE)(0xd0 + i);
+
+    assert(asset_cache_put(&c, "chars\\QuiGon\\Idle.AN3", a, sizeof(a)));
+    assert(c.data != NULL);
+    assert(!asset_cache_put(&c, "CHARS/quigon/idle.an3", b, sizeof(b))); // duplicate no-op
+
+    memset(out, 0xaa, sizeof(out));
+    assert(asset_cache_get(&c, "CHARS/quigon/idle.an3", out, (int)sizeof(a) - 1, &sz) ==
+           ASSET_CACHE_TOO_SMALL);
+    assert(out[0] == 0xaa);
+    assert(asset_cache_get(&c, "CHARS/quigon/idle.an3", NULL, sizeof(out), &sz) ==
+           ASSET_CACHE_TOO_SMALL);
+    assert(asset_cache_get(&c, "CHARS/quigon/idle.an3", out, sizeof(out), &sz) == ASSET_CACHE_HIT);
+    assert(sz == (int)sizeof(a) && memcmp(out, a, sizeof(a)) == 0);
+
+    // Non-cliff byte-ring eviction: oldest evicted while recent stay warm.
+    assert(asset_cache_put(&c, "chars\\b", b, sizeof(b)));
+    assert(asset_cache_put(&c, "chars\\c", cc, sizeof(cc))); // wraps to [0, 30), evicts a, keeps b!
+    assert(asset_cache_get(&c, "chars\\quigon\\idle.an3", out, sizeof(out), &sz) == ASSET_CACHE_MISS);
+    assert(asset_cache_get(&c, "chars\\b", out, sizeof(out), &sz) == ASSET_CACHE_HIT &&
+           sz == (int)sizeof(b) && memcmp(out, b, sizeof(b)) == 0);
+    assert(asset_cache_get(&c, "chars\\c", out, sizeof(out), &sz) == ASSET_CACHE_HIT &&
+           sz == (int)sizeof(cc) && memcmp(out, cc, sizeof(cc)) == 0);
+
+    assert(asset_cache_put(&c, "chars\\d", d, sizeof(d))); // [30, 60), evicts b, keeps c!
+    assert(asset_cache_get(&c, "chars\\b", out, sizeof(out), &sz) == ASSET_CACHE_MISS);
+    assert(asset_cache_get(&c, "chars\\c", out, sizeof(out), &sz) == ASSET_CACHE_HIT &&
+           memcmp(out, cc, sizeof(cc)) == 0);
+    assert(asset_cache_get(&c, "chars\\d", out, sizeof(out), &sz) == ASSET_CACHE_HIT &&
+           memcmp(out, d, sizeof(d)) == 0);
+
+    assert(asset_cache_put(&c, "chars\\e", e, sizeof(e))); // [60, 100), keeps c, d, e!
+    assert(asset_cache_get(&c, "chars\\c", out, sizeof(out), &sz) == ASSET_CACHE_HIT);
+    assert(asset_cache_get(&c, "chars\\d", out, sizeof(out), &sz) == ASSET_CACHE_HIT);
+    assert(asset_cache_get(&c, "chars\\e", out, sizeof(out), &sz) == ASSET_CACHE_HIT &&
+           memcmp(out, e, sizeof(e)) == 0);
+
+    assert(asset_cache_put(&c, "chars\\f", f, sizeof(f))); // wraps [0, 50), evicts c & d, keeps e!
+    assert(asset_cache_get(&c, "chars\\c", out, sizeof(out), &sz) == ASSET_CACHE_MISS);
+    assert(asset_cache_get(&c, "chars\\d", out, sizeof(out), &sz) == ASSET_CACHE_MISS);
+    assert(asset_cache_get(&c, "chars\\e", out, sizeof(out), &sz) == ASSET_CACHE_HIT &&
+           memcmp(out, e, sizeof(e)) == 0);
+    assert(asset_cache_get(&c, "chars\\f", out, sizeof(out), &sz) == ASSET_CACHE_HIT &&
+           memcmp(out, f, sizeof(f)) == 0);
+
+    // Oversized item rejected without evicting existing entries.
+    BYTE big[101] = {1};
+    assert(!asset_cache_put(&c, "chars\\big", big, sizeof(big)));
+    assert(asset_cache_get(&c, "chars\\e", out, sizeof(out), &sz) == ASSET_CACHE_HIT);
+    assert(asset_cache_get(&c, "chars\\f", out, sizeof(out), &sz) == ASSET_CACHE_HIT);
+    asset_cache_destroy(&c);
+
+    // Slot-cap eviction & backward-shift hash-table correctness across 200 inserts.
+    AssetCache slots = ASSET_CACHE_INIT(8192, 8);
+    for (unsigned i = 0; i < 200; ++i) {
+        char key[64];
+        snprintf(key, sizeof(key), "chars\\anim_%03u.an3", i);
+        BYTE payload[40];
+        uint32_t plen = 13 + (i % 25);
+        for (uint32_t j = 0; j < plen; ++j)
+            payload[j] = (BYTE)((i * 31 + j * 7) & 0xff);
+        assert(asset_cache_put(&slots, key, payload, plen));
+        if (i >= 8) {
+            assert(slots.count == 8);
+            snprintf(key, sizeof(key), "chars\\anim_%03u.an3", i - 8);
+            assert(asset_cache_get(&slots, key, out, sizeof(out), &sz) == ASSET_CACHE_MISS);
+        }
+        unsigned first = i >= 8 ? i - 7 : 0;
+        for (unsigned k = first; k <= i; ++k) {
+            snprintf(key, sizeof(key), "CHARS/ANIM_%03u.AN3", k);
+            uint32_t klen = 13 + (k % 25);
+            assert(asset_cache_get(&slots, key, out, sizeof(out), &sz) == ASSET_CACHE_HIT);
+            assert((uint32_t)sz == klen);
+            for (uint32_t j = 0; j < klen; ++j)
+                assert(out[j] == (BYTE)((k * 31 + j * 7) & 0xff));
+        }
+    }
+    asset_cache_destroy(&slots);
+
+    // Combined tight byte-ring + slot-cap stress over 300 variable-size inserts.
+    AssetCache tight = ASSET_CACHE_INIT(256, 16);
+    for (unsigned i = 0; i < 300; ++i) {
+        char key[64];
+        snprintf(key, sizeof(key), "levels\\room_%03u.gsc", i);
+        BYTE payload[80];
+        uint32_t plen = 17 + (i * 19) % 57;
+        for (uint32_t j = 0; j < plen; ++j)
+            payload[j] = (BYTE)((i * 17 + j * 13) & 0xff);
+        assert(asset_cache_put(&tight, key, payload, plen));
+        // The just-inserted entry and every entry still reported present must match byte-for-byte.
+        assert(asset_cache_get(&tight, key, out, sizeof(out), &sz) == ASSET_CACHE_HIT &&
+               (uint32_t)sz == plen && memcmp(out, payload, plen) == 0);
+        unsigned start = i >= 16 ? i - 15 : 0;
+        for (unsigned k = start; k <= i; ++k) {
+            snprintf(key, sizeof(key), "levels\\room_%03u.gsc", k);
+            if (asset_cache_get(&tight, key, out, sizeof(out), &sz) == ASSET_CACHE_HIT) {
+                uint32_t klen = 17 + (k * 19) % 57;
+                assert((uint32_t)sz == klen);
+                for (uint32_t j = 0; j < klen; ++j)
+                    assert(out[j] == (BYTE)((k * 17 + j * 13) & 0xff));
+            }
+        }
+    }
+    asset_cache_destroy(&tight);
+
+    // Background pre-read from a real temp directory: byte parity, empty-file skip,
+    // budget enforcement, and clean stop.
+    char tmp[MAX_PATH], root[MAX_PATH], sub[MAX_PATH], deep[MAX_PATH];
+    char f1[MAX_PATH], f2[MAX_PATH], f3[MAX_PATH], fempty[MAX_PATH];
+    DWORD tn = GetTempPathA(sizeof(tmp), tmp);
+    assert(tn > 0 && tn < sizeof(tmp) - 64);
+    snprintf(root, sizeof(root), "%spodrace_ac_%lu_%lu", tmp,
+             (unsigned long)GetCurrentProcessId(), (unsigned long)GetTickCount());
+    snprintf(sub, sizeof(sub), "%s\\sub", root);
+    snprintf(deep, sizeof(deep), "%s\\deep", sub);
+    assert(CreateDirectoryA(root, NULL));
+    assert(CreateDirectoryA(sub, NULL));
+    assert(CreateDirectoryA(deep, NULL));
+
+    snprintf(f1, sizeof(f1), "%s\\one.ani", root);
+    snprintf(f2, sizeof(f2), "%s\\two.ANI", sub);
+    snprintf(f3, sizeof(f3), "%s\\three.hgp", deep);
+    snprintf(fempty, sizeof(fempty), "%s\\empty.ani", root);
+
+    BYTE p1[37], p2[64], p3[19];
+    for (unsigned i = 0; i < sizeof(p1); ++i) p1[i] = (BYTE)(i ^ 0x5a);
+    for (unsigned i = 0; i < sizeof(p2); ++i) p2[i] = (BYTE)(i * 3 + 11);
+    for (unsigned i = 0; i < sizeof(p3); ++i) p3[i] = (BYTE)(0xf0 - i);
+    write_test_file(f1, p1, sizeof(p1));
+    write_test_file(f2, p2, sizeof(p2));
+    write_test_file(f3, p3, sizeof(p3));
+    write_test_file(fempty, NULL, 0);
+
+    // Extension filter (".ani"): caches .ani/.ANI case-insensitively and skips .hgp models.
+    AssetCache filtered = ASSET_CACHE_INIT(64 * 1024, 64);
+    assert(asset_cache_start_preread(&filtered, root, ".ani", 64 * 1024));
+    assert(asset_cache_wait_preread(&filtered, 5000));
+    asset_cache_join_preread(&filtered);
+    assert(filtered.preread_done == 1 && filtered.preread_files == 2);
+    assert(filtered.preread_bytes == sizeof(p1) + sizeof(p2));
+    assert(asset_cache_get(&filtered, f1, out, sizeof(out), &sz) == ASSET_CACHE_HIT &&
+           sz == (int)sizeof(p1) && memcmp(out, p1, sizeof(p1)) == 0);
+    assert(asset_cache_get(&filtered, f2, out, sizeof(out), &sz) == ASSET_CACHE_HIT &&
+           sz == (int)sizeof(p2) && memcmp(out, p2, sizeof(p2)) == 0);
+    assert(asset_cache_get(&filtered, f3, out, sizeof(out), &sz) == ASSET_CACHE_MISS);
+    asset_cache_destroy(&filtered);
+
+    // Unfiltered pre-read caches all non-empty files.
+    AssetCache pre = ASSET_CACHE_INIT(64 * 1024, 64);
+    assert(asset_cache_start_preread(&pre, root, NULL, 64 * 1024));
+    assert(!asset_cache_start_preread(&pre, root, NULL, 64 * 1024)); // single worker only
+    assert(asset_cache_wait_preread(&pre, 5000));
+    asset_cache_join_preread(&pre);
+    assert(pre.preread_done == 1);
+    assert(pre.preread_files == 3);
+    assert(pre.preread_bytes == sizeof(p1) + sizeof(p2) + sizeof(p3));
+
+    assert(asset_cache_get(&pre, f1, out, sizeof(out), &sz) == ASSET_CACHE_HIT &&
+           sz == (int)sizeof(p1) && memcmp(out, p1, sizeof(p1)) == 0);
+    // Slash/case normalization on pre-read key.
+    char f2_alt[MAX_PATH];
+    strcpy(f2_alt, f2);
+    for (char *p = f2_alt; *p; ++p) {
+        if (*p == '\\')
+            *p = '/';
+        else if (*p >= 'a' && *p <= 'z')
+            *p = (char)(*p - 'a' + 'A');
+    }
+    assert(asset_cache_get(&pre, f2_alt, out, sizeof(out), &sz) == ASSET_CACHE_HIT &&
+           sz == (int)sizeof(p2) && memcmp(out, p2, sizeof(p2)) == 0);
+    assert(asset_cache_get(&pre, f3, out, sizeof(out), &sz) == ASSET_CACHE_HIT &&
+           sz == (int)sizeof(p3) && memcmp(out, p3, sizeof(p3)) == 0);
+    assert(asset_cache_get(&pre, fempty, out, sizeof(out), &sz) == ASSET_CACHE_MISS);
+    asset_cache_destroy(&pre);
+
+    // Budget cap + pre-stopped flag.
+    AssetCache capped = ASSET_CACHE_INIT(64 * 1024, 64);
+    assert(asset_cache_start_preread(&capped, root, NULL, 60));
+    assert(asset_cache_wait_preread(&capped, 5000));
+    asset_cache_join_preread(&capped);
+    assert(capped.preread_bytes <= 60 && capped.preread_files >= 1 && capped.preread_files < 3);
+    asset_cache_destroy(&capped);
+
+    AssetCache stopped = ASSET_CACHE_INIT(64 * 1024, 64);
+    asset_cache_stop_preread(&stopped);
+    assert(!asset_cache_start_preread(&stopped, root, NULL, 64 * 1024));
+    asset_cache_destroy(&stopped);
+
+    DeleteFileA(f3);
+    DeleteFileA(f2);
+    DeleteFileA(f1);
+    DeleteFileA(fempty);
+    RemoveDirectoryA(deep);
+    RemoveDirectoryA(sub);
+    RemoveDirectoryA(root);
+}
+
+static void test_present_recovery(void) {
+    assert(!present_is_recovering());
+    present_note_sample();
+    present_recovering(TRUE);
+    assert(present_is_recovering());
+    present_recovering(TRUE);
+    assert(present_is_recovering());
+    present_recovering(FALSE);
+    assert(!present_is_recovering());
+    present_recovering(FALSE);
+    assert(!present_is_recovering());
+}
+
 int main(void) {
     test_stock_timing();
     test_math();
@@ -428,5 +668,7 @@ int main(void) {
     test_game_bytes();
     test_adapter();
     test_playstation();
+    test_asset_cache();
+    test_present_recovery();
     return 0;
 }

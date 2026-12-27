@@ -200,6 +200,7 @@ static struct {
     BOOL aimed;   // target is this frame's vblank
     BOOL arrived; // and steering has caught up with it
     BOOL measuring;
+    BOOL outlier; // what's measured isn't the frame's usual work
     BOOL skip_next;
     int multiple;
     int late_run;
@@ -218,6 +219,11 @@ static struct {
 
 static PaceSchedule pace_sched;
 static double pace_speed = 1.0;
+
+// The step a correction interrupted the wait for.
+static BOOL has_saved_target;
+static double saved_target;
+static unsigned saved_passes;
 
 void pacing_set_speed(double speed) {
     if (speed < 0.25)
@@ -422,7 +428,8 @@ static DWORD WINAPI vblank_worker(void *unused) {
     return 0;
 }
 
-static double release_at, release_wait = RELEASE_INITIAL_MS;
+static double release_at;
+static ReleaseFilter release = {.offset = RELEASE_INITIAL_MS};
 static UINT mode_hz;
 static ScanoutObservation scanout;
 
@@ -432,7 +439,7 @@ void pacing_timer_release(BOOL enabled, UINT hz, BOOL fixed) {
     scanout = (ScanoutObservation){.state = fixed || (hz && hz <= 65) ? 0 : -1};
     timer_release = enabled;
     release_at = 0.0;
-    release_wait = RELEASE_INITIAL_MS;
+    release = (ReleaseFilter){.offset = RELEASE_INITIAL_MS};
 }
 
 double pacing_measured_hz(void) {
@@ -471,24 +478,26 @@ static double steer_release(double start_ms) {
     ReleaseSRWLockShared(&vblank_lock);
     // Without VSync the picture changes as soon as it's sent, so send it just before the vblank.
     double margin = sync_state.fullscreen_vsync ? 1.0 : 0.15;
-    return valid ? release_shift(start_ms + release_wait, anchor, period, margin) : 0.0;
+    return valid ? release_shift(start_ms + release.offset, anchor, period, margin) : 0.0;
 }
 
 BOOL pacing_ready(double ready_ms) {
     if (!timer_release || !sync_state.measuring)
         return TRUE;
     BOOL late = release_at > 0.0 && ready_ms > release_at;
+    if (sync_state.outlier)
+        return !late;
     lead_add_cpu(&sync_state.lead, ready_ms - sync_state.step_start);
     if (late)
         lead_late(&sync_state.lead);
     else
         lead_on_time(&sync_state.lead);
     if (lead_ready(&sync_state.lead))
-        release_wait = release_offset(release_wait, lead_value(&sync_state.lead, RELEASE_MAX_MS));
+        release_filter_update(&release, lead_value(&sync_state.lead, RELEASE_MAX_MS), false);
     return !late;
 }
 
-double pacing_release_wait(void) { return release_wait; }
+double pacing_release_wait(void) { return release.offset; }
 
 static double vsync_steer(double start_ms, double step_period_ms, BOOL starting_over) {
     sync_state.aimed = FALSE;
@@ -541,6 +550,7 @@ static void vsync_step_start(double now_ms) {
         return;
     sync_state.step_start = now_ms;
     sync_state.measuring = TRUE;
+    sync_state.outlier = FALSE;
 }
 
 void pacing_init(BOOL trace) {
@@ -571,6 +581,20 @@ BOOL pacing_catching_up(void) {
 
 void pacing_shift_clock(double delta_ms) {
     pace_shift_deadline(&pace_sched, delta_ms);
+    if (has_saved_target && delta_ms > 0.0)
+        saved_target += delta_ms;
+}
+
+void pacing_mark_outlier(void) { sync_state.outlier = TRUE; }
+
+void pacing_reanchor(void) {
+    pace_sched.has_deadline = false;
+    pace_sched.catching_up = false;
+    has_saved_target = FALSE;
+    sync_state.measuring = FALSE;
+    sync_state.outlier = TRUE;
+    sync_state.late_run = 0;
+    sync_state.skip_next = FALSE;
 }
 
 void pacing_shutdown(void) {
@@ -638,8 +662,67 @@ BOOL pacing_vblank_enabled(HMONITOR monitor, UINT refresh_hz) {
     return TRUE;
 }
 
-void pacing_wait(BOOL (*pending)(void)) {
+// Until `until_ms` or the event, whichever is first. Returns the time.
+static double wait_or_wake(double now, double until_ms, HANDLE wake_event) {
+    if (!pace_timer) {
+        if (!wake_event)
+            Sleep(1);
+        if (!wake_event || WaitForSingleObject(wake_event, 1) == WAIT_TIMEOUT)
+            step_wake.wait_late_ms = fmax(step_wake.wait_late_ms, pacing_now_ms() - (now + 1.0));
+        return pacing_now_ms();
+    }
+    LONGLONG ticks_100ns = (LONGLONG)((until_ms - now) * 10000.0);
+    if (ticks_100ns < 1)
+        ticks_100ns = 1;
+    LARGE_INTEGER due = {.QuadPart = -ticks_100ns};
+    HANDLE events[] = {pace_timer, wake_event};
+    SetWaitableTimer(pace_timer, &due, 0, NULL, NULL, FALSE);
+    DWORD woken = WaitForMultipleObjects(wake_event ? 2 : 1, events, FALSE, 20);
+    double woke = pacing_now_ms();
+    if (woken == WAIT_OBJECT_0)
+        step_wake.wait_late_ms = fmax(step_wake.wait_late_ms, woke - (now + ticks_100ns / 10000.0));
+    return woke;
+}
+
+// FALSE if the game has to replay a correction before the rest of the wait.
+static BOOL wait_for_step(double target, unsigned passes, HANDLE wake_event, BOOL (*try_pre_correct)(void)) {
+    double now = pacing_now_ms();
+    // Sleep(1) can take a little longer than that.
+    double least = pace_timer ? PRE_CORRECT_MIN_SLACK_MS : 1.2;
+    while (try_pre_correct && target - now >= least && pre_correct_allowed(target - now, passes)) {
+        if (try_pre_correct()) {
+            has_saved_target = TRUE;
+            saved_target = target;
+            saved_passes = passes + 1;
+            return FALSE;
+        }
+        now = wait_or_wake(now, target - PRE_CORRECT_MIN_SLACK_MS, wake_event);
+    }
+    PaceWake wake = pacing_sleep_until(target);
+    step_wake.wait_late_ms = fmax(step_wake.wait_late_ms, wake.wait_late_ms);
+    step_wake.deadline_late_ms = wake.deadline_late_ms;
+    return TRUE;
+}
+
+static void settle_schedule(double now, double step_ms) {
+    if (now - pace_sched.deadline > PACE_CATCHUP_MAX_MS) {
+        pace_sched.deadline = now + step_ms;
+        pace_sched.catching_up = false;
+    } else {
+        pace_sched.catching_up = (now >= pace_sched.deadline);
+    }
+}
+
+static void begin_step(double now) {
+    if (!pace_sched.catching_up && pace_speed == 1.0)
+        vsync_step_start(now);
+}
+
+void pacing_wait(BOOL (*try_pre_correct)(void)) { pacing_wait_linked(NULL, try_pre_correct); }
+
+void pacing_wait_linked(HANDLE wake_event, BOOL (*try_pre_correct)(void)) {
     init_pace_timer();
+    has_saved_target = FALSE;
     step_wake = (PaceWake){0};
     double step_ms = PACE_STEP_MS / pace_speed;
     double now = pacing_now_ms();
@@ -657,29 +740,33 @@ void pacing_wait(BOOL (*pending)(void)) {
     else
         shift = vsync_steer(starting_over ? now : pace_sched.deadline, step_ms, starting_over);
     double target = pace_plan_target(&pace_sched, now, step_ms, shift);
-    release_at = pace_speed == 1.0 ? target + release_wait : 0.0;
+    release_at = pace_speed == 1.0 ? target + release.offset : 0.0;
     if (target > now) {
-        // A known correction costs several milliseconds before the next Present.
-        // Give it a head start without advancing any subsequent deadline.
-        if (pending && target - now > 2.0)
-            step_wake.wait_late_ms = pacing_sleep_until(target - 2.0).wait_late_ms;
-        BOOL finish_wait = !pending || !pending();
-        if (finish_wait) {
-            PaceWake wake = pacing_sleep_until(target);
-            step_wake.wait_late_ms = fmax(step_wake.wait_late_ms, wake.wait_late_ms);
-        }
+        if (!wait_for_step(target, 0, wake_event, try_pre_correct))
+            return;
         now = pacing_now_ms();
-        if (finish_wait)
-            step_wake.deadline_late_ms = fmax(0.0, now - target);
-        if (now - pace_sched.deadline > PACE_CATCHUP_MAX_MS) {
-            pace_sched.deadline = now + step_ms;
-            pace_sched.catching_up = false;
-        } else {
-            pace_sched.catching_up = (now >= pace_sched.deadline);
-        }
+        settle_schedule(now, step_ms);
     }
-    if (!pace_sched.catching_up && pace_speed == 1.0)
-        vsync_step_start(now);
+    begin_step(now);
+}
+
+void pacing_resume_wait(HANDLE wake_event, BOOL (*try_pre_correct)(void)) {
+    if (!has_saved_target) { // The schedule started over during the replay.
+        pacing_wait_linked(wake_event, try_pre_correct);
+        return;
+    }
+    has_saved_target = FALSE;
+    double target = saved_target;
+    release_at = pace_speed == 1.0 ? target + release.offset : 0.0;
+    BOOL overran = pacing_now_ms() > target;
+    if (!overran && !wait_for_step(target, saved_passes, wake_event, try_pre_correct))
+        return;
+    double now = pacing_now_ms();
+    settle_schedule(now, PACE_STEP_MS / pace_speed);
+    begin_step(now);
+    // It starts late because of the replay, not its own work.
+    if (overran)
+        pacing_mark_outlier();
 }
 
 BOOL vsync_before_present(double now_ms) {
@@ -706,6 +793,8 @@ double vsync_hold_until(void) {
 }
 
 void vsync_after_present(double presented_ms, double done_ms, BOOL missed) {
+    BOOL outlier = sync_state.outlier;
+    sync_state.outlier = FALSE;
     if (timer_release) {
         release_at = 0.0;
         sync_state.measuring = FALSE;
@@ -715,6 +804,8 @@ void vsync_after_present(double presented_ms, double done_ms, BOOL missed) {
         return;
     sync_state.measuring = FALSE;
     (void)presented_ms;
+    if (outlier)
+        return;
     lead_add_cpu(&sync_state.lead, sync_state.present_start - sync_state.step_start);
     if (sync_state.skip_cooldown > 0)
         --sync_state.skip_cooldown;

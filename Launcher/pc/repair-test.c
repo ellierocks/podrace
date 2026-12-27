@@ -243,7 +243,107 @@ static void messages(void) {
     free(runs.words);
 }
 
+// Run the production capture and encoder with a sparse, relocatable snapshot.
+#define REPAIR_TEST
+#include "replay-format.h"
+typedef int BOOL;
+typedef uint8_t BYTE;
+typedef uint32_t DWORD;
+enum { FALSE, TRUE };
+typedef struct StateCapture StateCapture;
+typedef struct { BOOL readable; } RegionCache;
+enum { ALIAS = 0x50000000, OBJECT = 0x51000000, TERRAIN = 0x60000000 };
+static void find_region(RegionCache *cache, DWORD v) { cache->readable = v == ALIAS || v == OBJECT; }
+static BOOL system_object_in(RegionCache *cache, DWORD v) { return cache->readable && v == OBJECT; }
+static const uintptr_t replay_seeds[ROOM_SEEDS] = {0x76b024};
+static BOOL audit_counter(DWORD at) { return at == 0x76b028; }
+static BOOL audit_counter_overlaps(DWORD start, DWORD end) { return start <= 0x76b028 && end > 0x76b028; }
+static unsigned snapshot_pages(void);
+static int snapshot_view(unsigned frame, const BYTE **pages);
+static DWORD page_start(unsigned page);
+static uint32_t page_size(unsigned page);
+#include "repair.c"
+
+static const BYTE *view[MAX_TOUCHED];
+static DWORD starts[] = {0x20000000, 0, 0, 0x76b000, CONSOLE - 4, TERRAIN, TERRAIN + PAGE};
+static unsigned snapshot_pages(void) { return base_pages; }
+static int snapshot_view(unsigned frame, const BYTE **pages) {
+    memcpy(pages, view, base_pages * sizeof(*pages));
+    return frame + 1;
+}
+static DWORD page_start(unsigned page) { return starts[page]; }
+static uint32_t page_size(unsigned page) { return page == 6 ? 19 : PAGE; }
+
+static void checkpoints(void) {
+    static DWORD before[7][REPAIR_WORDS], now[7][REPAIR_WORDS];
+    static BYTE *baseline[MAX_TOUCHED];
+    epoch = 10;
+    arena_pages = 3;
+    base_pages = 7;
+    touched = 2;
+    base = baseline;
+    for (unsigned i = 0; i < base_pages; ++i) {
+        base[i] = i == 1 ? NULL : (BYTE *)before[i];
+        view[i] = (BYTE *)now[i];
+    }
+    now[0][0] = 11;
+    now[0][1] = 12;
+    now[0][2] = TERRAIN + PAGE + 7;
+    now[0][3] = ALIAS;
+    now[0][4] = OBJECT;
+    before[2][5] = now[2][5] = ALIAS; // Only present on an unchanged page.
+    before[3][9] = now[3][9] = 42;
+    before[3][10] = now[3][10] = 43;
+    now[4][0] = 99;
+    before[4][1] = ALIAS; // The later alias and both changes inside the console are ignored.
+    now[4][2] = 33;
+    uint8_t *sync, *async;
+    uint32_t size, bytes;
+    StateCapture *cap = state_capture(70, STATE_REPAIR, 5, 123);
+    assert(cap && cap->count == 6 && cap->pages[1].number == 2);
+    assert(cap->pages[1].now == cap->pages[1].then && cap->pages[2].now != cap->pages[2].then);
+    StateCapture *second = state_capture(71, STATE_PLAY, 6, 456);
+    assert(second && !state_capture(72, STATE_PLAY, 7, 789));
+    assert(state_build(70, STATE_REPAIR, 5, 123, &sync, &size)); // Fallback at the slot limit.
+    state_capture_free(second);
+    memset(before, 0, sizeof(before));
+    memset(now, 0, sizeof(now));
+    starts[5] = 0;
+    epoch = base_pages = arena_pages = 0;
+    assert(state_encode(cap, &async, &bytes) && bytes == size && !memcmp(sync, async, size));
+    StateHead head;
+    assert(podp_state(&(PodpChunk){PODP_STATE, bytes, async}, &head));
+    assert(head.frame == 70 && head.base == 10 && head.reason == STATE_REPAIR && head.flag == 71);
+    assert(head.level == 5 && head.hash == 123 && head.runs == 11 && head.fixes == 3);
+    const uint32_t expected[] = {
+        PLACE_ARENA, 2, 11, 12, 0x76b024, 2, 42, 43, CONSOLE - 4, 1, 99,
+        PLACE_ARENA + 8, FIX_BLOCK, PLACE_BLOCKS + PAGE + 7,
+        PLACE_ARENA + 12, FIX_ALIAS, PLACE_ARENA + 2 * PAGE + 20,
+        PLACE_ARENA + 16, FIX_OWN, 0,
+    };
+    assert(size == sizeof(head) + sizeof(expected) && !memcmp(async + sizeof(head), expected, sizeof(expected)));
+    free(sync);
+    free(async);
+    state_capture_free(cap);
+    assert(!state_capture_pending() && !atomic_load(&capture_bytes));
+
+    // Charge a copy for each page even when the test reuses the same source.
+    epoch = 10;
+    for (unsigned i = 0; i < MAX_TOUCHED; ++i) {
+        base[i] = (BYTE *)before[0];
+        view[i] = (BYTE *)now[0];
+    }
+    touched = base_pages = arena_pages = CAPTURE_BYTES / PAGE;
+    assert(!state_capture(70, STATE_PLAY, 0, 0)); // Page table takes it over the per-capture cap.
+    touched = base_pages = arena_pages = IN_FLIGHT_BYTES / (2 * PAGE);
+    cap = state_capture(70, STATE_PLAY, 0, 0);
+    assert(cap && !state_capture(71, STATE_PLAY, 0, 0)); // Under the slot limit but over total bytes.
+    state_capture_free(cap);
+    assert(!state_capture_pending() && !atomic_load(&capture_bytes));
+}
+
 int main(void) {
+    checkpoints();
     bad_chunks();
     messages();
     transfer(1, 0, 10);

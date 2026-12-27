@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include <assert.h>
 #include "connect.h"
+#include "link.h"
 #include "lockstep.h"
 #include "stun.h"
 
@@ -111,6 +112,59 @@ static void prediction(void) {
     assert(accept_packet(&sent, &local, &peer, local.token));
     sent.rollback = 0;
     assert(!accept_packet(&sent, &local, &peer, local.token));
+}
+
+// Steps after CONFIRMED ran on predicted pads.
+enum { CONFIRMED = 99, LIVE = 104 };
+static Packet partner;
+static PadWord ran_on[HISTORY];
+
+static StepVerdict judge(unsigned frame) {
+    uint32_t index = pad_index(&partner, 0, frame, 0);
+    if (!ready(&partner, index))
+        return STEP_UNKNOWN;
+    return pad_at(&partner, index, index) == ran_on[frame % HISTORY] ? STEP_RIGHT : STEP_WRONG;
+}
+
+static void early_correction(void) {
+    Packet local = {.delay = 1, .hold = 1, .rollback = 1, .last = LIVE};
+    partner = (Packet){.delay = 1, .hold = 1, .rollback = 1, .last = 98};
+    partner.input[98 % HISTORY] = 16;
+    for (unsigned f = CONFIRMED; f <= LIVE; ++f)
+        ran_on[f % HISTORY] = predict(&partner, f - 2, f - 1);
+    unsigned right;
+    // Nothing new, and nothing left to check.
+    assert(!first_wrong(CONFIRMED, LIVE + 1, judge, &right) && right == CONFIRMED);
+    assert(!first_wrong(LIVE, LIVE + 1, judge, &right) && right == LIVE);
+    // Pads that match confirm their steps and no more.
+    Packet sent = partner;
+    sent.last = 101;
+    sent.input[99 % HISTORY] = sent.input[100 % HISTORY] = sent.input[101 % HISTORY] = 16;
+    assert(accept_packet(&sent, &local, &partner, local.token));
+    partner = sent;
+    assert(!first_wrong(CONFIRMED, LIVE + 1, judge, &right) && right == 102);
+    // The step just shown is checked too, though not until it has run.
+    sent.last = 103;
+    sent.input[102 % HISTORY] = 16;
+    sent.input[103 % HISTORY] = 32;
+    assert(accept_packet(&sent, &local, &partner, local.token));
+    partner = sent;
+    assert(!first_wrong(CONFIRMED, LIVE, judge, &right) && right == LIVE - 1);
+    assert(first_wrong(CONFIRMED, LIVE + 1, judge, &right) == LIVE && right == LIVE - 1);
+    // Whatever arrives before the game goes back, that step stays wrong, and nothing after it counts.
+    sent.input[103 % HISTORY] = 16;
+    assert(!accept_packet(&sent, &local, &partner, local.token));
+    for (unsigned f = 104; f <= 108; ++f) {
+        sent = partner;
+        sent.last = f;
+        sent.input[f % HISTORY] = f % 2 ? 16 : 32;
+        assert(accept_packet(&sent, &local, &partner, local.token));
+        partner = sent;
+        assert(first_wrong(CONFIRMED, LIVE + 1, judge, &right) == LIVE && right == LIVE - 1);
+    }
+    // Replayed on the real pad, it's settled.
+    ran_on[LIVE % HISTORY] = predict(&partner, 102, 103);
+    assert(!first_wrong(CONFIRMED, LIVE + 1, judge, &right) && right == LIVE);
 }
 
 // Menus and room changes run at the longer delay, play at the shorter one.
@@ -255,6 +309,7 @@ int main(void) {
     history();
     maximum_lead();
     prediction();
+    early_correction();
     held_stretch();
     binding_response();
     reconnect_protocol();
