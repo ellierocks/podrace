@@ -533,6 +533,12 @@ bool QuickLoads()
   return quick && SessionActive();
 }
 
+bool OldDiscTiming()
+{
+  static const bool old = EnvIs("PODRACE_OLD_DISC_TIMING", "1");
+  return old && SessionActive();
+}
+
 int TestSnapshotEvery()
 {
   const std::string value = GetEnv("ORCA_TEST_SNAPSHOT_EVERY");

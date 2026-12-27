@@ -51,6 +51,8 @@ if codes:
 # 1 is Fast loads as they were before LINK_COMPAT 112 (replays.rs, QUICK_LOADS_COMPAT).
 quick = (meta.get("link_compat") or 0) >= 112
 print(f"fast_loads={(2 if quick else 1) if meta.get('fast_loads') else 0}")
+# Normal loads were slower before LINK_COMPAT 117 (WII_LOADS_COMPAT).
+print(f"old_disc={0 if (meta.get('link_compat') or 0) >= 117 else 1}")
 print(f"dual_core={1 if meta.get('dual_core') else 0}")
 print(f"has_codes={1 if codes else 0}")
 print(f"replay_version={meta.get('version', '?')!s}")
@@ -64,6 +66,7 @@ done < <(env)
 settings=(ORCA_SESSION=1 ORCA_MUSIC=off ORCA_LINK_REPLAY="$replay" ORCA_PROFILE_OUT="$out/frames.csv")
 [ "$has_codes" = 1 ] && settings+=(ORCA_LINK_GECKO="$out/codes.ini")
 [ "$fast_loads" != 0 ] && settings+=(PODRACE_FAST_LOADS="$fast_loads")
+[ "$old_disc" = 1 ] && settings+=(PODRACE_OLD_DISC_TIMING=1)
 [ "$dual_core" = 1 ] && settings+=(YG_DUAL_CORE=1)
 [ -n "${TO:-}" ] && settings+=(ORCA_LINK_REPLAY_TO="$TO")
 if [ "${SEEDS:-1}" = 0 ]; then
