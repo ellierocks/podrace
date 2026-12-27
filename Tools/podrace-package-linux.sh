@@ -5,6 +5,7 @@
 #   podrace/podrace-dolphin the same emulator with Dolphin's window, for its options (Settings)
 #   podrace/lib/, plugins/  the Qt libraries and plugins that window needs (qt.conf points at them)
 #   podrace/podrace-server  the room server, for a group that hosts its own
+#   podrace/podrace.dol     the console recorder, when supplied in PODRACE_PC_DIR
 #   podrace/podrace-pc.exe  the 32-bit PC game runner (runs natively on Windows, via Wine on Linux)
 #   podrace/podrace-pc.dll  the 32-bit PC hooks and link DLL loaded by podrace-pc.exe
 #   podrace/podrace-dxvk.dll the Direct3D the PC game draws through (DXVK), with its licence
@@ -134,6 +135,7 @@ mkdir -p "$PKG"
 install -m 755 "$TARGET/podrace" "$PKG/podrace"
 if [[ -n "${PODRACE_PC_DIR:-}" ]]; then
   install -m 644 "$PODRACE_PC_DIR"/podrace-{pc.exe,pc.dll,dxvk.dll,dxvk-LICENSE.txt} "$PKG/"
+  [[ ! -f "$PODRACE_PC_DIR/podrace.dol" ]] || install -m 644 "$PODRACE_PC_DIR/podrace.dol" "$PKG/"
 else
   "$ROOT/Launcher/pc/build.sh" "$PKG"
   "$ROOT/Tools/podrace/fetch-dxvk.sh" "$PKG"

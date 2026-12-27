@@ -171,6 +171,19 @@ jobs:
           path: ${{ runner.temp }}/pc
           if-no-files-found: error
 
+      - name: Build the console recorder
+        if: steps.build.outputs.build != ''
+        env:
+          CONTAINER_ENGINE: docker
+        run: Tools/podrace/dol/build.sh "$RUNNER_TEMP/dol"
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: steps.build.outputs.build != ''
+        with:
+          name: podrace-dol
+          path: ${{ runner.temp }}/dol/podrace.dol
+          if-no-files-found: error
+
   linux:
     needs: [prepare]
     if: needs.prepare.outputs.build != ''
@@ -188,6 +201,11 @@ jobs:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: podrace-pc
+          path: ${{ runner.temp }}/pc
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: podrace-dol
           path: ${{ runner.temp }}/pc
 
       - name: Version
@@ -362,6 +380,11 @@ jobs:
           name: podrace-pc
           path: ${{ runner.temp }}/pc
 
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: podrace-dol
+          path: ${{ runner.temp }}/dol
+
       - name: Version
         run: |
           $version = & "$env:ProgramFiles\Git\bin\bash.exe" Tools/podrace/release-version.sh "${{ needs.prepare.outputs.version }}"
@@ -506,6 +529,7 @@ jobs:
           if (-not (Test-Path "$pkg\Qt6Widgets.dll") -or -not (Test-Path "$pkg\QtPlugins\platforms\qwindows.dll")) { throw 'Qt not deployed beside Dolphin.exe' }
           $base = (Get-Item $pkg).FullName
           $emulator = @(Get-ChildItem $pkg -Recurse -File | ForEach-Object { $_.FullName.Substring($base.Length + 1) })
+          Copy-Item "$env:RUNNER_TEMP\dol\podrace.dol" $pkg
           foreach ($name in 'podrace-pc.exe', 'podrace-pc.dll') {
             Copy-Item "$env:RUNNER_TEMP\pc\$name" $pkg
             if (-not (Test-Path "$pkg\$name")) { throw "no $name" }
@@ -598,6 +622,11 @@ jobs:
           merge-multiple: true
           path: dist
 
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: podrace-dol
+          path: dist
+
       - name: Publish the release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -606,6 +635,8 @@ jobs:
           cd dist
           # The Windows list has CRLF line endings.
           cat SHA256SUMS-linux SHA256SUMS-windows | tr -d '\r' > SHA256SUMS
+          test -s podrace.dol
+          sha256sum podrace.dol >> SHA256SUMS
           rm SHA256SUMS-linux SHA256SUMS-windows
           sha256sum --check --strict SHA256SUMS
           # Every package, and its line in SHA256SUMS: launchers look for both.

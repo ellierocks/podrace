@@ -165,6 +165,9 @@ constexpr u32 RESET_POLL = 0x80009e04;
 constexpr u32 PUSHES = 0x80002e98;  // which characters may be pushed aside
 constexpr u32 PUSHES_STUB = 0x80002e10;
 constexpr u32 LAG_CAP = 0x800a1558;
+constexpr u32 CARD = 0x80002ea0;  // what the memory card does after the next step
+constexpr u32 CARD_STUB = 0x80002ec0;
+constexpr u32 CARD_STEP = 0x800427b4;
 
 void PutCode(Core::System& system, u32 at, std::span<const u32> code)
 {
@@ -280,6 +283,40 @@ void InstallHolds(Core::System& system)
                        0x60000000u, 0x60000000u});
   }
 }
+
+// The game takes a save, a load or a check of the memory card one state at a time, and waits in some of
+// them for the card. A console's card takes its own time, above all to write, so leave a state only in
+// the step the console did. The states above 20 are errors, which stay as they are.
+void InstallCardHold(Core::System& system)
+{
+  if (system.GetMemory().Read_U32(CARD_STEP) != 0x800da9f4)
+    return;
+  constexpr u32 resume = CARD_STUB + 80;
+  const auto skip = [](u32 branch, u32 from) { return branch | (resume - (CARD_STUB + from)); };
+  PutCode(system, CARD_STUB,
+          std::array{0x3d208000u,            // lis r9,0x8000
+                     0x800da9f4u,            // lwz r0,the state
+                     0x81692ea0u,            // lwz r11,CARD
+                     0x28000014u,            // cmplwi r0,20
+                     skip(0x41810000, 16),   // bgt resume
+                     0x7c005800u,            // cmpw r0,r11
+                     0x4082000cu,            // bne 1f
+                     0x3800000bu,            // li r0,11 (ready, which does nothing)
+                     Branch(CARD_STUB + 32, resume),
+                     0x2c000002u,            // 1: cmpwi r0,2
+                     skip(0x40810000, 40),   // ble resume
+                     0x814daa04u,            // lwz r10,the card's answer is in
+                     0x2c0a0000u,            // cmpwi r10,0
+                     skip(0x40820000, 52),   // bne resume
+                     0x81492e84u,            // lwz r10,RETRACES_LEFT
+                     0x354affffu,            // addic. r10,r10,-1
+                     skip(0x40810000, 64),   // ble resume
+                     0x91492e84u,            // stw r10,RETRACES_LEFT
+                     Branch(CARD_STUB + 72, 0x8016c918) | 1,  // bl VIWaitForRetrace
+                     Branch(CARD_STUB + 76, CARD_STUB),
+                     Branch(resume, CARD_STEP + 4)});
+  PutCode(system, CARD_STEP, std::array{Branch(CARD_STEP, CARD_STUB)});
+}
 }  // namespace
 
 void ConsoleReplay::Apply(Core::System& system, u32 frame)
@@ -292,6 +329,8 @@ void ConsoleReplay::Apply(Core::System& system, u32 frame)
   const auto& now = *(it - 1);
   const auto& next = it != m_events.end() && it->frame == frame + 1 ? *it : now;
   InstallHolds(system);
+  InstallCardHold(system);
+  mem.Write_U32(next.card, CARD);
   const bool busy = next.load & 1;
   mem.Write_U32(0x802d5d94 + 1048 * (busy ? (next.load >> 2) & 15 : 16), HELD_JOB);
   // The next step's newest animation: one the loader may not add to. No animation is all ones.

@@ -116,6 +116,7 @@ static void start_screen(void)
   PAD_Init();
   GXRModeObj* const mode = VIDEO_GetPreferredMode(NULL);
   void* const screen = MEM_K0_TO_K1(SYS_AllocateFramebuffer(mode));
+  VIDEO_ClearFrameBuffer(mode, screen, COLOR_BLACK);
   console_init(screen, 40, 40, mode->fbWidth - 80, mode->xfbHeight - 80,
                mode->fbWidth * VI_DISPLAY_PIX_SZ);
   VIDEO_Configure(mode);

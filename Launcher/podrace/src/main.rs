@@ -62,7 +62,11 @@ pub enum Event {
         Vec<console_replays::Run>,
         Vec<combined_runs::CombinedRun>,
         Vec<combined_runs::SuggestedChain>,
+        /// The SD cards' signature from just before they were read.
+        u64,
     ),
+    /// The SD cards' signature now, tagged with the replay list's generation when it was asked for.
+    SdSignature(u64, u64),
     PcReplaysListed(
         u64,
         Vec<pc_replays::PcReplay>,
@@ -619,6 +623,10 @@ struct App {
     gc_suggestions: Vec<combined_runs::SuggestedChain>,
     replays_loading: bool,
     replays_generation: u64,
+    /// The SD cards as `console_runs` was read from them, to notice a card put in or taken out.
+    last_sd_signature: Option<u64>,
+    sd_checked_at: Option<std::time::Instant>,
+    sd_checking: bool,
     playback: Option<Playback>,
     /// Saved PC replays, newest first, once the PC Replays tab has read them.
     pc_replays: Option<Vec<pc_replays::PcReplay>>,
@@ -751,6 +759,9 @@ impl App {
             gc_suggestions: Vec::new(),
             replays_loading: false,
             replays_generation: 0,
+            last_sd_signature: None,
+            sd_checked_at: None,
+            sd_checking: false,
             playback: None,
             pc_replays: None,
             pc_combined: Vec::new(),
@@ -1539,14 +1550,46 @@ impl App {
         let events = self.events_tx.clone();
         let wake = self.wake.clone();
         std::thread::spawn(move || {
+            // First, so a card that changes while it's read is read again.
+            let sd = console_replays::sd_signature();
             let list = replays::list(&root);
             let console_runs = console_replays::list(&root, &list);
             let combined = combined_runs::list(&root, combined_runs::Platform::Gc);
             let suggestions = combined_runs::detect_chains_from_gc(&list, &combined);
             if events
-                .send(Event::ReplaysListed(generation, list, console_runs, combined, suggestions))
+                .send(Event::ReplaysListed(generation, list, console_runs, combined, suggestions, sd))
                 .is_ok()
             {
+                wake();
+            }
+        });
+    }
+
+    /// Whether the open page lists the replays on SD cards.
+    fn shows_sd_replays(&self) -> bool {
+        self.page == Page::Replays && !self.settings.play_pc
+    }
+
+    /// Looks for a changed SD card in the background, at most every two seconds, while the GameCube
+    /// Replays page is open and its list has been read.
+    fn poll_sd_cards(&mut self, ctx: &egui::Context) {
+        const EVERY: std::time::Duration = std::time::Duration::from_secs(2);
+        if !self.shows_sd_replays() || self.last_sd_signature.is_none() {
+            return;
+        }
+        // Wakes an idle window for the next look.
+        ctx.request_repaint_after(EVERY);
+        let fresh = self.sd_checked_at.is_some_and(|at| at.elapsed() < EVERY);
+        if self.sd_checking || self.replays_loading || fresh {
+            return;
+        }
+        self.sd_checking = true;
+        let generation = self.replays_generation;
+        let events = self.events_tx.clone();
+        let wake = self.wake.clone();
+        std::thread::spawn(move || {
+            let signature = console_replays::sd_signature();
+            if events.send(Event::SdSignature(generation, signature)).is_ok() {
                 wake();
             }
         });
@@ -1842,13 +1885,28 @@ impl App {
                     (_, Err(e)) => self.error = Some(e),
                 }
             }
-            Event::ReplaysListed(generation, list, console_runs, combined, suggestions) => {
+            Event::ReplaysListed(generation, list, console_runs, combined, suggestions, sd) => {
                 self.replays_loading = false;
                 if generation == self.replays_generation {
                     self.replays = Some(list);
                     self.console_runs = console_runs;
                     self.gc_combined = combined;
                     self.gc_suggestions = suggestions;
+                    self.last_sd_signature = Some(sd);
+                    self.sd_checked_at = Some(std::time::Instant::now());
+                }
+            }
+            Event::SdSignature(generation, signature) => {
+                self.sd_checking = false;
+                self.sd_checked_at = Some(std::time::Instant::now());
+                // An answer from before the list was last read says nothing about it.
+                if generation == self.replays_generation
+                    && !self.replays_loading
+                    && self.shows_sd_replays()
+                    && self.last_sd_signature.is_some_and(|last| last != signature)
+                {
+                    self.invalidate_replays();
+                    self.load_replays();
                 }
             }
             Event::GameSignal(_, data) => {
@@ -3345,6 +3403,34 @@ impl App {
         }
     }
 
+    /// Saves the console recorder where the player picks, or opens the download page if this copy of
+    /// Podrace came without it.
+    fn save_console_dol(&mut self) {
+        self.error = None;
+        let Some(src) = console_replays::bundled_dol() else {
+            open_url(&format!("https://github.com/{}/releases", update::REPO));
+            self.notice = Some("Get podrace.dol from the releases page that opened.".into());
+            return;
+        };
+        let Some(dst) = rfd::FileDialog::new()
+            .set_title("Save podrace.dol to your SD card")
+            .set_file_name("podrace.dol")
+            .add_filter("GameCube DOL", &["dol"])
+            .save_file()
+        else {
+            return;
+        };
+        match copy_to_card(&src, &dst) {
+            Ok(()) => {
+                self.notice = Some(format!(
+                    "Saved podrace.dol to {}. Eject the card before you take it out.",
+                    dst.display()
+                ))
+            }
+            Err(e) => self.error = Some(format!("Couldn't save podrace.dol: {e}")),
+        }
+    }
+
     fn export_combined_run(&mut self, src: &std::path::Path, dst: &std::path::Path) {
         self.error = None;
         match combined_runs::export(src, dst) {
@@ -3557,6 +3643,18 @@ fn check_for_update(
             }
         }
     });
+}
+
+/// Copies a file and waits until it's on the card. Not `fs::copy`: it empties a file copied onto
+/// itself, and FAT cards can refuse the permissions it copies.
+fn copy_to_card(src: &std::path::Path, dst: &std::path::Path) -> std::io::Result<()> {
+    if dst.exists() && src.canonicalize()? == dst.canonicalize()? {
+        return Err(std::io::Error::other("that's Podrace's own copy. Pick another folder."));
+    }
+    let mut from = std::fs::File::open(src)?;
+    let mut to = std::fs::File::create(dst)?;
+    std::io::copy(&mut from, &mut to)?;
+    to.sync_all()
 }
 
 /// Opens a web page in the player's browser.
@@ -4008,6 +4106,54 @@ mod tests {
         assert!(run(&app, &peer).unwrap_err().contains("You have another build"));
         app.gc_mods.found = Some(Ok(Vec::new()));
         assert!(run(&app, &peer).unwrap_err().contains("which you don't have"));
+    }
+
+    #[test]
+    fn a_changed_sd_card_reads_the_list_again_only_on_its_page() {
+        use super::{Event, Page};
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = super::ui::previews::app(dir.path(), true);
+        app.page = Page::Replays;
+        app.settings.play_pc = false;
+        app.last_sd_signature = Some(1);
+        let generation = app.replays_generation;
+        let ctx = super::egui::Context::default();
+
+        // The same card, an answer from before the list was read, and one after leaving the page.
+        app.handle(Event::SdSignature(generation, 1));
+        app.handle(Event::SdSignature(generation + 1, 2));
+        app.settings.play_pc = true;
+        app.handle(Event::SdSignature(generation, 2));
+        assert!(app.replays.is_some() && !app.replays_loading);
+        app.sd_checked_at = None;
+        app.poll_sd_cards(&ctx);
+        assert!(!app.sd_checking);
+
+        // Just checked, then due.
+        app.settings.play_pc = false;
+        app.sd_checked_at = Some(std::time::Instant::now());
+        app.poll_sd_cards(&ctx);
+        assert!(!app.sd_checking);
+        app.sd_checked_at = None;
+        app.poll_sd_cards(&ctx);
+        assert!(app.sd_checking);
+
+        app.handle(Event::SdSignature(generation, 2));
+        assert!(!app.sd_checking && app.replays.is_none() && app.replays_loading);
+        app.handle(Event::ReplaysListed(generation + 1, vec![], vec![], vec![], vec![], 2));
+        assert_eq!(app.last_sd_signature, Some(2));
+    }
+
+    #[test]
+    fn saving_the_recorder_replaces_an_old_one_but_never_empties_itself() {
+        let dir = tempfile::tempdir().unwrap();
+        let (src, dst) = (dir.path().join("podrace.dol"), dir.path().join("card.dol"));
+        std::fs::write(&src, b"new").unwrap();
+        std::fs::write(&dst, b"an older one").unwrap();
+        super::copy_to_card(&src, &dst).unwrap();
+        assert_eq!(std::fs::read(&dst).unwrap(), b"new");
+        assert!(super::copy_to_card(&src, &src).is_err());
+        assert_eq!(std::fs::read(&src).unwrap(), b"new");
     }
 
     #[test]

@@ -12,6 +12,9 @@ an in-memory slot A card of the recorded size with those starting `GL5E` saves
 
 ## First hardware test
 
+Podrace releases include `podrace.dol`. Save it to the SD card from
+**GameCube → Replays** in the launcher or download it from the release page.
+
 1. Back up a spare FAT32 SDHC card. Leave at least 3 MiB free (17 MiB for a
    16 MiB long run) and put `podrace.dol` on it. Use an SD adapter in slot B.
    Keep it there until power off.
@@ -29,7 +32,8 @@ an in-memory slot A card of the recorded size with those starting `GL5E` saves
    card is idle and it is safe to power off. A **red** bar means an SD write
    error stopped recording early (white ticks show the phase code). These
    inputs still reach the game.
-5. Mount the SD on the computer and open **GameCube → Replays → Refresh**.
+5. Mount the SD card on the computer. **GameCube → Replays** automatically
+   detects mounted SD cards.
    Under **Console Replays**, Play uses a temporary conversion and Copy
    adds a local version. Neither writes to the SD. If the card isn't listed,
    use Import on the file under `/podrace/replays/YYYY-MM/`.
@@ -54,7 +58,9 @@ estimate, not a race timer.
 Each run reserves 2 MiB by default (or 16 MiB with X). After unmount, a
 three-sector queue feeds the game's slot B EXI channel one transaction phase
 per step. The recorder
-doesn't wait for completion in a loop. It stops recording on an error,
+doesn't wait for completion in a loop during play. When a soft reset comes in
+the middle of a block, it finishes that block before the game starts again,
+for 250 ms at most. It stops recording on an error,
 queue exhaustion or file capacity. The game carries on. Never exchange
 cards during play. On the next launch the DOL can trim the previous file's
 untouched trailing reservation. A power loss can lose the pending queue
@@ -70,15 +76,18 @@ preserves starting slot A saves in chunk 0x44, and preserves each PAD1 sector
 in chunk 0x43. See [journal.h](../Tools/podrace/dol/journal.h) for the layout.
 
 During console playback only, the emulator reads ahead and holds loader jobs,
-model publication, animations, cutscenes and resets to recorded steps. It
+model publication, animations, cutscenes, memory card work and resets to
+recorded steps. A save made during the run goes to the card in memory, stays
+there across a reset and loads from it. It
 uses recorded retrace counts and character push flags. It compares level,
 RNG, player positions and hearts at block boundaries. A difference is
-marked, and playback can continue. Even matching samples leave the run
-unverified. They do not cover every frame, memory card operation or clock.
+marked, and playback can continue. When every sample matches, the
+replay ends with "Console replay matched all samples". The samples do not cover
+every frame, memory card operation or clock.
 
 ## Reproduce on Linux
 
-Build with Podman and the pinned devkitPPC image. The normal build has
+Build with Podman or Docker and the pinned devkitPPC image. The normal build has
 neither scripted inputs nor a simulated SD device.
 
 ```sh
@@ -100,9 +109,9 @@ input hook but without journal writes. It is not an untouched disc baseline.
 
 ### Emulator results
 
-The USA disc test made a FILE_V6 save on the private card, soft-reset once,
-loaded the save and closed a single 11,390-step file. The launcher converted
-it and headless playback matched all 111 samples through step 11,389.
+The USA disc test makes a FILE_V6 save on the private card, soft-resets once as
+the save ends and in the middle of a block, loads the save and closes a single
+10,940-step file.
 Changing one RNG sample and recalculating the sector CRC produced a reported
 difference at step 435. Of the first 26 loader edges, all matched one control
 run. Another control ended one load at step 2,772 instead of 2,771.
