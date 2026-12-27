@@ -788,7 +788,6 @@ static void rewind_to(unsigned frame) {
     replay_origin = frame;
     cost_begin();
     snapshot_load(frame, step_flag);
-    music_resync();
     cost_mark(COST_LOAD);
     cursor = frame;
 }
@@ -1174,7 +1173,7 @@ static void repair_replaying(unsigned frame) {
     smooth_before();
     replay_origin = frame;
     mods_load(frame);
-    music_resync();
+    music_repair();
     cost_begin();
 }
 

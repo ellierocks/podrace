@@ -13,4 +13,4 @@ void music_close_all(void);
 void music_begin(unsigned frame, BOOL defer);
 void music_commit(unsigned frame);
 void music_shown(void);
-void music_resync(void);
+void music_repair(void);
