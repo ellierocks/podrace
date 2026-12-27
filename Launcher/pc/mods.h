@@ -27,6 +27,7 @@ extern const ModCall mod_calls[];
 
 // Last of all the changes to the game. FALSE if it must not run, once the launcher has been told why.
 BOOL mods_install(void);
+enum { MODS_REFUSED = 5 }; // The game's exit code then, so that runner.c adds no reason of its own.
 BOOL mods_step_wanted(void); // Whether any that is on needs mods_step().
 void mods_step(unsigned frame, const PadWord pads[2]);
 

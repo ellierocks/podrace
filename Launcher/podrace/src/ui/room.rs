@@ -248,7 +248,7 @@ impl App {
                                         ),
                                     )
                                     .on_hover_text(if is_pc {
-                                        "Frames between a press and the game seeing it. Auto adapts to the link; pick 1–6 to hold it there for both of you."
+                                        "Frames between a press and the game seeing it. Auto is 1 frame, whatever the link. A higher number feels less sharp but corrects less on a long link. It counts for both of you."
                                     } else {
                                         "Frames between a press and the game seeing it. Lower feels sharper \
                                          but rolls back more on a long link. Auto starts at 2 and each game \
