@@ -617,6 +617,7 @@ LRESULT PlatformWin32::WndProc(const HWND hwnd, const UINT msg, const WPARAM wPa
       case VK_PRIOR: rk = RK::PageUp; break;
       case VK_NEXT: rk = RK::PageDown; break;
       case VK_HOME: rk = RK::Home; break;
+      case VK_END: rk = RK::End; break;
       case 'Q': rk = RK::Q; break;
       case VK_ESCAPE: rk = RK::Escape; break;
       default: break;
