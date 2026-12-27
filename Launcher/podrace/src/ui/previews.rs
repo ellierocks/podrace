@@ -145,6 +145,28 @@ fn replay_list() -> Vec<replays::Replay> {
         .collect()
 }
 
+/// A whole run and one cut short, as read from an SD card.
+pub(crate) fn console_runs() -> Vec<crate::console_replays::Run> {
+    [(7, 60 * 60 * 74, 2, 44, true, 64, 1), (6, 60 * 95, 0, -1, false, 64, 0)]
+        .into_iter()
+        .map(|(number, frames, resets, level, finished, card_mbits, save_count)| {
+            crate::console_replays::Run {
+                path: format!("/sd/podrace/replays/2026-12/{number}.podrace").into(),
+                started: 1_797_800_000 + u64::from(number) * 7_000,
+                number,
+                frames,
+                resets,
+                level,
+                finished,
+                copied: finished,
+                id: format!("{number:064}"),
+                card_mbits,
+                save_count,
+            }
+        })
+        .collect()
+}
+
 fn pc_replay_list() -> Vec<pc_replays::PcReplay> {
     (0..4u32)
         .map(|i| pc_replays::PcReplay {
@@ -310,9 +332,10 @@ fn render_page_previews() {
         }),
         ("replays", |a, _| {
             a.page = Page::Replays;
-            if let Some(path) = std::env::var_os("PODRACE_CAPTURE") {
-                a.console_runs = vec![crate::console_replays::read(std::path::Path::new(&path)).unwrap()];
-            }
+            a.console_runs = match std::env::var_os("PODRACE_CAPTURE") {
+                Some(path) => vec![crate::console_replays::read(std::path::Path::new(&path)).unwrap()],
+                None => console_runs(),
+            };
         }),
         ("replays-trust", |a, _| {
             a.page = Page::Replays;

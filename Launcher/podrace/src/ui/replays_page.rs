@@ -1,7 +1,7 @@
 //! The Replays page.
 
 use super::*;
-use crate::combined_runs;
+use crate::{combined_runs, console_replays};
 use std::path::{Path, PathBuf};
 
 fn quiet(text: &str) -> egui::Button<'_> {
@@ -15,6 +15,7 @@ impl App {
             self.load_pc_replays();
         } else {
             self.load_replays();
+            self.poll_sd_cards(ui.ctx());
         }
         let installed = !pc || matches!(self.pc_install(), Some(Ok(_)));
         egui::ScrollArea::vertical().id_salt(("replays", pc)).auto_shrink([false, false]).show(ui, |ui| {
@@ -35,7 +36,7 @@ impl App {
                     );
                 }
                 self.now_playing(ui);
-                if !pc && !self.console_runs.is_empty() {
+                if !pc {
                     self.console_replays(ui);
                 }
                 self.combine_picker_panel(ui);
@@ -159,32 +160,73 @@ impl App {
         }
     }
 
-    fn console_replays(&mut self, ui: &mut egui::Ui) {
-        heading(ui, "Console Replays");
-        ui.label(RichText::new("Unverified playback · Keep the original SD recording.").color(WEAK));
-        let mut action = None;
-        let mut previous = None;
-        for run in &self.console_runs {
-            let (year, month, day, hour, minute, _) = replays::civil(run.started);
-            if previous != Some((year, month, day)) {
-                ui.add_space(6.0);
-                ui.strong(format!("{year:04}-{month:02}-{day:02}"));
-                previous = Some((year, month, day));
-            }
-            ui.horizontal_wrapped(|ui| {
-                ui.label(format!("{hour:02}:{minute:02}  ·  Run {}  ·  {}", run.number, run.detail()));
-                if ui.button("Play").clicked() {
-                    action = Some((run.path.clone(), true));
-                }
-                if ui.add_enabled(!run.copied, egui::Button::new(if run.copied { "Copied" } else { "Copy" })).clicked() {
-                    action = Some((run.path.clone(), false));
-                }
-            });
+    /// Why no replay can be watched now, if so.
+    fn watch_blocked(&self, installed: bool) -> Option<&'static str> {
+        let pc = self.settings.play_pc;
+        if !installed {
+            Some("Choose your PC game folder on Play first.")
+        } else if self.lobby.is_some() || self.run.is_some() {
+            Some("Leave the room to watch a replay.")
+        } else if self.playback.is_some() || self.pc_playback.is_some() {
+            Some("Stop playback to watch another run.")
+        } else if self.solo.is_some() || (pc && (self.pc_starting || self.pc_game.is_some())) {
+            Some("Close the game to watch a replay.")
+        } else {
+            None
         }
-        ui.separator();
-        if let Some((path, play)) = action {
+    }
+
+    /// The runs on mounted SD cards. Without any, a line on how to get some.
+    fn console_replays(&mut self, ui: &mut egui::Ui) {
+        if self.console_runs.is_empty() {
+            let mut save = false;
+            ui.horizontal_wrapped(|ui| {
+                ui.label(
+                    RichText::new("Record on a Wii with podrace.dol. Runs on its SD card show up here.")
+                        .small()
+                        .color(WEAK),
+                );
+                save = dol_button(ui, true);
+            });
+            if save {
+                self.save_console_dol();
+            }
+            return;
+        }
+        let blocked = self.watch_blocked(true);
+        let mut save = false;
+        let mut action = None;
+        ui.horizontal(|ui| {
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                save = dol_button(ui, false);
+                ui.with_layout(Layout::top_down(Align::Min), |ui| {
+                    ui.spacing_mut().item_spacing.y = 3.0;
+                    heading(ui, "Console Replays");
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new("Read-only SD card · Keep the original recording.").color(WEAK),
+                        )
+                        .truncate(),
+                    );
+                });
+            });
+        });
+        for (index, run) in self.console_runs.iter().enumerate() {
+            match console_card(ui, run, blocked) {
+                Some(ConsoleAction::Play) => action = Some((index, true)),
+                Some(ConsoleAction::Copy) => action = Some((index, false)),
+                None => {}
+            }
+        }
+        if save {
+            self.save_console_dol();
+        }
+        if let Some((index, play)) = action {
+            let run = &self.console_runs[index];
+            let (path, title) = (run.path.clone(), format!("Console · Run {}", run.number));
             if play {
-                self.play_gc_file(&path, "Console replay · Unverified".into(), 0, true);
+                self.combined_playback = None;
+                self.play_gc_file(&path, title, 0, true);
             } else {
                 self.import_any_replay(&path);
             }
@@ -552,17 +594,7 @@ impl App {
             .combined_playback
             .as_ref()
             .map(|c| c.run_path.as_path());
-        let blocked = if !installed {
-            Some("Choose your PC game folder on Play first.")
-        } else if self.lobby.is_some() || self.run.is_some() {
-            Some("Leave the room to watch a replay.")
-        } else if self.playback.is_some() || self.pc_playback.is_some() {
-            Some("Stop playback to watch another run.")
-        } else if self.solo.is_some() || (pc && (self.pc_starting || self.pc_game.is_some())) {
-            Some("Close the game to watch a replay.")
-        } else {
-            None
-        };
+        let blocked = self.watch_blocked(installed);
 
         let mut watch_full: Option<PathBuf> = None;
         let mut watch_room: Option<(PathBuf, usize, u32)> = None;
@@ -807,17 +839,7 @@ impl App {
             .as_ref()
             .map(|p| p.plan.path.as_path())
             .or_else(|| self.pc_playback.as_ref().map(|p| p.path.as_path()));
-        let blocked = if !installed {
-            Some("Choose your PC game folder on Play first.")
-        } else if self.lobby.is_some() || self.run.is_some() {
-            Some("Leave the room to watch a replay.")
-        } else if watching.is_some() {
-            Some("Stop playback to watch another run.")
-        } else if self.solo.is_some() || (pc && (self.pc_starting || self.pc_game.is_some())) {
-            Some("Close the game to watch a replay.")
-        } else {
-            None
-        };
+        let blocked = self.watch_blocked(installed);
         let mut action = None;
         let mut show = |ui: &mut egui::Ui, index, run: RunCard<'_>| {
             let can_delete = watching != Some(run.path);
@@ -981,6 +1003,85 @@ pub(super) enum ReplayAction {
     Delete(PathBuf),
 }
 
+enum ConsoleAction {
+    Play,
+    Copy,
+}
+
+/// Saves the console recorder to a card. `inline` sits in a line of small text.
+fn dol_button(ui: &mut egui::Ui, inline: bool) -> bool {
+    let label = "Save podrace.dol…";
+    let button = if inline {
+        egui::Button::new(RichText::new(label).small().color(ACCENT)).frame(false)
+    } else {
+        egui::Button::new(label)
+    };
+    ui.add(button)
+        .on_hover_text(
+            "Put the console recorder on your SD card. Opens the download page if it didn't come with Podrace.",
+        )
+        .clicked()
+}
+
+/// One run on an SD card.
+fn console_card(
+    ui: &mut egui::Ui,
+    run: &console_replays::Run,
+    blocked: Option<&str>,
+) -> Option<ConsoleAction> {
+    let mut action = None;
+    card(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.spacing_mut().item_spacing.y = 3.0;
+        ui.horizontal(|ui| {
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let copy = egui::Button::new(if run.copied { "Copied" } else { "Copy" })
+                    .min_size(Vec2::new(80.0, 32.0));
+                if ui
+                    .add_enabled(!run.copied, copy)
+                    .on_hover_text("Keep a copy in your GameCube replays.")
+                    .on_disabled_hover_text("It's already in your GameCube replays.")
+                    .clicked()
+                {
+                    action = Some(ConsoleAction::Copy);
+                }
+                let play = egui::Button::new("Play").min_size(Vec2::new(80.0, 32.0));
+                let response = ui.add_enabled(blocked.is_none(), play);
+                if response.on_disabled_hover_text(blocked.unwrap_or_default()).clicked() {
+                    action = Some(ConsoleAction::Play);
+                }
+                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                    ui.label(RichText::new(replays::duration(run.frames)).font(display(23.0)).color(ACCENT));
+                    ui.separator();
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(format!("Run {}", run.number)).font(display(21.0)).color(TEXT),
+                        )
+                        .truncate(),
+                    );
+                });
+            });
+        });
+        // The console's own clock, which has no time zone.
+        let date = replays::date(run.started);
+        let date = date.trim_end_matches(" UTC");
+        let level = crate::chapters::level_label(run.level).unwrap_or("Startup");
+        ui.add(egui::Label::new(RichText::new(format!("{date}   ·   {level}")).color(WEAK)).wrap());
+        let mut line = egui::text::LayoutJob::default();
+        let font = FontId::proportional(13.0);
+        let (status, color) = if run.finished { ("Finished", GOOD) } else { ("Partial", ACCENT) };
+        line.append(status, 0.0, egui::TextFormat::simple(font.clone(), color));
+        let plural = if run.resets == 1 { "" } else { "s" };
+        let resets = Some(format!("{} reset{plural}", run.resets));
+        let save = console_replays::save_badge(run.card_mbits, run.save_count);
+        for badge in [resets, save].into_iter().flatten() {
+            line.append(&format!("   ·   {badge}"), 0.0, egui::TextFormat::simple(font.clone(), WEAK));
+        }
+        ui.add(egui::Label::new(line).wrap());
+    });
+    action
+}
+
 fn continuity_color(c: combined_runs::Continuity) -> Color32 {
     match c {
         combined_runs::Continuity::Start => WEAK,
@@ -1086,6 +1187,9 @@ pub(super) fn playback_status(playback: &crate::Playback) -> String {
         "finished" if playback.watched.detail == "end of the replay" => {
             "Verified: it played from start to end just as it was recorded.".to_string()
         }
+        "finished" if playback.watched.detail.contains("console samples matched") => {
+            "Matched all console samples from start to end.".to_string()
+        }
         "finished" if playback.watched.detail.contains("seeked") => {
             "At the end. Not verified: watch it without jumping to check the whole run.".to_string()
         }
@@ -1163,6 +1267,9 @@ impl<'a> RunCard<'a> {
             badges.push((format!("Console #{}", info.number), WEAK));
             badges.push((format!("Resets {}", info.resets), WEAK));
             badges.push((if info.finished { "Finished" } else { "Partial" }.into(), WEAK));
+            if let Some(save) = console_replays::save_badge(info.card_mbits, info.save_count) {
+                badges.push((save, WEAK));
+            }
         }
         let codes = &replay.code_names;
         Self {
@@ -1534,6 +1641,43 @@ mod tests {
             for (label, rect) in &texts {
                 assert!(rect.right() <= 584.0, "{label} overflowed: {rect:?}");
             }
+        }
+    }
+
+    #[test]
+    fn console_replays_fit_at_minimum_width() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = previews::app(dir.path(), true);
+        app.settings.play_pc = false;
+        let fits = |app: &mut App| {
+            let texts = rendered_text(624.0, 1400.0, |ui| {
+                app.replay_toolbar(ui);
+                app.console_replays(ui);
+            });
+            for (label, rect) in &texts {
+                assert!(rect.right() <= 584.0, "{label} overflowed: {rect:?}");
+            }
+            texts.into_iter().map(|(t, _)| t).collect::<Vec<_>>()
+        };
+        // The recorder can be saved before there's anything on a card.
+        let empty = fits(&mut app);
+        assert!(empty.iter().any(|t| t == "Save podrace.dol…"));
+        assert!(!empty.iter().any(|t| t == "Console Replays"));
+
+        app.console_runs = previews::console_runs();
+        app.console_runs[0].number = 123_456;
+        app.console_runs[0].frames = 60 * 60 * 60 * 12;
+        let texts = fits(&mut app);
+        let count = |label: &str| texts.iter().filter(|t| *t == label).count();
+        for label in ["Console Replays", "Save podrace.dol…", "Run 123456", "Copied", "Copy"] {
+            assert_eq!(count(label), 1, "{label}: {texts:?}");
+        }
+        assert_eq!(count("Play"), 2);
+        let has = |part: &str| texts.iter().any(|t| t.contains(part));
+        assert!(has("Finished") && has("Partial") && !has("UTC") && !has("Unverified"));
+        for run in &app.console_runs {
+            let save = console_replays::save_badge(run.card_mbits, run.save_count).unwrap();
+            assert!(has(&save), "missing {save}: {texts:?}");
         }
     }
 

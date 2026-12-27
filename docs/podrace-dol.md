@@ -12,6 +12,9 @@ an in-memory slot A card of the recorded size with those starting `GL5E` saves
 
 ## First hardware test
 
+Podrace releases include `podrace.dol`. Save it to the SD card from
+**GameCube → Replays** in the launcher or download it from the release page.
+
 1. Back up a spare FAT32 SDHC card. Leave at least 3 MiB free (17 MiB for a
    16 MiB long run) and put `podrace.dol` on it. Use an SD adapter in slot B.
    Keep it there until power off.
@@ -29,7 +32,8 @@ an in-memory slot A card of the recorded size with those starting `GL5E` saves
    card is idle and it is safe to power off. A **red** bar means an SD write
    error stopped recording early (white ticks show the phase code). These
    inputs still reach the game.
-5. Mount the SD on the computer and open **GameCube → Replays → Refresh**.
+5. Mount the SD card on the computer. **GameCube → Replays** automatically
+   detects mounted SD cards.
    Under **Console Replays**, Play uses a temporary conversion and Copy
    adds a local version. Neither writes to the SD. If the card isn't listed,
    use Import on the file under `/podrace/replays/YYYY-MM/`.
@@ -73,12 +77,13 @@ During console playback only, the emulator reads ahead and holds loader jobs,
 model publication, animations, cutscenes and resets to recorded steps. It
 uses recorded retrace counts and character push flags. It compares level,
 RNG, player positions and hearts at block boundaries. A difference is
-marked, and playback can continue. Even matching samples leave the run
-unverified. They do not cover every frame, memory card operation or clock.
+marked, and playback can continue. When every sample matches, the
+replay ends with "Console replay matched all samples". The samples do not cover
+every frame, memory card operation or clock.
 
 ## Reproduce on Linux
 
-Build with Podman and the pinned devkitPPC image. The normal build has
+Build with Podman or Docker and the pinned devkitPPC image. The normal build has
 neither scripted inputs nor a simulated SD device.
 
 ```sh

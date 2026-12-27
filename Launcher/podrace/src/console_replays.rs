@@ -35,34 +35,31 @@ struct ConsoleSave {
     gci: Vec<u8>,
 }
 
-fn validate_gci_stream(data: &[u8]) -> bool {
+fn gci_count(data: &[u8]) -> Option<u8> {
     let mut off = 0usize;
     let mut count = 0usize;
     while off < data.len() {
         if count >= MAX_DIR_ENTRIES || data.len() - off < DENTRY_SIZE {
-            return false;
+            return None;
         }
         let dentry = &data[off..off + DENTRY_SIZE];
         if &dentry[..4] != b"GL5E" {
-            return false;
+            return None;
         }
         let blocks = u16::from_be_bytes([dentry[0x38], dentry[0x39]]) as usize;
         if blocks == 0 || blocks > 2043 {
-            return false;
+            return None;
         }
-        let Some(rec_len) = blocks
+        let rec_len = blocks
             .checked_mul(GC_BLOCK_SIZE)
-            .and_then(|n| n.checked_add(DENTRY_SIZE))
-        else {
-            return false;
-        };
+            .and_then(|n| n.checked_add(DENTRY_SIZE))?;
         if data.len() - off < rec_len {
-            return false;
+            return None;
         }
         off += rec_len;
         count += 1;
     }
-    true
+    Some(count as u8)
 }
 
 /// What the game had at one step, as in Tools/podrace/dol/journal.h: the level, three more bytes, two
@@ -104,6 +101,10 @@ pub struct Info {
     pub resets: u32,
     pub level: i32,
     pub finished: bool,
+    #[serde(default)]
+    pub card_mbits: u16,
+    #[serde(default)]
+    pub save_count: u8,
 }
 
 pub struct Run {
@@ -114,22 +115,27 @@ pub struct Run {
     pub resets: u32,
     pub level: i32,
     pub finished: bool,
+    pub card_mbits: u16,
+    pub save_count: u8,
     pub copied: bool,
     pub id: String,
 }
 
-impl Run {
-    pub fn detail(&self) -> String {
-        let status = if self.finished { "Finished" } else { "Partial" };
-        let level = chapters::level_label(self.level).unwrap_or("Startup");
-        let suffix = if self.resets == 1 { "" } else { "s" };
-        format!(
-            "{} · {level} · {} reset{suffix} · {status}",
-            replays::duration(self.frames),
-            self.resets
-        )
+pub fn save_badge(card_mbits: u16, save_count: u8) -> Option<String> {
+    match save_count {
+        0 if card_mbits == 0 => None,
+        0 => Some(format!("{}-block blank", u32::from(card_mbits) * 16 - 5)),
+        1 => Some("1 starting save".into()),
+        n => Some(format!("{n} starting saves")),
     }
+}
 
+pub fn bundled_dol() -> Option<PathBuf> {
+    let path = std::env::current_exe().ok()?.parent()?.join("podrace.dol");
+    path.is_file().then_some(path)
+}
+
+impl Run {
     fn meta(&self) -> Meta {
         Meta {
             version: "podrace.dol".into(),
@@ -139,6 +145,8 @@ impl Run {
                 resets: self.resets,
                 level: self.level,
                 finished: self.finished,
+                card_mbits: self.card_mbits,
+                save_count: self.save_count,
             }),
             link_compat: Some(podrace_proto::LINK_COMPAT),
             started: self.started,
@@ -180,7 +188,7 @@ pub fn journal(path: &Path) -> bool {
 
 enum ScanItem<'a> {
     Save(&'a ConsoleSave),
-    Block(&'a Block),
+    Block(&'a Block, &'a [(usize, Step)]),
 }
 
 // Stop at the first uncommitted sector. Never seek past damage to join unrelated inputs.
@@ -207,7 +215,9 @@ fn scan(path: &Path, mut visit: impl FnMut(ScanItem<'_>) -> io::Result<()>) -> i
         if save_bytes != 0 {
             return Err(io::Error::other("Invalid console save length"));
         }
-    } else if card_mbits == 0 || save_bytes == 0 || save_bytes.div_ceil(SECTOR) != save_sectors as usize
+    } else if card_mbits == 0
+        || save_bytes == 0
+        || save_bytes.div_ceil(SECTOR) != save_sectors as usize
     {
         return Err(io::Error::other("Invalid console save header"));
     }
@@ -221,11 +231,11 @@ fn scan(path: &Path, mut visit: impl FnMut(ScanItem<'_>) -> io::Result<()>) -> i
         reader.read_exact(&mut raw)?;
         hash.update(&raw);
         gci.extend_from_slice(&raw[..save_bytes]);
-        if !validate_gci_stream(&gci) {
-            return Err(io::Error::other("Damaged console starting save data"));
-        }
     }
-    let has_console_save = (card_flags & CARD_FLAG_PROBED) != 0 || card_mbits != 0 || save_sectors != 0;
+    let save_count =
+        gci_count(&gci).ok_or_else(|| io::Error::other("Damaged console starting save data"))?;
+    let has_console_save =
+        (card_flags & CARD_FLAG_PROBED) != 0 || card_mbits != 0 || save_sectors != 0;
     if has_console_save {
         visit(ScanItem::Save(&ConsoleSave { card_mbits, gci }))?;
     }
@@ -238,6 +248,8 @@ fn scan(path: &Path, mut visit: impl FnMut(ScanItem<'_>) -> io::Result<()>) -> i
         resets: 0,
         level: -1,
         finished: false,
+        card_mbits,
+        save_count,
         copied: false,
         id: String::new(),
     };
@@ -263,7 +275,7 @@ fn scan(path: &Path, mut visit: impl FnMut(ScanItem<'_>) -> io::Result<()>) -> i
         let length = word(&b, 496);
         let Some(events) = events(&b) else { break };
         run.resets = boot;
-        for (_, step) in events {
+        for (_, step) in &events {
             let level = i32::from(step[0] as i8);
             if chapters::name(level).is_some()
                 || (chapters::name(run.level).is_none() && (level == 123 || run.level < 0))
@@ -273,7 +285,7 @@ fn scan(path: &Path, mut visit: impl FnMut(ScanItem<'_>) -> io::Result<()>) -> i
         }
         run.frames += length;
         hash.update(b);
-        visit(ScanItem::Block(&b))?;
+        visit(ScanItem::Block(&b, &events))?;
         run.finished = b[47] & 1 != 0;
         if run.finished {
             break;
@@ -300,11 +312,11 @@ fn write_console_save(file: &mut File, save: &ConsoleSave) -> io::Result<()> {
 
 // Match PodraceReplay::Writer's per-block XOR and lane transpose. Preserve the
 // original sectors (including time-base samples) in a skippable extension.
-fn frames(file: &mut File, b: &Block) -> io::Result<()> {
+fn frames(file: &mut File, b: &Block, events: &[(usize, Step)]) -> io::Result<()> {
     let count = word(b, 496) as usize;
     let mut raw = vec![0; count * 16];
     let mut prev = [0; 16];
-    for (at, step) in events(b).ok_or_else(|| io::Error::other("Damaged console block"))? {
+    for &(at, ref step) in events {
         for lane in 0..16 {
             let value = step[4 + lane];
             raw[lane * count + at] = value ^ prev[lane];
@@ -322,14 +334,36 @@ fn frames(file: &mut File, b: &Block) -> io::Result<()> {
 pub fn convert(run: &Run, file: &mut File) -> io::Result<()> {
     file.write_all(b"PODR\x02\0\0\0")?;
     replays::write_chunk(file, 1, &serde_json::to_vec(&run.meta())?)?;
+    let mut markers = Vec::new();
+    let mut last_level = None;
     let current = scan(&run.path, |item| match item {
         ScanItem::Save(save) => write_console_save(file, save),
-        ScanItem::Block(b) => frames(file, b),
+        ScanItem::Block(b, events) => {
+            let first = word(b, 12);
+            for &(at, ref step) in events {
+                let level = i32::from(step[0] as i8);
+                // Skip startup noise until the first named level. Keep later transitions,
+                // including a return to startup on reset, across PAD1 block boundaries.
+                if last_level == Some(level)
+                    || (last_level.is_none() && chapters::level_label(level).is_none())
+                {
+                    continue;
+                }
+                last_level = Some(level);
+                markers.extend_from_slice(&(first + at as u32).to_le_bytes());
+                markers.extend_from_slice(&[1, 0, 0, 0]); // Level, flags, reserved
+                markers.extend_from_slice(&level.to_le_bytes());
+            }
+            frames(file, b, events)
+        }
     })?;
     if current.id != run.id {
         return Err(io::Error::other(
             "The console replay changed. Refresh and try again.",
         ));
+    }
+    if !markers.is_empty() {
+        replays::write_chunk(file, replays::TAG_MARKERS, &markers)?;
     }
     let mut end = run.frames.to_le_bytes().to_vec();
     end.extend_from_slice(b"ENDR");
@@ -412,26 +446,60 @@ fn entries(dir: &Path) -> impl Iterator<Item = PathBuf> {
         })
 }
 
-fn on_card(card: &Path, root: &Path) -> Vec<Run> {
-    let mut runs = Vec::new();
+fn card_files(card: &Path) -> Vec<PathBuf> {
     let mut dir = card.to_owned();
     for component in ["podrace", "replays"] {
         dir.push(component);
         if !fs::symlink_metadata(&dir).is_ok_and(|m| m.is_dir()) {
-            return runs;
+            return Vec::new();
         }
     }
-    for month in entries(&dir).filter(|p| p.is_dir()) {
-        for file in
-            entries(&month).filter(|p| p.is_file() && p.extension().is_some_and(|e| e == "podrace"))
-        {
-            if let Ok(mut run) = read(&file) {
-                run.copied = root.join(run.filename()).is_file();
-                runs.push(run);
-            }
-        }
+    entries(&dir)
+        .filter(|p| p.is_dir())
+        .flat_map(|month| entries(&month))
+        .filter(|p| p.extension().is_some_and(|e| e == "podrace") && p.is_file())
+        .collect()
+}
+
+fn on_card(card: &Path, root: &Path) -> Vec<Run> {
+    card_files(card)
+        .into_iter()
+        .filter_map(|file| read(&file).ok())
+        .map(|mut run| {
+            run.copied = root.join(run.filename()).is_file();
+            run
+        })
+        .collect()
+}
+
+/// Poll mounted cards without opening journals or reading their reserved sectors.
+pub fn sd_signature() -> u64 {
+    signature_for(&mounts())
+}
+
+fn signature_for(cards: &[PathBuf]) -> u64 {
+    let mut files: Vec<_> = cards.iter().flat_map(|p| card_files(p)).collect();
+    if files.is_empty() {
+        return 0;
     }
-    runs
+    // Full paths include the mount point. Neither mount nor directory order is stable.
+    files.sort_unstable();
+    let mut hash = Sha256::new();
+    for path in files {
+        let Ok(meta) = fs::metadata(&path) else {
+            continue;
+        };
+        let mtime = meta
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map_or(0, |t| t.as_secs());
+        hash.update(path.as_os_str().as_encoded_bytes());
+        hash.update([0]);
+        hash.update(meta.len().to_le_bytes());
+        hash.update(mtime.to_le_bytes());
+    }
+    u64::from_le_bytes(hash.finalize()[..8].try_into().unwrap())
 }
 
 pub fn list(root: &Path, local: &[Replay]) -> Vec<Run> {
@@ -502,8 +570,12 @@ mod tests {
         assert!(on_card(card.path(), root.path())[0].copied);
         assert_eq!(fs::read(&path).unwrap(), original);
         assert_eq!(replays::list(root.path()).len(), 1);
-        assert_eq!(replays::load(&dest).unwrap().frames, 180);
-        assert!(replays::load(&path).unwrap().warning().is_some());
+        assert_eq!(replays::load(&path).unwrap().warning(), None);
+        let mut imported = replays::load(&dest).unwrap();
+        assert_eq!(imported.frames, 180);
+        assert_eq!(imported.warning(), None);
+        imported.meta.link_compat = Some(replays::FIRST_PLAYABLE_COMPAT - 1);
+        assert!(imported.warning().is_some());
         let playback = replays::PlaybackFiles::open(&path).unwrap();
         assert_eq!(fs::read(playback.pads).unwrap(), fs::read(&dest).unwrap());
         for n in [1024, 1025, 1280, 1535] {
@@ -542,6 +614,72 @@ mod tests {
         assert_eq!(read(&path).unwrap().frames, 90);
         fs::write(&path, [0; 512]).unwrap();
         assert!(on_card(card.path(), root.path()).is_empty());
+    }
+
+    #[test]
+    fn converts_level_changes_to_timeline_markers_and_room_spans() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("run.podrace");
+        fixture(&path);
+        let mut bytes = fs::read(&path).unwrap();
+        for (i, block) in bytes[SECTOR..].chunks_exact_mut(SECTOR).enumerate() {
+            // -1 at startup, then the Diner on step 4 and still there at the next block.
+            if i == 0 {
+                block[57] = 0xff;
+                block[88..94].copy_from_slice(&[4, 0, 0, 0, 1, 123]);
+            } else {
+                block[44] = 3;
+                block[88..100].copy_from_slice(&[4, 0, 0, 0, 1, 2, 8, 0, 0, 0, 1, 0xff]);
+            }
+            let crc = crc32fast::hash(&block[..508]);
+            block[508..].copy_from_slice(&crc.to_be_bytes());
+        }
+        fs::write(&path, bytes).unwrap();
+        let dest = dir.path().join("converted.podrace");
+        convert(&read(&path).unwrap(), &mut File::create(&dest).unwrap()).unwrap();
+        let (markers, rooms) = replays::timeline_and_rooms(&dest).unwrap();
+        assert!(markers.iter().all(|m| m.kind == replays::MarkerKind::Level));
+        assert_eq!(
+            markers
+                .iter()
+                .map(|m| (m.frame, m.level))
+                .collect::<Vec<_>>(),
+            [(4, 123), (94, 2), (98, -1)]
+        );
+        assert_eq!(rooms.len(), 2);
+        assert_eq!((rooms[0].start_frame, rooms[0].end_frame), (4, 94));
+        assert_eq!(rooms[1].name, "Negotiations");
+        assert_eq!((rooms[1].start_frame, rooms[1].end_frame), (94, 180));
+    }
+
+    #[test]
+    fn sd_signature_tracks_replay_paths_sizes_and_modification_times() {
+        let card = tempfile::tempdir().unwrap();
+        let cards = [card.path().to_owned()];
+        let dir = card.path().join("podrace/replays/2000-01");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("notes.txt"), b"ignored").unwrap();
+        assert_eq!(signature_for(&[]), 0);
+        assert_eq!(signature_for(&cards), 0);
+
+        let path = dir.join("run.podrace");
+        let mut file = File::create(&path).unwrap();
+        let added = signature_for(&cards);
+        assert_ne!(added, 0);
+        file.write_all(b"PRG1").unwrap();
+        let written = signature_for(&cards);
+        assert_ne!(written, added);
+        file.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(946684800))
+            .unwrap();
+        drop(file);
+        let touched = signature_for(&cards);
+        assert_ne!(touched, written);
+        assert_eq!(signature_for(&cards), touched);
+        let renamed = dir.join("renamed.podrace");
+        fs::rename(path, &renamed).unwrap();
+        assert_ne!(signature_for(&cards), touched);
+        fs::remove_file(renamed).unwrap();
+        assert_eq!(signature_for(&cards), 0);
     }
 
     #[test]
@@ -590,19 +728,45 @@ mod tests {
     }
 
     #[test]
+    fn older_metadata_and_blank_cards_show_the_right_badge() {
+        let info: Info = serde_json::from_str(
+            r#"{"id":"old","number":1,"resets":0,"level":123,"finished":true}"#,
+        )
+        .unwrap();
+        assert_eq!((info.card_mbits, info.save_count), (0, 0));
+        assert_eq!(save_badge(0, 0), None);
+        assert_eq!(save_badge(4, 1).as_deref(), Some("1 starting save"));
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("blank.podrace");
+        fixture(&path);
+        let mut bytes = fs::read(&path).unwrap();
+        bytes[40..42].copy_from_slice(&16u16.to_be_bytes());
+        fs::write(&path, bytes).unwrap();
+        let run = read(&path).unwrap();
+        assert_eq!((run.card_mbits, run.save_count), (16, 0));
+        assert_eq!(
+            save_badge(run.card_mbits, run.save_count).as_deref(),
+            Some("251-block blank")
+        );
+    }
+
+    #[test]
     fn converts_starting_slot_a_saves_and_preserves_legacy_compatibility() {
         let dir = tempfile::tempdir().unwrap();
         // 1. Legacy file (save_sectors == 0, card_flags == 0): emits no 0x44 chunk.
         let legacy_path = dir.path().join("legacy.podrace");
         fixture(&legacy_path);
         let legacy_run = read(&legacy_path).unwrap();
+        assert_eq!((legacy_run.card_mbits, legacy_run.save_count), (0, 0));
         let legacy_dest = dir.path().join("legacy.converted.podrace");
         convert(&legacy_run, &mut File::create(&legacy_dest).unwrap()).unwrap();
         let legacy_podr = fs::read(&legacy_dest).unwrap();
         assert!(find_chunk(&legacy_podr, TAG_CONSOLE_SAVE).is_none());
 
-        // 2. Journal with a 16-Mbit (251-block) card and one 2-block GL5E save.
-        let gci = make_gci(b"GL5E", "FILE_V6", 2, 0x5a);
+        // 2. Two saves spanning three blocks on a 16-Mbit (251-block) card.
+        let mut gci = make_gci(b"GL5E", "FILE_V6", 2, 0x5a);
+        gci.extend(make_gci(b"GL5E", "FILE_V7", 1, 0x7a));
         let save_sectors = gci.len().div_ceil(SECTOR);
         let base_bytes = fs::read(&legacy_path).unwrap();
         let mut with_save = Vec::new();
@@ -620,12 +784,23 @@ mod tests {
         let save_path = dir.path().join("with_save.podrace");
         fs::write(&save_path, &with_save).unwrap();
         let save_run = read(&save_path).unwrap();
-        assert_eq!((save_run.frames, save_run.resets, save_run.finished), (180, 1, true));
+        assert_eq!((save_run.card_mbits, save_run.save_count), (16, 2));
+        assert_eq!(
+            (save_run.frames, save_run.resets, save_run.finished),
+            (180, 1, true)
+        );
         assert_ne!(save_run.id, legacy_run.id);
 
         let save_dest = dir.path().join("with_save.converted.podrace");
         convert(&save_run, &mut File::create(&save_dest).unwrap()).unwrap();
-        assert_eq!(replays::load(&save_dest).unwrap().frames, 180);
+        let replay = replays::load(&save_dest).unwrap();
+        assert_eq!(replay.frames, 180);
+        let info = replay.meta.console.unwrap();
+        assert_eq!((info.card_mbits, info.save_count), (16, 2));
+        assert_eq!(
+            save_badge(info.card_mbits, info.save_count).as_deref(),
+            Some("2 starting saves")
+        );
         let save_podr = fs::read(&save_dest).unwrap();
         let chunk = find_chunk(&save_podr, TAG_CONSOLE_SAVE).unwrap();
         assert_eq!(u16::from_le_bytes([chunk[0], chunk[1]]), 16);
@@ -640,7 +815,8 @@ mod tests {
         let no_card_run = read(&no_card_path).unwrap();
         let no_card_dest = dir.path().join("no_card.converted.podrace");
         convert(&no_card_run, &mut File::create(&no_card_dest).unwrap()).unwrap();
-        let no_card_chunk = find_chunk(&fs::read(&no_card_dest).unwrap(), TAG_CONSOLE_SAVE).unwrap();
+        let no_card_chunk =
+            find_chunk(&fs::read(&no_card_dest).unwrap(), TAG_CONSOLE_SAVE).unwrap();
         assert_eq!(no_card_chunk, [0, 0, 0, 0]);
 
         // 4. Rejects non-GL5E save records.
@@ -660,6 +836,6 @@ mod tests {
         let dest = path.with_extension("converted.podrace");
         convert(&run, &mut File::create_new(&dest).unwrap()).unwrap();
         assert_eq!(replays::load(&dest).unwrap().frames, run.frames);
-        println!("{} {}", dest.display(), run.detail());
+        println!("{} {} frames, {} resets", dest.display(), run.frames, run.resets);
     }
 }

@@ -608,7 +608,9 @@ legacy `run.pads` text file) in one window with playback controls (`LinkReplay.c
 if present and checking every recorded RAM checksum. It reports on stdout as `lk` lines: `seeking`
 (`detail` is `<begin>/<frame>/<target>`), `playing`, `paused`, `finished` or `failed` while it holds the
 last picture, then `ended` with the reason. Only `end of the replay` means that the inputs alone gave the
-whole run; a viewing with jumps, or a file that starts from a `STATE`, says why it doesn't.
+whole run; a viewing with jumps, or a file that starts from a `STATE`, says why it doesn't. A console
+replay ends with `end of the replay (console samples matched)`, as its samples cover only part of the
+game's state.
 
 Seeking restores the nearest stored state and plays the rest unseen. The states are in
 `<user>/Cache/ReplaySeek/<replay hash>.seekcache` (`ReplayCache.h`), which keeps each different piece of

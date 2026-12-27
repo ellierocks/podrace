@@ -322,9 +322,6 @@ impl Replay {
 
     /// Why this recording won't play the way it was played, if it's from before the last change.
     pub fn warning(&self) -> Option<String> {
-        if self.meta.console.is_some() {
-            return Some("Unverified console inputs. Loads, saves or resets can put playback out of sync.".into());
-        }
         if self.meta.link_compat.is_some_and(|c| c >= FIRST_PLAYABLE_COMPAT) {
             return None;
         }

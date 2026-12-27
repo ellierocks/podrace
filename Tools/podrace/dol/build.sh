@@ -2,6 +2,11 @@
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 out=$(realpath "${1:-$here}")
+mkdir -p "$out"
+engine=${CONTAINER_ENGINE:-}
+if [[ -z "$engine" ]]; then
+  if command -v podman >/dev/null; then engine=podman; else engine=docker; fi
+fi
 image=docker.io/devkitpro/devkitppc@sha256:04bab308c032848c1ca5a09c02b4aaa4d505efd7996aab05b9a4eb15231b2868
 work=$(mktemp -d)
 trap 'rm -r "$work"' EXIT
@@ -12,7 +17,9 @@ case "${2:-}" in
   --control) flags="-DMAILBOX -DSCRIPT -DCONTROL_RUN"; name=podrace-control ;;
   *) echo "Unknown build variant" >&2; exit 1 ;;
 esac
-podman run --rm --network none -e flags="$flags" -v "$work:/work:Z" -w /work "$image" bash -euc '
+volume="$work:/work"
+if [[ ${engine##*/} == podman ]]; then volume+=:Z; fi
+"$engine" run --rm --network none -e flags="$flags" -v "$volume" -w /work "$image" bash -euc '
   ogc=$DEVKITPRO/libogc
 
   machine="-DGEKKO -DHW_DOL -mcpu=750 -meabi -mhard-float"

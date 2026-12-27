@@ -756,8 +756,6 @@ const char* Doubt(const Player& player)
     return "starts from a saved state";
   if (player.console.Differs())
     return "differs from the console";
-  if (!player.console.Empty())
-    return "console samples only";
   if (player.checked == 0)
     return "nothing to check against";
   return nullptr;
@@ -773,8 +771,6 @@ const char* DoubtText(const Player& player)
     return "this recording starts from a saved state";
   if (player.console.Differs())
     return "it differs from what the console recorded";
-  if (!player.console.Empty())
-    return "console samples matched, but they only cover part of the game state";
   return "this recording has nothing to check against";
 }
 
@@ -1971,11 +1967,14 @@ std::optional<int> OnBoundary(Core::System& system,
                                   "end of the replay" :
                                   "end of the clip";
       const char* const doubt = Doubt(player);
+      // A console's samples don't cover the whole game state, so say what was compared.
+      const bool console = !player.console.Empty();
       const std::string reason =
           player.console.Differs() ?
               fmt::format("{} ({}, not verified)", end, player.console.Difference()) :
-          doubt ? fmt::format("{} ({}, not verified)", end, doubt) :
-                  end;
+          doubt   ? fmt::format("{} ({}, not verified)", end, doubt) :
+          console ? fmt::format("{} (console samples matched)", end) :
+                    end;
       if (s.prepare)
         player.cache.MarkComplete(player.last);
       if (!s.hold)
@@ -1989,8 +1988,9 @@ std::optional<int> OnBoundary(Core::System& system,
                        player.checked);
         {
           std::lock_guard lock(s_ui_mutex);
-          s_message = doubt ? fmt::format("End. Not verified: {}.", DoubtText(player)) :
-                              "End. Verified: it played just as it was recorded.";
+          s_message = doubt   ? fmt::format("End. Not verified: {}.", DoubtText(player)) :
+                      console ? "End. Console replay matched all samples." :
+                                "End. Verified: it played just as it was recorded.";
         }
         ReportStatus(player, "finished", reason);
         TouchActivity();
