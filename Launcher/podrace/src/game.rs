@@ -326,11 +326,14 @@ impl Game {
             Kind::Replay => "podrace-replay.log",
         });
 
-        let mut command = emulator_command(
-            emulator,
-            settings,
-            user,
-            settings.fullscreen && kind != Kind::Replay,
+        let mut command = crate::capture::wrap(
+            emulator_command(
+                emulator,
+                settings,
+                user,
+                settings.fullscreen && kind != Kind::Replay,
+            ),
+            settings.obs_capture,
         );
         command
             .arg("-C")

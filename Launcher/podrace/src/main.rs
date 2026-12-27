@@ -5,6 +5,7 @@
 
 mod adapter;
 mod art;
+mod capture;
 mod chapters;
 mod codes;
 mod combined_runs;
