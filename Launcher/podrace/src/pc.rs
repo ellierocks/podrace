@@ -1154,7 +1154,7 @@ pub fn launch_replay(
     .inspect_err(|_| crate::pc_saves::cleanup(playback_dir))
 }
 
-fn spawn_replay(
+pub(crate) fn spawn_replay(
     command: Command,
     log: &Path,
     events: Sender<Event>,
@@ -1163,7 +1163,7 @@ fn spawn_replay(
     spawn_protocol(command, log, None, events, wake)
 }
 
-fn spawn_link(
+pub(crate) fn spawn_link(
     command: Command,
     log: &Path,
     generation: u64,
