@@ -500,11 +500,24 @@ pub fn preview_manifest(
     })
 }
 
+fn automatic_receipt(path: &Path) -> PathBuf {
+    path.parent().unwrap().join(".automatic-pc-runs").join(path.file_name().unwrap())
+}
+
+// A player can reuse an automatic archive's name after moving it elsewhere.
+// Even a byte-identical import on a coarse timestamp filesystem is theirs.
+fn clear_automatic_receipt(path: &Path) -> io::Result<()> {
+    match fs::remove_file(automatic_receipt(path)) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        other => other,
+    }
+}
+
 /// Walk backwards only through consecutive recordings made here. An untouched
 /// slot shared by two unrelated games is not evidence of a save and continue.
 pub fn join_pc_continuation(data: &Path, finished: &Path) -> io::Result<Option<CombinedRun>> {
-    let list = pc_replays::list_all(data);
-    let mut recent = list.iter().skip_while(|r| r.path != finished);
+    let recordings = pc_replays::list_all(data);
+    let mut recent = recordings.iter().skip_while(|r| r.path != finished);
     let Some(mut current) = recent.next() else { return Ok(None) };
     if current.truncated || !pc_replays::recorded_here(data, finished) {
         return Ok(None);
@@ -539,7 +552,42 @@ pub fn join_pc_continuation(data: &Path, finished: &Path) -> io::Result<Option<C
         return Ok(None);
     }
     paths.reverse();
-    create(&pc_replays::root(data), Platform::Pc, &paths, None).map(Some)
+    let root = pc_replays::root(data);
+    let run = create(&root, Platform::Pc, &paths, None)?;
+    // Reopen the finished ZIP and verify every embedded recording before retiring anything.
+    let (manifest, _, _) = extract_for_playback(&run.path)?;
+    let hashes = run.segment_hashes();
+    if manifest.segments.iter().map(|s| &s.sha256).ne(hashes.iter()) {
+        return Err(io::Error::other("Combined recording changed while saving"));
+    }
+    let receipt = automatic_receipt(&run.path);
+    fs::create_dir_all(receipt.parent().unwrap())?;
+    // Keep ownership local. A renamed, edited or replaced file loses its receipt.
+    // Filesystems without birth times retain older archives rather than guessing.
+    let identity = |path: &Path| -> io::Result<String> {
+        let meta = fs::symlink_metadata(path)?;
+        if !meta.is_file() {
+            return Err(io::Error::other("Expected a regular archive"));
+        }
+        let created = meta.created()?.duration_since(std::time::UNIX_EPOCH).map_err(io::Error::other)?;
+        Ok(format!("{} {}", created.as_nanos(), sha256_file(path)?))
+    };
+    if let Ok(id) = identity(&run.path) {
+        fs::write(receipt, id)?;
+    }
+    for old in list(&root, Platform::Pc) {
+        let prior = old.segment_hashes();
+        if prior.is_empty() || prior.len() >= hashes.len() || !hashes.starts_with(&prior) {
+            continue;
+        }
+        let marker = automatic_receipt(&old.path);
+        let Ok(expected) = fs::read_to_string(&marker) else { continue };
+        if identity(&old.path).is_ok_and(|id| id == expected) {
+            fs::remove_file(old.path)?;
+            fs::remove_file(marker)?;
+        }
+    }
+    Ok(Some(run))
 }
 
 /// Bundles `paths` in order into a new `.podrace-run` archive inside `root`.
@@ -567,6 +615,9 @@ pub fn create(
         n += 1;
     }
 
+    if platform == Platform::Pc {
+        clear_automatic_receipt(&dst)?;
+    }
     let tmp = root.join(format!(".{base}.tmp"));
     let write_res = (|| -> io::Result<()> {
         let file = File::create(&tmp)?;
@@ -714,6 +765,9 @@ pub fn import(src: &Path, gc_root: &Path, pc_root: &Path) -> io::Result<(Combine
     while dst.exists() {
         dst = root.join(format!("{stem}-{n}.{EXTENSION}"));
         n += 1;
+    }
+    if manifest.platform == Platform::Pc {
+        clear_automatic_receipt(&dst)?;
     }
     fs::copy(src, &dst)?;
     let run = load(&dst).ok_or_else(|| {
@@ -1393,6 +1447,36 @@ mod tests {
         let fourth = make_pc_segment(&root, 400, 600, 4, Some(5), &resume);
         pc_replays::remember(data.path(), &fourth).unwrap();
         assert!(join_pc_continuation(data.path(), &fourth).unwrap().is_none());
+    }
+
+    #[test]
+    fn longer_automatic_run_only_retires_its_own_unchanged_archive() {
+        for rename in [false, true] {
+            let data = tempfile::tempdir().unwrap();
+            let root = pc_replays::root(data.path());
+            let resume = [(20, 0, 123, 5, 0, "Continue")];
+            let first = make_pc_segment(&root, 100, 600, 1, Some(2), &[]);
+            let second = make_pc_segment(&root, 200, 600, 2, Some(3), &resume);
+            for path in [&first, &second] {
+                pc_replays::remember(data.path(), path).unwrap();
+            }
+            let auto = join_pc_continuation(data.path(), &second).unwrap().unwrap();
+            let manual = create(&root, Platform::Pc, &[first.clone(), second.clone()], Some("Mine")).unwrap();
+            let renamed = root.join("favorite.podrace-run");
+            if rename {
+                fs::rename(&auto.path, &renamed).unwrap();
+                let export = data.path().join(auto.path.file_name().unwrap());
+                fs::copy(&renamed, &export).unwrap();
+                assert_eq!(import(&export, data.path(), &root).unwrap().1, auto.path);
+            }
+            let third = make_pc_segment(&root, 300, 600, 3, Some(4), &resume);
+            pc_replays::remember(data.path(), &third).unwrap();
+            let full = join_pc_continuation(data.path(), &third).unwrap().unwrap();
+            assert_eq!(extract_for_playback(&full.path).unwrap().2.len(), 3);
+            assert_eq!(auto.path.exists(), rename);
+            assert_eq!(renamed.exists(), rename);
+            assert!(manual.path.exists() && first.exists() && second.exists() && third.exists());
+        }
     }
 
     #[test]
