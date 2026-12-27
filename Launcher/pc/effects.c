@@ -2,6 +2,7 @@
 #include "effects.h"
 #include "code.h"
 #include "link.h"
+#include "music.h"
 #include "window.h"
 #include <dsound.h>
 
@@ -38,6 +39,7 @@ void effects_begin(unsigned frame, BOOL defer) {
     pending->count = 0;
     if (!defer)
         pending = NULL;
+    music_begin(frame, defer);
 }
 
 static void play(const Sound *s) {
@@ -78,6 +80,7 @@ void effects_commit(unsigned frame) {
     range[0] = outer;
     range[1] = inner;
     e->count = 0;
+    music_commit(frame);
 }
 
 // JP uses cdecl. Only the source, sample and volume reach DirectSound.
@@ -122,13 +125,26 @@ static void stream(Event e) {
         pending->events[pending->count++] = e;
 }
 
-static void stream_close(DWORD id) { stream((Event){.target = 0x4e6300, .args = {id}}); }
-static void stream_play(DWORD id) { stream((Event){.target = 0x4e6340, .args = {id}}); }
-static void stream_stop(DWORD id) { stream((Event){.target = 0x4e6380, .args = {id}}); }
+static void stream_close(DWORD id) {
+    stream((Event){.target = 0x4e6300, .args = {id}});
+    music_close(id);
+}
+static void stream_play(DWORD id) {
+    stream((Event){.target = 0x4e6340, .args = {id}});
+    music_play(id);
+}
+static void stream_stop(DWORD id) {
+    stream((Event){.target = 0x4e6380, .args = {id}});
+    music_stop(id);
+}
 static void stream_volume(DWORD id, DWORD volume) {
     stream((Event){.target = 0x4e63b0, .args = {id, volume}});
+    music_volume(id, volume);
 }
-static void stream_close_all(void) { stream((Event){.target = 0x4e7120}); }
+static void stream_close_all(void) {
+    stream((Event){.target = 0x4e7120});
+    music_close_all();
+}
 
 // Each track in the game's table has a kind: 0 for level music and ambience, 1 for a cutscene.
 static BOOL is_music(DWORD track) {
@@ -137,12 +153,18 @@ static BOOL is_music(DWORD track) {
 }
 
 // Takes tagged options, ending with a 1. The longest of its callers passes eleven words.
-// All three pass the track as d. Music has trouble in co-op, so it never opens there. The game's
-// own music state still advances, and every other stream call ignores an empty slot.
+// All three pass the track as d. Music never opens in the simulation: the stream thread's state
+// isn't in the snapshots. The game's own music state still advances, every other stream call
+// ignores an empty slot, and music.c plays the track as output on the confirmed frame.
 static void stream_open(DWORD a, DWORD b, DWORD c, DWORD d, DWORD e, DWORD f, DWORD g, DWORD h,
                         DWORD i, DWORD j, DWORD k) {
-    if (is_music(d))
+    DWORD args[] = {a, b, c, d, e, f, g, h, i, j, k};
+    if (is_music(d)) {
+        music_open(args);
         return;
+    }
+    if (a == 2)
+        music_close(b);
     stream((Event){.target = 0x4e6420, .args = {a, b, c, d, e, f, g, h, i, j, k}});
 }
 
@@ -282,6 +304,7 @@ BOOL effects_fix_sounds(Redirect redirect) {
 }
 
 BOOL effects_install(Redirect redirect) {
+    music_install();
     return install_streams(redirect) && redirect_quit() &&
            redirect((BYTE *)0x4bddfe, 0x4e71c0, positioned) &&
            redirect((BYTE *)0x4bde34, 0x4e7450, positioned) &&

@@ -18,7 +18,11 @@ Windows (`.msi` installer or zip) or Linux x86-64. Bring your own game: the USA 
   with **Ctrl+Shift+R**.
 - A steady 60 fps in 4:3, special effects on any graphics card, and Xbox, PlayStation and GameCube
   controllers.
-- Replays that check whether a run's inputs alone reproduce it.
+- Built-in mods on the **Mods** page (**Baby menu**, **Nametags**, **Room timer**, **Input display**,
+  **Room retry**, **Hide scenes**, **English menus**, **Nocuts Noships**), plus custom code or texture
+  mods from `.zip` files.
+- Replays that check whether a run's inputs alone reproduce it, with seeking, speeds, frame stepping,
+  room splits and combined save-and-reset runs.
 
 The rest of this list is about the GameCube version, though rooms, updates and solo play work the same
 way on both.
@@ -40,19 +44,24 @@ way on both.
 - Four-letter room codes, with no port forwarding for most home connections.
 - The lobby checks the disc and co-op compatibility before **I'm ready** turns on. The host
   controls player port swaps, active Gecko codes, player names and rollback settings.
-- Included Gecko codes: Baby Menu, Cutscene Pausing, No Title Movie, Nocuts Noships 3.9 and Only
-  Barrel (all off at first). You can import your Dolphin controller mappings and codes.
+- Included Gecko codes (Baby Menu, Cutscene Pausing, No Title Movie, Nocuts Noships 3.9 and Only Barrel)
+  and built-in practice mods (**Room timer**, **Input display**, **Room retry** and **Hide scenes**), all
+  off at first, plus importing your Dolphin mappings, Gecko codes and custom `.zip` mods.
 - Port 1 defaults to the GameCube adapter. The launcher can also
   [set the adapter polling rate on Windows](Launcher/README.md#gamecube-adapter).
 
 **Replays and solo**
 
-- Every run saves as a single compressed `.podrace` file (like `.slp`): controller inputs and
-  metadata in one small, crash-durable file you can play back in-game with seeking. Starting a new
-  run from the title screen separates into a fresh replay file so any category stays intact across
-  mid-run resets. You can turn off recording for practice.
-- **Play solo** runs on one machine with no added input delay, saved to Replays like a co-op run.
-  A second player can join on the adapter's port 2, or with the keys or gamepad set for Port 2.
+- Every run saves as a single compact, crash-durable file (`.podrace` on GameCube, `.podrace-pc` on PC)
+  with inputs, metadata, mods and room splits. Both games share the same replay controls: play/pause,
+  frame stepping, `0.25x` to `8x` speed, a timeline with room/level/load/pause/desync markers,
+  **Start from…** any room or timestamp, and keyboard and controller shortcuts.
+- Multi-segment save-and-reset runs can be bundled into a single `.podrace-run` archive with continuity
+  checks and Any% timing (automatic on PC when continuing from a matching save, or with **Combine…**). On
+  GameCube, starting a New Game splits into a fresh replay file so mid-run resets stay in one run.
+- **Play solo** runs on one machine with no added input delay, with separate **Save co-op runs** and
+  **Save solo runs** switches on **Replays**. On GameCube a second player can join on the adapter's port 2,
+  or with the keys or gamepad set for Port 2.
 
 **Updates**
 
@@ -90,7 +99,7 @@ The GameCube game's first start compiles its shaders, which takes about a minute
 **Start** under **Play solo** instead.
 
 [Launcher/README.md](Launcher/README.md) is the full guide: input delay, saving, room servers,
-Gecko codes, replays and settings.
+mods, Gecko codes, replays and settings.
 
 ## Performance and input latency
 
@@ -145,8 +154,8 @@ rollbacks or ping spikes.
   message. Close **Podrace Dolphin** if you opened it from **Settings → Advanced**.
 - **The game stutters on a long-distance link**: check **Ping, delay and rollbacks** and try raising input
   delay if rollback spikes coincide with the stutter.
-- **The run ends with a desync**: turn off any Gecko code that rewrites the game's code while it
-  runs. Try the run with custom Gecko codes disabled to isolate the cause.
+- **The run ends with a desync**: turn off any Gecko code or added mod that rewrites the game's code while
+  it runs. Try the run with custom Gecko codes and added mods disabled to isolate the cause.
 
 [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md) explains the launcher's messages and what
 **Export logs** collects. Bugs and questions go in

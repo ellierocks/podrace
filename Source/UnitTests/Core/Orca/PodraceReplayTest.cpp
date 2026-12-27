@@ -69,10 +69,11 @@ void WriteLauncherHeader(const fs::path& file_path, const std::string& meta_json
 Orca::Net::Pads MakePads(int frame, bool four_ports = false)
 {
   Orca::Net::Pads pads{};
-  pads[0] = {static_cast<u8>(frame & 3), 0, static_cast<u8>(128 + (frame % 25)), 128, 128, 128, 0,
-             0};
-  pads[1] = {0, static_cast<u8>((frame / 10) & 7), 128, static_cast<u8>(128 - (frame % 15)), 128,
-             128, 0, 0};
+  pads[0] = {
+      static_cast<u8>(frame & 3), 0, static_cast<u8>(128 + (frame % 25)), 128, 128, 128, 0, 0};
+  pads[1] = {
+      0, static_cast<u8>((frame / 10) & 7), 128, static_cast<u8>(128 - (frame % 15)), 128, 128, 0,
+      0};
   if (four_ports)
   {
     pads[2] = {1, 2, 3, 4, 5, 6, 7, 8};
@@ -156,25 +157,6 @@ void ExpectSameImage(const Rollback::MachineImage& actual, const Rollback::Machi
   EXPECT_TRUE(actual.mem1 == expected.mem1);
   EXPECT_TRUE(actual.mem2 == expected.mem2);
   EXPECT_TRUE(actual.l1_cache == expected.l1_cache);
-}
-
-// Stores `images` as frames 100, 101, ... (the first is the anchor) and expects each one back,
-// newest first, into both a fresh image and one that held another frame.
-void ExpectStepFramesRoundTrip(const std::vector<Rollback::MachineImage>& images)
-{
-  Rollback::LinkReplay::ReplayCache cache;
-  for (size_t i = 0; i < images.size(); ++i)
-    cache.StoreStepFrame(100 + static_cast<int>(i), images[i]);
-  Rollback::MachineImage reused;
-  for (size_t i = images.size(); i-- > 0;)
-  {
-    SCOPED_TRACE(i);
-    Rollback::MachineImage fresh;
-    ASSERT_TRUE(cache.LoadStepFrame(100 + static_cast<int>(i), &fresh));
-    ExpectSameImage(fresh, images[i]);
-    ASSERT_TRUE(cache.LoadStepFrame(100 + static_cast<int>(i), &reused));
-    ExpectSameImage(reused, images[i]);
-  }
 }
 }  // namespace
 
@@ -764,282 +746,340 @@ TEST(PodraceReplayTest, WritesAndLoadsRoomSplitsAndAnyPercentBounds)
   EXPECT_TRUE((last.flags & Rollback::PodraceReplay::kRoomFlagMaulEnd) != 0);
 }
 
-TEST(PodraceReplayTest, ReplayCacheKeyframesDeltasDiskReloadAndStepRing)
+namespace
+{
+// A machine as a real one is: mostly memory that stays the same from one state to the next.
+Rollback::MachineImage GameImage(u32 seed)
+{
+  return RandomImage(300000, 1 << 20, 0, 1 << 14, seed);
+}
+
+// The same machine a moment later: some memory changed, and the savestate grew in the middle.
+Rollback::MachineImage Later(Rollback::MachineImage image, u32 seed, size_t grown)
+{
+  const auto noise = RandomBytes(9000, seed);
+  std::copy(noise.begin(), noise.end(), image.mem1.begin() + (seed * 7919) % (1 << 19));
+  image.state.insert(image.state.begin() + 100000, noise.begin(), noise.begin() + grown);
+  image.l1_cache[seed % image.l1_cache.size()] ^= 0xff;
+  return image;
+}
+
+struct CacheFixture
 {
   TempDir tmp;
-  const fs::path replay = tmp.path / "run.podrace";
-  {
-    File::IOFile f(replay.string(), "wb");
-    std::string body(2048, 'R');
-    ASSERT_TRUE(f.WriteBytes(body.data(), body.size()));
-  }
-  const std::string cache_dir = (tmp.path / "cache").string();
-
-  auto make_image = [](u8 seed, size_t state_extra = 0) {
-    Rollback::MachineImage img;
-    img.state.assign(4096 + state_extra, seed);
-    img.mem1.assign(65536, 0x42);
-    for (size_t i = 0; i < 256; ++i)
-      img.mem1[i * 17] = static_cast<u8>(seed + i);
-    img.l1_cache.assign(1024, static_cast<u8>(seed ^ 0x5A));
-    return img;
-  };
-
-  const auto img0 = make_image(1, 0);
-  const auto img600 = make_image(2, 64);
-  const auto img1200 = make_image(3, 128);
-  const auto img3600 = make_image(4, 0);
-
-  {
-    // Tiny RAM budget forces eviction to disk while keeping all entries indexed.
-    Rollback::LinkReplay::ReplayCache cache;
-    cache.Init(replay.string(), cache_dir, 0x1111222233334444ULL, 4096, 16ull << 20);
-    cache.StoreAsync(0, img0, true);
-    cache.StoreAsync(600, img600, false);
-    cache.StoreAsync(1200, img1200, false);
-    cache.StoreAsync(3600, img3600, true);
-    cache.StoreMarker({600, Rollback::PodraceReplay::kMarkerLevel, 0, 2});
-
-    // Load waits for queued compression and restores exact bytes even after RAM eviction.
-    Rollback::MachineImage out;
-    ASSERT_TRUE(cache.Load(1200, &out));
-    EXPECT_EQ(out.state, img1200.state);
-    EXPECT_EQ(out.mem1, img1200.mem1);
-    EXPECT_EQ(out.l1_cache, img1200.l1_cache);
-
-    // Bidirectional nearest-checkpoint lookup.
-    EXPECT_EQ(cache.NearestCheckpoint(599), std::optional<int>(0));
-    EXPECT_EQ(cache.NearestCheckpoint(600), std::optional<int>(600));
-    EXPECT_EQ(cache.NearestCheckpoint(2500), std::optional<int>(1200));
-    EXPECT_EQ(cache.NearestCheckpoint(4000), std::optional<int>(3600));
-
-    // Step-back ring stores and restores exact single frames.
-    const auto img1201 = make_image(9, 128);
-    cache.StoreStepFrame(1200, img1200);
-    cache.StoreStepFrame(1201, img1201);
-    ASSERT_TRUE(cache.LoadStepFrame(1200, &out));
-    EXPECT_EQ(out.state, img1200.state);
-    EXPECT_EQ(out.mem1, img1200.mem1);
-    cache.Close();
-  }
-
-  // Reopening with the same compat stamp reloads disk checkpoints and markers immediately.
-  {
-    Rollback::LinkReplay::ReplayCache reopened;
-    reopened.Init(replay.string(), cache_dir, 0x1111222233334444ULL);
-    EXPECT_EQ(reopened.CheckpointCount(), 4u);
-    EXPECT_EQ(reopened.Markers().size(), 1u);
-    EXPECT_EQ(reopened.MaxCachedFrame(), 3600);
-    Rollback::MachineImage out;
-    ASSERT_TRUE(reopened.Load(600, &out));
-    EXPECT_EQ(out.state, img600.state);
-    EXPECT_EQ(out.mem1, img600.mem1);
-    EXPECT_EQ(out.l1_cache, img600.l1_cache);
-    reopened.Close();
-  }
-
-  // Changing compat stamp invalidates the local disk cache cleanly.
-  {
-    Rollback::LinkReplay::ReplayCache invalidated;
-    invalidated.Init(replay.string(), cache_dir, 0x9999888877776666ULL);
-    EXPECT_EQ(invalidated.CheckpointCount(), 0u);
-    EXPECT_TRUE(invalidated.Markers().empty());
-    invalidated.Close();
-  }
-}
-
-TEST(PodraceReplayTest, StepFramesRoundTripUnchangedPartlyAndFullyChanged)
-{
-  const auto anchor = RandomImage(50000, 1 << 20, 0, 1 << 14, 1);
-  auto partial = anchor;
-  partial.state[7] ^= 1;
-  partial.state.back() ^= 0x80;  // In the short last page.
-  for (size_t i = 0; i < partial.mem1.size(); i += 40961)
-    partial.mem1[i] ^= 0xFF;
-  partial.mem1[8191] ^= 1;  // Both sides of a page boundary.
-  partial.mem1[8192] ^= 1;
-  partial.l1_cache[0] ^= 1;
-  auto full = anchor;
-  for (auto* section : {&full.state, &full.mem1, &full.l1_cache})
-  {
-    for (u8& b : *section)
-      b ^= 0xA5;
-  }
-  ExpectStepFramesRoundTrip(
-      {anchor, anchor, partial, full, RandomImage(50000, 1 << 20, 0, 1 << 14, 77), partial});
-}
-
-TEST(PodraceReplayTest, StepFramesRoundTripWiiMemory)
-{
-  const auto anchor = RandomImage(123457, 1 << 20, 3 << 20, 1 << 18, 5);
-  auto changed = anchor;
-  for (size_t i = 100; i < changed.mem2.size(); i += 300007)
-    changed.mem2[i] ^= 0x11;
-  changed.mem2.back() ^= 1;
-  changed.l1_cache[0x3FFFF] ^= 1;
-  auto only_l1 = anchor;
-  only_l1.l1_cache.assign(only_l1.l1_cache.size(), 0);
-  ExpectStepFramesRoundTrip({anchor, changed, only_l1});
-}
-
-TEST(PodraceReplayTest, StepFramesRoundTripWhenTheStateChangesSize)
-{
-  const auto anchor = RandomImage(300001, 1 << 16, 0, 1 << 14, 9);
-  std::vector<Rollback::MachineImage> images{anchor};
-  for (const size_t size : {0, 1, 4095, 4096, 4097, 299999, 300002, 400000, 1000000})
-  {
-    auto cut = anchor;
-    cut.state.resize(size, 0x3C);
-    images.push_back(std::move(cut));
-  }
-  // Bytes added or removed early on move everything after them, as a queued event does.
-  const auto extra = RandomBytes(9000, 10);
-  for (const size_t count : {1, 32, 4096, 9000})
-  {
-    auto grown = anchor;
-    grown.state.insert(grown.state.begin() + 5000, extra.begin(), extra.begin() + count);
-    grown.state[200000] ^= 1;
-    images.push_back(std::move(grown));
-    auto shrunk = anchor;
-    shrunk.state.erase(shrunk.state.begin() + 5000, shrunk.state.begin() + 5000 + count);
-    images.push_back(std::move(shrunk));
-  }
-  // Two moves, the second one back, so the size stays the same.
-  auto moved = anchor;
-  moved.state.insert(moved.state.begin() + 5000, extra.begin(), extra.begin() + 32);
-  moved.state.erase(moved.state.begin() + 250000, moved.state.begin() + 250032);
-  images.push_back(std::move(moved));
-  // Repetitive data matches in many places.
-  auto repeated = anchor;
-  for (size_t i = 0; i < repeated.state.size(); ++i)
-    repeated.state[i] = static_cast<u8>(i % 48 == 0);
-  images.push_back(std::move(repeated));
-  ExpectStepFramesRoundTrip(images);
-
-  // The other way round: the anchor is the small, large or repetitive one.
-  std::ranges::reverse(images);
-  ExpectStepFramesRoundTrip(images);
-}
-
-TEST(PodraceReplayTest, StepRingKeepsTheNewestFramesAndMovesItsAnchor)
-{
-  using Rollback::LinkReplay::ReplayCache;
-  ReplayCache cache;
-  auto image = RandomImage(5000, 1 << 16, 0, 1 << 14, 20);
-  const auto at = [&](int frame) {
-    auto copy = image;
-    copy.mem1[static_cast<size_t>(frame) * 100] ^= 0xFF;
-    return copy;
-  };
-  const int frames = static_cast<int>(ReplayCache::kMaxStepFrames) + 6;
-  for (int f = 0; f < frames; ++f)
-    cache.StoreStepFrame(f, at(f));
-  Rollback::MachineImage out;
-  EXPECT_FALSE(cache.HasStepFrame(5));
-  EXPECT_FALSE(cache.LoadStepFrame(5, &out));
-  for (int f = 6; f < frames; ++f)
-  {
-    ASSERT_TRUE(cache.LoadStepFrame(f, &out));
-    ExpectSameImage(out, at(f));
-  }
-  // A far frame starts a new ring.
-  cache.StoreStepFrame(500, at(500));
-  cache.StoreStepFrame(501, at(501));
-  EXPECT_FALSE(cache.HasStepFrame(frames - 1));
-  ASSERT_TRUE(cache.LoadStepFrame(500, &out));
-  ExpectSameImage(out, at(500));
-  ASSERT_TRUE(cache.LoadStepFrame(501, &out));
-  ExpectSameImage(out, at(501));
-  cache.ClearStepFrames();
-  EXPECT_FALSE(cache.LoadStepFrame(501, &out));
-}
-
-TEST(PodraceReplayTest, ReplayCacheEvictsToATightBudgetAndReloadsFromDisk)
-{
-  TempDir tmp;
-  const fs::path replay = tmp.path / "run.podrace";
-  {
-    File::IOFile f(replay.string(), "wb");
-    ASSERT_TRUE(f.WriteString(std::string(2048, 'R')));
-  }
-  const std::string cache_dir = (tmp.path / "cache").string();
-  constexpr size_t kBudget = 1 << 20;
-
-  // Random data, so every keyframe alone is over the budget. Deltas change size too.
+  std::string replay = (tmp.path / "run.podrace").string();
+  std::string dir = (tmp.path / "cache").string();
   std::vector<Rollback::MachineImage> images;
-  for (int i = 0; i < 9; ++i)
-  {
-    if (i % 3 == 0)
-    {
-      images.push_back(RandomImage(70000, 1 << 20, 1 << 18, 1 << 14, 40 + i * 4));
-      continue;
-    }
-    auto delta = images[i - i % 3];
-    delta.state.resize(i % 3 == 1 ? 60000 : 90001, 0x77);
-    const auto noise = RandomBytes(300000, 90 + i);
-    std::copy(noise.begin(), noise.end(), delta.mem1.begin() + 12345);
-    images.push_back(std::move(delta));
-  }
-  const auto expect_all = [&](Rollback::LinkReplay::ReplayCache& cache) {
-    // Newest first, then oldest first, so the kept keyframes are both hit and missed.
-    Rollback::MachineImage out;
-    for (int pass = 0; pass < 2; ++pass)
-    {
-      for (int n = 0; n < 9; ++n)
-      {
-        const int i = pass == 0 ? 8 - n : n;
-        SCOPED_TRACE(i);
-        ASSERT_TRUE(cache.Load(i * 600, &out));
-        ExpectSameImage(out, images[i]);
-      }
-    }
-  };
 
+  CacheFixture()
   {
-    Rollback::LinkReplay::ReplayCache cache;
-    cache.Init(replay.string(), cache_dir, 1, kBudget);
-    Rollback::MachineImage out;
-    for (int i = 0; i < 9; ++i)
+    EXPECT_TRUE(File::WriteStringToFile(replay, std::string(2048, 'R')));
+    images.push_back(GameImage(1));
+    for (u32 i = 1; i < 8; ++i)
+      images.push_back(Later(images.back(), i, i % 3 == 0 ? 0 : i * 5));
+  }
+  // The states at frames 0, 240, 480 and so on.
+  void Store(Rollback::LinkReplay::ReplayCache& cache, size_t first, size_t end) const
+  {
+    for (size_t i = first; i < end; ++i)
     {
-      cache.StoreAsync(i * 600, images[i], i % 3 == 0);
-      // Read while the worker is still writing.
-      cache.StoreMarker({static_cast<u32>(i), Rollback::PodraceReplay::kMarkerLevel, 0, i});
-      ASSERT_TRUE(cache.Load(i * 600, &out));
-      ExpectSameImage(out, images[i]);
+      cache.StoreAsync(static_cast<int>(i) * 240, images[i]);
+      // Queued work must not pile up, or states are dropped.
+      ASSERT_NE(cache.Load(static_cast<int>(i) * 240), nullptr);
     }
-    // Frame 0 always stays in RAM. Everything else has to fit next to it or go.
-    EXPECT_LT(cache.RamBytes(), kBudget * 2);
-    EXPECT_EQ(cache.CheckpointCount(), 9u);
-    expect_all(cache);
   }
+  void ExpectAll(Rollback::LinkReplay::ReplayCache& cache, size_t count) const
   {
-    Rollback::LinkReplay::ReplayCache reopened;
-    reopened.Init(replay.string(), cache_dir, 1, kBudget);
-    EXPECT_EQ(reopened.CheckpointCount(), 9u);
-    EXPECT_EQ(reopened.Markers().size(), 9u);
-    EXPECT_EQ(reopened.RamBytes(), 0u);
-    expect_all(reopened);
+    // In an order that needs changes both ways, near and far.
+    for (const size_t i : {count - 1, size_t{0}, count / 2, count - 1, size_t{1}, size_t{0}})
+    {
+      SCOPED_TRACE(i);
+      const auto* image = cache.Load(static_cast<int>(i) * 240);
+      ASSERT_NE(image, nullptr);
+      ExpectSameImage(*image, images[i]);
+    }
   }
-  // Damage a checkpoint on disk: loading it fails instead of restoring a wrong image.
-  const fs::path file = fs::directory_iterator(cache_dir)->path();
+  fs::path File() const { return fs::directory_iterator(dir)->path(); }
+};
+using Rollback::LinkReplay::ReplayCache;
+}  // namespace
+
+TEST(PodraceReplayTest, ReplayStatesShareWhatIsTheSameAndSurviveReopening)
+{
+  const CacheFixture f;
   {
-    File::IOFile f(file.string(), "r+b");
-    ASSERT_TRUE(f.Seek(500000, File::SeekOrigin::Begin));
-    ASSERT_TRUE(f.WriteString(std::string(64, 'x')));
+    ReplayCache cache;
+    cache.Init(f.replay, f.dir, 1);
+    ASSERT_TRUE(cache.WritesFile());
+    f.Store(cache, 0, 8);
+    f.ExpectAll(cache, 8);
+    cache.StoreMarker({600, Rollback::PodraceReplay::kMarkerLevel, 0, 2});
+    cache.StoreMarker({600, Rollback::PodraceReplay::kMarkerLevel, 0, 2});
+    cache.MarkComplete(1700);
+    EXPECT_EQ(cache.Nearest(239), std::optional<int>(0));
+    EXPECT_EQ(cache.Nearest(240), std::optional<int>(240));
+    EXPECT_EQ(cache.Nearest(5000), std::optional<int>(1680));
   }
-  Rollback::LinkReplay::ReplayCache damaged;
-  damaged.Init(replay.string(), cache_dir, 1, kBudget);
-  Rollback::MachineImage out;
-  EXPECT_FALSE(damaged.Load(0, &out));
-  EXPECT_FALSE(damaged.Load(600, &out));
-  ASSERT_TRUE(damaged.Load(1800, &out));
-  ExpectSameImage(out, images[3]);
-  // Without a disk cache, evicted checkpoints are gone but frame 0 stays.
-  Rollback::LinkReplay::ReplayCache ram_only;
-  ram_only.Init(replay.string(), "", 1, kBudget);
-  ram_only.StoreAsync(0, images[0], true);
-  ram_only.StoreAsync(1800, images[3], true);
-  EXPECT_FALSE(ram_only.Load(1800, &out));
-  ASSERT_TRUE(ram_only.Load(0, &out));
-  ExpectSameImage(out, images[0]);
+  // The data is random, so without sharing each of the eight would take 1.3 MB.
+  EXPECT_LT(fs::file_size(f.File()), 2u << 20);
+
+  ReplayCache reopened;
+  reopened.Init(f.replay, f.dir, 1);
+  EXPECT_EQ(reopened.Count(), 8u);
+  EXPECT_EQ(reopened.Markers().size(), 1u);
+  EXPECT_EQ(reopened.CompleteTo(), std::optional<int>(1700));
+  f.ExpectAll(reopened, 8);
+}
+
+TEST(PodraceReplayTest, ReplayStatesAppearInAnotherProcessAsTheyAreStored)
+{
+  const CacheFixture f;
+  ReplayCache viewer;
+  viewer.Init(f.replay, f.dir, 1, ReplayCache::Role::Follow);
+  EXPECT_FALSE(viewer.WritesFile());
+  EXPECT_FALSE(viewer.Poll());
+  EXPECT_EQ(viewer.Nearest(5000), std::nullopt);
+
+  ReplayCache ahead;
+  ahead.Init(f.replay, f.dir, 1);
+  ASSERT_TRUE(ahead.WritesFile());
+  f.Store(ahead, 0, 4);
+  EXPECT_TRUE(viewer.Poll());
+  EXPECT_EQ(viewer.Count(), 4u);
+  f.ExpectAll(viewer, 4);
+
+  f.Store(ahead, 4, 7);
+  EXPECT_TRUE(viewer.Poll());
+  f.ExpectAll(viewer, 7);
+  // Its own states stay with it.
+  viewer.StoreAsync(7 * 240, f.images[7]);
+  f.ExpectAll(viewer, 8);
+  EXPECT_FALSE(ahead.Has(7 * 240));
+
+  // 240 frames apart, so together they cover everything up to 240 past the last one.
+  const auto covered = viewer.Covered(240);
+  ASSERT_EQ(covered.size(), 1u);
+  EXPECT_EQ(covered[0].first, 0);
+
+  // Only one process writes a file. Another keeps its states in memory.
+  ReplayCache second;
+  second.Init(f.replay, f.dir, 1);
+  EXPECT_FALSE(second.WritesFile());
+  f.ExpectAll(second, 7);
+}
+
+TEST(PodraceReplayTest, ReplayStatesForAnotherBuildOrReplayAreIgnored)
+{
+  const CacheFixture f;
+  {
+    ReplayCache cache;
+    cache.Init(f.replay, f.dir, 1);
+    f.Store(cache, 0, 2);
+  }
+  ReplayCache viewer;
+  viewer.Init(f.replay, f.dir, 2, ReplayCache::Role::Follow);
+  viewer.Poll();
+  EXPECT_EQ(viewer.Count(), 0u);
+  // The one that prepares starts over, and the viewer notices.
+  ReplayCache ahead;
+  ahead.Init(f.replay, f.dir, 2);
+  EXPECT_EQ(ahead.Count(), 0u);
+  f.Store(ahead, 0, 3);
+  EXPECT_TRUE(viewer.Poll());
+  f.ExpectAll(viewer, 3);
+}
+
+TEST(PodraceReplayTest, ReplayStatesCutShortAreStoredAgain)
+{
+  const CacheFixture f;
+  {
+    ReplayCache cache;
+    cache.Init(f.replay, f.dir, 1);
+    f.Store(cache, 0, 4);
+  }
+  // As if the process was killed while it wrote.
+  fs::resize_file(f.File(), fs::file_size(f.File()) - 5);
+  ReplayCache cache;
+  cache.Init(f.replay, f.dir, 1);
+  EXPECT_EQ(cache.Count(), 3u);
+  f.ExpectAll(cache, 3);
+  f.Store(cache, 3, 8);
+  f.ExpectAll(cache, 8);
+}
+
+TEST(PodraceReplayTest, DamagedReplayStatesAreNeverRestored)
+{
+  const CacheFixture f;
+  {
+    ReplayCache cache;
+    cache.Init(f.replay, f.dir, 1);
+    f.Store(cache, 0, 8);
+  }
+  const u64 size = fs::file_size(f.File());
+  for (const u64 at : {u64{5000}, size / 2, size - 3000})
+  {
+    SCOPED_TRACE(at);
+    {
+      File::IOFile file(f.File().string(), "r+b");
+      ASSERT_TRUE(file.Seek(static_cast<s64>(at), File::SeekOrigin::Begin));
+      ASSERT_TRUE(file.WriteString(std::string(64, 'x')));
+    }
+    ReplayCache cache;
+    cache.Init(f.replay, f.dir, 1);
+    size_t good = 0;
+    for (size_t i = 0; i < 8; ++i)
+    {
+      const auto* image = cache.Load(static_cast<int>(i) * 240);
+      if (!image)
+      {
+        // It is gone, so the search for a state goes on before it.
+        EXPECT_FALSE(cache.Has(static_cast<int>(i) * 240));
+        continue;
+      }
+      ++good;
+      ExpectSameImage(*image, f.images[i]);
+    }
+    EXPECT_LT(good, 8u);
+  }
+}
+
+TEST(PodraceReplayTest, ReplayStateSizesThatWrapAroundAreRefused)
+{
+  // A block of 16 KB whose table lists `count` pieces of 16 KB, then a marker.
+  const auto crafted = [](u32 count) {
+    std::string out;
+    const auto u32le = [&](u32 v) {
+      for (int i = 0; i < 4; ++i)
+        out.push_back(static_cast<char>(v >> (i * 8)));
+    };
+    out.push_back(3);
+    u32le(8 + count * 20 + 1);
+    u32le(count);
+    u32le(16384);
+    for (u32 i = 0; i < count; ++i)
+    {
+      out.append(16, 'h');
+      u32le(16384);
+    }
+    out.push_back('z');
+    out.push_back(2);
+    u32le(12);
+    out.append(12, '\0');
+    return out;
+  };
+  // One piece fits. 2^18 + 1 of them add up to the same in 32 bits.
+  for (const u32 count : {1u, 2u, (1u << 18) + 1})
+  {
+    SCOPED_TRACE(count);
+    const CacheFixture f;
+    {
+      ReplayCache cache;
+      cache.Init(f.replay, f.dir, 1);
+      f.Store(cache, 0, 4);
+    }
+    {
+      File::IOFile file(f.File().string(), "ab");
+      ASSERT_TRUE(file.WriteString(crafted(count)));
+    }
+    ReplayCache viewer;
+    viewer.Init(f.replay, f.dir, 1, ReplayCache::Role::Follow);
+    EXPECT_EQ(viewer.Markers().size(), count == 1 ? 1u : 0u);
+    f.ExpectAll(viewer, 4);
+    // The one that writes goes on from the last good record.
+    ReplayCache cache;
+    cache.Init(f.replay, f.dir, 1);
+    f.Store(cache, 4, 8);
+    f.ExpectAll(cache, 8);
+  }
+}
+
+TEST(PodraceReplayTest, WrongReplayStatesAreNotTrustedAgain)
+{
+  const CacheFixture f;
+  {
+    ReplayCache ahead;
+    ahead.Init(f.replay, f.dir, 1);
+    f.Store(ahead, 0, 4);
+    ReplayCache viewer;
+    viewer.Init(f.replay, f.dir, 1, ReplayCache::Role::Follow);
+    EXPECT_EQ(viewer.Count(), 4u);
+    viewer.Distrust();
+    EXPECT_EQ(viewer.Count(), 1u);
+    // What the other process stores after that isn't read either. Its own states still work.
+    f.Store(ahead, 4, 6);
+    ahead.MarkComplete(1700);
+    EXPECT_FALSE(viewer.Poll());
+    EXPECT_EQ(viewer.Count(), 1u);
+    f.Store(viewer, 1, 3);
+    f.ExpectAll(viewer, 3);
+  }
+
+  // The next viewing waits until the one playing ahead has dropped them.
+  ReplayCache viewer;
+  viewer.Init(f.replay, f.dir, 1, ReplayCache::Role::Follow);
+  EXPECT_FALSE(viewer.Poll());
+  EXPECT_EQ(viewer.Count(), 0u);
+  {
+    ReplayCache ahead;
+    ahead.Init(f.replay, f.dir, 1);
+    ASSERT_TRUE(ahead.WritesFile());
+    EXPECT_EQ(ahead.Count(), 1u);
+    EXPECT_EQ(ahead.CompleteTo(), std::nullopt);
+    f.Store(ahead, 1, 5);
+    EXPECT_TRUE(viewer.Poll());
+    f.ExpectAll(viewer, 5);
+
+    // The one that writes can find out too, and whoever reads along hears of it.
+    ahead.Distrust();
+    f.Store(ahead, 1, 3);
+    EXPECT_TRUE(viewer.Poll());
+    f.ExpectAll(viewer, 3);
+    EXPECT_EQ(viewer.Count(), 3u);
+  }
+  ReplayCache reopened;
+  reopened.Init(f.replay, f.dir, 1);
+  EXPECT_EQ(reopened.Count(), 3u);
+  f.ExpectAll(reopened, 3);
+}
+
+TEST(PodraceReplayTest, ReplayStatesInMemoryKeepToTheirBudget)
+{
+  const CacheFixture f;
+  ReplayCache cache;
+  cache.Init(f.replay, "", 1, ReplayCache::Role::Write, 2 << 20);
+  EXPECT_FALSE(cache.WritesFile());
+  f.Store(cache, 0, 8);
+  f.ExpectAll(cache, 8);
+  // Nothing in common with the others, so it doesn't fit.
+  cache.StoreAsync(9000, GameImage(1000));
+  EXPECT_EQ(cache.Load(9000), nullptr);
+  f.ExpectAll(cache, 8);
+
+  cache.Distrust();
+  EXPECT_EQ(cache.Count(), 1u);
+  EXPECT_EQ(cache.Nearest(9000), std::optional<int>(0));
+}
+
+TEST(PodraceReplayTest, RepairedBoundaryIsMarkedEvenWithMatchingChecksums)
+{
+  TempDir tmp;
+  for (const char* name : {"repair.podrace", "repair.pads"})
+  {
+    const std::string path = (tmp.path / name).string();
+    Rollback::PodraceReplay::Writer writer;
+    ASSERT_TRUE(writer.Open(path));
+    for (int frame = 0; frame < 180; ++frame)
+    {
+      if (frame == 83)
+        writer.NoteRepair();
+      ASSERT_TRUE(writer.WriteFrame(frame, MakePads(frame), frame % 60 == 0 ? 17 : 0));
+    }
+    ASSERT_TRUE(writer.Close());
+    const auto loaded = Rollback::PodraceReplay::Load(path);
+    ASSERT_EQ(loaded.frames.size(), 180u);
+    ASSERT_EQ(loaded.markers.size(), 1u);
+    EXPECT_EQ(loaded.markers.front().kind, Rollback::PodraceReplay::kMarkerDesync);
+    EXPECT_EQ(loaded.markers.front().frame, 83u);
+    EXPECT_EQ(loaded.frames[120].checksum, 17u);
+  }
 }

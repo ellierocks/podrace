@@ -965,6 +965,7 @@ void PlatformMacOS::ProcessEvents()
           case kVK_PageUp: rk = RK::PageUp; break;
           case kVK_PageDown: rk = RK::PageDown; break;
           case kVK_Home: rk = RK::Home; break;
+          case kVK_End: rk = RK::End; break;
           case kVK_ANSI_Q: rk = RK::Q; break;
           case kVK_Escape: rk = RK::Escape; break;
           default: break;

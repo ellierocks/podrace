@@ -22,11 +22,19 @@ class System;
 //   ORCA_LINK_REPLAY_START=<frame> first frame on the clip timeline (default 0)
 //   ORCA_LINK_REPLAY_FROM=<frame> frames before it run unseen, silent and unthrottled (default 0)
 //   ORCA_LINK_REPLAY_TO=<frame>   close the game after this frame (default: the recording's end)
+//   ORCA_LINK_REPLAY_VIEW=<hold|close> someone is watching: hold where the replay stops matching
+//   the
+//                                 run and, with "hold", on the last frame, instead of closing there
+//   ORCA_LINK_REPLAY_PREPARE=1    nobody is: play it unseen as fast as possible, only to store
+//   states
+//                                 to seek to (ReplayCache.h), then close. Closes when stdin does
+//   ORCA_LINK_REPLAY_FOLLOW=1     another process prepares this replay; use its states as they come
+//   ORCA_LINK_REPLAY_CACHE=<dir>  where the states are (default: ReplaySeek in the user's cache)
 //   ORCA_LINK_WATCH, ORCA_LINK_WATCH_OUT  as in a link run (RamWatch.h): logs the replay's RAM, to
 //                                 split a recording made without it
 // and reads its status on stdout as LinkMatch's "lk" lines: "seeking" (detail
-// "<begin>/<frame>/<target>", every second of game time), "playing", "paused", and "ended" with the
-// reason.
+// "<begin>/<frame>/<target>", a few times a second), "playing", "paused", "finished" and "failed"
+// with the reason while the last frame is held, and "ended" with the reason before the game closes.
 namespace Rollback::LinkReplay
 {
 enum class ReplayKey
@@ -47,6 +55,7 @@ enum class ReplayKey
   PageUp,
   PageDown,
   Home,
+  End,
   Q,
   Escape,
 };
@@ -73,8 +82,18 @@ bool ShowSeekPreview();
 // Skip rendering intermediate frames during fast playback (>1x) so VSync does not cap speed.
 bool SkipRenderFrame();
 
-// Mute audio while paused, seeking, or playing at non-1x speed.
+// Mute audio while paused, seeking, or playing too fast or slow to make sense of it.
 bool MuteAudio();
+// How fast sound comes in, for the mixer. 1 outside a replay.
+double AudioSpeed();
+
+// This process only stores states for another one that is watched (ORCA_LINK_REPLAY_PREPARE).
+bool Preparing();
+
+// Controls also work while the game is loading, when no frame boundary comes for seconds. Called on
+// the CPU thread before it waits for real time. Rushing: don't wait, a control needs a boundary.
+void OnThrottle(Core::System& system);
+bool Rushing();
 
 // At each frame boundary, on the CPU thread, like LinkMatch::OnBoundary.
 std::optional<int> OnBoundary(Core::System& system,

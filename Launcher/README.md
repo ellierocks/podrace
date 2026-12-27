@@ -79,8 +79,8 @@ Windows folder. It's never loaded and can be deleted.
 The game's special graphics effects are open on any GPU whose Direct3D 9 shaders support them. Stock
 JP 1.0 asks DxDiag for the display card at every boot and shows these options only on NVIDIA
 cards from its own list. Podrace skips that slow query, so the game also starts faster. Set the
-effects in the game's video options. In co-op both games use the host's options, and level music and
-ambience are off. Cutscenes and sound effects still play.
+effects in the game's video options. In co-op both games use the host's options. Level music and
+ambience play on each PC from that player's own Music setting. Cutscenes and sound effects still play.
 
 With **PC** chosen, the **Controls** page lists the keyboard and each connected controller, by name. Press a button on a
 controller to see which one it is. Pick one for each player, then click an action and press the key
@@ -202,14 +202,9 @@ For missing Wine, DXVK fallback, prefix resets or controller issues, see
 [Troubleshooting: PC version on Linux](../docs/TROUBLESHOOTING.md#pc-version-on-linux).
 
 Podrace records every co-op run, and solo runs when **Save solo runs** is on under **Replays**, as `.podrace-pc` files
-in the `Replays/PC` folder. Each holds the run's inputs, starting saves and settings, and the game's state
-in every room and every 30 seconds. **Watch** plays one back and compares it with the recording:
-
-- **Verified:** the inputs alone gave the recorded run from start to end.
-- **Played with corrections:** it differed somewhere, and a state from the file put it right. That is
-  good for watching, not for verifying.
-- **Failed:** it differed, and there was no later state to go on from.
-- **Played, but the file has nothing to check it with:** the recording is too short or too damaged.
+in the `Replays/PC` folder. Each holds the run's inputs, starting saves and settings, mods, room splits,
+and the game's state in every room and every 30 seconds. See [Replays](#replays) for the playback
+controls, **Start from…**, joining save-and-reset runs, and what each result means.
 
 **Watch** never loads the game states in a file that isn't yours, so one of those that differs ends as
 **Failed**. **Watch with corrections…** loads them. A file made to do harm could take over your PC that
@@ -227,7 +222,8 @@ The link uses direct IPv4 UDP with STUN and hole punching. There is no relay.
 The pause menu, saves, cutscenes and the fades between rooms are predicted too. Both games wait for
 real inputs only on the last step out of a room and while the next one loads. When a wrong prediction
 is corrected, characters and the camera slide and turn to their real place over a few frames.
-Linked games skip the opening movies and load assets synchronously. Set `PODRACE_PC_ROLLBACK=0`
+Co-op runs, recorded solo runs and replay playback skip the opening movies and finish background
+loads synchronously. Set `PODRACE_PC_ROLLBACK=0`
 on either seat for delay-based lockstep throughout the run. In that mode **Auto** chooses 1–6 frames
 from the round-trip time.
 
@@ -593,21 +589,112 @@ codes. A code that rewrites the game's own code while you play can make the two 
 
 ## Replays
 
-Each run is saved as a single compressed `.podrace` file containing controller inputs, metadata, the
-names of the mods and any Gecko codes used, flushed once a second so even an abrupt close keeps the recording intact. To
-share a run, copy its `.podrace` file to another player's Replays folder. Updating to this replay
-format clears older replay files and folders automatically on first launch.
+Both versions save each run as a single compact, crash-durable file: `.podrace` for GameCube and
+`.podrace-pc` for PC, with controller inputs, metadata, mods (and Gecko codes on GameCube) and room
+splits. To share a single run, copy its `.podrace` file to another player's Replays folder, or use
+**Export…** / **Import…** for `.podrace-pc` files and combined runs. Updating to the single-file
+GameCube format clears older v1 replay folders automatically on first launch.
 
-Runs are separated into a new `.podrace` file only when you start a **New Game** (matching the
+On GameCube, runs split into a new `.podrace` file only when you start a **New Game** (matching the
 LSW1 autosplitter's start/NG+ reset trigger), so mid-run resets and save loads for categories like
-All Episodes or 100% stay together in one full-run replay while multi-hour sessions still produce
-one file per run.
+All Episodes or 100% stay together in one file.
 
-**Watch** opens the replay in a window with **Pause**, **Stop** and a seekable timeline. Leave your
-room before watching, and use the same game disc revision as the recording.
+The Replays page has separate **Save co-op runs** and **Save solo runs** switches for both games. Turn off
+the one you don't want before a practice run. On PC, recording a solo run skips the opening movies and
+finishes background loads at once, so the file can be played back reliably.
 
-The Replays page has **Save co-op runs** and **Save solo runs** switches for both games. Turn off the one
-you don't want before a practice run.
+### Watching a replay
+
+Leave your room before watching, and use the same game disc revision (GameCube) or Japanese 1.0 PC
+install as the recording. **Watch** turns on the same mods (and Gecko codes on GameCube) that the run
+used, and opens the replay in a window with the same controls in both games.
+
+A floating bar appears at the bottom when you move the mouse, pause, seek or reach the end, and hides
+itself after 2.5 seconds of playing. It has buttons for previous/next level, `-5s` / `+5s`, `-1f` / `+1f`
+frame stepping, Play/Pause (or Watch again at the end on GameCube), playback speed (`0.25x`, `0.5x`, `1x`,
+`2x`, `4x`, `8x`) and Stop/Close, plus a timeline you can click or drag. Hovering or dragging shows the
+time, room name and split time (or level), and markers along the bar for levels, room splits, loads,
+pauses, desyncs and (in combined PC runs) restarts.
+
+- **Seeking on GameCube:** a background helper plays ahead and caches states on disk (up to 2 GB), so
+  jumps to any part it has reached are quick. On a first viewing, a jump past that point has to play the
+  rest unseen, which can take several seconds, or longer in a long run. When a single replay reaches the end, the window stays open on the last frame
+  so you can read the result or jump back.
+- **Seeking on PC:** seeks jump to the nearest saved or cached state and play forward unseen. Jumping back
+  across rooms restarts seamlessly to the chosen frame.
+
+| Action | Keys (both games) | GameCube controller | PC controller (XInput) |
+|---|---|---|---|
+| Play / Pause (or Watch again at end on GameCube) | `Space` or `K` | `A` or `Start` | `A` or `Start` |
+| Back / forward 5 seconds | `Left` / `Right` | D-pad `Left` / `Right` | D-pad `Left` / `Right` |
+| Back / forward 10 seconds | `J` / `L` | | |
+| Back / forward one frame (pauses) | `,` / `.` | `X` / `Y` | `X` / `Y` |
+| Previous / next level | `P` or `Page Up` / `N` or `Page Down` | `L` / `R` | `LB` / `RB` |
+| Slower / faster (`0.25x` to `8x`) | `-` or `[` / `+` or `]` | `Z` cycles speed | `Back` cycles speed |
+| Normal speed (`1x`) | `0` | | |
+| Start / end of replay | `Home` / `End` | | |
+| Show controls | Move mouse | `B` | `B` |
+| Close / stop replay | `Esc` or `Q` | | |
+
+On GameCube, controller shortcuts are ignored when Port 1 is mapped to the keyboard so your keys don't
+trigger twice. Pressing previous level within 1.5 seconds of a level's start jumps to the level before it.
+
+### Start from…
+
+Click **Start from…** on any replay card to inspect its room splits (and Any% run time from New Game to
+Darth Maul, when present). Click any room—or any level on older recordings—to start playback from there,
+or type a time (`m:ss` or `h:mm:ss`) and click **Watch from time**.
+
+### Joining save-and-reset runs
+
+Multi-segment runs (finish an episode, save in Dexter's Diner, reset and continue into the next episode)
+can be bundled into a single `.podrace-run` archive with unified room splits and Any% timing:
+
+- **Automatic on PC:** when a finished PC recording continues from your previous recording's saved game
+  (same players, mode, mods and matching save file), Podrace joins them automatically.
+- **Suggestions and manual combining (both games):** Podrace detects consecutive save-and-reset segments
+  and offers **Combine into run** at the top of **Replays**, or you can click **Combine…** to pick and
+  order segments yourself.
+- Combined runs show **Rooms…** to jump straight to any room in any segment, and **Export…** / **Import…**
+  to share the whole run as one `.podrace-run` file.
+
+Podrace checks each transition between segments:
+
+- **Save verified:** the previous segment's ending save matched the next segment's starting save (PC).
+- **Sequence checked:** order, mode, players and mods/codes matched (GameCube, or files without ending
+  save hashes).
+- **Check transition:** playable, but something changed between segments (such as mods, codes, a large gap
+  or a New Game).
+- **Mismatch:** the save file changed between segments, timestamps went backwards, or the mode/game
+  mismatched.
+
+### What each result means
+
+In both games, **Verified** strictly means unseeked playback from start to end: jumping, dragging the
+timeline or using **Start from…** never counts as verified.
+
+**GameCube**
+
+- **Verified:** played from start to end without jumping, matching every recorded checksum.
+- **Not verified:** reached the end, but couldn't verify the whole run—because you jumped or used
+  **Start from…**, the recording started from a saved state (a mid-session split), or the file has no
+  checksums to check against.
+- **Stopped / Desync:** from that frame on, the replay no longer matched the recording. The window stays
+  open so you can still jump back and watch everything before that frame.
+
+**PC**
+
+- **Verified:** the inputs alone reproduced the whole run from start to end, with no corrections, desyncs
+  or file damage.
+- **Played (seeked, not verified):** reached the end after a jump or **Start from…**. Watch from the start
+  without jumping to verify.
+- **Played with corrections:** it differed somewhere, and a saved state from the file put it right (each
+  place is listed). Good for watching, not for verifying.
+- **Played, but the file has nothing to check it with:** the recording is too short or has no hashes.
+- **Incomplete or damaged:** the file stopped early or is damaged; it plays up to that point and doesn't
+  count as verified.
+- **Failed:** it differed and couldn't go on (including an untrusted file where **Watch** doesn't load
+  saved states; use **Watch with corrections…** only if you trust who made it).
 
 On Play or in a room, **Player names** shows each name over the character, in that player's color. It's
 on at first. In co-op, the host chooses for both players.

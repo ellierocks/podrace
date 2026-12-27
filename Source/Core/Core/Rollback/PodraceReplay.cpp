@@ -822,9 +822,17 @@ void Writer::NoteProgress(const Lsw1Progress& progress)
   m_room_tracker.Update(frame, progress, &m_pending_rooms);
 }
 
+void Writer::NoteRepair()
+{
+  if (!m_open)
+    return;
+  m_pending_markers.push_back({static_cast<u32>(m_recorded), kMarkerDesync, 1, 0});
+  EnqueueMarkers();
+}
+
 void Writer::EnqueueMarkers()
 {
-  if (m_pending_markers.empty() || m_text_mode)
+  if (m_pending_markers.empty())
     return;
   Op op;
   op.kind = Op::Kind::Markers;
@@ -1278,7 +1286,17 @@ void Writer::WorkerLoop(std::string path)
     }
     else if (op.kind == Op::Kind::Markers)
     {
-      if (!m_text_mode && file.IsOpen() && !op.markers.empty())
+      if (m_text_mode && file.IsOpen() && !op.markers.empty())
+      {
+        if (!file.WriteString(fmt::format("# repair {}\n", op.markers.back().frame)) || !file.Flush())
+        {
+          ok = false;
+          file.Close();
+          std::lock_guard lock(m_mutex);
+          m_worker_ok = false;
+        }
+      }
+      else if (file.IsOpen() && !op.markers.empty())
       {
         std::vector<u8> payload;
         payload.reserve(op.markers.size() * 12);
@@ -1380,7 +1398,10 @@ Loaded Load(const std::string& path)
   Loaded loaded;
   if (!HasMagic(path))
   {
-    loaded.frames = Loopback::LoadRecording(path);
+    std::vector<u32> repairs;
+    loaded.frames = Loopback::LoadRecording(path, &repairs);
+    for (const u32 frame : repairs)
+      loaded.markers.push_back({frame, kMarkerDesync, 1, 0});
     return loaded;
   }
 

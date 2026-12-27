@@ -77,7 +77,8 @@ void Mixer::MixerFifo::Mix(s16* samples, std::size_t num_samples)
       double(m_input_sample_rate_dividend) / m_input_sample_rate_divisor;
   double in_sample_rate = base_input_rate;
 
-  const double emulation_speed = m_mixer->m_config_emulation_speed;
+  const double emulation_speed =
+      m_mixer->m_config_emulation_speed * Rollback::LinkReplay::AudioSpeed();
   if (!m_mixer->m_config_audio_preserve_pitch && 0 < emulation_speed && emulation_speed != 1.0)
     in_sample_rate *= emulation_speed;
 

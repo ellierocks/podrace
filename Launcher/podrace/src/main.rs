@@ -340,6 +340,10 @@ enum PlaybackResult {
     Closed,
 }
 
+fn verified_replay(title: &str) -> String {
+    format!("Verified: {title} played from start to end just as it was recorded.")
+}
+
 fn pc_failure(code: Option<i32>, log: &std::path::Path) -> String {
     let why = match code {
         Some(pc::CRASH_CODE) => "The PC game crashed.".into(),
@@ -455,8 +459,57 @@ struct Playback {
     stopping: bool,
     /// What's playing ("Negotiations, 5 Dec 2026").
     title: String,
+    watched: Watched,
+}
+
+/// What the emulator reported about a replay it plays.
+#[derive(Default)]
+struct Watched {
     status: String,
     detail: String,
+    /// It played from start to end just as it was recorded.
+    verified: bool,
+    /// How it ended, once it was watched to the end, whatever was looked at after that.
+    end: Option<String>,
+    /// Where and how it stopped matching the recording.
+    mismatch: Option<String>,
+}
+
+impl Watched {
+    fn note(&mut self, status: String, detail: String) {
+        self.verified |= matches!(status.as_str(), "finished" | "ended") && detail == "end of the replay";
+        match status.as_str() {
+            "failed" => self.mismatch = Some(detail.clone()),
+            "finished" if self.verified => self.end = Some("end of the replay".to_string()),
+            "finished" => self.end = Some(detail.clone()),
+            _ => {}
+        }
+        self.status = status;
+        self.detail = detail;
+    }
+
+    /// Why it closed, given the emulator's exit code.
+    fn reason(&self, code: Option<i32>) -> String {
+        if self.status == "ended" {
+            return self.detail.clone();
+        }
+        match code {
+            Some(0) => {
+                let known = self.mismatch.as_ref().or(self.end.as_ref());
+                known.cloned().unwrap_or_else(|| "closed".to_string())
+            }
+            Some(code) => format!("the emulator stopped (code {code})"),
+            None => "the emulator crashed".to_string(),
+        }
+    }
+}
+
+/// The emulator's reasons for closing a replay that mean nothing went wrong. A viewing with jumps
+/// adds why it proves nothing.
+fn ended_well(reason: &str) -> bool {
+    matches!(reason, "closed" | "stopped")
+        || reason.starts_with("end of the replay")
+        || reason.starts_with("end of the clip")
 }
 
 /// A saved PC replay playing in the PC game.
@@ -769,9 +822,7 @@ impl App {
     /// On closing: installs an update that's ready, for the next start.
     fn update_on_exit(&mut self) {
         self.pc_pads = None;
-        if pc::WINE {
-            self.finish_wine_games();
-        }
+        self.finish_pc_games();
         self.leave_on_exit();
         let (Some(update::Status::Ready(ready)), Some(exe)) = (self.update.take(), &self.exe)
         else {
@@ -804,9 +855,10 @@ impl App {
     }
 
     // on_exit already requested Stop for linked games and replays. Keep
-    // their pipes and the host's room lock alive until the game is done.
-    // A solo game plays on without Podrace, as on Windows.
-    fn finish_wine_games(&mut self) {
+    // their pipes and the host's room lock alive until the game is done,
+    // then keep the host's saves and finish the replay. A solo game plays
+    // on without Podrace.
+    fn finish_pc_games(&mut self) {
         if let Some(RunningGame::Pc(game)) = self.run.as_ref().and_then(|r| r.game.as_ref()) {
             if !game.wait_for_exit() {
                 return; // Leave the host recovery marker for the next room.
@@ -1859,29 +1911,21 @@ impl App {
             }
             Event::GameStatus(game::Kind::Replay, status, detail) => {
                 if let Some(playback) = &mut self.playback {
-                    playback.status = status;
-                    playback.detail = detail;
+                    playback.watched.note(status, detail);
                 }
             }
             Event::GameExited(game::Kind::Replay, code) => {
                 if let Some(playback) = self.playback.take() {
+                    let finished = playback.watched.verified && playback.watched.status != "ended";
                     if playback.stopping {
                         self.combined_playback = None;
+                        if finished {
+                            self.notice = Some(verified_replay(&playback.title));
+                        }
                         return;
                     }
-                    let reason = if playback.status == "ended" {
-                        playback.detail
-                    } else {
-                        match code {
-                            Some(0) => "closed".to_string(),
-                            Some(code) => format!("the emulator stopped (code {code})"),
-                            None => "the emulator crashed".to_string(),
-                        }
-                    };
-                    let damaged = !matches!(
-                        reason.as_str(),
-                        "closed" | "stopped" | "end of the replay" | "end of the clip"
-                    );
+                    let reason = playback.watched.reason(code);
+                    let damaged = !ended_well(&reason);
                     if self.advance_combined_gc_playback(&reason, damaged, &playback.game.log) {
                         return;
                     }
@@ -1890,6 +1934,8 @@ impl App {
                             "The replay stopped: {reason}. Log: {}",
                             playback.game.log.display()
                         ));
+                    } else if playback.watched.verified {
+                        self.notice = Some(verified_replay(&playback.title));
                     }
                 }
             }
@@ -2749,10 +2795,16 @@ impl App {
             return;
         };
         self.combined_playback = None;
-        self.play_gc_file(&path, title, from_frame);
+        self.play_gc_file(&path, title, from_frame, true);
     }
 
-    fn play_gc_file(&mut self, path: &std::path::Path, title: String, from_frame: u32) -> bool {
+    fn play_gc_file(
+        &mut self,
+        path: &std::path::Path,
+        title: String,
+        from_frame: u32,
+        hold: bool,
+    ) -> bool {
         self.error = None;
         self.notice = None;
         if self.run.is_some() || self.lobby.is_some() {
@@ -2799,6 +2851,7 @@ impl App {
             quick_loads: replay.meta.quick_loads(),
             old_disc_timing: replay.meta.old_disc_timing(),
             from_frame: from_frame.min(replay.frames.saturating_sub(1)),
+            hold,
         };
         self.start_playback(plan, title);
         self.playback.is_some()
@@ -2825,8 +2878,7 @@ impl App {
                     plan,
                     stopping: false,
                     title,
-                    status: "starting".into(),
-                    detail: String::new(),
+                    watched: Watched { status: "starting".into(), ..Default::default() },
                 })
             }
             Err(e) => self.error = Some(e),
@@ -2996,7 +3048,10 @@ impl App {
             combined_runs::overall_continuity(&manifest.segments) == combined_runs::Continuity::Mismatch;
         let seg_title = format!("{} (Segment {}/{})", manifest.title, start_seg + 1, total_segs);
         let started = match manifest.platform {
-            combined_runs::Platform::Gc => self.play_gc_file(&seg_path, seg_title, from_frame),
+            combined_runs::Platform::Gc => {
+                let hold = single_segment || start_seg + 1 == total_segs;
+                self.play_gc_file(&seg_path, seg_title, from_frame, hold)
+            }
             combined_runs::Platform::Pc => {
                 self.play_pc_file(&seg_path, seg_title, trusted, from_frame, pc_timeline.clone().map(|t| (t, start_seg)))
             }
@@ -3130,15 +3185,17 @@ impl App {
             ));
             return true;
         }
-        if !matches!(reason, "end of the replay" | "end of the clip") {
+        if !reason.starts_with("end of the") {
             return true;
         }
+        cp.all_verified &= reason == "end of the replay";
         let next = cp.current + 1;
         if next < cp.segment_paths.len() {
             let next_path = cp.segment_paths[next].clone();
             let seg_title = format!("{} (Segment {}/{})", cp.title, next + 1, cp.segment_paths.len());
             cp.current = next;
-            if self.play_gc_file(&next_path, seg_title, 0) {
+            let hold = next + 1 == cp.segment_paths.len();
+            if self.play_gc_file(&next_path, seg_title, 0, hold) {
                 self.combined_playback = Some(cp);
             }
             return true;
@@ -3147,6 +3204,11 @@ impl App {
         if cp.continuity_mismatch {
             self.error = Some(format!(
                 "Watched {} ({n} segments). Continuity check flagged a mismatch between segments.",
+                cp.title
+            ));
+        } else if cp.all_verified {
+            self.notice = Some(format!(
+                "Verified: each of the {n} parts of {} played from start to end just as it was recorded.",
                 cp.title
             ));
         } else {
@@ -3537,6 +3599,32 @@ fn main() -> eframe::Result<()> {
 #[cfg(test)]
 mod tests {
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn a_replay_watched_to_the_end_ends_there_whatever_came_after() {
+        let watch = |reports: &[(&str, &str)]| {
+            let mut watched = super::Watched::default();
+            for (status, detail) in reports {
+                watched.note(status.to_string(), detail.to_string());
+            }
+            watched
+        };
+        let jumped = "end of the replay (seeked, not verified)";
+        let whole = "end of the replay";
+        for (reports, reason, verified) in [
+            (&[("playing", "")][..], "closed", false),
+            (&[("finished", jumped)], jumped, false),
+            (&[("finished", jumped), ("paused", "")], jumped, false),
+            (&[("finished", whole), ("seeking", "0/1/2"), ("finished", jumped)], whole, true),
+            (&[("ended", whole)], whole, true),
+            (&[("failed", "it no longer matches"), ("paused", "")], "it no longer matches", false),
+        ] {
+            let watched = watch(reports);
+            assert_eq!(watched.reason(Some(0)), reason);
+            assert_eq!(watched.verified, verified);
+        }
+        assert_eq!(watch(&[("finished", whole)]).reason(None), "the emulator crashed");
+    }
 
     #[test]
     fn pc_failures_distinguish_kills_from_startup_and_crashes() {
@@ -4008,7 +4096,7 @@ mod tests {
             let mut file = std::fs::OpenOptions::new().append(true).open(&path).unwrap();
             std::io::Write::write_all(&mut file, &[3, 8, 0, 0, 0, 0, 0, 0, 0, 60, 0, 1, 0]).unwrap();
             assert_eq!(super::replays::load(&path).unwrap().meta.mods, meta.mods);
-            app.play_gc_file(&path, "a run".into(), 0);
+            app.play_gc_file(&path, "a run".into(), 0, true);
             app.error.take().unwrap()
         };
         let gone = used(&app, Some("ffff"));
@@ -4020,5 +4108,135 @@ mod tests {
         assert!(!why.contains("Café mod"), "{why}");
         let list = super::mod_files::root(super::RoomMode::GameCube, &app.dirs.data).join("run-mods.txt");
         assert!(std::fs::read_to_string(list).unwrap().starts_with("moon "));
+    }
+
+    #[test]
+    fn closing_podrace_finishes_pc_coop_saves_replay_and_playback_cleanup() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = super::ui::previews::app(dir.path(), true);
+        let install_dir = dir.path().join("install");
+        std::fs::create_dir_all(&install_dir).unwrap();
+        app.settings.pc_game = Some(install_dir.clone());
+        app.pc_check = Some((
+            install_dir.clone(),
+            Ok(super::pc::Install {
+                root: install_dir.clone(),
+                exe: install_dir.join(super::pc::EXE_NAME),
+            }),
+        ));
+
+        // Seed host co-op saves in run_dir as a running PC co-op session leaves them.
+        let run_dir = super::pc_saves::run_dir(&app.dirs.data);
+        let slot_bytes = vec![0x5a; 532];
+        let code_bytes = vec![0x3c; 4];
+        let opts_bytes = vec![0xa5; 512];
+        std::fs::create_dir_all(run_dir.join("lsw_0")).unwrap();
+        std::fs::write(run_dir.join("lsw_0/LSW.BIN"), &slot_bytes).unwrap();
+        std::fs::write(run_dir.join("lsw_0/CODE.BIN"), &code_bytes).unwrap();
+        std::fs::write(run_dir.join(super::pc_saves::OPTIONS), &opts_bytes).unwrap();
+        super::pc_saves::mark_host(&run_dir).unwrap();
+
+        // Create an in-progress PC replay file with recorded frames but no footer yet.
+        let replay_root = super::pc_replays::root(&app.dirs.data);
+        let meta = super::pc_replays::PcMeta {
+            game: podrace_proto::PC_JP_1_0.into(),
+            version: super::VERSION.into(),
+            link_compat: Some(podrace_proto::LINK_COMPAT),
+            started: 1_796_481_845,
+            room: "ABCD".into(),
+            seat: 0,
+            me: "Alice".into(),
+            partner: "Bob".into(),
+            solo: false,
+            exe_sha256: super::pc::JP_SHA256.into(),
+            ..Default::default()
+        };
+        let replay_path = super::pc_replays::create(
+            &replay_root,
+            &meta,
+            &[],
+            &super::pc_saves::Saves::new(),
+        )
+        .unwrap();
+        super::pc_replays::tests::append_frames_chunk(
+            &replay_path,
+            1,
+            &[(0, 0); 60],
+            &[(1, 0x1234)],
+        );
+
+        let fake_runner = || {
+            #[cfg(unix)]
+            {
+                let mut cmd = std::process::Command::new("/bin/sh");
+                cmd.args(["-c", "read -r _"]);
+                cmd
+            }
+            #[cfg(windows)]
+            {
+                let mut cmd = std::process::Command::new("cmd");
+                cmd.args(["/C", "set /p _="]);
+                cmd
+            }
+        };
+
+        super::ui::previews::enter_room(&mut app, super::RoomMode::Pc, 0, true);
+        let game = super::pc::spawn_link(
+            fake_runner(),
+            &app.dirs.data.join("pc-run.log"),
+            1,
+            app.events_tx.clone(),
+            app.wake.clone(),
+        )
+        .unwrap();
+        let mut run = pc_run();
+        run.game = Some(super::RunningGame::Pc(game));
+        run.replay = Some(replay_path.clone());
+        app.run = Some(run);
+
+        // Mirror eframe::App::on_exit: request stop, then finish and clean up.
+        app.run.as_mut().unwrap().stop("the other player closed Podrace");
+        app.update_on_exit();
+
+        assert!(app.run.as_ref().unwrap().replay.is_none());
+        assert_eq!(
+            std::fs::read(super::pc_saves::host_dir(&app.dirs.data).join("lsw_0/LSW.BIN"))
+                .unwrap(),
+            slot_bytes
+        );
+        assert_eq!(
+            std::fs::read(install_dir.join(super::pc_saves::OPTIONS)).unwrap(),
+            opts_bytes
+        );
+        assert!(super::pc_replays::recorded_here(&app.dirs.data, &replay_path));
+        assert!(super::pc_replays::list_all(&app.dirs.data)[0].own);
+
+        // Closing during PC replay playback waits for exit and cleans up playback_dir.
+        app.run = None;
+        let playback_dir = super::pc_saves::playback_dir(&app.dirs.data);
+        std::fs::create_dir_all(&playback_dir).unwrap();
+        std::fs::write(playback_dir.join("marker.tmp"), b"temp").unwrap();
+        let replay_game = super::pc::spawn_replay(
+            fake_runner(),
+            &app.dirs.data.join("pc-replay.log"),
+            app.events_tx.clone(),
+            app.wake.clone(),
+        )
+        .unwrap();
+        replay_game.stop("closed");
+        app.pc_playback = Some(super::PcPlayback {
+            game: Some(replay_game),
+            path: replay_path,
+            title: "run".into(),
+            total_frames: 60,
+            stopping: true,
+            status: "playing".into(),
+            detail: "1/60".into(),
+            mismatch: None,
+            corrections: Vec::new(),
+            states: true,
+        });
+        app.update_on_exit();
+        assert!(!playback_dir.join("marker.tmp").exists());
     }
 }

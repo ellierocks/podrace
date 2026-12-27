@@ -267,6 +267,13 @@ def launch_seat(args, root, seat, run, me, peer, base_env, extra_env=None):
     if args.d3d9:
         shutil.copyfile(args.d3d9, folder / "d3d9.dll")
     link_data_dir(args.exe.parent / "lego_data", folder / "lego_data")
+    if args.options:
+        # Co-op loads the host's options so the two games stay the same. Each seat still
+        # hears its own Music setting from --options.
+        host = Path(args.options[0]).resolve()
+        own = Path(args.options[seat]).resolve()
+        shutil.copyfile(host, folder / "SWLEGO.BIN")
+        extra_env = dict(extra_env or {}, PODRACE_PC_OPTIONS=str(own))
     if args.resume:
         shutil.copytree(args.saves, folder, dirs_exist_ok=True)
         script = resume(seat)
@@ -685,6 +692,8 @@ def pair_local(args, root):
                 seat_env["PODRACE_PC_TEST_DIVERGE"] = ",".join(map(str, diverge))
             if seat == 1 and args.drift_test:
                 seat_env["PODRACE_PC_TEST_DRIFT"] = "1000"
+            if args.music and args.music[seat] == "off":
+                seat_env["PODRACE_PC_MUSIC"] = "0"
             game = launch_seat(
                 args, root, seat, run, ids[seat], ids[1 - seat], env, seat_env or None
             )
@@ -1230,6 +1239,18 @@ def build_parser():
     parser.add_argument("--gait", action="store_true", help="show Player 1's speed at several stick tilts")
     parser.add_argument("--d3d9", type=Path, help="d3d9.dll to put beside the game, such as DXVK's")
     parser.add_argument("--no-sound", action="store_true", help="run in Wine without a sound device")
+    parser.add_argument(
+        "--music",
+        type=lambda text: text.split(","),
+        metavar="P1,P2",
+        help="each seat's co-op music output, on or off, such as on,off",
+    )
+    parser.add_argument(
+        "--options",
+        type=lambda text: text.split(","),
+        metavar="P1,P2",
+        help="each seat's SWLEGO.BIN, so co-op music can follow different Music settings",
+    )
     parser.add_argument("--record", type=Path, help="record seat 0's confirmed inputs to a .podrace-pc replay")
     parser.add_argument("--record-guest", type=Path, help="the same for seat 1")
     parser.add_argument("--solo", action="store_true", help="play P1's script alone, recording it to --record")
@@ -1281,6 +1302,10 @@ def validate_args(parser, args):
         parser.error("Blackout/timeout simulation requires local two-seat mode")
     if args.timeout_test and args.blackout_frame == 1200:
         args.blackout_frame = 120
+    if args.music and (len(args.music) != 2 or any(v not in ("on", "off") for v in args.music)):
+        parser.error("--music wants two values, on or off, such as on,off")
+    if args.options and (len(args.options) != 2 or not all(Path(p).is_file() for p in args.options)):
+        parser.error("--options wants two existing SWLEGO.BIN files, such as p1.bin,p2.bin")
     return args
 
 

@@ -6,6 +6,7 @@
 #include <array>
 #include <functional>
 #include <memory>
+#include <span>
 #include <string>
 #include <utility>
 
@@ -60,6 +61,9 @@ public:
   // not already registered first.
   static void Init(CoreTiming::CoreTimingManager& core_timing);
   static void Shutdown();
+
+  // The temporary slot A card only, while both games are held for a link repair.
+  static std::span<u8> SessionBytesForRepair(Core::System& system);
 
   static std::pair<std::string /* path */, bool /* migrate */>
   GetGCIFolderPath(Slot card_slot, AllowMovieFolder allow_movie_folder, Movie::MovieManager& movie);

@@ -11,9 +11,19 @@
 #include <cstdlib>
 #include <memory>
 #include <mutex>
+#include <optional>
+#include <span>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
+
+#ifdef _WIN32
+#include <Windows.h>
+#else
+#include <cerrno>
+#include <unistd.h>
+#endif
 
 #include <fmt/format.h>
 #include <imgui.h>
@@ -27,16 +37,22 @@
 #include "Core/Config/MainSettings.h"
 #include "Core/Core.h"
 #include "Core/CoreTiming.h"
+#include "Core/HW/GCPad.h"
 #include "Core/HW/Memmap.h"
+#include "Core/HW/SystemTimers.h"
+#include "Core/Host.h"
 #include "Core/Orca/Games/Lsw1/GameMods.h"
 #include "Core/Orca/Profile.h"
 #include "Core/Orca/Session/Session.h"
+#include "Core/Orca/UX/Overlay.h"
 #include "Core/Rollback/Loopback.h"
 #include "Core/Rollback/PodraceReplay.h"
 #include "Core/Rollback/RamWatch.h"
 #include "Core/Rollback/ReplayCache.h"
 #include "Core/Rollback/SessionPort.h"
 #include "Core/System.h"
+#include "InputCommon/ControllerEmu/ControllerEmu.h"
+#include "InputCommon/InputConfig.h"
 #include "VideoCommon/AsyncRequests.h"
 #include "VideoCommon/Fifo.h"
 #include "VideoCommon/Present.h"
@@ -46,14 +62,36 @@ namespace Rollback::LinkReplay
 namespace
 {
 constexpr int CHECKSUM_EVERY = 60;
-constexpr int KEYFRAME_INTERVAL = 60 * 60;    // 60 s
-constexpr int CHECKPOINT_INTERVAL = 60 * 10;  // 10 s
-constexpr int LEVEL_CHECKPOINT_MIN_GAP = 180; // 3 s
-constexpr int STEP_SKIP_FRAMES = 60 * 5;      // 5 s (Left/Right)
-constexpr int BIG_SKIP_FRAMES = 60 * 10;      // 10 s (J/L)
-constexpr int STEP_BACK_PRECAPTURE = 16;      // Frames before pause/step-back kept in StepRing
+constexpr int STEP_SKIP_FRAMES = 60 * 5;  // 5 s (Left/Right)
+constexpr int BIG_SKIP_FRAMES = 60 * 10;  // 10 s (J/L)
 constexpr s64 AUTO_HIDE_MS = 2500;
-constexpr s64 DRAG_SEEK_INTERVAL_MS = 100;
+
+// Stored states are this far apart, so a jump rarely has to replay more than this. A long replay
+// spreads its states over at most MAX_STATES places to stay inside the disk budget.
+constexpr int MIN_STATE_GAP = 60 * 2;
+constexpr int MAX_STATE_GAP = 60 * 20;
+constexpr int MAX_STATES = 2400;
+constexpr int LEVEL_STATE_GAP = 30;
+// Restoring a state takes about as long as replaying this many frames.
+constexpr int JUMP_WORTH = 30;
+
+// The frames just played, for stepping back at once. The video thread keeps at most 64 of these.
+constexpr std::size_t STEP_RING_SLOTS = 60;
+// A seek that ends paused replays at least this much, so there is something to step back through.
+constexpr int STEP_BACK_FRAMES = 45;
+
+// A picture appears one frame after it is drawn, over what the frame before left in the frame
+// buffer. So this many are drawn before the one a seek goes to.
+constexpr int ARRIVE_FRAMES = 3;
+
+// While the timeline is dragged the picture comes from the nearest state. Once the pointer rests
+// this long, it goes on to the exact frame.
+constexpr s64 DRAG_REST_MS = 150;
+// A seek shows pictures of the way there only if it takes longer than this.
+constexpr s64 SEEK_PREVIEW_AFTER_MS = 400;
+constexpr s64 SEEK_PREVIEW_EVERY_MS = 100;
+constexpr s64 STATUS_EVERY_MS = 250;
+constexpr s64 POLL_CACHE_EVERY_MS = 250;
 
 constexpr std::array<double, 6> kSpeeds = {0.25, 0.5, 1.0, 2.0, 4.0, 8.0};
 constexpr int kDefaultSpeedIndex = 2;  // 1.0x
@@ -64,6 +102,15 @@ struct Settings
   int start = 0;
   int from = 0;
   int to = -1;
+  // Someone is watching: keep what the controls need.
+  bool view = false;
+  // Stay on the last frame instead of closing.
+  bool hold = false;
+  // Nobody is: play ahead as fast as possible and store states for the window that is watched.
+  bool prepare = false;
+  // Another process does that for this one.
+  bool follow = false;
+  std::string cache_dir;
 };
 
 std::optional<Settings> SettingsFromEnv()
@@ -80,6 +127,12 @@ std::optional<Settings> SettingsFromEnv()
     s.from = std::max(0, std::atoi(from.c_str()));
   if (const std::string to = Orca::GetEnv("ORCA_LINK_REPLAY_TO"); !to.empty())
     s.to = std::atoi(to.c_str());
+  s.prepare = Orca::GetEnv("ORCA_LINK_REPLAY_PREPARE") == "1";
+  const std::string view = s.prepare ? "" : Orca::GetEnv("ORCA_LINK_REPLAY_VIEW");
+  s.view = !view.empty();
+  s.hold = s.view && view != "close";
+  s.follow = s.view && Orca::GetEnv("ORCA_LINK_REPLAY_FOLLOW") == "1";
+  s.cache_dir = Orca::GetEnv("ORCA_LINK_REPLAY_CACHE");
   return s;
 }
 
@@ -163,13 +216,22 @@ std::atomic<int> s_frame{-1};
 std::atomic<int> s_last{-1};
 std::atomic<int> s_target{-1};
 std::atomic<int> s_seek_percent{0};
-std::atomic<int> s_max_cached{-1};
+std::atomic<s64> s_seek_started_ms{0};
 std::atomic<int> s_requested_frame{-1};
 std::atomic<int> s_step_forward{0};
 std::atomic<bool> s_paused{false};
 std::atomic<int> s_speed_index{kDefaultSpeedIndex};
-std::atomic<bool> s_seeked{false};
 std::atomic<bool> s_mute_audio{false};
+// Run flat out to the next frame boundary: the game is loading and a control is waiting.
+std::atomic<bool> s_rush{false};
+std::atomic<bool> s_dragging{false};
+enum class Stage
+{
+  Playing,
+  Finished,  // Held after the last frame
+  Failed,    // Held where the replay stopped matching the run
+};
+std::atomic<Stage> s_stage{Stage::Playing};
 std::atomic<bool> s_ui_dirty{false};
 std::atomic<s64> s_last_activity_ms{0};
 
@@ -178,10 +240,10 @@ std::mutex s_ui_mutex;
 float s_pointer_x = -1.0f;
 float s_pointer_y = -1.0f;
 bool s_pointer_inside = false;
-bool s_dragging = false;
 int s_drag_frame = -1;
-s64 s_last_drag_seek_ms = 0;
 BarLayout s_layout;
+std::vector<std::pair<int, int>> s_covered;  // The parts a seek reaches quickly
+std::string s_message;                       // What the picture is held for at the end
 std::vector<PodraceReplay::Marker> s_markers;
 std::vector<PodraceReplay::RoomSplit> s_rooms;
 
@@ -215,35 +277,50 @@ void RequestSeek(int frame)
     return;
   const int clamped = std::clamp(frame, start, last);
   s_step_forward.store(0, std::memory_order_relaxed);
+  s_seek_started_ms.store(NowMs(), std::memory_order_relaxed);
   s_requested_frame.store(clamped, std::memory_order_release);
   TouchActivity();
 }
 
+// Where playback is, or is going.
+int Destination()
+{
+  if (const int requested = s_requested_frame.load(std::memory_order_acquire); requested >= 0)
+    return requested;
+  const int target = s_target.load(std::memory_order_relaxed);
+  return target >= 0 ? target : s_frame.load(std::memory_order_relaxed);
+}
+
 void RequestRelativeSeek(int delta_frames)
 {
-  const int cur = s_requested_frame.load(std::memory_order_relaxed);
-  const int base = cur >= 0 ? cur : (s_target.load() >= 0 ? s_target.load() : s_frame.load());
-  if (base < 0)
+  if (const int from = Destination(); from >= 0)
+    RequestSeek(from + delta_frames);
+}
+
+void TogglePause()
+{
+  if (s_stage.load() != Stage::Playing)
+  {
+    // Nothing is left to play, so start again.
+    s_paused = false;
+    RequestSeek(TheSettings()->start);
     return;
-  RequestSeek(base + delta_frames);
+  }
+  s_paused = !s_paused.load();
+  TouchActivity();
 }
 
 void StepFrame(int delta)
 {
-  if (delta > 0)
-  {
-    s_paused.store(true, std::memory_order_relaxed);
+  const int from = Destination();
+  if (from < 0)
+    return;
+  s_paused.store(true, std::memory_order_relaxed);
+  if (delta < 0)
+    RequestSeek(from - 1);
+  else if (s_stage.load() == Stage::Playing)
     s_step_forward.fetch_add(1, std::memory_order_relaxed);
-    TouchActivity();
-  }
-  else if (delta < 0)
-  {
-    const int cur = s_frame.load();
-    if (cur < 0)
-      return;
-    s_paused.store(true, std::memory_order_relaxed);
-    RequestSeek(cur - 1);
-  }
+  TouchActivity();
 }
 
 void AdjustSpeed(int delta)
@@ -268,47 +345,34 @@ void ResetSpeed()
   TouchActivity();
 }
 
-void JumpLevel(int direction)
+// The frame a level jump goes to, or -1 if there is no level that way.
+int LevelTarget(int direction)
 {
-  const int cur = s_frame.load();
+  const int cur = Destination();
   const int start = TheSettings()->start;
   const int last = s_last.load();
   if (cur < 0 || last < start)
-    return;
-
-  int target = -1;
+    return -1;
+  // Going back within 1.5 s of a level's start goes to the one before, so pressing again keeps
+  // going.
+  int target = direction < 0 ? start : -1;
+  std::lock_guard lock(s_ui_mutex);
+  for (const auto& m : s_markers)
   {
-    std::lock_guard lock(s_ui_mutex);
-    if (direction < 0)
-    {
-      // Jump to the previous level marker at least 1.5 s before current frame so repeated presses
-      // keep stepping back through levels instead of sticking on the current one.
-      const int cutoff = std::max(start, cur - 90);
-      for (const auto& m : s_markers)
-      {
-        if (m.kind == PodraceReplay::kMarkerLevel && static_cast<int>(m.frame) < cutoff &&
-            static_cast<int>(m.frame) >= start)
-        {
-          target = std::max(target, static_cast<int>(m.frame));
-        }
-      }
-      if (target < 0)
-        target = start;
-    }
-    else
-    {
-      for (const auto& m : s_markers)
-      {
-        if (m.kind == PodraceReplay::kMarkerLevel && static_cast<int>(m.frame) > cur + 10 &&
-            static_cast<int>(m.frame) <= last)
-        {
-          if (target < 0 || static_cast<int>(m.frame) < target)
-            target = static_cast<int>(m.frame);
-        }
-      }
-    }
+    const int frame = static_cast<int>(m.frame);
+    if (m.kind != PodraceReplay::kMarkerLevel || frame < start || frame > last)
+      continue;
+    if (direction < 0 && frame < cur - 90)
+      target = std::max(target, frame);
+    else if (direction > 0 && frame > cur + 10 && (target < 0 || frame < target))
+      target = frame;
   }
-  if (target >= 0)
+  return target;
+}
+
+void JumpLevel(int direction)
+{
+  if (const int target = LevelTarget(direction); target >= 0)
     RequestSeek(target);
 }
 
@@ -354,7 +418,8 @@ int FrameForTrackX(float x, const BarLayout& layout)
   const int last = s_last.load();
   if (last <= start || layout.track_x1 <= layout.track_x0)
     return start;
-  const float frac = std::clamp((x - layout.track_x0) / (layout.track_x1 - layout.track_x0), 0.0f, 1.0f);
+  const float frac =
+      std::clamp((x - layout.track_x0) / (layout.track_x1 - layout.track_x0), 0.0f, 1.0f);
   return std::clamp(start + static_cast<int>(std::lround(frac * (last - start))), start, last);
 }
 
@@ -362,26 +427,49 @@ struct Player
 {
   std::vector<Loopback::RecordedFrame> recording;
   std::unique_ptr<RingPort> port;
-  SnapshotRing restore_ring{1};
+  SnapshotRing ring{STEP_RING_SLOTS};
+  bool ring_running = false;
   ReplayCache cache;
-  // Kept between step frames so each capture reuses its buffers.
-  Rollback::MachineImage step_image;
+  std::function<GCPadStatus()> read_local_pad;
   int last = -1;
+  // The frame a seek goes to. Playback holds only once it has run.
   int target = 0;
   int seek_begin = 0;
   int checked = 0;
-  std::chrono::steady_clock::time_point next_preview{};
-  std::chrono::steady_clock::time_point next_pad_poll{};
-  u16 prev_pad_buttons = 0;
+  int last_checked_frame = -1;
+  int state_gap = MIN_STATE_GAP;
+  s64 next_preview_ms = 0;
+  s64 next_status_ms = 0;
+  s64 next_poll_ms = 0;
+  s64 next_pad_poll_ms = 0;
+  // Held buttons don't count as presses when the window opens or gets the focus back.
+  u16 prev_pad_buttons = 0xffff;
   RamWatch watch;
   bool started = false;
   bool ended = false;
   bool seeking = false;
   bool loaded_initial_state = false;
+  bool has_initial_state = false;
+  bool repaired = false;
   bool seeked = false;
-  bool reported = false;
+  bool jumped = false;
+  bool retried = false;
+  std::string last_status;
   int running = -1;
+  u64 boundary_ticks = 0;
   double applied_speed = 1.0;
+
+  // Dragging: where the pointer is while that frame isn't shown yet, since when, and which state's
+  // picture is.
+  int drag_target = -1;
+  s64 drag_moved_ms = 0;
+  int drag_state = -1;
+  bool rough = false;
+  // A seek hasn't reached its frame yet.
+  bool arriving = false;
+
+  // Preparing: a state waits here until the run's next checksum says it is right.
+  std::optional<std::pair<int, Rollback::MachineImage>> unchecked_state;
 
   // Live marker discovery while playing/seeking (populates timeline for older .podrace files).
   s32 last_level = -1;
@@ -397,36 +485,48 @@ Player& ThePlayer()
 
 u64 CacheCompatHash(Core::System& system, bool has_initial_state)
 {
-  const std::string key =
-      fmt::format("v1|{}|dc={}|fl={}|init={}{}", Common::GetScmRevGitStr(),
-                  system.IsDualCoreMode() ? 1 : 0,
-                  Config::Get(Config::MAIN_FAST_DISC_SPEED) ? 1 : 0, has_initial_state ? 1 : 0,
-                  Orca::Lsw1::GameMods::Key());
+  // The launcher takes these from the replay, but another launcher version, or someone starting the
+  // emulator by hand, can choose differently for the same file.
+  std::string codes;
+  if (const std::string file = Orca::LinkCodesFile(); !file.empty())
+    File::ReadFileToString(file, codes);
+  const std::string key = fmt::format(
+      "v3|{}|dc={}|fl={}|quick={}|disc={}|init={}|tags={}|{}|{}|codes={:016x}{}",
+      Common::GetScmRevGitStr(), system.IsDualCoreMode() ? 1 : 0,
+      Config::Get(Config::MAIN_FAST_DISC_SPEED) ? 1 : 0, Orca::QuickLoads() ? 1 : 0,
+      Orca::OldDiscTiming(), has_initial_state ? 1 : 0, Orca::GetEnv("ORCA_NAMEPLATES"),
+      Orca::GetEnv("ORCA_NAME_P1"), Orca::GetEnv("ORCA_NAME_P2"),
+      XXH3_64bits(codes.data(), codes.size()), Orca::Lsw1::GameMods::Key());
   return XXH3_64bits(key.data(), key.size());
 }
 
-void PollControllerShortcuts(Player& player, const std::function<GCPadStatus()>& read_local_pad)
+// A gamepad's buttons work as controls too. A pad mapped to the keyboard doesn't: its keys would
+// act twice, or act on keys that aren't controls.
+void PollControllerShortcuts(Player& player)
 {
-  if (!read_local_pad)
+  const s64 now = NowMs();
+  if (!player.read_local_pad || now < player.next_pad_poll_ms)
     return;
-  const auto now = std::chrono::steady_clock::now();
-  if (now < player.next_pad_poll)
+  player.next_pad_poll_ms = now + 16;
+  const bool keyboard = !ReadsLocalGameCubeAdapter() &&
+                        Pad::GetConfig()->GetController(0)->GetDefaultDevice().name.find(
+                            "eyboard") != std::string::npos;
+  if (keyboard || !Host_RendererHasFocus())
+  {
+    player.prev_pad_buttons = 0xffff;
     return;
-  player.next_pad_poll = now + std::chrono::milliseconds(16);
+  }
 
-  const GCPadStatus pad = read_local_pad();
+  const GCPadStatus pad = player.read_local_pad();
   if (!pad.isConnected)
     return;
-  const u16 buttons = pad.button;
-  const u16 pressed = buttons & ~player.prev_pad_buttons;
-  player.prev_pad_buttons = buttons;
+  const u16 pressed = pad.button & ~std::exchange(player.prev_pad_buttons, pad.button);
   if (pressed == 0)
     return;
 
   if (pressed & (PAD_BUTTON_A | PAD_BUTTON_START))
   {
-    s_paused = !s_paused.load();
-    TouchActivity();
+    TogglePause();
   }
   else if (pressed & PAD_BUTTON_LEFT)
   {
@@ -462,12 +562,50 @@ void PollControllerShortcuts(Player& player, const std::function<GCPadStatus()>&
   }
 }
 
+// Takes in what the process playing ahead stored, for seeks and the timeline.
+void PollCache(Player& player)
+{
+  player.next_poll_ms = NowMs() + POLL_CACHE_EVERY_MS;
+  player.cache.Poll();
+  for (const auto& m : player.cache.Markers())
+    AddMarkerSorted(m);
+  auto covered = player.cache.Covered(player.state_gap + JUMP_WORTH);
+  std::lock_guard lock(s_ui_mutex);
+  if (covered == s_covered)
+    return;
+  s_covered = std::move(covered);
+  s_ui_dirty.store(true, std::memory_order_relaxed);
+}
+
+// Not through the C library: a read waiting there holds a lock that exiting needs too, so a process
+// that was done would stay until its viewer closed.
+void WaitForStdinToClose()
+{
+  char buffer[64];
+#ifdef _WIN32
+  DWORD got = 0;
+  while (ReadFile(GetStdHandle(STD_INPUT_HANDLE), buffer, sizeof(buffer), &got, nullptr) && got > 0)
+  {
+  }
+#else
+  ssize_t got;
+  do
+  {
+    got = read(STDIN_FILENO, buffer, sizeof(buffer));
+  } while (got > 0 || (got < 0 && errno == EINTR));
+#endif
+}
+
 void Start(Core::System& system, Player& player)
 {
   const Settings& s = *TheSettings();
   player.started = true;
   auto loaded = PodraceReplay::Load(s.path);
   player.recording = std::move(loaded.frames);
+  player.repaired = std::ranges::any_of(loaded.markers, [](const auto& marker) {
+    return marker.kind == PodraceReplay::kMarkerDesync;
+  });
+  player.ring.Reset(system);
   if (player.recording.empty())
   {
     ERROR_LOG_FMT(ROLLBACK, "Replay: no usable recording in {}", s.path);
@@ -480,9 +618,7 @@ void Start(Core::System& system, Player& player)
   }
   if (loaded.initial_state.has_value())
   {
-    if (system.IsDualCoreMode())
-      system.GetFifo().SyncGPU(Fifo::SyncGPUReason::Other, true);
-    if (!player.restore_ring.LoadMachineImage(system, std::move(*loaded.initial_state), 0))
+    if (!player.ring.RestoreImage(system, *loaded.initial_state))
     {
       ERROR_LOG_FMT(ROLLBACK, "Replay: couldn't load starting state from {}", s.path);
       player.ended = true;
@@ -492,12 +628,13 @@ void Start(Core::System& system, Player& player)
       return;
     }
     player.loaded_initial_state = true;
+    player.has_initial_state = true;
   }
   const int last = static_cast<int>(player.recording.size()) - 1;
   player.last = s.to >= 0 ? std::min(s.to, last) : last;
-  player.target = std::clamp(s.from, 0, player.last);
+  player.target = s.prepare ? player.last : std::clamp(s.from, 0, player.last);
+  player.state_gap = std::clamp(player.last / MAX_STATES, MIN_STATE_GAP, MAX_STATE_GAP);
   player.seeked = s.from > 0 || s.start > 0;
-  s_seeked.store(player.seeked, std::memory_order_relaxed);
   player.port = std::make_unique<RingPort>(system, 0, false, CHECKSUM_EVERY);
 
   {
@@ -511,19 +648,29 @@ void Start(Core::System& system, Player& player)
   }
   else
   {
-    const std::string cache_dir = File::GetUserPath(D_CACHE_IDX) + "ReplaySeek";
-    const u64 compat = CacheCompatHash(system, player.loaded_initial_state);
-    player.cache.Init(s.path, cache_dir, compat);
-    for (const auto& m : player.cache.Markers())
-      AddMarkerSorted(m);
-    s_max_cached.store(player.cache.MaxCachedFrame(), std::memory_order_relaxed);
+    const std::string dir =
+        s.cache_dir.empty() ? File::GetUserPath(D_CACHE_IDX) + "ReplaySeek" : s.cache_dir;
+    player.cache.Init(s.path, dir, CacheCompatHash(system, player.loaded_initial_state),
+                      s.follow ? ReplayCache::Role::Follow : ReplayCache::Role::Write);
+    PollCache(player);
   }
 
+  // The frame meter is for playing. Here it would measure the pauses and seeks.
+  Orca::UX::SetPerf(Orca::UX::Perf::Off);
+  if (s.prepare)
+  {
+    // The launcher holds the other end, so this also closes when the launcher does.
+    std::thread([] {
+      WaitForStdinToClose();
+      Core::QueueHostJob([](Core::System& host_system) { Core::Stop(host_system); });
+    }).detach();
+  }
   s_last.store(player.last, std::memory_order_relaxed);
+  s_seek_started_ms.store(NowMs(), std::memory_order_relaxed);
   TouchActivity();
-  NOTICE_LOG_FMT(ROLLBACK, "Replay: {} frames from {}, from frame {}{}, {} cached checkpoints",
+  NOTICE_LOG_FMT(ROLLBACK, "Replay: {} frames from {}, from frame {}{}, {} stored states",
                  player.recording.size(), s.path, s.from,
-                 s.to >= 0 ? fmt::format(" to {}", s.to) : "", player.cache.CheckpointCount());
+                 s.to >= 0 ? fmt::format(" to {}", s.to) : "", player.cache.Count());
 }
 
 void End(Core::System& system, Player& player, const std::string& reason, bool error)
@@ -532,6 +679,7 @@ void End(Core::System& system, Player& player, const std::string& reason, bool e
   s_frame.store(-1, std::memory_order_relaxed);
   s_target.store(-1, std::memory_order_relaxed);
   s_mute_audio.store(false, std::memory_order_relaxed);
+  s_rush.store(false, std::memory_order_relaxed);
   s_show_seek_preview = false;
   s_skip_render_frame = false;
   system.GetCoreTiming().SetReplaySpeed(0.0);
@@ -539,8 +687,7 @@ void End(Core::System& system, Player& player, const std::string& reason, bool e
                  player.running, reason, player.checked, player.seeked);
   player.watch.Close();
   player.cache.Close();
-  player.step_image = {};
-  player.restore_ring.Reset(system);
+  player.ring.Reset(system);
   if (player.port)
   {
     player.port->SetCatchingUp(false);
@@ -594,65 +741,347 @@ void SampleLiveMarkers(Core::System& system, Player& player, int frame, bool* le
   }
 }
 
-void UpdateSeek(Core::System& system, Player& player, int frame, bool new_target)
+// Why reaching the end doesn't show that the inputs alone gave the whole run, or null if it does.
+const char* Doubt(const Player& player)
 {
+  if (player.repaired)
+    return "games repaired";
+  if (player.seeked)
+    return "seeked";
+  if (player.has_initial_state)
+    return "starts from a saved state";
+  if (player.checked == 0)
+    return "nothing to check against";
+  return nullptr;
+}
+
+const char* DoubtText(const Player& player)
+{
+  if (player.repaired)
+    return "the games were matched again during this run";
+  if (player.seeked)
+    return "only a viewing without jumps checks the whole run";
+  if (player.has_initial_state)
+    return "this recording starts from a saved state";
+  return "this recording has nothing to check against";
+}
+
+// Whether the picture stands still until someone does something.
+bool Held()
+{
+  return s_paused.load() || s_dragging.load() || s_stage.load() != Stage::Playing;
+}
+
+void ReportStatus(Player& player, const std::string& word, const std::string& detail = {})
+{
+  if (word == player.last_status && detail.empty())
+    return;
+  player.last_status = word;
+  Status(word, detail);
+}
+
+double Speed()
+{
+  return kSpeeds[s_speed_index.load(std::memory_order_relaxed)];
+}
+
+// Sound follows the speed as a tape does. Past these speeds it is only noise.
+bool TooFastOrSlowToHear()
+{
+  return Speed() < 0.5 || Speed() > 2.0;
+}
+
+void ApplySpeed(Core::System& system, Player& player)
+{
+  const double speed = Speed();
+  if (std::exchange(player.applied_speed, speed) != speed)
+    system.GetCoreTiming().SetReplaySpeed(speed);
+}
+
+// Draws the last picture again with the controls as they are now.
+void Redraw()
+{
+  s_ui_dirty.store(false, std::memory_order_relaxed);
+  AsyncRequests::GetInstance()->PushEvent([] {
+    if (g_presenter)
+      g_presenter->RepresentLast();
+  });
+}
+
+void UpdateSeek(Player& player, int frame, bool new_target)
+{
+  const s64 now = NowMs();
   const bool seeking = frame < player.target;
-  if (seeking != player.seeking || !player.reported)
+  if (seeking != player.seeking)
   {
-    player.reported = true;
     player.seeking = seeking;
     player.port->SetCatchingUp(seeking);
-    if (!seeking)
-      Status(s_paused.load() ? "paused" : "playing");
   }
-  s_target.store(seeking ? player.target : -1, std::memory_order_relaxed);
+  s_target.store(seeking && !player.rough ? player.target : -1, std::memory_order_relaxed);
   s_show_seek_preview = false;
+  s_skip_render_frame = false;
 
-  const double speed = kSpeeds[std::clamp(s_speed_index.load(std::memory_order_relaxed), 0,
-                                          static_cast<int>(kSpeeds.size()) - 1)];
-  if (!seeking && speed != player.applied_speed)
-  {
-    player.applied_speed = speed;
-    system.GetCoreTiming().SetReplaySpeed(speed);
-  }
-  s_mute_audio.store(seeking || s_paused.load() || speed != 1.0, std::memory_order_relaxed);
-
+  s_mute_audio.store(seeking || Held() || TooFastOrSlowToHear(), std::memory_order_relaxed);
+  if (new_target)
+    player.arriving = true;
   if (!seeking)
   {
-    if (speed > 1.0 && !s_paused.load())
+    if (std::exchange(player.arriving, false))
     {
-      const int stride = std::max(1, static_cast<int>(std::lround(speed)));
-      s_skip_render_frame = (frame % stride) != 0;
+      NOTICE_LOG_FMT(ROLLBACK, "Replay: at frame {} in {} ms, {} of them replayed", frame,
+                     now - s_seek_started_ms.load(std::memory_order_relaxed),
+                     new_target ? 0 : frame - player.seek_begin);
     }
-    else
-    {
-      s_skip_render_frame = false;
-    }
+    if (!s_dragging.load())
+      ReportStatus(player, s_paused.load() ? "paused" : "playing");
+    if (Speed() > 1.0 && frame > player.target)
+      s_skip_render_frame = frame % std::lround(Speed()) != 0;
     return;
   }
 
-  s_skip_render_frame = false;
-  if (new_target || player.seek_begin > frame)
+  if (new_target)
+  {
     player.seek_begin = frame;
-  const int denom = std::max(1, player.target - player.seek_begin);
-  s_seek_percent.store(std::clamp<int>(100LL * (frame - player.seek_begin) / denom, 0, 100),
+    player.next_preview_ms = now + SEEK_PREVIEW_AFTER_MS;
+    player.next_status_ms = now;
+  }
+  player.seek_begin = std::min(player.seek_begin, frame);
+  const int length = std::max(1, player.target - player.seek_begin);
+  s_seek_percent.store(static_cast<int>(100LL * (frame - player.seek_begin) / length),
                        std::memory_order_relaxed);
-  if (new_target || frame == 0 || frame % 60 == 0)
-    Status("seeking", fmt::format("{}/{}/{}", player.seek_begin, frame, player.target));
-
-  const auto now = std::chrono::steady_clock::now();
-  if (now >= player.next_preview || s_ui_dirty.exchange(false, std::memory_order_relaxed))
+  if (now >= player.next_status_ms && !s_dragging.load())
+  {
+    player.next_status_ms = now + STATUS_EVERY_MS;
+    ReportStatus(player, "seeking",
+                 fmt::format("{}/{}/{}", player.seek_begin, frame, player.target));
+  }
+  if (TheSettings()->prepare)
+    return;
+  if (frame > player.target - ARRIVE_FRAMES)
+  {
+    // The picture that stays on screen builds on the ones before it.
+    s_show_seek_preview = true;
+  }
+  else if (now >= player.next_preview_ms)
   {
     s_show_seek_preview = true;
-    player.next_preview = now + std::chrono::milliseconds(100);
+    player.next_preview_ms = now + SEEK_PREVIEW_EVERY_MS;
+  }
+  else if (s_ui_dirty.load(std::memory_order_relaxed))
+  {
+    Redraw();
   }
 }
 
-bool RestoreImage(Core::System& system, Player& player, Rollback::MachineImage image, int frame)
+// Goes to the last usable state at or before `limit`. False if there is none.
+bool Jump(Core::System& system, Player& player, int limit, int* frame)
 {
-  if (system.IsDualCoreMode())
-    system.GetFifo().SyncGPU(Fifo::SyncGPUReason::Other, true);
-  return player.restore_ring.LoadMachineImage(system, std::move(image), frame);
+  while (const auto best = player.cache.Nearest(limit))
+  {
+    const Rollback::MachineImage* image = player.cache.Load(*best);
+    if (!image)
+      continue;
+    player.ring_running = false;
+    if (!player.ring.RestoreImage(system, *image))
+      return false;
+    *frame = *best;
+    player.last_checked_frame = -1;
+    player.jumped = true;
+    return true;
+  }
+  return false;
+}
+
+// Moves to `requested`, or as near before it as there is a state. The frames between run unseen.
+bool Seek(Core::System& system, Player& player, int requested, int* frame, bool* moved)
+{
+  s_stage.store(Stage::Playing, std::memory_order_relaxed);
+  // Already on screen, unless the seek before this one was still on its way.
+  if (requested == player.running && *frame == player.running + 1 &&
+      player.target <= player.running)
+  {
+    player.target = requested;
+    return true;
+  }
+  player.seeked = true;
+
+  if (player.rough)
+  {
+    // Don't show an older picture on the way to a later one. The pointer may not even be moving:
+    // each click on the timeline starts like this.
+    const auto best = player.cache.Nearest(requested);
+    if (requested >= *frame && (!best || *best <= *frame + JUMP_WORTH))
+    {
+      player.target = std::min(player.target, requested);
+      return true;
+    }
+    if (!Jump(system, player, requested, frame))
+      return requested >= *frame;
+    player.target = std::min(*frame + ARRIVE_FRAMES - 1, player.last);
+    *moved = true;
+    return true;
+  }
+
+  player.target = requested;
+  if (requested < *frame && player.ring_running && player.ring.Has(requested) &&
+      player.ring.Load(system, requested))
+  {
+    player.last_checked_frame = -1;
+    *frame = requested;
+    *moved = true;
+    return true;
+  }
+  int limit = requested;
+  if (s_paused.load() && player.cache.Nearest(requested - STEP_BACK_FRAMES))
+    limit -= STEP_BACK_FRAMES;
+  const auto best = player.cache.Nearest(limit);
+  if (requested >= *frame && (!best || *best <= *frame + JUMP_WORTH))
+    return true;
+  if (Jump(system, player, limit, frame))
+  {
+    *moved = true;
+    return true;
+  }
+  return requested >= *frame;
+}
+
+// The frame to go to now, or -1. While the timeline is dragged, first the nearest state, then,
+// once the pointer rests, the frame itself.
+int TakeRequest(Player& player)
+{
+  const int requested = s_requested_frame.exchange(-1, std::memory_order_acq_rel);
+  player.rough = false;
+  if (!s_dragging.load())
+  {
+    player.drag_target = player.drag_state = -1;
+    return requested;
+  }
+  const s64 now = NowMs();
+  if (requested >= 0)
+  {
+    player.drag_target = requested;
+    player.drag_moved_ms = now;
+    const int state = player.cache.Nearest(requested).value_or(-1);
+    if (std::exchange(player.drag_state, state) == state)
+      return -1;
+    player.rough = true;
+    return requested;
+  }
+  if (player.drag_target >= 0 && now - player.drag_moved_ms >= DRAG_REST_MS)
+  {
+    // Going on from here leaves that state's picture.
+    player.drag_state = -1;
+    return std::exchange(player.drag_target, -1);
+  }
+  return -1;
+}
+
+// Waits, on the CPU thread, until a control changes something. Only the controls are redrawn.
+void Hold(Core::System& system, Player& player)
+{
+  s_mute_audio.store(true, std::memory_order_relaxed);
+  Redraw();
+  s64 last_draw = NowMs();
+  while (Core::GetState(system) != Core::State::Stopping && Held() &&
+         s_requested_frame.load(std::memory_order_acquire) < 0 &&
+         s_step_forward.load(std::memory_order_relaxed) <= 0)
+  {
+    const s64 now = NowMs();
+    if (player.drag_target >= 0 && now - player.drag_moved_ms >= DRAG_REST_MS)
+      break;
+    PollControllerShortcuts(player);
+    if (now >= player.next_poll_ms)
+      PollCache(player);
+    if (s_ui_dirty.load(std::memory_order_relaxed) && now - last_draw >= 8)
+    {
+      Redraw();
+      last_draw = now;
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+  }
+}
+
+// Whether the game's memory is what the run had at this frame, where the recording says. Frame 0
+// is skipped, as the session that recorded it did.
+bool MatchesRun(Core::System& system, Player& player, int frame, std::string* why)
+{
+  const u64 expected = player.recording[frame].checksum;
+  if (frame == 0 || expected == 0 || player.last_checked_frame == frame)
+    return true;
+  auto& memory = system.GetMemory();
+  const std::span<const u8> mem2 =
+      memory.GetEXRAM() ? std::span<const u8>(memory.GetEXRAM(), memory.GetExRamSize()) :
+                          std::span<const u8>{};
+  const u64 actual = RamChecksum({memory.GetRAM(), memory.GetRamSize()}, mem2);
+  if (actual != expected)
+  {
+    *why = fmt::format("it no longer matches the run (Desync at frame {}: {:016x} here, {:016x} "
+                       "there)",
+                       frame, actual, expected);
+    return false;
+  }
+  player.last_checked_frame = frame;
+  ++player.checked;
+  if (player.unchecked_state)
+  {
+    player.cache.StoreAsync(player.unchecked_state->first,
+                            std::move(player.unchecked_state->second));
+    player.unchecked_state.reset();
+  }
+  return true;
+}
+
+// Stores a state to seek to, where the replay has none nearby.
+void StoreState(Core::System& system, Player& player, int frame, bool level_changed)
+{
+  const Settings& s = *TheSettings();
+  if ((!s.view && !s.prepare) || player.watch.IsOpen())
+    return;
+  const auto nearest = player.cache.Nearest(frame);
+  if (player.unchecked_state)
+  {
+    // Some old recordings have no checksums.
+    if (frame < player.unchecked_state->first + CHECKSUM_EVERY * 2)
+      return;
+    player.cache.StoreAsync(player.unchecked_state->first,
+                            std::move(player.unchecked_state->second));
+    player.unchecked_state.reset();
+  }
+  int gap = level_changed ? LEVEL_STATE_GAP : player.state_gap;
+  // The copy costs a moment, which shows at normal speed. Leave it to the process playing ahead.
+  if (s.follow && !player.seeking)
+    gap = player.state_gap * 4;
+  // Past this part's share of the disk budget, spread the rest out.
+  if (s.prepare && player.cache.FileBytes() >
+                       ReplayCache::kDefaultDiskBudget / 8 +
+                           ReplayCache::kDefaultDiskBudget * 7 / 8 * frame / (player.last + 1))
+  {
+    gap *= 4;
+  }
+  if (nearest && frame - *nearest < gap)
+    return;
+  Rollback::MachineImage image = player.cache.TakeSpare();
+  if (!PodraceReplay::CaptureState(system, &image))
+    return;
+  if (s.prepare && frame > 0)
+    player.unchecked_state.emplace(frame, std::move(image));
+  else
+    player.cache.StoreAsync(frame, std::move(image));
+}
+
+// Keeps the last frames for stepping back, whenever they are likely to be wanted.
+void StoreStep(Core::System& system, Player& player, int frame)
+{
+  if (!TheSettings()->view || player.watch.IsOpen() || player.rough)
+    return;
+  const bool wanted = player.seeking ? player.target - frame < static_cast<int>(STEP_RING_SLOTS) &&
+                                           s_paused.load() :
+                                       Speed() <= 1.0 || s_paused.load();
+  if (wanted)
+    player.ring.Save(system, frame);
+  else if (player.ring_running)
+    player.ring.Pause(system);
+  player.ring_running = wanted;
 }
 }  // namespace
 
@@ -676,6 +1105,21 @@ bool MuteAudio()
   return s_mute_audio.load(std::memory_order_relaxed);
 }
 
+double AudioSpeed()
+{
+  return Enabled() ? kSpeeds[s_speed_index.load(std::memory_order_relaxed)] : 1.0;
+}
+
+bool Preparing()
+{
+  return Enabled() && TheSettings()->prepare;
+}
+
+bool Rushing()
+{
+  return s_rush.load(std::memory_order_relaxed);
+}
+
 void DrawControls()
 {
   if (!Enabled())
@@ -694,8 +1138,12 @@ void DrawControls()
   const bool paused = s_paused.load(std::memory_order_relaxed);
   const bool seeking = target >= 0;
   const int speed_idx = s_speed_index.load(std::memory_order_relaxed);
-  const bool seeked = s_seeked.load(std::memory_order_relaxed);
-  const int max_cached = s_max_cached.load(std::memory_order_relaxed);
+  const Stage stage = s_stage.load(std::memory_order_relaxed);
+  // Where playback is going counts as where it is, so the bar answers before the picture can.
+  const int destination = Destination();
+  const bool can_go_back = destination > start;
+  const bool has_next_level = LevelTarget(1) >= 0;
+  const s64 seeking_ms = NowMs() - s_seek_started_ms.load(std::memory_order_relaxed);
 
   float ptr_x = -1.0f;
   float ptr_y = -1.0f;
@@ -704,6 +1152,8 @@ void DrawControls()
   int drag_frame = -1;
   std::vector<PodraceReplay::Marker> markers;
   std::vector<PodraceReplay::RoomSplit> rooms;
+  std::vector<std::pair<int, int>> covered;
+  std::string message;
   BarLayout prev_layout;
   {
     std::lock_guard lock(s_ui_mutex);
@@ -714,12 +1164,15 @@ void DrawControls()
     drag_frame = s_drag_frame;
     markers = s_markers;
     rooms = s_rooms;
+    covered = s_covered;
+    if (stage != Stage::Playing)
+      message = s_message;
     prev_layout = s_layout;
   }
 
-  const bool hovering_bar = ptr_in && prev_layout.valid && prev_layout.bar.Contains(ptr_x, ptr_y);
   const s64 idle_ms = NowMs() - s_last_activity_ms.load(std::memory_order_relaxed);
-  const bool want_visible = paused || seeking || dragging || hovering_bar || idle_ms < AUTO_HIDE_MS;
+  const bool stays = paused || seeking || dragging || stage != Stage::Playing;
+  const bool want_visible = stays || idle_ms < AUTO_HIDE_MS;
 
   // Smooth fade-in / fade-out alpha using steady wall clock.
   static float s_alpha = 1.0f;
@@ -729,7 +1182,7 @@ void DrawControls()
                        0.016f :
                        std::min(0.1f, static_cast<float>(now_ms - s_last_draw_ms) / 1000.0f);
   s_last_draw_ms = now_ms;
-  if (paused || seeking)
+  if (stays)
     s_alpha = 1.0f;
   else if (want_visible)
     s_alpha = std::min(1.0f, s_alpha + dt / 0.12f);
@@ -746,7 +1199,7 @@ void DrawControls()
   // Compute pixel layout and store normalized hit rects.
   const float margin_x = std::clamp(size.x * 0.025f, 12.0f, 36.0f);
   const float margin_bottom = std::clamp(size.y * 0.025f, 10.0f, 24.0f);
-  const float bar_h = std::clamp(size.y * 0.115f, 64.0f, 88.0f);
+  const float bar_h = std::clamp(size.y * 0.085f, 64.0f, 150.0f);
   const float bar_x0 = margin_x;
   const float bar_x1 = size.x - margin_x;
   const float bar_y1 = size.y - margin_bottom;
@@ -767,17 +1220,16 @@ void DrawControls()
   const float track_w = std::max(40.0f, track_x1 - track_x0);
   const bool show_pm = track_w >= 540.0f;
   const float gap = track_w >= 460.0f ? 5.0f : 3.0f;
-  float btn_w_sm = std::clamp(bar_h * 0.44f, 26.0f, 40.0f);
+  float btn_w_sm = std::clamp(bar_h * 0.44f, 26.0f, 66.0f);
   float btn_w_skip = btn_w_sm + 4.0f;
-  float btn_w_play = std::clamp(bar_h * 0.85f, 48.0f, 76.0f);
-  float btn_w_stop = std::clamp(bar_h * 0.72f, 42.0f, 66.0f);
-  float btn_w_speed = std::clamp(bar_h * 0.72f, 40.0f, 64.0f);
-  float btn_w_pm = show_pm ? std::clamp(bar_h * 0.36f, 22.0f, 32.0f) : 0.0f;
+  float btn_w_play = std::clamp(bar_h * 0.85f, 48.0f, 128.0f);
+  float btn_w_stop = std::clamp(bar_h * 0.72f, 42.0f, 108.0f);
+  float btn_w_speed = std::clamp(bar_h * 0.72f, 40.0f, 108.0f);
+  float btn_w_pm = show_pm ? std::clamp(bar_h * 0.36f, 22.0f, 54.0f) : 0.0f;
 
   // Guarantee zero overlap even on very narrow windows by scaling button widths proportionally.
   const float left_raw = btn_w_sm * 4 + btn_w_skip * 2 + btn_w_play + gap * 6;
-  const float right_raw =
-      btn_w_stop + btn_w_speed + (show_pm ? (btn_w_pm * 2 + gap * 3) : gap);
+  const float right_raw = btn_w_stop + btn_w_speed + (show_pm ? (btn_w_pm * 2 + gap * 3) : gap);
   const float min_mid = 8.0f;
   float scale = 1.0f;
   if (left_raw + right_raw + min_mid > track_w)
@@ -793,8 +1245,8 @@ void DrawControls()
     btn_w_pm *= scale;
   }
 
-  const float font_size = std::clamp(bar_h * 0.22f * std::min(1.0f, scale + 0.12f), 10.0f, 18.0f);
-  const float small_font = std::clamp(bar_h * 0.19f * std::min(1.0f, scale + 0.12f), 9.5f, 15.0f);
+  const float font_size = std::clamp(bar_h * 0.22f * std::min(1.0f, scale + 0.12f), 10.0f, 30.0f);
+  const float small_font = std::clamp(bar_h * 0.19f * std::min(1.0f, scale + 0.12f), 9.5f, 25.0f);
   ImFont* font = ImGui::GetFont();
 
   auto measure = [&](const std::string& text, float sz) {
@@ -859,16 +1311,19 @@ void DrawControls()
   draw->AddRectFilled(ImVec2(track_x0, track_y - track_h * 0.5f),
                       ImVec2(track_x1, track_y + track_h * 0.5f), col(75, 84, 98, 220), 2.5f);
 
-  // Cached/explored range highlight.
-  if (max_cached > start)
+  // The parts a jump reaches at once.
+  for (const auto& [first, end] : covered)
   {
-    const float cx1 = x_for_frame(std::min(max_cached, last));
-    draw->AddRectFilled(ImVec2(track_x0, track_y - track_h * 0.5f),
-                        ImVec2(cx1, track_y + track_h * 0.5f), col(115, 201, 255, 65), 2.5f);
+    if (end <= start || first >= last)
+      continue;
+    draw->AddRectFilled(ImVec2(x_for_frame(first), track_y - track_h * 0.5f),
+                        ImVec2(x_for_frame(end), track_y + track_h * 0.5f), col(115, 201, 255, 70),
+                        2.5f);
   }
 
   // Progress fill.
-  const int shown_frame = dragging && drag_frame >= start ? drag_frame : frame;
+  const int shown_frame =
+      std::clamp(dragging && drag_frame >= start ? drag_frame : destination, start, last);
   const float cur_x = x_for_frame(shown_frame);
   draw->AddRectFilled(ImVec2(track_x0, track_y - track_h * 0.5f),
                       ImVec2(cur_x, track_y + track_h * 0.5f), col(115, 201, 255, 255), 2.5f);
@@ -910,7 +1365,8 @@ void DrawControls()
     draw->AddLine(ImVec2(mx, track_y - half_h), ImVec2(mx, track_y + half_h), mc, thick);
   }
 
-  // Little room-split markers along the track (subtle mint/ice ticks, green New Game, gold Run End).
+  // Little room-split markers along the track (subtle mint/ice ticks, green New Game, gold Run
+  // End).
   for (const auto& r : rooms)
   {
     const int rf = static_cast<int>(r.start_frame);
@@ -934,12 +1390,9 @@ void DrawControls()
     }
   }
 
-  // Seek destination marker when seeking.
-  if (seeking && target >= start && target <= last)
-  {
-    const float tx = x_for_frame(target);
-    draw->AddCircle(ImVec2(tx, track_y), 6.0f, col(242, 184, 75, 255), 0, 2.0f);
-  }
+  // How far a long seek has come.
+  if (seeking && !dragging && seeking_ms >= SEEK_PREVIEW_AFTER_MS && frame >= start)
+    draw->AddCircle(ImVec2(x_for_frame(frame), track_y), 4.5f, col(242, 184, 75, 255), 0, 2.0f);
 
   // Playhead thumb.
   const bool hover_track = ptr_in && layout.track_hit.Contains(ptr_x, ptr_y);
@@ -947,10 +1400,22 @@ void DrawControls()
   draw->AddCircleFilled(ImVec2(cur_x, track_y), thumb_r, col(235, 245, 255, 255));
   draw->AddCircle(ImVec2(cur_x, track_y), thumb_r, col(115, 201, 255, 255), 0, 1.5f);
 
+  const auto draw_tip = [&](const std::string& tip, float tip_x) {
+    const float tw = measure(tip, small_font) + 16.0f;
+    const float tx0 = std::clamp(tip_x - tw * 0.5f, bar_x0, std::max(bar_x0, bar_x1 - tw));
+    const float ty1 = bar_y0 - 6.0f;
+    const float ty0 = ty1 - small_font - 10.0f;
+    draw->AddRectFilled(ImVec2(tx0, ty0), ImVec2(tx0 + tw, ty1), col(14, 17, 24, 242), 5.0f);
+    draw->AddRect(ImVec2(tx0, ty0), ImVec2(tx0 + tw, ty1), col(115, 201, 255, 110), 5.0f, 0, 1.0f);
+    draw->AddText(font, small_font, ImVec2(tx0 + 8.0f, ty0 + 5.0f), col(240, 245, 252, 255),
+                  tip.c_str());
+  };
+
   // Hover / drag tooltip above the track.
   if (dragging || hover_track)
   {
-    const int tip_frame = dragging && drag_frame >= start ? drag_frame : FrameForTrackX(ptr_x, layout);
+    const int tip_frame =
+        dragging && drag_frame >= start ? drag_frame : FrameForTrackX(ptr_x, layout);
     const float tip_x = x_for_frame(tip_frame);
     std::string tip = Time(tip_frame - start);
     const PodraceReplay::RoomSplit* active_room = nullptr;
@@ -994,79 +1459,159 @@ void DrawControls()
         break;
       }
     }
-    const float tw = measure(tip, small_font) + 16.0f;
-    const float th = small_font + 10.0f;
-    const float tx0 = std::clamp(tip_x - tw * 0.5f, bar_x0, bar_x1 - tw);
-    const float ty1 = bar_y0 - 6.0f;
-    const float ty0 = ty1 - th;
-    draw->AddRectFilled(ImVec2(tx0, ty0), ImVec2(tx0 + tw, ty1), col(14, 17, 24, 242), 5.0f);
-    draw->AddRect(ImVec2(tx0, ty0), ImVec2(tx0 + tw, ty1), col(115, 201, 255, 110), 5.0f, 0, 1.0f);
-    draw->AddText(font, small_font, ImVec2(tx0 + 8.0f, ty0 + 5.0f), col(240, 245, 252, 255),
-                  tip.c_str());
+    draw_tip(tip, tip_x);
   }
 
-  // Helper to draw a button pill.
-  auto draw_btn = [&](const NormRect& nr, const std::string& text, bool accent = false) {
+  enum class Icon
+  {
+    None,
+    PreviousLevel,
+    StepBack,
+    Play,
+    Pause,
+    Again,
+    StepForward,
+    NextLevel,
+  };
+  const auto draw_btn = [&](const NormRect& nr, Icon icon, const std::string& text, const char* tip,
+                            bool enabled = true, bool accent = false) {
     const float x0 = nr.x0 * size.x;
     const float y0 = nr.y0 * size.y;
     const float x1 = nr.x1 * size.x;
     const float y1 = nr.y1 * size.y;
-    const bool hovered = ptr_in && nr.Contains(ptr_x, ptr_y);
-    const ImU32 bg = accent ? (hovered ? col(115, 201, 255, 240) : col(80, 165, 230, 215)) :
-                              (hovered ? col(255, 255, 255, 42) : col(255, 255, 255, 18));
-    const ImU32 fg = accent ? col(12, 16, 22, 255) : col(236, 241, 248, 255);
+    const bool hovered = ptr_in && !dragging && nr.Contains(ptr_x, ptr_y);
+    const bool lit = hovered && enabled;
+    const ImU32 bg = accent ? (lit ? col(115, 201, 255, 240) : col(80, 165, 230, 215)) :
+                              (lit ? col(255, 255, 255, 42) : col(255, 255, 255, 18));
+    const ImU32 fg = accent ? col(12, 16, 22, 255) : col(236, 241, 248, enabled ? 255 : 70);
     draw->AddRectFilled(ImVec2(x0, y0), ImVec2(x1, y1), bg, 5.0f);
-    const float tw = measure(text, small_font);
-    draw->AddText(font, small_font,
-                  ImVec2((x0 + x1 - tw) * 0.5f, (y0 + y1 - small_font) * 0.5f), fg, text.c_str());
+    const float mx = (x0 + x1) * 0.5f;
+    const float my = (y0 + y1) * 0.5f;
+    const float h = std::min(y1 - y0, x1 - x0) * 0.24f;  // Half an icon's height
+    const float w = h * 0.85f;
+    const float bar_w = std::max(1.5f, h * 0.36f);
+    const auto triangle = [&](float x, float direction) {
+      ImVec2 tip_point(x + direction * w, my);
+      ImVec2 top(x - direction * w, my - h);
+      ImVec2 bottom(x - direction * w, my + h);
+      // Clockwise, or the edges aren't smoothed.
+      if (direction > 0)
+        draw->AddTriangleFilled(top, tip_point, bottom, fg);
+      else
+        draw->AddTriangleFilled(tip_point, top, bottom, fg);
+    };
+    const auto upright = [&](float x) {
+      draw->AddRectFilled(ImVec2(x - bar_w * 0.5f, my - h), ImVec2(x + bar_w * 0.5f, my + h), fg);
+    };
+    switch (icon)
+    {
+    case Icon::None:
+      draw->AddText(font, small_font,
+                    ImVec2(mx - measure(text, small_font) * 0.5f, my - small_font * 0.5f), fg,
+                    text.c_str());
+      break;
+    case Icon::PreviousLevel:
+      upright(mx - w * 1.3f);
+      triangle(mx + w * 0.3f, -1.0f);
+      break;
+    case Icon::NextLevel:
+      triangle(mx - w * 0.3f, 1.0f);
+      upright(mx + w * 1.3f);
+      break;
+    case Icon::StepBack:
+      triangle(mx - w * 0.45f, -1.0f);
+      upright(mx + w * 1.15f);
+      break;
+    case Icon::StepForward:
+      upright(mx - w * 1.15f);
+      triangle(mx + w * 0.45f, 1.0f);
+      break;
+    case Icon::Play:
+      triangle(mx + w * 0.12f, 1.0f);
+      break;
+    case Icon::Pause:
+      upright(mx - h * 0.45f);
+      upright(mx + h * 0.45f);
+      break;
+    case Icon::Again:
+    {
+      constexpr float pi = 3.14159265f;
+      draw->PathArcTo(ImVec2(mx, my), h, -0.25f * pi, 1.4f * pi, 20);
+      draw->PathStroke(fg, 0, std::max(1.5f, h * 0.24f));
+      const ImVec2 at(mx + h * 0.71f, my - h * 0.71f);
+      const float a = h * 0.55f;
+      draw->AddTriangleFilled(ImVec2(at.x + a, at.y - a), ImVec2(at.x + a, at.y + a),
+                              ImVec2(at.x - a, at.y + a * 0.4f), fg);
+      break;
+    }
+    }
+    if (hovered && tip)
+      draw_tip(tip, mx);
   };
 
-  draw_btn(layout.btn_prev_level, "|<");
-  draw_btn(layout.btn_back, "-5s");
-  draw_btn(layout.btn_step_back, "<|");
-  draw_btn(layout.btn_play, paused ? "Play" : "Pause", true);
-  draw_btn(layout.btn_step_fwd, "|>");
-  draw_btn(layout.btn_fwd, "+5s");
-  draw_btn(layout.btn_next_level, ">|");
+  const bool over = stage != Stage::Playing;
+  draw_btn(layout.btn_prev_level, Icon::PreviousLevel, {}, "Previous level (P)", can_go_back);
+  draw_btn(layout.btn_back, Icon::None, "-5s", "Back 5 seconds (Left; J for 10)", can_go_back);
+  draw_btn(layout.btn_step_back, Icon::StepBack, {}, "Back one frame (,)", can_go_back);
+  draw_btn(layout.btn_play,
+           over   ? Icon::Again :
+           paused ? Icon::Play :
+                    Icon::Pause,
+           {},
+           over   ? "Watch again (Space)" :
+           paused ? "Play (Space)" :
+                    "Pause (Space)",
+           true, true);
+  draw_btn(layout.btn_step_fwd, Icon::StepForward, {}, "Forward one frame (.)", !over);
+  draw_btn(layout.btn_fwd, Icon::None, "+5s", "Forward 5 seconds (Right; L for 10)",
+           destination < last && !over);
+  draw_btn(layout.btn_next_level, Icon::NextLevel, {}, "Next level (N)", has_next_level);
 
   if (show_pm)
-    draw_btn(layout.btn_speed_down, "-");
-  draw_btn(layout.btn_speed, SpeedText(speed_idx));
+    draw_btn(layout.btn_speed_down, Icon::None, "-", "Slower (-)", speed_idx > 0);
+  draw_btn(layout.btn_speed, Icon::None, SpeedText(speed_idx), "Speed (0 for normal)");
   if (show_pm)
-    draw_btn(layout.btn_speed_up, "+");
-  draw_btn(layout.btn_stop, "Stop");
+  {
+    draw_btn(layout.btn_speed_up, Icon::None, "+", "Faster (+)",
+             speed_idx + 1 < static_cast<int>(kSpeeds.size()));
+  }
+  draw_btn(layout.btn_stop, Icon::None, "Close", "Close the replay (Esc)");
 
-  // Center readout (time + level or seek progress + unverified tag).
-  std::string center;
-  if (seeking)
-  {
-    const std::string dest = target == start ? "start" : Time(target - start);
-    center = fmt::format("Seeking {}  ·  {}%", dest, s_seek_percent.load(std::memory_order_relaxed));
-  }
-  else
-  {
-    center = fmt::format("{} / {}", Time(shown_frame - start), Time(last - start));
-    if (const std::string lvl = LevelAtFrame(shown_frame); !lvl.empty())
-      center += "  ·  " + lvl;
-    if (seeked)
-      center += "  ·  Unverified";
-  }
+  // What the end means, above the bar.
+  if (!message.empty() && !(ptr_in && layout.bar.Contains(ptr_x, ptr_y)))
+    draw_tip(message, (bar_x0 + bar_x1) * 0.5f);
+
+  // The time and level, and how far a long seek is.
+  const std::string time = fmt::format("{} / {}", Time(shown_frame - start), Time(last - start));
+  std::string progress;
+  if (seeking && !dragging && seeking_ms >= SEEK_PREVIEW_AFTER_MS)
+    progress = fmt::format("  ·  {}%", s_seek_percent.load(std::memory_order_relaxed));
+  std::string level;
+  if (const std::string name = LevelAtFrame(shown_frame); !name.empty())
+    level = "  ·  " + name;
   const float avail_center = right_start_px - left_end_px - 12.0f;
-  if (avail_center > 60.0f)
+  if (avail_center > 40.0f)
   {
-    float cw = measure(center, font_size);
-    float used_font = font_size;
-    if (cw > avail_center)
+    // The longest one that fits.
+    std::string center = time;
+    float used_font = small_font;
+    for (const auto& [text, font_px] :
+         {std::pair{time + level + progress, font_size},
+          std::pair{time + level + progress, small_font}, std::pair{time + progress, small_font}})
     {
-      // Fall back to compact time-only readout on narrow windows.
-      center = seeking ? fmt::format("Seeking {}%", s_seek_percent.load(std::memory_order_relaxed)) :
-                         fmt::format("{} / {}", Time(shown_frame - start), Time(last - start));
-      used_font = small_font;
-      cw = measure(center, used_font);
+      if (measure(text, font_px) > avail_center)
+        continue;
+      center = text;
+      used_font = font_px;
+      break;
     }
-    const float cx_mid = (left_end_px + right_start_px) * 0.5f;
-    draw->AddText(font, used_font, ImVec2(cx_mid - cw * 0.5f, row_cy - used_font * 0.5f),
-                  col(232, 238, 246, 255), center.c_str());
+    const float cw = measure(center, used_font);
+    if (cw <= avail_center)
+    {
+      draw->AddText(font, used_font,
+                    ImVec2((left_end_px + right_start_px - cw) * 0.5f, row_cy - used_font * 0.5f),
+                    col(232, 238, 246, 255), center.c_str());
+    }
   }
 }
 
@@ -1087,13 +1632,9 @@ bool PointerMove(float x, float y)
     s_pointer_inside = inside;
     if (s_dragging && s_layout.valid)
     {
-      s_drag_frame = FrameForTrackX(x, s_layout);
-      const s64 now = NowMs();
-      if (now - s_last_drag_seek_ms >= DRAG_SEEK_INTERVAL_MS)
-      {
-        s_last_drag_seek_ms = now;
-        drag_seek_target = s_drag_frame;
-      }
+      const int frame = FrameForTrackX(x, s_layout);
+      if (std::exchange(s_drag_frame, frame) != frame)
+        drag_seek_target = frame;
       consumed = true;
     }
     else if (s_layout.valid && s_layout.bar.Contains(x, y))
@@ -1153,7 +1694,6 @@ bool PointerButton(float x, float y, bool down)
       std::lock_guard lock(s_ui_mutex);
       s_dragging = true;
       s_drag_frame = target;
-      s_last_drag_seek_ms = NowMs();
     }
     RequestSeek(target);
     return true;
@@ -1165,8 +1705,7 @@ bool PointerButton(float x, float y, bool down)
   }
   if (layout.btn_play.Contains(x, y))
   {
-    s_paused = !s_paused.load();
-    TouchActivity();
+    TogglePause();
     return true;
   }
   if (layout.btn_back.Contains(x, y))
@@ -1234,10 +1773,7 @@ bool KeyEvent(ReplayKey key, bool repeat)
   case ReplayKey::Space:
   case ReplayKey::K:
     if (!repeat)
-    {
-      s_paused = !s_paused.load();
-      TouchActivity();
-    }
+      TogglePause();
     return true;
   case ReplayKey::Left:
     RequestRelativeSeek(-STEP_SKIP_FRAMES);
@@ -1283,6 +1819,10 @@ bool KeyEvent(ReplayKey key, bool repeat)
     if (!repeat)
       RequestSeek(TheSettings()->start);
     return true;
+  case ReplayKey::End:
+    if (!repeat)
+      RequestSeek(s_last.load());
+    return true;
   case ReplayKey::Q:
   case ReplayKey::Escape:
     if (!repeat)
@@ -1292,212 +1832,209 @@ bool KeyEvent(ReplayKey key, bool repeat)
   return false;
 }
 
+void OnThrottle(Core::System& system)
+{
+  Player& player = ThePlayer();
+  if (!player.started || player.ended || player.seeking || TheSettings()->prepare)
+    return;
+  const u64 now = system.GetCoreTiming().GetTicks();
+  if (now < player.boundary_ticks + system.GetSystemTimers().GetTicksPerSecond() / 10)
+    return;
+  // The game shows its loading screens by itself, so no boundary comes until the load is over.
+  PollControllerShortcuts(player);
+  ApplySpeed(system, player);
+  const auto waiting = [] {
+    return s_requested_frame.load(std::memory_order_acquire) >= 0 ||
+           s_step_forward.load(std::memory_order_relaxed) > 0;
+  };
+  if (Held() && !waiting())
+  {
+    if (!s_dragging.load())
+      ReportStatus(player, "paused");
+    Hold(system, player);
+    system.GetCoreTiming().ResetThrottleToNow();
+  }
+  // What waits needs a boundary, so get there quickly.
+  const bool rush = waiting() || (s_dragging.load() && player.drag_target >= 0);
+  s_rush.store(rush, std::memory_order_relaxed);
+  s_mute_audio.store(rush || TooFastOrSlowToHear(), std::memory_order_relaxed);
+}
+
 std::optional<int> OnBoundary(Core::System& system,
                               const std::function<GCPadStatus()>& read_local_pad)
 {
   Player& player = ThePlayer();
+  const Settings& s = *TheSettings();
+  s_rush.store(false, std::memory_order_relaxed);
   if (!player.started)
+  {
+    player.read_local_pad = read_local_pad;
     Start(system, player);
+  }
   if (player.ended)
     return std::nullopt;
 
-  PollControllerShortcuts(player, read_local_pad);
-
   int frame = player.running + 1;
-  std::optional<int> rewound;
-  if (player.loaded_initial_state)
+  bool moved = std::exchange(player.loaded_initial_state, false);
+  bool new_target = player.running < 0;
+  if (frame == 0 && s.prepare)
   {
-    rewound = 0;
-    player.loaded_initial_state = false;
-  }
-
-  int requested = s_requested_frame.exchange(-1, std::memory_order_acq_rel);
-  int step_fwd = s_step_forward.load(std::memory_order_relaxed);
-  if (s_paused.load(std::memory_order_relaxed) && requested < 0 && step_fwd <= 0 &&
-      !player.seeking && player.running >= player.target)
-  {
-    Status("paused");
-    s_mute_audio.store(true, std::memory_order_relaxed);
-    auto last_present = std::chrono::steady_clock::now();
-    auto present_now = [&] {
-      AsyncRequests::GetInstance()->PushEvent([] {
-        if (g_presenter)
-          g_presenter->RepresentLast();
-      });
-      last_present = std::chrono::steady_clock::now();
-    };
-    present_now();
-    do
+    // Go on where an earlier viewing left off.
+    if (player.cache.CompleteTo().value_or(-1) >= player.last || !player.cache.WritesFile())
     {
-      if (Core::GetState(system) == Core::State::Stopping)
-        return std::nullopt;
-      PollControllerShortcuts(player, read_local_pad);
-      const auto now = std::chrono::steady_clock::now();
-      if (s_ui_dirty.load(std::memory_order_relaxed) &&
-          now - last_present >= std::chrono::milliseconds(16))
-      {
-        s_ui_dirty.store(false, std::memory_order_relaxed);
-        present_now();
-      }
-      std::this_thread::sleep_for(std::chrono::milliseconds(5));
-      requested = s_requested_frame.exchange(-1, std::memory_order_acq_rel);
-      step_fwd = s_step_forward.load(std::memory_order_relaxed);
-    } while (s_paused.load(std::memory_order_relaxed) && requested < 0 && step_fwd <= 0);
-    player.reported = false;
-    player.port->ResetPacing();
-  }
-
-  if (step_fwd > 0)
-  {
-    s_step_forward.fetch_sub(1, std::memory_order_relaxed);
-    // Keep the current state in StepRing so stepping back immediately afterwards is instant.
-    if (!player.watch.IsOpen() && !player.cache.HasStepFrame(frame))
-    {
-      if (PodraceReplay::CaptureState(system, &player.step_image))
-        player.cache.StoreStepFrame(frame, player.step_image);
-    }
-    player.target = frame;
-  }
-
-  const Settings& s = *TheSettings();
-  // A RAM trace is chronological and is used by the launcher to split older recordings.
-  if (requested >= 0 && !player.watch.IsOpen())
-  {
-    player.target = requested;
-    player.seeked = true;
-    s_seeked.store(true, std::memory_order_relaxed);
-
-    // 1. Instant hit in StepRing (for single-frame reverse stepping).
-    Rollback::MachineImage img;
-    if (player.cache.LoadStepFrame(requested, &img))
-    {
-      if (!RestoreImage(system, player, std::move(img), requested))
-      {
-        End(system, player, "couldn't restore a replay step frame", true);
-        return std::nullopt;
-      }
-      frame = requested;
-      rewound = frame;
-    }
-    else
-    {
-      // 2. Bidirectional jump via ReplayCache (both backward AND forward past cached checkpoints!).
-      const auto best = player.cache.NearestCheckpoint(requested);
-      const bool should_jump =
-          requested < frame || (best.has_value() && *best > frame + 30 && *best <= requested);
-      if (should_jump)
-      {
-        if (!best.has_value() || !player.cache.Load(*best, &img))
-        {
-          End(system, player, "couldn't restore a replay checkpoint", true);
-          return std::nullopt;
-        }
-        if (!RestoreImage(system, player, std::move(img), *best))
-        {
-          End(system, player, "couldn't restore a replay checkpoint", true);
-          return std::nullopt;
-        }
-        frame = *best;
-        rewound = frame;
-      }
-    }
-  }
-  else if (requested >= 0 && player.watch.IsOpen())
-  {
-    // Forward-only seek while recording a RamWatch trace.
-    if (requested >= frame)
-      player.target = requested;
-  }
-
-  // Initial seek from ORCA_LINK_REPLAY_FROM can also jump immediately using the local disk cache!
-  if (frame == 0 && player.target > 30 && !player.watch.IsOpen())
-  {
-    if (const auto best = player.cache.NearestCheckpoint(player.target); best && *best > 0)
-    {
-      Rollback::MachineImage img;
-      if (player.cache.Load(*best, &img) && RestoreImage(system, player, std::move(img), *best))
-      {
-        player.seeked = true;
-        s_seeked.store(true, std::memory_order_relaxed);
-        frame = *best;
-        rewound = frame;
-      }
-    }
-  }
-
-  if (frame > player.last)
-  {
-    const std::string base =
-        frame == static_cast<int>(player.recording.size()) ? "end of the replay" :
-                                                             "end of the clip";
-    const std::string reason =
-        player.seeked ? (base + " (seeked, not verified)") : base;
-    End(system, player, reason, false);
-    return std::nullopt;
-  }
-
-  const auto& record = player.recording[frame];
-  // Check every frame that carries a recorded RAM checksum (frame 0 is skipped because the old
-  // session-based player starts comparing at frame 60, and runs split mid-session keep their
-  // 60-frame checksum cadence relative to session time).
-  if (frame != 0 && record.checksum != 0)
-  {
-    auto& memory = system.GetMemory();
-    const std::span<const u8> mem2 =
-        memory.GetEXRAM() ? std::span<const u8>(memory.GetEXRAM(), memory.GetExRamSize()) :
-                            std::span<const u8>{};
-    const u64 actual = RamChecksum({memory.GetRAM(), memory.GetRamSize()}, mem2);
-    if (actual != record.checksum)
-    {
-      AddMarkerSorted(
-          PodraceReplay::Marker{static_cast<u32>(frame), PodraceReplay::kMarkerDesync, 0, 0});
-      End(system, player,
-          fmt::format(
-              "it no longer matches the run (Desync at frame {}: {:016x} here, {:016x} there)",
-              frame, actual, record.checksum),
-          true);
+      End(system, player, "already prepared", false);
       return std::nullopt;
     }
-    ++player.checked;
+    if (player.cache.LastFrame() > 0)
+      moved = Jump(system, player, player.last, &frame) || moved;
+  }
+  else if (frame == 0 && !player.watch.IsOpen() &&
+           player.cache.Nearest(player.target).value_or(0) > JUMP_WORTH)
+  {
+    moved = Jump(system, player, player.target, &frame) || moved;
   }
 
-  bool level_changed = false;
-  SampleLiveMarkers(system, player, frame, &level_changed);
-
-  // Save checkpoints asynchronously (keyframes every 60 s + frame 0, deltas every 10 s and on
-  // level changes).
-  if (!player.watch.IsOpen())
+  if (!s.prepare)
+    PollControllerShortcuts(player);
+  int again = -1;
+  for (;;)
   {
-    const bool want_keyframe = (frame == 0) || (frame % KEYFRAME_INTERVAL == 0);
-    const bool want_delta = (frame % CHECKPOINT_INTERVAL == 0) || (frame == s.from) ||
-                            (level_changed && !player.cache.HasNear(frame, LEVEL_CHECKPOINT_MIN_GAP));
-    if ((want_keyframe || want_delta) && !player.cache.Has(frame))
+    if (Core::GetState(system) == Core::State::Stopping)
+      return std::nullopt;
+    const int requested = again >= 0 ? std::exchange(again, -1) : TakeRequest(player);
+    // A RAM trace is chronological: the launcher splits older recordings with it.
+    if (requested >= 0 && player.watch.IsOpen())
     {
-      Rollback::MachineImage snap;
-      if (PodraceReplay::CaptureState(system, &snap))
+      player.target = std::max(requested, frame);
+    }
+    else if (requested >= 0)
+    {
+      new_target = true;
+      if (!Seek(system, player, requested, &frame, &moved))
       {
-        player.cache.StoreAsync(frame, std::move(snap), want_keyframe);
-        s_max_cached.store(std::max(s_max_cached.load(std::memory_order_relaxed), frame),
-                           std::memory_order_relaxed);
+        End(system, player, "couldn't restore a stored state", true);
+        return std::nullopt;
       }
     }
 
-    // When seeking into a paused frame (e.g. first `,` step-back), populate StepRing on the last
-    // 16 frames so subsequent `,` presses are instant.
-    if (s_paused.load(std::memory_order_relaxed) && frame <= player.target &&
-        player.target - frame < STEP_BACK_PRECAPTURE && !player.cache.HasStepFrame(frame))
+    if (frame > player.last)
     {
-      if (PodraceReplay::CaptureState(system, &player.step_image))
-        player.cache.StoreStepFrame(frame, player.step_image);
+      const std::string end = frame == static_cast<int>(player.recording.size()) ?
+                                  "end of the replay" :
+                                  "end of the clip";
+      const char* const doubt = Doubt(player);
+      const std::string reason = doubt ? fmt::format("{} ({}, not verified)", end, doubt) : end;
+      if (s.prepare)
+        player.cache.MarkComplete(player.last);
+      if (!s.hold)
+      {
+        End(system, player, reason, false);
+        return std::nullopt;
+      }
+      if (s_stage.exchange(Stage::Finished) != Stage::Finished)
+      {
+        NOTICE_LOG_FMT(ROLLBACK, "Replay: finished ({}): {} checksums matched", reason,
+                       player.checked);
+        {
+          std::lock_guard lock(s_ui_mutex);
+          s_message = doubt ? fmt::format("End. Not verified: {}.", DoubtText(player)) :
+                              "End. Verified: it played just as it was recorded.";
+        }
+        ReportStatus(player, "finished", reason);
+        TouchActivity();
+      }
+      s_target.store(-1, std::memory_order_relaxed);
+      s_step_forward.store(0, std::memory_order_relaxed);
+      Hold(system, player);
+      continue;
     }
+
+    std::string why;
+    if (!MatchesRun(system, player, frame, &why))
+    {
+      if (player.jumped && !player.retried)
+      {
+        // One of the stored states may be wrong, so play up to here without them.
+        WARN_LOG_FMT(ROLLBACK, "Replay: {}. Trying again from the start", why);
+        player.retried = true;
+        player.rough = false;
+        player.unchecked_state.reset();
+        player.cache.Distrust();
+        player.ring.Reset(system);
+        player.ring_running = false;
+        again = std::max(frame, player.target);
+        frame = player.last + 1;
+        continue;
+      }
+      if (s_stage.load() != Stage::Failed)
+      {
+        AddMarkerSorted(
+            PodraceReplay::Marker{static_cast<u32>(frame), PodraceReplay::kMarkerDesync, 0, 0});
+      }
+      if (!s.view)
+      {
+        End(system, player, why, true);
+        return std::nullopt;
+      }
+      if (s_stage.exchange(Stage::Failed) != Stage::Failed)
+      {
+        ERROR_LOG_FMT(ROLLBACK, "Replay: {}", why);
+        {
+          std::lock_guard lock(s_ui_mutex);
+          s_message = fmt::format("From {} on, this replay no longer plays as it was recorded. You "
+                                  "can still watch everything before that.",
+                                  Time(frame - s.start));
+        }
+        ReportStatus(player, "failed", why);
+        TouchActivity();
+      }
+      s_target.store(-1, std::memory_order_relaxed);
+      s_step_forward.store(0, std::memory_order_relaxed);
+      Hold(system, player);
+      continue;
+    }
+
+    if (frame > player.target && Held())
+    {
+      if (s_step_forward.load(std::memory_order_relaxed) > 0)
+      {
+        s_step_forward.fetch_sub(1, std::memory_order_relaxed);
+        player.target = frame;
+        break;
+      }
+      s_target.store(-1, std::memory_order_relaxed);
+      if (!s_dragging.load())
+        ReportStatus(player, "paused");
+      Hold(system, player);
+      player.port->ResetPacing();
+      continue;
+    }
+
+    // The process playing ahead may have got further than this seek.
+    if (frame + JUMP_WORTH * 2 < player.target && frame % JUMP_WORTH == 0 && !s.prepare &&
+        !player.watch.IsOpen() &&
+        player.cache.Nearest(player.target).value_or(0) > frame + JUMP_WORTH * 2)
+    {
+      if (Jump(system, player, player.target, &frame))
+        moved = true;
+    }
+    break;
   }
 
+  if (NowMs() >= player.next_poll_ms && !player.watch.IsOpen())
+    PollCache(player);
+  bool level_changed = false;
+  SampleLiveMarkers(system, player, frame, &level_changed);
   player.watch.Sample(system, frame);
   player.watch.Write(frame + 1);
-  player.port->SetPads(frame, record.pads);
   player.running = frame;
   s_frame.store(frame, std::memory_order_relaxed);
-  UpdateSeek(system, player, frame, requested >= 0);
-  return rewound;
+  ApplySpeed(system, player);
+  UpdateSeek(player, frame, new_target);
+  StoreState(system, player, frame, level_changed);
+  StoreStep(system, player, frame);
+  player.port->SetPads(frame, player.recording[frame].pads);
+  player.boundary_ticks = system.GetCoreTiming().GetTicks();
+  return moved ? std::optional<int>(frame) : std::nullopt;
 }
 }  // namespace Rollback::LinkReplay
