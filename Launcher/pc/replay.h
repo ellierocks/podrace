@@ -105,6 +105,7 @@ void replay_room_built(unsigned frame, BOOL reseeded); // As a room's world is a
 
 // Playing or recording outside co-op. The flag is update's argument, NULL once it has run.
 void replay_step(int *flag);
+void replay_device_reset(void);
 void replay_leaving(void); // The game is about to load something.
 void replay_play_frame(PadWord pads[2]);
 void replay_record_step(PadWord pads[2]);

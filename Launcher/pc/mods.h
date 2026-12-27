@@ -40,3 +40,4 @@ uint32_t mods_hash(uint32_t hash);
 // The others can differ between the two games of a room, so theirs is kept apart.
 void mods_save(unsigned frame);
 void mods_load(unsigned frame);
+BYTE *mods_local(unsigned *size);

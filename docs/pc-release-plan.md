@@ -184,14 +184,14 @@ Finding a moment in a run should be quick, and both versions should have the sam
 - [x] **GameCube:** use the nearest saved point in both directions, and keep many more of them
   within a memory limit. Measure first what one costs. Then see whether they can be made ahead of
   the viewer, or kept on disk for the next time.
-- [x] **PC, inside a room:** go to the nearest state in the file or in memory, then play forward unseen.
-- [x] **PC, between rooms:** direct room loading failed when `0x20000000..0x200e0000` mixed live
-  D3D9/material lists with cross-room simulation lists (see [PC measurements](pc-measurements.md)).
-  Per Main risks, forward cross-room seeks play fast and unseen while teleporting across intermediate
-  rooms via saved `STATE_LEAVING` states (~3 ms/room), and backward cross-room seeks seamlessly
-  restart the game inside `podrace-pc.exe` to the target frame.
-- [x] A seek never changes the result. **Verified** still means the inputs alone gave the whole run from
-  start to end, so a viewing that jumped says that it wasn't checked.
+- [x] **PC, inside and between rooms** — keep local checkpoints with their graphics across loads.
+  Restore in either direction, then play the last inputs unseen. Hold the last picture and show
+  progress on a first visit. See [PC measurements](pc-measurements.md) for timings and the
+  difference from loading a file state into a new room.
+- [ ] **PC, outside the cache** — the opening sequence and evicted rooms can still require a
+  restart. An unseen room still has to load. PC has no background preparation or disk cache.
+- [x] **Verified** still requires uninterrupted playback from the beginning with every hash
+  matching. A viewing that jumped reports that it was not verified.
 - [x] The rule about whose states may be loaded still holds. States made on this PC while watching are
   fine for any file.
 
