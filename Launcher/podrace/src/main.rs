@@ -459,12 +459,49 @@ struct Playback {
     stopping: bool,
     /// What's playing ("Negotiations, 5 Dec 2026").
     title: String,
+    watched: Watched,
+}
+
+/// What the emulator reported about a replay it plays.
+#[derive(Default)]
+struct Watched {
     status: String,
     detail: String,
     /// It played from start to end just as it was recorded.
     verified: bool,
+    /// How it ended, once it was watched to the end, whatever was looked at after that.
+    end: Option<String>,
     /// Where and how it stopped matching the recording.
     mismatch: Option<String>,
+}
+
+impl Watched {
+    fn note(&mut self, status: String, detail: String) {
+        self.verified |= matches!(status.as_str(), "finished" | "ended") && detail == "end of the replay";
+        match status.as_str() {
+            "failed" => self.mismatch = Some(detail.clone()),
+            "finished" if self.verified => self.end = Some("end of the replay".to_string()),
+            "finished" => self.end = Some(detail.clone()),
+            _ => {}
+        }
+        self.status = status;
+        self.detail = detail;
+    }
+
+    /// Why it closed, given the emulator's exit code.
+    fn reason(&self, code: Option<i32>) -> String {
+        if self.status == "ended" {
+            return self.detail.clone();
+        }
+        match code {
+            Some(0) => {
+                let known = self.mismatch.as_ref().or(self.end.as_ref());
+                known.cloned().unwrap_or_else(|| "closed".to_string())
+            }
+            Some(code) => format!("the emulator stopped (code {code})"),
+            None => "the emulator crashed".to_string(),
+        }
+    }
 }
 
 /// The emulator's reasons for closing a replay that mean nothing went wrong. A viewing with jumps
@@ -1875,19 +1912,12 @@ impl App {
             }
             Event::GameStatus(game::Kind::Replay, status, detail) => {
                 if let Some(playback) = &mut self.playback {
-                    playback.verified |=
-                        matches!(status.as_str(), "finished" | "ended") && detail == "end of the replay";
-                    if status == "failed" {
-                        playback.mismatch = Some(detail.clone());
-                    }
-                    playback.status = status;
-                    playback.detail = detail;
+                    playback.watched.note(status, detail);
                 }
             }
             Event::GameExited(game::Kind::Replay, code) => {
                 if let Some(playback) = self.playback.take() {
-                    // Watched to the end before it was closed, whatever was looked at after that.
-                    let finished = playback.verified && playback.status != "ended";
+                    let finished = playback.watched.verified && playback.watched.status != "ended";
                     if playback.stopping {
                         self.combined_playback = None;
                         if finished {
@@ -1895,18 +1925,7 @@ impl App {
                         }
                         return;
                     }
-                    let reason = if playback.status == "ended" {
-                        playback.detail
-                    } else if let (Some(mismatch), Some(0)) = (playback.mismatch, code) {
-                        mismatch
-                    } else {
-                        match code {
-                            Some(0) if finished => "end of the replay".to_string(),
-                            Some(0) => "closed".to_string(),
-                            Some(code) => format!("the emulator stopped (code {code})"),
-                            None => "the emulator crashed".to_string(),
-                        }
-                    };
+                    let reason = playback.watched.reason(code);
                     let damaged = !ended_well(&reason);
                     if self.advance_combined_gc_playback(&reason, damaged, &playback.game.log) {
                         return;
@@ -1916,7 +1935,7 @@ impl App {
                             "The replay stopped: {reason}. Log: {}",
                             playback.game.log.display()
                         ));
-                    } else if playback.verified {
+                    } else if playback.watched.verified {
                         self.notice = Some(verified_replay(&playback.title));
                     }
                 }
@@ -2860,10 +2879,7 @@ impl App {
                     plan,
                     stopping: false,
                     title,
-                    status: "starting".into(),
-                    detail: String::new(),
-                    verified: false,
-                    mismatch: None,
+                    watched: Watched { status: "starting".into(), ..Default::default() },
                 })
             }
             Err(e) => self.error = Some(e),
@@ -3584,6 +3600,32 @@ fn main() -> eframe::Result<()> {
 #[cfg(test)]
 mod tests {
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn a_replay_watched_to_the_end_ends_there_whatever_came_after() {
+        let watch = |reports: &[(&str, &str)]| {
+            let mut watched = super::Watched::default();
+            for (status, detail) in reports {
+                watched.note(status.to_string(), detail.to_string());
+            }
+            watched
+        };
+        let jumped = "end of the replay (seeked, not verified)";
+        let whole = "end of the replay";
+        for (reports, reason, verified) in [
+            (&[("playing", "")][..], "closed", false),
+            (&[("finished", jumped)], jumped, false),
+            (&[("finished", jumped), ("paused", "")], jumped, false),
+            (&[("finished", whole), ("seeking", "0/1/2"), ("finished", jumped)], whole, true),
+            (&[("ended", whole)], whole, true),
+            (&[("failed", "it no longer matches"), ("paused", "")], "it no longer matches", false),
+        ] {
+            let watched = watch(reports);
+            assert_eq!(watched.reason(Some(0)), reason);
+            assert_eq!(watched.verified, verified);
+        }
+        assert_eq!(watch(&[("finished", whole)]).reason(None), "the emulator crashed");
+    }
 
     #[test]
     fn pc_failures_distinguish_kills_from_startup_and_crashes() {
