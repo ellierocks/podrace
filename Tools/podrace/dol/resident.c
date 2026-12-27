@@ -163,13 +163,7 @@ static u32 pad_read(volatile u8* pads)
   u32 result = ((u32 (*)(volatile u8*))0x8016ee88)(pads);
 #ifdef SCRIPT
   u32 f = STATE->frame;
-  if (f >= 3700 && f < 3800)
-    pads[1] = 0x74;
-  if (f >= 1100 && f < 1104)
-    pads[0] = 1;
-  if (f >= 2200 && f < 2230)
-    pads[2] = 90;
-
+#include "script.h"
 #endif
   for (int i = 0; i < 24; i++)
     ((u8*)raw)[i] = pads[i];
@@ -233,7 +227,14 @@ static void record(State* s)
   f->level = level;
   f->target = target;
   f->load = load;
-  f->music = (music != 0) | ((retraces > 3 ? 3 : retraces) << 1);
+  // A character streamed in during play can be used once its model is in the table, before the
+  // loader reports the job done.
+  int streaming = MEM(0x8040907c);
+  u32 published = 0;
+  if (streaming >= 0 && streaming < 256)
+    published = (*(volatile int16_t* volatile*)(MEM(0x80408df0) + 28))[streaming] != -1;
+  f->music = (music != 0) | ((retraces > 3 ? 3 : retraces) << 1) | (published << 3) |
+             ((MEM(0x804080f8) & 7) << 4);
   f->tick = ticks();
   for (int p = 0; p < 2; p++)
   {
@@ -249,7 +250,7 @@ static void record(State* s)
     }
   }
 #ifdef SCRIPT
-  if (s->frame >= 2420 && s->frame < 2450)
+  if (s->frame >= 8900 && s->frame < 8930)
     f->pads[0][0] |= 0x40;
 #endif
   if (!(MEM(0xcc003000) & 0x10000))
@@ -257,7 +258,7 @@ static void record(State* s)
   ++s->frame;
   s->held = (f->pads[0][1] & 0x74) == 0x74 ? s->held + 1 : 0;
   if (s->held >= 90)
-    {
+  {
     s->stopped = 1;
     b->flags |= 1;
   }
@@ -310,7 +311,7 @@ extern void wrap(void);
 #ifdef SCRIPT
 static int reset_button(void)
 {
-  return STATE->frame >= 2420 && STATE->frame < 2450;
+  return STATE->frame >= 8900 && STATE->frame < 8930;
 }
 #endif
 static void install(void)

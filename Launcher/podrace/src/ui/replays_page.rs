@@ -184,7 +184,7 @@ impl App {
         ui.separator();
         if let Some((path, play)) = action {
             if play {
-                self.play_gc_file(&path, "Console replay · Unverified".into(), 0);
+                self.play_gc_file(&path, "Console replay · Unverified".into(), 0, true);
             } else {
                 self.import_any_replay(&path);
             }

@@ -379,7 +379,7 @@ mod tests {
         assert_eq!(replays::load(&dest).unwrap().frames, 180);
         assert!(replays::load(&path).unwrap().warning().is_some());
         let playback = replays::PlaybackFiles::open(&path).unwrap();
-        assert_eq!(fs::read(playback.pads).unwrap(), fs::read(dest).unwrap());
+        assert_eq!(fs::read(playback.pads).unwrap(), fs::read(&dest).unwrap());
         for n in [1024, 1025, 1280, 1535] {
             fs::write(&path, &original[..n]).unwrap();
             let r = read(&path).unwrap();

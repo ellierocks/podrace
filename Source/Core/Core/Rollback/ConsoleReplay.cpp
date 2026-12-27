@@ -2,6 +2,7 @@
 #include "Core/Rollback/ConsoleReplay.h"
 
 #include <algorithm>
+#include <atomic>
 #include <fmt/format.h>
 
 #include "Common/Hash.h"
@@ -15,6 +16,18 @@
 
 namespace Rollback
 {
+static std::atomic<bool> s_playing{false};
+
+bool ConsoleReplay::Playing()
+{
+  return s_playing.load(std::memory_order_relaxed);
+}
+
+void ConsoleReplay::SetPlaying(bool playing)
+{
+  s_playing.store(playing, std::memory_order_relaxed);
+}
+
 bool ConsoleReplay::Append(std::span<const u8> sector, size_t frames)
 {
   const auto word = [&](size_t p) { return Common::swap32(sector.data() + p); };
@@ -53,52 +66,81 @@ bool IsGame()
   return profile && profile->game_id == Orca::UX::Lsw1::GAME_ID;
 }
 
-// The first three jobs signal completion in done(). Later jobs publish a
-// flag inside run() before returning. Yield there until the recorded swap.
-// These four sites have already saved LR and reload all volatile registers
-// they need after the wait. No code or addresses come from the recording.
-void Schedule(Core::System& system, u32 job)
+// Low memory the game never uses, below the first page it does.
+constexpr u32 STUBS = 0x80002c00;
+constexpr u32 HELD_JOB = 0x80002e80;      // the loader's job that may not finish yet
+constexpr u32 RETRACES_LEFT = 0x80002e84; // before a held loader goes on anyway
+constexpr u32 LAG = 0x80002e88;
+constexpr u32 HOLD_MODEL = 0x80002e8c;    // a streamed character's model may not appear yet
+constexpr u32 RESET_START = 0x80038610;
+constexpr u32 RESET_STATE = 0x804080f8;
+constexpr u32 LAG_CAP = 0x800a1558;
+
+void PutCode(Core::System& system, u32 at, std::span<const u32> code)
+{
+  for (size_t i = 0; i < code.size(); ++i)
+    system.GetMemory().Write_U32(code[i], at + static_cast<u32>(4 * i));
+  system.GetJitInterface().InvalidateICache(at, static_cast<u32>(4 * code.size()), true);
+}
+
+constexpr u32 Branch(u32 from, u32 to)
+{
+  return 0x48000000u | ((to - from) & 0x03fffffc);
+}
+
+// The game loads on a second thread. Playback's drive answers at once, so a load is ready early, and
+// this thread waits where it would tell the game, until the step the console's did. Each place has
+// already saved LR, and needs none of r0, r9 to r11 and cr0 after it. Nothing from the file is ever
+// code or an address.
+void InstallHolds(Core::System& system)
 {
   auto& mem = system.GetMemory();
-  constexpr auto branch = [](u32 from, u32 to) { return 0x48000000u | ((to - from) & 0x03fffffc); };
   struct Site
   {
     u32 hook, original;
+    bool model;
   };
   constexpr Site sites[] = {
-      {0x8009d490, 0x812dabe4},  // worker before done()
-      {0x8009cfc4, 0x3800ffff},  // level loaded
-      {0x800ca488, 0x38000001},  // crawl ready
-      {0x800ac8a8, 0x812d963c},  // streamed character loaded
+      {0x8009d490, 0x812dabe4, false},  // any job, before its done()
+      {0x8009cfc4, 0x3800ffff, false},  // a level is loaded
+      {0x800ca488, 0x38000001, false},  // a crawl is ready
+      {0x800ac8a8, 0x812d963c, false},  // a streamed character is loaded
+      {0x80092d94, 0xb2bc0000, true},   // its model goes into the table, before that
   };
-  u32 stub = 0x80002c00;
-  for (const auto& [hook, original] : sites)
+  u32 stub = STUBS;
+  for (const auto& [hook, original, model] : sites)
   {
     if (mem.Read_U32(hook) == original)
     {
-      const u32 code[] = {0x3d208000,  // lis r9,0x8000
-                          0x81492e80,  // lwz r10,0x2e80(r9)   outstanding job pointer
-                          0x816dabe4,  // lwz r11,lbl_8040A624
-                          0x7c0a5800,  // cmpw r10,r11
-                          0x4082001c,  // bne resume
-                          0x81492e84,  // lwz r10,0x2e84(r9)
-                          0x354affff,  // addic. r10,r10,-1
-                          0x40810010,  // ble resume if no swaps for eight retraces
-                          0x91492e84,  // stw r10,0x2e84(r9)
-                          branch(stub + 36, 0x8016c918) | 1,  // bl VIWaitForRetrace
-                          branch(stub + 40, stub),
-                          original,
-                          branch(stub + 48, hook + 4)};
-      for (size_t i = 0; i < std::size(code); ++i)
-        mem.Write_U32(code[i], stub + static_cast<u32>(4 * i));
-      mem.Write_U32(branch(hook, stub), hook);
-      system.GetJitInterface().InvalidateICache(stub, sizeof(code), true);
-      system.GetJitInterface().InvalidateICache(hook, 4, true);
+      const u32 code[] = {
+          0x3d208000,                                    // lis r9,0x8000
+          model ? 0x814d963cu : 0x81492e80u,             // lwz r10,streaming / HELD_JOB
+          model ? 0x81692e8cu : 0x816dabe4u,             // lwz r11,HOLD_MODEL / the running job
+          model ? 0x7d4a5b79u : 0x7c0a5800u,             // or. r10,r10,r11 / cmpw r10,r11
+          model ? 0x4180001cu : 0x4082001cu,             // blt / bne resume
+          0x81492e84,                                    // lwz r10,RETRACES_LEFT
+          0x354affff,                                    // addic. r10,r10,-1
+          0x40810010,                                    // ble resume
+          0x91492e84,                                    // stw r10,RETRACES_LEFT
+          Branch(stub + 36, 0x8016c918) | 1,             // bl VIWaitForRetrace
+          Branch(stub + 40, stub),
+          original,
+          Branch(stub + 48, hook + 4),
+      };
+      PutCode(system, stub, code);
+      PutCode(system, hook, std::array{Branch(hook, stub)});
     }
     stub += 64;
   }
-  mem.Write_U32(0x802d5d94 + 1048 * job, 0x80002e80);
-  mem.Write_U32(8, 0x80002e84);
+  // The main loop counts the retraces its last frame took, caps the count at 2 and makes the next
+  // step that much longer. Give it the console's count there.
+  if (mem.Read_U32(LAG_CAP) == 0x800d9570)
+  {
+    PutCode(system, LAG_CAP,
+            std::array{0x3d208000u,    // lis r9,0x8000
+                       0x80092e88u,    // lwz r0,LAG
+                       0x60000000u, 0x60000000u});
+  }
 }
 }  // namespace
 
@@ -109,10 +151,25 @@ void ConsoleReplay::Apply(Core::System& system, u32 frame)
   if (it == m_events.begin() || !IsGame())
     return;
   auto& mem = system.GetMemory();
+  if (std::getenv("PODRACE_TRACE_PC"))
+    mem.Write_U32(frame + 1, 0x80002798);
   const auto& now = *(it - 1);
   const auto& next = it != m_events.end() && it->frame == frame + 1 ? *it : now;
-  Schedule(system, (next.load & 1) ? (next.load >> 2) & 15 : 16);
-  mem.Write_U32(now.load >> 6, 0x80408fb0);
+  InstallHolds(system);
+  const bool busy = next.load & 1;
+  mem.Write_U32(0x802d5d94 + 1048 * (busy ? (next.load >> 2) & 15 : 16), HELD_JOB);
+  // Negative lets the model through (see the stub's or).
+  mem.Write_U32(busy && !(next.timing & 8) ? 0 : 0x80000000, HOLD_MODEL);
+  // Two seconds without a step means the game waits for the loader itself.
+  mem.Write_U32(120, RETRACES_LEFT);
+  // A timer interrupt looks at the reset button, so which step a reset starts in is chance. Only the
+  // console's own step counts, and the fade and the reboot follow from there.
+  if (mem.Read_U32(RESET_START) == 0x912d86b8)
+    PutCode(system, RESET_START, std::array{0x60000000u});
+  if ((next.timing >> 4) && !(now.timing >> 4) && mem.Read_U32(RESET_STATE) == 0)
+    mem.Write_U32(1, RESET_STATE);
+  // The game counts just before this boundary and caps just after it.
+  mem.Write_U32(now.load >> 6, LAG);
   mem.Write_U32((now.timing >> 1) & 3, 0x8040a3f0);
 }
 

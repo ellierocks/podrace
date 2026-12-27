@@ -29,6 +29,9 @@ public:
   Sampled Check(Core::System& system, u32 frame, std::string* why);
   // Gives the game the console's timing for this frame.
   void Apply(Core::System& system, u32 frame);
+  // Whether the running game plays a console's run back. Loads then come from an instant drive.
+  static bool Playing();
+  static void SetPlaying(bool playing);
   bool Differs() const { return !m_difference.empty(); }
   const std::string& Difference() const { return m_difference; }
   bool Empty() const { return m_samples.empty(); }

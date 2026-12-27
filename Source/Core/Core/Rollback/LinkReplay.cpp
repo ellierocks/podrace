@@ -569,6 +569,7 @@ void Start(Core::System& system, Player& player)
   player.started = true;
   auto loaded = PodraceReplay::Load(s.path);
   player.console = std::move(loaded.console);
+  ConsoleReplay::SetPlaying(!player.console.Empty());
   player.recording = std::move(loaded.frames);
   player.ring.Reset(system);
   if (player.recording.empty())
@@ -643,6 +644,7 @@ void Start(Core::System& system, Player& player)
 void End(Core::System& system, Player& player, const std::string& reason, bool error)
 {
   player.ended = true;
+  ConsoleReplay::SetPlaying(false);
   s_frame.store(-1, std::memory_order_relaxed);
   s_target.store(-1, std::memory_order_relaxed);
   s_mute_audio.store(false, std::memory_order_relaxed);

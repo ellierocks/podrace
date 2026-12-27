@@ -5,7 +5,7 @@ out=$(realpath "${1:-$here}")
 image=docker.io/devkitpro/devkitppc@sha256:04bab308c032848c1ca5a09c02b4aaa4d505efd7996aab05b9a4eb15231b2868
 work=$(mktemp -d)
 trap 'rm -r "$work"' EXIT
-cp "$here/main.c" "$here/stage.c" "$here/../disc-timer/console.h" "$here"/{card.c,test-device.h,resident.c,resident.ld,journal.h} "$work"
+cp "$here/main.c" "$here/stage.c" "$here/../disc-timer/console.h" "$here"/{script.h,card.c,test-device.h,resident.c,resident.ld,journal.h} "$work"
 case "${2:-}" in
   "") flags=; name=podrace ;;
   --test-image) flags="-DMAILBOX -DSCRIPT"; name=podrace-test ;;
