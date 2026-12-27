@@ -28,7 +28,8 @@ struct RecordedFrame
 // One line per frame: "<frame> <pad 1> <pad 2> <pad 3> <pad 4> <checksum>", all hex.
 std::string FormatRecordedFrame(int frame, const Orca::Net::Pads& pads, u64 checksum);
 // Frames 0..n-1 of a recording; empty if the file is missing, malformed or has a gap.
-std::vector<RecordedFrame> LoadRecording(const std::string& path);
+std::vector<RecordedFrame> LoadRecording(const std::string& path,
+                                         std::vector<u32>* repairs = nullptr);
 
 // Remote seats replaying a recording. Their clock advances on first-pass frames and stall retries,
 // never on rollback re-runs. At tick t a seat has sent inputs up to frame t - lag + input_delay,

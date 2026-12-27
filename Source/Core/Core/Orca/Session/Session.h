@@ -234,6 +234,19 @@ public:
   virtual bool Connected() const = 0;
 };
 
+// Optional for fixed two-player links. Keep exchanging inputs and correcting predictions
+// while the two machines converge on a final boundary, then hold there for the transfer.
+class ChecksumRepair
+{
+public:
+  enum class Action { Advance, Hold, Restored, Failed };
+  virtual ~ChecksumRepair() = default;
+  virtual void Mismatch(int frame, u64 local, u64 remote) = 0;
+  virtual Action Poll(int frame, int final, const std::map<int, u64>& checksums) = 0;
+  bool pending = false;
+  std::string error;
+};
+
 struct Config
 {
   int seats = 2;
@@ -300,6 +313,7 @@ struct Config
   // Allow two-player drop-out parking (ParkPlan): while one seat is parked, rollback snapshots and
   // stalls pause on the active seat and the parked peer replays inputs live without speculating.
   bool allow_park = false;
+  ChecksumRepair* repair = nullptr;
 };
 
 enum class StepKind
