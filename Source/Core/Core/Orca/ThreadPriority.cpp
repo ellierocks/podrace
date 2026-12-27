@@ -22,6 +22,7 @@
 #include "Core/Rollback/Diag.h"
 #include "Core/Rollback/Harness.h"
 #include "Core/Rollback/LinkMatch.h"
+#include "Core/Rollback/LinkReplay.h"
 
 namespace Orca
 {
@@ -43,7 +44,7 @@ namespace
 
 bool Wanted(LatencyThread thread)
 {
-  if (!SessionActive())
+  if (!SessionActive() || Rollback::LinkReplay::Preparing())
     return false;
   const std::string knob = GetEnv("ORCA_THREAD_QOS");
   if (knob == "0")

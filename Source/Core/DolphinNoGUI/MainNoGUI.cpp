@@ -15,6 +15,7 @@
 #include <vector>
 
 #ifndef _WIN32
+#include <sys/resource.h>
 #include <unistd.h>
 #else
 #include <windows.h>
@@ -62,6 +63,7 @@
 #include "Core/PowerPC/JitInterface.h"
 #include "Core/Rollback/Diag.h"
 #include "Core/Rollback/LinkMatch.h"
+#include "Core/Rollback/LinkReplay.h"
 #include "Core/Rollback/Harness.h"
 #include "Core/Rollback/SessionPort.h"
 #include "Core/System.h"
@@ -686,6 +688,16 @@ static int Run(const int argc, char* argv[], const Embed::Options& embed)
       UICommon::Shutdown();
       return Orca::Status::Finish();
     }
+  }
+
+  // Playing a replay ahead for a window that is watched must not slow that window down.
+  if (Rollback::LinkReplay::Preparing())
+  {
+#ifdef _WIN32
+    SetPriorityClass(GetCurrentProcess(), BELOW_NORMAL_PRIORITY_CLASS);
+#else
+    setpriority(PRIO_PROCESS, 0, 10);
+#endif
   }
 
   // ICE runs while shaders, the apploader and the rest of boot do. The session still starts at

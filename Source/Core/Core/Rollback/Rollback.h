@@ -106,6 +106,8 @@ public:
   // renames that) loads an image from another machine as `frame`; the NAND must already match it.
   static bool Capture(Core::System& system, MachineImage* image, bool stop_journal);
   bool LoadMachineImage(Core::System& system, MachineImage image, s64 frame);
+  // Restores an image Capture made on this machine, without keeping it. Forgets every snapshot.
+  bool RestoreImage(Core::System& system, const MachineImage& image);
 
 private:
   // `redisplay` shows the snapshot's frame again: true for keyframes, false for rollbacks.
@@ -163,6 +165,9 @@ std::optional<GCPadStatus> InputOverride(int port);
 std::optional<GCPadStatus> RawInputOverride(int port);
 // Whether the player's base configuration maps the first port to the GameCube adapter.
 bool UsesLocalGameCubeAdapter();
+// Whether the local pad is read from it now. With no pad in its port 1, Dolphin's port 1 mapping is
+// read instead.
+bool ReadsLocalGameCubeAdapter();
 
 // Any thread: this player pressed reset in a session. Their pad carries PAD_SYNCED_RESET for the
 // next half second of sampled frames, and every machine holds the reset button on exactly the
