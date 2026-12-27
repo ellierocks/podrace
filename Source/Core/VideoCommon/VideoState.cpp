@@ -3,14 +3,17 @@
 
 #include "VideoCommon/VideoState.h"
 
+#include <algorithm>
 #include <atomic>
 #include <cstddef>
 #include <cstring>
+#include <mutex>
 #include <unordered_map>
 #include <vector>
 
 #include "Common/ChunkFile.h"
 #include "Common/Logging/Log.h"
+#include "Common/ScopeGuard.h"
 #include "Core/Rollback/Rollback.h"
 #include "Core/Rollback/UndoLog.h"
 #include "Core/System.h"
@@ -62,17 +65,19 @@ constexpr std::size_t MAX_STREAM_CAPTURES = 64;
 struct StreamCapture
 {
   u64 id = 0;
+  u64 tmem_id = 0;
   std::vector<u8> data;
   std::size_t size = 0;
 };
 static std::unordered_map<const void*, StreamCapture> s_captures;
 
-// Video thread, while a capture or restore runs: it is a rollback snapshot, and whether its load
-// redisplays the last frame.
+// Video thread, while a capture or restore runs: it is a rollback snapshot, whether its load
+// redisplays the last frame, and its video-thread TMEM UndoLog id.
 struct StreamStateScope
 {
   bool active = false;
   bool redisplays = false;
+  u64 tmem_snapshot = 0;
 };
 static thread_local StreamStateScope s_stream_state;
 
@@ -81,6 +86,17 @@ namespace
 constexpr std::size_t TMEM_PAGE_SIZE = 4096;
 static_assert(TMEM_SIZE % TMEM_PAGE_SIZE == 0);
 
+// Non-stream ring snapshots (single-core or legacy dual-core). Guarded by TmemSnapshotsMutex() so
+// CPU-thread SnapshotRing::Drop/Reset never races video-thread VideoCommon_TouchTmem. Both are
+// heap-allocated so static SnapshotRings can drop slots safely during process teardown.
+std::mutex& TmemSnapshotsMutex()
+{
+  static auto* const mutex = new std::mutex();
+  return *mutex;
+}
+
+std::atomic<bool> s_tmem_active{false};
+
 Rollback::UndoLog& TmemSnapshots()
 {
   // The harness's static SnapshotRing can release its slots during process teardown.
@@ -88,45 +104,96 @@ Rollback::UndoLog& TmemSnapshots()
   return *log;
 }
 
-void RestoreTmem(u64 id)
+// Next-gen dual core stream snapshots: owned exclusively by the video thread while the GPU loop
+// runs, and cleared only during video init or FIFO shutdown when the video thread is stopped.
+Rollback::UndoLog& StreamTmemSnapshots()
 {
-  auto& log = TmemSnapshots();
+  static auto* const log = new Rollback::UndoLog(TMEM_PAGE_SIZE, TMEM_SIZE / TMEM_PAGE_SIZE);
+  return *log;
+}
+
+void RecordTmemPages(Rollback::UndoLog& log, std::size_t first, std::size_t last)
+{
+  if (log.Newest() == 0)
+    return;
+  for (std::size_t page = first; page <= last; ++page)
+    log.Record(page, s_tex_mem.data() + page * TMEM_PAGE_SIZE);
+}
+
+void RestoreTmemFromLog(Rollback::UndoLog& log, u64 id)
+{
   log.ForEachPreImage(id, [](std::size_t page, const u8* bytes) {
     std::memcpy(s_tex_mem.data() + page * TMEM_PAGE_SIZE, bytes, TMEM_PAGE_SIZE);
   });
   log.RewindTo(id);
 }
+
+void RestoreTmem(u64 id)
+{
+  std::lock_guard lock(TmemSnapshotsMutex());
+  auto& log = TmemSnapshots();
+  RestoreTmemFromLog(log, id);
+  s_tmem_active.store(log.Newest() != 0, std::memory_order_release);
+}
+
+void RestoreStreamTmem(u64 id)
+{
+  RestoreTmemFromLog(StreamTmemSnapshots(), id);
+}
 }  // namespace
 
 u64 VideoCommon_SnapshotTmem()
 {
-  return TmemSnapshots().Open();
+  std::lock_guard lock(TmemSnapshotsMutex());
+  const u64 id = TmemSnapshots().Open();
+  s_tmem_active.store(true, std::memory_order_release);
+  return id;
 }
 
 bool VideoCommon_HasTmemSnapshot(u64 id)
 {
+  std::lock_guard lock(TmemSnapshotsMutex());
   return TmemSnapshots().Has(id);
 }
 
 void VideoCommon_DropTmemSnapshot(u64 id)
 {
-  TmemSnapshots().Drop(id);
+  std::lock_guard lock(TmemSnapshotsMutex());
+  auto& log = TmemSnapshots();
+  log.Drop(id);
+  s_tmem_active.store(log.Newest() != 0, std::memory_order_release);
+}
+
+void VideoCommon_ResetStreamSnapshots()
+{
+  s_slot_capture.clear();
+  s_captures.clear();
+  StreamTmemSnapshots().Clear();
 }
 
 void VideoCommon_ResetTmemSnapshots()
 {
-  TmemSnapshots().Clear();
+  {
+    std::lock_guard lock(TmemSnapshotsMutex());
+    TmemSnapshots().Clear();
+    s_tmem_active.store(false, std::memory_order_release);
+  }
+  VideoCommon_ResetStreamSnapshots();
 }
 
 void VideoCommon_TouchTmem(std::size_t offset, std::size_t length)
 {
-  auto& log = TmemSnapshots();
-  if (length == 0 || log.Newest() == 0)
+  if (length == 0 || offset >= TMEM_SIZE)
     return;
+  const std::size_t end = std::min<std::size_t>(offset + length, TMEM_SIZE);
   const std::size_t first = offset / TMEM_PAGE_SIZE;
-  const std::size_t last = (offset + length - 1) / TMEM_PAGE_SIZE;
-  for (std::size_t page = first; page <= last; ++page)
-    log.Record(page, s_tex_mem.data() + page * TMEM_PAGE_SIZE);
+  const std::size_t last = (end - 1) / TMEM_PAGE_SIZE;
+  RecordTmemPages(StreamTmemSnapshots(), first, last);
+  if (s_tmem_active.load(std::memory_order_acquire))
+  {
+    std::lock_guard lock(TmemSnapshotsMutex());
+    RecordTmemPages(TmemSnapshots(), first, last);
+  }
 }
 
 void VideoCommon_SetRollbackSnapshot(bool snapshot, u64 tmem_snapshot)
@@ -176,8 +243,11 @@ void VideoCommon_SetSkipRender(bool skip)
       if (skip != s_skip_render_requested)
       {
         s_skip_render_requested = skip;
-        fifo.QueueAtStreamPosition(
-            [skip] { s_skip_render.store(skip, std::memory_order_relaxed); });
+        fifo.QueueAtStreamPosition([skip] {
+          s_skip_render.store(skip, std::memory_order_relaxed);
+          if (!skip && !s_drain_skip.load(std::memory_order_relaxed))
+            VideoCommon_ResyncAfterSkipRender();
+        });
       }
       return;
     }
@@ -190,6 +260,8 @@ void VideoCommon_SetSkipRender(bool skip)
   }
   s_skip_render_requested = skip;
   s_skip_render.store(skip, std::memory_order_relaxed);
+  if (!skip && !system.IsDualCoreMode())
+    VideoCommon_ResyncAfterSkipRender();
 }
 
 bool VideoCommon_IsSkippingRender()
@@ -232,7 +304,12 @@ static void DoRegisters(PointerWrap& p, bool copy_to_preprocess, bool use_tmem_u
   if (use_tmem_undo)
   {
     if (p.IsReadMode())
-      RestoreTmem(s_tmem_snapshot);
+    {
+      if (s_stream_state.active)
+        RestoreStreamTmem(s_stream_state.tmem_snapshot);
+      else
+        RestoreTmem(s_tmem_snapshot);
+    }
   }
   else
   {
@@ -298,7 +375,7 @@ static void DoVideoThreadState(PointerWrap& p)
   auto& system = Core::System::GetInstance();
   if (p.IsReadMode())
     g_vertex_manager->Flush();
-  DoRegisters(p, false, false);
+  DoRegisters(p, false, true);
   DoManagers(p, system);
   if (p.IsReadMode())
   {
@@ -306,16 +383,26 @@ static void DoVideoThreadState(PointerWrap& p)
     // The preprocessor's side belongs to the CPU thread, which marked it at the load.
     VertexLoaderManager::MarkMainDirty();
   }
-  if (!p.IsMeasureMode())
+  // Metal needs to commit pending encoders during stretches without a present. Its Flush
+  // submits only work still queued, including uploads, and does not wait for the GPU.
+  if (!p.IsMeasureMode() && g_backend_info.api_type == APIType::Metal)
     g_gfx->Flush();
 }
 
 static void CaptureVideoThreadState(const void* slot, u64 id)
 {
   if (s_captures.size() >= MAX_STREAM_CAPTURES && !s_captures.contains(slot))
+  {
     s_captures.clear();
+    StreamTmemSnapshots().Clear();
+  }
   StreamCapture& capture = s_captures[slot];
   capture.id = 0;
+  if (capture.tmem_id != 0)
+  {
+    StreamTmemSnapshots().Drop(capture.tmem_id);
+    capture.tmem_id = 0;
+  }
   s_stream_state = {.active = true};
   // A first capture (or one that grew) measures, then writes again.
   for (int attempt = 0; attempt < 2; ++attempt)
@@ -333,7 +420,9 @@ static void CaptureVideoThreadState(const void* slot, u64 id)
     capture.data.resize(size);
   }
   s_stream_state = {};
-  if (capture.id != id)
+  if (capture.id == id)
+    capture.tmem_id = StreamTmemSnapshots().Open();
+  else
     ERROR_LOG_FMT(VIDEO, "Rollback snapshot: video capture {} failed", id);
 }
 
@@ -373,13 +462,32 @@ static void RestoreVideoThreadState(const void* slot, u64 id, bool redisplays)
     return;
   }
   StreamCapture& capture = it->second;
-  s_stream_state = {.active = true, .redisplays = redisplays};
+  if (capture.tmem_id == 0 || !StreamTmemSnapshots().Has(capture.tmem_id))
+  {
+    ERROR_LOG_FMT(VIDEO, "Rollback snapshot: no TMEM capture {} to restore", id);
+    return;
+  }
+  const u64 tmem_id = capture.tmem_id;
+  s_stream_state = {.active = true, .redisplays = redisplays, .tmem_snapshot = tmem_id};
   u8* ptr = capture.data.data();
   PointerWrap p(&ptr, capture.size, PointerWrap::Mode::Read);
   DoVideoThreadState(p);
   s_stream_state = {};
   if (!p.IsReadMode())
+  {
     ERROR_LOG_FMT(VIDEO, "Rollback snapshot: video capture {} did not load", id);
+    return;
+  }
+  // RewindTo(tmem_id) dropped every TMEM log newer than tmem_id; invalidate any stream captures
+  // from the abandoned future timeline while keeping their buffers for reuse.
+  for (auto& [other_slot, other] : s_captures)
+  {
+    if (other.tmem_id > tmem_id)
+    {
+      other.id = 0;
+      other.tmem_id = 0;
+    }
+  }
 }
 
 // CPU thread, next-gen dual core, a rollback ring snapshot: no wait for the video thread on a save.
@@ -393,7 +501,14 @@ static void DoStreamSnapshot(PointerWrap& p)
   if (loading)
   {
     // Frames already emulated that the video thread has not presented yet are still shown: the
-    // drain renders up to the last present and skips only what comes after it.
+    // drain renders up to the last present and skips only what comes after it. Abort any
+    // present-deadline sleep so WaitForSwap/SyncGPU does not stall on deferred present pacing.
+    if (g_presenter)
+      g_presenter->SetAbortPresentSleep(true);
+    Common::ScopeGuard clear_abort([] {
+      if (g_presenter)
+        g_presenter->SetAbortPresentSleep(false);
+    });
     fifo.WaitForSwap(fifo.SwapsQueued());
     s_drain_skip.store(true, std::memory_order_relaxed);
     fifo.SyncGPU(Fifo::SyncGPUReason::Other, true);
@@ -415,6 +530,8 @@ static void DoStreamSnapshot(PointerWrap& p)
       MatchPreprocessCPState(cp_state, "load");
       s_skip_render.store(skip, std::memory_order_relaxed);
       s_drain_skip.store(false, std::memory_order_relaxed);
+      if (!skip)
+        VideoCommon_ResyncAfterSkipRender();
     });
   }
   else if (loading)

@@ -5,10 +5,12 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <mutex>
 #include <optional>
+#include <thread>
 #include <utility>
 
 #include "Common/ChunkFile.h"
@@ -266,12 +268,73 @@ void Presenter::ViSwap(u32 xfb_addr, u32 fb_width, u32 fb_stride, u32 fb_height,
   }
 }
 
+void Presenter::SetAbortPresentSleep(bool abort)
+{
+  {
+    std::lock_guard lock(m_present_sleep_mutex);
+    m_abort_present_sleep.store(abort, std::memory_order_release);
+  }
+  if (abort)
+    m_present_sleep_cv.notify_all();
+}
+
+void Presenter::SleepUntilPresentTime(TimePoint present_time)
+{
+  // CPU thread (single-core) and non-deferred video threads keep CoreTiming::SleepUntil precision.
+  if (Core::IsCPUThread() || !m_defers_presents)
+  {
+    Core::System::GetInstance().GetCoreTiming().SleepUntil(present_time);
+    return;
+  }
+
+  // Video thread: interruptible wait so a rollback load waiting on WaitForSwap / SyncGPU can wake
+  // us immediately instead of stalling on a deferred present timer.
+  if (m_abort_present_sleep.load(std::memory_order_acquire))
+    return;
+
+  constexpr auto SPIN_WINDOW = std::chrono::milliseconds{2};
+  if (Clock::now() + SPIN_WINDOW < present_time)
+  {
+    std::unique_lock lock(m_present_sleep_mutex);
+    const auto wake_time = present_time - SPIN_WINDOW;
+#ifdef __APPLE__
+    // Step short sleeps on macOS so timer coalescing does not overshoot the deadline.
+    constexpr auto STEP = std::chrono::milliseconds{2};
+    while (Clock::now() + STEP < wake_time)
+    {
+      if (m_present_sleep_cv.wait_for(lock, STEP, [&] {
+            return m_abort_present_sleep.load(std::memory_order_acquire);
+          }))
+      {
+        return;
+      }
+    }
+#endif
+    if (m_present_sleep_cv.wait_until(lock, wake_time, [&] {
+          return m_abort_present_sleep.load(std::memory_order_acquire);
+        }))
+    {
+      return;
+    }
+  }
+
+  while (Clock::now() < present_time)
+  {
+    if (m_abort_present_sleep.load(std::memory_order_acquire))
+      return;
+    std::this_thread::yield();
+  }
+}
+
 void Presenter::PresentPending(bool now)
 {
   // Drawing to the window and the last, precise part of the wait happen in Present.
   constexpr std::chrono::milliseconds LEAD{3};
-  if (!m_pending_present || (!now && Clock::now() + LEAD < m_pending_present->time))
+  const bool abort = m_abort_present_sleep.load(std::memory_order_acquire);
+  if (!m_pending_present || (!now && !abort && Clock::now() + LEAD < m_pending_present->time))
+  {
     return;
+  }
   // This may run between two draws of the next frame.
   if (g_vertex_manager)
     g_vertex_manager->Flush();
@@ -1220,7 +1283,7 @@ void Presenter::Present(PresentInfo* present_info, bool window_requested)
                 *m_pending_present_time :
                 GetUpdatedPresentationTime(present_info->intended_present_time);
 
-        Core::System::GetInstance().GetCoreTiming().SleepUntil(present_time);
+        SleepUntilPresentTime(present_time);
       }
 
       // Perhaps in the future a more accurate time can be acquired from the various backends.

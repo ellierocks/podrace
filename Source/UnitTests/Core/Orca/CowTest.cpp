@@ -584,4 +584,84 @@ TEST(OrcaCow, PauseAndResumeKeepsHotPagesWarmAndRestoresCleanly)
   }
   EMM::UninstallExceptionHandler();
 }
+
+TEST(OrcaCow, FirstFaultOpensAllSiblingViews)
+{
+  if (!EMM::IsExceptionHandlerSupported())
+    GTEST_SKIP() << "no fault handler on this platform";
+  EMM::InstallExceptionHandler();
+  {
+    CowMemory memory;
+    ASSERT_TRUE(memory.Arm());
+    const std::size_t page = Rollback::Cow::PageSize();
+
+    const u64 s0 = Rollback::Cow::Snapshot();
+    ASSERT_NE(s0, 0u);
+    const std::vector<u8> at_s0 = memory.Copy();
+
+    const u64 faults_before = Rollback::Cow::GetCounters().faults;
+    memory.View(0, 0)[3 * page + 5] = 0x42;
+    EXPECT_EQ(Rollback::Cow::GetCounters().faults, faults_before + 1);
+
+    // Writing the same page through a sibling view takes zero additional faults.
+    memory.View(0, 1)[3 * page + 9] = 0x43;
+    EXPECT_EQ(Rollback::Cow::GetCounters().faults, faults_before + 1);
+    EXPECT_EQ(memory.View(0, 0)[3 * page + 9], 0x43);
+
+    // PrepareHostWrite on one view also opens sibling views without faulting.
+    Rollback::Cow::PrepareHostWrite(memory.View(1, 0) + 5 * page, page);
+    memory.View(1, 1)[5 * page + 12] = 0x77;
+    EXPECT_EQ(Rollback::Cow::GetCounters().faults, faults_before + 1);
+
+    ASSERT_TRUE(Rollback::Cow::Restore(s0, [](u32, u32) {}));
+    EXPECT_EQ(memory.Copy(), at_s0);
+
+    Rollback::Cow::Disarm(&memory);
+  }
+  EMM::UninstallExceptionHandler();
+}
+
+TEST(OrcaCow, BatchedReprotectCoalescesColdPages)
+{
+  if (!EMM::IsExceptionHandlerSupported())
+    GTEST_SKIP() << "no fault handler on this platform";
+  EMM::InstallExceptionHandler();
+  {
+    CowMemory memory;
+    ASSERT_TRUE(memory.Arm());
+    const std::size_t page = Rollback::Cow::PageSize();
+
+    const u64 s0 = Rollback::Cow::Snapshot();
+    ASSERT_NE(s0, 0u);
+    const std::vector<u8> at_s0 = memory.Copy();
+
+    // Fault two pages on different cooling phases (mod 4) so they reach heat 0 on different
+    // snapshots; batched re-protection coalesces them into a single sweep.
+    memory.View(0, 0)[0 * page] = 0x11;
+    memory.View(0, 0)[1 * page] = 0x22;
+    const auto before_cool = Rollback::Cow::GetCounters();
+
+    u64 latest = s0;
+    for (int i = 0; i < 260; ++i)
+      latest = Rollback::Cow::Snapshot();
+    const auto after_cool = Rollback::Cow::GetCounters();
+    EXPECT_EQ(after_cool.pages_reprotected - before_cool.pages_reprotected, 2u);
+    EXPECT_EQ(after_cool.reprotect_sweeps - before_cool.reprotect_sweeps, 1u);
+
+    // Both pages are read-only again and fault on the next write.
+    const std::vector<u8> at_latest = memory.Copy();
+    const u64 faults_before = Rollback::Cow::GetCounters().faults;
+    memory.View(0, 1)[0 * page] = 0x33;
+    memory.View(0, 1)[1 * page] = 0x44;
+    EXPECT_EQ(Rollback::Cow::GetCounters().faults, faults_before + 2);
+
+    ASSERT_TRUE(Rollback::Cow::Restore(latest, [](u32, u32) {}));
+    EXPECT_EQ(memory.Copy(), at_latest);
+    ASSERT_TRUE(Rollback::Cow::Restore(s0, [](u32, u32) {}));
+    EXPECT_EQ(memory.Copy(), at_s0);
+
+    Rollback::Cow::Disarm(&memory);
+  }
+  EMM::UninstallExceptionHandler();
+}
 }  // namespace

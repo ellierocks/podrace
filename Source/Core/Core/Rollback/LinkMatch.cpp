@@ -300,7 +300,9 @@ public:
   {
     if (!m_gate.Allow(packet, PeerSeat(), Clock::now()))
       return;
-    m_link.Send(Orca::Net::EncodeDirectPacket(packet), PeerSeat());
+    const std::string payload = Orca::Net::EncodeDirectPacket(packet);
+    if (!payload.empty())
+      m_link.Send(payload, PeerSeat());
   }
 
   std::vector<Orca::Net::Packet> Receive() override
@@ -310,8 +312,8 @@ public:
     {
       Orca::Net::Packet packet;
       // Only the other player's own inputs: a packet must carry the seat its link was made for.
-      if (Orca::Net::DecodePacket(received.payload, &packet) && packet.seat == received.slot &&
-          packet.seat == PeerSeat())
+      if (received.slot == PeerSeat() &&
+          Orca::Net::DecodeDirectPacket(received.payload, received.slot, &packet))
       {
         m_last_received = Clock::now();
         packets.push_back(std::move(packet));

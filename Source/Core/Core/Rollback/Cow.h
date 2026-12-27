@@ -134,7 +134,8 @@ struct Counters
   u64 pages_recorded = 0;  // saved by faults
   u64 pages_copied = 0;    // hot pages copied up front
   u64 pages_reprotected = 0;
-  u64 remaps = 0;  // mapping changes while armed
+  u64 reprotect_sweeps = 0;  // batched cold-page write-protection passes
+  u64 remaps = 0;            // mapping changes while armed
 };
 Counters GetCounters();
 }  // namespace Rollback::Cow

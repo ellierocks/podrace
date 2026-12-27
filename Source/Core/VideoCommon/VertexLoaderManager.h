@@ -59,6 +59,12 @@ VertexLoaderBase* GetOrCreateLoader(int vtx_attr_group);
 }  // namespace detail
 
 NativeVertexFormat* GetCurrentVertexFormat();
+// Orca: the next primitive sets VertexShaderManager's vertex format again, even if it is the same
+// (a loaded state's constants can hold another one). Only with no vertices buffered.
+void ForgetCurrentVertexFormat();
+
+// Orca: RefreshLoader<false>(vtx_attr_group)->m_vertex_size, without building a loader.
+u32 GetMainVertexSize(int vtx_attr_group);
 
 // Resolved pointers to array bases. Used by vertex loaders.
 extern Common::EnumMap<u8*, CPArray::TexCoord7> cached_arraybases;
@@ -111,6 +117,7 @@ extern u32 g_current_components;
 
 extern BitSet8 g_main_vat_dirty;
 extern BitSet8 g_vat_indexed_reads_fit;
+extern BitSet8 g_main_vat_size_known;  // GetMainVertexSize; cleared with g_main_vat_dirty's set
 extern BitSet8 g_preprocess_vat_dirty;
 extern bool g_bases_dirty;  // Main only
 extern std::array<VertexLoaderBase*, CP_NUM_VAT_REG> g_main_vertex_loaders;

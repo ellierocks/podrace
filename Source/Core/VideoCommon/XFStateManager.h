@@ -16,6 +16,8 @@ class XFStateManager
 public:
   void Init();
   void DoState(PointerWrap& p);
+  // Orca: everything counts as changed, so the next draw reads all of xfmem.
+  void ResyncFromState();
 
   void InvalidateXFRange(int start, int end);
 

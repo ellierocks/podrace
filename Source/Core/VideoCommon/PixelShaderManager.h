@@ -17,6 +17,9 @@ public:
   void Init();
   void Dirty();
   void DoState(PointerWrap& p);
+  // Orca: every constant that BP and XF writes update, except the TEV and konst colors, which bpmem
+  // can't give back (BPStructs.cpp keeps them current on skipped frames).
+  void ResyncFromState();
 
   void SetConstants();  // sets pixel shader constants
 

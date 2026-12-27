@@ -433,11 +433,14 @@ std::string FinishMessage(const std::string& match, const std::string& winner);
 int RememberKnownSetGames(const std::string& match, int known);
 std::string GameStartMessage(const std::string& queue, const std::string& match, bool decided,
                              int start);
-// Packets as room messages (exposed for tests).
+// The relay uses JSON. The general decoder also accepts direct packets for diagnostics and tests.
 std::string EncodePacket(const Packet& packet);
-// Direct inputs omit history and retain the oldest frames that fit, for every local seat.
+bool DecodePacket(const std::string& payload, Packet* packet);
+// Binary direct inputs omit relay history and retain the oldest frames that fit, for every
+// local seat. Returns empty for malformed input streams.
 std::string EncodeDirectPacket(const Packet& packet);
-bool DecodePacket(const std::string& json, Packet* packet);
+// Accept binary and legacy JSON only for the link's own seat, never with drop-in history.
+bool DecodeDirectPacket(const std::string& payload, int slot, Packet* packet);
 // Port values in the room's "nm" and "kf" messages (exposed for tests): each entry is [seat, from,
 // name], plus controls hex (empty for none) and then queue hex when present. At most 16 entries are
 // read; oversized or non-hex controls or queue identities are treated as none.
@@ -449,9 +452,6 @@ std::vector<KeyframeInfo::Name> NamesFromJson(const picojson::object& message);
 // `n` bytes, or comes with an `n` over INLINE_KEYFRAME_MAX.
 picojson::object KeyframeOfferToJson(const KeyframeInfo& info);
 std::optional<KeyframeInfo> KeyframeOfferFromJson(const picojson::object& message);
-// A packet from a direct link to the player at `slot`: as through the relay, only for that player's
-// own seat, and never with drop-in history (only the relay carries that, in order).
-bool DecodeDirectPacket(const std::string& payload, int slot, Packet* packet);
 // YouGame's direct-link switch in a ticket reply: top-level `direct`, false turning links off.
 // Absent or not a boolean: on.
 bool TicketAllowsDirect(const picojson::object& reply);

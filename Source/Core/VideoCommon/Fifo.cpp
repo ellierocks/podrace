@@ -182,6 +182,7 @@ void FifoManager::Shutdown()
     PanicAlertFmt("FIFO shutting down while active");
 
   DropStreamActions();
+  VideoCommon_ResetStreamSnapshots();
   Common::FreeMemoryPages(m_video_buffer, FIFO_SIZE + 4);
   m_video_buffer = nullptr;
   m_video_buffer_write_ptr = nullptr;
@@ -210,6 +211,8 @@ void FifoManager::ExitGpuLoop()
   FlushGpu();
 
   // Terminate GPU thread loop
+  if (g_presenter)
+    g_presenter->SetAbortPresentSleep(true);
   m_emu_running_state.Set();
   m_gpu_mainloop.Stop(Common::BlockingLoop::StopMode::NonBlock);
 }
@@ -227,6 +230,12 @@ void FifoManager::SyncGPU(SyncGPUReason reason, bool may_move_read_ptr)
 {
   if (m_use_deterministic_gpu_thread)
   {
+    // In next-gen dual core the 1 ms RunGpuLoop timeout can enter the payload while m_gpu_mainloop
+    // is in STATE_SLEEPING, where Wait() sees IsDone() == true and returns immediately. Wakeup()
+    // moves it out of STATE_SLEEPING so Wait() waits for any in-progress timeout iteration (such
+    // as PresentPending) to finish before compacting or rewriting m_video_buffer.
+    if (m_dualcore_ng)
+      m_gpu_mainloop.Wakeup();
     m_gpu_mainloop.Wait();
     if (!m_gpu_mainloop.IsRunning())
       return;

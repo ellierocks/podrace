@@ -51,6 +51,23 @@ void XFStateManager::DoState(PointerWrap& p)
   }
 }
 
+void XFStateManager::ResyncFromState()
+{
+  m_tex_matrices_changed.fill(true);
+  m_pos_normal_matrix_changed = true;
+  m_projection_changed = true;
+  m_viewport_changed = true;
+  m_tex_mtx_info_changed = true;
+  m_lighting_config_changed = true;
+  m_materials_changed = BitSet32::AllTrue(4);  // 2 ambient, 2 material
+  // Each range is relative to its own array. Not InvalidateXFRange: given a range that starts
+  // before an array, it stores a start past the array's end.
+  m_minmax_transform_matrices_changed = {0, XFMEM_POSMATRICES_END - XFMEM_POSMATRICES};
+  m_minmax_normal_matrices_changed = {0, XFMEM_NORMALMATRICES_END - XFMEM_NORMALMATRICES};
+  m_minmax_post_transform_matrices_changed = {0, XFMEM_POSTMATRICES_END - XFMEM_POSTMATRICES};
+  m_minmax_lights_changed = {0, XFMEM_LIGHTS_END - XFMEM_LIGHTS};
+}
+
 void XFStateManager::InvalidateXFRange(int start, int end)
 {
   if (((u32)start >= (u32)g_main_cp_state.matrix_index_a.PosNormalMtxIdx * 4 &&

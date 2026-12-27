@@ -117,6 +117,15 @@ void GeometryShaderManager::SetTexCoordChanged(u8 texmapid)
   dirty = true;
 }
 
+void GeometryShaderManager::ResyncFromState()
+{
+  SetViewportChanged();
+  SetProjectionChanged();
+  SetLinePtWidthChanged();
+  for (u8 i = 0; i < 8; ++i)
+    SetTexCoordChanged(i);
+}
+
 void GeometryShaderManager::DoState(PointerWrap& p)
 {
   p.Do(m_projection_changed);

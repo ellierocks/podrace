@@ -49,3 +49,6 @@ bool VideoCommon_LoadRedisplays();
 // Everything else (savestates, keyframes, machine images) stays a full state.
 void VideoCommon_SetStreamSnapshotSlot(const void* slot);
 bool VideoCommon_IsStreamSnapshot();
+// Clears next-gen dual core stream captures and their video-thread TMEM UndoLog.
+// Call only when the video thread is not running (video init or FIFO shutdown).
+void VideoCommon_ResetStreamSnapshots();
