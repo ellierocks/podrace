@@ -1374,6 +1374,7 @@ Step Session::OnBoundary(int completed_frame, const Pad& local_pad, const Pads* 
       m_pending_checksum.reset();
       m_last_checksum_frame = m_frame - m_frame % m_config.checksum_every;
       m_stalling = false;
+      ResetCorrectionHistory();
       ClearTimeSync();
       m_game.ResetPacing();
       break;
@@ -2051,8 +2052,9 @@ int Session::DelayOfInput(int frame) const
 
 void Session::OnRoundTrip(int rtt_ms)
 {
-  // No working relay measures this; a broken clock or a ping answered after a freeze.
-  if (rtt_ms < 0 || rtt_ms > MAX_RTT_MS)
+  // No working relay measures this; a broken clock, a ping answered after a freeze, or a repair
+  // transfer saturating the link.
+  if (rtt_ms < 0 || rtt_ms > MAX_RTT_MS || (m_config.repair && m_config.repair->pending))
     return;
   m_rtts.push_back(rtt_ms);
   if (static_cast<int>(m_rtts.size()) > RTT_SAMPLES)
@@ -2080,7 +2082,8 @@ void Session::RaiseToLink()
 {
   // The typical link outgrew the rollback window plus the delay: raise to what it needs at once.
   // Lowering happens only in AdaptDelay, a frame at a time.
-  if (m_fixed_delay || m_config.max_delay <= EffectiveMinDelay())
+  if (m_fixed_delay || (m_config.repair && m_config.repair->pending) ||
+      m_config.max_delay <= EffectiveMinDelay())
     return;
   const std::optional<int> link = LatencyDelay(-LINK_DEAD_BAND_MS);
   if (!link || *link <= m_delay)
@@ -2121,8 +2124,9 @@ void Session::OnLoadHitch()
 
 void Session::OnCorrected(double late_ms, double frame_ms)
 {
-  // Like stalls: a hitch's, held stall, or settling after a plug-in is no reason to raise.
-  if (CatchingUp() || AnySeatParked() || m_stalling || m_frame < SettleFrom() ||
+  // Like stalls: a hitch's, held stall, repair hold, or settling after a plug-in is no reason to raise.
+  if (CatchingUp() || AnySeatParked() || m_stalling ||
+      (m_config.repair && m_config.repair->pending) || m_frame < SettleFrom() ||
       m_last_hitch_frame >= m_frame - HITCH_FRAMES)
   {
     return;
@@ -2308,7 +2312,7 @@ void Session::AdaptDelay()
   m_last_resimulated = m_guessed_frames - m_window_resimulated;
   m_window_resimulated = m_guessed_frames;
   TakeOverruns();
-  if (AnySeatParked())
+  if (AnySeatParked() || (m_config.repair && m_config.repair->pending))
   {
     for (int s = 0; s < m_config.seats; ++s)
     {

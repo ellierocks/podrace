@@ -2887,6 +2887,55 @@ TEST(OrcaSessionDelay, AutoStartsAtOneOnGoodLinkAndRisesBeforeStops)
   }
 }
 
+TEST(OrcaSessionDelay, ChecksumRepairHoldAndRestoreLeaveAutoDelayClean)
+{
+  struct FakeRepair final : ChecksumRepair
+  {
+    Action next = Action::Advance;
+    void Mismatch(int, u64, u64) override {}
+    Action Poll(int, int, const std::map<int, u64>&) override { return next; }
+  };
+
+  FakeRepair repair;
+  Config cfg;
+  cfg.input_delay = 2;
+  cfg.min_delay = 1;
+  cfg.low_delay_max_rtt_ms = 75;
+  cfg.direct_rtt = true;
+  cfg.target_rollback = 7;
+  cfg.max_rollback = 12;
+  cfg.correction_delay = 2;
+  cfg.initial_rtt_ms = 24;
+  cfg.repair = &repair;
+
+  Match match(cfg, 0, 0);
+  EXPECT_EQ(match.a->session.Delay(), 1);
+  EXPECT_EQ(match.b->session.Delay(), 1);
+  match.Play(700);  // past 10 s settle
+
+  // While a repair holds the game: Auto delay must not change and held frames must not count as
+  // overruns or tight corrections.
+  repair.pending = true;
+  repair.next = ChecksumRepair::Action::Hold;
+  const int before_overruns = match.a->session.GetStats().overruns;
+  for (int i = 0; i < RTT_SAMPLES; ++i)
+    match.a->session.OnRoundTrip(120);
+  match.a->session.OnCorrected(40.0, 6.0);
+  EXPECT_EQ(match.a->session.Delay(), 1);
+  EXPECT_EQ(match.a->session.GetStats().overruns, before_overruns);
+
+  // Restore clears any pre-repair tight/overrun history cleanly.
+  repair.next = ChecksumRepair::Action::Restored;
+  const Step restored =
+      match.a->session.OnBoundary(match.a->session.CurrentFrame() - 1, Pad{});
+  EXPECT_EQ(restored.kind, StepKind::Run);
+  repair.pending = false;
+  repair.next = ChecksumRepair::Action::Advance;
+  for (int i = 0; i < RTT_SAMPLES; ++i)
+    match.a->session.OnRoundTrip(24);
+  EXPECT_EQ(match.a->session.Delay(), 1);
+}
+
 // One player changes its chosen delay several times mid-match: a longer delay fills the frames it
 // skips, a shorter one drops samples for taken frames, and both machines stay in sync.
 TEST(OrcaSessionDelay, ChosenDelayChangesMidMatchStayInSync)

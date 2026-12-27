@@ -266,7 +266,7 @@ void ForEachUniversalSetting(F&& f, bool fast_loads = false)
   // Session audio buffer floor in ms: solo stays low; co-op grows only when re-runs need it and
   // shrinks slowly after (AudioCommon/SessionAudioBuffer.h). CoreTiming's 40 ms throttle-skip cap
   // is kept separate so a smaller audio buffer doesn't alter pacing.
-  f(Config::MAIN_AUDIO_BUFFER_SIZE, 16);
+  f(Config::MAIN_AUDIO_BUFFER_SIZE, 20);
   // Drawing-only, but it is a shader host-config bit that flips whenever the internal resolution
   // goes to or from native (VideoConfig::UseVertexRounding). With it on, a live `gfx res` or the
   // switch to Performance would reload every shader on the CPU thread mid-match, with no time

@@ -52,7 +52,7 @@ public:
   struct Config
   {
     bool adaptive = false;
-    double min_target_ms = 16.0;
+    double min_target_ms = 20.0;
     double max_target_ms = 56.0;
     // Extra headroom above target_ms before MixerFifo's hard overflow jump triggers, so Rush Frame
     // Presentation bursts never drop audio.
@@ -232,8 +232,8 @@ public:
 
 private:
   Config m_config;
-  double m_target_ms = 16.0;
-  double m_smoothed_fill_ms = 16.0;
+  double m_target_ms = 20.0;
+  double m_smoothed_fill_ms = 20.0;
   bool m_ewma_initialized = false;
   bool m_was_muted = false;
   double m_quiet_s = 0.0;

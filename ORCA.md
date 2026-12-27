@@ -1305,10 +1305,20 @@ before.
 
 ### Audio (host only)
 
-The buffer stays at Dolphin's 80 ms. The game hands the mixer a frame's audio in one burst and a
-rollback's re-run holds the next burst back by up to ~15 ms. At 80 ms a minute of match with
-rollbacks had 0-1 underflows; at 40 ms 5-32, at 32 ms 174. Sound trails the picture by about
-50-65 ms.
+Sessions used to force Dolphin's 80 ms buffer (`MAIN_AUDIO_BUFFER_SIZE`), leaving sound roughly
+50-70 ms behind emulation (an unregulated 13-47 ms inside `MixerFifo` plus output buffering; at
+40 ms Brawl rollbacks had 5-32 underflows/min). `AudioCommon/SessionAudioBuffer.h` now regulates
+`MixerFifo` around a 20 ms floor (`MAIN_AUDIO_BUFFER_SIZE=20`) with a slow EWMA and subtle
+rate control (<= 0.4%, ~6.9 cents: click-free, no dropped samples, no audible pitch shift): solo
+and replays stay at the floor (scaling up below 1x replay speed), while co-op grows only when
+rollback re-runs drain headroom or underflow (up to 56 ms) and shrinks at 2 ms/s after 6 quiet
+seconds. Link stalls, desync-repair holds, fast loads and replay seeks fade cleanly without
+growing the buffer. `CoreTiming`'s Rush Frame Presentation throttle-skip cap stays at 40 ms in
+sessions, independent of the audio buffer. For stereo output, `CubebStream` lowers its floor from
+512 to 256 frames (letting Windows WASAPI use its exact 10 ms / 480-frame default period instead
+of spilling over a period) and caps Linux PulseAudio/PipeWire at 8 ms (384 frames at 48 kHz)
+instead of `cubeb_pulse`'s hardcoded 25 ms (1200 frames), falling back to 512 / backend minimum if
+init fails.
 
 ### Emulation
 

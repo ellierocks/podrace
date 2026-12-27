@@ -259,6 +259,18 @@ did. The sync test (fuzzed co-op, 7200 frames) passes.
 **To verify:** press to glass on a real screen, a heavy story level on real hardware speeds, and a
 run over a real link.
 
+- **Audio (host only):** Sessions replace Dolphin's unregulated 80 ms mixer buffer with
+  `AudioCommon::SessionAudioBuffer` (20 ms floor in solo and replays; in co-op starts at 20 ms,
+  grows up to 56 ms only on rollback pressure/underflows, and shrinks at 2 ms/s after 6 quiet s
+  using <= 0.4% rate control with 48 ms overflow headroom). `CoreTiming`'s Rush Frame Presentation
+  throttle-skip limit stays decoupled at 40 ms. Stereo `CubebStream` drops its 512-frame floor to
+  256 frames (exact 480-frame / 10 ms default period on Windows WASAPI) and caps Linux
+  PulseAudio/PipeWire at 8 ms (384 frames) instead of `cubeb_pulse`'s 25 ms (1200 frames). On a
+  Linux PipeWire null sink (1024-sample / 21.3 ms graph quantum, load < 10), median mixer delay
+  dropped from 24.3 ms (solo), 35.3 ms (20 ms RTT co-op) and 46.7 ms (112 ms RTT co-op) to
+  ~16-20 ms (solo / good link) and 26.8 ms (112 ms RTT), cutting total host delay by 11-20 ms with
+  0 overflows, 0 fadeouts and identical per-frame RAM.
+
 ### Rush Frame Presentation
 
 The press-to-copy time above is emulated time. With Dolphin's throttle, which sleeps at each event
@@ -342,14 +354,32 @@ A re-run can't be made much cheaper (below), so on a bad link the way to fewer s
 to re-run, and each frame of input delay is one less. The Auto delay used to go up only for stalls
 and slow links, so it sat at 2 while the picture kept stopping.
 
-- Each game counts the corrections that ended over a frame late, and how many would have at a frame
-  less delay and at one and two more, from what a frame of that re-run cost
-  (`Session::OnCorrected`). It sends the totals to its partner, whose delay is the one that helps.
-- The partner adds a frame once that would have helped in 6 of the last 10 seconds, up to 2 frames
-  (`LINK_CORRECTION_DELAY`), so 4 in all. The first 10 seconds and anything near a hitch don't count.
-- It comes back down when a frame less would stop the picture in at most 2 of the last 10 seconds.
-  One undone within a minute doubles the quiet run the next needs.
+- Each game counts corrections that ended over a frame late (> 33.3 ms between pictures) and
+  tight corrections over half a frame late (> 25 ms, `Packet::tight_overruns`), plus what a frame
+  less or more delay would have done (`Session::OnCorrected`). It sends the totals to its partner,
+  whose delay is the one that helps.
+- **Starting at 1 on good links:** `DirectLink` sends three quick 25 ms keepalives once ICE
+  connects (overlapping boot, 0 ms added wait at frame 0 in tests). With Auto (`ORCA_LINK_DELAY=0`),
+  `Session` starts directly at **1 frame** when the initial direct RTT is cleanly under 75 ms
+  (<= 67 ms with +/- 8 ms hysteresis), at **2** for moderate links, and higher on slow links.
+  When starting at 2, Auto steps down to 1 only after settling and 10 clean post-settle seconds
+  where delay 1 would keep > 25 ms corrections to at most 1 of 10 s.
+- **Rising before players see stops:** At delay 1, Auto rises back to 2 if direct RTT exceeds
+  83 ms, if > 25 ms corrections that delay 2 would avoid occur in 3 of 10 s, or if full > 33.3 ms
+  stops occur in 2 of 10 s. Above 2, the partner adds a frame once full stops would be prevented
+  in 6 of the last 10 seconds, up to 4 frames total (`LINK_CORRECTION_DELAY`). The first 10
+  seconds, hitches, and desync-repair holds don't count; repair restores clear prior history.
+- It comes back down when a frame less stays clean (at most 2 of 10 s for > 33.3 ms stops above 2;
+  at most 1 of 10 s for > 25 ms hitches for 2 -> 1). One undone within a minute doubles the quiet
+  run the next needs.
 - A delay the players picked never moves. The log has each change and why.
+
+On heavy Level 73 (1,353-1,357 pictures per seat, load 3.7-5.8), fixed delay 1 matched delay 2's
+steadiness at 20 ms RTT (7 vs 8 pictures > 25 ms across both seats, 0 missed corrections) and
+60 ms RTT / 1% loss (8 vs 7 > 25 ms, 0 missed corrections), while 112 ms RTT / 3% loss jumped to
+20 pictures > 25 ms (so Auto stays at 2 there). In Diner co-op runs (1,804-1,805 pictures/seat),
+Auto started at 1 with 0 ms wait on 20 ms and 60 ms RTT links (0 missed corrections, 0 pictures
+> 33 ms on 60 ms RTT) and started and held at 2 on 112 ms RTT.
 
 Two linked games for 47 seconds, both players together, about 5,700 pictures a run (Null backend, a
 Ryzen 7 3700X also busy with other work). Old and new ran side by side:

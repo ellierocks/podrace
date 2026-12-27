@@ -636,8 +636,11 @@ bool Mixer::MixerFifo::Dequeue(Granule* granule)
       {
         if (!muted)
           m_session_buffer.OnUnderflow(Rollback::IsResimulating(), Rollback::ResimulationCount());
-        const double in_rate =
+        double in_rate =
             double(m_input_sample_rate_dividend) / std::max<u32>(m_input_sample_rate_divisor, 1);
+        const double speed = m_mixer->m_config_emulation_speed * Rollback::LinkReplay::AudioSpeed();
+        if (!m_mixer->m_config_audio_preserve_pitch && speed > 0.0 && speed != 1.0)
+          in_rate *= speed;
         m_session_target_granules =
             m_session_buffer.TargetGranules(in_rate, GRANULE_OVERLAP, MAX_GRANULE_QUEUE_SIZE);
         gap = std::max<std::size_t>(2, m_session_target_granules);
