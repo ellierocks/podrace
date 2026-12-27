@@ -129,6 +129,8 @@ pub struct Display {
     pub refresh: Option<u16>,
     /// Never tear in fullscreen. Off, a frame goes to the screen as soon as it's drawn.
     pub vsync: bool,
+    /// Start through obs-gamecapture (crate::capture).
+    pub obs_capture: bool,
 }
 
 /// The game's executable.
@@ -975,7 +977,7 @@ fn prepare_command(
     // also puts a small minidump beside it when the game crashes or freezes.
     command.env("PODRACE_PC_LOG", env_path(log, wine));
     command.current_dir(dir);
-    Ok(command)
+    Ok(crate::capture::wrap(command, display.obs_capture))
 }
 
 /// Starts the game solo from its own folder, as its shortcut does. `log` gets bounded output and
@@ -1267,6 +1269,7 @@ mod tests {
         resolution: Some((1024, 768)),
         refresh: None,
         vsync: true,
+        obs_capture: false,
     };
 
     fn fixture(exe: &[u8], data: bool) -> (tempfile::TempDir, String) {
@@ -1822,6 +1825,7 @@ mod tests {
         let mut command = Command::new("podrace-pc.exe");
         let fullscreen = Display {
             windowed: false,
+            obs_capture: false,
             resolution: Some((1280, 720)),
             refresh: None,
             vsync: true,

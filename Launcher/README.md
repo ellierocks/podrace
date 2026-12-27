@@ -621,6 +621,9 @@ that change a run, such as player names, fast loads and dual core, are on Play a
 
 - **Display:** for GameCube, the graphics backend, internal resolution, aspect ratio, anti-aliasing, texture
   filtering and fullscreen. For PC, resolution, VSync, windowed mode and, on Windows, refresh rate.
+  On Linux, **OBS game capture** starts either game with `obs-gamecapture`, so OBS can record it with a
+  Game Capture source. Install [obs-vkcapture](https://github.com/nowrep/obs-vkcapture) first, with its
+  32-bit library too (`lib32-obs-vkcapture` on Arch) if your Wine runs the PC game as 32-bit.
 - **On screen** (GameCube): connection stats, a frame meter and on-screen messages. The PC
   version's **Show ping** is in the room.
 - **Sound and input** (GameCube): game volume and background input.

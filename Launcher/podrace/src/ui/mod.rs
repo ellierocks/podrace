@@ -7,6 +7,7 @@ use eframe::egui::{
 use podrace_proto::{normalize_code, ClientMsg};
 
 use crate::art;
+use crate::capture;
 use crate::codes::{self, Code};
 use crate::game_art::Face;
 use crate::settings::{self, DEFAULT_SERVER};
