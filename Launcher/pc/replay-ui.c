@@ -16,7 +16,7 @@ enum {
     STEP_SKIP_FRAMES = 60 * 5,  // 5 s (Left/Right)
     BIG_SKIP_FRAMES = 60 * 10,  // 10 s (J/L)
     AUTO_HIDE_MS = 2500,
-    DRAG_SEEK_MS = 100,
+    DRAG_SEEK_MS = 40,
     MAX_VERTS = 32768,
 };
 
@@ -298,7 +298,10 @@ void replay_ui_lost(void) {
     }
 }
 
-void replay_ui_draw(IDirect3DDevice9 *device, UINT width, UINT height) {
+BOOL replay_ui_dragging(void) { return dragging; }
+
+void replay_ui_draw(IDirect3DDevice9 *device, IDirect3DSurface9 *source, IDirect3DSurface9 *real,
+                    UINT width, UINT height) {
     if (!replay_playing() || !device || width < 160 || height < 140)
         return;
     ReplayUiState st;
@@ -315,21 +318,44 @@ void replay_ui_draw(IDirect3DDevice9 *device, UINT width, UINT height) {
     float dt = (last_draw_ms < 0.0 || now < last_draw_ms) ? 0.016f : (float)((now - last_draw_ms) / 1000.0);
     if (dt > 0.1f) dt = 0.1f;
     last_draw_ms = now;
-    if (st.paused || st.seeking)
+    if (st.paused || st.seeking || dragging || hover_bar || st.frame == st.total)
         bar_alpha = 1.0f;
     else if (want)
         bar_alpha = fminf(1.0f, bar_alpha + dt / 0.12f);
     else
         bar_alpha = fmaxf(0.0f, bar_alpha - dt / 0.25f);
-    if (bar_alpha <= 0.01f)
+    if (bar_alpha <= 0.01f) {
+        cur_layout.valid = FALSE;
         return;
+    }
 
-    float w = (float)width, h = (float)height;
-    float margin_x = fminf(36.0f, fmaxf(12.0f, w * 0.025f));
-    float margin_b = fminf(24.0f, fmaxf(10.0f, h * 0.025f));
-    float bar_h = fminf(88.0f, fmaxf(62.0f, h * 0.115f));
-    float bar_x0 = margin_x, bar_x1 = w - margin_x;
-    float bar_y1 = h - margin_b, bar_y0 = bar_y1 - bar_h;
+    // Wine scales the back buffer to whatever shape a tiling desktop gives the
+    // window. Lay out and hit-test in client space, then map vertices back once.
+    RECT client;
+    if (!GetClientRect(ui_hwnd, &client) || IsRectEmpty(&client))
+        client = (RECT){0, 0, (LONG)width, (LONG)height};
+    float unit = fminf(client.bottom / 900.0f, client.right / 960.0f);
+    float w = client.right / unit, h = client.bottom / unit;
+    float bar_h = 88.0f;
+    float available = h - 132.0f * bar_alpha;
+    float bar_y0 = available + 32.0f, bar_y1 = bar_y0 + bar_h;
+    float bar_w = fminf(w - 24.0f, fmaxf(900.0f, (h - 132.0f) * 4.0f / 3.0f));
+    float bar_x0 = (w - bar_w) * 0.5f, bar_x1 = bar_x0 + bar_w;
+
+    // The clean back buffer already includes the game's letterboxing. Shrink it
+    // uniformly, leaving space for the controls and the room name on hover.
+    if (source) {
+        LONG bottom = (LONG)roundf(height * available / h);
+        LONG side = ((LONG)width - MulDiv(width, bottom, height)) / 2;
+        RECT dest = {side, 0, (LONG)width - side, bottom};
+        if (SUCCEEDED(device->lpVtbl->StretchRect(device, source, NULL, real, &dest, D3DTEXF_LINEAR))) {
+            RECT bars[] = {{0, 0, side, bottom}, {dest.right, 0, (LONG)width, bottom},
+                           {0, bottom, (LONG)width, (LONG)height}};
+            for (unsigned i = 0; i < ARRAYSIZE(bars); ++i)
+                if (!IsRectEmpty(&bars[i]))
+                    device->lpVtbl->ColorFill(device, real, &bars[i], D3DCOLOR_XRGB(9, 12, 17));
+        }
+    }
     float pad_x = 14.0f;
     float track_x0 = bar_x0 + pad_x, track_x1 = bar_x1 - pad_x;
     float track_w = fmaxf(40.0f, track_x1 - track_x0);
@@ -337,29 +363,9 @@ void replay_ui_draw(IDirect3DDevice9 *device, UINT width, UINT height) {
     float row_y0 = bar_y0 + bar_h * 0.48f, row_y1 = bar_y1 - 8.0f;
     float row_cy = (row_y0 + row_y1) * 0.5f;
 
-    BOOL show_pm = track_w >= 540.0f;
-    float gap = track_w >= 460.0f ? 5.0f : 3.0f;
-    float bw_sm = fminf(40.0f, fmaxf(26.0f, bar_h * 0.44f));
-    float bw_skip = bw_sm + 4.0f;
-    float bw_play = fminf(76.0f, fmaxf(48.0f, bar_h * 0.85f));
-    float bw_stop = fminf(66.0f, fmaxf(42.0f, bar_h * 0.72f));
-    float bw_spd = fminf(64.0f, fmaxf(40.0f, bar_h * 0.72f));
-    float bw_pm = show_pm ? fminf(32.0f, fmaxf(22.0f, bar_h * 0.36f)) : 0.0f;
-
-    float left_raw = bw_sm * 4 + bw_skip * 2 + bw_play + gap * 6;
-    float right_raw = bw_stop + bw_spd + (show_pm ? (bw_pm * 2 + gap * 3) : gap);
-    float scale = 1.0f;
-    if (left_raw + right_raw + 8.0f > track_w) {
-        float gaps_total = gap * (show_pm ? 9.0f : 7.0f) + 8.0f;
-        float widths_raw = (left_raw + right_raw) - gap * (show_pm ? 9.0f : 7.0f);
-        scale = (track_w - gaps_total) / fmaxf(1.0f, widths_raw);
-        if (scale < 0.45f) scale = 0.45f;
-        if (scale > 1.0f) scale = 1.0f;
-        bw_sm *= scale; bw_skip *= scale; bw_play *= scale;
-        bw_stop *= scale; bw_spd *= scale; bw_pm *= scale;
-    }
-
-    float text_scale = (bar_h >= 74.0f && scale > 0.85f) ? 2.0f : 1.0f;
+    float gap = 6.0f, bw_sm = 48.0f, bw_skip = 54.0f, bw_play = 76.0f;
+    float bw_stop = 66.0f, bw_spd = 72.0f, bw_pm = 36.0f;
+    float text_scale = 2.0f;
 
     UiLayout L = {.valid = TRUE};
     L.bar = (NRect){bar_x0 / w, bar_y0 / h, bar_x1 / w, bar_y1 / h};
@@ -382,9 +388,9 @@ void replay_ui_draw(IDirect3DDevice9 *device, UINT width, UINT height) {
     float rx = track_x1;
 #define PLACE_R(field, bw) do { rx -= (bw); L.field = (NRect){rx / w, row_y0 / h, (rx + (bw)) / w, row_y1 / h}; rx -= gap; } while (0)
     PLACE_R(btn_stop, bw_stop);
-    if (show_pm) PLACE_R(btn_speed_up, bw_pm);
+    PLACE_R(btn_speed_up, bw_pm);
     PLACE_R(btn_speed, bw_spd);
-    if (show_pm) PLACE_R(btn_speed_down, bw_pm);
+    PLACE_R(btn_speed_down, bw_pm);
 #undef PLACE_R
     float right_start = rx;
     cur_layout = L;
@@ -415,14 +421,18 @@ void replay_ui_draw(IDirect3DDevice9 *device, UINT width, UINT height) {
               rgba_a(115, 201, 255, 255, bar_alpha));
 
     // Markers (Level cyan, Load amber, Pause lavender, Desync red).
-    for (uint32_t i = 0; i < st.marker_count; ++i) {
+    // Reserve half the buffer for controls and text even on long, event-heavy runs.
+    for (uint32_t i = 0; i < st.marker_count && vert_count < MAX_VERTS / 2; ++i) {
         uint32_t mf = st.markers[i].frame;
         if (mf < 1 || mf > st.total)
             continue;
         float mx = track_x0 + track_w * ((float)(mf - 1) / span);
         D3DCOLOR mc = rgba_a(125, 211, 252, 235, bar_alpha);
         float hh = 6.5f, tw = 2.0f;
-        if (st.markers[i].kind == REPLAY_MARKER_LOAD) {
+        if (st.markers[i].kind == REPLAY_MARKER_RESTART) {
+            mc = rgba_a(52, 211, 153, 255, bar_alpha);
+            hh = 10.0f; tw = 3.0f;
+        } else if (st.markers[i].kind == REPLAY_MARKER_LOAD) {
             mc = rgba_a(242, 184, 75, 210, bar_alpha);
             hh = 5.0f; tw = 1.5f;
         } else if (st.markers[i].kind == REPLAY_MARKER_PAUSE) {
@@ -436,7 +446,7 @@ void replay_ui_draw(IDirect3DDevice9 *device, UINT width, UINT height) {
     }
 
     // Little room-split markers along the track (subtle ice ticks, green New Game, gold Run End).
-    for (uint32_t i = 0; i < st.room_count; ++i) {
+    for (uint32_t i = 0; i < st.room_count && vert_count < MAX_VERTS / 2; ++i) {
         const ReplayRoom *r = &st.rooms[i];
         if (r->start_frame < 1 || r->start_frame > st.total)
             continue;
@@ -501,22 +511,24 @@ void replay_ui_draw(IDirect3DDevice9 *device, UINT width, UINT height) {
             uint32_t diff = mf > tip_f ? mf - tip_f : tip_f - mf;
             if (diff <= near_f) {
                 size_t used = strlen(tip);
-                const char *ev = st.markers[i].kind == REPLAY_MARKER_DESYNC ? "Desync"
+                const char *ev = st.markers[i].kind == REPLAY_MARKER_RESTART ? "Restart"
+                                 : st.markers[i].kind == REPLAY_MARKER_DESYNC ? "Desync"
                                  : st.markers[i].kind == REPLAY_MARKER_LOAD ? "Load"
                                                                             : "Paused";
                 snprintf(tip + used, sizeof(tip) - used, " \xb7 %s", ev);
                 break;
             }
         }
-        float tw = text_width(tip, text_scale) + 14.0f;
-        float th = 7.0f * text_scale + 10.0f;
+        float tip_scale = fminf(text_scale, (bar_w - 14.0f) / fmaxf(1.0f, text_width(tip, 1.0f)));
+        float tw = text_width(tip, tip_scale) + 14.0f;
+        float th = 7.0f * tip_scale + 10.0f;
         float tx0 = tip_x - tw * 0.5f;
         if (tx0 < bar_x0) tx0 = bar_x0;
         if (tx0 + tw > bar_x1) tx0 = bar_x1 - tw;
         float ty1 = bar_y0 - 6.0f, ty0 = ty1 - th;
         push_rect(tx0, ty0, tx0 + tw, ty1, rgba_a(14, 17, 24, 242, bar_alpha));
         push_border(tx0, ty0, tx0 + tw, ty1, 1.0f, rgba_a(115, 201, 255, 120, bar_alpha));
-        push_text(tx0 + 7.0f, ty0 + 5.0f, text_scale, rgba_a(240, 245, 252, 255, bar_alpha), tip);
+        push_text(tx0 + 7.0f, ty0 + 5.0f, tip_scale, rgba_a(240, 245, 252, 255, bar_alpha), tip);
     }
 
     // Buttons.
@@ -538,15 +550,15 @@ void replay_ui_draw(IDirect3DDevice9 *device, UINT width, UINT height) {
 
     DRAW_BTN(L.btn_prev_level, "|<", FALSE);
     DRAW_BTN(L.btn_back, "-5s", FALSE);
-    DRAW_BTN(L.btn_step_back, "<|", FALSE);
+    DRAW_BTN(L.btn_step_back, "-1f", FALSE);
     DRAW_BTN(L.btn_play, st.paused ? "Play" : "Pause", TRUE);
-    DRAW_BTN(L.btn_step_fwd, "|>", FALSE);
+    DRAW_BTN(L.btn_step_fwd, "+1f", FALSE);
     DRAW_BTN(L.btn_fwd, "+5s", FALSE);
     DRAW_BTN(L.btn_next_level, ">|", FALSE);
 
-    if (show_pm) DRAW_BTN(L.btn_speed_down, "-", FALSE);
+    DRAW_BTN(L.btn_speed_down, "-", FALSE);
     DRAW_BTN(L.btn_speed, speed_label(st.speed_index), FALSE);
-    if (show_pm) DRAW_BTN(L.btn_speed_up, "+", FALSE);
+    DRAW_BTN(L.btn_speed_up, "+", FALSE);
     DRAW_BTN(L.btn_stop, "Stop", FALSE);
 #undef DRAW_BTN
 
@@ -556,7 +568,9 @@ void replay_ui_draw(IDirect3DDevice9 *device, UINT width, UINT height) {
         char center[160], cur_t[32], tot_t[32];
         fmt_time(shown_frame, cur_t, sizeof(cur_t));
         fmt_time(st.total, tot_t, sizeof(tot_t));
-        if (st.seeking) {
+        if (st.frame == st.total) {
+            snprintf(center, sizeof(center), "End of replay");
+        } else if (st.seeking) {
             char dst_t[32];
             fmt_time(st.target, dst_t, sizeof(dst_t));
             snprintf(center, sizeof(center), "Seeking %s \xb7 %d%%", dst_t, st.seek_percent);
@@ -571,12 +585,22 @@ void replay_ui_draw(IDirect3DDevice9 *device, UINT width, UINT height) {
             else
                 snprintf(center, sizeof(center), "%s / %s", cur_t, tot_t);
         }
+        if (st.paused && !st.seeking && st.frame < st.total)
+            snprintf(center, sizeof(center), "%s / %s  #%u", cur_t, tot_t, shown_frame);
         float cts = text_scale;
+        if (text_width(center, cts) > avail_c && !st.seeking && st.frame < st.total) {
+            if (st.paused)
+                snprintf(center, sizeof(center), "%s  #%u", cur_t, shown_frame);
+            else
+                snprintf(center, sizeof(center), "%s / %s", cur_t, tot_t);
+        }
         if (text_width(center, cts) > avail_c) {
             cts = 1.0f;
             if (text_width(center, cts) > avail_c) {
                 if (st.seeking)
                     snprintf(center, sizeof(center), "Seeking %d%%", st.seek_percent);
+                else if (st.paused)
+                    snprintf(center, sizeof(center), "%s  #%u", cur_t, shown_frame);
                 else
                     snprintf(center, sizeof(center), "%s / %s", cur_t, tot_t);
             }
@@ -591,6 +615,10 @@ void replay_ui_draw(IDirect3DDevice9 *device, UINT width, UINT height) {
     if (!vert_count)
         return;
 
+    for (UINT i = 0; i < vert_count; ++i) {
+        verts[i].x = (verts[i].x + 0.5f) * width / w - 0.5f;
+        verts[i].y = (verts[i].y + 0.5f) * height / h - 0.5f;
+    }
     if (!saved_state) {
         if (FAILED(device->lpVtbl->CreateStateBlock(device, D3DSBT_ALL, &saved_state)))
             return;
@@ -671,6 +699,9 @@ static BOOL handle_key(WPARAM vk, BOOL repeat) {
     case VK_NEXT:
         if (!repeat) replay_jump_level(1);
         return TRUE;
+    case VK_END:
+        if (!repeat) replay_request_seek(UINT32_MAX);
+        return TRUE;
     case VK_HOME:
         if (!repeat) replay_request_seek(1);
         return TRUE;
@@ -686,9 +717,26 @@ static BOOL handle_key(WPARAM vk, BOOL repeat) {
 static LRESULT CALLBACK replay_wndproc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     if (replay_playing()) {
         RECT client;
+        if (msg == WM_CLOSE) {
+            replay_stop_now();
+            return 0;
+        }
+        if (msg == WM_CAPTURECHANGED && dragging) {
+            dragging = FALSE;
+            drag_frame = 0;
+            replay_ui_touch();
+        }
+        if (msg == WM_MOUSELEAVE) {
+            ptr_inside = FALSE;
+            replay_ui_touch();
+        }
         if (msg == WM_MOUSEMOVE && GetClientRect(hwnd, &client) && client.right > 0 && client.bottom > 0) {
             float nx = (float)GET_X_LPARAM(lParam) / (float)client.right;
             float ny = (float)GET_Y_LPARAM(lParam) / (float)client.bottom;
+            if (!ptr_inside) {
+                TRACKMOUSEEVENT track = {sizeof(track), TME_LEAVE, hwnd, 0};
+                TrackMouseEvent(&track);
+            }
             BOOL moved = !ptr_inside || fabsf(nx - ptr_x) > 0.0015f || fabsf(ny - ptr_y) > 0.0015f;
             ptr_x = nx;
             ptr_y = ny;
@@ -758,6 +806,7 @@ static LRESULT CALLBACK replay_wndproc(HWND hwnd, UINT msg, WPARAM wParam, LPARA
                 replay_ui_snapshot(&st);
                 drag_frame = frame_for_x(nx, st.total);
             }
+            replay_ui_touch();
             if (drag_frame >= 1)
                 replay_request_seek(drag_frame);
             drag_frame = 0;

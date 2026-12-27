@@ -89,7 +89,9 @@ static BOOL output_mode(const D3DPRESENT_PARAMETERS *game, D3DPRESENT_PARAMETERS
     if (game->Windowed) {
         // Presenting only the picture's part of the window would leave the bars to whatever it
         // held before, and DXVK would copy each frame through GDI.
-        if (cfg_borderless) {
+        // Wine may tile a replay window after device creation. Keep the transport
+        // legible even when the game itself draws at 640x480.
+        if (cfg_borderless || replay_playing()) {
             RECT screen = monitor_rect();
             if (IsRectEmpty(&screen))
                 return FALSE;

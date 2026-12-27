@@ -500,6 +500,48 @@ pub fn preview_manifest(
     })
 }
 
+/// Walk backwards only through consecutive recordings made here. An untouched
+/// slot shared by two unrelated games is not evidence of a save and continue.
+pub fn join_pc_continuation(data: &Path, finished: &Path) -> io::Result<Option<CombinedRun>> {
+    let list = pc_replays::list_all(data);
+    let mut recent = list.iter().skip_while(|r| r.path != finished);
+    let Some(mut current) = recent.next() else { return Ok(None) };
+    if current.truncated || !pc_replays::recorded_here(data, finished) {
+        return Ok(None);
+    }
+    let mut paths = vec![finished.to_owned()];
+    let mut next = pc_replays::chain_details(finished, current.frames).map_err(io::Error::other)?;
+    for prev in recent {
+        if !next.rooms.iter().any(|r| r.kind == replays::RoomKind::Continue)
+            || next.rooms.iter().any(|r| r.kind == replays::RoomKind::NewGame)
+            || prev.truncated || prev.meta.started >= current.meta.started
+            || prev.meta.solo != current.meta.solo || prev.meta.seat != current.meta.seat
+            || prev.meta.me != current.meta.me || prev.meta.partner != current.meta.partner
+            || prev.meta.game != current.meta.game || prev.mods != current.mods
+            || !pc_replays::recorded_here(data, &prev.path)
+        {
+            break;
+        }
+        let prior = pc_replays::chain_details(&prev.path, prev.frames).map_err(io::Error::other)?;
+        if prior.rooms.iter().any(|r| r.kind == replays::RoomKind::RunEnd)
+            || prior.end_saves != next.start_saves
+            || !prior.end_saves.iter().any(|(name, hash)| {
+                name.ends_with("/LSW.BIN") && prior.start_saves.get(name) != Some(hash)
+            })
+        {
+            break;
+        }
+        paths.push(prev.path.clone());
+        current = prev;
+        next = prior;
+    }
+    if paths.len() < 2 {
+        return Ok(None);
+    }
+    paths.reverse();
+    create(&pc_replays::root(data), Platform::Pc, &paths, None).map(Some)
+}
+
 /// Bundles `paths` in order into a new `.podrace-run` archive inside `root`.
 pub fn create(
     root: &Path,
@@ -1330,6 +1372,27 @@ mod tests {
         append(0x04, &footer);
         fs::write(&path, bytes).unwrap();
         path
+    }
+
+    #[test]
+    fn automatic_pc_join_requires_a_changed_save_and_local_continue() {
+        let data = tempfile::tempdir().unwrap();
+        let root = pc_replays::root(data.path());
+        let first = make_pc_segment(&root, 100, 600, 1, Some(2), &[(10, 0, 124, 3, 0, "New Game")]);
+        let resume = [(20, 0, 123, 5, 0, "Continue")];
+        let second = make_pc_segment(&root, 200, 600, 2, Some(2), &resume);
+        pc_replays::remember(data.path(), &second).unwrap();
+        assert!(join_pc_continuation(data.path(), &second).unwrap().is_none());
+        pc_replays::remember(data.path(), &first).unwrap();
+        let run = join_pc_continuation(data.path(), &second).unwrap().unwrap();
+        assert_eq!(run.manifest.total_frames, 1200);
+        assert_eq!(run.overall_continuity(), Continuity::SaveVerified);
+        let third = make_pc_segment(&root, 300, 600, 2, Some(3), &resume);
+        pc_replays::remember(data.path(), &third).unwrap();
+        assert!(join_pc_continuation(data.path(), &third).unwrap().is_none());
+        let fourth = make_pc_segment(&root, 400, 600, 4, Some(5), &resume);
+        pc_replays::remember(data.path(), &fourth).unwrap();
+        assert!(join_pc_continuation(data.path(), &fourth).unwrap().is_none());
     }
 
     #[test]
