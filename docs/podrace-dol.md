@@ -15,9 +15,8 @@ data or the console's settings. Keep your normal card somewhere safe.
    The program checks contiguous space and reads the reserved sectors back
    before handing off to the disc. If setup fails, power off and retry with
    another card. A failed allocation may leave a reservation on the card.
-3. Start a new game. Save in the Diner, use the console's reset button,
-   then load the save. The recorder follows the game's soft reboot. Power
-   cycling, returning to Swiss or a hard reset ends the session.
+3. Play normally for a bit. There is no required route, save or reset.
+   Recording starts at boot and continues through in-game soft resets.
 4. In a quiet area, hold **L + R + Z + Down** on controller 1 for at least
    90 game steps (hold for several seconds). Release and let the game run
    for another ten seconds before powering off. These inputs reach the game.
@@ -26,14 +25,13 @@ data or the console's settings. Keep your normal card somewhere safe.
    Under **Console Replays**, Play uses a temporary conversion and Copy
    adds a local version. Neither writes to the SD. If the card isn't listed,
    use Import on the file under `/podrace/replays/YYYY-MM/`.
+   Watch from boot and see whether the replay reproduces what you played.
    Keep the original. Partial means the last intact block has no finish flag.
 
 **Do not use for leaderboard runs yet.** The test device emulates SD traffic
 in shared memory. It cannot establish adapter compatibility, physical card
 latency, uninterrupted writes across a real reset or unchanged disc loads.
-Film a stock disc run and the same route with the DOL, including entry and
-exit of loads, save, reset and reload. Compare video frames and retain the
-SD file for playback. A matching replay alone cannot establish load parity.
+A matching replay alone cannot establish load parity.
 
 ## What runs during play
 
