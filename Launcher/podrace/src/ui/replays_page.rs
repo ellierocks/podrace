@@ -1242,6 +1242,8 @@ pub(super) struct RunCard<'a> {
     /// The mods and Gecko codes that were on, on lines of their own so none is cut off.
     extras: Vec<String>,
     pc: bool,
+    /// Recorded on a console, whose clock has no time zone.
+    console: bool,
     playable: bool,
     warning: Option<String>,
     /// The file has game states that Podrace won't load without asking.
@@ -1291,6 +1293,7 @@ impl<'a> RunCard<'a> {
                 .map(|(kind, names)| format!("{kind}: {}", names.join(", ")))
                 .collect(),
             pc: false,
+            console: m.console.is_some(),
             playable: true,
             warning: replay.warning(),
             asks: false,
@@ -1330,6 +1333,7 @@ impl<'a> RunCard<'a> {
             badges,
             extras: (!mods.is_empty()).then(|| format!("Mods: {}", mods.join(", "))).into_iter().collect(),
             pc: true,
+            console: false,
             playable: replay.can_play(),
             warning: compat.message(),
             asks: !replay.own && replay.can_play(),
@@ -1386,6 +1390,9 @@ pub(super) fn replay_card(
             });
         });
         let mut about = replays::date(run.started);
+        if run.console {
+            about.truncate(about.len() - " UTC".len());
+        }
         if partner.is_some() && !run.room.is_empty() {
             about.push_str(&format!("   ·   Room {}", run.room));
         }
@@ -1468,7 +1475,9 @@ pub(super) fn replay_card(
                 if run.size > 0 {
                     info.push((replays::format_size(run.size), WEAK));
                 }
-                if !run.version.is_empty() {
+                if run.console {
+                    info.push(("podrace.dol".into(), WEAK));
+                } else if !run.version.is_empty() {
                     info.push((format!("Podrace {}", run.version), WEAK));
                 }
                 let mut line = egui::text::LayoutJob::default();
