@@ -179,3 +179,15 @@ endif()
 
 add_dolphin_test(OrcaHarnessInputTest Orca/HarnessInputTest.cpp)
 add_dolphin_test(OrcaVirtualPadOnlyTest Orca/VirtualPadOnlyTest.cpp)
+
+option(ORCA_FAST_TEST_BUILD "Skip optimization for large Orca test sources" OFF)
+if(ORCA_FAST_TEST_BUILD AND CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+  # SessionTest runs long simulations that benefit from optimization.
+  set_property(SOURCE
+    Orca/BundleTest.cpp
+    Orca/KeyframeTest.cpp
+    Orca/ModTest.cpp
+    Orca/RoomTest.cpp
+    Orca/UXTest.cpp
+    APPEND PROPERTY COMPILE_OPTIONS -O0)
+endif()
