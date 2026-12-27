@@ -69,10 +69,11 @@ void WriteLauncherHeader(const fs::path& file_path, const std::string& meta_json
 Orca::Net::Pads MakePads(int frame, bool four_ports = false)
 {
   Orca::Net::Pads pads{};
-  pads[0] = {static_cast<u8>(frame & 3), 0, static_cast<u8>(128 + (frame % 25)), 128, 128, 128, 0,
-             0};
-  pads[1] = {0, static_cast<u8>((frame / 10) & 7), 128, static_cast<u8>(128 - (frame % 15)), 128,
-             128, 0, 0};
+  pads[0] = {
+      static_cast<u8>(frame & 3), 0, static_cast<u8>(128 + (frame % 25)), 128, 128, 128, 0, 0};
+  pads[1] = {
+      0, static_cast<u8>((frame / 10) & 7), 128, static_cast<u8>(128 - (frame % 15)), 128, 128, 0,
+      0};
   if (four_ports)
   {
     pads[2] = {1, 2, 3, 4, 5, 6, 7, 8};

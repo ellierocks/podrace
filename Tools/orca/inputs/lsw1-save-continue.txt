@@ -1,0 +1,21 @@
+# New Game, a real save, a soft reset, then Load Game back into the Diner: one run, one recording.
+# START opens the shop instead of the pause menu, so no walking is needed. Run with these codes
+# (ORCA_LINK_GECKO): 0409ECC8 38600016 (START opens menu 22) and 043E049C 00000064 (100 studs).
+1100 1103 1 A
+2300 2303 1 START
+2500 2503 1 RIGHT
+2540 2543 1 RIGHT
+2580 2583 1 RIGHT
+2640 2643 1 A
+2720 2725 1 Y
+2800 2805 1 Y
+2920 2922 1 UP
+2940 2942 1 A
+3300 3302 1 A
+3400 3402 1 UP
+3420 3422 1 A
+4000 4030 1 RESET
+5240 5243 1 A
+5600 5603 1 A
+5792 5794 1 UP
+5812 5814 1 A

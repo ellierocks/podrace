@@ -271,8 +271,8 @@ void StateStore::ReadRecords()
       break;
     if (type == kRecordMarker && length == kMarkerSize && read(body, length))
     {
-      m_markers.push_back({GetU32(data.data()), data[4], data[5],
-                           static_cast<s32>(GetU32(data.data() + 8))});
+      m_markers.push_back(
+          {GetU32(data.data()), data[4], data[5], static_cast<s32>(GetU32(data.data() + 8))});
     }
     else if (type == kRecordBlock && length > 8 && read(body, 8))
     {
@@ -466,8 +466,8 @@ bool StateStore::Append(int frame, const Rollback::MachineImage& image)
       PutU64(&data, added[first].hash.high);
       PutU32(&data, static_cast<u32>(added[first].data.size()));
     }
-    blocks.push_back({base + data.size(), static_cast<u32>(compressed.size()),
-                      static_cast<u32>(raw.size())});
+    blocks.push_back(
+        {base + data.size(), static_cast<u32>(compressed.size()), static_cast<u32>(raw.size())});
     data.insert(data.end(), compressed.begin(), compressed.end());
   }
 
@@ -845,14 +845,14 @@ void ReplayCache::StoreAsync(int frame, Rollback::MachineImage image)
   if (!m_running || m_queue.size() >= kMaxQueue)
     return;
   ++m_queued_frames[frame];
-  m_queue.push_back([this, frame, image = std::make_shared<Rollback::MachineImage>(
-                                      std::move(image))] {
-    Own().Append(frame, *image);
-    std::lock_guard done(m_mutex);
-    if (--m_queued_frames[frame] == 0)
-      m_queued_frames.erase(frame);
-    m_spare = std::move(*image);
-  });
+  m_queue.push_back(
+      [this, frame, image = std::make_shared<Rollback::MachineImage>(std::move(image))] {
+        Own().Append(frame, *image);
+        std::lock_guard done(m_mutex);
+        if (--m_queued_frames[frame] == 0)
+          m_queued_frames.erase(frame);
+        m_spare = std::move(*image);
+      });
   m_cv.notify_one();
 }
 
