@@ -893,8 +893,7 @@ private:
 // Dolphin's own mapping (keyboard and gamepads) instead.
 GCPadStatus ReadLocalPad()
 {
-  const bool adapter =
-      UsesLocalGameCubeAdapter() && GCAdapter::IsDetected(nullptr) && GCAdapter::DeviceConnected(0);
+  const bool adapter = ReadsLocalGameCubeAdapter();
   static int s_logged = -1;
   if (s_logged != static_cast<int>(adapter))
   {
@@ -909,6 +908,12 @@ GCPadStatus ReadLocalPad()
   return Pad::GetStatus(0);
 }
 }  // namespace
+
+bool ReadsLocalGameCubeAdapter()
+{
+  return UsesLocalGameCubeAdapter() && GCAdapter::IsDetected(nullptr) &&
+         GCAdapter::DeviceConnected(0);
+}
 
 bool UsesLocalGameCubeAdapter()
 {

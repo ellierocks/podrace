@@ -477,10 +477,18 @@ Player& ThePlayer()
 
 u64 CacheCompatHash(Core::System& system, bool has_initial_state)
 {
-  const std::string key = fmt::format("v2|{}|dc={}|fl={}|init={}{}", Common::GetScmRevGitStr(),
-                                      system.IsDualCoreMode() ? 1 : 0,
-                                      Config::Get(Config::MAIN_FAST_DISC_SPEED) ? 1 : 0,
-                                      has_initial_state ? 1 : 0, Orca::Lsw1::GameMods::Key());
+  // The launcher takes these from the replay, but another launcher version, or someone starting the
+  // emulator by hand, can choose differently for the same file.
+  std::string codes;
+  if (const std::string file = Orca::LinkCodesFile(); !file.empty())
+    File::ReadFileToString(file, codes);
+  const std::string key = fmt::format(
+      "v3|{}|dc={}|fl={}|quick={}|disc={}|init={}|tags={}|{}|{}|codes={:016x}{}",
+      Common::GetScmRevGitStr(), system.IsDualCoreMode() ? 1 : 0,
+      Config::Get(Config::MAIN_FAST_DISC_SPEED) ? 1 : 0, Orca::QuickLoads() ? 1 : 0,
+      Orca::OldDiscTiming(), has_initial_state ? 1 : 0, Orca::GetEnv("ORCA_NAMEPLATES"),
+      Orca::GetEnv("ORCA_NAME_P1"), Orca::GetEnv("ORCA_NAME_P2"),
+      XXH3_64bits(codes.data(), codes.size()), Orca::Lsw1::GameMods::Key());
   return XXH3_64bits(key.data(), key.size());
 }
 
@@ -492,7 +500,7 @@ void PollControllerShortcuts(Player& player)
   if (!player.read_local_pad || now < player.next_pad_poll_ms)
     return;
   player.next_pad_poll_ms = now + 16;
-  const bool keyboard = !UsesLocalGameCubeAdapter() &&
+  const bool keyboard = !ReadsLocalGameCubeAdapter() &&
                         Pad::GetConfig()->GetController(0)->GetDefaultDevice().name.find(
                             "eyboard") != std::string::npos;
   if (keyboard || !Host_RendererHasFocus())
@@ -867,6 +875,14 @@ bool Seek(Core::System& system, Player& player, int requested, int* frame, bool*
 
   if (player.rough)
   {
+    // Don't show an older picture on the way to a later one. The pointer may not even be moving:
+    // each click on the timeline starts like this.
+    const auto best = player.cache.Nearest(requested);
+    if (requested >= *frame && (!best || *best <= *frame + JUMP_WORTH))
+    {
+      player.target = std::min(player.target, requested);
+      return true;
+    }
     if (!Jump(system, player, requested, frame))
       return requested >= *frame;
     player.target = std::min(*frame + ARRIVE_FRAMES - 1, player.last);
@@ -1909,6 +1925,8 @@ std::optional<int> OnBoundary(Core::System& system,
         // One of the stored states may be wrong, so play up to here without them.
         WARN_LOG_FMT(ROLLBACK, "Replay: {}. Trying again from the start", why);
         player.retried = true;
+        player.rough = false;
+        player.unchecked_state.reset();
         player.cache.Distrust();
         player.ring.Reset(system);
         player.ring_running = false;
