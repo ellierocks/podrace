@@ -326,6 +326,13 @@ impl Game {
             Kind::Replay => "podrace-replay.log",
         });
 
+        let timer = match &launch {
+            Launch::Solo { .. } => Some("gc"),
+            Launch::Link(plan) if !plan.spectate => Some("gc-coop"),
+            // The host plays alone while the other player watches.
+            Launch::Link(plan) => (plan.seat == 0).then_some("gc"),
+            Launch::Replay(_) => None,
+        };
         let mut command = crate::capture::wrap(
             emulator_command(
                 emulator,
@@ -334,6 +341,7 @@ impl Game {
                 settings.fullscreen && kind != Kind::Replay,
             ),
             settings.obs_capture,
+            timer.filter(|_| settings.mangosplit),
         );
         command
             .arg("-C")

@@ -116,7 +116,7 @@ impl App {
                     &mut self.settings,
                     if guest { "Same as the host's game" } else { "Game default" },
                 );
-                capture_setting(ui, &mut self.settings);
+                obs_settings(ui, &mut self.settings);
             });
             if pc::WINE && pc::prefix_ready(&pc::prefix(&self.dirs.data)) {
                 if let Some(ver) = self.linux_report().and_then(|r| r.wine_version) {
@@ -240,12 +240,12 @@ pub(super) fn choice<T: PartialEq>(
         .on_hover_text(help);
 }
 
-/// Starting the game for OBS's Game Capture, on Linux. One choice for both games.
-fn capture_setting(ui: &mut egui::Ui, s: &mut Settings) {
+/// Starting the game for OBS's Game Capture and timer, on Linux. One choice of each for both games.
+fn obs_settings(ui: &mut egui::Ui, s: &mut Settings) {
     if !capture::SUPPORTED {
         return;
     }
-    let installed = capture::find().is_some();
+    let installed = capture::find_capture().is_some();
     // Without obs-gamecapture it can still be turned off.
     ui.add_enabled_ui(installed || s.obs_capture, |ui| {
         setting_switch(
@@ -260,6 +260,26 @@ fn capture_setting(ui: &mut egui::Ui, s: &mut Settings) {
         ui.label(
             RichText::new("Needs obs-gamecapture. Install obs-vkcapture to use this.").small().color(WEAK),
         );
+    }
+    let installed = capture::find_mangosplit().is_some();
+    ui.add_enabled_ui(installed || s.mangosplit, |ui| {
+        setting_switch(
+            ui,
+            "MangoSplit timer",
+            &mut s.mangosplit,
+            "Show the LiveSplit One timer from OBS in the game, fullscreen too, and load the splits and \
+             autosplitter you saved for the game you start. For both the GameCube and PC versions.",
+        );
+    });
+    let note = if !installed {
+        Some("Needs mangosplit-run. Install MangoSplit to use this.")
+    } else if s.mangosplit && !s.play_pc && s.backend != "Vulkan" {
+        Some("The timer shows only with the Vulkan graphics backend.")
+    } else {
+        None
+    };
+    if let Some(note) = note {
+        ui.label(RichText::new(note).small().color(WEAK));
     }
 }
 
@@ -325,7 +345,7 @@ fn gamecube_settings(ui: &mut egui::Ui, s: &mut Settings) {
                 },
             );
         });
-        capture_setting(ui, s);
+        obs_settings(ui, s);
     });
     section(ui, |ui| {
         heading(ui, "On screen");
@@ -515,6 +535,7 @@ mod tests {
             }
             assert_eq!(has("Windowed"), pc);
             assert_eq!(has("OBS game capture"), capture::SUPPORTED);
+            assert_eq!(has("MangoSplit timer"), capture::SUPPORTED);
             for label in ["On-screen messages", "Background input"] {
                 assert_eq!(has(label), !pc);
             }
