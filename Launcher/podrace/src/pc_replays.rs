@@ -183,6 +183,8 @@ pub struct PcReplay {
     pub desynced: bool,
     /// Desyncs that Podrace repaired during play. See `desync_label`.
     pub repairs: u32,
+    /// How long the Any% in it took, in milliseconds, if one was finished.
+    pub any_percent: Option<u32>,
     /// This PC probably recorded it, going by its size. `recorded_here` makes sure.
     pub own: bool,
 }
@@ -350,6 +352,7 @@ struct Contents {
     hashes: u32,
     desynced: bool,
     repairs: u32,
+    rooms: Vec<replays::RoomSplit>,
     /// The file has its footer, so it holds the whole run.
     complete: bool,
 }
@@ -448,7 +451,7 @@ impl Reader {
     }
 
     /// Reads the file through. `check` reads every byte and stops at the first damage; without it
-    /// the saves are left out and skipped chunks are seeked past without allocation.
+    /// the saves are left out, the rooms are read and skipped chunks are seeked past without allocation.
     fn contents(&mut self, check: bool) -> io::Result<Contents> {
         let mut found = Contents { desynced: self.version == FORMAT_DESYNCED, ..Default::default() };
         if check {
@@ -536,6 +539,12 @@ impl Reader {
                     found.desynced = true;
                     found.repairs += u32::from(word(&kind, 0) == DESYNC_REPAIRED);
                     self.skip(len - 4 + sum_size)?;
+                }
+                TAG_ROOMS => {
+                    let mut payload = vec![0u8; len as usize];
+                    self.file.read_exact(&mut payload)?;
+                    self.skip(sum_size)?;
+                    found.rooms.extend(replays::decode_rooms(&payload));
                 }
                 TAG_FOOTER => {
                     if len == 12 {
@@ -719,6 +728,7 @@ pub fn load_checked(path: &Path) -> Result<PcReplay, OpenError> {
         return Err(OpenError::NoFrames);
     }
     Ok(PcReplay {
+        any_percent: replays::any_percent(&found.rooms, false),
         path: path.to_path_buf(),
         mods: found.mods(),
         meta: found.meta.unwrap_or_default(),
@@ -1378,6 +1388,7 @@ pub(crate) fn inspect_for_combine(
     replays::drain_to_eof(&mut reader)?;
     let sha256 = reader.into_inner().finalize_hex();
     let replay = PcReplay {
+        any_percent: replays::any_percent(&details.rooms, false),
         path: path.to_path_buf(),
         mods: found.mods(),
         meta: found.meta.unwrap_or_default(),
@@ -2024,6 +2035,7 @@ pub(crate) mod tests {
         append(&path, TAG_END_SAVES, end_json.as_bytes());
         append_footer(&path, 200, 1);
 
+        assert_eq!(load(&path).unwrap().any_percent, Some(185 * 1000 / 60));
         let splits = rooms(&path).unwrap();
         assert_eq!(splits.len(), 3);
         assert_eq!(splits[0].kind, replays::RoomKind::NewGame);

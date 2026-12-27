@@ -132,8 +132,16 @@ first passes card state 12. Only New Game starts an attempt. It begins at the
 reset before it and ends at the last reset before the next New Game, so time
 spent on the title screen in between belongs to neither.
 
-The furthest attempt is the one that finished the most chapters, then entered the
-most chapters, then levels, then took longest. The order of the chapters doesn't
+Any% ends when Darth Maul's outro starts. Bit 7 of the journal's `music` turns on
+while a full-screen cutscene waits for its own music, whether the game's music is on
+or off. In the room he dies in (level 49) only his outro has any. The run time is the
+time base from New Game to there, which keeps going through a soft reset and in loads
+that take no steps. The attempt itself goes on past that point. There is no time when
+the recording starts with Load Game, or when an attempt loads a save without having made
+one. **This hasn't been checked against a finished run on a Wii yet.**
+
+The furthest attempt is the fastest one that finished Any%. Without one, it is the
+one that finished the most chapters, then entered the most chapters, then levels, then took longest. The order of the chapters doesn't
 count, since runs don't play them in order.
 
 After a reset the game boots from the disc, and only the memory card is left from

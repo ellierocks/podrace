@@ -271,24 +271,18 @@ pub fn evaluate_continuity(prev: &SegmentInfo, cur: &SegmentInfo) -> (Continuity
 pub fn compute_any_percent(segments: &[SegmentInfo]) -> Option<AnyPercentTiming> {
     let first = segments.first()?;
     let last = segments.last()?;
-    let start_frame = first
-        .rooms
-        .iter()
-        .find(|r| r.kind == replays::RoomKind::NewGame)
-        .map(|r| r.start_frame)?;
-    let end_frame = last
-        .rooms
-        .iter()
-        .rev()
-        .find(|r| {
+    let (start_frame, end_frame) = if segments.len() == 1 {
+        replays::any_percent_bounds(&first.rooms)?
+    } else {
+        // The run goes on after the first segment, so its last New Game is the one that counts.
+        let new_game = first.rooms.iter().rev().find(|r| r.kind == replays::RoomKind::NewGame)?;
+        let maul = last.rooms.iter().find(|r| {
             r.kind == replays::RoomKind::RunEnd && r.flags & replays::ROOM_FLAG_MAUL_END != 0
-        })
-        .map(|r| r.start_frame)?;
+        })?;
+        (new_game.start_frame, maul.start_frame)
+    };
 
     let gameplay_frames = if segments.len() == 1 {
-        if end_frame <= start_frame {
-            return None;
-        }
         end_frame - start_frame
     } else {
         let mut total = first.frames.saturating_sub(start_frame);
@@ -1175,12 +1169,12 @@ fn detect_chains_from_candidates(
             (Some(ap), Continuity::SaveVerified) => format!(
                 "{} segments · Any% {} · Save verified",
                 chain_segs.len(),
-                replays::format_split_time(ap.gameplay_frames)
+                replays::format_split_time(ap.gameplay_frames, platform == Platform::Gc)
             ),
             (Some(ap), _) => format!(
                 "{} segments · Any% {} · {}",
                 chain_segs.len(),
-                replays::format_split_time(ap.gameplay_frames),
+                replays::format_split_time(ap.gameplay_frames, platform == Platform::Gc),
                 overall.label()
             ),
             (None, _) => format!(
