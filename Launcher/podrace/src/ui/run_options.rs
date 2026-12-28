@@ -42,9 +42,9 @@ impl App {
                     ui,
                     "Skip intro",
                     &mut self.settings.pc_skip_intro,
-                    self.settings.pc_record_solo.then_some(true),
+                    self.settings.pc_record_solo.then_some(false),
                     if self.settings.pc_record_solo {
-                        "Always on while recording."
+                        "Off while recording, as a run's time has it."
                     } else {
                         "Skip the opening movies."
                     },
@@ -365,7 +365,7 @@ mod tests {
     }
 
     #[test]
-    fn pc_skip_intro_is_solo_opt_in_and_locked_on_while_recording() {
+    fn pc_skip_intro_is_solo_opt_in_and_locked_off_while_recording() {
         let dir = tempfile::tempdir().unwrap();
         let mut app = previews::app(dir.path(), true);
         app.settings.play_pc = true;
@@ -408,12 +408,12 @@ mod tests {
         }
         assert!(app.settings.pc_skip_intro);
 
-        // Recorded solo: shown locked on and clicks do not overwrite the unrecorded preference.
+        // Recorded solo: shown locked off and clicks do not overwrite the unrecorded preference.
         app.settings.pc_skip_intro = false;
         app.settings.pc_record_solo = true;
         let recorded = render(&mut app, 820.0, false);
         rect(&recorded, "Skip intro");
-        rect(&recorded, "Always on while recording.");
+        rect(&recorded, "Off while recording, as a run's time has it.");
         let pos = rect(&frame(&mut app, vec![]), "Skip intro").center();
         for pressed in [true, false] {
             frame(

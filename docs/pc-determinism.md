@@ -22,7 +22,7 @@ map in lsw1-decomp (`build/pc_analysis/pc_jp_symbols.tsv`). A list made from the
 | Loads in the background | One worker thread (`40120e`); `4188c5`, `41df4a`, `451c63`, `45382d` ask for files | Loaded on the frame that asks (`load_now`, `skip_worker`) |
 | Character animation bytes | `4f5480` calls `NuFileLoadBuffer` | Reuse complete loose-file reads by exact path for this game process. Each load still fills the game’s own buffer on the requesting frame. As with rollback, keep the installed assets unchanged during play. |
 | Whether a sound has loaded | `4e63e0` | Always yes (`stream_ready`). Level music stays closed in the simulation and plays as output |
-| Movies | `53cee1` | Skipped |
+| Movies | `53cee1` | The opening one takes up to 300 steps with the pads of both players, so a skip is on the same step in both (`movie.c`). Podrace decodes the picture itself, for output only. The title screen's is skipped |
 | Whether the window is active | `775aa0` | Always active (`keep_active`), because drawing uses random numbers |
 | Addresses | Pointers in the game's own memory | The arena is at `0x20000000` in both |
 | Who can be pushed | 64 flags that `432a80` passes to `4d2e10` and `4d38c0` without filling them in | Set to what the game usually finds there (`push_apart`); see below |

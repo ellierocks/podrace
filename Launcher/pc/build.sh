@@ -32,7 +32,7 @@ python3 mods.py build "$objects"
   -Wl,--large-address-aware -lbcrypt -lshell32 -lxinput9_1_0 -lhid -lsetupapi -lole32 -o "$out/podrace-pc.exe"
 # At an address of its own, so that what replay-cache.c keeps of one game fits the next.
 "$cc" -O2 -Wall -Wextra -Werror -shared -DPODRACE_BUILD_VERSION="\"$ver\"" \
-  hooks.c link.c audit.c cost.c snapshot.c effects.c music.c pacing.c present.c repair.c replay.c replay-cache.c replay-graphics.c replay-saves.c replay-audio.c replay-ui.c replay-write.c replayed.c splits.c \
+  hooks.c link.c audit.c cost.c snapshot.c effects.c music.c movie.c pacing.c present.c repair.c replay.c replay-cache.c replay-graphics.c replay-saves.c replay-audio.c replay-ui.c replay-write.c replayed.c splits.c \
   stats.c smooth.c crash.c affinity.c devices.c tour.c code.c mods.c added.c textures.c shot.c -I. "$objects"/catalogue.c "$objects"/*.o \
   -lgdi32 -lws2_32 -liphlpapi -lbcrypt -lwinmm -lxinput9_1_0 \
   -Wl,--disable-dynamicbase -Wl,--image-base=0x2c000000 -lhid -lsetupapi -lole32 -ldsound -o "$out/podrace-pc.dll"
@@ -41,7 +41,7 @@ python3 mods.py build "$objects"
 "$cc" -O2 -Wall -Wextra -Werror -Wl,--large-address-aware watch-test.c watch.c crash.c -o "$out/watch-test.exe"
 "$cc" -O2 -Wall -Wextra -Werror -Wl,--large-address-aware snapshot-test.c audit.c cost.c -o "$out/snapshot-test.exe"
 "$cc" -O2 -Wall -Wextra -Werror input-test.c \
-  link.c audit.c cost.c snapshot.c effects.c music.c pacing.c present.c repair.c replay.c replay-cache.c replay-graphics.c replay-saves.c replay-audio.c replay-ui.c replay-write.c replayed.c splits.c \
+  link.c audit.c cost.c snapshot.c effects.c music.c movie.c pacing.c present.c repair.c replay.c replay-cache.c replay-graphics.c replay-saves.c replay-audio.c replay-ui.c replay-write.c replayed.c splits.c \
   stats.c smooth.c crash.c affinity.c devices.c tour.c code.c mods.c added.c textures.c shot.c -I. "$objects"/catalogue.c "$objects"/*.o \
   -lgdi32 -lws2_32 -liphlpapi -lbcrypt -lwinmm -lxinput9_1_0 \
   -lhid -lsetupapi -lole32 -ldsound -o "$out/input-test.exe"

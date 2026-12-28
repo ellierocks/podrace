@@ -235,7 +235,9 @@ after ms are the 18 the hash covers.
 ### EVENT (9)
 
 Three `u32`: the kind, the frame and the ms. The kinds are 1 load started, 2 load finished, 3 started
-waiting for the partner, 4 finished waiting, 5 a room's memory is ready. Frames don't count while the
+waiting for the partner, 4 finished waiting, 5 a room's memory is ready, 6 the opening movie started, 7 it ended or
+was skipped. Files from before 0.9.3 don't have the movie, which the game left out then, so playback of them leaves
+it out too. The movie's frames have inputs like any other. Frames don't count while the
 game loads, so use ms to time a run. Podrace does: the time of a frame that no SUMMARY entry has is that of the
 last entry or event before it, plus a 60th of a second for each frame since.
 
@@ -388,8 +390,10 @@ changed story save, Podrace can bundle consecutive local recordings in a separat
 `.podrace-run` archive. It keeps the originals. The players, mode, mods and save digests
 must agree. A missing ending digest after a crash leaves the recordings separate.
 
-The combined timeline counts inputs from the first menu, including each restart. It omits
-time outside the game. Each segment verifies separately and the gap remains unverified.
+The combined timeline is in real time, by BEGAN and the ms in each segment. It includes the time between two
+segments, the boot, the movie and the loads. During the boot the viewer shows its own game's boot pictures at
+the recorded times, and it shows at most 15 seconds of a longer time between segments, while the clock counts all
+of it. Each segment verifies separately and the gap remains unverified.
 
 ## What it proves
 

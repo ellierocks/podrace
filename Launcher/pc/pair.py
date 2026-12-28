@@ -63,6 +63,17 @@ def walk(seat):
     yield 6810, 0
 
 
+def after_movie(seat, script):
+    # The opening movie starts at frame 260. Player 2 skips it, and the rest goes on from there.
+    start, skip = 260, 400
+    script = list(script)
+    yield from ((frame, mask) for frame, mask in script if frame < start - 5)
+    if seat:
+        yield skip, 256
+        yield skip + 4, 0
+    yield from ((frame + skip - start, mask) for frame, mask in script if frame >= start - 5)
+
+
 def resume(seat):
     # With a save in the first slot, the title's cursor is already on loading it, but the question
     # after it is on No. Then join Player 2, cross the diner and carry on as the tour does.
@@ -283,6 +294,8 @@ def launch_seat(args, root, seat, run, me, peer, base_env, extra_env=None):
         script = soak(seat, args.soak, args.frames, args.stick)
     else:
         script = (gait if args.gait else tour if args.tour else walk)(seat)
+    if args.movie:
+        script = after_movie(seat, script)
     (folder / "input.txt").write_text("".join(f"{f} {m:x}\n" for f, m in script))
     settings = dict(
         base_env,
@@ -303,6 +316,8 @@ def launch_seat(args, root, seat, run, me, peer, base_env, extra_env=None):
         PODRACE_WINDOWED="1",
         PODRACE_PC_RESOLUTION="640x480",
     )
+    if args.movie:
+        settings["PODRACE_PC_TEST_MOVIE"] = "1"
     if args.shots:
         settings["PODRACE_PC_TEST_SHOTS"] = ",".join(map(str, sorted(args.shots)))
     if args.fullscreen:
@@ -1256,6 +1271,8 @@ def build_parser():
     parser.add_argument("--mods", metavar="IDS", default="", help="mods to turn on, with commas between")
     parser.add_argument("--guest-mods", metavar="IDS", default="", help="more of them, only in P2's game")
     parser.add_argument("--fullscreen", action="store_true", help="exclusive fullscreen, as on Windows")
+    parser.add_argument("--movie", action="store_true",
+                        help="play the opening movie, which scripts leave out, and let Player 2 skip it")
     parser.add_argument("--tour", action="store_true", help="test diner, Negotiations and Invasion of Naboo")
     parser.add_argument("--soak", type=int, metavar="SEED", help="random pads across three rooms")
     parser.add_argument("--rooms", type=room_list, metavar="LIST", help="random pads in each of these rooms, as in 2-4,8")
@@ -1322,8 +1339,10 @@ def validate_args(parser, args):
         parser.error("--fast requires a local pair without timing, soak or display tests")
     if args.solo and not args.record:
         parser.error("--solo needs --record")
+    if args.movie and (args.tour or args.gait):
+        parser.error("--movie needs the plain script, as the others count from a start without it")
     if args.frames is None:
-        args.frames = 4200 if args.tour else 6780
+        args.frames = 4200 if args.tour else 6920 if args.movie else 6780
     if args.seat is not None and args.synctest:
         parser.error("Sync tests require local two-seat mode")
     if (args.seat is not None) != bool(args.relay_listen or args.relay_connect):

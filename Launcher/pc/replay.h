@@ -52,6 +52,7 @@ typedef struct {
 
 typedef struct {
     uint32_t frame;
+    uint32_t ms; // Since the run's recording began, as are all times here.
     uint32_t total;
     uint32_t target; // 0 when not seeking
     uint32_t ready[32][2]; // Where it can go at once.
@@ -67,6 +68,11 @@ typedef struct {
 } ReplayUiState;
 
 void replay_ui_snapshot(ReplayUiState *out);
+uint32_t replay_time(uint32_t frame); // When the runner's game was there, in ms.
+BOOL replay_starting(void);           // This game shows its first screens, which present.c keeps.
+BOOL replay_seeking(void);
+BOOL replay_at_normal_speed(void); // Neither paused nor on its way elsewhere.
+BOOL replay_has_movie(unsigned frame); // The recording plays the Nvidia movie from there.
 const char *replay_level_name(int32_t level);
 
 // Interactive controls called by replay-ui.c (from the window thread / pause loop).

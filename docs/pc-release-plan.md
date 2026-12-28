@@ -357,7 +357,8 @@ extended the ruling to recorded solo runs on 26 December 2026:
 
 | Difference | Where | Ruling |
 |---|---|---|
-| The opening movies don't play (the Nvidia intro and the title screen's) | Co-op, recorded solo runs, replays, and opt-in unrecorded solo (**Skip intro**, off by default) | Fine (extended to recorded solo runs and replays on 26 December 2026; opt-in for unrecorded solo) |
+| The opening Nvidia movie doesn't play | Only unrecorded solo runs with **Skip intro** on (off by default) | It was fine for co-op and recorded runs too until 28 December 2026. PC runs are timed in real time with the boot and intro in them, so those play it, and a button skips it as in the stock game |
+| The title screen's own movie, for someone who leaves it alone, doesn't play | Co-op, recorded solo runs and replays | Fine |
 | Level music and ambience play as output; the simulation still leaves those streams closed | Co-op only | Each PC uses its own Music setting |
 | Some loads finish at once instead of in the background | Co-op, recorded solo runs and replays | Fine, even if it makes loads faster: they're near instant on a PC anyway, and SSDs keep improving (27 December 2026). Matching a real console's loads is only for the GameCube version |
 | A repaired desync | Co-op only | The run counts, as long as repair is robust and stays a fallback |
