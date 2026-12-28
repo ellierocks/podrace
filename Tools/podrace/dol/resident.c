@@ -321,7 +321,7 @@ static void record(State* s, u32 rng)
     b->first = s->frame;
     b->count = 0;
     used = 0;
-    b->flags = 2;
+    b->flags = 2 | NO_MOVIE;
     b->boot = s->boot;
     b->level = level;
     b->timing = timing;
@@ -480,7 +480,10 @@ static bool patch(const Patch* p)
   u32 addr = p->addr;
   if (MEM(addr) != p->original)
     return false;
-  MEM(addr) = 0x48000001 | (((u32)p->dest - addr) & 0x03fffffc);
+  u32 word = (u32)p->dest;
+  if (word >> 31)  // A function to call, or else the new word itself
+    word = 0x48000001 | ((word - addr) & 0x03fffffc);
+  MEM(addr) = word;
   asm volatile("dcbst 0,%0; sync; icbi 0,%0; sync; isync" : : "r"(addr) : "memory");
   return true;
 }
@@ -506,6 +509,12 @@ static const Patch patches[] = {
     {0x80129c48, 0x80c10430, pushes},
     {0x80129c68, 0x80c10430, pushes},
     {0x8015f244, 0x3860001c, wrap},
+    // The title screen's movie returns at once (blr), as in Podrace's own patches.
+    {0x8010ca18, 0x9421ffc0, (void (*)(void))0x4e800020},
+    // The SDK's default sampling rate for controllers on NTSC: every 246 lines, twice a field. The game
+    // reads them once a frame, as late as its drawing makes it, so what it gets can be most of a frame
+    // old. Use the SDK's own 1 ms rate instead, every 14 lines and 19 times. No interrupts come with it.
+    {0x801f5b40, 0x00f60200, (void (*)(void))0x000e1300},
 #ifndef CONTROL_RUN
     {0x8016b5fc, 0x3b240000, count_read},  // Last, for its result
 #endif
@@ -516,12 +525,7 @@ static void install(void)
   // When slot B's device was first seen, which outlives a reset. The SDK asks a device it has seen for
   // its ID as it starts, and an SD card takes the zeros it sends for a broken command.
   MEM(0x800030c4) = 0;
-  // The SDK's default sampling rate for controllers on NTSC: every 246 lines, twice a field. The game
-  // reads them once a frame, as late as its drawing makes it, so what it gets can be most of a frame
-  // old. Use the SDK's own 1 ms rate instead, every 14 lines and 19 times. No interrupts come with it.
-  if (MEM(0x801f5b40) == 0x00f60200)
-    MEM(0x801f5b40) = 0x000e1300;
-  asm volatile("dcbst 0,%0; dcbst 0,%1" : : "r"(0x800030c4), "r"(0x801f5b40) : "memory");
+  asm volatile("dcbst 0,%0" : : "r"(0x800030c4) : "memory");
   for (u32 i = 0; i < sizeof(patches) / sizeof(patches[0]); i++)
     timing = patch(&patches[i]);
 }

@@ -30,6 +30,17 @@ class ConsoleLoads(unittest.TestCase):
         self.assertEqual(opening["frames"], 10)
         self.assertEqual(opening["end"] - opening["start"], 4)
 
+    def test_flags(self):
+        for flags, known in ((3, True), (7, True), (1, False), (11, False)):
+            data = journal()
+            data[1024 + 47] = flags
+            struct.pack_into(">I", data, 1532, zlib.crc32(data[1024:1532]))
+            if known:
+                self.assertTrue(list(samples(io.BytesIO(data))))
+            else:
+                with self.assertRaises(ValueError):
+                    list(samples(io.BytesIO(data)))
+
     def test_dvd_wrap_and_offsets(self):
         data = journal()
         data[1050:1052] = bytes([1, 3])

@@ -69,11 +69,14 @@ private:
   {
     u32 frame;
     std::array<u32, 8> values;
+    bool loading;
   };
   std::optional<StartingSave> m_starting_save;
   std::vector<Event> m_events;
   std::vector<Sample> m_samples;
   u32 m_run = 0, m_length = 0;
+  // The title screen's movie played. Later versions of podrace.dol stop it.
+  bool m_title_movies = false;
   std::string m_difference;
 };
 }  // namespace Rollback

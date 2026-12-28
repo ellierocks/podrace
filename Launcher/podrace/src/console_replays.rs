@@ -502,7 +502,7 @@ fn scan(path: &Path, mut visit: impl FnMut(ScanItem<'_>) -> io::Result<()>) -> i
             err => err?,
         }
         if &b[..4] != b"PAD1"
-            || !matches!(b[47], 2 | 3)
+            || b[47] & !5 != 2 // 1 ends the run, 4 is without title movies
             || word(&b, 4) != run.number
             || word(&b, 8) != seq
             || word(&b, 12) != run.frames
@@ -937,7 +937,7 @@ mod tests {
                 b[offset..offset + 4].copy_from_slice(&value.to_be_bytes());
             }
             b[44] = 2;
-            b[47] = 2 | i as u8;
+            b[47] = 6 | i as u8;
             b[57] = 123;
             b[61] = 1;
             let crc = crc32fast::hash(&b[..508]);

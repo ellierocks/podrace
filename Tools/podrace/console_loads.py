@@ -80,7 +80,7 @@ def samples(file, *, partial=False):
         number, index, first, reset = struct.unpack_from(">4I", b, 4)
         length, = struct.unpack_from(">I", b, 496)
         if ((number, index, first) != (run, seq, frame) or not boot <= reset <= boot + 1
-                or not 1 <= length <= 250 or b[47] not in (2, 3)
+                or not 1 <= length <= 250 or b[47] & ~5 != 2
                 or zlib.crc32(b[:508]) != int.from_bytes(b[508:], "big")):
             raise ValueError(f"invalid journal block {seq}")
         try:

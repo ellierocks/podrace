@@ -220,6 +220,9 @@ try:
             assert word(0x2998) == steps and word(0x299C) == resets
             assert attempts or interrupted, "The reset did not interrupt a write"
             assert not faults, "The card was never written to again"
+            # The title movie returns at once, after a reset too. The rest of it is the game's own, so
+            # this isn't Podrace's patch.
+            assert (word(0x10CA18), word(0x48B04)) == (0x4E800020, 0x9421FF38)
             # SIPOLL's lines and times, after a reset too.
             assert word(0x1F5A70) >> 8 & 0x3FFFF in (14 << 8 | 19, 28 << 8 | 19)
             assert set(dvd) == set(range(resets + 1))
