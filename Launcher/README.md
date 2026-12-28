@@ -642,6 +642,10 @@ The Replays page has separate **Save co-op runs** and **Save solo runs** switche
 the one you don't want before a practice run. On PC, recording a solo run skips the opening movies and
 finishes background loads at once, so the file can be played back reliably.
 
+Search saved recordings by chapter, player, UTC date or filename. **Complete only** shows recordings
+with a completed category. Each game keeps its own search while the launcher is open. The list shows
+12 rows at a time. Click the page number to go straight to a page, or drag it to browse.
+
 ### Watching a replay
 
 Leave your room before watching, and use the same game disc revision (GameCube) or Japanese 1.0 PC
