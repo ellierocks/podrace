@@ -440,6 +440,8 @@ void pacing_timer_release(BOOL enabled, UINT hz, BOOL fixed) {
     timer_release = enabled;
     release_at = 0.0;
     release = (ReleaseFilter){.offset = RELEASE_INITIAL_MS};
+    if (enabled)
+        lead_reset(&sync_state.lead);
 }
 
 double pacing_measured_hz(void) {
@@ -485,19 +487,20 @@ BOOL pacing_ready(double ready_ms) {
     if (!timer_release || !sync_state.measuring)
         return TRUE;
     BOOL late = release_at > 0.0 && ready_ms > release_at;
-    if (sync_state.outlier)
-        return !late;
-    lead_add_cpu(&sync_state.lead, ready_ms - sync_state.step_start);
-    if (late)
-        lead_late(&sync_state.lead);
-    else
-        lead_on_time(&sync_state.lead);
-    if (lead_ready(&sync_state.lead))
-        release_filter_update(&release, lead_value(&sync_state.lead, RELEASE_MAX_MS), false);
+    release_filter_update(&release, &sync_state.lead, ready_ms - sync_state.step_start, late, sync_state.outlier);
     return !late;
 }
 
 double pacing_release_wait(void) { return release.offset; }
+
+double pacing_step_start(void) {
+    return sync_state.measuring && !sync_state.outlier ? sync_state.step_start : 0.0;
+}
+
+void pacing_gpu_finish(double finish_ms) {
+    if (timer_release && finish_ms >= 0.0 && finish_ms <= PACE_CATCHUP_MAX_MS)
+        lead_add_gpu(&sync_state.lead, finish_ms);
+}
 
 static double vsync_steer(double start_ms, double step_period_ms, BOOL starting_over) {
     sync_state.aimed = FALSE;
@@ -546,7 +549,7 @@ static double vsync_steer(double start_ms, double step_period_ms, BOOL starting_
 }
 
 static void vsync_step_start(double now_ms) {
-    if (latent_sync_enabled != 1)
+    if (latent_sync_enabled != 1 && !timer_release)
         return;
     sync_state.step_start = now_ms;
     sync_state.measuring = TRUE;
@@ -591,6 +594,8 @@ void pacing_reanchor(void) {
     pace_sched.has_deadline = false;
     pace_sched.catching_up = false;
     has_saved_target = FALSE;
+    release_at = 0.0;
+    release.last_work = 0.0;
     sync_state.measuring = FALSE;
     sync_state.outlier = TRUE;
     sync_state.late_run = 0;
@@ -740,7 +745,7 @@ void pacing_wait_linked(HANDLE wake_event, BOOL (*try_pre_correct)(void)) {
     else
         shift = vsync_steer(starting_over ? now : pace_sched.deadline, step_ms, starting_over);
     double target = pace_plan_target(&pace_sched, now, step_ms, shift);
-    release_at = pace_speed == 1.0 ? target + release.offset : 0.0;
+    release_at = pace_speed == 1.0 && !behind ? target + release.offset : 0.0;
     if (target > now) {
         if (!wait_for_step(target, 0, wake_event, try_pre_correct))
             return;
@@ -757,8 +762,8 @@ void pacing_resume_wait(HANDLE wake_event, BOOL (*try_pre_correct)(void)) {
     }
     has_saved_target = FALSE;
     double target = saved_target;
-    release_at = pace_speed == 1.0 ? target + release.offset : 0.0;
     BOOL overran = pacing_now_ms() > target;
+    release_at = pace_speed == 1.0 && !overran ? target + release.offset : 0.0;
     if (!overran && !wait_for_step(target, saved_passes, wake_event, try_pre_correct))
         return;
     double now = pacing_now_ms();

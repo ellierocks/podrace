@@ -312,25 +312,48 @@ static void test_release_offset(void) {
 }
 
 static void test_release_filter(void) {
-    ReleaseFilter filter = {.offset = 4.0};
-    // Frames known to be out of the ordinary change nothing, however many there are.
+    ReleaseFilter filter = {.offset = RELEASE_INITIAL_MS};
+    LeadEstimate est;
+    lead_reset(&est);
+    for (int i = 0; i < 160; ++i)
+        release_filter_update(&filter, &est, 2.0, false, false);
+    assert(fabs(filter.offset - 2.75) < 1e-9);
+    // A rollback or load never changes the budget and breaks consecutive slow pairs.
+    assert(release_filter_update(&filter, &est, 6.5, true, false) < 3.0);
     for (int i = 0; i < 100; ++i)
-        assert(release_filter_update(&filter, i % 2 ? 9.0 : 1.0, true) == 4.0);
-    // One slow frame between quick ones doesn't either.
-    assert(release_filter_update(&filter, 9.0, false) == 4.0);
-    assert(fabs(release_filter_update(&filter, 2.0, false) - 3.98) < 1e-9);
-    assert(fabs(release_filter_update(&filter, 9.0, false) - 3.98) < 1e-9);
-    // An outlier between two slow frames neither confirms the first nor clears it.
-    assert(fabs(release_filter_update(&filter, 9.0, true) - 3.98) < 1e-9);
-    assert(release_filter_update(&filter, 8.0, false) == 8.0);
-    // Then it shrinks too slowly to see.
-    for (int i = 1; i <= 100; ++i)
-        assert(fabs(release_filter_update(&filter, 5.0, false) - (8.0 - i * RELEASE_SHRINK_MS)) < 1e-9);
-    // A small rise counts at once, and nothing passes the limit.
-    double before = filter.offset;
-    assert(release_filter_update(&filter, before + 0.4, false) == before + 0.4);
-    release_filter_update(&filter, 50.0, false);
-    assert(release_filter_update(&filter, 50.0, false) == RELEASE_MAX_MS);
+        assert(release_filter_update(&filter, &est, 40.0, true, true) < 3.0);
+    assert(release_filter_update(&filter, &est, 6.5, true, false) < 3.0);
+    for (int i = 0; i < 160; ++i)
+        release_filter_update(&filter, &est, 2.0, false, false);
+    assert(fabs(filter.offset - 2.75) < 1e-9);
+    // Two isolated stalls in the same window used to raise every subsequent release to the cap.
+    for (int i = 0; i < 120; ++i) {
+        bool stall = i == 10 || i == 50;
+        double before = filter.offset;
+        release_filter_update(&filter, &est, stall ? 18.0 : 2.0, stall, false);
+        assert(filter.offset < 3.0 && filter.offset - before <= 0.050001);
+    }
+    // Two genuinely slow frames in a row need more time now.
+    assert(release_filter_update(&filter, &est, 6.5, true, false) < 3.0);
+    assert(release_filter_update(&filter, &est, 6.0, true, false) == 6.75);
+    for (int i = 0; i < 400; ++i)
+        release_filter_update(&filter, &est, 2.0, false, false);
+    assert(fabs(filter.offset - 2.75) < 1e-9);
+    // Sustained GPU-bound work at high resolution ramps the release smoothly; fast GPUs add none.
+    for (int i = 0; i < 120; ++i) {
+        lead_add_gpu(&est, 4.5);
+        double before = filter.offset;
+        release_filter_update(&filter, &est, 2.0, false, false);
+        assert(filter.offset - before <= 0.050001);
+    }
+    assert(fabs(filter.offset - 5.25) < 1e-9);
+    for (int i = 0; i < 300; ++i) {
+        lead_add_gpu(&est, 1.5);
+        release_filter_update(&filter, &est, 2.0, false, false);
+    }
+    assert(fabs(filter.offset - 2.75) < 1e-9);
+    release_filter_update(&filter, &est, 50.0, true, false);
+    assert(release_filter_update(&filter, &est, 50.0, true, false) == RELEASE_MAX_MS);
 }
 
 static void test_pre_correction(void) {
@@ -408,6 +431,22 @@ int main(void) {
     pacing_wait(NULL);
     double post_stall_gap = pacing_now_ms() - after_stall;
     BOOL wakes = test_wake();
+    // Timer release still adapts when latent sync is off, and catch-up frames don't mark late.
+    pacing_timer_release(TRUE, 165, FALSE);
+    pacing_reanchor();
+    for (int i = 0; i < 40; ++i) {
+        pacing_wait(NULL);
+        double start = pacing_step_start();
+        assert(start > 0.0);
+        assert(pacing_ready(start + 1.5));
+        vsync_after_present(start + 2.0, start + 2.0, FALSE);
+    }
+    assert(pacing_release_wait() < RELEASE_INITIAL_MS);
+    Sleep(40);
+    pacing_wait(NULL);
+    assert(vsync_hold_until() == 0.0);
+    assert(pacing_ready(pacing_now_ms()));
+    pacing_timer_release(FALSE, 0, FALSE);
     pacing_shutdown();
     printf("120 intervals with 65 ms hitch in %.6f s (%d catch-up steps; post-150ms-stall %.3f ms)\n",
            elapsed_ms / 1000.0, caught, post_stall_gap);
