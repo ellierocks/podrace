@@ -312,13 +312,16 @@ each change. Entries take 8 bytes:
 | Type | Field |
 |---|---|
 | `u32` | Frame |
-| `u8` | Kind: `1` the save table, `2` Free Play |
+| `u8` | Kind: `1` the save table, `2` Free Play, `3` wipe to a level |
 | `u8` | For the save table, the place in it. Otherwise 0 |
-| `u16` | For the save table, bit 0 the chapter is open, 1 completed, 2 True Jedi, 3 its minikit is built, and from bit 8 on how many canisters. For Free Play, 1 in a level played that way, else 0 |
+| `u16` | For the save table, bit 0 the chapter is open, 1 completed, 2 True Jedi, 3 its minikit is built, and from bit 8 on how many canisters. For Free Play, 1 in a level played that way, else 0. For a wipe, the level number |
 
 The places are the six chapters and the ending of Episode I (0 to 6), the five and the ending of Episode II (7
 to 12), the six and the ending of Episode III (13 to 19), A New Hope (20) and Dexter's Diner (21). In the game
 they are 8 bytes each from `0x329c230`, and Free Play is at `0x7992f8`.
+
+The wipe is the first step that the level request at `0x772438` clears after a load. Free Play timing starts
+at this point in the first chapter, after any intro text.
 
 Only steps that both players' inputs are final for are in here, so a rollback leaves nothing behind and both
 players' files say the same. Files from before 0.9.0 don't have this chunk, so they can't tell minikits, True Jedi

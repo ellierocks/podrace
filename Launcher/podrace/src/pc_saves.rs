@@ -74,7 +74,7 @@ fn add(saves: &mut Saves, name: String, path: &Path) -> std::io::Result<()> {
 
 /// The saves in the game folder `dir`, matched in any case: Wine keeps the case the game asked
 /// for, and Linux is strict.
-fn read(dir: &Path) -> std::io::Result<Saves> {
+pub fn read(dir: &Path) -> std::io::Result<Saves> {
     let mut saves = Saves::new();
     for entry in std::fs::read_dir(dir)? {
         let entry = entry?;

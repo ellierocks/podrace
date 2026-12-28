@@ -475,8 +475,9 @@ impl Reader {
                     ));
                 }
                 TAG_SAVES => {
-                    found.start_saves = hash_start_saves(&payload);
-                    found.saves = Some(decode_saves(&payload).ok_or(OpenError::InvalidSaves));
+                    let saves = decode_saves(&payload);
+                    found.start_saves = saves.as_ref().map(hash_saves).unwrap_or_default();
+                    found.saves = Some(saves.ok_or(OpenError::InvalidSaves));
                 }
                 TAG_FRAMES => {
                     if len < 8 {
@@ -567,12 +568,13 @@ impl Menus {
     }
 }
 
-/// An entry of PROGRESS: the save table's place and what it has now, or whether the game is in Free Play.
+/// An entry of PROGRESS: the save table, Free Play or the wipe to a level.
 fn read_progress(entry: &[u8]) -> Option<(u32, What)> {
     let value = u16::from_le_bytes([entry[6], entry[7]]);
     let what = match entry[4] {
         1 => What::Table(entry[5], value),
         2 => What::FreePlay(value != 0),
+        3 if value < 123 => What::Shown(i32::from(value)),
         _ => return None,
     };
     Some((word(entry, 0), what))
@@ -733,6 +735,28 @@ pub fn remember(data: &Path, path: &Path) -> io::Result<()> {
     let line = format!("{} {}\n", pc::sha256_file(path)?, fs::metadata(path)?.len());
     let mut list = File::options().create(true).append(true).open(recorded_list(data))?;
     list.write_all(line.as_bytes())
+}
+
+fn saves_after(data: &Path) -> PathBuf {
+    data.join("pc-recorded-saves.txt")
+}
+
+/// Notes the saves that a run left behind when its game stopped without writing the end of its recording,
+/// so that the next one can still be seen to carry on from it.
+pub fn remember_saves(data: &Path, path: &Path, saves: &pc_saves::Saves) -> io::Result<()> {
+    let slots = serde_json::to_string(&hash_saves(saves))?;
+    let line = format!("{} {slots}\n", pc::sha256_file(path)?);
+    File::options().create(true).append(true).open(saves_after(data))?.write_all(line.as_bytes())
+}
+
+/// The saves as a recording's game closed or stopped, by the file itself or by what this PC noted.
+pub(crate) fn end_saves(data: &Path, path: &Path, details: &mut PcChainDetails) {
+    if !details.end_saves.is_empty() {
+        return;
+    }
+    let (Ok(noted), Ok(sum)) = (fs::read_to_string(saves_after(data)), pc::sha256_file(path)) else { return };
+    let found = noted.lines().rev().find_map(|line| line.strip_prefix(&sum));
+    details.end_saves = found.and_then(|slots| serde_json::from_str(slots).ok()).unwrap_or_default();
 }
 
 /// Whether this PC recorded this file and it hasn't changed since.
@@ -951,17 +975,10 @@ fn parse_desync_marker(payload: &[u8], markers: &mut Vec<replays::Marker>) {
     }
 }
 
-fn hash_start_saves(payload: &[u8]) -> BTreeMap<String, String> {
-    let mut out = BTreeMap::new();
-    if let Some(saves) = decode_saves(payload) {
-        for (name, bytes) in saves {
-            if name.starts_with("lsw_") {
-                let hash = format!("{:x}", Sha256::digest(&bytes));
-                out.insert(name, hash);
-            }
-        }
-    }
-    out
+/// SHA-256 of each file of the save slots.
+fn hash_saves(saves: &pc_saves::Saves) -> BTreeMap<String, String> {
+    let slots = saves.iter().filter(|(name, _)| name.starts_with("lsw_"));
+    slots.map(|(name, bytes)| (name.clone(), format!("{:x}", Sha256::digest(bytes)))).collect()
 }
 
 fn open_contents(path: &Path) -> Result<Contents, OpenError> {
@@ -1331,7 +1348,7 @@ pub(crate) mod tests {
                 let entry = |frame: u32, kind: u8, place: u8, value: u16| {
                     [&frame.to_le_bytes()[..], &[kind, place], &value.to_le_bytes()].concat()
                 };
-                append(path, TAG_PROGRESS, &[entry(1, 1, 0, 1), entry(1, 2, 0, 0), entry(520, 1, 0, 0x0a0f)].concat());
+                append(path, TAG_PROGRESS, &[entry(1, 1, 0, 1), entry(1, 2, 0, 0), entry(220, 3, 0, 2), entry(520, 1, 0, 0x0a0f)].concat());
                 append(path, TAG_BEGAN, &1_796_481_848_250u64.to_le_bytes());
             }
             // Written as the run goes, so in more than one part.
@@ -1341,6 +1358,7 @@ pub(crate) mod tests {
             let run = load_checked(path).unwrap().run.unwrap();
             assert_eq!(run.ends.len(), 1);
             assert_eq!(run.ends[0].free_play, knows.then_some(false));
+            assert_eq!(run.ends[0].shown.map(|at| at.frame), knows.then_some(220));
             assert_eq!(run.table.map(|t| t[0].bits), knows.then_some(0x0a0f));
             assert_eq!(run.evidence().iter().any(|l| l == runs::NOT_IN_IT), !knows);
             // A combined run gets the real times and the moment they count from.

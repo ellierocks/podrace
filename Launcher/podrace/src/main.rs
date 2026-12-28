@@ -1562,8 +1562,21 @@ impl App {
     /// `closed`: the game ended by itself, so its replay should be whole.
     fn finish_pc_replay(&mut self, path: std::path::PathBuf, closed: bool) {
         let finished = pc_replays::finish(&path).and_then(|replay| {
-            if replay.is_some() {
+            if let Some(replay) = &replay {
                 pc_replays::remember(&self.dirs.data, &path)?;
+                if replay.truncated {
+                    let saves = if replay.meta.solo {
+                        self.pc_install().and_then(|install| install.as_ref().ok())
+                            .map(|install| pc_saves::solo(&install.root))
+                    } else {
+                        Some(pc_saves::read(&pc_saves::run_dir(&self.dirs.data)))
+                    };
+                    if let Some(Err(error)) = saves.map(|result| {
+                        result.and_then(|s| pc_replays::remember_saves(&self.dirs.data, &path, &s))
+                    }) {
+                        self.log.push(format!("Couldn't note the saves after the PC game stopped: {error}"));
+                    }
+                }
                 let data = self.dirs.data.clone();
                 let events = self.events_tx.clone();
                 let wake = self.wake.clone();

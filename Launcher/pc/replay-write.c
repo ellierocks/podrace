@@ -113,12 +113,12 @@ static BOOL write_progress(uint32_t from, uint32_t count) {
     static uint8_t data[1024 * PROGRESS_BYTES];
     static uint16_t chapters[SAVE_CHAPTERS];
     static uint8_t free_play;
-    static BOOL began_table;
+    static BOOL began_table, loading;
     uint32_t size = 0;
     for (uint32_t i = 0; i < count; ++i) {
         const Step *s = &steps[(from + i) % RING];
         const RunProgress *p = &s->progress;
-        if (size > sizeof(data) - (SAVE_CHAPTERS + 1) * PROGRESS_BYTES) {
+        if (size > sizeof(data) - (SAVE_CHAPTERS + 2) * PROGRESS_BYTES) {
             if (!write_chunk(PODP_PROGRESS, data, size))
                 return FALSE;
             size = 0;
@@ -128,6 +128,10 @@ static BOOL write_progress(uint32_t from, uint32_t count) {
                 note_progress(data, &size, s->frame, PROGRESS_CHAPTER, place, p->chapters[place]);
         if (!began_table || free_play != p->free_play)
             note_progress(data, &size, s->frame, PROGRESS_FREE_PLAY, 0, p->free_play);
+        // The request stays set through the intro text, up to the wipe into the level.
+        if (loading && p->split.request < 0 && p->split.level >= 0 && p->split.level < 123)
+            note_progress(data, &size, s->frame, PROGRESS_SHOWN, 0, (uint16_t)p->split.level);
+        loading = p->split.request >= 0;
         memcpy(chapters, p->chapters, sizeof(chapters));
         free_play = p->free_play;
         began_table = TRUE;

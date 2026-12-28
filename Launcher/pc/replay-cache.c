@@ -468,10 +468,6 @@ void replay_cache_save(unsigned frame, int flag) {
             ++p->refs;
         s->pages[s->count++] = p;
     }
-    for (unsigned i = 0; i < arena; ++i)
-        if (changes[i])
-            changes[i] = 2;
-    rescan = FALSE;
     if (image_count == image_room) {
         unsigned room = image_room ? image_room * 2 : 256;
         Image **grown = realloc(images, room * sizeof(*images));
@@ -482,11 +478,15 @@ void replay_cache_save(unsigned frame, int flag) {
         images = grown;
         image_room = room;
     }
+    for (unsigned i = 0; i < arena; ++i)
+        if (changes[i])
+            changes[i] = 2;
+    rescan = FALSE;
     unsigned at = after(frame);
     memmove(images + at + 1, images + at, (image_count++ - at) * sizeof(*images));
     images[at] = newest = s;
     for (BOOL graphics; (graphics = asset_bytes > GRAPHICS) || used > RAM || low_memory();)
-        if (!evict(graphics) && !evict(TRUE))
+        if (!evict(graphics) && !evict(!graphics))
             break;
 }
 

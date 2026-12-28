@@ -514,7 +514,7 @@ pub fn join_pc_continuation(data: &Path, finished: &Path) -> io::Result<Option<C
     let recordings = pc_replays::list_all(data);
     let mut recent = recordings.iter().skip_while(|r| r.path != finished);
     let Some(mut current) = recent.next() else { return Ok(None) };
-    if current.truncated || !pc_replays::recorded_here(data, finished) {
+    if !pc_replays::recorded_here(data, finished) {
         return Ok(None);
     }
     let mut paths = vec![finished.to_owned()];
@@ -522,7 +522,7 @@ pub fn join_pc_continuation(data: &Path, finished: &Path) -> io::Result<Option<C
     for prev in recent {
         if !next.rooms.iter().any(|r| r.kind == replays::RoomKind::Continue)
             || next.rooms.iter().any(|r| r.kind == replays::RoomKind::NewGame)
-            || prev.truncated || prev.meta.started >= current.meta.started
+            || prev.meta.started >= current.meta.started
             || prev.meta.solo != current.meta.solo || prev.meta.seat != current.meta.seat
             || prev.meta.me != current.meta.me || prev.meta.partner != current.meta.partner
             || prev.meta.game != current.meta.game || prev.mods != current.mods
@@ -530,7 +530,8 @@ pub fn join_pc_continuation(data: &Path, finished: &Path) -> io::Result<Option<C
         {
             break;
         }
-        let prior = pc_replays::chain_details(&prev.path).map_err(io::Error::other)?;
+        let mut prior = pc_replays::chain_details(&prev.path).map_err(io::Error::other)?;
+        pc_replays::end_saves(data, &prev.path, &mut prior);
         if prior.rooms.iter().any(|r| r.kind == replays::RoomKind::RunEnd)
             || prior.end_saves != next.start_saves
             || !prior.end_saves.iter().any(|(name, hash)| {
@@ -1440,6 +1441,34 @@ mod tests {
         let fourth = make_pc_segment(&root, 400, 600, 4, Some(5), &resume);
         pc_replays::remember(data.path(), &fourth).unwrap();
         assert!(join_pc_continuation(data.path(), &fourth).unwrap().is_none());
+    }
+
+    #[test]
+    fn crashed_pc_game_can_resume_only_with_matching_local_saves() {
+        let data = tempfile::tempdir().unwrap();
+        let root = pc_replays::root(data.path());
+        let first = make_pc_segment(&root, 100, 600, 1, None, &[(10, 0, 124, 3, 0, "New Game")]);
+        // The game closed without writing its ending save hashes or footer.
+        let file = fs::OpenOptions::new().write(true).open(&first).unwrap();
+        file.set_len(file.metadata().unwrap().len() - 21).unwrap();
+        drop(file);
+        assert!(pc_replays::load(&first).unwrap().truncated);
+        let second = make_pc_segment(&root, 200, 600, 2, Some(3), &[(20, 0, 123, 5, 0, "Continue")]);
+        for path in [&first, &second] {
+            pc_replays::remember(data.path(), path).unwrap();
+        }
+        assert!(join_pc_continuation(data.path(), &second).unwrap().is_none());
+        let mut saves = pc_saves::Saves::new();
+        saves.insert("lsw_0/CODE.BIN".into(), vec![0; 4]);
+        saves.insert("lsw_0/LSW.BIN".into(), vec![3; 532]);
+        pc_replays::remember_saves(data.path(), &first, &saves).unwrap();
+        assert!(join_pc_continuation(data.path(), &second).unwrap().is_none());
+        saves.insert("lsw_0/LSW.BIN".into(), vec![2; 532]);
+        pc_replays::remember_saves(data.path(), &first, &saves).unwrap();
+        let run = join_pc_continuation(data.path(), &second).unwrap().unwrap();
+        assert_eq!(run.manifest.total_frames, 1200);
+        // The portable archive cannot independently prove what was on this PC after the crash.
+        assert_ne!(run.overall_continuity(), Continuity::SaveVerified);
     }
 
     #[test]
