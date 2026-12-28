@@ -518,7 +518,7 @@ pub fn join_pc_continuation(data: &Path, finished: &Path) -> io::Result<Option<C
         return Ok(None);
     }
     let mut paths = vec![finished.to_owned()];
-    let mut next = pc_replays::chain_details(finished, current.frames).map_err(io::Error::other)?;
+    let mut next = pc_replays::chain_details(finished).map_err(io::Error::other)?;
     for prev in recent {
         if !next.rooms.iter().any(|r| r.kind == replays::RoomKind::Continue)
             || next.rooms.iter().any(|r| r.kind == replays::RoomKind::NewGame)
@@ -530,7 +530,7 @@ pub fn join_pc_continuation(data: &Path, finished: &Path) -> io::Result<Option<C
         {
             break;
         }
-        let prior = pc_replays::chain_details(&prev.path, prev.frames).map_err(io::Error::other)?;
+        let prior = pc_replays::chain_details(&prev.path).map_err(io::Error::other)?;
         if prior.rooms.iter().any(|r| r.kind == replays::RoomKind::RunEnd)
             || prior.end_saves != next.start_saves
             || !prior.end_saves.iter().any(|(name, hash)| {
@@ -977,7 +977,6 @@ pub fn detect_chains(
 fn inspect_candidate_details(
     platform: Platform,
     path: &Path,
-    frames: u32,
 ) -> (Vec<replays::RoomSplit>, BTreeMap<String, String>, BTreeMap<String, String>) {
     match platform {
         Platform::Gc => (
@@ -985,7 +984,7 @@ fn inspect_candidate_details(
             BTreeMap::new(),
             BTreeMap::new(),
         ),
-        Platform::Pc => match pc_replays::chain_details(path, frames) {
+        Platform::Pc => match pc_replays::chain_details(path) {
             Ok(d) => (d.rooms, d.start_saves, d.end_saves),
             Err(_) => (Vec::new(), BTreeMap::new(), BTreeMap::new()),
         },
@@ -1031,11 +1030,7 @@ fn detect_chains_from_candidates(
                 inspect_indices
                     .iter()
                     .map(|&idx| {
-                        let (r, s, e) = inspect_candidate_details(
-                            platform,
-                            &candidates[idx].path,
-                            candidates[idx].frames,
-                        );
+                        let (r, s, e) = inspect_candidate_details(platform, &candidates[idx].path);
                         (idx, r, s, e)
                     })
                     .collect()
@@ -1052,11 +1047,7 @@ fn detect_chains_from_candidates(
                                         break;
                                     }
                                     let idx = inspect_indices[pos];
-                                    let (r, s, e) = inspect_candidate_details(
-                                        platform,
-                                        &candidates[idx].path,
-                                        candidates[idx].frames,
-                                    );
+                                    let (r, s, e) = inspect_candidate_details(platform, &candidates[idx].path);
                                     local.push((idx, r, s, e));
                                 }
                                 local
@@ -1074,11 +1065,7 @@ fn detect_chains_from_candidates(
             inspect_indices
                 .iter()
                 .map(|&idx| {
-                    let (r, s, e) = inspect_candidate_details(
-                        platform,
-                        &candidates[idx].path,
-                        candidates[idx].frames,
-                    );
+                    let (r, s, e) = inspect_candidate_details(platform, &candidates[idx].path);
                     (idx, r, s, e)
                 })
                 .collect()

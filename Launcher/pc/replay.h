@@ -7,6 +7,7 @@
 #include <windows.h>
 #include "pad-word.h"
 #include "replay-format.h"
+#include "splits.h"
 
 BOOL replay_init(BOOL linked); // FALSE if the game must not run.
 BOOL replay_recording(void);
@@ -83,6 +84,14 @@ void replay_stop_now(void);
 uint32_t game_state(uint32_t words[STATE_WORDS]);
 extern const uintptr_t replay_seeds[ROOM_SEEDS]; // Where the game keeps its random seeds.
 
+// What a recording says of the run at a step, besides the state it checks.
+typedef struct {
+    SplitSample split;
+    uint16_t chapters[SAVE_CHAPTERS]; // As in a PROGRESS entry.
+    uint8_t free_play;                // In a level.
+} RunProgress;
+void run_progress(RunProgress *out);
+
 // A game's last `length` steps, each at its frame modulo that. Those up to `confirmed` are final.
 typedef struct {
     unsigned confirmed, cursor, length;
@@ -90,6 +99,7 @@ typedef struct {
     const uint32_t *hashes;
     const uint32_t (*states)[STATE_WORDS];
     const double *times;
+    const RunProgress *progress;
 } ReplayHistory;
 void replay_confirm(const ReplayHistory *history); // Once the step at the cursor has been saved.
 void replay_leave(const ReplayHistory *history);   // Before the saved steps are forgotten.

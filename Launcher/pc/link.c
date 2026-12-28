@@ -620,8 +620,13 @@ BOOL link_start(void) {
 }
 
 static uint32_t states[HISTORY][STATE_WORDS]; // What each hash covers.
+static RunProgress progress[HISTORY];
 
-static uint32_t state_hash(unsigned frame) { return game_state(states[frame % HISTORY]); }
+static uint32_t state_hash(unsigned frame) {
+    if (replay_recording())
+        run_progress(&progress[frame % HISTORY]);
+    return game_state(states[frame % HISTORY]);
+}
 
 static void report_state(unsigned frame, uint32_t hash, BOOL always) {
     if (always || (trace && frame % 30 == 1)) {
@@ -852,7 +857,7 @@ static unsigned publish(void) {
 
 static void end_history(void) {
     if (!verifying)
-        replay_leave(&(ReplayHistory){confirmed, cursor, HISTORY, used, hashes, states, sampled_at});
+        replay_leave(&(ReplayHistory){confirmed, cursor, HISTORY, used, hashes, states, sampled_at, progress});
     snapshot_reset();
     first = 0;
 }
@@ -885,7 +890,7 @@ static void advance(PadWord pads[2], BOOL save) {
     memcpy(pads, used[i], sizeof(used[i]));
     effects_begin(cursor, cursor > confirmed || cursor <= heard || link_replaying());
     if (!verifying)
-        replay_confirm(&(ReplayHistory){confirmed, cursor, HISTORY, used, hashes, states, sampled_at});
+        replay_confirm(&(ReplayHistory){confirmed, cursor, HISTORY, used, hashes, states, sampled_at, progress});
     cost_mark(COST_OTHER);
 }
 
