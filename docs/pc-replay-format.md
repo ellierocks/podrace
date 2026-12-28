@@ -276,7 +276,9 @@ A chapter ends where the player loses control: when the game asks for the outro 
 screen if there is none. Before 0.9.0, chapters that don't end with a fight's last hit ended at the status
 screen, after the outro. In co-op, those files could also have a room from a step that a rollback then undid.
 
-New Game and Continue both leave the title screen the same way, so what tells them apart is the save slot at
+The [PC LiveSplit script](https://github.com/Joeyfordayz/LSW1-PC-Assets/blob/main/LSW1-Autosplitter.asl)
+starts on the title screen's start flag rising in scene 124. In a Japanese PC recording of loading a save,
+that happened too. What tells New Game and Continue apart is the save slot at
 `0x77be74`, which New Game empties. Before 0.9.0 loading a save was written as a New Game too. In those files it
 is a load if SUMMARY has the menu coming back to 1 in the two frames before.
 
@@ -292,6 +294,11 @@ file (`lsw_*/LSW.BIN`, `lsw_*/CODE.BIN`) present when recording ended:
 ```
 
 Used to prove save continuity when combining save-and-reset replay segments into one full run.
+
+A crash can also split a run, as in [this verified PC run](https://www.speedrun.com/lsw/runs/m32k6pdy).
+If the game stops before writing END_SAVES, the launcher notes the slots' hashes locally against the recording's
+SHA-256. That lets it join a matching Continue on this PC. The recording is unchanged, so a shared archive
+cannot claim a verified save from that local note.
 
 ### SWITCHES (13)
 
@@ -320,8 +327,9 @@ The places are the six chapters and the ending of Episode I (0 to 6), the five a
 to 12), the six and the ending of Episode III (13 to 19), A New Hope (20) and Dexter's Diner (21). In the game
 they are 8 bytes each from `0x329c230`, and Free Play is at `0x7992f8`.
 
-The wipe is the first step that the level request at `0x772438` clears after a load. Free Play timing starts
-at this point in the first chapter, after any intro text.
+[Free Play](https://www.speedrun.com/lsw) starts at the first wipe, after the intro text, as shown by
+[the timer in this run](https://www.speedrun.com/lsw/runs/zpeolgxy). The PC LiveSplit script tests for an
+empty door. Podrace records the first step when the level request at `0x772438` clears into a chapter.
 
 Only steps that both players' inputs are final for are in here, so a rollback leaves nothing behind and both
 players' files say the same. Files from before 0.9.0 don't have this chunk, so they can't tell minikits, True Jedi
