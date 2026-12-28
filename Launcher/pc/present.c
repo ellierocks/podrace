@@ -76,7 +76,8 @@ static UINT cfg_refresh;
 static BOOL cfg_pick_refresh;
 static int vrr = -1;
 static BOOL qpc_release, wine_runtime;
-static BOOL slow_mode; // near 60 Hz a frame that waits in the queue never leaves it
+static BOOL cfg_linked;
+static BOOL slow_mode; // near 60 Hz a frame that waits in the queue never leaves it. Always on Wine
 static const char *vrr_source = "no driver report";
 static volatile LONG held_frames, late_frames, skipped_frames, report_active;
 static double last_report;
@@ -421,10 +422,14 @@ static void watch_vblanks(IDirect3DDevice9 *device, HWND fallback_window, const 
     BOOL vsync = shown->PresentationInterval != D3DPRESENT_INTERVAL_IMMEDIATE;
     // With Wine VSync off the step timer alone sets the cadence. A VRR display
     // follows our frames, so steering the timer by its vblanks would chase itself.
-    qpc_release = !wine_runtime;
+    // A co-op step does more, and less evenly, than a solo one: 96% of its pictures came within 1 ms of
+    // their time when shown as soon as they were drawn, against 99.7% a fixed time after their step.
+    // That costs about 1.5 ms of input delay, so solo, at 99.8% already, does without.
+    BOOL test_vblanks = GetEnvironmentVariableW(L"PODRACE_PC_TEST_VBLANK_HZ", NULL, 0) != 0;
+    qpc_release = !wine_runtime || (cfg_linked && !vsync && !test_vblanks);
     UINT hz = shown->FullScreen_RefreshRateInHz;
-    slow_mode = !windowed && hz && hz < 100;
-    if (!wine_runtime || vsync || GetEnvironmentVariableW(L"PODRACE_PC_TEST_VBLANK_HZ", NULL, 0))
+    slow_mode = wine_runtime || (!windowed && hz && hz < 100);
+    if (!wine_runtime || vsync || test_vblanks)
         vsync_watch(target_window, monitor, windowed, vsync, !using_dxvk);
     pacing_timer_release(qpc_release, hz, vrr == 0);
 }
@@ -622,7 +627,7 @@ static void log_startup(IDirect3D9 *api, UINT adapter, IDirect3DDevice9 *device,
     static BOOL placed;
     if (!placed) {
         placed = TRUE;
-        game_affinity();
+        game_affinity(!replay_preparing());
     }
     char gpu[512] = {0};
     D3DADAPTER_IDENTIFIER9 ident;
@@ -679,7 +684,7 @@ static void log_startup(IDirect3D9 *api, UINT adapter, IDirect3DDevice9 *device,
         DWORD thread_error = thread_priority == THREAD_PRIORITY_ERROR_RETURN ? GetLastError() : 0;
         fprintf(stderr,
                 "Podrace PC: scheduling: process_class=0x%lx(error=%lu) main_priority=%d(error=%lu)"
-                " mmcss_request=none dpi=%s\n",
+                " dpi=%s\n",
                 process_class, process_error, thread_priority, thread_error,
                 dpi_aware ? "system-aware" : "request refused");
         last_report = pacing_now_ms();
@@ -1476,6 +1481,7 @@ BOOL present_hook_display(BOOL use_window, UINT width, UINT height, BOOL trace) 
     cfg_height = height;
     cfg_trace = trace;
     char mode[2];
+    cfg_linked = GetEnvironmentVariableA("PODRACE_PC_LINK", mode, sizeof(mode)) == 1 && mode[0] == '1';
     fast_pair = !stock_mode && GetEnvironmentVariableA("PODRACE_PC_SCRIPT", NULL, 0) &&
                 GetEnvironmentVariableA("PODRACE_PC_LINK", mode, sizeof(mode)) == 1 && mode[0] == '1' &&
                 GetEnvironmentVariableA("PODRACE_PC_TEST_FAST", mode, sizeof(mode)) == 1 && mode[0] == '1';

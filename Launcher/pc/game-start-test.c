@@ -23,7 +23,7 @@ static void cpus(void) {
     assert(!fast_cpus(data, sizeof(sets), 1, ids, 7));
     sets[0].Size = 0;
     assert(!fast_cpus(data, sizeof(sets), 0, ids, 7));
-    game_affinity();
+    game_affinity(TRUE);
 }
 
 static void cache(void) {

@@ -141,9 +141,9 @@ PaceWake pacing_sleep_until(double target_ms) {
     if (now >= target_ms)
         return wake;
     if (pace_timer) {
-        const double high_res_spin_ms = 0.35;
-        while (target_ms - now > high_res_spin_ms) {
-            double wait_ms = target_ms - now - high_res_spin_ms;
+        static double spin_ms = WAKE_SPIN_MIN_MS; // Only the game's thread waits here.
+        while (target_ms - now > spin_ms) {
+            double wait_ms = target_ms - now - spin_ms;
             if (wait_ms > 8.0)
                 wait_ms = 8.0;
             LONGLONG ticks_100ns = (LONGLONG)(wait_ms * 10000.0);
@@ -153,8 +153,9 @@ PaceWake pacing_sleep_until(double target_ms) {
             due.QuadPart = -ticks_100ns;
             SetWaitableTimer(pace_timer, &due, 0, NULL, NULL, FALSE);
             WaitForSingleObject(pace_timer, 20);
-            double woke = pacing_now_ms();
-            wake.wait_late_ms = fmax(wake.wait_late_ms, woke - (now + ticks_100ns / 10000.0));
+            double woke = pacing_now_ms(), late = woke - (now + ticks_100ns / 10000.0);
+            wake.wait_late_ms = fmax(wake.wait_late_ms, late);
+            spin_ms = wake_spin(spin_ms, late);
             now = woke;
         }
     } else {
@@ -588,6 +589,22 @@ void pacing_shift_clock(double delta_ms) {
         saved_target += delta_ms;
 }
 
+static BOOL steered_to_vblanks(void) {
+    if (!timer_release)
+        return sync_state.locked;
+    if (scanout.state != 0)
+        return FALSE;
+    AcquireSRWLockShared(&vblank_lock);
+    BOOL fits = vblank_clock.valid && refreshes_per_step(vblank_clock.period, PACE_STEP_MS, 0.003);
+    ReleaseSRWLockShared(&vblank_lock);
+    return fits;
+}
+
+void pacing_follow_partner(int steps_ahead) {
+    if (steps_ahead > 1)
+        pacing_shift_clock(partner_shift(steps_ahead, steered_to_vblanks()));
+}
+
 void pacing_mark_outlier(void) { sync_state.outlier = TRUE; }
 
 void pacing_reanchor(void) {
@@ -690,12 +707,12 @@ static double wait_or_wake(double now, double until_ms, HANDLE wake_event) {
 }
 
 // FALSE if the game has to replay a correction before the rest of the wait.
-static BOOL wait_for_step(double target, unsigned passes, HANDLE wake_event, BOOL (*try_pre_correct)(void)) {
+static BOOL wait_for_step(double target, unsigned passes, HANDLE wake_event, BOOL (*try_pre_correct)(double slack_ms)) {
     double now = pacing_now_ms();
     // Sleep(1) can take a little longer than that.
     double least = pace_timer ? PRE_CORRECT_MIN_SLACK_MS : 1.2;
     while (try_pre_correct && target - now >= least && pre_correct_allowed(target - now, passes)) {
-        if (try_pre_correct()) {
+        if (try_pre_correct(target - now)) {
             has_saved_target = TRUE;
             saved_target = target;
             saved_passes = passes + 1;
@@ -723,9 +740,9 @@ static void begin_step(double now) {
         vsync_step_start(now);
 }
 
-void pacing_wait(BOOL (*try_pre_correct)(void)) { pacing_wait_linked(NULL, try_pre_correct); }
+void pacing_wait(BOOL (*try_pre_correct)(double slack_ms)) { pacing_wait_linked(NULL, try_pre_correct); }
 
-void pacing_wait_linked(HANDLE wake_event, BOOL (*try_pre_correct)(void)) {
+void pacing_wait_linked(HANDLE wake_event, BOOL (*try_pre_correct)(double slack_ms)) {
     init_pace_timer();
     has_saved_target = FALSE;
     step_wake = (PaceWake){0};
@@ -755,7 +772,7 @@ void pacing_wait_linked(HANDLE wake_event, BOOL (*try_pre_correct)(void)) {
     begin_step(now);
 }
 
-void pacing_resume_wait(HANDLE wake_event, BOOL (*try_pre_correct)(void)) {
+void pacing_resume_wait(HANDLE wake_event, BOOL (*try_pre_correct)(double slack_ms)) {
     if (!has_saved_target) { // The schedule started over during the replay.
         pacing_wait_linked(wake_event, try_pre_correct);
         return;

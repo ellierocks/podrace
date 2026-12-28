@@ -65,8 +65,33 @@ static const char *keep_to_fast(ULONG *count) {
     return choose(thread, ids, *count) ? "the fast ones" : "could not be chosen";
 }
 
-void game_affinity(void) {
+// Another program that wants the processor or the GPU in the few milliseconds between a step's start and
+// its picture makes that picture late. Windows' own scheduler for games lets this thread go first. It
+// sleeps most of each frame, so it holds nothing else up.
+static void go_first(void) {
+    if (on_wine())
+        return;
+    typedef HANDLE(WINAPI * Join)(LPCWSTR, DWORD *);
+    typedef LONG(WINAPI * SetGpuClass)(HANDLE, int);
+    HMODULE avrt = LoadLibraryExW(L"avrt.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    Join join = avrt ? (void *)GetProcAddress(avrt, "AvSetMmThreadCharacteristicsW") : NULL;
+    SetGpuClass set_gpu = (void *)GetProcAddress(GetModuleHandleW(L"gdi32.dll"),
+                                                 "D3DKMTSetProcessSchedulingPriorityClass");
+    DWORD task = 0;
+    const char *how = "Games";
+    if (!join || !join(L"Games", &task))
+        how = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST) ? "refused, priority HIGHEST"
+                                                                             : "refused";
+    enum { ABOVE_NORMAL = 3 }; // D3DKMT_SCHEDULINGPRIORITYCLASS_ABOVE_NORMAL. Higher needs an administrator.
+    LONG gpu = set_gpu ? set_gpu(GetCurrentProcess(), ABOVE_NORMAL) : -1;
+    fprintf(stderr, "Podrace PC: scheduling: mmcss=%s gpu_priority=%s(0x%08lx)\n", how,
+            gpu ? "refused" : "above normal", (unsigned long)gpu);
+}
+
+void game_affinity(BOOL shown) {
     ULONG count = 0;
     const char *result = keep_to_fast(&count);
     fprintf(stderr, "Podrace PC: processors for the game: %s (%lu)\n", result, count);
+    if (shown)
+        go_first();
 }

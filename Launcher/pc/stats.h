@@ -339,6 +339,7 @@ void stats_record_packet(uint32_t prev_last, uint32_t cur_last, uint32_t prev_pa
                          uint32_t cur_path);
 void stats_record_delay(unsigned delay, unsigned hold, BOOL rollback);
 void stats_record_fallback(void);
+void stats_record_postponed(void); // a correction left for after the picture it would have made late
 void stats_record_rollback(unsigned steps, double replay_ms);
 void stats_wait_begin(double now_ms);
 void stats_wait_end(double now_ms);

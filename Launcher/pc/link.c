@@ -737,24 +737,48 @@ static StepVerdict judge(const Packet *p, unsigned frame) {
 static StepVerdict judge_newest(unsigned frame) { return judge(&peer, frame); }
 static StepVerdict judge_remote(unsigned frame) { return judge(&remote, frame); }
 
-// During the pacing wait the next step has not sampled its pads yet.
-// Look only at predictions already simulated, leaving confirmation to resolve().
-BOOL link_correction_pending(void) {
+// The first step before `end` that the partner's newest pads prove wrong and that can be replayed in
+// play, or 0. Only looks, leaving confirmation to resolve().
+static unsigned correction_before(unsigned end) {
     if (!first || !link_predicting() || !remote.rollback || verifying || repair_active() ||
-        present_is_recovering() || confirmed >= live || !gameplay())
-        return FALSE;
+        present_is_recovering() || confirmed + 1 >= end || !gameplay())
+        return 0;
     unsigned right;
     EnterCriticalSection(&lock);
-    unsigned wrong = first_wrong(confirmed, live + 1, judge_newest, &right);
+    unsigned wrong = first_wrong(confirmed, end, judge_newest, &right);
     LeaveCriticalSection(&lock);
-    return wrong && snapshot_has(wrong);
+    return wrong && snapshot_has(wrong) ? wrong : 0;
+}
+
+// A correction that doesn't fit before the next picture makes it late. The wait after that picture
+// nearly always has room, so then this step runs as if the pads that prove it wrong came just after it
+// began, and the correction shows one picture later. Never twice in a row, so it can't fall behind.
+#define LATE_CORRECTION_MS 0.75 // A step has at least this much to spare: LEAD_MIN_MARGIN_MS.
+static double cost_per_step = 0.7;
+static BOOL postponed; // By the last live step, and still to be done.
+static BOOL old_pads;  // For the first refresh() of a step that postponed one.
+
+static BOOL postpone(void) {
+    BOOL before = postponed;
+    postponed = FALSE;
+    unsigned wrong = before || depth || !predictable() ? 0 : correction_before(live);
+    if (!wrong || live - wrong >= WINDOW - 1 || (live - wrong) * cost_per_step <= LATE_CORRECTION_MS)
+        return FALSE;
+    uint32_t index = pad_index(&remote, partner_index(live - 1), live, FALSE);
+    if (!can_advance(&local, &remote, index, TRUE))
+        return FALSE;
+    if (trace)
+        fprintf(stderr, "PC correction %u depth=%u postponed\n", wrong, live - wrong);
+    stats_record_postponed();
+    return postponed = TRUE;
 }
 
 HANDLE link_wake_event(void) { return pace_wake; }
 
 // Memory can only go back inside Update, so this just makes the next link_frame() do it.
-BOOL link_arm_pre_correction(void) {
-    if (pre_state != PRE_IDLE || step_flag || !link_correction_pending())
+BOOL link_arm_pre_correction(double slack_ms) {
+    unsigned wrong = pre_state != PRE_IDLE || step_flag ? 0 : correction_before(live + 1);
+    if (!wrong || (!postponed && (live + 1 - wrong) * cost_per_step > slack_ms))
         return FALSE;
     pre_state = PRE_ARMED;
     return TRUE;
@@ -898,7 +922,9 @@ static void advance(PadWord pads[2], BOOL save) {
 static BOOL refresh(unsigned frame, BOOL allow) {
     EnterCriticalSection(&lock);
     BOOL can = can_advance(&local, &peer, partner_index(frame), allow);
-    remote = peer;
+    if (!old_pads)
+        remote = peer;
+    old_pads = FALSE;
     LeaveCriticalSection(&lock);
     return can;
 }
@@ -1002,6 +1028,9 @@ static void wait_locked(void) {
 
 static void rolled_back(unsigned steps, double elapsed) {
     stats_record_rollback(steps, elapsed);
+    postponed = FALSE;
+    if (steps)
+        cost_per_step = replay_cost(cost_per_step, elapsed / steps);
     Smoothed by = smooth_after();
     if (trace && (by.moved > 0 || by.turned > 0 || by.camera > 0))
         fprintf(stderr, "PC smoothed %u steps=%u moved=%.4f turned=%.3f camera=%.4f\n", live, steps,
@@ -1147,11 +1176,13 @@ void link_frame(PadWord pads[2]) {
         local.observed = peer.last;
         // Avoid making one seat absorb the entire RTT after a load. Nudge
         // the faster clock toward the slower one with a one-frame deadband.
-        if (link_predicting() && peer.rollback && lead(&local, &peer) > 1)
-            pacing_shift_clock(1.0);
+        if (link_predicting() && peer.rollback)
+            pacing_follow_partner(lead(&local, &peer));
         local.input[live % HISTORY] = mask;
         SetEvent(transmit);
-        remote = peer;
+        old_pads = postpone();
+        if (!old_pads)
+            remote = peer;
         choose_pads(live);
         LeaveCriticalSection(&lock);
         if (trace && !(live % 60)) {

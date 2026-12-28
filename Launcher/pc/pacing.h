@@ -397,6 +397,33 @@ static inline bool pre_correct_allowed(double slack_ms, unsigned passes) {
     return passes < PRE_CORRECT_MAX_PASSES && slack_ms >= PRE_CORRECT_MIN_SLACK_MS;
 }
 
+// How long before its time to stop sleeping and spin instead. A thread that keeps waking late needs
+// more. A wake later than WAKE_SPIN_MAX_MS had something in its way, which spinning wouldn't help.
+#define WAKE_SPIN_MIN_MS 0.35
+#define WAKE_SPIN_MAX_MS 1.5
+
+static inline double wake_spin(double spin, double late_ms) {
+    if (late_ms > WAKE_SPIN_MAX_MS)
+        return spin;
+    double needed = late_ms + 0.1;
+    spin = needed > spin ? needed : spin - 0.002;
+    return spin < WAKE_SPIN_MIN_MS ? WAKE_SPIN_MIN_MS : spin > WAKE_SPIN_MAX_MS ? WAKE_SPIN_MAX_MS : spin;
+}
+
+// How much longer to make this step so that a partner who is behind catches up. A quarter of a
+// millisecond can't be seen. Steering to a fixed display's vblanks would cancel that out, so there,
+// or further ahead, take a whole one.
+static inline double partner_shift(int steps_ahead, bool steered) {
+    return steps_ahead <= 1 ? 0.0 : steered || steps_ahead > 2 ? 1.0 : 0.25;
+}
+
+// What replaying one step costs, for whether a correction fits. Rises quickly and falls slowly. One
+// that something interrupted doesn't count in full.
+static inline double replay_cost(double cost, double ms_per_step) {
+    double seen = ms_per_step < 4.0 ? ms_per_step : 4.0;
+    return cost + (seen - cost) * (seen > cost ? 0.25 : 0.05);
+}
+
 // Shift for the step's start that keeps releases `margin` ms before a fixed display's vblanks. The
 // display's 60 Hz is never exactly the timer's, and without this a frame drops each time they
 // drift apart by one. 0 when the rate doesn't fit: nothing can make those frames even.
@@ -428,12 +455,12 @@ void pacing_shutdown(void);
 double pacing_now_ms(void);
 LONGLONG pacing_now_ticks(void);
 LONGLONG pacing_ticks_per_sec(void);
-void pacing_wait(BOOL (*try_pre_correct)(void));
+void pacing_wait(BOOL (*try_pre_correct)(double slack_ms));
 // Waits for the next step's time. Before the last millisecond, and each time `wake_event` is set,
-// asks try_pre_correct whether to replay something first. If so this returns at once, and the
+// asks try_pre_correct whether to replay something in the time that's left. If so this returns at once, and the
 // caller calls pacing_resume_wait() after the replay to wait for that same time.
-void pacing_wait_linked(HANDLE wake_event, BOOL (*try_pre_correct)(void));
-void pacing_resume_wait(HANDLE wake_event, BOOL (*try_pre_correct)(void));
+void pacing_wait_linked(HANDLE wake_event, BOOL (*try_pre_correct)(double slack_ms));
+void pacing_resume_wait(HANDLE wake_event, BOOL (*try_pre_correct)(double slack_ms));
 // The frame being measured did more than its own work, so don't learn from how long it took.
 void pacing_mark_outlier(void);
 // Starts the schedule over at the next step, such as after a device reset, with nothing to catch up.
@@ -441,6 +468,7 @@ void pacing_reanchor(void);
 void pacing_set_speed(double speed);
 BOOL pacing_catching_up(void);
 void pacing_shift_clock(double delta_ms);
+void pacing_follow_partner(int steps_ahead);
 void pacing_test_hitch(void);
 
 // `hold`: frames go straight to the screen, so show each at its vblank and not before.

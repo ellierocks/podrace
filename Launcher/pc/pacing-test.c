@@ -192,11 +192,13 @@ static void test_hitch_catchup_and_stall_cap(void) {
 }
 
 #ifdef _WIN32
-static BOOL correction(void) { return TRUE; }
+static BOOL correction(double slack_ms) {
+    (void)slack_ms; return TRUE; }
 
 static HANDLE arrived;
 static BOOL packet_in;
-static BOOL packet(void) {
+static BOOL packet(double slack_ms) {
+    assert(slack_ms >= PRE_CORRECT_MIN_SLACK_MS && slack_ms <= PACE_STEP_MS + 0.5);
     BOOL was = packet_in;
     packet_in = FALSE;
     return was;
@@ -378,6 +380,37 @@ static void test_pre_correction(void) {
     }
 }
 
+static void test_wake_spin(void) {
+    double spin = WAKE_SPIN_MIN_MS;
+    assert(wake_spin(spin, 0.05) == WAKE_SPIN_MIN_MS);
+    spin = wake_spin(spin, 0.6); // A coarse timer: cover it at once.
+    assert(fabs(spin - 0.7) < 1e-9);
+    assert(wake_spin(spin, 9.0) == spin); // Something else had the processor.
+    assert(wake_spin(spin, 1.5) == WAKE_SPIN_MAX_MS);
+    for (int i = 0; i < 200; ++i)
+        spin = wake_spin(spin, 0.05);
+    assert(spin == WAKE_SPIN_MIN_MS);
+}
+
+static void test_partner_shift(void) {
+    assert(partner_shift(-3, false) == 0.0 && partner_shift(1, false) == 0.0 && partner_shift(1, true) == 0.0);
+    // Even with the longer step a picture stays well within a millisecond of its time.
+    assert(partner_shift(2, false) == 0.25 && partner_shift(3, false) == 1.0);
+    // Steering to a fixed display gives way by up to 0.3 ms a step, so this has to be more.
+    assert(partner_shift(2, true) > 0.3);
+}
+
+static void test_replay_cost(void) {
+    double cost = 0.7;
+    for (int i = 0; i < 20; ++i)
+        cost = replay_cost(cost, 1.5);
+    assert(cost > 1.45 && cost <= 1.5);
+    assert(replay_cost(cost, 500.0) < 2.2); // One interrupted replay.
+    for (int i = 0; i < 100; ++i)
+        cost = replay_cost(cost, 0.6);
+    assert(cost < 0.62);
+}
+
 static void test_variable_choice(void) {
     static const unsigned ultrawide[] = {60, 100, 165}, common[] = {60, 120, 144}, office[] = {60, 75};
     assert(pick_variable(ultrawide, 3, 1) == 165 && pick_variable(ultrawide, 3, -1) == 165);
@@ -392,6 +425,9 @@ int main(void) {
     test_release_offset();
     test_release_filter();
     test_pre_correction();
+    test_wake_spin();
+    test_partner_shift();
+    test_replay_cost();
     test_variable_choice();
 #ifdef _WIN32
     test_picture();

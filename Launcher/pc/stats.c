@@ -70,6 +70,7 @@ static struct {
     BOOL rollback;
     BOOL fallback;
     uint64_t rollbacks;
+    uint64_t postponed;
     uint64_t replay_steps_sum;
     unsigned replay_steps_max;
     StatsHist replay_ms;
@@ -310,8 +311,8 @@ static size_t format_report_locked(char *buf, size_t cap, const char *kind, cons
         }
 
         double mean_steps = g.rollbacks ? (double)g.replay_steps_sum / (double)g.rollbacks : 0.0;
-        append_fmt(buf, cap, &pos, " rollbacks=%llu replayed=%.1f/%u",
-                   (unsigned long long)g.rollbacks, mean_steps, g.replay_steps_max);
+        append_fmt(buf, cap, &pos, " rollbacks=%llu postponed=%llu replayed=%.1f/%u",
+                   (unsigned long long)g.rollbacks, (unsigned long long)g.postponed, mean_steps, g.replay_steps_max);
 
         if (g.replay_ms.count) {
             append_fmt(buf, cap, &pos, " replay_ms=%.1f/%.1f",
@@ -668,6 +669,14 @@ void stats_record_fallback(void) {
         return;
     AcquireSRWLockExclusive(&stats_lock);
     g.fallback = TRUE;
+    ReleaseSRWLockExclusive(&stats_lock);
+}
+
+void stats_record_postponed(void) {
+    if (!InterlockedCompareExchange(&stats_initialized, 0, 0))
+        return;
+    AcquireSRWLockExclusive(&stats_lock);
+    ++g.postponed;
     ReleaseSRWLockExclusive(&stats_lock);
 }
 
