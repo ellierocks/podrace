@@ -27,6 +27,7 @@ enum {
     PODP_END_SAVES = 0x0c, // SHA-256 of ending save files (JSON), for multi-segment continuity.
     PODP_SWITCHES = 0x0d,  // Free Play's switch left and right, in the FRAMES chunk before it.
     PODP_PROGRESS = 0x0e,  // The game's save table and Free Play, wherever they change.
+    PODP_BEGAN = 0x0f,     // The date and time that every time in milliseconds counts from.
     PODP_MAX_CHUNK = 64 << 20,
 };
 

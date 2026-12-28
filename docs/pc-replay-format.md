@@ -91,6 +91,7 @@ last.
 | 12 | END_SAVES | SHA-256 digests of the save slots when the run closed |
 | 13 | SWITCHES | Free Play's switch left and right |
 | 14 | PROGRESS | The game's save table and Free Play, wherever they change |
+| 15 | BEGAN | The date and time recording began |
 
 ### META (1)
 
@@ -102,7 +103,7 @@ table says otherwise.
 | `game` | `pc-jp-1.0` |
 | `version`, `commit` | The Podrace that recorded it. `commit` is empty for a build made by hand |
 | `link_compat` | Changes whenever a Podrace release changes how the game runs. Files with today's number should play exactly |
-| `started` | Seconds since 1970, UTC, by the player's clock |
+| `started` | Seconds since 1970, UTC, by the player's clock, when the launcher started the game |
 | `solo` | One machine, no link |
 | `room`, `me`, `partner` | The room code and the players' names |
 | `seat` | Who recorded it: 0 the host (player 1), 1 the guest (player 2) |
@@ -318,6 +319,12 @@ they are 8 bytes each from `0x329c230`, and Free Play is at `0x7992f8`.
 Only steps that both players' inputs are final for are in here, so a rollback leaves nothing behind and both
 players' files say the same. Files from before 0.9.0 don't have this chunk, so they can't tell minikits, True Jedi
 or Free Play.
+
+### BEGAN (15)
+
+A `u64`: milliseconds since 1970, UTC, by the player's clock, at the moment that every time in ms counts from.
+META's `started` is a few seconds earlier, from when the launcher started the game. Together with SUMMARY's
+times this gives how long a runner was between two recordings of one run. Files from before 0.9.0 don't have it.
 
 ## Playback
 

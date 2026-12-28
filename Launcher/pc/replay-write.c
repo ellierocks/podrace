@@ -653,6 +653,17 @@ static BOOL open_file(const WCHAR *path) {
     return TRUE;
 }
 
+// Milliseconds since 1970 as recording began, for the time between two recordings of a run.
+static BOOL write_began(void) {
+    FILETIME now;
+    GetSystemTimeAsFileTime(&now);
+    uint64_t ms = ((uint64_t)now.dwHighDateTime << 32 | now.dwLowDateTime) / 10000 - 11644473600000ull;
+    uint8_t data[8];
+    put_u32(data, (uint32_t)ms);
+    put_u32(data + 4, (uint32_t)(ms >> 32));
+    return write_chunk(PODP_BEGAN, data, sizeof(data));
+}
+
 BOOL replay_record(const WCHAR *path, BOOL by_itself) {
     trace = GetEnvironmentVariableW(L"PODRACE_PC_TRACE", NULL, 0) != 0;
     alone = by_itself;
@@ -665,7 +676,7 @@ BOOL replay_record(const WCHAR *path, BOOL by_itself) {
     if (GetEnvironmentVariableA("PODRACE_PC_TEST_QUIT", every, sizeof(every)))
         quit_at = (unsigned)strtoul(every, NULL, 10);
     began = pacing_now_ms();
-    if (!open_file(path) || !(wake = CreateEventW(NULL, FALSE, FALSE, NULL)) ||
+    if (!open_file(path) || !write_began() || !(wake = CreateEventW(NULL, FALSE, FALSE, NULL)) ||
         !(encoded = CreateEventW(NULL, FALSE, FALSE, NULL)) ||
         !(thread = CreateThread(NULL, 64 * 1024, writer, NULL, 0, NULL))) {
         fprintf(stderr, "Podrace PC: could not record to the replay file (%lu)\n", GetLastError());

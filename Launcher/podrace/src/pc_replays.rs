@@ -47,6 +47,7 @@ pub const TAG_MODS: u8 = 0x0a;
 pub const TAG_ROOMS: u8 = 0x0b;
 pub const TAG_END_SAVES: u8 = 0x0c;
 const TAG_PROGRESS: u8 = 0x0e;
+const TAG_BEGAN: u8 = 0x0f;
 const DESYNC_FOUND: u32 = 1;
 const DESYNC_REPAIRED: u32 = 2;
 const DESYNC_GAVE_UP: u32 = 3;
@@ -363,6 +364,11 @@ struct Contents {
     /// The save table and Free Play. Empty in a file from before 0.9.0.
     table: Vec<(u32, What)>,
     clock: Clock,
+    /// Milliseconds since 1970 as the clock began. None in a file from before 0.9.0.
+    began: Option<u64>,
+    /// SHA-256 of each save file, as the run began and as it closed.
+    start_saves: BTreeMap<String, String>,
+    end_saves: BTreeMap<String, String>,
     /// The file has its footer, so it holds the whole run.
     complete: bool,
 }
@@ -475,6 +481,7 @@ impl Reader {
                     ));
                 }
                 TAG_SAVES => {
+                    found.start_saves = hash_start_saves(&payload);
                     found.saves = Some(decode_saves(&payload).ok_or(OpenError::InvalidSaves));
                 }
                 TAG_FRAMES => {
@@ -502,6 +509,14 @@ impl Reader {
                 }
                 TAG_EVENT => found.clock.event(&payload),
                 TAG_PROGRESS => found.table.extend(payload.chunks_exact(8).filter_map(read_progress)),
+                TAG_BEGAN if len >= 8 => {
+                    found.began = Some(u64::from(word(&payload, 0)) | u64::from(word(&payload, 4)) << 32);
+                }
+                TAG_END_SAVES => {
+                    if let Ok(parsed) = serde_json::from_slice::<EndSavesChunk>(&payload) {
+                        found.end_saves = parsed.slots;
+                    }
+                }
                 TAG_FOOTER => {
                     found.complete = len == 12
                         && &payload[8..12] == FOOTER_MAGIC
@@ -725,6 +740,10 @@ fn best_run(found: &Contents) -> Option<Run> {
 /// Lists a PC replay file: its metadata, length and desyncs. Reads one cut short by a crash up to
 /// there, or damaged. The list remembers what this finds, so a file is read once.
 pub fn load_checked(path: &Path) -> Result<PcReplay, OpenError> {
+    load_whole(path).map(|(replay, _)| replay)
+}
+
+fn load_whole(path: &Path) -> Result<(PcReplay, Contents), OpenError> {
     let mut reader = Reader::open(path)?;
     let known = readable(reader.version);
     let mut found = if known {
@@ -744,11 +763,11 @@ pub fn load_checked(path: &Path) -> Result<PcReplay, OpenError> {
     if known && found.frames == 0 {
         return Err(OpenError::NoFrames);
     }
-    Ok(PcReplay {
+    let replay = PcReplay {
         run: best_run(&found),
         path: path.to_path_buf(),
         mods: found.mods(),
-        meta: found.meta.unwrap_or_default(),
+        meta: found.meta.take().unwrap_or_default(),
         frames: found.frames,
         hashes: found.hashes,
         size: reader.len,
@@ -757,7 +776,8 @@ pub fn load_checked(path: &Path) -> Result<PcReplay, OpenError> {
         desynced: found.desynced,
         repairs: found.repairs,
         own: false,
-    })
+    };
+    Ok((replay, found))
 }
 
 pub fn load(path: &Path) -> Option<PcReplay> {
@@ -1130,257 +1150,56 @@ pub fn start_save_hashes(path: &Path) -> Result<BTreeMap<String, String>, OpenEr
     Ok(BTreeMap::new())
 }
 
-#[derive(Default)]
 pub(crate) struct PcChainDetails {
     pub rooms: Vec<replays::RoomSplit>,
     pub start_saves: BTreeMap<String, String>,
     pub end_saves: BTreeMap<String, String>,
+    /// When each frame was, from the recording's beginning. For a combined run's time across its files.
+    #[allow(dead_code)]
+    pub clock: Clock,
+    /// Milliseconds since 1970 when that was. Files from before 0.9.0 only have the second the launcher started
+    /// the game (`PcMeta::started`), some seconds before.
+    #[allow(dead_code)]
+    pub began: Option<u64>,
 }
 
-/// Reads rooms (with `TAG_SUMMARY` fallback), starting save hashes, and ending save hashes in one
-/// buffered pass, skipping frames and saved states.
-pub(crate) fn chain_details(path: &Path, fallback_frames: u32) -> Result<PcChainDetails, OpenError> {
+impl Contents {
+    /// Its rooms (from the levels in older files), clock and saves.
+    fn chain_details(&mut self) -> PcChainDetails {
+        let mut rooms = std::mem::take(&mut self.rooms);
+        if rooms.is_empty() {
+            self.levels.sort_by_key(|m| (m.frame, m.kind));
+            rooms = replays::derive_rooms_from_markers(&self.levels, self.frames);
+        }
+        PcChainDetails {
+            rooms,
+            start_saves: std::mem::take(&mut self.start_saves),
+            end_saves: std::mem::take(&mut self.end_saves),
+            clock: std::mem::take(&mut self.clock),
+            began: self.began,
+        }
+    }
+}
+
+/// What tells whether a recording carries on from another. Reads up to the first damage.
+pub(crate) fn chain_details(path: &Path) -> Result<PcChainDetails, OpenError> {
     let mut reader = Reader::open(path)?;
     if !readable(reader.version) {
         return Err(OpenError::UnsupportedFormat(reader.version));
     }
-    let mut details = PcChainDetails::default();
-    let mut got_start_saves = false;
-    let mut level_markers = Vec::new();
-    let mut last_level: Option<u32> = None;
-    let mut last_paused = false;
-    let mut footer_frames = 0u32;
-    let mut scratch = Vec::new();
-    while let Some((tag, len, sum_size)) = reader.next_header()? {
-        match tag {
-            TAG_SAVES if !got_start_saves => {
-                scratch.resize(len as usize, 0);
-                reader.file.read_exact(&mut scratch)?;
-                reader.skip(sum_size)?;
-                details.start_saves = hash_start_saves(&scratch);
-                got_start_saves = true;
-            }
-            TAG_ROOMS => {
-                scratch.resize(len as usize, 0);
-                reader.file.read_exact(&mut scratch)?;
-                reader.skip(sum_size)?;
-                details.rooms.extend(replays::decode_rooms(&scratch));
-            }
-            TAG_END_SAVES => {
-                scratch.resize(len as usize, 0);
-                reader.file.read_exact(&mut scratch)?;
-                reader.skip(sum_size)?;
-                if let Ok(parsed) = serde_json::from_slice::<EndSavesChunk>(&scratch) {
-                    details.end_saves = parsed.slots;
-                }
-            }
-            TAG_SUMMARY => {
-                scratch.resize(len as usize, 0);
-                reader.file.read_exact(&mut scratch)?;
-                reader.skip(sum_size)?;
-                parse_summary_markers(&scratch, &mut last_level, &mut last_paused, &mut level_markers, false);
-            }
-            TAG_FOOTER if len >= 12 => {
-                let mut body = [0u8; 12];
-                reader.file.read_exact(&mut body)?;
-                if &body[8..12] == FOOTER_MAGIC {
-                    footer_frames = word(&body, 0);
-                }
-                reader.skip(len - 12 + sum_size)?;
-            }
-            _ => reader.skip(len + sum_size)?,
-        }
-    }
-    if details.rooms.is_empty() {
-        level_markers.sort_by_key(|m| (m.frame, m.kind));
-        let total_frames = if footer_frames > 0 { footer_frames } else { fallback_frames };
-        details.rooms = replays::derive_rooms_from_markers(&level_markers, total_frames);
-    }
-    Ok(details)
+    Ok(reader.contents()?.chain_details())
 }
 
-/// Single-pass inspection for combined runs: loads metadata, mods, frame counts, rooms (with
-/// `TAG_SUMMARY` fallback), start/end save hashes, and full-file SHA-256 in one sequential pass.
-pub(crate) fn inspect_for_combine(
-    path: &Path,
-) -> Result<(PcReplay, PcChainDetails, String), OpenError> {
-    let file = File::open(path)?;
-    let file_len = file.metadata()?.len();
-    if file_len < HEADER_SIZE {
-        return Err(OpenError::InvalidFormat);
+/// For combined runs: what the list shows of a file, what tells whether it carries on from another, and the
+/// SHA-256 of all of it.
+pub(crate) fn inspect_for_combine(path: &Path) -> Result<(PcReplay, PcChainDetails, String), OpenError> {
+    let (replay, mut found) = load_whole(path)?;
+    if !readable(replay.format_version) {
+        return Err(OpenError::UnsupportedFormat(replay.format_version));
     }
-    let mut reader = BufReader::with_capacity(64 << 10, replays::HashingReader::new(file));
-    let mut header = [0u8; HEADER_SIZE as usize];
-    reader.read_exact(&mut header)?;
-    if &header[0..4] == GAMECUBE_MAGIC {
-        return Err(OpenError::GameCubeReplay);
-    }
-    if &header[0..4] != MAGIC {
-        return Err(OpenError::InvalidFormat);
-    }
-    let version = u16::from_le_bytes([header[4], header[5]]);
-    let known = readable(version);
-    let sum_size = if version >= FORMAT_CHECKSUMS { CHECKSUM_SIZE } else { 0 };
-    let mut left = file_len - HEADER_SIZE;
-
-    let mut found = Contents {
-        desynced: version == FORMAT_DESYNCED,
-        ..Default::default()
-    };
-    let mut details = PcChainDetails::default();
-
-    if !known {
-        if left >= CHUNK_HEADER_SIZE {
-            let mut ch = [0u8; CHUNK_HEADER_SIZE as usize];
-            reader.read_exact(&mut ch)?;
-            left -= CHUNK_HEADER_SIZE;
-            let tag = ch[0];
-            let len = u64::from(word(&ch, 1));
-            if tag == TAG_META && len + sum_size <= left {
-                let mut payload = vec![0u8; len as usize];
-                reader.read_exact(&mut payload)?;
-                found.meta = serde_json::from_slice(&payload).ok();
-            }
-        }
-    } else {
-        let mut got_start_saves = false;
-        let mut level_markers = Vec::new();
-        let mut last_level: Option<u32> = None;
-        let mut last_paused = false;
-        let mut footer_frames = 0u32;
-        let mut contents_active = true;
-        let mut scratch = Vec::new();
-
-        while left >= CHUNK_HEADER_SIZE {
-            let mut ch = [0u8; CHUNK_HEADER_SIZE as usize];
-            reader.read_exact(&mut ch)?;
-            left -= CHUNK_HEADER_SIZE;
-            let tag = ch[0];
-            let len = u64::from(word(&ch, 1));
-            if len + sum_size > left {
-                break;
-            }
-            left -= len + sum_size;
-
-            match tag {
-                TAG_META if contents_active => {
-                    scratch.resize(len as usize, 0);
-                    reader.read_exact(&mut scratch)?;
-                    replays::skip_buffered(&mut reader, sum_size)?;
-                    found.meta = serde_json::from_slice(&scratch).ok();
-                }
-                TAG_MODS if contents_active => {
-                    scratch.resize(len as usize, 0);
-                    reader.read_exact(&mut scratch)?;
-                    replays::skip_buffered(&mut reader, sum_size)?;
-                    found.mods = Some(serde_json::from_slice::<ModList>(&scratch).map_or_else(
-                        |_| vec![Used { name: "unknown".into(), changes_game: true, ..Used::default() }],
-                        |list| list.mods,
-                    ));
-                }
-                TAG_SAVES if !got_start_saves => {
-                    scratch.resize(len as usize, 0);
-                    reader.read_exact(&mut scratch)?;
-                    replays::skip_buffered(&mut reader, sum_size)?;
-                    details.start_saves = hash_start_saves(&scratch);
-                    got_start_saves = true;
-                }
-                TAG_FRAMES if contents_active => {
-                    if len < 8 {
-                        contents_active = false;
-                        replays::skip_buffered(&mut reader, len + sum_size)?;
-                    } else {
-                        let mut prefix = [0u8; 8];
-                        reader.read_exact(&mut prefix)?;
-                        let frames = usize::from(u16::from_le_bytes([prefix[4], prefix[5]]));
-                        let hashes = usize::from(u16::from_le_bytes([prefix[6], prefix[7]]));
-                        if len as usize != 8 + frames * 4 + hashes * 8
-                            || u64::from(word(&prefix, 0)) != u64::from(found.frames) + 1
-                        {
-                            contents_active = false;
-                        } else {
-                            found.frames = found.frames.saturating_add(frames as u32);
-                            found.hashes = found.hashes.saturating_add(hashes as u32);
-                        }
-                        replays::skip_buffered(&mut reader, len - 8 + sum_size)?;
-                    }
-                }
-                TAG_DESYNC if contents_active && len >= 4 => {
-                    let mut kind = [0u8; 4];
-                    reader.read_exact(&mut kind)?;
-                    found.desynced = true;
-                    found.repairs += u32::from(word(&kind, 0) == DESYNC_REPAIRED);
-                    replays::skip_buffered(&mut reader, len - 4 + sum_size)?;
-                }
-                TAG_SUMMARY => {
-                    scratch.resize(len as usize, 0);
-                    reader.read_exact(&mut scratch)?;
-                    replays::skip_buffered(&mut reader, sum_size)?;
-                    parse_summary_markers(&scratch, &mut last_level, &mut last_paused, &mut level_markers, false);
-                }
-                TAG_ROOMS => {
-                    scratch.resize(len as usize, 0);
-                    reader.read_exact(&mut scratch)?;
-                    replays::skip_buffered(&mut reader, sum_size)?;
-                    details.rooms.extend(replays::decode_rooms(&scratch));
-                }
-                TAG_END_SAVES => {
-                    scratch.resize(len as usize, 0);
-                    reader.read_exact(&mut scratch)?;
-                    replays::skip_buffered(&mut reader, sum_size)?;
-                    if let Ok(parsed) = serde_json::from_slice::<EndSavesChunk>(&scratch) {
-                        details.end_saves = parsed.slots;
-                    }
-                }
-                TAG_FOOTER => {
-                    if len >= 12 {
-                        let mut body = [0u8; 12];
-                        reader.read_exact(&mut body)?;
-                        if &body[8..12] == FOOTER_MAGIC {
-                            footer_frames = word(&body, 0);
-                            if contents_active && len == 12 && footer_frames == found.frames {
-                                found.complete = true;
-                            }
-                        }
-                        replays::skip_buffered(&mut reader, len - 12 + sum_size)?;
-                    } else {
-                        replays::skip_buffered(&mut reader, len + sum_size)?;
-                    }
-                    contents_active = false;
-                }
-                _ => {
-                    replays::skip_buffered(&mut reader, len + sum_size)?;
-                }
-            }
-        }
-
-        if found.frames == 0 {
-            return Err(OpenError::NoFrames);
-        }
-        if details.rooms.is_empty() {
-            level_markers.sort_by_key(|m| (m.frame, m.kind));
-            let total_frames = if footer_frames > 0 { footer_frames } else { found.frames };
-            details.rooms = replays::derive_rooms_from_markers(&level_markers, total_frames);
-        }
-    }
-
-    replays::drain_to_eof(&mut reader)?;
-    let sha256 = reader.into_inner().finalize_hex();
-    let replay = PcReplay {
-        run: None,
-        path: path.to_path_buf(),
-        mods: found.mods(),
-        meta: found.meta.unwrap_or_default(),
-        frames: found.frames,
-        hashes: found.hashes,
-        size: file_len,
-        format_version: version,
-        truncated: known && !found.complete,
-        desynced: found.desynced,
-        repairs: found.repairs,
-        own: false,
-    };
-    Ok((replay, details, sha256))
+    let mut file = BufReader::new(replays::HashingReader::new(File::open(path)?));
+    replays::drain_to_eof(&mut file)?;
+    Ok((replay, found.chain_details(), file.into_inner().finalize_hex()))
 }
 
 /// Opens a PC replay for playback, checking every byte. A damaged file opens up to the damage.
@@ -1677,6 +1496,7 @@ pub(crate) mod tests {
                     [&frame.to_le_bytes()[..], &[kind, place], &value.to_le_bytes()].concat()
                 };
                 append(path, TAG_PROGRESS, &[entry(1, 1, 0, 1), entry(1, 2, 0, 0), entry(520, 1, 0, 0x0a0f)].concat());
+                append(path, TAG_BEGAN, &1_796_481_848_250u64.to_le_bytes());
             }
             // Written as the run goes, so in more than one part.
             append(path, TAG_ROOMS, &room(50, 0, 124, 3));
@@ -1687,6 +1507,12 @@ pub(crate) mod tests {
             assert_eq!(run.ends[0].free_play, knows.then_some(false));
             assert_eq!(run.table.map(|t| t[0].bits), knows.then_some(0x0a0f));
             assert_eq!(run.evidence().iter().any(|l| l == runs::NOT_IN_IT), !knows);
+            // A combined run gets the real times and the moment they count from.
+            let (replay, details, _) = inspect_for_combine(path).unwrap();
+            assert_eq!((replay.frames, details.rooms.len()), (600, 2));
+            assert_eq!(details.began, knows.then_some(1_796_481_848_250));
+            assert_eq!(details.clock.ms(120), 2000);
+            assert!(!details.start_saves.is_empty());
         }
     }
 
@@ -2157,7 +1983,7 @@ pub(crate) mod tests {
         assert_eq!((r1[0].start_frame, r1[0].end_frame), (1, 60));
         assert_eq!((r1[1].start_frame, r1[1].end_frame), (60, 120));
 
-        let details = chain_details(&fallback_path, loaded.frames).unwrap();
+        let details = chain_details(&fallback_path).unwrap();
         assert_eq!(details.rooms, r1);
         assert_eq!(details.start_saves, start_save_hashes(&fallback_path).unwrap());
         assert_eq!(details.end_saves, end_saves(&fallback_path).unwrap());
