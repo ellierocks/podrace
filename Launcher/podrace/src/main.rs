@@ -72,6 +72,7 @@ pub enum Event {
     ),
     /// The SD cards' signature now, tagged with the replay list's generation when it was asked for.
     SdSignature(u64, u64),
+    ConsoleCopied(Result<(std::path::PathBuf, String), String>),
     PcReplaysListed(
         u64,
         Vec<pc_replays::PcReplay>,
@@ -670,6 +671,7 @@ struct App {
     last_sd_signature: Option<u64>,
     sd_checked_at: Option<std::time::Instant>,
     sd_checking: bool,
+    console_copy: Option<std::thread::JoinHandle<()>>,
     playback: Option<Playback>,
     /// Saved PC replays, newest first, once the PC Replays tab has read them.
     pc_replays: Option<Vec<pc_replays::PcReplay>>,
@@ -822,6 +824,7 @@ impl App {
             last_sd_signature: None,
             sd_checked_at: None,
             sd_checking: false,
+            console_copy: None,
             playback: None,
             pc_replays: None,
             pc_combined: Vec::new(),
@@ -909,6 +912,9 @@ impl App {
         self.pc_pads = None;
         self.finish_pc_games();
         self.leave_on_exit();
+        if let Some(copy) = self.console_copy.take() {
+            let _ = copy.join();
+        }
         let (Some(update::Status::Ready(ready)), Some(exe)) = (self.update.take(), &self.exe)
         else {
             return;
@@ -2112,6 +2118,21 @@ impl App {
                     }
                     Err(why) if ours && asked => self.error = Some(format!("Couldn't check that replay: {why}")),
                     Err(_) => {}
+                }
+            }
+            Event::ConsoleCopied(result) => {
+                self.console_copy = None;
+                if self.notice.as_deref() == Some("Copying console replay…") {
+                    self.notice = None;
+                }
+                match result {
+                    Ok((path, notice)) => {
+                        self.notice = Some(notice);
+                        self.check_replay(path);
+                        self.invalidate_replays();
+                        self.load_replays();
+                    }
+                    Err(why) => self.error = Some(why),
                 }
             }
             Event::SdSignature(generation, signature) => {
@@ -3508,16 +3529,13 @@ impl App {
             return;
         }
         if console_replays::journal(src) {
-            let root = replays::root(&self.dirs.data);
-            match console_replays::read(src).and_then(|run| console_replays::import(&run, &root)) {
-                Ok(path) => {
-                    self.notice = Some("Copied console run to GameCube Replays.".into());
-                    self.check_replay(path);
-                    self.invalidate_replays();
-                    self.load_replays();
-                }
-                Err(e) => self.error = Some(format!("Could not copy console run: {e}")),
-            }
+            let src = src.to_owned();
+            self.copy_console(move |root| {
+                console_replays::read(&src)
+                    .and_then(|run| console_replays::import(&run, root))
+                    .map(|path| (path, "Copied console run to GameCube Replays.".into()))
+                    .map_err(|e| format!("Could not copy console run: {e}"))
+            });
             return;
         }
         if replays::is_replay(src) {
@@ -3538,21 +3556,38 @@ impl App {
         self.import_pc_replay(src);
     }
 
+    fn copy_console(
+        &mut self,
+        copy: impl FnOnce(&std::path::Path) -> Result<(std::path::PathBuf, String), String> + Send + 'static,
+    ) {
+        if self.console_copy.is_some() {
+            return;
+        }
+        self.error = None;
+        self.notice = Some("Copying console replay…".into());
+        let root = replays::root(&self.dirs.data);
+        let events = self.events_tx.clone();
+        let wake = self.wake.clone();
+        self.console_copy = Some(std::thread::spawn(move || {
+            if events.send(Event::ConsoleCopied(copy(&root))).is_ok() {
+                wake();
+            }
+        }));
+    }
+
     /// Adds one attempt of a recording on an SD card to the GameCube replays.
     fn copy_attempt(&mut self, replay: &replays::Replay, attempt: &console_replays::Attempt) {
-        self.error = None;
-        match console_replays::import_attempt(replay, attempt, &replays::root(&self.dirs.data)) {
-            Ok(path) => {
-                self.check_replay(path);
-                self.notice = Some(format!("Copied attempt {} to GameCube Replays.", attempt.number));
-                self.invalidate_replays();
-                self.load_replays();
+        let (replay, attempt) = (replay.clone(), attempt.clone());
+        self.copy_console(move |root| {
+            let number = attempt.number;
+            match console_replays::import_attempt(&replay, &attempt, root) {
+                Ok(path) => Ok((path, format!("Copied attempt {number} to GameCube Replays."))),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                    Err(format!("Attempt {number} is already in GameCube Replays."))
+                }
+                Err(e) => Err(format!("Couldn't copy attempt {number}: {e}")),
             }
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                self.error = Some(format!("Attempt {} is already in GameCube Replays.", attempt.number))
-            }
-            Err(e) => self.error = Some(format!("Couldn't copy attempt {}: {e}", attempt.number)),
-        }
+        });
     }
 
     /// Saves one attempt of a console recording as a file to share.
@@ -4469,6 +4504,25 @@ mod tests {
         assert!(!why.contains("Café mod"), "{why}");
         let list = super::mod_files::root(super::RoomMode::GameCube, &app.dirs.data).join("run-mods.txt");
         assert!(std::fs::read_to_string(list).unwrap().starts_with("moon "));
+    }
+
+    #[test]
+    fn a_console_copy_reports_back_after_the_launcher_can_continue() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = super::ui::previews::app(dir.path(), false);
+        let (release, worker) = std::sync::mpsc::channel();
+        app.copy_console(move |_| {
+            worker.recv().unwrap();
+            Err("SD card removed".into())
+        });
+        assert!(app.console_copy.is_some());
+        assert_eq!(app.notice.as_deref(), Some("Copying console replay…"));
+        app.copy_console(|_| panic!("started a second copy"));
+        release.send(()).unwrap();
+        let event = app.events_rx.recv_timeout(std::time::Duration::from_secs(2)).unwrap();
+        app.handle(event);
+        assert!(app.console_copy.is_none());
+        assert_eq!(app.error.as_deref(), Some("SD card removed"));
     }
 
     #[test]

@@ -506,7 +506,7 @@ fn is_v2(path: &Path) -> io::Result<bool> {
     }
 }
 
-pub(crate) fn write_chunk(file: &mut File, tag: u8, payload: &[u8]) -> io::Result<()> {
+pub(crate) fn write_chunk(file: &mut impl Write, tag: u8, payload: &[u8]) -> io::Result<()> {
     let len = u32::try_from(payload.len())
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "replay chunk too large"))?;
     let mut header = [0u8; 5];

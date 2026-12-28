@@ -494,7 +494,7 @@ impl Reader {
     }
 
     /// Reads the next chunk in full while verifying its running CRC-32 checksum.
-    fn next_checked(&mut self) -> io::Result<Option<(u8, usize, Vec<u8>)>> {
+    fn next_checked(&mut self, payload: &mut Vec<u8>) -> io::Result<Option<u8>> {
         if self.left < CHUNK_HEADER_SIZE {
             return Ok(None);
         }
@@ -508,27 +508,29 @@ impl Reader {
             return Ok(None);
         }
         self.left -= len + sum_size;
-        let mut payload = vec![0u8; len as usize];
-        self.file.read_exact(&mut payload)?;
+        payload.resize(len as usize, 0);
+        self.file.read_exact(payload)?;
         if sum_size != 0 {
             let mut stored = [0u8; CHECKSUM_SIZE as usize];
             self.file.read_exact(&mut stored)?;
             let mut sum = crc32fast::Hasher::new_with_initial(self.sum);
             sum.update(&header);
-            sum.update(&payload);
+            sum.update(payload);
             self.sum = sum.finalize();
             if self.sum != u32::from_le_bytes(stored) {
                 return Ok(None);
             }
         }
-        Ok(Some((tag, len as usize, payload)))
+        Ok(Some(tag))
     }
 
     /// Reads the file through, up to its end or the first damage.
     fn contents(&mut self) -> io::Result<Contents> {
         let mut found = Contents { desynced: self.version == FORMAT_DESYNCED, ..Default::default() };
         let (mut last_level, mut last_paused) = (None, false);
-        while let Some((tag, len, payload)) = self.next_checked()? {
+        let mut payload = Vec::new();
+        while let Some(tag) = self.next_checked(&mut payload)? {
+            let len = payload.len();
             match tag {
                 TAG_META => found.meta = serde_json::from_slice(&payload).ok(),
                 TAG_MODS => {
@@ -680,12 +682,17 @@ impl Clock {
             return replays::frames_ms(frame, false);
         }
         let next = self.frames.partition_point(|&(f, _)| f < frame);
+        let after = self.after.partition_point(|&(f, _)| f < frame);
+        self.ms_at(frame, next, after)
+    }
+
+    fn ms_at(&self, frame: u32, next: usize, after: usize) -> u32 {
         let known = self.frames.get(next);
         if let Some(&(f, ms)) = known.filter(|(f, _)| *f == frame) {
             debug_assert_eq!(f, frame);
             return ms;
         }
-        let after = self.after[..self.after.partition_point(|&(f, _)| f < frame)].last();
+        let after = self.after[..after].last();
         let before = next.checked_sub(1).map(|i| self.frames[i]);
         let guess = [before, after.copied()]
             .into_iter()
@@ -694,6 +701,36 @@ impl Clock {
             .max()
             .unwrap_or_else(|| replays::frames_ms(frame, false));
         known.map_or(guess, |&(_, ms)| guess.min(ms))
+    }
+
+    /// Walk the clock once when building the playback timeline.
+    fn times(&self, frames: u32) -> impl Iterator<Item = u32> + '_ {
+        let ordered = self.frames.is_sorted_by_key(|&(f, _)| f) && self.after.is_sorted_by_key(|&(f, _)| f);
+        let (mut next, mut after) = (0, 0);
+        (1..=frames).map(move |frame| {
+            if !ordered || self.frames.is_empty() {
+                return self.ms(frame);
+            }
+            while self.frames.get(next).is_some_and(|&(f, _)| f < frame) {
+                next += 1;
+            }
+            while self.after.get(after).is_some_and(|&(f, _)| f < frame) {
+                after += 1;
+            }
+            self.ms_at(frame, next, after)
+        })
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn playback_clock_matches_random_access_at_every_frame() {
+    let clock = Clock {
+        frames: vec![(0, 20), (20, 400), (21, 405), (21, 410), (50, 1200)],
+        after: vec![(0, 50), (15, 350), (15, 360), (21, 490), (55, u32::MAX)],
+    };
+    for clock in [Clock { frames: vec![], after: clock.after.clone() }, clock] {
+        assert!(clock.times(60).eq((1..=60).map(|frame| clock.ms(frame))));
     }
 }
 
@@ -1261,18 +1298,17 @@ pub(crate) fn inspect_for_combine(path: &Path) -> Result<(PcReplay, PcChainDetai
 /// Opens a PC replay for playback, checking every byte. A damaged file opens up to the damage.
 /// Refuses GameCube (`PODR`) files and unsupported format versions.
 pub fn open_for_playback(path: &Path) -> Result<PcPlaybackData, OpenError> {
-    let mut reader = Reader::open(path)?;
-    if !readable(reader.version) {
-        return Err(OpenError::UnsupportedFormat(reader.version));
-    }
-    let mut found = reader.contents()?;
+    playback_data(&mut open_contents(path)?)
+}
+
+fn playback_data(found: &mut Contents) -> Result<PcPlaybackData, OpenError> {
     let saves = found.saves.take().transpose()?;
     if found.frames == 0 {
         return Err(OpenError::NoFrames);
     }
     Ok(PcPlaybackData {
         mods: found.mods(),
-        meta: found.meta.unwrap_or_default(),
+        meta: found.meta.take().unwrap_or_default(),
         saves: saves.unwrap_or_default(),
     })
 }
@@ -1289,11 +1325,14 @@ pub struct RunTimeline {
 }
 
 impl RunTimeline {
-    pub fn read(paths: &[PathBuf]) -> Result<Self, String> {
+    /// Reads each part once for both the shared timeline and the data needed to launch it.
+    pub fn open(paths: &[PathBuf]) -> Result<(Self, Vec<PcPlaybackData>), String> {
         let mut run = Self::default();
+        let mut recordings = Vec::with_capacity(paths.len());
         let (mut began, mut length) = (None, 0);
         for (part, path) in paths.iter().enumerate() {
-            let found = open_contents(path).map_err(|e| e.to_string())?;
+            let mut found = open_contents(path).map_err(|e| e.to_string())?;
+            recordings.push(playback_data(&mut found).map_err(|e| e.to_string())?);
             let base = run.total;
             if part == 0 {
                 began = found.began;
@@ -1307,8 +1346,13 @@ impl RunTimeline {
             let mut add = |line: String| run.marks.extend(line.bytes().chain([b'\n']));
             // Where its frames stop following each other at 60 a second, such as over a load.
             let mut told = None;
-            for frame in 1..=found.frames {
-                let ms = at.saturating_add(found.clock.ms(frame));
+            let clock_frames = if found.clock.frames.is_empty() && u64::from(found.frames) * 1000 / 60 <= u64::from(u32::MAX) {
+                1
+            } else {
+                found.frames
+            };
+            for (frame, ms) in (1..).zip(found.clock.times(clock_frames)) {
+                let ms = at.saturating_add(ms);
                 let next = told.map(|(from, start)| replays::frames_ms(frame - from, false).saturating_add(start));
                 if next.is_none_or(|next| next.abs_diff(ms) > 8) {
                     add(format!("clock {} {ms}", base + frame));
@@ -1339,7 +1383,7 @@ impl RunTimeline {
                 add(format!("room {start} {end} {level} {} {flags} {name}", kind as u8));
             }
         }
-        Ok(run)
+        Ok((run, recordings))
     }
 
     /// Writes what the game reads (Launcher/pc/replay.c). `parts`: each recording, and the file its moments are
@@ -1712,7 +1756,7 @@ pub(crate) mod tests {
         append_frames_chunk(&path, 1, &[(0, 0); 30], &[(1, 1)]);
         assert!(finish(&path).unwrap().unwrap().truncated);
         append_footer(&path, 30, 1);
-        let run = RunTimeline::read(&[path.clone(), path]).unwrap();
+        let (run, _) = RunTimeline::open(&[path.clone(), path]).unwrap();
         assert_eq!(run.locate(0), None);
         assert_eq!(run.locate(30), Some((0, 30)));
         assert_eq!(run.locate(31), Some((1, 1)));
@@ -1744,7 +1788,7 @@ pub(crate) mod tests {
         let skipped = [event(EVENT_MOVIE, 60, 5000), event(EVENT_MOVIE_ENDED, 90, 5500)];
         // The second game was closed during its movie, and the third is from before replays had it.
         let paths = [made("a", 1_000_000, &skipped), made("b", 1_010_000, &skipped[..1]), made("c", 1_020_000, &[])];
-        let run = RunTimeline::read(&paths).unwrap();
+        let (run, _) = RunTimeline::open(&paths).unwrap();
         let file = dir.path().join("timeline.txt");
         run.write(&file, &[("a".into(), String::new()), ("b".into(), String::new()), ("c".into(), String::new())]).unwrap();
         let text = fs::read_to_string(&file).unwrap();
