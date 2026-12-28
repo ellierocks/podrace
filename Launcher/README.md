@@ -204,7 +204,7 @@ For missing Wine, DXVK fallback, prefix resets or controller issues, see
 Podrace records every co-op run, and solo runs when **Save solo runs** is on under **Replays**, as `.podrace-pc` files
 in the `Replays/PC` folder. Each holds the run's inputs, starting saves and settings, mods, room splits,
 and the game's state in every room and every 30 seconds. See [Replays](#replays) for the playback
-controls, **Start from…**, joining save-and-reset runs, and what each result means.
+controls, splits, complete runs, joining save-and-reset runs, and what each result means.
 
 **Watch** never loads the game states in a file that isn't yours, so one of those that differs ends as
 **Failed**. **Watch with corrections…** loads them. A file made to do harm could take over your PC that
@@ -602,15 +602,38 @@ LSW1 autosplitter's start/NG+ reset trigger), so mid-run resets and save loads f
 All Episodes or 100% stay together in one file.
 
 A Wii recording (`podrace.dol`) can't start a new file, so it has every attempt since the Wii was turned
-on. The Replays page shows the one that got furthest, or the fastest finished Any%, with a button for the latest. **All attempts** lists
-the rest. An attempt starts at the reset before a **New Game**. A save, a reset and **Load Game** stay in
-it. **Watch** plays only that attempt, and **Export…** (**Copy** for one on an SD card) saves it as its own
-replay. The recording itself is kept whole, and **Watch it all** plays it.
+on. The Replays page shows the best one: a complete run before any other, then the one with the most
+chapters. **Other attempts** has the rest. An attempt starts at the reset before a **New Game**. A save, a
+reset and **Load Game** stay in it. **Watch** plays only that attempt, and **Export…** (**Copy** for one on an SD card) saves it as its own
+replay. The recording itself is kept whole. Recordings on an SD card that are copied already, or that were
+given up in the first chapter, are behind **Show more**.
 
-A replay of a finished Any% shows its run time in green, from **New Game** to the start of Darth Maul's
-outro, and the recording's length below it. The recording goes on after that until you close the game or
-stop it. Every other replay shows its length. An emulator or PC run is timed by the game's frames and a Wii
-run by the Wii's own clock, through resets and loads.
+### Whether a run is complete
+
+Each replay says **Complete**, **Not complete** with what's missing, or **Can't tell** with the reason. It
+follows the categories on [speedrun.com](https://www.speedrun.com/lsw):
+
+| Category | Complete when |
+|---|---|
+| Any% | All 17 chapters of Episodes I, II and III ended after its New Game, in any order |
+| All Levels | A New Hope ended too |
+| All Minikits | The game's save table has all 17 minikits |
+| 100% | Every level, minikit and True Jedi. What was bought isn't recorded, so it can't tell 100% Normal from NSR |
+| Free Play | The 14 levels of that category ended in Free Play, timed from entering the first |
+
+A complete run shows its time in green, from **New Game** to losing control in the last chapter. An emulator
+or PC run is timed by the game's frames and a Wii run by the Wii's own clock, through resets and loads.
+Every other replay shows its length.
+
+It says **Can't tell** when a recording doesn't begin with its New Game, or when it loads a save that it
+didn't make. Minikits, True Jedi and Free Play come from the game's own save table. Emulator recordings have
+that from this version on. For Wii recordings and older ones, **Check** plays the replay unseen and finds out.
+It also shows whether the replay still matches the recording. Podrace does this by itself for Wii recordings
+you copy, and pauses it while you play. The PC game's recordings don't have the save table.
+
+Podrace shows what a recording has in it, and moderators still verify runs. It can't see glitches or
+the diner's codes, so it never says whether a run fits No OoB or Glitchless. If fast loads, Gecko codes or a mod that changes the game were on, the
+replay says so.
 
 The Replays page has separate **Save co-op runs** and **Save solo runs** switches for both games. Turn off
 the one you don't want before a practice run. On PC, recording a solo run skips the opening movies and
@@ -630,8 +653,9 @@ time, room name and split time (or level), and markers along the bar for levels,
 pauses, desyncs and (in combined PC runs) restarts.
 
 - **Seeking on GameCube:** a background helper plays ahead and caches states on disk (up to 2 GB), so
-  jumps to any part it has reached are quick. On a first viewing, a jump past that point has to play the
-  rest unseen, which can take several seconds, or longer in a long run. When a single replay reaches the end, the window stays open on the last frame
+  jumps to any part it has reached are quick. Solo runs store a state at every level while you play, and a
+  checked replay has them all, so those are quick from the start. On another replay's first viewing, a jump
+  past what's ready has to play the rest unseen, which can take a minute or more in a long run. When a single replay reaches the end, the window stays open on the last frame
   so you can read the result or jump back.
 - **Seeking on PC** works in both directions across rooms you've watched or passed through in this
   viewing. Drag the bar to preview nearby frames and release to land on the exact frame. Going farther
@@ -655,11 +679,12 @@ pauses, desyncs and (in combined PC runs) restarts.
 On GameCube, controller shortcuts are ignored when Port 1 is mapped to the keyboard so your keys don't
 trigger twice. Pressing previous level within 1.5 seconds of a level's start jumps to the level before it.
 
-### Start from…
+### Splits
 
-Click **Start from…** on any replay card to inspect its room splits (and Any% run time from New Game to
-Darth Maul, when present). Click any room—or any level on older recordings—to start playback from there,
-or type a time (`m:ss` or `h:mm:ss`) and click **Watch from time**.
+Every replay has its **Splits**: each chapter with its time, the difference to your best, and the time in the
+run. The newest run's are open already. **Watch** beside a chapter plays from there. Click a chapter to see
+its rooms, or type a time (`m:ss` or `h:mm:ss`) and click **Watch from time**. Your best chapters come from the replays you
+have, compared only with runs of the same kind: GameCube, Wii or PC, solo or co-op, and with or without fast loads.
 
 ### Joining save-and-reset runs
 
@@ -687,13 +712,13 @@ Podrace checks each transition between segments:
 ### What each result means
 
 In both games, **Verified** strictly means unseeked playback from start to end: jumping, dragging the
-timeline or using **Start from…** never counts as verified.
+timeline or watching from a chapter never counts as verified.
 
 **GameCube**
 
 - **Verified:** played from start to end without jumping, matching every recorded checksum.
 - **Not verified:** reached the end, but couldn't verify the whole run—because you jumped or used
-  **Start from…**, the recording started from a saved state (a mid-session split), the file has no
+  a start from a chapter, the recording started from a saved state (a mid-session split), the file has no
   checksums to check against, or it's a Wii attempt that needed what came before it played unseen.
 - **Stopped / Desync:** from that frame on, the replay no longer matched the recording. The window stays
   open so you can still jump back and watch everything before that frame.
@@ -702,7 +727,7 @@ timeline or using **Start from…** never counts as verified.
 
 - **Verified:** the inputs alone reproduced the whole run from start to end, with no corrections, desyncs
   or file damage.
-- **Played (seeked, not verified):** reached the end after a jump or **Start from…**. Watch from the start
+- **Played (seeked, not verified):** reached the end after a jump or a start from a chapter. Watch from the start
   without jumping to verify.
 - **Played with corrections:** it differed somewhere, and a saved state from the file put it right (each
   place is listed). Good for watching, not for verifying.

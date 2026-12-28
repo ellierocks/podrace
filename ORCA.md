@@ -619,6 +619,14 @@ no sound, low priority) that plays the replay ahead and stores them, and the wat
 (`ORCA_LINK_REPLAY_VIEW=hold`, `ORCA_LINK_REPLAY_FOLLOW=1`) uses them as they appear. The file is made
 for one build, one replay and one set of mods, and is never part of a replay.
 
+A solo run stores a state at every level change while it records, in `recorded-<replay>.seekcache`. A replay's
+hash is only known at its end, so the first viewing takes that file over. The copy takes about 9 ms.
+
+Preparing also finds what the launcher checks a run with: `seen` lines with markers (`frame`, `kind`, `flags`,
+`value` as in `PodraceReplay.h`) and, for a replay without them, `room` lines. It plays every part that no
+earlier one has searched (`ReplayCache::Unseen`), as a state only shows that someone was there. The save table and Free Play are markers 5
+and 6, which new recordings have themselves.
+
 ```bash
 ORCA_SESSION=1 ORCA_LINK_REPLAY=2026-12-07_012000.podrace \
   ORCA_LINK_GECKO=codes.ini dolphin-emu-nogui -e <your LSW1 disc>

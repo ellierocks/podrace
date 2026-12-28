@@ -687,9 +687,11 @@ bool SnapshotRing::LoadSlot(Core::System& system, s64 frame, bool redisplay)
   return true;
 }
 
-bool SnapshotRing::Capture(Core::System& system, MachineImage* image, bool stop_journal)
+bool SnapshotRing::Capture(Core::System& system, MachineImage* image, bool stop_journal,
+                           Common::UniqueBuffer<u8>* scratch)
 {
-  Common::UniqueBuffer<u8> state;
+  Common::UniqueBuffer<u8> own;
+  Common::UniqueBuffer<u8>& state = scratch ? *scratch : own;
   std::size_t state_size;
   {
     SnapshotScope scope;

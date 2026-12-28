@@ -2,10 +2,13 @@
 
 #include "Core/Rollback/PodraceReplay.h"
 
+#include <algorithm>
 #include <chrono>
 #include <cstring>
 #include <filesystem>
+#include <iterator>
 #include <limits>
+#include <utility>
 #include <vector>
 
 #include <fmt/format.h>
@@ -46,12 +49,16 @@ constexpr u32 kLsw1NewGameAddress = 0x80409118;
 constexpr u32 kLsw1LevelAddress = 0x804093AC;
 constexpr u32 kLsw1PendingLevelAddress = 0x804093B0;
 constexpr u32 kLsw1PausedAddress = 0x8040912C;
-constexpr u32 kLsw1SaveSlotAddress = 0x80408234;
+constexpr u32 kLsw1CardAddress = 0x8040a434;
+constexpr u32 kLsw1CardLoad = 12;
 constexpr u32 kLsw1FreePlayAddress = 0x804091F8;
 constexpr u32 kLsw1StatusSkipHookAddress = 0x800A170C;
 constexpr u32 kLsw1ScenePlayingAddress = 0x8040AFAC;
 constexpr u32 kLsw1SceneAddress = 0x8040AFB0;
 constexpr u32 kLsw1DoorAddress = 0x801DC964;
+// The save table's chapters, 8 bytes each: unlocked, complete, True Jedi, minikit built, canisters.
+constexpr u32 kLsw1ChaptersAddress = 0x803E03A8;
+constexpr size_t kLsw1ChapterStride = 8;
 // Level indices from here up are the Diner and the title screen, not story progress.
 constexpr s32 kLsw1FirstHubLevel = 123;
 constexpr s32 kLsw1Diner = 123;
@@ -387,6 +394,7 @@ std::optional<u32> ReadLsw1NewGameFlag(Core::System& system)
     return std::nullopt;
   u32 be = 0;
   std::memcpy(&be, span.data(), sizeof(be));
+  if (getenv("DBGNG")) { static u32 last; if (last != be) fmt::print(stderr, "DBG flag {}\n", Common::swap32(be)); last = be; }
   return Common::swap32(be);
 }
 
@@ -419,7 +427,7 @@ std::optional<Lsw1Progress> ReadLsw1Progress(Core::System& system)
   out.level = static_cast<s32>(*level);
   out.pending = static_cast<s32>(*pending);
   out.paused = read_u32(kLsw1PausedAddress).value_or(0) != 0;
-  out.save_slot = static_cast<s32>(read_u32(kLsw1SaveSlotAddress).value_or(0xffffffffu));
+  out.card = read_u32(kLsw1CardAddress).value_or(0);
   out.free_play = read_u32(kLsw1FreePlayAddress).value_or(0);
   out.status_skip = (read_u32(kLsw1StatusSkipHookAddress).value_or(0) >> 26) == 18;
   out.scene_playing = read_u32(kLsw1ScenePlayingAddress).value_or(0);
@@ -440,7 +448,33 @@ std::optional<Lsw1Progress> ReadLsw1Progress(Core::System& system)
       ++len;
     out.door.assign(reinterpret_cast<const char*>(door_span.data()), len);
   }
+  const std::span<u8> table = system.GetMemory().GetSpanForAddress(kLsw1ChaptersAddress);
+  if (table.size() >= kLsw1SaveChapters * kLsw1ChapterStride)
+  {
+    for (size_t i = 0; i < kLsw1SaveChapters; ++i)
+    {
+      const u8* const chapter = table.data() + i * kLsw1ChapterStride;
+      u16 value = static_cast<u16>(chapter[4] << 8);
+      for (int bit = 0; bit < 4; ++bit)
+        value |= chapter[bit] != 0 ? 1 << bit : 0;
+      out.chapters[i] = value;
+    }
+  }
   return out;
+}
+
+void Lsw1ProgressMarkers::Update(u32 frame, const Lsw1Progress& cur, std::vector<Marker>* out)
+{
+  for (size_t i = 0; i < cur.chapters.size(); ++i)
+  {
+    if (std::exchange(m_chapters[i], cur.chapters[i]) != cur.chapters[i])
+      out->push_back(Marker{frame, kMarkerChapter, static_cast<u8>(i), cur.chapters[i]});
+  }
+  // The flag may change anywhere, but only counts in a level.
+  const bool in_level = cur.level >= 0 && cur.level < kLsw1FirstHubLevel;
+  const bool free_play = in_level && cur.free_play != 0;
+  if (std::exchange(m_free_play, free_play) != free_play)
+    out->push_back(Marker{frame, kMarkerFreePlay, 0, free_play ? 1 : 0});
 }
 
 void Lsw1RoomTracker::Reset()
@@ -501,18 +535,20 @@ void Lsw1RoomTracker::Update(u32 frame, const Lsw1Progress& cur, std::vector<Roo
       m_chapter_ended.reset();
   }
 
-  // Exact New Game & Continue detection on Title -> Diner request.
+  // New Game asks for the Diner at once. Load Game does once the card has been read.
+  if (cur.level != kLsw1Title || old.level != kLsw1Title)
+    m_loaded = false;
+  m_loaded |= cur.card == kLsw1CardLoad;
   if (cur.level == kLsw1Title && old.pending != kLsw1Diner && cur.pending == kLsw1Diner)
   {
-    if (cur.save_slot == -1)
+    if (!m_loaded)
     {
       m_run_ended = false;
       out->push_back(RoomSplit{frame, 0, kLsw1Title, kRoomNewGame, kRoomFlagAnyPercent, "New Game"});
     }
     else
     {
-      out->push_back(RoomSplit{frame, 0, cur.save_slot, kRoomContinue, 0,
-                               fmt::format("Continue (Slot {})", cur.save_slot + 1)});
+      out->push_back(RoomSplit{frame, 0, kLsw1Title, kRoomContinue, 0, "Continue"});
     }
   }
 
@@ -530,13 +566,14 @@ void Lsw1RoomTracker::Update(u32 frame, const Lsw1Progress& cur, std::vector<Roo
                              kRoomFlagAnyPercent | kRoomFlagMaulEnd, "Darth Maul (Any% End)"});
     return;
   }
-  if (!m_run_ended && is_end_scene(111, "door_fight"))
+  // Runs don't take the episodes in order, so these can come after Darth Maul.
+  if (is_end_scene(111, "door_fight"))
   {
     close_active(kRoomChapterEnd);
     out->push_back(RoomSplit{frame, 0, cur.level, kRoomRunEnd, 0, "Darth Vader (Outro)"});
     return;
   }
-  if (!m_run_ended && is_end_scene(119, "door_from_room2"))
+  if (is_end_scene(119, "door_from_room2"))
   {
     close_active(kRoomChapterEnd);
     out->push_back(RoomSplit{frame, 0, cur.level, kRoomRunEnd, 0, "A New Hope (Outro)"});
@@ -690,11 +727,12 @@ const char* Lsw1LevelName(s32 level)
   return nullptr;
 }
 
-bool CaptureState(Core::System& system, Rollback::MachineImage* image)
+bool CaptureState(Core::System& system, Rollback::MachineImage* image,
+                  Common::UniqueBuffer<u8>* scratch)
 {
   if (system.IsDualCoreMode())
     system.GetFifo().SyncGPU(Fifo::SyncGPUReason::Other, true);
-  return Rollback::SnapshotRing::Capture(system, image, false);
+  return Rollback::SnapshotRing::Capture(system, image, false, scratch);
 }
 
 u64 NowUnix()
@@ -735,6 +773,8 @@ bool Writer::Open(const std::string& path)
       return false;
   }
 
+  m_current_meta = m_meta_json;
+
   // Verify the file can be opened for append before starting the worker.
   {
     File::IOFile check(path, "ab");
@@ -760,6 +800,7 @@ bool Writer::Open(const std::string& path)
   m_marker_loading = false;
   m_marker_paused = false;
   m_pending_markers.clear();
+  m_progress_markers.Reset();
   m_room_tracker.Reset();
   m_pending_rooms.clear();
   m_worker_ok = true;
@@ -821,6 +862,7 @@ void Writer::NoteProgress(const Lsw1Progress& progress)
     if (progress.paused)
       m_pending_markers.push_back(Marker{frame, kMarkerPause, 1, 0});
   }
+  m_progress_markers.Update(frame, progress, &m_pending_markers);
   m_room_tracker.Update(frame, progress, &m_pending_rooms);
 }
 
@@ -964,6 +1006,7 @@ std::string Writer::Split(u64 started_unix, Rollback::MachineImage state)
   op.kind = Op::Kind::Split;
   op.split.next_path = next_path;
   op.split.meta_json = WithStartedTimestamp(m_meta_json, started_unix);
+  m_current_meta = op.split.meta_json;
   op.split.codes = m_codes;
   op.split.state = std::move(state);
   StartDiscIndex();
@@ -991,6 +1034,7 @@ std::string Writer::Split(u64 started_unix, Rollback::MachineImage state)
   m_marker_loading = false;
   m_marker_paused = false;
   m_pending_markers.clear();
+  m_progress_markers.Reset();
   m_room_tracker.Reset();
   m_pending_rooms.clear();
   EnqueueProgress();
@@ -1326,15 +1370,7 @@ void Writer::WorkerLoop(std::string path)
         std::vector<u8> payload;
         for (const RoomSplit& r : op.rooms)
         {
-          const size_t nlen = std::min<size_t>(r.name.size(), 63);
-          AppendU32(payload, r.start_frame);
-          AppendU32(payload, r.end_frame);
-          AppendU32(payload, static_cast<u32>(r.level));
-          payload.push_back(r.kind);
-          payload.push_back(r.flags);
-          payload.push_back(static_cast<u8>(nlen));
-          payload.push_back(0);
-          payload.insert(payload.end(), r.name.data(), r.name.data() + nlen);
+          EncodeRoom(r, &payload);
         }
         if (!(WriteRawChunk(file, kTagRooms, payload.data(), payload.size()) && file.Flush()))
         {
@@ -1393,6 +1429,40 @@ void Writer::WorkerLoop(std::string path)
   std::lock_guard lock(m_mutex);
   if (!ok)
     m_worker_ok = false;
+}
+
+std::string ReadMeta(const std::string& path)
+{
+  std::string meta;
+  std::vector<u8> codes;
+  ReadHeaderMetadata(path, &meta, &codes);
+  return meta;
+}
+
+void EncodeRoom(const RoomSplit& room, std::vector<u8>* out)
+{
+  const size_t length = std::min<size_t>(room.name.size(), 63);
+  AppendU32(*out, room.start_frame);
+  AppendU32(*out, room.end_frame);
+  AppendU32(*out, static_cast<u32>(room.level));
+  out->insert(out->end(), {room.kind, room.flags, static_cast<u8>(length), 0});
+  out->insert(out->end(), room.name.data(), room.name.data() + length);
+}
+
+std::vector<RoomSplit> DecodeRooms(std::span<const u8> payload)
+{
+  std::vector<RoomSplit> rooms;
+  while (payload.size() >= 16)
+  {
+    const size_t length = payload[14];
+    if (payload.size() - 16 < length)
+      break;
+    rooms.push_back({ReadU32(payload.data()), ReadU32(payload.data() + 4),
+                     static_cast<s32>(ReadU32(payload.data() + 8)), payload[12], payload[13],
+                     std::string(reinterpret_cast<const char*>(payload.data() + 16), length)});
+    payload = payload.subspan(16 + length);
+  }
+  return rooms;
 }
 
 Loaded Load(const std::string& path)
@@ -1572,22 +1642,7 @@ Loaded Load(const std::string& path)
       if (len > 0 && !file.ReadBytes(payload.data(), len))
         break;
       pos += len;
-      for (size_t off = 0; off + 16 <= payload.size();)
-      {
-        RoomSplit r;
-        r.start_frame = ReadU32(payload.data() + off);
-        r.end_frame = ReadU32(payload.data() + off + 4);
-        r.level = static_cast<s32>(ReadU32(payload.data() + off + 8));
-        r.kind = payload[off + 12];
-        r.flags = payload[off + 13];
-        const size_t nlen = payload[off + 14];
-        off += 16;
-        if (off + nlen > payload.size())
-          break;
-        r.name.assign(reinterpret_cast<const char*>(payload.data() + off), nlen);
-        off += nlen;
-        loaded.rooms.push_back(std::move(r));
-      }
+      std::ranges::move(DecodeRooms(payload), std::back_inserter(loaded.rooms));
       continue;
     }
 

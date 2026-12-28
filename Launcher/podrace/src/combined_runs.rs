@@ -8,8 +8,8 @@
 //! - save-continuity checks between consecutive segments (cryptographic SHA-256 save-slot matching
 //!   on PC replays with `PODP_END_SAVES`, and sequence/settings checks on GameCube or older files);
 //! - unified per-room splits across all segments;
-//! - exact Any% run timing from pressing A on New Game in segment 1 to the last hit on Darth Maul
-//!   before his outro cutscene in the final segment.
+//! - exact Any% run timing from pressing A on New Game in segment 1 to the end of the last chapter of
+//!   Episodes I, II and III that the run finishes (runs.rs).
 
 use std::collections::{BTreeMap, HashSet};
 use std::fs::{self, File};
@@ -22,6 +22,7 @@ use sha2::{Digest, Sha256};
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
+use crate::runs::{self, Category, Point, What};
 use crate::{pc_replays, replays};
 
 pub const EXTENSION: &str = "podrace-run";
@@ -94,9 +95,9 @@ pub struct SegmentInfo {
 pub struct AnyPercentTiming {
     /// Frame of the New Game press in segment 0.
     pub start_frame: u32,
-    /// Frame of the last hit on Darth Maul before his outro cutscene in the last segment.
+    /// Frame in the segment it ends in where the last chapter it needed was over.
     pub end_frame: u32,
-    /// Exact frame count across all segments from New Game -> Darth Maul.
+    /// Exact frame count across all segments from New Game to there.
     pub gameplay_frames: u32,
     /// Wall-clock span in seconds (including resets between segments) when timestamps are valid.
     pub rta_secs: Option<u64>,
@@ -266,49 +267,49 @@ pub fn evaluate_continuity(prev: &SegmentInfo, cur: &SegmentInfo) -> (Continuity
     )
 }
 
-/// Computes official Any% timing (New Game press in segment 0 -> last hit on Darth Maul before
-/// his outro cutscene in the last segment).
+/// The Any% in these segments, played one after the other, if they complete one. It has to start in the
+/// first.
 pub fn compute_any_percent(segments: &[SegmentInfo]) -> Option<AnyPercentTiming> {
-    let first = segments.first()?;
-    let last = segments.last()?;
-    let (start_frame, end_frame) = if segments.len() == 1 {
-        replays::any_percent_bounds(&first.rooms)?
-    } else {
-        // The run goes on after the first segment, so its last New Game is the one that counts.
-        let new_game = first.rooms.iter().rev().find(|r| r.kind == replays::RoomKind::NewGame)?;
-        let maul = last.rooms.iter().find(|r| {
-            r.kind == replays::RoomKind::RunEnd && r.flags & replays::ROOM_FLAG_MAUL_END != 0
-        })?;
-        (new_game.start_frame, maul.start_frame)
-    };
-
-    let gameplay_frames = if segments.len() == 1 {
-        end_frame - start_frame
-    } else {
-        let mut total = first.frames.saturating_sub(start_frame);
-        for mid in &segments[1..segments.len() - 1] {
-            total = total.saturating_add(mid.frames);
+    let mut events = Vec::new();
+    let mut bases = Vec::new();
+    let mut base = 0u32;
+    for (i, segment) in segments.iter().enumerate() {
+        bases.push(base);
+        let rooms: Vec<_> = segment
+            .rooms
+            .iter()
+            .map(|r| replays::RoomSplit {
+                start_frame: base.saturating_add(r.start_frame),
+                end_frame: base.saturating_add(r.end_frame),
+                ..r.clone()
+            })
+            .collect();
+        if i > 0 {
+            events.push((Point { frame: base, ms: base }, What::Loaded));
         }
-        total = total.saturating_add(end_frame.min(last.frames));
-        total
-    };
-
-    let rta_secs = if segments.len() == 1 {
+        // Counted in frames, as both games' rates are known where it's shown.
+        events.extend(runs::timeline_events(std::iter::empty(), &rooms, |frame| frame));
+        base = base.saturating_add(segment.frames);
+    }
+    let first = segments.first()?;
+    let (start_frame, gameplay_frames) = runs::from_events(events, false)
+        .iter()
+        .filter_map(|run| Some((run.start?.frame, run.time(Category::AnyPercent)?)))
+        .filter(|(start, _)| *start < first.frames)
+        .min_by_key(|(_, frames)| *frames)?;
+    let end = start_frame + gameplay_frames;
+    let last = bases.iter().rposition(|base| *base <= end)?;
+    let end_frame = end - bases[last];
+    let rta_secs = if last == 0 {
         Some((gameplay_frames / replays::FPS) as u64)
-    } else if first.started > 0 && last.started >= first.started {
+    } else if first.started > 0 && segments[last].started >= first.started {
         let start_s = first.started.saturating_add((start_frame / replays::FPS) as u64);
-        let end_s = last.started.saturating_add((end_frame / replays::FPS) as u64);
+        let end_s = segments[last].started.saturating_add((end_frame / replays::FPS) as u64);
         end_s.checked_sub(start_s)
     } else {
         None
     };
-
-    Some(AnyPercentTiming {
-        start_frame,
-        end_frame,
-        gameplay_frames,
-        rta_secs,
-    })
+    Some(AnyPercentTiming { start_frame, end_frame, gameplay_frames, rta_secs })
 }
 
 /// Builds a unified room list across all segments with cumulative run frames.
@@ -654,10 +655,12 @@ pub fn load(path: &Path) -> Option<CombinedRun> {
     let mut manifest_entry = archive.by_name(MANIFEST_ENTRY).ok()?;
     let mut json = Vec::new();
     manifest_entry.read_to_end(&mut json).ok()?;
-    let manifest: Manifest = serde_json::from_slice(&json).ok()?;
+    let mut manifest: Manifest = serde_json::from_slice(&json).ok()?;
     if manifest.format_version != FORMAT_VERSION || manifest.segments.is_empty() {
         return None;
     }
+    // Podrace once took any New Game and Darth Maul for one.
+    manifest.any_percent = compute_any_percent(&manifest.segments);
     Some(CombinedRun { path: path.to_path_buf(), size, manifest })
 }
 
@@ -1239,10 +1242,8 @@ fn detect_chains_from_candidates(
             chain_paths.push(cand_path.clone());
             chain_segs.push(next);
             j += 1;
-            // Stop extending a chain once Darth Maul Any% end is reached.
-            if chain_segs.last().unwrap().rooms.iter().any(|r| {
-                r.kind == replays::RoomKind::RunEnd && r.flags & replays::ROOM_FLAG_MAUL_END != 0
-            }) {
+            // Stop extending a chain once the run in it is complete.
+            if compute_any_percent(&chain_segs).is_some() {
                 break;
             }
         }
@@ -1352,6 +1353,15 @@ mod tests {
             payload.extend_from_slice(name.as_bytes());
         }
         payload
+    }
+
+    /// Two episodes and all but the last chapter of the third, from `frame` on, in ten frames each.
+    fn chapters_before_maul(frame: u32) -> Vec<(u32, u32, i32, u8, u8, &'static str)> {
+        [52, 62, 72, 76, 79, 86, 88, 98, 100, 105, 111, 0, 7, 14, 23, 33]
+            .into_iter()
+            .zip(0..)
+            .map(|(level, i)| (frame + i * 10, frame + i * 10 + 10, level, 2, 1, "Chapter"))
+            .collect()
     }
 
     fn make_pc_segment(
@@ -1484,11 +1494,7 @@ mod tests {
             600,
             0x01,
             Some(0x22), // Saved Episode II completion
-            &[
-                (60, 0, 124, 3, 1, "New Game"),
-                (120, 420, 52, 1, 1, "Kamino · Room 1"),
-                (420, 540, 55, 2, 1, "Kamino · Boss"),
-            ],
+            &[vec![(60, 0, 124, 3, 1, "New Game")], chapters_before_maul(120)].concat(),
         );
         let seg2 = make_pc_segment(
             dir.path(),
@@ -1515,10 +1521,10 @@ mod tests {
 
         let run = create(dir.path(), Platform::Pc, &[seg1.clone(), seg2.clone()], None).unwrap();
         assert_eq!(run.overall_continuity(), Continuity::SaveVerified);
-        assert_eq!(run.all_rooms().len(), 4);
+        assert_eq!(run.all_rooms().len(), 18);
         assert_eq!(run.all_rooms()[0].segment_index, 0);
-        assert_eq!(run.all_rooms()[2].segment_index, 1);
-        assert_eq!(run.all_rooms()[2].run_frame, 540 + 100);
+        assert_eq!(run.all_rooms()[16].segment_index, 1);
+        assert_eq!(run.all_rooms()[16].run_frame, 540 + 100);
 
         // Once saved, detect_chains stops re-suggesting the same pair.
         assert!(detect_chains(Platform::Pc, &[seg1, seg2], &[run.clone()]).is_empty());
@@ -1602,10 +1608,7 @@ mod tests {
             dir.path(),
             1_700_100_000,
             1200,
-            &[
-                (120, 0, 124, 3, 1, "New Game"),
-                (240, 1000, 88, 1, 1, "Chancellor · Room 1"),
-            ],
+            &[vec![(120, 0, 124, 3, 1, "New Game")], chapters_before_maul(240)].concat(),
         );
         let seg2 = make_gc_segment(
             dir.path(),

@@ -12,12 +12,12 @@ use std::fmt;
 use std::fs::{self, File};
 use std::io::{self, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::mods::{self, Used};
+use crate::runs::{self, Run};
 use crate::{pc, pc_saves, replays};
 
 pub const EXTENSION: &str = "podrace-pc";
@@ -166,7 +166,7 @@ impl Compatibility {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct PcReplay {
     pub path: PathBuf,
     pub meta: PcMeta,
@@ -183,8 +183,8 @@ pub struct PcReplay {
     pub desynced: bool,
     /// Desyncs that Podrace repaired during play. See `desync_label`.
     pub repairs: u32,
-    /// How long the Any% in it took, in milliseconds, if one was finished.
-    pub any_percent: Option<u32>,
+    /// The run in it, or the one that got furthest of several.
+    pub run: Option<Run>,
     /// This PC probably recorded it, going by its size. `recorded_here` makes sure.
     pub own: bool,
 }
@@ -205,6 +205,11 @@ impl PcReplay {
             1 => "Desynced, repaired once".into(),
             n => format!("Desynced, repaired {n} times"),
         })
+    }
+
+    /// The runs that it can be compared with.
+    pub fn best_of(&self) -> crate::BestOf {
+        crate::BestOf { platform: crate::Platform::Pc, solo: self.meta.solo, fast_loads: false }
     }
 
     pub fn folder(&self) -> &Path {
@@ -353,6 +358,7 @@ struct Contents {
     desynced: bool,
     repairs: u32,
     rooms: Vec<replays::RoomSplit>,
+    levels: Vec<replays::Marker>,
     /// The file has its footer, so it holds the whole run.
     complete: bool,
 }
@@ -498,6 +504,7 @@ impl Reader {
             return Ok(found);
         }
 
+        let (mut last_level, mut last_paused) = (None, false);
         while let Some((tag, len, sum_size)) = self.next_header()? {
             match tag {
                 TAG_META => {
@@ -545,6 +552,12 @@ impl Reader {
                     self.file.read_exact(&mut payload)?;
                     self.skip(sum_size)?;
                     found.rooms.extend(replays::decode_rooms(&payload));
+                }
+                TAG_SUMMARY => {
+                    let mut payload = vec![0u8; len as usize];
+                    self.file.read_exact(&mut payload)?;
+                    self.skip(sum_size)?;
+                    parse_summary_markers(&payload, &mut last_level, &mut last_paused, &mut found.levels, false);
                 }
                 TAG_FOOTER => {
                     if len == 12 {
@@ -705,6 +718,13 @@ pub fn delete(path: &Path) -> io::Result<()> {
     }
 }
 
+/// The run that got furthest of those in a file with these levels and rooms.
+fn best_run(levels: &[replays::Marker], rooms: &[replays::RoomSplit]) -> Option<Run> {
+    let levels = levels.iter().map(|m| (m.frame, m.level));
+    let events = runs::timeline_events(levels, rooms, |frame| replays::frames_ms(frame, false));
+    runs::from_events(events, false).into_iter().max_by_key(Run::rank)
+}
+
 /// Lists a PC replay file: its metadata, length and desyncs. Reads one cut short by a crash up to
 /// there. Checksums are left to `open_for_playback`, so a folder of long runs lists quickly.
 pub fn load_checked(path: &Path) -> Result<PcReplay, OpenError> {
@@ -728,7 +748,7 @@ pub fn load_checked(path: &Path) -> Result<PcReplay, OpenError> {
         return Err(OpenError::NoFrames);
     }
     Ok(PcReplay {
-        any_percent: replays::any_percent(&found.rooms, false),
+        run: best_run(&found.levels, &found.rooms),
         path: path.to_path_buf(),
         mods: found.mods(),
         meta: found.meta.unwrap_or_default(),
@@ -769,45 +789,7 @@ fn list(root: &Path) -> Vec<PcReplay> {
         .map(|e| e.path())
         .filter(|p| p.extension().and_then(|e| e.to_str()) == Some(EXTENSION))
         .collect();
-    let mut replays: Vec<PcReplay> = if paths.len() >= 8 {
-        let workers = std::thread::available_parallelism()
-            .map(|n| n.get())
-            .unwrap_or(1)
-            .min(8)
-            .min(paths.len() / 4)
-            .max(1);
-        if workers <= 1 {
-            paths.iter().filter_map(|p| load(p)).collect()
-        } else {
-            let next = AtomicUsize::new(0);
-            std::thread::scope(|s| {
-                let handles: Vec<_> = (0..workers)
-                    .map(|_| {
-                        s.spawn(|| {
-                            let mut local = Vec::new();
-                            loop {
-                                let idx = next.fetch_add(1, Ordering::Relaxed);
-                                if idx >= paths.len() {
-                                    break;
-                                }
-                                if let Some(r) = load(&paths[idx]) {
-                                    local.push(r);
-                                }
-                            }
-                            local
-                        })
-                    })
-                    .collect();
-                let mut all = Vec::with_capacity(paths.len());
-                for h in handles {
-                    all.extend(h.join().unwrap_or_default());
-                }
-                all
-            })
-        }
-    } else {
-        paths.iter().filter_map(|p| load(p)).collect()
-    };
+    let mut replays = crate::index::read_all(&root.join(replays::INDEX), paths, crate::checks::path, load);
     replays.sort_by(|a, b| {
         (b.meta.started, b.path.file_stem()).cmp(&(a.meta.started, a.path.file_stem()))
     });
@@ -1388,7 +1370,7 @@ pub(crate) fn inspect_for_combine(
     replays::drain_to_eof(&mut reader)?;
     let sha256 = reader.into_inner().finalize_hex();
     let replay = PcReplay {
-        any_percent: replays::any_percent(&details.rooms, false),
+        run: None,
         path: path.to_path_buf(),
         mods: found.mods(),
         meta: found.meta.unwrap_or_default(),
@@ -2035,13 +2017,13 @@ pub(crate) mod tests {
         append(&path, TAG_END_SAVES, end_json.as_bytes());
         append_footer(&path, 200, 1);
 
-        assert_eq!(load(&path).unwrap().any_percent, Some(185 * 1000 / 60));
+        let run = load(&path).unwrap().run.unwrap();
+        assert_eq!((run.start.unwrap().frame, run.current.map(|c| c.0)), (5, Some(0)));
         let splits = rooms(&path).unwrap();
         assert_eq!(splits.len(), 3);
         assert_eq!(splits[0].kind, replays::RoomKind::NewGame);
         assert_eq!(splits[1].name, "Negotiations - Room 1");
         assert_eq!(splits[1].duration_frames(), 120);
-        assert_eq!(replays::any_percent_bounds(&splits), Some((5, 190)));
         assert_eq!(end_saves(&path).unwrap(), expected_start);
     }
 

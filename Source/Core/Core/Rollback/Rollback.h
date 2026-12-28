@@ -110,7 +110,9 @@ public:
   // frame-boundary hook. `stop_journal` stops the NAND journal the capture
   // started, for callers with no ring to undo to. LoadMachineImage (not LoadImage: windows.h
   // renames that) loads an image from another machine as `frame`; the NAND must already match it.
-  static bool Capture(Core::System& system, MachineImage* image, bool stop_journal);
+  // `scratch`, kept between captures, saves making room for the state every time.
+  static bool Capture(Core::System& system, MachineImage* image, bool stop_journal,
+                      Common::UniqueBuffer<u8>* scratch = nullptr);
   bool LoadMachineImage(Core::System& system, MachineImage image, s64 frame);
   // Restores an image Capture made on this machine, without keeping it. Forgets every snapshot.
   bool RestoreImage(Core::System& system, const MachineImage& image);

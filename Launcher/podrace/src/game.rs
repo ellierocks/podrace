@@ -9,6 +9,7 @@ use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use crate::checks::{Check, Outcome};
 use crate::console_replays::Attempt;
 use crate::replays;
 use crate::settings::Settings;
@@ -130,13 +131,24 @@ pub struct Game {
     pub log: PathBuf,
 }
 
+/// Where the emulator keeps states to jump to, in its user directory.
+const SEEK_CACHE: &str = "Cache/ReplaySeek";
+
 /// Plays a replay ahead of the window that is watched, unseen and silent, and stores its states in
 /// that window's cache, so jumps are quick on a first viewing too (LinkReplay.h).
 struct PlayAhead {
     command: Command,
     _user: tempfile::TempDir,
     child: Option<Child>,
+    /// The part of the recording that it plays.
+    part: Option<(u32, u32)>,
+    skipped: u32,
+    /// Told what it has seen, once it has played all of it, or why it couldn't.
+    done: Option<Done>,
+    progress: Option<Box<dyn Fn(f32) + Send>>,
 }
+
+type Done = Box<dyn FnOnce(Result<Check, String>) + Send>;
 
 impl PlayAhead {
     fn new(
@@ -144,6 +156,8 @@ impl PlayAhead {
         settings: &Settings,
         cache: &Path,
         disc: &Path,
+        files: &replays::PlaybackFiles,
+        done: impl FnOnce(Result<Check, String>) + Send + 'static,
         env: impl FnOnce(&mut Command),
     ) -> Option<PlayAhead> {
         let user = tempfile::tempdir().ok()?;
@@ -158,7 +172,7 @@ impl PlayAhead {
             .arg(disc)
             // It closes when this pipe does, so it never outlives the launcher.
             .stdin(Stdio::piped())
-            .stdout(Stdio::null())
+            .stdout(Stdio::piped())
             .stderr(Stdio::null());
         env(&mut command);
         command
@@ -172,15 +186,80 @@ impl PlayAhead {
             command,
             _user: user,
             child: None,
+            part: files.part.map(|(first, last)| (first + files.skipped, last + files.skipped)),
+            skipped: files.skipped,
+            done: Some(Box::new(done)),
+            progress: None,
         })
     }
 
     /// Once the watched window plays, so starting this doesn't slow it down. Without it, jumps still
     /// work, only slower.
     fn start(&mut self) {
-        if self.child.is_none() {
-            self.child = self.command.spawn().ok();
-        }
+        let Some(done) = self.done.take() else { return };
+        let mut child = match self.command.spawn() {
+            Ok(child) => child,
+            Err(e) => return done(Err(format!("Couldn't start the emulator: {e}"))),
+        };
+        let stdout = child.stdout.take().unwrap();
+        self.child = Some(child);
+        let (skipped, progress) = (self.skipped, self.progress.take());
+        let mut check = Check::of(self.part.or((skipped > 0).then_some((skipped, u32::MAX))));
+        std::thread::spawn(move || {
+            for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+                let Some(line) = line.strip_prefix("lk ").and_then(|l| serde_json::from_str::<serde_json::Value>(l).ok()) else {
+                    continue;
+                };
+                check.add(&line, skipped);
+                let text = |name: &str| line.get(name).and_then(|v| v.as_str()).unwrap_or_default();
+                match (text("status"), text("detail")) {
+                    ("seeking", detail) => {
+                        let part: Vec<f32> = detail.split('/').filter_map(|n| n.parse().ok()).collect();
+                        if let (Some(progress), &[first, at, last]) = (&progress, &part[..]) {
+                            progress((at - first) / (last - first).max(1.0));
+                        }
+                    }
+                    ("ended", detail) => {
+                        let whole = detail.starts_with("end of the ") || detail == "already prepared";
+                        let differs = check.outcome() != Outcome::Matched;
+                        done(if whole || differs { Ok(check) } else { Err(detail.to_owned()) });
+                        return;
+                    }
+                    _ => {}
+                }
+            }
+            done(Err("The emulator closed early.".into()));
+        });
+    }
+}
+
+/// Plays a replay unseen on its own, to find out what is in it (checks.rs). Dropping it stops that, and
+/// the next one goes on from there.
+pub struct Checker {
+    _ahead: PlayAhead,
+    _files: replays::PlaybackFiles,
+}
+
+impl Checker {
+    pub fn start(
+        settings: &Settings,
+        user: &Path,
+        plan: &ReplayPlan,
+        progress: impl Fn(f32) + Send + 'static,
+        done: impl FnOnce(Result<Check, String>) + Send + 'static,
+    ) -> Result<Checker, String> {
+        let emulator = find_emulator(settings).ok_or("The emulator isn't beside Podrace.")?;
+        let disc = settings.disc.as_ref().ok_or("Choose your game disc first.")?;
+        let files = replays::PlaybackFiles::open(&plan.path, plan.attempt.as_ref())
+            .map_err(|error| format!("Couldn't open the replay: {error}"))?;
+        let cache = user.join(SEEK_CACHE);
+        let mut ahead = PlayAhead::new(&emulator, settings, &cache, disc, &files, done, |command| {
+            replay_env(command, plan, &files, &plan.seat_names)
+        })
+        .ok_or("Couldn't make a folder for the check.")?;
+        ahead.progress = Some(Box::new(progress));
+        ahead.start();
+        Ok(Checker { _ahead: ahead, _files: files })
     }
 }
 
@@ -562,6 +641,8 @@ impl Game {
                 }
                 if let Some(path) = record {
                     command.env("ORCA_LINK_RECORD", path);
+                    // It keeps a state at each level, to jump to as soon as the replay opens.
+                    command.env("ORCA_LINK_REPLAY_CACHE", user.join(SEEK_CACHE));
                 }
             }
             Launch::Replay(plan) => {
@@ -576,8 +657,16 @@ impl Game {
                 if from > 0 {
                     command.env("ORCA_LINK_REPLAY_FROM", from.to_string());
                 }
-                let cache = user.join("Cache/ReplaySeek");
-                play_ahead = PlayAhead::new(emulator, settings, &cache, disc, |command| {
+                let cache = user.join(SEEK_CACHE);
+                let (replay, events, wake) = (plan.path.clone(), events.clone(), wake.clone());
+                let seen = move |result: Result<Check, String>| {
+                    // Closing the window stops it halfway, which is no matter.
+                    if let Ok(check) = result {
+                        let _ = events.send(Event::Checked(replay, Ok(check)));
+                        wake();
+                    }
+                };
+                play_ahead = PlayAhead::new(emulator, settings, &cache, disc, &files, seen, |command| {
                     replay_env(command, plan, &files, names)
                 });
                 command.env("ORCA_LINK_REPLAY_CACHE", &cache);

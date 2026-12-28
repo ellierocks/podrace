@@ -1,5 +1,6 @@
 //! The Replays page.
 
+use super::splits::{self, main_time, Shown, SplitsAction};
 use super::*;
 use crate::{combined_runs, console_replays, console_replays::Attempt};
 use std::path::{Path, PathBuf};
@@ -196,24 +197,33 @@ impl App {
         let blocked = self.watch_blocked(true);
         let mut save = false;
         let mut action = None;
+        // Those that are copied are in the list below, and those without a run are rarely wanted.
+        let hidden = |run: &console_replays::Run| run.copied || console_replays::furthest(&run.attempts).is_none_or(Attempt::is_reset);
+        let count = self.console_runs.iter().filter(|r| hidden(r)).count();
+        let mut show_all = self.show_all_console;
         ui.horizontal(|ui| {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 save = dol_button(ui, false);
-                ui.with_layout(Layout::top_down(Align::Min), |ui| {
-                    ui.spacing_mut().item_spacing.y = 3.0;
-                    heading(ui, "Console Replays");
-                    ui.add(
-                        egui::Label::new(
-                            RichText::new("Read-only SD card · Keep the original recording.").color(WEAK),
-                        )
-                        .truncate(),
-                    );
+                if count > 0 {
+                    let text = if show_all { "Show less".into() } else { format!("Show {count} more") };
+                    let hint = "Recordings that are copied already, or were given up in the first chapter.";
+                    if ui.add(quiet(&text)).on_hover_text(hint).clicked() {
+                        show_all = !show_all;
+                    }
+                }
+                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                    heading(ui, "On your SD card");
                 });
             });
         });
-        for (index, run) in self.console_runs.iter().enumerate() {
+        self.show_all_console = show_all;
+        if count == self.console_runs.len() && !show_all {
+            ui.label(RichText::new("Nothing new to copy.").color(WEAK));
+        }
+        let best = self.best.get(&console_replays::BEST_OF);
+        for (index, run) in self.console_runs.iter().enumerate().filter(|(_, r)| show_all || !hidden(r)) {
             let open = self.open_attempts.contains(&run.path);
-            if let Some(clicked) = console_card(ui, run, blocked, open) {
+            if let Some(clicked) = console_card(ui, run, best, blocked, open) {
                 action = Some((index, clicked));
             }
         }
@@ -224,13 +234,13 @@ impl App {
             let run = &self.console_runs[index];
             let path = run.path.clone();
             match action {
-                ConsoleAction::Play(attempt) => {
+                ConsoleAction::Play(attempt, from) => {
                     let mut title = format!("Console · Run {}", run.number);
                     if let Some(attempt) = &attempt {
                         title.push_str(&format!(" · Attempt {}", attempt.number));
                     }
                     self.combined_playback = None;
-                    self.play_gc_file(&path, title, 0, true, attempt);
+                    self.play_gc_file(&path, title, from, true, attempt);
                 }
                 ConsoleAction::Copy => self.import_any_replay(&path),
                 ConsoleAction::CopyAttempt(attempt) => {
@@ -431,7 +441,7 @@ impl App {
                 heading(ui, "Combine save-and-reset replays");
                 ui.label(
                     RichText::new(
-                        "Pick segments in order (New Game -> save & reset -> next episode -> Darth Maul).",
+                        "Pick segments in order (New Game -> save & reset -> next episode -> and so on).",
                     )
                     .small()
                     .color(WEAK),
@@ -543,7 +553,7 @@ impl App {
                                     .unwrap_or_default();
                                 ui.label(
                                     RichText::new(format!(
-                                        "Any% (New Game -> Darth Maul): {}{rta}",
+                                        "Complete Any%: {}{rta}",
                                         replays::format_split_time(ap.gameplay_frames, gc)
                                     ))
                                     .small()
@@ -638,8 +648,8 @@ impl App {
                             }
                             ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                                 let any_percent =
-                                    m.any_percent.as_ref().map(|ap| replays::frames_ms(ap.gameplay_frames, !pc));
-                                main_time(ui, any_percent, m.total_frames, false);
+                                    m.any_percent.as_ref().map(|ap| ("Any%", replays::frames_ms(ap.gameplay_frames, !pc)));
+                                main_time(ui, any_percent, m.total_frames, "From New Game to the end of the last chapter it needed, without the time between recordings.");
                                 ui.separator();
                                 ui.add(
                                     egui::Label::new(
@@ -658,7 +668,6 @@ impl App {
                         m.segments.len()
                     );
                     if let Some(ap) = &m.any_percent {
-                        about.push_str("   ·   Any% (New Game -> Darth Maul)");
                         if let Some(rta) = ap.rta_secs {
                             about.push_str(&format!(
                                 "   ·   RTA {}",
@@ -852,6 +861,9 @@ impl App {
         let blocked = self.watch_blocked(installed);
         let mut action = None;
         let open_attempts = &self.open_attempts;
+        let best = &self.best;
+        let running = self.check.iter().map(|c| (c.path.clone(), Some(c.fraction)));
+        let checking: Vec<_> = running.chain(self.to_check.iter().map(|p| (p.clone(), None))).collect();
         let mut show = |ui: &mut egui::Ui, index, mut run: RunCard<'_>| {
             run.attempts_open = open_attempts.contains(run.path);
             let can_delete = watching != Some(run.path);
@@ -862,6 +874,7 @@ impl App {
             } else {
                 None
             };
+            run.checking = checking.iter().find(|(p, _)| p == run.path).map(|(_, fraction)| *fraction);
             let picker = self.start_from.as_mut().filter(|s| s.path == run.path);
             if let Some(clicked) =
                 replay_card(ui, &run, index, blocked, can_delete, confirming, picker)
@@ -871,12 +884,12 @@ impl App {
         };
         panel(ui, |ui| if pc {
             for (i, replay) in self.pc_replays.iter().flatten().enumerate() {
-                show(ui, i, RunCard::pc(replay));
+                show(ui, i, RunCard::pc(replay, best.get(&replay.best_of())));
             }
         } else if let Some(list) = &self.replays {
             for row in replay_rows(list) {
                 match row {
-                    ReplayRow::Run(i) => show(ui, i, RunCard::gc(&list[i])),
+                    ReplayRow::Run(i) => show(ui, i, RunCard::gc(&list[i], best.get(&list[i].best_of()))),
                     ReplayRow::Resets(indices) => {
                         let key = &list[indices[0]].path;
                         let open = self.open_resets.contains(key);
@@ -890,7 +903,7 @@ impl App {
                         }
                         if open {
                             for &i in &indices {
-                                show(ui, i, RunCard::gc(&list[i]));
+                                show(ui, i, RunCard::gc(&list[i], best.get(&list[i].best_of())));
                             }
                         }
                     }
@@ -905,11 +918,9 @@ impl App {
         match action {
             ReplayAction::Watch(index, title, trusted, from_frame, _) if pc => {
                 self.confirm_states = None;
-                self.start_from = None;
                 self.play_pc_replay(index, title, trusted, from_frame);
             }
             ReplayAction::Watch(index, title, _, from_frame, attempt) => {
-                self.start_from = None;
                 self.play_replay(index, title, from_frame, attempt);
             }
             ReplayAction::Attempts(path) => self.toggle_attempts(path),
@@ -928,28 +939,18 @@ impl App {
                     self.export_attempt(&replay, &attempt, &dst);
                 }
             }
-            ReplayAction::OpenStartFrom(path) => {
+            ReplayAction::Splits(path) => {
                 self.confirm_delete = None;
                 self.confirm_states = None;
                 if self.start_from.as_ref().is_some_and(|s| s.path == path) {
                     self.start_from = None;
+                    self.splits_closed = true;
                 } else {
-                    let (markers, rooms) = if pc {
-                        pc_replays::timeline_and_rooms(&path).unwrap_or_default()
-                    } else {
-                        replays::timeline_and_rooms(&path).unwrap_or_default()
-                    };
-                    self.start_from = Some(crate::StartFrom {
-                        path,
-                        markers,
-                        rooms,
-                        time_text: String::new(),
-                    });
+                    self.open_splits(path);
                 }
             }
-            ReplayAction::CloseStartFrom => {
-                self.start_from = None;
-            }
+            ReplayAction::Check(path) => self.check_replay(path),
+            ReplayAction::CancelCheck(path) => self.cancel_check(&path),
             ReplayAction::Folder(path) => open_path(&path),
             ReplayAction::Confirm(path) => {
                 self.confirm_delete = path;
@@ -1026,8 +1027,11 @@ pub(super) enum ReplayAction {
     /// Opens or closes a recording's list of attempts.
     Attempts(PathBuf),
     ExportAttempt(usize, Attempt),
-    OpenStartFrom(PathBuf),
-    CloseStartFrom,
+    /// Opens or closes a run's splits.
+    Splits(PathBuf),
+    /// Plays it unseen, to find out what is in it.
+    Check(PathBuf),
+    CancelCheck(PathBuf),
     Folder(PathBuf),
     Export(PathBuf),
     Confirm(Option<PathBuf>),
@@ -1036,7 +1040,8 @@ pub(super) enum ReplayAction {
 }
 
 enum ConsoleAction {
-    Play(Option<Attempt>),
+    /// An attempt, or all of it, from this frame on.
+    Play(Option<Attempt>, u32),
     Copy,
     CopyAttempt(Attempt),
     Attempts,
@@ -1047,108 +1052,71 @@ enum AttemptAction {
     Play(Option<Attempt>),
     /// Copies or exports it.
     Take(Attempt),
-    Toggle,
 }
 
-/// The time on a run's card: how long the run took if it finished Any%, or else how long it is.
-fn main_time(ui: &mut egui::Ui, any_percent: Option<u32>, frames: u32, console: bool) {
-    let (time, what, color, hint) = match any_percent {
-        Some(ms) => {
-            let clock = if console { "the console's clock" } else { "the game's frames" };
-            let hint = format!("From New Game to Darth Maul's outro, by {clock}. The recording can go on after that.");
-            (replays::format_ms(ms), "Any%", GOOD, hint)
-        }
-        None => {
-            let hint = "How long the recording is. A finished Any% shows its run time here.";
-            (replays::duration(frames), "length", ACCENT, hint.into())
-        }
-    };
-    ui.label(RichText::new(time).font(display(23.0)).color(color)).on_hover_text(&hint);
-    ui.label(RichText::new(what).small().color(if any_percent.is_some() { GOOD } else { WEAK })).on_hover_text(hint);
-}
-
-/// How an attempt went: its time if it finished Any%, or else its length.
+/// How an attempt went: its time if it's complete, or else its length.
 fn attempt_time(attempt: &Attempt) -> String {
-    match attempt.any_percent {
-        Some(ms) => format!("Any% {}", replays::format_ms(ms)),
+    match attempt.run.complete().first() {
+        Some((category, ms)) => format!("{} {}", category.name(), replays::format_ms(*ms)),
         None => replays::duration(attempt.frames()),
     }
 }
 
-/// The rest of a recording with several attempts, under the one its card shows. `verbs` are the names of
-/// the buttons that play an attempt and that copy or export it, and what the second one does.
+/// The recording's other attempts, newest first, and all of it. Those that were given up in the first
+/// chapter are only counted until asked for. `verbs` are the names of the buttons that play an attempt and
+/// that copy or export it, and what the second one does.
 fn attempts_rows(
     ui: &mut egui::Ui,
     attempts: &[Attempt],
     shown: &Attempt,
     frames: u32,
-    open: bool,
     blocked: Option<&str>,
     verbs: (&str, &str, &str),
 ) -> Option<AttemptAction> {
     let mut action = None;
-    let latest = attempts.last()?;
     let (play, take, take_hint) = verbs;
-    let small = |text: String| egui::Button::new(RichText::new(text).small());
-    ui.horizontal(|ui| {
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            let label = if open { "Hide attempts" } else { "All attempts" };
-            if ui.add(small(label.into())).clicked() {
-                action = Some(AttemptAction::Toggle);
-            }
-            if latest != shown {
-                let text = format!("{play} latest ({})", attempt_time(latest));
-                let button = ui.add_enabled(blocked.is_none(), small(text));
-                let hint = format!("Attempt {} reached {}.", latest.number, latest.reached());
-                if button.on_hover_text(hint).on_disabled_hover_text(blocked.unwrap_or_default()).clicked() {
-                    action = Some(AttemptAction::Play(Some(latest.clone())));
-                }
-            }
-            let which = if shown.any_percent.is_some() { "Best" } else { "Furthest" };
-            let latest = if latest == shown { " and latest" } else { "" };
-            let text = format!("{which}{latest} of {} attempts", attempts.len());
-            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                ui.add(egui::Label::new(RichText::new(text).small().color(GOOD)).truncate());
-            });
-        });
-    });
-    if !open {
-        return action;
-    }
+    let small = |text: &str| egui::Button::new(RichText::new(text).small());
+    let resets = attempts.iter().filter(|a| a.is_reset() && *a != shown).count();
+    let all = ui.scope_id().with("all attempts");
+    let mut show_all = ui.data(|d| d.get_temp(all).unwrap_or(false));
     ui.separator();
     egui::ScrollArea::vertical().id_salt("attempts").max_height(220.0).show(ui, |ui| {
         ui.spacing_mut().item_spacing.y = 3.0;
-        for attempt in attempts.iter().rev() {
+        for attempt in attempts.iter().rev().filter(|a| *a != shown && (show_all || !a.is_reset())) {
             ui.horizontal(|ui| {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if ui.add(small(take.into())).on_hover_text(take_hint).clicked() {
+                    if ui.add(small(take)).on_hover_text(take_hint).clicked() {
                         action = Some(AttemptAction::Take(attempt.clone()));
                     }
-                    if ui.add_enabled(blocked.is_none(), small(play.into())).clicked() {
+                    if ui.add_enabled(blocked.is_none(), small(play)).clicked() {
                         action = Some(AttemptAction::Play(Some(attempt.clone())));
                     }
                     let mut text = format!(
-                        "{}.   {}   ·   {}",
+                        "Attempt {}   ·   {}   ·   {}",
                         attempt.number,
                         attempt_time(attempt),
                         attempt.reached()
                     );
-                    for (count, what) in [(attempt.cleared(), "chapter"), (attempt.resets, "reset")] {
-                        if count > 0 {
-                            text.push_str(&format!("   ·   {count} {what}{}", if count == 1 { "" } else { "s" }));
-                        }
+                    if attempt.cleared() > 0 {
+                        text.push_str(&format!("   ·   {} finished", count(attempt.cleared(), "chapter")));
                     }
-                    let color = if attempt == shown { GOOD } else { TEXT };
                     ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                        ui.add(egui::Label::new(RichText::new(text).small().color(color)).truncate());
+                        ui.add(egui::Label::new(RichText::new(text).small().color(TEXT)).truncate());
                     });
                 });
             });
         }
     });
+    if resets > 0 {
+        let text = if show_all { "Hide those given up in the first chapter".into() } else { format!("Show {resets} given up in the first chapter") };
+        if ui.add(egui::Button::new(RichText::new(text).small().color(WEAK)).frame(false)).clicked() {
+            show_all = !show_all;
+            ui.data_mut(|d| d.insert_temp(all, show_all));
+        }
+    }
     ui.horizontal(|ui| {
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if ui.add_enabled(blocked.is_none(), small(format!("{play} it all"))).clicked() {
+            if ui.add_enabled(blocked.is_none(), small(&format!("{play} it all"))).clicked() {
                 action = Some(AttemptAction::Play(None));
             }
             let text = format!("Whole recording   ·   {}", replays::duration(frames));
@@ -1160,9 +1128,27 @@ fn attempts_rows(
     action
 }
 
-/// Says that a run finished, and how long its recording is.
-fn finished_length(frames: u32) -> String {
-    format!("Any% finished   ·   Recording {}", replays::duration(frames))
+fn count(n: usize, what: &str) -> String {
+    format!("{n} {what}{}", if n == 1 { "" } else { "s" })
+}
+
+/// The quiet button that opens the other attempts.
+fn attempts_button(ui: &mut egui::Ui, attempts: usize, open: bool) -> bool {
+    let text = if open { "Hide attempts".into() } else { count(attempts - 1, "other attempt") };
+    ui.add(quiet(&text)).on_hover_text("This is the one that got furthest. The others are in here.").clicked()
+}
+
+/// What to look into before a run counts.
+fn settings_to_check(meta: &replays::Meta, codes: &[String]) -> Vec<String> {
+    let mut found = Vec::new();
+    if meta.fast_loads {
+        found.push("Fast loads".into());
+    }
+    if meta.codes {
+        found.push(if codes.is_empty() { "Gecko codes".into() } else { codes.join(", ") });
+    }
+    found.extend(meta.mods.iter().filter(|m| m.changes_game).map(|m| m.name.clone()));
+    found
 }
 
 /// Saves the console recorder to a card. `inline` sits in a line of small text.
@@ -1183,26 +1169,24 @@ fn dol_button(ui: &mut egui::Ui, inline: bool) -> bool {
 /// One run on an SD card.
 fn console_card(
     ui: &mut egui::Ui,
-    run: &console_replays::Run,
+    recording: &console_replays::Run,
+    best: Option<&crate::runs::Best>,
     blocked: Option<&str>,
     open: bool,
 ) -> Option<ConsoleAction> {
     let mut action = None;
-    let shown = run.attempt();
+    let attempt = recording.attempt();
+    let shown = recording.run().map(|run| Shown { run, check: None, best, console: true, find_out: if run.table.is_none() { " Copy it to this computer and check it to find out." } else { "" } });
     card(ui, |ui| {
         ui.set_width(ui.available_width());
-        ui.spacing_mut().item_spacing.y = 3.0;
+        ui.spacing_mut().item_spacing.y = 4.0;
         ui.horizontal(|ui| {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let copy = egui::Button::new(if run.copied { "Copied" } else { "Copy" })
+                let copy = egui::Button::new(if recording.copied { "Copied" } else { "Copy" })
                     .min_size(Vec2::new(80.0, 32.0));
                 if ui
-                    .add_enabled(!run.copied, copy)
-                    .on_hover_text(if shown.is_some() {
-                        "Keep the whole recording, with every attempt, in your GameCube replays."
-                    } else {
-                        "Keep a copy in your GameCube replays."
-                    })
+                    .add_enabled(!recording.copied, copy)
+                    .on_hover_text("Keep the whole recording in your GameCube replays. The one on the card stays.")
                     .on_disabled_hover_text("It's already in your GameCube replays.")
                     .clicked()
                 {
@@ -1211,57 +1195,49 @@ fn console_card(
                 let play = egui::Button::new("Play").min_size(Vec2::new(80.0, 32.0));
                 let response = ui.add_enabled(blocked.is_none(), play);
                 if response.on_disabled_hover_text(blocked.unwrap_or_default()).clicked() {
-                    action = Some(ConsoleAction::Play(shown.cloned()));
+                    action = Some(ConsoleAction::Play(attempt.cloned(), 0));
                 }
                 ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                    let frames = shown.map_or(run.frames, Attempt::frames);
-                    main_time(ui, run.any_percent(), frames, true);
+                    let complete = shown.and_then(|s| s.run.complete().first().copied());
+                    let frames = attempt.map_or(recording.frames, Attempt::frames);
+                    main_time(ui, complete.map(|(c, ms)| (c.name(), ms)), frames, &splits::time_hint(shown));
                     ui.separator();
-                    let attempt = shown.map_or(String::new(), |a| format!("   ·   Attempt {}", a.number));
-                    ui.add(
-                        egui::Label::new(
-                            RichText::new(format!("Run {}{attempt}", run.number)).font(display(21.0)).color(TEXT),
-                        )
-                        .truncate(),
-                    );
+                    // The console's own clock, which has no time zone.
+                    let date = replays::date(recording.started);
+                    let title = RichText::new(date.trim_end_matches(" UTC")).font(display(21.0)).color(TEXT);
+                    ui.add(egui::Label::new(title).truncate());
                 });
             });
         });
-        // The console's own clock, which has no time zone.
-        let date = replays::date(run.started);
-        let date = date.trim_end_matches(" UTC");
-        let level = if run.any_percent().is_some() {
-            finished_length(shown.map_or(run.frames, Attempt::frames))
-        } else if let Some(shown) = shown {
-            shown.reached().into()
-        } else {
-            crate::chapters::level_label(run.level).unwrap_or("Startup").into()
-        };
-        ui.add(egui::Label::new(RichText::new(format!("{date}   ·   {level}")).color(WEAK)).wrap());
-        let mut line = egui::text::LayoutJob::default();
-        let font = FontId::proportional(13.0);
-        let (status, color) = if run.finished { ("Complete", GOOD) } else { ("Partial", ACCENT) };
-        line.append(status, 0.0, egui::TextFormat::simple(font.clone(), color));
-        let resets = shown.map_or(run.resets, |a| a.resets);
-        let plural = if resets == 1 { "" } else { "s" };
-        let resets = Some(format!("{resets} reset{plural}"));
-        let save = console_replays::save_badge(run.card_mbits, run.save_count);
-        for badge in [resets, save].into_iter().flatten() {
-            line.append(&format!("   ·   {badge}"), 0.0, egui::TextFormat::simple(font.clone(), WEAK));
-        }
-        ui.add(egui::Label::new(line).wrap());
         if let Some(shown) = shown {
-            let hint = "Keep only this attempt in your GameCube replays.";
-            let verbs = ("Play", "Copy", hint);
-            let clicked = ui
-                .push_id(&run.path, |ui| {
-                    attempts_rows(ui, &run.attempts, shown, run.frames, open, blocked, verbs)
-                })
-                .inner;
-            match clicked {
-                Some(AttemptAction::Play(attempt)) => action = Some(ConsoleAction::Play(attempt)),
+            splits::verdict_line(ui, shown, &[]);
+            if let Some(from) = splits::strip(ui, shown, blocked) {
+                action = Some(ConsoleAction::Play(attempt.cloned(), from));
+            }
+        }
+        ui.horizontal(|ui| {
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if attempt.is_some() && attempts_button(ui, recording.attempts.len(), open) {
+                    action = Some(ConsoleAction::Attempts);
+                }
+                let mut line = format!("Recording {}", recording.number);
+                if !recording.finished {
+                    line.push_str("   ·   Cut off");
+                }
+                if let Some(save) = console_replays::save_badge(recording.card_mbits, recording.save_count) {
+                    line.push_str(&format!("   ·   {save}"));
+                }
+                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                    ui.add(egui::Label::new(RichText::new(line).small().color(WEAK)).truncate());
+                });
+            });
+        });
+        if let Some(attempt) = attempt.filter(|_| open) {
+            let verbs = ("Play", "Copy", "Keep only this attempt in your GameCube replays.");
+            let rows = |ui: &mut egui::Ui| attempts_rows(ui, &recording.attempts, attempt, recording.frames, blocked, verbs);
+            match ui.push_id(&recording.path, rows).inner {
+                Some(AttemptAction::Play(attempt)) => action = Some(ConsoleAction::Play(attempt, 0)),
                 Some(AttemptAction::Take(attempt)) => action = Some(ConsoleAction::CopyAttempt(attempt)),
-                Some(AttemptAction::Toggle) => action = Some(ConsoleAction::Attempts),
                 None => {}
             }
         }
@@ -1453,12 +1429,17 @@ pub(super) struct RunCard<'a> {
     attempts_open: bool,
     /// The length of the whole recording.
     recorded: u32,
-    /// How long the run took, if it finished Any%, in milliseconds.
-    any_percent: Option<u32>,
+    run: Option<Shown<'a>>,
+    /// What was on that the rules may not allow.
+    watch_for: Vec<String>,
+    /// It can be played unseen to find out more, and that hasn't been done.
+    can_check: bool,
+    /// How far that is, or None while it waits.
+    checking: Option<Option<f32>>,
 }
 
 impl<'a> RunCard<'a> {
-    pub(super) fn gc(replay: &'a replays::Replay) -> Self {
+    pub(super) fn gc(replay: &'a replays::Replay, best: Option<&'a crate::runs::Best>) -> Self {
         let m = &replay.meta;
         let mut badges = Vec::new();
         for (enabled, label) in [
@@ -1474,17 +1455,20 @@ impl<'a> RunCard<'a> {
         }
         let shown = replay.attempt();
         if let Some(info) = &m.console {
-            badges.push((format!("Console #{}", info.number), WEAK));
-            if let Some(number) = shown.map(|a| a.number).or(info.attempt.as_ref().map(|a| a.number)) {
-                badges.push((format!("Attempt {number}"), WEAK));
+            badges.push((format!("Wii recording {}", info.number), WEAK));
+            if !info.finished {
+                badges.push(("Cut off".into(), WEAK));
             }
-            badges.push((format!("Resets {}", shown.map_or(info.resets, |a| a.resets)), WEAK));
-            badges.push((if info.finished { "Complete" } else { "Partial" }.into(), WEAK));
             if let Some(save) = console_replays::save_badge(info.card_mbits, info.save_count) {
                 badges.push((save, WEAK));
             }
         }
         let codes = &replay.code_names;
+        // Playing it only helps where it still plays as it was recorded.
+        let can_check = replay.check.is_none()
+            && replay.warning().is_none()
+            && replay.run().is_some_and(|run| run.seen && run.table.is_none() && run.cleared() > 0);
+        let find_out = if can_check { " Check it to find out." } else { "" };
         Self {
             path: &replay.path,
             folder: replay.folder(),
@@ -1512,11 +1496,14 @@ impl<'a> RunCard<'a> {
             attempts: if replay.is_copy() { &[] } else { &replay.attempts },
             attempts_open: false,
             recorded: replay.frames,
-            any_percent: replay.any_percent(),
+            run: replay.run().map(|run| Shown { run, check: replay.check, best, console: m.console.is_some(), find_out }),
+            watch_for: settings_to_check(m, codes),
+            can_check,
+            checking: None,
         }
     }
 
-    pub(super) fn pc(replay: &'a pc_replays::PcReplay) -> Self {
+    pub(super) fn pc(replay: &'a pc_replays::PcReplay, best: Option<&'a crate::runs::Best>) -> Self {
         let m = &replay.meta;
         let compat = replay.compatibility();
         let mut badges = Vec::new();
@@ -1557,8 +1544,18 @@ impl<'a> RunCard<'a> {
             attempts: &[],
             attempts_open: false,
             recorded: replay.frames,
-            any_percent: replay.any_percent,
+            run: replay.run.as_ref().map(|run| Shown { run, check: None, best, console: false, find_out: "" }),
+            watch_for: replay.mods.iter().filter(|m| m.changes_game).map(|m| m.name.clone()).collect(),
+            can_check: false,
+            checking: None,
         }
+    }
+}
+
+impl RunCard<'_> {
+    /// Why it can't be played, if so.
+    fn unplayable(&self) -> Option<&str> {
+        (!self.playable).then(|| self.warning.as_deref().unwrap_or("This replay cannot be played."))
     }
 }
 
@@ -1604,7 +1601,9 @@ pub(super) fn replay_card(
                     action = Some(ReplayAction::Watch(index, title(), false, 0, run.shown.cloned()));
                 }
                 ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                    main_time(ui, run.any_percent, run.frames, run.console);
+                    let complete = run.run.and_then(|s| s.run.complete().first().copied());
+                    let hint = splits::time_hint(run.run);
+                    main_time(ui, complete.map(|(c, ms)| (c.name(), ms)), run.frames, &hint);
                     ui.separator();
                     ui.add(egui::Label::new(RichText::new(&who).font(display(21.0)).color(TEXT)).truncate());
                 });
@@ -1617,12 +1616,36 @@ pub(super) fn replay_card(
         if partner.is_some() && !run.room.is_empty() {
             about.push_str(&format!("   ·   Room {}", run.room));
         }
-        if run.any_percent.is_some() {
-            about.push_str(&format!("   ·   {}", finished_length(run.frames)));
+        let done = run.run.is_some_and(|s| !s.run.complete().is_empty());
+        if done {
+            about.push_str(&format!("   ·   Recording {}", replays::duration(run.frames)));
         } else if let Some(level) = run.level {
             about.push_str(&format!("   ·   Reached {level}"));
         }
         ui.add(egui::Label::new(RichText::new(about).color(WEAK)).wrap());
+        if let Some(shown) = run.run {
+            splits::verdict_line(ui, shown, if done { &run.watch_for } else { &[] });
+            if start_from.is_none() {
+                if let Some(from) = splits::strip(ui, shown, blocked.or(run.unplayable())) {
+                    action = Some(ReplayAction::Watch(index, title(), false, from, run.shown.cloned()));
+                }
+            }
+        }
+        if let Some(fraction) = run.checking {
+            ui.horizontal(|ui| {
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if ui.add(quiet("Cancel")).clicked() {
+                        action = Some(ReplayAction::CancelCheck(run.path.to_owned()));
+                    }
+                    let text = match fraction {
+                        Some(done) => format!("Playing it unseen to check it: {:.0}%", done * 100.0),
+                        None => "Waiting to check it.".into(),
+                    };
+                    let bar = egui::ProgressBar::new(fraction.unwrap_or(0.0)).fill(EDGE_CTRL).desired_height(18.0);
+                    ui.add(bar.text(RichText::new(text).small().color(TEXT)));
+                });
+            });
+        }
         for extras in &run.extras {
             ui.add(egui::Label::new(RichText::new(extras).color(WEAK)).wrap());
         }
@@ -1670,13 +1693,24 @@ pub(super) fn replay_card(
                 if ui.add(quiet("Folder")).on_hover_text("Open this recording's folder.").clicked() {
                     action = Some(ReplayAction::Folder(run.folder.to_path_buf()));
                 }
-                if run.playable
+                if run.playable {
+                    let label = if start_from.is_some() { "Hide splits" } else { "Splits" };
+                    let hint = "Every chapter and room with its time, to watch from there.";
+                    if ui.add(quiet(label)).on_hover_text(hint).clicked() {
+                        action = Some(ReplayAction::Splits(run.path.to_owned()));
+                    }
+                }
+                if run.attempts.len() > 1 && attempts_button(ui, run.attempts.len(), run.attempts_open) {
+                    action = Some(ReplayAction::Attempts(run.path.to_owned()));
+                }
+                if run.can_check
+                    && run.checking.is_none()
                     && ui
-                        .add_enabled(blocked.is_none(), quiet("Start from…"))
-                        .on_hover_text("Inspect room times or start playback from a chosen room or timestamp.")
+                        .add(quiet("Check"))
+                        .on_hover_text("Play it unseen, to see whether it matches and find its minikits, True Jedi and rooms.")
                         .clicked()
                 {
-                    action = Some(ReplayAction::OpenStartFrom(run.path.to_owned()));
+                    action = Some(ReplayAction::Check(run.path.to_owned()));
                 }
                 if run.pc
                     && ui
@@ -1716,114 +1750,47 @@ pub(super) fn replay_card(
                 });
             });
         });
-        if let Some(shown) = run.shown.filter(|_| run.attempts.len() > 1) {
+        if let Some(shown) = run.shown.filter(|_| run.attempts.len() > 1 && run.attempts_open) {
             let verbs = ("Watch", "Export…", "Save only this attempt as a file to share.");
-            let clicked = ui
-                .push_id(run.path, |ui| {
-                    attempts_rows(ui, run.attempts, shown, run.recorded, run.attempts_open, blocked, verbs)
-                })
-                .inner;
-            match clicked {
+            let rows = |ui: &mut egui::Ui| attempts_rows(ui, run.attempts, shown, run.recorded, blocked, verbs);
+            match ui.push_id(run.path, rows).inner {
                 Some(AttemptAction::Play(attempt)) => {
                     let title = attempt.as_ref().map_or_else(title, |a| format!("attempt {} of {}", a.number, title()));
                     action = Some(ReplayAction::Watch(index, title, false, 0, attempt));
                 }
                 Some(AttemptAction::Take(attempt)) => action = Some(ReplayAction::ExportAttempt(index, attempt)),
-                Some(AttemptAction::Toggle) => action = Some(ReplayAction::Attempts(run.path.to_owned())),
                 None => {}
             }
         }
         if let Some(picker) = start_from {
             // Times count from the start of what the player shows.
-            let (first, end) = run.shown.map_or((0, u32::MAX), |a| (a.start, a.end));
-            ui.add_space(4.0);
-            ui.separator();
+            let first = run.shown.map_or(0, |a| a.start);
             ui.add_space(2.0);
-            let run_start = picker
-                .rooms
-                .iter()
-                .find(|r| r.kind == replays::RoomKind::NewGame)
-                .map(|r| r.start_frame)
-                .or(run.shown.map(|a| a.start));
-            if let Some(ms) = run.any_percent {
-                ui.label(
-                    RichText::new(format!(
-                        "Any% run time (New Game -> Darth Maul): {}",
-                        replays::format_ms(ms)
-                    ))
-                    .small()
-                    .color(GOOD),
-                );
-                ui.add_space(2.0);
-            }
-            let room_rows: Vec<&replays::RoomSplit> = picker
-                .rooms
-                .iter()
-                .filter(|r| r.is_room() && (first..end).contains(&r.start_frame))
-                .collect();
-            if !room_rows.is_empty() {
-                ui.label(
-                    RichText::new(format!("Rooms ({}) — click any room to jump there:", room_rows.len()))
-                        .small()
-                        .color(WEAK),
-                );
-                egui::ScrollArea::vertical()
-                    .id_salt(("rooms_scroll", index))
-                    .max_height(168.0)
-                    .show(ui, |ui| {
-                        ui.spacing_mut().item_spacing.y = 3.0;
-                        for r in &room_rows {
-                            let frames = r.end_frame.min(end).saturating_sub(r.start_frame);
-                            let split = replays::format_split_time(frames, !run.pc);
-                            let at = match run_start {
-                                Some(ng) if r.start_frame >= ng => {
-                                    replays::duration(r.start_frame - ng)
-                                }
-                                _ => replays::duration(r.start_frame),
-                            };
-                            let text = format!("{}  ·  {}  (@ {at})", r.name, split);
-                            if ui
-                                .add_enabled(
-                                    blocked.is_none(),
-                                    egui::Button::new(RichText::new(text).small()),
-                                )
-                                .clicked()
-                            {
-                                let shown = run.shown.cloned();
-                                action = Some(ReplayAction::Watch(index, title(), false, r.start_frame, shown));
-                            }
-                        }
-                    });
-            } else {
-                let mut chapters_seen: Vec<(&str, u32)> = Vec::new();
-                for m in &picker.markers {
-                    if m.kind == replays::MarkerKind::Level
-                        && (first..end).contains(&m.frame)
-                        && chapters_seen.last().is_none_or(|(last, _)| *last != m.label)
-                    {
-                        chapters_seen.push((m.label.as_str(), m.frame));
+            ui.separator();
+            if let Some(shown) = run.run {
+                let blocked = blocked.or(run.unplayable());
+                let clicked = ui
+                    .push_id((run.path, "splits"), |ui| {
+                        splits::table(ui, shown, &picker.rooms, picker.chapter, blocked, !run.pc)
+                    })
+                    .inner;
+                match clicked {
+                    Some(SplitsAction::Watch(from)) => {
+                        action = Some(ReplayAction::Watch(index, title(), false, from, run.shown.cloned()));
                     }
+                    Some(SplitsAction::Chapter(chapter)) => {
+                        picker.chapter = Some(chapter).filter(|_| picker.chapter != Some(chapter));
+                    }
+                    None => {}
                 }
-                if !chapters_seen.is_empty() {
-                    ui.horizontal_wrapped(|ui| {
-                        ui.spacing_mut().item_spacing = Vec2::new(6.0, 4.0);
-                        for (label, frame) in &chapters_seen {
-                            let text = format!("{label} ({})", replays::duration(*frame - first));
-                            if ui
-                                .add_enabled(
-                                    blocked.is_none(),
-                                    egui::Button::new(RichText::new(text).small()),
-                                )
-                                .clicked()
-                            {
-                                action = Some(ReplayAction::Watch(index, title(), false, *frame, run.shown.cloned()));
-                            }
-                        }
-                    });
-                }
+                ui.add_space(4.0);
+                splits::evidence_lines(ui, shown);
+            } else {
+                ui.label(RichText::new("This recording doesn't say which chapters it played.").small().color(WEAK));
             }
+            ui.add_space(4.0);
             ui.horizontal(|ui| {
-                ui.label(RichText::new("Time:").small().color(WEAK));
+                ui.label(RichText::new("Or from a time:").small().color(WEAK));
                 let edit = ui.add(
                     egui::TextEdit::singleline(&mut picker.time_text)
                         .desired_width(84.0)
@@ -1840,9 +1807,6 @@ pub(super) fn replay_card(
                     if let Some(frame) = parsed {
                         action = Some(ReplayAction::Watch(index, title(), false, frame, run.shown.cloned()));
                     }
-                }
-                if ui.button("Close").clicked() {
-                    action = Some(ReplayAction::CloseStartFrom);
                 }
             });
         }
@@ -1901,181 +1865,161 @@ mod tests {
         }
     }
 
-    #[test]
-    fn console_replays_fit_at_minimum_width() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut app = previews::app(dir.path(), true);
-        app.settings.play_pc = false;
-        let fits = |app: &mut App| {
-            let texts = rendered_text(624.0, 1400.0, |ui| {
-                app.replay_toolbar(ui);
-                app.console_replays(ui);
-            });
-            for (label, rect) in &texts {
-                assert!(rect.right() <= 584.0, "{label} overflowed: {rect:?}");
-            }
-            texts.into_iter().map(|(t, _)| t).collect::<Vec<_>>()
-        };
-        // The recorder can be saved before there's anything on a card.
-        let empty = fits(&mut app);
-        assert!(empty.iter().any(|t| t == "Save podrace.dol…"));
-        assert!(!empty.iter().any(|t| t == "Console Replays"));
+    /// The texts on the page's lists, which must fit a window of the smallest width.
+    fn texts(app: &mut App, show: impl FnMut(&mut App, &mut egui::Ui)) -> Vec<String> {
+        let mut show = show;
+        let texts = rendered_text(624.0, 3000.0, |ui| show(app, ui));
+        for (label, rect) in &texts {
+            assert!(rect.right() <= 584.0, "{label} overflowed: {rect:?}");
+        }
+        texts.into_iter().map(|(t, _)| t).collect()
+    }
 
-        app.console_runs = previews::console_runs();
-        app.console_runs[0].number = 123_456;
-        app.console_runs[0].frames = 60 * 60 * 60 * 12;
-        let texts = fits(&mut app);
-        let count = |label: &str| texts.iter().filter(|t| *t == label).count();
-        for label in ["Console Replays", "Save podrace.dol…", "Run 123456   ·   Attempt 3", "Copied", "Copy"] {
-            assert_eq!(count(label), 1, "{label}: {texts:?}");
-        }
-        assert_eq!(count("Play"), 2);
-        assert_eq!(count("Furthest of 4 attempts"), 1);
-        assert_eq!(count("Play latest (13:00)"), 1);
-        let has = |part: &str| texts.iter().any(|t| t.contains(part));
-        assert!(has("Complete") && has("Partial") && !has("UTC") && !has("Unverified"));
-        for run in &app.console_runs {
-            let save = console_replays::save_badge(run.card_mbits, run.save_count).unwrap();
-            assert!(has(&save), "missing {save}: {texts:?}");
-        }
+    fn count_of(texts: &[String], label: &str) -> usize {
+        texts.iter().filter(|t| *t == label).count()
     }
 
     #[test]
-    fn attempts_are_folded_under_the_furthest_one() {
+    fn the_sd_card_shows_what_is_new_on_it() {
         let dir = tempfile::tempdir().unwrap();
         let mut app = previews::app(dir.path(), true);
         app.settings.play_pc = false;
-        app.console_runs.clear();
+        let page = |app: &mut App, ui: &mut egui::Ui| {
+            app.replay_toolbar(ui);
+            app.console_replays(ui);
+        };
+        // The recorder can be saved before there's anything on a card.
+        let empty = texts(&mut app, page);
+        assert_eq!((count_of(&empty, "Save podrace.dol…"), count_of(&empty, "On your SD card")), (1, 0));
+
+        // One is copied and the other has no run in it.
+        app.console_runs = previews::console_runs();
+        app.console_runs[0].frames = 60 * 60 * 60 * 12;
+        let folded = texts(&mut app, page);
+        assert_eq!((count_of(&folded, "Nothing new to copy."), count_of(&folded, "Show 2 more")), (1, 1));
+        assert_eq!(count_of(&folded, "Play"), 0);
+        app.show_all_console = true;
+        let all = texts(&mut app, page);
+        assert_eq!((count_of(&all, "Play"), count_of(&all, "Copied"), count_of(&all, "Copy")), (2, 1, 1));
+        app.show_all_console = false;
+        app.console_runs[0].copied = false;
+        let new = texts(&mut app, page);
+        for label in ["Play", "Copy", "Show 1 more", "3 other attempts"] {
+            assert_eq!(count_of(&new, label), 1, "{label}: {new:?}");
+        }
+        assert!(new.iter().any(|t| t.starts_with("Not complete   ·   10 of 17 chapters. Left: ")), "{new:?}");
+        assert!(!new.iter().any(|t| t.contains("UTC")));
+    }
+
+    #[test]
+    fn a_recording_shows_its_furthest_attempt_and_folds_the_rest() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = previews::app(dir.path(), true);
+        app.settings.play_pc = false;
         previews::add_attempts(&mut app);
         let path = app.replays.as_ref().unwrap()[0].path.clone();
-        for open in [false, true] {
-            if open {
-                app.toggle_attempts(path.clone());
-            }
-            let texts = rendered_text(624.0, 1400.0, |ui| {
-                app.replay_list(ui, true);
-            });
-            for (label, rect) in &texts {
-                assert!(rect.right() <= 584.0, "{label} overflowed: {rect:?}");
-            }
-            let count = |label: &str| texts.iter().filter(|(t, _)| t == label).count();
-            assert_eq!(count("50:00"), 1, "the furthest attempt's length: {texts:?}");
-            assert_eq!(count("Watch latest (13:00)"), 1);
-            assert_eq!(count("Export…"), if open { 4 } else { 0 });
-            assert_eq!(count("Watch it all"), usize::from(open));
-        }
+        let page = |app: &mut App, ui: &mut egui::Ui| {
+            app.replay_list(ui, true);
+        };
+        let closed = texts(&mut app, page);
+        assert_eq!((count_of(&closed, "50:00"), count_of(&closed, "3 other attempts")), (1, 1), "{closed:?}");
+        assert_eq!(count_of(&closed, "Export…"), 0);
+        app.toggle_attempts(path.clone());
+        let open = texts(&mut app, page);
+        // The one given up in its first chapter is only counted.
+        assert_eq!((count_of(&open, "Export…"), count_of(&open, "Show 1 given up in the first chapter")), (2, 1), "{open:?}");
+        assert_eq!((count_of(&open, "Watch it all"), count_of(&open, "Hide attempts")), (1, 1));
         app.toggle_attempts(path);
         assert!(app.open_attempts.is_empty());
     }
 
     #[test]
-    fn a_finished_any_percent_shows_its_time_and_the_rest_their_length() {
+    fn a_complete_run_shows_its_time_and_splits() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = previews::app(dir.path(), true);
+        previews::add_attempts(&mut app);
+        previews::finish_any_percent(&mut app);
+        for pc in [false, true] {
+            app.settings.play_pc = pc;
+            previews::open_splits(&mut app, pc);
+            let shown = texts(&mut app, |app, ui| {
+                app.replay_list(ui, true);
+            });
+            let run = if pc { app.pc_replays.as_ref().unwrap()[0].run.as_ref() } else { app.replays.as_ref().unwrap()[0].run() };
+            let time = replays::format_ms(run.unwrap().complete()[0].1);
+            // On the card, and as the last chapter's split.
+            assert_eq!(count_of(&shown, &time), 2, "{shown:?}");
+            for label in ["Any%", "Hide splits", "Negotiations", "Room 1", "Darth Vader", "Watch from time"] {
+                assert_eq!(count_of(&shown, label), 1, "pc={pc} {label}: {shown:?}");
+            }
+            assert!(shown.iter().any(|t| t.starts_with("Any% in ") && t.contains("all 17 chapters")));
+            // Only the GameCube has another run to compare with.
+            assert_eq!(count_of(&shown, "Vs. best"), usize::from(!pc));
+            assert_eq!(shown.iter().any(|t| t.starts_with("Your best chapters add up to an Any% of ")), !pc);
+            // The GameCube's second run went on to A New Hope.
+            assert_eq!(count_of(&shown, "All Levels"), usize::from(!pc));
+        }
+    }
+
+    /// PODRACE_CAPTURE: a recording, copied first. PODRACE_EMULATOR and PODRACE_DISC: what plays it.
+    #[test]
+    #[ignore = "manual test with a recording and the disc"]
+    fn check_capture() {
+        let var = |name: &str| PathBuf::from(std::env::var_os(name).unwrap());
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = previews::app(dir.path(), true);
+        app.settings.play_pc = false;
+        app.settings.emulator = Some(var("PODRACE_EMULATOR"));
+        app.settings.disc = Some(var("PODRACE_DISC"));
+        let root = replays::root(&app.dirs.data);
+        std::fs::create_dir_all(&root).unwrap();
+        let path = root.join("capture.podrace");
+        std::fs::copy(var("PODRACE_CAPTURE"), &path).unwrap();
+        let load = |app: &mut App| {
+            app.invalidate_replays();
+            app.load_replays();
+            while app.replays.is_none() {
+                let event = app.events_rx.recv_timeout(std::time::Duration::from_secs(100)).unwrap();
+                app.handle(event);
+            }
+            let replay = app.replays.as_ref().unwrap().iter().find(|r| r.path == path).unwrap().clone();
+            println!("{:?} {:?} {:#?}", replay.check, replay.run().unwrap().verdict(), replay.run().unwrap().evidence());
+            replay
+        };
+        assert_eq!(load(&mut app).check, None);
+        app.check_replay(path.clone());
+        app.run_checks();
+        assert!(app.check.is_some(), "{:?}", app.error);
+        while app.check.is_some() {
+            let event = app.events_rx.recv_timeout(std::time::Duration::from_secs(100)).unwrap();
+            app.handle(event);
+        }
+        assert_eq!(app.error, None);
+        assert_eq!(load(&mut app).check, Some(crate::checks::Outcome::Matched));
+        println!("{} rooms", replays::rooms(&path).unwrap().len());
+    }
+
+    #[test]
+    fn a_check_can_be_asked_for_and_stopped() {
         let dir = tempfile::tempdir().unwrap();
         let mut app = previews::app(dir.path(), true);
         app.settings.play_pc = false;
         previews::add_attempts(&mut app);
-        app.console_runs = previews::console_runs();
-        previews::finish_any_percent(&mut app);
-        let mut shown = |pc: bool| {
-            app.settings.play_pc = pc;
-            let texts = rendered_text(624.0, 2400.0, |ui| {
-                app.console_replays(ui);
-                app.replay_list(ui, true);
-            });
-            for (label, rect) in &texts {
-                assert!(rect.right() <= 584.0, "{label} overflowed: {rect:?}");
-            }
-            texts.into_iter().map(|(text, _)| text).collect::<Vec<_>>()
+        let path = app.replays.as_ref().unwrap()[0].path.clone();
+        let page = |app: &mut App, ui: &mut egui::Ui| {
+            app.replay_list(ui, true);
         };
-        let texts = shown(false);
-        let count = |label: &str| texts.iter().filter(|t| *t == label).count();
-        // The card on the SD card, the copy of it, and a run from the emulator.
-        assert_eq!((count("46:31.20"), count("Any%")), (3, 3), "{texts:?}");
-        assert_eq!(count("Best of 4 attempts"), 2);
-        // The other one on the card and the other whole run. The reset is folded away.
-        assert_eq!(count("length"), 2);
-        assert!(texts.iter().any(|t| t.ends_with("Any% finished   ·   Recording 50:00")), "{texts:?}");
-        let texts = shown(true);
-        assert!(texts.iter().any(|t| t == "40:12.05"), "{texts:?}");
-    }
-
-    #[test]
-    fn start_from_picker_fits_at_minimum_width_for_both_games() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut app = previews::app(dir.path(), true);
-        for pc in [false, true] {
-            app.settings.play_pc = pc;
-            let path = if pc {
-                app.pc_replays.as_ref().unwrap()[0].path.clone()
-            } else {
-                app.replays.as_ref().unwrap()[0].path.clone()
-            };
-            app.start_from = Some(crate::StartFrom {
-                path,
-                markers: vec![
-                    replays::Marker {
-                        frame: 638,
-                        kind: replays::MarkerKind::Level,
-                        level: 123,
-                        label: "Dexter's Diner".into(),
-                    },
-                    replays::Marker {
-                        frame: 2762,
-                        kind: replays::MarkerKind::Level,
-                        level: 2,
-                        label: "Negotiations".into(),
-                    },
-                    replays::Marker {
-                        frame: 3812,
-                        kind: replays::MarkerKind::Level,
-                        level: 8,
-                        label: "Invasion of Naboo".into(),
-                    },
-                ],
-                rooms: vec![
-                    replays::RoomSplit {
-                        start_frame: 10,
-                        end_frame: 0,
-                        level: 124,
-                        kind: replays::RoomKind::NewGame,
-                        flags: replays::ROOM_FLAG_ANY_PERCENT,
-                        name: "New Game".into(),
-                    },
-                    replays::RoomSplit {
-                        start_frame: 2762,
-                        end_frame: 3240,
-                        level: 0,
-                        kind: replays::RoomKind::Split,
-                        flags: replays::ROOM_FLAG_ANY_PERCENT,
-                        name: "Negotiations · Room 1".into(),
-                    },
-                    replays::RoomSplit {
-                        start_frame: 3240,
-                        end_frame: 3750,
-                        level: 2,
-                        kind: replays::RoomKind::ChapterEnd,
-                        flags: replays::ROOM_FLAG_ANY_PERCENT,
-                        name: "Negotiations · Hangar".into(),
-                    },
-                ],
-                time_text: "0:46".into(),
-            });
-            let texts = rendered_text(624.0, 1400.0, |ui| {
-                app.replay_toolbar(ui);
-                app.replay_list(ui, true);
-            });
-            let has = |label| texts.iter().any(|(t, _)| t == label);
-            for label in ["Start from…", "Watch from time", "Close"] {
-                assert!(has(label), "pc={pc}: missing {label}");
-            }
-            assert!(
-                texts.iter().any(|(t, _)| t.contains("Negotiations · Room 1")),
-                "pc={pc}: missing room split row"
-            );
-            for (label, rect) in &texts {
-                assert!(rect.right() <= 584.0, "pc={pc}: {label} overflowed: {rect:?}");
-            }
-        }
+        assert_eq!(count_of(&texts(&mut app, page), "Check"), 1);
+        app.replay_action(ReplayAction::Check(path.clone()));
+        app.replay_action(ReplayAction::Check(path.clone()));
+        assert_eq!(app.to_check.len(), 1);
+        let waiting = texts(&mut app, page);
+        assert_eq!((count_of(&waiting, "Check"), count_of(&waiting, "Waiting to check it.")), (0, 1), "{waiting:?}");
+        app.replay_action(ReplayAction::CancelCheck(path));
+        assert!(app.to_check.is_empty());
+        // Once it's done there's nothing left to ask.
+        app.replays.as_mut().unwrap()[0].check = Some(crate::checks::Outcome::Matched);
+        assert_eq!(count_of(&texts(&mut app, page), "Check"), 0);
     }
 
     #[test]

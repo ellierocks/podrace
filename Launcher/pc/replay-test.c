@@ -176,8 +176,22 @@ static void room_splits_test(void) {
     splits_step(&t, 300, &s);
     s.cutscene = 1;
     splits_step(&t, 420, &s);
+    // The outro goes on, and then Darth Vader's, as runs take the episodes in any order.
+    splits_step(&t, 421, &s);
+    s.cutscene = 0;
+    s.level = 114;
+    strcpy(s.levelpath, "levels\\episode_iii\\chapter_07\\Vader_E");
+    strcpy(s.door, "door_fight");
+    splits_step(&t, 430, &s);
+    s.cutscene = 1;
+    splits_step(&t, 440, &s);
+    splits_step(&t, 441, &s);
     splits_finish(&t, 450);
 
+    assert(t.records[t.count - 1].kind == ROOM_KIND_RUN_END && t.records[t.count - 1].level == 114 &&
+           t.records[t.count - 1].start_frame == 440);
+    while (t.records[t.count - 1].level == 114)
+        --t.count;
     assert(t.count >= 5);
     assert(t.records[0].kind == ROOM_KIND_NEW_GAME && t.records[0].start_frame == 10);
     assert(t.records[1].kind == ROOM_KIND_SPLIT && t.records[1].start_frame == 60 &&

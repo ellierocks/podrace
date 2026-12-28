@@ -260,7 +260,7 @@ A sequence of variable-length records written before FOOTER (the same layout as 
 | `u32` | Start frame |
 | `u32` | End frame (`0` for a point marker such as New Game or Run End) |
 | `i32` | Level ID |
-| `u8` | Kind: `1` room split, `2` chapter end, `3` New Game start, `4` Any% end (Darth Maul last hit), `5` Continue |
+| `u8` | Kind: `1` room split, `2` chapter end, `3` New Game start, `4` end of a run's last fight (Darth Maul, Darth Vader or A New Hope), `5` Continue |
 | `u8` | Flags: bit `0` (`1`) Any% split, bit `1` (`2`) Darth Maul outro end |
 | `u8` | Name length (`0`–`63`) |
 | `u8` | Reserved (`0`) |
