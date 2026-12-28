@@ -737,7 +737,7 @@ TEST(PodraceReplayTest, WritesAndLoadsTimelineMarkers)
                             return m.kind == Rollback::PodraceReplay::kMarkerClock;
                           }),
             2u);
-  ASSERT_EQ(loaded.markers.size(), 4u);
+  ASSERT_EQ(loaded.markers.size(), 5u);
   EXPECT_EQ(loaded.markers[0].frame, 0u);
   EXPECT_EQ(loaded.markers[0].kind, Rollback::PodraceReplay::kMarkerLevel);
   EXPECT_EQ(loaded.markers[0].value, 123);
@@ -746,8 +746,12 @@ TEST(PodraceReplayTest, WritesAndLoadsTimelineMarkers)
   EXPECT_EQ(loaded.markers[2].frame, 40u);
   EXPECT_EQ(loaded.markers[2].kind, Rollback::PodraceReplay::kMarkerLevel);
   EXPECT_EQ(loaded.markers[2].value, 2);
-  EXPECT_EQ(loaded.markers[3].frame, 70u);
-  EXPECT_EQ(loaded.markers[3].kind, Rollback::PodraceReplay::kMarkerPause);
+  EXPECT_EQ(loaded.markers[3].frame, 40u);
+  EXPECT_EQ(loaded.markers[3].kind, Rollback::PodraceReplay::kMarkerLoad);
+  EXPECT_EQ(loaded.markers[3].flags, 0);
+  EXPECT_EQ(loaded.markers[3].value, 2);
+  EXPECT_EQ(loaded.markers[4].frame, 70u);
+  EXPECT_EQ(loaded.markers[4].kind, Rollback::PodraceReplay::kMarkerPause);
 }
 
 TEST(PodraceReplayTest, WritesAndLoadsRoomSplitsAndAnyPercentBounds)
@@ -896,6 +900,16 @@ TEST(PodraceReplayTest, SaveTableChangesBecomeMarkers)
   EXPECT_EQ(markers[1].value, prog.chapters[0]);
   EXPECT_EQ(markers[2].kind, kMarkerFreePlay);
   EXPECT_EQ(markers[2].value, 1);
+  // The intro text is up until the level is no longer pending.
+  prog.pending = 0;
+  tracker.Update(13, prog, &markers);
+  EXPECT_EQ(markers.size(), 3u);
+  prog.pending = -1;
+  tracker.Update(14, prog, &markers);
+  ASSERT_EQ(markers.size(), 4u);
+  EXPECT_EQ(markers[3].frame, 14u);
+  EXPECT_EQ(markers[3].kind, kMarkerLoad);
+  EXPECT_EQ(markers[3].flags, 0);
 }
 
 namespace

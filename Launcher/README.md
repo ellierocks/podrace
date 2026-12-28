@@ -619,7 +619,7 @@ follows the categories on [speedrun.com](https://www.speedrun.com/lsw):
 | All Levels | A New Hope ended too |
 | All Minikits | The game's save table has all 17 minikits |
 | 100% | Every level, minikit and True Jedi. What was bought isn't recorded, so it can't tell 100% Normal from NSR |
-| Free Play | The 14 levels of that category ended in Free Play, timed from entering the first |
+| Free Play | The 14 levels of that category ended in Free Play, timed from when the picture wipes from the first one's intro text to the level |
 
 A complete run shows its time in green, from **New Game** to losing control in the last chapter, in real time
 through resets, movies and loads. A GameCube run goes by the console's clock. The games' frames stop for some of

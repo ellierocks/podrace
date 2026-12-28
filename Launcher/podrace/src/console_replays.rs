@@ -279,6 +279,9 @@ impl Splitter {
                 }
             }
             if std::mem::replace(&mut self.target, target as i8) != target as i8 {
+                if target as i8 == -1 {
+                    note(point, What::Shown((level as i8).into()));
+                }
                 if let Some(chapter) = runs::ends_chapter((target as i8).into()) {
                     let fight = self.outro.filter(|_| LAST_FIGHTS.contains(&chapter));
                     note(fight.map_or(point, |(_, at)| at), What::End(chapter));

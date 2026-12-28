@@ -627,6 +627,13 @@ Preparing also finds what the launcher checks a run with: `seen` lines with mark
 earlier one has searched (`ReplayCache::Unseen`), as a state only shows that someone was there. The save table and Free Play are markers 5
 and 6, and the console's clock is marker 8. New recordings have them all themselves.
 
+For [Free Play](https://www.speedrun.com/lsw), the rules start the timer at the screen swipe.
+In [coolestto's verified run](https://www.speedrun.com/lsw/runs/zpeolgxy) the timer stays at zero
+through the intro text's fade. The PC LiveSplit script uses an empty door name for level entry.
+On GameCube the pending level clears as the swipe begins (frame 2606 in a scripted Negotiations
+test, after entering at 2038). Marker 2 with flags 0 records that moment. Flags 1 still means
+the load began.
+
 A frame is one pass through the boundary, and the game makes none for its movies and parts of a reset, so
 counting frames leaves out about 5 s for each reset and 64 s for the opening movie. Marker 8
 (`FrameClock`) notes `CoreTiming`'s time on every frame that isn't one or two refreshes after the last as

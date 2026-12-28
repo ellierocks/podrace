@@ -10,6 +10,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
+const LOAD: u8 = 2;
 const DESYNC: u8 = 4;
 const CHAPTER: u8 = 5;
 const FREE_PLAY: u8 = 6;
@@ -59,7 +60,8 @@ impl Check {
                 self.clock.push(Record { frame: marker.frame, ms: marker.value.max(0) as u32, refreshes: marker.flags });
                 return;
             }
-            if [DESYNC, CHAPTER, FREE_PLAY].contains(&marker.kind) && !self.markers.contains(&marker) {
+            let shown = marker.kind == LOAD && marker.flags == 0;
+            if (shown || [DESYNC, CHAPTER, FREE_PLAY].contains(&marker.kind)) && !self.markers.contains(&marker) {
                 self.markers.push(marker);
             }
         }
@@ -83,10 +85,11 @@ impl Check {
         self.markers.iter().filter(move |m| m.frame < end && m.kind != DESYNC)
     }
 
-    /// The changes of the save table, and whether the game was in Free Play.
+    /// The changes of the save table, whether the game was in Free Play, and when each level came up.
     pub fn table(&self) -> Vec<(u32, What)> {
         let what = |m: &Marker| match m.kind {
             CHAPTER => What::Table(m.flags, m.value as u16),
+            LOAD => What::Shown(m.value),
             _ => What::FreePlay(m.value != 0),
         };
         let first = self.part.map_or(0, |(first, _)| first);
@@ -95,8 +98,9 @@ impl Check {
 
     /// Gives a replay what its own file lacks.
     pub fn add_to(&self, timeline: &mut Timeline) {
-        if !timeline.has_table() {
-            self.good().for_each(|m| timeline.mark(m.frame, m.kind, m.flags, m.value));
+        let (table, shown) = (timeline.has_table(), timeline.has_shown());
+        for m in self.good().filter(|m| if m.kind == LOAD { !shown } else { !table }) {
+            timeline.mark(m.frame, m.kind, m.flags, m.value);
         }
         if timeline.rooms().is_empty() {
             timeline.rooms().clone_from(&self.rooms);

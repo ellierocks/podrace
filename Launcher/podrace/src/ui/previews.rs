@@ -160,7 +160,7 @@ pub(crate) fn run(start: u32, chapters: impl IntoIterator<Item = usize>, seed: u
         let c = chapter as u32;
         let entered = at(now + 9_000);
         now += 95_000 + (c * 37 + 11) % 17 * 9_130 + (c * 7 + seed * 3) % 5 * 1_870;
-        ends.push(End { chapter, entered, at: at(now), free_play: None });
+        ends.push(End { chapter, entered, shown: Some(entered), at: at(now), free_play: None });
     }
     Run { start: Some(at(start)), ends, current: stopped.map(|c| (c, at(now + 9_000))), seen: true, ..Default::default() }
 }

@@ -8,7 +8,7 @@
 //! - 100%: every level, minikit and True Jedi. With all that Dexter's Diner sells it's "Normal", which
 //!   nothing here can see, and without it "NSR" (No Shop Requirement).
 //! - Free Play: the 14 levels of the episodes other than the podrace, the gunships and Coruscant, from
-//!   any save.
+//!   any save. It starts as the picture wipes from the first one's intro text to the level.
 //!
 //! No OoB and Glitchless end where Any% does, and only a person can tell them apart.
 use crate::chapters;
@@ -67,6 +67,8 @@ pub enum What {
     Saved,
     /// The game is in this level.
     Level(i32),
+    /// The picture wipes to this level, after any intro text.
+    Shown(i32),
 }
 
 impl What {
@@ -78,6 +80,7 @@ impl What {
             What::End(_) => 2,
             What::NewGame | What::Loaded | What::Saved => 3,
             What::Level(_) => 4,
+            What::Shown(_) => 5,
         }
     }
 }
@@ -87,9 +90,19 @@ impl What {
 pub struct End {
     pub chapter: usize,
     pub entered: Point,
+    /// When the picture wiped to it, if the recording says.
+    #[serde(default)]
+    pub shown: Option<Point>,
     pub at: Point,
     /// None when the recording doesn't say.
     pub free_play: Option<bool>,
+}
+
+impl End {
+    /// When a Free Play run that starts with this chapter does.
+    fn begins(&self) -> Point {
+        self.shown.unwrap_or(self.entered)
+    }
 }
 
 /// What the save table says of a chapter, and when the last of it came to be.
@@ -197,7 +210,7 @@ impl Run {
             });
             let Some(last) = last else { break };
             let part = &self.ends[first..=last];
-            let took = |p: &[End]| p[p.len() - 1].at.ms - p[0].entered.ms;
+            let took = |p: &[End]| p[p.len() - 1].at.ms.saturating_sub(p[0].begins().ms);
             if best.is_none_or(|b| took(part) < took(b)) {
                 best = Some(part);
             }
@@ -231,7 +244,7 @@ impl Run {
             }
         }
         if let Some(part) = self.free_play() {
-            found.push((Category::FreePlay, part[part.len() - 1].at.ms - part[0].entered.ms));
+            found.push((Category::FreePlay, part[part.len() - 1].at.ms.saturating_sub(part[0].begins().ms)));
         }
         found
     }
@@ -300,6 +313,9 @@ impl Run {
             let about = if self.untimed { "about " } else { "" };
             lines.push(format!("{} in {about}{time}: {why}.", category.name()));
         }
+        if self.free_play().is_some_and(|part| part[0].shown.is_none()) {
+            lines.push(EARLY_START.into());
+        }
         if self.untimed && !self.ends.is_empty() {
             lines.push(UNTIMED.into());
         }
@@ -321,7 +337,7 @@ impl Run {
             Some(part) if free => part.to_vec(),
             _ => self.story().into_iter().copied().collect(),
         };
-        let first = self.start.filter(|_| !free).or(ends.first().map(|e| e.entered));
+        let first = self.start.filter(|_| !free).or(ends.first().map(End::begins));
         let Some(first) = first.or(self.current.map(|(_, entered)| entered)) else { return Vec::new() };
         let mut before = first;
         let mut rows = Vec::new();
@@ -355,6 +371,8 @@ pub struct Tracker {
     free_play: Option<bool>,
     /// The chapter being played, when it was entered, and whether it has ended.
     visit: Option<(usize, Point, bool)>,
+    /// When its first level came into the picture.
+    shown: Option<Point>,
     /// What the run had finished at its last save. None if it hasn't saved.
     saved: Option<Vec<End>>,
     /// The recording says when the game saves.
@@ -391,6 +409,11 @@ impl Tracker {
                 }
             }
             What::Level(level) => self.enter(level, at),
+            What::Shown(level) => {
+                if self.visit.is_some_and(|(c, _, ended)| chapters::index(level) == Some(c) && !ended) {
+                    self.shown.get_or_insert(at);
+                }
+            }
         }
     }
 
@@ -444,6 +467,7 @@ impl Tracker {
         }
         if self.visit.is_none_or(|(c, _, ended)| c != chapter || ended) {
             self.visit = Some((chapter, at, false));
+            self.shown = None;
             if let Some(run) = self.runs.last_mut() {
                 run.current = Some((chapter, at));
                 run.seen = true;
@@ -468,7 +492,7 @@ impl Tracker {
         }
         let entered = *entered;
         if let Some(run) = self.runs.last_mut() {
-            run.ends.push(End { chapter, entered, at, free_play });
+            run.ends.push(End { chapter, entered, shown: self.shown, at, free_play });
             run.current = None;
         }
         // What the table already had by now only counts from here.
@@ -557,6 +581,9 @@ pub fn timeline_events(
 
 /// Said of a recording without the save table.
 pub const NOT_IN_IT: &str = "Minikits, True Jedi and Free Play aren't in this recording.";
+
+/// Said of a Free Play run in a recording that lacks it.
+const EARLY_START: &str = "It doesn't say when the first level's intro text went away, which is when a Free Play run starts, so that text is in the time.";
 
 /// Said of a recording without the console's clock.
 pub const UNTIMED: &str = "It's from an older Podrace that didn't record the console's clock, so its times leave out movies and parts of each reset.";
@@ -718,6 +745,18 @@ pub(crate) mod tests {
         // The two before it were practice.
         assert_eq!(run.complete(), [(Category::FreePlay, 138_000)]);
         assert_eq!(run.segments().len(), 14);
+        assert!(run.evidence().iter().any(|l| l == EARLY_START));
+        // The intro text of the first level stays up for as long as the player likes. Only it is left out.
+        let shown: Vec<_> = script.events.iter().filter_map(|&(at, what)| match what {
+            What::Level(l) if l < DINER && !chapters::is_status(l) => Some((Point { frame: at.frame + 90, ms: at.ms + 1_500 }, What::Shown(l))),
+            _ => None,
+        }).collect();
+        script.events.extend(shown);
+        let run = script.run();
+        assert_eq!(run.complete(), [(Category::FreePlay, 136_500)]);
+        assert_eq!(run.segments()[0].ms, 6_500);
+        assert_eq!(run.segments().iter().map(|s| s.ms).sum::<u32>(), 136_500);
+        assert!(run.evidence().iter().all(|l| l != EARLY_START));
         // Without knowing that it was Free Play, nothing can be said.
         script.events.retain(|(_, what)| !matches!(what, What::FreePlay(_)));
         assert_eq!(script.run().verdict(), Verdict::CantTell("The recording doesn't start with a New Game.".into()));

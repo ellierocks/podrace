@@ -79,6 +79,8 @@ constexpr u8 kTagConsole = 0x43;      // One PAD1 sector following its FRAMES ch
 constexpr u8 kTagConsoleSave = 0x44;  // Optional starting Slot A card_mbits + GL5E GCI records.
 
 constexpr u8 kMarkerLevel = 1;
+// `flags` is 1 when a load starts. It is 0 when the level comes into the picture, `value` being that
+// level, which is when Free Play runs are timed from.
 constexpr u8 kMarkerLoad = 2;
 constexpr u8 kMarkerPause = 3;
 constexpr u8 kMarkerDesync = 4;
@@ -173,7 +175,8 @@ std::optional<Lsw1Progress> ReadLsw1Progress(Core::System& system);
 // Human-readable name for an LSW1 level index (story chapter, hub, title, ending, credits).
 const char* Lsw1LevelName(s32 level);
 
-// Notes what changes in the save table and Free Play, from a table with nothing in it.
+// Notes what changes in the save table and Free Play, from a table with nothing in it, and when each
+// load ends.
 class Lsw1ProgressMarkers
 {
 public:
@@ -183,6 +186,7 @@ public:
 private:
   std::array<u16, kLsw1SaveChapters> m_chapters{};
   bool m_free_play = false;
+  bool m_loading = false;
 };
 
 // Notes kMarkerClock often enough that no frame is off by more than one refresh, and right on the

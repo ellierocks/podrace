@@ -537,6 +537,10 @@ void Lsw1ProgressMarkers::Update(u32 frame, const Lsw1Progress& cur, std::vector
   const bool free_play = in_level && cur.free_play != 0;
   if (std::exchange(m_free_play, free_play) != free_play)
     out->push_back(Marker{frame, kMarkerFreePlay, 0, free_play ? 1 : 0});
+  // The game keeps the level in `pending` through its intro text, until the picture wipes to it.
+  const bool loading = cur.pending >= 0;
+  if (std::exchange(m_loading, loading) && !loading)
+    out->push_back(Marker{frame, kMarkerLoad, 0, cur.level});
 }
 
 void Lsw1RoomTracker::Reset()

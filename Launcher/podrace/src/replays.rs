@@ -607,6 +607,8 @@ fn read_v2_codes(path: &Path) -> io::Result<Option<String>> {
 pub struct Timeline {
     levels: Vec<(u32, i32)>,
     table: Vec<(u32, What)>,
+    /// When each level came into the picture.
+    shown: Vec<(u32, What)>,
     rooms: Vec<RoomSplit>,
     clock: Vec<Record>,
 }
@@ -614,6 +616,10 @@ pub struct Timeline {
 impl Timeline {
     pub fn has_table(&self) -> bool {
         !self.table.is_empty()
+    }
+
+    pub fn has_shown(&self) -> bool {
+        !self.shown.is_empty()
     }
 
     pub fn rooms(&mut self) -> &mut Vec<RoomSplit> {
@@ -639,6 +645,7 @@ impl Timeline {
     pub fn mark(&mut self, frame: u32, kind: u8, flags: u8, value: i32) {
         match kind {
             1 => self.levels.push((frame, value)),
+            2 if flags == 0 => self.shown.push((frame, What::Shown(value))),
             5 => self.table.push((frame, What::Table(flags, value as u16))),
             6 => self.table.push((frame, What::FreePlay(value != 0))),
             crate::checks::CLOCK => self.clock.push(Record { frame, ms: value.max(0) as u32, refreshes: flags }),
@@ -655,7 +662,7 @@ impl Timeline {
         if let Some(first) = self.table.first() {
             events.push((ms(first.0), What::FreePlay(false)));
         }
-        events.extend(self.table.into_iter().map(|(frame, what)| (ms(frame), what)));
+        events.extend(self.table.into_iter().chain(self.shown).map(|(frame, what)| (ms(frame), what)));
         if new_game && !self.rooms.iter().any(|r| r.kind == RoomKind::NewGame) {
             events.push((Point::default(), What::NewGame));
         }

@@ -401,7 +401,8 @@ void JumpLevel(int direction)
 // Whether a marker is for the timeline.
 bool IsShown(const PodraceReplay::Marker& m)
 {
-  return m.kind <= PodraceReplay::kMarkerDesync;
+  return m.kind <= PodraceReplay::kMarkerDesync &&
+         (m.kind != PodraceReplay::kMarkerLoad || m.flags != 0);
 }
 
 void AddMarkerSorted(const PodraceReplay::Marker& m)
