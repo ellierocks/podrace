@@ -555,3 +555,36 @@ A separate replay trace counted 609 animation requests at `4f5480`. Of those,
 Both pairs checked 4,200 frames with zero differences. The cached build also
 played the baseline recording with file states untrusted and matched all 150
 hashes without corrections or skips.
+
+## Even pictures in co-op
+
+JP 1.0, Wine 11.23 with DXVK on Star, 640×480 windowed, no sound. One paced run per build, with the
+builds compared running at the same time on the hidden desktop. Both seats are given as host / guest.
+
+**Why pictures were uneven.** Of 78 gameplay pictures more than 1 ms off in one 4,200-frame tour (50 ms
+each way, ±5 ms, 2% loss), 71 had no correction and no clock shift. The game's step took 3 to 5 ms
+instead of 2, and Linux showed each picture as soon as it was drawn. Windows already shows it a fixed
+time after its step. Co-op on Linux with VSync off now does that too. Solo doesn't: it was at 99.8%.
+
+| 4,200-frame tour | Within 1 ms | Input to Present p50 ms |
+|---|---|---|
+| Shown when drawn | 2,031 of 2,100 / 2,021 of 2,103 | 18.73 / 18.76 |
+| A fixed time after the step | 2,094 of 2,100 / 2,098 of 2,103 | 20.04 / 20.67 |
+
+**Corrections that don't fit.** One that would run past the next picture's time now waits until after
+that picture, never twice in a row. The clock shift towards a partner two steps behind is 0.25 ms a
+step instead of 1, unless the display's vblanks steer it. All three builds below show pictures a fixed
+time after their step, with random stick input in rooms 2 and 8 for 6,300 frames, 100 ms each way,
+±5 ms and 2% loss. Load reached 12.
+
+| Build | More than 1 ms off | Missed their time | Input p50 ms |
+|---|---|---|---|
+| Before | 178 / 202 | 90 / 104 | 22.11 / 21.94 |
+| Smaller clock shift | 154 / 119 | 84 / 64 | 21.12 / 21.37 |
+| And postponed corrections | 107 / 97 | 55 / 54 | 21.78 / 21.47 |
+
+At 100 ms round trip postponing made no clear difference, as most corrections fit.
+
+**Windows, not measured.** The game's thread joins Windows' "Games" scheduling class, its GPU work
+asks for above-normal priority, and the last stretch before a deadline spins for longer when the
+timer keeps waking late. The `scheduling:` line in the log says whether Windows allowed the first two.

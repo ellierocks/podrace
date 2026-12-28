@@ -28,13 +28,12 @@ BOOL link_settle(PadWord pads[2]);
 BOOL link_desynced(void);
 BOOL link_predicting(void);
 BOOL link_replaying(void);
-BOOL link_correction_pending(void);
 // For the wait before the next step, which hasn't read its pads yet. link_arm_pre_correction() is
 // TRUE when a step has to be corrected now. The game's loop then has to go round, unpaced, with
 // link_pre_correcting() and link_replaying() TRUE, until link_finish_pre_correction() is TRUE after
 // a draw. The event is set when the partner's pads arrive.
 HANDLE link_wake_event(void);
-BOOL link_arm_pre_correction(void);
+BOOL link_arm_pre_correction(double slack_ms);
 BOOL link_pre_correcting(void);
 BOOL link_finish_pre_correction(void);
 BOOL link_retry(void);

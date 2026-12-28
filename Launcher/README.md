@@ -258,7 +258,7 @@ paths or IP addresses), one cumulative `Podrace PC: stats` line about every 60 s
 `Podrace PC: summary` line on exit. The lines report steps shown, caught up and dropped,
 present-to-present and input-to-present percentiles, >25 ms and >50 ms frame intervals split into
 gameplay and menu/cutscene/load (`other`), and for linked runs RTT, estimated packet loss, active
-delay, rollbacks, replayed steps, replay time, partner wait and longest stall, reconnects,
+delay, rollbacks, how many were `postponed` until after a picture they would have made late, replayed steps, replay time, partner wait and longest stall, reconnects,
 desync frame and `drift`: which parts of the level first differed between the players, and when.
 `replay_mean` and `replay_slowest` split a rollback's time, in milliseconds, into the restore (`load`),
 the saves (`watch` asks the system which pages were written, `written` keeps them, `compared` finds

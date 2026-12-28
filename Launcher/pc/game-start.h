@@ -18,4 +18,4 @@ BOOL prepare_image(GameImage *image);
 void game_dlls(BOOL on);
 
 // In the game, once the display driver has started its workers.
-void game_affinity(void);
+void game_affinity(BOOL shown); // FALSE for a replay that is only being prepared, unseen
