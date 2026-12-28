@@ -1508,8 +1508,7 @@ mod tests {
         assert_eq!(env(&command, "PODRACE_PC_MODS"), Some(None));
         assert_eq!(env(&command, "PODRACE_PC_MOD_FILES"), Some(None));
 
-        // Unrecorded solo opts in with PODRACE_PC_SKIP_INTRO=1; recorded solo leaves it unset
-        // because steady mode already skips the opening movies.
+        // Unrecorded solo opts in with PODRACE_PC_SKIP_INTRO=1. A recorded run always has its opening movie.
         configure_solo_env(&mut command, false, None, false);
         assert_eq!(env(&command, "PODRACE_PC_SKIP_INTRO"), Some(None));
         assert_eq!(env(&command, "PODRACE_PC_RECORD"), Some(None));

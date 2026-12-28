@@ -222,9 +222,10 @@ The link uses direct IPv4 UDP with STUN and hole punching. There is no relay.
 The pause menu, saves, cutscenes and the fades between rooms are predicted too. Both games wait for
 real inputs only on the last step out of a room and while the next one loads. When a wrong prediction
 is corrected, characters and the camera slide and turn to their real place over a few frames.
-Co-op runs, recorded solo runs and replay playback skip the opening movies and finish background
-loads synchronously. Unrecorded solo runs keep the opening movies by default; turning on
-**Skip intro** under **Play solo** (`PODRACE_PC_SKIP_INTRO=1`) skips only the opening movies
+Co-op runs and recorded solo runs play the opening Nvidia movie, as a run's time has it, and Start, jump or
+special skips it. In co-op either player can. They leave out the movie that the title screen plays when nobody
+touches it, and finish background loads synchronously. For solo runs that aren't recorded,
+**Skip intro** under **Play solo** (`PODRACE_PC_SKIP_INTRO=1`) skips both movies
 without changing loading, timing or cutscenes. Set `PODRACE_PC_ROLLBACK=0`
 on either seat for delay-based lockstep throughout the run. In that mode **Auto** chooses 1–6 frames
 from the round-trip time.
@@ -312,7 +313,7 @@ To check a linked pair under Wine, run
 `python3 pc/pair.py /path/to/LegoStarwars.exe target/debug` on a graphical desktop.
 It uses a temporary prefix and two separate game directories, relays the runners' signals,
 and checks both players move in Episode I's first level with matching hashes. Pass
-`--delay 3` to test a fixed delay. `--latency 53.5` adds 107 ms round trip.
+`--delay 3` to test a fixed delay. Scripts leave out the opening movie; `--movie` plays it and lets Player 2 skip it. `--latency 53.5` adds 107 ms round trip.
 `--jitter 5 --jitter-seed 171` varies each one-way delay by up to 5 ms with independent
 random streams in each direction. Run `python3 pc/pair-test.py` to check the proxy options.
 
@@ -615,7 +616,9 @@ The PC game starts again on a reset, so it makes a new `.podrace-pc` file each t
 all of them as one run: everything from starting the game to closing it, resets included, with the time and
 splits of the attempt that got furthest. **Watch** plays only that attempt, on one timeline across its save-and-resets.
 The list of attempts has the others, each with its own **Watch** and **Export…**, and **Watch it all** plays the
-whole sitting. A run you come back to later goes on if it starts from the save the last one ended with. Attempts
+whole sitting. A reset plays as it happened, in real time: the wait for the game to start again, the legal screen,
+the movie and the loads, with the clock running. Recordings from before 0.9.3 don't have the movie, as the game
+didn't play it. A run you come back to later goes on if it starts from the save the last one ended with. Attempts
 from before this version are put together the same way, by their times. The files stay as they are.
 
 ### Whether a run is complete
@@ -633,7 +636,8 @@ follows the categories on [speedrun.com](https://www.speedrun.com/lsw):
 
 A complete run shows its time in green, from **New Game** to losing control in the last chapter, in real time
 through resets, movies and loads. A GameCube run goes by the console's clock. The games' frames stop for some of
-that, so the time in the player's bar runs a little behind the splits. Every other replay shows its length.
+that, so on GameCube the time in the player's bar runs a little behind the splits. On PC the bar shows the same
+real time. Every other replay shows its length.
 
 GameCube emulator recordings from before this version don't have the clock. Their times are a few seconds short for
 each reset, so they say so and never count as your best. **Check** plays the replay unseen and gets the real times.
@@ -649,8 +653,8 @@ the diner's codes, so it never says whether a run fits No OoB or Glitchless. If 
 replay says so.
 
 The Replays page has separate **Save co-op runs** and **Save solo runs** switches for both games. Turn off
-the one you don't want before a practice run. On PC, recording a solo run skips the opening movies and
-finishes background loads at once, so the file can be played back reliably.
+the one you don't want before a practice run. On PC, recording a solo run finishes background loads at once, so
+the file can be played back reliably.
 
 Search saved recordings by chapter, player, UTC date or filename. **Complete only** shows recordings
 with a completed category. Each game keeps its own search while the launcher is open. The list shows

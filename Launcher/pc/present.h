@@ -18,6 +18,10 @@ void present_recovering(BOOL now);
 BOOL present_is_recovering(void);
 // Redraws the frozen last game frame + live replay controls while paused.
 void present_replay_redraw(void);
+// The game's first screens again, as they were at that frame of its start. Black at 0.
+void present_start(unsigned frame);
+void present_start_movie(double ms, BOOL sound); // Of the Nvidia movie among them.
+BOOL present_has_start(void); // This game has shown some.
 // What the game last set on the device may mean something else now.
 void present_forget_state(void);
 // In place of the game's own calls, so that its window first shows black and at its real size.

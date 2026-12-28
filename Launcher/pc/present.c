@@ -5,6 +5,7 @@
 #include "crash.h"
 #include "game-start.h"
 #include "effects.h"
+#include "movie.h"
 #include "pacing.h"
 #include "replay-graphics.h"
 #include "replay-ui.h"
@@ -53,6 +54,8 @@ static IDirect3DDevice9 *display_device;
 static IDirect3DSurface9 *replay_frozen;
 static DWORD main_thread_id;
 static BOOL dpi_aware;
+
+#include "start-pictures.h"
 
 static void measure_scene(IDirect3DDevice9 *device) {
     if (gpu.available && device == display_device && GetCurrentThreadId() == main_thread_id &&
@@ -252,6 +255,8 @@ void present_end_render(void) {
 
 static void release_frame_queries(void) {
     replay_ui_lost();
+    start_lost();
+    movie_lost();
     if (replay_frozen) {
         replay_frozen->lpVtbl->Release(replay_frozen);
         replay_frozen = NULL;
@@ -708,6 +713,27 @@ static void report_latency(double now_ms) {
     stats_reset_window(now_ms);
 }
 
+// The one the game is showing, or for a replay's restart the picture from that time.
+static BOOL draw_movie(IDirect3DDevice9 *device, IDirect3DSurface9 *to, double ms, BOOL sound) {
+    D3DSURFACE_DESC desc;
+    if (FAILED(to->lpVtbl->GetDesc(to, &desc)))
+        return FALSE;
+    RECT at = picture_in((LONG)desc.Width, (LONG)desc.Height);
+    if (ms >= 0.0)
+        return SUCCEEDED(device->lpVtbl->ColorFill(device, to, NULL, 0xff000000)) &&
+               movie_picture(device, to, &at, ms, sound);
+    movie_draw(device, to, &at);
+    return TRUE;
+}
+
+static void keep_start(IDirect3DDevice9 *device) {
+    IDirect3DSurface9 *real = real_back_buffer(device);
+    if (real) {
+        start_keep(device, real, replay_current());
+        real->lpVtbl->Release(real);
+    }
+}
+
 static HRESULT WINAPI hooked_present(IDirect3DDevice9 *device, const RECT *source, const RECT *dest,
                                      HWND target, const RGNDATA *dirty) {
     double present_start = pacing_now_ms();
@@ -762,9 +788,20 @@ static HRESULT WINAPI hooked_present(IDirect3DDevice9 *device, const RECT *sourc
 
     BOOL drew = device != display_device || output_show(device);
     IDirect3DSurface9 *shown = NULL;
+    if (is_main && drew && movie_on() && (shown = real_back_buffer(device))) {
+        draw_movie(device, shown, -1.0, FALSE);
+        shown->lpVtbl->Release(shown);
+        shown = NULL;
+    }
     if (is_main && cfg_shots && SUCCEEDED(stock_back_buffer(device, 0, 0, D3DBACKBUFFER_TYPE_MONO, &shown))) {
         shot_take(device, shown, replay_playing() ? replay_current() : link_current());
         shown->lpVtbl->Release(shown);
+    }
+    if (is_main && replay_starting() && drew) {
+        keep_start(device);
+        // On the way to a later place it only draws them for that.
+        if (replay_seeking())
+            return S_OK;
     }
     if (is_main && replay_playing() && drew) {
         IDirect3DSurface9 *real = real_back_buffer(device);
@@ -1246,6 +1283,18 @@ static HRESULT WINAPI hooked_create(IDirect3D9 *api, UINT adapter, D3DDEVTYPE ty
 }
 
 void present_forget_state(void) { clear_known(); }
+
+BOOL present_has_start(void) { return start.last > 0; }
+
+void present_start(unsigned frame) {
+    if (display_device && replay_frozen && GetCurrentThreadId() == main_thread_id)
+        start_show(display_device, replay_frozen, frame);
+}
+
+void present_start_movie(double ms, BOOL sound) {
+    if (display_device && replay_frozen && GetCurrentThreadId() == main_thread_id)
+        draw_movie(display_device, replay_frozen, ms, sound);
+}
 
 void present_replay_redraw(void) {
     if (!replay_playing() || !display_device || GetCurrentThreadId() != main_thread_id)

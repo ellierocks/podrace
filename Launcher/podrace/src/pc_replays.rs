@@ -54,6 +54,8 @@ const DESYNC_FOUND: u32 = 1;
 const DESYNC_REPAIRED: u32 = 2;
 const DESYNC_GAVE_UP: u32 = 3;
 const EVENT_LOAD: u32 = 1;
+const EVENT_MOVIE: u32 = 6;
+const EVENT_MOVIE_ENDED: u32 = 7;
 const SUMMARY_BYTES: usize = 80;
 
 /// The first `LINK_COMPAT` whose PC replays play the same in this version. Raising `LINK_COMPAT`
@@ -424,6 +426,8 @@ struct Contents {
     derived: bool,
     markers: Vec<replays::Marker>,
     menus: Menus,
+    /// The frame that the Nvidia movie started at, and the one after it.
+    movie: Option<(u32, Option<u32>)>,
     /// The save table and Free Play. Empty in a file from before 0.9.0.
     table: Vec<(u32, What)>,
     clock: Clock,
@@ -566,6 +570,13 @@ impl Reader {
                 }
                 TAG_EVENT => {
                     parse_event_marker(&payload, &mut found.markers);
+                    if payload.len() >= 12 {
+                        match (word(&payload, 0), &mut found.movie) {
+                            (EVENT_MOVIE, movie) => *movie = Some((word(&payload, 4), None)),
+                            (EVENT_MOVIE_ENDED, Some((_, end))) => *end = Some(word(&payload, 4)),
+                            _ => {}
+                        }
+                    }
                     found.clock.event(&payload);
                 }
                 TAG_PROGRESS => found.table.extend(payload.chunks_exact(8).filter_map(read_progress)),
@@ -922,14 +933,19 @@ pub fn together(list: Vec<PcReplay>) -> Vec<PcReplay> {
     groups.into_iter().rev().map(merge).collect()
 }
 
+/// When in a run a recording of it began, by when the first of them and this one did, after `length` so far. The time
+/// between them counts, if both say when they began.
+fn goes_on_at(first: Option<u64>, this: Option<u64>, length: u32) -> u32 {
+    let since = first.zip(this).and_then(|(first, this)| u32::try_from(this.checked_sub(first)?).ok());
+    since.filter(|&ms| ms >= length).unwrap_or(length)
+}
+
 fn merge(group: Vec<PcReplay>) -> PcReplay {
     let (mut frames, mut length) = (0u32, 0u32);
     let (mut events, mut boots) = (Vec::new(), Vec::new());
     let began = group[0].seen.began;
     for replay in &group {
-        // The time between them counts, if both say when they began.
-        let since = |(first, this): (u64, u64)| u32::try_from(this.checked_sub(first)?).ok();
-        let at = began.zip(replay.seen.began).and_then(since).filter(|&ms| ms >= length).unwrap_or(length);
+        let at = goes_on_at(began, replay.seen.began, length);
         boots.push(frames);
         let shift = |p: Point| Point { frame: p.frame.saturating_add(frames), ms: p.ms.saturating_add(at) };
         events.extend(replay.seen.events.iter().map(|&(p, what)| (shift(p), what)));
@@ -1275,15 +1291,36 @@ pub struct RunTimeline {
 impl RunTimeline {
     pub fn read(paths: &[PathBuf]) -> Result<Self, String> {
         let mut run = Self::default();
-        for path in paths {
+        let (mut began, mut length) = (None, 0);
+        for (part, path) in paths.iter().enumerate() {
             let found = open_contents(path).map_err(|e| e.to_string())?;
             let base = run.total;
+            if part == 0 {
+                began = found.began;
+            }
+            let at = goes_on_at(began, found.began, length);
             // Never rely on the lengths that an archive gives.
             run.total = base.checked_add(found.frames).filter(|&n| n <= i32::MAX as u32).ok_or("The run is too long.")?;
             run.starts.push(base);
             let shown = |m: &replays::Marker| m.kind == replays::MarkerKind::Level && m.frame + 2 <= found.frames;
             run.empty.push(found.frames < 1000 && !found.markers.iter().any(shown));
             let mut add = |line: String| run.marks.extend(line.bytes().chain([b'\n']));
+            // Where its frames stop following each other at 60 a second, such as over a load.
+            let mut told = None;
+            for frame in 1..=found.frames {
+                let ms = at.saturating_add(found.clock.ms(frame));
+                let next = told.map(|(from, start)| replays::frames_ms(frame - from, false).saturating_add(start));
+                if next.is_none_or(|next| next.abs_diff(ms) > 8) {
+                    add(format!("clock {} {ms}", base + frame));
+                    told = Some((frame, ms));
+                }
+            }
+            length = at.saturating_add(found.clock.ms(found.frames));
+            if let Some((start, end)) = found.movie.filter(|&(start, _)| (1..=found.frames).contains(&start)) {
+                // The game was closed during it if it has no end.
+                let end = end.unwrap_or(found.frames + 1).clamp(start, found.frames + 1);
+                add(format!("movie {} {}", base + start, base + end));
+            }
             if paths.len() > 1 {
                 add(format!("{} 5 -1", base + 1));
             }
@@ -1685,9 +1722,35 @@ pub(crate) mod tests {
         run.write(&file, &[("a".into(), "b".into()), ("c d".into(), String::new())]).unwrap();
         assert_eq!(
             fs::read_to_string(&file).unwrap(),
-            "part 0 30\ta\tb\npart 30 30\tc d\t\n1 5 -1\n31 5 -1\n"
+            "part 0 30\ta\tb\npart 30 30\tc d\t\nclock 1 16\n1 5 -1\nclock 31 516\n31 5 -1\n"
         );
         assert!(run.write(&file, &[("a\nb".into(), String::new())]).is_err());
+    }
+
+    #[test]
+    fn a_restart_keeps_its_boot_movie_and_the_time_between_games() {
+        let dir = tempfile::tempdir().unwrap();
+        let event = |kind: u32, frame: u32, ms: u32| [kind, frame, ms].map(u32::to_le_bytes).concat();
+        let made = |name: &str, began: u64, movie: &[Vec<u8>]| {
+            let path = dir.path().join(name);
+            fs::copy(create(dir.path(), &sample_meta(), &[], &sample_saves()).unwrap(), &path).unwrap();
+            append_frames_chunk(&path, 1, &[(0, 0); 120], &[(1, 1)]);
+            append(&path, TAG_SUMMARY, &[summary(1, 800, 124), summary(60, 5000, 124)].concat());
+            movie.iter().for_each(|movie| append(&path, TAG_EVENT, movie));
+            append(&path, TAG_BEGAN, &began.to_le_bytes());
+            append_footer(&path, 120, 1);
+            path
+        };
+        let skipped = [event(EVENT_MOVIE, 60, 5000), event(EVENT_MOVIE_ENDED, 90, 5500)];
+        // The second game was closed during its movie, and the third is from before replays had it.
+        let paths = [made("a", 1_000_000, &skipped), made("b", 1_010_000, &skipped[..1]), made("c", 1_020_000, &[])];
+        let run = RunTimeline::read(&paths).unwrap();
+        let file = dir.path().join("timeline.txt");
+        run.write(&file, &[("a".into(), String::new()), ("b".into(), String::new()), ("c".into(), String::new())]).unwrap();
+        let text = fs::read_to_string(&file).unwrap();
+        let lines = |of: &str| text.lines().filter_map(|l| l.strip_prefix(of)).map(str::to_owned).collect::<Vec<_>>();
+        assert_eq!(lines("movie "), ["60 90", "180 241"]);
+        assert_eq!(lines("clock "), ["1 800", "60 5000", "121 10800", "180 15000", "241 20800", "300 25000"]);
     }
 
     #[test]

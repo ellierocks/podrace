@@ -238,8 +238,8 @@ static void push_text(float x, float y, float scale, D3DCOLOR c, const char *s) 
     }
 }
 
-static void fmt_time(uint32_t frame, char *out, size_t cap) {
-    uint32_t secs = frame / 60;
+static void fmt_time(uint32_t ms, char *out, size_t cap) {
+    uint32_t secs = ms / 1000;
     uint32_t h = secs / 3600, m = (secs / 60) % 60, s = secs % 60;
     if (h)
         snprintf(out, cap, "%u:%02u:%02u", h, m, s);
@@ -247,9 +247,9 @@ static void fmt_time(uint32_t frame, char *out, size_t cap) {
         snprintf(out, cap, "%u:%02u", m, s);
 }
 
-static void fmt_split_time(uint32_t frames, char *out, size_t cap) {
-    uint32_t cs = (frames % 60) * 100 / 60;
-    uint32_t secs = frames / 60;
+static void fmt_split_time(uint32_t ms, char *out, size_t cap) {
+    uint32_t cs = ms / 10 % 100;
+    uint32_t secs = ms / 1000;
     uint32_t h = secs / 3600, m = (secs / 60) % 60, s = secs % 60;
     if (h)
         snprintf(out, cap, "%u:%02u:%02u.%02u", h, m, s, cs);
@@ -475,7 +475,7 @@ void replay_ui_draw(IDirect3DDevice9 *device, IDirect3DSurface9 *source, IDirect
         uint32_t tip_f = (dragging && drag_frame >= 1) ? drag_frame : frame_for_x(ptr_x, st.total);
         float tip_x = track_x0 + track_w * ((float)(tip_f - 1) / span);
         char tbuf[32], sbuf[32], tip[192];
-        fmt_time(tip_f, tbuf, sizeof(tbuf));
+        fmt_time(replay_time(tip_f), tbuf, sizeof(tbuf));
         const ReplayRoom *active_room = NULL;
         for (uint32_t i = 0; i < st.room_count; ++i) {
             const ReplayRoom *r = &st.rooms[i];
@@ -485,7 +485,7 @@ void replay_ui_draw(IDirect3DDevice9 *device, IDirect3DSurface9 *source, IDirect
         }
         if (active_room && active_room->name[0]) {
             if (active_room->end_frame > active_room->start_frame) {
-                fmt_split_time(active_room->end_frame - active_room->start_frame, sbuf, sizeof(sbuf));
+                fmt_split_time(replay_time(active_room->end_frame) - replay_time(active_room->start_frame), sbuf, sizeof(sbuf));
                 snprintf(tip, sizeof(tip), "%s \xb7 %s (%s)", tbuf, active_room->name, sbuf);
             } else {
                 snprintf(tip, sizeof(tip), "%s \xb7 %s", tbuf, active_room->name);
@@ -561,8 +561,8 @@ void replay_ui_draw(IDirect3DDevice9 *device, IDirect3DSurface9 *source, IDirect
     float avail_c = right_start - left_end - 12.0f;
     if (avail_c > 56.0f) {
         char center[160], cur_t[32], tot_t[32];
-        fmt_time(shown_frame, cur_t, sizeof(cur_t));
-        fmt_time(st.total, tot_t, sizeof(tot_t));
+        fmt_time(shown_frame == st.frame ? st.ms : replay_time(shown_frame), cur_t, sizeof(cur_t));
+        fmt_time(replay_time(st.total), tot_t, sizeof(tot_t));
         if (st.frame == st.total) {
             snprintf(center, sizeof(center), "End of replay");
         } else {

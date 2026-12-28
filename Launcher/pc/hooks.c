@@ -10,6 +10,7 @@ static BOOL trace;
 #include "link.h"
 #include "snapshot.h"
 #include "effects.h"
+#include "movie.h"
 #include "music.h"
 #include "mods.h"
 #include "pacing.h"
@@ -35,10 +36,16 @@ static float fixed_step(float nominal, float cap) {
     return nominal;
 }
 
-// The intro Binks poll the physical keyboard outside ReadPads and use a
-// wall clock. Take the normal missing-movie path on both seats.
+// Playing alone and unrecorded, with the movies turned off. This is what the game does without the files.
 static int skip_movie(const char *name) {
     (void)name;
+    return 0;
+}
+
+// Then goes on as if there were no file.
+static int step_movie(const char *name) {
+    opening_movie(name, linked);
+    pin_fpu();
     return 0;
 }
 
@@ -736,9 +743,9 @@ static BOOL install(void) {
         !redirect((BYTE *)0x52175f, 0x53a210, reset_device) ||
         !redirect((BYTE *)0x53a34e, 0x539f30, present_find_mode))
         return FALSE;
-    // Solo practice can use the same opening skip without changing the game's load scheduling.
-    if ((steady || (GetEnvironmentVariableA("PODRACE_PC_SKIP_INTRO", mode, sizeof(mode)) == 1 && mode[0] == '1')) &&
-        !redirect((BYTE *)0x53cee1, 0x53e4d0, skip_movie))
+    // A run is timed with them, so what's recorded has them too.
+    BOOL skip = GetEnvironmentVariableA("PODRACE_PC_SKIP_INTRO", mode, sizeof(mode)) == 1 && mode[0] == '1';
+    if ((steady || skip) && !redirect((BYTE *)0x53cee1, 0x53e4d0, steady ? step_movie : skip_movie))
         return FALSE;
     if (steady &&
         (!keep_active() || !synced_controls() || !stream_ready() || !menu_clocks() ||

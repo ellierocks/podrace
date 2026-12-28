@@ -89,7 +89,7 @@ pub struct Settings {
     /// The Baby menu, from before `pc_mods`: `load` moves it there.
     #[serde(skip_serializing)]
     pub pc_baby_menu: bool,
-    /// Save solo PC runs as replays. Off by default: the opening movies don't play while
+    /// Save solo PC runs as replays. Off by default: background loads finish at once while
     /// recording.
     pub pc_record_solo: bool,
     /// Skip only the opening movies in unrecorded solo play.

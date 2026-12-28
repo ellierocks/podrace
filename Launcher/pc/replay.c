@@ -4,6 +4,7 @@
 #include "replay.h"
 #include "crash.h"
 #include "mods.h"
+#include "movie.h"
 #include "pacing.h"
 #include "pad-word.h"
 #include "present.h"
@@ -175,6 +176,7 @@ typedef struct {
     unsigned desync_count;
     char note[200];
     BOOL loaded, empty;
+    uint32_t movie, movie_end; // The frames that the Nvidia movie took, up to `movie_end`. 0 if it didn't play.
 } Recording;
 static Recording *parts, *rec; // rec: the one that is played now.
 static unsigned part_count;
@@ -182,6 +184,12 @@ static unsigned part_count;
 static ReplayMarker *markers;
 static ReplayRoom *room_splits;
 static uint32_t marker_count, room_split_count;
+// When some of the run's frames began, in ms. Those between follow at 60 a second.
+typedef struct {
+    uint32_t frame, ms;
+} Tick;
+static Tick *clock_ticks;
+static uint32_t tick_count, ticks_room;
 static uint32_t markers_room, room_splits_room;
 
 static BOOL grow(void *array, uint32_t *room, uint32_t need, size_t size) {
@@ -334,6 +342,10 @@ static int load_chunks(PodpReader *r) {
             uint32_t f = get_u32(c.data + 4);
             if (kind == EVENT_LOAD)
                 add_marker(f, REPLAY_MARKER_LOAD, 0);
+            else if (kind == EVENT_MOVIE)
+                rec->movie = f, rec->movie_end = UINT32_MAX;
+            else if (kind == EVENT_MOVIE_ENDED)
+                rec->movie_end = f;
         } else if (c.tag == PODP_DESYNC && c.size >= DESYNC_WORDS * 4 && rec->desync_count < MAX_DESYNCS) {
             for (unsigned i = 0; i < DESYNC_WORDS; ++i)
                 rec->desyncs[rec->desync_count][i] = get_u32(c.data + i * 4);
@@ -457,6 +469,14 @@ static uint32_t undo_start, undo_end;
 static ReplayAudio undo_audio[2 * WINDOW + 1];
 static BOOL new_history = TRUE;
 static BOOL skip_render;
+static unsigned own_part; // The one this game started with.
+static BOOL started; // Past its first screens, to where playback can go.
+static uint32_t start_end; // The frame that was at.
+static struct {
+    BOOL on;
+    unsigned part, frame; // Frame 0: the game before has closed, and this one shows nothing yet.
+    double ms;            // On the run's clock.
+} opening; // A part's first screens, being shown in place of this game's picture.
 static char test_seeks[512], *test_next;
 
 static DWORD WINAPI playback_commands(void *unused) {
@@ -506,11 +526,18 @@ static BOOL add_part(WCHAR *path, WCHAR *cache, uint32_t offset, uint32_t frames
     return TRUE;
 }
 
+static unsigned part_at(uint32_t at) {
+    unsigned part = 0;
+    while (part + 1 < part_count && at > parts[part + 1].offset)
+        ++part;
+    return part;
+}
+
 // All of the run, from the launcher: each part's place, length and files, then the markers and rooms. These are
 // only positions and labels, never the game's state.
 static BOOL load_timeline(FILE *file) {
     static char line[9000];
-    marker_count = room_split_count = 0;
+    marker_count = room_split_count = tick_count = 0;
     while (fgets(line, sizeof(line), file)) {
         unsigned at, kind, end, flags;
         int level, name = 0;
@@ -523,6 +550,17 @@ static BOOL load_timeline(FILE *file) {
             if (!add_part(copy_path(path + 1), *cache ? copy_path(cache) : NULL, at, end))
                 return FALSE;
             run_total = at + end;
+        } else if (sscanf(line, "movie %u %u", &at, &end) == 2) {
+            if (!part_count || !at || at > run_total || end < at)
+                return FALSE;
+            Recording *part = &parts[part_at(at)];
+            part->movie = at - part->offset;
+            part->movie_end = end - part->offset;
+        } else if (sscanf(line, "clock %u %u", &at, &end) == 2) {
+            if (at > run_total || (tick_count && (at <= clock_ticks[tick_count - 1].frame || end < clock_ticks[tick_count - 1].ms)) ||
+                !grow(&clock_ticks, &ticks_room, tick_count + 1, sizeof(*clock_ticks)))
+                return FALSE;
+            clock_ticks[tick_count++] = (Tick){at, end};
         } else if (sscanf(line, "room %u %u %d %u %u %n", &at, &end, &level, &kind, &flags, &name) == 5 && name) {
             if (!grow(&room_splits, &room_splits_room, room_split_count + 1, sizeof(*room_splits)))
                 return FALSE;
@@ -603,12 +641,29 @@ static void find_empty_parts(void) {
     }
 }
 
+// Nothing of it can be shown: it's only the game's start, and this game's own isn't at hand.
+static BOOL hidden(unsigned part) { return parts[part].empty && !present_has_start(); }
+
 // The next part that has something, or part_count.
 static unsigned next_part(unsigned part) {
     do
         ++part;
-    while (part < part_count && parts[part].empty);
+    while (part < part_count && hidden(part));
     return part;
+}
+
+uint32_t replay_time(uint32_t at) {
+    uint32_t low = 0, high = tick_count;
+    while (low < high) {
+        uint32_t middle = (low + high) / 2;
+        if (clock_ticks[middle].frame <= at)
+            low = middle + 1;
+        else
+            high = middle;
+    }
+    Tick from = low ? clock_ticks[low - 1] : (Tick){0};
+    uint32_t ms = from.ms + (uint32_t)((uint64_t)(at - from.frame) * 1000 / 60);
+    return low < tick_count ? min(ms, clock_ticks[low].ms) : ms;
 }
 
 static BOOL init_playback(const WCHAR *path) {
@@ -631,6 +686,7 @@ static BOOL init_playback(const WCHAR *path) {
         if (!add_part(_wcsdup(path), cached ? _wcsdup(other) : NULL, 0, 0))
             return refuse("Out of memory");
     }
+    own_part = part;
     rec = &parts[part];
     const char *why = load_recording();
     if (why)
@@ -852,6 +908,10 @@ static void begin_room(void) {
     if (new_history || (next_base < rec->state_count && rec->states[next_base].head.base == frame)) {
         leave_history();
         new_history = !snapshot_save(frame, *step_flag);
+        if (!started && !new_history) {
+            started = TRUE;
+            start_end = frame;
+        }
         if (!new_history && just_loaded)
             replay_cache_settled();
         just_loaded = FALSE;
@@ -904,6 +964,99 @@ static BOOL enter_part(unsigned part) {
     return TRUE;
 }
 
+// The first frame that playback can go to in a part, or 0 if that isn't known. What comes before is the game
+// starting, which looks the same each time, so it ends as this game's own did until the part's moments are ready.
+static uint32_t opening_end(unsigned part) {
+    const Recording *own = &parts[own_part], *it = &parts[part];
+    if (it->empty)
+        return it->frame_count + 1;
+    uint32_t end = replay_cache_nearest_in(part, 1);
+    if (end || !start_end)
+        return end;
+    end = start_end;
+    if (own->movie && end >= own->movie_end)
+        end -= own->movie_end - own->movie;
+    if (it->movie)
+        end += it->movie_end - it->movie;
+    return min(end, it->frame_count);
+}
+
+static BOOL in_opening(unsigned part, uint32_t target) {
+    return started && present_has_start() && target < opening_end(part);
+}
+
+// The picture for a frame of a part's start. All of it is as in this game's own start, but for when the Nvidia
+// movie was skipped.
+static void show_start(const Recording *part, unsigned at) {
+    const Recording *own = &parts[own_part];
+    if (part->movie && at >= part->movie && at < part->movie_end) {
+        present_start_movie((at - part->movie) * 1000.0 / 60, replay_at_normal_speed());
+        return;
+    }
+    movie_quiet();
+    if (part->movie && at >= part->movie_end)
+        at -= part->movie_end - part->movie;
+    if (own->movie && at >= own->movie)
+        at += own->movie_end - own->movie;
+    present_start(at);
+}
+
+// Shows a part's start from this frame on, over the time it took when it was recorded, as games that are closed and
+// opened again count in a run. `after_last`: from the end of the part before. Then sets where to go on.
+static void show_opening(unsigned *part, uint32_t *target, BOOL after_last) {
+    enum { MOST_CLOSED_MS = 15000 }; // A run that was saved can go on another day.
+    uint32_t base = parts[*part].offset, end = opening_end(*part);
+    uint32_t until = replay_time(base + end - (end > parts[*part].frame_count));
+    if (end > parts[*part].frame_count)
+        until += 1000 / 60;
+    opening.on = TRUE;
+    opening.part = *part;
+    opening.frame = after_last ? 0 : *target;
+    opening.ms = replay_time(base + opening.frame);
+    if (after_last)
+        opening.ms = max(opening.ms, (double)replay_time(base + 1) - MOST_CLOSED_MS);
+    seek_target = 0;
+    unsigned shown = UINT_MAX;
+    double before = pacing_now_ms(), next_draw = before;
+    while (opening.ms < until && !req_seek) {
+        replay_pump_seek();
+        double now = pacing_now_ms();
+        if (InterlockedCompareExchange(&req_step_fwd, 0, 0) > 0) {
+            InterlockedDecrement(&req_step_fwd);
+            ++opening.frame;
+            opening.ms = opening.frame < end ? replay_time(base + opening.frame) : until;
+        } else if (!paused_flag && !replay_ui_dragging()) {
+            opening.ms += (now - before) * replay_speeds[InterlockedCompareExchange(&speed_idx, 0, 0)];
+            while (opening.frame + 1 < end && replay_time(base + opening.frame + 1) <= opening.ms)
+                ++opening.frame;
+        }
+        before = now;
+        replay_cache_poll();
+        if (opening.frame != shown || now >= next_draw) {
+            if (opening.frame != shown)
+                show_start(&parts[*part], shown = opening.frame);
+            present_replay_redraw();
+            crash_other_picture();
+            next_draw = now + 1000.0 / 60;
+        }
+        MsgWaitForMultipleObjects(0, NULL, FALSE, 2, QS_ALLINPUT);
+    }
+    opening.on = FALSE;
+    movie_close();
+    LONG asked = InterlockedExchange(&req_seek, 0);
+    if (asked) {
+        seeked = TRUE;
+        advancing = FALSE;
+        *part = req_part;
+        *target = (uint32_t)asked;
+    } else if (end > parts[*part].frame_count) {
+        *part = next_part(*part);
+        *target = 1;
+    } else {
+        *target = end;
+    }
+}
+
 // A saved state precedes its numbered input. A scan from the current picture
 // instead starts with the next input.
 static BOOL handle_seek_request(unsigned part, uint32_t target) {
@@ -924,6 +1077,27 @@ static BOOL handle_seek_request(unsigned part, uint32_t target) {
         return TRUE;
     }
     replay_cache_poll();
+    BOOL movable = snapshot_allowed(step_flag);
+    if (in_opening(part, target) && !movable && (frame < rec->frame_count || ++steps_past_end < MAX_PAST_END)) {
+        if (!InterlockedCompareExchange(&req_seek, (LONG)target, 0))
+            req_part = part;
+        return FALSE;
+    }
+    for (BOOL after_last = advancing; in_opening(part, target);) {
+        unsigned was = part;
+        show_opening(&part, &target, after_last);
+        after_last = advancing && part != was;
+        if (part == part_count) {
+            // The run ends with the game's start.
+            finish();
+        }
+        here = &parts[part] == rec;
+        seek_target = target;
+        seek_part = part;
+        seek_started = pacing_now_ms();
+        pacing_reanchor();
+        replay_cache_poll();
+    }
     unsigned best = here ? replay_cache_nearest(target) : replay_cache_nearest_in(part, target);
     // Before the first of them are only the game's own loading screens.
     if (here && !best && target <= frame)
@@ -1001,11 +1175,13 @@ void replay_play_frame(PadWord out[2]) {
         if (replay_cache_nearest(seek_target) > frame + 120)
             pending_seek = (LONG)seek_target, part = seek_part;
     }
-    if (!pending_seek && frame == rec->frame_count && replay_cache_has(next_part(rec - parts))) {
-        // The run goes on in its next part, right after that has started up.
+    unsigned next = next_part(rec - parts);
+    if (!pending_seek && frame == rec->frame_count && next < part_count &&
+        (replay_cache_has(next) || in_opening(next, 1))) {
+        // The run goes on in its next part, from when that was started.
         advancing = TRUE;
         pending_seek = 1;
-        part = next_part(rec - parts);
+        part = next;
     }
     BOOL restored = pending_seek > 0 && handle_seek_request(part, (uint32_t)pending_seek);
 
@@ -1035,7 +1211,7 @@ void replay_play_frame(PadWord out[2]) {
     }
     if (is_seeking) {
         double now = pacing_now_ms();
-        skip_render = TRUE;
+        skip_render = started || fast; // Its first screens are drawn even so, to keep them.
         if (!fast && now >= next_progress_ms) {
             next_progress_ms = now + 50.0;
             present_replay_redraw();
@@ -1110,7 +1286,7 @@ void replay_pump_seek(void) {
     replay_ui_poll_drag();
 }
 
-static BOOL at_the_end(void) { return frame == rec->frame_count && next_part(rec - parts) == part_count; }
+static BOOL at_the_end(void) { return !opening.on && frame == rec->frame_count && next_part(rec - parts) == part_count; }
 
 void replay_pause_loop(void) {
     // The device also presents during startup, before the first recorded input.
@@ -1146,6 +1322,7 @@ void replay_pause_loop(void) {
     if (seek_target > 0 || InterlockedCompareExchange(&req_seek, 0, 0) > 0)
         return;
 
+    movie_quiet();
     present_replay_redraw();
     double last_draw = pacing_now_ms();
     double last_beat = last_draw;
@@ -1187,7 +1364,8 @@ void replay_pause_loop(void) {
 // --- UI state & interactive controls -------------------------------------------------------------
 
 void replay_ui_snapshot(ReplayUiState *out) {
-    out->frame = rec->offset + frame;
+    out->frame = opening.on ? parts[opening.part].offset + opening.frame : rec->offset + frame;
+    out->ms = opening.on ? (uint32_t)opening.ms : replay_time(out->frame);
     out->total = run_total;
     out->target = seek_target ? parts[seek_part].offset + seek_target : 0;
     replay_cache_poll();
@@ -1217,29 +1395,24 @@ void replay_toggle_pause(void) {
     replay_ui_touch();
 }
 
-static unsigned part_at(uint32_t at) {
-    unsigned part = 0;
-    while (part + 1 < part_count && at > parts[part + 1].offset)
-        ++part;
-    return part;
-}
-
 // Out of a part with nothing in it, to the start of what comes after or the end of what came before.
 static uint32_t leave_empty(uint32_t at, BOOL back) {
     unsigned part = part_at(at);
-    if (!parts[part].empty)
+    if (!hidden(part))
         return at;
     unsigned next = next_part(part);
-    while (part && parts[part].empty)
+    while (part && hidden(part))
         --part;
-    if (parts[part].empty || (!back && next < part_count))
+    if (hidden(part) || (!back && next < part_count))
         return next < part_count ? parts[next].offset + 1 : at;
     return parts[part].offset + parts[part].frame_count;
 }
 
-// Where going to this place in the run ends up, as the game's start isn't kept.
+// Where going to this place in the run ends up, as the game's start can only be shown from pictures.
 static uint32_t landing(uint32_t at) {
     unsigned part = part_at(at);
+    if (in_opening(part, at - parts[part].offset))
+        return at;
     return max(at, parts[part].offset + replay_cache_nearest_in(part, 1));
 }
 
@@ -1247,6 +1420,7 @@ static uint32_t heading_for(void) {
     LONG pending = InterlockedCompareExchange(&req_seek, 0, 0);
     return pending > 0   ? parts[req_part].offset + pending
            : seek_target ? parts[seek_part].offset + seek_target
+           : opening.on  ? parts[opening.part].offset + opening.frame
                          : rec->offset + frame;
 }
 
@@ -1257,7 +1431,7 @@ static void request_seek(uint32_t target, BOOL exact) {
     unsigned part = part_at(target);
     uint32_t local = target - parts[part].offset;
     BOOL here = &parts[part] == rec;
-    if (replay_ui_dragging() && !exact) {
+    if (replay_ui_dragging() && !exact && !in_opening(part, local)) {
         // While the pointer moves, the closest kept picture is there at once. The exact one follows as it rests.
         uint32_t kept = replay_cache_nearest_in(part, local);
         if (here && local >= frame && kept <= frame)
@@ -1296,7 +1470,7 @@ void replay_step_frame(int delta) {
         replay_ui_touch();
     } else if (delta > 0 && at_the_end()) {
         replay_ui_touch();
-    } else if (delta > 0 && frame == rec->frame_count) {
+    } else if (delta > 0 && !opening.on && frame == rec->frame_count) {
         replay_request_seek(parts[next_part(rec - parts)].offset + 1);
     } else if (delta > 0) {
         InterlockedIncrement(&req_step_fwd);
@@ -1388,4 +1562,10 @@ BOOL replay_playing(void) { return playing; }
 BOOL replay_fast(void) { return playing && (fast || seek_target > 0 || paused_flag); }
 BOOL replay_preparing(void) { return playing && preparing; }
 BOOL replay_skip_render(void) { return playing && skip_render; }
+BOOL replay_starting(void) { return playing && !started && !fast && frame && !movie_on(); }
+BOOL replay_seeking(void) { return playing && seek_target; }
+BOOL replay_at_normal_speed(void) {
+    return !seek_target && !paused_flag && !replay_ui_dragging() && speed_idx == DEFAULT_SPEED_INDEX;
+}
+BOOL replay_has_movie(unsigned at) { return playing && rec->movie && rec->movie == at; }
 BOOL replay_paused(void) { return playing && InterlockedCompareExchange(&paused_flag, 0, 0) != 0; }

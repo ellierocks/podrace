@@ -167,7 +167,7 @@ impl App {
         if pc {
             ui.add_space(-8.0);
             ui.label(
-                RichText::new("Recording skips the opening movies and finishes background loads at once.")
+                RichText::new("Background loads finish at once while recording. A button skips the opening movie, as always.")
                     .small()
                     .color(WEAK),
             );
@@ -1098,7 +1098,7 @@ pub(super) fn record_solo_checkbox(ui: &mut egui::Ui, on: &mut bool) {
         ui,
         "Save solo runs",
         on,
-        "Save PC solo runs as replays. Opening movies are skipped and background loads finish at once while recording.",
+        "Save PC solo runs as replays. Background loads finish at once while recording.",
     );
 }
 
