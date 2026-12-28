@@ -79,9 +79,13 @@ called `NuToUpper` twice for each character it compared.
 **Fast loads** turns off Emulate Disc Speed and adds `Data/Sys/Orca/GL5E4F.fastloads.patches`,
 which makes the main thread call `DVDClose` directly (`0x80009CB0`, `bne` to `b`), as other
 threads do. That changes emulation, so both players need Fast loads on (the room setting does it).
-In a solo run with Fast loads, 100 ms of emulated time without a boundary also lets the throttle
-go, muted, until the next boundary (`Rollback::IsFastLoad`). Link runs keep the throttle there: the
-faster machine would wait out the difference at every load's end.
+In a solo run with Fast loads, 100 ms of emulated time without a boundary lets the throttle go,
+muted, until the next boundary (`Rollback::IsFastLoad`). A chapter's opening crawl calls the frame
+hook every frame while its background loader (`fn_800CA388`) runs, so in a live solo Fast loads run
+host pacing is also bypassed while confirmed chapter crawl loading is active
+(`Orca::Lsw1::InChapterLoad`: `0x804093E4 == 0` with an active loader queue before Start is
+accepted), resetting throttle and presentation pacing as soon as loading finishes. Link runs, normal
+runs and replay playback keep normal pacing there.
 
 Turning off Emulate Disc Speed still left each read command 600 us, which with 4 KB reads was most
 of a load. Since `LINK_COMPAT` 112, runs with Fast loads set `PODRACE_FAST_LOADS=2`

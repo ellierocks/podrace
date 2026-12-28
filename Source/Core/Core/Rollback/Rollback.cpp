@@ -36,6 +36,7 @@
 #include "VideoCommon/Fifo.h"
 #include "Core/IOS/IOS.h"
 #include "Core/Orca/Activity.h"
+#include "Core/Orca/Games/Lsw1/ChapterLoad.h"
 #include "Core/Orca/Games/Lsw1/Nameplates.h"
 #include "Core/Orca/Games/Lsw1/PadClamp.h"
 #include "Core/Orca/JitWarm.h"
@@ -296,14 +297,14 @@ void SetLinkHeld(bool held)
 
 bool IsFastLoad(u64 ticks)
 {
-  const bool loading = ticks >= s_fast_load_after.load(std::memory_order_relaxed);
+  const bool loading = ticks >= s_fast_load_after.load(std::memory_order_acquire);
   s_in_fast_load.store(loading, std::memory_order_relaxed);
   return loading;
 }
 
 bool IsFastLoad()
 {
-  return s_in_fast_load.load(std::memory_order_relaxed);
+  return s_in_fast_load.load(std::memory_order_acquire);
 }
 
 SnapshotScope::SnapshotScope(bool ring, bool cow_fake_vmem, bool aram_undo, u64 tmem_snapshot)
@@ -992,8 +993,8 @@ void OnFrameBoundary(const Core::CPUThreadGuard& guard)
     InputGate::Clear();
     s_frame_start_ticks = 0;
     s_frame_held_carry = 0;
-    s_fast_load_after.store(~u64{0}, std::memory_order_relaxed);
-    s_in_fast_load.store(false, std::memory_order_relaxed);
+    s_fast_load_after.store(~u64{0}, std::memory_order_release);
+    s_in_fast_load.store(false, std::memory_order_release);
     return;
   }
   Orca::Status::GameStarted();
@@ -1192,19 +1193,44 @@ void OnFrameBoundary(const Core::CPUThreadGuard& guard)
     Orca::Activity::OnBoundary(!IsResimulating());
   s_frame_start_ticks = guard.GetSystem().GetCoreTiming().GetTicks();
   s_frame_start_wall = std::chrono::steady_clock::now();
-  // Fast loads: LSW1's loader draws its screens by calling the flip itself, so no boundary fires
-  // while it loads (LSW1.md, "Loading screens"). Past 100 ms of emulated time without one, the
-  // throttle lets go until the next boundary. A slow frame is at most a few fields. Never arm
-  // during resimulation (which is already unthrottled and muted).
-  const bool was_fast_load = s_in_fast_load.exchange(false, std::memory_order_relaxed);
-  if (g_presenter && (was_fast_load || s_frame_held_ms >= 100.0))
+  // Fast loads: LSW1's loader draws its non-crawl screens by calling the flip itself, so no
+  // boundary fires while it loads (LSW1.md, "Loading screens"). Past 100 ms of emulated time
+  // without one, the throttle lets go until the next boundary. A chapter's opening crawl runs the
+  // frame hook every frame while the background load worker (fn_800CA388) loads characters, so
+  // that 100 ms timeout misses it; in a confirmed live solo Fast loads run, bypass host pacing
+  // only while chapter crawl loading is active (lbl_804093E4 == 0, before Start is accepted) and
+  // restore normal pacing immediately once loading finishes. Never arm during resimulation (which
+  // is already unthrottled and muted), normal runs, link runs or replay playback.
+  const bool fast_disc_speed = Config::Get(Config::MAIN_FAST_DISC_SPEED);
+  const bool allow_fast_load =
+      (Orca::SoloRun() || LinkMatch::Enabled()) && !IsResimulating() && fast_disc_speed;
+  const bool chapter_fast_load =
+      Orca::Lsw1::AllowSoloChapterFastLoad(Orca::SoloRun(), LinkMatch::Enabled(),
+                                           LinkReplay::Enabled(), Orca::Online::Enabled(),
+                                           IsResimulating(), fast_disc_speed) &&
+      Orca::Lsw1::InChapterLoad(guard);
+  const u64 next_fast_load_after =
+      chapter_fast_load ?
+          0 :
+          (allow_fast_load ?
+               s_frame_start_ticks +
+                   guard.GetSystem().GetSystemTimers().GetTicksPerSecond() / 10 :
+               ~u64{0});
+  // Read before updating the threshold so another thread's IsFastLoad(ticks) cannot clear
+  // s_in_fast_load before we notice we are leaving a fast load.
+  const bool was_fast_load = s_in_fast_load.load(std::memory_order_relaxed);
+  s_fast_load_after.store(next_fast_load_after, std::memory_order_release);
+  s_in_fast_load.store(chapter_fast_load, std::memory_order_release);
+  if (was_fast_load && !chapter_fast_load)
+  {
+    if (Orca::SoloRun())
+      guard.GetSystem().GetCoreTiming().ResetThrottleToNow();
+    if (g_presenter)
+      g_presenter->ResetPresentPacing();
+  }
+  else if (!chapter_fast_load && g_presenter && s_frame_held_ms >= 100.0)
+  {
     g_presenter->ResetPresentPacing();
-  const bool allow_fast_load = (Orca::SoloRun() || LinkMatch::Enabled()) && !IsResimulating() &&
-                               Config::Get(Config::MAIN_FAST_DISC_SPEED);
-  s_fast_load_after.store(
-      allow_fast_load ?
-          s_frame_start_ticks + guard.GetSystem().GetSystemTimers().GetTicksPerSecond() / 10 :
-          ~u64{0},
-      std::memory_order_relaxed);
+  }
 }
 }  // namespace Rollback
