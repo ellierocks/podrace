@@ -345,25 +345,45 @@ static inline double release_offset(double offset, double needed) {
     return needed >= offset - RELEASE_SHRINK_MS ? needed : offset - RELEASE_SHRINK_MS;
 }
 
-// A jump of more than this has to show on two frames in a row before it counts, so that one the
-// OS or a shader held up doesn't delay every frame after it.
-#define RELEASE_SPIKE_MS 0.5
-
+// On the Windows timer path the GPU already has the frame when we measure it. Budget the
+// usual expensive frames, not a pair of shader compilations in the last two seconds. The
+// vblank path uses its own GPU-tail estimate and extra margin for missing a whole refresh.
 typedef struct {
     double offset;
-    bool rising; // the last frame asked for a jump
+    double last_work;
 } ReleaseFilter;
 
-// `outlier`: the frame also replayed steps or followed a reset, which says nothing about the next.
-static inline double release_filter_update(ReleaseFilter *filter, double needed, bool outlier) {
-    if (outlier)
+static inline double release_filter_update(ReleaseFilter *filter, LeadEstimate *est, double work_ms,
+                                           bool late, bool outlier) {
+    if (outlier) {
+        filter->last_work = 0.0;
         return filter->offset;
-    if (needed > RELEASE_MAX_MS)
-        needed = RELEASE_MAX_MS;
-    bool jump = needed > filter->offset + RELEASE_SPIKE_MS;
-    if (!jump || filter->rising)
+    }
+    if (isnan(work_ms))
+        return filter->offset;
+    if (work_ms < 0.0)
+        work_ms = 0.0;
+    lead_add_cpu(est, work_ms);
+    // Give a missed deadline some headroom, but let it drain in a second of clean frames.
+    est->margin = late ? fmin(LEAD_MAX_MARGIN_MS, est->margin + 0.15)
+                       : fmax(LEAD_MIN_MARGIN_MS, est->margin - 0.0025);
+    if (lead_ready(est)) {
+        size_t rank = est->cpu_count / 20;
+        double usual = lead_ranked_desc(est->cpu, est->cpu_count, rank ? rank : 1);
+        if (est->gpu_count >= LEAD_MIN_SAMPLES) {
+            size_t gpu_rank = est->gpu_count / 20;
+            double gpu_usual = lead_ranked_desc(est->gpu, est->gpu_count, gpu_rank ? gpu_rank : 1);
+            usual = fmax(usual, gpu_usual);
+        }
+        // Move the release gradually to keep the character's steps evenly spaced. If two
+        // consecutive frames really took longer, cover the new cost straight away.
+        double needed = fmin(usual + est->margin, filter->offset + 0.05);
+        double pair = fmin(work_ms, filter->last_work);
+        if (pair > filter->offset)
+            needed = fmax(needed, pair + LEAD_MIN_MARGIN_MS);
         filter->offset = release_offset(filter->offset, needed);
-    filter->rising = jump && !filter->rising;
+    }
+    filter->last_work = work_ms;
     return filter->offset;
 }
 
@@ -399,6 +419,8 @@ void pacing_vblank_gaps(double at[3]); // the 5th, 50th and 95th percentile of r
 void pacing_timer_release(BOOL enabled, UINT mode_hz, BOOL fixed);
 void pacing_observe_release(double call_ms);
 double pacing_release_wait(void);
+double pacing_step_start(void);
+void pacing_gpu_finish(double finish_ms);
 BOOL pacing_ready(double ready_ms); // the frame is drawn and can be shown. False if it's late
 BOOL pacing_observed_fixed(void);
 void pacing_init(BOOL trace_enabled);

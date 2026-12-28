@@ -895,7 +895,7 @@ static HRESULT WINAPI hooked_present(IDirect3DDevice9 *device, const RECT *sourc
         BOOL gameplay = stats_record_present(presented, interval_ms, has_interval, sample_to_present, has_sample,
                                             &picture, gpu_frame ? &gpu_release : NULL);
         if (gameplay && gpu_frame && gpu.available)
-            gpu_commit(gpu_frame, hold);
+            gpu_commit(gpu_frame, hold, pacing_step_start());
     }
 
     if (is_main && cap_rest && !--cap_rest) {

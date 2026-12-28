@@ -6,7 +6,7 @@ enum { GPU_TIMING_SLOTS = 8 };
 
 typedef struct {
     IDirect3DQuery9 *start, *end, *freq, *disjoint;
-    double start_submit_ms, end_submit_ms, release_ms;
+    double start_submit_ms, end_submit_ms, release_ms, step_start_ms;
 } GpuFrame;
 
 static struct {
@@ -116,6 +116,8 @@ static void gpu_collect(void) {
     if (r == S_OK) {
         --gpu.pending;
         double ms = stats_gpu_elapsed_ms(start, end, hz, disjoint != FALSE);
+        if (ms >= 0.0 && f->step_start_ms > 0.0 && f->start_submit_ms >= f->step_start_ms)
+            pacing_gpu_finish((f->start_submit_ms - f->step_start_ms) + ms);
         stats_record_gpu(ms, f->release_ms > 0.0,
                          stats_gpu_finished_late(f->release_ms, f->start_submit_ms, f->end_submit_ms, ms));
     } else {
@@ -123,8 +125,9 @@ static void gpu_collect(void) {
     }
 }
 
-static void gpu_commit(GpuFrame *frame, double release_ms) {
+static void gpu_commit(GpuFrame *frame, double release_ms, double step_start_ms) {
     frame->release_ms = release_ms;
+    frame->step_start_ms = step_start_ms;
     gpu.next = (gpu.next + 1) % GPU_TIMING_SLOTS;
     ++gpu.pending;
 }
