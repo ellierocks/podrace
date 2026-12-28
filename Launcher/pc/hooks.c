@@ -140,6 +140,14 @@ static int load_asset(const char *path, void *dst, int capacity) {
     return load_buffer(path, dst, capacity);
 }
 
+static BOOL skip_file_exists_debug_write(void) {
+    // JP 1.0 opens and closes poo.txt in write mode before checking each asset.
+    // Jump over the whole debug write, leaving path construction and GetFileAttributesA intact.
+    const BYTE debug_write[] = {0x68, 0xac, 0xb1, 0x77, 0x00, 0x68, 0xb0, 0xb1, 0x77, 0x00};
+    const BYTE skip[] = {0xeb, 0x1f, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90};
+    return patch(0x4fad24, debug_write, skip, sizeof(skip));
+}
+
 static BOOL room_loads(void) {
     const BYTE entry[] = {0x55, 0x8b, 0xec, 0x83, 0xec, 0x08};
     load_buffer = wrap(0x4c1510, entry, sizeof(entry), load_asset);
@@ -720,7 +728,7 @@ static BOOL install(void) {
     }
     if (GetEnvironmentVariableW(L"PODRACE_PC_TEST_PLAIN_D3DX", NULL, 0) && !plain_d3dx())
         return FALSE;
-    if (!effects_fix_sounds(redirect))
+    if (!skip_file_exists_debug_write() || !effects_fix_sounds(redirect))
         return FALSE;
     char mode[2];
     linked = GetEnvironmentVariableA("PODRACE_PC_LINK", mode, sizeof(mode)) == 1 && mode[0] == '1';
