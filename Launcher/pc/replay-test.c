@@ -421,9 +421,11 @@ static void queued_states(void) {
     replay_flush_states();
     assert(waits == 2 && !pending && written_states == 4);
     // Frame 66 is within STATE_EVERY, yet retries STATE_REPAIR automatically without waiting 1800 frames.
+    progress.split.request = 2;
     h.confirmed = h.cursor = 66;
     replay_confirm(&h);
     assert(pending == 1);
+    progress.split.request = -1;
     progress.chapters[0] = 0x0a0f;
     progress.free_play = 1;
     h.confirmed = h.cursor = 67;
@@ -442,11 +444,12 @@ static void queued_states(void) {
         assert(podp_next(&r, &c) && c.tag == tags[i]);
         if (c.tag == PODP_PROGRESS) {
             // All of it at first, with nothing in most places, and then what changed.
-            const uint8_t *last = c.data + c.size - 2 * PROGRESS_BYTES;
-            assert(c.size == (SAVE_CHAPTERS + 3) * PROGRESS_BYTES);
+            const uint8_t *last = c.data + c.size - 3 * PROGRESS_BYTES;
+            assert(c.size == (SAVE_CHAPTERS + 4) * PROGRESS_BYTES);
             assert(get_u32(c.data) == 1 && c.data[4] == PROGRESS_CHAPTER && !c.data[5] && get_u16(c.data + 6) == 1);
             assert(get_u32(last) == 67 && last[4] == PROGRESS_CHAPTER && !last[5] && get_u16(last + 6) == 0x0a0f);
             assert(get_u32(last + 8) == 67 && last[12] == PROGRESS_FREE_PLAY && get_u16(last + 14) == 1);
+            assert(get_u32(last + 16) == 67 && last[20] == PROGRESS_SHOWN && get_u16(last + 22) == 2);
         }
         if (c.tag == PODP_STATE) {
             StateHead head;

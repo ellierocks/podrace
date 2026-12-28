@@ -663,8 +663,9 @@ pauses, desyncs and (in combined PC runs) restarts.
 - **Seeking on PC** works in both directions across rooms you've watched or passed through in this
   viewing. Drag the bar to preview nearby frames and release to land on the exact frame. Going farther
   ahead for the first time holds the picture and shows **Seeking** while the game catches up. It can
-  take several seconds. Jumping before the first checkpoint, including **Home**, or back to a point
-  dropped from memory can restart the game. Switching parts of a combined run also opens a new game.
+  take several seconds. As memory fills, Podrace spreads checkpoints across the run. A jump between
+  checkpoints plays forward from the closest earlier one. A jump with no usable earlier checkpoint
+  can restart the game. Switching parts of a combined run also opens a new game.
 
 | Action | Keys (both games) | GameCube controller | PC controller (XInput) |
 |---|---|---|---|
@@ -695,7 +696,9 @@ Multi-segment runs (finish an episode, save in Dexter's Diner, reset and continu
 can be bundled into a single `.podrace-run` archive with unified room splits and Any% timing:
 
 - **Automatic on PC:** when a finished PC recording continues from your previous recording's saved game
-  (same players, mode, mods and matching save file), Podrace joins them automatically.
+  (same players, mode, mods and matching save file), Podrace joins them automatically. If the game
+  crashed, the launcher can still match the saves it found on disk when the game stopped. That match
+  stays on this PC. A shared recording without ending save hashes cannot show **Save verified**.
 - **Suggestions and manual combining (both games):** Podrace detects consecutive save-and-reset segments
   and offers **Combine into run** at the top of **Replays**, or you can click **Combine…** to pick and
   order segments yourself.

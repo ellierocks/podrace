@@ -42,7 +42,7 @@ enum {
 };
 
 // A PROGRESS entry: the frame, a kind, a place and a value.
-enum { PROGRESS_CHAPTER = 1, PROGRESS_FREE_PLAY = 2, PROGRESS_BYTES = 8 };
+enum { PROGRESS_CHAPTER = 1, PROGRESS_FREE_PLAY = 2, PROGRESS_SHOWN = 3, PROGRESS_BYTES = 8 };
 // The save table's places: six chapters and an ending for Episodes I and III, five and one for Episode II,
 // then A New Hope and the Diner.
 enum { SAVE_CHAPTERS = 22 };

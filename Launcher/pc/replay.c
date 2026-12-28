@@ -770,6 +770,9 @@ static BOOL can_undo(uint32_t target) {
     return undo_start && target >= undo_start && target <= undo_end && snapshot_has(target);
 }
 
+enum { MAX_PAST_END = 3600 };
+static unsigned steps_past_end;
+
 // A saved state precedes its numbered input. A scan from the current picture
 // instead starts with the next input.
 static BOOL handle_seek_request(uint32_t target) {
@@ -792,11 +795,13 @@ static BOOL handle_seek_request(uint32_t target) {
     }
     unsigned best = replay_cache_nearest(target);
     BOOL jump = best && (target <= frame || best > frame + 30);
-    if (jump && !snapshot_allowed(step_flag) && frame < frame_count) {
-        // Loading screens sample input outside Update. Finish that loop unseen.
+    if (jump && !snapshot_allowed(step_flag) && (frame < frame_count || ++steps_past_end < MAX_PAST_END)) {
+        // Loading screens sample input outside Update. Finish that loop unseen, past the recording's end if
+        // it stops there.
         InterlockedCompareExchange(&req_seek, (LONG)target, 0);
         return FALSE;
     }
+    steps_past_end = 0;
     if (jump && snapshot_allowed(step_flag) && replay_cache_load(best, step_flag)) {
         leave_history();
         seek_begin = frame = best;
@@ -844,6 +849,11 @@ void replay_play_frame(PadWord out[2]) {
         replay_audio_silence();
     BOOL restored = pending_seek > 0 && handle_seek_request((uint32_t)pending_seek);
 
+    if (!restored && frame == frame_count && steps_past_end) {
+        skip_render = TRUE;
+        out[0] = out[1] = 0;
+        return;
+    }
     if (!restored && ++frame > frame_count)
         finish();
     test_apart();
