@@ -58,6 +58,8 @@ match there, so the code was read in the PC version.
 | Status state, `lbl_801DCF5C` | `0x79b070` | read | Players, a byte, 0 if there are fewer than two. The rows below are parts of it. |
 | Its chapter | `0x79b075` | read | A byte. 20 is the bonus level. |
 | Its next chapter | `0x79b076` | read | A signed byte, -1 for none. |
+| Its two characters | `0x79b07c`, `0x79b07e` | read | Signed 16-bit IDs copied from the players by status init. |
+| Diner party update | `0x4186b0` | read | Status exit calls this with 1 and the two character IDs. It rejects locked characters and duplicates, checking Player 1 first. Repeat on a skipped Story return to the diner so Player 1 can take the character Player 2 just vacated. |
 | Its studs | `0x79b088`, `0x79b08c` | read | What each player collected in the chapter, to be added to the total. |
 | Its steps | `0x79b0a0` | read | Bytes, ending with -1. 3 adds the studs, 4 the minikit bonus, 5 the characters, 10 is the menu, and 11 to 13 come after it. |
 | Its minikit bonus | `0x79b0c3` | read | A byte, 1 when the last minikit was found just now: 50,000 studs. |

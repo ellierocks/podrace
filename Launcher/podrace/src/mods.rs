@@ -324,6 +324,19 @@ fn match_up(game: RoomMode, all: &[Mod], used: &[&Used]) -> Result<(Vec<Mod>, Op
         let label = used.label();
         let added = if used.added { format!(", which a player added from a file ({})", used.hash) } else { String::new() };
         let here = all.iter().find(|m| m.id == used.id);
+        // The 1.1 Diner party affects subsequent inputs and verification hashes.
+        if game == RoomMode::Pc && used.id == "nocuts-noships" && !used.added
+            && used.hash == "7e1a0061d3f4bf40"
+        {
+            if let Some(current) = here.filter(|m| !m.added() && m.version == "1.2") {
+                let mut legacy = current.clone();
+                legacy.id = "nocuts-noships:1.1".into();
+                legacy.version = used.version.clone();
+                legacy.hash = used.hash.clone();
+                mods.push(legacy);
+                continue;
+            }
+        }
         // Older files don't say which version it was.
         let other = here.filter(|here| !used.hash.is_empty() && used.hash != here.hash);
         match here {
@@ -487,6 +500,23 @@ mod tests {
         assert_eq!(lie.have, None);
         let odd = json!({"pc_mods": [], "pc_mods_game": ["moon:0011", "Not a key"]});
         assert_eq!(from_message(&odd).unwrap().have, Some(vec!["moon:0011".to_string()]));
+    }
+
+    #[test]
+    fn only_original_nocuts_recordings_use_the_legacy_party() {
+        let mut current = list()[0].clone();
+        current.id = "nocuts-noships".into();
+        current.version = "1.2".into();
+        let all = [current];
+        let mut used = Used::new(&all[0], &[0]);
+        assert_eq!(match_up(PC, &all, &[&used]).unwrap().0, all);
+        used.hash = "7e1a0061d3f4bf40".into();
+        used.version = "1.1".into();
+        let (mods, note) = match_up(PC, &all, &[&used]).unwrap();
+        assert_eq!(mods[0].id, "nocuts-noships:1.1");
+        assert!(note.is_none());
+        used.added = true;
+        assert!(match_up(PC, &all, &[&used]).unwrap().1.is_some());
     }
 
     #[test]

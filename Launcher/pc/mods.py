@@ -141,10 +141,11 @@ def symbol_of(folder):
     return "mod_" + folder.name.replace("-", "_")
 
 
-def compile_mod(folder, out):
-    symbol = symbol_of(folder)
+def compile_mod(folder, out, *, legacy=False):
+    symbol = symbol_of(folder) + ("_legacy" if legacy else "")
+    defines = ["-DNOCUTS_1_1"] if legacy else []
     obj = out / f"{symbol}.o"
-    result = subprocess.run([COMPILER, *FLAGS, f"-Dmod={symbol}", "-I", str(HERE), "-c", str(folder / "mod.c"),
+    result = subprocess.run([COMPILER, *FLAGS, *defines, f"-Dmod={symbol}", "-I", str(HERE), "-c", str(folder / "mod.c"),
                              "-o", str(obj)], check=False)
     if result.returncode:
         raise Wrong("it doesn't compile")
@@ -185,6 +186,11 @@ def build(out):
         if (folder / "mod.c").is_file():
             try:
                 compile_mod(folder, out)
+                # Replay-only alias. Keep it out of the selectable catalogue.
+                if folder.name == "nocuts-noships":
+                    compile_mod(folder, out, legacy=True)
+                    declared.append(f"extern const Mod {symbol}_legacy;\n")
+                    entries.append(f'    {{&{symbol}_legacy, "nocuts-noships:1.1", "Nocuts 1.1", 1, 0, 0}},\n')
             except Wrong as error:
                 sys.exit(f"The mod {folder.name}: {error}")
             declared.append(f"extern const Mod {symbol};\n")

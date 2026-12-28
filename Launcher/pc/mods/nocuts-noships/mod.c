@@ -125,6 +125,13 @@ static void skip_to_next_chapter(void) {
         // It still names the screen that was skipped, and a room without its own would go back there.
         NEXT = -1;
         if (TARGET == DINER) {
+#ifndef NOCUTS_1_1
+            // Status exit updates P1 before P2 and refuses duplicates. After Vader, for example,
+            // Obi-Wan can still be in P2's slot when P1 asks for him. Retry with the same pair
+            // now that P2 has moved, keeping the game's own unlock and duplicate checks.
+            MOD_GAME(void, 0x4186b0, (int, int, int))(1, MOD_VALUE(int16_t, 0x79b07c),
+                                                     MOD_VALUE(int16_t, 0x79b07e));
+#endif
             CHAPTER = -1; // To start in front of the doors, as after loading a save.
             return;
         }
