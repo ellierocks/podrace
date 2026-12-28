@@ -1406,7 +1406,8 @@ const char *repair_notice(int ping) {
 }
 
 // PODRACE_PC_TEST_DIVERGE=FRAME[,FRAME...] changes the game itself on those frames: a player's
-// place, the random numbers and one word in every audited part of the level.
+// place, the random numbers and one word in every audited part of the level. Those words can be
+// ones the game crashes on, so PODRACE_PC_TEST_KEEP_LEVEL leaves the level alone.
 void repair_diverge(unsigned frame) {
     for (unsigned i = 0; i < test_count; ++i) {
         if (frame != test_frames[i])
@@ -1415,7 +1416,7 @@ void repair_diverge(unsigned frame) {
         if (player)
             *(float *)(player + 0x68) += 0.25f;
         *(DWORD *)0x76b024 ^= 0x5a5a;
-        for (unsigned group = 0; group < AUDIT_GROUPS; ++group)
+        for (unsigned group = 0; group < AUDIT_GROUPS && !getenv("PODRACE_PC_TEST_KEEP_LEVEL"); ++group)
             audit_test_drift(group);
     }
 }

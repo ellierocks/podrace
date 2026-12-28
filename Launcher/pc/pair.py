@@ -389,7 +389,7 @@ def stop_game(game):
 
 
 class Progress:
-    def __init__(self, expect_desync=False, expect_drift=False, diverge=(), refused=False):
+    def __init__(self, expect_desync=False, expect_drift=False, diverge=(), refused=False, loads=False):
         self.reached = set()
         self.initial = {}
         self.moved = set()
@@ -398,10 +398,10 @@ class Progress:
         self.expect_desync = expect_desync
         self.expect_drift = expect_drift
         self.drifted = set()
-        self.diverge = diverge  # Frames where P2's game is changed, for a repair.
+        self.diverge = diverge  # Frames where a game is changed, for a repair.
         # Everything has been checked again long before this many frames have passed. The tour's
-        # opening crawl has to end first.
-        self.wait = 1200 if any(1650 < test < 2760 for test in diverge) else 64
+        # opening crawl has to end first, and so does a load that --rooms has at that frame.
+        self.wait = 1200 if loads or any(1650 < test < 2760 for test in diverge) else 64
         self.repairs = []
         self.gave_up = False
         self.refused = refused
@@ -437,6 +437,10 @@ class Progress:
             self.tested.add(int(re.search(r"level=(\d+)", text)[1]))
             self.states.add(text.split("in=")[1])
         match = re.search(r"level=(\d+) cut=", text)
+        if match:
+            self.reached.add(int(match[1]))
+        # They can walk out again before a state line, but the change of room is always logged.
+        match = re.match(r"Podrace PC: room from=\d+ to=(\d+) ", text)
         if match:
             self.reached.add(int(match[1]))
         match = re.search(r"level=(\d+) cut=0", text)
@@ -658,7 +662,7 @@ def pair_local(args, root):
     diverge = args.repair_test or []
     progress = [
         Progress(args.desync_test or diverge, args.desync_test or args.drift_test, diverge,
-                 args.repair_refused) for _ in range(2)
+                 args.repair_refused, bool(args.rooms)) for _ in range(2)
     ]
     repaired = [0, 0]
     ended = [0, 0]
@@ -688,8 +692,10 @@ def pair_local(args, root):
                 seat_env["PODRACE_PC_TEST_DOOR"] = str(args.door_test)
             if seat == 1 and args.desync_test:
                 seat_env["PODRACE_PC_TEST_DESYNC"] = "300"
-            if seat == 1 and diverge:
+            if seat == args.repair_seat and diverge:
                 seat_env["PODRACE_PC_TEST_DIVERGE"] = ",".join(map(str, diverge))
+                if args.repair_keep_level:
+                    seat_env["PODRACE_PC_TEST_KEEP_LEVEL"] = "1"
             if seat == 1 and args.drift_test:
                 seat_env["PODRACE_PC_TEST_DRIFT"] = "1000"
             if args.music and args.music[seat] == "off":
@@ -1218,7 +1224,15 @@ def build_parser():
         "--repair-test",
         type=lambda text: [int(frame) for frame in text.split(",")],
         metavar="FRAMES",
-        help="change P2's game on these frames of play, such as 2000,3600, and expect each to be repaired",
+        help="change one game on these frames of play, such as 2000,3600, and expect each to be repaired",
+    )
+    parser.add_argument(
+        "--repair-seat", type=int, choices=(0, 1), default=1, help="whose game --repair-test changes: P2's (1) unless set"
+    )
+    parser.add_argument(
+        "--repair-keep-level",
+        action="store_true",
+        help="have --repair-test leave the level's own tables alone, as the game can crash on what it changes there",
     )
     parser.add_argument(
         "--repair-refused",
