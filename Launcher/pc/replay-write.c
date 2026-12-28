@@ -337,6 +337,7 @@ void run_progress(RunProgress *out) {
     s->cutscene = *(const uint8_t *)0x78b30c;
     s->currscene = *(const uint8_t *)0x772434;
     s->request = *(const int32_t *)0x772438;
+    s->slot = *(const int32_t *)0x77be74;
     s->level = -1;
     memcpy(s->door, (const char *)0x7993a0, 16);
     const BYTE *world = *(const BYTE *const *)0x7731fc;

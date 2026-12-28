@@ -147,8 +147,11 @@ void splits_step(SplitTracker *t, uint32_t frame, const SplitSample *cur) {
     else if (t->maul_ww_path_leeway > 0)
         --t->maul_ww_path_leeway;
 
-    // Exact New Game press (A on New Game on Title screen).
-    if (cur->start > old.start && cur->title == 1 && cur->currscene == 124) {
+    if (cur->level == 124 && old.level != 124)
+        t->saw_new_game = 0;
+
+    // The title screen leaves for the Diner: New Game was pressed, unless a save was loaded.
+    if (cur->start > old.start && cur->title == 1 && cur->currscene == 124 && cur->slot < 0) {
         t->saw_new_game = 1;
         t->run_ended = 0;
         t->neg_hangar_split = 0;
@@ -161,8 +164,7 @@ void splits_step(SplitTracker *t, uint32_t frame, const SplitSample *cur) {
     }
 
     // Continue from save: transitioned from Title (124) to Diner (123) without New Game.
-    if (old.level == 124 && cur->level == 123 && !t->saw_new_game && !t->saw_continue) {
-        t->saw_continue = 1;
+    if (old.level == 124 && cur->level == 123 && !t->saw_new_game) {
         push_record(t, frame, 0, 123, ROOM_KIND_CONTINUE, 0, "Continue");
     }
 

@@ -276,6 +276,10 @@ A chapter ends where the player loses control: when the game asks for the outro 
 screen if there is none. Before 0.9.0, chapters that don't end with a fight's last hit ended at the status
 screen, after the outro. In co-op, those files could also have a room from a step that a rollback then undid.
 
+New Game and Continue both leave the title screen the same way, so what tells them apart is the save slot at
+`0x77be74`, which New Game empties. Before 0.9.0 loading a save was written as a New Game too. In those files it
+is a load if SUMMARY has the menu coming back to 1 in the two frames before.
+
 Older files without ROOMS fall back to room spans derived from SUMMARY level changes.
 
 ### END_SAVES (12)

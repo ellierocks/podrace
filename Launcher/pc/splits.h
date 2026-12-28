@@ -15,6 +15,7 @@ typedef struct {
     uint8_t currscene;
     int32_t level;
     int32_t request; // The level to load next, or -1.
+    int32_t slot;    // The save it was loaded from or saves to, or -1. New Game clears it.
     char door[17];
     char levelpath[65];
 } SplitSample;
@@ -46,7 +47,6 @@ typedef struct {
     int chan_splits[6];
     int32_t ended; // The first level of the chapter that has ended, or -1.
     int saw_new_game;
-    int saw_continue;
     int run_ended;
     int active;
     uint32_t active_start;

@@ -148,7 +148,7 @@ static void room_splits_test(void) {
     SplitSample s;
     memset(&s, 0, sizeof(s));
     s.level = 124;
-    s.request = -1;
+    s.request = s.slot = -1;
     s.title = 1;
     s.currscene = 124;
     splits_step(&t, 1, &s);
@@ -227,6 +227,27 @@ static void room_splits_test(void) {
     }
     assert(off == sz && decoded == t.count);
     free(enc);
+    splits_free(&t);
+}
+
+// Leaving the title screen with a save is a Continue, however often a run goes back there.
+static void loads_test(void) {
+    SplitTracker t;
+    splits_init(&t);
+    uint32_t frame = 0;
+    const int32_t slots[] = {-1, 0, 2, -1, 0};
+    for (unsigned i = 0; i < 5; ++i) {
+        SplitSample s = {.level = 124, .request = -1, .slot = -1, .title = 1, .currscene = 124};
+        splits_step(&t, ++frame, &s);
+        s.start = 1;
+        s.slot = slots[i];
+        splits_step(&t, ++frame, &s);
+        s = (SplitSample){.level = 123, .request = -1, .slot = slots[i], .currscene = 123};
+        splits_step(&t, ++frame, &s);
+    }
+    assert(t.count == 5);
+    for (unsigned i = 0; i < 5; ++i)
+        assert(t.records[i].kind == (slots[i] < 0 ? ROOM_KIND_NEW_GAME : ROOM_KIND_CONTINUE));
     splits_free(&t);
 }
 
@@ -443,6 +464,7 @@ int main(void) {
     damage();
     states();
     room_splits_test();
+    loads_test();
     queued_states();
     puts("replay tests: ok");
 }
