@@ -13,9 +13,9 @@
 use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::console_replays;
+use crate::runs::{self, Point, Run, What};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -32,6 +32,8 @@ const HEADER_SIZE: u64 = 8;
 const CHUNK_HEADER_SIZE: u64 = 5;
 const FOOTER_MAGIC: &[u8; 4] = b"ENDR";
 const MIGRATION_MARKER: &str = ".format-v2";
+/// What `list` has read (index.rs).
+pub const INDEX: &str = ".index.json";
 
 const TAG_META: u8 = 0x01;
 const TAG_CODES: u8 = 0x02;
@@ -45,9 +47,6 @@ const TAG_PROGRESS: u8 = 0x07;
 pub const TAG_MARKERS: u8 = 0x08;
 /// Optional per-room splits, New Game start, Continue and Run End records.
 pub const TAG_ROOMS: u8 = 0x09;
-
-pub const ROOM_FLAG_ANY_PERCENT: u8 = 1;
-pub const ROOM_FLAG_MAUL_END: u8 = 2;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum RoomKind {
@@ -158,30 +157,6 @@ pub fn derive_rooms_from_markers(markers: &[Marker], total_frames: u32) -> Vec<R
         });
     }
     out
-}
-
-/// Returns `(new_game_frame, maul_end_frame)` of the fastest Any% in the rooms list, if there is one.
-/// Each starts at the last New Game before it.
-pub fn any_percent_bounds(rooms: &[RoomSplit]) -> Option<(u32, u32)> {
-    let (mut start, mut best) = (None, None::<(u32, u32)>);
-    for r in rooms {
-        match r.kind {
-            RoomKind::NewGame => start = Some(r.start_frame),
-            RoomKind::RunEnd if r.flags & ROOM_FLAG_MAUL_END != 0 => {
-                let Some(start) = start.take().filter(|start| *start < r.start_frame) else { continue };
-                if best.is_none_or(|(from, to)| r.start_frame - start < to - from) {
-                    best = Some((start, r.start_frame));
-                }
-            }
-            _ => {}
-        }
-    }
-    best
-}
-
-/// How long the fastest Any% in the rooms list took, in milliseconds.
-pub fn any_percent(rooms: &[RoomSplit], gc: bool) -> Option<u32> {
-    any_percent_bounds(rooms).map(|(start, end)| frames_ms(end - start, gc))
 }
 
 /// How long frames take, in milliseconds. The GameCube shows 59.94 a second and the PC game 60.
@@ -312,6 +287,7 @@ fn yes() -> bool {
     true
 }
 
+#[derive(Clone, Serialize, Deserialize)]
 pub struct Replay {
     pub path: PathBuf,
     pub meta: Meta,
@@ -325,12 +301,14 @@ pub struct Replay {
     pub code_names: Vec<String>,
     /// The attempts in a console recording, oldest first. A file with a copy of one has only that.
     pub attempts: Vec<console_replays::Attempt>,
-    /// How long the Any% in an emulator recording took, in milliseconds, if one was finished.
-    pub any_percent: Option<u32>,
+    /// What playing it unseen has shown (checks.rs).
+    pub check: Option<crate::checks::Outcome>,
+    /// The run in an emulator recording, or the one that got furthest of several.
+    pub run: Option<Run>,
 }
 
 /// The last PROGRESS chunk in a replay.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Progress {
     /// The file starts at a New Game (a split from the previous file).
     pub new_game: bool,
@@ -346,9 +324,17 @@ impl Replay {
         console_replays::furthest(&self.attempts).filter(|a| several || (self.is_copy() && a.start > 0))
     }
 
-    /// How long the run it shows took, if it finished Any%, in milliseconds.
-    pub fn any_percent(&self) -> Option<u32> {
-        console_replays::furthest(&self.attempts).map_or(self.any_percent, |a| a.any_percent)
+    /// The runs that it can be compared with.
+    pub fn best_of(&self) -> crate::BestOf {
+        if self.meta.console.is_some() {
+            return console_replays::BEST_OF;
+        }
+        crate::BestOf { platform: crate::Platform::Emulator, solo: self.meta.solo, fast_loads: self.meta.fast_loads }
+    }
+
+    /// The run it shows.
+    pub fn run(&self) -> Option<&Run> {
+        console_replays::furthest(&self.attempts).map_or(self.run.as_ref(), |a| Some(&a.run))
     }
 
     /// Whether the file has a copy of one attempt.
@@ -356,8 +342,11 @@ impl Replay {
         self.meta.console.as_ref().is_some_and(|c| c.attempt.is_some())
     }
 
-    /// A New Game that never got past the first level.
+    /// It has nothing past the first level: a New Game that was given up, or on a console just the title.
     pub fn is_reset(&self) -> bool {
+        if self.meta.console.is_some() {
+            return console_replays::furthest(&self.attempts).is_none_or(console_replays::Attempt::is_reset);
+        }
         self.progress
             .is_some_and(|p| p.new_game && p.furthest < FIRST_LEVEL_CLEARED)
     }
@@ -610,6 +599,60 @@ fn read_v2_codes(path: &Path) -> io::Result<Option<String>> {
     Ok(None)
 }
 
+/// What a GameCube replay's MARKERS and ROOMS say of its runs.
+#[derive(Default)]
+pub struct Timeline {
+    levels: Vec<(u32, i32)>,
+    table: Vec<(u32, What)>,
+    rooms: Vec<RoomSplit>,
+}
+
+impl Timeline {
+    pub fn has_table(&self) -> bool {
+        !self.table.is_empty()
+    }
+
+    pub fn rooms(&mut self) -> &mut Vec<RoomSplit> {
+        &mut self.rooms
+    }
+
+    fn add(&mut self, tag: u8, chunk: &[u8]) {
+        if tag == TAG_ROOMS {
+            self.rooms.extend(decode_rooms(chunk));
+            return;
+        }
+        for r in chunk.chunks_exact(12) {
+            let int = |at: usize| u32::from_le_bytes(r[at..at + 4].try_into().unwrap());
+            self.mark(int(0), r[4], r[5], int(8) as i32);
+        }
+    }
+
+    /// A marker (PodraceReplay.h).
+    pub fn mark(&mut self, frame: u32, kind: u8, flags: u8, value: i32) {
+        match kind {
+            1 => self.levels.push((frame, value)),
+            5 => self.table.push((frame, What::Table(flags, value as u16))),
+            6 => self.table.push((frame, What::FreePlay(value != 0))),
+            _ => {}
+        }
+    }
+
+    /// The run that got furthest. `new_game`: the recording starts at one.
+    fn run(self, new_game: bool) -> Option<Run> {
+        let mut events = runs::timeline_events(self.levels.into_iter(), &self.rooms, |frame| frames_ms(frame, true));
+        let ms = |frame| Point { frame, ms: frames_ms(frame, true) };
+        // Recordings before the save table was in them don't say whether it was Free Play either.
+        if let Some(first) = self.table.first() {
+            events.push((ms(first.0), What::FreePlay(false)));
+        }
+        events.extend(self.table.into_iter().map(|(frame, what)| (ms(frame), what)));
+        if new_game && !self.rooms.iter().any(|r| r.kind == RoomKind::NewGame) {
+            events.push((Point::default(), What::NewGame));
+        }
+        runs::from_events(events, false).into_iter().max_by_key(Run::rank)
+    }
+}
+
 struct LoadedV2 {
     meta: Meta,
     frames: u32,
@@ -617,7 +660,8 @@ struct LoadedV2 {
     progress: Option<Progress>,
     codes: Option<String>,
     attempts: Vec<console_replays::Attempt>,
-    any_percent: Option<u32>,
+    run: Option<Run>,
+    check: Option<crate::checks::Outcome>,
 }
 
 fn load_v2(path: &Path) -> Option<LoadedV2> {
@@ -639,8 +683,9 @@ fn load_v2(path: &Path) -> Option<LoadedV2> {
     let mut footer_frames: Option<u32> = None;
     let mut scanned_frames: u32 = 0;
     let mut progress: Option<Progress> = None;
-    let mut splitter = console_replays::Splitter::default();
-    let mut rooms = Vec::new();
+    let check = crate::checks::load(path);
+    let mut splitter = console_replays::Splitter::with(check.as_ref().map(|c| c.table()).unwrap_or_default());
+    let mut timeline = Timeline::default();
 
     while pos + CHUNK_HEADER_SIZE <= file_len {
         let mut ch = [0u8; 5];
@@ -718,12 +763,12 @@ fn load_v2(path: &Path) -> Option<LoadedV2> {
                 splitter.add(&block);
                 pos += len;
             }
-            TAG_ROOMS => {
+            TAG_ROOMS | TAG_MARKERS => {
                 let mut buf = vec![0u8; len as usize];
                 if reader.read_exact(&mut buf).is_err() {
                     break;
                 }
-                rooms.extend(decode_rooms(&buf));
+                timeline.add(tag, &buf);
                 pos += len;
             }
             _ => {
@@ -748,8 +793,12 @@ fn load_v2(path: &Path) -> Option<LoadedV2> {
             attempt.number = copy.number;
         }
     }
-    let any_percent = any_percent(&rooms, true);
-    Some(LoadedV2 { meta, frames, size: file_len, progress, codes, attempts, any_percent })
+    let new_game = progress.is_some_and(|p| p.new_game);
+    if let Some(check) = &check {
+        check.add_to(&mut timeline);
+    }
+    let run = if meta.console.is_some() { None } else { timeline.run(new_game) };
+    Some(LoadedV2 { meta, frames, size: file_len, progress, codes, attempts, run, check: check.map(|c| c.outcome()) })
 }
 
 pub fn load(path: &Path) -> Option<Replay> {
@@ -759,7 +808,7 @@ pub fn load(path: &Path) -> Option<Replay> {
     if crate::console_replays::journal(path) {
         return crate::console_replays::read(path).ok().map(|run| run.replay());
     }
-    let LoadedV2 { meta, frames, size, progress, codes, attempts, any_percent } = load_v2(path)?;
+    let LoadedV2 { meta, frames, size, progress, codes, attempts, run, check } = load_v2(path)?;
     let codes = crate::codes::parse(&codes.unwrap_or_default());
     Some(Replay {
         path: path.to_path_buf(),
@@ -769,7 +818,8 @@ pub fn load(path: &Path) -> Option<Replay> {
         progress,
         code_names: codes.into_iter().filter(|c| c.enabled).map(|c| c.name).collect(),
         attempts,
-        any_percent,
+        check,
+        run,
     })
 }
 
@@ -947,7 +997,10 @@ pub fn timeline_and_rooms(path: &Path) -> io::Result<(Vec<Marker>, Vec<RoomSplit
 /// Reads per-room splits (`TAG_ROOMS`) from a `.podrace` replay without decoding frames, falling
 /// back to spans derived from `TAG_MARKERS` on older files.
 pub fn rooms(path: &Path) -> io::Result<Vec<RoomSplit>> {
-    timeline_and_rooms(path).map(|(_, rooms)| rooms)
+    let (_, rooms) = timeline_and_rooms(path)?;
+    // A console's recording has none. Playing it may have shown them.
+    let split = rooms.iter().any(|r| r.kind != RoomKind::Split);
+    Ok(crate::checks::load(path).filter(|c| !split && !c.rooms().is_empty()).map_or(rooms, |c| c.rooms().to_vec()))
 }
 
 /// Single-pass inspection for combined runs: loads metadata, codes, progress, rooms (with marker
@@ -1084,7 +1137,8 @@ pub(crate) fn inspect_for_combine(path: &Path) -> io::Result<Option<(Replay, Vec
         rooms = derive_rooms_from_markers(&markers, frames);
     }
     let replay = Replay {
-        any_percent: any_percent(&rooms, true),
+        check: None,
+        run: None,
         path: path.to_path_buf(),
         meta,
         frames,
@@ -1106,45 +1160,7 @@ pub fn list(root: &Path) -> Vec<Replay> {
         .map(|e| e.path())
         .filter(|p| p.extension().and_then(|e| e.to_str()) == Some(EXTENSION))
         .collect();
-    let mut replays: Vec<Replay> = if paths.len() >= 8 {
-        let workers = std::thread::available_parallelism()
-            .map(|n| n.get())
-            .unwrap_or(1)
-            .min(8)
-            .min(paths.len() / 4)
-            .max(1);
-        if workers <= 1 {
-            paths.iter().filter_map(|p| load(p)).collect()
-        } else {
-            let next = AtomicUsize::new(0);
-            std::thread::scope(|s| {
-                let handles: Vec<_> = (0..workers)
-                    .map(|_| {
-                        s.spawn(|| {
-                            let mut local = Vec::new();
-                            loop {
-                                let idx = next.fetch_add(1, Ordering::Relaxed);
-                                if idx >= paths.len() {
-                                    break;
-                                }
-                                if let Some(r) = load(&paths[idx]) {
-                                    local.push(r);
-                                }
-                            }
-                            local
-                        })
-                    })
-                    .collect();
-                let mut all = Vec::with_capacity(paths.len());
-                for h in handles {
-                    all.extend(h.join().unwrap_or_default());
-                }
-                all
-            })
-        }
-    } else {
-        paths.iter().filter_map(|p| load(p)).collect()
-    };
+    let mut replays = crate::index::read_all(&root.join(INDEX), paths, crate::checks::path, load);
     replays.sort_by(|a, b| {
         (b.meta.started, b.path.file_stem()).cmp(&(a.meta.started, a.path.file_stem()))
     });
@@ -1214,6 +1230,7 @@ pub fn delete(path: &Path) -> io::Result<()> {
     if path.is_dir() {
         fs::remove_dir_all(path)
     } else {
+        let _ = fs::remove_file(crate::checks::path(path));
         fs::remove_file(path)
     }
 }
@@ -1544,7 +1561,7 @@ mod tests {
     }
 
     #[test]
-    fn reads_room_splits_and_any_percent_bounds() {
+    fn reads_room_splits_and_runs() {
         let root = tempfile::tempdir().unwrap();
         let path = create(root.path(), &Meta { started: 1, ..Default::default() }, None).unwrap();
         append_fake_frames_chunk(&path, 0, 500);
@@ -1576,22 +1593,11 @@ mod tests {
         assert_eq!(format_split_time(splits[1].duration_frames(), false), "0:03.00");
         assert_eq!(splits[2].kind, RoomKind::ChapterEnd);
         assert_eq!(splits[3].kind, RoomKind::RunEnd);
-        assert_eq!(any_percent_bounds(&splits), Some((10, 460)));
-        assert_eq!(load(&path).unwrap().any_percent(), Some(450 * 1001 / 60));
-        let at = |kind: RoomKind, frame: u32| RoomSplit {
-            start_frame: frame,
-            end_frame: frame,
-            level: 0,
-            kind,
-            flags: 3,
-            name: String::new(),
-        };
-        // A New Game after one that was given up, and a slower run after that.
-        let (new_game, maul) = (RoomKind::NewGame, RoomKind::RunEnd);
-        let runs = [at(new_game, 5), at(new_game, 100), at(maul, 300), at(new_game, 400), at(maul, 700)];
-        assert_eq!(any_percent_bounds(&runs), Some((100, 300)));
-        assert_eq!(any_percent_bounds(&runs[..2]), None);
-        assert_eq!(any_percent_bounds(&runs[2..3]), None);
+        // Any% needs more than Darth Maul.
+        let run = load(&path).unwrap().run.unwrap();
+        assert_eq!(run.start, Some(Point { frame: 10, ms: 10 * 1001 / 60 }));
+        assert_eq!((run.cleared(), run.complete()), (1, vec![]));
+        assert_eq!(run.segments()[0].split, frames_ms(400, true) - frames_ms(10, true));
     }
 
     #[test]

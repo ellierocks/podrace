@@ -153,7 +153,8 @@ void splits_step(SplitTracker *t, uint32_t frame, const SplitSample *cur) {
         push_record(t, frame, 0, 123, ROOM_KIND_CONTINUE, 0, "Continue");
     }
 
-    // End-of-run outros (Darth Maul Any% last hit before outro cutscene, Vader, ANH).
+    // Outros that start where the last fight ends (Darth Maul, Vader, ANH), at the last hit. Runs play
+    // the episodes in any order, so Vader's and ANH's count after Maul's too.
     if (!t->run_ended && !strcmp(cur->door, "door_8") && cur->cutscene == 1) {
         t->run_ended = 1;
         close_active(t, frame, ROOM_KIND_CHAPTER_END);
@@ -161,12 +162,12 @@ void splits_step(SplitTracker *t, uint32_t frame, const SplitSample *cur) {
                     ROOM_FLAG_ANY_PERCENT | ROOM_FLAG_MAUL_END, "Darth Maul (Any% End)");
         return;
     }
-    if (!t->run_ended && !strcmp(cur->door, "door_fight") && cur->cutscene == 1) {
+    if (!strcmp(cur->door, "door_fight") && cur->cutscene == 1 && old.cutscene != 1) {
         close_active(t, frame, ROOM_KIND_CHAPTER_END);
         push_record(t, frame, 0, cur->level, ROOM_KIND_RUN_END, 0, "Darth Vader (Outro)");
         return;
     }
-    if (!t->run_ended && !strcmp(cur->door, "door_from_room2") && cur->cutscene == 1) {
+    if (!strcmp(cur->door, "door_from_room2") && cur->cutscene == 1 && old.cutscene != 1) {
         close_active(t, frame, ROOM_KIND_CHAPTER_END);
         push_record(t, frame, 0, cur->level, ROOM_KIND_RUN_END, 0, "A New Hope (Outro)");
         return;

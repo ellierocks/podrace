@@ -3,10 +3,12 @@
 #include "Core/Rollback/SoloRun.h"
 
 #include <array>
+#include <chrono>
 #include <cstdio>
 #include <optional>
 #include <span>
 #include <string>
+#include <utility>
 
 #include <fmt/format.h>
 #include <picojson.h>
@@ -18,8 +20,10 @@
 #include "Core/Orca/Session/PadCodec.h"
 #include "Core/Orca/Session/Session.h"
 #include "Core/Orca/UX/Overlay.h"
+#include "Core/Rollback/LinkReplay.h"
 #include "Core/Rollback/PodraceReplay.h"
 #include "Core/Rollback/RamWatch.h"
+#include "Core/Rollback/ReplayCache.h"
 #include "Core/Rollback/Rollback.h"
 #include "Core/System.h"
 #include "InputCommon/ControllerInterface/ControllerInterface.h"
@@ -43,9 +47,15 @@ struct Run
   bool have_pads = false;
   PodraceReplay::Writer record;
   int replay_base = 0;
+  Common::UniqueBuffer<u8> scratch;
   bool seen_new_game = false;
   std::optional<u32> prev_new_game;
   RamWatch watch;
+  // Where to keep states of the run as it goes, so its replay can jump to any level at once.
+  std::string cache_dir;
+  LinkReplay::ReplayCache states;
+  bool split = false;
+  s32 level = -1;
 };
 
 void ReportReplay(const std::string& path)
@@ -63,7 +73,35 @@ Run& TheRun()
   return run;
 }
 
-void Start(Run& run)
+void OpenStates(Run& run, Core::System& system)
+{
+  if (run.cache_dir.empty())
+    return;
+  // The first copy makes room for the others, which takes longer. Do that before anything plays.
+  Rollback::MachineImage image = run.states.TakeSpare();
+  if (image.mem1.empty())
+    PodraceReplay::CaptureState(system, &image, &run.scratch);
+  run.states.InitRecording(run.record.CurrentPath(), run.record.CurrentMeta(), run.cache_dir,
+                           LinkReplay::CacheCompatHash(system, run.split));
+  run.states.KeepSpare(std::move(image));
+}
+
+// Keeps a state where a level starts. The copy takes a few milliseconds, right after a load.
+void StoreState(Run& run, Core::System& system, s32 level)
+{
+  if (level < 0 || std::exchange(run.level, level) == level || !run.states.WritesFile())
+    return;
+  const auto start = std::chrono::steady_clock::now();
+  Rollback::MachineImage image = run.states.TakeSpare();
+  if (!PodraceReplay::CaptureState(system, &image, &run.scratch))
+    return;
+  const int frame = run.frame - run.replay_base;
+  run.states.StoreAsync(frame, std::move(image));
+  const std::chrono::duration<double, std::milli> took = std::chrono::steady_clock::now() - start;
+  INFO_LOG_FMT(ROLLBACK, "Solo: stored a state at frame {} in {:.1f} ms", frame, took.count());
+}
+
+void Start(Run& run, Core::System& system)
 {
   run.started = true;
   const std::string perf_mode = Orca::GetEnv("ORCA_LINK_PERF");
@@ -73,7 +111,11 @@ void Start(Run& run)
   if (const std::string record = Orca::GetEnv("ORCA_LINK_RECORD"); !record.empty())
   {
     if (run.record.Open(record))
+    {
       NOTICE_LOG_FMT(ROLLBACK, "Solo: recording the run to {}", record);
+      run.cache_dir = Orca::GetEnv("ORCA_LINK_REPLAY_CACHE");
+      OpenStates(run, system);
+    }
     else
       ERROR_LOG_FMT(ROLLBACK, "Solo: couldn't open {} to record the run", record);
   }
@@ -101,7 +143,10 @@ void Write(Run& run, Core::System& system)
   pads[2] = Orca::Net::UNPLUGGED_PAD;
   pads[3] = Orca::Net::UNPLUGGED_PAD;
   if (const auto progress = PodraceReplay::ReadLsw1Progress(system))
+  {
     run.record.NoteProgress(*progress);
+    StoreState(run, system, progress->level);
+  }
   if (!run.record.WriteFrame(run.frame - run.replay_base, pads, checksum))
   {
     ERROR_LOG_FMT(ROLLBACK, "Solo: couldn't write the run's recording; it stops at frame {}",
@@ -116,7 +161,7 @@ void OnBoundary(Core::System& system, const GCPadStatus& local, bool reset)
 {
   Run& run = TheRun();
   if (!run.started)
-    Start(run);
+    Start(run, system);
   ++run.frame;
 
   // The pads go through the link's wire format, so the game sees exactly what the recording
@@ -151,13 +196,15 @@ void OnBoundary(Core::System& system, const GCPadStatus& local, bool reset)
         {
           run.seen_new_game = true;
           Rollback::MachineImage image;
-          if (PodraceReplay::CaptureState(system, &image))
+          if (PodraceReplay::CaptureState(system, &image, &run.scratch))
           {
             const std::string next =
                 run.record.Split(PodraceReplay::NowUnix(), std::move(image));
             if (!next.empty())
             {
               run.replay_base = run.frame;
+              run.split = true;
+              OpenStates(run, system);
               ReportReplay(next);
             }
           }

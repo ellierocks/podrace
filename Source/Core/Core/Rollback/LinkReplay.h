@@ -5,6 +5,7 @@
 #include <functional>
 #include <optional>
 
+#include "Common/CommonTypes.h"
 #include "Core/Rollback/ConsoleReplay.h"
 #include "InputCommon/GCPadStatus.h"
 
@@ -28,7 +29,10 @@ class System;
 //                                 run and, with "hold", on the last frame, instead of closing there
 //   ORCA_LINK_REPLAY_PREPARE=1    nobody is: play it unseen as fast as possible, only to store
 //   states
-//                                 to seek to (ReplayCache.h), then close. Closes when stdin does
+//                                 to seek to (ReplayCache.h), then close. Closes when stdin does.
+//                                 It says what happened in the run as "lk" lines too: "seen" is a
+//                                 marker and "room" a room split (PodraceReplay.h), also those that
+//                                 an earlier viewing found
 //   ORCA_LINK_REPLAY_FOLLOW=1     another process prepares this replay; use its states as they come
 //   ORCA_LINK_REPLAY_CACHE=<dir>  where the states are (default: ReplaySeek in the user's cache)
 //   ORCA_LINK_WATCH, ORCA_LINK_WATCH_OUT  as in a link run (RamWatch.h): logs the replay's RAM, to
@@ -90,6 +94,10 @@ bool SkipRenderFrame();
 bool MuteAudio();
 // How fast sound comes in, for the mixer. 1 outside a replay.
 double AudioSpeed();
+
+// What a stored state depends on besides the replay, so that one is only used where it fits.
+// `has_initial_state`: the replay starts from a state in its file.
+u64 CacheCompatHash(Core::System& system, bool has_initial_state);
 
 // This process only stores states for another one that is watched (ORCA_LINK_REPLAY_PREPARE).
 bool Preparing();

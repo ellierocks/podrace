@@ -22,6 +22,17 @@ const CHAPTERS: &[(i32, i32, &str)] = &[
     (119, 122, "Bonus"),
 ];
 
+/// The chapters' names, in the order of the story.
+pub const NAMES: [&str; CHAPTERS.len()] = {
+    let mut names = [""; CHAPTERS.len()];
+    let mut i = 0;
+    while i < names.len() {
+        names[i] = CHAPTERS[i].2;
+        i += 1;
+    }
+    names
+};
+
 pub fn name(level: i32) -> Option<&'static str> {
     CHAPTERS
         .iter()

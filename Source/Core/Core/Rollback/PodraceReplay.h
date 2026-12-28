@@ -2,6 +2,7 @@
 
 #pragma once
 
+#include <array>
 #include <condition_variable>
 #include <cstddef>
 #include <deque>
@@ -10,6 +11,7 @@
 #include <mutex>
 #include <optional>
 #include <set>
+#include <span>
 #include <string>
 #include <thread>
 #include <utility>
@@ -47,7 +49,8 @@ class System;
 //     0x07 PROGRESS: u8 flags (1: the file starts at a New Game) + s32 furthest LSW1 level index
 //                  reached (-1: none yet). Appended whenever it changes; the last one counts.
 //     0x08 MARKERS:  one or more 12-byte timeline markers (u32 frame + u8 kind + u8 flags +
-//                  u16 reserved + s32 value) for level changes, loads, pauses and desyncs.
+//                  u16 reserved + s32 value) for level changes, loads, pauses and desyncs, and for
+//                  what the launcher checks a run with: the save table's chapters and Free Play.
 //                  Optional; older readers skip it.
 //     0x09 ROOMS:    one or more variable-length room-split records (u32 start_frame +
 //                  u32 end_frame + s32 level + u8 kind + u8 flags + u8 name_len + u8 reserved +
@@ -79,6 +82,13 @@ constexpr u8 kMarkerLevel = 1;
 constexpr u8 kMarkerLoad = 2;
 constexpr u8 kMarkerPause = 3;
 constexpr u8 kMarkerDesync = 4;
+// What the game's own save table has for a chapter, whenever that changes. `flags` is the chapter's
+// place in the table, and `value` is as in Lsw1Progress::chapters.
+constexpr u8 kMarkerChapter = 5;
+// `value` is 1 when a level starts in Free Play, and 0 when one no longer does.
+constexpr u8 kMarkerFreePlay = 6;
+// Only in a ReplayCache: everything from `frame` to `value` was played to find markers and rooms.
+constexpr u8 kMarkerSeen = 7;
 
 constexpr u8 kRoomSplit = 1;
 constexpr u8 kRoomChapterEnd = 2;
@@ -127,6 +137,12 @@ struct Loaded
   std::string error;
 };
 
+constexpr size_t kLsw1SaveChapters = 22;
+constexpr u16 kChapterUnlocked = 1;
+constexpr u16 kChapterComplete = 2;
+constexpr u16 kChapterTrueJedi = 4;
+constexpr u16 kChapterMinikit = 8;
+
 // LSW1's current level-table index, pending (loading) level, pause flag and room-split signals
 // matching ellierocks767/autosplitters (lsw1).
 struct Lsw1Progress
@@ -134,17 +150,33 @@ struct Lsw1Progress
   s32 level = -1;
   s32 pending = -1;
   bool paused = false;
-  s32 save_slot = -1;
+  // What the game does with the memory card (NGCCARD_STATE_*).
+  u32 card = 0;
   u32 free_play = 0;
   bool status_skip = false;
   u32 scene_playing = 0;
   u32 scene = 0;
   bool scene_music = false;
   std::string door;
+  // The save table: six chapters and an ending for Episodes I and III, five and one for Episode II,
+  // then A New Hope and the Diner. Each has kChapter* bits, and its minikit canisters from bit 8.
+  std::array<u16, kLsw1SaveChapters> chapters{};
 };
 std::optional<Lsw1Progress> ReadLsw1Progress(Core::System& system);
 // Human-readable name for an LSW1 level index (story chapter, hub, title, ending, credits).
 const char* Lsw1LevelName(s32 level);
+
+// Notes what changes in the save table and Free Play, from a table with nothing in it.
+class Lsw1ProgressMarkers
+{
+public:
+  void Reset() { *this = {}; }
+  void Update(u32 frame, const Lsw1Progress& cur, std::vector<Marker>* out);
+
+private:
+  std::array<u16, kLsw1SaveChapters> m_chapters{};
+  bool m_free_play = false;
+};
 
 // Tracks per-room splits, New Game start, Continue and Darth Maul / Vader / ANH run end across
 // LSW1 frames using the exact autosplitters/lsw1 rules plus fallback on other level loads.
@@ -158,6 +190,8 @@ public:
 private:
   bool m_has_prev = false;
   Lsw1Progress m_prev;
+  // A save was read since the title screen came up.
+  bool m_loaded = false;
   u64 m_taken = 0;
   u8 m_laps = 0;
   std::optional<s32> m_chapter_ended;
@@ -175,7 +209,8 @@ std::optional<u32> ReadLsw1NewGameFlag(Core::System& system);
 
 // Captures a self-contained MachineImage at the current frame boundary, syncing the GPU thread
 // when dual core is enabled.
-bool CaptureState(Core::System& system, Rollback::MachineImage* image);
+bool CaptureState(Core::System& system, Rollback::MachineImage* image,
+                  Common::UniqueBuffer<u8>* scratch = nullptr);
 
 // Current UTC Unix timestamp in seconds.
 u64 NowUnix();
@@ -219,6 +254,8 @@ public:
 
   int RecordedFrames() const { return m_recorded; }
   const std::string& CurrentPath() const { return m_current_path; }
+  // The current file's metadata, as it is in the file.
+  const std::string& CurrentMeta() const { return m_current_meta; }
 
 private:
   struct FrameBlock
@@ -280,6 +317,7 @@ private:
   std::string m_current_path;
   std::set<std::string> m_used_paths;
   std::string m_meta_json;
+  std::string m_current_meta;
   std::vector<u8> m_codes;
 
   // Progress of the current file (NoteProgress).
@@ -294,6 +332,7 @@ private:
   bool m_marker_loading = false;
   bool m_marker_paused = false;
   std::vector<Marker> m_pending_markers;
+  Lsw1ProgressMarkers m_progress_markers;
   Lsw1RoomTracker m_room_tracker;
   std::vector<RoomSplit> m_pending_rooms;
 
@@ -311,6 +350,13 @@ private:
 // STATE chunk), and falls back to Loopback::LoadRecording for legacy text `run.pads` files.
 // Stops cleanly at the last complete chunk if the recording was cut off by a crash.
 Loaded Load(const std::string& path);
+
+// A replay's metadata, or an empty string.
+std::string ReadMeta(const std::string& path);
+
+// The layout of a ROOMS chunk.
+void EncodeRoom(const RoomSplit& room, std::vector<u8>* out);
+std::vector<RoomSplit> DecodeRooms(std::span<const u8> payload);
 
 // Reads only the optional starting Slot A console save chunk (0x44) before hardware init.
 std::optional<ConsoleReplay::StartingSave> LoadConsoleSave(const std::string& path);

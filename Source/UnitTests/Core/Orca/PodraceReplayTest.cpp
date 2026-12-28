@@ -696,7 +696,6 @@ TEST(PodraceReplayTest, WritesAndLoadsRoomSplitsAndAnyPercentBounds)
     {
       prog.level = 124;
       prog.pending = (f >= 10) ? 123 : -1;
-      prog.save_slot = -1;
     }
     else if (f < 40)
     {
@@ -749,6 +748,85 @@ TEST(PodraceReplayTest, WritesAndLoadsRoomSplitsAndAnyPercentBounds)
   EXPECT_EQ(last.kind, Rollback::PodraceReplay::kRoomRunEnd);
   EXPECT_EQ(last.start_frame, 250u);
   EXPECT_TRUE((last.flags & Rollback::PodraceReplay::kRoomFlagMaulEnd) != 0);
+}
+
+TEST(PodraceReplayTest, LoadingASaveIsntANewGame)
+{
+  using namespace Rollback::PodraceReplay;
+  Lsw1RoomTracker tracker;
+  std::vector<RoomSplit> rooms;
+  u32 frame = 0;
+  const auto step = [&](s32 level, s32 pending, u32 card) {
+    Lsw1Progress p;
+    p.level = level;
+    p.pending = pending;
+    p.card = card;
+    tracker.Update(frame++, p, &rooms);
+  };
+  // A game is loaded after a reset, before the game knows the slot.
+  step(124, -1, 0);
+  step(124, -1, 12);
+  step(124, -1, 1);
+  step(124, 123, 1);
+  step(123, -1, 1);
+  ASSERT_FALSE(rooms.empty());
+  EXPECT_EQ(rooms.back().kind, kRoomContinue);
+  EXPECT_EQ(rooms.back().name, "Continue");
+  // Back to the title for a new one.
+  step(124, -1, 1);
+  step(124, 123, 1);
+  EXPECT_EQ(rooms.back().kind, kRoomNewGame);
+}
+
+TEST(PodraceReplayTest, EndingsAfterDarthMaulsStillCount)
+{
+  // Runs play the episodes in any order.
+  std::vector<Rollback::PodraceReplay::RoomSplit> rooms;
+  Rollback::PodraceReplay::Lsw1RoomTracker tracker;
+  u32 frame = 0;
+  const auto fight = [&](s32 level, const char* door) {
+    Rollback::PodraceReplay::Lsw1Progress prog;
+    prog.level = level;
+    tracker.Update(frame++, prog, &rooms);
+    prog.door = door;
+    tracker.Update(frame++, prog, &rooms);
+    prog.scene = 0x80500000;
+    prog.scene_playing = 1;
+    prog.scene_music = true;
+    tracker.Update(frame++, prog, &rooms);
+    tracker.Update(frame++, prog, &rooms);
+  };
+  fight(49, "door_8");
+  fight(114, "door_fight");
+  fight(121, "door_from_room2");
+  std::erase_if(rooms, [](const auto& r) { return r.kind != Rollback::PodraceReplay::kRoomRunEnd; });
+  ASSERT_EQ(rooms.size(), 3u);
+  EXPECT_EQ(rooms[0].start_frame, 2u);
+  EXPECT_EQ(rooms[1].start_frame, 6u);
+  EXPECT_EQ(rooms[2].start_frame, 10u);
+}
+
+TEST(PodraceReplayTest, SaveTableChangesBecomeMarkers)
+{
+  using namespace Rollback::PodraceReplay;
+  Lsw1ProgressMarkers tracker;
+  std::vector<Marker> markers;
+  Lsw1Progress prog;
+  prog.level = 123;
+  prog.chapters[0] = kChapterUnlocked;
+  // Outside a level the flag says nothing.
+  prog.free_play = 1;
+  tracker.Update(10, prog, &markers);
+  tracker.Update(11, prog, &markers);
+  prog.level = 0;
+  prog.chapters[0] = kChapterUnlocked | kChapterComplete | kChapterMinikit | 10 << 8;
+  tracker.Update(12, prog, &markers);
+  ASSERT_EQ(markers.size(), 3u);
+  EXPECT_EQ(markers[0].frame, 10u);
+  EXPECT_EQ(markers[0].kind, kMarkerChapter);
+  EXPECT_EQ(markers[1].value, prog.chapters[0]);
+  EXPECT_EQ(markers[2].kind, kMarkerFreePlay);
+  EXPECT_EQ(markers[2].value, 1);
 }
 
 namespace
@@ -808,6 +886,30 @@ struct CacheFixture
 };
 using Rollback::LinkReplay::ReplayCache;
 }  // namespace
+
+TEST(PodraceReplayTest, OnlyWhatWasSearchedCountsAsSeen)
+{
+  using Parts = std::vector<std::pair<int, int>>;
+  const CacheFixture f;
+  ReplayCache cache;
+  cache.Init(f.replay, f.dir, 1);
+  const auto seen = [&](u32 from, int to) {
+    cache.StoreMarker({from, Rollback::PodraceReplay::kMarkerSeen, 0, to});
+  };
+  // States of a viewing, which looks for nothing.
+  f.Store(cache, 0, 8);
+  EXPECT_EQ(cache.Unseen(2000), (Parts{{0, 2000}}));
+  seen(0, 240);
+  seen(240, 480);
+  seen(960, 1200);
+  f.ExpectAll(cache, 8);
+  EXPECT_EQ(cache.Unseen(2000), (Parts{{480, 960}, {1200, 2000}}));
+  // Without a state there, it starts from the one before.
+  seen(480, 500);
+  f.Store(cache, 0, 8);
+  f.ExpectAll(cache, 8);
+  EXPECT_EQ(cache.Unseen(2000), (Parts{{480, 960}, {1200, 2000}}));
+}
 
 TEST(PodraceReplayTest, ReplayStatesShareWhatIsTheSameAndSurviveReopening)
 {
@@ -871,6 +973,47 @@ TEST(PodraceReplayTest, ReplayStatesAppearInAnotherProcessAsTheyAreStored)
   second.Init(f.replay, f.dir, 1);
   EXPECT_FALSE(second.WritesFile());
   f.ExpectAll(second, 7);
+}
+
+TEST(PodraceReplayTest, StatesStoredWhileRecordingAreUsedForTheReplay)
+{
+  const std::string meta = R"({"started":1796688000,"solo":true})";
+  for (const u64 build : {1, 2})
+  {
+    CacheFixture f;
+    WriteLauncherHeader(f.replay, meta, "");
+    Rollback::PodraceReplay::Writer writer;
+    ASSERT_TRUE(writer.Open(f.replay));
+    EXPECT_EQ(writer.CurrentMeta(), meta);
+    ReplayCache run;
+    run.InitRecording(writer.CurrentPath(), writer.CurrentMeta(), f.dir, 1);
+    ASSERT_TRUE(run.WritesFile());
+    f.Store(run, 1, 4);
+    run.Close();
+    for (int frame = 0; frame < 300; ++frame)
+      ASSERT_TRUE(writer.WriteFrame(frame, MakePads(frame), 0));
+    ASSERT_TRUE(writer.Close());
+
+    ReplayCache cache;
+    cache.Init(f.replay, f.dir, build);
+    ASSERT_TRUE(cache.WritesFile());
+    // Not in another build of the game.
+    EXPECT_EQ(cache.Count(), build == 1 ? 3u : 0u);
+    EXPECT_EQ(cache.CompleteTo(), std::nullopt);
+    f.Store(cache, 4, 6);
+    const Rollback::PodraceReplay::RoomSplit room{40, 90, 0, 1, 1, "Negotiations · Room 1"};
+    cache.StoreRoom(room);
+    cache.Close();
+
+    ReplayCache again;
+    again.Init(f.replay, f.dir, build);
+    EXPECT_EQ(again.Count(), build == 1 ? 5u : 2u);
+    ASSERT_EQ(again.Rooms().size(), 1u);
+    EXPECT_EQ(again.Rooms()[0].name, room.name);
+    EXPECT_EQ(again.Rooms()[0].end_frame, room.end_frame);
+    if (build == 1)
+      ExpectSameImage(*again.Load(480), f.images[2]);
+  }
 }
 
 TEST(PodraceReplayTest, ReplayStatesForAnotherBuildOrReplayAreIgnored)

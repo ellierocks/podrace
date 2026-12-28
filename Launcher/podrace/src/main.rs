@@ -7,6 +7,7 @@ mod adapter;
 mod art;
 mod capture;
 mod chapters;
+mod checks;
 mod codes;
 mod combined_runs;
 mod controls;
@@ -24,7 +25,9 @@ mod pc_linux;
 mod pc_pads;
 mod pc_replays;
 mod pc_saves;
+mod index;
 mod replays;
+mod runs;
 mod console_replays;
 mod settings;
 mod shaders;
@@ -89,6 +92,10 @@ pub enum Event {
     /// A running PC replay exited.
     PcReplayExited(Option<i32>),
     PcRunJoined(Result<(), String>),
+    /// How far the check of a replay is, from 0 to 1.
+    CheckProgress(std::path::PathBuf, f32),
+    /// A GameCube replay was played unseen to its end, or why it couldn't be.
+    Checked(std::path::PathBuf, Result<checks::Check, String>),
 }
 
 /// The two versions of the game. A room is for one of them, and so are its mods.
@@ -545,11 +552,36 @@ enum Page {
     Controls,
 }
 
+/// The replay whose splits are open.
 struct StartFrom {
     path: std::path::PathBuf,
-    markers: Vec<replays::Marker>,
+    /// The chapter whose rooms are open.
+    chapter: Option<usize>,
     rooms: Vec<replays::RoomSplit>,
     time_text: String,
+}
+
+/// A replay being played unseen (checks.rs).
+struct RunningCheck {
+    path: std::path::PathBuf,
+    fraction: f32,
+    /// Stops when it's dropped.
+    _checker: game::Checker,
+}
+
+/// The runs whose chapters can be compared: one platform's, alone or in co-op, with the same loads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct BestOf {
+    pub platform: Platform,
+    pub solo: bool,
+    pub fast_loads: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Platform {
+    Console,
+    Emulator,
+    Pc,
 }
 
 struct CombinePicker {
@@ -650,8 +682,16 @@ struct App {
     confirm_delete: Option<std::path::PathBuf>,
     /// The PC replay whose own game states the player is asked to trust.
     confirm_states: Option<std::path::PathBuf>,
-    /// The replay whose "Start from…" level/time picker is open.
     start_from: Option<StartFrom>,
+    /// The player closed the splits, so none open by themselves.
+    splits_closed: bool,
+    /// The best time of each chapter in the saved replays.
+    best: std::collections::HashMap<BestOf, runs::Best>,
+    check: Option<RunningCheck>,
+    /// The replays to check once nothing else runs, next one first.
+    to_check: std::collections::VecDeque<std::path::PathBuf>,
+    /// Show the recordings on the SD card that are copied already or have no run in them.
+    show_all_console: bool,
     /// The recordings whose list of attempts is open.
     open_attempts: std::collections::HashSet<std::path::PathBuf>,
     /// Folded runs of resets the player opened, by their newest replay's path.
@@ -780,6 +820,11 @@ impl App {
             confirm_delete: None,
             confirm_states: None,
             start_from: None,
+            splits_closed: false,
+            best: Default::default(),
+            check: None,
+            to_check: Default::default(),
+            show_all_console: false,
             open_attempts: Default::default(),
             open_resets: Default::default(),
             install,
@@ -1568,6 +1613,115 @@ impl App {
         });
     }
 
+    /// Opens the splits of the newest run and finds the best chapters, after a list was read.
+    fn replays_changed(&mut self) {
+        self.find_best();
+        let pc = self.settings.play_pc;
+        let gone = |s: &StartFrom| !s.path.is_file();
+        if self.start_from.as_ref().is_some_and(gone) {
+            self.start_from = None;
+        }
+        if self.start_from.is_some() || self.splits_closed {
+            return;
+        }
+        let has_splits = |run: Option<&runs::Run>| run.is_some_and(|r| r.cleared() > 0);
+        let newest = if pc {
+            self.pc_replays.iter().flatten().find(|r| has_splits(r.run.as_ref())).map(|r| r.path.clone())
+        } else {
+            self.replays.iter().flatten().find(|r| has_splits(r.run())).map(|r| r.path.clone())
+        };
+        if let Some(path) = newest {
+            self.open_splits(path);
+        }
+    }
+
+    fn open_splits(&mut self, path: std::path::PathBuf) {
+        let rooms = if self.settings.play_pc {
+            pc_replays::rooms(&path).unwrap_or_default()
+        } else {
+            replays::rooms(&path).unwrap_or_default()
+        };
+        self.start_from = Some(StartFrom { path, chapter: None, rooms, time_text: String::new() });
+    }
+
+    fn find_best(&mut self) {
+        self.best.clear();
+        let mut add = |of: BestOf, runs: &mut dyn Iterator<Item = &runs::Run>| {
+            let best = self.best.entry(of).or_default();
+            runs.for_each(|run| best.add(run));
+        };
+        for replay in self.replays.iter().flatten() {
+            add(replay.best_of(), &mut replay.attempts.iter().map(|a| &a.run).chain(&replay.run));
+        }
+        for run in &self.console_runs {
+            add(console_replays::BEST_OF, &mut run.attempts.iter().map(|a| &a.run));
+        }
+        for replay in self.pc_replays.iter().flatten() {
+            add(replay.best_of(), &mut replay.run.iter());
+        }
+    }
+
+    /// Whether anything runs that a check would slow down.
+    fn busy(&mut self) -> bool {
+        let dolphin = self.dolphin.as_mut().is_some_and(|child| matches!(child.try_wait(), Ok(None)));
+        dolphin
+            || self.lobby.is_some()
+            || self.run.is_some()
+            || self.solo.is_some()
+            || self.playback.is_some()
+            || self.pc_playback.is_some()
+            || self.pc_game.is_some()
+            || self.pc_starting
+    }
+
+    /// Starts the next check when nothing else runs, and stops one when something does. It goes on from
+    /// there later.
+    fn run_checks(&mut self) {
+        if self.busy() {
+            if let Some(check) = self.check.take() {
+                self.to_check.push_front(check.path);
+            }
+            return;
+        }
+        if self.check.is_some() || self.to_check.is_empty() || self.settings.disc.is_none() {
+            return;
+        }
+        let path = self.to_check.pop_front().unwrap();
+        let Some(replay) = replays::load(&path) else { return };
+        let attempt = replay.attempt().cloned();
+        let started = self.replay_plan(&replay, attempt, 0, false).and_then(|(plan, _)| {
+            let (events, wake, of) = (self.events_tx.clone(), self.wake.clone(), path.clone());
+            let progress = move |fraction| {
+                let _ = events.send(Event::CheckProgress(of.clone(), fraction));
+                wake();
+            };
+            let (events, wake, of) = (self.events_tx.clone(), self.wake.clone(), path.clone());
+            let done = move |result| {
+                let _ = events.send(Event::Checked(of, result));
+                wake();
+            };
+            game::Checker::start(&self.settings, &self.dirs.user, &plan, progress, done)
+        });
+        match started {
+            Ok(checker) => self.check = Some(RunningCheck { path, fraction: 0.0, _checker: checker }),
+            Err(why) => self.error = Some(format!("Couldn't check that replay: {why}")),
+        }
+    }
+
+    fn check_replay(&mut self, path: std::path::PathBuf) {
+        let checking = self.check.as_ref().is_some_and(|c| c.path == path);
+        if !checking && !self.to_check.contains(&path) {
+            self.to_check.push_back(path);
+        }
+    }
+
+    fn cancel_check(&mut self, path: &std::path::Path) {
+        self.to_check.retain(|p| p != path);
+        if self.check.as_ref().is_some_and(|c| c.path == path) {
+            self.check = None;
+        }
+    }
+
     /// Whether the open page lists the replays on SD cards.
     fn shows_sd_replays(&self) -> bool {
         self.page == Page::Replays && !self.settings.play_pc
@@ -1841,6 +1995,7 @@ impl App {
                     self.pc_replays = Some(list);
                     self.pc_combined = combined;
                     self.pc_suggestions = suggestions;
+                    self.replays_changed();
                 }
             }
             Event::Adapter(status) => {
@@ -1897,6 +2052,32 @@ impl App {
                     self.gc_suggestions = suggestions;
                     self.last_sd_signature = Some(sd);
                     self.sd_checked_at = Some(std::time::Instant::now());
+                    self.replays_changed();
+                }
+            }
+            Event::CheckProgress(path, fraction) => {
+                if let Some(check) = self.check.as_mut().filter(|c| c.path == path) {
+                    check.fraction = fraction;
+                }
+            }
+            Event::Checked(path, result) => {
+                let ours = self.check.as_ref().is_some_and(|c| c.path == path);
+                if ours {
+                    self.check = None;
+                }
+                // Not for a recording on a card, or part of a combined run.
+                if path.parent() != Some(&replays::root(&self.dirs.data)) || !path.is_file() {
+                    return;
+                }
+                match result.and_then(|check| check.save(&path).map_err(|e| e.to_string())) {
+                    Ok(()) => {
+                        self.invalidate_replays();
+                        if self.shows_sd_replays() {
+                            self.load_replays();
+                        }
+                    }
+                    Err(why) if ours => self.error = Some(format!("Couldn't check that replay: {why}")),
+                    Err(_) => {}
                 }
             }
             Event::SdSignature(generation, signature) => {
@@ -2897,20 +3078,31 @@ impl App {
             self.error = Some("Couldn't open that GameCube replay file.".into());
             return false;
         };
-        let game = RoomMode::GameCube;
-        self.load_mods(game);
-        let mods = mods::for_playback(game, Ok(self.mod_list(game)), &replay.meta.mods, replay.meta.seat)
-            .and_then(|(mods, note)| Ok((gc_mods::stage(&self.dirs.data, &mods)?, note)));
-        let mods = match mods {
-            Ok((mods, note)) => {
+        match self.replay_plan(&replay, attempt, from_frame, hold) {
+            Ok((plan, note)) => {
                 self.notice = note;
-                mods
+                self.start_playback(plan, title);
+                self.playback.is_some()
             }
             Err(why) => {
                 self.error = Some(why);
-                return false;
+                false
             }
-        };
+        }
+    }
+
+    /// How to play a GameCube replay, and what to tell the player about its mods.
+    fn replay_plan(
+        &mut self,
+        replay: &replays::Replay,
+        attempt: Option<console_replays::Attempt>,
+        from_frame: u32,
+        hold: bool,
+    ) -> Result<(game::ReplayPlan, Option<String>), String> {
+        let game = RoomMode::GameCube;
+        self.load_mods(game);
+        let (mods, note) = mods::for_playback(game, Ok(self.mod_list(game)), &replay.meta.mods, replay.meta.seat)
+            .and_then(|(mods, note)| Ok((gc_mods::stage(&self.dirs.data, &mods)?, note)))?;
         let plan = game::ReplayPlan {
             path: replay.path.clone(),
             mods,
@@ -2929,8 +3121,7 @@ impl App {
             from_frame: from_frame.min(replay.frames.saturating_sub(1)),
             hold,
         };
-        self.start_playback(plan, title);
-        self.playback.is_some()
+        Ok((plan, note))
     }
 
     fn start_playback(&mut self, plan: game::ReplayPlan, title: String) {
@@ -3376,8 +3567,9 @@ impl App {
         if console_replays::journal(src) {
             let root = replays::root(&self.dirs.data);
             match console_replays::read(src).and_then(|run| console_replays::import(&run, &root)) {
-                Ok(_) => {
+                Ok(path) => {
                     self.notice = Some("Copied console run to GameCube Replays.".into());
+                    self.check_replay(path);
                     self.invalidate_replays();
                     self.load_replays();
                 }
@@ -3406,7 +3598,8 @@ impl App {
     fn copy_attempt(&mut self, replay: &replays::Replay, attempt: &console_replays::Attempt) {
         self.error = None;
         match console_replays::import_attempt(replay, attempt, &replays::root(&self.dirs.data)) {
-            Ok(_) => {
+            Ok(path) => {
+                self.check_replay(path);
                 self.notice = Some(format!("Copied attempt {} to GameCube Replays.", attempt.number));
                 self.invalidate_replays();
                 self.load_replays();

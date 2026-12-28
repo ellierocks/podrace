@@ -27,6 +27,7 @@ mod room;
 mod run_options;
 mod settings_page;
 mod shell;
+mod splits;
 mod theme;
 mod widgets;
 #[cfg(test)]
@@ -51,6 +52,7 @@ impl eframe::App for App {
             self.handle(event);
         }
         self.reconnect_room(ctx);
+        self.run_checks();
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
@@ -65,6 +67,7 @@ impl eframe::App for App {
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.check = None;
         self.settings.save(&self.dirs);
         self.codes.save(&self.dirs);
         if let Some(run) = &mut self.run {

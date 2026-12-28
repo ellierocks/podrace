@@ -141,8 +141,10 @@ loads, pauses, desyncs and (in combined runs) restarts.
 | Show controls | Move mouse | `B` |
 | Stop | `Esc` or `Q` | |
 
-Click **Start from…** on any replay to see its room splits (and Any% time from New Game to Darth Maul,
-when present) and jump straight to a room or a typed time (`m:ss`).
+Each replay says whether the run is complete for Any% or All Levels, or what's missing, and **Splits** has
+each chapter with its time and the difference to your best. **Watch** beside a chapter plays from there. Click
+a chapter to see its rooms, or type a time (`m:ss`). Minikits, True Jedi and Free Play aren't in a PC
+recording, so the replay can't tell those categories. Moderators still verify runs.
 
 ### Joining save-and-reset runs
 
@@ -166,7 +168,7 @@ When a replay reaches the end, Podrace reports whether the inputs alone reproduc
 
 - **Verified:** the inputs alone reproduced the whole run from start to end with no corrections, desyncs
   or file damage.
-- **Played (seeked, not verified):** you jumped or used **Start from…**. Watch from the start without
+- **Played (seeked, not verified):** you jumped or watched from a chapter. Watch from the start without
   jumping to verify the whole run.
 - **Played with corrections:** it differed somewhere and a saved state in the file put it right (each
   place is listed). Fine for watching, not verified.

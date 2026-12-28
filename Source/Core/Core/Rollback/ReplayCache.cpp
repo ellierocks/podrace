@@ -6,6 +6,7 @@
 #include <cstring>
 #include <filesystem>
 #include <future>
+#include <iterator>
 #include <numeric>
 #include <span>
 
@@ -35,6 +36,7 @@ constexpr u8 kRecordBlock = 3;
 constexpr u8 kRecordState = 4;
 constexpr u8 kRecordComplete = 5;
 constexpr u8 kRecordDistrust = 6;
+constexpr u8 kRecordRooms = 7;
 constexpr size_t kMarkerSize = 12;
 constexpr size_t kStateFixedSize = 32;
 constexpr size_t kHashedChunkSize = 20;
@@ -140,6 +142,24 @@ size_t NextCut(std::span<const u8> data)
 }
 }  // namespace
 
+// Not in the namespace above, as Identity is StateStore's.
+static std::vector<u8> MakeHeader(const StateStore::Identity& identity)
+{
+  std::vector<u8> header(kMagic, kMagic + sizeof(kMagic));
+  PutU32(&header, kVersion);
+  PutU64(&header, identity.compat);
+  PutU64(&header, identity.replay_hash);
+  PutU64(&header, identity.replay_size);
+  return header;
+}
+
+static bool HasHeader(File::IOFile& file, const StateStore::Identity& identity)
+{
+  std::vector<u8> header(kHeaderSize);
+  return file.IsOpen() && file.ReadBytes(header.data(), header.size()) &&
+         header == MakeHeader(identity);
+}
+
 StateStore::StateStore() = default;
 
 StateStore::~StateStore()
@@ -154,6 +174,7 @@ void StateStore::Close()
   m_chunks.clear();
   m_states.clear();
   m_markers.clear();
+  m_rooms.clear();
   m_complete_to.reset();
   m_known = {};
   m_path.clear();
@@ -220,11 +241,7 @@ bool StateStore::OpenWriter(const std::string& path, const Identity& identity, s
   }
   else
   {
-    std::vector<u8> header(kMagic, kMagic + sizeof(kMagic));
-    PutU32(&header, kVersion);
-    PutU64(&header, identity.compat);
-    PutU64(&header, identity.replay_hash);
-    PutU64(&header, identity.replay_size);
+    const std::vector<u8> header = MakeHeader(identity);
     if (!m_writer.Resize(0) || !m_writer.WriteBytes(header.data(), header.size()) ||
         !m_writer.Flush())
     {
@@ -238,14 +255,27 @@ bool StateStore::OpenWriter(const std::string& path, const Identity& identity, s
   return m_writes;
 }
 
+bool StateStore::Adopt(const std::string& from, const Identity& identity, const std::string& to,
+                       const Identity& new_identity)
+{
+  if (!File::Exists(from))
+    return false;
+  {
+    File::IOFile file(from, "r+b");
+    const std::vector<u8> header = MakeHeader(new_identity);
+    if (!HasHeader(file, identity) || !file.Seek(0, File::SeekOrigin::Begin) ||
+        !file.WriteBytes(header.data(), header.size()) || !file.Flush())
+    {
+      return false;
+    }
+  }
+  return File::Rename(from, to);
+}
+
 bool StateStore::ReadHeader()
 {
   m_reader.Open(m_path, "rb", File::SharedAccess::ReadWrite);
-  u8 header[kHeaderSize]{};
-  if (m_reader.IsOpen() && m_reader.ReadBytes(header, sizeof(header)) &&
-      std::memcmp(header, kMagic, sizeof(kMagic)) == 0 && GetU32(header + 4) == kVersion &&
-      GetU64(header + 8) == m_identity.compat && GetU64(header + 16) == m_identity.replay_hash &&
-      GetU64(header + 24) == m_identity.replay_size)
+  if (HasHeader(m_reader, m_identity))
   {
     m_end = kHeaderSize;
     return true;
@@ -294,6 +324,10 @@ void StateStore::ReadRecords()
     {
       m_markers.push_back(
           {GetU32(data.data()), data[4], data[5], static_cast<s32>(GetU32(data.data() + 8))});
+    }
+    else if (type == kRecordRooms && read(body, length))
+    {
+      std::ranges::move(PodraceReplay::DecodeRooms(data), std::back_inserter(m_rooms));
     }
     else if (type == kRecordBlock && length > 8 && read(body, 8))
     {
@@ -407,6 +441,19 @@ void StateStore::AppendMarker(const PodraceReplay::Marker& marker)
     return;
   std::lock_guard lock(m_mutex);
   m_markers.push_back(marker);
+}
+
+void StateStore::AppendRoom(const PodraceReplay::RoomSplit& room)
+{
+  std::vector<u8> payload;
+  PodraceReplay::EncodeRoom(room, &payload);
+  std::vector<u8> data;
+  PutRecord(&data, kRecordRooms, payload.size());
+  data.insert(data.end(), payload.begin(), payload.end());
+  if (!Write(data))
+    return;
+  std::lock_guard lock(m_mutex);
+  m_rooms.push_back(room);
 }
 
 void StateStore::AppendComplete(int last_frame)
@@ -592,6 +639,12 @@ std::vector<PodraceReplay::Marker> StateStore::Markers() const
   return m_markers;
 }
 
+std::vector<PodraceReplay::RoomSplit> StateStore::Rooms() const
+{
+  std::lock_guard lock(m_mutex);
+  return m_rooms;
+}
+
 std::optional<int> StateStore::CompleteTo() const
 {
   std::lock_guard lock(m_mutex);
@@ -765,6 +818,18 @@ bool StateStore::Assemble(const State& state, const std::vector<u32>& ids)
   return ok;
 }
 
+// Where a run's states are until its replay is played, as a replay's hash is only known at its end.
+static std::string RecordedPath(const std::string& cache_dir, const std::string& replay_path)
+{
+  return cache_dir + DIR_SEP + "recorded-" + PathToString(StringToPath(replay_path).stem()) +
+         ".seekcache";
+}
+
+static StateStore::Identity RecordedIdentity(u64 compat_hash, const std::string& meta)
+{
+  return {compat_hash, XXH3_64bits(meta.data(), meta.size()), 0};
+}
+
 ReplayCache::~ReplayCache()
 {
   Close();
@@ -810,6 +875,13 @@ void ReplayCache::Init(const std::string& replay_path, const std::string& cache_
     const std::string path =
         cache_dir + DIR_SEP + fmt::format("{:016x}.seekcache", identity.replay_hash);
     m_file_path = path;
+    if (!File::Exists(path) &&
+        StateStore::Adopt(RecordedPath(cache_dir, replay_path),
+                          RecordedIdentity(compat_hash, PodraceReplay::ReadMeta(replay_path)), path,
+                          identity))
+    {
+      NOTICE_LOG_FMT(ROLLBACK, "ReplayCache: using the states stored during the run");
+    }
     if (role == Role::Write)
     {
       PruneCacheDirectory(cache_dir, path, disk_budget);
@@ -820,6 +892,26 @@ void ReplayCache::Init(const std::string& replay_path, const std::string& cache_
   }
   if (!m_writes_file)
     m_memory.OpenMemory(ram_budget);
+  StartWorker();
+}
+
+void ReplayCache::InitRecording(const std::string& replay_path, const std::string& meta,
+                                const std::string& cache_dir, u64 compat_hash, size_t disk_budget)
+{
+  Close();
+  m_distrusted = false;
+  File::CreateFullPath(cache_dir + DIR_SEP);
+  m_file_path = RecordedPath(cache_dir, replay_path);
+  File::Delete(m_file_path, File::IfAbsentBehavior::NoConsoleWarning);
+  PruneCacheDirectory(cache_dir, m_file_path, disk_budget);
+  m_writes_file =
+      m_file.OpenWriter(m_file_path, RecordedIdentity(compat_hash, meta), disk_budget / 4);
+  if (m_writes_file)
+    StartWorker();
+}
+
+void ReplayCache::StartWorker()
+{
   m_running = true;
   m_worker = std::thread([this] { WorkerLoop(); });
 }
@@ -919,6 +1011,12 @@ Rollback::MachineImage ReplayCache::TakeSpare()
   return std::exchange(m_spare, {});
 }
 
+void ReplayCache::KeepSpare(Rollback::MachineImage image)
+{
+  std::lock_guard lock(m_mutex);
+  m_spare = std::move(image);
+}
+
 void ReplayCache::StoreMarker(const PodraceReplay::Marker& marker)
 {
   std::lock_guard lock(m_mutex);
@@ -932,6 +1030,21 @@ void ReplayCache::StoreMarker(const PodraceReplay::Marker& marker)
     };
     if (std::ranges::none_of(Markers(), same))
       Own().AppendMarker(marker);
+  });
+  m_cv.notify_one();
+}
+
+void ReplayCache::StoreRoom(const PodraceReplay::RoomSplit& room)
+{
+  std::lock_guard lock(m_mutex);
+  if (!m_running)
+    return;
+  m_queue.push_back([this, room] {
+    const auto same = [&](const PodraceReplay::RoomSplit& other) {
+      return other.start_frame == room.start_frame && other.kind == room.kind;
+    };
+    if (std::ranges::none_of(Rooms(), same))
+      Own().AppendRoom(room);
   });
   m_cv.notify_one();
 }
@@ -956,6 +1069,13 @@ std::vector<PodraceReplay::Marker> ReplayCache::Markers() const
   const auto more = m_memory.Markers();
   markers.insert(markers.end(), more.begin(), more.end());
   return markers;
+}
+
+std::vector<PodraceReplay::RoomSplit> ReplayCache::Rooms() const
+{
+  auto rooms = m_file.Rooms();
+  std::ranges::move(m_memory.Rooms(), std::back_inserter(rooms));
+  return rooms;
 }
 
 bool ReplayCache::Has(int frame) const
@@ -1032,6 +1152,34 @@ std::vector<int> ReplayCache::Frames() const
   const auto repeated = std::ranges::unique(frames);
   frames.erase(repeated.begin(), repeated.end());
   return frames;
+}
+
+std::vector<std::pair<int, int>> ReplayCache::Unseen(int end) const
+{
+  std::vector<std::pair<int, int>> seen;
+  for (const auto& m : Markers())
+  {
+    if (m.kind == PodraceReplay::kMarkerSeen)
+      seen.emplace_back(static_cast<int>(m.frame), m.value);
+  }
+  std::ranges::sort(seen);
+  seen.emplace_back(end, end);
+  const std::vector<int> frames = Frames();
+  std::vector<std::pair<int, int>> unseen;
+  int at = 0;
+  for (const auto& [from, to] : seen)
+  {
+    if (from > at)
+    {
+      // It can only start from a state.
+      const auto after = std::ranges::upper_bound(frames, at);
+      unseen.emplace_back(after == frames.begin() ? 0 : *std::prev(after), from);
+    }
+    at = std::max(at, to);
+  }
+  if (unseen.empty())
+    unseen.emplace_back(at, end);
+  return unseen;
 }
 
 size_t ReplayCache::Count() const

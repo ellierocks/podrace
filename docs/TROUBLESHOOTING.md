@@ -223,7 +223,7 @@ watch everything before the frame that stopped matching.
 **Not verified** or **Played (seeked, not verified)** after watching a replay
 
 **Verified** strictly means watching from start to end without jumping. Dragging the timeline, jumping, or
-using **Start from…** skips full verification. On GameCube, a mid-session split that starts from a saved
+watching from a chapter skips full verification. On GameCube, a mid-session split that starts from a saved
 state or an older recording with no checksums also can't be verified. Watch from the start without jumping
 to check the whole run.
 

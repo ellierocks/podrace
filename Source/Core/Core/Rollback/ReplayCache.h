@@ -37,6 +37,7 @@ namespace Rollback::LinkReplay
 //     4 State:    u32 frame + u32 section sizes[4] + u64 hash of the whole image + u32 count +
 //                 zstd(count * u32 chunk numbers, each as the difference from the one before)
 //     5 Complete: u32 last frame. The states cover the whole replay.
+//     7 Rooms:    a ROOMS chunk's payload (PodraceReplay.h), for a replay that has none itself.
 //     6 Distrust: nothing. The states so far, but for the one at frame 0, turned out wrong.
 //
 // One process may append to a file while another reads it.
@@ -63,6 +64,10 @@ public:
   // Reads `path` as another process writes it. It doesn't have to exist yet: see Poll.
   void OpenReader(const std::string& path, const Identity& identity);
   void Close();
+  // Turns the closed file at `from` into one at `to` for another identity, without its states
+  // changing. False, with both as they were, if `from` isn't there or isn't for `identity`.
+  static bool Adopt(const std::string& from, const Identity& identity, const std::string& to,
+                    const Identity& new_identity);
 
   // Reader: takes in what was appended since. True if there is anything new.
   bool Poll();
@@ -70,6 +75,7 @@ public:
   // Writer thread only.
   bool Append(int frame, const Rollback::MachineImage& image);
   void AppendMarker(const PodraceReplay::Marker& marker);
+  void AppendRoom(const PodraceReplay::RoomSplit& room);
   void AppendComplete(int last_frame);
   // Makes every reader forget the states so far, now and later.
   bool AppendDistrust();
@@ -81,6 +87,7 @@ public:
   // Every state but the one at frame 0.
   void ForgetAll();
   std::vector<PodraceReplay::Marker> Markers() const;
+  std::vector<PodraceReplay::RoomSplit> Rooms() const;
   std::optional<int> CompleteTo() const;
   size_t Bytes() const { return m_end.load(std::memory_order_relaxed); }
 
@@ -133,6 +140,7 @@ private:
   std::vector<Chunk> m_chunks;
   std::map<int, State> m_states;
   std::vector<PodraceReplay::Marker> m_markers;
+  std::vector<PodraceReplay::RoomSplit> m_rooms;
   std::optional<int> m_complete_to;
   // Which chunk has these bytes. For a writer only, on its thread once open.
   std::unordered_map<Hash, u32, HashOfHash> m_known;
@@ -184,6 +192,11 @@ public:
   void Init(const std::string& replay_path, const std::string& cache_dir, u64 compat_hash,
             Role role = Role::Write, size_t ram_budget = kDefaultRamBudget,
             size_t disk_budget = kDefaultDiskBudget);
+  // For a run while it is recorded, whose file has only this metadata so far. Init finds these states
+  // when that replay is first played.
+  void InitRecording(const std::string& replay_path, const std::string& meta,
+                     const std::string& cache_dir, u64 compat_hash,
+                     size_t disk_budget = kDefaultDiskBudget);
   // Finishes queued work and joins the worker thread.
   void Close();
   // Whether new states go to the file.
@@ -193,13 +206,19 @@ public:
   void StoreAsync(int frame, Rollback::MachineImage image);
   // An image whose buffers can be reused for the next capture.
   Rollback::MachineImage TakeSpare();
+  void KeepSpare(Rollback::MachineImage image);
   void StoreMarker(const PodraceReplay::Marker& marker);
+  void StoreRoom(const PodraceReplay::RoomSplit& room);
   void MarkComplete(int last_frame);
 
   // Takes in what the other process stored since. True if there is anything new.
   bool Poll();
 
   std::vector<PodraceReplay::Marker> Markers() const;
+  std::vector<PodraceReplay::RoomSplit> Rooms() const;
+  std::vector<int> Frames() const;
+  // The parts before `end` that nobody has looked for markers and rooms in, each from a state.
+  std::vector<std::pair<int, int>> Unseen(int end) const;
   bool Has(int frame) const;
   // The last state at or before `target`, or nullopt.
   std::optional<int> Nearest(int target) const;
@@ -223,7 +242,7 @@ public:
 private:
   void WorkerLoop();
   void PruneCacheDirectory(const std::string& dir, const std::string& keep, size_t budget) const;
-  std::vector<int> Frames() const;
+  void StartWorker();
   StateStore& Own() { return m_writes_file ? m_file : m_memory; }
 
   StateStore m_file;    // On disk: written here, or by another process

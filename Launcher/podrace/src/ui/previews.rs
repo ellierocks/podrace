@@ -142,17 +142,40 @@ fn replay_list() -> Vec<replays::Replay> {
             progress: Some(replays::Progress { new_game: true, furthest: [114, 44, 2, 39][i as usize] }),
             code_names: if i == 0 { vec!["Nocuts Noships 3.9".into()] } else { Vec::new() },
             attempts: Vec::new(),
-            any_percent: None,
+            check: None,
+            run: None,
         })
         .collect()
 }
 
+/// A run that finished these chapters, from a New Game at `start`. `seed` varies their times.
+pub(crate) fn run(start: u32, chapters: impl IntoIterator<Item = usize>, seed: u32, stopped: Option<usize>) -> crate::runs::Run {
+    use crate::runs::{End, Point, Run};
+    let at = |ms: u32| Point { frame: (u64::from(ms) * 60 / 1001) as u32, ms };
+    let start = start * 1001 / 60;
+    let mut now = start;
+    let mut ends = Vec::new();
+    for chapter in chapters {
+        let c = chapter as u32;
+        let entered = at(now + 9_000);
+        now += 95_000 + (c * 37 + 11) % 17 * 9_130 + (c * 7 + seed * 3) % 5 * 1_870;
+        ends.push(End { chapter, entered, at: at(now), free_play: None });
+    }
+    Run { start: Some(at(start)), ends, current: stopped.map(|c| (c, at(now + 9_000))), seen: true, ..Default::default() }
+}
+
 /// A session of attempts, of which the third got furthest.
 pub(crate) fn attempts() -> Vec<crate::console_replays::Attempt> {
-    [(9, 0x1_0001, 0x1, 112, 0), (2, 1, 0, 2, 0), (50, 0x1_f801, 0x1_f801, 115, 1), (13, 3, 1, 8, 0)]
-        .into_iter()
+    let episode_three = || 11..17;
+    let made: [(u32, u32, i32, u32, Vec<usize>, Option<usize>); 4] = [
+        (9, 0x1_0001, 112, 0, vec![0], Some(1)),
+        (2, 1, 2, 0, vec![], Some(0)),
+        (50, 0x1_f801, 115, 1, episode_three().chain(0..4).collect(), Some(4)),
+        (13, 3, 8, 0, vec![0, 1], None),
+    ];
+    made.into_iter()
         .zip(1..)
-        .scan(0, |start, ((minutes, entered, finished, level, resets), number)| {
+        .scan(0, |start, ((minutes, entered, level, resets, chapters, stopped), number)| {
             let from = std::mem::replace(start, *start + minutes * 60 * 60);
             Some(crate::console_replays::Attempt {
                 number,
@@ -162,10 +185,9 @@ pub(crate) fn attempts() -> Vec<crate::console_replays::Attempt> {
                 resets,
                 level,
                 alone: number < 4,
-                finished,
                 entered,
                 levels: entered.into(),
-                any_percent: None,
+                run: run(from + 1100, chapters, number, stopped),
             })
         })
         .collect()
@@ -181,16 +203,46 @@ pub(crate) fn add_attempts(app: &mut App) {
 
 /// Finishes Any% in the first of the runs shown for each game, and in the second for the GameCube.
 pub(crate) fn finish_any_percent(app: &mut App) {
-    let time = Some(46 * 60_000 + 31_207);
     let replays = app.replays.as_mut().unwrap();
     if let Some(attempt) = replays[0].attempts.get_mut(2) {
-        attempt.any_percent = time;
+        attempt.run = run(attempt.chosen, 0..17, 1, None);
     }
-    replays[1].any_percent = time;
-    app.pc_replays.as_mut().unwrap()[0].any_percent = Some(40 * 60_000 + 12_050);
+    replays[1].run = Some(run(638, (6..11).chain(0..6).chain(11..18), 2, None));
+    app.pc_replays.as_mut().unwrap()[0].run = Some(run(638, 0..17, 3, None));
     if let Some(run) = app.console_runs.first_mut() {
-        run.attempts[2].any_percent = time;
+        run.attempts.clone_from(&app.replays.as_ref().unwrap()[0].attempts);
     }
+}
+
+/// Rooms for the first chapter of a run.
+pub(crate) fn rooms(run: &crate::runs::Run) -> Vec<replays::RoomSplit> {
+    let end = run.ends[0];
+    let level = [0, 7, 14, 23, 33, 44, 52, 62, 72, 76, 79, 86][end.chapter];
+    let middle = (end.entered.frame + end.at.frame) / 2;
+    [(end.entered.frame, middle, "Room 1"), (middle, end.at.frame, "Hangar")]
+        .map(|(start_frame, end_frame, name)| replays::RoomSplit {
+            start_frame,
+            end_frame,
+            level,
+            kind: replays::RoomKind::Split,
+            flags: 1,
+            name: format!("{} · {name}", crate::chapters::NAMES[end.chapter]),
+        })
+        .into()
+}
+
+/// Opens the splits of the first run for a game.
+pub(crate) fn open_splits(app: &mut App, pc: bool) {
+    app.find_best();
+    let (path, run) = if pc {
+        let replay = &app.pc_replays.as_ref().unwrap()[0];
+        (replay.path.clone(), replay.run.clone().unwrap())
+    } else {
+        let replay = &app.replays.as_ref().unwrap()[0];
+        (replay.path.clone(), replay.run().unwrap().clone())
+    };
+    app.start_from =
+        Some(crate::StartFrom { path, chapter: Some(run.ends[0].chapter), rooms: rooms(&run), time_text: "0:46".into() });
 }
 
 /// A whole run and one cut short, as read from an SD card.
@@ -239,7 +291,7 @@ fn pc_replay_list() -> Vec<pc_replays::PcReplay> {
             truncated: i == 2,
             desynced: i == 2,
             repairs: 1,
-            any_percent: None,
+            run: None,
             own: i < 2,
         })
         .collect()
@@ -391,12 +443,14 @@ fn render_page_previews() {
             a.page = Page::Replays;
             add_attempts(a);
             a.open_attempts.insert(a.replays.as_ref().unwrap()[0].path.clone());
+            a.find_best();
         }),
-        ("replays-finished", |a, _| {
+        ("replays-finished", |a, mode| {
             a.page = Page::Replays;
+            a.settings.play_pc = mode == RoomMode::Pc;
             add_attempts(a);
             finish_any_percent(a);
-            a.open_attempts.insert(a.replays.as_ref().unwrap()[0].path.clone());
+            open_splits(a, mode == RoomMode::Pc);
         }),
         ("replays-trust", |a, _| {
             a.page = Page::Replays;

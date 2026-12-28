@@ -9,6 +9,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -158,6 +159,27 @@ void Status(const std::string& word, const std::string& detail = {})
   const std::string line = fmt::format("lk {}\n", picojson::value(message).serialize());
   std::fwrite(line.data(), 1, line.size(), stdout);
   std::fflush(stdout);
+}
+
+void Report(const PodraceReplay::Marker& m)
+{
+  std::printf("lk {\"seen\":{\"frame\":%u,\"kind\":%u,\"flags\":%u,\"value\":%d}}\n", m.frame, m.kind,
+              m.flags, m.value);
+}
+
+void Report(const PodraceReplay::RoomSplit& room)
+{
+  picojson::object o;
+  o["start_frame"] = picojson::value(static_cast<double>(room.start_frame));
+  o["end_frame"] = picojson::value(static_cast<double>(room.end_frame));
+  o["level"] = picojson::value(static_cast<double>(room.level));
+  o["kind"] = picojson::value(static_cast<double>(room.kind));
+  o["flags"] = picojson::value(static_cast<double>(room.flags));
+  o["name"] = picojson::value(room.name);
+  picojson::object message;
+  message["room"] = picojson::value(o);
+  const std::string line = fmt::format("lk {}\n", picojson::value(message).serialize());
+  std::fwrite(line.data(), 1, line.size(), stdout);
 }
 
 std::string Time(int frame)
@@ -376,8 +398,16 @@ void JumpLevel(int direction)
     RequestSeek(target);
 }
 
+// Whether a marker is for the timeline.
+bool IsShown(const PodraceReplay::Marker& m)
+{
+  return m.kind <= PodraceReplay::kMarkerDesync;
+}
+
 void AddMarkerSorted(const PodraceReplay::Marker& m)
 {
+  if (!IsShown(m))
+    return;
   std::lock_guard lock(s_ui_mutex);
   for (const auto& existing : s_markers)
   {
@@ -455,6 +485,13 @@ struct Player
   bool seeked = false;
   bool jumped = false;
   bool retried = false;
+  // Preparing: the parts that are still to be played, each from a state to another.
+  std::vector<std::pair<int, int>> holes;
+  int seen_from = 0;
+  // What the launcher checks a run with, for a replay that doesn't have it.
+  PodraceReplay::Lsw1ProgressMarkers progress_markers;
+  PodraceReplay::Lsw1RoomTracker room_tracker;
+  bool has_rooms = false;
   std::string last_status;
   int running = -1;
   u64 boundary_ticks = 0;
@@ -482,23 +519,6 @@ Player& ThePlayer()
 {
   static Player player;
   return player;
-}
-
-u64 CacheCompatHash(Core::System& system, bool has_initial_state)
-{
-  // The launcher takes these from the replay, but another launcher version, or someone starting the
-  // emulator by hand, can choose differently for the same file.
-  std::string codes;
-  if (const std::string file = Orca::LinkCodesFile(); !file.empty())
-    File::ReadFileToString(file, codes);
-  const std::string key = fmt::format(
-      "v3|{}|dc={}|fl={}|quick={}|disc={}|init={}|tags={}|{}|{}|codes={:016x}{}",
-      Common::GetScmRevGitStr(), system.IsDualCoreMode() ? 1 : 0,
-      Config::Get(Config::MAIN_FAST_DISC_SPEED) ? 1 : 0, Orca::QuickLoads() ? 1 : 0,
-      Orca::OldDiscTiming(), has_initial_state ? 1 : 0, Orca::GetEnv("ORCA_NAMEPLATES"),
-      Orca::GetEnv("ORCA_NAME_P1"), Orca::GetEnv("ORCA_NAME_P2"),
-      XXH3_64bits(codes.data(), codes.size()), Orca::Lsw1::GameMods::Key());
-  return XXH3_64bits(key.data(), key.size());
 }
 
 // A gamepad's buttons work as controls too. A pad mapped to the keyboard doesn't: its keys would
@@ -570,6 +590,19 @@ void PollCache(Player& player)
   player.cache.Poll();
   for (const auto& m : player.cache.Markers())
     AddMarkerSorted(m);
+  if (!player.has_rooms)
+  {
+    if (auto rooms = player.cache.Rooms(); !rooms.empty())
+    {
+      std::ranges::sort(rooms, {}, &PodraceReplay::RoomSplit::start_frame);
+      std::lock_guard lock(s_ui_mutex);
+      if (rooms.size() != s_rooms.size())
+      {
+        s_rooms = std::move(rooms);
+        s_ui_dirty.store(true, std::memory_order_relaxed);
+      }
+    }
+  }
   auto covered = player.cache.Covered(player.state_gap + JUMP_WORTH);
   std::lock_guard lock(s_ui_mutex);
   if (covered == s_covered)
@@ -597,6 +630,31 @@ void WaitForStdinToClose()
 #endif
 }
 
+// Lists the parts that preparing hasn't played yet, and tells the launcher what it found in the rest.
+// States alone don't say so: a recorded run has them at its levels, and a viewing leaves some too.
+void FindHoles(Player& player)
+{
+  player.holes = player.cache.Unseen(player.last + 1);
+  for (const auto& m : player.cache.Markers())
+  {
+    if (m.kind != PodraceReplay::kMarkerSeen)
+      Report(m);
+  }
+  for (const auto& room : player.cache.Rooms())
+    Report(room);
+  std::fflush(stdout);
+}
+
+// Preparing has played all from the last state it passed to this one.
+void NoteSeen(Player& player, int state_frame)
+{
+  if (!TheSettings()->prepare || state_frame <= player.seen_from)
+    return;
+  player.cache.StoreMarker({static_cast<u32>(player.seen_from), PodraceReplay::kMarkerSeen, 0,
+                            state_frame});
+  player.seen_from = state_frame;
+}
+
 void Start(Core::System& system, Player& player)
 {
   const Settings& s = *TheSettings();
@@ -608,6 +666,7 @@ void Start(Core::System& system, Player& player)
   player.repaired = std::ranges::any_of(loaded.markers, [](const auto& marker) {
     return marker.kind == PodraceReplay::kMarkerDesync;
   });
+  player.has_rooms = !loaded.rooms.empty();
   player.ring.Reset(system);
   if (player.recording.empty())
   {
@@ -643,6 +702,7 @@ void Start(Core::System& system, Player& player)
   {
     std::lock_guard lock(s_ui_mutex);
     s_markers = loaded.markers;
+    std::erase_if(s_markers, std::not_fn(IsShown));
     s_rooms = loaded.rooms;
   }
   if (const std::string out = Orca::GetEnv("ORCA_LINK_WATCH_OUT"); !out.empty())
@@ -656,6 +716,8 @@ void Start(Core::System& system, Player& player)
     player.cache.Init(s.path, dir, CacheCompatHash(system, player.loaded_initial_state),
                       s.follow ? ReplayCache::Role::Follow : ReplayCache::Role::Write);
     PollCache(player);
+    if (s.prepare)
+      FindHoles(player);
   }
 
   // The frame meter is for playing. Here it would measure the pauses and seeks.
@@ -703,12 +765,37 @@ void End(Core::System& system, Player& player, const std::string& reason, bool e
   Core::QueueHostJob([](Core::System& host_system) { Core::Stop(host_system); });
 }
 
+// Notes what the launcher checks a run with.
+void SeeProgress(Player& player, int frame, const PodraceReplay::Lsw1Progress& progress)
+{
+  std::vector<PodraceReplay::Marker> markers;
+  player.progress_markers.Update(static_cast<u32>(frame), progress, &markers);
+  for (const auto& m : markers)
+  {
+    player.cache.StoreMarker(m);
+    Report(m);
+  }
+  if (player.has_rooms)
+    return;
+  std::vector<PodraceReplay::RoomSplit> rooms;
+  player.room_tracker.Update(static_cast<u32>(frame), progress, &rooms);
+  if (frame == player.last)
+    player.room_tracker.Finish(static_cast<u32>(frame + 1), &rooms);
+  for (const auto& room : rooms)
+  {
+    player.cache.StoreRoom(room);
+    Report(room);
+  }
+}
+
 void SampleLiveMarkers(Core::System& system, Player& player, int frame, bool* level_changed)
 {
   *level_changed = false;
   const auto prog = PodraceReplay::ReadLsw1Progress(system);
   if (!prog)
     return;
+  if (TheSettings()->prepare)
+    SeeProgress(player, frame, *prog);
   if (prog->level >= 0 && prog->level != player.last_level)
   {
     player.last_level = prog->level;
@@ -718,6 +805,8 @@ void SampleLiveMarkers(Core::System& system, Player& player, int frame, bool* le
     AddMarkerSorted(m);
     if (!player.watch.IsOpen())
       player.cache.StoreMarker(m);
+    if (TheSettings()->prepare)
+      Report(m);
   }
   const bool loading = prog->pending >= 0;
   if (loading != player.last_loading)
@@ -895,9 +984,17 @@ bool Jump(Core::System& system, Player& player, int limit, int* frame)
     *frame = *best;
     player.last_checked_frame = -1;
     player.jumped = true;
+    player.seen_from = *best;
     return true;
   }
   return false;
+}
+
+// Goes to the start of the next part to play. True if it is elsewhere.
+bool NextHole(Core::System& system, Player& player, int* frame)
+{
+  const int from = player.holes.front().first;
+  return from > *frame && Jump(system, player, from, frame);
 }
 
 // Moves to `requested`, or as near before it as there is a state. The frames between run unseen.
@@ -1034,6 +1131,7 @@ bool MatchesRun(Core::System& system, Player& player, int frame, std::string* wh
   {
     player.cache.StoreAsync(player.unchecked_state->first,
                             std::move(player.unchecked_state->second));
+    NoteSeen(player, player.unchecked_state->first);
     player.unchecked_state.reset();
   }
   return true;
@@ -1053,6 +1151,13 @@ void ApplyConsole(Core::System& system, Player& player, int frame)
     break;
   case ConsoleReplay::Sampled::FirstDifference:
     WARN_LOG_FMT(ROLLBACK, "Replay: {}", why);
+    if (TheSettings()->prepare)
+    {
+      // Kept, as whoever goes on from here later won't find it again.
+      const PodraceReplay::Marker m{static_cast<u32>(frame), PodraceReplay::kMarkerDesync, 0, 0};
+      player.cache.StoreMarker(m);
+      Report(m);
+    }
     AddMarkerSorted(
         PodraceReplay::Marker{static_cast<u32>(frame), PodraceReplay::kMarkerDesync, 0, 0});
     Core::DisplayMessage(why, 10000);
@@ -1077,6 +1182,7 @@ void StoreState(Core::System& system, Player& player, int frame, bool level_chan
       return;
     player.cache.StoreAsync(player.unchecked_state->first,
                             std::move(player.unchecked_state->second));
+    NoteSeen(player, player.unchecked_state->first);
     player.unchecked_state.reset();
   }
   int gap = level_changed ? LEVEL_STATE_GAP : player.state_gap;
@@ -1116,6 +1222,23 @@ void StoreStep(Core::System& system, Player& player, int frame)
   player.ring_running = wanted;
 }
 }  // namespace
+
+u64 CacheCompatHash(Core::System& system, bool has_initial_state)
+{
+  // The launcher takes these from the replay, but another launcher version, or someone starting the
+  // emulator by hand, can choose differently for the same file.
+  std::string codes;
+  if (const std::string file = Orca::LinkCodesFile(); !file.empty())
+    File::ReadFileToString(file, codes);
+  const std::string key = fmt::format(
+      "v3|{}|dc={}|fl={}|quick={}|disc={}|init={}|tags={}|{}|{}|codes={:016x}{}",
+      Common::GetScmRevGitStr(), system.IsDualCoreMode() ? 1 : 0,
+      Config::Get(Config::MAIN_FAST_DISC_SPEED) ? 1 : 0, Orca::QuickLoads() ? 1 : 0,
+      Orca::OldDiscTiming(), has_initial_state ? 1 : 0, Orca::GetEnv("ORCA_NAMEPLATES"),
+      Orca::GetEnv("ORCA_NAME_P1"), Orca::GetEnv("ORCA_NAME_P2"),
+      XXH3_64bits(codes.data(), codes.size()), Orca::Lsw1::GameMods::Key());
+  return XXH3_64bits(key.data(), key.size());
+}
 
 bool Enabled()
 {
@@ -1929,8 +2052,7 @@ std::optional<int> OnBoundary(Core::System& system,
       End(system, player, "already prepared", false);
       return std::nullopt;
     }
-    if (player.cache.LastFrame() > 0)
-      moved = Jump(system, player, player.last, &frame) || moved;
+    moved = NextHole(system, player, &frame) || moved;
   }
   else if (frame == 0 && !player.watch.IsOpen() &&
            player.cache.Nearest(player.target).value_or(0) > JUMP_WORTH)
@@ -1959,6 +2081,14 @@ std::optional<int> OnBoundary(Core::System& system,
         End(system, player, "couldn't restore a stored state", true);
         return std::nullopt;
       }
+    }
+
+    // The rest up to the next part is known. What changed on the last frame of this one counts too.
+    if (s.prepare && player.holes.size() > 1 && frame > player.holes.front().second)
+    {
+      player.holes.erase(player.holes.begin());
+      if (NextHole(system, player, &frame))
+        moved = true;
     }
 
     if (frame > player.last)
@@ -2025,6 +2155,12 @@ std::optional<int> OnBoundary(Core::System& system,
       }
       if (!s.view)
       {
+        if (s.prepare)
+        {
+          const PodraceReplay::Marker m{static_cast<u32>(frame), PodraceReplay::kMarkerDesync, 0, 0};
+          player.cache.StoreMarker(m);
+          Report(m);
+        }
         End(system, player, why, true);
         return std::nullopt;
       }
@@ -2083,6 +2219,8 @@ std::optional<int> OnBoundary(Core::System& system,
   s_frame.store(frame, std::memory_order_relaxed);
   ApplySpeed(system, player);
   UpdateSeek(player, frame, new_target);
+  if (s.prepare && player.cache.Has(frame))
+    NoteSeen(player, frame);
   StoreState(system, player, frame, level_changed);
   StoreStep(system, player, frame);
   ApplyConsole(system, player, frame);

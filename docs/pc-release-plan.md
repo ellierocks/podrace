@@ -254,9 +254,10 @@ Japanese 1.0 PC release, and get one that works, holds up in co-op and can be co
   source was reviewed and merged here. The launcher never downloads a mod or passes one on. The only others it
   runs are files that the player picked, after a warning if the file has code.
 - [x] **No game files in the repository.** Art mods hold only what their author made.
-- **Podrace doesn't judge runs.** Moderators on speedrun.com verify them and can see which mods were used, so
-  the list in the replay is all that's needed. No mod is blocked or marked as not counting. Ellie ruled this
-  on 25 December 2026.
+- **Podrace shows evidence, and moderators judge.** Ellie ruled on 25 December 2026 that no mod is blocked or
+  marked as not counting. On 27 December she asked for replays to check whether a run is complete and for which
+  category. So a replay says what the recording shows, what that rests on, or that it can't tell. It names
+  the mods that change the game, and moderators on speedrun.com still verify runs.
 
 **Done when:** someone who hasn't worked on Podrace gives an agent only this repository, and gets a new code
 mod that passes the sync test and plays in a room. Then the same for a texture mod.

@@ -1,6 +1,7 @@
 //! Read-only SD journal reader. All writes go to a private tempfile or the local library.
 use crate::{
     chapters,
+    runs::{self, Point, Run as Timed, Tracker, What},
     replays::{self, Meta, Replay},
 };
 use sha2::{Digest, Sha256};
@@ -26,14 +27,19 @@ const CARD_WRITES: [std::ops::RangeInclusive<u8>; 2] = [9..=10, 13..=20];
 /// Those that save the game.
 const CARD_SAVE: std::ops::RangeInclusive<u8> = 13..=16;
 /// The bit of journal.h's `music` that is on while a cutscene waits for its own music, with the game's
-/// music off too. Two of Darth Maul's have some: his intro, which is a level of its own, and his outro,
-/// which starts in the room he dies in.
+/// music off too. The outros of Darth Maul, Darth Vader and A New Hope have some and start in the room of
+/// the last fight. Maul's room has no other. The others' may, so theirs is the last before the status
+/// screen is asked for.
 const SCENE_MUSIC: u8 = 1 << 7;
 const MAUL_FIGHT: u8 = 49;
+/// The chapters that end with a fight and its outro in one room, other than Maul's.
+const LAST_FIGHTS: [usize; 2] = [16, 17];
 /// The console's clock.
 const TICKS_PER_MS: u64 = 40_500;
 const DINER: u8 = 123;
 const TITLE: u8 = 124;
+/// What `list` has read from the cards (index.rs).
+const SD_INDEX: &str = ".index-sd.json";
 pub type Block = [u8; SECTOR];
 fn word(data: &Block, at: usize) -> u32 {
     u32::from_be_bytes(data[at..at + 4].try_into().unwrap())
@@ -125,7 +131,7 @@ fn events(b: &Block) -> Option<Vec<Event>> {
 
 /// One try at a run: from the reset before a New Game, through every save, reset and Load Game after
 /// it, to the reset before the next New Game.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Attempt {
     /// Its place in the recording, from 1.
     pub number: u32,
@@ -140,13 +146,11 @@ pub struct Attempt {
     /// It starts as the game boots, with the memory card as it was when the recording began. So it plays
     /// without what came before it.
     pub alone: bool,
-    /// The chapters it finished, and the chapters and levels it got to.
-    pub finished: u32,
+    /// The chapters and levels it got to.
     pub entered: u32,
     pub levels: u128,
-    /// Milliseconds from New Game to Darth Maul's outro, by the console's clock, if it got there. It may
-    /// go on after that.
-    pub any_percent: Option<u32>,
+    /// What it finished and when, by the console's clock.
+    pub run: Timed,
 }
 
 impl Attempt {
@@ -159,20 +163,23 @@ impl Attempt {
         chapters::name(self.level).unwrap_or("Dexter's Diner")
     }
 
-    /// How many chapters it finished.
-    pub fn cleared(&self) -> u32 {
-        self.finished.count_ones()
+    /// Whether it was given up in its first chapter.
+    pub fn is_reset(&self) -> bool {
+        self.cleared() == 0
     }
 
-    /// How far it got, to compare. Runs don't take the episodes in order, so a later chapter doesn't
-    /// count for more. A finished Any% beats anything else, and a faster one a slower one.
-    fn progress(&self) -> (u32, u32, u32, u32, u32) {
-        let run = self.any_percent.map_or(0, |ms| u32::MAX - ms);
-        (run, self.cleared(), self.entered.count_ones(), self.levels.count_ones(), self.end - self.chosen)
+    /// How many chapters it finished.
+    pub fn cleared(&self) -> usize {
+        self.run.cleared()
+    }
+
+    /// How far it got, to compare.
+    fn progress(&self) -> ((usize, u32, usize), u32, u32, u32) {
+        (self.run.rank(), self.entered.count_ones(), self.levels.count_ones(), self.end - self.chosen)
     }
 }
 
-/// The attempt that got furthest, or the fastest of those that finished Any%.
+/// The attempt that got furthest, or the fastest of those that finished.
 pub fn furthest(attempts: &[Attempt]) -> Option<&Attempt> {
     attempts.iter().max_by_key(|a| a.progress())
 }
@@ -196,15 +203,25 @@ pub struct Splitter {
     /// going through a reset.
     clock: Option<u32>,
     ticks: u64,
-    /// `ticks` at the last attempt's New Game, until it finishes Any% or stops being one run.
-    chosen: Option<u64>,
-    /// The last attempt has saved.
-    saved: bool,
-    /// A cutscene is starting its own music.
+    /// A save is being written, and one that a chapter's end asks for.
+    saving: bool,
+    target: i8,
+    /// A cutscene is starting its own music, and when the last one in this level did.
     scene: bool,
+    outro: Option<(u8, Point)>,
+    /// One run for each attempt.
+    runs: Option<Tracker>,
+    /// What a check saw of the save table, last one first.
+    table: Vec<(u32, What)>,
 }
 
 impl Splitter {
+    /// `table`: what a check saw of the save table, by frame (checks.rs).
+    pub fn with(mut table: Vec<(u32, What)>) -> Self {
+        table.sort_by_key(|(frame, _)| std::cmp::Reverse(*frame));
+        Self { table, ..Default::default() }
+    }
+
     pub fn add(&mut self, b: &Block) {
         if let Some(events) = events(b) {
             self.add_events(b, &events);
@@ -231,39 +248,58 @@ impl Splitter {
                 self.clock = Some(clock);
             }
             self.written |= CARD_WRITES.iter().any(|states| states.contains(&card));
-            self.saved |= CARD_SAVE.contains(&card);
             self.loaded |= card == CARD_LOAD;
             // New Game asks for the Diner at once. Load Game does once the card has been read.
             let leaving = level == TITLE && target == DINER;
-            if leaving && !std::mem::replace(&mut self.leaving, leaving) {
-                self.start(first + at as u32);
+            let frame = first + at as u32;
+            let point = Point { frame, ms: u32::try_from(self.ticks / TICKS_PER_MS).unwrap_or(u32::MAX) };
+            let mut note = |at, what| self.runs.get_or_insert_with(|| Tracker::new(true)).add(at, what);
+            while let Some((frame, what)) = self.table.pop_if(|(at, _)| *at <= frame) {
+                note(Point { frame, ..point }, what);
+            }
+            // Once it's written.
+            let saving = CARD_SAVE.contains(&card);
+            if std::mem::replace(&mut self.saving, saving) && !saving {
+                note(point, What::Saved);
+            }
+            note(point, What::Level((level as i8).into()));
+            let scene = step[3] & SCENE_MUSIC != 0;
+            if self.outro.is_some_and(|(room, _)| room != level) {
+                self.outro = None;
+            }
+            if std::mem::replace(&mut self.scene, scene) != scene && scene {
+                self.outro = Some((level, point));
+                if level == MAUL_FIGHT {
+                    note(point, What::End(chapters::index(level.into()).unwrap()));
+                }
+            }
+            if std::mem::replace(&mut self.target, target as i8) != target as i8 {
+                if let Some(chapter) = runs::ends_chapter((target as i8).into()) {
+                    let fight = self.outro.filter(|_| LAST_FIGHTS.contains(&chapter));
+                    note(fight.map_or(point, |(_, at)| at), What::End(chapter));
+                }
+            }
+            if leaving && !self.leaving {
+                self.start(frame, point);
             }
             self.leaving = leaving;
             self.visit(i32::from(level as i8));
-            let scene = step[3] & SCENE_MUSIC != 0;
-            if scene && !self.scene && level == MAUL_FIGHT {
-                self.maul_dies();
-            }
-            self.scene = scene;
         }
         self.frames = first + word(b, 496);
     }
 
     /// The title screen starts a game at `frame`.
-    fn start(&mut self, frame: u32) {
+    fn start(&mut self, frame: u32, at: Point) {
         let left = self.left.take();
-        if std::mem::take(&mut self.loaded) {
+        let loaded = std::mem::take(&mut self.loaded);
+        let what = if loaded { What::Loaded } else { What::NewGame };
+        self.runs.get_or_insert_with(|| Tracker::new(true)).add(at, what);
+        if loaded {
             if let Some(attempt) = self.attempts.last_mut() {
                 attempt.resets += u32::from(left.is_some());
-                // Without a save of its own, it goes on from some other run's.
-                self.chosen = self.chosen.filter(|_| self.saved);
                 return;
             }
-            self.chosen = None;
-        } else {
-            self.chosen = Some(self.ticks);
         }
-        self.saved = false;
         if let Some(attempt) = self.attempts.last_mut() {
             attempt.end = left.unwrap_or(frame);
         }
@@ -280,13 +316,6 @@ impl Splitter {
         });
     }
 
-    /// Darth Maul's outro starts, which is where Any% ends.
-    fn maul_dies(&mut self) {
-        if let (Some(attempt), Some(chosen)) = (self.attempts.last_mut(), self.chosen.take()) {
-            attempt.any_percent = u32::try_from((self.ticks - chosen) / TICKS_PER_MS).ok();
-        }
-    }
-
     fn visit(&mut self, level: i32) {
         let Some(attempt) = self.attempts.last_mut() else { return };
         let Some(chapter) = chapters::index(level) else { return };
@@ -295,14 +324,15 @@ impl Splitter {
             attempt.level = level;
         }
         attempt.levels |= 1 << level;
-        if chapters::is_status(level) {
-            attempt.finished |= 1 << chapter;
-        }
     }
 
     pub fn finish(mut self) -> Vec<Attempt> {
         if let Some(attempt) = self.attempts.last_mut() {
             attempt.end = self.left.unwrap_or(self.frames);
+        }
+        let runs = self.runs.map(Tracker::finish).unwrap_or_default();
+        for (attempt, run) in self.attempts.iter_mut().zip(runs) {
+            attempt.run = run;
         }
         self.attempts
     }
@@ -325,6 +355,10 @@ pub struct Info {
     pub attempt: Option<AttemptCopy>,
 }
 
+/// The runs that a console's can be compared with.
+pub const BEST_OF: crate::BestOf =
+    crate::BestOf { platform: crate::Platform::Console, solo: true, fast_loads: false };
+
 /// Which attempt of which recording a file has.
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct AttemptCopy {
@@ -334,6 +368,7 @@ pub struct AttemptCopy {
     pub start: u32,
 }
 
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct Run {
     pub path: PathBuf,
     pub started: u64,
@@ -395,7 +430,8 @@ impl Run {
             progress: None,
             code_names: vec![],
             attempts: self.attempts.clone(),
-            any_percent: None,
+            check: None,
+            run: None,
         }
     }
 
@@ -404,9 +440,9 @@ impl Run {
         furthest(&self.attempts).filter(|_| self.attempts.len() > 1)
     }
 
-    /// How long the run it shows took, if it finished Any%, in milliseconds.
-    pub fn any_percent(&self) -> Option<u32> {
-        furthest(&self.attempts)?.any_percent
+    /// The run it shows.
+    pub fn run(&self) -> Option<&Timed> {
+        Some(&furthest(&self.attempts)?.run)
     }
 
     fn filename(&self) -> String {
@@ -857,9 +893,9 @@ fn card_files(card: &Path) -> Vec<PathBuf> {
 }
 
 fn on_card(card: &Path, root: &Path) -> Vec<Run> {
-    card_files(card)
+    // The index stays on this computer. A card can come back in another place, and is read again then.
+    crate::index::read_all(&root.join(SD_INDEX), card_files(card), crate::checks::path, |file| read(file).ok())
         .into_iter()
-        .filter_map(|file| read(&file).ok())
         .map(|mut run| {
             run.copied = root.join(run.filename()).is_file();
             run
@@ -1060,30 +1096,48 @@ mod tests {
             (44, -1, IDLE | SCENE),
             (49, -1, IDLE),
             (49, -1, IDLE | SCENE),
+            (49, 50, IDLE),
             (50, -1, IDLE),
             (123, -1, IDLE),
         ];
-        let saved = &[(115, -1, 13), (115, -1, IDLE)];
-        // Two finishes, the second one faster, and then a longer attempt that didn't.
+        // Vader's scenes are on the way too, and the last one before the status screen is his outro.
+        let vader: &[(i8, i8, u8)] = &[
+            (111, -1, IDLE),
+            (114, -1, IDLE | SCENE),
+            (114, -1, IDLE),
+            (114, -1, IDLE | SCENE),
+            (114, -1, IDLE),
+            (114, 115, IDLE),
+            (115, -1, IDLE),
+        ];
+        let others: Vec<_> = [(0, 6), (7, 13), (14, 22), (23, 32), (33, 43), (52, 61), (62, 71), (72, 75), (76, 78), (79, 83),
+            (86, 87), (88, 97), (98, 99), (100, 104), (105, 110)]
+            .into_iter()
+            .flat_map(|(first, status)| [(first, -1, IDLE), (first, status, IDLE)])
+            .collect();
+        let saved = &[(110, -1, 13), (110, -1, IDLE)];
         let attempts = attempts_of(&session(&[
-            &[&NEW_GAME, saved],
+            &[&NEW_GAME, vader, &others, saved],
             &[&LOAD_GAME, maul, maul],
+            &[&NEW_GAME, &others, maul, vader],
             &[&NEW_GAME, maul],
-            &[&NEW_GAME, VADER, VADER],
         ]));
-        let parts: Vec<_> = attempts.iter().map(|a| (a.start, a.end, a.any_percent)).collect();
-        // From the New Game at 210 to the outro at 1210, over a reset. The clock wraps on the way.
-        assert_eq!(parts[0], (0, 2100, Some((1210 - 210) * 20)));
-        assert_eq!(parts[1], (2100, 3000, Some(400 * 20)));
-        assert_eq!(parts[2].2, None);
+        let any = |a: &Attempt| a.run.time(runs::Category::AnyPercent);
+        // From the New Game at 210 to the outro, over a reset. The clock wraps on the way.
+        let outro = (3 + 7 + 30 + 2 + 4 + 3) * 100 + 10;
+        assert_eq!(any(&attempts[0]), Some((outro - 210) * 20));
+        // Here Vader is last.
+        assert_eq!(any(&attempts[1]), Some((1 + 30 + 7 + 3) * 100 * 20));
+        assert_eq!(attempts[1].run.segments().len(), 17);
+        assert_eq!((any(&attempts[2]), attempts[2].cleared()), (None, 1));
         assert_eq!(furthest(&attempts).unwrap().number, 2);
 
         // A save from before the attempt isn't part of it, and a recording that starts with one has no
         // New Game to count from.
-        let other = attempts_of(&session(&[&[&NEW_GAME, EARLY], &[&LOAD_GAME, maul]]));
-        assert_eq!((other.len(), other[0].any_percent), (1, None));
-        let resumed = attempts_of(&session(&[&[&LOAD_GAME, maul]]));
-        assert_eq!((resumed.len(), resumed[0].any_percent), (1, None));
+        let other = attempts_of(&session(&[&[&NEW_GAME, EARLY], &[&LOAD_GAME, &others, maul, vader]]));
+        assert_eq!((other.len(), any(&other[0]), other[0].run.foreign), (1, None, true));
+        let resumed = attempts_of(&session(&[&[&LOAD_GAME, &others, maul, vader]]));
+        assert_eq!((resumed.len(), any(&resumed[0]), resumed[0].run.start), (1, None, None));
     }
 
     #[test]
