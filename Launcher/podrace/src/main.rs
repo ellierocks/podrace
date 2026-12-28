@@ -73,6 +73,11 @@ pub enum Event {
     /// The SD cards' signature now, tagged with the replay list's generation when it was asked for.
     SdSignature(u64, u64),
     ConsoleCopied(Result<(std::path::PathBuf, String), String>),
+    PcReplayFinalized(
+        std::path::PathBuf,
+        bool,
+        std::io::Result<Option<pc_replays::Finalized>>,
+    ),
     PcReplaysListed(
         u64,
         Vec<pc_replays::PcReplay>,
@@ -679,6 +684,8 @@ struct App {
     pc_suggestions: Vec<combined_runs::SuggestedChain>,
     pc_replays_loading: bool,
     pc_replays_generation: u64,
+    /// Stopped games whose recordings are still being validated and registered.
+    pc_replay_finalizers: std::collections::HashMap<std::path::PathBuf, std::thread::JoinHandle<()>>,
     pc_playback: Option<PcPlayback>,
     /// Active multi-segment `.podrace-run` playback sequence.
     combined_playback: Option<CombinedPlayback>,
@@ -831,6 +838,7 @@ impl App {
             pc_suggestions: Vec::new(),
             pc_replays_loading: false,
             pc_replays_generation: 0,
+            pc_replay_finalizers: Default::default(),
             pc_playback: None,
             combined_playback: None,
             pc_preparer: Default::default(),
@@ -911,6 +919,9 @@ impl App {
     fn update_on_exit(&mut self) {
         self.pc_pads = None;
         self.finish_pc_games();
+        for (_, worker) in self.pc_replay_finalizers.drain() {
+            let _ = worker.join();
+        }
         self.leave_on_exit();
         if let Some(copy) = self.console_copy.take() {
             let _ = copy.join();
@@ -958,7 +969,7 @@ impl App {
                 self.keep_host_saves();
             }
             if let Some(path) = self.run.as_mut().and_then(|r| r.replay.take()) {
-                self.finish_pc_replay(path, false);
+                self.finish_pc_replay(path, false, false);
             }
         }
         self.pc_preparer.close(&self.dirs.data);
@@ -1028,14 +1039,12 @@ impl App {
                 let replay = game.replay.take();
                 let ended = game.ended().filter(|_| code != Some(pc::CRASH_CODE));
                 self.pc_game = None;
-                // The game's fast reset (Ctrl+Shift+R) closes it with code 4: start it again, before anything else.
+                if let Some(path) = replay {
+                    self.finish_pc_replay(path, matches!(code, Some(0 | pc::RESET_CODE)), true);
+                }
+                // The game's fast reset (Ctrl+Shift+R) closes it with code 4.
                 if code == Some(pc::RESET_CODE) {
                     self.start_pc(true, pc::dxvk_passed(&log));
-                }
-                if let Some(path) = replay {
-                    self.finish_pc_replay(path, matches!(code, Some(0 | pc::RESET_CODE)));
-                }
-                if code == Some(pc::RESET_CODE) {
                     return false;
                 } else if let (Some(why), false) = (ended, status.success()) {
                     self.error = Some(format!("{why}. Log: {}", log.display()));
@@ -1048,7 +1057,7 @@ impl App {
                 let replay = game.replay.take();
                 self.pc_game = None;
                 if let Some(path) = replay {
-                    self.finish_pc_replay(path, false);
+                    self.finish_pc_replay(path, false, true);
                 }
             }
         }
@@ -1571,7 +1580,7 @@ impl App {
     }
 
     fn load_pc_replays(&mut self) {
-        if self.pc_replays.is_some() || self.pc_replays_loading {
+        if self.pc_replays.is_some() || self.pc_replays_loading || !self.pc_replay_finalizers.is_empty() {
             return;
         }
         self.pc_replays_loading = true;
@@ -1607,42 +1616,28 @@ impl App {
     }
 
     /// `closed`: the game ended by itself, so its replay should be whole.
-    fn finish_pc_replay(&mut self, path: std::path::PathBuf, closed: bool) {
-        let finished = pc_replays::finish(&path).and_then(|replay| {
-            if let Some(replay) = &replay {
-                pc_replays::remember(&self.dirs.data, &path)?;
-                if replay.truncated {
-                    let saves = if replay.meta.solo {
-                        self.pc_install().and_then(|install| install.as_ref().ok())
-                            .map(|install| pc_saves::solo(&install.root))
-                    } else {
-                        Some(pc_saves::read(&pc_saves::run_dir(&self.dirs.data)))
-                    };
-                    if let Some(Err(error)) = saves.map(|result| {
-                        result.and_then(|s| pc_replays::remember_saves(&self.dirs.data, &path, &s))
-                    }) {
-                        self.log.push(format!("Couldn't note the saves after the PC game stopped: {error}"));
-                    }
-                }
-                // Less than this is only the logos, before a reset.
-                if replay.frames > 600 {
-                    self.pc_preparer.later(path.clone());
-                }
-            }
-            Ok(replay)
-        });
-        match finished {
-            Ok(Some(replay)) if closed && replay.truncated => {
-                self.notice = Some(format!(
-                    "The replay of that run stops at {}, as Podrace couldn't write the rest. Check \
-                     that the disk isn't full.",
-                    replays::duration(replay.frames)
-                ));
-            }
-            Ok(_) => {}
-            Err(error) => self.log.push(format!("Couldn't finalize the PC replay: {error}")),
+    fn finish_pc_replay(&mut self, path: std::path::PathBuf, closed: bool, solo: bool) {
+        if self.pc_replay_finalizers.contains_key(&path) {
+            return;
         }
+        // A crashed recording may need these for reset continuity. Read them before
+        // another game can change them, while the worker validates the recording itself.
+        let saves = if solo {
+            self.pc_install().and_then(|install| install.as_ref().ok())
+                .map(|install| pc_saves::solo(&install.root))
+        } else {
+            Some(pc_saves::read(&pc_saves::run_dir(&self.dirs.data)))
+        };
         self.invalidate_pc_replays();
+        let (data, events, wake) = (self.dirs.data.clone(), self.events_tx.clone(), self.wake.clone());
+        let recording = path.clone();
+        let worker = std::thread::spawn(move || {
+            let result = pc_replays::finalize(&data, &recording, saves);
+            if events.send(Event::PcReplayFinalized(recording, closed, result)).is_ok() {
+                wake();
+            }
+        });
+        self.pc_replay_finalizers.insert(path, worker);
     }
 
     fn load_replays(&mut self) {
@@ -2028,6 +2023,29 @@ impl App {
                 }
             }
             Event::PcPrepareExited(id, _) => self.pc_preparer.exited(id, &self.dirs.data),
+            Event::PcReplayFinalized(path, closed, result) => {
+                self.pc_replay_finalizers.remove(&path);
+                match result {
+                    Ok(Some(replay)) => {
+                        if let Some(error) = replay.saves_error {
+                            self.log.push(format!("Couldn't note the saves after the PC game stopped: {error}"));
+                        }
+                        // Short recordings are only the logos before a reset.
+                        if replay.frames > 600 {
+                            self.pc_preparer.later(path);
+                        }
+                        if closed && replay.truncated {
+                            self.notice = Some(format!(
+                                "The replay of that run stops at {}, as Podrace couldn't write the rest. Check \
+                                 that the disk isn't full.",
+                                replays::duration(replay.frames)
+                            ));
+                        }
+                    }
+                    Ok(None) => {}
+                    Err(error) => self.log.push(format!("Couldn't finalize the PC replay: {error}")),
+                }
+            }
             Event::PcReplaysListed(generation, list, combined, suggestions) => {
                 self.pc_replays_loading = false;
                 if generation == self.pc_replays_generation {
@@ -2298,7 +2316,7 @@ impl App {
                     if let Some(path) = run.replay {
                         match run.mode {
                             RoomMode::GameCube => self.finish_replay(path),
-                            RoomMode::Pc => self.finish_pc_replay(path, code == Some(0)),
+                            RoomMode::Pc => self.finish_pc_replay(path, code == Some(0), false),
                         }
                     }
                     if run.detail.starts_with(game::MODS_FAILED) {
@@ -4525,6 +4543,47 @@ mod tests {
         app.handle(event);
         assert!(app.console_copy.is_none());
         assert_eq!(app.error.as_deref(), Some("SD card removed"));
+    }
+
+    #[test]
+    fn pc_replays_are_listed_after_finalization_with_saves_from_game_exit() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = super::ui::previews::app(dir.path(), true);
+        let path = super::pc_replays::create(
+            &super::pc_replays::root(&app.dirs.data),
+            &super::pc_replays::PcMeta::default(),
+            &[],
+            &Default::default(),
+        )
+        .unwrap();
+        super::pc_replays::tests::append_frames_chunk(&path, 1, &[(0, 0); 601], &[]);
+        let slot = super::pc_saves::run_dir(&app.dirs.data).join("lsw_0");
+        std::fs::create_dir_all(&slot).unwrap();
+        let save = slot.join("LSW.BIN");
+        let exit_saves = [1u8; 532];
+        std::fs::write(&save, exit_saves).unwrap();
+
+        app.finish_pc_replay(path.clone(), true, false);
+        std::fs::write(&save, [2u8; 532]).unwrap();
+        app.load_pc_replays();
+        assert!(!app.pc_replays_loading);
+        let timeout = std::time::Duration::from_secs(2);
+        let event = app.events_rx.recv_timeout(timeout).unwrap();
+        assert!(matches!(event, super::Event::PcReplayFinalized(..)));
+        app.handle(event);
+        assert!(app.pc_replay_finalizers.is_empty());
+        assert!(app.notice.as_deref().unwrap().contains("stops at"));
+
+        app.load_pc_replays();
+        let event = app.events_rx.recv_timeout(timeout).unwrap();
+        app.handle(event);
+        let list = app.pc_replays.as_ref().unwrap();
+        assert_eq!(list.len(), 1);
+        assert!(list[0].own && list[0].truncated);
+        use sha2::{Digest, Sha256};
+        let sum = format!("{:x}", Sha256::digest(exit_saves));
+        let seen = serde_json::to_value(&list[0].seen).unwrap();
+        assert_eq!(seen["end_saves"]["lsw_0/LSW.BIN"].as_str(), Some(sum.as_str()));
     }
 
     #[test]
