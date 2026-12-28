@@ -86,8 +86,11 @@ try:
     last = 0
     disk = open(d / "fat.img", "r+b", buffering=0)
     data = None
-    step = answered = moved = 0
+    step = answered = moved = restarted = 0
     interrupted = False
+    # After the first reset, a card that refuses a command, then the data, then doesn't answer.
+    faults = [] if control else ["command", "data", "silent"]
+    fault = None
     dvd = {}
     while time.time() - start < 130:
         if control and word(0x29E0) == 4096 and word(0x2998) >= 3800:
@@ -113,6 +116,8 @@ try:
         op, a, n, r, v = struct.unpack(">5I", read(0x29E0, 20))
         if word(0x2998) != step:
             step = word(0x2998)
+            if not word(0x299C):
+                restarted = step
             moved = now
         # The script resets at step 8,450, just after its save. Be a slow card around it, so the reset
         # always comes in the middle of a block.
@@ -132,7 +137,10 @@ try:
             write(0x29E0, bytes(4))
         elif op == 0x1000 and r & 1:
             if r == 49:
-                assert phase == 0 and v == 0xFFFFFFFF
+                assert (phase == 0 or fault == "silent") and v == 0xFFFFFFFF
+                # The game has started again once it asks for pads.
+                again = word(0x299C) == 1 and step > restarted + 60
+                fault = faults.pop(0) if again and faults else None
                 phase = 1
             elif r == 53:
                 assert phase == 1
@@ -155,33 +163,37 @@ try:
                 data = read(a, 512)
                 assert zlib.crc32(data[:508]) == int.from_bytes(data[508:], "big")
                 assert data[26] == 1 and 0 < data[27] <= data[44]
-                boot = int.from_bytes(data[16:20], "big")
-                totals = dvd.setdefault(boot, [])
-                for i in range(data[27]):
-                    pair = struct.unpack_from(">II", data, 484 - 12 * i)
-                    assert not totals or all(x >= y for x, y in zip(pair, totals[-1]))
-                    totals.append(pair)
                 phase = 7
             elif r == 1:
                 assert v == 0xFFFFFFFF
                 resp = 0
-                if phase == 3:
+                if fault == "silent" and phase == 3:
+                    resp = 0xFF
+                elif phase == 3:
                     # Simulate 1 leading 0xFF byte before R1 = 0x00.
                     phase = 4
                     resp = 0xFF
                 elif phase == 4:
-                    phase = 5
-                    resp = 0x00
+                    phase, resp = (0, 0x04) if fault == "command" else (5, 0x00)
                 elif phase == 8:
                     # Simulate 1 leading 0xFF byte before data response 0xE5.
                     phase = 9
                     resp = 0xFF
+                elif phase == 9 and fault == "data":
+                    phase = 0
+                    resp = 0xEB
                 elif phase == 9:
                     assert os.pread(disk.fileno(), 4, 512 * sector) in (
                         b"PAD0",
                         b"PAD1",
                     )
                     os.pwrite(disk.fileno(), data, 512 * sector)
+                    boot = int.from_bytes(data[16:20], "big")
+                    totals = dvd.setdefault(boot, [])
+                    for i in range(data[27]):
+                        pair = struct.unpack_from(">II", data, 484 - 12 * i)
+                        assert not totals or all(x >= y for x, y in zip(pair, totals[-1]))
+                        totals.append(pair)
                     phase = 10
                     resp = 0xE5
                 elif phase == 10:
@@ -207,6 +219,9 @@ try:
                 continue
             assert word(0x2998) == steps and word(0x299C) == resets
             assert attempts or interrupted, "The reset did not interrupt a write"
+            assert not faults, "The card was never written to again"
+            # SIPOLL's lines and times, after a reset too.
+            assert word(0x1F5A70) >> 8 & 0x3FFFF in (14 << 8 | 19, 28 << 8 | 19)
             assert set(dvd) == set(range(resets + 1))
             for counts in dvd.values():
                 assert all(x > y for x, y in zip(counts[-1], counts[0]))

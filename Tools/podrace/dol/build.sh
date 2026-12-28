@@ -26,7 +26,7 @@ if [[ ${engine##*/} == podman ]]; then volume+=:Z; fi
   machine="-DGEKKO -DHW_DOL -mcpu=750 -meabi -mhard-float"
   # Keep the resident below the fixed journal without using a switch jump table.
   $DEVKITPPC/bin/powerpc-eabi-gcc $machine -Os -Wall -Wextra -Werror -nostdlib -ffreestanding \
-    -msdata=none -fno-tree-loop-optimize -fno-jump-tables -fno-guess-branch-probability $flags -Wl,-T,resident.ld resident.c -lgcc -o resident.elf
+    -msdata=none -fno-tree-loop-optimize -fno-ipa-cp -fno-move-loop-invariants -fno-jump-tables -fno-guess-branch-probability $flags -Wl,-T,resident.ld resident.c -lgcc -o resident.elf
   $DEVKITPPC/bin/powerpc-eabi-objcopy -O binary resident.elf resident.bin
   setup=$($DEVKITPPC/bin/powerpc-eabi-nm resident.elf | grep " T setup" | cut -d" " -f1)
   $DEVKITPPC/bin/powerpc-eabi-nm resident.elf | grep -q "^80001820 T hook$"
