@@ -55,19 +55,28 @@ struct Part {
 
 impl Part {
     /// `trusted`: the game may load the states saved in the file, though this PC may not have made it.
-    fn open(setup: &Setup, path: &Path, trusted: bool) -> Result<(Self, Option<String>), String> {
-        let opened = pc_replays::open_for_playback(path).map_err(|e| e.to_string())?;
+    fn open(
+        setup: &Setup,
+        path: &Path,
+        trusted: bool,
+        opened: pc_replays::PcPlaybackData,
+    ) -> Result<(Self, Option<String>), String> {
         let all = setup.mods.as_deref().map_err(Clone::clone);
         let (mods, note) = mods::for_playback(RoomMode::Pc, all, &opened.mods, opened.meta.seat)?;
         let names = game::seat_names(opened.meta.seat, &opened.meta.me, &opened.meta.partner);
         let states = trusted || pc_replays::recorded_here(&setup.data, path);
         // All that decides what is in the game's memory.
+        let mut recording = File::open(path).map_err(|e| e.to_string())?;
+        let len = recording.metadata().map_err(|e| e.to_string())?.len();
         let mut sum = Sha256::new();
+        sum.update(len.to_le_bytes());
+        if std::io::copy(&mut recording, &mut sum).map_err(|e| e.to_string())? != len {
+            return Err("The recording changed while it was opening.".into());
+        }
         let mut add = |bytes: &[u8]| {
             sum.update((bytes.len() as u64).to_le_bytes());
             sum.update(bytes);
         };
-        add(&fs::read(path).map_err(|e| e.to_string())?);
         let runner = pc::find_runner()?;
         add(&fs::read(runner.with_extension("dll")).or_else(|_| fs::read(&runner)).map_err(|e| e.to_string())?);
         mods.iter().for_each(|m| add(format!("{} {}", m.id, m.hash).as_bytes()));
@@ -122,12 +131,12 @@ impl Run {
         };
         let mut note = None;
         let mut parts = Vec::new();
-        for path in &paths {
-            let (part, about) = Part::open(setup, path, trusted)?;
+        let (timeline, recordings) = RunTimeline::open(&paths)?;
+        for (path, recording) in paths.iter().zip(recordings) {
+            let (part, about) = Part::open(setup, path, trusted, recording)?;
             note = note.or(about);
             parts.push(part);
         }
-        let timeline = RunTimeline::read(&paths)?;
         let (current, from) = match from {
             Place::Part(part, frame) => (part, frame),
             // What starts with a part starts before its first frame.
@@ -430,7 +439,8 @@ fn launch(
     wake: &Arc<dyn Fn() + Send + Sync>,
 ) -> Started {
     let data = &setup.data;
-    let (part, _) = Part::open(setup, &job.path, job.trusted)?;
+    let opened = pc_replays::open_for_playback(&job.path).map_err(|e| e.to_string())?;
+    let (part, _) = Part::open(setup, &job.path, job.trusted, opened)?;
     if complete(&part.moments) {
         return Ok(None);
     }

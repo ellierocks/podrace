@@ -7,7 +7,7 @@ use crate::{
 use sha2::{Digest, Sha256};
 use std::{
     fs::{self, File},
-    io::{self, BufReader, Read, Seek, SeekFrom, Write},
+    io::{self, BufReader, BufWriter, Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
 };
 
@@ -478,8 +478,8 @@ enum ScanItem<'a> {
 }
 
 // Stop at the first uncommitted sector. Never seek past damage to join unrelated inputs.
-fn scan(path: &Path, mut visit: impl FnMut(ScanItem<'_>) -> io::Result<()>) -> io::Result<Run> {
-    let mut reader = BufReader::new(File::open(path)?);
+fn scan(path: &Path, end: u32, mut visit: impl FnMut(ScanItem<'_>) -> io::Result<()>) -> io::Result<Run> {
+    let mut reader = BufReader::with_capacity(64 << 10, File::open(path)?);
     let mut b = [0; SECTOR];
     reader.read_exact(&mut b)?;
     let sectors = word(&b, 12);
@@ -542,6 +542,9 @@ fn scan(path: &Path, mut visit: impl FnMut(ScanItem<'_>) -> io::Result<()>) -> i
     };
     let mut splitter = Splitter::default();
     for seq in 0..sectors - 1 - save_sectors {
+        if run.frames >= end {
+            break;
+        }
         match reader.read_exact(&mut b) {
             Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => break,
             err => err?,
@@ -589,15 +592,15 @@ fn scan(path: &Path, mut visit: impl FnMut(ScanItem<'_>) -> io::Result<()>) -> i
 }
 
 pub fn read(path: &Path) -> io::Result<Run> {
-    scan(path, |_| Ok(()))
+    scan(path, u32::MAX, |_| Ok(()))
 }
 
-fn start_file(file: &mut File, meta: &Meta) -> io::Result<()> {
+fn start_file(file: &mut impl Write, meta: &Meta) -> io::Result<()> {
     file.write_all(b"PODR\x02\0\0\0")?;
     replays::write_chunk(file, 1, &serde_json::to_vec(meta)?)
 }
 
-fn write_console_save(file: &mut File, save: &ConsoleSave) -> io::Result<()> {
+fn write_console_save(file: &mut impl Write, save: &ConsoleSave) -> io::Result<()> {
     replays::write_chunk(file, TAG_CONSOLE_SAVE, &save_chunk(save))
 }
 
@@ -611,9 +614,12 @@ fn save_chunk(save: &ConsoleSave) -> Vec<u8> {
 
 // Match PodraceReplay::Writer's per-block XOR and lane transpose. Preserve the
 // original sectors (including time-base samples) in a skippable extension.
-fn frames(file: &mut File, b: &Block, events: &[Event]) -> io::Result<()> {
+fn frames(file: &mut impl Write, compressor: &mut zstd::bulk::Compressor<'_>, b: &Block, events: &[Event]) -> io::Result<()> {
     let count = word(b, 496) as usize;
-    let mut raw = vec![0; count * 16];
+    if !(1..=250).contains(&count) {
+        return Err(io::Error::other(CHANGED));
+    }
+    let mut raw = [0; 250 * 16];
     let mut prev = [0; 16];
     for &Event { at, ref step, .. } in events {
         for lane in 0..16 {
@@ -622,11 +628,12 @@ fn frames(file: &mut File, b: &Block, events: &[Event]) -> io::Result<()> {
             prev[lane] = value;
         }
     }
-    let mut payload = word(b, 12).to_le_bytes().to_vec();
-    payload.extend_from_slice(&(count as u16).to_le_bytes());
-    payload.extend_from_slice(&[2, 0]);
-    payload.extend(zstd::bulk::compress(&raw, 1)?);
-    replays::write_chunk(file, 3, &payload)?;
+    let mut payload = [0; 8 + 8192];
+    payload[..4].copy_from_slice(&word(b, 12).to_le_bytes());
+    payload[4..6].copy_from_slice(&(count as u16).to_le_bytes());
+    payload[6] = 2;
+    let size = compressor.compress_to_buffer(&raw[..count * 16], &mut payload[8..])?;
+    replays::write_chunk(file, 3, &payload[..8 + size])?;
     replays::write_chunk(file, TAG_CONSOLE, b)
 }
 
@@ -658,7 +665,7 @@ impl Timeline {
         }
     }
 
-    fn finish(self, file: &mut File) -> io::Result<()> {
+    fn finish(self, file: &mut impl Write) -> io::Result<()> {
         if !self.markers.is_empty() {
             replays::write_chunk(file, replays::TAG_MARKERS, &self.markers)?;
         }
@@ -671,26 +678,29 @@ impl Timeline {
 const CHANGED: &str = "The console replay changed. Refresh and try again.";
 
 pub fn convert(run: &Run, file: &mut File) -> io::Result<()> {
-    start_file(file, &run.meta())?;
+    let mut file = BufWriter::with_capacity(64 << 10, file);
+    let mut compressor = zstd::bulk::Compressor::new(1)?;
+    start_file(&mut file, &run.meta())?;
     let mut timeline = Timeline::default();
-    let current = scan(&run.path, |item| match item {
-        ScanItem::Save(save) => write_console_save(file, save),
+    let current = scan(&run.path, u32::MAX, |item| match item {
+        ScanItem::Save(save) => write_console_save(&mut file, save),
         ScanItem::Block(b, events) => {
             timeline.add(b, events);
-            frames(file, b, events)
+            frames(&mut file, &mut compressor, b, events)
         }
     })?;
     if current.id != run.id {
         return Err(io::Error::other(CHANGED));
     }
-    timeline.finish(file)
+    timeline.finish(&mut file)?;
+    file.flush()
 }
 
 /// The starting save and blocks of a console recording, from the SD card or converted.
-fn contents(path: &Path) -> io::Result<(Option<Vec<u8>>, Vec<Block>)> {
+fn contents(path: &Path, end: u32) -> io::Result<(Option<Vec<u8>>, Vec<Block>)> {
     let (mut save, mut blocks) = (None, Vec::new());
     if journal(path) {
-        scan(path, |item| {
+        scan(path, end, |item| {
             match item {
                 ScanItem::Save(s) => save = Some(save_chunk(s)),
                 ScanItem::Block(b, _) => blocks.push(*b),
@@ -699,7 +709,7 @@ fn contents(path: &Path) -> io::Result<(Option<Vec<u8>>, Vec<Block>)> {
         })?;
         return Ok((save, blocks));
     }
-    let mut reader = BufReader::new(File::open(path)?);
+    let mut reader = BufReader::with_capacity(64 << 10, File::open(path)?);
     let size = reader.get_ref().metadata()?.len();
     let mut at = reader.seek(SeekFrom::Start(8))?;
     let mut head = [0; 5];
@@ -744,11 +754,13 @@ pub fn cut(replay: &Replay, attempt: &Attempt, file: &mut File) -> io::Result<()
     info.resets = attempt.resets;
     info.level = attempt.level;
     info.finished |= attempt.end < replay.frames;
-    start_file(file, &meta)?;
+    let mut file = BufWriter::with_capacity(64 << 10, file);
+    let mut compressor = zstd::bulk::Compressor::new(1)?;
+    start_file(&mut file, &meta)?;
 
-    let (save, blocks) = contents(&replay.path)?;
+    let (save, blocks) = contents(&replay.path, attempt.end)?;
     if let Some(save) = &save {
-        replays::write_chunk(file, TAG_CONSOLE_SAVE, save)?;
+        replays::write_chunk(&mut file, TAG_CONSOLE_SAVE, save)?;
     }
     let mut timeline = Timeline::default();
     // A block never goes on over a reset, so only an attempt that ends without one loses its last few
@@ -769,9 +781,10 @@ pub fn cut(replay: &Replay, attempt: &Attempt, file: &mut File) -> io::Result<()
         b[508..].copy_from_slice(&crc.to_be_bytes());
         let events = events(&b).ok_or_else(|| io::Error::other(CHANGED))?;
         timeline.add(&b, &events);
-        frames(file, &b, &events)?;
+        frames(&mut file, &mut compressor, &b, &events)?;
     }
-    timeline.finish(file)
+    timeline.finish(&mut file)?;
+    file.flush()
 }
 
 /// What to call a file with one attempt.
@@ -901,9 +914,13 @@ fn card_files(card: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
-fn on_card(card: &Path, root: &Path) -> Vec<Run> {
+fn on_cards(cards: &[PathBuf], root: &Path) -> Vec<Run> {
     // The index stays on this computer. A card can come back in another place, and is read again then.
-    crate::index::read_all(&root.join(SD_INDEX), card_files(card), crate::checks::path, |file| read(file).ok())
+    let paths: Vec<_> = cards.iter().flat_map(|card| card_files(card)).collect();
+    if paths.is_empty() {
+        return Vec::new();
+    }
+    crate::index::read_all(&root.join(SD_INDEX), paths, crate::checks::path, |file| read(file).ok())
         .into_iter()
         .map(|mut run| {
             run.copied = root.join(run.filename()).is_file();
@@ -943,7 +960,7 @@ fn signature_for(cards: &[PathBuf]) -> u64 {
 }
 
 pub fn list(root: &Path, local: &[Replay]) -> Vec<Run> {
-    let mut runs: Vec<_> = mounts().iter().flat_map(|p| on_card(p, root)).collect();
+    let mut runs: Vec<_> = on_cards(&mounts(), root);
     for run in &mut runs {
         run.copied |= local
             .iter()
@@ -1171,7 +1188,7 @@ mod tests {
             let info = copy.meta.console.as_ref().unwrap();
             assert_eq!((info.resets, info.level, info.finished), (0, 111, true));
             assert_eq!(copy.meta.started, run.started + 10);
-            let (_, blocks) = contents(&second).unwrap();
+            let (_, blocks) = contents(&second, u32::MAX).unwrap();
             let place = |b: &Block| (word(b, 8), word(b, 12), word(b, 16));
             assert_eq!((place(&blocks[0]), place(&blocks[8])), ((0, 0, 0), (8, 800, 0)));
             assert!(blocks.iter().all(|b| crc32fast::hash(&b[..508]) == word(b, 508)));
@@ -1210,14 +1227,14 @@ mod tests {
         let path = dir.join("20000101_000000_000003.podrace");
         fixture(&path);
         let original = fs::read(&path).unwrap();
-        let run = on_card(card.path(), root.path()).pop().unwrap();
+        let run = on_cards(&[card.path().into()], root.path()).pop().unwrap();
         assert_eq!(
             (run.resets, run.frames, run.finished, run.copied),
             (1, 180, true, false)
         );
         let dest = import(&run, root.path()).unwrap();
         assert!(import(&run, root.path()).is_err());
-        assert!(on_card(card.path(), root.path())[0].copied);
+        assert!(on_cards(&[card.path().into()], root.path())[0].copied);
         assert_eq!(fs::read(&path).unwrap(), original);
         assert_eq!(replays::list(root.path()).len(), 1);
         assert_eq!(replays::load(&path).unwrap().warning(), None);
@@ -1263,7 +1280,27 @@ mod tests {
         fs::write(&path, bad).unwrap();
         assert_eq!(read(&path).unwrap().frames, 90);
         fs::write(&path, [0; 512]).unwrap();
-        assert!(on_card(card.path(), root.path()).is_empty());
+        assert!(on_cards(&[card.path().into()], root.path()).is_empty());
+    }
+
+    #[test]
+    fn a_refresh_keeps_journals_from_both_cards_indexed() {
+        let first = tempfile::tempdir().unwrap();
+        let second = tempfile::tempdir().unwrap();
+        let empty = tempfile::tempdir().unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let cards = [first.path().to_owned(), second.path().to_owned(), empty.path().to_owned()];
+        for card in &cards[..2] {
+            let dir = card.join("podrace/replays/2000-01");
+            fs::create_dir_all(&dir).unwrap();
+            fixture(&dir.join("run.podrace"));
+        }
+        assert_eq!(on_cards(&cards, root.path()).len(), 2);
+        let index = fs::read_to_string(root.path().join(SD_INDEX)).unwrap();
+        let stored: serde_json::Value = serde_json::from_str(&index).unwrap();
+        assert_eq!(stored["files"].as_object().unwrap().len(), 2);
+        assert_eq!(on_cards(&cards, root.path()).len(), 2);
+        assert_eq!(fs::read_to_string(root.path().join(SD_INDEX)).unwrap(), index);
     }
 
     #[test]
