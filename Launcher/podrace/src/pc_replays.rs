@@ -889,6 +889,28 @@ pub fn finish(path: &Path) -> io::Result<Option<PcReplay>> {
     }
 }
 
+pub struct Finalized {
+    pub frames: u32,
+    pub truncated: bool,
+    pub saves_error: Option<io::Error>,
+}
+
+/// Validates a stopped recording, notes who made it, and recovers its final saves if needed.
+pub(crate) fn finalize(
+    data: &Path,
+    path: &Path,
+    saves: Option<io::Result<pc_saves::Saves>>,
+) -> io::Result<Option<Finalized>> {
+    let Some(replay) = finish(path)? else { return Ok(None) };
+    remember(data, path)?;
+    let saves_error = if replay.truncated {
+        saves.and_then(|result| result.and_then(|saves| remember_saves(data, path, &saves)).err())
+    } else {
+        None
+    };
+    Ok(Some(Finalized { frames: replay.frames, truncated: replay.truncated, saves_error }))
+}
+
 pub fn delete(path: &Path) -> io::Result<()> {
     if path.is_dir() {
         fs::remove_dir_all(path)
