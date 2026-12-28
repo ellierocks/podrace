@@ -622,14 +622,15 @@ follows the categories on [speedrun.com](https://www.speedrun.com/lsw):
 | Free Play | The 14 levels of that category ended in Free Play, timed from entering the first |
 
 A complete run shows its time in green, from **New Game** to losing control in the last chapter. An emulator
-or PC run is timed by the game's frames and a Wii run by the Wii's own clock, through resets and loads.
+run is timed by the game's frames, a PC run in real time and a Wii run by the Wii's own clock, through resets and
+loads. The PC game's frames stop while it loads, so the time in the player's bar runs a little behind the splits.
 Every other replay shows its length.
 
 It says **Can't tell** when a recording doesn't begin with its New Game, or when it loads a save that it
 didn't make. Minikits, True Jedi and Free Play come from the game's own save table. Emulator recordings have
 that from this version on. For Wii recordings and older ones, **Check** plays the replay unseen and finds out.
 It also shows whether the replay still matches the recording. Podrace does this by itself for Wii recordings
-you copy, and pauses it while you play. The PC game's recordings don't have the save table.
+you copy, and pauses it while you play. The PC game's recordings have it from 0.9.0 on. Older ones can't tell.
 
 Podrace shows what a recording has in it, and moderators still verify runs. It can't see glitches or
 the diner's codes, so it never says whether a run fits No OoB or Glitchless. If fast loads, Gecko codes or a mod that changes the game were on, the

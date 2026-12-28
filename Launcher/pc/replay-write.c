@@ -7,7 +7,6 @@
 #include "replay-format.h"
 #include "replay.h"
 #include "snapshot.h"
-#include "splits.h"
 #include "tour.h"
 
 #include <bcrypt.h>
@@ -30,6 +29,7 @@ typedef struct {
     uint32_t frame, hash, ms, state[STATE_WORDS];
     PadWord pad[2];
     BOOL has_hash;
+    RunProgress progress;
 } Step;
 
 // Everything but the steps. The writer frees them.
@@ -78,12 +78,70 @@ static BOOL write_chunk(uint8_t tag, const uint8_t *data, uint32_t size) {
     return write_all(head, sizeof(head)) && write_all(data, size) && write_all(tail, sizeof(tail));
 }
 
+static SplitTracker room_splits;
+static uint32_t rooms_written;
+
+// The rooms that are over, so that a crash leaves the ones before it in the file.
+static BOOL write_rooms(void) {
+    if (rooms_written == room_splits.count)
+        return TRUE;
+    SplitTracker done = room_splits;
+    done.records += rooms_written;
+    done.count -= rooms_written;
+    uint8_t *data = NULL;
+    uint32_t size = splits_encode(&done, &data);
+    if (!size) // Out of memory. They're still there for the next time.
+        return TRUE;
+    rooms_written = room_splits.count;
+    BOOL ok = write_chunk(PODP_ROOMS, data, size);
+    free(data);
+    return ok;
+}
+
+static void note_progress(uint8_t *data, uint32_t *size, uint32_t frame, uint8_t kind, uint8_t place,
+                          uint16_t value) {
+    uint8_t *entry = data + *size;
+    put_u32(entry, frame);
+    entry[4] = kind;
+    entry[5] = place;
+    put_u16(entry + 6, value);
+    *size += PROGRESS_BYTES;
+}
+
+// The save table and Free Play as recording began, then each change.
+static BOOL write_progress(uint32_t from, uint32_t count) {
+    static uint8_t data[1024 * PROGRESS_BYTES];
+    static uint16_t chapters[SAVE_CHAPTERS];
+    static uint8_t free_play;
+    static BOOL began_table;
+    uint32_t size = 0;
+    for (uint32_t i = 0; i < count; ++i) {
+        const Step *s = &steps[(from + i) % RING];
+        const RunProgress *p = &s->progress;
+        if (size > sizeof(data) - (SAVE_CHAPTERS + 1) * PROGRESS_BYTES) {
+            if (!write_chunk(PODP_PROGRESS, data, size))
+                return FALSE;
+            size = 0;
+        }
+        for (uint8_t place = 0; place < SAVE_CHAPTERS; ++place)
+            if (!began_table || chapters[place] != p->chapters[place])
+                note_progress(data, &size, s->frame, PROGRESS_CHAPTER, place, p->chapters[place]);
+        if (!began_table || free_play != p->free_play)
+            note_progress(data, &size, s->frame, PROGRESS_FREE_PLAY, 0, p->free_play);
+        memcpy(chapters, p->chapters, sizeof(chapters));
+        free_play = p->free_play;
+        began_table = TRUE;
+    }
+    return !size || write_chunk(PODP_PROGRESS, data, size);
+}
+
 static BOOL write_steps(uint32_t from, uint32_t count) {
     static uint8_t frames[8 + MAX_BATCH * 12], summary[MAX_BATCH * SUMMARY_BYTES], switches[MAX_BATCH * 5];
     uint32_t hashes = 0, switched = 0;
     uint8_t *pads = frames + 8, *hash = pads + count * 4;
     for (uint32_t i = 0; i < count; ++i) {
         const Step *s = &steps[(from + i) % RING];
+        splits_step(&room_splits, s->frame, &s->progress.split);
         put_u16(pads + i * 4, (uint16_t)s->pad[0]);
         put_u16(pads + i * 4 + 2, (uint16_t)s->pad[1]);
         if ((s->pad[0] | s->pad[1]) & PAD_SWITCHES) {
@@ -106,25 +164,16 @@ static BOOL write_steps(uint32_t from, uint32_t count) {
     put_u16(frames + 6, (uint16_t)hashes);
     if (!write_chunk(PODP_FRAMES, frames, 8 + count * 4 + hashes * 8) ||
         (switched && !write_chunk(PODP_SWITCHES, switches, switched)) ||
-        (hashes && !write_chunk(PODP_SUMMARY, summary, hashes * SUMMARY_BYTES)))
+        (hashes && !write_chunk(PODP_SUMMARY, summary, hashes * SUMMARY_BYTES)) ||
+        !write_progress(from, count) || !write_rooms())
         return FALSE;
     written_steps += count;
     written_hashes += hashes;
     return TRUE;
 }
 
-static SplitTracker room_splits;
 static double state_ms;
 static BOOL write_end_saves(void);
-
-static BOOL write_rooms(void) {
-    splits_finish(&room_splits, last);
-    uint8_t *data = NULL;
-    uint32_t size = splits_encode(&room_splits, &data);
-    BOOL ok = !size || write_chunk(PODP_ROOMS, data, size);
-    free(data);
-    return ok;
-}
 
 // The tail advances only after encoding, writing and freeing this entry. A failed
 // encode omits one optional checkpoint without contributing any bytes to the CRC.
@@ -164,6 +213,7 @@ static DWORD WINAPI writer(void *unused) {
             ok = ok && write_steps(at, count);
         }
         if (stop) {
+            splits_finish(&room_splits, last);
             ok = ok && write_rooms() && write_end_saves();
             splits_free(&room_splits);
         }
@@ -251,7 +301,8 @@ static void post_words(uint8_t tag, const uint32_t *words, unsigned count) {
 
 static uint32_t elapsed(double at) { return at > began ? (uint32_t)(at - began) : 0; }
 
-static void push(uint32_t frame, const PadWord pad[2], uint32_t hash, const uint32_t *state, double at) {
+static void push(uint32_t frame, const PadWord pad[2], uint32_t hash, const uint32_t *state, double at,
+                 const RunProgress *progress) {
     static uint32_t before[STATE_WORDS];
     uint32_t head = atomic_load(&step_head), queued = head - atomic_load(&step_tail);
     if (atomic_load(&lost)) // The steps have to be contiguous.
@@ -263,7 +314,7 @@ static void push(uint32_t frame, const PadWord pad[2], uint32_t hash, const uint
     Step *s = &steps[head % RING];
     // The level, a cutscene, the menu and pause, wherever they change.
     BOOL turned = memcmp(before, state, WORD_FIRST_SEED * sizeof(*before)) != 0;
-    *s = (Step){.frame = frame, .hash = hash, .ms = elapsed(at), .pad = {pad[0], pad[1]}};
+    *s = (Step){.frame = frame, .hash = hash, .ms = elapsed(at), .pad = {pad[0], pad[1]}, .progress = *progress};
     s->has_hash = frame == 1 || frame % hash_every == 0 || turned;
     memcpy(s->state, state, sizeof(s->state));
     memcpy(before, state, sizeof(before));
@@ -277,24 +328,32 @@ static void push(uint32_t frame, const PadWord pad[2], uint32_t hash, const uint
 static unsigned state_from, state_at, repaired_at; // The last one's base and frame.
 
 #ifndef REPLAY_WRITE_TEST
-static void sample_splits(uint32_t frame) {
-    SplitSample s;
-    memset(&s, 0, sizeof(s));
-    s.status = *(const uint8_t *)0x79a845;
-    s.start = *(const uint8_t *)0x799390;
-    s.title = *(const uint8_t *)0x77b248;
-    s.cutscene = *(const uint8_t *)0x78b30c;
-    s.currscene = *(const uint8_t *)0x772434;
-    s.level = -1;
-    memcpy(s.door, (const char *)0x7993a0, 16);
-    s.door[16] = '\0';
+void run_progress(RunProgress *out) {
+    memset(out, 0, sizeof(*out));
+    SplitSample *s = &out->split;
+    s->status = *(const uint8_t *)0x79a845;
+    s->start = *(const uint8_t *)0x799390;
+    s->title = *(const uint8_t *)0x77b248;
+    s->cutscene = *(const uint8_t *)0x78b30c;
+    s->currscene = *(const uint8_t *)0x772434;
+    s->request = *(const int32_t *)0x772438;
+    s->level = -1;
+    memcpy(s->door, (const char *)0x7993a0, 16);
     const BYTE *world = *(const BYTE *const *)0x7731fc;
     if (world) {
-        s.level = *(const int32_t *)(world + 0x198);
-        memcpy(s.levelpath, (const char *)world, 64);
-        s.levelpath[64] = '\0';
+        s->level = *(const int32_t *)(world + 0x198);
+        memcpy(s->levelpath, (const char *)world, 64);
     }
-    splits_step(&room_splits, frame, &s);
+    // Open, completed, True Jedi and minikit, then how many canisters. docs/pc-replay-format.md
+    for (unsigned i = 0; i < SAVE_CHAPTERS; ++i) {
+        const uint8_t *chapter = (const uint8_t *)0x329c230 + 8 * i;
+        uint16_t value = (uint16_t)(chapter[4] << 8);
+        for (unsigned bit = 0; bit < 4; ++bit)
+            value |= (uint16_t)((chapter[bit] != 0) << bit);
+        out->chapters[i] = value;
+    }
+    // The flag may change anywhere, but only counts in a level.
+    out->free_play = s->level >= 0 && s->level < 123 && *(const int *)0x7992f8 != 0;
 }
 
 static BOOL sha256_file_hex(const WCHAR *path, char hex[65]) {
@@ -425,10 +484,8 @@ void replay_confirm(const ReplayHistory *h) {
     unsigned limit = h->confirmed < h->cursor ? h->confirmed : h->cursor;
     while (last < limit) {
         unsigned i = ++last % h->length;
-        push(last, h->used[i], h->hashes[i], h->states[i], h->times[i]);
+        push(last, h->used[i], h->hashes[i], h->states[i], h->times[i], &h->progress[i]);
     }
-    if (limit)
-        sample_splits(limit);
     keep_state(h, STATE_PLAY);
     end_post();
 }
@@ -480,12 +537,14 @@ void replay_room(unsigned frame, BOOL reseeded) {
 static PadWord alone_pads[ALONE][2];
 static uint32_t alone_hashes[ALONE], alone_states[ALONE][STATE_WORDS];
 static double alone_times[ALONE];
+static RunProgress alone_progress[ALONE];
 static unsigned cursor, quit_at; // Quitting is for pair.py.
 static const int *step_flag;
 static BOOL saving;
 
 static ReplayHistory alone_history(void) {
-    return (ReplayHistory){cursor, cursor, ALONE, alone_pads, alone_hashes, alone_states, alone_times};
+    return (ReplayHistory){cursor, cursor, ALONE, alone_pads, alone_hashes, alone_states, alone_times,
+                           alone_progress};
 }
 
 static void end_saving(void) {
@@ -514,6 +573,7 @@ void replay_record_step(PadWord pads[2]) {
     unsigned i = ++cursor % ALONE;
     alone_hashes[i] = game_state(alone_states[i]);
     alone_times[i] = pacing_now_ms();
+    run_progress(&alone_progress[i]);
     if (snapshot_allowed(step_flag))
         saving = snapshot_save(cursor, *step_flag);
     tour_step(cursor);

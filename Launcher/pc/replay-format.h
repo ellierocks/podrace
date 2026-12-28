@@ -26,6 +26,7 @@ enum {
     PODP_ROOMS = 0x0b,     // Per-room splits, New Game start, Continue and Run End.
     PODP_END_SAVES = 0x0c, // SHA-256 of ending save files (JSON), for multi-segment continuity.
     PODP_SWITCHES = 0x0d,  // Free Play's switch left and right, in the FRAMES chunk before it.
+    PODP_PROGRESS = 0x0e,  // The game's save table and Free Play, wherever they change.
     PODP_MAX_CHUNK = 64 << 20,
 };
 
@@ -38,6 +39,12 @@ enum {
     ROOM_FLAG_ANY_PERCENT = 1,
     ROOM_FLAG_MAUL_END = 2,
 };
+
+// A PROGRESS entry: the frame, a kind, a place and a value.
+enum { PROGRESS_CHAPTER = 1, PROGRESS_FREE_PLAY = 2, PROGRESS_BYTES = 8 };
+// The save table's places: six chapters and an ending for Episodes I and III, five and one for Episode II,
+// then A New Hope and the Diner.
+enum { SAVE_CHAPTERS = 22 };
 
 // The words of the game's state that are hashed. A SUMMARY entry holds them after its frame and time.
 enum { STATE_WORDS = 18, SUMMARY_BYTES = (2 + STATE_WORDS) * 4 };

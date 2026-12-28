@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::mods::{self, Used};
-use crate::runs::{self, Run};
+use crate::runs::{self, Point, Run, What};
 use crate::{pc, pc_saves, replays};
 
 pub const EXTENSION: &str = "podrace-pc";
@@ -46,6 +46,7 @@ pub const TAG_EVENT: u8 = 0x09;
 pub const TAG_MODS: u8 = 0x0a;
 pub const TAG_ROOMS: u8 = 0x0b;
 pub const TAG_END_SAVES: u8 = 0x0c;
+const TAG_PROGRESS: u8 = 0x0e;
 const DESYNC_FOUND: u32 = 1;
 const DESYNC_REPAIRED: u32 = 2;
 const DESYNC_GAVE_UP: u32 = 3;
@@ -359,6 +360,9 @@ struct Contents {
     repairs: u32,
     rooms: Vec<replays::RoomSplit>,
     levels: Vec<replays::Marker>,
+    /// The save table and Free Play. Empty in a file from before 0.9.0.
+    table: Vec<(u32, What)>,
+    clock: Clock,
     /// The file has its footer, so it holds the whole run.
     complete: bool,
 }
@@ -456,124 +460,115 @@ impl Reader {
         Ok(Some((tag, len as usize, payload)))
     }
 
-    /// Reads the file through. `check` reads every byte and stops at the first damage; without it
-    /// the saves are left out, the rooms are read and skipped chunks are seeked past without allocation.
-    fn contents(&mut self, check: bool) -> io::Result<Contents> {
+    /// Reads the file through, up to its end or the first damage.
+    fn contents(&mut self) -> io::Result<Contents> {
         let mut found = Contents { desynced: self.version == FORMAT_DESYNCED, ..Default::default() };
-        if check {
-            while let Some((tag, len, payload)) = self.next_checked()? {
-                match tag {
-                    TAG_META => found.meta = serde_json::from_slice(&payload).ok(),
-                    TAG_MODS => {
-                        // One that can't be read must not look like a run without mods.
-                        found.mods = Some(serde_json::from_slice::<ModList>(&payload).map_or_else(
-                            |_| vec![Used { name: "unknown".into(), changes_game: true, ..Used::default() }],
-                            |list| list.mods,
-                        ));
-                    }
-                    TAG_SAVES => {
-                        found.saves = Some(decode_saves(&payload).ok_or(OpenError::InvalidSaves));
-                    }
-                    TAG_FRAMES => {
-                        if len < 8 {
-                            break;
-                        }
-                        let frames = usize::from(u16::from_le_bytes([payload[4], payload[5]]));
-                        let hashes = usize::from(u16::from_le_bytes([payload[6], payload[7]]));
-                        if len != 8 + frames * 4 + hashes * 8
-                            || u64::from(word(&payload, 0)) != u64::from(found.frames) + 1
-                        {
-                            break;
-                        }
-                        found.frames = found.frames.saturating_add(frames as u32);
-                        found.hashes = found.hashes.saturating_add(hashes as u32);
-                    }
-                    TAG_DESYNC if len >= 4 => {
-                        found.desynced = true;
-                        found.repairs += u32::from(word(&payload, 0) == DESYNC_REPAIRED);
-                    }
-                    TAG_FOOTER => {
-                        found.complete = len == 12
-                            && &payload[8..12] == FOOTER_MAGIC
-                            && word(&payload, 0) == found.frames;
-                        break;
-                    }
-                    _ => {}
-                }
-            }
-            return Ok(found);
-        }
-
         let (mut last_level, mut last_paused) = (None, false);
-        while let Some((tag, len, sum_size)) = self.next_header()? {
+        while let Some((tag, len, payload)) = self.next_checked()? {
             match tag {
-                TAG_META => {
-                    let mut payload = vec![0u8; len as usize];
-                    self.file.read_exact(&mut payload)?;
-                    self.skip(sum_size)?;
-                    found.meta = serde_json::from_slice(&payload).ok();
-                }
+                TAG_META => found.meta = serde_json::from_slice(&payload).ok(),
                 TAG_MODS => {
-                    let mut payload = vec![0u8; len as usize];
-                    self.file.read_exact(&mut payload)?;
-                    self.skip(sum_size)?;
                     // One that can't be read must not look like a run without mods.
                     found.mods = Some(serde_json::from_slice::<ModList>(&payload).map_or_else(
                         |_| vec![Used { name: "unknown".into(), changes_game: true, ..Used::default() }],
                         |list| list.mods,
                     ));
                 }
+                TAG_SAVES => {
+                    found.saves = Some(decode_saves(&payload).ok_or(OpenError::InvalidSaves));
+                }
                 TAG_FRAMES => {
                     if len < 8 {
                         break;
                     }
-                    let mut prefix = [0u8; 8];
-                    self.file.read_exact(&mut prefix)?;
-                    let frames = usize::from(u16::from_le_bytes([prefix[4], prefix[5]]));
-                    let hashes = usize::from(u16::from_le_bytes([prefix[6], prefix[7]]));
-                    if len as usize != 8 + frames * 4 + hashes * 8
-                        || u64::from(word(&prefix, 0)) != u64::from(found.frames) + 1
+                    let frames = usize::from(u16::from_le_bytes([payload[4], payload[5]]));
+                    let hashes = usize::from(u16::from_le_bytes([payload[6], payload[7]]));
+                    if len != 8 + frames * 4 + hashes * 8
+                        || u64::from(word(&payload, 0)) != u64::from(found.frames) + 1
                     {
                         break;
                     }
                     found.frames = found.frames.saturating_add(frames as u32);
                     found.hashes = found.hashes.saturating_add(hashes as u32);
-                    self.skip(len - 8 + sum_size)?;
                 }
                 TAG_DESYNC if len >= 4 => {
-                    let mut kind = [0u8; 4];
-                    self.file.read_exact(&mut kind)?;
                     found.desynced = true;
-                    found.repairs += u32::from(word(&kind, 0) == DESYNC_REPAIRED);
-                    self.skip(len - 4 + sum_size)?;
+                    found.repairs += u32::from(word(&payload, 0) == DESYNC_REPAIRED);
                 }
-                TAG_ROOMS => {
-                    let mut payload = vec![0u8; len as usize];
-                    self.file.read_exact(&mut payload)?;
-                    self.skip(sum_size)?;
-                    found.rooms.extend(replays::decode_rooms(&payload));
-                }
+                TAG_ROOMS => found.rooms.extend(replays::decode_rooms(&payload)),
                 TAG_SUMMARY => {
-                    let mut payload = vec![0u8; len as usize];
-                    self.file.read_exact(&mut payload)?;
-                    self.skip(sum_size)?;
                     parse_summary_markers(&payload, &mut last_level, &mut last_paused, &mut found.levels, false);
+                    found.clock.summary(&payload);
                 }
+                TAG_EVENT => found.clock.event(&payload),
+                TAG_PROGRESS => found.table.extend(payload.chunks_exact(8).filter_map(read_progress)),
                 TAG_FOOTER => {
-                    if len == 12 {
-                        let mut body = [0u8; 12];
-                        self.file.read_exact(&mut body)?;
-                        found.complete = &body[8..12] == FOOTER_MAGIC
-                            && word(&body, 0) == found.frames;
-                    }
+                    found.complete = len == 12
+                        && &payload[8..12] == FOOTER_MAGIC
+                        && word(&payload, 0) == found.frames;
                     break;
                 }
-                _ => {
-                    self.skip(len + sum_size)?;
-                }
+                _ => {}
             }
         }
         Ok(found)
+    }
+}
+
+/// An entry of PROGRESS: the save table's place and what it has now, or whether the game is in Free Play.
+fn read_progress(entry: &[u8]) -> Option<(u32, What)> {
+    let value = u16::from_le_bytes([entry[6], entry[7]]);
+    let what = match entry[4] {
+        1 => What::Table(entry[5], value),
+        2 => What::FreePlay(value != 0),
+        _ => return None,
+    };
+    Some((word(entry, 0), what))
+}
+
+/// When each frame was, in milliseconds since the recording began. Frames don't count while the PC game
+/// loads, but runs are timed in real time.
+#[derive(Clone, Debug, Default)]
+pub struct Clock {
+    /// Frames whose time the recording has, and the times themselves.
+    frames: Vec<(u32, u32)>,
+    /// Times from after a frame and before the next one, such as when a load ended.
+    after: Vec<(u32, u32)>,
+}
+
+impl Clock {
+    fn summary(&mut self, payload: &[u8]) {
+        self.frames.extend(payload.chunks_exact(SUMMARY_BYTES).map(|entry| (word(entry, 0), word(entry, 4))));
+    }
+
+    fn event(&mut self, payload: &[u8]) {
+        if payload.len() >= 12 {
+            self.after.push((word(payload, 4), word(payload, 8)));
+        }
+    }
+
+    /// Exact where the recording has the time, which it does twice a second and wherever the level or a menu
+    /// changes. In between, the game ran at its own speed from the last time before.
+    pub fn ms(&self, frame: u32) -> u32 {
+        if self.frames.is_empty() {
+            // From before they had times.
+            return replays::frames_ms(frame, false);
+        }
+        let next = self.frames.partition_point(|&(f, _)| f < frame);
+        let known = self.frames.get(next);
+        if let Some(&(f, ms)) = known.filter(|(f, _)| *f == frame) {
+            debug_assert_eq!(f, frame);
+            return ms;
+        }
+        let after = self.after[..self.after.partition_point(|&(f, _)| f < frame)].last();
+        let before = next.checked_sub(1).map(|i| self.frames[i]);
+        let guess = [before, after.copied()]
+            .into_iter()
+            .flatten()
+            .map(|(f, ms)| ms.saturating_add(replays::frames_ms(frame - f, false)))
+            .max()
+            .unwrap_or_else(|| replays::frames_ms(frame, false));
+        known.map_or(guess, |&(_, ms)| guess.min(ms))
     }
 }
 
@@ -718,20 +713,22 @@ pub fn delete(path: &Path) -> io::Result<()> {
     }
 }
 
-/// The run that got furthest of those in a file with these levels and rooms.
-fn best_run(levels: &[replays::Marker], rooms: &[replays::RoomSplit]) -> Option<Run> {
-    let levels = levels.iter().map(|m| (m.frame, m.level));
-    let events = runs::timeline_events(levels, rooms, |frame| replays::frames_ms(frame, false));
+/// The run that got furthest of those in a file.
+fn best_run(found: &Contents) -> Option<Run> {
+    let ms = |frame| found.clock.ms(frame);
+    let levels = found.levels.iter().map(|m| (m.frame, m.level));
+    let mut events = runs::timeline_events(levels, &found.rooms, ms);
+    events.extend(found.table.iter().map(|&(frame, what)| (Point { frame, ms: ms(frame) }, what)));
     runs::from_events(events, false).into_iter().max_by_key(Run::rank)
 }
 
 /// Lists a PC replay file: its metadata, length and desyncs. Reads one cut short by a crash up to
-/// there. Checksums are left to `open_for_playback`, so a folder of long runs lists quickly.
+/// there, or damaged. The list remembers what this finds, so a file is read once.
 pub fn load_checked(path: &Path) -> Result<PcReplay, OpenError> {
     let mut reader = Reader::open(path)?;
     let known = readable(reader.version);
     let mut found = if known {
-        reader.contents(false)?
+        reader.contents()?
     } else {
         // Only META, which later formats are meant to keep first, to say what the file is.
         let meta = match reader.next_header()? {
@@ -748,7 +745,7 @@ pub fn load_checked(path: &Path) -> Result<PcReplay, OpenError> {
         return Err(OpenError::NoFrames);
     }
     Ok(PcReplay {
-        run: best_run(&found.levels, &found.rooms),
+        run: best_run(&found),
         path: path.to_path_buf(),
         mods: found.mods(),
         meta: found.meta.unwrap_or_default(),
@@ -1393,7 +1390,7 @@ pub fn open_for_playback(path: &Path) -> Result<PcPlaybackData, OpenError> {
     if !readable(reader.version) {
         return Err(OpenError::UnsupportedFormat(reader.version));
     }
-    let mut found = reader.contents(true)?;
+    let mut found = reader.contents()?;
     let saves = found.saves.take().transpose()?;
     if found.frames == 0 {
         return Err(OpenError::NoFrames);
@@ -1625,6 +1622,90 @@ pub(crate) mod tests {
         assert_eq!(opened.meta, meta);
         assert_eq!(opened.mods, sample_mods());
         assert_eq!(opened.saves, saves);
+    }
+
+    /// A SUMMARY entry: a frame, when it was, and the level.
+    fn summary(frame: u32, ms: u32, level: i32) -> [u8; SUMMARY_BYTES] {
+        let mut entry = [0; SUMMARY_BYTES];
+        entry[..4].copy_from_slice(&frame.to_le_bytes());
+        entry[4..8].copy_from_slice(&ms.to_le_bytes());
+        entry[8..12].copy_from_slice(&level.to_le_bytes());
+        entry
+    }
+
+    /// The game asks for a chapter's outro at `end`.
+    fn room(start: u32, end: u32, level: i32, kind: u8) -> Vec<u8> {
+        let mut out = Vec::new();
+        for n in [start, end, level as u32] {
+            out.extend(n.to_le_bytes());
+        }
+        out.extend([kind, 1, 1, 0, b'x']);
+        out
+    }
+
+    #[test]
+    fn a_run_is_timed_in_real_time_through_its_loads() {
+        let mut clock = Clock::default();
+        // Half a second of play, a load of two seconds, and play again.
+        clock.summary(&[summary(1, 16, 124), summary(30, 500, 124), summary(41, 2700, 2), summary(60, 3017, 2)].concat());
+        clock.event(&[1u32, 40, 667].map(u32::to_le_bytes).concat());
+        clock.event(&[2u32, 40, 2667].map(u32::to_le_bytes).concat());
+        assert_eq!([1, 30, 41, 60].map(|f| clock.ms(f)), [16, 500, 2700, 3017]);
+        assert_eq!(clock.ms(36), 600);
+        assert_eq!(clock.ms(42), 2716);
+        assert_eq!(clock.ms(90), 3517);
+        // Never past the next time it knows, and in order throughout.
+        assert!((1..120).all(|f| clock.ms(f) <= clock.ms(f + 1)));
+        // Files from before they had times go by frames.
+        assert_eq!(Clock::default().ms(90), 1500);
+    }
+
+    #[test]
+    fn the_save_table_and_free_play_are_read_from_the_recording() {
+        let root = tempfile::tempdir().unwrap();
+        let path = create(root.path(), &sample_meta(), &[], &sample_saves()).unwrap();
+        let old = path.with_file_name("old.podrace-pc");
+        for (path, knows) in [(&path, true), (&old, false)] {
+            if !knows {
+                fs::copy(create(root.path(), &sample_meta(), &[], &sample_saves()).unwrap(), path).unwrap();
+            }
+            append_frames_chunk(path, 1, &vec![(0, 0); 600], &[(1, 1)]);
+            let levels = [summary(1, 0, 124), summary(60, 1000, 123), summary(120, 2000, 2), summary(500, 12_000, 5)];
+            append(path, TAG_SUMMARY, &levels.concat());
+            if knows {
+                let entry = |frame: u32, kind: u8, place: u8, value: u16| {
+                    [&frame.to_le_bytes()[..], &[kind, place], &value.to_le_bytes()].concat()
+                };
+                append(path, TAG_PROGRESS, &[entry(1, 1, 0, 1), entry(1, 2, 0, 0), entry(520, 1, 0, 0x0a0f)].concat());
+            }
+            // Written as the run goes, so in more than one part.
+            append(path, TAG_ROOMS, &room(50, 0, 124, 3));
+            append(path, TAG_ROOMS, &room(120, 490, 2, 2));
+            append_footer(path, 600, 1);
+            let run = load_checked(path).unwrap().run.unwrap();
+            assert_eq!(run.ends.len(), 1);
+            assert_eq!(run.ends[0].free_play, knows.then_some(false));
+            assert_eq!(run.table.map(|t| t[0].bits), knows.then_some(0x0a0f));
+            assert_eq!(run.evidence().iter().any(|l| l == runs::NOT_IN_IT), !knows);
+        }
+    }
+
+    #[test]
+    fn a_list_notices_damage() {
+        let root = tempfile::tempdir().unwrap();
+        let path = create(root.path(), &sample_meta(), &[], &sample_saves()).unwrap();
+        append_frames_chunk(&path, 1, &vec![(1, 2); 60], &[(1, 1)]);
+        append_frames_chunk(&path, 61, &vec![(1, 2); 60], &[(61, 1)]);
+        append_footer(&path, 120, 2);
+        assert!(!load_checked(&path).unwrap().truncated);
+        // A changed pad in the second half, which leaves every length as it was.
+        let mut bytes = fs::read(&path).unwrap();
+        let at = bytes.len() - 60;
+        bytes[at] ^= 1;
+        fs::write(&path, bytes).unwrap();
+        let replay = load_checked(&path).unwrap();
+        assert!(replay.truncated);
+        assert_eq!(replay.frames, 60);
     }
 
     #[test]

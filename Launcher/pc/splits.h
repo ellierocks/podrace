@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Tracks LSW1 PC JP 1.0 room splits, New Game start, Continue and Darth Maul / Vader / ANH run end
 // using the exact rules from ellierocks767/autosplitters (lsw1-pc), with fallback on other level
-// loads. Pure C with no Windows dependency so replay-test.c tests it natively.
+// loads. A chapter ends where its player loses control, as the leaderboard times it: when the game asks
+// for the outro, or for the status screen if there is none. The GameCube recorder does the same. Pure C with no Windows dependency so replay-test.c tests it natively.
 #pragma once
 #include <stddef.h>
 #include <stdint.h>
@@ -13,6 +14,7 @@ typedef struct {
     uint8_t cutscene;
     uint8_t currscene;
     int32_t level;
+    int32_t request; // The level to load next, or -1.
     char door[17];
     char levelpath[65];
 } SplitSample;
@@ -42,6 +44,7 @@ typedef struct {
     int factory_8out_split;
     int kashyyyk_forest_split;
     int chan_splits[6];
+    int32_t ended; // The first level of the chapter that has ended, or -1.
     int saw_new_game;
     int saw_continue;
     int run_ended;

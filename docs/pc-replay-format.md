@@ -90,6 +90,7 @@ last.
 | 11 | ROOMS | Per-room splits, room times, and Any% start/end markers |
 | 12 | END_SAVES | SHA-256 digests of the save slots when the run closed |
 | 13 | SWITCHES | Free Play's switch left and right |
+| 14 | PROGRESS | The game's save table and Free Play, wherever they change |
 
 ### META (1)
 
@@ -233,7 +234,8 @@ after ms are the 18 the hash covers.
 
 Three `u32`: the kind, the frame and the ms. The kinds are 1 load started, 2 load finished, 3 started
 waiting for the partner, 4 finished waiting, 5 a room's memory is ready. Frames don't count while the
-game loads, so use ms to time a run.
+game loads, so use ms to time a run. Podrace does: the time of a frame that no SUMMARY entry has is that of the
+last entry or event before it, plus a 60th of a second for each frame since.
 
 ### MODS (10)
 
@@ -253,7 +255,10 @@ that was on.
 
 ### ROOMS (11)
 
-A sequence of variable-length records written before FOOTER (the same layout as GameCube tag 9):
+A sequence of variable-length records (the same layout as GameCube tag 9). A file can have several of these
+chunks, which follow on from each other: from 0.9.0 on, the game adds each room when it's over, so a crash
+only loses the one being played. Before that there was one, just before FOOTER.
+
 
 | Type | Field |
 |---|---|
@@ -265,6 +270,10 @@ A sequence of variable-length records written before FOOTER (the same layout as 
 | `u8` | Name length (`0`–`63`) |
 | `u8` | Reserved (`0`) |
 | `u8[name_len]` | UTF-8 room or marker name |
+
+A chapter ends where the player loses control: when the game asks for the outro level, or for the status
+screen if there is none. Before 0.9.0, chapters that don't end with a fight's last hit ended at the status
+screen, after the outro. In co-op, those files could also have a room from a step that a rollback then undid.
 
 Older files without ROOMS fall back to room spans derived from SUMMARY level changes.
 
@@ -288,6 +297,27 @@ frame:
 |---|---|
 | `u32` | Frame |
 | `u8` | Bits 0 and 1: player 1's left and right. Bits 2 and 3: player 2's |
+
+### PROGRESS (14)
+
+What the game's own save table has for each chapter, and whether a level is being played in Free Play. The first
+of these chunks has all 22 places and Free Play as they were at frame 1. After that there is an entry for
+each change. Entries take 8 bytes:
+
+| Type | Field |
+|---|---|
+| `u32` | Frame |
+| `u8` | Kind: `1` the save table, `2` Free Play |
+| `u8` | For the save table, the place in it. Otherwise 0 |
+| `u16` | For the save table, bit 0 the chapter is open, 1 completed, 2 True Jedi, 3 its minikit is built, and from bit 8 on how many canisters. For Free Play, 1 in a level played that way, else 0 |
+
+The places are the six chapters and the ending of Episode I (0 to 6), the five and the ending of Episode II (7
+to 12), the six and the ending of Episode III (13 to 19), A New Hope (20) and Dexter's Diner (21). In the game
+they are 8 bytes each from `0x329c230`, and Free Play is at `0x7992f8`.
+
+Only steps that both players' inputs are final for are in here, so a rollback leaves nothing behind and both
+players' files say the same. Files from before 0.9.0 don't have this chunk, so they can't tell minikits, True Jedi
+or Free Play.
 
 ## Playback
 

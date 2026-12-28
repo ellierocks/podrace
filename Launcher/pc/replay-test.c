@@ -148,6 +148,7 @@ static void room_splits_test(void) {
     SplitSample s;
     memset(&s, 0, sizeof(s));
     s.level = 124;
+    s.request = -1;
     s.title = 1;
     s.currscene = 124;
     splits_step(&t, 1, &s);
@@ -166,8 +167,19 @@ static void room_splits_test(void) {
     splits_step(&t, 60, &s);
     strcpy(s.door, "door_to_hangar");
     splits_step(&t, 150, &s);
-    s.status = 18;
+    // The chapter ends as the game asks for the outro, not again in it or at the status screen.
+    s.request = 5;
     splits_step(&t, 240, &s);
+    splits_step(&t, 250, &s);
+    s.level = 5;
+    s.request = -1;
+    splits_step(&t, 260, &s);
+    s.request = 6;
+    splits_step(&t, 270, &s);
+    s.level = 6;
+    s.request = -1;
+    s.status = 18;
+    splits_step(&t, 280, &s);
     // Enter Darth Maul Boss at 300, last hit before outro cutscene at 420.
     s.status = 0;
     s.level = 44;
@@ -276,11 +288,17 @@ typedef int HANDLE, BOOL;
 typedef unsigned long DWORD;
 enum { FALSE, TRUE, WAIT_OBJECT_0 = 0, INFINITE = -1 };
 typedef struct {
+    SplitSample split;
+    uint16_t chapters[SAVE_CHAPTERS];
+    uint8_t free_play;
+} RunProgress;
+typedef struct {
     unsigned confirmed, cursor, length;
     const PadWord (*used)[2];
     const uint32_t *hashes;
     const uint32_t (*states)[STATE_WORDS];
     const double *times;
+    const RunProgress *progress;
 } ReplayHistory;
 
 typedef StateHead StateCapture;
@@ -288,7 +306,6 @@ static unsigned pending, waits, builds;
 static BOOL snapshot_has(unsigned frame) { return frame > 0; }
 static unsigned state_base(void) { return 1; }
 static double pacing_now_ms(void) { return 0; }
-static void sample_splits(unsigned frame) { (void)frame; }
 static StateCapture *state_capture(unsigned frame, uint32_t reason, uint32_t level, uint32_t hash) {
     if (pending == 2)
         return NULL;
@@ -359,9 +376,9 @@ static void queued_states(void) {
     encoded = 3;
     blob_head = blob_tail = UINT32_MAX - 1;
     splits_init(&room_splits);
-    start_room(&room_splits, 1, 2, 0, "room");
+    RunProgress progress = {.split = {.level = 2, .request = -1}, .chapters = {1}};
     ReplayHistory h = {61, 61, 1, (PadWord[1][2]){{0}}, (uint32_t[]){17},
-                       (uint32_t[1][STATE_WORDS]){{2}}, (double[]){0}};
+                       (uint32_t[1][STATE_WORDS]){{2}}, (double[]){0}, &progress};
     replay_confirm(&h);
     assert(pending == 1 && state_from == 1 && state_at == 61 && !written_states);
     post_words(PODP_EVENT, (uint32_t[]){22}, 1);
@@ -386,12 +403,14 @@ static void queued_states(void) {
     h.confirmed = h.cursor = 66;
     replay_confirm(&h);
     assert(pending == 1);
+    progress.chapters[0] = 0x0a0f;
+    progress.free_play = 1;
     h.confirmed = h.cursor = 67;
     replay_confirm(&h);
     replay_close(); // Always joins and flushes pending states, steps, rooms, end_saves, footer.
     assert(!active && !pending && written_states == 5 && written_steps == 67);
     const unsigned tags[] = {PODP_STATE, PODP_EVENT, PODP_STATE, PODP_STATE, PODP_STATE, PODP_STATE,
-                             PODP_FRAMES, PODP_SUMMARY, PODP_ROOMS, PODP_END_SAVES, PODP_FOOTER};
+                             PODP_FRAMES, PODP_SUMMARY, PODP_PROGRESS, PODP_ROOMS, PODP_END_SAVES, PODP_FOOTER};
     const unsigned frames[] = {61, 62, 63, 64, 66}; // Failed encode of 65 left CRC untouched & retried at 66.
     const unsigned reasons[] = {STATE_PLAY, STATE_REPAIR, STATE_REPAIR, STATE_LEAVING, STATE_REPAIR};
     PodpReader r;
@@ -400,6 +419,14 @@ static void queued_states(void) {
     unsigned n = 0;
     for (unsigned i = 0; i < sizeof(tags) / sizeof(*tags); ++i) {
         assert(podp_next(&r, &c) && c.tag == tags[i]);
+        if (c.tag == PODP_PROGRESS) {
+            // All of it at first, with nothing in most places, and then what changed.
+            const uint8_t *last = c.data + c.size - 2 * PROGRESS_BYTES;
+            assert(c.size == (SAVE_CHAPTERS + 3) * PROGRESS_BYTES);
+            assert(get_u32(c.data) == 1 && c.data[4] == PROGRESS_CHAPTER && !c.data[5] && get_u16(c.data + 6) == 1);
+            assert(get_u32(last) == 67 && last[4] == PROGRESS_CHAPTER && !last[5] && get_u16(last + 6) == 0x0a0f);
+            assert(get_u32(last + 8) == 67 && last[12] == PROGRESS_FREE_PLAY && get_u16(last + 14) == 1);
+        }
         if (c.tag == PODP_STATE) {
             StateHead head;
             assert(podp_state(&c, &head) && head.frame == frames[n] && head.reason == reasons[n]);
