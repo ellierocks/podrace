@@ -451,6 +451,20 @@ static BOOL keep_active(void) {
 // at the bottom right. Empty until the first half second of samples, or with the
 // ping setting off. A desync always shows: playing on would waste the run.
 static BOOL ping_shown;
+// The opening text waits a little in each step, on top of the pacing. Seeking and unpaced playback don't.
+static void WINAPI text_sleep(DWORD ms) {
+    if (!replay_fast())
+        Sleep(ms);
+}
+
+static BOOL text_waits(void) {
+    static void(WINAPI *const wait)(DWORD) = text_sleep;
+    const void *to = &wait;
+    BYTE stock[] = {0xff, 0x15, 0x90, 0x60, 0x64, 0x00}, call[sizeof(stock)] = {0xff, 0x15};
+    memcpy(call + 2, &to, sizeof(to));
+    return patch(0x453bca, stock, call, sizeof(call));
+}
+
 static int __cdecl ping_text(char *out, const char *format, int fps) {
     (void)format;
     (void)fps;
@@ -706,6 +720,7 @@ static BOOL install(void) {
     if (((linked || replay_recording()) && !n) ||
         (linked && (!effects_install(redirect) || !smooth_install(redirect))) ||
         ((linked || replay_playing()) && !replayed_install(redirect)) ||
+        (replay_playing() && !text_waits()) ||
         (steady && !redirect((BYTE *)0x480c20, 0x528920, snapshot_arena)))
         return FALSE;
     // Solo too: Alt+Tab out of fullscreen can lose the device again while the game recovers.

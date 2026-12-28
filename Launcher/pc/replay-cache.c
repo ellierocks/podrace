@@ -91,7 +91,6 @@ BOOL replay_cache_install(void) {
 
 typedef struct {
     unsigned refs, count;
-    uint64_t bytes;
     IUnknown *textures[TEXTURES * 2];
     Buffer buffers[];
 } Assets;
@@ -110,21 +109,101 @@ static void references(const Assets *assets, BOOL add) {
     }
 }
 
-// Adjacent images often share most of JP's texture table even after a room
-// load. Charge unchanged slots to the older set only, including mipmaps.
-static uint64_t estimate(const Assets *a, const Assets *previous) {
-    uint64_t bytes = sizeof(*a) + a->count * sizeof(Buffer);
-    for (unsigned i = 0; i < a->count; ++i)
-        bytes += a->buffers[i].size;
-    for (unsigned i = 0; i < ARRAYSIZE(a->textures); ++i) {
-        if (previous && previous->textures[i] == a->textures[i])
-            continue;
-        IDirect3DTexture9 *t = (IDirect3DTexture9 *)a->textures[i];
-        D3DSURFACE_DESC desc;
-        if (t && SUCCEEDED(t->lpVtbl->GetLevelDesc(t, 0, &desc)))
-            bytes += (uint64_t)desc.Width * desc.Height * 6;
+// Rooms share many of their textures, so each object counts once however many sets hold it.
+typedef struct {
+    IUnknown *object;
+    unsigned sets, bytes;
+} Held;
+static Held *held;
+static unsigned held_count, held_room;
+
+static unsigned held_slot(const Held *table, unsigned room, IUnknown *object) {
+    unsigned i = ((uintptr_t)object >> 4) * 2654435761u & (room - 1);
+    while (table[i].object && table[i].object != object)
+        i = (i + 1) & (room - 1);
+    return i;
+}
+
+static BOOL held_grow(unsigned more) {
+    unsigned room = held_room ? held_room : 1 << 14;
+    while (room < (held_count + more) * 2)
+        room *= 2;
+    if (room == held_room)
+        return TRUE;
+    Held *table = calloc(room, sizeof(*table));
+    if (!table)
+        return FALSE;
+    for (unsigned i = 0; i < held_room; ++i)
+        if (held[i].object)
+            table[held_slot(table, room, held[i].object)] = held[i];
+    free(held);
+    held = table;
+    held_room = room;
+    return TRUE;
+}
+
+static unsigned texture_bytes(IDirect3DTexture9 *t) {
+    unsigned bytes = 0;
+    D3DSURFACE_DESC d;
+    for (unsigned level = 0; level < t->lpVtbl->GetLevelCount(t); ++level) {
+        if (FAILED(t->lpVtbl->GetLevelDesc(t, level, &d)))
+            break;
+        unsigned blocks = ((d.Width + 3) / 4) * ((d.Height + 3) / 4);
+        switch (d.Format) {
+        case D3DFMT_DXT1:
+            bytes += blocks * 8;
+            break;
+        case D3DFMT_DXT2:
+        case D3DFMT_DXT3:
+        case D3DFMT_DXT4:
+        case D3DFMT_DXT5:
+            bytes += blocks * 16;
+            break;
+        default:
+            bytes += d.Width * d.Height * 4;
+        }
     }
     return bytes;
+}
+
+static void hold(IUnknown *object, unsigned bytes, BOOL is_texture) {
+    Held *h = &held[held_slot(held, held_room, object)];
+    if (!h->object) {
+        *h = (Held){object, 0, is_texture ? texture_bytes((IDirect3DTexture9 *)object) : bytes};
+        asset_bytes += h->bytes;
+        ++held_count;
+    }
+    ++h->sets;
+}
+
+static void let_go(IUnknown *object) {
+    unsigned i = held_slot(held, held_room, object);
+    if (--held[i].sets)
+        return;
+    asset_bytes -= held[i].bytes;
+    --held_count;
+    held[i].object = NULL;
+    // Close the gap in the ones that were put after it.
+    for (unsigned k = i; held[k = (k + 1) & (held_room - 1)].object;) {
+        Held moved = held[k];
+        held[k].object = NULL;
+        held[held_slot(held, held_room, moved.object)] = moved;
+    }
+}
+
+static BOOL count_assets(const Assets *a, BOOL add) {
+    if (add && !held_grow(ARRAYSIZE(a->textures) + a->count))
+        return FALSE;
+    for (unsigned i = 0; i < ARRAYSIZE(a->textures) + a->count; ++i) {
+        BOOL is_texture = i < ARRAYSIZE(a->textures);
+        const Buffer *b = &a->buffers[is_texture ? 0 : i - ARRAYSIZE(a->textures)];
+        IUnknown *object = is_texture ? a->textures[i] : b->object;
+        if (object && add)
+            hold(object, is_texture ? 0 : b->size, is_texture);
+        else if (object)
+            let_go(object);
+    }
+    return TRUE;
 }
 
 static Assets *retain(Assets *previous) {
@@ -155,16 +234,18 @@ static Assets *retain(Assets *previous) {
     a->count = active_count;
     memcpy(a->textures, textures, sizeof(textures));
     memcpy(a->buffers, active, bytes);
-    a->bytes = estimate(a, previous);
+    if (!count_assets(a, TRUE)) {
+        free(a);
+        return NULL;
+    }
     references(a, TRUE);
-    asset_bytes += a->bytes;
     return a;
 }
 
 static void drop(Assets *a) {
     if (a && !--a->refs) {
+        count_assets(a, FALSE); // Before the last reference may go.
         references(a, FALSE);
-        asset_bytes -= a->bytes;
         free(a);
     }
 }
@@ -189,14 +270,15 @@ typedef struct {
     BYTE data[PAGE];
 } Page;
 typedef struct Image {
-    struct Image *older;
     unsigned frame, count, bytes;
     int flag;
     Assets *assets;
     ReplayAudio audio;
     Page *pages[];
 } Image;
-static Image *newest;
+// In order of their frames. The newest is the last one made, which shares its pages with the next.
+static Image **images, *newest;
+static unsigned image_count, image_room;
 static size_t used;
 static BOOL rescan;
 
@@ -264,42 +346,74 @@ static void discard(Image *s) {
     free(s);
 }
 
-void replay_cache_clear(void) {
-    while (newest) {
-        Image *s = newest;
-        newest = s->older;
-        discard(s);
+// The first image after a frame.
+static unsigned after(unsigned frame) {
+    unsigned low = 0, high = image_count;
+    while (low < high) {
+        unsigned mid = (low + high) / 2;
+        if (images[mid]->frame <= frame)
+            low = mid + 1;
+        else
+            high = mid;
     }
+    return low;
+}
+
+void replay_cache_clear(void) {
+    while (image_count)
+        discard(images[--image_count]);
+    newest = NULL;
     free(layout);
     layout = NULL;
 }
 
 unsigned replay_cache_nearest(unsigned target) {
-    unsigned best = 0;
-    for (Image *s = newest; s; s = s->older)
-        if (s->frame <= target && s->frame > best)
-            best = s->frame;
-    return best;
+    unsigned i = after(target);
+    return i ? images[i - 1]->frame : 0;
 }
 
 unsigned replay_cache_last(void) { return replay_cache_nearest(UINT_MAX); }
 void replay_cache_undo(void) { rescan = TRUE; }
 
-static void evict(void) {
-    Image **oldest = &newest;
-    Image *next = NULL;
-    while ((*oldest)->older) {
-        next = *oldest;
-        oldest = &next->older;
+static void drop_images(unsigned from, unsigned to) {
+    for (unsigned i = from; i < to; ++i)
+        discard(images[i]);
+    memmove(images + from, images + to, (image_count - to) * sizeof(*images));
+    image_count -= to - from;
+}
+
+// How far playback would have to go to reach what these images cover, from the one before them.
+static unsigned reach(unsigned from, unsigned to) {
+    unsigned start = from ? images[from - 1]->frame : 0;
+    return (to < image_count ? images[to]->frame : images[to - 1]->frame + 1) - start;
+}
+
+// Over the limit, the images that are missed least go: every other one of the closest together, or, for
+// graphics, those of the room that is quickest to play again. So a long run keeps some of all its parts.
+static BOOL evict(BOOL graphics) {
+    // A room's first image also saves a load, and the first of all saves starting the game again. They take
+    // about as long as this many steps.
+    enum { LOAD = 6000, START = 30000 };
+    unsigned from = 0, to = 0, least = UINT_MAX;
+    for (unsigned i = 0, next; i < image_count; i = next) {
+        BOOL last = FALSE;
+        for (next = i; next < image_count && (next == i || graphics) && images[next]->assets == images[i]->assets; ++next)
+            last |= images[next] == newest;
+        if (last)
+            continue;
+        unsigned cost = reach(i, next);
+        if (!graphics && (!i || images[i - 1]->assets != images[i]->assets))
+            cost += LOAD;
+        if (!i)
+            cost += START;
+        if (cost < least) {
+            least = cost;
+            from = i;
+            to = next;
+        }
     }
-    if (next && next->assets != (*oldest)->assets) {
-        Assets *a = next->assets;
-        asset_bytes -= a->bytes;
-        a->bytes = estimate(a, NULL);
-        asset_bytes += a->bytes;
-    }
-    discard(*oldest);
-    *oldest = NULL;
+    drop_images(from, to);
+    return to > from;
 }
 
 static BOOL low_memory(void) {
@@ -358,16 +472,27 @@ void replay_cache_save(unsigned frame, int flag) {
         if (changes[i])
             changes[i] = 2;
     rescan = FALSE;
-    s->older = newest;
-    newest = s;
-    while (newest && (used > RAM || asset_bytes > GRAPHICS || low_memory()))
-        evict();
+    if (image_count == image_room) {
+        unsigned room = image_room ? image_room * 2 : 256;
+        Image **grown = realloc(images, room * sizeof(*images));
+        if (!grown) {
+            discard(s);
+            return;
+        }
+        images = grown;
+        image_room = room;
+    }
+    unsigned at = after(frame);
+    memmove(images + at + 1, images + at, (image_count++ - at) * sizeof(*images));
+    images[at] = newest = s;
+    for (BOOL graphics; (graphics = asset_bytes > GRAPHICS) || used > RAM || low_memory();)
+        if (!evict(graphics) && !evict(TRUE))
+            break;
 }
 
 BOOL replay_cache_load(unsigned frame, int *flag) {
-    Image *s = newest;
-    while (s && s->frame != frame)
-        s = s->older;
+    unsigned at = after(frame);
+    Image *s = at && images[at - 1]->frame == frame ? images[at - 1] : NULL;
     if (!s || !update_layout())
         return FALSE;
     Assets *live = retain(newest->assets);
@@ -393,7 +518,7 @@ BOOL replay_cache_load(unsigned frame, int *flag) {
     *flag = s->flag;
     replay_audio = s->audio;
     rescan = TRUE;
-    fprintf(stderr, "Podrace PC: restored frame %u (cache %u MiB, graphics estimate %u MiB)\n",
-            frame, (unsigned)(used >> 20), (unsigned)(asset_bytes >> 20));
+    fprintf(stderr, "Podrace PC: restored frame %u (%u states, %u MiB and %u MiB of graphics)\n", frame,
+            image_count, (unsigned)(used >> 20), (unsigned)(asset_bytes >> 20));
     return TRUE;
 }
