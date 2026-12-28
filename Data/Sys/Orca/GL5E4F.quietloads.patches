@@ -1,0 +1,55 @@
+# Podrace's quiet loads patches for LEGO Star Wars: The Video Game (GameCube, NTSC-U), on in a run
+# with Fast loads (PODRACE_FAST_LOADS=3, Orca/UX/GamePatches.cpp) on top of the three other files.
+# Not in a replay from before them. Same format, and hashed into the lobby key. Addresses from
+# lsw1-decomp.
+
+# --- Skip the always-on Nu debug log (LSW1.md, "Loading screens") --------------------------------
+# fn_80009748 logs every file open and read. Its filter string at 0x801B0660 is empty, so the log
+# always runs: sprintf, OSReport, then a UART write through EXI. Fast loads does not need that
+# output. Returning at once leaves the same game, without the log buffers.
+8015E598 7C0802A6 4E800020    # OSReport -> blr
+8015E59C 90010004 90010004    # stw r0,4(r1) (guard)
+80009748 9421FF68 4E800020    # fn_80009748 -> blr
+8000974C 7C0802A6 7C0802A6    # mflr r0 (guard)
+
+# --- A quicker NuStrICmp (LSW1.md, "Loading screens") --------------------------------------------
+# Character model loads compare every name with NuStrICmp, which called NuToUpper for each
+# character of both strings. This folds the same letters in place: a-z and 0xE0-0xFF, as
+# NuToUpper (fn_80008074). Comparison is signed, as the original extsb then cmpw. Null pointers
+# still return -1 and 1, and a mismatch still returns -1 or 1. It goes in at the first
+# boundary, before a level load.
+
+80007DA4 9421FFE8 2C030000    # cmpwi r3,0
+80007DA8 7C0802A6 41820070    # beq null first
+80007DAC BFA1000C 2C040000    # cmpwi r4,0
+80007DB0 9001001C 41820070    # beq null second
+80007DB4 7C9E2378 88A30000    # lbz r5,0(r3)
+80007DB8 7C7D1B79 3805FF9F
+80007DBC 4082000C 28000019
+80007DC0 3860FFFF 4081000C
+80007DC4 48000054 280500DF
+80007DC8 2C1E0000 40810008
+80007DCC 4082000C 38A5FFE0
+80007DD0 38600001 7CA50774    # extsb r5,r5
+80007DD4 48000044 88C40000    # lbz r6,0(r4)
+80007DD8 887D0000 3806FF9F
+80007DDC 48000299 28000019
+80007DE0 7C7F0774 4081000C
+80007DE4 887E0000 280600DF
+80007DE8 4800028D 40810008
+80007DEC 7C630774 38C6FFE0
+80007DF0 7C1F1800 7CC60774    # extsb r6,r6
+80007DF4 4181FFDC 7C053000    # cmpw r5,r6
+80007DF8 4180FFC8 41810028    # bgt first greater
+80007DFC 2C1F0000 4180001C    # blt first less
+80007E00 3BBD0001 38630001
+80007E04 3BDE0001 38840001
+80007E08 4182000C 2C050000
+80007E0C 2C030000 4082FFA8    # bne loop
+80007E10 4082FFC8 38600000    # li r3,0
+80007E14 38600000 4E800020
+80007E18 8001001C 3860FFFF    # li r3,-1
+80007E1C 7C0803A6 4E800020
+80007E20 BBA1000C 38600001    # li r3,1
+80007E24 38210018 4E800020
+80007E28 4E800020 4E800020    # blr (guard)

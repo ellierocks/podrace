@@ -531,8 +531,15 @@ int TestNetJitterMs()
 
 bool QuickLoads()
 {
-  static const bool quick = EnvIs("PODRACE_FAST_LOADS", "2");
+  static const bool quick =
+      EnvIs("PODRACE_FAST_LOADS", "2") || EnvIs("PODRACE_FAST_LOADS", "3");
   return quick && SessionActive();
+}
+
+bool QuietLoads()
+{
+  static const bool quiet = EnvIs("PODRACE_FAST_LOADS", "3");
+  return quiet && SessionActive();
 }
 
 int OldDiscTiming()

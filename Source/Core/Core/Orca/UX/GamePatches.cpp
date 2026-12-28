@@ -334,6 +334,11 @@ std::string QuickLoadsPatchesPath(std::string_view game)
   return File::GetSysDirectory() + "Orca/" + std::string(game) + ".quickloads.patches";
 }
 
+std::string QuietLoadsPatchesPath(std::string_view game)
+{
+  return File::GetSysDirectory() + "Orca/" + std::string(game) + ".quietloads.patches";
+}
+
 namespace
 {
 // Reloaded when the profile or Fast loads changes. CPU thread only.
@@ -405,10 +410,12 @@ const std::vector<GamePatch>& ActivePatches()
   }
   const std::string game = profile ? profile->game_id : std::string{};
   // Fast loads adds <game>.fastloads.patches, and .quickloads.patches but in an old replay (a run
-  // forces FastDiscSpeed to its Fast loads choice, Orca/Profile.cpp).
+  // forces FastDiscSpeed to its Fast loads choice, Orca/Profile.cpp). Quiet loads adds
+  // .quietloads.patches on top of those.
   const bool fast_loads = !game.empty() && Config::Get(Config::MAIN_FAST_DISC_SPEED);
   // Short enough to stay in the string's own buffer: no allocation per frame.
-  const std::string want = fast_loads ? game + "+fast" : game;
+  const std::string want =
+      !fast_loads ? game : Orca::QuietLoads() ? game + "+quiet" : game + "+fast";
   if (want != s_for)
   {
     s_for = want;
@@ -418,6 +425,8 @@ const std::vector<GamePatch>& ActivePatches()
       paths.push_back(FastLoadsPatchesPath(game));
     if (fast_loads && Orca::QuickLoads())
       paths.push_back(QuickLoadsPatchesPath(game));
+    if (fast_loads && Orca::QuietLoads())
+      paths.push_back(QuietLoadsPatchesPath(game));
     for (const std::string& path : paths)
     {
       std::string text;

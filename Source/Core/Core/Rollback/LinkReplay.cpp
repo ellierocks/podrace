@@ -1254,9 +1254,10 @@ u64 CacheCompatHash(Core::System& system, bool has_initial_state)
   if (const std::string file = Orca::LinkCodesFile(); !file.empty())
     File::ReadFileToString(file, codes);
   const std::string key = fmt::format(
-      "v3|{}|dc={}|fl={}|quick={}|disc={}|init={}|tags={}|{}|{}|codes={:016x}{}",
+      "v3|{}|dc={}|fl={}|quick={}|quiet={}|disc={}|init={}|tags={}|{}|{}|codes={:016x}{}",
       Common::GetScmRevGitStr(), system.IsDualCoreMode() ? 1 : 0,
       Config::Get(Config::MAIN_FAST_DISC_SPEED) ? 1 : 0, Orca::QuickLoads() ? 1 : 0,
+      Orca::QuietLoads() ? 1 : 0,
       Orca::OldDiscTiming(), has_initial_state ? 1 : 0, Orca::GetEnv("ORCA_NAMEPLATES"),
       Orca::GetEnv("ORCA_NAME_P1"), Orca::GetEnv("ORCA_NAME_P2"),
       XXH3_64bits(codes.data(), codes.size()), Orca::Lsw1::GameMods::Key());

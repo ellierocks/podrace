@@ -92,8 +92,24 @@ of a load. Since `LINK_COMPAT` 112, runs with Fast loads set `PODRACE_FAST_LOADS
 (`Orca::QuickLoads`): a command takes 20 us and data comes at 128 MiB/s, and
 `GL5E4F.quickloads.patches` puts a quicker `NuStrIStr` in the old one's place. A replay with Fast
 loads from before that gets `1`, and with it the load times it was recorded with. Without Fast loads
-that change does nothing. Boundaries during which the loader thread was busy (`0x80408E80`, the length of its
-queue):
+that change does nothing.
+
+Since `LINK_COMPAT` 155, runs with Fast loads set `PODRACE_FAST_LOADS=3` (`Orca::QuietLoads`).
+`GL5E4F.quietloads.patches` returns at once from the Nu debug log (`fn_80009748` and `OSReport`),
+which ran on every file open because its filter string is empty, and puts a quicker `NuStrICmp` in
+the old one's place. The replacement folds the same letters as `NuToUpper`, compares them as signed
+bytes, and still returns `-1`, `0` or `1`. A replay with Fast loads from before that gets `2`.
+Without Fast loads that change does nothing. Boundaries during which the loader thread was busy
+(`0x804093E4` clear), measured on 2026-12-28:
+
+| Level | Fast loads before | Quiet loads |
+|---|---:|---:|
+| Negotiations | 7 | 5 |
+| Jedi Battle | 18 | 11 |
+| Chancellor in Peril | 13 | 8 |
+| Count Dooku | 9 | 6 |
+
+The earlier crawl-to-Start table stays as it was for the quick-loads change:
 
 | From the Diner to level | Standard | Fast loads before | Now |
 |---|---:|---:|---:|

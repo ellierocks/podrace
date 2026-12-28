@@ -3160,6 +3160,8 @@ impl App {
             nametags: replay.meta.nametags,
             fast_loads: replay.meta.fast_loads,
             quick_loads: replay.meta.quick_loads(),
+            quiet_loads: replay.meta.quick_loads()
+                && replay.meta.link_compat.is_some_and(|compat| compat >= 155),
             old_disc_timing: replay.meta.old_disc_timing(),
             attempt,
             from_frame: from_frame.min(replay.frames.saturating_sub(1)),
