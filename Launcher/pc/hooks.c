@@ -16,6 +16,8 @@ static BOOL trace;
 #include "present.h"
 #include "repair.h"
 #include "replay.h"
+#include "replay-cache.h"
+#include "replay-graphics.h"
 #include "replayed.h"
 #include "smooth.h"
 #include "stats.h"
@@ -423,9 +425,13 @@ static int __attribute__((fastcall)) reset_device(void *device) {
     replay_flush_states();
     present_recovering(TRUE);
     snapshot_device_reset(FALSE);
+    replay_cache_device_reset(FALSE);
+    replay_graphics_reset(FALSE);
     crash_state(WATCH_RESET, TRUE);
     int result = ((int(__attribute__((fastcall)) *)(void *))0x53a210)(device);
     crash_state(WATCH_RESET, FALSE);
+    replay_graphics_reset(TRUE);
+    replay_cache_device_reset(TRUE);
     snapshot_device_reset(TRUE);
     present_recovering(FALSE);
     pacing_reanchor();

@@ -202,6 +202,20 @@ pub(crate) fn add_attempts(app: &mut App) {
     *replay = replays::Replay { path, ..run.replay() };
 }
 
+/// Gives the first PC run the same attempts, with a restart before each but the first.
+pub(crate) fn add_pc_attempts(app: &mut App) {
+    let attempts = console_runs()[0].attempts.clone();
+    let replay = &mut app.pc_replays.as_mut().unwrap()[0];
+    let part = |a: &crate::console_replays::Attempt| pc_replays::Part {
+        path: format!("/replays/0-{}.podrace-pc", a.number).into(),
+        frames: a.end - if a.number == 1 { 0 } else { a.start },
+    };
+    replay.parts = attempts.iter().map(part).collect();
+    replay.frames = attempts.last().unwrap().end;
+    replay.attempts = attempts;
+    replay.run = replay.attempt().map(|a| a.run.clone());
+}
+
 /// Finishes Any% in the first of the runs shown for each game, and in the second for the GameCube.
 pub(crate) fn finish_any_percent(app: &mut App) {
     let replays = app.replays.as_mut().unwrap();
@@ -294,8 +308,8 @@ fn pc_replay_list() -> Vec<pc_replays::PcReplay> {
             truncated: i == 2,
             desynced: i == 2,
             repairs: 1,
-            run: None,
             own: i < 2,
+            ..Default::default()
         })
         .collect()
 }
@@ -345,6 +359,8 @@ pub(crate) fn enter_room(app: &mut App, mode: RoomMode, seat: u8, partner: bool)
         host_gone: false,
         host_saves: None,
         _pc_lock: None,
+        session: 0,
+        same_session: false,
         restart: false,
         starting: false,
         told_mods: None,
@@ -446,6 +462,8 @@ fn render_page_previews() {
             a.page = Page::Replays;
             add_attempts(a);
             a.open_attempts.insert(a.replays.as_ref().unwrap()[0].path.clone());
+            add_pc_attempts(a);
+            a.open_attempts.insert(a.pc_replays.as_ref().unwrap()[0].path.clone());
             a.find_best();
         }),
         ("replays-finished", |a, mode| {
@@ -471,16 +489,10 @@ fn render_page_previews() {
             a.page = Page::Replays;
             let run = &a.pc_replays.as_ref().unwrap()[0];
             a.pc_playback = Some(crate::PcPlayback {
-                states: true,
-                game: None,
                 path: run.path.clone(),
                 title: "the PC run with Partner".into(),
-                total_frames: run.frames,
-                stopping: false,
                 status: "playing".into(),
-                detail: format!("51540/{}", run.frames),
-                mismatch: None,
-                corrections: Vec::new(),
+                ..Default::default()
             });
         }),
         ("settings", |a, _| a.page = Page::Settings),

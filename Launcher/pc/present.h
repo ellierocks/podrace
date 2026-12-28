@@ -18,6 +18,8 @@ void present_recovering(BOOL now);
 BOOL present_is_recovering(void);
 // Redraws the frozen last game frame + live replay controls while paused.
 void present_replay_redraw(void);
+// What the game last set on the device may mean something else now.
+void present_forget_state(void);
 // In place of the game's own calls, so that its window first shows black and at its real size.
 HWND WINAPI present_create_window(DWORD ex, LPCSTR class, LPCSTR title, DWORD style, int x, int y, int w, int h,
                                   HWND parent, HMENU menu, HINSTANCE instance, void *param);

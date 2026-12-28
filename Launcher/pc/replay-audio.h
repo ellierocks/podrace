@@ -14,5 +14,6 @@ typedef struct {
 
 extern ReplayAudio replay_audio;
 BOOL replay_audio_install(void);
+void replay_audio_never(void); // Before the game starts.
 void replay_audio_silence(void);
 void replay_audio_resume(void);

@@ -58,6 +58,10 @@ static void check_dxvk(void) {
     // By default DXVK writes its log into the game folder.
     if (!GetEnvironmentVariableA("DXVK_LOG_PATH", NULL, 0))
         SetEnvironmentVariableA("DXVK_LOG_PATH", "none");
+    if (GetEnvironmentVariableA("PODRACE_PC_DXVK_PASSED", NULL, 0)) {
+        fputs("Podrace PC: DXVK check passed before this reset\n", stderr); // The launcher looks for this.
+        return;
+    }
     STARTUPINFOW startup = {.cb = sizeof(startup)};
     PROCESS_INFORMATION probe;
     WCHAR command[] = L"podrace-pc.exe --dxvk-probe";

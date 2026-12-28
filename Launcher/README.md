@@ -204,7 +204,7 @@ For missing Wine, DXVK fallback, prefix resets or controller issues, see
 Podrace records every co-op run, and solo runs when **Save solo runs** is on under **Replays**, as `.podrace-pc` files
 in the `Replays/PC` folder. Each holds the run's inputs, starting saves and settings, mods, room splits,
 and the game's state in every room and every 30 seconds. See [Replays](#replays) for the playback
-controls, splits, complete runs, joining save-and-reset runs, and what each result means.
+controls, splits, complete runs, resets, and what each result means.
 
 **Watch** never loads the game states in a file that isn't yours, so one of those that differs ends as
 **Failed**. **Watch with corrections…** loads them. A file made to do harm could take over your PC that
@@ -296,6 +296,7 @@ cc -O2 -Wall -Wextra -Werror pc/repair-test.c -o target/repair-test && target/re
 cc -O2 -Wall -Wextra -Werror pc/pacing-test.c -lm -o target/pacing-test && target/pacing-test
 cc -O2 -Wall -Wextra -Werror pc/stats-test.c -lm -o target/stats-test && target/stats-test
 cc -O2 -Wall -Wextra -Werror pc/replay-test.c -o target/replay-test && target/replay-test
+cc -O2 -Wall -Wextra -Werror pc/replay-pack-test.c -o target/replay-pack-test && target/replay-pack-test
 cc -O2 -Wall -Wextra -Werror pc/code-test.c -o target/code-test && target/code-test
 python3 pc/mods-test.py
 i686-w64-mingw32-clang -O2 -Wall -Wextra -Werror pc/pacing-test.c pc/pacing.c -lgdi32 -lwinmm \
@@ -610,6 +611,13 @@ reset and **Load Game** stay in it. **Watch** plays only that attempt, and **Exp
 replay. The recording itself is kept whole. Recordings on an SD card that are copied already, or that were
 given up in the first chapter, are behind **Show more**.
 
+The PC game starts again on a reset, so it makes a new `.podrace-pc` file each time. The Replays page shows
+all of them as one run: everything from starting the game to closing it, resets included, with the time and
+splits of the attempt that got furthest. **Watch** plays only that attempt, on one timeline across its save-and-resets.
+The list of attempts has the others, each with its own **Watch** and **Export…**, and **Watch it all** plays the
+whole sitting. A run you come back to later goes on if it starts from the save the last one ended with. Attempts
+from before this version are put together the same way, by their times. The files stay as they are.
+
 ### Whether a run is complete
 
 Each replay says **Complete**, **Not complete** with what's missing, or **Can't tell** with the reason. It
@@ -661,17 +669,19 @@ frame stepping, Play/Pause (or Watch again at the end on GameCube), playback spe
 time, room name and split time (or level), and markers along the bar for levels, room splits, loads,
 pauses, desyncs and (in combined PC runs) restarts.
 
-- **Seeking on GameCube:** a background helper plays ahead and caches states on disk (up to 2 GB), so
-  jumps to any part it has reached are quick. Solo runs store a state at every level while you play, and a
-  checked replay has them all, so those are quick from the start. On another replay's first viewing, a jump
-  past what's ready has to play the rest unseen, which can take a minute or more in a long run. When a single replay reaches the end, the window stays open on the last frame
-  so you can read the result or jump back.
-- **Seeking on PC** works in both directions across rooms you've watched or passed through in this
-  viewing. Drag the bar to preview nearby frames and release to land on the exact frame. Going farther
-  ahead for the first time holds the picture and shows **Seeking** while the game catches up. It can
-  take several seconds. As memory fills, Podrace spreads checkpoints across the run. A jump between
-  checkpoints plays forward from the closest earlier one. A jump with no usable earlier checkpoint
-  can restart the game. Switching parts of a combined run also opens a new game.
+Click anywhere on the timeline to go there, or drag it to see the run go by under the pointer. A jump lands in
+about a tenth of a second, in both directions and across the resets of a PC run, wherever the
+timeline is filled in.
+
+- **What fills it in:** Podrace plays each recording once, unseen and silent, and keeps moments of it on disk.
+  It does that by itself after a run, for replays you import, and while you watch one that isn't done, and
+  pauses while you play. An hour of a PC run takes a minute or two, an hour of a GameCube run about six.
+- **Before that,** a jump past what's ready has to play the rest unseen, which can take a while in a long
+  GameCube run. Solo GameCube runs store a state at every level while you play, so those are quick at once.
+- **Space:** up to 2 GB for GameCube and 6 GB for PC. The oldest go first, and are made again when you watch.
+  PC stops storing when the disk has less than 2 GB free.
+- When a GameCube replay reaches the end, the window stays open on the last frame so you can read the result
+  or jump back.
 
 | Action | Keys (both games) | GameCube controller | PC controller (XInput) |
 |---|---|---|---|
@@ -701,11 +711,10 @@ have, compared only with runs of the same kind: GameCube, Wii or PC, solo or co-
 Multi-segment runs (finish an episode, save in Dexter's Diner, reset and continue into the next episode)
 can be bundled into a single `.podrace-run` archive with unified room splits and Any% timing:
 
-- **Automatic on PC:** when a finished PC recording continues from your previous recording's saved game
-  (same players, mode, mods and matching save file), Podrace joins them automatically. If the game
-  crashed, the launcher can still match the saves it found on disk when the game stopped. That match
-  stays on this PC. A shared recording without ending save hashes cannot show **Save verified**.
-- **Suggestions and manual combining (both games):** Podrace detects consecutive save-and-reset segments
+- **On PC** you don't need to: the recordings of a run show as one already, and **Export…** saves them as one
+  `.podrace-run` file. If the game crashed, the launcher can still match the saves it found on disk when the
+  game stopped. That match stays on this PC. A shared recording without ending save hashes cannot show **Save verified**.
+- **Suggestions and manual combining:** on GameCube, Podrace detects consecutive save-and-reset segments
   and offers **Combine into run** at the top of **Replays**, or you can click **Combine…** to pick and
   order segments yourself.
 - Combined runs show **Rooms…** to jump straight to any room in any segment, and **Export…** / **Import…**
@@ -723,8 +732,8 @@ Podrace checks each transition between segments:
 
 ### What each result means
 
-In both games, **Verified** strictly means unseeked playback from start to end: jumping, dragging the
-timeline or watching from a chapter never counts as verified.
+In both games, **Verified** strictly means that the run played from start to end without a jump. On PC the unseen
+playback counts too, so you can jump around and still get it.
 
 **GameCube**
 

@@ -1,524 +1,1017 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-// Local to one interactive JP playback. Never serialized or populated from a replay file.
 #include "replay-cache.h"
-#include "replay-audio.h"
-#include "code.h"
 #include "mods.h"
+#include "pacing.h"
+#include "replay-audio.h"
+#include "replay-graphics.h"
+#include "replay-pack.h"
+#include "replay-saves.h"
+#include "replay.h"
 #include "snapshot.h"
-#include <d3d9.h>
-#include <stdint.h>
+#include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
-#include <string.h>
 
-// A room owns managed textures in JP's table (519ff0), and managed mesh buffers
-// in the arena. Keep a COM reference for the cache, separate from the one the
-// game releases when it leaves. A jump transfers the game's references too.
-enum { TEXTURES = 3000, BUFFERS = 4096 };
-typedef struct {
-    IUnknown **slot;
-    IUnknown *object;
-    unsigned size;
-} Buffer;
-static Buffer active[BUFFERS];
-static unsigned active_count;
-static BOOL disabled;
+enum { PAGE = 4096, UNIT = 16, ZERO_PAGE = 1, FIRST = 4, LARGEST = 8 << 20 };
 
-static void created(IUnknown **slot, unsigned bytes) {
-    if (!*slot)
-        return;
-    if (active_count == BUFFERS) {
-        disabled = TRUE;
-        replay_cache_clear();
-        return;
-    }
-    active[active_count++] = (Buffer){slot, *slot, bytes};
-}
+// --- What a moment consists of --------------------------------------------------------------------
 
-static void texture(const BYTE *data, unsigned size, IUnknown **out) {
-    ((void (*)(const BYTE *, unsigned, IUnknown **))0x527950)(data, size, out);
-    created(out, size);
-}
-
-static void vertices(unsigned bytes, DWORD usage, DWORD format, DWORD pool, IUnknown **out) {
-    ((void (*)(unsigned, DWORD, DWORD, DWORD, IUnknown **))0x5260e0)(bytes, usage, format, pool, out);
-    created(out, bytes);
-}
-
-static void indices(unsigned bytes, DWORD usage, DWORD format, DWORD pool, IUnknown **out, void *shared) {
-    ((void (*)(unsigned, DWORD, DWORD, DWORD, IUnknown **, void *))0x525ed0)(
-        bytes, usage, format, pool, out, shared);
-    created(out, bytes);
-}
-
-static void release_buffer(IUnknown **slot) {
-    for (unsigned i = 0; *slot && i < active_count; ++i)
-        if (active[i].object == *slot) {
-            active[i] = active[--active_count];
-            ((void (*)(IUnknown **))0x527a30)(slot);
-            return;
-        }
-    if (*slot) {
-        // No matching creation. We cannot account for all the room's references.
-        disabled = TRUE;
-        replay_cache_clear();
-    }
-    ((void (*)(IUnknown **))0x527a30)(slot);
-}
-
-BOOL replay_cache_install(void) {
-    static const DWORD frees[] = {0x4e7f4e, 0x4e7f5a, 0x4e7f7a, 0x51b590, 0x51b5ba, 0x51b5d4};
-    for (unsigned i = 0; i < ARRAYSIZE(frees); ++i)
-        if (!redirect((BYTE *)frees[i], 0x527a30, release_buffer))
-            return FALSE;
-    return redirect((BYTE *)0x53bf14, 0x527950, texture) &&
-           redirect((BYTE *)0x53bf64, 0x527950, texture) &&
-           redirect((BYTE *)0x53c89d, 0x527950, texture) &&
-           redirect((BYTE *)0x53c8e5, 0x527950, texture) &&
-           redirect((BYTE *)0x53b93e, 0x5260e0, vertices) &&
-           redirect((BYTE *)0x53c55d, 0x5260e0, vertices) &&
-           redirect((BYTE *)0x53c1a1, 0x525ed0, indices) &&
-           redirect((BYTE *)0x53c948, 0x525ed0, indices) &&
-           redirect((BYTE *)0x4e8889, 0x527950, texture) &&
-           redirect((BYTE *)0x4e88d5, 0x527950, texture) &&
-           redirect((BYTE *)0x51b818, 0x527950, texture) &&
-           redirect((BYTE *)0x51b861, 0x527950, texture) &&
-           redirect((BYTE *)0x4e923a, 0x5260e0, vertices) &&
-           redirect((BYTE *)0x51b9b0, 0x5260e0, vertices) &&
-           redirect((BYTE *)0x4e92cc, 0x525ed0, indices) &&
-           redirect((BYTE *)0x51ba69, 0x525ed0, indices);
-}
-
-typedef struct {
-    unsigned refs, count;
-    IUnknown *textures[TEXTURES * 2];
-    Buffer buffers[];
-} Assets;
-static uint64_t asset_bytes;
-
-static void references(const Assets *assets, BOOL add) {
-    for (unsigned i = 0; i < ARRAYSIZE(assets->textures) + assets->count; ++i) {
-        IUnknown *obj = i < ARRAYSIZE(assets->textures) ? assets->textures[i]
-                            : assets->buffers[i - ARRAYSIZE(assets->textures)].object;
-        if (!obj)
-            continue;
-        if (add)
-            obj->lpVtbl->AddRef(obj);
-        else
-            obj->lpVtbl->Release(obj);
-    }
-}
-
-// Rooms share many of their textures, so each object counts once however many sets hold it.
-typedef struct {
-    IUnknown *object;
-    unsigned sets, bytes;
-} Held;
-static Held *held;
-static unsigned held_count, held_room;
-
-static unsigned held_slot(const Held *table, unsigned room, IUnknown *object) {
-    unsigned i = ((uintptr_t)object >> 4) * 2654435761u & (room - 1);
-    while (table[i].object && table[i].object != object)
-        i = (i + 1) & (room - 1);
-    return i;
-}
-
-static BOOL held_grow(unsigned more) {
-    unsigned room = held_room ? held_room : 1 << 14;
-    while (room < (held_count + more) * 2)
-        room *= 2;
-    if (room == held_room)
-        return TRUE;
-    Held *table = calloc(room, sizeof(*table));
-    if (!table)
-        return FALSE;
-    for (unsigned i = 0; i < held_room; ++i)
-        if (held[i].object)
-            table[held_slot(table, room, held[i].object)] = held[i];
-    free(held);
-    held = table;
-    held_room = room;
-    return TRUE;
-}
-
-static unsigned texture_bytes(IDirect3DTexture9 *t) {
-    unsigned bytes = 0;
-    D3DSURFACE_DESC d;
-    for (unsigned level = 0; level < t->lpVtbl->GetLevelCount(t); ++level) {
-        if (FAILED(t->lpVtbl->GetLevelDesc(t, level, &d)))
-            break;
-        unsigned blocks = ((d.Width + 3) / 4) * ((d.Height + 3) / 4);
-        switch (d.Format) {
-        case D3DFMT_DXT1:
-            bytes += blocks * 8;
-            break;
-        case D3DFMT_DXT2:
-        case D3DFMT_DXT3:
-        case D3DFMT_DXT4:
-        case D3DFMT_DXT5:
-            bytes += blocks * 16;
-            break;
-        default:
-            bytes += d.Width * d.Height * 4;
-        }
-    }
-    return bytes;
-}
-
-static void hold(IUnknown *object, unsigned bytes, BOOL is_texture) {
-    Held *h = &held[held_slot(held, held_room, object)];
-    if (!h->object) {
-        *h = (Held){object, 0, is_texture ? texture_bytes((IDirect3DTexture9 *)object) : bytes};
-        asset_bytes += h->bytes;
-        ++held_count;
-    }
-    ++h->sets;
-}
-
-static void let_go(IUnknown *object) {
-    unsigned i = held_slot(held, held_room, object);
-    if (--held[i].sets)
-        return;
-    asset_bytes -= held[i].bytes;
-    --held_count;
-    held[i].object = NULL;
-    // Close the gap in the ones that were put after it.
-    for (unsigned k = i; held[k = (k + 1) & (held_room - 1)].object;) {
-        Held moved = held[k];
-        held[k].object = NULL;
-        held[held_slot(held, held_room, moved.object)] = moved;
-    }
-}
-
-static BOOL count_assets(const Assets *a, BOOL add) {
-    if (add && !held_grow(ARRAYSIZE(a->textures) + a->count))
-        return FALSE;
-    for (unsigned i = 0; i < ARRAYSIZE(a->textures) + a->count; ++i) {
-        BOOL is_texture = i < ARRAYSIZE(a->textures);
-        const Buffer *b = &a->buffers[is_texture ? 0 : i - ARRAYSIZE(a->textures)];
-        IUnknown *object = is_texture ? a->textures[i] : b->object;
-        if (object && add)
-            hold(object, is_texture ? 0 : b->size, is_texture);
-        else if (object)
-            let_go(object);
-    }
-    return TRUE;
-}
-
-static Assets *retain(Assets *previous) {
-    IUnknown *textures[TEXTURES * 2];
-    for (unsigned i = 0; i < TEXTURES; ++i) {
-        IUnknown **slot = (IUnknown **)(0x32ee1a0 + 48 * i);
-        if (slot[4]) // A texture with a separate NuMemAlloc backing store.
-            return NULL;
-        textures[i * 2] = slot[8];
-        textures[i * 2 + 1] = slot[9];
-    }
-    unsigned first;
-    uintptr_t base = (uintptr_t)snapshot_place(0, &first);
-    for (unsigned i = 0; i < active_count; ++i)
-        if ((uintptr_t)active[i].slot - base > snapshot_arena_pages() * first - sizeof(void *) ||
-            *active[i].slot != active[i].object)
-            return NULL;
-    size_t bytes = active_count * sizeof(Buffer);
-    if (previous && previous->count == active_count && !memcmp(previous->buffers, active, bytes) &&
-        !memcmp(previous->textures, textures, sizeof(textures))) {
-        ++previous->refs;
-        return previous;
-    }
-    Assets *a = malloc(sizeof(*a) + bytes);
-    if (!a)
-        return NULL;
-    a->refs = 1;
-    a->count = active_count;
-    memcpy(a->textures, textures, sizeof(textures));
-    memcpy(a->buffers, active, bytes);
-    if (!count_assets(a, TRUE)) {
-        free(a);
-        return NULL;
-    }
-    references(a, TRUE);
-    return a;
-}
-
-static void drop(Assets *a) {
-    if (a && !--a->refs) {
-        count_assets(a, FALSE); // Before the last reference may go.
-        references(a, FALSE);
-        free(a);
-    }
-}
-
-// In addition to snapshot.c's simulation ranges keep the room's material lists,
-// texture animation and loader globals. Leave the device, window, CRT, stream
-// thread, DirectSound manager and physical inputs where they are.
 typedef struct {
     BYTE *ptr;
     unsigned size;
 } Range;
-#define RANGE(a,b) {(BYTE *)(a), (b)-(a)}
+// In addition to snapshot.c's simulation ranges keep the room's material lists,
+// texture animation and loader globals. Leave the device, window, CRT, stream
+// thread, DirectSound manager and physical inputs where they are. In between, at 2ee21ac,
+// are the targets to go back to after drawing to a texture, which are only of use while that lasts.
+#define RANGE(a, b) {(BYTE *)(a), (b) - (a)}
 static const Range extra[] = {
     RANGE(0x77c000, 0x77c2a8), RANGE(0x2c006c0, 0x2c1b588),
-    RANGE(0x2ee1838, 0x2f519e8), RANGE(0x2f53d00, 0x2fcbb00),
+    RANGE(0x2ee1838, 0x2ee21ac), RANGE(0x2ee21bc, 0x2f519e8), RANGE(0x2f53d00, 0x2fcbb00),
     RANGE(0x3312700, 0x331f830),
 };
 
-enum { PAGE = 4096, RAM = 384 << 20, GRAPHICS = 512 << 20 };
-typedef struct {
-    unsigned refs;
-    BYTE data[PAGE];
-} Page;
-typedef struct Image {
-    unsigned frame, count, bytes;
-    int flag;
-    Assets *assets;
-    ReplayAudio audio;
-    Page *pages[];
-} Image;
-// In order of their frames. The newest is the last one made, which shares its pages with the next.
-static Image **images, *newest;
-static unsigned image_count, image_room;
-static size_t used;
-static BOOL rescan;
-
-// JP allocates these four collision workspaces lazily at 49895b..4989ca.
-// They start out absent on the title screen. Keep their allocation across a
-// return to the title, and never write through a pointer from an old layout.
-static BYTE **const terrain[] = {
-    (BYTE **)0x79b920, (BYTE **)0x79b924, (BYTE **)0x79b8d8, (BYTE **)0x79b780,
-};
-static const unsigned sizes[] = {0xc800, 0xc800, 0x2000, 0x600};
+// The arena's pages, then the game's globals up to `globals`, then what the mods and the graphics keep, and the
+// save files.
 static Range *layout;
-static unsigned count, fixed;
-
-static BOOL update_layout(void) {
-    unsigned n = fixed;
-    for (unsigned i = 0; i < ARRAYSIZE(terrain); ++i) {
-        BYTE *ptr = *terrain[i];
-        if (!ptr && !i && count == fixed)
-            return TRUE;
-        if (!ptr)
-            return FALSE;
-        for (unsigned j = 0; j < sizes[i]; j += PAGE, ++n) {
-            if (n < count && layout[n].ptr != ptr + j)
-                return FALSE;
-            layout[n] = (Range){ptr + j, min(PAGE, sizes[i] - j)};
-        }
-    }
-    count = n;
-    return TRUE;
-}
+static unsigned count, arena, globals;
 
 static BOOL make_layout(void) {
-    unsigned local;
-    BYTE *own = mods_local(&local);
-    unsigned blocks = snapshot_fixed_pages();
-    fixed = blocks + (local + PAGE - 1) / PAGE;
+    unsigned local, graphics, objects, saved;
+    BYTE *own = mods_local(&local), *shown = replay_graphics_memory(&graphics, &objects), *saves = replay_saves(&saved);
+    arena = snapshot_arena_pages();
+    unsigned fixed = snapshot_fixed_pages(), room = fixed + (local + graphics + saved) / PAGE + 3;
     for (unsigned i = 0; i < ARRAYSIZE(extra); ++i)
-        fixed += (extra[i].size + PAGE - 1) / PAGE;
-    count = fixed;
-    unsigned capacity = fixed;
-    for (unsigned i = 0; i < ARRAYSIZE(sizes); ++i)
-        capacity += (sizes[i] + PAGE - 1) / PAGE;
-    layout = malloc(capacity * sizeof(*layout));
-    if (!layout)
+        room += extra[i].size / PAGE + 1;
+    if (!arena || !shown || !(layout = malloc(room * sizeof(*layout))))
         return FALSE;
-    for (unsigned i = 0; i < blocks; ++i)
-        layout[i].ptr = snapshot_place(i, &layout[i].size);
-    unsigned k = blocks;
-    for (unsigned i = 0; i <= ARRAYSIZE(extra); ++i) {
-        Range r = i == ARRAYSIZE(extra) ? (Range){own, local} : extra[i];
+    for (count = 0; count < fixed; ++count)
+        layout[count].ptr = snapshot_place(count, &layout[count].size);
+    const Range others[] = {{own, local}, {shown, graphics}, {saves, saved}};
+    for (unsigned i = 0; i < ARRAYSIZE(extra) + ARRAYSIZE(others); ++i) {
+        Range r = i < ARRAYSIZE(extra) ? extra[i] : others[i - ARRAYSIZE(extra)];
+        if (i == ARRAYSIZE(extra))
+            globals = count;
         for (unsigned j = 0; j < r.size; j += PAGE)
-            layout[k++] = (Range){r.ptr + j, min(PAGE, r.size - j)};
+            layout[count++] = (Range){r.ptr + j, min(PAGE, r.size - j)};
     }
     return TRUE;
 }
 
-static void discard(Image *s) {
-    drop(s->assets);
-    for (unsigned i = 0; i < s->count; ++i)
-        if (s->pages[i] && !--s->pages[i]->refs) {
-            free(s->pages[i]);
-            used -= sizeof(Page);
+// --- The file -------------------------------------------------------------------------------------
+
+// Places in it are in units of 16 bytes. It only ever grows, and `end` is written last.
+typedef struct {
+    char magic[8];
+    uint32_t version, base, arena_at, graphics_at, pages, frames;
+    volatile uint32_t end, complete;
+    uint32_t reserved[6];
+} Header;
+_Static_assert(sizeof(Header) == FIRST * UNIT, "The first part follows the header");
+static const char magic[] = "PODRSEEK";
+enum { VERSION = 1, PART = 0x54524150 };
+extern IMAGE_DOS_HEADER __ImageBase;
+
+typedef struct {
+    uint32_t base; // Another one that this is the difference from, or 0.
+    WORD packed, size;
+    uint64_t hash;
+} Blob; // Then its data.
+typedef struct {
+    uint64_t key;
+    uint32_t packed, size;
+} Content; // Then its data.
+typedef struct {
+    uint32_t magic, units, state, reserved;
+} Part; // Then everything new, and a State.
+typedef struct {
+    uint32_t frame, pages, assets;
+    int32_t flag;
+    ReplayAudio audio;
+} State; // Then a Change for each page, and one for each asset.
+typedef struct {
+    uint32_t what, at;
+} Change;
+
+typedef struct {
+    uint32_t state, blob;
+} Version;
+typedef struct {
+    Version *list;
+    uint32_t count, room;
+} Versions;
+typedef struct {
+    uint32_t frame;
+    int32_t flag;
+    ReplayAudio audio;
+} Moment;
+
+// A run is one recording for each time the game was started, and each has a file of its own. This game
+// started as the one at `home` did.
+typedef struct {
+    WCHAR *path;
+    uint32_t total_frames;
+    HANDLE file;
+    const volatile Header *header;
+    uint32_t end; // Up to where it has been read, or written.
+    BOOL given_up;
+    enum { WAITING, FITS, DIFFERS } fit;
+    // Its index, which every reader builds.
+    Versions *versions; // Of each page, by the state that brought it.
+    Moment *moments;
+    uint32_t *asset_at; // Where each asset's contents are.
+    uint32_t *there;    // What it has in place of each of `owns`.
+    unsigned moment_count, moment_room, asset_room, there_room;
+} Store;
+static Store *stores, *store, *home; // store: the one in use.
+static unsigned store_count;
+static BOOL writing, preparing, own_file;
+static BOOL checking; // Only compares, never goes to a moment.
+
+typedef struct {
+    const BYTE *data;
+    const Store *of;
+    uint32_t first, size, used;
+} View;
+enum { VIEW = 16 << 20, VIEWS = 10 };
+static View views[VIEWS];
+
+static void close_views(void) {
+    for (unsigned i = 0; i < VIEWS; ++i)
+        if (views[i].data && views[i].of == store) {
+            UnmapViewOfFile(views[i].data);
+            views[i] = (View){0};
         }
-    used -= s->bytes;
-    free(s);
 }
 
-// The first image after a frame.
-static unsigned after(unsigned frame) {
-    unsigned low = 0, high = image_count;
+static const void *map(uint32_t offset, uint32_t size) {
+    HANDLE mapping = CreateFileMappingW(store->file, NULL, PAGE_READONLY, 0, 0, NULL);
+    if (!mapping)
+        return NULL;
+    void *data = MapViewOfFile(mapping, FILE_MAP_READ, 0, offset, size);
+    CloseHandle(mapping);
+    return data;
+}
+
+// Part of the file, valid until a few more have been looked at. NULL if it isn't all there.
+static const void *look(uint32_t at, uint32_t size) {
+    static uint32_t clock;
+    if (at < FIRST || at >= store->end || size > (uint64_t)(store->end - at) * UNIT || size > LARGEST)
+        return NULL;
+    // 2^28 units is 4 GiB, past which nothing is added.
+    uint32_t byte = at * UNIT, first = byte / VIEW * VIEW, last = store->end * UNIT;
+    View *oldest = views;
+    for (unsigned i = 0; i < VIEWS; ++i) {
+        View *v = &views[i];
+        BOOL same = v->data && v->of == store && v->first == first;
+        if (same && byte - first + size <= v->size) {
+            v->used = ++clock;
+            return v->data + (byte - first);
+        }
+        if (same)
+            v->used = 0; // It has grown since.
+        if (v->used < oldest->used)
+            oldest = v;
+    }
+    if (oldest->data)
+        UnmapViewOfFile(oldest->data);
+    uint32_t length = min(last - first, VIEW + LARGEST);
+    *oldest = (View){map(first, length), store, first, length, ++clock};
+    if (!oldest->data) {
+        *oldest = (View){0};
+        return NULL;
+    }
+    return oldest->data + (byte - first);
+}
+
+static BOOL more(void *array, unsigned *room, unsigned need, size_t size) {
+    if (need <= *room)
+        return TRUE;
+    unsigned next = *room ? *room : 4;
+    while (next < need)
+        next *= 2;
+    void *grown = realloc(*(void **)array, next * size);
+    if (!grown)
+        return FALSE;
+    memset((BYTE *)grown + *room * size, 0, (next - *room) * size);
+    *(void **)array = grown;
+    *room = next;
+    return TRUE;
+}
+
+static uint32_t version_at(unsigned page, unsigned state) {
+    const Versions *v = &store->versions[page];
+    unsigned low = 0, high = v->count;
     while (low < high) {
         unsigned mid = (low + high) / 2;
-        if (images[mid]->frame <= frame)
+        if (v->list[mid].state <= state)
             low = mid + 1;
         else
             high = mid;
     }
-    return low;
+    return low ? v->list[low - 1].blob : ZERO_PAGE;
 }
 
-void replay_cache_clear(void) {
-    while (image_count)
-        discard(images[--image_count]);
-    newest = NULL;
-    free(layout);
-    layout = NULL;
+static uint32_t latest(unsigned page) {
+    const Versions *v = &store->versions[page];
+    return v->count ? v->list[v->count - 1].blob : ZERO_PAGE;
 }
 
-unsigned replay_cache_nearest(unsigned target) {
-    unsigned i = after(target);
-    return i ? images[i - 1]->frame : 0;
-}
-
-unsigned replay_cache_last(void) { return replay_cache_nearest(UINT_MAX); }
-void replay_cache_undo(void) { rescan = TRUE; }
-
-static void drop_images(unsigned from, unsigned to) {
-    for (unsigned i = from; i < to; ++i)
-        discard(images[i]);
-    memmove(images + from, images + to, (image_count - to) * sizeof(*images));
-    image_count -= to - from;
-}
-
-// How far playback would have to go to reach what these images cover, from the one before them.
-static unsigned reach(unsigned from, unsigned to) {
-    unsigned start = from ? images[from - 1]->frame : 0;
-    return (to < image_count ? images[to]->frame : images[to - 1]->frame + 1) - start;
-}
-
-// Over the limit, the images that are missed least go: every other one of the closest together, or, for
-// graphics, those of the room that is quickest to play again. So a long run keeps some of all its parts.
-static BOOL evict(BOOL graphics) {
-    // A room's first image also saves a load, and the first of all saves starting the game again. They take
-    // about as long as this many steps.
-    enum { LOAD = 6000, START = 30000 };
-    unsigned from = 0, to = 0, least = UINT_MAX;
-    for (unsigned i = 0, next; i < image_count; i = next) {
-        BOOL last = FALSE;
-        for (next = i; next < image_count && (next == i || graphics) && images[next]->assets == images[i]->assets; ++next)
-            last |= images[next] == newest;
-        if (last)
-            continue;
-        unsigned cost = reach(i, next);
-        if (!graphics && (!i || images[i - 1]->assets != images[i]->assets))
-            cost += LOAD;
-        if (!i)
-            cost += START;
-        if (cost < least) {
-            least = cost;
-            from = i;
-            to = next;
-        }
+static BOOL add_state(const State *s, uint32_t size) {
+    const Change *change = (const Change *)(s + 1);
+    if (size < sizeof(*s) || s->pages > count || (size - sizeof(*s)) / sizeof(*change) < (uint64_t)s->pages + s->assets ||
+        (store->moment_count && s->frame <= store->moments[store->moment_count - 1].frame) ||
+        !more(&store->moments, &store->moment_room, store->moment_count + 1, sizeof(*store->moments)))
+        return FALSE;
+    for (unsigned i = 0; i < s->pages; ++i, ++change) {
+        Versions *v = change->what < count ? &store->versions[change->what] : NULL;
+        if (!v || !more(&v->list, &v->room, v->count + 1, sizeof(*v->list)))
+            return FALSE;
+        v->list[v->count++] = (Version){store->moment_count, change->at};
     }
-    drop_images(from, to);
-    return to > from;
+    for (unsigned i = 0; i < s->assets; ++i, ++change) {
+        if (change->what >= 1 << 24 || !more(&store->asset_at, &store->asset_room, change->what + 1, sizeof(*store->asset_at)))
+            return FALSE;
+        store->asset_at[change->what] = change->at;
+    }
+    store->moments[store->moment_count++] = (Moment){s->frame, s->flag, s->audio};
+    return TRUE;
 }
 
-static BOOL low_memory(void) {
-    // Leave address space for the next room, its renderer and the undo ring.
-    MEMORYSTATUSEX status = {.dwLength = sizeof(status)};
-    return GlobalMemoryStatusEx(&status) && status.ullAvailVirtual < (512u << 20);
+static BOOL find_asset(unsigned asset, GraphicsContent *out, BOOL data) {
+    static BYTE *block;
+    static unsigned room;
+    if (asset >= store->asset_room || !store->asset_at[asset])
+        return FALSE;
+    const Content *c = look(store->asset_at[asset], sizeof(*c));
+    if (!c)
+        return FALSE;
+    Content about = *c;
+    *out = (GraphicsContent){NULL, about.size, about.key};
+    if (!data)
+        return TRUE;
+    if (!more(&block, &room, about.size, 1) ||
+        !(c = look(store->asset_at[asset], sizeof(*c) + about.packed)) ||
+        !unpack((const BYTE *)(c + 1), about.packed, block, about.size))
+        return FALSE;
+    out->data = block;
+    return TRUE;
 }
 
-void replay_cache_save(unsigned frame, int flag) {
-    if (disabled || replay_cache_nearest(frame) == frame)
-        return;
-    if ((!layout && !make_layout()) || !update_layout())
-        return;
+// --- Pages ----------------------------------------------------------------------------------------
+
+static const BYTE zero[PAGE];
+static uint64_t zero_hash[PAGE / 4 + 1]; // Of that many words. Almost every page is whole.
+
+static uint64_t hash_zero(unsigned size) {
+    if (size % 4)
+        return pack_hash(zero, size).low;
+    if (!zero_hash[size / 4])
+        zero_hash[size / 4] = pack_hash(zero, size).low;
+    return zero_hash[size / 4];
+}
+
+static uint64_t blob_hash(uint32_t at, unsigned size) {
+    const Blob *b = at == ZERO_PAGE ? NULL : look(at, sizeof(*b));
+    return at == ZERO_PAGE ? hash_zero(size) : b ? b->hash : 0;
+}
+
+// The pages others are the difference from are few, and most of the work of unpacking.
+static const BYTE *unpack_base(uint32_t at, unsigned size) {
+    static struct {
+        const Store *of;
+        uint32_t at;
+        BYTE data[PAGE];
+    } *bases;
+    enum { BASES = 4096 };
+    if (!bases && !(bases = calloc(BASES, sizeof(*bases))))
+        return NULL;
+    unsigned slot = at * 2654435761u >> 20;
+    if (bases[slot].at == at && bases[slot].of == store)
+        return bases[slot].data;
+    const Blob *b = look(at, sizeof(*b) + PAGE);
+    if (!b && !(b = look(at, sizeof(*b))))
+        return NULL;
+    uint32_t packed = b->packed;
+    if (b->base || b->size != size || !(b = look(at, sizeof(*b) + packed)))
+        return NULL;
+    bases[slot].at = 0;
+    if (!unpack((const BYTE *)(b + 1), packed, bases[slot].data, size))
+        return NULL;
+    bases[slot].of = store;
+    bases[slot].at = at;
+    return bases[slot].data;
+}
+
+static BOOL unpack_page(uint32_t at, BYTE *out, unsigned size) {
+    if (at == ZERO_PAGE) {
+        memset(out, 0, size);
+        return TRUE;
+    }
+    const Blob *b = look(at, sizeof(*b));
+    if (!b || b->size != size)
+        return FALSE;
+    uint32_t base = b->base, packed = b->packed;
+    if (!(b = look(at, sizeof(*b) + packed)) || !unpack((const BYTE *)(b + 1), packed, out, size))
+        return FALSE;
+    if (!base)
+        return TRUE;
+    const BYTE *from = unpack_base(base, size);
+    if (from)
+        pack_difference(out, out, from, size);
+    return from != NULL;
+}
+
+// --- What only one process has --------------------------------------------------------------------
+
+// A few of the globals hold addresses of the system's objects, which stay the same for as long as the game
+// runs. The first moment of the file shows which: there everything else is the same in both games.
+typedef struct {
+    WORD page, word;
+    uint32_t here;
+} Own;
+static Own *owns;
+static unsigned own_count, own_room, *own_from; // own_from: the first of each page.
+static BOOL owns_known;
+static struct {
+    unsigned frame;
+    uint64_t *hashes;
+    BYTE *globals; // As they were here.
+} opening;
+
+static BOOL note_opening(unsigned frame) {
+    opening.hashes = malloc(count * sizeof(*opening.hashes));
+    opening.globals = malloc((globals - arena) * PAGE);
     BYTE *changes = snapshot_changes();
-    if (!changes)
-        return;
-    size_t bytes = sizeof(Image) + count * sizeof(Page *);
-    Image *s = calloc(1, bytes);
-    if (!s)
-        return;
-    used += bytes;
-    s->bytes = bytes;
-    s->frame = frame;
-    s->flag = flag;
-    s->audio = replay_audio;
-    s->assets = retain(newest ? newest->assets : NULL);
-    if (!s->assets) {
-        discard(s);
-        return;
-    }
-    unsigned arena = snapshot_arena_pages();
-    static const BYTE zero[PAGE];
+    if (!opening.hashes || !opening.globals || !changes)
+        return FALSE;
+    for (unsigned i = 0; i < count; ++i)
+        opening.hashes[i] = i < arena && !changes[i] ? hash_zero(PAGE) : pack_hash(layout[i].ptr, layout[i].size).low;
+    for (unsigned i = arena; i < globals; ++i)
+        memcpy(opening.globals + (i - arena) * PAGE, layout[i].ptr, layout[i].size);
+    opening.frame = frame;
+    replay_graphics_started();
+    return TRUE;
+}
+
+// Compares this game's opening with the file's.
+static BOOL compare_opening(void) {
+    unsigned different = 0;
+    own_count = 0;
+    if (!own_from && !(own_from = calloc(count + 1, sizeof(*own_from))))
+        return FALSE;
     for (unsigned i = 0; i < count; ++i) {
-        Page *p = newest && i < newest->count ? newest->pages[i] : NULL;
-        Range r = layout[i];
-        if ((i >= arena || !newest || rescan || changes[i] == 1) &&
-            memcmp(r.ptr, p ? p->data : zero, r.size)) {
-            if (p && !memcmp(r.ptr, zero, r.size)) {
-                p = NULL;
-            } else {
-                p = malloc(sizeof(*p));
-                if (!p) {
-                    discard(s);
-                    return;
-                }
-                used += sizeof(*p);
-                p->refs = 0;
-                memcpy(p->data, r.ptr, r.size);
+        own_from[i] = own_count;
+        uint32_t blob = version_at(i, 0), there[PAGE / 4];
+        if (blob_hash(blob, layout[i].size) == opening.hashes[i])
+            continue;
+        if (i < arena || i >= globals || !unpack_page(blob, (BYTE *)there, layout[i].size)) {
+            if (!different++)
+                fprintf(stderr, "Podrace PC: replay cache: %p isn't the same here\n", layout[i].ptr);
+            continue;
+        }
+        const uint32_t *here = (const uint32_t *)(opening.globals + (i - arena) * PAGE);
+        for (unsigned w = 0; w < layout[i].size / 4; ++w)
+            if (here[w] != there[w] && more(&owns, &own_room, own_count + 1, sizeof(*owns)) &&
+                more(&store->there, &store->there_room, own_count + 1, sizeof(*store->there))) {
+                store->there[own_count] = there[w];
+                owns[own_count++] = (Own){i, w, here[w]};
             }
-        }
-        if (p)
-            ++p->refs;
-        s->pages[s->count++] = p;
     }
-    if (image_count == image_room) {
-        unsigned room = image_room ? image_room * 2 : 256;
-        Image **grown = realloc(images, room * sizeof(*images));
-        if (!grown) {
-            discard(s);
-            return;
-        }
-        images = grown;
-        image_room = room;
+    own_from[count] = own_count;
+    owns_known = !different;
+    fprintf(stderr, "Podrace PC: replay cache: %s (%u pages differ, %u addresses are this game's)\n",
+            different ? "made by a game unlike this one" : "fits this game", different, own_count);
+    return !different;
+}
+
+// The other parts of the run were made by games like the one that made the first, so theirs are at the same
+// places.
+static BOOL learn_owns(void) {
+    if (!more(&store->there, &store->there_room, own_count + 1, sizeof(*store->there)))
+        return FALSE;
+    for (unsigned i = 0; i < own_count; ++i) {
+        uint32_t page[PAGE / 4];
+        unsigned size = layout[owns[i].page].size;
+        if (!unpack_page(version_at(owns[i].page, 0), (BYTE *)page, size))
+            return FALSE;
+        store->there[i] = page[owns[i].word];
     }
+    return TRUE;
+}
+
+static void swap_own(unsigned page, BYTE *data, BOOL to_file) {
+    for (unsigned i = own_from ? own_from[page] : 0; own_from && i < own_from[page + 1]; ++i) {
+        uint32_t *word = (uint32_t *)data + owns[i].word;
+        if (*word == (to_file ? owns[i].here : store->there[i]))
+            *word = to_file ? store->there[i] : owns[i].here;
+    }
+}
+
+void replay_cache_device_reset(BOOL done) {
+    static BYTE *before;
+    if (!opening.frame || (!before && !(before = malloc((globals - arena) * PAGE))))
+        return;
+    for (unsigned i = arena; i < globals; ++i) {
+        uint32_t *was = (uint32_t *)(before + (i - arena) * PAGE);
+        if (!done) {
+            memcpy(was, layout[i].ptr, layout[i].size);
+            continue;
+        }
+        const uint32_t *is = (const uint32_t *)layout[i].ptr;
+        uint32_t *first = (uint32_t *)(opening.globals + (i - arena) * PAGE);
+        for (unsigned w = 0; w < layout[i].size / 4; ++w)
+            if (is[w] != was[w] && first[w] == was[w])
+                first[w] = is[w];
+        opening.hashes[i] = pack_hash(first, layout[i].size).low;
+    }
+    if (!done || home->fit != FITS || own_file)
+        return;
+    Store *was = store;
+    store = home;
+    compare_opening();
+    for (store = stores; store < stores + store_count; ++store)
+        if (store != home && store->fit == FITS && !learn_owns())
+            store->fit = DIFFERS;
+    store = was;
+}
+
+// --- Writing --------------------------------------------------------------------------------------
+
+static uint32_t *known; // The page of the file that each page of the game is, until it's written to.
+static uint32_t *full;  // The last whole one of each page.
+static BYTE *part;
+static unsigned part_size, part_room;
+
+typedef struct {
+    uint64_t key;
+    uint32_t at;
+} Place;
+typedef struct {
+    Place *list;
+    unsigned count, room;
+} Places;
+static Places blobs, contents;
+
+static Place *place_of(Places *p, uint64_t key) {
+    if ((p->count + 1) * 2 > p->room) {
+        Places grown = {calloc(p->room ? p->room * 2 : 1 << 16, sizeof(Place)), p->count, p->room ? p->room * 2 : 1 << 16};
+        if (!grown.list)
+            return NULL;
+        for (unsigned i = 0; i < p->room; ++i)
+            if (p->list[i].at) {
+                unsigned k = (unsigned)p->list[i].key & (grown.room - 1);
+                while (grown.list[k].at)
+                    k = (k + 1) & (grown.room - 1);
+                grown.list[k] = p->list[i];
+            }
+        free(p->list);
+        *p = grown;
+    }
+    unsigned k = (unsigned)key & (p->room - 1);
+    while (p->list[k].at && p->list[k].key != key)
+        k = (k + 1) & (p->room - 1);
+    return &p->list[k];
+}
+
+static void remember(Places *p, uint64_t key, uint32_t at) {
+    Place *place = place_of(p, key);
+    if (place && !place->at) {
+        *place = (Place){key, at};
+        ++p->count;
+    }
+}
+
+// Room at the end of the part, on a unit of its own.
+static BYTE *extend(unsigned size, uint32_t *at) {
+    unsigned from = (part_size + UNIT - 1) & ~(UNIT - 1u);
+    if (!more(&part, &part_room, from + size, 1))
+        return NULL;
+    memset(part + part_size, 0, from - part_size);
+    *at = store->end + from / UNIT;
+    part_size = from + size;
+    return part + from;
+}
+
+static uint32_t keep_page(unsigned page, const BYTE *data, unsigned size) {
+    uint64_t hash = pack_hash(data, size).low;
+    if (hash == hash_zero(size))
+        return ZERO_PAGE;
+    // A page of another size never has the same number.
+    uint64_t key = hash + size;
+    Place *place = place_of(&blobs, key);
+    if (place && place->at)
+        return place->at;
+    BYTE whole[PAGE + 64], change[PAGE + 64], different[PAGE];
+    uint32_t base = full[page], at;
+    unsigned best = UINT_MAX;
+    const BYTE *from = base ? unpack_base(base, size) : NULL;
+    if (from) {
+        pack_difference(different, data, from, size);
+        best = pack(different, size, change);
+    }
+    if (best > PAGE / 4) {
+        unsigned alone = pack(data, size, whole);
+        if (alone <= best + best / 4) {
+            best = alone;
+            base = 0;
+        }
+    }
+    Blob *b = (Blob *)extend(sizeof(*b) + best, &at);
+    if (!b)
+        return 0;
+    *b = (Blob){base, best, size, hash};
+    memcpy(b + 1, base ? change : whole, best);
+    if (!base)
+        full[page] = at;
+    remember(&blobs, key, at);
+    return at;
+}
+
+static Change *asset_changes;
+static unsigned asset_change_count, asset_change_room;
+
+static BOOL keep_asset(unsigned asset, const GraphicsContent *c) {
+    if ((asset < store->asset_room && store->asset_at[asset]) || pack_bound(c->size) > LARGEST - sizeof(Content))
+        return TRUE;
+    Place *place = place_of(&contents, c->key);
+    uint32_t at = place ? place->at : 0;
+    if (!at) {
+        unsigned was = part_size;
+        Content *to = (Content *)extend(sizeof(*to) + pack_bound(c->size), &at);
+        if (!to)
+            return FALSE;
+        *to = (Content){c->key, pack(c->data, c->size, (BYTE *)(to + 1)), c->size};
+        part_size = max(was, (at - store->end) * UNIT + sizeof(*to) + to->packed);
+        remember(&contents, c->key, at);
+    }
+    if (!more(&asset_changes, &asset_change_room, asset_change_count + 1, sizeof(*asset_changes)))
+        return FALSE;
+    asset_changes[asset_change_count++] = (Change){asset, at};
+    return TRUE;
+}
+
+static BOOL write_at(uint32_t at, const void *data, unsigned size) {
+    uint64_t offset = (uint64_t)at * UNIT;
+    OVERLAPPED where = {.Offset = (DWORD)offset, .OffsetHigh = (DWORD)(offset >> 32)};
+    DWORD done;
+    return WriteFile(store->file, data, size, &done, &where) && done == size;
+}
+
+static void stop_writing(const char *why) {
+    if (writing)
+        fprintf(stderr, "Podrace PC: replay cache: nothing more is added (%s)\n", why);
+    writing = FALSE;
+    store->given_up = TRUE;
+}
+
+// Leaves some of the disk for the player.
+static BOOL disk_is_full(void) {
+    static unsigned saved;
+    WCHAR folder[MAX_PATH];
+    ULARGE_INTEGER left;
+    if (saved++ % 64)
+        return FALSE;
+    wcscpy_s(folder, ARRAYSIZE(folder), store->path && wcslen(store->path) < MAX_PATH ? store->path : L".\\x");
+    WCHAR *name = wcsrchr(folder, L'\\');
+    if (name)
+        name[1] = 0;
+    return GetDiskFreeSpaceExW(folder, &left, NULL, NULL) && left.QuadPart < 2ull << 30;
+}
+
+static void save(unsigned frame, int flag) {
+    static Change *changed;
+    BYTE *changes = snapshot_changes(), page[PAGE];
+    if (!changes || (!changed && !(changed = malloc(count * sizeof(*changed)))))
+        return;
+    if (store->end > (4000u << 20) / UNIT) {
+        stop_writing("it's full");
+        return;
+    }
+    if (disk_is_full()) {
+        stop_writing("the disk is almost full");
+        return;
+    }
+    uint32_t at;
+    part_size = 0;
+    asset_change_count = 0;
+    Part *head = (Part *)extend(sizeof(*head), &at);
+    unsigned n = 0;
+    BOOL good = head && replay_graphics_keep(keep_asset);
+    for (unsigned i = 0; good && i < count; ++i) {
+        uint32_t blob = known[i];
+        if (i >= arena || changes[i] == 1) {
+            const BYTE *from = layout[i].ptr;
+            if (i >= arena && i < globals && own_from && own_from[i] != own_from[i + 1]) {
+                from = memcpy(page, from, layout[i].size);
+                swap_own(i, page, TRUE);
+            }
+            blob = known[i] = keep_page(i, from, layout[i].size);
+            good = blob != 0;
+        }
+        if (blob != latest(i))
+            changed[n++] = (Change){i, blob};
+    }
+    State *s = good ? (State *)extend(sizeof(*s) + (n + asset_change_count) * sizeof(Change), &at) : NULL;
+    if (!s) {
+        stop_writing("out of memory");
+        return;
+    }
+    *s = (State){frame, n, asset_change_count, flag, replay_audio};
+    memcpy(s + 1, changed, n * sizeof(Change));
+    memcpy((Change *)(s + 1) + n, asset_changes, asset_change_count * sizeof(Change));
+    unsigned state = at, state_size = part_size - (at - store->end) * UNIT;
+    extend(0, &at); // Fills up the last unit.
+    head = (Part *)part;
+    *head = (Part){PART, part_size / UNIT, state - store->end, state_size};
+    if (!write_at(store->end, part, part_size)) {
+        stop_writing("the disk is full");
+        return;
+    }
+    add_state((const State *)(part + (state - store->end) * UNIT), state_size);
+    store->end += part_size / UNIT;
+    write_at(offsetof(Header, end) / UNIT, &(uint32_t[4]){store->end}, UNIT);
     for (unsigned i = 0; i < arena; ++i)
         if (changes[i])
             changes[i] = 2;
-    rescan = FALSE;
-    unsigned at = after(frame);
-    memmove(images + at + 1, images + at, (image_count++ - at) * sizeof(*images));
-    images[at] = newest = s;
-    for (BOOL graphics; (graphics = asset_bytes > GRAPHICS) || used > RAM || low_memory();)
-        if (!evict(graphics) && !evict(!graphics))
-            break;
+}
+
+// --- Reading along --------------------------------------------------------------------------------
+
+static void forget_index(void) {
+    for (unsigned i = 0; store->versions && i < count; ++i)
+        store->versions[i].count = 0;
+    store->moment_count = 0;
+    if (store->asset_at)
+        memset(store->asset_at, 0, store->asset_room * sizeof(*store->asset_at));
+    store->end = FIRST;
+}
+
+static Header expected(void) {
+    unsigned size, objects;
+    Header h = {.version = VERSION, .base = (DWORD)&__ImageBase, .arena_at = (DWORD)layout[0].ptr,
+                .graphics_at = (DWORD)replay_graphics_memory(&size, &objects), .pages = count, .frames = store->total_frames};
+    memcpy(h.magic, magic, sizeof(h.magic));
+    return h;
+}
+
+static void close_file(void) {
+    close_views();
+    if (store->header)
+        UnmapViewOfFile((const void *)store->header);
+    if (store->file != INVALID_HANDLE_VALUE)
+        CloseHandle(store->file);
+    store->header = NULL;
+    store->file = INVALID_HANDLE_VALUE;
+}
+
+static BOOL open_file(const WCHAR *name, BOOL write, DWORD flags) {
+    store->file = CreateFileW(name, GENERIC_READ | (write ? GENERIC_WRITE : 0), FILE_SHARE_READ | (write ? 0 : FILE_SHARE_WRITE) | FILE_SHARE_DELETE,
+                       NULL, write ? OPEN_ALWAYS : OPEN_EXISTING, flags, NULL);
+    if (store->file == INVALID_HANDLE_VALUE)
+        return FALSE;
+    Header want = expected(), have = {0};
+    DWORD got;
+    BOOL same = ReadFile(store->file, &have, sizeof(have), &got, NULL) && got == sizeof(have) &&
+                !memcmp(&have, &want, offsetof(Header, end)) && have.end >= FIRST;
+    if (!same && write) {
+        want.end = FIRST;
+        SetFilePointer(store->file, 0, NULL, FILE_BEGIN);
+        same = SetEndOfFile(store->file) && WriteFile(store->file, &want, sizeof(want), &got, NULL) && got == sizeof(want);
+    }
+    if (!same || !(store->header = map(0, sizeof(*store->header)))) {
+        close_file();
+        return FALSE;
+    }
+    writing = write;
+    forget_index();
+    return TRUE;
+}
+
+// With no one to read along with, this game keeps its own.
+static void open_own(void) {
+    WCHAR folder[MAX_PATH], name[MAX_PATH];
+    close_file();
+    own_file = TRUE;
+    owns_known = FALSE;
+    store->fit = FITS; // There is no other game's in it.
+    if (own_from)
+        memset(own_from, 0, (count + 1) * sizeof(*own_from));
+    own_count = 0;
+    BYTE *changes = snapshot_changes();
+    for (unsigned i = 0; changes && i < arena; ++i) {
+        known[i] = ZERO_PAGE;
+        changes[i] = changes[i] != 0; // Whatever was written has to be kept from here on.
+    }
+    if (!changes || !GetTempPathW(ARRAYSIZE(folder), folder) || !GetTempFileNameW(folder, L"pod", 0, name) ||
+        !open_file(name, TRUE, FILE_ATTRIBUTE_TEMPORARY | FILE_FLAG_DELETE_ON_CLOSE))
+        store->given_up = TRUE;
+}
+
+static void read_on(void) {
+    uint32_t until = store->header ? store->header->end : 0;
+    while (store->end < until) {
+        uint32_t from = store->end;
+        // look() goes by what has been read, so let it see this part.
+        store->end = until;
+        const Part *p = look(from, sizeof(*p));
+        Part head = p ? *p : (Part){0};
+        const State *s = head.magic == PART && head.units && head.units <= until - from && head.state < head.units
+                             ? look(from + head.state, head.reserved)
+                             : NULL;
+        if (!s || !add_state(s, head.reserved)) {
+            fprintf(stderr, "Podrace PC: replay cache: damaged after frame %u\n", replay_cache_last());
+            store->end = from;
+            store->given_up = TRUE;
+            return;
+        }
+        store->end = from + head.units;
+    }
+}
+
+BOOL replay_cache_add(const WCHAR *path, unsigned frames) {
+    Store *grown = realloc(stores, (store_count + 1) * sizeof(*stores));
+    if (!grown)
+        return FALSE;
+    stores = grown;
+    stores[store_count++] = (Store){.path = path && *path ? _wcsdup(path) : NULL, .total_frames = frames,
+                                    .file = INVALID_HANDLE_VALUE};
+    return TRUE;
+}
+
+BOOL replay_cache_install(unsigned part, BOOL prepare) {
+    if (part >= store_count)
+        return FALSE;
+    store = home = &stores[part];
+    preparing = prepare;
+    checking = GetEnvironmentVariableW(L"PODRACE_PC_TEST_STATES", NULL, 0) != 0;
+    replay_graphics_source(find_asset);
+    return replay_graphics_install();
+}
+
+static BOOL start(void) {
+    if (layout)
+        return !store->given_up || store->moment_count;
+    BOOL good = make_layout() && (known = malloc(count * sizeof(*known))) && (full = calloc(count, sizeof(*full)));
+    for (unsigned i = 0; good && i < store_count; ++i)
+        good = (stores[i].versions = calloc(count, sizeof(*stores[i].versions))) != NULL;
+    if (!good) {
+        for (unsigned i = 0; i < store_count; ++i)
+            stores[i].given_up = TRUE;
+        return FALSE;
+    }
+    for (unsigned i = 0; i < count; ++i)
+        known[i] = i < arena ? ZERO_PAGE : 0;
+    if (!home->path)
+        open_own();
+    return !store->given_up;
+}
+
+// What a later part may refer to, for a game that goes on with a file.
+static void learn_places(void) {
+    for (unsigned i = 0; i < count; ++i)
+        for (unsigned k = 0; k < store->versions[i].count; ++k) {
+            uint32_t at = store->versions[i].list[k].blob;
+            const Blob *b = at == ZERO_PAGE ? NULL : look(at, sizeof(*b));
+            if (!b)
+                continue;
+            if (!b->base)
+                full[i] = at;
+            remember(&blobs, b->hash + b->size, at);
+        }
+    for (unsigned i = 0; i < store->asset_room; ++i) {
+        const Content *c = store->asset_at[i] ? look(store->asset_at[i], sizeof(*c)) : NULL;
+        if (c)
+            remember(&contents, c->key, store->asset_at[i]);
+    }
+}
+
+static double fit_since; // When this game was found to fit.
+
+static void follow(void) {
+    static double alone_since;
+    if (store->given_up || !store->path || (store == home && (own_file || (writing && store->fit == FITS))) ||
+        (store != home && !owns_known))
+        return;
+    if (store->file == INVALID_HANDLE_VALUE && !open_file(store->path, FALSE, 0)) {
+        double now = pacing_now_ms();
+        if (!alone_since)
+            alone_since = now;
+        // The one that prepares opens it first, unless there is none.
+        if (store == home && now - alone_since > 5000) {
+            fprintf(stderr, "Podrace PC: replay cache: no other game is preparing it\n");
+            open_own();
+        }
+        return;
+    }
+    read_on();
+    if (store->fit != WAITING || !store->moment_count)
+        return;
+    if (store != home) {
+        store->fit = learn_owns() ? FITS : DIFFERS;
+    } else if (opening.frame) {
+        store->fit = store->moments[0].frame == opening.frame && compare_opening() ? FITS : DIFFERS;
+        fit_since = pacing_now_ms();
+        if (store->fit == DIFFERS) {
+            // Unless a game is adding to it, it's from other graphics or an accident, and would never fit.
+            if (store->header->complete)
+                DeleteFileW(store->path);
+            open_own();
+        }
+    }
+}
+
+void replay_cache_poll(void) {
+    static double next;
+    static unsigned other;
+    double now = pacing_now_ms();
+    if (!layout || now < next)
+        return;
+    next = now + 15;
+    follow();
+    // The run's other parts take turns.
+    other = (other + 1) % store_count;
+    if (&stores[other] == store)
+        return;
+    Store *was = store;
+    store = &stores[other];
+    follow();
+    store = was;
+}
+
+BOOL replay_cache_part(unsigned part) {
+    if (part >= store_count || stores[part].fit != FITS || !stores[part].moment_count || checking)
+        return FALSE;
+    if (store == &stores[part])
+        return TRUE;
+    // Nothing that is in place now is known to be in that file.
+    store = &stores[part];
+    memset(known, 0, count * sizeof(*known));
+    replay_graphics_forget();
+    return TRUE;
+}
+
+BOOL replay_cache_waiting(unsigned part) {
+    const Store *other = part < store_count ? &stores[part] : NULL;
+    return other && other->path && other->fit == WAITING && !other->given_up && !checking && !own_file &&
+           (home->fit == WAITING || pacing_now_ms() < fit_since + 500);
+}
+
+BOOL replay_cache_has(unsigned part) {
+    return part < store_count && stores[part].fit == FITS && stores[part].moment_count && !checking;
+}
+
+BOOL replay_cache_complete(void) { return store->header && store->header->complete && store->fit == FITS && store->end == store->header->end; }
+
+void replay_cache_finish(void) {
+    if (writing && store->moment_count)
+        write_at(offsetof(Header, end) / UNIT, &(uint32_t[4]){store->end, TRUE}, UNIT);
+}
+
+static unsigned nearest(const Store *store, unsigned target) {
+    unsigned low = 0, high = store && store->fit == FITS && !checking ? store->moment_count : 0;
+    while (low < high) {
+        unsigned mid = (low + high) / 2;
+        if (store->moments[mid].frame <= target)
+            low = mid + 1;
+        else
+            high = mid;
+    }
+    return low ? store->moments[low - 1].frame : 0;
+}
+
+unsigned replay_cache_nearest(unsigned target) { return nearest(store, target); }
+unsigned replay_cache_last(void) { return nearest(store, UINT_MAX); }
+unsigned replay_cache_nearest_in(unsigned part, unsigned target) {
+    if (!replay_cache_has(part))
+        return 0;
+    unsigned found = nearest(&stores[part], target);
+    return found ? found : stores[part].moments[0].frame;
+}
+
+// Compares what this game has with what another kept of the same step.
+static void check_moment(unsigned frame) {
+    static BYTE there[PAGE], here[PAGE];
+    static unsigned checked, wrong;
+    unsigned state = 0;
+    while (state < store->moment_count && store->moments[state].frame < frame)
+        ++state;
+    if (state == store->moment_count || store->moments[state].frame != frame)
+        return;
+    BYTE *changes = snapshot_changes();
+    unsigned different = 0;
+    for (unsigned i = 0; changes && i < count; ++i) {
+        unsigned size = layout[i].size;
+        memcpy(here, layout[i].ptr, size);
+        if (i >= arena && i < globals)
+            swap_own(i, here, TRUE);
+        uint32_t blob = version_at(i, state);
+        if (pack_hash(here, size).low == blob_hash(blob, size) || !unpack_page(blob, there, size))
+            continue;
+        for (unsigned w = 0; w < size; w += 4)
+            if (*(uint32_t *)(here + w) != *(uint32_t *)(there + w) && different++ < 12)
+                fprintf(stderr, "Podrace PC: replay cache: frame %u %p here %08x there %08x\n", frame,
+                        layout[i].ptr + w, *(uint32_t *)(here + w), *(uint32_t *)(there + w));
+    }
+    ++checked;
+    wrong += different != 0;
+    if (different || checked % 100 == 0)
+        fprintf(stderr, "Podrace PC: replay cache: checked %u moments, %u differ (%u words at frame %u)\n", checked,
+                wrong, different, frame);
+}
+
+void replay_cache_step(unsigned frame, int flag, BOOL room) {
+    if (!start() || !(room || frame % REPLAY_CACHE_EVERY == 0))
+        return;
+    if ((writing && !store->given_up) || !opening.frame || checking || preparing)
+        replay_saves_read();
+    if (!opening.frame && !own_file && !note_opening(frame)) {
+        store->given_up = TRUE;
+        return;
+    }
+    if (preparing && store->file == INVALID_HANDLE_VALUE && !store->given_up && !own_file) {
+        if (!open_file(store->path, TRUE, 0)) {
+            fprintf(stderr, "Podrace PC: replay cache: another game is preparing it\n");
+            replay_stop_now();
+        }
+        read_on();
+        if (!store->moment_count)
+            store->fit = FITS;
+        else if (store->moments[0].frame == frame && compare_opening()) {
+            store->fit = FITS;
+            learn_places();
+        } else {
+            // From another version, or damaged. Start over.
+            close_file();
+            DeleteFileW(store->path);
+            if (!open_file(store->path, TRUE, 0)) {
+                store->given_up = TRUE;
+                return;
+            }
+            store->fit = FITS;
+            own_count = 0;
+            memset(own_from, 0, own_from ? (count + 1) * sizeof(*own_from) : 0);
+        }
+    }
+    replay_cache_poll();
+    if (checking && store->fit == FITS && !writing)
+        check_moment(frame);
+    if (writing && !store->given_up && frame > replay_cache_last())
+        save(frame, flag);
 }
 
 BOOL replay_cache_load(unsigned frame, int *flag) {
-    unsigned at = after(frame);
-    Image *s = at && images[at - 1]->frame == frame ? images[at - 1] : NULL;
-    if (!s || !update_layout())
-        return FALSE;
-    Assets *live = retain(newest->assets);
-    if (!live)
-        return FALSE;
-    references(s->assets, TRUE);
-    references(live, FALSE);
-    drop(live);
-    active_count = s->assets->count;
-    memcpy(active, s->assets->buffers, active_count * sizeof(Buffer));
-    BYTE *keep[ARRAYSIZE(terrain)];
-    for (unsigned i = 0; i < ARRAYSIZE(terrain); ++i)
-        keep[i] = *terrain[i];
-    static const BYTE zero[PAGE];
-    for (unsigned i = 0; i < count; ++i) {
-        Range r = layout[i];
-        const BYTE *data = i < s->count && s->pages[i] ? s->pages[i]->data : zero;
-        if (memcmp(r.ptr, data, r.size))
-            memcpy(r.ptr, data, r.size);
+    static BYTE page[PAGE];
+    unsigned state = 0, high = store->fit == FITS ? store->moment_count : 0;
+    while (state < high) {
+        unsigned mid = (state + high) / 2;
+        if (store->moments[mid].frame < frame)
+            state = mid + 1;
+        else
+            high = mid;
     }
-    for (unsigned i = 0; i < ARRAYSIZE(terrain); ++i)
-        *terrain[i] = keep[i];
-    *flag = s->flag;
-    replay_audio = s->audio;
-    rescan = TRUE;
-    fprintf(stderr, "Podrace PC: restored frame %u (%u states, %u MiB and %u MiB of graphics)\n", frame,
-            image_count, (unsigned)(used >> 20), (unsigned)(asset_bytes >> 20));
+    BYTE *changes = snapshot_changes();
+    if (store->fit != FITS || state == store->moment_count || store->moments[state].frame != frame || !changes)
+        return FALSE;
+    double began = pacing_now_ms();
+    unsigned copied = 0;
+    for (unsigned i = 0; i < count; ++i) {
+        uint32_t blob = version_at(i, state);
+        if (i < arena && changes[i] != 1 && known[i] == blob)
+            continue;
+        if (!unpack_page(blob, page, layout[i].size)) {
+            // Part of it is in place already, so there is no way back from here.
+            fprintf(stderr, "Podrace PC: replay cache: can't read frame %u\n", frame);
+            replay_stop_now();
+        }
+        if (i >= arena && i < globals)
+            swap_own(i, page, FALSE);
+        known[i] = blob;
+        if (memcmp(layout[i].ptr, page, layout[i].size)) {
+            memcpy(layout[i].ptr, page, layout[i].size);
+            ++copied;
+        }
+    }
+    *flag = store->moments[state].flag;
+    replay_audio = store->moments[state].audio;
+    replay_saves_write();
+    replay_graphics_restored();
+    fprintf(stderr, "Podrace PC: restored frame %u (%u pages in %.1f ms, up to frame %u of %u is ready, %u MiB)\n",
+            frame, copied, pacing_now_ms() - began, replay_cache_last(), store->total_frames, store->end / (1048576 / UNIT));
     return TRUE;
+}
+
+void replay_cache_undone(void) {
+    BYTE *changes = writing ? snapshot_changes() : NULL;
+    for (unsigned i = 0; changes && layout && i < arena; ++i)
+        changes[i] = changes[i] != 0;
+}
+
+unsigned replay_cache_first(void) { return store && store->fit == FITS && store->moment_count ? store->moments[0].frame : 0; }
+
+void replay_cache_settled(void) {
+    BYTE *changes = snapshot_changes();
+    for (unsigned i = 0; changes && layout && i < arena; ++i)
+        if (changes[i])
+            changes[i] = 2;
 }

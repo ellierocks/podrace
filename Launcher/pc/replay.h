@@ -15,6 +15,7 @@ BOOL replay_recording_alone(void);
 BOOL replay_playing(void);
 unsigned replay_current(void); // The step being played, or being recorded outside co-op.
 BOOL replay_fast(void);
+BOOL replay_preparing(void); // Unseen, to keep its moments for whoever watches it.
 // A line for the launcher. The status "ended" gives the reason a game stops.
 void tell_launcher(const char *status, const char *format, ...);
 void replay_ended(void); // The game is closing. Gives the result if that was the file's last step.
@@ -53,8 +54,8 @@ typedef struct {
     uint32_t frame;
     uint32_t total;
     uint32_t target; // 0 when not seeking
-    int seek_percent;
-    uint32_t max_cached;
+    uint32_t ready[32][2]; // Where it can go at once.
+    unsigned ready_count;
     BOOL paused;
     BOOL seeking;
     BOOL seeked;
@@ -71,6 +72,7 @@ const char *replay_level_name(int32_t level);
 // Interactive controls called by replay-ui.c (from the window thread / pause loop).
 void replay_toggle_pause(void);
 void replay_request_seek(uint32_t target);
+void replay_request_drag(uint32_t target); // As it is dragged past: whatever is closest at hand.
 void replay_request_relative(int delta_frames);
 void replay_step_frame(int delta);
 void replay_adjust_speed(int delta);

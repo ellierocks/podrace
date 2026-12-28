@@ -157,6 +157,15 @@ private:
   File::IOFile m_writer;
   std::map<u64, std::vector<u8>> m_memory;  // Offset -> what was appended there
 
+  // A drag often revisits blocks from the previous room. Indexed by immutable block number
+  // modulo the slot count. At most 128 * 272 KiB per store, allocated on demand.
+  struct Decoded
+  {
+    u64 offset = 0;
+    std::vector<u8> bytes;
+  };
+  std::array<Decoded, 128> m_decoded{};
+
   // The last state Load gave out, and which chunks it is made of.
   Rollback::MachineImage m_image;
   std::vector<u8> m_spare_state;

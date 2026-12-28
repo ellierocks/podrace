@@ -26,6 +26,7 @@ const MAX_LOG_BYTES: usize = 4 * 1024 * 1024;
 const MAX_LINE_BYTES: usize = 64 * 1024;
 /// How long to wait after the child exits for stderr/stdout readers to finish flushing.
 const DRAIN_GRACE: Duration = Duration::from_millis(500);
+const RESET_GRACE: Duration = Duration::from_millis(30);
 
 /// The PC game's logs in the data folder: solo, linked and replay runs.
 pub const LOG_FILES: [&str; 3] = ["pc-game.log", "pc-run.log", "pc-replay.log"];
@@ -529,7 +530,9 @@ impl SoloGame {
         let status = self.child.lock().unwrap().try_wait()?;
         if let Some(status) = status {
             if !self.logged_exit {
-                drain_until_exit(&self.pipes_done);
+                // Wine's services can hold them open, and a reset doesn't wait for that.
+                let grace = if status.code() == Some(RESET_CODE) { RESET_GRACE } else { DRAIN_GRACE };
+                drain_until(&self.pipes_done, grace);
                 finish_log(&self.log_file, Some(&status));
                 self.logged_exit = true;
             }
@@ -554,6 +557,8 @@ pub struct LinkPlan {
     pub show_ping: bool,
     /// The `.podrace-pc` file to record this run in, when saving that kind of run is on.
     pub record: Option<PathBuf>,
+    /// See `dxvk_passed`.
+    pub dxvk_passed: bool,
 }
 
 /// Settings for playing back a saved PC replay.
@@ -567,13 +572,37 @@ pub struct ReplayPlan {
     /// Let the game load the states saved in the file. They write to its memory, so only for a file
     /// the player trusts.
     pub states: bool,
-    /// Optional starting frame (`PODRACE_PC_REPLAY_FROM`, 0 = start from frame 1).
-    pub from_frame: u32,
-    pub run: Option<(crate::pc_replays::RunTimeline, usize)>,
+    pub shown: Shown,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Shown {
+    /// In a window, as one part of the run that this file describes (`pc_replays::RunTimeline`).
+    Run {
+        timeline: PathBuf,
+        part: usize,
+        /// The frame of that part to start at, or 0.
+        from: u32,
+        /// As they were before a jump that needed another game.
+        speed: Option<u32>,
+        paused: bool,
+    },
+    /// Unseen and as fast as it can, to keep its moments in this file for others to go to.
+    Unseen(PathBuf),
 }
 
 /// Both use the same command pipe, bounded log and exit handling.
 pub type ReplayGame = LinkedGame;
+
+/// What a game that's told what to do through its pipe is for.
+#[derive(Clone, Copy)]
+enum Purpose {
+    /// A room's run, of this generation.
+    Link(u64),
+    Watch,
+    /// `pc_watch::Preparer`'s, by its number.
+    Prepare(u64),
+}
 
 /// A linked PC game process: relays `lk` signalling and status lines on stdin/stdout as
 /// `game::Game` does for the emulator.
@@ -626,7 +655,8 @@ fn wait_for_runner(child: &Mutex<Child>) -> Option<ExitStatus> {
             Ok(Some(status)) => return Some(status),
             Err(_) => return None,
         }
-        std::thread::sleep(Duration::from_millis(100));
+        // A reset starts the game again after this.
+        std::thread::sleep(Duration::from_millis(10));
     }
 }
 
@@ -642,7 +672,7 @@ fn wait_for_stop(child: &Mutex<Child>, sleep: impl Fn(Duration)) {
     let _ = child.wait();
 }
 
-const LINK_VARS: [&str; 19] = [
+const LINK_VARS: [&str; 22] = [
     "PODRACE_PC_LINK",
     "PODRACE_PC_SEAT",
     "PODRACE_PC_RUN",
@@ -657,11 +687,14 @@ const LINK_VARS: [&str; 19] = [
     "PODRACE_PC_REPLAY",
     "PODRACE_PC_REPLAY_STATES",
     "PODRACE_PC_REPLAY_TIMELINE",
-    "PODRACE_PC_REPLAY_OFFSET",
-    "PODRACE_PC_REPLAY_TOTAL",
+    "PODRACE_PC_REPLAY_PART",
+    "PODRACE_PC_REPLAY_PREPARE",
+    "PODRACE_PC_REPLAY_CACHE",
+    "PODRACE_PC_REPLAY_FROM",
     "PODRACE_PC_REPLAY_SPEED",
     "PODRACE_PC_REPLAY_PAUSED",
     "PODRACE_PC_REPLAY_SEEKED",
+    "PODRACE_PC_DXVK_PASSED",
 ];
 
 /// Switches that only `Launcher/pc/pair.py` uses, for scripted runs and faults made on purpose. One
@@ -676,6 +709,17 @@ fn test_only(var: &str) -> bool {
                 | "PODRACE_PC_ROOM_FRAMES"
                 | "PODRACE_PC_SYNCTEST"
         )
+}
+
+/// Whether the game that wrote this log could use DXVK. Asking takes a third of a second, so a reset doesn't ask again.
+pub fn dxvk_passed(log: &Path) -> bool {
+    std::fs::read(log).is_ok_and(|text| String::from_utf8_lossy(&text).contains("DXVK check passed"))
+}
+
+/// What to call a file for the game, which may be running in Wine.
+pub fn game_path(path: &Path) -> Result<String, String> {
+    let name = env_path(path, needs_wine(&find_runner()?));
+    name.into_string().map_err(|name| format!("The game can't open {}.", name.to_string_lossy()))
 }
 
 fn env_path(path: &Path, wine: bool) -> OsString {
@@ -830,7 +874,11 @@ fn init_wine(mut command: Command, log: &Path, limit: Duration) -> Result<(), St
 }
 
 fn drain_until_exit(pipes: &[Receiver<()>]) {
-    let deadline = Instant::now() + DRAIN_GRACE;
+    drain_until(pipes, DRAIN_GRACE);
+}
+
+fn drain_until(pipes: &[Receiver<()>], grace: Duration) {
+    let deadline = Instant::now() + grace;
     for done in pipes {
         let _ = done.recv_timeout(deadline.saturating_duration_since(Instant::now()));
     }
@@ -913,25 +961,36 @@ fn configure_env(
         if let Some(record) = &plan.record {
             command.env("PODRACE_PC_RECORD", env_path(record, wine));
         }
+        if plan.dxvk_passed {
+            command.env("PODRACE_PC_DXVK_PASSED", "1");
+        }
     } else if let Some(plan) = replay {
         command.env("PODRACE_PC_REPLAY", env_path(&plan.path, wine));
-        if let Some((run, index)) = &plan.run {
-            command.env("PODRACE_PC_REPLAY_TIMELINE", env_path(&run.markers, wine))
-                .env("PODRACE_PC_REPLAY_OFFSET", run.starts[*index].to_string())
-                .env("PODRACE_PC_REPLAY_TOTAL", run.total.to_string())
-                .env("PODRACE_PC_REPLAY_PAUSED", if run.paused { "1" } else { "0" });
-            if let Some(speed) = run.speed {
-                command.env("PODRACE_PC_REPLAY_SPEED", speed.to_string());
-            }
-        }
         if plan.states {
             command.env("PODRACE_PC_REPLAY_STATES", "1");
         }
-        if plan.from_frame > 0 {
-            command.env("PODRACE_PC_REPLAY_FROM", plan.from_frame.to_string())
-                .env("PODRACE_PC_REPLAY_SEEKED", "1");
-        } else {
-            command.env_remove("PODRACE_PC_REPLAY_FROM");
+        match &plan.shown {
+            Shown::Run { timeline, part, from, speed, paused } => {
+                command
+                    .env("PODRACE_PC_REPLAY_TIMELINE", env_path(timeline, wine))
+                    .env("PODRACE_PC_REPLAY_PART", part.to_string());
+                if *paused {
+                    command.env("PODRACE_PC_REPLAY_PAUSED", "1");
+                }
+                if let Some(speed) = speed {
+                    command.env("PODRACE_PC_REPLAY_SPEED", speed.to_string());
+                }
+                if *from > 0 {
+                    command
+                        .env("PODRACE_PC_REPLAY_FROM", from.to_string())
+                        .env("PODRACE_PC_REPLAY_SEEKED", "1");
+                }
+            }
+            Shown::Unseen(moments) => {
+                command
+                    .env("PODRACE_PC_REPLAY_PREPARE", "1")
+                    .env("PODRACE_PC_REPLAY_CACHE", env_path(moments, wine));
+            }
         }
     }
 }
@@ -1039,6 +1098,7 @@ pub fn launch(
     mods: &[Mod],
     record: Option<PathBuf>,
     skip_intro: bool,
+    dxvk_passed: bool,
 ) -> Result<SoloGame, String> {
     let log = &rotate_log(log);
     let mut command = prepare_command(
@@ -1058,6 +1118,9 @@ pub fn launch(
         .transpose()?
         .unwrap_or(false);
     configure_solo_env(&mut command, wine, record.as_deref(), skip_intro);
+    if dxvk_passed {
+        command.env("PODRACE_PC_DXVK_PASSED", "1");
+    }
     let mut game = spawn_solo(command, log)?;
     game.replay = record;
     Ok(game)
@@ -1164,8 +1227,41 @@ pub fn launch_replay(
     events: Sender<Event>,
     wake: Arc<dyn Fn() + Send + Sync>,
 ) -> Result<ReplayGame, String> {
-    crate::pc_saves::prepare(playback_dir, install, saves)?;
     let log = &rotate_log(log);
+    replay_command(install, playback_dir, saves, prefix, log, display, plan)
+        .and_then(|command| spawn_replay(command, log, events, wake))
+        .inspect_err(|_| crate::pc_saves::cleanup(playback_dir))
+}
+
+/// The same for a game that nobody sees (`pc_watch::Preparer`).
+#[allow(clippy::too_many_arguments)]
+pub fn launch_unseen(
+    install: &Install,
+    dir: &Path,
+    saves: &crate::pc_saves::Saves,
+    prefix: &Path,
+    log: &Path,
+    display: Display,
+    plan: &ReplayPlan,
+    id: u64,
+    events: Sender<Event>,
+    wake: Arc<dyn Fn() + Send + Sync>,
+) -> Result<ReplayGame, String> {
+    replay_command(install, dir, saves, prefix, log, display, plan)
+        .and_then(|command| spawn_protocol(command, log, Purpose::Prepare(id), events, wake))
+        .inspect_err(|_| crate::pc_saves::cleanup(dir))
+}
+
+fn replay_command(
+    install: &Install,
+    playback_dir: &Path,
+    saves: &crate::pc_saves::Saves,
+    prefix: &Path,
+    log: &Path,
+    display: Display,
+    plan: &ReplayPlan,
+) -> Result<Command, String> {
+    crate::pc_saves::prepare(playback_dir, install, saves)?;
     prepare_command(
         install,
         playback_dir,
@@ -1177,8 +1273,6 @@ pub fn launch_replay(
         None,
         Some(plan),
     )
-    .and_then(|command| spawn_replay(command, log, events, wake))
-    .inspect_err(|_| crate::pc_saves::cleanup(playback_dir))
 }
 
 pub(crate) fn spawn_replay(
@@ -1187,7 +1281,7 @@ pub(crate) fn spawn_replay(
     events: Sender<Event>,
     wake: Arc<dyn Fn() + Send + Sync>,
 ) -> Result<ReplayGame, String> {
-    spawn_protocol(command, log, None, events, wake)
+    spawn_protocol(command, log, Purpose::Watch, events, wake)
 }
 
 pub(crate) fn spawn_link(
@@ -1197,14 +1291,14 @@ pub(crate) fn spawn_link(
     events: Sender<Event>,
     wake: Arc<dyn Fn() + Send + Sync>,
 ) -> Result<LinkedGame, String> {
-    spawn_protocol(command, log, Some(generation), events, wake)
+    spawn_protocol(command, log, Purpose::Link(generation), events, wake)
 }
 
 /// Only room signals carry a generation. Replay and room statuses use separate events.
 fn spawn_protocol(
     mut command: Command,
     log: &Path,
-    generation: Option<u64>,
+    purpose: Purpose,
     events: Sender<Event>,
     wake: Arc<dyn Fn() + Send + Sync>,
 ) -> Result<LinkedGame, String> {
@@ -1248,10 +1342,10 @@ fn spawn_protocol(
                 }
                 let value = match message {
                     Some(Ok(value)) => value,
-                    Some(Err(_)) if generation.is_some() => continue,
+                    Some(Err(_)) if matches!(purpose, Purpose::Link(_)) => continue,
                     _ => serde_json::Value::Null,
                 };
-                if let (Some(id), Some(signal)) = (generation, value.get("signal")) {
+                if let (Purpose::Link(id), Some(signal)) = (purpose, value.get("signal")) {
                     // Signalling can carry addresses and session keys; keep it out of logs.
                     let _ = events.send(Event::GameSignal(id, signal.clone()));
                     drop(log);
@@ -1267,9 +1361,10 @@ fn spawn_protocol(
                         .and_then(|d| d.as_str())
                         .unwrap_or_default()
                         .to_string();
-                    let event = match generation {
-                        Some(id) => Event::GameStatus(game::Kind::Link(id), status.to_string(), detail),
-                        None => Event::PcReplayStatus(status.to_string(), detail),
+                    let event = match purpose {
+                        Purpose::Link(id) => Event::GameStatus(game::Kind::Link(id), status.to_string(), detail),
+                        Purpose::Watch => Event::PcReplayStatus(status.to_string(), detail),
+                        Purpose::Prepare(id) => Event::PcPrepareStatus(id, status.to_string(), detail),
                     };
                     let _ = events.send(event);
                     drop(log);
@@ -1294,9 +1389,10 @@ fn spawn_protocol(
             finish_log(&log_file, status.as_ref());
             let _ = finished.send(());
             let code = status.and_then(|s| s.code());
-            let event = match generation {
-                Some(id) => Event::GameExited(game::Kind::Link(id), code),
-                None => Event::PcReplayExited(code),
+            let event = match purpose {
+                Purpose::Link(id) => Event::GameExited(game::Kind::Link(id), code),
+                Purpose::Watch => Event::PcReplayExited(code),
+                Purpose::Prepare(id) => Event::PcPrepareExited(id, code),
             };
             let _ = events.send(event);
             wake();
@@ -1470,6 +1566,7 @@ mod tests {
             names: ["Ada".into(), "Bo".into()],
             mods: vec![shipped("baby-menu"), shipped("other")],
             show_ping: true,
+            dxvk_passed: false,
             record: None,
         };
         let mut command = Command::new("/bin/sh");
@@ -1597,8 +1694,7 @@ mod tests {
             names: ["Ada".into(), "Bo".into()],
             mods: vec![shipped("baby-menu"), shipped("other")],
             states: false,
-            from_frame: 0,
-            run: None,
+            shown: Shown::Unseen("/tmp/a.seek".into()),
         };
         let configure = |command: &mut Command, plan: &ReplayPlan| {
             configure_env(command, true, WINDOWED_768P, None, &plan.mods, None, None, Some(plan));
@@ -1624,24 +1720,21 @@ mod tests {
         assert_eq!(env(&command, "PODRACE_PC_LINK"), Some(None));
         assert_eq!(env(&command, "PODRACE_PC_RECORD"), Some(None));
         assert_eq!(env(&command, "PODRACE_PC_REPLAY_STATES"), Some(None));
+        assert_eq!(env(&command, "PODRACE_PC_REPLAY_PREPARE"), Some(Some("1".into())));
+        assert_eq!(env(&command, "PODRACE_PC_REPLAY_CACHE"), Some(Some("Z:\\tmp\\a.seek".into())));
         plan.states = true;
-        plan.from_frame = 1800;
-        plan.run = Some((crate::pc_replays::RunTimeline {
-            starts: vec![0, 4196],
-            total: 16251,
-            markers: "/tmp/timeline.txt".into(),
-            speed: Some(3),
-            paused: true,
-        }, 1));
+        let run = |from| Shown::Run { timeline: "/tmp/timeline.txt".into(), part: 1, from, speed: Some(3), paused: true };
+        plan.shown = run(1800);
         configure(&mut command, &plan);
         assert_eq!(env(&command, "PODRACE_PC_REPLAY_STATES"), Some(Some("1".into())));
         assert_eq!(env(&command, "PODRACE_PC_REPLAY_FROM"), Some(Some("1800".into())));
         // Even a jump to the first frame of a different segment must stay unverified.
-        plan.from_frame = 1;
+        plan.shown = run(1);
         configure(&mut command, &plan);
         assert_eq!(env(&command, "PODRACE_PC_REPLAY_SEEKED"), Some(Some("1".into())));
-        assert_eq!(env(&command, "PODRACE_PC_REPLAY_OFFSET"), Some(Some("4196".into())));
-        assert_eq!(env(&command, "PODRACE_PC_REPLAY_TOTAL"), Some(Some("16251".into())));
+        assert_eq!(env(&command, "PODRACE_PC_REPLAY_PREPARE"), Some(None));
+        assert_eq!(env(&command, "PODRACE_PC_REPLAY_TIMELINE"), Some(Some("Z:\\tmp\\timeline.txt".into())));
+        assert_eq!(env(&command, "PODRACE_PC_REPLAY_PART"), Some(Some("1".into())));
         assert_eq!(env(&command, "PODRACE_PC_REPLAY_SPEED"), Some(Some("3".into())));
         assert_eq!(env(&command, "PODRACE_PC_REPLAY_PAUSED"), Some(Some("1".into())));
     }
@@ -1917,8 +2010,7 @@ mod tests {
             names: Default::default(),
             mods: Vec::new(),
             states: false,
-            from_frame: 0,
-            run: None,
+            shown: Shown::Unseen("run.seek".into()),
         };
         configure_env(&mut command, false, fullscreen, None, &[], None, None, Some(&plan));
         let windowed = command

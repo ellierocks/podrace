@@ -69,17 +69,15 @@ constexpr s64 AUTO_HIDE_MS = 2500;
 
 // Stored states are this far apart, so a jump rarely has to replay more than this. A long replay
 // spreads its states over at most MAX_STATES places to stay inside the disk budget.
-constexpr int MIN_STATE_GAP = 60 * 2;
+constexpr int MIN_STATE_GAP = 60;
 constexpr int MAX_STATE_GAP = 60 * 20;
-constexpr int MAX_STATES = 2400;
+constexpr int MAX_STATES = 8000;
 constexpr int LEVEL_STATE_GAP = 30;
 // Restoring a state takes about as long as replaying this many frames.
 constexpr int JUMP_WORTH = 30;
 
 // The frames just played, for stepping back at once. The video thread keeps at most 64 of these.
 constexpr std::size_t STEP_RING_SLOTS = 60;
-// A seek that ends paused replays at least this much, so there is something to step back through.
-constexpr int STEP_BACK_FRAMES = 45;
 
 // A picture appears one frame after it is drawn, over what the frame before left in the frame
 // buffer. So this many are drawn before the one a seek goes to.
@@ -87,7 +85,7 @@ constexpr int ARRIVE_FRAMES = 3;
 
 // While the timeline is dragged the picture comes from the nearest state. Once the pointer rests
 // this long, it goes on to the exact frame.
-constexpr s64 DRAG_REST_MS = 150;
+constexpr s64 DRAG_REST_MS = 65;
 // A seek shows pictures of the way there only if it takes longer than this.
 constexpr s64 SEEK_PREVIEW_AFTER_MS = 400;
 constexpr s64 SEEK_PREVIEW_EVERY_MS = 100;
@@ -485,6 +483,8 @@ struct Player
   bool repaired = false;
   bool seeked = false;
   bool jumped = false;
+  // The last frame looked at isn't the one before this.
+  bool landed = false;
   bool retried = false;
   // Preparing: the parts that are still to be played, each from a state to another.
   std::vector<std::pair<int, int>> holes;
@@ -810,6 +810,16 @@ void SampleLiveMarkers(Core::System& system, Player& player, int frame, bool* le
     return;
   if (TheSettings()->prepare)
     SeeProgress(player, frame, *prog);
+  const bool loading = prog->pending >= 0;
+  if (std::exchange(player.landed, false))
+  {
+    // Nothing happens here just because it differs from where the jump began. Whoever stored this
+    // state noted what does.
+    player.last_level = prog->level;
+    player.last_loading = loading;
+    player.last_paused = prog->paused;
+    return;
+  }
   if (prog->level >= 0 && prog->level != player.last_level)
   {
     player.last_level = prog->level;
@@ -822,7 +832,6 @@ void SampleLiveMarkers(Core::System& system, Player& player, int frame, bool* le
     if (TheSettings()->prepare)
       Report(m);
   }
-  const bool loading = prog->pending >= 0;
   if (loading != player.last_loading)
   {
     player.last_loading = loading;
@@ -960,7 +969,7 @@ void UpdateSeek(Player& player, int frame, bool new_target)
   const int length = std::max(1, player.target - player.seek_begin);
   s_seek_percent.store(static_cast<int>(100LL * (frame - player.seek_begin) / length),
                        std::memory_order_relaxed);
-  if (now >= player.next_status_ms && !s_dragging.load())
+  if (TheSettings()->prepare && now >= player.next_status_ms)
   {
     player.next_status_ms = now + STATUS_EVERY_MS;
     ReportStatus(player, "seeking",
@@ -997,7 +1006,7 @@ bool Jump(Core::System& system, Player& player, int limit, int* frame)
       return false;
     *frame = *best;
     player.last_checked_frame = -1;
-    player.jumped = true;
+    player.jumped = player.landed = true;
     player.seen_from = *best;
     player.clock.Jumped();
     return true;
@@ -1046,18 +1055,17 @@ bool Seek(Core::System& system, Player& player, int requested, int* frame, bool*
   if (requested < *frame && player.ring_running && player.ring.Has(requested) &&
       player.ring.Load(system, requested))
   {
+    player.landed = true;
     player.last_checked_frame = -1;
     *frame = requested;
     *moved = true;
     return true;
   }
-  int limit = requested;
-  if (s_paused.load() && player.cache.Nearest(requested - STEP_BACK_FRAMES))
-    limit -= STEP_BACK_FRAMES;
-  const auto best = player.cache.Nearest(limit);
+  // Forcing an undo window before a paused click can skip the only state in a level.
+  const auto best = player.cache.Nearest(requested);
   if (requested >= *frame && (!best || *best <= *frame + JUMP_WORTH))
     return true;
-  if (Jump(system, player, limit, frame))
+  if (Jump(system, player, requested, frame))
   {
     *moved = true;
     return true;

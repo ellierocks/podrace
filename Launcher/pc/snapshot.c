@@ -6,6 +6,7 @@
 #include "link.h"
 #include "mods.h"
 #include "repair.h"
+#include "replay-graphics.h"
 #include <emmintrin.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -59,7 +60,7 @@ static void **dirty;
 static BYTE *touched;
 static unsigned length;
 static BOOL watch_failed, loaded, solo;
-static Range terrain[4];
+static Range terrain[4], graphics;
 
 // Undo pages are numbered through the arena first, then through the globals, which are cut into
 // blocks of up to a page. Nothing tracks writes to the globals, so a save compares them.
@@ -156,9 +157,14 @@ static BOOL layout(void) {
             terrain[n++] = (Range){data, p[4]};
         }
     }
+    unsigned size;
+    for (unsigned i = ARRAYSIZE(terrain); i-- && n < ARRAYSIZE(terrain);) // In that list's order.
+        if ((terrain[n].base = replay_graphics_workspace(i, &terrain[n].size)))
+            ++n;
+    graphics.base = replay_graphics_memory(&size, &graphics.size);
     free(blocks);
     blocks = NULL;
-    block_count = cut(terrain, n, cut(image, ARRAYSIZE(image), 0));
+    block_count = cut(&graphics, 1, cut(terrain, n, cut(image, ARRAYSIZE(image), 0)));
     free(block_before);
     free(seen);
     blocks = malloc(block_count * sizeof(*blocks));
@@ -167,7 +173,7 @@ static BOOL layout(void) {
     stamp = 0;
     if (!blocks || !block_before || !seen)
         return FALSE;
-    cut(terrain, n, cut(image, ARRAYSIZE(image), 0));
+    cut(&graphics, 1, cut(terrain, n, cut(image, ARRAYSIZE(image), 0)));
     // Never freed, as the undo lists trade buffers with the shadow.
     if (block_shadows < block_count) {
         BYTE **pages = realloc(shadow, (length / PAGE + block_count) * sizeof(*pages));

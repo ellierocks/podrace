@@ -676,6 +676,7 @@ fn pc_replay_card_shows_incompatible_warning_and_fits_width() {
             delay: 2,
             exe_sha256: pc::JP_SHA256.into(),
             commit: String::new(),
+            session: 0,
         },
         mods: vec![crate::mods::Used::old_baby_menu(false)],
         frames: 60 * 95,
@@ -685,8 +686,7 @@ fn pc_replay_card_shows_incompatible_warning_and_fits_width() {
         truncated: true,
         desynced: true,
         repairs: 2,
-        run: None,
-        own: false,
+        ..Default::default()
     };
     let texts = rendered_text(600.0, 480.0, |ui| {
         replay_card(ui, &RunCard::pc(&incompatible, None), 0, None, true, None, None);

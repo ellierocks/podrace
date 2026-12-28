@@ -1,0 +1,30 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// While a replay is watched, the game holds stand-ins for its textures and buffers. They sit at the same
+// addresses every time that replay is played, so memory saved by one game fits another, and going to
+// another moment is only a copy. The real object behind a stand-in is looked up as it is used.
+#pragma once
+#include <d3d9.h>
+#include <stdint.h>
+
+// What a picture or buffer holds, by the number that its creation had.
+typedef struct {
+    const BYTE *data;
+    unsigned size;
+    uint64_t key; // Two with the same key are the same.
+} GraphicsContent;
+
+BOOL replay_graphics_install(void);                      // Before the game makes its device.
+void replay_graphics_device(IDirect3DDevice9 *device);   // Before anything else hooks it.
+// Part of the game's state: `objects` bytes of them, then the collision workspaces. NULL if not installed.
+BYTE *replay_graphics_workspace(unsigned i, unsigned *size); // Each that the game has asked for.
+BYTE *replay_graphics_memory(unsigned *size, unsigned *objects);
+void replay_graphics_reset(BOOL done);                   // Around the game's reset of a lost device.
+void replay_graphics_restored(void);                     // That memory is another moment's now.
+// Calls back for each object in use whose contents haven't been kept. FALSE from it tries again later.
+typedef BOOL (*GraphicsKeep)(unsigned asset, const GraphicsContent *content);
+BOOL replay_graphics_keep(GraphicsKeep keep);
+// Finds what was kept: only its key, or with `data` all of it, which lasts until the next call.
+typedef BOOL (*GraphicsFind)(unsigned asset, GraphicsContent *content, BOOL data);
+void replay_graphics_source(GraphicsFind find);
+void replay_graphics_started(void); // The first moment is here.
+void replay_graphics_forget(void);  // What was made here means nothing to the state that comes next.

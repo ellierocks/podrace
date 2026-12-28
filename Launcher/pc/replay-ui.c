@@ -16,7 +16,7 @@ enum {
     STEP_SKIP_FRAMES = 60 * 5,  // 5 s (Left/Right)
     BIG_SKIP_FRAMES = 60 * 10,  // 10 s (J/L)
     AUTO_HIDE_MS = 2500,
-    DRAG_SEEK_MS = 40,
+    DRAG_REST_MS = 80,
     MAX_VERTS = 32768,
 };
 
@@ -57,7 +57,8 @@ static float ptr_x = -1.0f, ptr_y = -1.0f;
 static BOOL ptr_inside;
 static BOOL dragging;
 static uint32_t drag_frame;
-static double last_drag_seek_ms;
+static double last_drag_ms;
+static BOOL drag_rested;
 static UiLayout cur_layout;
 static WORD prev_xinput_buttons;
 static double next_pad_poll_ms;
@@ -407,10 +408,9 @@ void replay_ui_draw(IDirect3DDevice9 *device, IDirect3DSurface9 *source, IDirect
     push_rect(track_x0, track_y - track_h * 0.5f, track_x1, track_y + track_h * 0.5f,
               rgba_a(75, 84, 98, 220, bar_alpha));
 
-    if (st.max_cached > 1) {
-        float cfrac = (float)(st.max_cached - 1) / span;
-        if (cfrac > 1.0f) cfrac = 1.0f;
-        push_rect(track_x0, track_y - track_h * 0.5f, track_x0 + track_w * cfrac, track_y + track_h * 0.5f,
+    for (unsigned i = 0; i < st.ready_count; ++i) {
+        float from = (float)(st.ready[i][0] - 1) / span, to = fminf((float)(st.ready[i][1] - 1) / span, 1.0f);
+        push_rect(track_x0 + track_w * from, track_y - track_h * 0.5f, track_x0 + track_w * to, track_y + track_h * 0.5f,
                   rgba_a(115, 201, 255, 65, bar_alpha));
     }
 
@@ -462,12 +462,6 @@ void replay_ui_draw(IDirect3DDevice9 *device, IDirect3DSurface9 *source, IDirect
             push_rect(rmx - 0.75f, track_y - 4.5f, rmx + 0.75f, track_y + 4.5f,
                       rgba_a(186, 230, 253, 200, bar_alpha));
         }
-    }
-
-    // Seek target indicator.
-    if (st.seeking && st.target >= 1 && st.target <= st.total) {
-        float tx = track_x0 + track_w * ((float)(st.target - 1) / span);
-        push_circle(tx, track_y, 6.0f, rgba_a(242, 184, 75, 220, bar_alpha));
     }
 
     // Playhead thumb.
@@ -571,10 +565,6 @@ void replay_ui_draw(IDirect3DDevice9 *device, IDirect3DSurface9 *source, IDirect
         fmt_time(st.total, tot_t, sizeof(tot_t));
         if (st.frame == st.total) {
             snprintf(center, sizeof(center), "End of replay");
-        } else if (st.seeking) {
-            char dst_t[32];
-            fmt_time(st.target, dst_t, sizeof(dst_t));
-            snprintf(center, sizeof(center), "Seeking %s \xb7 %d%%", dst_t, st.seek_percent);
         } else {
             const char *lvl = level_at(&st, shown_frame);
             if (lvl && st.seeked)
@@ -586,10 +576,10 @@ void replay_ui_draw(IDirect3DDevice9 *device, IDirect3DSurface9 *source, IDirect
             else
                 snprintf(center, sizeof(center), "%s / %s", cur_t, tot_t);
         }
-        if (st.paused && !st.seeking && st.frame < st.total)
+        if (st.paused && st.frame < st.total)
             snprintf(center, sizeof(center), "%s / %s  #%u", cur_t, tot_t, shown_frame);
         float cts = text_scale;
-        if (text_width(center, cts) > avail_c && !st.seeking && st.frame < st.total) {
+        if (text_width(center, cts) > avail_c && st.frame < st.total) {
             if (st.paused)
                 snprintf(center, sizeof(center), "%s  #%u", cur_t, shown_frame);
             else
@@ -598,9 +588,7 @@ void replay_ui_draw(IDirect3DDevice9 *device, IDirect3DSurface9 *source, IDirect
         if (text_width(center, cts) > avail_c) {
             cts = 1.0f;
             if (text_width(center, cts) > avail_c) {
-                if (st.seeking)
-                    snprintf(center, sizeof(center), "Seeking %d%%", st.seek_percent);
-                else if (st.paused)
+                if (st.paused)
                     snprintf(center, sizeof(center), "%s  #%u", cur_t, shown_frame);
                 else
                     snprintf(center, sizeof(center), "%s / %s", cur_t, tot_t);
@@ -745,11 +733,12 @@ static LRESULT CALLBACK replay_wndproc(HWND hwnd, UINT msg, WPARAM wParam, LPARA
             if (dragging && cur_layout.valid) {
                 ReplayUiState st;
                 replay_ui_snapshot(&st);
-                drag_frame = frame_for_x(nx, st.total);
-                double now = pacing_now_ms();
-                if (now - last_drag_seek_ms >= DRAG_SEEK_MS) {
-                    last_drag_seek_ms = now;
-                    replay_request_seek(drag_frame);
+                uint32_t to = frame_for_x(nx, st.total);
+                if (to != drag_frame) {
+                    drag_frame = to;
+                    last_drag_ms = pacing_now_ms();
+                    drag_rested = FALSE;
+                    replay_request_drag(drag_frame);
                 }
                 replay_ui_touch();
                 return 0;
@@ -769,7 +758,7 @@ static LRESULT CALLBACK replay_wndproc(HWND hwnd, UINT msg, WPARAM wParam, LPARA
                     replay_ui_snapshot(&st);
                     dragging = TRUE;
                     drag_frame = frame_for_x(nx, st.total);
-                    last_drag_seek_ms = pacing_now_ms();
+                    drag_rested = TRUE;
                     SetCapture(hwnd);
                     replay_request_seek(drag_frame);
                 } else if (nrect_hit(cur_layout.btn_stop, nx, ny)) {
@@ -834,6 +823,14 @@ void replay_ui_attach(HWND hwnd) {
         orig_wndproc = prev;
         ui_hwnd = hwnd;
         replay_ui_touch();
+    }
+}
+
+// Holding the pointer still is enough to see exactly that frame.
+void replay_ui_poll_drag(void) {
+    if (dragging && !drag_rested && pacing_now_ms() - last_drag_ms >= DRAG_REST_MS) {
+        drag_rested = TRUE;
+        replay_request_seek(drag_frame);
     }
 }
 

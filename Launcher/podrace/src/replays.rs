@@ -73,6 +73,12 @@ impl RoomSplit {
         self.end_frame.saturating_sub(self.start_frame)
     }
 
+    /// The same room in a run that has this much before it.
+    pub fn later(self, frames: u32) -> Self {
+        let end_frame = if self.end_frame == 0 { 0 } else { self.end_frame + frames };
+        Self { start_frame: self.start_frame + frames, end_frame, ..self }
+    }
+
     pub fn is_room(&self) -> bool {
         matches!(self.kind, RoomKind::Split | RoomKind::ChapterEnd)
     }

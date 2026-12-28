@@ -104,6 +104,7 @@ table says otherwise.
 | `version`, `commit` | The Podrace that recorded it. `commit` is empty for a build made by hand |
 | `link_compat` | Changes whenever a Podrace release changes how the game runs. Files with today's number should play exactly |
 | `started` | Seconds since 1970, UTC, by the player's clock, when the launcher started the game |
+| `session` | `started` of the first recording since the game was last closed. A reset starts a new file with the same number. 0 in files from before 0.9.2 |
 | `solo` | One machine, no link |
 | `room`, `me`, `partner` | The room code and the players' names |
 | `seat` | Who recorded it: 0 the host (player 1), 1 the guest (player 2) |
