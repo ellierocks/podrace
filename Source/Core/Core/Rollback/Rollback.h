@@ -47,9 +47,11 @@ u64 ResimulationCount();
 bool IsLinkHeld();
 void SetLinkHeld(bool held);
 
-// A solo run with Fast loads that has gone 100 ms of emulated time (as of `ticks`) without a frame
-// boundary, i.e. is loading: emulation runs unthrottled and its sound is dropped until the next
-// boundary. Host-side only. The no-argument form returns the last answer, for the audio mixer.
+// Fast loads host pacing bypass: active in a solo or link run with Fast loads once 100 ms of
+// emulated time pass without a frame boundary, or in a live solo LSW1 Fast loads run during
+// confirmed chapter crawl loading (while the load worker has not finished and Start is not yet
+// accepted). Emulation runs unthrottled and its sound is dropped until the next non-load boundary.
+// Host-side only. The no-argument form returns the last answer, for the audio mixer and presenter.
 bool IsFastLoad(u64 ticks);
 bool IsFastLoad();
 
