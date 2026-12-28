@@ -164,10 +164,40 @@ already gives coolestto's loads to within 3 frames on average, so that Wii's dri
 theirs. The extra 1 ms keeps Chancellor in Peril from beating the fastest filmed time. The music on
 column follows from the same numbers.
 
+**Checked again on 2026-12-27** with the released 0.8.48 (`LINK_COMPAT` 141): three runs of the route gave
+the same 2592 frames, load for load. That is 0.44 s slower than the median of coolestto's 8 runs, whose
+own totals spread over 0.68 s. The closest loads are Battle over Coruscant and General Grievous, 1 frame
+over the fastest time, which is as fine as a video can show. Over the 15 loads every filmed run shares,
+Podrace is 0.35 s slower than coolestto's median run and 0.23 to 1.57 s faster than the other five players.
+Disc timers on three Wiis with music off, which don't run the game, give 2525 to 2545 frames.
+
+**The Diner and rooms.** `podrace.dol` recordings from Ellie's Wii, music off, against the same loads in
+Podrace. The numbers are frames, from the game's own retrace count (`0x8040A3F0`) in Podrace. "Reads"
+says whether both read the same data, to within one read. Leaving a level from the pause menu took the Wii 291 and
+314 frames; a scripted jump skips part of that, so it has no Podrace figure.
+
+| Load | Wii | Samples | Podrace | Reads |
+|---|---:|---:|---:|---|
+| Title to Diner | 306-312 | 9 | 313-316 | same |
+| Finished chapter to Diner | 251 | 1 | 283 | Podrace 62 more |
+| Negotiations, opening to first room | 4 | 3 | 4 | same |
+| Negotiations, first room to second | 15 | 3 | 14 | same |
+| Invasion of Naboo, opening to first room | 16 | 1 | 11 | same |
+| Background load after Negotiations' opening | 186-190 | 3 | 151 | same |
+| Background load in its second room | 103 | 3 | 119 | same |
+| Background load after Coruscant's crawl | 175 | 1 | 175 | same |
+| Background load after Naboo's crawl | 60, then 137 | 1 | 55, then 136 | same |
+
+A background load runs while the game does, so its length only shows if a player reaches the door before
+it ends, as in a wrong warp. Why the first one is 36 frames shorter in Podrace isn't known: the drive gets
+the same reads, so check the time the loader waits for the CPU, and what the recorder itself costs.
+
 **Still off.** Droid Factory, Count Dooku and Darth Maul are 5 to 7 frames slow and Chancellor in
-Peril is 5 fast. Gunship Cavalry takes 67 frames with music on or off, where Zulice's took 109 with it
-on; why isn't known. The loads into the Diner and between areas inside a level have not been measured
-on a Wii. A disc timer file from coolestto's own Wii would be the way to refine the numbers.
+Peril is 5 fast against the medians. Gunship Cavalry takes 67 frames with music on or off, where Zulice's
+took 109 with it on; why isn't known. No recording reaches Chancellor in Peril, so its wrong warps haven't
+been compared. On the Wii, two doors taken in Negotiations while the next room was still loading took 50
+and 55 frames; Podrace has no run of the same moves to compare. coolestto's own Diner and room loads
+haven't been timed. A full recorded Wii run would settle most of this.
 
 **Older replays** keep the load times they were recorded with (`Orca::OldDiscTiming`):
 `PODRACE_OLD_DISC_TIMING=1` is Dolphin's own drive, from before `LINK_COMPAT` 117, and `2` is the one
