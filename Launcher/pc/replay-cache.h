@@ -1,11 +1,30 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+// Moments of a replay, kept in a file so that watching can go to any of them at once. One game adds them as
+// it plays the replay through, usually unseen (PODRACE_PC_REPLAY_PREPARE), and others read along. Only this
+// program writes that file, and nothing is ever taken from a replay for it.
 #pragma once
 #include <windows.h>
 
-BOOL replay_cache_install(void);
-void replay_cache_clear(void);
-void replay_cache_save(unsigned frame, int flag);
-unsigned replay_cache_nearest(unsigned target);
-BOOL replay_cache_load(unsigned frame, int *flag);
-void replay_cache_undo(void);
+enum { REPLAY_CACHE_EVERY = 60 };
+
+// Each part of the run, in order, with the file for it or NULL. This game plays `part` as it starts, and can go
+// on to another once that one's file has something in it.
+BOOL replay_cache_add(const WCHAR *path, unsigned frames);
+BOOL replay_cache_install(unsigned part, BOOL prepare);
+BOOL replay_cache_has(unsigned part);
+BOOL replay_cache_waiting(unsigned part); // It may have soon, as this game has only just started.
+BOOL replay_cache_part(unsigned part); // From here on, everything is about that one.
+unsigned replay_cache_nearest_in(unsigned part, unsigned target); // Or its first one, before that.
+// At each step where saving works. Adds the moment if it's this game's job and it's due.
+void replay_cache_step(unsigned frame, int flag, BOOL room);
+// What another game has added since. Cheap enough for each step.
+void replay_cache_poll(void);
+unsigned replay_cache_nearest(unsigned target); // The last kept frame up to this one, or 0.
 unsigned replay_cache_last(void);
+unsigned replay_cache_first(void);
+BOOL replay_cache_load(unsigned frame, int *flag);
+void replay_cache_settled(void);                // snapshot.c has just saved what was loaded.
+void replay_cache_undone(void);                 // snapshot.c has gone back.
+void replay_cache_device_reset(BOOL done);      // Around the game's reset of a lost device.
+BOOL replay_cache_complete(void);
+void replay_cache_finish(void);                 // The replay has been played to its end.

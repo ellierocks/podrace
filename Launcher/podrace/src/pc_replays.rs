@@ -18,7 +18,9 @@ use sha2::{Digest, Sha256};
 
 use crate::mods::{self, Used};
 use crate::runs::{self, Point, Run, What};
-use crate::{pc, pc_saves, replays};
+use crate::console_replays::{self, Attempt};
+use crate::replays::{RoomKind, RoomSplit};
+use crate::{chapters, pc, pc_saves, replays};
 
 pub const EXTENSION: &str = "podrace-pc";
 pub const FPS: u32 = replays::FPS;
@@ -97,6 +99,9 @@ pub struct PcMeta {
     pub delay: u8,
     /// SHA-256 of the executable that recorded this run.
     pub exe_sha256: String,
+    /// Restarting the game (Ctrl+Shift+R) makes a new recording. This is when the first of them started, so they
+    /// can be shown as one, or 0 in those from before 0.9.2.
+    pub session: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -168,8 +173,32 @@ impl Compatibility {
     }
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+/// One file of a run that the game was restarted in.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Part {
+    pub path: PathBuf,
+    pub frames: u32,
+}
+
+/// What puts recordings together, and shows the run that they have between them.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct Seen {
+    events: Vec<(Point, What)>,
+    /// How long it is by its clock, and milliseconds since 1970 when that began, if the recording says.
+    length: u32,
+    began: Option<u64>,
+    /// It loads a save, and starts no New Game before that.
+    continues: bool,
+    /// A run ends in it.
+    ended: bool,
+    start_saves: BTreeMap<String, String>,
+    end_saves: BTreeMap<String, String>,
+}
+
+/// A recording, or several that the game was restarted between (`together`).
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct PcReplay {
+    /// The first one's.
     pub path: PathBuf,
     pub meta: PcMeta,
     /// Every mod either player had on.
@@ -189,6 +218,13 @@ pub struct PcReplay {
     pub run: Option<Run>,
     /// This PC probably recorded it, going by its size. `recorded_here` makes sure.
     pub own: bool,
+    pub seen: Seen,
+    /// Its files, in order. Empty while it's only one.
+    #[serde(skip)]
+    pub parts: Vec<Part>,
+    /// Each New Game and all that belongs to it, if there are several.
+    #[serde(skip)]
+    pub attempts: Vec<Attempt>,
 }
 
 /// The commit this Podrace was built from, where the build knows it.
@@ -216,6 +252,32 @@ impl PcReplay {
 
     pub fn folder(&self) -> &Path {
         self.path.parent().unwrap_or(&self.path)
+    }
+
+    /// Its files, in the order they were recorded.
+    pub fn paths(&self) -> Vec<PathBuf> {
+        if self.parts.is_empty() {
+            return vec![self.path.clone()];
+        }
+        self.parts.iter().map(|part| part.path.clone()).collect()
+    }
+
+    /// Those of its files that have frames of this attempt.
+    pub fn paths_of(&self, attempt: &Attempt) -> Vec<PathBuf> {
+        let mut at = 0;
+        let mut found = Vec::new();
+        for part in &self.parts {
+            if at < attempt.end && at + part.frames > attempt.start {
+                found.push(part.path.clone());
+            }
+            at += part.frames;
+        }
+        if found.is_empty() { vec![self.path.clone()] } else { found }
+    }
+
+    /// The attempt that got furthest.
+    pub fn attempt(&self) -> Option<&Attempt> {
+        console_replays::furthest(&self.attempts)
     }
 
     pub fn compatibility(&self) -> Compatibility {
@@ -293,11 +355,9 @@ impl fmt::Display for OpenError {
 
 #[derive(Clone, Debug)]
 pub struct PcPlaybackData {
-    pub path: PathBuf,
     pub meta: PcMeta,
     pub mods: Vec<Used>,
     pub saves: pc_saves::Saves,
-    pub frames: u32,
 }
 
 pub fn root(data: &Path) -> PathBuf {
@@ -750,13 +810,13 @@ pub fn remember_saves(data: &Path, path: &Path, saves: &pc_saves::Saves) -> io::
 }
 
 /// The saves as a recording's game closed or stopped, by the file itself or by what this PC noted.
-pub(crate) fn end_saves(data: &Path, path: &Path, details: &mut PcChainDetails) {
-    if !details.end_saves.is_empty() {
+fn noted_saves(data: &Path, path: &Path, end_saves: &mut BTreeMap<String, String>) {
+    if !end_saves.is_empty() {
         return;
     }
     let (Ok(noted), Ok(sum)) = (fs::read_to_string(saves_after(data)), pc::sha256_file(path)) else { return };
     let found = noted.lines().rev().find_map(|line| line.strip_prefix(&sum));
-    details.end_saves = found.and_then(|slots| serde_json::from_str(slots).ok()).unwrap_or_default();
+    *end_saves = found.and_then(|slots| serde_json::from_str(slots).ok()).unwrap_or_default();
 }
 
 /// Whether this PC recorded this file and it hasn't changed since.
@@ -789,14 +849,115 @@ pub fn delete(path: &Path) -> io::Result<()> {
     }
 }
 
-/// The run that got furthest of those in a file.
-fn best_run(found: &Contents) -> Option<Run> {
+/// What a file says happened, by its clock.
+fn events(found: &Contents) -> Vec<(Point, What)> {
     let ms = |frame| found.clock.ms(frame);
     let levels = found.markers.iter().filter(|m| m.kind == replays::MarkerKind::Level).map(|m| (m.frame, m.level));
     let rooms = if found.derived { &[] } else { &found.rooms[..] };
     let mut events = runs::timeline_events(levels, rooms, ms);
     events.extend(found.table.iter().map(|&(frame, what)| (Point { frame, ms: ms(frame) }, what)));
-    runs::from_events(events, false).into_iter().max_by_key(Run::rank)
+    events
+}
+
+/// The attempts at a run in all of these events, where the game started at each of `boots`.
+fn attempts(events: &[(Point, What)], boots: &[u32], frames: u32) -> Vec<Attempt> {
+    let mut found = Vec::<Attempt>::new();
+    for run in runs::from_events(events.to_vec(), false) {
+        let chosen = run.start.map_or(0, |at| at.frame);
+        // After a restart it begins there, with the title screen.
+        let boot = boots.iter().copied().filter(|&boot| boot <= chosen).max().unwrap_or(0);
+        let start = found.last().map_or(0, |before| if boot > before.chosen { boot } else { chosen });
+        if let Some(before) = found.last_mut() {
+            before.end = start;
+        }
+        let number = found.len() as u32 + 1;
+        found.push(Attempt { number, start, end: frames, chosen, level: -1, run, ..Default::default() });
+    }
+    for attempt in &mut found {
+        let within = |frame: u32| attempt.start < frame && frame < attempt.end;
+        attempt.resets = boots.iter().filter(|&&boot| within(boot)).count() as u32;
+        let levels = events.iter().filter(|(at, _)| (attempt.start..attempt.end).contains(&at.frame));
+        for level in levels.filter_map(|(_, what)| if let What::Level(level) = what { Some(*level) } else { None }) {
+            let Some(chapter) = chapters::index(level) else { continue };
+            if attempt.entered >> chapter & 1 == 0 {
+                attempt.entered |= 1 << chapter;
+                attempt.level = level;
+            }
+            attempt.levels |= 1 << level;
+        }
+    }
+    found
+}
+
+/// Whether `next` goes on with what was being played in `before`: the game was restarted, or the run was saved
+/// and loaded again later.
+fn goes_on(before: &PcReplay, next: &PcReplay) -> bool {
+    let (a, b) = (&before.meta, &next.meta);
+    let who = |m: &PcMeta| (m.solo, m.seat, m.me.clone(), m.partner.clone(), m.game.clone());
+    if who(a) != who(b) || before.mods != next.mods {
+        return false;
+    }
+    if b.session != 0 && b.session == if a.session != 0 { a.session } else { a.started } {
+        return true;
+    }
+    let (was, is) = (&before.seen, &next.seen);
+    let saved = |(name, sum): (&String, &String)| name.ends_with("/LSW.BIN") && was.start_saves.get(name) != Some(sum);
+    if is.continues && !was.ended && was.end_saves == is.start_saves && was.end_saves.iter().any(saved) {
+        return true;
+    }
+    // Those from before 0.9.2 don't say, but nothing else starts the game again that soon.
+    let closed = a.started + u64::from(was.length / 1000);
+    b.session == 0 && !before.truncated && (closed.saturating_sub(2)..=closed + 12).contains(&b.started)
+}
+
+/// Puts the recordings together that belong to one run or one sitting. Takes and gives the newest first.
+pub fn together(list: Vec<PcReplay>) -> Vec<PcReplay> {
+    let mut groups = Vec::<Vec<PcReplay>>::new();
+    for replay in list.into_iter().rev() {
+        match groups.last_mut() {
+            Some(group) if goes_on(group.last().unwrap(), &replay) => group.push(replay),
+            _ => groups.push(vec![replay]),
+        }
+    }
+    groups.into_iter().rev().map(merge).collect()
+}
+
+fn merge(group: Vec<PcReplay>) -> PcReplay {
+    let (mut frames, mut length) = (0u32, 0u32);
+    let (mut events, mut boots) = (Vec::new(), Vec::new());
+    let began = group[0].seen.began;
+    for replay in &group {
+        // The time between them counts, if both say when they began.
+        let since = |(first, this): (u64, u64)| u32::try_from(this.checked_sub(first)?).ok();
+        let at = began.zip(replay.seen.began).and_then(since).filter(|&ms| ms >= length).unwrap_or(length);
+        boots.push(frames);
+        let shift = |p: Point| Point { frame: p.frame.saturating_add(frames), ms: p.ms.saturating_add(at) };
+        events.extend(replay.seen.events.iter().map(|&(p, what)| (shift(p), what)));
+        frames = frames.saturating_add(replay.frames);
+        length = at.saturating_add(replay.seen.length);
+    }
+    let mut attempts = attempts(&events, &boots, frames);
+    let several = group.len() > 1;
+    let sum = |of: fn(&PcReplay) -> u32| group.iter().map(of).fold(0, u32::saturating_add);
+    let (hashes, repairs, size) = (sum(|r| r.hashes), sum(|r| r.repairs), group.iter().map(|r| r.size).sum());
+    let parts = group.iter().filter(|_| several).map(|r| Part { path: r.path.clone(), frames: r.frames }).collect();
+    let run = console_replays::furthest(&attempts).map(|attempt| attempt.run.clone());
+    if attempts.len() == 1 && !several {
+        attempts.clear();
+    }
+    PcReplay {
+        frames,
+        hashes,
+        size,
+        repairs,
+        parts,
+        attempts,
+        truncated: group.last().unwrap().truncated,
+        desynced: group.iter().any(|r| r.desynced),
+        own: group.iter().all(|r| r.own),
+        run,
+        ..group.into_iter().next().unwrap()
+    }
 }
 
 /// Lists a PC replay file: its metadata, length and desyncs. Reads one cut short by a crash up to
@@ -825,8 +986,22 @@ fn load_whole(path: &Path) -> Result<(PcReplay, Contents), OpenError> {
     if known && found.frames == 0 {
         return Err(OpenError::NoFrames);
     }
+    let events = events(&found);
+    let first = found.rooms.iter().map(|r| r.kind).find(|k| matches!(k, RoomKind::NewGame | RoomKind::Continue));
+    let seen = Seen {
+        length: found.clock.ms(found.frames),
+        began: found.began,
+        continues: first == Some(RoomKind::Continue),
+        ended: found.rooms.iter().any(|r| r.kind == RoomKind::RunEnd),
+        start_saves: found.start_saves.clone(),
+        end_saves: found.end_saves.clone(),
+        events,
+    };
     let replay = PcReplay {
-        run: best_run(&found),
+        run: runs::from_events(seen.events.clone(), false).into_iter().max_by_key(Run::rank),
+        seen,
+        parts: Vec::new(),
+        attempts: Vec::new(),
         path: path.to_path_buf(),
         mods: found.mods(),
         meta: found.meta.take().unwrap_or_default(),
@@ -849,12 +1024,15 @@ pub fn load(path: &Path) -> Option<PcReplay> {
     load_checked(path).ok()
 }
 
-/// Every saved PC replay, newest first, with the ones this PC recorded marked.
-pub fn list_all(data: &Path) -> Vec<PcReplay> {
+/// Every saved PC recording, newest first, with the ones this PC made marked.
+pub fn recordings(data: &Path) -> Vec<PcReplay> {
     let recorded_sizes: HashSet<u64> = recorded(data).into_iter().map(|(_, size)| size).collect();
     let mut replays = list(&root(data));
     for replay in &mut replays {
         replay.own = recorded_sizes.contains(&replay.size);
+        if replay.truncated && replay.own {
+            noted_saves(data, &replay.path, &mut replay.seen.end_saves);
+        }
     }
     replays
 }
@@ -990,6 +1168,7 @@ fn open_contents(path: &Path) -> Result<Contents, OpenError> {
 }
 
 /// The timeline's markers (levels, loads, pauses and desyncs), up to the first damage.
+#[cfg(test)]
 pub fn timeline(path: &Path) -> Result<Vec<replays::Marker>, OpenError> {
     Ok(open_contents(path)?.markers)
 }
@@ -1000,6 +1179,7 @@ struct EndSavesChunk {
 }
 
 /// The timeline's markers and the rooms, which older files only have the levels for.
+#[cfg(test)]
 pub fn timeline_and_rooms(
     path: &Path,
 ) -> Result<(Vec<replays::Marker>, Vec<replays::RoomSplit>), OpenError> {
@@ -1007,9 +1187,16 @@ pub fn timeline_and_rooms(
     Ok((found.markers, found.rooms))
 }
 
-/// The rooms alone.
-pub fn rooms(path: &Path) -> Result<Vec<replays::RoomSplit>, OpenError> {
-    Ok(open_contents(path)?.rooms)
+/// The rooms of a run in these files.
+pub fn rooms(paths: &[PathBuf]) -> Result<Vec<replays::RoomSplit>, OpenError> {
+    let mut rooms = Vec::new();
+    let mut base = 0;
+    for path in paths {
+        let found = open_contents(path)?;
+        rooms.extend(found.rooms.into_iter().map(|room| room.later(base)));
+        base += found.frames;
+    }
+    Ok(rooms)
 }
 
 pub(crate) struct PcChainDetails {
@@ -1068,51 +1255,69 @@ pub fn open_for_playback(path: &Path) -> Result<PcPlaybackData, OpenError> {
         return Err(OpenError::NoFrames);
     }
     Ok(PcPlaybackData {
-        path: path.to_path_buf(),
         mods: found.mods(),
         meta: found.meta.unwrap_or_default(),
         saves: saves.unwrap_or_default(),
-        frames: found.frames,
     })
 }
 
-/// The combined player counts every input, including title screens before New Game.
-/// Any% timing uses a different origin. Never rely on lengths supplied by an archive.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+/// A run to watch: its recordings one after the other, on one timeline. It counts every input, including title
+/// screens before New Game, while the times of a run have another origin.
+#[derive(Debug, Default)]
 pub struct RunTimeline {
     pub starts: Vec<u32>,
     pub total: u32,
-    pub markers: PathBuf,
-    pub speed: Option<u32>,
-    pub paused: bool,
+    /// The game was restarted before it had shown more than its logos in these.
+    pub empty: Vec<bool>,
+    marks: Vec<u8>,
 }
 
 impl RunTimeline {
-    pub fn build(paths: &[PathBuf], dir: &Path) -> io::Result<Self> {
-        let mut run = Self { markers: dir.join("timeline.txt"), ..Default::default() };
-        let mut out = io::BufWriter::new(File::create(&run.markers)?);
+    pub fn read(paths: &[PathBuf]) -> Result<Self, String> {
+        let mut run = Self::default();
         for path in paths {
-            let frames = open_for_playback(path).map_err(io::Error::other)?.frames;
+            let found = open_contents(path).map_err(|e| e.to_string())?;
             let base = run.total;
-            run.total = base.checked_add(frames).filter(|&n| n <= i32::MAX as u32)
-                .ok_or_else(|| io::Error::other("Combined replay is too long"))?;
+            // Never rely on the lengths that an archive gives.
+            run.total = base.checked_add(found.frames).filter(|&n| n <= i32::MAX as u32).ok_or("The run is too long.")?;
             run.starts.push(base);
-            writeln!(out, "{} 5 -1", base + 1)?;
-            for marker in timeline(path).map_err(io::Error::other)? {
-                if !(1..=frames).contains(&marker.frame) {
-                    continue;
-                }
+            let shown = |m: &replays::Marker| m.kind == replays::MarkerKind::Level && m.frame + 2 <= found.frames;
+            run.empty.push(found.frames < 1000 && !found.markers.iter().any(shown));
+            let mut add = |line: String| run.marks.extend(line.bytes().chain([b'\n']));
+            if paths.len() > 1 {
+                add(format!("{} 5 -1", base + 1));
+            }
+            for marker in found.markers.iter().filter(|m| (1..=found.frames).contains(&m.frame)) {
                 let kind = match marker.kind {
                     replays::MarkerKind::Level => 1,
                     replays::MarkerKind::Load => 2,
                     replays::MarkerKind::Pause => 3,
                     replays::MarkerKind::Desync => 4,
                 };
-                writeln!(out, "{} {kind} {}", base + marker.frame, marker.level)?;
+                add(format!("{} {kind} {}", base + marker.frame, marker.level));
+            }
+            for room in found.rooms.iter().filter(|_| !found.derived) {
+                let RoomSplit { start_frame: start, end_frame: end, level, kind, flags, ref name, .. } = room.clone().later(base);
+                let name: String = name.chars().filter(|c| !c.is_control()).collect();
+                add(format!("room {start} {end} {level} {} {flags} {name}", kind as u8));
             }
         }
-        out.flush()?;
         Ok(run)
+    }
+
+    /// Writes what the game reads (Launcher/pc/replay.c). `parts`: each recording, and the file its moments are
+    /// kept in, both as the game has to name them.
+    pub fn write(&self, file: &Path, parts: &[(String, String)]) -> io::Result<()> {
+        let mut out = String::new();
+        for (i, (recording, moments)) in parts.iter().enumerate() {
+            if [recording, moments].iter().any(|name| name.contains(['\t', '\n', '\r'])) {
+                return Err(io::Error::other("the game can't open a file with that name"));
+            }
+            let base = self.starts[i];
+            let end = self.starts.get(i + 1).unwrap_or(&self.total);
+            out.push_str(&format!("part {base} {}\t{recording}\t{moments}\n", end - base));
+        }
+        fs::write(file, [out.as_bytes(), &self.marks].concat())
     }
 
     pub fn locate(&self, frame: u32) -> Option<(usize, u32)> {
@@ -1191,6 +1396,7 @@ pub(crate) mod tests {
             all_effects: true,
             delay: 2,
             exe_sha256: pc::JP_SHA256.into(),
+            session: 0,
         }
     }
 
@@ -1265,6 +1471,11 @@ pub(crate) mod tests {
         append(path, TAG_FOOTER, &payload);
     }
 
+    /// How many frames of a recording can be watched.
+    fn playable(path: &Path) -> u32 {
+        open_for_playback(path).map_or(0, |_| open_contents(path).unwrap().frames)
+    }
+
     #[test]
     fn creates_loads_and_opens_pc_replay_with_saves_and_metadata() {
         let root = tempfile::tempdir().unwrap();
@@ -1290,7 +1501,7 @@ pub(crate) mod tests {
         assert!(listed[0].can_play());
 
         let opened = open_for_playback(&path).unwrap();
-        assert_eq!(opened.frames, 90);
+        assert_eq!(load(&path).unwrap().frames, 90);
         assert_eq!(opened.meta, meta);
         assert_eq!(opened.mods, sample_mods());
         assert_eq!(opened.saves, saves);
@@ -1399,7 +1610,7 @@ pub(crate) mod tests {
         finish(&path).unwrap();
         remember(data.path(), &path).unwrap();
         assert!(recorded_here(data.path(), &path));
-        assert!(list_all(data.path())[0].own);
+        assert!(recordings(data.path())[0].own);
 
         // The same size, but one byte differs.
         let mut bytes = fs::read(&path).unwrap();
@@ -1444,7 +1655,7 @@ pub(crate) mod tests {
         assert!(replay.can_play());
 
         let opened = open_for_playback(&path).unwrap();
-        assert_eq!(opened.frames, 120);
+        assert_eq!(load(&path).unwrap().frames, 120);
         assert_eq!(opened.saves, sample_saves());
     }
 
@@ -1464,13 +1675,19 @@ pub(crate) mod tests {
         append_frames_chunk(&path, 1, &[(0, 0); 30], &[(1, 1)]);
         assert!(finish(&path).unwrap().unwrap().truncated);
         append_footer(&path, 30, 1);
-        let run = RunTimeline::build(&[path.clone(), path], dir.path()).unwrap();
+        let run = RunTimeline::read(&[path.clone(), path]).unwrap();
         assert_eq!(run.locate(0), None);
         assert_eq!(run.locate(30), Some((0, 30)));
         assert_eq!(run.locate(31), Some((1, 1)));
         assert_eq!(run.locate(60), Some((1, 30)));
         assert_eq!(run.locate(61), None);
-        assert_eq!(fs::read_to_string(run.markers).unwrap(), "1 5 -1\n31 5 -1\n");
+        let file = dir.path().join("timeline.txt");
+        run.write(&file, &[("a".into(), "b".into()), ("c d".into(), String::new())]).unwrap();
+        assert_eq!(
+            fs::read_to_string(&file).unwrap(),
+            "part 0 30\ta\tb\npart 30 30\tc d\t\n1 5 -1\n31 5 -1\n"
+        );
+        assert!(run.write(&file, &[("a\nb".into(), String::new())]).is_err());
     }
 
     #[test]
@@ -1574,7 +1791,7 @@ pub(crate) mod tests {
         assert_eq!(replay.desync_label().as_deref(), Some("Desynced, repaired once"));
         assert_eq!((replay.frames, replay.truncated), (120, false));
         assert!(replay.can_play() && replay.compatibility().is_compatible());
-        assert_eq!(open_for_playback(&path).unwrap().frames, 120);
+        assert_eq!(playable(&path), 120);
         // Version 3 said so in its header, and may have stopped before saying more.
         assert!(load(&as_version(&path, FORMAT_DESYNCED)).unwrap().desynced);
         // A copy to share says the same.
@@ -1613,7 +1830,7 @@ pub(crate) mod tests {
             assert_eq!(listed.desynced, version == FORMAT_DESYNCED);
             assert!(listed.can_play());
             let opened = open_for_playback(&old).unwrap();
-            assert_eq!((opened.frames, opened.saves), (60, sample_saves()));
+            assert_eq!((load(&path).unwrap().frames, opened.saves), (60, sample_saves()));
         }
         // Before the list of mods, META said whether the baby menu was on.
         let path = root.path().join(format!("no-list.{EXTENSION}"));
@@ -1642,19 +1859,19 @@ pub(crate) mod tests {
         append(&path, 0xee, b"later");
         append_frames_chunk(&path, 61, &[(3, 4); 60], &[(61, 1)]);
         append_footer(&path, 120, 2);
-        assert_eq!(open_for_playback(&path).unwrap().frames, 120);
+        assert_eq!(playable(&path), 120);
 
         let whole = fs::read(&path).unwrap();
         let bad = root.path().join("bad.podrace-pc");
         for at in start..whole.len() {
             fs::write(&bad, &whole[..at]).unwrap();
-            let cut = open_for_playback(&bad).map_or(0, |r| r.frames);
+            let cut = playable(&bad);
             assert_eq!(cut >= 60, at >= second, "cut at {at}");
             assert!(load(&bad).is_none_or(|r| r.truncated), "cut at {at}");
             let mut flipped = whole.clone();
             flipped[at] ^= 0x10;
             fs::write(&bad, &flipped).unwrap();
-            let damaged = open_for_playback(&bad).map_or(0, |r| r.frames);
+            let damaged = playable(&bad);
             assert_eq!(damaged >= 60, at >= second, "damaged at {at}");
         }
     }
@@ -1738,7 +1955,7 @@ pub(crate) mod tests {
         assert_eq!((markers[4].frame, markers[4].kind, markers[4].label.as_str()), (100, replays::MarkerKind::Desync, "Desync (repaired)"));
 
         // Older files without TAG_ROOMS derive room spans from SUMMARY markers.
-        let fallback = rooms(&path).unwrap();
+        let fallback = rooms(std::slice::from_ref(&path)).unwrap();
         assert_eq!(fallback.len(), 2);
         assert_eq!(fallback[0].name, "Dexter's Diner");
         assert_eq!((fallback[0].start_frame, fallback[0].end_frame), (1, 90));
@@ -1780,7 +1997,7 @@ pub(crate) mod tests {
 
         let run = load(&path).unwrap().run.unwrap();
         assert_eq!((run.start.unwrap().frame, run.current.map(|c| c.0)), (5, Some(0)));
-        let splits = rooms(&path).unwrap();
+        let splits = rooms(std::slice::from_ref(&path)).unwrap();
         assert_eq!(splits.len(), 3);
         assert_eq!(splits[0].kind, replays::RoomKind::NewGame);
         assert_eq!(splits[1].name, "Negotiations - Room 1");
@@ -1856,7 +2073,7 @@ pub(crate) mod tests {
             }).collect();
             append(&path, TAG_SUMMARY, &menus);
             append(&path, TAG_ROOMS, &room(start, 0, 124, 3));
-            assert_eq!(rooms(&path).unwrap()[0].kind, kind);
+            assert_eq!(rooms(std::slice::from_ref(&path)).unwrap()[0].kind, kind);
             assert_eq!(load_checked(&path).unwrap().run.is_some_and(|r| r.start.is_some()), start == 1200);
         }
     }

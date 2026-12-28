@@ -6,6 +6,7 @@
 #include "game-start.h"
 #include "effects.h"
 #include "pacing.h"
+#include "replay-graphics.h"
 #include "replay-ui.h"
 #include "replay.h"
 #include "shot.h"
@@ -465,6 +466,8 @@ static void set_refresh(D3DPRESENT_PARAMETERS *display) {
 // In Wine it stays hidden until configure or cover_monitor has given it its real place.
 HWND WINAPI present_create_window(DWORD ex, LPCSTR class, LPCSTR title, DWORD style, int x, int y, int w, int h,
                                   HWND parent, HMENU menu, HINSTANCE instance, void *param) {
+    if (replay_preparing())
+        style &= ~WS_VISIBLE;
     HWND window = CreateWindowExA(ex, class, title, style, x, y, w, h, parent, menu, instance, param);
     if (window)
         SetClassLongPtrW(window, GCLP_HBRBACKGROUND, (LONG_PTR)GetStockObject(BLACK_BRUSH));
@@ -472,7 +475,7 @@ HWND WINAPI present_create_window(DWORD ex, LPCSTR class, LPCSTR title, DWORD st
 }
 
 BOOL WINAPI present_show_window(HWND window, int how) {
-    return !display_window && wine_runtime ? FALSE : ShowWindow(window, how);
+    return replay_preparing() || (!display_window && wine_runtime) ? FALSE : ShowWindow(window, how);
 }
 
 // Wine hears from the desktop, such as that the window got another size, only while a program reads its
@@ -518,6 +521,9 @@ void present_pumped(void) { last_pumped = pacing_now_ms(); }
 static void learn_size(double now) {
     if (wine_runtime && now - last_pumped >= 100.0)
         hear_desktop();
+    // Nor would the replay's controls do anything.
+    if (now - last_pumped >= 100.0)
+        replay_pump_seek();
 }
 
 static void configure(D3DPRESENT_PARAMETERS *display) {
@@ -558,7 +564,8 @@ static void configure(D3DPRESENT_PARAMETERS *display) {
     // A hidden window appears only with its place, not with its style.
     SetWindowLongW(display_window, GWL_STYLE, style | (IsWindowVisible(display_window) ? WS_VISIBLE : 0));
     SetWindowPos(display_window, HWND_NOTOPMOST, 80, 80, bounds.right - bounds.left,
-                 bounds.bottom - bounds.top, SWP_FRAMECHANGED | SWP_SHOWWINDOW);
+                 bounds.bottom - bounds.top,
+                 SWP_FRAMECHANGED | (replay_preparing() ? SWP_HIDEWINDOW | SWP_NOACTIVATE : SWP_SHOWWINDOW));
 }
 
 static BOOL wine_exclusive(void) {
@@ -1199,6 +1206,7 @@ static HRESULT WINAPI hooked_create(IDirect3D9 *api, UINT adapter, D3DDEVTYPE ty
         result = create_shown(api, adapter, type, focus, flags, &real, out);
     }
     if (SUCCEEDED(result) && *out) {
+        replay_graphics_device(*out);
         replace((void **)&(*out)->lpVtbl->Present, hooked_present, (void **)&present_device);
         filter_install(*out);
         replace((void **)&(*out)->lpVtbl->Reset, hooked_reset, (void **)&reset_original);
@@ -1236,6 +1244,8 @@ static HRESULT WINAPI hooked_create(IDirect3D9 *api, UINT adapter, D3DDEVTYPE ty
     pin_fpu();
     return result;
 }
+
+void present_forget_state(void) { clear_known(); }
 
 void present_replay_redraw(void) {
     if (!replay_playing() || !display_device || GetCurrentThreadId() != main_thread_id)

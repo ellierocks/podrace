@@ -12,3 +12,4 @@ void replay_ui_draw(IDirect3DDevice9 *device, IDirect3DSurface9 *source, IDirect
 void replay_ui_touch(void);
 BOOL replay_ui_take_dirty(void);
 void replay_ui_poll_pad(void);
+void replay_ui_poll_drag(void);

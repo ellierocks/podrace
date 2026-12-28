@@ -5,6 +5,14 @@ static unsigned char data[0x33b2000 - 0x740000];
 #include "snapshot.c"
 #include "repair-address.h"
 
+BYTE *replay_graphics_workspace(unsigned i, unsigned *size) {
+    (void)i, (void)size;
+    return NULL;
+}
+BYTE *replay_graphics_memory(unsigned *size, unsigned *objects) {
+    *size = *objects = 0;
+    return NULL;
+}
 BOOL link_predicting(void) { return TRUE; }
 BOOL replay_playing(void) { return FALSE; }
 static BOOL recording;

@@ -1021,6 +1021,26 @@ TEST(PodraceReplayTest, ReplayStatesShareWhatIsTheSameAndSurviveReopening)
   f.ExpectAll(reopened, 8);
 }
 
+// More blocks than are kept unpacked, so they take each other's places within a state and between
+// two of them.
+TEST(PodraceReplayTest, LargeReplayStatesStayRightWhenJumpingBetweenThem)
+{
+  const CacheFixture f;
+  const std::array images{RandomImage(300000, 48 << 20, 0, 1 << 14, 1),
+                          RandomImage(200000, 48 << 20, 0, 1 << 14, 2)};
+  ReplayCache cache;
+  cache.Init(f.replay, f.dir, 1);
+  for (const int i : {0, 1, 0, 0, 1, 0})
+  {
+    SCOPED_TRACE(i);
+    if (!cache.Has(i * 240))
+      cache.StoreAsync(i * 240, images[i]);
+    const auto* image = cache.Load(i * 240);
+    ASSERT_NE(image, nullptr);
+    ExpectSameImage(*image, images[i]);
+  }
+}
+
 TEST(PodraceReplayTest, ReplayStatesAppearInAnotherProcessAsTheyAreStored)
 {
   const CacheFixture f;

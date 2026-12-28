@@ -183,6 +183,7 @@ void StateStore::Close()
   m_reader.Close();
   m_writer.Close();
   m_memory = {};
+  m_decoded = {};
   m_image = {};
   m_spare_state = {};
   m_image_ids.clear();
@@ -788,20 +789,37 @@ bool StateStore::Assemble(const State& state, const std::vector<u32>& ids)
     groups.emplace_back(needs.data() + i, j - i);
     i = j;
   }
+  // Assign each slot to one group before launching helpers. Collisions use scratch space so
+  // two workers can never read and overwrite the same buffer.
+  std::array<bool, std::tuple_size_v<decltype(m_decoded)>> claimed{};
+  std::vector<Decoded*> slots(groups.size());
+  for (size_t g = 0; g < groups.size(); ++g)
+  {
+    const size_t index = groups[g].front().chunk.block % m_decoded.size();
+    if (!std::exchange(claimed[index], true))
+      slots[g] = &m_decoded[index];
+  }
   std::atomic<size_t> next_group{0};
   const auto unpack = [&] {
     std::vector<u8> compressed;
-    std::vector<u8> raw;
+    Decoded scratch;
     for (size_t g; (g = next_group.fetch_add(1)) < groups.size();)
     {
       const Block& block = blocks[g];
-      compressed.resize(block.compressed);
-      raw.resize(block.raw);
-      if (!ReadAt(block.offset, compressed.data(), compressed.size()) ||
-          ZSTD_decompress(raw.data(), raw.size(), compressed.data(), compressed.size()) !=
-              raw.size())
+      Decoded& decoded = slots[g] ? *slots[g] : scratch;
+      auto& raw = decoded.bytes;
+      if (decoded.offset != block.offset || raw.size() != block.raw)
       {
-        return false;
+        compressed.resize(block.compressed);
+        raw.resize(block.raw);
+        if (!ReadAt(block.offset, compressed.data(), compressed.size()) ||
+            ZSTD_decompress(raw.data(), raw.size(), compressed.data(), compressed.size()) !=
+                raw.size())
+        {
+          raw.clear();  // Or it could pass for the block at offset 0
+          return false;
+        }
+        decoded.offset = block.offset;
       }
       for (const Need& need : groups[g])
         std::memcpy(need.to, raw.data() + need.chunk.offset, need.chunk.size);

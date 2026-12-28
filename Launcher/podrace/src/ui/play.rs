@@ -268,7 +268,7 @@ impl App {
                             .clicked()
                         {
                             if pc {
-                                self.start_pc()
+                                self.start_pc(false, false)
                             } else {
                                 self.start_solo()
                             }

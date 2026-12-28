@@ -54,6 +54,7 @@ impl eframe::App for App {
         }
         self.reconnect_room(ctx);
         self.run_checks();
+        self.prepare_pc_replays();
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {

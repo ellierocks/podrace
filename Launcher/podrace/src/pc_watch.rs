@@ -1,0 +1,525 @@
+//! Watching PC recordings. All the files of a run play on one timeline, in one game. Others play them through
+//! unseen beforehand and keep a picture of the game every second (Launcher/pc/replay-cache.c), so that the
+//! one being watched can go anywhere at once.
+
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::fs::{self, File};
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::Sender;
+use std::sync::Arc;
+use std::time::SystemTime;
+
+use sha2::{Digest, Sha256};
+
+use crate::mods::{self, Mod};
+use crate::pc_replays::{self, RunTimeline};
+use crate::{combined_runs, game, pc, pc_saves, Event, RoomMode};
+
+/// What it takes to start the game, on any thread.
+#[derive(Clone)]
+pub struct Setup {
+    pub data: PathBuf,
+    pub install: pc::Install,
+    pub display: pc::Display,
+    /// Those that this Podrace has, or why it can't say.
+    pub mods: Result<Vec<Mod>, String>,
+}
+
+/// What to watch.
+pub enum Source {
+    /// These recordings, one after the other.
+    Files(Vec<PathBuf>),
+    /// A `.podrace-run` archive.
+    Archive(PathBuf),
+}
+
+/// Where to start.
+#[derive(Clone, Copy)]
+pub enum Place {
+    Run(u32),
+    Part(usize, u32),
+}
+
+/// A recording, and how its game has to start.
+#[derive(Clone)]
+struct Part {
+    path: PathBuf,
+    names: [String; 2],
+    mods: Vec<Mod>,
+    states: bool,
+    saves: pc_saves::Saves,
+    /// The file for what the unseen game keeps.
+    moments: PathBuf,
+}
+
+impl Part {
+    /// `trusted`: the game may load the states saved in the file, though this PC may not have made it.
+    fn open(setup: &Setup, path: &Path, trusted: bool) -> Result<(Self, Option<String>), String> {
+        let opened = pc_replays::open_for_playback(path).map_err(|e| e.to_string())?;
+        let all = setup.mods.as_deref().map_err(Clone::clone);
+        let (mods, note) = mods::for_playback(RoomMode::Pc, all, &opened.mods, opened.meta.seat)?;
+        let names = game::seat_names(opened.meta.seat, &opened.meta.me, &opened.meta.partner);
+        let states = trusted || pc_replays::recorded_here(&setup.data, path);
+        // All that decides what is in the game's memory.
+        let mut sum = Sha256::new();
+        let mut add = |bytes: &[u8]| {
+            sum.update((bytes.len() as u64).to_le_bytes());
+            sum.update(bytes);
+        };
+        add(&fs::read(path).map_err(|e| e.to_string())?);
+        let runner = pc::find_runner()?;
+        add(&fs::read(runner.with_extension("dll")).or_else(|_| fs::read(&runner)).map_err(|e| e.to_string())?);
+        mods.iter().for_each(|m| add(format!("{} {}", m.id, m.hash).as_bytes()));
+        names.iter().for_each(|name| add(name.as_bytes()));
+        add(format!("{states} {:?}", setup.display.resolution).as_bytes());
+        let name: String = sum.finalize().iter().take(16).map(|b| format!("{b:02x}")).collect();
+        let moments = folder(&setup.data).join(format!("{name}.{EXTENSION}"));
+        Ok((Self { path: path.into(), names, mods, states, saves: opened.saves, moments }, note))
+    }
+
+    /// Whether a game that started as `self` did can go on with `other`.
+    fn like(&self, other: &Self) -> bool {
+        let of = |p: &Self| p.mods.iter().map(|m| (m.id.clone(), m.hash.clone())).collect::<Vec<_>>();
+        self.names == other.names && self.states == other.states && of(self) == of(other)
+    }
+
+    fn plan(&self, shown: pc::Shown) -> pc::ReplayPlan {
+        let (path, names, mods) = (self.path.clone(), self.names.clone(), self.mods.clone());
+        pc::ReplayPlan { path, names, mods, states: self.states, shown }
+    }
+}
+
+/// A run being watched.
+pub struct Run {
+    parts: Vec<Part>,
+    timeline: RunTimeline,
+    /// The timeline's file, and those of an archive. They go when this does.
+    temp: tempfile::TempDir,
+    /// The part that is playing, and where to start in it.
+    current: usize,
+    from: u32,
+    speed: Option<u32>,
+    paused: bool,
+    /// What Podrace has to say about its mods.
+    pub note: Option<String>,
+    /// The saves in an archive don't fit together.
+    pub mismatch: bool,
+    /// It played as recorded from its first frame until now.
+    pub exact: bool,
+}
+
+impl Run {
+    pub fn open(setup: &Setup, source: &Source, trusted: bool, from: Place) -> Result<Self, String> {
+        let (temp, paths, mismatch) = match source {
+            Source::Files(paths) => (tempfile::tempdir().map_err(|e| e.to_string())?, paths.clone(), false),
+            Source::Archive(path) => {
+                let (manifest, temp, paths) = combined_runs::extract_for_playback(path)
+                    .map_err(|e| format!("Couldn't open the combined run: {e}"))?;
+                let saves = combined_runs::overall_continuity(&manifest.segments);
+                (temp, paths, saves == combined_runs::Continuity::Mismatch)
+            }
+        };
+        let mut note = None;
+        let mut parts = Vec::new();
+        for path in &paths {
+            let (part, about) = Part::open(setup, path, trusted)?;
+            note = note.or(about);
+            parts.push(part);
+        }
+        let timeline = RunTimeline::read(&paths)?;
+        let (current, from) = match from {
+            Place::Part(part, frame) => (part, frame),
+            // What starts with a part starts before its first frame.
+            Place::Run(frame) => match timeline.starts.binary_search(&frame) {
+                Ok(part) => (part, 0),
+                Err(_) => timeline.locate(frame).ok_or("The recording ends before that.")?,
+            },
+        };
+        if current >= parts.len() {
+            return Err("That part isn't in the run.".into());
+        }
+        let current = (current..parts.len()).find(|&part| from > 0 || !timeline.empty[part]).unwrap_or(current);
+        let exact = current == 0 && from == 0;
+        Ok(Self { parts, timeline, temp, current, from, speed: None, paused: false, note, mismatch, exact })
+    }
+
+    /// Starts the game that shows it.
+    pub fn start(
+        &self,
+        setup: &Setup,
+        events: Sender<Event>,
+        wake: Arc<dyn Fn() + Send + Sync>,
+    ) -> Result<pc::ReplayGame, String> {
+        let part = &self.parts[self.current];
+        let mut files = Vec::new();
+        for other in &self.parts {
+            // One that needs other mods gets a game of its own.
+            let moments = if part.like(other) { pc::game_path(&other.moments)? } else { String::new() };
+            files.push((pc::game_path(&other.path)?, moments));
+            if let Ok(file) = File::options().append(true).open(&other.moments) {
+                let _ = file.set_modified(SystemTime::now()); // `prune` goes by this.
+            }
+        }
+        let timeline = self.temp.path().join("timeline.txt");
+        self.timeline.write(&timeline, &files).map_err(|e| format!("Couldn't write the run's timeline: {e}"))?;
+        let (from, speed, paused) = (self.from, self.speed, self.paused);
+        let plan = part.plan(pc::Shown::Run { timeline, part: self.current, from, speed, paused });
+        let data = &setup.data;
+        pc::launch_replay(
+            &setup.install,
+            &pc_saves::playback_dir(data),
+            &part.saves,
+            &pc::prefix(data),
+            &data.join("pc-replay.log"),
+            pc::Display { windowed: true, ..setup.display },
+            &plan,
+            events,
+            wake,
+        )
+    }
+
+    pub fn trusted(&self) -> bool {
+        self.parts[self.current].states
+    }
+
+    /// The game went on to this part by itself.
+    pub fn entered(&mut self, part: usize) {
+        self.current = part.min(self.parts.len() - 1);
+    }
+
+    pub fn set_speed(&mut self, speed: Option<u32>) {
+        self.speed = speed;
+    }
+
+    /// Where the game asks to go, which takes another one: "frame/speed/paused".
+    pub fn jump(&mut self, detail: &str) -> Option<()> {
+        let mut words = detail.split('/').map(str::parse::<u32>);
+        let mut next = || words.next()?.ok();
+        let (frame, speed, paused) = (next()?, next()?, next()?);
+        (self.current, self.from) = self.timeline.locate(frame)?;
+        (self.speed, self.paused, self.exact) = (Some(speed), paused != 0, false);
+        Some(())
+    }
+
+    /// Goes on to the next part, if there is one.
+    pub fn next(&mut self) -> bool {
+        let next = (self.current + 1..self.parts.len()).find(|&part| !self.timeline.empty[part]);
+        if let Some(part) = next {
+            (self.current, self.from, self.paused) = (part, 0, false);
+        }
+        next.is_some()
+    }
+
+    /// What to play unseen for it, the most wanted first.
+    pub fn jobs(&self) -> Vec<Job> {
+        let order = (self.current..self.parts.len()).chain((0..self.current).rev());
+        let job = |i: usize| Job { path: self.parts[i].path.clone(), trusted: self.parts[i].states };
+        order.filter(|&i| !self.timeline.empty[i]).map(job).collect()
+    }
+
+    pub fn has(&self, path: &Path) -> bool {
+        self.parts.iter().any(|part| part.path == path)
+    }
+}
+
+const EXTENSION: &str = "seek";
+/// Half an hour takes about 400 MB.
+const MOST_BYTES: u64 = 6 << 30;
+
+fn folder(data: &Path) -> PathBuf {
+    data.join("pc-seek")
+}
+
+/// Whether the game that wrote this file got to the end of the replay.
+fn complete(moments: &Path) -> bool {
+    let mut head = [0; 40];
+    let read = File::open(moments).and_then(|mut file| file.read_exact(&mut head));
+    read.is_ok() && head.starts_with(b"PODRSEEK") && head[36..] != [0; 4]
+}
+
+/// Deletes those that were watched or made longest ago.
+fn prune(folder: &Path, most: u64) {
+    let found = fs::read_dir(folder).into_iter().flatten().filter_map(Result::ok);
+    let mut files: Vec<_> = found
+        .filter(|e| e.path().extension().is_some_and(|ext| ext == EXTENSION))
+        .filter_map(|e| Some((e.metadata().ok()?, e.path())))
+        .filter_map(|(meta, path)| Some((meta.modified().ok()?, meta.len(), path)))
+        .collect();
+    files.sort();
+    let mut total = 0;
+    for (_, size, path) in files.into_iter().rev() {
+        total += size;
+        if total > most {
+            let _ = fs::remove_file(path);
+        }
+    }
+}
+
+/// A recording to play unseen.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Job {
+    path: PathBuf,
+    trusted: bool,
+}
+
+struct Running {
+    id: u64,
+    job: Job,
+    /// The folder it runs in, `pc-prepare-0` and so on.
+    slot: usize,
+    /// None until it has started.
+    game: Option<pc::ReplayGame>,
+    stopping: bool,
+    /// How it ended, in the game's words.
+    ended: String,
+    corrected: bool,
+}
+
+/// Plays recordings through unseen, a few at a time.
+#[derive(Default)]
+pub struct Preparer {
+    waiting: VecDeque<Job>,
+    running: Vec<Running>,
+    last_id: u64,
+    /// Whether each one that it played matched the recording from start to end.
+    exact: HashMap<PathBuf, bool>,
+    /// They couldn't start.
+    failed: HashSet<PathBuf>,
+}
+
+fn most_at_once() -> usize {
+    1 + usize::from(std::thread::available_parallelism().is_ok_and(|cores| cores.get() >= 8))
+}
+
+/// `Preparer::start`'s answer: None if there was nothing to do.
+pub type Started = Result<Option<pc::ReplayGame>, String>;
+
+impl Preparer {
+    /// These before anything else, and in this order.
+    pub fn now(&mut self, jobs: Vec<Job>) {
+        self.waiting.retain(|job| !jobs.contains(job));
+        for job in jobs.iter().rev().filter(|job| !self.failed.contains(&job.path)) {
+            if !self.running.iter().any(|r| r.job == *job && !r.stopping) {
+                self.waiting.push_front(job.clone());
+            }
+        }
+        self.stop_if(|running| !jobs.contains(&running.job));
+    }
+
+    /// A new recording, once nothing else is going on.
+    pub fn later(&mut self, path: PathBuf) {
+        self.waiting.push_front(Job { path, trusted: true });
+        self.waiting.truncate(100);
+    }
+
+    pub fn forget(&mut self, path: &Path) {
+        self.waiting.retain(|job| job.path != path);
+        self.stop_if(|running| running.job.path == path);
+        self.waiting.retain(|job| job.path != path);
+    }
+
+    /// Whether these all matched their recordings, if that is known.
+    pub fn exact(&self, run: &Run) -> Option<bool> {
+        let parts = run.parts.iter().zip(&run.timeline.empty).filter(|(_, empty)| !**empty);
+        parts.map(|(part, _)| self.exact.get(&part.path)).try_fold(true, |all, one| Some(all && *one?))
+    }
+
+    /// It goes on from there later.
+    pub fn pause(&mut self) {
+        self.stop_if(|_| true);
+    }
+
+    fn stop_if(&mut self, which: impl Fn(&Running) -> bool) {
+        for running in self.running.iter_mut().filter(|r| !r.stopping && which(r)) {
+            running.stopping = true;
+            if let Some(game) = &running.game {
+                game.stop("stopped");
+            }
+            self.waiting.push_back(running.job.clone());
+        }
+    }
+
+    pub fn has_room(&self) -> bool {
+        !self.waiting.is_empty() && self.running.len() < most_at_once()
+    }
+
+    /// Starts what there is room for.
+    pub fn start(&mut self, setup: &Setup, events: &Sender<Event>, wake: &Arc<dyn Fn() + Send + Sync>) {
+        let most = most_at_once();
+        while self.running.len() < most {
+            let slot = (0..most).find(|slot| self.running.iter().all(|r| r.slot != *slot)).unwrap_or(0);
+            // The same one may still be closing.
+            let ready = |job: &Job| !self.running.iter().any(|r| r.job.path == job.path);
+            let Some(job) = self.waiting.iter().position(ready).and_then(|i| self.waiting.remove(i)) else { return };
+            self.last_id += 1;
+            let id = self.last_id;
+            let (ended, corrected) = (String::new(), false);
+            self.running.push(Running { id, job: job.clone(), slot, game: None, stopping: false, ended, corrected });
+            let (setup, events, wake) = (setup.clone(), events.clone(), wake.clone());
+            std::thread::spawn(move || {
+                let started = launch(&setup, &job, slot, id, &events, &wake);
+                let _ = events.send(Event::PcPrepareStarted(id, started));
+                wake();
+            });
+        }
+    }
+
+    pub fn started(&mut self, id: u64, result: Started) {
+        let Some(at) = self.running.iter().position(|r| r.id == id) else { return };
+        match result {
+            Ok(Some(game)) => {
+                if self.running[at].stopping {
+                    game.stop("stopped");
+                }
+                self.running[at].game = Some(game);
+            }
+            result => {
+                let running = self.running.remove(at);
+                if result.is_err() && !running.stopping {
+                    self.failed.insert(running.job.path);
+                }
+            }
+        }
+    }
+
+    /// Gives back the recording it's about, if it doesn't play as recorded.
+    pub fn status(&mut self, id: u64, status: &str, detail: String) -> Option<PathBuf> {
+        let running = self.running.iter_mut().find(|r| r.id == id)?;
+        match status {
+            "ended" => running.ended = detail,
+            "corrected" => running.corrected = true,
+            "mismatch" => return Some(running.job.path.clone()),
+            _ => {}
+        }
+        None
+    }
+
+    pub fn exited(&mut self, id: u64, data: &Path) {
+        let Some(at) = self.running.iter().position(|r| r.id == id) else { return };
+        let running = self.running.remove(at);
+        pc_saves::cleanup(&run_folder(data, running.slot));
+        if running.stopping {
+            return;
+        }
+        self.exact.insert(running.job.path, running.ended == "Verified" && !running.corrected);
+        prune(&folder(data), MOST_BYTES);
+    }
+
+    /// As Podrace closes.
+    pub fn close(&mut self, data: &Path) {
+        self.pause();
+        for running in self.running.drain(..) {
+            if running.game.is_some_and(|game| game.wait_for_exit()) {
+                pc_saves::cleanup(&run_folder(data, running.slot));
+            }
+        }
+    }
+}
+
+fn run_folder(data: &Path, slot: usize) -> PathBuf {
+    data.join(format!("pc-prepare-{slot}"))
+}
+
+fn launch(
+    setup: &Setup,
+    job: &Job,
+    slot: usize,
+    id: u64,
+    events: &Sender<Event>,
+    wake: &Arc<dyn Fn() + Send + Sync>,
+) -> Started {
+    let data = &setup.data;
+    let (part, _) = Part::open(setup, &job.path, job.trusted)?;
+    if complete(&part.moments) {
+        return Ok(None);
+    }
+    fs::create_dir_all(folder(data)).map_err(|e| e.to_string())?;
+    let dir = run_folder(data, slot);
+    let display = pc::Display { windowed: true, obs_capture: false, mangosplit: false, vsync: false, ..setup.display };
+    pc::launch_unseen(
+        &setup.install,
+        &dir,
+        &part.saves,
+        &pc::prefix(data),
+        &dir.with_extension("log"),
+        display,
+        &part.plan(pc::Shown::Unseen(part.moments.clone())),
+        id,
+        events.clone(),
+        wake.clone(),
+    )
+    .map(Some)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    fn job(name: &str) -> Job {
+        Job { path: name.into(), trusted: true }
+    }
+
+    fn running(id: u64, name: &str) -> Running {
+        let ended = String::new();
+        Running { id, job: job(name), slot: id as usize, game: None, stopping: false, ended, corrected: false }
+    }
+
+    #[test]
+    fn what_is_watched_goes_first() {
+        let data = tempfile::tempdir().unwrap();
+        let mut preparer = Preparer::default();
+        preparer.later("old".into());
+        preparer.running = vec![running(1, "other"), running(2, "b")];
+        preparer.now(vec![job("a"), job("b"), job("c")]);
+        assert_eq!(preparer.waiting, [job("a"), job("c"), job("old"), job("other")]);
+        assert_eq!(preparer.running.iter().map(|r| r.stopping).collect::<Vec<_>>(), [true, false]);
+        // It was stopped, so nothing is known about it.
+        preparer.exited(1, data.path());
+        assert!(preparer.exact.is_empty());
+        assert_eq!(preparer.status(2, "mismatch", String::new()), Some("b".into()));
+        preparer.status(2, "ended", "Verified".into());
+        preparer.exited(2, data.path());
+        assert_eq!(preparer.exact.get(Path::new("b")), Some(&true));
+        preparer.forget(Path::new("a"));
+        assert!(!preparer.waiting.contains(&job("a")));
+    }
+
+    #[test]
+    fn a_failed_start_is_not_tried_again() {
+        let mut preparer = Preparer { running: vec![running(1, "a")], ..Default::default() };
+        preparer.started(1, Err("no".into()));
+        preparer.now(vec![job("a")]);
+        assert!(!preparer.has_room());
+    }
+
+    #[test]
+    fn the_oldest_moments_go_first() {
+        let dir = tempfile::tempdir().unwrap();
+        let name = |i: u32| dir.path().join(format!("{i}.{EXTENSION}"));
+        for i in 0..4 {
+            fs::write(name(i), [0; 100]).unwrap();
+            let file = File::options().append(true).open(name(i)).unwrap();
+            file.set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(1000 - u64::from(i))).unwrap();
+        }
+        fs::write(dir.path().join("notes.txt"), [0; 900]).unwrap();
+        prune(dir.path(), 250);
+        assert_eq!([0, 1, 2, 3].map(|i| name(i).exists()), [true, true, false, false]);
+        assert!(dir.path().join("notes.txt").exists());
+    }
+
+    #[test]
+    fn only_a_finished_file_is_complete() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let mut head = [0; 64];
+        head[..8].copy_from_slice(b"PODRSEEK");
+        fs::write(file.path(), head).unwrap();
+        assert!(!complete(file.path()));
+        head[36] = 1;
+        fs::write(file.path(), head).unwrap();
+        assert!(complete(file.path()));
+        fs::write(file.path(), &head[..38]).unwrap();
+        assert!(!complete(file.path()));
+    }
+}

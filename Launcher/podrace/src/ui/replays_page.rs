@@ -2,6 +2,7 @@
 
 use super::splits::{self, main_time, Shown, SplitsAction};
 use super::*;
+use crate::pc_watch::{Place, Source};
 use crate::{combined_runs, console_replays, console_replays::Attempt};
 use std::path::{Path, PathBuf};
 
@@ -355,22 +356,10 @@ impl App {
     }
 
     fn now_playing(&mut self, ui: &mut egui::Ui) {
-        let (title, status, fraction) = if let Some(p) = &self.playback {
-            let progress = (p.watched.status == "seeking").then(|| {
-                seek_progress(&p.watched.detail).map_or(0.0, |(begin, at, target)| {
-                    at.saturating_sub(begin) as f32 / target.saturating_sub(begin).max(1) as f32
-                })
-            });
-            (&p.title, playback_status(p), progress)
+        let (title, status) = if let Some(p) = &self.playback {
+            (&p.title, playback_status(p))
         } else if let Some(p) = &self.pc_playback {
-            let progress = if p.status == "seeking" {
-                seek_progress(&p.detail).map(|(begin, at, target)| {
-                    at.saturating_sub(begin) as f32 / target.saturating_sub(begin).max(1) as f32
-                })
-            } else {
-                pc_play_progress(&p.detail).map(|(at, total)| at as f32 / total.max(1) as f32)
-            };
-            (&p.title, pc_playback_status(p), progress)
+            (&p.title, pc_playback_status(p))
         } else {
             return;
         };
@@ -389,13 +378,6 @@ impl App {
                 .inner;
             let pc = self.pc_playback.as_ref();
             let mismatch = pc.and_then(|p| p.mismatch.as_ref());
-            if let Some(fraction) = fraction {
-                ui.add(
-                    egui::ProgressBar::new(fraction.clamp(0.0, 1.0))
-                        .fill(if mismatch.is_some() { BAD } else { ACCENT })
-                        .desired_height(8.0),
-                );
-            }
             if let Some(mismatch) = mismatch {
                 ui.label(RichText::new(format!("Not as recorded: {mismatch}")).color(BAD));
             }
@@ -483,7 +465,7 @@ impl App {
             return;
         }
         // Snapshot candidate replays oldest-first so multi-segment selection reads naturally.
-        let mut candidates: Vec<(PathBuf, String, u64)> = if pc {
+        let mut candidates: Vec<(Vec<PathBuf>, String, u64)> = if pc {
             self.pc_replays
                 .iter()
                 .flatten()
@@ -493,7 +475,7 @@ impl App {
                         replays::date(r.meta.started),
                         replays::duration(r.frames)
                     );
-                    (r.path.clone(), label, r.meta.started)
+                    (r.paths(), label, r.meta.started)
                 })
                 .collect()
         } else {
@@ -511,7 +493,7 @@ impl App {
                         replays::date(r.meta.started),
                         replays::duration(r.frames)
                     );
-                    (r.path.clone(), label, r.meta.started)
+                    (vec![r.path.clone()], label, r.meta.started)
                 })
                 .collect()
         };
@@ -547,8 +529,8 @@ impl App {
                     .id_salt(("combine_candidates", pc))
                     .max_height(130.0)
                     .show(ui, |ui| {
-                        for (path, label, _) in &candidates {
-                            let pos = picker.selected.iter().position(|p| p == path);
+                        for (paths, label, _) in &candidates {
+                            let pos = picker.selected.iter().position(|p| *p == paths[0]);
                             let prefix = match pos {
                                 Some(i) => format!("[#{}] ", i + 1),
                                 None => "+ ".into(),
@@ -560,10 +542,10 @@ impl App {
                                     .color(if pos.is_some() { ACCENT } else { TEXT }),
                             );
                             if ui.add(btn).clicked() {
-                                if let Some(i) = pos {
-                                    picker.selected.remove(i);
+                                if pos.is_some() {
+                                    picker.selected.retain(|p| !paths.contains(p));
                                 } else {
-                                    picker.selected.push(path.clone());
+                                    picker.selected.extend(paths.iter().cloned());
                                 }
                                 selection_changed = true;
                             }
@@ -584,7 +566,7 @@ impl App {
                     for (i, path) in picker.selected.iter().enumerate() {
                         let label = candidates
                             .iter()
-                            .find(|(p, _, _)| p == path)
+                            .find(|(paths, _, _)| paths.contains(path))
                             .map(|(_, l, _)| l.as_str())
                             .unwrap_or("Replay");
                         ui.horizontal(|ui| {
@@ -705,11 +687,12 @@ impl App {
         let watching = self
             .combined_playback
             .as_ref()
-            .map(|c| c.run_path.as_path());
+            .map(|c| c.run_path.as_path())
+            .or_else(|| self.pc_playback.as_ref().map(|p| p.path.as_path()));
         let blocked = self.watch_blocked(installed);
 
-        let mut watch_full: Option<PathBuf> = None;
-        let mut watch_room: Option<(PathBuf, usize, u32)> = None;
+        // The archive, what it's called, and the segment and frame to start at.
+        let mut watch: Option<(PathBuf, String, Option<(usize, u32)>)> = None;
         let mut export_path: Option<PathBuf> = None;
         let mut delete_path: Option<PathBuf> = None;
         let mut folder_path: Option<PathBuf> = None;
@@ -727,10 +710,10 @@ impl App {
                     ui.spacing_mut().item_spacing.y = 3.0;
                     ui.horizontal(|ui| {
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            let watch = egui::Button::new("Watch").min_size(Vec2::new(88.0, 32.0));
-                            let resp = ui.add_enabled(blocked.is_none(), watch);
+                            let button = egui::Button::new("Watch").min_size(Vec2::new(88.0, 32.0));
+                            let resp = ui.add_enabled(blocked.is_none(), button);
                             if resp.on_disabled_hover_text(blocked.unwrap_or_default()).clicked() {
-                                watch_full = Some(run.path.clone());
+                                watch = Some((run.path.clone(), m.title.clone(), None));
                             }
                             ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                                 let any_percent =
@@ -880,11 +863,8 @@ impl App {
                                             )
                                             .clicked()
                                         {
-                                            watch_room = Some((
-                                                run.path.clone(),
-                                                r.segment_index,
-                                                r.room.start_frame,
-                                            ));
+                                            let from = (r.segment_index, r.room.start_frame);
+                                            watch = Some((run.path.clone(), m.title.clone(), Some(from)));
                                         }
                                     }
                                 });
@@ -895,10 +875,13 @@ impl App {
         });
         ui.add_space(8.0);
 
-        if let Some(path) = watch_full {
-            self.play_combined_run(&path, None, 0, false);
-        } else if let Some((path, seg_idx, frame)) = watch_room {
-            self.play_combined_run(&path, Some(seg_idx), frame, false);
+        if let Some((path, title, from)) = watch {
+            let (part, frame) = from.unwrap_or_default();
+            if pc {
+                self.watch_pc(Source::Archive(path), title, false, Place::Part(part, frame));
+            } else {
+                self.play_combined_run(&path, from.map(|_| part), frame);
+            }
         } else if let Some(src) = export_path {
             let name = src.file_name().and_then(|n| n.to_str()).unwrap_or("run.podrace-run");
             if let Some(dst) = rfd::FileDialog::new()
@@ -965,7 +948,8 @@ impl App {
         let open_attempts = &self.open_attempts;
         let best = &self.best;
         let running = self.check.iter().map(|c| (c.path.clone(), Some(c.fraction)));
-        let checking: Vec<_> = running.chain(self.to_check.iter().map(|p| (p.clone(), None))).collect();
+        let checking = running.chain(self.to_check.iter().map(|p| (p.clone(), None)));
+        let checking: Vec<_> = checking.filter(|(path, _)| !self.unasked.contains(path)).collect();
         let mut show = |ui: &mut egui::Ui, index, mut run: RunCard<'_>| {
             run.attempts_open = open_attempts.contains(run.path);
             let can_delete = watching != Some(run.path);
@@ -1023,14 +1007,20 @@ impl App {
     fn replay_action(&mut self, action: ReplayAction) {
         let pc = self.settings.play_pc;
         match action {
-            ReplayAction::Watch(index, title, trusted, from_frame, _) if pc => {
+            ReplayAction::Watch(index, title, trusted, from_frame, attempt) if pc => {
                 self.confirm_states = None;
-                self.play_pc_replay(index, title, trusted, from_frame);
+                let Some(run) = self.pc_replays.as_ref().and_then(|list| list.get(index)) else { return };
+                let from = from_frame.max(attempt.map_or(0, |a| a.start));
+                self.watch_pc(Source::Files(run.paths()), title, trusted, Place::Run(from));
             }
             ReplayAction::Watch(index, title, _, from_frame, attempt) => {
                 self.play_replay(index, title, from_frame, attempt);
             }
             ReplayAction::Attempts(path) => self.toggle_attempts(path),
+            ReplayAction::ExportAttempt(index, attempt) if pc => {
+                let Some(run) = self.pc_replays.as_ref().and_then(|list| list.get(index)) else { return };
+                self.pick_pc_export(run.paths_of(&attempt));
+            }
             ReplayAction::ExportAttempt(index, attempt) => {
                 let Some(replay) = self.replays.as_ref().and_then(|list| replays::load(&list.get(index)?.path))
                 else {
@@ -1068,24 +1058,37 @@ impl App {
                 self.confirm_delete = None;
             }
             ReplayAction::Delete(path) => {
-                let result = if pc { pc_replays::delete(&path) } else { replays::delete(&path) };
+                self.cancel_check(&path);
+                let result = if pc { self.delete_pc_run(&self.pc_run_files(&path)) } else { replays::delete(&path) };
                 if let Err(e) = result {
                     self.error = Some(format!("Couldn't delete the replay: {e}"));
                 }
                 self.confirm_delete = None;
                 self.refresh_replays();
             }
-            ReplayAction::Export(src) => {
-                let name = src.file_name().and_then(|n| n.to_str()).unwrap_or("replay.podrace-pc");
-                if let Some(dst) = rfd::FileDialog::new()
-                    .set_title("Export PC replay")
-                    .set_file_name(name)
-                    .add_filter("Podrace PC replay", &[pc_replays::EXTENSION])
-                    .save_file()
-                {
-                    self.export_pc_replay(&src, &dst);
-                }
-            }
+            ReplayAction::Export(src) => self.pick_pc_export(self.pc_run_files(&src)),
+        }
+    }
+
+    /// All the files of the run that begins with this one.
+    fn pc_run_files(&self, first: &Path) -> Vec<PathBuf> {
+        let run = self.pc_replays.iter().flatten().find(|run| run.path == first);
+        run.map_or_else(|| vec![first.to_path_buf()], pc_replays::PcReplay::paths)
+    }
+
+    fn pick_pc_export(&mut self, paths: Vec<PathBuf>) {
+        let (what, extension) = match paths.len() {
+            1 => ("Podrace PC replay", pc_replays::EXTENSION),
+            _ => ("Podrace run", combined_runs::EXTENSION),
+        };
+        let name = paths[0].with_extension(extension);
+        if let Some(dst) = rfd::FileDialog::new()
+            .set_title("Export PC replay")
+            .set_file_name(name.file_name().unwrap_or_default().to_string_lossy())
+            .add_filter(what, &[extension])
+            .save_file()
+        {
+            self.export_pc_replay(&paths, &dst);
         }
     }
 }
@@ -1362,11 +1365,6 @@ fn continuity_color(c: combined_runs::Continuity) -> Color32 {
     }
 }
 
-pub(super) fn seek_progress(detail: &str) -> Option<(u32, u32, u32)> {
-    let (begin, rest) = detail.split_once('/')?;
-    let (at, target) = rest.split_once('/')?;
-    Some((begin.parse().ok()?, at.parse().ok()?, target.parse().ok()?))
-}
 pub(super) enum ReplayRow {
     Run(usize),
     /// Back-to-back resets with the same partner (or solo), newest first.
@@ -1451,18 +1449,7 @@ pub(super) fn playback_status(playback: &crate::Playback) -> String {
     let before = playback.plan.attempt.as_ref().filter(|a| !a.alone).map_or(0, |a| a.start);
     match playback.watched.status.as_str() {
         "preparing" => format!("Preparing shaders {}", playback.watched.detail),
-        "seeking" => seek_progress(&playback.watched.detail)
-            .map(|(_, at, target)| {
-                if at < before {
-                    let (at, before) = (replays::duration(at), replays::duration(before));
-                    format!("Playing what came before this attempt, unseen: {at} of {before}")
-                } else {
-                    format!("Seeking to {}", replays::duration(target - before))
-                }
-            })
-            .unwrap_or_else(|| "Seeking in the recording".to_string()),
-        "playing" => "Playing in the game window.".to_string(),
-        "paused" => "Paused in the game window.".to_string(),
+        "playing" | "paused" | "seeking" => "Playing in the game window.".to_string(),
         "finished" if playback.watched.detail == "end of the replay" => {
             "Verified: it played from start to end just as it was recorded.".to_string()
         }
@@ -1482,27 +1469,9 @@ pub(super) fn playback_status(playback: &crate::Playback) -> String {
     }
 }
 
-pub(super) fn pc_play_progress(detail: &str) -> Option<(u32, u32)> {
-    let (at, total) = detail.split_once('/')?;
-    Some((at.parse().ok()?, total.parse().ok()?))
-}
-
 pub(super) fn pc_playback_status(playback: &crate::PcPlayback) -> String {
     match playback.status.as_str() {
-        "paused" => pc_play_progress(&playback.detail)
-            .map(|(at, total)| format!("Paused at {} / {} (frame {at}).", replays::duration(at), replays::duration(total)))
-            .unwrap_or_else(|| "Paused in the game window.".to_string()),
-        "seeking" => seek_progress(&playback.detail)
-            .map(|(_, at, target)| format!("Seeking to {} · now at {}", replays::duration(target), replays::duration(at)))
-            .unwrap_or_else(|| "Seeking in the recording…".to_string()),
-        "playing" => match pc_play_progress(&playback.detail) {
-            Some((at, total)) => format!(
-                "Playing in the game window ({} / {}).",
-                replays::duration(at),
-                replays::duration(total)
-            ),
-            None => format!("Playing in the game window ({}).", replays::duration(playback.total_frames)),
-        },
+        "playing" => "Playing in the game window.".to_string(),
         "ended" => playback.detail.clone(),
         _ => "Starting the PC game…".to_string(),
     }
@@ -1541,6 +1510,8 @@ pub(super) struct RunCard<'a> {
     run: Option<Shown<'a>>,
     /// What was on that the rules may not allow.
     watch_for: Vec<String>,
+    /// How many it's made of.
+    files: usize,
     /// It can be played unseen to find out more, and that hasn't been done.
     can_check: bool,
     /// How far that is, or None while it waits.
@@ -1611,6 +1582,7 @@ impl<'a> RunCard<'a> {
             recorded: replay.frames,
             run: replay.run().map(|run| Shown { run, check: replay.check, best: best.filter(|_| !run.untimed), find_out }),
             watch_for: settings_to_check(m, codes),
+            files: 1,
             can_check,
             checking: None,
         }
@@ -1629,6 +1601,10 @@ impl<'a> RunCard<'a> {
         if replay.truncated {
             badges.push(("Incomplete".into(), ACCENT));
         }
+        if replay.parts.len() > 1 {
+            badges.push((count(replay.parts.len() - 1, "restart"), WEAK));
+        }
+        let shown = replay.attempt();
         if !m.solo {
             let delay = if m.delay == 0 { "Auto delay".into() } else { format!("Delay {}", m.delay) };
             badges.push((format!("Player {}", m.seat.min(1) + 1), WEAK));
@@ -1642,11 +1618,11 @@ impl<'a> RunCard<'a> {
             partner: (!m.solo).then_some(&m.partner),
             room: &m.room,
             started: m.started,
-            frames: replay.frames,
+            frames: shown.map_or(replay.frames, Attempt::frames),
             length: None,
             size: replay.size,
             version: &m.version,
-            level: None,
+            level: shown.map(Attempt::reached),
             badges,
             extras: (!mods.is_empty()).then(|| format!("Mods: {}", mods.join(", "))).into_iter().collect(),
             pc: true,
@@ -1654,12 +1630,13 @@ impl<'a> RunCard<'a> {
             playable: replay.can_play(),
             warning: compat.message(),
             asks: !replay.own && replay.can_play(),
-            shown: None,
-            attempts: &[],
+            shown,
+            attempts: &replay.attempts,
             attempts_open: false,
             recorded: replay.frames,
             run: replay.run.as_ref().map(|run| Shown { run, check: None, best, find_out: "" }),
             watch_for: replay.mods.iter().filter(|m| m.changes_game).map(|m| m.name.clone()).collect(),
+            files: replay.parts.len().max(1),
             can_check: false,
             checking: None,
         }
@@ -1791,7 +1768,7 @@ pub(super) fn replay_card(
                 if confirming == Some(Confirming::States) {
                     let trust = egui::Button::new(RichText::new("I trust it, watch").color(ACCENT));
                     if ui.add_enabled(blocked.is_none(), trust).clicked() {
-                        action = Some(ReplayAction::Watch(index, title(), true, 0, None));
+                        action = Some(ReplayAction::Watch(index, title(), true, 0, run.shown.cloned()));
                     }
                     if ui.button("Cancel").clicked() {
                         action = Some(ReplayAction::ConfirmStates(None));
@@ -1799,7 +1776,8 @@ pub(super) fn replay_card(
                     return;
                 }
                 if confirming == Some(Confirming::Delete) {
-                    if ui.button(RichText::new("Delete it").color(BAD)).clicked() {
+                    let label = if run.files > 1 { format!("Delete all {} recordings", run.files) } else { "Delete it".into() };
+                    if ui.button(RichText::new(label).color(BAD)).clicked() {
                         action = Some(ReplayAction::Delete(run.path.to_owned()));
                     }
                     if ui.button("Keep").clicked() {
@@ -1833,7 +1811,7 @@ pub(super) fn replay_card(
                 if run.pc
                     && ui
                         .add(quiet("Export…"))
-                        .on_hover_text("Save a copy of this .podrace-pc replay.")
+                        .on_hover_text("Save a copy to share.")
                         .clicked()
                 {
                     action = Some(ReplayAction::Export(run.path.to_owned()));
@@ -2024,14 +2002,6 @@ mod tests {
     }
 
     #[test]
-    fn pc_transport_distinguishes_position_from_seek_progress() {
-        assert_eq!(pc_play_progress("3085/4196"), Some((3085, 4196)));
-        assert_eq!(pc_play_progress("3085/3240/3447"), None);
-        assert_eq!(seek_progress("3085/3240/3447"), Some((3085, 3240, 3447)));
-        assert_eq!(seek_progress("3085/4196"), None);
-    }
-
-    #[test]
     fn recording_switches_and_delete_confirmation_fit_at_minimum_width() {
         let dir = tempfile::tempdir().unwrap();
         let mut app = previews::app(dir.path(), true);
@@ -2138,6 +2108,28 @@ mod tests {
     }
 
     #[test]
+    fn a_pc_run_with_restarts_is_one_card() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = previews::app(dir.path(), true);
+        app.settings.play_pc = true;
+        previews::add_pc_attempts(&mut app);
+        app.pc_replays.as_mut().unwrap().truncate(1);
+        let run = &app.pc_replays.as_ref().unwrap()[0];
+        let (path, files) = (run.path.clone(), run.paths());
+        assert_eq!((app.pc_run_files(&path), files.len()), (files.clone(), 4));
+        app.toggle_attempts(path.clone());
+        app.confirm_delete = Some(path);
+        let page = |app: &mut App, ui: &mut egui::Ui| {
+            app.replay_list(ui, true);
+        };
+        let shown = texts(&mut app, page);
+        for (label, times) in [("50:00", 1), ("Watch", 3), ("Watch it all", 1), ("Delete all 4 recordings", 1)] {
+            assert_eq!(count_of(&shown, label), times, "{label}: {shown:?}");
+        }
+        assert!(shown.iter().any(|text| text.starts_with("3 restarts")), "{shown:?}");
+    }
+
+    #[test]
     fn a_complete_run_shows_its_time_and_splits() {
         let dir = tempfile::tempdir().unwrap();
         let mut app = previews::app(dir.path(), true);
@@ -2219,8 +2211,16 @@ mod tests {
         assert_eq!(app.to_check.len(), 1);
         let waiting = texts(&mut app, page);
         assert_eq!((count_of(&waiting, "Check"), count_of(&waiting, "Waiting to check it.")), (0, 1), "{waiting:?}");
-        app.replay_action(ReplayAction::CancelCheck(path));
+        app.replay_action(ReplayAction::CancelCheck(path.clone()));
         assert!(app.to_check.is_empty());
+        // One it plays by itself doesn't say so, and can still be asked for.
+        app.to_check.push_back(path.clone());
+        app.unasked.insert(path.clone());
+        assert_eq!(app.to_check.len(), 1);
+        assert_eq!(count_of(&texts(&mut app, page), "Check"), 1);
+        app.replay_action(ReplayAction::Check(path.clone()));
+        assert_eq!(count_of(&texts(&mut app, page), "Waiting to check it."), 1);
+        app.replay_action(ReplayAction::CancelCheck(path));
         // Once it's done there's nothing left to ask.
         app.replays.as_mut().unwrap()[0].check = Some(crate::checks::Outcome::Matched);
         assert_eq!(count_of(&texts(&mut app, page), "Check"), 0);

@@ -54,7 +54,7 @@ pub struct Point {
     pub ms: u32,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum What {
     /// The game's save table: a place in it, and the emulator's kChapter* bits.
     Table(u8, u16),

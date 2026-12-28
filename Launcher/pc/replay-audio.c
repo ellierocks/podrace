@@ -104,6 +104,8 @@ static BOOL playback_output(BYTE *site, DWORD target, void *coop) {
 
 BOOL replay_audio_install(void) { return effects_install_output(playback_output); }
 
+void replay_audio_never(void) { silent = TRUE; }
+
 void replay_audio_silence(void) {
     if (!silent && *(DWORD *)0x775aa0) {
         // This also drops looping voices with source pointers into the old arena.

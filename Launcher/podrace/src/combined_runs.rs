@@ -495,97 +495,6 @@ pub fn preview_manifest(
     })
 }
 
-fn automatic_receipt(path: &Path) -> PathBuf {
-    path.parent().unwrap().join(".automatic-pc-runs").join(path.file_name().unwrap())
-}
-
-// A player can reuse an automatic archive's name after moving it elsewhere.
-// Even a byte-identical import on a coarse timestamp filesystem is theirs.
-fn clear_automatic_receipt(path: &Path) -> io::Result<()> {
-    match fs::remove_file(automatic_receipt(path)) {
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
-        other => other,
-    }
-}
-
-/// Walk backwards only through consecutive recordings made here. An untouched
-/// slot shared by two unrelated games is not evidence of a save and continue.
-pub fn join_pc_continuation(data: &Path, finished: &Path) -> io::Result<Option<CombinedRun>> {
-    let recordings = pc_replays::list_all(data);
-    let mut recent = recordings.iter().skip_while(|r| r.path != finished);
-    let Some(mut current) = recent.next() else { return Ok(None) };
-    if !pc_replays::recorded_here(data, finished) {
-        return Ok(None);
-    }
-    let mut paths = vec![finished.to_owned()];
-    let mut next = pc_replays::chain_details(finished).map_err(io::Error::other)?;
-    for prev in recent {
-        if !next.rooms.iter().any(|r| r.kind == replays::RoomKind::Continue)
-            || next.rooms.iter().any(|r| r.kind == replays::RoomKind::NewGame)
-            || prev.meta.started >= current.meta.started
-            || prev.meta.solo != current.meta.solo || prev.meta.seat != current.meta.seat
-            || prev.meta.me != current.meta.me || prev.meta.partner != current.meta.partner
-            || prev.meta.game != current.meta.game || prev.mods != current.mods
-            || !pc_replays::recorded_here(data, &prev.path)
-        {
-            break;
-        }
-        let mut prior = pc_replays::chain_details(&prev.path).map_err(io::Error::other)?;
-        pc_replays::end_saves(data, &prev.path, &mut prior);
-        if prior.rooms.iter().any(|r| r.kind == replays::RoomKind::RunEnd)
-            || prior.end_saves != next.start_saves
-            || !prior.end_saves.iter().any(|(name, hash)| {
-                name.ends_with("/LSW.BIN") && prior.start_saves.get(name) != Some(hash)
-            })
-        {
-            break;
-        }
-        paths.push(prev.path.clone());
-        current = prev;
-        next = prior;
-    }
-    if paths.len() < 2 {
-        return Ok(None);
-    }
-    paths.reverse();
-    let root = pc_replays::root(data);
-    let run = create(&root, Platform::Pc, &paths, None)?;
-    // Reopen the finished ZIP and verify every embedded recording before retiring anything.
-    let (manifest, _, _) = extract_for_playback(&run.path)?;
-    let hashes = run.segment_hashes();
-    if manifest.segments.iter().map(|s| &s.sha256).ne(hashes.iter()) {
-        return Err(io::Error::other("Combined recording changed while saving"));
-    }
-    let receipt = automatic_receipt(&run.path);
-    fs::create_dir_all(receipt.parent().unwrap())?;
-    // Keep ownership local. A renamed, edited or replaced file loses its receipt.
-    // Filesystems without birth times retain older archives rather than guessing.
-    let identity = |path: &Path| -> io::Result<String> {
-        let meta = fs::symlink_metadata(path)?;
-        if !meta.is_file() {
-            return Err(io::Error::other("Expected a regular archive"));
-        }
-        let created = meta.created()?.duration_since(std::time::UNIX_EPOCH).map_err(io::Error::other)?;
-        Ok(format!("{} {}", created.as_nanos(), sha256_file(path)?))
-    };
-    if let Ok(id) = identity(&run.path) {
-        fs::write(receipt, id)?;
-    }
-    for old in list(&root, Platform::Pc) {
-        let prior = old.segment_hashes();
-        if prior.is_empty() || prior.len() >= hashes.len() || !hashes.starts_with(&prior) {
-            continue;
-        }
-        let marker = automatic_receipt(&old.path);
-        let Ok(expected) = fs::read_to_string(&marker) else { continue };
-        if identity(&old.path).is_ok_and(|id| id == expected) {
-            fs::remove_file(old.path)?;
-            fs::remove_file(marker)?;
-        }
-    }
-    Ok(Some(run))
-}
-
 /// Bundles `paths` in order into a new `.podrace-run` archive inside `root`.
 pub fn create(
     root: &Path,
@@ -611,17 +520,26 @@ pub fn create(
         n += 1;
     }
 
-    if platform == Platform::Pc {
-        clear_automatic_receipt(&dst)?;
-    }
-    let tmp = root.join(format!(".{base}.tmp"));
+    write_archive(&manifest, paths, &dst)?;
+    let size = fs::metadata(&dst)?.len();
+    Ok(CombinedRun { path: dst, size, manifest })
+}
+
+/// Bundles `paths` into an archive at `dst`, to share.
+pub fn export_paths(platform: Platform, paths: &[PathBuf], dst: &Path) -> io::Result<()> {
+    write_archive(&preview_manifest(platform, paths, None)?, paths, dst)
+}
+
+fn write_archive(manifest: &Manifest, paths: &[PathBuf], dst: &Path) -> io::Result<()> {
+    let name = dst.file_name().and_then(|n| n.to_str()).unwrap_or("run");
+    let tmp = dst.with_file_name(format!(".{name}.tmp"));
     let write_res = (|| -> io::Result<()> {
         let file = File::create(&tmp)?;
         let mut zip = ZipWriter::new(file);
         let meta_opts = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
         zip.start_file(MANIFEST_ENTRY, meta_opts)
             .map_err(|e| io::Error::new(io::ErrorKind::Other, e))?;
-        let json = serde_json::to_vec_pretty(&manifest)
+        let json = serde_json::to_vec_pretty(manifest)
             .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
         zip.write_all(&json)?;
 
@@ -640,9 +558,7 @@ pub fn create(
         let _ = fs::remove_file(&tmp);
         return Err(e);
     }
-    fs::rename(&tmp, &dst)?;
-    let size = fs::metadata(&dst)?.len();
-    Ok(CombinedRun { path: dst, size, manifest })
+    fs::rename(&tmp, dst)
 }
 
 /// Loads a `.podrace-run` archive's manifest (fast; does not extract segments).
@@ -764,9 +680,6 @@ pub fn import(src: &Path, gc_root: &Path, pc_root: &Path) -> io::Result<(Combine
         dst = root.join(format!("{stem}-{n}.{EXTENSION}"));
         n += 1;
     }
-    if manifest.platform == Platform::Pc {
-        clear_automatic_receipt(&dst)?;
-    }
     fs::copy(src, &dst)?;
     let run = load(&dst).ok_or_else(|| {
         io::Error::new(io::ErrorKind::InvalidData, "Imported run archive could not be reopened.")
@@ -871,6 +784,7 @@ impl ChainCandidate {
     }
 }
 
+#[cfg(test)]
 fn load_candidate(platform: Platform, path: &Path) -> Option<ChainCandidate> {
     match platform {
         Platform::Gc => replays::load(path).map(|r| ChainCandidate::from_gc(&r)),
@@ -919,6 +833,7 @@ pub fn detect_chains_from_pc(
 }
 
 /// Scans chronological replays and suggests uncombined save-and-reset chains.
+#[cfg(test)]
 pub fn detect_chains(
     platform: Platform,
     replay_paths: &[PathBuf],
@@ -1360,6 +1275,18 @@ mod tests {
         end_save_byte: Option<u8>,
         rooms: &[(u32, u32, i32, u8, u8, &str)],
     ) -> PathBuf {
+        make_pc_part(dir, 0, started, frames, start_save_byte, end_save_byte, rooms)
+    }
+
+    fn make_pc_part(
+        dir: &Path,
+        session: u64,
+        started: u64,
+        frames: u32,
+        start_save_byte: u8,
+        end_save_byte: Option<u8>,
+        rooms: &[(u32, u32, i32, u8, u8, &str)],
+    ) -> PathBuf {
         let mut saves = pc_saves::Saves::new();
         saves.insert("lsw_0/LSW.BIN".into(), vec![start_save_byte; 532]);
         saves.insert("lsw_0/CODE.BIN".into(), vec![0u8; 4]);
@@ -1367,6 +1294,7 @@ mod tests {
             version: "0.8.7".into(),
             link_compat: Some(101),
             started,
+            session,
             solo: true,
             me: "Ellie".into(),
             ..Default::default()
@@ -1422,29 +1350,64 @@ mod tests {
         path
     }
 
-    #[test]
-    fn automatic_pc_join_requires_a_changed_save_and_local_continue() {
-        let data = tempfile::tempdir().unwrap();
-        let root = pc_replays::root(data.path());
-        let first = make_pc_segment(&root, 100, 600, 1, Some(2), &[(10, 0, 124, 3, 0, "New Game")]);
-        let resume = [(20, 0, 123, 5, 0, "Continue")];
-        let second = make_pc_segment(&root, 200, 600, 2, Some(2), &resume);
-        pc_replays::remember(data.path(), &second).unwrap();
-        assert!(join_pc_continuation(data.path(), &second).unwrap().is_none());
-        pc_replays::remember(data.path(), &first).unwrap();
-        let run = join_pc_continuation(data.path(), &second).unwrap().unwrap();
-        assert_eq!(run.manifest.total_frames, 1200);
-        assert_eq!(run.overall_continuity(), Continuity::SaveVerified);
-        let third = make_pc_segment(&root, 300, 600, 2, Some(3), &resume);
-        pc_replays::remember(data.path(), &third).unwrap();
-        assert!(join_pc_continuation(data.path(), &third).unwrap().is_none());
-        let fourth = make_pc_segment(&root, 400, 600, 4, Some(5), &resume);
-        pc_replays::remember(data.path(), &fourth).unwrap();
-        assert!(join_pc_continuation(data.path(), &fourth).unwrap().is_none());
+    fn listed(data: &Path) -> Vec<Vec<u64>> {
+        // When each file of each run started, newest run first.
+        let starts = |r: &pc_replays::PcReplay| r.paths().iter().map(|p| pc_replays::load(p).unwrap().meta.started).collect();
+        pc_replays::together(pc_replays::recordings(data)).iter().map(starts).collect()
     }
 
     #[test]
-    fn crashed_pc_game_can_resume_only_with_matching_local_saves() {
+    fn restarting_the_pc_game_stays_in_the_same_run() {
+        let data = tempfile::tempdir().unwrap();
+        let root = pc_replays::root(data.path());
+        let new_game = [(100, 0, 124, 3, 0, "New Game")];
+        let first = make_pc_part(&root, 1000, 1000, 600, 1, Some(1), &new_game);
+        make_pc_part(&root, 1000, 2000, 900, 1, Some(1), &new_game);
+        // It was started afresh for this one, a second after the last was closed.
+        make_pc_part(&root, 2016, 2016, 600, 1, Some(1), &new_game);
+        // Recordings from before 0.9.2 don't say, but only a reset starts the game again that soon.
+        make_pc_part(&root, 0, 3000, 600, 1, Some(1), &new_game);
+        make_pc_part(&root, 0, 3012, 600, 1, Some(1), &new_game);
+        make_pc_part(&root, 0, 3100, 600, 1, Some(1), &new_game);
+        assert_eq!(listed(data.path()), [vec![3100], vec![3000, 3012], vec![2016], vec![1000, 2000]]);
+
+        let runs = pc_replays::together(pc_replays::recordings(data.path()));
+        let run = &runs[3];
+        assert_eq!((run.frames, run.path == first), (1500, true));
+        // The second attempt begins with the title screen after the reset, not at its New Game.
+        let places: Vec<_> = run.attempts.iter().map(|a| (a.number, a.start, a.chosen, a.end)).collect();
+        assert_eq!(places, [(1, 0, 100, 600), (2, 600, 700, 1500)]);
+        assert_eq!(run.paths_of(&run.attempts[0]), [first]);
+        assert_eq!(run.paths_of(&run.attempts[1]), run.paths()[1..]);
+        let rooms = pc_replays::rooms(&run.paths()).unwrap();
+        assert_eq!(rooms.iter().map(|r| r.start_frame).collect::<Vec<_>>(), [100, 700]);
+    }
+
+    #[test]
+    fn a_pc_run_goes_on_from_the_save_it_made() {
+        let data = tempfile::tempdir().unwrap();
+        let root = pc_replays::root(data.path());
+        let resume = [(20, 0, 123, 5, 0, "Continue")];
+        make_pc_segment(&root, 100, 600, 1, Some(2), &[(10, 0, 124, 3, 0, "New Game")]);
+        let second = make_pc_segment(&root, 200, 600, 2, Some(2), &resume);
+        assert_eq!(listed(data.path()), [vec![100, 200]]);
+        // That one didn't save, so this could go on from anything.
+        make_pc_segment(&root, 300, 600, 2, Some(3), &resume);
+        assert_eq!(listed(data.path()), [vec![300], vec![100, 200]]);
+        // This has another save than the last one left.
+        make_pc_segment(&root, 400, 600, 4, Some(5), &resume);
+        assert_eq!(listed(data.path()), [vec![400], vec![300], vec![100, 200]]);
+        let runs = pc_replays::together(pc_replays::recordings(data.path()));
+        let run = &runs[2];
+        assert_eq!((run.frames, run.attempts.len(), run.attempts[0].resets), (1200, 1, 1));
+        assert_eq!(run.paths()[1], second);
+        let archive = data.path().join("shared.podrace-run");
+        export_paths(Platform::Pc, &run.paths(), &archive).unwrap();
+        assert_eq!(extract_for_playback(&archive).unwrap().2.len(), 2);
+    }
+
+    #[test]
+    fn a_crashed_pc_game_goes_on_only_from_the_saves_noted_here() {
         let data = tempfile::tempdir().unwrap();
         let root = pc_replays::root(data.path());
         let first = make_pc_segment(&root, 100, 600, 1, None, &[(10, 0, 124, 3, 0, "New Game")]);
@@ -1453,52 +1416,17 @@ mod tests {
         file.set_len(file.metadata().unwrap().len() - 21).unwrap();
         drop(file);
         assert!(pc_replays::load(&first).unwrap().truncated);
-        let second = make_pc_segment(&root, 200, 600, 2, Some(3), &[(20, 0, 123, 5, 0, "Continue")]);
-        for path in [&first, &second] {
-            pc_replays::remember(data.path(), path).unwrap();
-        }
-        assert!(join_pc_continuation(data.path(), &second).unwrap().is_none());
+        make_pc_segment(&root, 200, 600, 2, Some(3), &[(20, 0, 123, 5, 0, "Continue")]);
+        pc_replays::remember(data.path(), &first).unwrap();
+        assert_eq!(listed(data.path()).len(), 2);
         let mut saves = pc_saves::Saves::new();
         saves.insert("lsw_0/CODE.BIN".into(), vec![0; 4]);
         saves.insert("lsw_0/LSW.BIN".into(), vec![3; 532]);
         pc_replays::remember_saves(data.path(), &first, &saves).unwrap();
-        assert!(join_pc_continuation(data.path(), &second).unwrap().is_none());
+        assert_eq!(listed(data.path()).len(), 2);
         saves.insert("lsw_0/LSW.BIN".into(), vec![2; 532]);
         pc_replays::remember_saves(data.path(), &first, &saves).unwrap();
-        let run = join_pc_continuation(data.path(), &second).unwrap().unwrap();
-        assert_eq!(run.manifest.total_frames, 1200);
-        // The portable archive cannot independently prove what was on this PC after the crash.
-        assert_ne!(run.overall_continuity(), Continuity::SaveVerified);
-    }
-
-    #[test]
-    fn longer_automatic_run_only_retires_its_own_unchanged_archive() {
-        for rename in [false, true] {
-            let data = tempfile::tempdir().unwrap();
-            let root = pc_replays::root(data.path());
-            let resume = [(20, 0, 123, 5, 0, "Continue")];
-            let first = make_pc_segment(&root, 100, 600, 1, Some(2), &[]);
-            let second = make_pc_segment(&root, 200, 600, 2, Some(3), &resume);
-            for path in [&first, &second] {
-                pc_replays::remember(data.path(), path).unwrap();
-            }
-            let auto = join_pc_continuation(data.path(), &second).unwrap().unwrap();
-            let manual = create(&root, Platform::Pc, &[first.clone(), second.clone()], Some("Mine")).unwrap();
-            let renamed = root.join("favorite.podrace-run");
-            if rename {
-                fs::rename(&auto.path, &renamed).unwrap();
-                let export = data.path().join(auto.path.file_name().unwrap());
-                fs::copy(&renamed, &export).unwrap();
-                assert_eq!(import(&export, data.path(), &root).unwrap().1, auto.path);
-            }
-            let third = make_pc_segment(&root, 300, 600, 3, Some(4), &resume);
-            pc_replays::remember(data.path(), &third).unwrap();
-            let full = join_pc_continuation(data.path(), &third).unwrap().unwrap();
-            assert_eq!(extract_for_playback(&full.path).unwrap().2.len(), 3);
-            assert_eq!(auto.path.exists(), rename);
-            assert_eq!(renamed.exists(), rename);
-            assert!(manual.path.exists() && first.exists() && second.exists() && third.exists());
-        }
+        assert_eq!(listed(data.path()), [vec![100, 200]]);
     }
 
     #[test]
