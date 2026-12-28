@@ -651,6 +651,8 @@ static void report_state(unsigned frame, uint32_t hash, BOOL always) {
 static unsigned live, cursor, confirmed, first, depth, corrected, replayed, tested, replay_origin;
 static unsigned agreed, heard; // The last step held for a load, and the last whose sounds played.
 static BOOL verifying, desync, retry, fallback, repaired;
+// The last frame the host's state replaced here. The desync test must not break those again.
+static unsigned repaired_to;
 // A correction in the wait before a step replays up to and including `live`, which was already
 // shown. The live step after it then starts as usual.
 static enum { PRE_IDLE, PRE_ARMED, PRE_REPLAYING } pre_state;
@@ -1051,7 +1053,8 @@ void link_frame(PadWord pads[2]) {
         cost_mark(COST_DRAW);
         ++replayed;
         ++cursor;
-        repair_diverge(cursor);
+        if (cursor > repaired_to)
+            repair_diverge(cursor);
         uint32_t hash = state_hash(cursor);
         uint16_t parts = audit(cursor);
         cost_mark(COST_CHECK);
@@ -1170,6 +1173,7 @@ static BOOL repair_pads(uint32_t index) {
 static void repair_replaying(unsigned frame) {
     heard = confirmed > heard ? confirmed : heard;
     repaired = TRUE;
+    repaired_to = live;
     smooth_before();
     replay_origin = frame;
     mods_load(frame);

@@ -70,7 +70,8 @@ Finish what #210 stopped, on `main` as it is now:
 - [x] 8-step sync test through the tour.
 - [x] 36,000-frame soak at 100 ms with 2% loss, with `--stick`.
 - [ ] Windows against Wine at 107 ms with 2% loss.
-- [ ] A save and load, and restarts in a row from either seat.
+- [x] A save and load, and restarts in a row from either seat. (27 December 2026: a save then two loads at 40 ms
+  with 1% loss, and ten restarts between two launchers, five from each seat.)
 - [x] A refused repair.
 - [x] `input-test` and `snapshot-test` run in CI.
 
