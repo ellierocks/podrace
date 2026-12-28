@@ -203,6 +203,8 @@ pub struct Splitter {
     /// going through a reset.
     clock: Option<u32>,
     ticks: u64,
+    /// When each step was that it was noted for.
+    pub time: crate::clock::Clock,
     /// A save is being written, and one that a chapter's end asks for.
     saving: bool,
     target: i8,
@@ -253,6 +255,9 @@ impl Splitter {
             let leaving = level == TITLE && target == DINER;
             let frame = first + at as u32;
             let point = Point { frame, ms: u32::try_from(self.ticks / TICKS_PER_MS).unwrap_or(u32::MAX) };
+            if clock.is_some() {
+                self.time.push(frame, point.ms);
+            }
             let mut note = |at, what| self.runs.get_or_insert_with(|| Tracker::new(true)).add(at, what);
             while let Some((frame, what)) = self.table.pop_if(|(at, _)| *at <= frame) {
                 note(Point { frame, ..point }, what);
@@ -274,6 +279,9 @@ impl Splitter {
                 }
             }
             if std::mem::replace(&mut self.target, target as i8) != target as i8 {
+                if target as i8 == -1 {
+                    note(point, What::Shown((level as i8).into()));
+                }
                 if let Some(chapter) = runs::ends_chapter((target as i8).into()) {
                     let fight = self.outro.filter(|_| LAST_FIGHTS.contains(&chapter));
                     note(fight.map_or(point, |(_, at)| at), What::End(chapter));
@@ -426,6 +434,7 @@ impl Run {
             path: self.path.clone(),
             meta: self.meta(),
             frames: self.frames,
+            length: None,
             size: fs::metadata(&self.path).map_or(0, |m| m.len()),
             progress: None,
             code_names: vec![],

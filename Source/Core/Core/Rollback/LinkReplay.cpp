@@ -401,7 +401,8 @@ void JumpLevel(int direction)
 // Whether a marker is for the timeline.
 bool IsShown(const PodraceReplay::Marker& m)
 {
-  return m.kind <= PodraceReplay::kMarkerDesync;
+  return m.kind <= PodraceReplay::kMarkerDesync &&
+         (m.kind != PodraceReplay::kMarkerLoad || m.flags != 0);
 }
 
 void AddMarkerSorted(const PodraceReplay::Marker& m)
@@ -492,6 +493,9 @@ struct Player
   PodraceReplay::Lsw1ProgressMarkers progress_markers;
   PodraceReplay::Lsw1RoomTracker room_tracker;
   bool has_rooms = false;
+  // Only where the recording doesn't have the console's clock.
+  PodraceReplay::FrameClock clock;
+  bool has_clock = false;
   std::string last_status;
   int running = -1;
   u64 boundary_ticks = 0;
@@ -667,6 +671,10 @@ void Start(Core::System& system, Player& player)
     return marker.kind == PodraceReplay::kMarkerDesync;
   });
   player.has_rooms = !loaded.rooms.empty();
+  player.has_clock = !player.console.Empty() ||
+                     std::ranges::any_of(loaded.markers, [](const auto& marker) {
+                       return marker.kind == PodraceReplay::kMarkerClock;
+                     });
   player.ring.Reset(system);
   if (player.recording.empty())
   {
@@ -769,18 +777,24 @@ void End(Core::System& system, Player& player, const std::string& reason, bool e
 void SeeProgress(Player& player, int frame, const PodraceReplay::Lsw1Progress& progress)
 {
   std::vector<PodraceReplay::Marker> markers;
+  std::vector<PodraceReplay::RoomSplit> rooms;
   player.progress_markers.Update(static_cast<u32>(frame), progress, &markers);
+  if (!player.has_rooms)
+  {
+    player.room_tracker.Update(static_cast<u32>(frame), progress, &rooms);
+    if (frame == player.last)
+      player.room_tracker.Finish(static_cast<u32>(frame + 1), &rooms);
+  }
+  if (!player.has_clock)
+  {
+    const bool exact = !markers.empty() || !rooms.empty() || frame == player.last;
+    player.clock.Update(static_cast<u32>(frame), progress, exact, &markers);
+  }
   for (const auto& m : markers)
   {
     player.cache.StoreMarker(m);
     Report(m);
   }
-  if (player.has_rooms)
-    return;
-  std::vector<PodraceReplay::RoomSplit> rooms;
-  player.room_tracker.Update(static_cast<u32>(frame), progress, &rooms);
-  if (frame == player.last)
-    player.room_tracker.Finish(static_cast<u32>(frame + 1), &rooms);
   for (const auto& room : rooms)
   {
     player.cache.StoreRoom(room);
@@ -985,6 +999,7 @@ bool Jump(Core::System& system, Player& player, int limit, int* frame)
     player.last_checked_frame = -1;
     player.jumped = true;
     player.seen_from = *best;
+    player.clock.Jumped();
     return true;
   }
   return false;
@@ -2046,6 +2061,8 @@ std::optional<int> OnBoundary(Core::System& system,
   bool new_target = player.running < 0;
   if (frame == 0 && s.prepare)
   {
+    if (const auto progress = PodraceReplay::ReadLsw1Progress(system))
+      player.clock.Start(progress->clock_us);
     // Go on where an earlier viewing left off.
     if (player.cache.CompleteTo().value_or(-1) >= player.last || !player.cache.WritesFile())
     {

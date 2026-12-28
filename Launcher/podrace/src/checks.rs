@@ -1,6 +1,7 @@
 //! What playing a recording unseen has shown of the run in it. A Wii recording only has the levels it was
 //! in, and the game's save table and rooms come from playing it. The findings are kept beside the
 //! recording, in a folder of their own.
+use crate::clock::Record;
 use crate::replays::{RoomKind, RoomSplit, Timeline};
 use crate::runs::What;
 use serde::{Deserialize, Serialize};
@@ -9,9 +10,11 @@ use std::{
     path::{Path, PathBuf},
 };
 
+const LOAD: u8 = 2;
 const DESYNC: u8 = 4;
 const CHAPTER: u8 = 5;
 const FREE_PLAY: u8 = 6;
+pub const CLOCK: u8 = 8;
 
 /// A marker (PodraceReplay.h).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -38,6 +41,9 @@ pub struct Check {
     part: Option<(u32, u32)>,
     markers: Vec<Marker>,
     rooms: Vec<RoomSplit>,
+    /// The console's clock, if the recording doesn't have it.
+    #[serde(default)]
+    clock: Vec<Record>,
 }
 
 impl Check {
@@ -50,7 +56,12 @@ impl Check {
     pub fn add(&mut self, line: &serde_json::Value, skipped: u32) {
         if let Some(mut marker) = line.get("seen").and_then(|m| Marker::deserialize(m).ok()) {
             marker.frame += skipped;
-            if [DESYNC, CHAPTER, FREE_PLAY].contains(&marker.kind) && !self.markers.contains(&marker) {
+            if marker.kind == CLOCK {
+                self.clock.push(Record { frame: marker.frame, ms: marker.value.max(0) as u32, refreshes: marker.flags });
+                return;
+            }
+            let shown = marker.kind == LOAD && marker.flags == 0;
+            if (shown || [DESYNC, CHAPTER, FREE_PLAY].contains(&marker.kind)) && !self.markers.contains(&marker) {
                 self.markers.push(marker);
             }
         }
@@ -74,10 +85,11 @@ impl Check {
         self.markers.iter().filter(move |m| m.frame < end && m.kind != DESYNC)
     }
 
-    /// The changes of the save table, and whether the game was in Free Play.
+    /// The changes of the save table, whether the game was in Free Play, and when each level came up.
     pub fn table(&self) -> Vec<(u32, What)> {
         let what = |m: &Marker| match m.kind {
             CHAPTER => What::Table(m.flags, m.value as u16),
+            LOAD => What::Shown(m.value),
             _ => What::FreePlay(m.value != 0),
         };
         let first = self.part.map_or(0, |(first, _)| first);
@@ -86,12 +98,22 @@ impl Check {
 
     /// Gives a replay what its own file lacks.
     pub fn add_to(&self, timeline: &mut Timeline) {
-        if !timeline.has_table() {
-            self.good().for_each(|m| timeline.mark(m.frame, m.kind, m.flags, m.value));
+        let (table, shown) = (timeline.has_table(), timeline.has_shown());
+        for m in self.good().filter(|m| if m.kind == LOAD { !shown } else { !table }) {
+            timeline.mark(m.frame, m.kind, m.flags, m.value);
         }
         if timeline.rooms().is_empty() {
             timeline.rooms().clone_from(&self.rooms);
         }
+        if timeline.clock().is_empty() {
+            timeline.clock().clone_from(self.clock());
+        }
+    }
+
+    /// The console's clock over the whole recording. After a difference it isn't that of the run.
+    pub fn clock(&self) -> &Vec<Record> {
+        static NONE: Vec<Record> = Vec::new();
+        if self.outcome() == Outcome::Matched { &self.clock } else { &NONE }
     }
 
     pub fn rooms(&self) -> &[RoomSplit] {
@@ -157,6 +179,7 @@ mod tests {
             // Said again when a check goes on from an earlier one.
             r#"{"seen":{"frame":5,"kind":5,"flags":7,"value":2571}}"#,
             r#"{"seen":{"frame":9,"kind":1,"flags":0,"value":124}}"#,
+            r#"{"seen":{"frame":9,"kind":8,"flags":1,"value":4000}}"#,
             r#"{"room":{"start_frame":10,"end_frame":0,"level":124,"kind":3,"flags":1,"name":"New Game"}}"#,
             r#"{"status":"seeking","detail":"0/5/800"}"#,
         ] {
@@ -166,12 +189,14 @@ mod tests {
         assert_eq!((check.rooms[0].start_frame, check.rooms[0].end_frame), (110, 0));
         assert_eq!(check.table(), [(100, What::FreePlay(false)), (105, What::Table(7, 2571))]);
         assert_eq!(check.outcome(), Outcome::Matched);
+        assert_eq!(check.clock(), &[Record { frame: 109, ms: 4000, refreshes: 1 }]);
         check.save(&replay).unwrap();
         assert_eq!(load(&replay), Some(check.clone()));
 
         // Nothing after a difference counts.
         check.add(&serde_json::from_str(r#"{"seen":{"frame":3,"kind":4,"flags":0,"value":0}}"#).unwrap(), 100);
         assert_eq!(check.outcome(), Outcome::Differs(103));
+        assert!(check.clock().is_empty());
         assert_eq!(check.table().len(), 1);
     }
 }

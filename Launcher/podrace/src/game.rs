@@ -820,6 +820,7 @@ impl Game {
 #[cfg(test)]
 mod tests {
     use super::{seat_names, spectate_names, ux_stats_env};
+    use std::path::Path;
 
     #[test]
     fn seat_names_put_port_one_first() {
@@ -831,6 +832,70 @@ mod tests {
         let long = "\u{e9}".repeat(30);
         assert_eq!(seat_names(0, &long, "Bo")[0], "\u{e9}".repeat(24));
         assert_eq!(seat_names(0, &format!("{} x", "a".repeat(23)), "Bo")[0], "a".repeat(23));
+    }
+
+    /// Checks the replays in $PODRACE_REPLAYS, separated by colons, as the Replays page does, and says what
+    /// their runs then are. Also needs $PODRACE_EMU and $PODRACE_DISC.
+    #[test]
+    #[ignore = "manual test with recordings and the game"]
+    fn check_recordings() {
+        use crate::{gc_mods, mods, replays, runs::Verdict};
+        let var = |name| std::env::var_os(name).unwrap();
+        let settings = crate::settings::Settings { disc: Some(var("PODRACE_DISC").into()), ..Default::default() };
+        for path in std::env::split_paths(&var("PODRACE_REPLAYS")) {
+            let dir = tempfile::tempdir().unwrap();
+            let copy = dir.path().join(path.file_name().unwrap());
+            std::fs::copy(&path, &copy).unwrap();
+            let replay = replays::load(&copy).unwrap();
+            let (all, _) = gc_mods::list(&settings, dir.path());
+            let meta = &replay.meta;
+            let game = crate::RoomMode::GameCube;
+            let (mods, note) = mods::for_playback(game, Ok(&all), &meta.mods, meta.seat).unwrap();
+            let plan = super::ReplayPlan {
+                path: copy.clone(),
+                mods: gc_mods::stage(dir.path(), &mods).unwrap(),
+                seat_names: seat_names(meta.seat, &meta.me, &meta.partner),
+                dual_core: meta.dual_core,
+                nametags: meta.nametags,
+                fast_loads: meta.fast_loads,
+                quick_loads: meta.quick_loads(),
+                old_disc_timing: meta.old_disc_timing(),
+                attempt: replay.attempt().cloned(),
+                from_frame: 0,
+                hold: false,
+            };
+            let (tx, rx) = std::sync::mpsc::channel();
+            let began = std::time::Instant::now();
+            let done = move |result| tx.send(result).unwrap();
+            let _checker = super::Checker::start(&settings, dir.path(), &plan, |_| (), done).unwrap();
+            let check = rx.recv_timeout(std::time::Duration::from_secs(600)).unwrap();
+            println!("{} ({:.0} s) {note:?}", path.display(), began.elapsed().as_secs_f32());
+            match check {
+                Ok(check) => {
+                    check.save(&copy).unwrap();
+                    if let Some(keep) = std::env::var_os("PODRACE_KEEP") {
+                        let name = crate::checks::path(&path);
+                        std::fs::copy(crate::checks::path(&copy), Path::new(&keep).join(name.file_name().unwrap())).unwrap();
+                    }
+                }
+                Err(why) => {
+                    println!("  no result: {why}");
+                    continue;
+                }
+            }
+            for (what, replay) in [("before", replay), ("after", replays::load(&copy).unwrap())] {
+                let by_frames = replays::format_ms(replays::frames_ms(replay.frames, true));
+                println!("  {what}: {:?} {by_frames} by frames, {:?} by clock", replay.check, replay.length.map(replays::format_ms));
+                let Some(run) = replay.run() else { continue };
+                if !matches!(run.verdict(), Verdict::Complete) {
+                    println!("  {:?}", run.verdict());
+                }
+                run.evidence().iter().for_each(|line| println!("  {line}"));
+                for s in run.segments() {
+                    println!("    {:24} {} {}", s.name(), replays::format_ms(s.ms), replays::format_ms(s.split));
+                }
+            }
+        }
     }
 
     #[test]

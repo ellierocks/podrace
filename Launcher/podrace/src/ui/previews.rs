@@ -138,6 +138,7 @@ fn replay_list() -> Vec<replays::Replay> {
                 ..Default::default()
             },
             frames: if i == 2 { 60 * 73 } else { 60 * 60 * (41 + 7 * i) },
+            length: None,
             size: 3_400_000,
             progress: Some(replays::Progress { new_game: true, furthest: [114, 44, 2, 39][i as usize] }),
             code_names: if i == 0 { vec!["Nocuts Noships 3.9".into()] } else { Vec::new() },
@@ -159,7 +160,7 @@ pub(crate) fn run(start: u32, chapters: impl IntoIterator<Item = usize>, seed: u
         let c = chapter as u32;
         let entered = at(now + 9_000);
         now += 95_000 + (c * 37 + 11) % 17 * 9_130 + (c * 7 + seed * 3) % 5 * 1_870;
-        ends.push(End { chapter, entered, at: at(now), free_play: None });
+        ends.push(End { chapter, entered, shown: Some(entered), at: at(now), free_play: None });
     }
     Run { start: Some(at(start)), ends, current: stopped.map(|c| (c, at(now + 9_000))), seen: true, ..Default::default() }
 }
@@ -241,8 +242,10 @@ pub(crate) fn open_splits(app: &mut App, pc: bool) {
         let replay = &app.replays.as_ref().unwrap()[0];
         (replay.path.clone(), replay.run().unwrap().clone())
     };
-    app.start_from =
-        Some(crate::StartFrom { path, chapter: Some(run.ends[0].chapter), rooms: rooms(&run), time_text: "0:46".into() });
+    let rooms = rooms(&run);
+    let room_times = rooms.iter().map(|r| replays::frames_ms(r.duration_frames(), !pc)).collect();
+    let chapter = Some(run.ends[0].chapter);
+    app.start_from = Some(crate::StartFrom { path, chapter, rooms, room_times, time_text: "0:46".into() });
 }
 
 /// A whole run and one cut short, as read from an SD card.

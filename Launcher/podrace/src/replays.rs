@@ -14,6 +14,7 @@ use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 
+use crate::clock::{Clock, Record};
 use crate::console_replays;
 use crate::runs::{self, Point, Run, What};
 use serde::{Deserialize, Serialize};
@@ -293,6 +294,8 @@ pub struct Replay {
     pub meta: Meta,
     /// Total recorded frames (0 means empty; duration is `frames / FPS`).
     pub frames: u32,
+    /// How long it is by the console's clock, in milliseconds, if it says.
+    pub length: Option<u32>,
     /// File size on disk in bytes (0 for legacy folders).
     pub size: u64,
     /// How far the run got, if the emulator recorded it (Podrace 0.5.9 and later).
@@ -604,7 +607,10 @@ fn read_v2_codes(path: &Path) -> io::Result<Option<String>> {
 pub struct Timeline {
     levels: Vec<(u32, i32)>,
     table: Vec<(u32, What)>,
+    /// When each level came into the picture.
+    shown: Vec<(u32, What)>,
     rooms: Vec<RoomSplit>,
+    clock: Vec<Record>,
 }
 
 impl Timeline {
@@ -612,8 +618,16 @@ impl Timeline {
         !self.table.is_empty()
     }
 
+    pub fn has_shown(&self) -> bool {
+        !self.shown.is_empty()
+    }
+
     pub fn rooms(&mut self) -> &mut Vec<RoomSplit> {
         &mut self.rooms
+    }
+
+    pub fn clock(&mut self) -> &mut Vec<Record> {
+        &mut self.clock
     }
 
     fn add(&mut self, tag: u8, chunk: &[u8]) {
@@ -631,31 +645,36 @@ impl Timeline {
     pub fn mark(&mut self, frame: u32, kind: u8, flags: u8, value: i32) {
         match kind {
             1 => self.levels.push((frame, value)),
+            2 if flags == 0 => self.shown.push((frame, What::Shown(value))),
             5 => self.table.push((frame, What::Table(flags, value as u16))),
             6 => self.table.push((frame, What::FreePlay(value != 0))),
+            crate::checks::CLOCK => self.clock.push(Record { frame, ms: value.max(0) as u32, refreshes: flags }),
             _ => {}
         }
     }
 
     /// The run that got furthest. `new_game`: the recording starts at one.
-    fn run(self, new_game: bool) -> Option<Run> {
-        let mut events = runs::timeline_events(self.levels.into_iter(), &self.rooms, |frame| frames_ms(frame, true));
-        let ms = |frame| Point { frame, ms: frames_ms(frame, true) };
+    fn run(self, new_game: bool, clock: &Clock) -> Option<Run> {
+        let time = |frame| clock.ms(frame).unwrap_or_else(|| frames_ms(frame, true));
+        let mut events = runs::timeline_events(self.levels.into_iter(), &self.rooms, time);
+        let ms = |frame| Point { frame, ms: time(frame) };
         // Recordings before the save table was in them don't say whether it was Free Play either.
         if let Some(first) = self.table.first() {
             events.push((ms(first.0), What::FreePlay(false)));
         }
-        events.extend(self.table.into_iter().map(|(frame, what)| (ms(frame), what)));
+        events.extend(self.table.into_iter().chain(self.shown).map(|(frame, what)| (ms(frame), what)));
         if new_game && !self.rooms.iter().any(|r| r.kind == RoomKind::NewGame) {
             events.push((Point::default(), What::NewGame));
         }
-        runs::from_events(events, false).into_iter().max_by_key(Run::rank)
+        let run = runs::from_events(events, false).into_iter().max_by_key(Run::rank)?;
+        Some(Run { untimed: clock.is_empty(), ..run })
     }
 }
 
 struct LoadedV2 {
     meta: Meta,
     frames: u32,
+    length: Option<u32>,
     size: u64,
     progress: Option<Progress>,
     codes: Option<String>,
@@ -786,6 +805,7 @@ fn load_v2(path: &Path) -> Option<LoadedV2> {
     }
     let meta = meta.unwrap_or_default();
     let codes = if meta.codes { codes_text } else { None };
+    let console_time = std::mem::take(&mut splitter.time);
     let mut attempts = splitter.finish();
     if let Some(copy) = meta.console.as_ref().and_then(|c| c.attempt.as_ref()) {
         attempts.retain(|a| a.start == copy.start);
@@ -797,8 +817,10 @@ fn load_v2(path: &Path) -> Option<LoadedV2> {
     if let Some(check) = &check {
         check.add_to(&mut timeline);
     }
-    let run = if meta.console.is_some() { None } else { timeline.run(new_game) };
-    Some(LoadedV2 { meta, frames, size: file_len, progress, codes, attempts, run, check: check.map(|c| c.outcome()) })
+    let clock = Clock::from_records(std::mem::take(&mut timeline.clock));
+    let length = clock.ms(frames).or(console_time.ms(frames));
+    let run = if meta.console.is_some() { None } else { timeline.run(new_game, &clock) };
+    Some(LoadedV2 { meta, frames, length, size: file_len, progress, codes, attempts, run, check: check.map(|c| c.outcome()) })
 }
 
 pub fn load(path: &Path) -> Option<Replay> {
@@ -808,12 +830,13 @@ pub fn load(path: &Path) -> Option<Replay> {
     if crate::console_replays::journal(path) {
         return crate::console_replays::read(path).ok().map(|run| run.replay());
     }
-    let LoadedV2 { meta, frames, size, progress, codes, attempts, run, check } = load_v2(path)?;
+    let LoadedV2 { meta, frames, length, size, progress, codes, attempts, run, check } = load_v2(path)?;
     let codes = crate::codes::parse(&codes.unwrap_or_default());
     Some(Replay {
         path: path.to_path_buf(),
         meta,
         frames,
+        length,
         size,
         progress,
         code_names: codes.into_iter().filter(|c| c.enabled).map(|c| c.name).collect(),
@@ -908,21 +931,28 @@ pub fn timeline(path: &Path) -> io::Result<Vec<Marker>> {
 
 /// Reads both timeline markers (`TAG_MARKERS`) and per-room splits (`TAG_ROOMS`, falling back to
 /// spans derived from `TAG_MARKERS` on older files) in a single buffered pass.
+#[cfg(test)]
 pub fn timeline_and_rooms(path: &Path) -> io::Result<(Vec<Marker>, Vec<RoomSplit>)> {
+    read_timeline(path).map(|(markers, rooms, _)| (markers, rooms))
+}
+
+fn read_timeline(path: &Path) -> io::Result<(Vec<Marker>, Vec<RoomSplit>, Clock)> {
     let file = File::open(path)?;
     let file_len = file.metadata()?.len();
     if file_len < HEADER_SIZE {
-        return Ok((Vec::new(), Vec::new()));
+        return Ok(Default::default());
     }
     let mut reader = BufReader::with_capacity(BUF_CAPACITY, file);
     let mut header = [0u8; 8];
     reader.read_exact(&mut header)?;
     if !known_version(&header) {
-        return Ok((Vec::new(), Vec::new()));
+        return Ok(Default::default());
     }
     let mut pos = HEADER_SIZE;
     let mut markers = Vec::new();
     let mut rooms = Vec::new();
+    let mut said = Timeline::default();
+    let mut console = console_replays::Splitter::default();
     let mut footer_frames: Option<u32> = None;
     let mut scanned_frames = 0u32;
     let mut scratch = Vec::new();
@@ -944,6 +974,7 @@ pub fn timeline_and_rooms(path: &Path) -> io::Result<(Vec<Marker>, Vec<RoomSplit
                     break;
                 }
                 parse_markers_chunk(&scratch, &mut markers);
+                said.add(tag, &scratch);
                 pos += len;
             }
             TAG_ROOMS => {
@@ -969,6 +1000,14 @@ pub fn timeline_and_rooms(path: &Path) -> io::Result<(Vec<Marker>, Vec<RoomSplit
                 }
                 pos += len;
             }
+            console_replays::TAG_CONSOLE if len == 512 => {
+                let mut block: console_replays::Block = [0; 512];
+                if reader.read_exact(&mut block).is_err() {
+                    break;
+                }
+                console.add(&block);
+                pos += len;
+            }
             TAG_FOOTER if len == 8 => {
                 let mut body = [0u8; 8];
                 if reader.read_exact(&mut body).is_err() {
@@ -991,16 +1030,28 @@ pub fn timeline_and_rooms(path: &Path) -> io::Result<(Vec<Marker>, Vec<RoomSplit
     if rooms.is_empty() {
         rooms = derive_rooms_from_markers(&markers, footer_frames.unwrap_or(scanned_frames));
     }
-    Ok((markers, rooms))
+    let mut clock = Clock::from_records(said.clock);
+    if clock.is_empty() {
+        clock = console.time;
+    }
+    Ok((markers, rooms, clock))
 }
 
 /// Reads per-room splits (`TAG_ROOMS`) from a `.podrace` replay without decoding frames, falling
 /// back to spans derived from `TAG_MARKERS` on older files.
 pub fn rooms(path: &Path) -> io::Result<Vec<RoomSplit>> {
-    let (_, rooms) = timeline_and_rooms(path)?;
+    Ok(timed_rooms(path)?.0)
+}
+
+/// `rooms`, and the clock that times them.
+pub fn timed_rooms(path: &Path) -> io::Result<(Vec<RoomSplit>, Clock)> {
+    let (_, rooms, clock) = read_timeline(path)?;
     // A console's recording has none. Playing it may have shown them.
     let split = rooms.iter().any(|r| r.kind != RoomKind::Split);
-    Ok(crate::checks::load(path).filter(|c| !split && !c.rooms().is_empty()).map_or(rooms, |c| c.rooms().to_vec()))
+    let Some(check) = crate::checks::load(path) else { return Ok((rooms, clock)) };
+    let rooms = if split || check.rooms().is_empty() { rooms } else { check.rooms().to_vec() };
+    let clock = if clock.is_empty() { Clock::from_records(check.clock().clone()) } else { clock };
+    Ok((rooms, clock))
 }
 
 /// Single-pass inspection for combined runs: loads metadata, codes, progress, rooms (with marker
@@ -1142,6 +1193,7 @@ pub(crate) fn inspect_for_combine(path: &Path) -> io::Result<Option<(Replay, Vec
         path: path.to_path_buf(),
         meta,
         frames,
+        length: None,
         size: file_len,
         progress,
         code_names: codes.into_iter().filter(|c| c.enabled).map(|c| c.name).collect(),
@@ -1598,6 +1650,26 @@ mod tests {
         assert_eq!(run.start, Some(Point { frame: 10, ms: 10 * 1001 / 60 }));
         assert_eq!((run.cleared(), run.complete()), (1, vec![]));
         assert_eq!(run.segments()[0].split, frames_ms(400, true) - frames_ms(10, true));
+        assert!(run.untimed);
+        assert_eq!(load(&path).unwrap().length, None);
+
+        // The same with the console's clock: five seconds of loading before the hangar.
+        let mut clock = Vec::new();
+        for (frame, ms) in [(0u32, 0i32), (220, 8_670)] {
+            clock.extend_from_slice(&frame.to_le_bytes());
+            clock.extend_from_slice(&[8, 1, 0, 0]);
+            clock.extend_from_slice(&ms.to_le_bytes());
+        }
+        let mut file = fs::OpenOptions::new().append(true).open(&path).unwrap();
+        write_chunk(&mut file, TAG_MARKERS, &clock).unwrap();
+        drop(file);
+        let replay = load(&path).unwrap();
+        let run = replay.run.unwrap();
+        assert!(!run.untimed);
+        assert_eq!(run.segments()[0].split, 8_670 + frames_ms(180, true) - frames_ms(10, true));
+        assert_eq!(replay.length, Some(8_670 + frames_ms(280, true)));
+        let (rooms, clock) = timed_rooms(&path).unwrap();
+        assert_eq!(clock.between(rooms[1].start_frame, rooms[1].end_frame), 8_670 - frames_ms(40, true));
     }
 
     #[test]

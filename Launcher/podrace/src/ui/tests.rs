@@ -56,6 +56,7 @@ fn resets_fold_between_runs() {
             ..Default::default()
         },
         frames: 600,
+        length: None,
         size: 1,
         progress: furthest.map(|furthest| replays::Progress {
             new_game: true,
@@ -99,6 +100,7 @@ fn replay_card_renders_full_run_metadata_without_overflow() {
             ..Default::default()
         },
         frames: 60 * (24 * 60 + 18),
+        length: None,
         size: 214 * 1024,
         progress: Some(replays::Progress { new_game: true, furthest: 40 }),
         code_names: Vec::new(),
@@ -571,6 +573,7 @@ fn render_ui_previews() {
                 ..Default::default()
             },
             frames: 60 * (24 * 60 + 18),
+            length: None,
             size: 214 * 1024,
             progress: Some(replays::Progress {
                 new_game: true,
@@ -592,6 +595,7 @@ fn render_ui_previews() {
                 ..Default::default()
             },
             frames: 3120,
+            length: None,
             size: 430080,
             progress: Some(replays::Progress {
                 new_game: true,
@@ -613,6 +617,7 @@ fn render_ui_previews() {
                 ..Default::default()
             },
             frames: 4260,
+            length: None,
             size: 446464,
             progress: Some(replays::Progress {
                 new_game: true,
@@ -633,6 +638,7 @@ fn render_ui_previews() {
                 ..Default::default()
             },
             frames: 60 * (63 * 60 + 5),
+            length: None,
             size: 482 * 1024,
             progress: None,
             code_names: Vec::new(),
