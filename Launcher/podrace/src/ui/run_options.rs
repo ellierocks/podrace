@@ -37,6 +37,20 @@ impl App {
 
         let on = self.mods_on();
         if pc {
+            if room.is_none() {
+                option(
+                    ui,
+                    "Skip intro",
+                    &mut self.settings.pc_skip_intro,
+                    self.settings.pc_record_solo.then_some(true),
+                    if self.settings.pc_record_solo {
+                        "Always on while recording."
+                    } else {
+                        "Skip the opening movies."
+                    },
+                    "Skips the Nvidia intro and the title screen movie. Leaves chapter cutscenes, loading and timing alone.",
+                );
+            }
             if picked_row(ui, "Mods", &on, true) {
                 self.page = Page::Mods;
             }
@@ -278,7 +292,7 @@ mod tests {
             rect(&solo, "Manage");
             assert!(!solo
                 .iter()
-                .any(|(s, _)| s == "Dual core" || s == "Spectator mode"));
+                .any(|(s, _)| s == "Dual core" || s == "Spectator mode" || s == "Skip intro"));
             let advanced = render(&mut app, width, true);
             rect(&advanced, "Dual core");
             assert!(!advanced
@@ -347,6 +361,74 @@ mod tests {
         }
         assert!(!pc
             .iter()
-            .any(|(s, _)| s == "Player names" || s == "Windowed"));
+            .any(|(s, _)| s == "Player names" || s == "Windowed" || s == "Skip intro"));
+    }
+
+    #[test]
+    fn pc_skip_intro_is_solo_opt_in_and_locked_on_while_recording() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = previews::app(dir.path(), true);
+        app.settings.play_pc = true;
+        assert!(!app.settings.pc_skip_intro);
+
+        // Unrecorded solo: checkbox is interactive and toggles pc_skip_intro.
+        let unrecorded = render(&mut app, 820.0, false);
+        rect(&unrecorded, "Skip intro");
+        rect(&unrecorded, "Skip the opening movies.");
+
+        let ctx = egui::Context::default();
+        style(&ctx);
+        let frame = |app: &mut App, events| {
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    app.run_options(ui);
+                },
+            );
+            out.textures_delta.clear();
+            shape_texts(&out.shapes)
+        };
+        let pos = rect(&frame(&mut app, vec![]), "Skip intro").center();
+        for pressed in [true, false] {
+            frame(
+                &mut app,
+                vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton {
+                        pos,
+                        pressed,
+                        button: egui::PointerButton::Primary,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+            );
+        }
+        assert!(app.settings.pc_skip_intro);
+
+        // Recorded solo: shown locked on and clicks do not overwrite the unrecorded preference.
+        app.settings.pc_skip_intro = false;
+        app.settings.pc_record_solo = true;
+        let recorded = render(&mut app, 820.0, false);
+        rect(&recorded, "Skip intro");
+        rect(&recorded, "Always on while recording.");
+        let pos = rect(&frame(&mut app, vec![]), "Skip intro").center();
+        for pressed in [true, false] {
+            frame(
+                &mut app,
+                vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton {
+                        pos,
+                        pressed,
+                        button: egui::PointerButton::Primary,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+            );
+        }
+        assert!(!app.settings.pc_skip_intro);
     }
 }

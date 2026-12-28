@@ -1064,6 +1064,7 @@ impl App {
         self.settings.save(&self.dirs);
         let display = self.settings.pc_display();
         let players = self.settings.pc_players;
+        let skip_intro = self.settings.pc_skip_intro;
         let record = self.settings.pc_record_solo.then(|| {
             let meta = pc_replays::PcMeta {
                 game: podrace_proto::PC_JP_1_0.to_string(),
@@ -1099,7 +1100,7 @@ impl App {
                     None => None,
                 };
                 pc::launch(
-                    &install, &prefix, &log, display, players, &mods, replay.clone(),
+                    &install, &prefix, &log, display, players, &mods, replay.clone(), skip_intro,
                 )
                 .inspect_err(|_| {
                     if let Some(path) = &replay {

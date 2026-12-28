@@ -730,6 +730,10 @@ static BOOL install(void) {
         !redirect((BYTE *)0x52175f, 0x53a210, reset_device) ||
         !redirect((BYTE *)0x53a34e, 0x539f30, present_find_mode))
         return FALSE;
+    // Solo practice can use the same opening skip without changing the game's load scheduling.
+    if ((steady || (GetEnvironmentVariableA("PODRACE_PC_SKIP_INTRO", mode, sizeof(mode)) == 1 && mode[0] == '1')) &&
+        !redirect((BYTE *)0x53cee1, 0x53e4d0, skip_movie))
+        return FALSE;
     if (steady &&
         (!keep_active() || !synced_controls() || !stream_ready() || !menu_clocks() ||
          !room_loads() ||
@@ -740,7 +744,6 @@ static BOOL install(void) {
          !redirect((BYTE *)0x458859, 0x457220, update) ||
          !redirect((BYTE *)0x456834, 0x456590, linked_pad) ||
          !redirect((BYTE *)0x456b27, 0x456590, linked_pad) ||
-         !redirect((BYTE *)0x53cee1, 0x53e4d0, skip_movie) ||
          !redirect((BYTE *)0x457fb2, 0x401190, skip_worker) ||
          !redirect((BYTE *)0x480e65, 0x453f00, build_room) ||
          !redirect((BYTE *)0x4f5480, 0x4c1510, load_animation) ||

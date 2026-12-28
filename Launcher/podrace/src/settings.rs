@@ -92,6 +92,8 @@ pub struct Settings {
     /// Save solo PC runs as replays. Off by default: the opening movies don't play while
     /// recording.
     pub pc_record_solo: bool,
+    /// Skip only the opening movies in unrecorded solo play.
+    pub pc_skip_intro: bool,
     /// In a linked PC run, the game's FPS readout shows the round trip to the partner instead
     /// (PODRACE_PC_SHOW_PING). Each player's own choice.
     pub pc_show_ping: bool,
@@ -155,6 +157,7 @@ impl Default for Settings {
             gc_mods: Vec::new(),
             pc_baby_menu: false,
             pc_record_solo: false,
+            pc_skip_intro: false,
             pc_show_ping: true,
             play_pc: false,
             pc_players: std::array::from_fn(crate::pc_input::defaults),
@@ -494,5 +497,14 @@ mod tests {
         assert!(!old.dual_core);
         let on: Settings = serde_json::from_str(r#"{"dual_core":true}"#).unwrap();
         assert!(on.dual_core);
+    }
+
+    #[test]
+    fn pc_skip_intro_defaults_off_and_preserves_opt_in() {
+        assert!(!Settings::default().pc_skip_intro);
+        let old: Settings = serde_json::from_str(r#"{"name":"ellie"}"#).unwrap();
+        assert!(!old.pc_skip_intro);
+        let on: Settings = serde_json::from_str(r#"{"pc_skip_intro":true}"#).unwrap();
+        assert!(on.pc_skip_intro);
     }
 }
