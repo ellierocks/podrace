@@ -125,7 +125,8 @@ in chunk 0x43. See [journal.h](../Tools/podrace/dol/journal.h) for the layout.
 
 During console playback only, the emulator reads ahead and holds loader jobs,
 model publication, animations (added and removed), cutscenes, memory card work and resets to
-recorded steps. A save made during the run goes to the card in memory, stays
+recorded steps. The game cancels a room's load when the player turns back from its door, so a
+finished load also waits for the console's step, as the cancel may still come. A save made during the run goes to the card in memory, stays
 there across a reset and loads from it. It
 uses recorded retrace counts and character push flags. It compares level,
 RNG, player positions and hearts at block boundaries. A difference is
@@ -214,8 +215,9 @@ the save ends and in the middle of a block, loads the save and closes a single
 10,940-step file.
 The attempts test starts three New Games with a reset between them. The second and
 third, each cut out and played from boot, matched all their samples.
-Three recordings from a real Wii, played in full, matched all their samples: 9,136 steps, 43,215
-steps with a death and a second level, and 68,600 steps with two resets and the title movie.
+Four recordings from a real Wii, played in full, matched all their samples: 9,136 steps, 43,215
+steps with a death and a second level, 68,600 steps with two resets and the title movie, and 27,912
+steps with a finished level, a save, a reset and that save loaded.
 Changing one RNG sample and recalculating the sector CRC produced a reported
 difference at step 435. Of the first 26 loader edges, all matched one control
 run. Another control ended one load at step 2,772 instead of 2,771.
