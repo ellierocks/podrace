@@ -28,6 +28,16 @@ static const ChapterRange *chapter_of(int32_t level) {
     return NULL;
 }
 
+// The chapter that asking for this level ends: its status screen, or an outro that leads only there.
+static const ChapterRange *ends_chapter(int32_t request) {
+    static const uint8_t outros[] = {5, 12, 21, 30, 31, 42, 59, 60, 74, 82, 95, 96};
+    const ChapterRange *c = chapter_of(request);
+    for (size_t i = 0; c && i < sizeof(outros); ++i)
+        if (outros[i] == request)
+            return c;
+    return c && request == c->last ? c : NULL;
+}
+
 static void default_room_name(int32_t level, char out[64]) {
     const ChapterRange *c = chapter_of(level);
     if (c) {
@@ -91,7 +101,10 @@ static void start_room(SplitTracker *t, uint32_t frame, int32_t level, uint8_t f
     snprintf(t->active_name, sizeof(t->active_name), "%s", name ? name : "");
 }
 
-void splits_init(SplitTracker *t) { memset(t, 0, sizeof(*t)); }
+void splits_init(SplitTracker *t) {
+    memset(t, 0, sizeof(*t));
+    t->ended = -1;
+}
 
 void splits_free(SplitTracker *t) {
     free(t->records);
@@ -134,8 +147,11 @@ void splits_step(SplitTracker *t, uint32_t frame, const SplitSample *cur) {
     else if (t->maul_ww_path_leeway > 0)
         --t->maul_ww_path_leeway;
 
-    // Exact New Game press (A on New Game on Title screen).
-    if (cur->start > old.start && cur->title == 1 && cur->currscene == 124) {
+    if (cur->level == 124 && old.level != 124)
+        t->saw_new_game = 0;
+
+    // The title screen leaves for the Diner: New Game was pressed, unless a save was loaded.
+    if (cur->start > old.start && cur->title == 1 && cur->currscene == 124 && cur->slot < 0) {
         t->saw_new_game = 1;
         t->run_ended = 0;
         t->neg_hangar_split = 0;
@@ -148,8 +164,7 @@ void splits_step(SplitTracker *t, uint32_t frame, const SplitSample *cur) {
     }
 
     // Continue from save: transitioned from Title (124) to Diner (123) without New Game.
-    if (old.level == 124 && cur->level == 123 && !t->saw_new_game && !t->saw_continue) {
-        t->saw_continue = 1;
+    if (old.level == 124 && cur->level == 123 && !t->saw_new_game) {
         push_record(t, frame, 0, 123, ROOM_KIND_CONTINUE, 0, "Continue");
     }
 
@@ -170,6 +185,16 @@ void splits_step(SplitTracker *t, uint32_t frame, const SplitSample *cur) {
     if (!strcmp(cur->door, "door_from_room2") && cur->cutscene == 1 && old.cutscene != 1) {
         close_active(t, frame, ROOM_KIND_CHAPTER_END);
         push_record(t, frame, 0, cur->level, ROOM_KIND_RUN_END, 0, "A New Hope (Outro)");
+        return;
+    }
+
+    // Only the first of a chapter's outro and its status screen counts.
+    const ChapterRange *in = chapter_of(cur->level), *ends = ends_chapter(cur->request);
+    if (chapter_of(old.level) != in && (!in || in->first != t->ended))
+        t->ended = -1;
+    if (ends && cur->request != old.request && t->ended != ends->first) {
+        t->ended = ends->first;
+        close_active(t, frame, ROOM_KIND_CHAPTER_END);
         return;
     }
 
@@ -318,7 +343,7 @@ void splits_step(SplitTracker *t, uint32_t frame, const SplitSample *cur) {
             start_room(t, frame, cur->level, ROOM_FLAG_ANY_PERCENT, name);
         } else if (cur->level >= 123 || cur->level < 0) {
             close_active(t, frame, ROOM_KIND_SPLIT);
-        } else if (!t->active && cur->level >= 0 && cur->level < 123) {
+        } else if (!t->active && cur->level >= 0 && cur->level < 123 && !ends_chapter(cur->level)) {
             char name[64];
             default_room_name(cur->level, name);
             start_room(t, frame, cur->level, 0, name);
