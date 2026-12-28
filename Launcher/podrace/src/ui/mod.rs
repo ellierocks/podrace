@@ -45,6 +45,7 @@ use theme::*;
 use widgets::*;
 pub use controls_page::PcBinding;
 pub use theme::style;
+pub(crate) use replays_page::ReplayFilter;
 
 impl eframe::App for App {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {

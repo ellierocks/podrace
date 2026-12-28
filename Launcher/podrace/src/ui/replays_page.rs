@@ -9,6 +9,92 @@ fn quiet(text: &str) -> egui::Button<'_> {
     egui::Button::new(RichText::new(text).color(WEAK)).frame(false)
 }
 
+const PAGE_SIZE: usize = 12;
+
+#[derive(Default)]
+pub(crate) struct ReplayFilter {
+    query: String,
+    complete: bool,
+    page: usize,
+}
+
+impl ReplayFilter {
+    fn controls(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal_wrapped(|ui| {
+            let edit = egui::TextEdit::singleline(&mut self.query)
+                .desired_width(255.0)
+                .hint_text("Chapter, player, date or filename");
+            if ui.add(edit).changed() {
+                self.page = 0;
+            }
+            if ui.checkbox(&mut self.complete, "Complete only").changed() {
+                self.page = 0;
+            }
+            if (self.complete || !self.query.is_empty()) && ui.button("Clear").clicked() {
+                *self = Self::default();
+            }
+        });
+    }
+
+    fn rows(&self, app: &App) -> Vec<ReplayRow> {
+        let query = self.query.trim().to_lowercase();
+        let chapter = |i: usize| crate::chapters::NAMES.get(i).is_some_and(|name| name.to_lowercase().contains(&query));
+        let matches = |path: &Path, me: &str, partner: &str, started: u64, run: Option<&crate::runs::Run>| {
+            if self.complete && !run.is_some_and(|r| r.verdict() == crate::runs::Verdict::Complete) {
+                return false;
+            }
+            query.is_empty()
+                || [me, partner].iter().any(|name| name.to_lowercase().contains(&query))
+                || path.file_name().is_some_and(|n| n.to_string_lossy().to_lowercase().contains(&query))
+                || replays::date(started).to_lowercase().contains(&query)
+                || run.is_some_and(|r| r.ends.iter().any(|e| chapter(e.chapter))
+                    || r.current.is_some_and(|(i, _)| chapter(i)))
+        };
+        // Keep original indices for Watch, Export and Delete. Unfold resets during search so
+        // the matching recording is visible even when the rest of its group didn't match.
+        if app.settings.play_pc {
+            app.pc_replays.iter().flatten().enumerate().filter_map(|(i, r)| {
+                let m = &r.meta;
+                matches(&r.path, &m.me, &m.partner, m.started, r.run.as_ref()).then_some(ReplayRow::Run(i))
+            }).collect()
+        } else {
+            let list = app.replays.as_deref().unwrap_or_default();
+            if query.is_empty() && !self.complete {
+                return replay_rows(list);
+            }
+            list.iter().enumerate().filter_map(|(i, r)| {
+                let m = &r.meta;
+                let found = if r.attempts.is_empty() {
+                    matches(&r.path, &m.me, &m.partner, m.started, r.run.as_ref())
+                        || (!self.complete && r.progress.and_then(|p| crate::chapters::index(p.furthest)).is_some_and(chapter))
+                } else {
+                    r.attempts.iter().any(|a| matches(&r.path, &m.me, &m.partner, m.started, Some(&a.run)))
+                };
+                found.then_some(ReplayRow::Run(i))
+            }).collect()
+        }
+    }
+
+    fn navigation(&mut self, ui: &mut egui::Ui, pages: usize) -> bool {
+        let old = self.page;
+        ui.horizontal(|ui| {
+            if ui.add_enabled(self.page > 0, egui::Button::new("Previous")).clicked() {
+                self.page -= 1;
+            }
+            ui.label("Page");
+            let mut number = self.page + 1;
+            ui.add(egui::DragValue::new(&mut number).range(1..=pages))
+                .on_hover_text("Click to type a page number, or drag to browse.");
+            self.page = number.clamp(1, pages) - 1;
+            ui.label(format!("of {pages}"));
+            if ui.add_enabled(self.page + 1 < pages, egui::Button::new("Next")).clicked() {
+                self.page += 1;
+            }
+        });
+        old != self.page
+    }
+}
+
 impl App {
     pub(super) fn replays_page(&mut self, ui: &mut egui::Ui) {
         let pc = self.settings.play_pc;
@@ -853,6 +939,22 @@ impl App {
             }
             _ => {}
         }
+        let platform = usize::from(pc);
+        let top = ui.cursor().min;
+        self.replay_filters[platform].controls(ui);
+        let rows = self.replay_filters[platform].rows(self);
+        let filter = &mut self.replay_filters[platform];
+        let pages = rows.len().div_ceil(PAGE_SIZE);
+        filter.page = filter.page.min(pages.saturating_sub(1));
+        if rows.is_empty() {
+            ui.label("No matching recordings.");
+            return None;
+        }
+        if pages > 1 {
+            filter.navigation(ui, pages);
+        }
+        let start = filter.page * PAGE_SIZE;
+        let rows = &rows[start..rows.len().min(start + PAGE_SIZE)];
         let watching = self
             .playback
             .as_ref()
@@ -883,14 +985,16 @@ impl App {
             }
         };
         panel(ui, |ui| if pc {
-            for (i, replay) in self.pc_replays.iter().flatten().enumerate() {
+            for row in rows {
+                let ReplayRow::Run(i) = *row else { continue };
+                let replay = &self.pc_replays.as_ref().unwrap()[i];
                 show(ui, i, RunCard::pc(replay, best.get(&replay.best_of())));
             }
         } else if let Some(list) = &self.replays {
-            for row in replay_rows(list) {
-                match row {
+            for row in rows {
+                match *row {
                     ReplayRow::Run(i) => show(ui, i, RunCard::gc(&list[i], best.get(&list[i].best_of()))),
-                    ReplayRow::Resets(indices) => {
+                    ReplayRow::Resets(ref indices) => {
                         let key = &list[indices[0]].path;
                         let open = self.open_resets.contains(key);
                         let group: Vec<_> = indices.iter().map(|&i| &list[i]).collect();
@@ -902,7 +1006,7 @@ impl App {
                             }
                         }
                         if open {
-                            for &i in &indices {
+                            for &i in indices {
                                 show(ui, i, RunCard::gc(&list[i], best.get(&list[i].best_of())));
                             }
                         }
@@ -910,6 +1014,9 @@ impl App {
                 }
             }
         });
+        if pages > 1 && self.replay_filters[platform].navigation(ui, pages) {
+            ui.scroll_to_rect(Rect::from_min_size(top, Vec2::ZERO), Some(Align::TOP));
+        }
         action
     }
 
@@ -1829,6 +1936,92 @@ pub(super) fn replay_card(
 mod tests {
     use super::*;
     use crate::ui::tests::rendered_text;
+    #[test]
+    #[ignore = "manual replay list layout measurement"]
+    fn library_probe() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = previews::app(dir.path(), true);
+        for pc in [true, false] {
+            app.settings.play_pc = pc;
+            macro_rules! expand {
+                ($list:expr) => {{
+                    let list = $list.as_mut().unwrap();
+                    let sample = list[0].clone();
+                    *list = (0..300).map(|i| {
+                        let mut replay = sample.clone();
+                        replay.path = format!("run-{i}").into();
+                        replay
+                    }).collect();
+                }}
+            }
+            if pc { expand!(app.pc_replays); } else { expand!(app.replays); }
+            let ctx = egui::Context::default();
+            let raw = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(860., 720.))),
+                ..Default::default()
+            };
+            let mut times = vec![];
+            for i in 0..9 {
+                let start = std::time::Instant::now();
+                let mut output = ctx.run_ui(raw.clone(), |ui| {
+                    egui::ScrollArea::vertical().show(ui, |ui| { app.replay_list(ui, true); });
+                });
+                output.textures_delta.clear();
+                if i >= 2 { times.push(start.elapsed().as_micros()); }
+            }
+            times.sort();
+            eprintln!("PC={pc} {times:?} us");
+        }
+    }
+
+    #[test]
+    fn search_keeps_original_recording_indices_and_checks_completion() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = previews::app(dir.path(), true);
+        let mut filter = ReplayFilter::default();
+        for pc in [false, true] {
+            app.settings.play_pc = pc;
+            let run = previews::run(100, 0..17, 1, None);
+            if pc {
+                app.pc_replays.as_mut().unwrap()[3].run = Some(run);
+            } else {
+                app.replays.as_mut().unwrap()[3].run = Some(run);
+            }
+            filter.complete = false;
+            filter.query = "3.podrace".into();
+            assert!(matches!(filter.rows(&app).as_slice(), [ReplayRow::Run(3)]));
+            filter.query = "gRiEvOuS".into();
+            assert!(matches!(filter.rows(&app).as_slice(), [ReplayRow::Run(3)]));
+            filter.complete = true;
+            filter.query.clear();
+            assert!(matches!(filter.rows(&app).as_slice(), [ReplayRow::Run(3)]));
+            filter.query = "missing".into();
+            assert!(filter.rows(&app).is_empty());
+        }
+    }
+
+    #[test]
+    fn library_limits_cards_and_clamps_the_last_page_after_removal() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = previews::app(dir.path(), true);
+        app.settings.play_pc = true;
+        let sample = app.pc_replays.as_ref().unwrap()[0].clone();
+        app.pc_replays = Some((0..PAGE_SIZE + 1).map(|i| {
+            let mut replay = sample.clone();
+            replay.path = format!("test-{i}").into();
+            replay
+        }).collect());
+        let watch_count = |app: &mut App| {
+            rendered_text(624.0, 6000.0, |ui| { app.replay_list(ui, true); })
+                .iter().filter(|(label, _)| label == "Watch").count()
+        };
+        assert_eq!(watch_count(&mut app), PAGE_SIZE);
+        app.replay_filters[1].page = 1;
+        assert_eq!(watch_count(&mut app), 1);
+        app.pc_replays.as_mut().unwrap().pop();
+        assert_eq!(watch_count(&mut app), PAGE_SIZE);
+        assert_eq!(app.replay_filters[1].page, 0);
+    }
 
     #[test]
     fn pc_transport_distinguishes_position_from_seek_progress() {

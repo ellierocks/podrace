@@ -698,6 +698,7 @@ struct App {
     /// The recordings whose list of attempts is open.
     open_attempts: std::collections::HashSet<std::path::PathBuf>,
     /// Folded runs of resets the player opened, by their newest replay's path.
+    replay_filters: [ui::ReplayFilter; 2],
     open_resets: std::collections::HashSet<std::path::PathBuf>,
     /// How this copy was installed, so how it updates.
     install: update::Install,
@@ -829,6 +830,7 @@ impl App {
             to_check: Default::default(),
             show_all_console: false,
             open_attempts: Default::default(),
+            replay_filters: Default::default(),
             open_resets: Default::default(),
             install,
             exe: std::env::current_exe().ok(),
