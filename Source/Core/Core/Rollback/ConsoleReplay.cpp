@@ -175,6 +175,9 @@ constexpr u32 CARD_STUB = 0x80002ec0;
 constexpr u32 CARD_STEP = 0x800427b4;
 constexpr u32 MOVIE_STUB = 0x80002f20;
 constexpr u32 PLAY_MOVIE = 0x8010ca18;
+constexpr u32 ROOM_STUB = 0x80002dc0;
+constexpr u32 ROOM_CANCELLED = 0x80002e4c;
+constexpr u32 ROOM_LOADED = 0x800cb8bc;
 constexpr u32 REMOVE_STUB = 0x80002f88;
 constexpr u32 REMOVE_ANIMATION = 0x80015e58;
 
@@ -333,6 +336,35 @@ void InstallRemovalHold(Core::System& system)
   PutCode(system, REMOVE_ANIMATION, std::array{Branch(REMOVE_ANIMATION, REMOVE_STUB)});
 }
 
+// The game loads the next room as a player nears its door, and cancels that if they turn back. The
+// loader looks for that between files, and then frees the room itself. Playback has read them all by
+// then, so keep looking until the step in which the console's loader was done.
+void InstallRoomHold(Core::System& system)
+{
+  if (system.GetMemory().Read_U32(ROOM_LOADED) != 0x38000001)
+    return;
+  PutCode(system, ROOM_CANCELLED, std::array{Branch(ROOM_CANCELLED, ROOM_LOADED + 12)});
+  constexpr u32 resume = ROOM_STUB + 56;
+  PutCode(system, ROOM_STUB,
+          std::array{0x3d208000u,  // lis r9,0x8000
+                     0x81492e80u,  // lwz r10,HELD_JOB
+                     0x816dabe4u,  // lwz r11,the running job
+                     0x7c0a5800u,  // cmpw r10,r11
+                     0x40820028u,  // bne resume
+                     0x800db5b0u,  // lwz r0,the load is cancelled
+                     0x2c000000u,  // cmpwi r0,0
+                     0x40820000u | (ROOM_CANCELLED - (ROOM_STUB + 28)),  // bne
+                     0x81492e84u,                                        // lwz r10,RETRACES_LEFT
+                     0x354affffu,                                        // addic. r10,r10,-1
+                     0x40810010u,                                        // ble resume
+                     0x91492e84u,                                        // stw r10,RETRACES_LEFT
+                     Branch(ROOM_STUB + 48, 0x8016c918) | 1,             // bl VIWaitForRetrace
+                     Branch(ROOM_STUB + 52, ROOM_STUB),
+                     0x38000001u,  // resume: li r0,1
+                     Branch(resume + 4, ROOM_LOADED + 4)});
+  PutCode(system, ROOM_LOADED, std::array{Branch(ROOM_LOADED, ROOM_STUB)});
+}
+
 // The game takes a save, a load or a check of the memory card one state at a time, and waits in some of
 // them for the card. A console's card takes its own time, above all to write, so leave a state only in
 // the step the console did. The states above 20 are errors, which stay as they are.
@@ -421,6 +453,7 @@ void ConsoleReplay::Apply(Core::System& system, u32 frame)
   const auto& next = it != m_events.end() && it->frame == frame + 1 ? *it : now;
   InstallHolds(system);
   InstallRemovalHold(system);
+  InstallRoomHold(system);
   InstallCardHold(system);
   if (m_title_movies)
     InstallMovieSteps(system);
