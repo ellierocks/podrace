@@ -258,6 +258,9 @@ Japanese 1.0 PC release, and get one that works, holds up in co-op and can be co
   marked as not counting. On 27 December she asked for replays to check whether a run is complete and for which
   category. So a replay says what the recording shows, what that rests on, or that it can't tell. It names
   the mods that change the game, and moderators on speedrun.com still verify runs.
+  She agreed the same day that a run which loads a save it didn't make stays "Can't tell", that Free Play is
+  timed from entering the first level as an estimate, and that 100% doesn't separate Normal from No Shop
+  Requirement, as recordings don't show purchases.
 
 **Done when:** someone who hasn't worked on Podrace gives an agent only this repository, and gets a new code
 mod that passes the sync test and plays in a room. Then the same for a texture mod.
@@ -355,7 +358,7 @@ extended the ruling to recorded solo runs on 26 December 2026:
 |---|---|---|
 | The opening movies don't play (the Nvidia intro and the title screen's) | Co-op, recorded solo runs and replays | Fine (extended to recorded solo runs and replays on 26 December 2026) |
 | Level music and ambience play as output; the simulation still leaves those streams closed | Co-op only | Each PC uses its own Music setting |
-| Some loads finish at once instead of in the background | Co-op, recorded solo runs and replays | Fine unless it makes loads clearly faster. They're near instant on an SSD anyway, so just note it from the stock timing in priority 2 (extended to recorded solo runs and replays on 26 December 2026) |
+| Some loads finish at once instead of in the background | Co-op, recorded solo runs and replays | Fine, even if it makes loads faster: they're near instant on a PC anyway, and SSDs keep improving (27 December 2026). Matching a real console's loads is only for the GameCube version |
 | A repaired desync | Co-op only | The run counts, as long as repair is robust and stays a fallback |
 | A slow frame never makes one step move things further, so tricks that need lag act differently | Solo and co-op | Stays; no ruling yet. Co-op rollback needs it |
 | A stick pushed fully to a corner runs, where stock can drop to a walk. No faster than keys, and players already do it with Steam Input or DS4Windows | Solo and co-op | Stays; no ruling yet |
