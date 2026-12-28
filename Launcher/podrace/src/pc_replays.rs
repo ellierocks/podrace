@@ -429,11 +429,6 @@ impl Reader {
         Ok(Some((tag, len, sum_size)))
     }
 
-        let offset = i64::try_from(bytes)
-            .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "chunk too large to seek"))?;
-        self.file.seek_relative(offset)
-    }
-
     /// Reads the next chunk in full while verifying its running CRC-32 checksum.
     fn next_checked(&mut self) -> io::Result<Option<(u8, usize, Vec<u8>)>> {
         if self.left < CHUNK_HEADER_SIZE {
