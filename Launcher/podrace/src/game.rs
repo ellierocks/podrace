@@ -41,6 +41,7 @@ pub struct LinkPlan {
 }
 
 /// A saved full-run replay to play back (replays.rs).
+#[derive(Clone)]
 pub struct ReplayPlan {
     pub path: PathBuf,
     pub seat_names: [String; 2],
@@ -48,6 +49,8 @@ pub struct ReplayPlan {
     pub fast_loads: bool,
     /// Whether its Fast loads are the ones runs have now (replays::Meta::quick_loads).
     pub quick_loads: bool,
+    /// Whether its Fast loads also skip the Nu debug log and use the quicker NuStrICmp.
+    pub quiet_loads: bool,
     /// The older normal loads it was recorded with, if not today's (replays::Meta::old_disc_timing).
     pub old_disc_timing: Option<&'static str>,
     /// Whether the run was recorded with the names over the players.
@@ -307,7 +310,13 @@ fn replay_env(command: &mut Command, plan: &ReplayPlan, files: &replays::Playbac
     }
     if plan.fast_loads {
         // 1 is Fast loads as they were in recordings before QUICK_LOADS_COMPAT.
-        let mode = if plan.quick_loads { "2" } else { "1" };
+        let mode = if plan.quiet_loads {
+            "3"
+        } else if plan.quick_loads {
+            "2"
+        } else {
+            "1"
+        };
         command.env("PODRACE_FAST_LOADS", mode);
     }
     if let Some(timing) = plan.old_disc_timing {
@@ -600,7 +609,7 @@ impl Game {
                     command.env("ORCA_LINK_PARK", "1");
                 }
                 if plan.fast_loads {
-                    command.env("PODRACE_FAST_LOADS", "2");
+                    command.env("PODRACE_FAST_LOADS", "3");
                 }
                 if plan.dual_core {
                     command.env("YG_DUAL_CORE", "1");
@@ -631,7 +640,7 @@ impl Game {
                     .env("ORCA_SOLO", "1")
                     .env("ORCA_LINK_PERF", &settings.perf);
                 if fast_loads {
-                    command.env("PODRACE_FAST_LOADS", "2");
+                    command.env("PODRACE_FAST_LOADS", "3");
                 }
                 if settings.dual_core {
                     command.env("YG_DUAL_CORE", "1");
@@ -859,6 +868,7 @@ mod tests {
                 nametags: meta.nametags,
                 fast_loads: meta.fast_loads,
                 quick_loads: meta.quick_loads(),
+                quiet_loads: meta.link_compat.is_some_and(|compat| compat >= 155),
                 old_disc_timing: meta.old_disc_timing(),
                 attempt: replay.attempt().cloned(),
                 from_frame: 0,
@@ -1115,7 +1125,7 @@ mod tests {
         assert!(out.contains("STATS=2\n"), "got:\n{out}");
         assert!(out.contains("PERF=fps\n"), "got:\n{out}");
         assert!(out.contains("PARK=1\n"), "got:\n{out}");
-        assert!(out.contains("FAST=2\n"), "got:\n{out}");
+        assert!(out.contains("FAST=3\n"), "got:\n{out}");
         assert!(out.contains("DUAL=1\n"), "got:\n{out}");
         assert!(out.contains("TAGS=on\n"), "got:\n{out}");
         plan.nametags = false;
@@ -1177,7 +1187,7 @@ mod tests {
         assert!(out.contains("STATS=unset\n"), "got:\n{out}");
         assert!(out.contains("PERF=fps\n"), "got:\n{out}");
         assert!(out.contains("PARK=unset\n"), "got:\n{out}");
-        assert!(out.contains("FAST=2\n"), "got:\n{out}");
+        assert!(out.contains("FAST=3\n"), "got:\n{out}");
         assert!(out.contains("DUAL=1\n"), "got:\n{out}");
 
         assert!(out.contains(&with_mods), "got:\n{out}");
@@ -1190,6 +1200,7 @@ mod tests {
             dual_core: false,
             fast_loads: false,
             quick_loads: true,
+            quiet_loads: true,
             old_disc_timing: None,
             nametags: true,
             mods: Some(list.clone()),
@@ -1221,11 +1232,19 @@ mod tests {
             ..replay_sc
         };
         let out = run(&settings, Launch::Replay(&replay_dc));
-        assert!(out.contains("FAST=2\n"), "got:\n{out}");
+        assert!(out.contains("FAST=3\n"), "got:\n{out}");
         assert!(out.contains("OLDDISC=unset\n"), "got:\n{out}");
+        // A recording from before quiet loads keeps the Fast loads it was made with.
+        let replay_quick = ReplayPlan {
+            quiet_loads: false,
+            ..replay_dc.clone()
+        };
+        let out = run(&settings, Launch::Replay(&replay_quick));
+        assert!(out.contains("FAST=2\n"), "got:\n{out}");
         // A recording from before quick loads keeps the load times it was made with.
         let replay_old = ReplayPlan {
             quick_loads: false,
+            quiet_loads: false,
             old_disc_timing: Some("2"),
             ..replay_dc
         };

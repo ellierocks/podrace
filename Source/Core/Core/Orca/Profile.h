@@ -231,10 +231,13 @@ struct TestNetUplink
   int to_s = 0x3fffffff;
 };
 std::optional<TestNetUplink> TestNetUplinkConfig();
-// Fast loads as runs have them now (PODRACE_FAST_LOADS=2): the disc drive answers at once
-// (HW/DVD/DVDInterface.cpp) and <game>.quickloads.patches applies. A replay recorded before that
-// plays with 1, which only turns off Emulate Disc Speed and applies <game>.fastloads.patches.
+// Fast loads as runs have them now (PODRACE_FAST_LOADS=3): the disc drive answers at once
+// (HW/DVD/DVDInterface.cpp), <game>.quickloads.patches applies, and <game>.quietloads.patches
+// skips the Nu debug log and uses a quicker NuStrICmp. A replay recorded before quiet loads
+// plays with 2, which keeps the earlier Fast loads. A replay from before quick loads plays with 1,
+// which only turns off Emulate Disc Speed and applies <game>.fastloads.patches.
 bool QuickLoads();
+bool QuietLoads();
 // PODRACE_OLD_DISC_TIMING: the normal loads of an older replay (HW/DVD/DVDInterface.cpp). 1 is
 // Dolphin's own drive, from before LINK_COMPAT 117, and 2 is the one 117 to 119 had. 0: the loads
 // runs have now.

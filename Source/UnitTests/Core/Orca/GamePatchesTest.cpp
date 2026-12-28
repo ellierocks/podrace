@@ -530,6 +530,40 @@ TEST(OrcaGamePatches, TheFastLoadsFileSkipsOnlyTheCloseWait)
   EXPECT_TRUE(PlanGamePatches(patches, m, false).writes.empty());
 }
 
+TEST(OrcaGamePatches, TheQuietLoadsFileSkipsTheNuLogAndReplacesNuStrICmp)
+{
+  // Three groups: OSReport, the Nu debug log, and NuStrICmp. Each keeps a neighbouring guard, so a
+  // word that is not the retail one leaves that group alone. Identity guards are not written.
+  const auto patches = Shipped("GL5E4F.quietloads.patches");
+  ASSERT_EQ(patches.size(), 38u);
+  Memory m;
+  for (const GamePatch& p : patches)
+  {
+    ASSERT_TRUE(p.original);
+    m.Write32(p.address, *p.original);
+  }
+  const auto plan = PlanGamePatches(patches, m, false);
+  ASSERT_EQ(plan.writes.size(), 35u);
+  EXPECT_EQ(plan.writes[0].address, 0x8015E598u);
+  EXPECT_EQ(plan.writes[0].value, 0x4E800020u);
+  EXPECT_EQ(plan.writes[1].address, 0x80009748u);
+  EXPECT_EQ(plan.writes[1].value, 0x4E800020u);
+  EXPECT_EQ(plan.writes[2].address, 0x80007DA4u);
+  EXPECT_EQ(plan.writes[2].value, 0x2C030000u);
+
+  m.Write32(0x8015E59C, 0);
+  const auto without_osreport = PlanGamePatches(patches, m, false);
+  EXPECT_EQ(without_osreport.writes.size(), 34u);
+  EXPECT_EQ(without_osreport.writes[0].address, 0x80009748u);
+
+  m.Write32(0x8015E59C, 0x90010004);
+  m.Write32(0x80007E28, 0);
+  const auto without_strcmp = PlanGamePatches(patches, m, false);
+  EXPECT_EQ(without_strcmp.writes.size(), 2u);
+  EXPECT_EQ(without_strcmp.writes[0].address, 0x8015E598u);
+  EXPECT_EQ(without_strcmp.writes[1].address, 0x80009748u);
+}
+
 TEST(OrcaGamePatches, TheQuickLoadsFileReplacesOnlyNuStrIStr)
 {
   // One group over the whole of NuStrIStr (0x80007CA8, 0xA0 bytes), all of it or none.
