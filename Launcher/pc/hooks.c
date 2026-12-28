@@ -129,11 +129,15 @@ static int load_animation(const char *path, void *dst, int capacity) {
     if (!asset_path_has_prefix(path, "chars\\"))
         return load_buffer(path, dst, capacity);
     if (!*(DWORD *)0x2c1b560 && !*(DWORD *)0x2c1b56c)
-        asset_cache_start_preread(&animations, "chars", ".ani", ANIM_PREREAD_BUDGET);
+        asset_cache_start_preread(&animations, "lego_data\\chars", sizeof("lego_data\\") - 1,
+                                 ".ani", ANIM_PREREAD_BUDGET);
     return cached_load(&animations, path, dst, capacity);
 }
 
 static int load_asset(const char *path, void *dst, int capacity) {
+    if (asset_path_has_prefix(path, "chars\\") &&
+        (asset_path_has_suffix(path, ".ani") || asset_path_has_suffix(path, ".bsa")))
+        return load_animation(path, dst, capacity);
     if (building_room &&
         (asset_path_has_prefix(path, "levels\\") || asset_path_has_prefix(path, "cut\\")))
         return cached_load(&rooms, path, dst, capacity);

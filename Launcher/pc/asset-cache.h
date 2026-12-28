@@ -47,6 +47,7 @@ typedef struct {
     uint32_t preread_budget;
     uint32_t preread_bytes;
     uint32_t preread_files;
+    size_t preread_key_offset;
     char preread_root[ASSET_CACHE_PATH_MAX];
     char preread_ext[16];
 } AssetCache;
@@ -359,7 +360,7 @@ static inline void asset_cache_preread_walk(AssetCache *c, const char *dir, unsi
             continue;
         if (c->preread_ext[0] && !asset_path_has_suffix(fd.cFileName, c->preread_ext))
             continue;
-        if (asset_cache_contains(c, child))
+        if (asset_cache_contains(c, child + c->preread_key_offset))
             continue;
 
         HANDLE hf = CreateFileA(child, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING,
@@ -389,7 +390,7 @@ static inline void asset_cache_preread_walk(AssetCache *c, const char *dir, unsi
             CloseHandle(hf);
             if (ok && total == expected &&
                 InterlockedCompareExchange(&c->preread_stop, 0, 0) == 0) {
-                if (asset_cache_put(c, child, scratch, expected)) {
+                if (asset_cache_put(c, child + c->preread_key_offset, scratch, expected)) {
                     *bytes_read += expected;
                     ++(*files_read);
                 }
@@ -420,8 +421,9 @@ static DWORD WINAPI __attribute__((unused)) asset_cache_preread_thread(LPVOID pa
     return 0;
 }
 
+// The game looks up assets relative to its data root. Strip that prefix from cache keys only.
 static inline BOOL asset_cache_start_preread(AssetCache *c, const char *root_dir,
-                                             const char *ext_filter, uint32_t budget) {
+                                             size_t key_offset, const char *ext_filter, uint32_t budget) {
     if (!c || !c->byte_cap || !c->slot_cap || !root_dir || !root_dir[0] || !budget)
         return FALSE;
     if (InterlockedCompareExchange(&c->preread_started, 0, 0) != 0 ||
@@ -436,7 +438,7 @@ static inline BOOL asset_cache_start_preread(AssetCache *c, const char *root_dir
     size_t len = strlen(root_dir);
     while (len > 0 && (root_dir[len - 1] == '\\' || root_dir[len - 1] == '/'))
         --len;
-    if (len == 0 || len >= sizeof(c->preread_root)) {
+    if (key_offset >= len || len >= sizeof(c->preread_root)) {
         InterlockedExchange(&c->preread_started, 1);
         InterlockedExchange(&c->preread_done, 1);
         ReleaseSRWLockExclusive(&c->lock);
@@ -456,6 +458,7 @@ static inline BOOL asset_cache_start_preread(AssetCache *c, const char *root_dir
     }
     memcpy(c->preread_root, root_dir, len);
     c->preread_root[len] = '\0';
+    c->preread_key_offset = key_offset;
     c->preread_budget = budget > c->byte_cap ? c->byte_cap : budget;
     InterlockedExchange(&c->preread_started, 1);
 
