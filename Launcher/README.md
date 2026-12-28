@@ -621,9 +621,12 @@ follows the categories on [speedrun.com](https://www.speedrun.com/lsw):
 | 100% | Every level, minikit and True Jedi. What was bought isn't recorded, so it can't tell 100% Normal from NSR |
 | Free Play | The 14 levels of that category ended in Free Play, timed from entering the first |
 
-A complete run shows its time in green, from **New Game** to losing control in the last chapter. An emulator
-or PC run is timed by the game's frames and a Wii run by the Wii's own clock, through resets and loads.
-Every other replay shows its length.
+A complete run shows its time in green, from **New Game** to losing control in the last chapter. A GameCube run is
+timed by the console's clock, through resets, movies and loads, and a PC run by the game's frames. Every other
+replay shows its length.
+
+Emulator recordings from before this version don't have the clock. Their times are a few seconds short for each
+reset, so they say so and never count as your best. **Check** plays the replay unseen and gets the real times.
 
 It says **Can't tell** when a recording doesn't begin with its New Game, or when it loads a save that it
 didn't make. Minikits, True Jedi and Free Play come from the game's own save table. Emulator recordings have

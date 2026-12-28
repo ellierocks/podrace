@@ -10,7 +10,7 @@ use std::{
 };
 
 /// Raise it when what is read from a recording changes.
-const VERSION: u32 = 1;
+const VERSION: u32 = 2;
 
 /// A file's size and when it last changed, and the same of what lies beside it. Recordings are written once.
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

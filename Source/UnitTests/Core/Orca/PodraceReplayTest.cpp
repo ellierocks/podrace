@@ -374,6 +374,66 @@ TEST(PodraceReplayTest, ProgressRecordsNewGameAndFurthestLevel)
   EXPECT_EQ(loaded.frames[200].pads, MakePads(200));
 }
 
+// Milliseconds at `frame`, as the launcher reads them.
+static s64 ClockAt(const std::vector<Rollback::PodraceReplay::Marker>& markers, u32 frame)
+{
+  s64 ms = -1;
+  for (const auto& m : markers)
+  {
+    if (m.kind == Rollback::PodraceReplay::kMarkerClock && m.frame <= frame)
+      ms = m.value + s64{frame - m.frame} * m.flags * 1001 / 60;
+  }
+  return ms;
+}
+
+TEST(PodraceReplayTest, ClockCountsTimeWithoutSteps)
+{
+  using namespace Rollback::PodraceReplay;
+  FrameClock clock;
+  std::vector<Marker> markers;
+  std::vector<u64> times;
+  // The console had been on for a while.
+  u64 us = 7'000'000;
+  Lsw1Progress progress{1, -1};
+  const auto play = [&](int frames, double refreshes) {
+    for (int i = 0; i < frames; ++i)
+    {
+      times.push_back(us);
+      progress.clock_us = us;
+      clock.Update(static_cast<u32>(times.size() - 1), progress, false, &markers);
+      us += static_cast<u64>(refreshes * 1001000 / 60);
+    }
+  };
+  play(600, 1);
+  EXPECT_EQ(markers.size(), 1u);
+  play(600, 2);
+  EXPECT_LE(markers.size(), 3u);
+  progress.pending = 2;
+  play(1, 400.5);
+  progress = {2, -1};
+  play(1, 1);
+  // Nothing steps for seconds, and then the first frame is right.
+  EXPECT_EQ(markers.back().frame, 1201u);
+  EXPECT_NEAR(markers.back().value, (us - 7'000'000 - 16683) / 1000.0, 1.0);
+  for (int i = 0; i < 200; ++i)
+    play(1, i % 3 == 0 ? 2 : 1);
+  for (u32 frame = 0; frame < times.size(); ++frame)
+    EXPECT_NEAR(ClockAt(markers, frame), (times[frame] - times[0]) / 1000.0, 18.0) << frame;
+  clock.Finish(&markers);
+  const u32 last = static_cast<u32>(times.size() - 1);
+  EXPECT_NEAR(ClockAt(markers, last), (times[last] - times[0]) / 1000.0, 1.0);
+
+  // A check that starts from a state further on still counts from the first frame.
+  FrameClock check;
+  std::vector<Marker> found;
+  check.Start(times[0]);
+  check.Jumped();
+  progress.clock_us = times[1300];
+  check.Update(1300, progress, false, &found);
+  ASSERT_EQ(found.size(), 1u);
+  EXPECT_NEAR(found[0].value, (times[1300] - times[0]) / 1000.0, 1.0);
+}
+
 TEST(PodraceReplayTest, SplitStartsANewGameWithFreshProgress)
 {
   TempDir tmp;
@@ -661,13 +721,22 @@ TEST(PodraceReplayTest, WritesAndLoadsTimelineMarkers)
     prog.level = f < 40 ? 123 : 2;
     prog.pending = (f >= 35 && f < 40) ? 2 : -1;
     prog.paused = (f >= 70 && f < 90);
+    // The load took a second longer than its frames.
+    prog.clock_us = f * 16683ull + (f >= 40 ? 1'000'000 : 0);
     writer.NoteProgress(prog);
     ASSERT_TRUE(writer.WriteFrame(f, MakePads(f), 0));
   }
   ASSERT_TRUE(writer.Close());
 
-  const auto loaded = Rollback::PodraceReplay::Load(path.string());
+  auto loaded = Rollback::PodraceReplay::Load(path.string());
   EXPECT_EQ(loaded.frames.size(), 130u);
+  EXPECT_EQ(ClockAt(loaded.markers, 0), 0);
+  EXPECT_NEAR(ClockAt(loaded.markers, 129), 3152, 1);
+  EXPECT_EQ(std::erase_if(loaded.markers,
+                          [](const auto& m) {
+                            return m.kind == Rollback::PodraceReplay::kMarkerClock;
+                          }),
+            2u);
   ASSERT_EQ(loaded.markers.size(), 4u);
   EXPECT_EQ(loaded.markers[0].frame, 0u);
   EXPECT_EQ(loaded.markers[0].kind, Rollback::PodraceReplay::kMarkerLevel);

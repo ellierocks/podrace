@@ -115,6 +115,9 @@ pub struct Run {
     pub foreign: bool,
     /// The recording says which levels the game was in.
     pub seen: bool,
+    /// The recording lacks the console's clock, so its times are those of its frames (clock.rs).
+    #[serde(default)]
+    pub untimed: bool,
     pub table: Option<[Saved; CHAPTERS]>,
 }
 
@@ -293,7 +296,12 @@ impl Run {
                 }
                 Category::FreePlay => "the 14 levels of that category ended in Free Play",
             };
-            lines.push(format!("{} in {}: {why}.", category.name(), crate::replays::format_ms(ms)));
+            let time = crate::replays::format_ms(ms);
+            let about = if self.untimed { "about " } else { "" };
+            lines.push(format!("{} in {about}{time}: {why}.", category.name()));
+        }
+        if self.untimed && !self.ends.is_empty() {
+            lines.push(UNTIMED.into());
         }
         if self.table.is_none() && self.seen {
             lines.push(NOT_IN_IT.into());
@@ -550,6 +558,9 @@ pub fn timeline_events(
 /// Said of a recording without the save table.
 pub const NOT_IN_IT: &str = "Minikits, True Jedi and Free Play aren't in this recording.";
 
+/// Said of a recording without the console's clock.
+pub const UNTIMED: &str = "It's from an older Podrace that didn't record the console's clock, so its times leave out movies and parts of each reset.";
+
 /// The best time of each chapter in a set of runs.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Best {
@@ -560,6 +571,9 @@ pub struct Best {
 
 impl Best {
     pub fn add(&mut self, run: &Run) {
+        if run.untimed {
+            return;
+        }
         // Without a New Game the first chapter's time isn't one to compare with.
         for segment in run.segments().iter().filter(|s| s.end.is_some() && run.start.is_some()) {
             let best = &mut self.times[segment.chapter];
@@ -755,6 +769,19 @@ pub(crate) mod tests {
         runs.iter().for_each(|r| best.add(r));
         assert_eq!(best.times[..3], [Some(10_000), Some(10_000), None]);
         assert_eq!((best.sum(0..2), best.any_percent()), (Some(20_000), None));
+    }
+
+    #[test]
+    fn times_by_frames_are_never_the_best() {
+        let run = Script::default().new_game().play(0..17).run();
+        let untimed = Run { untimed: true, ..run.clone() };
+        let mut best = Best::default();
+        best.add(&untimed);
+        assert_eq!(best, Best::default());
+        best.add(&run);
+        assert_eq!(best.any_percent(), Some(170_000));
+        assert!(untimed.evidence().iter().any(|l| l == UNTIMED) && untimed.evidence()[0].contains("in about "));
+        assert!(run.evidence().iter().all(|l| !l.contains("about")));
     }
 
     #[test]

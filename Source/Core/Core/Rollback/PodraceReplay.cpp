@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <iterator>
@@ -19,7 +20,9 @@
 #include "Common/Logging/Log.h"
 #include "Common/StringUtil.h"
 #include "Common/Swap.h"
+#include "Core/CoreTiming.h"
 #include "Core/HW/Memmap.h"
+#include "Core/HW/SystemTimers.h"
 #include "Core/Orca/Games/Lsw1/Nameplates.h"
 #include "Core/Orca/Profile.h"
 #include "Core/System.h"
@@ -394,7 +397,6 @@ std::optional<u32> ReadLsw1NewGameFlag(Core::System& system)
     return std::nullopt;
   u32 be = 0;
   std::memcpy(&be, span.data(), sizeof(be));
-  if (getenv("DBGNG")) { static u32 last; if (last != be) fmt::print(stderr, "DBG flag {}\n", Common::swap32(be)); last = be; }
   return Common::swap32(be);
 }
 
@@ -460,7 +462,67 @@ std::optional<Lsw1Progress> ReadLsw1Progress(Core::System& system)
       out.chapters[i] = value;
     }
   }
+  const u64 ticks = system.GetCoreTiming().GetTicks();
+  const u64 per_second = system.GetSystemTimers().GetTicksPerSecond();
+  out.clock_us = ticks / per_second * 1000000 + ticks % per_second * 1000000 / per_second;
   return out;
+}
+
+namespace
+{
+constexpr s64 RefreshesUs(s64 count)
+{
+  return count * 1001000 / 60;
+}
+}  // namespace
+
+void FrameClock::Start(u64 us)
+{
+  Reset();
+  m_started = true;
+  m_base_us = us;
+}
+
+void FrameClock::Note(u32 frame, u64 us, s64 tolerance_us, std::vector<Marker>* out)
+{
+  const s64 expected = static_cast<s64>(m_noted_us) +
+                       RefreshesUs(s64{frame - m_noted_frame} * m_noted_step);
+  if (std::abs(static_cast<s64>(us) - expected) <= tolerance_us)
+    return;
+  m_noted_frame = frame;
+  m_noted_us = us;
+  m_noted_step = m_steady ? m_step : 1;
+  out->push_back(Marker{frame, kMarkerClock, m_noted_step, static_cast<s32>((us + 500) / 1000)});
+}
+
+void FrameClock::Update(u32 frame, const Lsw1Progress& cur, bool exact, std::vector<Marker>* out)
+{
+  if (!m_started)
+    Start(cur.clock_us);
+  const u64 us = cur.clock_us - std::min(cur.clock_us, m_base_us);
+  if (std::exchange(m_jumped, false))
+  {
+    m_steady = false;
+    // Anything but what's expected, so that it's noted.
+    Note(frame, us, -1, out);
+  }
+  else
+  {
+    const s64 took = static_cast<s64>(us) - static_cast<s64>(m_us);
+    const u8 step = static_cast<u8>(std::clamp<s64>((took * 60 + 500500) / 1001000, 1, 255));
+    m_steady = std::exchange(m_step, step) == step;
+  }
+  m_frame = frame;
+  m_us = us;
+  exact |= std::exchange(m_level, cur.level) != cur.level;
+  exact |= std::exchange(m_pending, cur.pending) != cur.pending;
+  Note(frame, us, exact ? 500 : 17000, out);
+}
+
+void FrameClock::Finish(std::vector<Marker>* out)
+{
+  if (m_started)
+    Note(m_frame, m_us, 500, out);
 }
 
 void Lsw1ProgressMarkers::Update(u32 frame, const Lsw1Progress& cur, std::vector<Marker>* out)
@@ -801,6 +863,7 @@ bool Writer::Open(const std::string& path)
   m_marker_paused = false;
   m_pending_markers.clear();
   m_progress_markers.Reset();
+  m_clock.Reset();
   m_room_tracker.Reset();
   m_pending_rooms.clear();
   m_worker_ok = true;
@@ -862,8 +925,13 @@ void Writer::NoteProgress(const Lsw1Progress& progress)
     if (progress.paused)
       m_pending_markers.push_back(Marker{frame, kMarkerPause, 1, 0});
   }
+  const size_t markers = m_pending_markers.size();
+  const size_t rooms = m_pending_rooms.size();
   m_progress_markers.Update(frame, progress, &m_pending_markers);
   m_room_tracker.Update(frame, progress, &m_pending_rooms);
+  m_clock.Update(frame, progress,
+                 m_pending_markers.size() != markers || m_pending_rooms.size() != rooms,
+                 &m_pending_markers);
 }
 
 void Writer::NoteRepair()
@@ -998,6 +1066,7 @@ std::string Writer::Split(u64 started_unix, Rollback::MachineImage state)
   if (!m_open || m_text_mode)
     return {};
   EnqueueBlock();
+  m_clock.Finish(&m_pending_markers);
   EnqueueMarkers();
   m_room_tracker.Finish(static_cast<u32>(m_recorded), &m_pending_rooms);
   EnqueueRooms();
@@ -1035,6 +1104,7 @@ std::string Writer::Split(u64 started_unix, Rollback::MachineImage state)
   m_marker_paused = false;
   m_pending_markers.clear();
   m_progress_markers.Reset();
+  m_clock.Reset();
   m_room_tracker.Reset();
   m_pending_rooms.clear();
   EnqueueProgress();
@@ -1049,6 +1119,7 @@ bool Writer::Close()
     return true;
   }
   EnqueueBlock();
+  m_clock.Finish(&m_pending_markers);
   EnqueueMarkers();
   m_room_tracker.Finish(static_cast<u32>(m_recorded), &m_pending_rooms);
   EnqueueRooms();

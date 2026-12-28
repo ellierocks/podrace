@@ -846,13 +846,14 @@ std::optional<GCPadStatus> RawInputOverride(int port)
 {
   if (const RingPort* session_port = RingPort::Active())
     return session_port->Pad(port);
-  if (auto pad = Harness::InputOverride(port))
-    return pad;
+  // Before a script, so that the game gets what the recording has.
   if (Orca::SoloRun())
   {
     if (auto pad = SoloRun::Pad(port))
       return pad;
   }
+  if (auto pad = Harness::InputOverride(port))
+    return pad;
   // In a session, local controllers never reach the game, even during boot before the session
   // supplies pads: the game would latch a host pad's status (its origin, say) and desync later.
   if (Orca::SessionActive())
@@ -1134,8 +1135,9 @@ void OnFrameBoundary(const Core::CPUThreadGuard& guard)
   else if (Orca::SoloRun())
   {
     // One player, or two on one adapter, with no link: the pads are read here, once a frame, and
-    // reach the game this frame. A test script's pads win anyway (RawInputOverride).
-    SoloRun::OnBoundary(guard.GetSystem(), ReadLocalPad(), LocalResetHeld());
+    // reach the game this frame.
+    const auto scripted = Harness::InputOverride(0, true);
+    SoloRun::OnBoundary(guard.GetSystem(), scripted ? *scripted : ReadLocalPad(), LocalResetHeld());
   }
   else if (LinkReplay::Enabled())
   {

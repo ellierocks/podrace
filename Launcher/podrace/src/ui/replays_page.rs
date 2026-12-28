@@ -649,7 +649,7 @@ impl App {
                             ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                                 let any_percent =
                                     m.any_percent.as_ref().map(|ap| ("Any%", replays::frames_ms(ap.gameplay_frames, !pc)));
-                                main_time(ui, any_percent, m.total_frames, "From New Game to the end of the last chapter it needed, without the time between recordings.");
+                                main_time(ui, any_percent, replays::duration(m.total_frames), "From New Game to the end of the last chapter it needed, without the time between recordings.");
                                 ui.separator();
                                 ui.add(
                                     egui::Label::new(
@@ -1176,7 +1176,7 @@ fn console_card(
 ) -> Option<ConsoleAction> {
     let mut action = None;
     let attempt = recording.attempt();
-    let shown = recording.run().map(|run| Shown { run, check: None, best, console: true, find_out: if run.table.is_none() { " Copy it to this computer and check it to find out." } else { "" } });
+    let shown = recording.run().map(|run| Shown { run, check: None, best, find_out: if run.table.is_none() { " Copy it to this computer and check it to find out." } else { "" } });
     card(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.spacing_mut().item_spacing.y = 4.0;
@@ -1200,7 +1200,7 @@ fn console_card(
                 ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                     let complete = shown.and_then(|s| s.run.complete().first().copied());
                     let frames = attempt.map_or(recording.frames, Attempt::frames);
-                    main_time(ui, complete.map(|(c, ms)| (c.name(), ms)), frames, &splits::time_hint(shown));
+                    main_time(ui, complete.map(|(c, ms)| (c.name(), ms)), replays::duration(frames), &splits::time_hint(shown));
                     ui.separator();
                     // The console's own clock, which has no time zone.
                     let date = replays::date(recording.started);
@@ -1410,6 +1410,8 @@ pub(super) struct RunCard<'a> {
     room: &'a str,
     started: u64,
     frames: u32,
+    /// By the console's clock, in milliseconds, if that is known.
+    length: Option<u32>,
     size: u64,
     version: &'a str,
     level: Option<&'static str>,
@@ -1465,9 +1467,12 @@ impl<'a> RunCard<'a> {
         }
         let codes = &replay.code_names;
         // Playing it only helps where it still plays as it was recorded.
-        let can_check = replay.check.is_none()
+        let differed = matches!(replay.check, Some(crate::checks::Outcome::Differs(_)));
+        let can_check = !differed
             && replay.warning().is_none()
-            && replay.run().is_some_and(|run| run.seen && run.table.is_none() && run.cleared() > 0);
+            && replay.run().is_some_and(|run| {
+                run.seen && run.cleared() > 0 && (run.untimed || (run.table.is_none() && replay.check.is_none()))
+            });
         let find_out = if can_check { " Check it to find out." } else { "" };
         Self {
             path: &replay.path,
@@ -1477,6 +1482,7 @@ impl<'a> RunCard<'a> {
             room: &m.room,
             started: m.started,
             frames: shown.map_or(replay.frames, Attempt::frames),
+            length: replay.length.filter(|_| shown.is_none()),
             size: replay.size,
             version: &m.version,
             level: shown.map(Attempt::reached).or(m.console.as_ref().and_then(|c| crate::chapters::level_label(c.level)))
@@ -1496,7 +1502,7 @@ impl<'a> RunCard<'a> {
             attempts: if replay.is_copy() { &[] } else { &replay.attempts },
             attempts_open: false,
             recorded: replay.frames,
-            run: replay.run().map(|run| Shown { run, check: replay.check, best, console: m.console.is_some(), find_out }),
+            run: replay.run().map(|run| Shown { run, check: replay.check, best: best.filter(|_| !run.untimed), find_out }),
             watch_for: settings_to_check(m, codes),
             can_check,
             checking: None,
@@ -1530,6 +1536,7 @@ impl<'a> RunCard<'a> {
             room: &m.room,
             started: m.started,
             frames: replay.frames,
+            length: None,
             size: replay.size,
             version: &m.version,
             level: None,
@@ -1544,7 +1551,7 @@ impl<'a> RunCard<'a> {
             attempts: &[],
             attempts_open: false,
             recorded: replay.frames,
-            run: replay.run.as_ref().map(|run| Shown { run, check: None, best, console: false, find_out: "" }),
+            run: replay.run.as_ref().map(|run| Shown { run, check: None, best, find_out: "" }),
             watch_for: replay.mods.iter().filter(|m| m.changes_game).map(|m| m.name.clone()).collect(),
             can_check: false,
             checking: None,
@@ -1553,6 +1560,10 @@ impl<'a> RunCard<'a> {
 }
 
 impl RunCard<'_> {
+    fn length(&self) -> String {
+        self.length.map_or_else(|| replays::duration(self.frames), |ms| replays::duration(ms / 1000 * replays::FPS))
+    }
+
     /// Why it can't be played, if so.
     fn unplayable(&self) -> Option<&str> {
         (!self.playable).then(|| self.warning.as_deref().unwrap_or("This replay cannot be played."))
@@ -1603,7 +1614,7 @@ pub(super) fn replay_card(
                 ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                     let complete = run.run.and_then(|s| s.run.complete().first().copied());
                     let hint = splits::time_hint(run.run);
-                    main_time(ui, complete.map(|(c, ms)| (c.name(), ms)), run.frames, &hint);
+                    main_time(ui, complete.map(|(c, ms)| (c.name(), ms)), run.length(), &hint);
                     ui.separator();
                     ui.add(egui::Label::new(RichText::new(&who).font(display(21.0)).color(TEXT)).truncate());
                 });
@@ -1618,7 +1629,7 @@ pub(super) fn replay_card(
         }
         let done = run.run.is_some_and(|s| !s.run.complete().is_empty());
         if done {
-            about.push_str(&format!("   ·   Recording {}", replays::duration(run.frames)));
+            about.push_str(&format!("   ·   Recording {}", run.length()));
         } else if let Some(level) = run.level {
             about.push_str(&format!("   ·   Reached {level}"));
         }
@@ -1707,7 +1718,7 @@ pub(super) fn replay_card(
                     && run.checking.is_none()
                     && ui
                         .add(quiet("Check"))
-                        .on_hover_text("Play it unseen, to see whether it matches and find its minikits, True Jedi and rooms.")
+                        .on_hover_text("Play it unseen, to see whether it matches and find its times, minikits, True Jedi and rooms.")
                         .clicked()
                 {
                     action = Some(ReplayAction::Check(run.path.to_owned()));
@@ -1771,7 +1782,7 @@ pub(super) fn replay_card(
                 let blocked = blocked.or(run.unplayable());
                 let clicked = ui
                     .push_id((run.path, "splits"), |ui| {
-                        splits::table(ui, shown, &picker.rooms, picker.chapter, blocked, !run.pc)
+                        splits::table(ui, shown, &picker.rooms, &picker.room_times, picker.chapter, blocked)
                     })
                     .inner;
                 match clicked {

@@ -11,8 +11,6 @@ pub(super) struct Shown<'a> {
     pub run: &'a Run,
     pub check: Option<Outcome>,
     pub best: Option<&'a Best>,
-    /// Timed by the console's clock, not the game's frames.
-    pub console: bool,
     /// How to find out what the recording doesn't have, or nothing.
     pub find_out: &'static str,
 }
@@ -29,10 +27,10 @@ fn difference(ms: u32, best: u32) -> String {
 }
 
 /// The time on a run's card: how long the run took if it's complete, or else how long the recording is.
-pub(super) fn main_time(ui: &mut egui::Ui, complete: Option<(&str, u32)>, frames: u32, hint: &str) {
+pub(super) fn main_time(ui: &mut egui::Ui, complete: Option<(&str, u32)>, length: String, hint: &str) {
     let (time, what, colors) = match complete {
         Some((category, ms)) => (format_ms(ms), category, (GOOD, GOOD)),
-        None => (replays::duration(frames), "length", (TEXT, WEAK)),
+        None => (length, "length", (TEXT, WEAK)),
     };
     ui.label(RichText::new(time).font(display(23.0)).color(colors.0)).on_hover_text(hint);
     ui.label(RichText::new(what).small().color(colors.1)).on_hover_text(hint);
@@ -41,9 +39,11 @@ pub(super) fn main_time(ui: &mut egui::Ui, complete: Option<(&str, u32)>, frames
 /// What the main time counts, to say on hover.
 pub(super) fn time_hint(shown: Option<Shown<'_>>) -> String {
     match shown {
+        Some(s) if s.run.verdict() == Verdict::Complete && s.run.untimed => {
+            format!("{}{}", runs::UNTIMED, s.find_out)
+        }
         Some(s) if s.run.verdict() == Verdict::Complete => {
-            let clock = if s.console { "the console's clock" } else { "the game's frames" };
-            format!("How long the run took, by {clock}. The recording can go on after that.")
+            "How long the run took, by the console's clock. The recording can go on after that.".into()
         }
         _ => "How long the recording is. A complete run shows its time here.".into(),
     }
@@ -56,6 +56,9 @@ pub(super) fn verdict_line(ui: &mut egui::Ui, shown: Shown<'_>, watch_for: &[Str
             let mut text = "Complete".to_string();
             for (category, ms) in shown.run.complete().iter().skip(1) {
                 text.push_str(&format!("   ·   {} {}", category.name(), format_ms(*ms)));
+            }
+            if shown.run.untimed {
+                text.push_str("   ·   Times can be some seconds short");
             }
             (text, GOOD)
         }
@@ -72,7 +75,8 @@ pub(super) fn verdict_line(ui: &mut egui::Ui, shown: Shown<'_>, watch_for: &[Str
 
 fn evidence(shown: Shown<'_>) -> Vec<String> {
     let mut lines = shown.run.evidence();
-    if let Some(line) = lines.iter_mut().find(|l| l.ends_with(runs::NOT_IN_IT)) {
+    // Once is enough.
+    if let Some(line) = lines.iter_mut().rfind(|l| [runs::NOT_IN_IT, runs::UNTIMED].contains(&l.as_str())) {
         line.push_str(shown.find_out);
     }
     match shown.check {
@@ -166,15 +170,14 @@ fn watch(ui: &mut egui::Ui, blocked: Option<&str>, hint: &str) -> bool {
         .clicked()
 }
 
-/// The chapters with their times, and the rooms of the open one. `gc`: the frames of its rooms are the
-/// GameCube's.
+/// The chapters with their times, and the rooms of the open one. `room_times`: how long each room took.
 pub(super) fn table(
     ui: &mut egui::Ui,
     shown: Shown<'_>,
     rooms: &[RoomSplit],
+    room_times: &[u32],
     open: Option<usize>,
     blocked: Option<&str>,
-    gc: bool,
 ) -> Option<SplitsAction> {
     let clicked = std::cell::Cell::new(None);
     let segments = shown.run.segments();
@@ -197,8 +200,9 @@ pub(super) fn table(
         let ends = segment.end.map_or(u32::MAX, |end| end.frame);
         let inside: Vec<_> = rooms
             .iter()
-            .filter(|r| r.is_room() && (segment.entered.frame..ends).contains(&r.start_frame))
-            .filter(|r| crate::chapters::index(r.level) == Some(segment.chapter))
+            .zip(room_times)
+            .filter(|(r, _)| r.is_room() && (segment.entered.frame..ends).contains(&r.start_frame))
+            .filter(|(r, _)| crate::chapters::index(r.level) == Some(segment.chapter))
             .collect();
         let is_open = open == Some(segment.chapter);
         let best = shown.best.and_then(|b| b.of(segment.chapter));
@@ -235,7 +239,7 @@ pub(super) fn table(
                 cell(ui, TIME, &format_ms(segment.ms), if best == Some(segment.ms) { ACCENT } else { SUBTEXT });
             },
         );
-        for room in inside.iter().filter(|_| is_open) {
+        for (room, time) in inside.iter().filter(|_| is_open) {
             line(
                 ui,
                 |ui| {
@@ -251,7 +255,7 @@ pub(super) fn table(
                         clicked.set(Some(SplitsAction::Watch(room.start_frame)));
                     }
                     ui.add_space(GAP + SPLIT + DIFFERENCE + 4.0);
-                    cell(ui, TIME, &replays::format_split_time(room.duration_frames(), gc), WEAK);
+                    cell(ui, TIME, &format_ms(**time), WEAK);
                 },
             );
         }

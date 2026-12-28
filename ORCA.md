@@ -582,7 +582,7 @@ variables as a link run (`ORCA_LINK_RECORD`, `ORCA_LINK_WATCH`, `ORCA_LINK_WATCH
 pads every frame and the RAM checksum every 60 frames. `ORCA_LINK_REPLAY` plays it back and checks
 it like any other recording. The first 8 frames' pads are neutral, as a link run's are before its
 input delay passes. A solo run sends no `lk` lines; the launcher ends it by stopping the process, and
-the recording is flushed once a second.
+the recording is flushed once a second. A script in `YG_INPUT` plays port 1, and what it presses is recorded.
 
 ### Replays
 
@@ -625,7 +625,13 @@ hash is only known at its end, so the first viewing takes that file over. The co
 Preparing also finds what the launcher checks a run with: `seen` lines with markers (`frame`, `kind`, `flags`,
 `value` as in `PodraceReplay.h`) and, for a replay without them, `room` lines. It plays every part that no
 earlier one has searched (`ReplayCache::Unseen`), as a state only shows that someone was there. The save table and Free Play are markers 5
-and 6, which new recordings have themselves.
+and 6, and the console's clock is marker 8. New recordings have them all themselves.
+
+A frame is one pass through the boundary, and the game makes none for its movies and parts of a reset, so
+counting frames leaves out about 5 s for each reset and 64 s for the opening movie. Marker 8
+(`FrameClock`) notes `CoreTiming`'s time on every frame that isn't one or two refreshes after the last as
+expected, and on every frame that something is timed by. Machine states hold that time, so both players and a
+later check get the same.
 
 ```bash
 ORCA_SESSION=1 ORCA_LINK_REPLAY=2026-12-07_012000.podrace \

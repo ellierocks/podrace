@@ -8,6 +8,7 @@ mod art;
 mod capture;
 mod chapters;
 mod checks;
+mod clock;
 mod codes;
 mod combined_runs;
 mod controls;
@@ -558,6 +559,8 @@ struct StartFrom {
     /// The chapter whose rooms are open.
     chapter: Option<usize>,
     rooms: Vec<replays::RoomSplit>,
+    /// How long each room took, in milliseconds.
+    room_times: Vec<u32>,
     time_text: String,
 }
 
@@ -1636,12 +1639,17 @@ impl App {
     }
 
     fn open_splits(&mut self, path: std::path::PathBuf) {
-        let rooms = if self.settings.play_pc {
-            pc_replays::rooms(&path).unwrap_or_default()
+        let took = |r: &replays::RoomSplit| replays::frames_ms(r.duration_frames(), false);
+        let (rooms, room_times) = if self.settings.play_pc {
+            let rooms = pc_replays::rooms(&path).unwrap_or_default();
+            let times = rooms.iter().map(took).collect();
+            (rooms, times)
         } else {
-            replays::rooms(&path).unwrap_or_default()
+            let (rooms, clock) = replays::timed_rooms(&path).unwrap_or_default();
+            let times = rooms.iter().map(|r| clock.between(r.start_frame, r.end_frame)).collect();
+            (rooms, times)
         };
-        self.start_from = Some(StartFrom { path, chapter: None, rooms, time_text: String::new() });
+        self.start_from = Some(StartFrom { path, chapter: None, rooms, room_times, time_text: String::new() });
     }
 
     fn find_best(&mut self) {

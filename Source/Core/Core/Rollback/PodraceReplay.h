@@ -89,6 +89,11 @@ constexpr u8 kMarkerChapter = 5;
 constexpr u8 kMarkerFreePlay = 6;
 // Only in a ReplayCache: everything from `frame` to `value` was played to find markers and rooms.
 constexpr u8 kMarkerSeen = 7;
+// The console's clock: `frame` began `value` milliseconds after the recording's first frame, and
+// the frames from there on take `flags` screen refreshes each until the next of these. A frame is
+// one step of the game, which takes none for its movies and parts of a reset, and a few refreshes
+// more or fewer around a load.
+constexpr u8 kMarkerClock = 8;
 
 constexpr u8 kRoomSplit = 1;
 constexpr u8 kRoomChapterEnd = 2;
@@ -161,6 +166,8 @@ struct Lsw1Progress
   // The save table: six chapters and an ending for Episodes I and III, five and one for Episode II,
   // then A New Hope and the Diner. Each has kChapter* bits, and its minikit canisters from bit 8.
   std::array<u16, kLsw1SaveChapters> chapters{};
+  // The console's clock. States hold it, so a replay has the times that the run had.
+  u64 clock_us = 0;
 };
 std::optional<Lsw1Progress> ReadLsw1Progress(Core::System& system);
 // Human-readable name for an LSW1 level index (story chapter, hub, title, ending, credits).
@@ -176,6 +183,40 @@ public:
 private:
   std::array<u16, kLsw1SaveChapters> m_chapters{};
   bool m_free_play = false;
+};
+
+// Notes kMarkerClock often enough that no frame is off by more than one refresh, and right on the
+// frames that a run is timed by.
+class FrameClock
+{
+public:
+  void Reset() { *this = {}; }
+  // `us`: the console's clock on the recording's first frame. Update does this if it hasn't been.
+  void Start(u64 us);
+  // The next frame doesn't follow the last one.
+  void Jumped() { m_jumped = true; }
+  // `exact`: a run is timed by this frame. Changes of the level always are.
+  void Update(u32 frame, const Lsw1Progress& cur, bool exact, std::vector<Marker>* out);
+  // Notes the last frame.
+  void Finish(std::vector<Marker>* out);
+
+private:
+  void Note(u32 frame, u64 us, s64 tolerance_us, std::vector<Marker>* out);
+
+  bool m_started = false;
+  bool m_jumped = true;
+  u64 m_base_us = 0;
+  u32 m_frame = 0;
+  u64 m_us = 0;
+  s32 m_level = -1;
+  s32 m_pending = -1;
+  // Refreshes that the last frame took, and whether the one before it took as many.
+  u8 m_step = 1;
+  bool m_steady = false;
+  // The last one noted.
+  u32 m_noted_frame = 0;
+  u64 m_noted_us = 0;
+  u8 m_noted_step = 1;
 };
 
 // Tracks per-room splits, New Game start, Continue and Darth Maul / Vader / ANH run end across
@@ -333,6 +374,7 @@ private:
   bool m_marker_paused = false;
   std::vector<Marker> m_pending_markers;
   Lsw1ProgressMarkers m_progress_markers;
+  FrameClock m_clock;
   Lsw1RoomTracker m_room_tracker;
   std::vector<RoomSplit> m_pending_rooms;
 
