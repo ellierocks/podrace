@@ -528,22 +528,23 @@ static void test_asset_cache(void) {
 
     // Extension filter (".ani"): caches .ani/.ANI case-insensitively and skips .hgp models.
     AssetCache filtered = ASSET_CACHE_INIT(64 * 1024, 64);
-    assert(asset_cache_start_preread(&filtered, root, ".ani", 64 * 1024));
+    assert(asset_cache_start_preread(&filtered, root, tn, ".ani", 64 * 1024));
     assert(asset_cache_wait_preread(&filtered, 5000));
     asset_cache_join_preread(&filtered);
     assert(filtered.preread_done == 1 && filtered.preread_files == 2);
     assert(filtered.preread_bytes == sizeof(p1) + sizeof(p2));
-    assert(asset_cache_get(&filtered, f1, out, sizeof(out), &sz) == ASSET_CACHE_HIT &&
+    assert(asset_cache_get(&filtered, f1 + tn, out, sizeof(out), &sz) == ASSET_CACHE_HIT &&
            sz == (int)sizeof(p1) && memcmp(out, p1, sizeof(p1)) == 0);
-    assert(asset_cache_get(&filtered, f2, out, sizeof(out), &sz) == ASSET_CACHE_HIT &&
+    assert(asset_cache_get(&filtered, f2 + tn, out, sizeof(out), &sz) == ASSET_CACHE_HIT &&
            sz == (int)sizeof(p2) && memcmp(out, p2, sizeof(p2)) == 0);
-    assert(asset_cache_get(&filtered, f3, out, sizeof(out), &sz) == ASSET_CACHE_MISS);
+    assert(asset_cache_get(&filtered, f3 + tn, out, sizeof(out), &sz) == ASSET_CACHE_MISS);
+    assert(asset_cache_get(&filtered, f1, out, sizeof(out), &sz) == ASSET_CACHE_MISS);
     asset_cache_destroy(&filtered);
 
     // Unfiltered pre-read caches all non-empty files.
     AssetCache pre = ASSET_CACHE_INIT(64 * 1024, 64);
-    assert(asset_cache_start_preread(&pre, root, NULL, 64 * 1024));
-    assert(!asset_cache_start_preread(&pre, root, NULL, 64 * 1024)); // single worker only
+    assert(asset_cache_start_preread(&pre, root, 0, NULL, 64 * 1024));
+    assert(!asset_cache_start_preread(&pre, root, 0, NULL, 64 * 1024)); // single worker only
     assert(asset_cache_wait_preread(&pre, 5000));
     asset_cache_join_preread(&pre);
     assert(pre.preread_done == 1);
@@ -570,7 +571,7 @@ static void test_asset_cache(void) {
 
     // Budget cap + pre-stopped flag.
     AssetCache capped = ASSET_CACHE_INIT(64 * 1024, 64);
-    assert(asset_cache_start_preread(&capped, root, NULL, 60));
+    assert(asset_cache_start_preread(&capped, root, 0, NULL, 60));
     assert(asset_cache_wait_preread(&capped, 5000));
     asset_cache_join_preread(&capped);
     assert(capped.preread_bytes <= 60 && capped.preread_files >= 1 && capped.preread_files < 3);
@@ -578,7 +579,7 @@ static void test_asset_cache(void) {
 
     AssetCache stopped = ASSET_CACHE_INIT(64 * 1024, 64);
     asset_cache_stop_preread(&stopped);
-    assert(!asset_cache_start_preread(&stopped, root, NULL, 64 * 1024));
+    assert(!asset_cache_start_preread(&stopped, root, 0, NULL, 64 * 1024));
     asset_cache_destroy(&stopped);
 
     DeleteFileA(f3);
