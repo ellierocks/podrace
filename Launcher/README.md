@@ -223,7 +223,9 @@ The pause menu, saves, cutscenes and the fades between rooms are predicted too. 
 real inputs only on the last step out of a room and while the next one loads. When a wrong prediction
 is corrected, characters and the camera slide and turn to their real place over a few frames.
 Co-op runs, recorded solo runs and replay playback skip the opening movies and finish background
-loads synchronously. Set `PODRACE_PC_ROLLBACK=0`
+loads synchronously. Unrecorded solo runs keep the opening movies by default; turning on
+**Skip intro** under **Play solo** (`PODRACE_PC_SKIP_INTRO=1`) skips only the opening movies
+without changing loading, timing or cutscenes. Set `PODRACE_PC_ROLLBACK=0`
 on either seat for delay-based lockstep throughout the run. In that mode **Auto** chooses 1–6 frames
 from the round-trip time.
 

@@ -642,7 +642,7 @@ fn wait_for_stop(child: &Mutex<Child>, sleep: impl Fn(Duration)) {
     let _ = child.wait();
 }
 
-const LINK_VARS: [&str; 18] = [
+const LINK_VARS: [&str; 19] = [
     "PODRACE_PC_LINK",
     "PODRACE_PC_SEAT",
     "PODRACE_PC_RUN",
@@ -653,6 +653,7 @@ const LINK_VARS: [&str; 18] = [
     "PODRACE_PC_NAME_P2",
     "PODRACE_PC_SHOW_PING",
     "PODRACE_PC_RECORD",
+    "PODRACE_PC_SKIP_INTRO",
     "PODRACE_PC_REPLAY",
     "PODRACE_PC_REPLAY_STATES",
     "PODRACE_PC_REPLAY_TIMELINE",
@@ -1015,6 +1016,17 @@ fn prepare_command(
     Ok(crate::capture::wrap(command, display.obs_capture, timer.filter(|_| display.mangosplit)))
 }
 
+fn configure_solo_env(command: &mut Command, wine: bool, record: Option<&Path>, skip_intro: bool) {
+    if let Some(record) = record {
+        command.env("PODRACE_PC_RECORD", env_path(record, wine));
+        command.env_remove("PODRACE_PC_SKIP_INTRO");
+    } else if skip_intro {
+        command.env("PODRACE_PC_SKIP_INTRO", "1");
+    } else {
+        command.env_remove("PODRACE_PC_SKIP_INTRO");
+    }
+}
+
 /// Starts the game solo from its own folder, as its shortcut does. `log` gets bounded output and
 /// the process exit status. `record` is a replay file already holding its META and SAVES.
 #[allow(clippy::too_many_arguments)]
@@ -1026,6 +1038,7 @@ pub fn launch(
     players: [crate::pc_input::Player; 2],
     mods: &[Mod],
     record: Option<PathBuf>,
+    skip_intro: bool,
 ) -> Result<SoloGame, String> {
     let log = &rotate_log(log);
     let mut command = prepare_command(
@@ -1039,10 +1052,12 @@ pub fn launch(
         None,
         None,
     )?;
-    if let Some(record) = &record {
-        let wine = needs_wine(&find_runner().map_err(|why| launch_error(log, why))?);
-        command.env("PODRACE_PC_RECORD", env_path(record, wine));
-    }
+    let wine = record
+        .as_ref()
+        .map(|_| find_runner().map(|r| needs_wine(&r)).map_err(|why| launch_error(log, why)))
+        .transpose()?
+        .unwrap_or(false);
+    configure_solo_env(&mut command, wine, record.as_deref(), skip_intro);
     let mut game = spawn_solo(command, log)?;
     game.replay = record;
     Ok(game)
@@ -1396,6 +1411,20 @@ mod tests {
         configure_env(&mut command, false, Display::default(), Some(players), &[], None, None, None);
         assert_eq!(env(&command, "PODRACE_PC_MODS"), Some(None));
         assert_eq!(env(&command, "PODRACE_PC_MOD_FILES"), Some(None));
+
+        // Unrecorded solo opts in with PODRACE_PC_SKIP_INTRO=1; recorded solo leaves it unset
+        // because steady mode already skips the opening movies.
+        configure_solo_env(&mut command, false, None, false);
+        assert_eq!(env(&command, "PODRACE_PC_SKIP_INTRO"), Some(None));
+        assert_eq!(env(&command, "PODRACE_PC_RECORD"), Some(None));
+
+        configure_solo_env(&mut command, false, None, true);
+        assert_eq!(env(&command, "PODRACE_PC_SKIP_INTRO"), Some(Some("1".into())));
+        assert_eq!(env(&command, "PODRACE_PC_RECORD"), Some(None));
+
+        configure_solo_env(&mut command, false, Some(Path::new("/tmp/solo.podrace-pc")), true);
+        assert_eq!(env(&command, "PODRACE_PC_SKIP_INTRO"), Some(None));
+        assert!(env(&command, "PODRACE_PC_RECORD").flatten().is_some());
     }
 
     // The fake PC runner is a shell script.
