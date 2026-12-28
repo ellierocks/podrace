@@ -110,6 +110,7 @@ bool ConsoleReplay::Append(std::span<const u8> sector, size_t frames)
   constexpr size_t END = 496;
   std::array<u8, 31> step{};
   std::vector<Event> events;
+  bool loading = false;
   size_t at = 48;
   for (size_t i = 0; i < sector[44]; ++i)
   {
@@ -126,6 +127,8 @@ bool ConsoleReplay::Append(std::span<const u8> sector, size_t frames)
         return false;
       step[lane] = sector[at++];
     }
+    if (!i)
+      loading = step[0] == step[1];  // The game still asks for the level it is in.
     const u32 frame = m_length + offset;
     if (at > END || frame >= frames || (i ? frame <= events.back().frame : mask != 0xffffffff || offset))
       return false;
@@ -135,8 +138,10 @@ bool ConsoleReplay::Append(std::span<const u8> sector, size_t frames)
   m_events.insert(m_events.end(), events.begin(), events.end());
   m_samples.push_back(
       {m_length,
-       {word(20), word(28), word(32), word(36), word(500), word(504), sector[24], sector[25]}});
+       {word(20), word(28), word(32), word(36), word(500), word(504), sector[24], sector[25]},
+       loading});
   m_run = word(4);
+  m_title_movies = !(sector[47] & 4);
   m_length = static_cast<u32>(frames);
   return true;
 }
@@ -168,6 +173,10 @@ constexpr u32 LAG_CAP = 0x800a1558;
 constexpr u32 CARD = 0x80002ea0;  // what the memory card does after the next step
 constexpr u32 CARD_STUB = 0x80002ec0;
 constexpr u32 CARD_STEP = 0x800427b4;
+constexpr u32 MOVIE_STUB = 0x80002f20;
+constexpr u32 PLAY_MOVIE = 0x8010ca18;
+constexpr u32 REMOVE_STUB = 0x80002f88;
+constexpr u32 REMOVE_ANIMATION = 0x80015e58;
 
 void PutCode(Core::System& system, u32 at, std::span<const u32> code)
 {
@@ -284,6 +293,46 @@ void InstallHolds(Core::System& system)
   }
 }
 
+// A job that replaces a level or a character first removes the old texture animations, some of
+// which draw random numbers. Before the loader's thread removes the newest one, wait for the step
+// in which another became the newest on the console.
+void InstallRemovalHold(Core::System& system)
+{
+  if (system.GetMemory().Read_U32(REMOVE_ANIMATION) != 0x812d80dc)
+    return;
+  constexpr u32 wait = REMOVE_STUB + 28;
+  constexpr u32 resume = REMOVE_STUB + 96;
+  PutCode(system, REMOVE_STUB,
+          std::array{0x7c7f1b78u,  // mr r31,r3 (saved by now)
+                     0x3d208000u,  // lis r9,0x8000
+                     0x814900e4u,  // lwz r10,the current thread
+                     0x3d60802du,  // lis r11,the loader's thread
+                     0x616b56f8u,  // ori r11,r11,the loader's thread
+                     0x7c0a5800u,  // cmpw r10,r11
+                     0x40820048u,  // bne resume
+                     0x814d81b4u,  // wait: lwz r10,the newest one's entry
+                     0x2c0a0000u,  // cmpwi r10,0
+                     0x4182003cu,  // beq resume
+                     0x816a0000u,  // lwz r11,0(r10)
+                     0x7c0bf800u,  // cmpw r11,r31
+                     0x40820030u,  // bne resume
+                     0x3d208000u,  // lis r9,0x8000
+                     0x81692e94u,  // lwz r11,ANIMATIONS
+                     0x554ae43eu,  // rlwinm r10,r10,28,16,31
+                     0x7c0a5800u,  // cmpw r10,r11
+                     0x4082001cu,  // bne resume
+                     0x81492e84u,  // lwz r10,RETRACES_LEFT
+                     0x354affffu,  // addic. r10,r10,-1
+                     0x40810010u,  // ble resume
+                     0x91492e84u,  // stw r10,RETRACES_LEFT
+                     Branch(REMOVE_STUB + 88, 0x8016c918) | 1,  // bl VIWaitForRetrace
+                     Branch(REMOVE_STUB + 92, wait),
+                     0x7fe3fb78u,  // resume: mr r3,r31
+                     0x812d80dcu,  // lwz r9,the function that locks the list
+                     Branch(resume + 8, REMOVE_ANIMATION + 4)});
+  PutCode(system, REMOVE_ANIMATION, std::array{Branch(REMOVE_ANIMATION, REMOVE_STUB)});
+}
+
 // The game takes a save, a load or a check of the memory card one state at a time, and waits in some of
 // them for the card. A console's card takes its own time, above all to write, so leave a state only in
 // the step the console did. The states above 20 are errors, which stay as they are.
@@ -317,6 +366,48 @@ void InstallCardHold(Core::System& system)
                      Branch(resume, CARD_STEP + 4)});
   PutCode(system, CARD_STEP, std::array{Branch(CARD_STEP, CARD_STUB)});
 }
+
+// Podrace's patches make the title screen's movie return at once. On a console it played, and then
+// the game drew two frames, which are two of the recording's steps. Do what the game does around
+// the movie, without the movie.
+void InstallMovieSteps(Core::System& system)
+{
+  constexpr u32 draw_frames = 0x800a1c70;
+  const auto call = [](u32 word, u32 to) { return Branch(MOVIE_STUB + 4 * word, to) | 1; };
+  for (const u32 site : {0x800a0ae0u, 0x800a116cu, 0x800b0f70u, 0x800b32a0u})
+  {
+    if (system.GetMemory().Read_U32(site) != (Branch(site, PLAY_MOVIE) | 1))
+      continue;
+    PutCode(
+        system, MOVIE_STUB,
+        std::array{0x9421fff0u,            // stwu r1,-16(r1)
+                   0x7c0802a6u,            // mflr r0
+                   0x93e1000cu,            // stw r31,12(r1)
+                   0x90010014u,            // stw r0,20(r1)
+                   0x38000000u,            // li r0,0
+                   0x900db80cu,            // stw r0,a button skipped the movie
+                   0x800d8ca8u,            // lwz r0,the game has no sound
+                   0x2c000000u,            // cmpwi r0,0
+                   0x4082000cu,            // bne 1f
+                   call(9, 0x80044d20),    // bl (stops the sounds)
+                   call(10, 0x80044d4c),   // bl (stops the music)
+                   0x800d9458u,            // 1: lwz r0,the length of one frame
+                   0x900d945cu,            // stw r0,the length of this step
+                   0x83ed9490u,            // lwz r31,a loading screen is up
+                   0x38600001u,            // li r3,1
+                   call(15, draw_frames),  // clears the loading screen's flag
+                   0x93ed9490u,            // stw r31,a loading screen is up
+                   call(17, 0x800a1bd4),   // bl (reads the buttons, as in each frame of the movie)
+                   0x38600001u,            // li r3,1
+                   call(19, draw_frames),
+                   0x80010014u,    // lwz r0,20(r1)
+                   0x83e1000cu,    // lwz r31,12(r1)
+                   0x7c0803a6u,    // mtlr r0
+                   0x38210010u,    // addi r1,r1,16
+                   0x4e800020u});  // blr
+    PutCode(system, site, std::array{Branch(site, MOVIE_STUB) | 1});
+  }
+}
 }  // namespace
 
 void ConsoleReplay::Apply(Core::System& system, u32 frame)
@@ -329,7 +420,10 @@ void ConsoleReplay::Apply(Core::System& system, u32 frame)
   const auto& now = *(it - 1);
   const auto& next = it != m_events.end() && it->frame == frame + 1 ? *it : now;
   InstallHolds(system);
+  InstallRemovalHold(system);
   InstallCardHold(system);
+  if (m_title_movies)
+    InstallMovieSteps(system);
   mem.Write_U32(next.card, CARD);
   const bool busy = next.load & 1;
   mem.Write_U32(0x802d5d94 + 1048 * (busy ? (next.load >> 2) & 15 : 16), HELD_JOB);
@@ -395,9 +489,12 @@ ConsoleReplay::Sampled ConsoleReplay::Check(Core::System& system, u32 frame, std
                                     "P1 position", "P2 position", "P1 hearts", "P2 hearts"};
   for (size_t i = 0; i < actual.size(); ++i)
   {
+    // Behind a loading screen, the loader is still making the characters.
+    if (i >= 4 && sample->loading)
+      break;
     // Before the first level the loader clears a bit of the seed, at a point the drive decides. The
     // game sets it again before it uses it.
-    if (actual[i] == sample->values[i] || (i == 3 && actual[0] == 255))
+    if (actual[i] == sample->values[i] || (i == 3 && actual[0] == 0xffffffff))
       continue;
     *why = fmt::format("differs from the console at frame {}: {} {:08x} here, {:08x} there", frame,
                        labels[i], actual[i], sample->values[i]);

@@ -11,7 +11,8 @@ enum
   PAYLOAD = 448,
   BLOCKS = 3,
   CARD_FLAG_PROBED = 1,
-  FAST_PADS = 2  // In card_flags too: controllers were sampled every millisecond.
+  FAST_PADS = 2,  // In card_flags too: controllers were sampled every millisecond.
+  NO_MOVIE = 4  // In a block's flags: the title screen's movie can't play.
 };
 typedef struct
 {

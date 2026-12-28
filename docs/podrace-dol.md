@@ -96,6 +96,12 @@ When the SDK starts, it asks a device it has already seen in slot B for its ID. 
 remembers outlives a soft reset, so the SD card got that request on the second boot only and
 could fail the next write. The recorder clears it, as on the first boot.
 
+The title screen's idle movie doesn't play, as in Podrace: its function (0x8010ca18) returns at
+once, and the title screen starts over. Bit 2 of a block's flags (byte 47) marks these recordings.
+In older ones the movie plays, and the game then draws two frames, which count as two steps.
+Playback runs those steps and leaves out the picture. Launchers before this change can't read
+recordings with the flag.
+
 The DVDLowRead hook counts calls and bytes and remembers the latest requested offset.
 It replaces one checked instruction after the SDK saves LR and executes that instruction
 before returning. It issues no disc commands. If the instruction differs, the recording
@@ -118,7 +124,7 @@ preserves starting slot A saves in chunk 0x44, and preserves each PAD1 sector
 in chunk 0x43. See [journal.h](../Tools/podrace/dol/journal.h) for the layout.
 
 During console playback only, the emulator reads ahead and holds loader jobs,
-model publication, animations, cutscenes, memory card work and resets to
+model publication, animations (added and removed), cutscenes, memory card work and resets to
 recorded steps. A save made during the run goes to the card in memory, stays
 there across a reset and loads from it. It
 uses recorded retrace counts and character push flags. It compares level,
@@ -202,8 +208,9 @@ The USA disc test makes a FILE_V6 save on the private card, soft-resets once as
 the save ends and in the middle of a block, loads the save and closes a single
 10,940-step file.
 The attempts test starts three New Games with a reset between them. The second and
-third, each cut out and played from boot, matched all their samples. This hasn't
-been checked with a recording from a real Wii.
+third, each cut out and played from boot, matched all their samples.
+Three recordings from a real Wii, played in full, matched all their samples: 9,136 steps, 43,215
+steps with a death and a second level, and 68,600 steps with two resets and the title movie.
 Changing one RNG sample and recalculating the sector CRC produced a reported
 difference at step 435. Of the first 26 loader edges, all matched one control
 run. Another control ended one load at step 2,772 instead of 2,771.

@@ -1100,6 +1100,10 @@ TEST(PodraceReplayTest, ConsoleTimingRequiresContiguousIntactSamples)
   seal();
   EXPECT_FALSE(console.Append(sector, 180));
   sector[44] = 2;
+  sector[47] = 4;  // no title movies, but without the flag every block has
+  seal();
+  EXPECT_FALSE(console.Append(sector, 180));
+  sector[47] = 6;
   seal();
   EXPECT_TRUE(console.Append(sector, 180));
   EXPECT_EQ(console.Length(), 180u);
