@@ -10,7 +10,8 @@ enum
   MAX_SAVE_SECTORS = 1024,
   PAYLOAD = 448,
   BLOCKS = 3,
-  CARD_FLAG_PROBED = 1
+  CARD_FLAG_PROBED = 1,
+  FAST_PADS = 2  // In card_flags too: controllers were sampled every millisecond.
 };
 typedef struct
 {

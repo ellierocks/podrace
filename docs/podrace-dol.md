@@ -29,9 +29,10 @@ Podrace releases include `podrace.dol`. Save it to the SD card from
 4. Hold **L + R + Z + Down** on controller 1 until the top-left yellow bar
    fills (90 game steps, about 1.5 seconds), then release. The bar stays
    **yellow** while flushing the final blocks and turns **green** once the SD
-   card is idle and it is safe to power off. A **red** bar means an SD write
-   error stopped recording early (white ticks show the phase code). These
-   inputs still reach the game.
+   card is idle and it is safe to power off. A **red** bar means SD write
+   errors stopped recording early (white ticks show the phase code). It shows for
+   ten seconds, then only while you hold these buttons. The game draws over it
+   every frame, so it can flicker. These inputs still reach the game.
 5. Mount the SD card on the computer. **GameCube → Replays** automatically
    detects mounted SD cards.
    Under **Console Replays**, Play uses a temporary conversion and Copy
@@ -83,13 +84,17 @@ estimate, not a race timer.
 Each run reserves 2 MiB by default (or 16 MiB with X). After unmount, a
 three-sector queue feeds the game's slot B EXI channel one transaction phase
 per step. The recorder
-doesn't wait for completion in a loop during play. When a soft reset comes in
-the middle of a block, it finishes that block before the game starts again,
-for 250 ms at most. It stops recording on an error,
-queue exhaustion or file capacity. The game carries on. Never exchange
+doesn't wait for completion in a loop during play. In a soft reset, it writes
+what is queued before the game starts again, for 250 ms at most. If the card
+refuses a block or doesn't answer, it writes the same sector again. It stops recording after
+60 failures in a row, queue exhaustion or file capacity. The game carries on. Never exchange
 cards during play. On the next launch the DOL can trim the previous file's
 untouched trailing reservation. A power loss can lose the pending queue
 and current block. There is no guaranteed time bound during a stalled load.
+
+When the SDK starts, it asks a device it has already seen in slot B for its ID. What it
+remembers outlives a soft reset, so the SD card got that request on the second boot only and
+could fail the next write. The recorder clears it, as on the first boot.
 
 The DVDLowRead hook counts calls and bytes and remembers the latest requested offset.
 It replaces one checked instruction after the SDK saves LR and executes that instruction
@@ -121,6 +126,21 @@ RNG, player positions and hearts at block boundaries. A difference is
 marked, and playback can continue. When every sample matches, the
 replay ends with "Console replay matched all samples". The samples do not cover
 every frame, memory card operation or clock.
+
+## Input delay
+
+The game reads the controllers once a frame, after it has sent the frame before to the GPU. The
+SDK samples them at lines 0 and 246 of each field by default. The heavier the scene, the later the
+read and the older the sample, up to most of a frame. `podrace.dol` uses the SDK's own table entry
+for 1 ms instead: every 14 lines, 19 times a field. This is a one-word change in `XYNTSC`
+(0x801f5b40). It changes when a controller is sampled, and not how often the game reads it, the
+game's speed or what a replay stores. Bit 1 of the header's `card_flags` marks these recordings.
+
+A frame of delay remains that this doesn't touch. The game builds a frame's drawing while the GPU
+draws the one before, waits for the retrace, copies the finished picture to its only framebuffer
+and only then sends the new one. So an input shows two retraces after it is read. Sending the
+drawing before that wait would save one, but only in frames whose logic and drawing fit in 16.7 ms
+together. In others the game would drop to 30 steps a second.
 
 ## Attempts
 

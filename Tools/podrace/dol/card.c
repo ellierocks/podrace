@@ -399,7 +399,7 @@ bool prepare_card(State* state, const u8* drive_date, u32 frames_60)
                              .card_mbits = slot_a_mbits,
                              .save_sectors = save_sectors,
                              .save_bytes = save_bytes,
-                             .card_flags = CARD_FLAG_PROBED,
+                             .card_flags = CARD_FLAG_PROBED | FAST_PADS,
                              .frames_60 = frames_60};
         memcpy(buffer[j].drive_date, drive_date, 4);
       }

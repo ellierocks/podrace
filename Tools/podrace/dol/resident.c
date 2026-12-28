@@ -4,6 +4,17 @@
 typedef uint32_t u32;
 typedef uint8_t u8;
 #define MEM(a) (*(volatile u32*)(a))
+// The game's functions, at the addresses in resident.ld
+extern int EXILock(int channel, int device, void* unlocked);
+extern int EXIUnlock(int channel);
+extern int EXISelect(int channel, int device, int frequency);
+extern int EXIDeselect(int channel);
+extern u32 PADRead(volatile u8* pads);
+extern void read_pads(void);
+// The game's small data, which it keeps r13 at. Takes less code than a whole address. Only for code the
+// game calls, not for a reset.
+register u8* sda asm("r13");
+#define SDA(a) (*(volatile u32*)(sda + (int)((a) - 0x8040fa40u)))
 
 static inline u32 ticks(void)
 {
@@ -13,8 +24,7 @@ static inline u32 ticks(void)
 }
 
 // One EXI operation per step. Keep the game's EXI driver aware of ownership.
-// Slot A and the disc have independent channels. Reject removal or a timed-out
-// transaction.
+// Slot A and the disc have independent channels.
 #ifdef MAILBOX
 static volatile u32* const exi = (volatile u32*)0x800029e0;
 #else
@@ -56,20 +66,26 @@ static u32 data_crc(const Block* b)
   return crc;
 }
 
-// One step of a block write. Without the game's EXI library, in a reset, it lets go of the card itself.
+// Attempts at the current block that failed, and the phase the last one failed in. Writing a sector
+// again is harmless, so a bad answer only ends the recording if they keep coming or the queue fills.
+static u8 tries, fault;
+
+// One step of a block write. Without the game's EXI library, in a reset, it selects the card itself.
 __attribute__((noinline)) static void poll_card(State* s, bool library)
 {
   if (s->saved == s->produced || (s->error && !s->phase))
     return;
   Block* block = RING + s->saved % BLOCKS;
-  if (s->limit >= SECTORS || s->saved >= s->limit || s->guard != ~s->sector || !s->sector ||
-      s->sector > 0xffffffffu - SECTORS || (exi[0] & 0x1800) != 0x1000)
+  if (s->limit >= SECTORS || s->saved >= s->limit || s->guard != ~s->sector)
   {
     s->error = 1;
     if (s->phase)
       goto release;
     return;
   }
+  // Card gone. Before a write, the library's probe looks for it.
+  if (s->phase && (exi[0] & 0x1800) != 0x1000)
+    goto fail;
   if (exi[3] & 1)
   {
     if (s->phase && ++s->timeout >= 60)
@@ -82,13 +98,12 @@ __attribute__((noinline)) static void poll_card(State* s, bool library)
   {
   case 0:
 #ifndef MAILBOX
-    if (!((int (*)(int, int, void*))0x80164da0)(1, 0, 0))
+    if (!library)
+      exi[0] = (exi[0] & 0x405) | 0xc0;
+    else if (!EXILock(1, 0, 0))
       return;
-    if (!((int (*)(int, int, int))0x801645e0)(1, 0, 4))
-    {
-      ((int (*)(int))0x80164e94)(1);
-      return;
-    }
+    else if (!EXISelect(1, 0, 4))
+      goto fail;
 #endif
     xfer(~0u, 0x31);  // Leading 0xff clocks before CMD24
     break;
@@ -135,6 +150,7 @@ __attribute__((noinline)) static void poll_card(State* s, bool library)
       goto fail;
     }
     s->saved++;
+    tries = fault = 0;
     goto release;
   }
   s->timeout = 0;
@@ -144,15 +160,17 @@ poll:
   xfer(~0u, 1);
   return;
 fail:
-  s->error = s->phase;
+  fault = s->phase + !s->phase;
+  if (++tries >= 60)
+    s->error = fault;
 release:
 #ifdef MAILBOX
   (void)library;
 #else
   if (library)
   {
-    ((int (*)(int))0x8016470c)(1);
-    ((int (*)(int))0x80164e94)(1);
+    EXIDeselect(1);
+    EXIUnlock(1);
   }
   else
     exi[0] &= 0x405;
@@ -161,20 +179,40 @@ release:
 }
 
 // A reset can come in the middle of a block. The card still waits for the rest and would take the next
-// command for data, so finish the block before the game starts again and sets up EXI.
+// command for data, so finish the block before the game starts again and sets up EXI. Write the others
+// too, for an empty queue while it boots.
 static void finish_write(State* s)
 {
-  // Up to 250 ms, the longest a card may be busy. Most blocks take under one.
-  for (u32 start = ticks(); s->phase; poll_card(s, false))
-    s->timeout = ticks() - start > 10125000 ? 120 : 0;
+  tries = 0;
+  u32 start = ticks();
+  bool late = false;
+  while (s->phase || (s->saved != s->produced && !s->error && !tries && !late))
+  {
+    // Up to 250 ms, the longest a card may be busy. Most blocks take under one.
+    late = ticks() - start > 10125000;
+    if (late)
+      s->timeout = 120;
+    else if (s->phase == 9 || (exi[3] & 1))
+      s->timeout = 0;
+    poll_card(s, false);
+  }
 }
 
+static u8 (*const raw)[12] = (void*)0x800029c0;
 #ifndef SCRIPT  // The scripted test has no picture, and needs the room.
 __attribute__((noinline)) static void draw_status(State* s)
 {
   u32 err = s->error, stopped = s->stopped, held = s->held;
   if (!(held | stopped | err))
     return;
+  // The game draws over the bar every frame, so it flickers. After an error, show it for ten seconds and
+  // then only while the stop buttons are held.
+  if (err)
+  {
+    if (held >= 600 && (raw[0][1] & 0x74) != 0x74)
+      return;
+    s->held = held + 1;
+  }
   u32 wpl = (*(volatile uint16_t*)0xcc002048 >> 8) & 0x7f;
   if (wpl - 20u > 28u)
     return;
@@ -184,21 +222,19 @@ __attribute__((noinline)) static void draw_status(State* s)
                   : (stopped && s->saved == s->produced && !s->phase ? 0x91369122u : 0xd210d292u);
   u32 reg = MEM(0xcc00201c);
   u32 phys = (reg & 0x10000000u) ? ((reg & 0xffffffu) << 5) : (reg & 0x01ffffe0u);
-  for (int k = 0; k < 2; k++, phys = MEM(0x802f4bd8) & 0x01ffffe0u)
+  if (phys - 0x3100u > 0x01600000u)
+    return;
+  // The game has one framebuffer.
+  volatile u32* fb = (volatile u32*)(0xc0000000u | phys) + 40 * stride + 24;
+  for (u32 y = 0; y < 16; y++, fb += stride)
   {
-    if (phys - 0x3100u > 0x01600000u)
-      continue;
-    volatile u32* fb = (volatile u32*)(0xc0000000u | phys) + 40 * stride + 24;
-    for (u32 y = 0; y < 16; y++, fb += stride)
-    {
-      u32 top = !y || y == 15;
-      fb[0] = fb[91] = 0xeb80eb80u;
-      for (u32 x = 1; x <= 90; x++)
-        fb[x] = top ? 0xeb80eb80u : (x <= fill ? color : 0x10801080u);
-      if (err && y - 4u < 8u)
-        for (u32 t = 0; t < err && t < 11; t++)
-          fb[3 + t * 8] = 0xeb80eb80u;
-    }
+    u32 top = !y || y == 15;
+    fb[0] = fb[91] = 0xeb80eb80u;
+    for (u32 x = 1; x <= 90; x++)
+      fb[x] = top ? 0xeb80eb80u : (x <= fill ? color : 0x10801080u);
+    if (err && y - 4u < 8u)
+      for (u32 t = 0; t < err; t++)
+        fb[3 + t * 8] = 0xeb80eb80u;
   }
 }
 #endif
@@ -222,10 +258,9 @@ enum
 #endif
 };
 #endif
-static u8 (*const raw)[12] = (void*)0x800029c0;
 static u32 pad_read(volatile u8* pads)
 {
-  u32 result = ((u32 (*)(volatile u8*))0x8016ee88)(pads);
+  u32 result = PADRead(pads);
 #ifdef SCRIPT
 #ifdef ATTEMPTS
   u32 f = STATE->frame;
@@ -259,12 +294,12 @@ static Step last;
 static u32 used;
 static void record(State* s, u32 rng)
 {
-  u32 queued = MEM(0x80408e80);
+  u32 queued = SDA(0x80408e80);
   u32 busy = queued != 0;
-  u32 job = (MEM(0x80408e7c) - queued) & 15;
-  u32 retraces = MEM(0x8040a3f0);
-  u32 lag = MEM(0x80408fb0);
-  u32 load = busy | ((MEM(0x804093e4) != 0) << 1) | (job << 2) | ((lag > 2 ? 2 : lag) << 6);
+  u32 job = (SDA(0x80408e7c) - queued) & 15;
+  u32 retraces = SDA(0x8040a3f0);
+  u32 lag = SDA(0x80408fb0);
+  u32 load = busy | ((SDA(0x804093e4) != 0) << 1) | (job << 2) | ((lag > 2 ? 2 : lag) << 6);
   // Leave the loader the whole CPU while there is room to wait.
   if (!busy || s->phase || s->stopped || s->produced - s->saved >= BLOCKS / 2)
     poll_card(s, true);
@@ -272,11 +307,11 @@ static void record(State* s, u32 rng)
     return;
   if (s->produced - s->saved >= BLOCKS || s->produced >= s->limit)
   {
-    s->error = 10;
+    s->error = fault ? fault : 10;
     return;
   }
   Block* b = RING + s->produced % BLOCKS;
-  u32 level = MEM(0x804093ac), target = MEM(0x804093b0);
+  u32 level = SDA(0x804093ac), target = SDA(0x804093b0);
   u8 music = *(volatile u8*)0x803e02a1;
   if (b->seq != s->produced || b->magic != DATA)
   {
@@ -294,8 +329,8 @@ static void record(State* s, u32 rng)
     b->busy = busy;
     b->music = music;
     b->rng = rng;
-    b->random = MEM(0x80407b48);
-    b->seed = MEM(0x80409134);
+    b->random = SDA(0x80407b48);
+    b->seed = SDA(0x80409134);
     b->cost = s->cost;
     for (int i = 0; i < 2; i++)
     {
@@ -318,26 +353,26 @@ static void record(State* s, u32 rng)
   f->load = load;
   // While the game goes on, the loader adds a model's texture animations, then the model of a
   // streamed character, and only then reports the job done.
-  int streaming = MEM(0x8040907c);
+  int streaming = SDA(0x8040907c);
   u32 published = 0;
-  u32 models = MEM(0x80408df0);
+  u32 models = SDA(0x80408df0);
   if ((u32)streaming < 256 && models - 0x80003100u <= 0x017fcee0u && !(models & 3))
   {
     u32 table = MEM(models + 28);
     if (table - 0x80003100u <= 0x017fcd00u && !(table & 1))
       published = ((volatile int16_t*)table)[streaming] != -1;
   }
-  u32 animations = MEM(0x80407bf4) >> 4;
+  u32 animations = SDA(0x80407bf4) >> 4;
   f->animations[0] = animations >> 8;
   f->animations[1] = animations;
-  f->card = MEM(0x8040a434);
+  f->card = SDA(0x8040a434);
   for (int i = 0; i < 8; i++)
     f->pushes[i] = ((volatile u8*)PUSHES)[i];
   // Two threads show loading screens, so the count jumps about there and means nothing.
   if (busy || retraces > 3)
     retraces = busy ? 1 : 3;
-  f->music = (music != 0) | (retraces << 1) | (published << 3) | ((MEM(0x804080f8) & 7) << 4) |
-             ((MEM(0x8040a770) != 0) << 7);
+  f->music = (music != 0) | (retraces << 1) | (published << 3) | ((SDA(0x804080f8) & 7) << 4) |
+             ((SDA(0x8040a770) != 0) << 7);
   for (int p = 0; p < 2; p++)
   {
     const volatile u8* pad = raw[p];
@@ -407,12 +442,12 @@ static void record(State* s, u32 rng)
 __attribute__((section(".text.start"))) void hook(void)
 {
   // Showing the frame can draw a random number, and playback looks before that.
-  u32 rng = MEM(0x80407b40);
-  ((void (*)(void))0x800340e0)();
+  u32 rng = SDA(0x80407b40);
+  read_pads();
 #ifdef CONTROL_RUN
   // Same scripted pad and reset. Only log loader edges, without the journal or
   // EXI.
-  u32 busy = MEM(0x80408e80) != 0;
+  u32 busy = SDA(0x80408e80) != 0;
   if (busy != STATE->held && STATE->produced < 384)
   {
     MEM(0x80002a00 + STATE->produced * 4) = STATE->frame;
@@ -424,20 +459,28 @@ __attribute__((section(".text.start"))) void hook(void)
   return;
 #endif
   u32 start = ticks();
-  record(STATE, rng);
+  State* s = STATE;
+  asm("" : "+r"(s));  // Keep it in a register.
+  record(s, rng);
   u32 elapsed = ticks() - start;
-  if (elapsed > STATE->cost)
-    STATE->cost = elapsed;
+  if (elapsed > s->cost)
+    s->cost = elapsed;
 #ifndef SCRIPT
-  draw_status(STATE);
+  draw_status(s);
 #endif
 }
 
-static bool patch(u32 addr, u32 original, u32 dest)
+typedef struct
 {
-  if (MEM(addr) != original)
+  u32 addr, original;
+  void (*dest)(void);
+} Patch;
+static bool patch(const Patch* p)
+{
+  u32 addr = p->addr;
+  if (MEM(addr) != p->original)
     return false;
-  MEM(addr) = 0x48000001 | ((dest - addr) & 0x03fffffc);
+  MEM(addr) = 0x48000001 | (((u32)p->dest - addr) & 0x03fffffc);
   asm volatile("dcbst 0,%0; sync; icbi 0,%0; sync; isync" : : "r"(addr) : "memory");
   return true;
 }
@@ -454,40 +497,52 @@ static int reset_button(void)
   return STATE->frame >= RESET && STATE->frame < RESET + 30;
 }
 #endif
+static const Patch patches[] = {
+#ifdef SCRIPT
+    {0x800385ec, 0x48128ea1, (void (*)(void))reset_button},
+#endif
+    {0x800341b0, 0x4813acd9, (void (*)(void))pad_read},
+    {0x80025c0c, 0x4800e4d5, hook},
+    {0x80129c48, 0x80c10430, pushes},
+    {0x80129c68, 0x80c10430, pushes},
+    {0x8015f244, 0x3860001c, wrap},
+#ifndef CONTROL_RUN
+    {0x8016b5fc, 0x3b240000, count_read},  // Last, for its result
+#endif
+};
+static const Patch reboot = {0x8130402c, 0x3860001c, wrap};
 static void install(void)
 {
-#ifdef SCRIPT
-  patch(0x800385ec, 0x48128ea1, (u32)reset_button);
-#endif
-#ifndef CONTROL_RUN
-  timing = patch(0x8016b5fc, 0x3b240000, (u32)count_read);
-#endif
-  patch(0x800341b0, 0x4813acd9, (u32)pad_read);
-  patch(0x80025c0c, 0x4800e4d5, (u32)hook);
-  patch(0x80129c48, 0x80c10430, (u32)pushes);
-  patch(0x80129c68, 0x80c10430, (u32)pushes);
-  patch(0x8015f244, 0x3860001c, (u32)wrap);
+  // When slot B's device was first seen, which outlives a reset. The SDK asks a device it has seen for
+  // its ID as it starts, and an SD card takes the zeros it sends for a broken command.
+  MEM(0x800030c4) = 0;
+  // The SDK's default sampling rate for controllers on NTSC: every 246 lines, twice a field. The game
+  // reads them once a frame, as late as its drawing makes it, so what it gets can be most of a frame
+  // old. Use the SDK's own 1 ms rate instead, every 14 lines and 19 times. No interrupts come with it.
+  if (MEM(0x801f5b40) == 0x00f60200)
+    MEM(0x801f5b40) = 0x000e1300;
+  asm volatile("dcbst 0,%0; dcbst 0,%1" : : "r"(0x800030c4), "r"(0x801f5b40) : "memory");
+  for (u32 i = 0; i < sizeof(patches) / sizeof(patches[0]); i++)
+    timing = patch(&patches[i]);
 }
 
 // The SDK reloads its own text. Keep the original close callback in low memory
 // and wrap the stack slot that survives that reload.
 u32 finish_boot(void)
 {
-  u32 entry = ((u32 (*)(void))STATE->close)();
-  finish_write(STATE);
-  if (STATE->produced - STATE->saved < BLOCKS && !STATE->error)
+  State* s = STATE;
+  asm("" : "+r"(s));
+  u32 entry = ((u32 (*)(void))s->close)();
+  if (s->produced - s->saved < BLOCKS && !s->error)
   {
-    Block* b = RING + STATE->produced % BLOCKS;
-    if (b->magic == DATA && b->seq == STATE->produced)
-      commit(STATE, b);
+    Block* b = RING + s->produced % BLOCKS;
+    if (b->magic == DATA && b->seq == s->produced)
+      commit(s, b);
   }
-  if (entry == 0x81300000 && MEM(0x8130402c) == 0x3860001c)
-  {
-    patch(0x8130402c, 0x3860001c, (u32)wrap);
+  finish_write(s);
+  if (entry == 0x81300000 && patch(&reboot))
     return entry;
-  }
-  ++STATE->boot;
-  STATE->phase = 0;
+  ++s->boot;
   install();
   return entry;
 }
