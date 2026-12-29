@@ -315,6 +315,13 @@ static inline BOOL asset_cache_put(AssetCache *c, const char *path, const void *
     return TRUE;
 }
 
+// The game opens its files to write as well as read. If this didn't share both, the game's own open would fail
+// while this reads the same file, and it stops with an error box.
+static inline HANDLE asset_open_shared(const char *path) {
+    return CreateFileA(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL,
+                       OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_SEQUENTIAL_SCAN, NULL);
+}
+
 static inline void asset_cache_preread_walk(AssetCache *c, const char *dir, unsigned depth,
                                             BYTE *scratch, uint32_t *bytes_read,
                                             uint32_t *files_read) {
@@ -363,8 +370,7 @@ static inline void asset_cache_preread_walk(AssetCache *c, const char *dir, unsi
         if (asset_cache_contains(c, child + c->preread_key_offset))
             continue;
 
-        HANDLE hf = CreateFileA(child, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING,
-                                FILE_ATTRIBUTE_NORMAL | FILE_FLAG_SEQUENTIAL_SCAN, NULL);
+        HANDLE hf = asset_open_shared(child);
         if (hf == INVALID_HANDLE_VALUE)
             continue;
 
