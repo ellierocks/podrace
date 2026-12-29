@@ -27,7 +27,7 @@ enum Told {
 }
 
 /// The game that plays someone else's run.
-pub(crate) enum Player {
+pub enum Player {
     Pc(pc::ReplayGame),
     GameCube(game::Game),
 }

@@ -149,7 +149,7 @@ pub struct RoomSettings {
     pub codes_ini: Option<String>,
     /// Names of the host's active Gecko codes (shown in the room UI).
     pub code_names: Vec<String>,
-    /// Spectator mode: the host plays ports 1 and 2 and the guest watches (ORCA_LINK_SPECTATE).
+    /// Spectator mode, which only 0.9.0 and earlier have: passed on for them.
     pub spectator: bool,
     /// GameCube: the mod nametags is on. `mods` lists it too: this is for launchers from before it was a mod.
     pub nametags: bool,

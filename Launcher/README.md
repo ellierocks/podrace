@@ -873,7 +873,7 @@ Everything a run needs is in the launcher. See the [performance guide](../Readme
 for graphics, system and connection settings.
 
 The switch at the top of the sidebar picks the GameCube or PC version, and every page follows it. Options
-that change a run, such as spectator mode and dual core, are on Play and in the room. Mods and fast loads are on Mods. Recording is on Replays. The rest is in Settings,
+that change a run, such as dual core, are on Play and in the room. Mods and fast loads are on Mods. Recording is on Replays. The rest is in Settings,
 under **Game**, **Online**, **Updates and help** and, for GameCube, **Advanced**:
 
 - **Display:** for GameCube, the graphics backend, internal resolution, aspect ratio, anti-aliasing, texture

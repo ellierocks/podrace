@@ -385,7 +385,7 @@ started is out of scope, and watching carries on through every reset.
 - [x] Playing a run that is still growing on PC.
 - [x] Playing a run that is still growing on GameCube.
 - [x] Turning it on, the code, the delay and the list of watchers in the launcher.
-- [ ] Remove GameCube spectator mode once this covers it. Rooms with players on 0.9.0 keep working, and
+- [x] Remove GameCube spectator mode once this covers it. Rooms with players on 0.9.0 keep working, and
   replays made with it still play.
 
 ### 12. Save a run as a video (agent, for 1.0)

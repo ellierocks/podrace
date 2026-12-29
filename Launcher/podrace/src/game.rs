@@ -34,8 +34,6 @@ pub struct LinkPlan {
     pub mods: Option<PathBuf>,
     /// The replay file to save the run in (replays.rs), with "Save replays" on.
     pub record: Option<PathBuf>,
-    /// Spectator mode (ORCA_LINK_SPECTATE): seat 0 plays ports 1 and 2, seat 1 watches.
-    pub spectate: bool,
 }
 
 /// A saved full-run replay to play back (replays.rs).
@@ -98,7 +96,7 @@ pub fn seat_names(seat: u8, me: &str, partner: &str) -> [String; 2] {
     }
 }
 
-/// Spectator mode: the host plays both ports, so port 2 gets no name of its own.
+/// In a replay of spectator mode, which 0.9.0 still had, the host played both ports, so port 2 has no name.
 pub fn spectate_names(host: &str) -> [String; 2] {
     [room_name(host), String::new()]
 }
@@ -676,9 +674,7 @@ impl Game {
 
         let timer = match &launch {
             Launch::Solo { .. } => Some("gc"),
-            Launch::Link(plan) if !plan.spectate => Some("gc-coop"),
-            // The host plays alone while the other player watches.
-            Launch::Link(plan) => (plan.seat == 0).then_some("gc"),
+            Launch::Link(_) => Some("gc-coop"),
             Launch::Replay(_) => None,
         };
         let mut command = crate::capture::wrap(
@@ -708,7 +704,6 @@ impl Game {
             .env_remove("PODRACE_OLD_NAMETAGS")
             .env_remove("ORCA_UX_STATS")
             .env_remove("ORCA_LINK_PARK")
-            .env_remove("ORCA_LINK_SPECTATE")
             .env_remove("YG_DUAL_CORE")
             .env_remove("PODRACE_FAST_LOADS")
             .env_remove("PODRACE_OLD_DISC_TIMING")
@@ -752,9 +747,7 @@ impl Game {
                 if let Some(stats) = ux_stats_env(&settings.link_stats) {
                     command.env("ORCA_UX_STATS", stats);
                 }
-                if plan.spectate {
-                    command.env("ORCA_LINK_SPECTATE", "1");
-                } else if plan.pause_rollback_on_dropout {
+                if plan.pause_rollback_on_dropout {
                     command.env("ORCA_LINK_PARK", "1");
                 }
                 if plan.fast_loads {
@@ -1199,7 +1192,7 @@ mod tests {
         let fake_emu = root.join("fake-emu.sh");
         std::fs::write(
             &fake_emu,
-            "#!/bin/sh\nprintf '%s\\n' \"$PODRACE_LAUNCHER_CONFIG\" \"$@\" > \"$2/args\"\nprintf 'STATS=%s\\nPERF=%s\\nPARK=%s\\nDUAL=%s\\nSPECTATE=%s\\nFAST=%s\\nOLDDISC=%s\\nTAGS=%s-%s\\nMODS=%s\\nPART=%s-%s from %s\\n' \"${ORCA_UX_STATS-unset}\" \"${ORCA_LINK_PERF-unset}\" \"${ORCA_LINK_PARK-unset}\" \"${YG_DUAL_CORE-unset}\" \"${ORCA_LINK_SPECTATE-unset}\" \"${PODRACE_FAST_LOADS-unset}\" \"${PODRACE_OLD_DISC_TIMING-unset}\" \"${PODRACE_OLD_NAMETAGS-unset}\" \"${ORCA_NAMEPLATES-unset}\" \"${ORCA_GAME_MODS-unset}\" \"${ORCA_LINK_REPLAY_START-unset}\" \"${ORCA_LINK_REPLAY_TO-unset}\" \"${ORCA_LINK_REPLAY_FROM-unset}\"\nif [ \"$ORCA_LINK\" = 1 ]; then\nprintf '%s\\n' 'lk {\"signal\":{\"key\":\"test-key\"}}' 'lk {\"status\":\"playing\"}'\nfi\n",
+            "#!/bin/sh\nprintf '%s\\n' \"$PODRACE_LAUNCHER_CONFIG\" \"$@\" > \"$2/args\"\nprintf 'STATS=%s\\nPERF=%s\\nPARK=%s\\nDUAL=%s\\nFAST=%s\\nOLDDISC=%s\\nTAGS=%s-%s\\nMODS=%s\\nPART=%s-%s from %s\\n' \"${ORCA_UX_STATS-unset}\" \"${ORCA_LINK_PERF-unset}\" \"${ORCA_LINK_PARK-unset}\" \"${YG_DUAL_CORE-unset}\" \"${PODRACE_FAST_LOADS-unset}\" \"${PODRACE_OLD_DISC_TIMING-unset}\" \"${PODRACE_OLD_NAMETAGS-unset}\" \"${ORCA_NAMEPLATES-unset}\" \"${ORCA_GAME_MODS-unset}\" \"${ORCA_LINK_REPLAY_START-unset}\" \"${ORCA_LINK_REPLAY_TO-unset}\" \"${ORCA_LINK_REPLAY_FROM-unset}\"\nif [ \"$ORCA_LINK\" = 1 ]; then\nprintf '%s\\n' 'lk {\"signal\":{\"key\":\"test-key\"}}' 'lk {\"status\":\"playing\"}'\nfi\n",
         )
         .unwrap();
         std::fs::set_permissions(&fake_emu, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -1249,7 +1242,6 @@ mod tests {
             codes: None,
             mods: None,
             record: None,
-            spectate: false,
         };
 
         let list = user.join("run mods.txt");
@@ -1298,16 +1290,6 @@ mod tests {
         assert!(out.contains("PARK=unset\n"), "got:\n{out}");
         assert!(out.contains("FAST=unset\n"), "got:\n{out}");
         assert!(out.contains("DUAL=unset\n"), "got:\n{out}");
-        assert!(out.contains("SPECTATE=unset\n"), "got:\n{out}");
-
-        // Spectator mode sets ORCA_LINK_SPECTATE and drops dropout parking, which needs a session.
-        plan.spectate = true;
-        plan.pause_rollback_on_dropout = true;
-        let out = run(&settings, Launch::Link(&plan));
-        assert!(out.contains("SPECTATE=1\n"), "got:\n{out}");
-        assert!(out.contains("PARK=unset\n"), "got:\n{out}");
-        plan.spectate = false;
-        plan.pause_rollback_on_dropout = false;
 
         // Solo never sets ORCA_UX_STATS or ORCA_LINK_PARK even when both are enabled,
         // and follows settings.dual_core and the solo fast_loads toggle.

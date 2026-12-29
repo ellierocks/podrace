@@ -72,16 +72,8 @@ impl App {
             let shares = self.sharing.is_some().then_some(true);
             option(ui, "Save a replay", gc_solo, shares, "Saves each solo run on the Replays page.", "It doesn't change how the game plays.");
         }
-        let host_spectator = shared.map(|r| r.spectator);
         let host_dual = shared.map(|r| r.dual_core);
         let host_pause = shared.map(|r| r.pause_rollback_on_dropout);
-        let mut watching = false;
-        if let Some(lobby) = self.lobby.as_mut().filter(|_| synced) {
-            option(ui, "Spectator mode", &mut lobby.spectator, host_spectator,
-                "Host plays both ports. Guest watches.",
-                "Port 2 uses the controller in adapter port 2, or your port 2 bindings. The guest watches a few frames behind, without rollback.");
-            watching = host_spectator.unwrap_or(lobby.spectator);
-        }
         if picked(ui, &on, !guest) {
             self.page = Page::Mods;
         }
@@ -92,15 +84,9 @@ impl App {
                     "Run graphics on a separate thread. Experimental.",
                     "Can reduce latency during deep rollback. Windows frame pacing is still being tested.");
                 if self.lobby.is_some() {
-                    ui.add_enabled_ui(!watching, |ui| {
-                        let note = if watching {
-                            "Spectator mode has no rollback."
-                        } else {
-                            "Pause after a player drops out for 3 seconds."
-                        };
-                        option(ui, "Pause rollback on drop-out", &mut s.pause_rollback_on_dropout, host_pause,
-                            note, "The dropped-out player watches live. Pressing Start to rejoin adds about one round trip of latency. The game can hitch on strats that automatically drop a player out for over 3 seconds and back in.");
-                    });
+                    option(ui, "Pause rollback on drop-out", &mut s.pause_rollback_on_dropout, host_pause,
+                        "Pause after a player drops out for 3 seconds.",
+                        "The dropped-out player watches live. Pressing Start to rejoin adds about one round trip of latency. The game can hitch on strats that automatically drop a player out for over 3 seconds and back in.");
                 }
             });
     }
@@ -179,6 +165,7 @@ mod tests {
             previews::enter_room(&mut app, RoomMode::GameCube, seat, true);
             let ctx = egui::Context::default();
             style(&ctx);
+            ctx.all_styles_mut(|style| style.animation_time = 0.0);
             let mut frame = |events| {
                 let mut out = ctx.run_ui(
                     egui::RawInput {
@@ -192,22 +179,24 @@ mod tests {
                 out.textures_delta.clear();
                 shape_texts(&out.shapes)
             };
-            let pos = rect(&frame(vec![]), "Spectator mode").center();
-            for pressed in [true, false] {
-                frame(vec![
-                    egui::Event::PointerMoved(pos),
-                    egui::Event::PointerButton {
-                        pos,
-                        pressed,
-                        button: egui::PointerButton::Primary,
-                        modifiers: egui::Modifiers::NONE,
-                    },
-                ]);
+            for label in ["Advanced", "Dual core"] {
+                let pos = rect(&frame(vec![]), label).center();
+                for pressed in [true, false] {
+                    frame(vec![
+                        egui::Event::PointerMoved(pos),
+                        egui::Event::PointerButton {
+                            pos,
+                            pressed,
+                            button: egui::PointerButton::Primary,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                    ]);
+                }
             }
             // Off by default, so only the host's click turns it on.
-            assert_eq!(app.lobby.as_ref().unwrap().spectator, seat == 0);
+            assert_eq!(app.settings.dual_core, seat == 0);
             app.sync_host_room_settings();
-            assert_eq!(app.lobby.as_ref().unwrap().room_settings.spectator, seat == 0);
+            assert_eq!(app.lobby.as_ref().unwrap().room_settings.dual_core, seat == 0);
         }
     }
 
@@ -275,7 +264,7 @@ mod tests {
             assert!(!solo.iter().any(|(s, _)| s == "Fast loads" || s == "Player names"));
             assert!(!solo
                 .iter()
-                .any(|(s, _)| s == "Dual core" || s == "Spectator mode" || s == "Skip intro"));
+                .any(|(s, _)| s == "Dual core" || s == "Skip intro"));
             let advanced = render(&mut app, width, true);
             rect(&advanced, "Dual core");
             assert!(!advanced
@@ -301,14 +290,12 @@ mod tests {
         }
         rect(&host, "Nametags");
         rect(&host, "Input delay");
-        assert!(rect(&host, "Spectator mode").bottom() < rect(&host, "Dual core").top());
         assert!(
             rect(&host, "Dual core").bottom() < rect(&host, "Pause rollback on drop-out").top()
         );
 
         previews::enter_room(&mut app, RoomMode::GameCube, 1, true);
         let lobby = app.lobby.as_mut().unwrap();
-        lobby.room_settings.spectator = true;
         lobby.room_settings.fast_loads = true;
         lobby.room_settings.code_names = vec!["Nocuts Noships 3.9".into()];
         lobby.room_settings.mods = vec![podrace_proto::RoomMod {
@@ -318,7 +305,6 @@ mod tests {
         }];
         let guest = render(&mut app, 820.0, true);
         for label in [
-            "Spectator mode",
             "Fast loads, Room retry, Nocuts Noships 3.9",
             "The host picks these for both players.",
         ] {
@@ -338,7 +324,7 @@ mod tests {
         assert!(legacy.iter().any(|(s, _)| s == "Change" || s == "Add mods"));
         assert!(!legacy
             .iter()
-            .any(|(s, _)| s == "Fast loads" || s == "Spectator mode"));
+            .any(|(s, _)| s == "Fast loads"));
 
         previews::enter_room(&mut app, RoomMode::Pc, 1, true);
         let pc = render(&mut app, 820.0, false);

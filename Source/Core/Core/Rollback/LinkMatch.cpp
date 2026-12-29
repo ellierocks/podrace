@@ -108,28 +108,6 @@ constexpr std::chrono::milliseconds FAST_LOAD_BANNER_DELAY{500};
 // rollback 12) after a load before stalling on the slower peer; cover that whole window.
 constexpr int FAST_LOAD_BANNER_FRAMES = LINK_MAX_ROLLBACK + 10;
 
-// Spectator mode (ORCA_LINK_SPECTATE): the wire tags of the host's frames and the watcher's acks.
-constexpr char SPECTATE_FRAMES = 'F';
-constexpr char SPECTATE_ACK = 'A';
-// As a link run records them (Record), so a replay checks the same frames; the watcher checks
-// the host's checksums at these frames too.
-constexpr int SPECTATE_CHECKSUM_EVERY = 60;
-// The first frames' pads are neutral, as a solo run's are (SoloRun.cpp).
-constexpr int SPECTATE_NEUTRAL_FRAMES = 8;
-// Frames in one packet: 16 bytes each, well inside DirectLink::MAX_PAYLOAD with the checksums.
-constexpr int SPECTATE_FRAMES_PER_PACKET = 64;
-// Checksums in one packet: one per SPECTATE_CHECKSUM_EVERY frames, so two cover any packet.
-constexpr int SPECTATE_CHECKSUMS_PER_PACKET = 4;
-// The watcher starts, and resumes after running dry, only with this many frames in hand (100 ms),
-// so a late packet costs nothing on screen.
-constexpr int SPECTATE_BUFFER = 6;
-// The watcher runs unseen at full speed to catch up when this far behind, down to the buffer.
-constexpr int SPECTATE_CATCHUP_START = 45;
-// The watcher's acks: at once when frames arrive, else this often, so the host knows it's there.
-constexpr std::chrono::milliseconds SPECTATE_ACK_EVERY{50};
-// A watcher that has run dry shows the stall banner only after this long.
-constexpr std::chrono::milliseconds SPECTATE_BANNER_DELAY{250};
-
 struct Settings
 {
   int seat = -1;
@@ -137,8 +115,6 @@ struct Settings
   std::string peer;
   std::string room;
   int delay = 2;
-  // ORCA_LINK_SPECTATE=1: seat 0 plays both ports and seat 1 watches.
-  bool spectate = false;
   Orca::Net::IceConfig ice;
 };
 
@@ -174,7 +150,6 @@ std::optional<Settings> SettingsFromEnv()
   }
   if (const std::string delay = Orca::GetEnv("ORCA_LINK_DELAY"); !delay.empty())
     s.delay = std::clamp(std::atoi(delay.c_str()), 0, 6);
-  s.spectate = Orca::GetEnv("ORCA_LINK_SPECTATE") == "1";
   if (const std::string stun = Orca::GetEnv("ORCA_LINK_STUN"); !stun.empty())
   {
     if (!ParseHostPort(stun, &s.ice.stun_host, &s.ice.stun_port))
@@ -382,7 +357,6 @@ struct Match
   // Each run frame's LSW1 progress, for the recording once the frame is final.
   std::map<int, PodraceReplay::Lsw1Progress> progress_samples;
   std::map<int, Rollback::MachineImage> pending_splits;
-  std::optional<u32> spectate_prev_new_game;
   // ORCA_LINK_WATCH=<ranges> with ORCA_LINK_WATCH_OUT=<file>: RAM the launcher splits replays by.
   RamWatch watch;
   Clock::time_point linked_logged{};
@@ -408,28 +382,6 @@ struct Match
   // whether a CPU pacing reset from that load still needs to apply on the next fresh Run.
   std::optional<int> last_fast_load_frame;
   bool pending_pacing_reset = false;
-  // Spectator mode (ORCA_LINK_SPECTATE).
-  struct Spectate
-  {
-    using FramePads = std::array<Orca::Net::Pad, 2>;
-    // The frame that runs next.
-    int frame = 0;
-    // Host: the frames the watcher hasn't acked, from `unacked_first` on, and their checksums.
-    std::deque<FramePads> unacked;
-    int unacked_first = 0;
-    // Both: checksums by frame (the host's own until acked; the host's, on the watcher).
-    std::map<int, u64> checksums;
-    // Watcher: frames from the host not yet played.
-    std::map<int, FramePads> received;
-    bool buffering = true;
-    int last_ack_sent = -2;
-    Clock::time_point ack_time{};
-    int checked = 0;
-    std::optional<Clock::time_point> last_heard;
-    // Host: the watcher stopped answering long enough that its game has ended too.
-    bool watcher_gone = false;
-  } spectate;
-
   ~Match()
   {
     if (g_presenter)
@@ -588,16 +540,6 @@ void Start(Core::System& system, Match& match)
   BringUp(match);
   if (match.ended)
     return;
-
-  if (s.spectate)
-  {
-    // No session: the host's pads are final when read, and the watcher only plays them.
-    match.port = std::make_unique<RingPort>(system, 0, false, SPECTATE_CHECKSUM_EVERY);
-    OpenRecordAndWatch(match);
-    NOTICE_LOG_FMT(ROLLBACK, "Link: spectated match {} {} {}", s.room,
-                   s.seat == 0 ? "playing both ports, watched by" : "watching", s.peer);
-    return;
-  }
 
   std::optional<int> initial_rtt;
   int initial_rtt_wait_ms = 0;
@@ -798,8 +740,6 @@ void End(Match& match, const std::string& reason, bool error)
   Record(match, true);
   if (match.session)
     match.watch.Write(match.session->FinalFrame());
-  else if (TheSettings()->spectate)
-    match.watch.Write(match.spectate.frame);
   match.watch.Close();
   if (match.record.IsOpen())
   {
@@ -819,11 +759,6 @@ void End(Match& match, const std::string& reason, bool error)
                    match.running, reason, stats.saves, stats.rollbacks, stats.resimulated_frames,
                    stats.stalls, stats.checksums_matched, stats.parked_frames,
                    stats.park_episodes);
-  }
-  else if (TheSettings()->spectate)
-  {
-    NOTICE_LOG_FMT(ROLLBACK, "Link: spectated match ended at frame {} ({}): {} checksums matched",
-                   match.spectate.frame, reason, match.spectate.checked);
   }
   LogLinkCounters(match, "at the end");
   Status("ended", reason);
@@ -1073,399 +1008,6 @@ HoldForSample(Core::System& system, Match& match,
   return std::nullopt;
 }
 
-// ---- Spectator mode (ORCA_LINK_SPECTATE=1) ----
-//
-// Seat 0 plays both of the game's ports as a solo run does (SoloRun.h): its own controller on
-// port 1 and its GameCube adapter's port 2 on port 2, reaching its game on the frame they are read,
-// with no input delay and no rollback. Once the watcher's game has started it never waits on it.
-// Each frame's pads, with a RAM checksum every SPECTATE_CHECKSUM_EVERY frames, go to seat 1 until
-// seat 1 acks them. Seat 1 sends only acks. It plays the host's final pads a few frames behind
-// (SPECTATE_BUFFER), so its picture never rolls back, and stops on a checksum that doesn't match.
-//
-// Wire, little-endian: 'F', u32 first frame, u8 count, count x (port 1 pad, port 2 pad), u8 n,
-// n x (u32 frame, u64 checksum); and 'A', i32 the newest frame the watcher holds with every frame
-// before it.
-
-using FramePads = Match::Spectate::FramePads;
-
-void PutLE(std::string& out, u64 value, int bytes)
-{
-  for (int i = 0; i < bytes; ++i)
-    out.push_back(static_cast<char>((value >> (8 * i)) & 0xff));
-}
-
-u64 GetLE(const std::string& in, size_t at, int bytes)
-{
-  u64 value = 0;
-  for (int i = 0; i < bytes; ++i)
-    value |= static_cast<u64>(static_cast<u8>(in[at + i])) << (8 * i);
-  return value;
-}
-
-u64 SpectateRamChecksum(Core::System& system)
-{
-  auto& memory = system.GetMemory();
-  const std::span<const u8> mem2 =
-      memory.GetEXRAM() ? std::span<const u8>(memory.GetEXRAM(), memory.GetExRamSize()) :
-                          std::span<const u8>{};
-  return RamChecksum({memory.GetRAM(), memory.GetRamSize()}, mem2);
-}
-
-void PublishSpectateStats(Match& match, int stalled_ms)
-{
-  Orca::Events::LinkStats out;
-  out.online = match.heard_peer;
-  out.confirmed_frame = match.running;
-  out.stalled_ms = stalled_ms;
-  out.waiting_seat = stalled_ms > 0 ? PeerSeat() : -1;
-  if (const auto link_stats = match.link.Stats(TheSettings()->peer))
-  {
-    out.transport = static_cast<int>(link_stats->kind);
-    out.link_rtt_ms = link_stats->rtt_ms;
-    out.round_trip_ms = link_stats->rtt_ms;
-    out.loss_in_permille = link_stats->loss_in_permille;
-    out.loss_out_permille = link_stats->loss_out_permille;
-  }
-  Orca::Events::PublishLinkStats(out);
-}
-
-// Frame `frame` runs with `pads`: the game's pads, the recording and the replay's RAM watch.
-void SpectatePlay(Core::System& system, Match& match, int frame, const FramePads& pads,
-                  u64 checksum)
-{
-  const Orca::Net::Pads all{pads[0], pads[1], Orca::Net::UNPLUGGED_PAD, Orca::Net::UNPLUGGED_PAD};
-  match.port->SetPads(frame, all);
-  match.watch.Sample(system, frame);
-  match.watch.Write(frame + 1);
-  if (match.record.IsOpen())
-  {
-    if (const auto ng = PodraceReplay::ReadLsw1NewGameFlag(system))
-    {
-      if (match.spectate_prev_new_game && *match.spectate_prev_new_game == 0 && *ng != 0)
-      {
-        if (!match.seen_new_game && frame < PodraceReplay::kFirstRunGraceFrames)
-        {
-          match.seen_new_game = true;
-          match.record.NoteNewGame();
-        }
-        else
-        {
-          match.seen_new_game = true;
-          Rollback::MachineImage image;
-          if (PodraceReplay::CaptureState(system, &image))
-          {
-            const std::string next =
-                match.record.Split(PodraceReplay::NowUnix(), std::move(image));
-            if (!next.empty())
-            {
-              match.replay_base = frame;
-              ReportReplay(next);
-            }
-          }
-        }
-      }
-      match.spectate_prev_new_game = *ng;
-    }
-    if (const auto progress = PodraceReplay::ReadLsw1Progress(system))
-      match.record.NoteProgress(*progress);
-    if (!match.record.WriteFrame(frame - match.replay_base, all, checksum))
-    {
-      ERROR_LOG_FMT(ROLLBACK, "Link: couldn't write the run's recording; it stops at frame {}",
-                    frame);
-      match.record.Close();
-    }
-    else
-    {
-      match.recorded = frame + 1;
-    }
-  }
-  match.running = frame;
-  match.spectate.frame = frame + 1;
-}
-
-// Host: the frames the watcher hasn't acked, from the oldest, as many as fit one packet.
-void SpectateSend(Match& match)
-{
-  const Match::Spectate& sp = match.spectate;
-  const int count =
-      std::min(static_cast<int>(sp.unacked.size()), SPECTATE_FRAMES_PER_PACKET);
-  if (count == 0)
-    return;
-  std::string out;
-  out.reserve(8 + count * 16 + SPECTATE_CHECKSUMS_PER_PACKET * 12);
-  out.push_back(SPECTATE_FRAMES);
-  PutLE(out, static_cast<u32>(sp.unacked_first), 4);
-  out.push_back(static_cast<char>(count));
-  for (int i = 0; i < count; ++i)
-  {
-    for (const Orca::Net::Pad& pad : sp.unacked[i])
-      out.append(reinterpret_cast<const char*>(pad.data()), pad.size());
-  }
-  const auto first = sp.checksums.lower_bound(sp.unacked_first);
-  const auto last = sp.checksums.lower_bound(sp.unacked_first + count);
-  const int n = std::min(static_cast<int>(std::distance(first, last)),
-                         SPECTATE_CHECKSUMS_PER_PACKET);
-  out.push_back(static_cast<char>(n));
-  auto it = first;
-  for (int i = 0; i < n; ++i, ++it)
-  {
-    PutLE(out, static_cast<u32>(it->first), 4);
-    PutLE(out, it->second, 8);
-  }
-  match.link.Send(out, PeerSeat());
-}
-
-std::optional<int> SpectateHost(Core::System& system, Match& match,
-                                const std::function<Orca::Net::Pad(int local_seat)>& local_pad)
-{
-  Match::Spectate& sp = match.spectate;
-  const auto drain = [&] {
-    for (const DirectLink::Received& received : match.link.Receive())
-    {
-      const std::string& in = received.payload;
-      if (received.slot != PeerSeat() || in.size() != 5 || in[0] != SPECTATE_ACK)
-        continue;
-      sp.last_heard = Clock::now();
-      if (!match.heard_peer)
-      {
-        match.heard_peer = true;
-        Status("playing");
-      }
-      const int ack = static_cast<s32>(static_cast<u32>(GetLE(in, 1, 4)));
-      while (!sp.unacked.empty() && sp.unacked_first <= ack)
-      {
-        sp.unacked.pop_front();
-        ++sp.unacked_first;
-      }
-      sp.checksums.erase(sp.checksums.begin(), sp.checksums.upper_bound(ack));
-    }
-  };
-  drain();
-
-  // The first frame waits for the watcher's game to start, as a link run's waits for its
-  // partner's first input, so the watcher doesn't start out behind.
-  if (!match.heard_peer)
-  {
-    const auto start = Clock::now();
-    while (!match.heard_peer)
-    {
-      if (s_stop_requested)
-      {
-        StopRequested(match);
-        return std::nullopt;
-      }
-      if (Core::GetState(system) == Core::State::Stopping)
-      {
-        End(match, "stopped", false);
-        return std::nullopt;
-      }
-      if (Clock::now() - start > FIRST_INPUT_WAIT)
-      {
-        End(match, "the other player's game didn't start", true);
-        return std::nullopt;
-      }
-      match.link.WaitForPacket(std::chrono::milliseconds(1));
-      drain();
-    }
-    match.port->ResetPacing();
-  }
-
-  const int frame = sp.frame;
-  FramePads pads{};
-  if (frame >= SPECTATE_NEUTRAL_FRAMES)
-  {
-    pads[0] = local_pad(0);
-    pads[1] = SoloRun::PortTwoPad();
-  }
-  u64 checksum = 0;
-  if (frame % SPECTATE_CHECKSUM_EVERY == 0)
-    checksum = SpectateRamChecksum(system);
-  SpectatePlay(system, match, frame, pads, checksum);
-  if (Rollback::IsFastLoad())
-    match.port->ResetPacing();
-
-  // A watcher quiet for longer than it waits for the host has ended its game (it left, or lost
-  // the link): the host plays on alone and stops keeping frames for it.
-  if (!sp.watcher_gone && sp.last_heard && Clock::now() - *sp.last_heard > 2 * PEER_SILENCE)
-  {
-    sp.watcher_gone = true;
-    sp.unacked.clear();
-    sp.checksums.clear();
-    NOTICE_LOG_FMT(ROLLBACK, "Link: the watcher stopped answering at frame {}; playing on", frame);
-  }
-  if (sp.watcher_gone)
-  {
-    if (frame % 60 == 0)
-      PublishSpectateStats(match, 0);
-    return std::nullopt;
-  }
-  if (frame % SPECTATE_CHECKSUM_EVERY == 0)
-    sp.checksums[frame] = checksum;
-  if (sp.unacked.empty())
-    sp.unacked_first = frame;
-  sp.unacked.push_back(pads);
-  SpectateSend(match);
-  if (frame % 60 == 0)
-    PublishSpectateStats(match, 0);
-  return std::nullopt;
-}
-
-std::optional<int> SpectateWatcher(Core::System& system, Match& match)
-{
-  Match::Spectate& sp = match.spectate;
-  const auto drain = [&] {
-    for (const DirectLink::Received& received : match.link.Receive())
-    {
-      const std::string& in = received.payload;
-      if (received.slot != PeerSeat() || in.size() < 7 || in[0] != SPECTATE_FRAMES)
-        continue;
-      const int first = static_cast<int>(GetLE(in, 1, 4));
-      const int count = static_cast<u8>(in[5]);
-      const size_t sums_at = 6 + static_cast<size_t>(count) * 16;
-      if (first < 0 || in.size() < sums_at + 1)
-        continue;
-      const int sums = static_cast<u8>(in[sums_at]);
-      if (in.size() != sums_at + 1 + static_cast<size_t>(sums) * 12)
-        continue;
-      sp.last_heard = Clock::now();
-      if (!match.heard_peer)
-      {
-        match.heard_peer = true;
-        Status("playing");
-      }
-      for (int i = 0; i < count; ++i)
-      {
-        if (first + i < sp.frame)
-          continue;
-        FramePads pads;
-        for (int port = 0; port < 2; ++port)
-          std::copy_n(in.data() + 6 + i * 16 + port * 8, 8, pads[port].data());
-        sp.received.try_emplace(first + i, pads);
-      }
-      for (int i = 0; i < sums; ++i)
-      {
-        const size_t at = sums_at + 1 + static_cast<size_t>(i) * 12;
-        const int sum_frame = static_cast<int>(GetLE(in, at, 4));
-        if (sum_frame >= sp.frame)
-          sp.checksums.try_emplace(sum_frame, GetLE(in, at + 4, 8));
-      }
-    }
-  };
-  // Frames in hand from the next one on, with none missing.
-  const auto in_hand = [&] {
-    int n = 0;
-    for (auto it = sp.received.find(sp.frame); it != sp.received.end() && it->first == sp.frame + n;
-         ++it)
-    {
-      ++n;
-    }
-    return n;
-  };
-  const auto ack = [&] {
-    const int through = sp.frame + in_hand() - 1;
-    const auto now = Clock::now();
-    if (through == sp.last_ack_sent && now - sp.ack_time < SPECTATE_ACK_EVERY)
-      return;
-    std::string out;
-    out.push_back(SPECTATE_ACK);
-    PutLE(out, static_cast<u32>(through), 4);
-    match.link.Send(out, PeerSeat());
-    sp.last_ack_sent = through;
-    sp.ack_time = now;
-  };
-  drain();
-  ack();
-
-  // Run dry, wait for a few frames in hand before going on, so one late packet doesn't make
-  // every following frame wait too.
-  int have = in_hand();
-  if (have == 0)
-    sp.buffering = true;
-  const int need = sp.buffering ? SPECTATE_BUFFER : 1;
-  if (have < need)
-  {
-    const auto start = Clock::now();
-    auto published = start;
-    bool shown = false;
-    while ((have = in_hand()) < need)
-    {
-      if (s_stop_requested)
-      {
-        StopRequested(match);
-        return std::nullopt;
-      }
-      if (Core::GetState(system) == Core::State::Stopping)
-      {
-        End(match, "stopped", false);
-        return std::nullopt;
-      }
-      const auto now = Clock::now();
-      if (now - sp.last_heard.value_or(start) > (match.heard_peer ? PEER_SILENCE : FIRST_INPUT_WAIT))
-      {
-        End(match,
-            match.heard_peer ? "the other player stopped answering" :
-                               "the other player's game didn't start",
-            true);
-        return std::nullopt;
-      }
-      if (match.heard_peer && now - start > SPECTATE_BANNER_DELAY &&
-          now - published > std::chrono::milliseconds(10))
-      {
-        published = now;
-        shown = true;
-        const int stalled_ms = static_cast<int>(
-            std::chrono::duration_cast<std::chrono::milliseconds>(now - start).count());
-        PublishSpectateStats(match, stalled_ms);
-        Orca::Events::NotifyStall(stalled_ms);
-      }
-      match.link.WaitForPacket(std::chrono::milliseconds(1));
-      drain();
-      ack();
-    }
-    if (shown)
-      PublishSpectateStats(match, 0);
-    sp.buffering = false;
-    match.port->ResetPacing();
-    if (g_presenter)
-      g_presenter->ResetPresentPacing();
-  }
-
-  // Far behind (after a hitch here, or the link coming back): run unseen at full speed until
-  // only the buffer is left.
-  if (!match.port->CatchingUp() && have > SPECTATE_CATCHUP_START)
-    match.port->SetCatchingUp(true);
-  else if (match.port->CatchingUp() && have <= SPECTATE_BUFFER)
-    match.port->SetCatchingUp(false);
-
-  const int frame = sp.frame;
-  u64 checksum = 0;
-  if (frame % SPECTATE_CHECKSUM_EVERY == 0)
-  {
-    checksum = SpectateRamChecksum(system);
-    // Frame 0 is before either game has run a frame of the session; the replay player skips it too.
-    if (const auto it = sp.checksums.find(frame); it != sp.checksums.end() && frame > 0)
-    {
-      if (it->second != checksum)
-      {
-        End(match,
-            fmt::format("the games no longer match (desync at frame {}: {:016x} here, {:016x} "
-                        "there)",
-                        frame, checksum, it->second),
-            true);
-        return std::nullopt;
-      }
-      ++sp.checked;
-    }
-  }
-  sp.checksums.erase(sp.checksums.begin(), sp.checksums.upper_bound(frame));
-  const FramePads pads = sp.received.extract(frame).mapped();
-  SpectatePlay(system, match, frame, pads, checksum);
-  if (!match.port->CatchingUp() && Rollback::IsFastLoad())
-    match.port->ResetPacing();
-  if (!match.port->CatchingUp() && frame % 60 == 0)
-    PublishSpectateStats(match, 0);
-  return std::nullopt;
-}
 }  // namespace
 
 std::optional<int> OnBoundary(Core::System& system,
@@ -1484,12 +1026,6 @@ std::optional<int> OnBoundary(Core::System& system,
   }
 
   PerfBoundary(match);
-
-  if (TheSettings()->spectate)
-  {
-    return TheSettings()->seat == 0 ? SpectateHost(system, match, local_pad) :
-                                      SpectateWatcher(system, match);
-  }
 
   const auto now = Clock::now();
   if (now - match.last_rtt_sample >= RTT_SAMPLE_PERIOD)

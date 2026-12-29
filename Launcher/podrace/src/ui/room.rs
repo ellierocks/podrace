@@ -10,7 +10,6 @@ fn chat_width(total: f32) -> f32 {
 impl App {
     pub(super) fn lobby_view(&mut self, ui: &mut egui::Ui) {
         let is_pc = self.lobby.as_ref().is_some_and(|l| l.mode == RoomMode::Pc);
-        let options_before = self.lobby.as_ref().map(|lobby| lobby.spectator);
         let dolphin_open = !is_pc && self.dolphin_open(ui.ctx());
         let in_run = self.run.is_some();
         self.read_ended_replay();
@@ -70,9 +69,6 @@ impl App {
         if leave {
             self.leave();
         }
-        if self.lobby.as_ref().map(|lobby| lobby.spectator) != options_before {
-            self.sync_host_room_settings();
-        }
     }
 
     /// The room's code and the way out.
@@ -104,8 +100,7 @@ impl App {
         let my_codes = self.codes.hash();
         let Some(lobby) = &self.lobby else { return };
         let run = self.run.as_ref();
-        let spectate = !is_pc && run.map_or(synced && lobby.room_settings.spectator, |run| run.spectate);
-        let swapped = !is_pc && !spectate && run.map_or(lobby.swapped, |run| run.swapped);
+        let swapped = !is_pc && run.map_or(lobby.swapped, |run| run.swapped);
         let no_link = run.is_some_and(|r| r.playing && matches!(r.status.as_str(), "connecting" | "linking"));
         // Without shared settings, each runs their own codes.
         let own_codes = |codes: &Option<String>| {
@@ -117,22 +112,13 @@ impl App {
         let mut seats: [Option<Seat>; 2] = [None, None];
         let mut take = |seat: u8, name: &str, ready: bool, codes: &Option<String>, you: bool| {
             let i = usize::from(seat.min(1) ^ u8::from(swapped));
-            let watching = spectate && i == 1;
             let status = match run {
-                Some(run) if watching && run.watcher_left => ("Stopped watching", WEAK),
                 Some(_) if no_link && !you => ("No link", BAD),
-                Some(_) if watching => ("Watching", GOOD),
                 Some(_) => ("Playing", GOOD),
                 None if ready => ("Ready", GOOD),
                 None => ("Not ready", WEAK),
             };
-            let role = match (spectate, i) {
-                (true, 0) => "Players 1 and 2",
-                (true, _) => "Watching",
-                (_, 0) => "Player 1",
-                _ => "Player 2",
-            };
-            let mut about = format!("{role}, {}", if seat == 0 { "host" } else { "guest" });
+            let mut about = format!("Player {}, {}", i + 1, if seat == 0 { "host" } else { "guest" });
             if you {
                 about.push_str(", you");
             }
@@ -150,14 +136,9 @@ impl App {
             ui.set_width(ui.available_width());
             ui.spacing_mut().item_spacing.y = 10.0;
             for (i, seat) in seats.iter().enumerate() {
-                let ports = match (spectate, i) {
-                    (true, 0) => Ports::Both,
-                    (true, _) => Ports::Watching,
-                    (false, i) => Ports::One(i as u8),
-                };
-                seat_row(ui, ports, seat.as_ref());
+                seat_row(ui, i, seat.as_ref());
             }
-            if swap_available(lobby, run.is_some(), spectate) {
+            if swap_available(lobby, run.is_some()) {
                 swap = swap_ports(ui, lobby);
             }
         });
@@ -170,24 +151,15 @@ impl App {
     fn this_run(&mut self, ui: &mut egui::Ui, is_pc: bool) {
         let Some(lobby) = &self.lobby else { return };
         let host = lobby.seat == 0;
-        let synced = self.uses_synced_room_settings();
         let on = self.mods_on();
         let mods = if on.is_empty() { "No mods".to_string() } else { on.join(", ") };
         let mut shared = Vec::new();
-        let mut watched = false;
-        if !is_pc {
-            let room = &lobby.room_settings;
-            watched = synced && if host { lobby.spectator } else { room.spectator };
-            if watched {
-                shared.push("spectator mode");
-            }
-        }
         let delay = match self.settings.delay {
-            0 => "auto input delay".into(),
+            0 => "auto input delay".to_string(),
             n => format!("{} of input delay", count(usize::from(n), "frame")),
         };
-        if host && !watched {
-            shared.push(&delay);
+        if host {
+            shared.push(delay.as_str());
         }
         let mode = lobby.mode;
         shared.push(if self.settings.save_replays || self.shares(mode) { "saving a replay" } else { "no replay" });
@@ -216,7 +188,7 @@ impl App {
             }
             self.run_options(ui);
             checkbox(ui, &mut self.settings.save_replays, "Save a replay");
-            if host && !watched {
+            if host {
                 self.delay_slider(ui, is_pc);
             }
             if is_pc {
@@ -340,8 +312,8 @@ fn facts(parts: &[&str]) -> String {
     text.get(..1).map_or(String::new(), |first| first.to_uppercase() + &text[1..])
 }
 
-fn swap_available(lobby: &crate::Lobby, in_run: bool, spectate: bool) -> bool {
-    !in_run && lobby.mode == RoomMode::GameCube && lobby.player_ports && lobby.seat == 0 && !spectate
+fn swap_available(lobby: &crate::Lobby, in_run: bool) -> bool {
+    !in_run && lobby.mode == RoomMode::GameCube && lobby.player_ports && lobby.seat == 0
 }
 
 fn swap_ports(ui: &mut egui::Ui, lobby: &crate::Lobby) -> Option<ClientMsg> {
@@ -373,93 +345,33 @@ fn count(n: usize, what: &str) -> String {
     }
 }
 
-/// The controller ports a room card's player plays.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Ports {
-    /// One port, from 0.
-    One(u8),
-    /// Spectator mode's host: ports 1 and 2.
-    Both,
-    /// Spectator mode's guest: none.
-    Watching,
-}
-
 /// Who the first level gives each player.
 const PLAYERS: [Face; 2] = [Face::QuiGon, Face::ObiWan];
 
 /// How big a player's portrait or number is.
 const BADGE: f32 = 46.0;
 
-fn seat_badge(ui: &mut egui::Ui, ports: Ports, taken: bool) {
+fn seat_badge(ui: &mut egui::Ui, port: usize, taken: bool) {
     let (rect, _) = ui.allocate_exact_size(Vec2::splat(BADGE), Sense::hover());
     let p = ui.painter();
     let center = rect.center();
     let fill = |color: Color32| if taken { color.gamma_multiply(0.16) } else { Color32::TRANSPARENT };
     let ring = |color: Color32| if taken { color } else { EDGE_HOVER };
     let digit = |color: Color32| if taken { color } else { FAINT };
-    match ports {
-        Ports::One(port) => {
-            let seat = usize::from(port.min(1));
-            let color = SEAT[seat];
-            if taken && face(ui, center, BADGE, PLAYERS[seat], color) {
-                return;
-            }
-            p.circle_filled(center, BADGE / 2.0 - 1.0, fill(color));
-            p.circle_stroke(center, BADGE / 2.0 - 2.0, Stroke::new(2.0, ring(color)));
-            let galley = art::menu_layout(p, &(port + 1).to_string(), 32.0, 0.0);
-            art::paint_menu(p, center - galley.size() / 2.0, galley, digit(color));
-        }
-        Ports::Both => {
-            // Each half of the ring in its port's colour, a digit in each.
-            let at = [center - Vec2::new(9.0, 6.0), center + Vec2::new(9.0, 6.0)];
-            if taken && (0..2).all(|i| face(ui, at[i], 30.0, PLAYERS[i], SEAT[i])) {
-                return;
-            }
-            let (left, right) = (SEAT[0], SEAT[1]);
-            p.circle_filled(center, BADGE / 2.0 - 1.0, fill(left));
-            let half = |from: f32, color: Color32| {
-                let points: Vec<Pos2> = (0..=24)
-                    .map(|i| {
-                        let a = from + std::f32::consts::PI * i as f32 / 24.0;
-                        center + Vec2::new(a.cos(), a.sin()) * (BADGE / 2.0 - 2.0)
-                    })
-                    .collect();
-                p.add(egui::Shape::line(points, Stroke::new(2.0, ring(color))));
-            };
-            half(std::f32::consts::FRAC_PI_2, left);
-            half(-std::f32::consts::FRAC_PI_2, right);
-            for (text, color, dx) in [("1", left, -8.0), ("2", right, 8.0)] {
-                let galley = art::menu_layout(p, text, 24.0, 0.0);
-                let at = center + Vec2::new(dx, 0.0) - galley.size() / 2.0;
-                art::paint_menu(p, at, galley, digit(color));
-            }
-        }
-        Ports::Watching => {
-            p.circle_stroke(center, BADGE / 2.0 - 2.0, Stroke::new(2.0, if taken { WEAK } else { EDGE_HOVER }));
-            // An eye: two arcs and a pupil.
-            let color = if taken { WEAK } else { FAINT };
-            let arc = |sign: f32| {
-                let points: Vec<Pos2> = (0..=20)
-                    .map(|i| {
-                        let t = i as f32 / 20.0;
-                        let x = -11.0 + 22.0 * t;
-                        let y = sign * 7.0 * (std::f32::consts::PI * t).sin();
-                        center + Vec2::new(x, y)
-                    })
-                    .collect();
-                p.add(egui::Shape::line(points, Stroke::new(2.0, color)));
-            };
-            arc(1.0);
-            arc(-1.0);
-            p.circle_filled(center, 3.0, color);
-        }
+    let color = SEAT[port];
+    if taken && face(ui, center, BADGE, PLAYERS[port], color) {
+        return;
     }
+    p.circle_filled(center, BADGE / 2.0 - 1.0, fill(color));
+    p.circle_stroke(center, BADGE / 2.0 - 2.0, Stroke::new(2.0, ring(color)));
+    let galley = art::menu_layout(p, &(port + 1).to_string(), 32.0, 0.0);
+    art::paint_menu(p, center - galley.size() / 2.0, galley, digit(color));
 }
 
 /// One player, or the seat that is open.
-fn seat_row(ui: &mut egui::Ui, ports: Ports, seat: Option<&Seat>) {
+fn seat_row(ui: &mut egui::Ui, port: usize, seat: Option<&Seat>) {
     ui.allocate_ui_with_layout(Vec2::new(ui.available_width(), BADGE), Layout::left_to_right(Align::Center), |ui| {
-        seat_badge(ui, ports, seat.is_some());
+        seat_badge(ui, port, seat.is_some());
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             match seat {
                 Some(Seat { status: (text, color), .. }) => {

@@ -34,7 +34,7 @@ controller on port 2, and that is how LSW1 drop-in co-op already works.
 | Co-op runs with two players on different networks | done |
 | Room settings the host controls: input delay, Wii or fast loads, dual core, drop-out pause, mods, Gecko codes | done |
 | Mods for this game: code that Podrace puts in the game's memory, with room for more than Gecko codes have (see [docs/gc-modding.md](docs/gc-modding.md)) | done |
-| Spectating: the host plays ports 1 and 2 and the guest watches | done |
+| Live watching: people who aren't in the run watch it in their own game, from its replay (see [Launcher/README.md](Launcher/README.md)) | done |
 | Replays: each run saved as one `.podrace` file, with seeking | done |
 | Player names over each player, drawn by the game, as the mod Nametags (see "Player names") | done |
 | Updates in the launcher: full and emulator-reusing partial updates, hotfixes applied on close | done |
@@ -594,8 +594,7 @@ differing blocks compressed together. They cover MEM1, locked L1, ARAM, FakeVMEM
 session card and game registers. Both check the resulting state digest before continuing. Dolphin
 device objects and event queues stay local. A peer never supplies a Dolphin savestate to deserialize.
 The link retries missing chunks for up to ten seconds total. A failed repair, another mismatch
-within 600 frames or a third repair ends the match. The separate two-seat spectator mode still
-stops on a mismatch and reports it to the watcher.
+within 600 frames or a third repair ends the match.
 
 Both recordings keep the original inputs and checksum evidence. A desync marker names the
 boundary where the games matched again. Playback may stop at a differing checksum. Even if
