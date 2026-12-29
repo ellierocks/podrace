@@ -312,17 +312,35 @@ fn video_backend(chosen: &str) -> &str {
     if chosen == "OGL" && !cfg!(target_os = "macos") { "Vulkan" } else { chosen }
 }
 
+/// How many emulators film a run of this many frames at once, each a part of it.
+pub fn video_parts(frames: u32) -> usize {
+    // Each keeps two or three cores busy with its encoder, and takes a moment to start.
+    const WORTH: u32 = 30 * 60;
+    let cores = std::thread::available_parallelism().map_or(1, |cores| cores.get());
+    (cores / 4).clamp(1, crate::video::MOST_AT_ONCE).min((frames / WORTH).max(1) as usize)
+}
+
+/// The frames that each of `parts` emulators plays of the `first` to `last` of a recording, both included.
+fn split(first: u32, last: u32, parts: usize) -> Vec<(u32, u32)> {
+    let (frames, parts) = (u64::from(last - first) + 1, parts as u64);
+    let at = |part: u64| first + (frames * part / parts) as u32;
+    (0..parts).map(|part| (at(part), at(part + 1) - 1)).collect()
+}
+
 impl Filming {
-    /// `parts`: where each emulator sends to (`video::Job::env`), and the frames of the recording that it
-    /// plays, the last one included. None is all of it. `closed` is told when one of them has gone, with
-    /// what it said last.
+    /// `frames`: how many the run has. `to`: where each emulator sends to (`video::Job::env`). They share
+    /// the run between them, in that order. One that doesn't start with the run first plays up to its part
+    /// unseen, from the nearest state that the run was stored with or that a check stored since, which takes
+    /// a moment or a while. `said` is told as long as that lasts, with None, and when an emulator has gone,
+    /// with what it said last.
     pub fn start(
         settings: &Settings,
         dirs: &crate::settings::Dirs,
         plan: &ReplayPlan,
         height: u32,
-        parts: &[(String, Option<(u32, u32)>)],
-        closed: impl Fn(usize, String) + Send + Clone + 'static,
+        frames: u32,
+        to: &[String],
+        said: impl Fn(usize, Option<String>) + Send + Clone + 'static,
     ) -> Result<Filming, String> {
         let emulator = find_emulator(settings).ok_or("The emulator isn't beside Podrace.")?;
         let disc = settings.disc.as_ref().ok_or("Choose your game disc first.")?;
@@ -342,7 +360,11 @@ impl Filming {
             _users: Vec::new(),
             _files: files,
         };
-        for (index, (to, frames)) in parts.iter().enumerate() {
+        // The run may be one attempt in a longer recording.
+        let whole = filming._files.part.is_none();
+        let (first, last) = filming._files.part.unwrap_or((0, frames.saturating_sub(1)));
+        let parts = split(first, last.max(first), to.len().max(1));
+        for (index, (to, &(first, last))) in to.iter().zip(&parts).enumerate() {
             let own = tempfile::tempdir().map_err(|e| format!("Couldn't make a folder for the video: {e}"))?;
             // Without them it only starts more slowly.
             let _ = crate::shader_prep::lend(&dirs.user, own.path());
@@ -365,28 +387,30 @@ impl Filming {
                 .env_remove("ORCA_LINK_REPLAY_VIEW")
                 .env_remove("ORCA_LINK_REPLAY_PREPARE")
                 .env_remove("ORCA_LINK_REPLAY_FROM");
-            if let Some((first, last)) = frames {
-                let skipped = filming._files.skipped;
-                command
-                    .env("ORCA_LINK_REPLAY_FROM", first.saturating_sub(skipped).to_string())
-                    .env("ORCA_LINK_REPLAY_TO", last.saturating_sub(skipped).to_string());
+            if first > 0 {
+                command.env("ORCA_LINK_REPLAY_FROM", first.to_string());
+            }
+            if !whole || index + 1 < parts.len() {
+                command.env("ORCA_LINK_REPLAY_TO", last.to_string());
             }
             no_console(&mut command);
             let mut child = command.spawn().map_err(|e| format!("Couldn't start the emulator {}: {e}", emulator.display()))?;
             let stdout = child.stdout.take().unwrap();
             filming.children.push(child);
             filming._users.push(own);
-            let closed = closed.clone();
+            let said = said.clone();
             std::thread::spawn(move || {
                 let mut last = String::new();
                 for line in BufReader::new(stdout).lines().map_while(Result::ok) {
                     let status = line.strip_prefix("lk ").and_then(|l| serde_json::from_str::<serde_json::Value>(l).ok());
                     let text = |name: &str| status.as_ref().and_then(|s| s.get(name)?.as_str()).unwrap_or_default();
-                    if text("status") == "ended" {
-                        last = text("detail").to_owned();
+                    match text("status") {
+                        "ended" => last = text("detail").to_owned(),
+                        "seeking" => said(index, None),
+                        _ => {}
                     }
                 }
-                closed(index, last);
+                said(index, Some(last));
             });
         }
         Ok(filming)
@@ -981,6 +1005,15 @@ impl Game {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_parts_of_a_video_share_every_frame_once() {
+        assert_eq!(super::split(0, 5909, 3), [(0, 1969), (1970, 3939), (3940, 5909)]);
+        assert_eq!(super::split(100, 100, 1), [(100, 100)]);
+        assert_eq!(super::split(10, 12, 3), [(10, 10), (11, 11), (12, 12)]);
+        assert_eq!(super::video_parts(600), 1);
+        assert!(super::video_parts(u32::MAX) <= crate::video::MOST_AT_ONCE);
+    }
+
     use super::{seat_names, spectate_names, ux_stats_env};
     use std::path::Path;
 

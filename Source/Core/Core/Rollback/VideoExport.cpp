@@ -5,6 +5,7 @@
 #include <array>
 #include <atomic>
 #include <cstdio>
+#include <deque>
 #include <mutex>
 #include <optional>
 #include <span>
@@ -67,6 +68,11 @@ struct Pending
 
 std::atomic<bool> s_active{false};
 std::array<Pending, 2> s_pending;
+// What each stream played last before the video began, a tenth of a second or so.
+std::array<std::deque<Pending>, 2> s_early;
+constexpr std::size_t EARLY_SAMPLES = 8192;
+// Where the pictures stop, if the game plays on a little after them. 0: where it ends.
+std::atomic<u64> s_quiet_ticks{0};
 // The socket's, as pictures and sounds come from different threads.
 std::mutex s_mutex;
 std::optional<sf::TcpSocket> s_socket;
@@ -160,8 +166,45 @@ void Begin(u64 ticks)
   Put(&hello, rate.data(), sizeof(rate));
   Put(&hello, &begins, sizeof(begins));
   Send(hello);
+  // Then what played just before, as far back as it has no gap: the launcher brings the sound to
+  // another rate, and its first samples depend on these.
+  const u64 per_second = Core::System::GetInstance().GetSystemTimers().GetTicksPerSecond();
+  for (std::size_t stream = 0; stream < s_early.size(); ++stream)
+  {
+    std::deque<Pending>& early = s_early[stream];
+    std::size_t first = early.size();
+    while (first > 0)
+    {
+      const Pending& before = early[first - 1];
+      if (first < early.size())
+      {
+        const Pending& after = early[first];
+        const u64 lasts = before.samples.size() / 2 * per_second * before.divisor /
+                          Mixer::FIXED_SAMPLE_RATE_DIVIDEND;
+        const u64 between = after.ticks - before.ticks;
+        if (before.divisor != after.divisor || between + 1000 < lasts || between > lasts + 1000)
+          break;
+      }
+      --first;
+    }
+    Pending& p = s_pending[stream];
+    p.samples.clear();
+    for (std::size_t i = first; i < early.size(); ++i)
+    {
+      if (i == first)
+        p.divisor = early[i].divisor, p.ticks = early[i].ticks;
+      p.samples.insert(p.samples.end(), early[i].samples.begin(), early[i].samples.end());
+    }
+    early.clear();
+  }
   s_active.store(true, std::memory_order_release);
   NOTICE_LOG_FMT(ROLLBACK, "Video: began at tick {}", ticks);
+}
+
+void Quiet(u64 ticks)
+{
+  if (Active() && s_quiet_ticks.load() == 0)
+    s_quiet_ticks.store(ticks);
 }
 
 void End(u64 ticks, bool whole)
@@ -171,12 +214,15 @@ void End(u64 ticks, bool whole)
   SendSound(0);
   SendSound(1);
   std::lock_guard lock(s_mutex);
-  Send(Head(END, whole ? 0 : 1, 0, ticks));
+  const u64 quiet = s_quiet_ticks.load();
+  Send(Head(END, whole ? 0 : 1, 0, quiet ? quiet : ticks));
   s_socket.reset();
 }
 
 void Picture(const u8* rgba, int width, int height, int stride, u64 ticks)
 {
+  if (const u64 quiet = s_quiet_ticks.load(); quiet && ticks >= quiet)
+    return;
   const std::array<u32, 2> size{static_cast<u32>(width), static_cast<u32>(height)};
   const std::size_t row = static_cast<std::size_t>(width) * 4;
   std::vector<u8> head = Head(PICTURE, 0, sizeof(size) + row * height, ticks);
@@ -195,8 +241,34 @@ void Picture(const u8* rgba, int width, int height, int stride, u64 ticks)
 void Sound(int stream, const s16* samples, std::size_t count, u32 rate_divisor, int left_volume,
            int right_volume)
 {
-  if (!Active())
+  if (!Wanted())
     return;
+  const auto add = [&](Pending* to) {
+    for (std::size_t i = 0; i < count; ++i)
+    {
+      const auto sample = [&](std::size_t at, int volume) {
+        return static_cast<s16>(static_cast<s16>(Common::swap16(static_cast<u16>(samples[at]))) *
+                                volume / 256);
+      };
+      to->samples.push_back(sample(i * 2 + 1, left_volume));
+      to->samples.push_back(sample(i * 2, right_volume));
+    }
+  };
+  if (!Active())
+  {
+    // Before the video, or after it. Before it, Begin sends the last of these.
+    std::deque<Pending>& early = s_early[stream];
+    early.emplace_back();
+    early.back().divisor = rate_divisor;
+    early.back().ticks = Core::System::GetInstance().GetCoreTiming().GetTicks();
+    add(&early.back());
+    std::size_t kept = 0;
+    for (const Pending& one : early)
+      kept += one.samples.size();
+    for (; kept > EARLY_SAMPLES * 2 && early.size() > 1; early.pop_front())
+      kept -= early.front().samples.size();
+    return;
+  }
   Pending& p = s_pending[stream];
   if (p.divisor != rate_divisor)
     SendSound(stream);
@@ -205,15 +277,7 @@ void Sound(int stream, const s16* samples, std::size_t count, u32 rate_divisor, 
     p.divisor = rate_divisor;
     p.ticks = Core::System::GetInstance().GetCoreTiming().GetTicks();
   }
-  for (std::size_t i = 0; i < count; ++i)
-  {
-    const auto sample = [&](std::size_t at, int volume) {
-      return static_cast<s16>(static_cast<s16>(Common::swap16(static_cast<u16>(samples[at]))) *
-                              volume / 256);
-    };
-    p.samples.push_back(sample(i * 2 + 1, left_volume));
-    p.samples.push_back(sample(i * 2, right_volume));
-  }
+  add(&p);
   if (p.samples.size() >= SOUND_BLOCK * 2)
     SendSound(stream);
   // The other one may have stopped with a part of a block left. It mustn't wait for more.

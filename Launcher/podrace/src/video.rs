@@ -136,6 +136,33 @@ pub fn choose_encoder(ffmpeg: &Path, wish: &Wish) -> Result<Encoder, String> {
     Err(format!("No video encoder works here. {last}"))
 }
 
+/// The most games that play for one video at once.
+pub const MOST_AT_ONCE: usize = 3;
+
+/// How many videos this encoder makes at the same time here, up to `MOST_AT_ONCE`. A graphics card's driver
+/// may allow two or three, and something else may be using them.
+pub fn at_once(ffmpeg: &Path, encoder: &Encoder, wish: &Wish) -> usize {
+    if !encoder.hardware {
+        return MOST_AT_ONCE;
+    }
+    let black = vec![0u8; wish.width as usize * wish.height as usize * 4];
+    let started = (0..MOST_AT_ONCE).filter_map(|_| {
+        let mut command = quiet(ffmpeg);
+        picture_input(&mut command, wish, (60, 1), true);
+        command.args(&encoder.args).args(["-f", "null", "-"]);
+        command.stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null());
+        let mut child = command.spawn().ok()?;
+        let stdin = child.stdin.take()?;
+        Some((child, stdin))
+    });
+    let mut started: Vec<(Child, ChildStdin)> = started.collect();
+    // Each is open before any of them closes.
+    let wrote: Vec<bool> = started.iter_mut().map(|(_, stdin)| (0..3).all(|_| stdin.write_all(&black).is_ok())).collect();
+    let children: Vec<Child> = started.into_iter().map(|(child, _)| child).collect();
+    let worked = children.into_iter().zip(wrote).map(|(mut child, wrote)| child.wait().is_ok_and(|status| status.success()) && wrote);
+    worked.filter(|&worked| worked).count().max(1)
+}
+
 /// How it went.
 #[derive(Clone, Debug, PartialEq)]
 pub enum State {
@@ -747,6 +774,13 @@ mod tests {
         let loudest = |from: usize, to: usize| heard[from..to].iter().map(|s| s.abs()).max().unwrap();
         assert!(loudest(24_500, 28_300) < 300, "the gap has sound: {}", loudest(24_500, 28_300));
         assert!(loudest(20_000, 23_000) > 4000 && loudest(30_000, 33_000) > 4000);
+    }
+
+    #[test]
+    fn the_processor_encodes_as_many_videos_at_once_as_asked() {
+        let Some(ffmpeg) = find_ffmpeg() else { return };
+        let wish = Wish { out: PathBuf::new(), width: 64, height: 48 };
+        assert_eq!(at_once(&ffmpeg, &encoders().pop().unwrap(), &wish), MOST_AT_ONCE);
     }
 
     #[test]

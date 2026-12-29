@@ -1567,7 +1567,7 @@ pub(super) struct RunCard<'a> {
     checking: Option<Option<f32>>,
     /// It's being saved as a video: how far, and how many times as fast as it was played, once the game
     /// shows pictures.
-    filming: Option<Option<(f32, f32)>>,
+    filming: Option<crate::VideoStage>,
     /// The video of it that was saved, and how that went.
     video: Option<(PathBuf, String)>,
 }
@@ -2000,14 +2000,15 @@ pub(super) fn replay_card(
                     if ui.add(quiet("Stop")).clicked() {
                         action = Some(ReplayAction::StopVideo);
                     }
+                    use crate::VideoStage::{Playing, Starting};
                     let text = match progress {
-                        Some((done, _)) if done >= 1.0 => "Saving as a video: finishing the file.".into(),
-                        Some((done, speed)) => {
+                        Starting => "Saving as a video: starting the game out of sight.".into(),
+                        Playing(done, _) if done >= 1.0 => "Saving as a video: finishing the file.".into(),
+                        Playing(done, speed) => {
                             format!("Saving as a video: {:.0}%, {speed:.1} times as fast as it was played", done * 100.0)
                         }
-                        None => "Saving as a video: starting the game out of sight.".into(),
                     };
-                    let done = progress.map_or(0.0, |(done, _)| done);
+                    let done = if let Playing(done, _) = progress { done } else { 0.0 };
                     let bar = egui::ProgressBar::new(done).fill(EDGE_CTRL).desired_height(18.0);
                     ui.add(bar.text(RichText::new(text).small().color(TEXT)));
                 });

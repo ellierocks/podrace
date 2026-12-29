@@ -687,6 +687,8 @@ fn render_page_previews() {
                 rate: 60.0,
                 seconds: 3600.0,
                 began: std::time::Instant::now(),
+                frames: 0,
+                parts: 1,
                 plan: Some(crate::FilmPlan::Gc(game::ReplayPlan {
                     path: runs[0].path.clone(),
                     seat_names: Default::default(),
