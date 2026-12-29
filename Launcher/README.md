@@ -182,8 +182,10 @@ and offers **Use this game** when it finds one. You can also pick any folder wit
 Podrace keeps its own Wine prefix in `~/.local/share/podrace/pc-wine` (override with
 `PODRACE_WINEPREFIX`, and override the Wine binary with `PODRACE_WINE`). It never modifies the
 prefix where the game is installed, and refuses to start if `PODRACE_WINEPREFIX` contains the game
-folder. On the first launch (or the first click of **Look for controllers**), Podrace runs
-`wineboot --init` to create `pc-wine` and marks it ready with `.podrace-ready`. Unless you already
+folder. Once **PC** is chosen and the game folder checks out, Podrace runs `wineboot --init` to create
+`pc-wine` and marks it ready with `.podrace-ready`. A launch or **Look for controllers** meanwhile waits
+for it. While **PC** stays chosen, an idle `cmd` keeps Wine running in that prefix so that games start
+sooner. It closes with Podrace, so reopen Podrace after updating Wine. Unless you already
 set them in your environment, Podrace passes `WINEDEBUG=-all,err+all` and
 `WINEDLLOVERRIDES="winemenubuilder.exe=d;mscoree,mshtml=;wineusb.sys=d"` so Wine skips desktop
 shortcuts, Mono/Gecko prompts and slow USB passthrough probes.
@@ -454,8 +456,10 @@ Every change goes out first as a beta. Podrace updates to the stable release unl
 players need the same co-op version to play together, so a beta player may need their partner on
 the beta too. Turning betas off keeps your beta until a newer stable release comes out.
 
-The first start compiles the game's shaders, which takes about a minute. The launcher shows
-progress. Later starts are quick.
+The game's shaders have to be compiled after installing Podrace, changing graphics settings or updating
+the graphics driver, which can take a minute. With **GameCube** chosen, the launcher does it unseen while
+no game runs. Starting a game first is fine: it stops that, and the launcher shows the progress of what is
+left. Later starts are quick.
 
 In the game:
 

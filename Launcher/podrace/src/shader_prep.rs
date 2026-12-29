@@ -286,10 +286,10 @@ mod tests {
         std::fs::create_dir_all(user.join("Cache/Shaders")).unwrap();
         std::fs::write(user.join("Cache/GL5E4F.uidcache"), "known").unwrap();
         std::fs::write(user.join("Cache/Shaders/old.cache"), "old").unwrap();
-        // The user directory is the fifth argument. It saves only once its input closes.
+        // The user directory is the sixth argument. It saves only once its input closes.
         let emulator = emulator(
             dir.path(),
-            "cd \"$5/Cache\" || exit 1\n\
+            "cd \"$6/Cache\" || exit 1\n\
              echo 'orca boot phase shaders 10 5'\n\
              cat > /dev/null\n\
              cat GL5E4F.uidcache Shaders/old.cache > Shaders/new.cache",
@@ -314,7 +314,7 @@ mod tests {
         let pid = dir.path().join("pid");
         let emulator = emulator(
             dir.path(),
-            &format!("echo half > \"$5/Cache/Shaders/new.cache\"\necho $$ > '{}'\nexec sleep 60", pid.display()),
+            &format!("echo half > \"$6/Cache/Shaders/new.cache\" || exit 1\necho $$ > '{}'\nexec sleep 60", pid.display()),
         );
         let key = Key::new(emulator, &settings(dir.path())).unwrap();
         let (tx, rx) = mpsc::channel();
