@@ -36,10 +36,10 @@ const MIGRATION_MARKER: &str = ".format-v2";
 /// What `list` has read (index.rs).
 pub const INDEX: &str = ".index.json";
 
-const TAG_META: u8 = 0x01;
-const TAG_CODES: u8 = 0x02;
-const TAG_FRAMES: u8 = 0x03;
-const TAG_FOOTER: u8 = 0x04;
+pub(crate) const TAG_META: u8 = 0x01;
+pub(crate) const TAG_CODES: u8 = 0x02;
+pub(crate) const TAG_FRAMES: u8 = 0x03;
+pub(crate) const TAG_FOOTER: u8 = 0x04;
 const TAG_STATE: u8 = 0x05;
 const TAG_DISC_STATE: u8 = 0x06;
 const TAG_PROGRESS: u8 = 0x07;
@@ -532,6 +532,13 @@ fn is_v2(path: &Path) -> io::Result<bool> {
         Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => Ok(false),
         Err(e) => Err(e),
     }
+}
+
+pub(crate) fn write_header(file: &mut impl Write) -> io::Result<()> {
+    let mut header = [0u8; 8];
+    header[0..4].copy_from_slice(MAGIC);
+    header[4..6].copy_from_slice(&V2_VERSION.to_le_bytes());
+    file.write_all(&header)
 }
 
 pub(crate) fn write_chunk(file: &mut impl Write, tag: u8, payload: &[u8]) -> io::Result<()> {
@@ -1274,10 +1281,7 @@ pub fn create(root: &Path, meta: &Meta, codes: Option<&Path>) -> io::Result<Path
         n += 1;
     }
     let mut file = File::create(&path)?;
-    let mut header = [0u8; 8];
-    header[0..4].copy_from_slice(MAGIC);
-    header[4..6].copy_from_slice(&V2_VERSION.to_le_bytes());
-    file.write_all(&header)?;
+    write_header(&mut file)?;
     let meta_bytes = serde_json::to_vec(meta)
         .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
     write_chunk(&mut file, TAG_META, &meta_bytes)?;

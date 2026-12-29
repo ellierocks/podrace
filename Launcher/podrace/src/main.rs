@@ -30,6 +30,9 @@ mod pc_replays;
 mod pc_saves;
 mod pc_watch;
 mod index;
+// Only its tests use it so far.
+#[allow(dead_code)]
+mod live;
 mod replays;
 mod runs;
 mod sd_cards;
