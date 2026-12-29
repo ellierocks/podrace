@@ -24,6 +24,25 @@ const STARTING: Duration = Duration::from_secs(180);
 /// Why there is no video of a replay that plays differently here than when it was recorded.
 pub const NOT_AS_RECORDED: &str = "The replay stopped matching its recording, so the video would be wrong from there on.";
 
+/// Why there is no video of a PC replay whose game said `detail` ("Different at frame 123 (p1-y)") when it
+/// stopped matching, in a recording that begins `start` frames into the run. What comes before is as it was
+/// played, so it says up to when a video can still be had.
+pub fn stopped_matching(detail: &str, start: u32) -> String {
+    let frame = detail.strip_prefix("Different at frame ").and_then(|rest| rest.split(' ').next()).and_then(|n| n.parse::<u32>().ok());
+    let Some(frame) = frame else { return NOT_AS_RECORDED.into() };
+    // The second before, so that a video up to it ends while the replay still matches.
+    let seconds = (start + frame) / 60;
+    let seconds = seconds.saturating_sub(1);
+    let time = match seconds / 3600 {
+        0 => format!("{}:{:02}", seconds / 60, seconds % 60),
+        hours => format!("{hours}:{:02}:{:02}", seconds / 60 % 60, seconds % 60),
+    };
+    format!(
+        "The replay stops matching its recording after {time} in this version of Podrace, so the video would be wrong \
+         from there on. To save what comes before, choose From a time and end at {time}."
+    )
+}
+
 /// What the player asked for.
 #[derive(Clone, Debug)]
 pub struct Wish {
@@ -834,6 +853,17 @@ mod tests {
     }
 
     /// A combined run's recordings each count from their own start. The video has one after the other.
+    #[test]
+    fn a_replay_that_stops_matching_says_what_can_still_be_saved() {
+        // Frame 80,953 is 22:29 in, and a second earlier is still as it was played.
+        let said = stopped_matching("Different at frame 80953 (p1-y)", 0);
+        assert!(said.contains("after 22:28 in this version") && said.ends_with("end at 22:28."), "{said}");
+        // In a later recording of the run, times count from the run's start.
+        assert!(stopped_matching("Different at frame 600 (rng)", 216_000).contains("after 1:00:09 "));
+        assert!(stopped_matching("Different at frame 30 (rng)", 0).contains("after 0:00 "));
+        assert_eq!(stopped_matching("something else", 0), NOT_AS_RECORDED);
+    }
+
     #[test]
     fn recordings_of_their_own_follow_each_other() {
         let Some(ffmpeg) = find_ffmpeg() else {

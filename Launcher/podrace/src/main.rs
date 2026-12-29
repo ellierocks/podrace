@@ -2907,8 +2907,15 @@ impl App {
             }
             Event::PcVideoStarted(number, part, started) => self.pc_video_started(number, part, started),
             Event::PcVideoStatus(number, part, status, detail) => {
-                if let Some(film) = self.pc_film(number).filter(|_| status == "ended") {
-                    film.said.insert(part, detail);
+                let Some(film) = self.pc_film(number) else { return };
+                match status.as_str() {
+                    "ended" => _ = film.said.insert(part, detail),
+                    // The rest would be filmed for nothing: a video shows a run as it was played.
+                    "mismatch" => {
+                        let start = film.run.run_frame(film.pieces[part].recording, 0);
+                        self.video_failed(&video::stopped_matching(&detail, start));
+                    }
+                    _ => {}
                 }
             }
             Event::PcVideoExited(number, part, code) => self.pc_video_exited(number, part, code),
