@@ -10,7 +10,7 @@ fn chat_width(total: f32) -> f32 {
 impl App {
     pub(super) fn lobby_view(&mut self, ui: &mut egui::Ui) {
         let is_pc = self.lobby.as_ref().is_some_and(|l| l.mode == RoomMode::Pc);
-        let options_before = self.lobby.as_ref().map(|lobby| (lobby.spectator, lobby.fast_loads));
+        let options_before = self.lobby.as_ref().map(|lobby| lobby.spectator);
         let dolphin_open = !is_pc && self.dolphin_open(ui.ctx());
         let in_run = self.run.is_some();
         self.read_ended_replay();
@@ -62,7 +62,7 @@ impl App {
         if leave {
             self.leave();
         }
-        if self.lobby.as_ref().map(|lobby| (lobby.spectator, lobby.fast_loads)) != options_before {
+        if self.lobby.as_ref().map(|lobby| lobby.spectator) != options_before {
             self.sync_host_room_settings();
         }
     }
@@ -169,16 +169,9 @@ impl App {
         let mut watched = false;
         if !is_pc {
             let room = &lobby.room_settings;
-            let (names, fast, spectator) = if synced && !host {
-                (room.nametags, room.fast_loads, room.spectator)
-            } else {
-                (self.settings.nametags, synced && lobby.fast_loads, synced && lobby.spectator)
-            };
-            watched = spectator;
-            for (on, what) in [(names, "player names"), (fast, "fast loads"), (spectator, "spectator mode")] {
-                if on {
-                    shared.push(what);
-                }
+            watched = synced && if host { lobby.spectator } else { room.spectator };
+            if watched {
+                shared.push("spectator mode");
             }
         }
         let delay = match self.settings.delay {

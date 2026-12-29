@@ -6,7 +6,9 @@
 #include <algorithm>
 #include <cstring>
 #include <optional>
+#include <string>
 #include <utility>
+#include <vector>
 
 #include <fmt/format.h>
 
@@ -331,15 +333,18 @@ std::string CheckGame(Plan& plan, const DiscIO::VolumeDisc& disc)
     return "Cannot read the game's executable.";
 
   // These writers sit outside the patch files. The frame hook belongs to
-  // the session and the nametag code uses the rest of the disabled FMV routine.
+  // the session and the players' names use the rest of the disabled FMV routine.
   for (const auto& [at, patch] : plan.patches)
   {
     if (at == 0x80025c0c ||
         (at >= UX::Lsw1::kFmvEntry && at < UX::Lsw1::kNametagHost + UX::Lsw1::kNametagHostSize))
       return fmt::format("{} clashes with Podrace at 0x{:08X}.", patch.owner, at);
   }
-  for (const auto& suffix :
-       {".patches", ".fastloads.patches", ".quickloads.patches", ".quietloads.patches"})
+  std::vector<std::string> suffixes{".patches", ".fastloads.patches", ".quickloads.patches",
+                                    ".quietloads.patches"};
+  if (OldNametags())
+    suffixes.push_back(".oldnametags.patches");
+  for (const auto& suffix : suffixes)
   {
     const std::string path = File::GetSysDirectory() + "Orca/GL5E4F" + suffix;
     std::string text, error;

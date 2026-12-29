@@ -17,6 +17,7 @@ use crate::RoomMode;
 const MARKER: &[u8] = b"PODRACE-PC-MODS\n";
 
 pub const BABY_MENU: &str = "baby-menu";
+pub const NAMETAGS: &str = "nametags";
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
 pub struct Mod {

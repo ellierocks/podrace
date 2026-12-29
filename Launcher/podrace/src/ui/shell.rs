@@ -322,7 +322,7 @@ mod tests {
         let replays = find("Replays");
         let mods = find("Mods");
         assert!(!texts.iter().any(|(t, _)| t == "Gecko codes"), "they are on the Mods page");
-        let code_badge = find("2 on");
+        let code_badge = find("3 on");
         let controls = find("Controls");
         let settings = find("Settings");
         let guides = find("Rules and guides");

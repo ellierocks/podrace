@@ -67,28 +67,9 @@ impl App {
             let gc_solo = s.gc_record_solo.get_or_insert(s.save_replays);
             option(ui, "Save a replay", gc_solo, None, "Saves each solo run on the Replays page.", "It doesn't change how the game plays.");
         }
-        option(
-            ui,
-            "Player names",
-            &mut s.nametags,
-            shared.map(|r| r.nametags),
-            "Show each player's name over their character.",
-            "The game draws each name in that player's color. Replays keep the choice made for the run.",
-        );
-        let fast_supported = room.is_none_or(|l| synced && l.fast_loads_supported);
-        let host_fast = shared.map(|r| r.fast_loads);
         let host_spectator = shared.map(|r| r.spectator);
         let host_dual = shared.map(|r| r.dual_core);
         let host_pause = shared.map(|r| r.pause_rollback_on_dropout);
-        if fast_supported {
-            let fast = self
-                .lobby
-                .as_mut()
-                .map_or(&mut self.solo_fast_loads, |l| &mut l.fast_loads);
-            option(ui, "Fast loads", fast, host_fast,
-                "Run loading screens at full speed.",
-                "Turns off Emulate Disc Speed and the wait after each file loads. For NoCuts runs that allow unlocked load times.");
-        }
         let mut watching = false;
         if let Some(lobby) = self.lobby.as_mut().filter(|_| synced) {
             option(ui, "Spectator mode", &mut lobby.spectator, host_spectator,
@@ -206,7 +187,7 @@ mod tests {
                 out.textures_delta.clear();
                 shape_texts(&out.shapes)
             };
-            let pos = rect(&frame(vec![]), "Player names").center();
+            let pos = rect(&frame(vec![]), "Spectator mode").center();
             for pressed in [true, false] {
                 frame(vec![
                     egui::Event::PointerMoved(pos),
@@ -218,13 +199,10 @@ mod tests {
                     },
                 ]);
             }
-            // On by default, so only the host's click turns it off.
-            assert_eq!(app.settings.nametags, seat == 1);
-            assert!(app.lobby.as_ref().unwrap().room_settings.nametags);
-            if seat == 0 {
-                app.sync_host_room_settings();
-                assert!(!app.lobby.as_ref().unwrap().room_settings.nametags);
-            }
+            // Off by default, so only the host's click turns it on.
+            assert_eq!(app.lobby.as_ref().unwrap().spectator, seat == 0);
+            app.sync_host_room_settings();
+            assert_eq!(app.lobby.as_ref().unwrap().room_settings.spectator, seat == 0);
         }
     }
 
@@ -286,9 +264,10 @@ mod tests {
         app.settings.emulator = std::env::current_exe().ok();
         for width in [820.0, 1000.0] {
             let solo = render(&mut app, width, false);
-            assert!(rect(&solo, "Start a run").bottom() < rect(&solo, "Fast loads").top());
-            rect(&solo, "Player names");
-            rect(&solo, "Add mods");
+            // Nametags starts on, and Fast loads is with the mods.
+            assert!(rect(&solo, "Start a run").bottom() < rect(&solo, "Nametags").top());
+            rect(&solo, "Change");
+            assert!(!solo.iter().any(|(s, _)| s == "Fast loads" || s == "Player names"));
             assert!(!solo
                 .iter()
                 .any(|(s, _)| s == "Dual core" || s == "Spectator mode" || s == "Skip intro"));
@@ -302,7 +281,7 @@ mod tests {
         previews::enter_room(&mut app, RoomMode::GameCube, 0, true);
         // Closed, it's what the run has on.
         let summary = render(&mut app, 1000.0, false);
-        assert!(summary.iter().any(|(s, _)| s.contains("auto input delay")));
+        assert!(summary.iter().any(|(s, _)| s.contains("Auto input delay")));
         assert!(!summary.iter().any(|(s, _)| s == "Input delay"));
         app.room_options = true;
         let host = render(&mut app, 1000.0, true);
@@ -315,7 +294,7 @@ mod tests {
         ] {
             assert!(rect(&host, label).bottom() < 680.0);
         }
-        rect(&host, "Add mods");
+        rect(&host, "Nametags");
         rect(&host, "Input delay");
         assert!(rect(&host, "Spectator mode").bottom() < rect(&host, "Dual core").top());
         assert!(
@@ -325,6 +304,7 @@ mod tests {
         previews::enter_room(&mut app, RoomMode::GameCube, 1, true);
         let lobby = app.lobby.as_mut().unwrap();
         lobby.room_settings.spectator = true;
+        lobby.room_settings.fast_loads = true;
         lobby.room_settings.code_names = vec!["Nocuts Noships 3.9".into()];
         lobby.room_settings.mods = vec![podrace_proto::RoomMod {
             id: "room-retry".into(),
@@ -333,10 +313,8 @@ mod tests {
         }];
         let guest = render(&mut app, 820.0, true);
         for label in [
-            "Player names",
-            "Fast loads",
             "Spectator mode",
-            "Room retry, Nocuts Noships 3.9",
+            "Fast loads, Room retry, Nocuts Noships 3.9",
             "The host picks these for both players.",
         ] {
             rect(&guest, label);

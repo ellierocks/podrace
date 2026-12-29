@@ -242,6 +242,9 @@ bool QuietLoads();
 // Dolphin's own drive, from before LINK_COMPAT 117, and 2 is the one 117 to 119 had. 0: the loads
 // runs have now.
 int OldDiscTiming();
+// PODRACE_OLD_NAMETAGS=1: a replay from before LINK_COMPAT 161, when every run had the nametags' code in
+// <game>.oldnametags.patches and ORCA_NAMEPLATES said whether they showed. Now they are a mod.
+bool OldNametags();
 int TestSnapshotEvery();  // 0: unset
 bool TestFullSnapshots();
 bool TestNoAfp();

@@ -49,8 +49,10 @@ pub struct Settings {
     pub volume: u8,
     /// Dolphin's on-screen messages (the link's status, the frame meter's notes).
     pub osd: bool,
-    /// The players' names over their characters in LEGO Star Wars (ORCA_NAMEPLATES).
-    pub nametags: bool,
+    /// The players' names over their characters, from before they were a mod: `load` moves the choice to
+    /// `gc_mods`.
+    #[serde(skip_serializing)]
+    pub nametags: Option<bool>,
     /// Save each co-op run, of either game, to watch again (replays.rs).
     pub save_replays: bool,
     /// Save solo GameCube runs too. Unset follows `save_replays`, which used to cover both.
@@ -84,7 +86,7 @@ pub struct Settings {
     /// Ids of the PC game's mods that are on (mods.rs), also ones this Podrace doesn't have. In a
     /// room the host's decide what changes the game.
     pub pc_mods: Vec<String>,
-    /// The same for the GameCube game, where the host's decide all of them.
+    /// The same for the GameCube game, where the host's decide all of them. Nametags starts on.
     pub gc_mods: Vec<String>,
     /// The Baby menu, from before `pc_mods`: `load` moves it there.
     #[serde(skip_serializing)]
@@ -144,7 +146,7 @@ impl Default for Settings {
             anisotropy: -1,
             volume: 100,
             osd: true,
-            nametags: true,
+            nametags: None,
             save_replays: true,
             gc_record_solo: None,
             check_updates: true,
@@ -160,7 +162,7 @@ impl Default for Settings {
             pc_game: None,
             pc_windowed: false,
             pc_mods: Vec::new(),
-            gc_mods: Vec::new(),
+            gc_mods: vec![crate::mods::NAMETAGS.into()],
             pc_baby_menu: false,
             pc_record_solo: true,
             pc_skip_intro: false,
@@ -244,6 +246,7 @@ impl Settings {
             .unwrap_or_default()
             .with_offered_resolution()
             .with_baby_menu_as_a_mod()
+            .with_nametags_as_a_mod()
     }
 
     /// The saved settings. One this version can't read goes back to its default and leaves the
@@ -275,6 +278,17 @@ impl Settings {
         let id = crate::mods::BABY_MENU;
         if std::mem::take(&mut self.pc_baby_menu) && !self.pc_mods.iter().any(|m| m == id) {
             self.pc_mods.push(id.into());
+        }
+        self
+    }
+
+    fn with_nametags_as_a_mod(mut self) -> Self {
+        let id = crate::mods::NAMETAGS;
+        if let Some(on) = self.nametags.take() {
+            self.gc_mods.retain(|m| m != id);
+            if on {
+                self.gc_mods.push(id.into());
+            }
         }
         self
     }
@@ -436,6 +450,32 @@ mod tests {
         settings.pc_mods.clear();
         settings.save(&dirs);
         assert_eq!(Settings::load(&dirs), settings, "turned off, it stays off");
+    }
+
+    #[test]
+    fn nametags_become_a_mod_that_starts_on() {
+        assert_eq!(Settings::default().gc_mods, ["nametags"]);
+        for (old, now) in [
+            (r#"{"name":"Ada"}"#, vec!["nametags"]),
+            (r#"{"nametags":true}"#, vec!["nametags"]),
+            (r#"{"nametags":false}"#, vec![]),
+            (r#"{"nametags":true,"gc_mods":["room-timer"]}"#, vec!["room-timer", "nametags"]),
+            (r#"{"nametags":false,"gc_mods":["room-timer"]}"#, vec!["room-timer"]),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let dirs = Dirs {
+                config: dir.path().to_path_buf(),
+                data: dir.path().to_path_buf(),
+                user: dir.path().to_path_buf(),
+            };
+            std::fs::write(dir.path().join("settings.json"), old).unwrap();
+            std::fs::write(dir.path().join("settings.copy.json"), old).unwrap();
+            let mut settings = Settings::load(&dirs);
+            assert_eq!(settings.gc_mods, now, "{old}");
+            settings.gc_mods.clear();
+            settings.save(&dirs);
+            assert_eq!(Settings::load(&dirs), settings, "turned off, it stays off");
+        }
     }
 
     #[test]
