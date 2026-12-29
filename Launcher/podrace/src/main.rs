@@ -1590,6 +1590,9 @@ impl App {
         } else {
             None
         };
+        if room.is_some() || self.sharing.as_ref().is_some_and(|s| s.mode != mode) {
+            self.sharing = None; // Only a room's host can.
+        }
         self.load_mods(mode);
         self.settings.save(&self.dirs);
         let url = if self.host_here && room.is_none() {
@@ -1613,9 +1616,6 @@ impl App {
             move || wake(),
         );
         self.log.clear();
-        if room.is_some() || self.sharing.as_ref().is_some_and(|s| s.mode != mode) {
-            self.sharing = None; // Only a room's host can.
-        }
         let initial_settings = self.local_room_settings(mode);
         self.lobby = Some(Lobby {
             mode,
