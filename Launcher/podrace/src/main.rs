@@ -33,6 +33,7 @@ mod replays;
 mod runs;
 mod console_replays;
 mod settings;
+mod shader_prep;
 mod shaders;
 mod ui;
 mod update;
@@ -109,6 +110,10 @@ pub enum Event {
     CheckProgress(std::path::PathBuf, f32),
     /// A GameCube replay was played unseen to its end, or why it couldn't be.
     Checked(std::path::PathBuf, Result<checks::Check, String>),
+    /// Runners have shared shaders that this PC didn't know.
+    ShadersFetched,
+    /// The shaders are built for games started with these settings, or can't be.
+    ShadersBuilt(shader_prep::Key),
 }
 
 /// The two versions of the game. A room is for one of them, and so are its mods.
@@ -767,6 +772,17 @@ struct App {
     pc_controls_shown: bool,
     /// Linux setup checks and common-prefix game folder discovery for the PC tab.
     pc_linux: Option<pc_linux::Monitor>,
+    /// Builds the GameCube game's shaders ahead of the first run.
+    shader_prep: Option<shader_prep::Prep>,
+    /// What they were last built for since Podrace opened.
+    shaders_built: Option<shader_prep::Key>,
+    /// Podrace's Wine folder is being set up, or that was tried, ahead of the first run.
+    wine_set_up: bool,
+    /// Wine running ahead of the next PC game, while PC is chosen.
+    idle_wine: Option<pc::IdleWine>,
+    /// It was started, or can't be.
+    wine_started: bool,
+    opened: std::time::Instant,
 }
 
 impl App {
@@ -782,8 +798,13 @@ impl App {
         let disc_id = settings.disc.as_deref().and_then(disc::read_id);
         let install = update::install();
         update::clean_up(&install, &update_downloads(&dirs));
-        let data = dirs.data.clone();
-        std::thread::spawn(move || shaders::fetch(&data));
+        let (data, events, wake) = (dirs.data.clone(), events_tx.clone(), ctx.clone());
+        std::thread::spawn(move || {
+            if shaders::fetch(&data) {
+                let _ = events.send(Event::ShadersFetched);
+                wake.request_repaint();
+            }
+        });
         let mut app =
             Self::assemble(dirs, settings, codes, disc_id, install, (events_tx, events_rx), ctx);
         if app.settings.check_updates {
@@ -901,6 +922,12 @@ impl App {
             pc_binding: None,
             pc_controls_shown: false,
             pc_linux: None,
+            shader_prep: None,
+            shaders_built: None,
+            wine_set_up: false,
+            idle_wine: None,
+            wine_started: false,
+            opened: std::time::Instant::now(),
         }
     }
 
@@ -927,8 +954,9 @@ impl App {
         let Some(exe) = self.exe.clone() else {
             return;
         };
-        // It runs the runner that the update replaces.
+        // They run programs that the update replaces.
         self.pc_pads = None;
+        self.shader_prep = None;
         match update::apply(&self.install, &ready, &exe, true) {
             Ok(()) => {
                 self.update = None;
@@ -1188,6 +1216,9 @@ impl App {
         let room = self.lobby.as_ref().filter(|_| self.uses_synced_room_settings());
         let dual_core = room.map_or(self.settings.dual_core, |lobby| lobby.room_settings.dual_core);
         let fast_loads = room.map_or(self.solo_fast_loads, |lobby| lobby.room_settings.fast_loads);
+        // The graphics settings may change there, which changes what a game compiles.
+        self.shader_prep = None;
+        self.shaders_built = None;
         match game::open_dolphin(&dolphin, &self.settings, &self.dirs.user, dual_core, fast_loads) {
             Ok(child) => self.dolphin = Some(child),
             Err(e) => self.error = Some(format!("Couldn't open Podrace Dolphin: {e}")),
@@ -1730,15 +1761,80 @@ impl App {
 
     /// Whether anything runs that a check would slow down.
     fn busy(&mut self) -> bool {
+        self.lobby.is_some() || self.in_game()
+    }
+
+    fn in_game(&mut self) -> bool {
         let dolphin = self.dolphin.as_mut().is_some_and(|child| matches!(child.try_wait(), Ok(None)));
         dolphin
-            || self.lobby.is_some()
             || self.run.is_some()
             || self.solo.is_some()
             || self.playback.is_some()
             || self.pc_playback.is_some()
             || self.pc_game.is_some()
             || self.pc_starting
+    }
+
+    /// Does what a game would wait for before there is one, while none runs.
+    fn prepare_next_start(&mut self, ctx: &egui::Context) {
+        if self.in_game() {
+            self.shader_prep = None;
+            return;
+        }
+        // The window first.
+        let settle = std::time::Duration::from_millis(500);
+        if let Some(left) = settle.checked_sub(self.opened.elapsed()).filter(|left| !left.is_zero()) {
+            ctx.request_repaint_after(left);
+            return;
+        }
+        if self.settings.play_pc {
+            self.shader_prep = None;
+            self.set_up_wine();
+        } else {
+            self.idle_wine = None;
+            self.wine_started = false;
+            self.build_shaders();
+        }
+    }
+
+    fn build_shaders(&mut self) {
+        let emulator = game::find_emulator(&self.settings);
+        let Some(key) = emulator.and_then(|emulator| shader_prep::Key::new(emulator, &self.settings)) else { return };
+        if self.shaders_built.as_ref() == Some(&key) || self.shader_prep.as_ref().is_some_and(|p| p.key == key) {
+            return;
+        }
+        // The old one goes first, as both write to the same cache.
+        self.shader_prep = None;
+        let (events, wake, of) = (self.events_tx.clone(), self.wake.clone(), key.clone());
+        self.shader_prep = Some(shader_prep::Prep::start(key, &self.dirs.data, &self.dirs.user, move || {
+            let _ = events.send(Event::ShadersBuilt(of));
+            wake();
+        }));
+    }
+
+    /// Makes Podrace's Wine folder if there is none, and then keeps Wine running in it. A start meanwhile
+    /// waits for the folder and goes on from there. If it fails, that start tries again and says why.
+    fn set_up_wine(&mut self) {
+        let prefix = pc::prefix(&self.dirs.data);
+        let ready = pc::prefix_ready(&prefix);
+        let tried = if ready { self.wine_started } else { self.wine_set_up };
+        if tried {
+            return;
+        }
+        let Some(Ok(install)) = self.pc_install().cloned() else { return };
+        if ready {
+            self.wine_started = true;
+            self.idle_wine = pc::idle_wine(&prefix);
+            return;
+        }
+        self.wine_set_up = true;
+        let (log, wake) = (self.dirs.data.join("pc-wineboot.log"), self.wake.clone());
+        std::thread::spawn(move || {
+            if let Err(why) = pc::set_up_wine(&prefix, &install, &log) {
+                eprintln!("podrace: couldn't set up Wine ahead: {why}");
+            }
+            wake();
+        });
     }
 
     /// Starts the next check when nothing else runs, and stops one when something does. It goes on from
@@ -2144,6 +2240,17 @@ impl App {
                     }
                     Err(why) if ours && asked => self.error = Some(format!("Couldn't check that replay: {why}")),
                     Err(_) => {}
+                }
+            }
+            Event::ShadersFetched => {
+                self.shaders_built = None;
+                self.shader_prep = None;
+            }
+            Event::ShadersBuilt(key) => {
+                // One that was replaced meanwhile says nothing about the settings now.
+                if self.shader_prep.as_ref().is_some_and(|prep| prep.key == key) {
+                    self.shader_prep = None;
+                    self.shaders_built = Some(key);
                 }
             }
             Event::ConsoleCopied(result) => {
@@ -2740,6 +2847,8 @@ impl App {
             game::seat_names(port, &self.settings.name, &peer.player.name)
         };
         let _ = controls::ensure_defaults(&self.dirs.user);
+        // It writes to the same cache.
+        self.shader_prep = None;
         shaders::merge(&self.dirs.data, &self.dirs.user);
         match Game::start(
             &emulator,
@@ -3192,6 +3301,8 @@ impl App {
             self.error = Some("The emulator isn't beside Podrace.".into());
             return;
         };
+        // It writes to the same cache.
+        self.shader_prep = None;
         shaders::merge(&self.dirs.data, &self.dirs.user);
         match Game::start(
             &emulator,
@@ -3766,6 +3877,8 @@ impl App {
             None
         };
         let _ = controls::ensure_defaults(&self.dirs.user);
+        // It writes to the same cache.
+        self.shader_prep = None;
         shaders::merge(&self.dirs.data, &self.dirs.user);
         match Game::start(
             &emulator,

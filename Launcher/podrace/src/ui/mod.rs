@@ -59,6 +59,7 @@ impl eframe::App for App {
         self.reconnect_room(ctx);
         self.run_checks();
         self.prepare_pc_replays();
+        self.prepare_next_start(ctx);
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
@@ -74,6 +75,8 @@ impl eframe::App for App {
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         self.check = None;
+        self.shader_prep = None;
+        self.idle_wine = None;
         self.settings.save(&self.dirs);
         self.codes.save(&self.dirs);
         if let Some(run) = &mut self.run {

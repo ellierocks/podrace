@@ -793,6 +793,14 @@ pub fn launch_blocker(prefix: &Path, install: &Install, log: &Path) -> Option<St
         .map(|why| launch_error(&rotate_log(log), why))
 }
 
+/// Makes the prefix ahead of its first use, unless this computer can't start `install` anyway.
+pub fn set_up_wine(prefix: &Path, install: &Install, log: &Path) -> Result<(), String> {
+    match blocker(prefix, install).or_else(|| find_runner().err()) {
+        Some(why) => Err(why),
+        None => ensure_prefix(prefix, log),
+    }
+}
+
 /// Makes the prefix on first use. It takes a while, so this runs off the UI thread.
 fn ensure_prefix(prefix: &Path, log: &Path) -> Result<(), String> {
     // The controls page and the game can both be the first to need it.
@@ -998,6 +1006,27 @@ fn configure_env(
 /// Whether the runner can start at once: on Linux, Wine's first setup is done.
 pub fn prefix_ready(prefix: &Path) -> bool {
     !WINE || prefix.join(".podrace-ready").is_file()
+}
+
+/// Wine kept running in Podrace's prefix without a game. Starting Wine takes seconds that a game started
+/// meanwhile doesn't wait for. It ends when this is dropped, and with the launcher, whose pipe it reads.
+pub struct IdleWine(Child);
+
+/// None on Windows, or if Wine can't be run, which the next game says.
+pub fn idle_wine(prefix: &Path) -> Option<IdleWine> {
+    if !WINE {
+        return None;
+    }
+    let mut command = wine_command(Path::new("cmd"), prefix);
+    command.stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null());
+    command.spawn().ok().map(IdleWine)
+}
+
+impl Drop for IdleWine {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
 }
 
 /// The runner, reporting the controllers the game can read (crate::pc_pads).
