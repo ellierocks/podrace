@@ -27,7 +27,8 @@ A cold build compiles all of Dolphin, so edit first and build once.
 - Configure with `Tools/podrace/configure-build.sh`, not cmake directly, or you miss the shared
   compiler cache. Run one ninja at a time.
 - Core tests: `ninja -C build tests`, then
-  `./build/Binaries/Tests/tests --gtest_filter='Suite.*'`. You don't need `dolphin-emu` for those.
+  `Tools/podrace/run-tests.py`. To select suites, add `--filter 'Suite.*'`. You don't need
+  `dolphin-emu` for those.
 - Launcher changes only need `cargo test -p podrace` in `Launcher/`.
 - Benchmarks, loopbacks and soaks are for finished changes, not for deciding what to edit.
 
