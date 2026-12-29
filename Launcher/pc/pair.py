@@ -985,6 +985,36 @@ def connect_test(args, root):
     print(f"Connection test passed: both seats said why they couldn't connect ({args.connect_test})", flush=True)
 
 
+def go_on(recording, path, speed, game):
+    """Write a recording as a watcher's launcher does while the run is still going: in uneven pieces, and with
+    nothing for a while when the connection drops. It ends without a FOOTER, as after a crash."""
+    data, at, frames, dropped = recording.read_bytes(), 8, 0, False
+    uneven = random.Random(1)
+    start = time.monotonic()
+    with path.open("ab", buffering=0) as file:
+        file.write(data[:3])
+        held = data[3:8]
+        while at < len(data):
+            tag, size = data[at], struct.unpack_from("<I", data, at + 1)[0]
+            if tag == 4:
+                break
+            if tag == 3:
+                frames = struct.unpack_from("<I", data, at + 5)[0]
+                while time.monotonic() < start + frames / 60 / speed:
+                    time.sleep(0.02)
+                if not dropped and frames > 1500:
+                    dropped = True
+                    time.sleep(12 / speed)
+            held += data[at:at + 9 + size]
+            at += 9 + size
+            cut = uneven.randrange(len(held) + 1)
+            file.write(held[:cut])
+            held = held[cut:]
+        file.write(held)
+    game.stdin.write(b'lk {"over":true}\n')
+    game.stdin.flush()
+
+
 def play(args, root):
     """Play a replay to its end, and report what the game said of it."""
     extra = {
@@ -999,7 +1029,14 @@ def play(args, root):
         "PODRACE_PC_ROOM_FRAMES": str(args.room_frames),
         "PODRACE_PC_TOUR": "3" if args.rooms else "2" if args.soak is not None else "1" if args.tour else "",
     }
+    if args.live:
+        live = root / "live.podrace-pc"
+        live.touch()
+        extra |= {"PODRACE_PC_REPLAY": str(live), "PODRACE_PC_REPLAY_LIVE": "1",
+                  "PODRACE_PC_REPLAY_FAST": str(int(args.live > 1))}
     game = launch_seat(args, root, 0, "", "", "", prepare_env(args), extra)
+    if args.live:
+        threading.Thread(target=go_on, args=(args.play, live, args.live, game), daemon=True).start()
     events = queue.Queue()
     for kind, stream in (("stdout", game.stdout), ("stderr", game.stderr)):
         threading.Thread(target=pump_stream, args=(stream, 0, kind, events), daemon=True).start()
@@ -1333,6 +1370,8 @@ def build_parser():
     parser.add_argument("--record-guest", type=Path, help="the same for seat 1")
     parser.add_argument("--solo", action="store_true", help="play P1's script alone, recording it to --record")
     parser.add_argument("--play", type=Path, metavar="FILE", help="play a replay to its end instead, unpaced")
+    parser.add_argument("--live", type=float, default=0, metavar="SPEED",
+                        help="with --play, as someone watching while it's played, this many times as fast (1: paced)")
     parser.add_argument("--untrusted", action="store_true", help="with --play, don't load the file's game states")
     parser.add_argument("--expect", type=int, default=0, help="the exit code --play must end with")
     parser.add_argument("--seeks", type=lambda text: [int(frame) for frame in text.split(",")], metavar="FRAMES",
@@ -1346,6 +1385,8 @@ def build_parser():
 def validate_args(parser, args):
     if args.seeks and (not args.play or args.expect != 6 or min(args.seeks) <= 1 or len(args.seeks) < 2):
         parser.error("--seeks needs --play --expect 6 and at least two frames after the first")
+    if args.live and (not args.play or args.seeks):
+        parser.error("--live needs --play, without --seeks")
     if (args.roam or args.room_end) and not args.rooms:
         parser.error("--roam and --room-end need --rooms")
     if args.room_end and not 0 < args.room_end < args.room_frames:
