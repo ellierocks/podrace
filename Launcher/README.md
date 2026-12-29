@@ -685,6 +685,10 @@ video, and the time the game was closed between them is black. A longer run is s
 games that play it at once, so it takes most of the processor while it lasts. The run's card shows how far it
 is, and **Stop** gives it up. It needs [FFmpeg](https://ffmpeg.org) installed.
 
+A combined run has **Video…** beside **Rooms…**. It saves the whole run as one video at the sharpness you
+chose last. A GameCube run's recordings follow each other with nothing between them, and a PC run's are
+joined as any other PC run's are.
+
 Both versions save each run as a single compact, crash-durable file: `.podrace` for GameCube and
 `.podrace-pc` for PC, with controller inputs, metadata, mods (and Gecko codes on GameCube) and room
 splits. To share a run, use **Export…**, and another player adds the file with **Import…**, which takes
@@ -832,8 +836,8 @@ can be bundled into a single `.podrace-run` archive with unified room splits and
 - **Suggestions and manual combining:** on GameCube, Podrace detects consecutive save-and-reset segments
   and offers **Combine into run** at the top of **Replays**, or you can click **More → Combine…** to pick and
   order segments yourself.
-- Combined runs show **Rooms…** to jump straight to any room in any segment, and **Export…** / **Import…**
-  to share the whole run as one `.podrace-run` file.
+- Combined runs show **Rooms…** to jump straight to any room in any segment, **Video…** to save the whole
+  run as one video, and **Export…** / **Import…** to share it as one `.podrace-run` file.
 
 Podrace checks each transition between segments:
 
