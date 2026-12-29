@@ -118,7 +118,7 @@ status screens out of Baby menu's Go To Scene list.
 **English menus** shows menus, prompts, names and the shop in English. Story text and hints stay Japanese.
 **Nocuts Noships** skips the cutscenes, intros and three vehicle chapters, but still gives you what you'd earn there.
 
-**Options** on a mod opens its settings, such as a size, a colour or which buttons to hold. They count from the next
+The **Options** button on a mod opens its settings, such as a size, a colour or which buttons to hold. They count from the next
 start of the game, and **Reset to defaults** puts them back.
 
 - **Changes the game:** in a room the host picks these, and their options, for both of you. You both need the same build of
