@@ -19,8 +19,8 @@ says what is wrong with a card that can't be used, and lists the steps. It's als
    16 MiB long run) and put `podrace.dol` on it. Use an SD adapter in slot B.
    Keep it there until power off.
 2. Launch the DOL from Swiss in GameCube mode with the disc inserted. Use
-   standard video and disc settings. Press **A** for a fast 2 MiB reservation
-   for short tests or **X** for a 16 MiB full run. Both capture DVD timing. The program checks
+   standard video and disc settings. Press **A** to record for up to 10 hours (16 MiB), or
+   **X** for up to an hour (2 MiB), which is ready sooner. The program checks
    contiguous space and spot-checks the reserved sectors before handing off to
    the disc. If setup fails, power off and retry with another card. A failed
    allocation may leave a reservation on the card.
@@ -50,7 +50,7 @@ A matching replay alone cannot establish load parity.
 
 ## Timing a full run
 
-Choose **X** for a speedrun, play through saves and soft resets, then stop as above.
+Press **A**, play through saves and soft resets, then stop as above.
 The launcher's copy has everything that the SD recording has. Copies made before Podrace
 kept the header lack it, so use the file on the SD card for those. The recording includes save
 data. To share timing without sharing saves or inputs, generate the JSON below and share only
@@ -81,7 +81,8 @@ SDK's soft reboot. The apploader close wrapper reinstalls the hooks. Loader
 flips outside that call do not advance the index. The UI duration is a step
 estimate, not a race timer.
 
-Each run reserves 2 MiB by default (or 16 MiB with X). After unmount, a
+Each run reserves 16 MiB (or 2 MiB with X, or when the card has no room for more). A minute of play
+takes some 25 KiB. After unmount, a
 three-sector queue feeds the game's slot B EXI channel one transaction phase
 per step. The recorder
 doesn't wait for completion in a loop during play. In a soft reset, it writes
@@ -106,7 +107,8 @@ The DVDLowRead hook counts calls and bytes and remembers the latest requested of
 It replaces one checked instruction after the SDK saves LR and executes that instruction
 before returning. It issues no disc commands. If the instruction differs, the recording
 continues without DVD statistics. The header stores the drive date at byte 52 and time base
-ticks for 60 video fields at byte 56, both from startup checks already performed.
+ticks for 60 video fields at byte 56, both from startup checks already performed. Byte 60 has the
+version of `podrace.dol`, 0 for those before it was kept.
 
 PAD1 bytes 26 and 27 indicate counter availability and snapshot count. Snapshots grow
 backwards from byte 496, each three big-endian u32 values (requests, bytes, offset).

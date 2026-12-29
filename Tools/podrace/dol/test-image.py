@@ -21,6 +21,10 @@ if not control and not attempts and args.dol.name != "podrace-test.dol":
 with (d / "fat.img").open("xb") as fat:
     fat.truncate(64 * 1024 * 1024)
 subprocess.run(["mkfs.fat", "-F32", d / "fat.img"], check=True)
+# Without a display there is no keyboard, and Dolphin would leave the controller unplugged.
+pads = d / "user/Config/GCPadNew.ini"
+pads.parent.mkdir(parents=True)
+pads.write_text("[GCPad1]\nOptions/Always Connected = True\n")
 cmd = [
     os.environ.get("EMU", "dolphin-emu-nogui"),
     "-p",

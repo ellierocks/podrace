@@ -344,11 +344,16 @@ bool prepare_card(State* state, const u8* drive_date, u32 frames_60)
   printf("  Run %u   %s\n\n"
          "  Stop: hold L+R+Z+Down until the top-left bar fills.\n"
          "  Yellow = saving   Green = safe to power off   Red = SD error\n"
-         "  Leave the card in slot B during play.\n\n"
-         "  Press A to start (2 MiB, fast)\n"
-         "  Press X for a full run (16 MiB) - DVD timing automatic\n",
+         "  Leave the card in slot B during play.\n\n",
          (unsigned)run, stamp);
-  reserve_sectors = QUICK_SECTORS;
+  // A minute of play takes some 25 KiB, resets and all.
+  const bool full = free_mb >= 17;
+  if (full)
+    printf("  Press A to record for up to 10 hours\n"
+           "  Press X to record for up to 1 hour, which is ready sooner\n");
+  else
+    printf("  Press A to record for up to 1 hour. Free 17 MiB for more.\n");
+  reserve_sectors = full ? SECTORS : QUICK_SECTORS;
 #ifndef MAILBOX
   for (;;)
   {
@@ -356,13 +361,10 @@ bool prepare_card(State* state, const u8* drive_date, u32 frames_60)
     PAD_ScanPads();
     u16 down = PAD_ButtonsDown(0);
     if (down & PAD_BUTTON_A)
+      break;
+    if (down & PAD_BUTTON_X)
     {
       reserve_sectors = QUICK_SECTORS;
-      break;
-    }
-    if ((down & PAD_BUTTON_X) && free_mb >= 17)
-    {
-      reserve_sectors = SECTORS;
       break;
     }
   }
@@ -400,7 +402,8 @@ bool prepare_card(State* state, const u8* drive_date, u32 frames_60)
                              .save_sectors = save_sectors,
                              .save_bytes = save_bytes,
                              .card_flags = CARD_FLAG_PROBED | FAST_PADS,
-                             .frames_60 = frames_60};
+                             .frames_60 = frames_60,
+                             .recorder = RECORDER};
         memcpy(buffer[j].drive_date, drive_date, 4);
       }
       else if (sec < data_start)

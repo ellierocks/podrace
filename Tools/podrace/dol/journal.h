@@ -3,6 +3,9 @@
 #include <stdint.h>
 
 // All fields on the card are big endian. The first sector is a run descriptor.
+// Raise it with every change to podrace.dol. The launcher looks for it to tell an old one on a card
+// (sd_cards.rs), and each recording has it. Recordings from before it was kept have 0.
+#define RECORDER 1
 enum
 {
   QUICK_SECTORS = 4096,
@@ -25,7 +28,8 @@ typedef struct
   uint32_t card_flags;
   uint8_t drive_date[4];
   uint32_t frames_60;
-  uint8_t reserved[452];
+  uint32_t recorder;
+  uint8_t reserved[448];
 } Header;
 _Static_assert(sizeof(Header) == 512, "header sector size");
 
