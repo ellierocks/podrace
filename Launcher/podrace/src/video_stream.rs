@@ -8,26 +8,42 @@
 //!
 //! The stream, little endian: `PODV`, version, the pictures' rate as two numbers, the time the part begins at.
 //! Then records of `kind, stream, 0, 0`, the payload's size and a time in nanoseconds, followed by the payload.
-//! A picture's payload is its width, its height and its rows. A sound's is its rate as two numbers and 16-bit
-//! stereo samples. The last record says when the part ends, and whether the replay played to there as it was
+//! A picture's payload is its width and its height, both even, and the picture as NV12: a byte of light for
+//! every pixel, then two of colour for every four, for BT.709 video in video's range. That is what an encoder
+//! takes as it is. Its stream is 2. A sound's payload is its rate as two numbers and 16-bit stereo samples. The last record says when the part ends, and whether the replay played to there as it was
 //! recorded.
 
 use std::collections::VecDeque;
 use std::io::{self, Read};
 
-pub const VERSION: u32 = 2;
+pub const VERSION: u32 = 3;
 /// The file's sound.
 pub const SOUND_RATE: u64 = 48_000;
 const SECOND: u128 = 1_000_000_000;
 const PICTURE: u8 = 1;
 const SOUND: u8 = 2;
 const END: u8 = 3;
+/// How a picture is sent.
+const NV12: u8 = 2;
 /// Nothing a game sends is larger: a picture of 16384 by 16384.
 const MOST: u32 = 1 << 30;
 /// Sound blocks of one stream follow each other if their times agree this well.
 const FOLLOWS_NS: f64 = 2_000_000.0;
 /// A sound is built from this many samples on each side of it.
 const SIDE: usize = 12;
+
+/// How many bytes a picture of this size is, if it is one that NV12 has.
+pub fn picture_bytes(width: u32, height: u32) -> Option<u64> {
+    (width > 0 && height > 0 && (width | height) & 1 == 0).then(|| u64::from(width) * u64::from(height) * 3 / 2)
+}
+
+/// A picture of this size with nothing in it.
+pub fn black(width: u32, height: u32) -> Vec<u8> {
+    let pixels = width as usize * height as usize;
+    let mut picture = vec![16u8; pixels * 3 / 2];
+    picture[pixels..].fill(128);
+    picture
+}
 
 fn invalid(what: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, what.to_string())
@@ -44,7 +60,7 @@ pub struct Header {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Record {
     /// Its rows are in the payload, four bytes a pixel.
-    Picture { ns: u64, bgra: bool, width: u32, height: u32 },
+    Picture { ns: u64, width: u32, height: u32 },
     /// Its samples are in the payload.
     Sound { ns: u64, stream: u8, rate: (u32, u32) },
     /// `whole`: the replay played to its end as it was recorded.
@@ -96,9 +112,8 @@ pub fn read_record(from: &mut impl Read, payload: &mut Vec<u8>) -> io::Result<Re
     payload.resize(size as usize - lead, 0);
     from.read_exact(payload)?;
     match head[0] {
-        PICTURE if u64::from(pair.0) * u64::from(pair.1) * 4 == payload.len() as u64 && pair.0 > 0 => Ok(Record::Picture {
+        PICTURE if head[1] == NV12 && picture_bytes(pair.0, pair.1) == Some(payload.len() as u64) => Ok(Record::Picture {
             ns,
-            bgra: head[1] == 1,
             width: pair.0,
             height: pair.1,
         }),
@@ -399,11 +414,11 @@ mod tests {
         }
         bytes.extend_from_slice(&5_000u64.to_le_bytes());
         let mut picture = Vec::new();
-        for n in [2u32, 1] {
+        for n in [2u32, 2] {
             picture.extend_from_slice(&n.to_le_bytes());
         }
-        picture.extend_from_slice(&[1, 2, 3, 4, 5, 6, 7, 8]);
-        bytes.extend(record(PICTURE, 1, 7_000, &picture));
+        picture.extend_from_slice(&[1, 2, 3, 4, 5, 6]);
+        bytes.extend(record(PICTURE, NV12, 7_000, &picture));
         let mut sound = Vec::new();
         for n in [54_000_000u32, 1686] {
             sound.extend_from_slice(&n.to_le_bytes());
@@ -417,9 +432,9 @@ mod tests {
         assert_eq!(read_header(&mut from).unwrap(), Header { rate: NTSC, begins_ns: 5_000 });
         assert_eq!(
             read_record(&mut from, &mut payload).unwrap(),
-            Record::Picture { ns: 7_000, bgra: true, width: 2, height: 1 }
+            Record::Picture { ns: 7_000, width: 2, height: 2 }
         );
-        assert_eq!(payload, [1, 2, 3, 4, 5, 6, 7, 8]);
+        assert_eq!(payload, [1, 2, 3, 4, 5, 6]);
         assert_eq!(
             read_record(&mut from, &mut payload).unwrap(),
             Record::Sound { ns: 8_000, stream: 1, rate: (54_000_000, 1686) }
@@ -444,9 +459,14 @@ mod tests {
         for n in [2u32, 2] {
             picture.extend_from_slice(&n.to_le_bytes());
         }
-        picture.extend_from_slice(&[0; 8]);
-        let bytes = record(PICTURE, 0, 0, &picture);
-        assert!(read_record(&mut bytes.as_slice(), &mut Vec::new()).is_err());
+        // Four bytes a pixel, as it was once sent, and a size that NV12 doesn't have.
+        let old = [picture.as_slice(), &[0; 16]].concat();
+        assert!(read_record(&mut record(PICTURE, 1, 0, &old).as_slice(), &mut Vec::new()).is_err());
+        assert!(read_record(&mut record(PICTURE, NV12, 0, &old).as_slice(), &mut Vec::new()).is_err());
+        assert_eq!(picture_bytes(3, 2), None);
+        picture.extend_from_slice(&black(2, 2));
+        assert!(read_record(&mut record(PICTURE, NV12, 0, &picture).as_slice(), &mut Vec::new()).is_ok());
+        assert_eq!(black(2, 2), [16, 16, 16, 16, 128, 128]);
     }
 
     /// The time of a console's field `n`, which doesn't begin on a whole frame of the grid.

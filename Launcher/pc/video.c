@@ -2,6 +2,7 @@
 #include <winsock2.h>
 #include "video.h"
 #include "movie.h"
+#include "nv12.h"
 #include "soft-sound.h"
 
 #include <math.h>
@@ -10,7 +11,7 @@
 #include <string.h>
 
 // Pictures are read from the GPU this many later, so that neither waits for the other.
-enum { BEHIND = 3, PICTURE = 1, SOUND = 2, END = 3, BGRA = 1 };
+enum { BEHIND = 3, PICTURE = 1, SOUND = 2, END = 3, NV12 = 2 };
 #define STEP_NS (1000000000ull / 60)
 
 typedef struct {
@@ -29,6 +30,7 @@ static struct {
     IDirect3DSurface9 *small;
     Taken taken[BEHIND];
     unsigned first, count;
+    uint8_t *nv12; // A picture as it is sent.
     CRITICAL_SECTION lock;
 } video;
 
@@ -41,7 +43,8 @@ BOOL video_init(void) {
     if (!length)
         return TRUE;
     if (length >= sizeof(text) || sscanf(text, "%5u:%4ux%4u", &video.port, &video.width, &video.height) != 3 ||
-        !video.port || video.port > 65535 || !video.width || !video.height || WSAStartup(MAKEWORD(2, 2), &data))
+        !video.port || video.port > 65535 || !video.width || !video.height || (video.width | video.height) & 1 ||
+        WSAStartup(MAKEWORD(2, 2), &data) || !(video.nv12 = malloc(video.width * video.height * 3 / 2)))
         return FALSE;
     InitializeCriticalSection(&video.lock);
     video.socket = INVALID_SOCKET;
@@ -82,7 +85,7 @@ static BOOL begin(uint64_t ns) {
         TerminateProcess(GetCurrentProcess(), 1);
         return FALSE;
     }
-    uint32_t hello[] = {2, 60, 1};
+    uint32_t hello[] = {3, 60, 1};
     put("PODV", 4);
     put(hello, sizeof(hello));
     put(&ns, sizeof(ns));
@@ -120,15 +123,13 @@ static void send_picture(void) {
         fprintf(stderr, "Podrace PC: video: a picture was lost at %.3f s\n", t->ns / 1e9);
         return;
     }
-    uint32_t size[2] = {video.width, video.height}, row = video.width * 4;
-    put_head(PICTURE, BGRA, sizeof(size) + row * video.height, t->ns);
-    put(size, sizeof(size));
-    if ((uint32_t)bits.Pitch == row)
-        put(bits.pBits, row * video.height);
-    else
-        for (unsigned y = 0; y < video.height; ++y)
-            put((const BYTE *)bits.pBits + y * bits.Pitch, row);
+    // What an encoder takes as it is, and three eighths of the bytes.
+    uint32_t size[2] = {video.width, video.height}, bytes = video.width * video.height * 3 / 2;
+    nv12_from(bits.pBits, bits.Pitch, (int)video.width, (int)video.height, 2, 0, TRUE, video.nv12);
     t->copy->lpVtbl->UnlockRect(t->copy);
+    put_head(PICTURE, NV12, sizeof(size) + bytes, t->ns);
+    put(size, sizeof(size));
+    put(video.nv12, bytes);
 }
 
 static void drop(IDirect3DSurface9 **surface) {

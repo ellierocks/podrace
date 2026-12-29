@@ -795,6 +795,7 @@ add_library(core
   Rollback/SeekCapture.cpp
   Rollback/SeekCapture.h
   Rollback/SessionPort.cpp
+  Rollback/Nv12.h
   Rollback/VideoExport.cpp
   Rollback/VideoExport.h
   Rollback/SessionPort.h
