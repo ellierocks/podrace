@@ -182,6 +182,32 @@ jobs:
           path: ${{ runner.temp }}/pc
           if-no-files-found: error
 
+      # The FFmpeg that saves a run as a video is in the emulator's part of a package, so it's built when
+      # that is, and kept for each version of its script. Windows' is built here, where llvm-mingw is.
+      - name: Cache FFmpeg for Windows
+        id: ffmpeg_cache
+        if: steps.build.outputs.build != '' && steps.emulator.outputs.from == ''
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ~/.cache/podrace-ffmpeg-windows
+          key: podrace-ffmpeg-windows-${{ hashFiles('Tools/podrace/build-ffmpeg.sh', 'Tools/podrace/fetch-llvm-mingw.sh') }}
+
+      - name: Build FFmpeg for Windows
+        if: steps.build.outputs.build != '' && steps.emulator.outputs.from == '' && steps.ffmpeg_cache.outputs.cache-hit != 'true'
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq nasm
+          PATH="$(Tools/podrace/fetch-llvm-mingw.sh "$HOME/.cache/podrace-llvm-mingw"):$PATH" \
+            Tools/podrace/build-ffmpeg.sh windows "$HOME/.cache/podrace-ffmpeg-windows"
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: steps.build.outputs.build != '' && steps.emulator.outputs.from == ''
+        with:
+          name: podrace-ffmpeg-windows
+          path: |
+            ~/.cache/podrace-ffmpeg-windows/ffmpeg.exe
+            ~/.cache/podrace-ffmpeg-windows/ffmpeg-LICENSE.txt
+          if-no-files-found: error
+
       - name: Build the console recorder
         if: steps.build.outputs.build != ''
         env:
@@ -253,7 +279,7 @@ jobs:
       - name: Packages (full build)
         if: needs.prepare.outputs.emulator_from == ''
         run: |
-          Tools/podrace/ci-packages.sh ninja-build pkg-config zip binutils ccache \
+          Tools/podrace/ci-packages.sh ninja-build pkg-config zip binutils ccache nasm \
             gcc-12 g++-12 libx11-dev libxi-dev libxext-dev libxrandr-dev libegl-dev libgl-dev \
             libpulse-dev libasound2-dev libudev-dev libvulkan-dev libxkbcommon-dev libwayland-dev \
             patchelf libfontconfig1 libfreetype6 libdbus-1-3 libxkbcommon-x11-0 libxcb-cursor0 \
@@ -302,6 +328,13 @@ jobs:
           fi
           echo "CMAKE_PREFIX_PATH=$HOME/.cache/podrace-qt-6.8.3/6.8.3/gcc_64" >> "$GITHUB_ENV"
 
+      - name: Cache FFmpeg
+        if: needs.prepare.outputs.emulator_from == ''
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ~/.cache/podrace-ffmpeg-linux
+          key: podrace-ffmpeg-linux-2204-${{ hashFiles('Tools/podrace/build-ffmpeg.sh') }}
+
       # Swatinem/rust-cache prunes stale target artifacts instead of saving a new 1.6 GB archive
       # per commit, preventing cache quota thrashing that previously evicted podrace-linux-ccache.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
@@ -345,7 +378,8 @@ jobs:
         run: |
           export CCACHE_DIR="$HOME/.cache/ccache"
           if command -v ccache >/dev/null; then ccache --zero-stats; fi
-          PODRACE_PC_DIR="$RUNNER_TEMP/pc" Tools/podrace-package-linux.sh "$RUNNER_TEMP/build" "$RUNNER_TEMP/out"
+          PODRACE_PC_DIR="$RUNNER_TEMP/pc" PODRACE_FFMPEG_DIR="$HOME/.cache/podrace-ffmpeg-linux" \
+            Tools/podrace-package-linux.sh "$RUNNER_TEMP/build" "$RUNNER_TEMP/out"
           if command -v ccache >/dev/null; then ccache --show-stats; fi
           cd "$RUNNER_TEMP/out" && sha256sum podrace-*-linux-x64.zip podrace-*-linux-x64-update.zip > SHA256SUMS-linux
 
@@ -395,6 +429,12 @@ jobs:
         with:
           name: podrace-dol
           path: ${{ runner.temp }}/dol
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        if: needs.prepare.outputs.emulator_from == ''
+        with:
+          name: podrace-ffmpeg-windows
+          path: ${{ runner.temp }}/ffmpeg
 
       - name: Version
         run: |
@@ -510,11 +550,12 @@ jobs:
           foreach ($dir in "$env:RUNNER_TEMP\stage", "$env:RUNNER_TEMP\stage-update") { if (Test-Path $dir) { Remove-Item -Recurse -Force $dir } }
           $pkg = "$env:RUNNER_TEMP\stage\podrace"; New-Item -ItemType Directory -Force $pkg | Out-Null
           # The emulator part, which only changes with the emulator: the emulator, Podrace Dolphin,
-          # Qt, and the D3D compiler and MSVC runtime they load.
+          # Qt, the D3D compiler and MSVC runtime they load, and the FFmpeg that saves a run as a video.
           $runtime = 'd3dcompiler_47.dll','msvcp140.dll','msvcp140_atomic_wait.dll','vcruntime140.dll','vcruntime140_1.dll'
+          $ffmpeg = 'ffmpeg.exe','ffmpeg-LICENSE.txt'
           if ($env:EMULATOR_FROM) {
             $old = $env:EMULATOR_FROM
-            foreach ($name in @('podrace-emu.exe', 'podrace-dolphin.exe', 'qt.conf') + $runtime) { Copy-Item "$old\$name" $pkg }
+            foreach ($name in @('podrace-emu.exe', 'podrace-dolphin.exe', 'qt.conf') + $runtime + $ffmpeg) { Copy-Item "$old\$name" $pkg }
             Copy-Item "$old\Qt6*.dll" $pkg
             Copy-Item -Recurse "$old\QtPlugins" "$pkg\QtPlugins"
           } else {
@@ -536,7 +577,9 @@ jobs:
             foreach ($name in $runtime | Select-Object -Skip 1) {
               Copy-Item (Join-Path $crt.FullName $name) $pkg
             }
+            foreach ($name in $ffmpeg) { Copy-Item "$env:RUNNER_TEMP\ffmpeg\$name" $pkg }
           }
+          if (-not (Test-Path "$pkg\ffmpeg.exe")) { throw 'no ffmpeg.exe' }
           if (-not (Test-Path "$pkg\Qt6Widgets.dll") -or -not (Test-Path "$pkg\QtPlugins\platforms\qwindows.dll")) { throw 'Qt not deployed beside Dolphin.exe' }
           $base = (Get-Item $pkg).FullName
           $emulator = @(Get-ChildItem $pkg -Recurse -File | ForEach-Object { $_.FullName.Substring($base.Length + 1) })
@@ -572,6 +615,9 @@ jobs:
             "Podrace Dolphin's window uses Qt 6.8.3 (https://www.qt.io), unmodified, under the GNU LGPL v3"
             "(LICENSES\LGPL-3.0-only.txt). Its Qt6*.dll files and QtPlugins can be replaced with any compatible"
             "Qt 6 build; Qt's source is at https://download.qt.io/official_releases/qt/."
+            ""
+            "ffmpeg.exe is FFmpeg (https://ffmpeg.org) built with x264, unmodified, under the GNU GPL v2 or later."
+            "ffmpeg-LICENSE.txt has the versions, where their source is and how it was built."
           ) | Set-Content "$pkg\SOURCE.txt" -Encoding utf8
           # The emulator part's files and SHA-256s, for launchers to check their copy against
           # (Launcher/podrace/src/update.rs), then the package and the update zip without that part.
