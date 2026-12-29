@@ -204,6 +204,11 @@ impl Run {
         self.parts.len()
     }
 
+    /// Where in the run this frame of one of its recordings is, as the run's frames count.
+    pub fn run_frame(&self, recording: usize, frame: u32) -> u32 {
+        self.timeline.starts.get(recording).copied().unwrap_or(0) + frame
+    }
+
     /// What each game of a video plays when `games` run at once: every recording, the short ones too, as a
     /// video leaves nothing out, and the long ones shared between them. `range`: the first and the last of the
     /// run's frames that the video has, if not all.
