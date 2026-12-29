@@ -58,6 +58,36 @@ static int by_place(const void *a, const void *b) {
     return x->changes_game != y->changes_game ? y->changes_game - x->changes_game : strcmp(x->id, y->id);
 }
 
+// Points the mod at what the player set in its menu. Without that it goes by its own defaults.
+static BOOL set_options(const ModEntry *entry, const char *id) {
+    enum { MOST = 1024 };
+    static char all[32768];
+    size_t length = strlen(id);
+    if (GetEnvironmentVariableA("PODRACE_PC_MOD_OPTIONS", all, sizeof(all)) >= sizeof(all))
+        return refuse("Too many options of mods are changed");
+    const char *hex = all;
+    while (*hex && (strncmp(hex, id, length) || hex[length] != '=')) {
+        hex += strcspn(hex, ",");
+        hex += *hex == ',';
+    }
+    if (!*hex)
+        return TRUE;
+    hex += length + 1;
+    unsigned size = entry->options ? entry->options_size : 0;
+    BYTE *values = size && size <= MOST ? VirtualAlloc(NULL, size, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE) : NULL;
+    BOOL good = values && strspn(hex, "0123456789abcdef") == 2 * size && (!hex[2 * size] || hex[2 * size] == ',');
+    for (unsigned i = 0; good && i < size; ++i) {
+        unsigned value;
+        good = sscanf(hex + 2 * i, "%2x", &value) == 1;
+        values[i] = (BYTE)value;
+    }
+    DWORD before;
+    if (!good || !VirtualProtect(values, size, PAGE_READONLY, &before))
+        return refuse("The options of the mod %s don't fit it", entry->name);
+    *entry->options = values;
+    return TRUE;
+}
+
 static BOOL choose(void) {
     char list[4096];
     DWORD size = GetEnvironmentVariableA("PODRACE_PC_MODS", list, sizeof(list));
@@ -82,6 +112,8 @@ static BOOL choose(void) {
             continue;
         if (on_count == MAX_MODS)
             return refuse("Too many mods are on");
+        if (!set_options(entry, id))
+            return FALSE;
         on[on_count++] = entry;
         changing += entry->changes_game;
     }

@@ -19,6 +19,7 @@ mod game;
 mod game_art;
 mod gc_mods;
 mod mod_files;
+mod mod_options;
 mod mods;
 mod net;
 mod pc;
@@ -172,6 +173,8 @@ struct Lobby {
     swapped: bool,
     room_settings_sync: bool,
     fast_loads_supported: bool,
+    /// The server passes on what the host set in its mods' options.
+    mod_options_supported: bool,
     room_settings: RoomSettings,
     /// The host's pick for this room: it plays ports 1 and 2 and the guest watches. Not saved.
     spectator: bool,
@@ -640,6 +643,8 @@ struct ModList {
     adding: Option<mod_files::Package>,
     /// The added mod whose Remove button was clicked, until they say whether to.
     removing: Option<std::path::PathBuf>,
+    /// The ids of those whose options are open.
+    open: std::collections::BTreeSet<String>,
 }
 
 struct App {
@@ -1136,7 +1141,7 @@ impl App {
                 return;
             }
         };
-        let used: Vec<_> = mods.iter().map(|m| mods::Used::new(m, &[0])).collect();
+        let used: Vec<_> = mods.iter().map(|m| mods::Used::new(RoomMode::Pc, m, &[0])).collect();
         self.pc_starting = true;
         self.settings.save(&self.dirs);
         let display = self.settings.pc_display();
@@ -1280,12 +1285,25 @@ impl App {
         }
     }
 
+    /// This mod with its options as this player set them.
+    fn with_options(&self, game: RoomMode, module: &mods::Mod) -> mods::Mod {
+        let set = self.settings.mod_options(game).get(&module.id);
+        mods::Mod { set: set.map(|set| module.options.changed(set)).unwrap_or_default(), ..module.clone() }
+    }
+
     /// The mods this player turned on. With none on, it doesn't matter whether the list can be read.
     fn picked_mods(&self, game: RoomMode) -> Result<Vec<mods::Mod>, String> {
         let on = self.settings.mods(game);
         match &self.mods(game).found {
             Some(Err(why)) if !on.is_empty() => Err(why.clone()),
-            _ => mods::pick(self.mod_list(game), on),
+            _ => {
+                let mods: Vec<_> = mods::pick(self.mod_list(game), on)?
+                    .iter()
+                    .map(|m| self.with_options(game, m))
+                    .collect();
+                mods::options_fit(game, &mods)?;
+                Ok(mods)
+            }
         }
     }
 
@@ -1310,6 +1328,14 @@ impl App {
                 )),
                 None => Ok((Vec::new(), looks)),
             };
+        }
+        if lobby.seat == 0 && !lobby.mod_options_supported {
+            if let Some(m) = mine.iter().find(|m| !m.set.is_empty()) {
+                return Err(format!(
+                    "This room server is too old to pass on a mod's options. Reset those of {} to their defaults to play here.",
+                    m.name
+                ));
+            }
         }
         let shared = mods::for_room(game, self.mod_list(game), &lobby.room_settings, peer)?;
         Ok((shared, looks))
@@ -1343,12 +1369,17 @@ impl App {
 
     fn local_room_settings(&self, game: RoomMode) -> RoomSettings {
         // A mod this Podrace doesn't have stops the run before it starts (room_mods).
-        let mods: Vec<_> = self
+        let mut mods: Vec<_> = self
             .mod_list(game)
             .iter()
             .filter(|m| m.shared(game) && self.settings.mods(game).contains(&m.id))
-            .map(mods::Mod::room_mod)
+            .map(|m| self.with_options(game, m))
             .collect();
+        if mods::options_fit(game, &mods).is_err() {
+            // More than a message to the server holds, which stops the run too.
+            mods.iter_mut().for_each(|m| m.set.clear());
+        }
+        let mods: Vec<_> = mods.iter().map(mods::Mod::room_mod).collect();
         if game == RoomMode::Pc {
             // A PC room only carries the PC game's own options.
             return RoomSettings {
@@ -1518,6 +1549,7 @@ impl App {
             swapped: false,
             room_settings_sync: false,
             fast_loads_supported: false,
+            mod_options_supported: false,
             room_settings: initial_settings,
             spectator: false,
             fast_loads: false,
@@ -2431,6 +2463,7 @@ impl App {
                 player_ports,
                 room_settings,
                 fast_loads_supported,
+                mod_options,
                 resume,
             } => {
                 if lobby.offline && lobby.code.as_deref() == Some(room.as_str()) {
@@ -2455,6 +2488,7 @@ impl App {
                 lobby.player_ports = player_ports;
                 lobby.room_settings_sync = room_settings;
                 lobby.fast_loads_supported = fast_loads_supported;
+                lobby.mod_options_supported = mod_options;
                 if seat == 0 && room_settings {
                     lobby.room_settings = local_settings.clone();
                     lobby.room.send(ClientMsg::SetRoomSettings {
@@ -2701,7 +2735,7 @@ impl App {
             return;
         };
         let staged = self.room_mods(&peer_player).and_then(|(mods, _)| {
-            let used = mods::used_in_room(&mods, &[], lobby.seat, &[]);
+            let used = mods::used_in_room(RoomMode::GameCube, &mods, &[], lobby.seat, &[]);
             Ok((gc_mods::stage(&self.dirs.data, &mods)?, used))
         });
         let (mods, used_mods) = match staged {
@@ -2968,7 +3002,7 @@ impl App {
         let (mods, used) = match self.room_mods(&peer.player) {
             Ok((shared, looks)) => (
                 shared.iter().chain(&looks).cloned().collect(),
-                mods::used_in_room(&shared, &looks, lobby.seat, &peer.looks),
+                mods::used_in_room(RoomMode::Pc, &shared, &looks, lobby.seat, &peer.looks),
             ),
             Err(why) => {
                 lobby.room.send(ClientMsg::Ended {
@@ -3790,7 +3824,7 @@ impl App {
         };
         self.load_mods(RoomMode::GameCube);
         let staged = self.picked_mods(RoomMode::GameCube).and_then(|mods| {
-            let used = mods.iter().map(|m| mods::Used::new(m, &[0])).collect();
+            let used = mods.iter().map(|m| mods::Used::new(RoomMode::GameCube, m, &[0])).collect();
             Ok((gc_mods::stage(&self.dirs.data, &mods)?, used))
         });
         let (mods, used_mods): (_, Vec<_>) = match staged {
@@ -4521,6 +4555,37 @@ mod tests {
     }
 
     #[test]
+    fn both_players_run_a_mod_with_the_options_that_the_host_set() {
+        use super::mod_options::Value;
+        use super::RoomMode::GameCube;
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = super::ui::previews::app(dir.path(), true);
+        super::ui::previews::add_options(&mut app, GameCube);
+        app.settings.gc_mods = vec!["room-timer".into()];
+        // One that an update took away stays saved, and nothing gets to see it.
+        app.settings.gc_mod_options.get_mut("room-timer").unwrap().insert("gone".into(), Value::Number(3));
+        super::ui::previews::enter_room(&mut app, GameCube, 0, true);
+        let picked = app.local_room_settings(GameCube);
+        let set = picked.mods[0].options.clone();
+        assert_eq!(set, [("size".to_string(), Value::Number(120)), ("previous".into(), Value::Switch(false))].into());
+        app.lobby.as_mut().unwrap().room_settings = picked.clone();
+        let peer = app.lobby.as_ref().unwrap().peer.as_ref().unwrap().player.clone();
+        assert_eq!(app.room_mods(&peer).unwrap().0[0].set, set);
+        app.lobby.as_mut().unwrap().mod_options_supported = false;
+        assert!(app.room_mods(&peer).unwrap_err().contains("too old to pass on a mod's options"));
+
+        // A guest gets the host's, whatever their own are.
+        super::ui::previews::enter_room(&mut app, GameCube, 1, true);
+        app.settings.gc_mod_options.get_mut("room-timer").unwrap().insert("size".into(), Value::Number(60));
+        app.lobby.as_mut().unwrap().room_settings = picked;
+        assert_eq!(app.room_mods(&peer).unwrap().0[0].set, set);
+        for (id, value) in [("size", Value::Number(121)), ("size", Value::Text("120".into())), ("other", Value::Switch(true))] {
+            app.lobby.as_mut().unwrap().room_settings.mods[0].options = [(id.to_string(), value)].into();
+            assert!(app.room_mods(&peer).unwrap_err().contains("something it doesn't have"));
+        }
+    }
+
+    #[test]
     fn rooms_for_the_two_games_keep_their_mods_apart() {
         use super::RoomMode::{GameCube, Pc};
         let dir = tempfile::tempdir().unwrap();
@@ -4545,7 +4610,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut app = with_gc_mod(dir.path());
         let used = |app: &super::App, hash: Option<&str>| {
-            let mut used = super::mods::Used::new(&app.mod_list(super::RoomMode::GameCube)[0], &[0]);
+            let mut used = super::mods::Used::new(super::RoomMode::GameCube, &app.mod_list(super::RoomMode::GameCube)[0], &[0]);
             if let Some(hash) = hash {
                 (used.id, used.hash) = ("gone".into(), hash.into());
             }

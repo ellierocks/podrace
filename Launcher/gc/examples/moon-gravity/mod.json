@@ -1,7 +1,11 @@
 {
   "name": "Moon gravity",
   "author": "Podrace",
-  "version": "1.0",
+  "version": "1.1",
   "about": "Both players jump higher and fall more slowly.",
-  "changes_game": true
+  "changes_game": true,
+  "options": [
+    {"id": "gravity", "name": "Gravity", "type": "number", "min": 10, "max": 90, "step": 10, "unit": "%",
+     "default": 50, "about": "How much of the game's own pull is left."}
+  ]
 }

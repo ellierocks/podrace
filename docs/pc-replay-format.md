@@ -252,6 +252,8 @@ when there were none. Unknown fields are ignored.
 | `name`, `author`, `version` | As its author wrote them |
 | `hash` | The start of a SHA-256 of its source. Two mods with the same version and different hashes are different |
 | `changes_game` | False for one that only changes how the game looks |
+| `options` | What each option was set to, by id, if the mod has any. For a mod that only changes the look, the recording player's |
+| `changed` | The options that weren't at their default, as text to show |
 | `seats` | Whose game had it on: 0 the host's, 1 the guest's. `[0]` for a solo run. A mod that changes the game is always on for both |
 
 A file from before 0.9 has no MODS chunk. The only mod then was the baby menu, and META says whether
@@ -357,7 +359,8 @@ corrections…** loads them from any file, after a warning.
 Playback turns on the mods that change the game, and the ones the recording player had for looks. If
 this Podrace lacks one that changes the game, it names it and doesn't start. If it has another build
 of one that ships with Podrace, it says so and plays. One that was added from a file has to be the same
-file. A mod that only changed looks, and changes the game in this Podrace's version, stays off.
+file. A mod that only changed looks, and changes the game in this Podrace's version, stays off. The mods get the
+recorded options, and defaults for those the file doesn't have, never the player's own.
 
 A co-op repair also reseeds both random generators, and the ROOM chunk marks it with flag 1. Playback
 follows that flag only if the file has a DESYNC and the seeds are the ones a repair sets at that frame.

@@ -5,6 +5,7 @@
 // game skips in scenes. So the names are drawn under the HUD, from this frame's bubbles, and the state they
 // ease with changes there too: that is part of the game's step, unlike draw().
 #include "mod.h"
+#include "options.h"
 
 typedef uint32_t u32;
 typedef uint16_t u16;
@@ -83,8 +84,20 @@ static const float kScaleTau = 0.08f;
 static const float kAppearTime = 0.15f;
 #define kForgetAfter 6
 
-// The HUD's player colours (fn_800D8038's P1 and P2 labels).
-static const u8 kSeat[2][3] = {{0x3F, 0x7F, 0xFF}, {0x00, 0xFF, 0x00}};
+// By default these are the HUD's player colours (fn_800D8038's P1 and P2 labels).
+static u32 Colour(int seat)
+{
+  return seat ? mod_options->colour_2 : mod_options->colour_1;
+}
+
+// Empty for a player whose name isn't shown.
+static const char* NameOf(int seat)
+{
+  if (mod_options->players == (seat ? OPTION_PLAYERS_ONE : OPTION_PLAYERS_TWO))
+    return "";
+  const char* const own = seat ? mod_options->name_2 : mod_options->name_1;
+  return *own ? own : mod_player_name(seat);
+}
 
 struct Box
 {
@@ -388,7 +401,7 @@ __attribute__((noinline)) static int Lay(State* st, const char* name, int seat,
   const float h1 = Abs(F32(kTextHeight)), w1 = F32(kTextWidth);
   if (!(h1 > 1.0e-4f && h1 < 100.0f && w1 >= 0 && w1 < 100.0f))
     return 0;
-  l->h = kLetters * mo->scale;  // share of the picture's height
+  l->h = kLetters * (mod_options->size / 100.0f) * mo->scale;  // share of the picture's height
   l->scale = l->h * 2.0f / h1;
   l->w = w1 * l->scale * 0.5f;
 
@@ -438,7 +451,7 @@ static void DrawTags(void)
       PortraitRings(rings);
       for (int seat = 0; seat < 2; ++seat)
       {
-        if (Lay(st, mod_player_name(seat), seat, m, &rings[seat], dt, fade, &laid[count]))
+        if (Lay(st, NameOf(seat), seat, m, &rings[seat], dt, fade, &laid[count]))
         {
           seen |= 1 << seat;
           ++count;
@@ -505,9 +518,9 @@ static void DrawTags(void)
     const float half = margin + l->w * 0.5f;
     const float cx = Clamp(l->bx, half, Max(half, 1.0f - half));
     const float by = Clamp(b.y1, margin + l->h, 1.0f - margin);
-    const u8* const c = kSeat[l->seat];
-    Text(mod_player_name(l->seat), cx * 2.0f - 1.0f, 1.0f - by * 2.0f, 1.0f, l->scale, l->scale,
-         l->scale, 0x4, c[0], c[1], c[2], (int)(a * 255.0f + 0.5f));
+    const u32 c = Colour(l->seat);
+    Text(NameOf(l->seat), cx * 2.0f - 1.0f, 1.0f - by * 2.0f, 1.0f, l->scale, l->scale,
+         l->scale, 0x4, c >> 16 & 255, c >> 8 & 255, c & 255, (int)(a * 255.0f + 0.5f));
   }
 }
 

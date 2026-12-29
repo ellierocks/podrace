@@ -1,7 +1,9 @@
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::mod_options::Values;
 use crate::RoomMode;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -88,6 +90,10 @@ pub struct Settings {
     pub pc_mods: Vec<String>,
     /// The same for the GameCube game, where the host's decide all of them. Nametags starts on.
     pub gc_mods: Vec<String>,
+    /// What the options of the PC game's mods are set to, by the mod's id and then the option's: only those
+    /// that aren't at their defaults (mod_options.rs).
+    pub pc_mod_options: BTreeMap<String, Values>,
+    pub gc_mod_options: BTreeMap<String, Values>,
     /// The Baby menu, from before `pc_mods`: `load` moves it there.
     #[serde(skip_serializing)]
     pub pc_baby_menu: bool,
@@ -163,6 +169,8 @@ impl Default for Settings {
             pc_windowed: false,
             pc_mods: Vec::new(),
             gc_mods: vec![crate::mods::NAMETAGS.into()],
+            pc_mod_options: BTreeMap::new(),
+            gc_mod_options: BTreeMap::new(),
             pc_baby_menu: false,
             pc_record_solo: true,
             pc_skip_intro: false,
@@ -305,6 +313,20 @@ impl Settings {
         match game {
             RoomMode::GameCube => &mut self.gc_mods,
             RoomMode::Pc => &mut self.pc_mods,
+        }
+    }
+
+    pub fn mod_options(&self, game: RoomMode) -> &BTreeMap<String, Values> {
+        match game {
+            RoomMode::GameCube => &self.gc_mod_options,
+            RoomMode::Pc => &self.pc_mod_options,
+        }
+    }
+
+    pub fn mod_options_mut(&mut self, game: RoomMode) -> &mut BTreeMap<String, Values> {
+        match game {
+            RoomMode::GameCube => &mut self.gc_mod_options,
+            RoomMode::Pc => &mut self.pc_mod_options,
         }
     }
 

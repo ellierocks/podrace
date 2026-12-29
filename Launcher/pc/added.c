@@ -46,6 +46,9 @@ static BOOL load_code(const WCHAR *path, ModEntry *entry, char *why, size_t size
     entry->mod = start ? start(find_call) : NULL;
     if (!entry->mod)
         snprintf(why, size, "The mod %s was made for a different version of Podrace", entry->name);
+    const void **(*options)(unsigned *) = (void *)GetProcAddress(module, "podrace_options");
+    if (options)
+        entry->options = options(&entry->options_size);
     return entry->mod != NULL;
 }
 

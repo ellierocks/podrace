@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Runs the mods that are turned on: PODRACE_PC_MODS holds their ids, with commas between. A mod that the
-// player added from a file is there as id@hash.
+// player added from a file is there as id@hash. PODRACE_PC_MOD_OPTIONS holds what the player set, as
+// id=0a000000...: the whole ModOptions of a mod whose options aren't all at their defaults.
 #pragma once
 #include <stdint.h>
 #include <windows.h>
@@ -15,6 +16,9 @@ typedef struct {
     BOOL changes_game;
     const ModTexture *textures;
     unsigned texture_count;
+    // Where its code has the pointer to its options, or NULL, and how many bytes those are.
+    const void **options;
+    unsigned options_size;
 } ModEntry;
 extern const ModEntry mod_entries[];
 

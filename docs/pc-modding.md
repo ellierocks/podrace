@@ -9,7 +9,7 @@ A mod is one folder in [`Launcher/pc/mods`](../Launcher/pc/mods). Its name is th
 
 | File | What it is |
 | --- | --- |
-| `mod.json` | Name, author, version, one line on what it does, and whether it changes the game or only its look |
+| `mod.json` | Name, author, version, one line on what it does, whether it changes the game or only its look, and its options |
 | `README.md` | What it does and the evidence: every address the code uses and what is there |
 | `mod.c` | The code |
 | `textures/` | Pictures that replace the game's own |
@@ -44,6 +44,7 @@ Take the first one that fits.
 | Change how something looks | Pictures in `textures/` | [test-card](../Launcher/pc/examples/test-card) |
 
 Prefer real code to changed bytes. C that wraps a named function can be read, checked and changed later.
+A mod can also have [options of its own](#give-it-options) on the Mods page.
 [baby-menu](../Launcher/pc/mods/baby-menu) is a finished mod that uses three of these.
 
 ## Find the place in the game
@@ -145,6 +146,68 @@ The build checks each folder, and says what is wrong:
   test, set `PODRACE_PC_NAME_P1` and `PODRACE_PC_NAME_P2`.
 - **Memory** is one struct, named with `MOD_KEEP`. It starts out zeroed.
 - **`MOD_VALUE` and `MOD_GAME`** read or write a value of the game's, and call one of its functions.
+
+### Give it options
+
+A mod can have settings of its own. List them in `mod.json`, and the **Mods** page makes a menu from the list, under
+the mod's **Options**. [every-option](../Launcher/pc/examples/every-option) has one of each kind.
+
+```json
+  "options": [
+    {"section": "Look"},
+    {"id": "size", "name": "Size", "type": "number", "min": 50, "max": 150, "step": 10, "unit": "%", "default": 100},
+    {"id": "show-time", "name": "Show the time", "type": "switch", "default": true},
+    {"id": "colour", "name": "Colour", "type": "colour", "default": "#ffd200", "when": "show-time"}
+  ]
+```
+
+| `type` | The player gets | Also needs | `default` | In `mod_options` |
+| --- | --- | --- | --- | --- |
+| `switch` | A tick box | | `true` or `false` | `int`, 0 or 1 |
+| `choice` | A list to pick from | `choices`: 2 to 32 of `{"id": …, "name": …}` | The id of one | `int`, compared with `OPTION_<ID>_<CHOICE>` |
+| `number` | A slider | `min` and `max`. `step` and `unit` if you like | A whole number | `int` |
+| `colour` | A colour picker | | `"#rrggbb"`, lowercase | `unsigned`, as `mod_text` takes it |
+| `buttons` | A button for each of the game's | `from`, if only some make sense | `"tag+pause"` | `unsigned`, the same bits as a pad's `buttons` |
+| `text` | A text box | `max`: up to 40 characters | Text | `char[]`, UTF-8 with an ending zero |
+
+- Each has an `id`, unique in the mod, and a `name`. `about` adds a line under it. `when` names a switch
+  higher up, and hides the option while that is off. `{"section": "Look"}` starts a group.
+- Buttons are `jump`, `attack`, `special`, `tag`, `pause`, `l` and `r`, in that order. The GameCube kit also has `z`.
+- A mod can have 32 options. The build says what is wrong with one it can't take.
+
+In `mod.c`, include `options.h`. The build makes it from `mod.json`, so there is no such file in your folder. A `-` in
+an id becomes `_`:
+
+```c
+#include "mod.h"
+#include "options.h"
+
+static void draw(void) {
+    if (mod_options->show_time)
+        mod_text(48, 200, 0.5f * mod_options->size / 100, mod_options->colour, MOD_ALIGN_LEFT, "1:23");
+}
+```
+
+`mod_pressed(pad, mod_options->hold)` is true on the step that completes a `buttons` option.
+
+- **Defaults should be what the mod did before it had options.** They are part of the compiled mod, and what it uses
+  until a player changes something.
+- **They can't change while the game runs.** They are set before the first step and can only be read, so they
+  are the same each time a step runs again. A player's change counts from the next start.
+- **In a room, a mod that changes the game uses the host's options for both players.** The guest sees what they are and
+  can't change them. A mod that only changes the look uses each player's own, so never let its options reach the game.
+- **Replays keep the options.** Playback uses the recorded ones, not the player's own.
+- **When you change the list later,** Podrace keeps each player's choice that still fits and uses your default for the
+  rest. A choice is stored by `id`, so keep ids, and only change names. Use a new id if an option comes to mean
+  something else.
+
+Try other values with `--set`, once for each option. With several mods, write `mod-id:size=150`:
+
+```sh
+python3 modkit.py test every-option --set size=150 --set corner=right
+```
+
+Test the ends of your ranges, and look at the pictures.
 
 ### What keeps co-op working
 
@@ -253,7 +316,7 @@ the compiled code. **Add a mod** on the launcher's
   before it adds one. Only add files from people you trust. Yours has its source in the file, so people can read it
   first.
 - Podrace never sends mods to other players or downloads them.
-- Replays list an added mod with its version and the start of its file's SHA-256, and say that it was added from a file.
+- Replays list an added mod with its version, its options and the start of its file's SHA-256, and say that it was added from a file.
 - A file works in later versions of Podrace too, until `MOD_INTERFACE` in `mod.h` goes up. Then pack it again.
 - The id of a mod that ships with Podrace is taken. When yours is merged, the one that ships replaces the file.
 

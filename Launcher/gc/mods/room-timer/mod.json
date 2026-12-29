@@ -1,7 +1,20 @@
 {
   "name": "Room timer",
   "author": "ellierocks",
-  "version": "1.0",
+  "version": "1.1",
   "about": "Times the level on the left and the room on the right, with the time of the room before below it. Hides the game's hints.",
-  "changes_game": false
+  "changes_game": false,
+  "options": [
+    {"section": "Show"},
+    {"id": "level", "name": "Level time", "type": "switch", "default": true},
+    {"id": "room", "name": "Room time", "type": "switch", "default": true},
+    {"id": "previous", "name": "Time of the room before", "type": "switch", "default": true},
+    {"id": "hide-hints", "name": "Hide the game's hints", "type": "switch", "default": true,
+     "about": "They are at the bottom of the screen."},
+    {"section": "Look"},
+    {"id": "size", "name": "Size", "type": "number", "min": 60, "max": 160, "step": 10, "unit": "%",
+     "default": 100},
+    {"id": "colour", "name": "Colour", "type": "colour", "default": "#ffd200"},
+    {"id": "decimals", "name": "Decimals", "type": "number", "min": 0, "max": 3, "step": 1, "default": 3}
+  ]
 }

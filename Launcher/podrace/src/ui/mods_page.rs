@@ -2,7 +2,9 @@
 //! codes too (gecko_codes.rs).
 
 use super::*;
+use super::mod_options_menu::options_menu;
 use crate::mod_files::{self, Package};
+use crate::mod_options::{Options, Values};
 use crate::mods::Mod;
 use std::path::{Path, PathBuf};
 
@@ -26,6 +28,11 @@ struct Row {
     file: Option<(PathBuf, String)>,
     /// Fast loads: the emulator does it, so it's no mod and has its own setting.
     fast_loads: bool,
+    options: Options,
+    /// What they are set to: by the host if `host`, or else by this player.
+    values: Values,
+    /// Their menu is open.
+    open: bool,
 }
 
 /// What the player clicked in the list.
@@ -59,6 +66,7 @@ impl App {
             && self.lobby.as_ref().is_some_and(|l| l.room_settings.baby_menu);
         let row = |m: &Mod| {
             let theirs = host.filter(|_| m.shared(game));
+            let picked = theirs.map(|mods| mods.iter().find(|h| h.id == m.id));
             Row {
                 id: m.id.clone(),
                 name: m.name.clone(),
@@ -67,9 +75,9 @@ impl App {
                 about: m.about.clone(),
                 shared: m.shared(game),
                 changes_game: m.changes_game,
-                on: match theirs {
-                    Some(mods) => {
-                        mods.iter().any(|h| h.id == m.id)
+                on: match picked {
+                    Some(picked) => {
+                        picked.is_some()
                             || old_baby_menu && m.id == crate::mods::BABY_MENU
                     }
                     None => self.settings.mods(game).contains(&m.id),
@@ -78,6 +86,13 @@ impl App {
                 missing: false,
                 file: m.file.clone().filter(|_| m.added()).map(|file| (file, m.hash.clone())),
                 fast_loads: false,
+                // Those of a mod that the host has off do nothing.
+                options: if matches!(picked, Some(None)) { Options::default() } else { m.options.clone() },
+                values: match picked.flatten() {
+                    Some(picked) => picked.options.clone(),
+                    None => self.settings.mod_options(game).get(&m.id).cloned().unwrap_or_default(),
+                },
+                open: self.mods(game).open.contains(&m.id),
             }
         };
         let list = self.mod_list(game);
@@ -96,6 +111,9 @@ impl App {
             missing: true,
             file: None,
             fast_loads: false,
+            options: Options::default(),
+            values: Values::new(),
+            open: false,
         };
         for m in host.unwrap_or_default().iter().filter(|m| !here(&m.id)) {
             rows.push(missing(&m.id, &m.name, &m.version, true));
@@ -136,6 +154,9 @@ impl App {
             missing: false,
             file: None,
             fast_loads: true,
+            options: Options::default(),
+            values: Values::new(),
+            open: false,
         })
     }
 
@@ -167,7 +188,7 @@ impl App {
         };
         let codes_before = gc.then(|| self.codes.list.clone());
         let mut rows = self.mod_rows();
-        let before: Vec<bool> = rows.iter().map(|r| r.on).collect();
+        let before: Vec<_> = rows.iter().map(|r| (r.on, r.open, r.values.clone())).collect();
         let mut action = None;
         let dropped = ui.input(|i| i.raw.dropped_files.first().map(|f| f.path().to_owned()));
         if let Some(path) = dropped.filter(|_| !in_run) {
@@ -219,7 +240,7 @@ impl App {
                             if i > 0 {
                                 ui.add(egui::Separator::default().spacing(10.0));
                             }
-                            ui.push_id(i, |ui| mod_row(ui, row, gc, in_run, removing.as_deref(), &mut action));
+                            ui.push_id(i, |ui| mod_row(ui, row, game, in_run, removing.as_deref(), &mut action));
                         }
                         if codes > 0 {
                             self.code_rows(ui, rows.len());
@@ -275,7 +296,22 @@ impl App {
             });
         });
         // Only what the player clicked: a file added above can have changed the rest.
-        let clicked: Vec<_> = rows.iter().zip(before).filter(|(r, was)| !r.host && r.on != *was).collect();
+        for (row, (_, open, values)) in rows.iter().zip(&before) {
+            if row.open != *open {
+                let list = &mut self.mods_mut(game).open;
+                if row.open { list.insert(row.id.clone()) } else { list.remove(&row.id) };
+            }
+            if !row.host && row.values != *values {
+                // `App::ui` saves them and tells the room, once the slider or text is let go.
+                let all = self.settings.mod_options_mut(game);
+                if row.values.is_empty() {
+                    all.remove(&row.id);
+                } else {
+                    all.insert(row.id.clone(), row.values.clone());
+                }
+            }
+        }
+        let clicked: Vec<_> = rows.iter().zip(before).filter(|(r, (on, ..))| !r.host && r.on != *on).collect();
         for (row, _) in &clicked {
             if row.fast_loads {
                 match self.lobby.as_mut().filter(|l| l.mode == RoomMode::GameCube) {
@@ -386,6 +422,7 @@ impl App {
                 let id = file.file_stem().unwrap_or_default();
                 if !self.mod_list(game).iter().any(|m| *id == *m.id) {
                     self.settings.mods_mut(game).retain(|on| *id != **on);
+                    self.settings.mod_options_mut(game).retain(|of, _| *id != **of);
                 }
             }
         }
@@ -483,12 +520,13 @@ fn file_buttons(
 fn mod_row(
     ui: &mut egui::Ui,
     row: &mut Row,
-    // The list has Gecko codes too, so say which this is.
-    mixed: bool,
+    game: RoomMode,
     locked: bool,
     removing: Option<&Path>,
     action: &mut Option<Action>,
 ) {
+    // The list has Gecko codes too, so say which this is.
+    let mixed = game == RoomMode::GameCube;
     ui.horizontal(|ui| {
         ui.add_enabled_ui(!locked && !row.host, |ui| checkbox(ui, &mut row.on, "")).inner
             .on_disabled_hover_text(if locked {
@@ -528,20 +566,42 @@ fn mod_row(
                     (format!("{by} {} · {}", row.author, row.about), WEAK)
                 };
                 ui.add(egui::Label::new(RichText::new(text).small().color(color)).wrap());
-                if let Some((file, hash)) = &row.file {
-                    ui.spacing_mut().interact_size.y = 20.0;
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().button_padding.x = 0.0;
-                        ui.spacing_mut().item_spacing.x = 14.0;
+                if row.file.is_none() && row.options.is_empty() {
+                    return;
+                }
+                ui.spacing_mut().interact_size.y = 20.0;
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().button_padding.x = 0.0;
+                    ui.spacing_mut().item_spacing.x = 14.0;
+                    if !row.options.is_empty() {
+                        options_link(ui, &mut row.open);
+                    }
+                    if let Some((file, hash)) = &row.file {
                         ui.label(RichText::new("Added by you").small().color(ACCENT)).on_hover_text(format!(
                             "It isn't part of Podrace. Everyone in a room needs this same file: {hash}."
                         ));
                         file_buttons(ui, file, locked, removing, action);
-                    });
-                }
+                    }
+                });
             });
         });
     });
+    if row.open && !row.options.is_empty() {
+        ui.horizontal(|ui| {
+            // Under the name.
+            ui.add_space(ui.spacing().interact_size.y + ui.spacing().item_spacing.x);
+            ui.vertical(|ui| options_menu(ui, game, &row.options, &mut row.values, locked || row.host));
+        });
+        ui.add_space(4.0);
+    }
+}
+
+fn options_link(ui: &mut egui::Ui, open: &mut bool) {
+    let link = egui::Button::new(RichText::new("Options").small().color(PINK)).frame(false);
+    let response = ui.add(link);
+    if response.clicked() {
+        *open = !*open;
+    }
 }
 
 #[cfg(test)]
@@ -583,6 +643,50 @@ mod tests {
         room.mods.clear();
         room.baby_menu = true;
         assert!(on(&app)[0].1);
+    }
+
+    #[test]
+    fn a_guest_sees_what_the_host_set_and_keeps_their_own() {
+        let game = RoomMode::GameCube;
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = app(dir.path(), game);
+        previews::add_options(&mut app, game);
+        app.lobby = None;
+        let text = page(&mut app, None);
+        for part in ["Level time", "Hide the game's hints", "120\n%", "Reset to defaults"] {
+            assert!(text.contains(part), "missing {part} in {text}");
+        }
+        let mine = app.settings.gc_mod_options.clone();
+        previews::enter_room(&mut app, game, 1, true);
+        assert!(!page(&mut app, None).contains("Level time"), "the host has it off");
+        let mut picked = app.mod_list(game)[1].room_mod();
+        picked.options = [("size".to_string(), crate::mod_options::Value::Number(80))].into();
+        app.lobby.as_mut().unwrap().room_settings.mods = vec![picked];
+        let text = page(&mut app, None);
+        assert!(text.contains("80\n%") && !text.contains("120\n%") && !text.contains("Reset"), "{text}");
+        assert_eq!(app.settings.gc_mod_options, mine);
+    }
+
+    #[test]
+    fn the_options_of_a_removed_mod_go_with_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = app(dir.path(), RoomMode::Pc);
+        let file = dir.path().join("moon.zip");
+        std::fs::write(&file, mod_files::tests::code_mod("moon", true)).unwrap();
+        app.open_mod_file(&file);
+        let package = app.pc_mods.adding.take().unwrap();
+        app.add_mod(&package);
+        let set = || [("size".to_string(), crate::mod_options::Value::Number(80))].into();
+        app.settings.pc_mod_options = [("moon".to_string(), set()), ("other".into(), set())].into();
+        // Another file for it keeps them.
+        std::fs::write(&file, mod_files::tests::code_mod("moon", false)).unwrap();
+        app.open_mod_file(&file);
+        let package = app.pc_mods.adding.take().unwrap();
+        app.add_mod(&package);
+        assert_eq!(app.settings.pc_mod_options.len(), 2);
+        app.pc_mods.found = Some(Ok(Vec::new()));
+        app.remove_mod(&dir.path().join("data/pc-mods/moon.zip"));
+        assert_eq!(app.settings.pc_mod_options.keys().collect::<Vec<_>>(), ["other"]);
     }
 
     #[test]

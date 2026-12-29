@@ -1,7 +1,8 @@
 # Moon gravity
 
 An example of `MOD_WRAP`: every call to one of the game's functions goes through the mod first. It lets the
-game pull a player down as usual, then gives back half of what that took from their upward speed. Everything
+game pull a player down as usual, then gives back part of what that took from their upward speed: half, unless
+the option in `mod.json` says otherwise. Everything
 else falls as before.
 
 ## Evidence

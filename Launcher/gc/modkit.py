@@ -50,7 +50,7 @@ def new(name, example):
     mods.check_id(name)
     examples = mods.HERE / "examples"
     if example not in {d.name for d in examples.iterdir() if d.is_dir()}:
-        raise ValueError(f"No example {example}. See {examples}")
+        raise ValueError(f"No example {example}. There are {', '.join(sorted(d.name for d in examples.iterdir()))}")
     path = mods.MODS / name
     if path.exists():
         raise ValueError(f"{path} already exists. Choose another id.")
@@ -113,7 +113,8 @@ def main():
 
     made = commands.add_parser("new", help="start a mod in mods/ID")
     made.add_argument("id", metavar="ID")
-    made.add_argument("--from", dest="example", choices=["template", "practice-hud", "moon-gravity"], default="template")
+    made.add_argument("--from", dest="example", default="template", metavar="EXAMPLE",
+                      help="copy this example instead: " + ", ".join(sorted(d.name for d in (mods.HERE / "examples").iterdir())))
     commands.add_parser("find", help="find a function or data by name or address").add_argument("what")
     command("text", "find text in the program").add_argument("what", metavar="WORDS")
     command("uses", "show what uses a function or data").add_argument("what", metavar="ADDRESS")

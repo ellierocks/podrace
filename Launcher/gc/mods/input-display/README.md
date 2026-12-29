@@ -14,6 +14,11 @@ The display slides in from below as the portraits slide in from above, and when 
 The game's hints at the bottom of the screen are hidden while this mod is on, as they cover the same place.
 Menus, "Press START" and the rest of the HUD still show. Z isn't shown, as the game has no use for it.
 
+## Options
+
+Show both players or one, leave out L and R, and set the size (60 to 130%) and how bright a button is while nobody holds
+it (20 to 80%).
+
 ## Evidence
 
 | Function or data | GameCube | Confidence | What it does |

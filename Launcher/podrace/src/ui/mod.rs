@@ -20,6 +20,7 @@ mod backdrop;
 mod controls_page;
 mod gecko_codes;
 mod lead;
+mod mod_options_menu;
 mod mods_page;
 mod pc_display;
 mod play;
@@ -66,10 +67,14 @@ impl eframe::App for App {
         let games = (self.settings.pc_game.clone(), self.settings.disc.clone());
         crate::game_art::update(ui.ctx(), games);
         self.draw(ui);
-        if self.settings != self.saved {
+        // A mod's options follow a slider or each letter of a text, which the room only needs the end of.
+        let options = |s: &settings::Settings| (s.gc_mod_options.clone(), s.pc_mod_options.clone());
+        let busy = ui.input(|i| i.pointer.any_down()) || ui.ctx().text_edit_focused();
+        if self.settings != self.saved && !(busy && options(&self.settings) != options(&self.saved)) {
             self.settings.save(&self.dirs);
             self.saved = self.settings.clone();
             self.sync_host_room_settings();
+            self.tell_mods();
         }
     }
 

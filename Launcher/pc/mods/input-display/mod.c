@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Shows each player's stick and buttons with the game's own portrait ring, and GameCube's buttons, drawn to match its art.
 #include "mod.h"
+#include "options.h"
 
 enum { BUTTONS = 7 }; // MOD_JUMP to MOD_R, in the order of their bits.
 typedef struct {
@@ -23,7 +24,6 @@ static const float A_X[2] = {175.25f, 468.5f};
 static const float SHOULDER_Y = 378.25f; // L is as far from the ring as well, and R from Y.
 static const float RING = 0.16f; // The size of a portrait's ring.
 static const float TRAVEL = 13;
-static const float REST = 0.6f, REST_RED = 0.45f; // B stands out more at rest than the others.
 static const uint32_t WHITE = MOD_RGB(255, 255, 255);
 
 // --- The art, in parts of the sheet of the game's font that none of its characters use
@@ -232,11 +232,19 @@ static void icon(int index, float x, float y, float size, float away) {
     MOD_GAME(int, 0x4b6040, (const void *, const float *, float))(object, place, 1);
 }
 
+// Everything is placed for the usual size, then drawn larger or smaller from the player's corner of the screen.
+static float scale(void) { return mod_options->size / 100.0f; }
+static float across(int player, float x) { return player ? 640 - (640 - x) * scale() : x * scale(); }
+static float along(float y) { return 480 - (480 - y) * scale(); }
+
+// How bright what isn't held is. B stands out more at rest than the others.
+static float rest(int button) { return mod_options->rest / 100.0f * (button == 1 ? 0.75f : 1); }
+
 // How large and bright a button is. A press is at its brightest at once.
-static float look(int player, int button, float rest, float *bright) {
+static float look(int player, int button, float *bright) {
     int held = state->held[player][button], left = state->left[player][button];
-    *bright = held ? 1 : rest + (0.8f - rest) * left / FADE;
-    return held ? POP[held - 1] : LAND[left];
+    *bright = held ? 1 : rest(button) + (0.8f - rest(button)) * left / FADE;
+    return (held ? POP[held - 1] : LAND[left]) * scale();
 }
 
 // The mod's round shapes are a little taller than they are wide, as the game's letters are.
@@ -244,13 +252,14 @@ static const float TALL = 1.09f;
 
 static void button(int player, int which, float x, float y, float size, int art) {
     float bright;
-    size *= look(player, which, REST, &bright);
-    sprite(art, x, y, size, TALL, WHITE, bright);
+    size *= look(player, which, &bright);
+    sprite(art, across(player, x), along(y), size, TALL, WHITE, bright);
 }
 
-static void coloured(int player, int which, float x, float y, float size, float rest, uint32_t colour, int art) {
+static void coloured(int player, int which, float x, float y, float size, uint32_t colour, int art) {
     float bright;
-    size *= look(player, which, rest, &bright);
+    size *= look(player, which, &bright);
+    x = across(player, x), y = along(y);
     sprite(ART_DISC, x, y, size, TALL, colour, bright);
     sprite(ART_SHINE, x + SHINE_X * size, y + SHINE_Y * size * TALL, size / SHINE, TALL, WHITE, bright);
     sprite(art, x, y, size * 1.17f, TALL, WHITE, bright);
@@ -258,7 +267,8 @@ static void coloured(int player, int which, float x, float y, float size, float 
 
 // L or R.
 static void shoulder(int player, int which, float x, float y, int art) {
-    float bright, size = look(player, which, REST, &bright);
+    float bright, size = look(player, which, &bright);
+    x = across(player, x), y = along(y);
     sprite(ART_SHOULDER, x, y, size * 1.06f, TALL, WHITE, bright);
     sprite(art, x, y, size * 0.56f, TALL, WHITE, bright);
 }
@@ -267,24 +277,27 @@ static void controller(int player, float down) {
     const ModPad *pad = &state->pads[player];
     float stick = player ? 640 - STICK_X : STICK_X, centre = CENTRE_Y + down;
     // The ring is drawn a little up and towards the middle of the screen from where it is put.
-    icon(player ? 200 : 201, player ? stick + 0.75f : stick - 0.75f, centre + 1, RING, 1.001f);
+    icon(player ? 200 : 201, across(player, player ? stick + 0.75f : stick - 0.75f), along(centre + 1), RING * scale(),
+         1.001f);
 
     // The game's directions reach the edges of a square. The ring is round.
-    float across = 0, along = 0;
+    float right = 0, down_by = 0;
     if (pad->x || pad->y) {
         float x = pad->x, y = pad->y, ax = __builtin_fabsf(x), ay = __builtin_fabsf(y);
         float reach = (ax > ay ? ax : ay) / 22 * TRAVEL / __builtin_sqrtf(x * x + y * y);
-        across = x * reach, along = y * reach;
+        right = x * reach, down_by = y * reach;
     }
-    float bright = pad->x || pad->y ? 1 : REST + (0.8f - REST) * state->tilt[player] / FADE;
-    sprite(ART_CAP, stick + across, centre + along, 1, 1.03f, WHITE, bright);
+    float bright = pad->x || pad->y ? 1 : rest(-1) + (0.8f - rest(-1)) * state->tilt[player] / FADE;
+    sprite(ART_CAP, across(player, stick + right), along(centre + down_by), scale(), 1.03f, WHITE, bright);
     button(player, 4, player ? 640 - START_X : START_X, centre, 0.96f, ART_START);
 
     float a = A_X[player], y = centre + 5.5f;
-    coloured(player, 0, a, y, 0.725f, REST, MOD_RGB(0, 170, 119), ART_A);
-    coloured(player, 1, a - 31.5f, y + 13, 0.5f, REST_RED, MOD_RGB(255, 35, 0), ART_B);
+    coloured(player, 0, a, y, 0.725f, MOD_RGB(0, 170, 119), ART_A);
+    coloured(player, 1, a - 31.5f, y + 13, 0.5f, MOD_RGB(255, 35, 0), ART_B);
     button(player, 2, a + 29.5f, y - 8, 0.79f, ART_X);
     button(player, 3, a - 15.25f, y - 27, 0.75f, ART_Y);
+    if (!mod_options->shoulders)
+        return;
     shoulder(player, 5, stick, SHOULDER_Y + down, ART_L);
     shoulder(player, 6, a + 13.75f, SHOULDER_Y + down, ART_R);
 }
@@ -333,7 +346,7 @@ static void draw(void) {
         return;
     float hud = below(MOD_VALUE(float, 0x79a748));
     for (int player = 0; player < 2; ++player)
-        if (state->in[player]) {
+        if (state->in[player] && mod_options->players != (player ? OPTION_PLAYERS_ONE : OPTION_PLAYERS_TWO)) {
             float down = below((float)state->in[player] / IN);
             controller(player, down > hud ? down : hud);
         }

@@ -24,8 +24,9 @@ const NO_API: u32 = u32::MAX;
 /// The header, the image and a relocation for each 2 bytes of it.
 pub const FILE_MAX: u64 = HEADER as u64 + 5 * IMAGE_MAX as u64;
 
-/// Whether this is a `mod.gcm` that the emulator can load. It checks again, with what the mod changes.
-pub fn check(code: &[u8]) -> Result<(), String> {
+/// Whether this is a `mod.gcm` that the emulator can load, with a `ModOptions` of `options` bytes or none.
+/// It checks again, with what the mod changes.
+pub fn check(code: &[u8], options: usize) -> Result<(), String> {
     const DAMAGED: &str = "Its mod.gcm is damaged. Get the file again, or ask whoever made it for another.";
     let word = |at: usize| {
         code.get(at..at + 4).map(|b| u32::from_be_bytes(b.try_into().unwrap()))
@@ -53,7 +54,7 @@ pub fn check(code: &[u8]) -> Result<(), String> {
             && (MOD_SIZE..=IMAGE_MAX).contains(&size)
             && whole == code.len() as u64
             && u64::from(header(0x24)) == whole
-            && code[0x28..HEADER].iter().all(|b| *b == 0);
+            && code[0x30..HEADER].iter().all(|b| *b == 0);
         if !sizes
             || module % 4 != 0
             || module > size - MOD_SIZE
@@ -77,7 +78,15 @@ pub fn check(code: &[u8]) -> Result<(), String> {
             fits
         })
     };
-    if good() { Ok(()) } else { Err(DAMAGED.into()) }
+    let pointer = header(0x28);
+    if !good() {
+        return Err(DAMAGED.into());
+    }
+    if header(0x2c) as usize != options {
+        return Err("The options in its mod.json aren't the ones in its code. Whoever made it can pack it again with modkit.py.".into());
+    }
+    let there = if options == 0 { pointer == 0 } else { pointer % 4 == 0 && pointer <= header(0x14) - 4 };
+    if there { Ok(()) } else { Err(DAMAGED.into()) }
 }
 
 /// The folder of the mods that are part of Podrace. It also holds the emulator's own files for them.
@@ -142,7 +151,9 @@ fn stage_one(module: &Mod, staged: &Path) -> Result<String, String> {
         .filter(|p| !p.contains(['\n', '\r']))
         .ok_or("Podrace's folder has a name that can't be passed to the game.")?;
     let hash: String = Sha256::digest(&code).iter().map(|b| format!("{b:02x}")).collect();
-    Ok(format!("{} {hash} {path}\n", module.id))
+    let options = module.options.encode(&module.set, RoomMode::GameCube);
+    let options = options.map(|hex| format!("options={hex} ")).unwrap_or_default();
+    Ok(format!("{} {hash} {options}{path}\n", module.id))
 }
 
 #[cfg(test)]
@@ -173,6 +184,7 @@ pub(crate) mod tests {
 
     #[test]
     fn checks_the_code() {
+        let check = |code: &[u8]| super::check(code, 0);
         assert_eq!(check(&gcm()), Ok(()));
         let with = |changes: &[(usize, u32)]| {
             let mut code = gcm();
@@ -216,6 +228,21 @@ pub(crate) mod tests {
             assert!(check(&gcm()[..cut]).is_err(), "{cut}");
         }
         assert!(check(&[gcm(), vec![0]].concat()).is_err());
+
+        // With options: where the pointer to them is, and their size.
+        let options = |at: u32, size: u32, declared| {
+            let mut code = gcm();
+            code[0x28..0x2c].copy_from_slice(&at.to_be_bytes());
+            code[0x2c..0x30].copy_from_slice(&size.to_be_bytes());
+            super::check(&code, declared)
+        };
+        assert_eq!(options(60, 8, 8), Ok(()));
+        for (at, size, declared) in [(60, 8, 0), (0, 0, 8), (60, 8, 12)] {
+            assert!(options(at, size, declared).unwrap_err().contains("options in its mod.json"));
+        }
+        for (at, size) in [(64, 8), (58, 8), (4, 0)] {
+            assert!(options(at, size, size as usize).unwrap_err().contains("damaged"), "{at}");
+        }
     }
 
     #[test]
@@ -268,6 +295,14 @@ pub(crate) mod tests {
             assert_eq!(std::fs::read(path).unwrap(), gcm());
         }
         assert_eq!(text.lines().count(), 3);
+
+        // With what the player set.
+        let mut set = mods[0].clone();
+        set.options = serde_json::from_str(r#"[{"id":"n","name":"N","type":"number","min":0,"max":9,"default":5}]"#).unwrap();
+        let line = |module: &Mod| stage_one(module, &data.join("gc-mods/files")).unwrap();
+        assert!(!line(&set).contains("options="), "all at their defaults");
+        set.set = [("n".to_string(), crate::mod_options::Value::Number(7))].into();
+        assert!(line(&set).starts_with(&format!("{} {hash} options=00000007 ", set.id)), "{}", line(&set));
 
         // Only the one that is on stays, and code that something changed is written again.
         let staged = data.join("gc-mods/files");

@@ -141,7 +141,8 @@ def changes(data, mod, pointers, game):
             yield word_at
 
 
-def build(path, game):
+def build(path, game, options=0):
+    """`options` is the size of the mod's ModOptions, or 0."""
     parts = sections(path)
     syms = symbols(parts)
     names = {name: value for name, value, _, _ in syms}
@@ -160,7 +161,10 @@ def build(path, game):
     records = list(relocations(parts, syms, len(data)))
     pointers = {at for at, tag, _ in records if tag == 1}
     changed = list(changes(data, names["mod"], pointers, game))
-    header = struct.pack(">4sII8s5I24x", b"PGCM", 1, 1, b"GL5E4F", len(data), len(records), names["mod"],
-                         names.get("mod_api", 0xffffffff), 64 + len(data) + 8 * len(records))
+    if options and names.get("mod_options") not in pointers:
+        raise ValueError('mod.json has options, so mod.c needs #include "options.h" and has to read mod_options')
+    header = struct.pack(">4sII8s7I16x", b"PGCM", 1, 1, b"GL5E4F", len(data), len(records), names["mod"],
+                         names.get("mod_api", 0xffffffff), 64 + len(data) + 8 * len(records),
+                         names["mod_options"] if options else 0, options)
     return header + data + b"".join(struct.pack(">II", tag << 24 | at, target)
                                     for at, tag, target in records), changed

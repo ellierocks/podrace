@@ -324,6 +324,7 @@ def launch_seat(args, root, seat, run, me, peer, base_env, extra_env=None):
         del settings["PODRACE_WINDOWED"], settings["PODRACE_PC_RESOLUTION"]
     if seat and args.guest_mods:
         settings["PODRACE_PC_MODS"] = ",".join(filter(None, (args.mods, args.guest_mods)))
+        settings["PODRACE_PC_MOD_OPTIONS"] = ",".join(filter(None, (args.mod_options, args.guest_mod_options)))
     if extra_env:
         settings.update(extra_env)
     if os.name == "nt":
@@ -362,12 +363,13 @@ def silence(env):
 
 def prepare_env(args):
     if os.name == "nt":
-        return dict(os.environ, PODRACE_PC_MODS=args.mods)
+        return dict(os.environ, PODRACE_PC_MODS=args.mods, PODRACE_PC_MOD_OPTIONS=args.mod_options)
     wine = os.getenv("PODRACE_WINE", "wine")
     env = dict(
         os.environ,
         WINEPREFIX=str(args.prefix),
         PODRACE_PC_MODS=args.mods,
+        PODRACE_PC_MOD_OPTIONS=args.mod_options,
         WINEDEBUG="-all",
         WINEDLLOVERRIDES="winemenubuilder.exe=d;mscoree,mshtml=;wineusb.sys=d"
         + (";d3d9=n" if args.d3d9 else ""),
@@ -1270,6 +1272,9 @@ def build_parser():
     parser.add_argument("--synctest", type=int, choices=range(9), default=0)
     parser.add_argument("--mods", metavar="IDS", default="", help="mods to turn on, with commas between")
     parser.add_argument("--guest-mods", metavar="IDS", default="", help="more of them, only in P2's game")
+    parser.add_argument("--mod-options", metavar="LIST", default="",
+                        help="their options as the game gets them (mods.h), which modkit.py test --set makes")
+    parser.add_argument("--guest-mod-options", metavar="LIST", default="", help="the same for --guest-mods")
     parser.add_argument("--fullscreen", action="store_true", help="exclusive fullscreen, as on Windows")
     parser.add_argument("--movie", action="store_true",
                         help="play the opening movie, which scripts leave out, and let Player 2 skip it")

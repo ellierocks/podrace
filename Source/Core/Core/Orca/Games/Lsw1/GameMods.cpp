@@ -42,6 +42,7 @@ constexpr u32 API = 1;
 constexpr u32 HEADER = 64;
 constexpr u32 MOD_SIZE = 32;
 constexpr u32 CHANGE_SIZE = 32;
+constexpr u32 MAX_OPTIONS_SIZE = 1024;
 // Runtime header and scratch space (Launcher/gc/runtime/runtime.c).
 constexpr u32 COUNT = 16;
 constexpr u32 TABLE = 20;
@@ -194,11 +195,12 @@ struct Image
 };
 }  // namespace
 
-std::string Append(Plan& plan, std::string_view id, std::string_view file)
+std::string Append(Plan& plan, std::string_view id, std::string_view file,
+                   std::string_view options)
 {
   if (file.size() < HEADER || file.substr(0, 4) != "PGCM" || Read(file, 4) != 1 ||
       file.substr(12, 8) != std::string_view("GL5E4F\0\0", 8) ||
-      file.substr(40, 24).find_first_not_of('\0') != std::string_view::npos)
+      file.substr(48, 16).find_first_not_of('\0') != std::string_view::npos)
     return "not a GL5E4F mod.gcm in format 1";
   if (Read(file, 8) != API)
     return fmt::format("needs mod interface {} (this build has {})", Read(file, 8), API);
@@ -210,6 +212,13 @@ std::string Append(Plan& plan, std::string_view id, std::string_view file)
       (api != 0xffffffff && (api % 4 || api > size - 4)) || Read(file, 36) != file.size() ||
       file.size() != HEADER + size + 8ull * relocations)
     return "invalid image size, table or offset";
+  const u32 options_at = Read(file, 40);
+  const u32 options_size = Read(file, 44);
+  if (options_size > MAX_OPTIONS_SIZE || options_size % 4 ||
+      (options_size ? options_at % 4 || options_at > size - 4 : options_at != 0))
+    return "invalid ModOptions";
+  if (!options.empty() && options.size() != options_size)
+    return "the options set for it don't fit it";
   if (plan.image.size() < LOG + LOG_SIZE || plan.image.size() > CAPACITY - size)
     return "not enough room in the 1 MiB mod area";
   const u32 count = Read(plan.image, COUNT);
@@ -230,7 +239,9 @@ std::string Append(Plan& plan, std::string_view id, std::string_view file)
     return "invalid ModChange table";
   if (bytes > 65536 || (bytes ? !image.Has(memory) : memory != 0))
     return "invalid MOD_MEMORY";
-  if (start + size + Align(bytes) > CAPACITY)
+  const u32 options_start = start + size + Align(bytes);
+  const u32 end = options_start + Align(static_cast<u32>(options.size()));
+  if (end > CAPACITY)
     return "not enough room for mod memory";
   for (u32 i = 20; i < MOD_SIZE; i += 4)
   {
@@ -242,7 +253,11 @@ std::string Append(Plan& plan, std::string_view id, std::string_view file)
     image.pointers.emplace(image.base + api, Read(plan.image, 4));
   if (memory && !image.pointers.emplace(memory, image.base + size).second)
     return "MOD_MEMORY overlaps mod_api";
-  plan.image.resize(start + size + Align(bytes));
+  if (!options.empty() &&
+      !image.pointers.emplace(image.base + options_at, BASE + options_start).second)
+    return "mod_options overlaps another pointer";
+  plan.image.resize(end);
+  std::ranges::copy(options, plan.image.begin() + options_start);
   for (u32 i = 0; i < n; ++i)
   {
     if (auto error = image.Change(plan, id, changes + i * CHANGE_SIZE); !error.empty())
@@ -437,16 +452,35 @@ std::string Prepare(const DiscIO::VolumeDisc* disc)
     if (id <= previous)
       return fmt::format("{}: repeated or out of order in the mod list.", id);
     previous = id;
-    const std::string file(line.substr(id.size() + 66));
+    std::string_view rest = line.substr(id.size() + 66);
+    std::string options;
+    // The path is absolute, so it can't start with this.
+    constexpr std::string_view OPTIONS = "options=";
+    if (rest.starts_with(OPTIONS))
+    {
+      const auto hex = rest.substr(OPTIONS.size(), rest.find(' ') - OPTIONS.size());
+      if (rest.size() < OPTIONS.size() + hex.size() + 2 || hex.empty() || hex.size() % 2 ||
+          hex.size() > 2 * MAX_OPTIONS_SIZE ||
+          hex.find_first_not_of("0123456789abcdef") != std::string_view::npos)
+        return "Malformed GameCube mod list.";
+      const auto digit = [](char c) { return c <= '9' ? c - '0' : c - 'a' + 10; };
+      for (size_t i = 0; i < hex.size(); i += 2)
+        options += static_cast<char>(digit(hex[i]) << 4 | digit(hex[i + 1]));
+      rest.remove_prefix(OPTIONS.size() + hex.size() + 1);
+    }
+    const std::string file(rest);
     std::string data;
     if (!StringToPath(file).is_absolute() || !Load(file, HEADER + 5 * CAPACITY, data))
       return fmt::format("{}: cannot read mod.gcm.", id);
     const auto hash = line.substr(id.size() + 1, 64);
     if (hash != Mod::Sha256Hex(data))
       return fmt::format("{}: mod.gcm has changed. Install it again.", id);
-    if (const auto error = Append(plan, id, data); !error.empty())
+    if (const auto error = Append(plan, id, data, options); !error.empty())
       return fmt::format("{}: {}.", id, error);
     plan.key += fmt::format("|mod={}@{}", id, hash);
+    // Both games of a room need the same ones: they are in the memory that the two compare.
+    if (!options.empty())
+      plan.key += "+" + Mod::Sha256Hex(options);
   }
   if (auto error = CheckGame(plan, *disc); !error.empty())
     return error;

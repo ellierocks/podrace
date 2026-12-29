@@ -26,6 +26,11 @@ the game's font which none of its characters use, from the code in `mod.c`. That
 keeps for each step, and drawing them there again changes nothing. If the sheet isn't the one that the Japanese 1.0
 game loads, the mod leaves it alone.
 
+## Options
+
+Show both players or one, leave out L and R, and set the size (60 to 130%) and how bright a button is while nobody holds
+it (20 to 80%).
+
 ## Evidence
 
 Confidence is lsw1-decomp's for its match with the GameCube version. "Read" means the decomp has no match there, so the

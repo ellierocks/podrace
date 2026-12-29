@@ -164,6 +164,7 @@ jobs:
       - name: Test GameCube mod kit and check shipped mods
         working-directory: Launcher/gc
         run: |
+          python3 ../mod-options-test.py
           python3 mods-test.py
           python3 modkit.py check
           python3 runtime/build.py --check
