@@ -142,8 +142,13 @@ pub enum Event {
     ShadersFetched,
     /// The shaders are built for games started with these settings, or can't be.
     ShadersBuilt(shader_prep::Key),
-    /// The encoder that works here and its program, for the video with this number, or why there is none.
-    VideoEncoder(u64, Result<(video::Encoder, std::path::PathBuf), String>),
+    /// What the video with this number needs before its games start, or why there is none: the encoder that
+    /// works here, its program, and a PC run's recordings.
+    VideoReady(u64, Result<(video::Encoder, std::path::PathBuf, Option<Box<pc_watch::Run>>), String>),
+    /// The PC game that plays this recording of a run for the video with this number started, or why not.
+    PcVideoStarted(u64, usize, Result<pc::ReplayGame, String>),
+    PcVideoStatus(u64, usize, String, String),
+    PcVideoExited(u64, usize, Option<i32>),
 }
 
 /// The two versions of the game. A room is for one of them, and so are its mods.
@@ -620,12 +625,52 @@ struct Filming {
     /// The run's recording.
     path: std::path::PathBuf,
     wish: video::Wish,
-    /// How many frames the video will have.
-    frames: u64,
+    /// How many pictures a second it has, and how long it will be, in seconds.
+    rate: f64,
+    seconds: f64,
     began: std::time::Instant,
-    plan: game::ReplayPlan,
+    /// How to play the run, until the games start.
+    plan: Option<FilmPlan>,
     /// The video, and the games that play the run for it, once the encoder is chosen. Dropping them stops it.
-    made: Option<(video::Job, game::Filming)>,
+    made: Option<(video::Job, FilmGames)>,
+}
+
+enum FilmPlan {
+    Gc(game::ReplayPlan),
+    Pc(pc_watch::Setup),
+}
+
+enum FilmGames {
+    /// Kept only to be dropped, which stops them.
+    Gc(#[allow(dead_code)] game::Filming),
+    Pc(PcFilm),
+}
+
+/// The PC games that play a run for a video: one for each of its recordings, a few at a time.
+struct PcFilm {
+    run: Arc<pc_watch::Run>,
+    setup: pc_watch::Setup,
+    games: video::Games,
+    /// Where each recording's game sends to, and the size of its pictures.
+    to: Vec<String>,
+    size: (u16, u16),
+    /// The video's number.
+    number: u64,
+    waiting: std::collections::VecDeque<usize>,
+    /// The recordings whose games run, each with its game once that has started.
+    running: Vec<(usize, Option<pc::ReplayGame>)>,
+    /// How each recording ended, in its game's words.
+    said: std::collections::HashMap<usize, String>,
+}
+
+impl Drop for PcFilm {
+    fn drop(&mut self) {
+        for (_, game) in &self.running {
+            if let Some(game) = game {
+                game.stop("stopped");
+            }
+        }
+    }
 }
 
 /// A video that was saved.
@@ -1995,18 +2040,43 @@ impl App {
         }
     }
 
-    /// Saves a GameCube run, or one attempt in its recording, as a video file. The games start once it's
-    /// known which encoder works here.
+    /// Whether a video can start now, and why not if so.
+    fn video_blocked(&mut self) -> Option<&'static str> {
+        if self.video.is_some() {
+            Some("Another video is still being saved.")
+        } else if self.in_game() || self.lobby.is_some() {
+            Some("Close the game first to save a video.")
+        } else {
+            None
+        }
+    }
+
+    /// Finds the encoder that works here and whatever else `ready` has to find, off this thread: it encodes
+    /// a few pictures with each encoder until one works. The games start once that is known.
+    fn begin_video(
+        &mut self,
+        filming: Filming,
+        ready: impl FnOnce() -> Result<Option<Box<pc_watch::Run>>, String> + Send + 'static,
+    ) {
+        self.video_number += 1;
+        let (events, wake, number, wanted) = (self.events_tx.clone(), self.wake.clone(), self.video_number, filming.wish.clone());
+        std::thread::spawn(move || {
+            let found = video::find_ffmpeg()
+                .ok_or_else(|| video::NO_FFMPEG.to_owned())
+                .and_then(|ffmpeg| Ok((video::choose_encoder(&ffmpeg, &wanted)?, ffmpeg, ready()?)));
+            let _ = events.send(Event::VideoReady(number, found));
+            wake();
+        });
+        self.video = Some(filming);
+    }
+
+    /// Saves a GameCube run, or one attempt in its recording, as a video file.
     fn save_video(&mut self, path: std::path::PathBuf, attempt: Option<console_replays::Attempt>, out: std::path::PathBuf) {
         self.error = None;
         self.confirm_video = None;
         self.video_saved = None;
-        if self.video.is_some() {
-            self.error = Some("Another video is still being saved.".into());
-            return;
-        }
-        if self.in_game() || self.lobby.is_some() {
-            self.error = Some("Close the game first to save a video.".into());
+        if let Some(why) = self.video_blocked() {
+            self.error = Some(why.into());
             return;
         }
         let Some(replay) = replays::load(&path) else {
@@ -2026,43 +2096,175 @@ impl App {
         };
         let height = u32::from(self.settings.video_height);
         let wish = video::Wish { out, width: video::width(height, self.settings.aspect == 1), height };
-        self.video_number += 1;
-        let (events, wake, number, wanted) = (self.events_tx.clone(), self.wake.clone(), self.video_number, wish.clone());
-        // Off this thread: it encodes a few pictures with each encoder until one works.
-        std::thread::spawn(move || {
-            let found = video::find_ffmpeg()
-                .ok_or_else(|| video::NO_FFMPEG.to_owned())
-                .and_then(|ffmpeg| Ok((video::choose_encoder(&ffmpeg, &wanted)?, ffmpeg)));
-            let _ = events.send(Event::VideoEncoder(number, found));
-            wake();
-        });
-        self.video = Some(Filming {
+        // A GameCube shows 59.94 pictures a second.
+        let rate = 60.0 / 1.001;
+        let filming = Filming {
             path,
             wish,
-            frames: frames.into(),
+            rate,
+            seconds: f64::from(frames) / rate,
             began: std::time::Instant::now(),
-            plan,
+            plan: Some(FilmPlan::Gc(plan)),
             made: None,
-        });
+        };
+        self.begin_video(filming, || Ok(None));
+    }
+
+    /// Saves a PC run as a video file: its recordings, one after the other.
+    fn save_pc_video(&mut self, paths: Vec<std::path::PathBuf>, out: std::path::PathBuf) {
+        self.error = None;
+        self.confirm_video = None;
+        self.video_saved = None;
+        if let Some(why) = self.video_blocked() {
+            self.error = Some(why.into());
+            return;
+        }
+        self.load_mods(RoomMode::Pc);
+        let setup = match self.pc_setup() {
+            Some(Ok(setup)) => setup,
+            Some(Err(why)) => {
+                self.error = Some(why);
+                return;
+            }
+            None => {
+                self.error = Some("Choose your PC game folder on Play first.".into());
+                return;
+            }
+        };
+        let log = self.dirs.data.join("pc-video.log");
+        if let Some(why) = pc::launch_blocker(&pc::prefix(&self.dirs.data), &setup.install, &log) {
+            self.error = Some(why);
+            return;
+        }
+        // The PC game is as wide as the player has it, which without a choice is as wide as their screen.
+        let wide = setup.display.resolution.is_none_or(|(across, down)| u32::from(across) * 3 > u32::from(down) * 4);
+        let height = u32::from(self.settings.video_height);
+        let wish = video::Wish { out, width: video::width(height, wide), height };
+        let filming = Filming {
+            path: paths.first().cloned().unwrap_or_default(),
+            wish,
+            rate: 60.0,
+            // Until the recordings have been read.
+            seconds: 0.0,
+            began: std::time::Instant::now(),
+            plan: Some(FilmPlan::Pc(setup.clone())),
+            made: None,
+        };
+        let source = pc_watch::Source::Files(paths);
+        self.begin_video(filming, move || pc_watch::Run::open(&setup, &source, false, pc_watch::Place::Run(0)).map(|run| Some(Box::new(run))));
     }
 
     /// Starts the video's games, now that there is an encoder for their pictures.
-    fn film(&mut self, encoder: video::Encoder, ffmpeg: std::path::PathBuf) {
+    fn film(&mut self, encoder: video::Encoder, ffmpeg: std::path::PathBuf, run: Option<Box<pc_watch::Run>>) {
         let Some(filming) = self.video.as_mut() else { return };
         let by = if encoder.hardware { "the graphics card" } else { "the processor" };
         self.log.push(format!("Video: {} by {}, encoded by {by} ({}).", filming.wish.width, filming.wish.height, encoder.name));
         let wake = self.wake.clone();
-        let started = video::Job::start(ffmpeg, encoder, filming.wish.clone(), 1, move || wake()).and_then(|job| {
-            let closer = job.closer();
-            let parts = [(job.env(0), None)];
-            let closed = move |part, said: String| closer.closed(part, &said);
-            let games = game::Filming::start(&self.settings, &self.dirs, &filming.plan, filming.wish.height, &parts, closed)?;
-            Ok((job, games))
-        });
+        let (wish, number) = (filming.wish.clone(), self.video_number);
+        let started = match (filming.plan.take(), run) {
+            (Some(FilmPlan::Gc(plan)), _) => video::Job::start(ffmpeg, encoder, wish, 1, move || wake()).and_then(|job| {
+                let games = job.games();
+                let parts = [(job.env(0), None)];
+                let closed = {
+                    let games = games.clone();
+                    move |part, said: String| games.closed(part, &said)
+                };
+                let emulators = game::Filming::start(&self.settings, &self.dirs, &plan, filming.wish.height, &parts, closed)?;
+                games.started(0);
+                Ok((job, FilmGames::Gc(emulators)))
+            }),
+            (Some(FilmPlan::Pc(setup)), Some(run)) => {
+                let parts = run.recordings();
+                filming.seconds = f64::from(run.length_ms()) / 1000.0;
+                video::Job::start(ffmpeg, encoder, wish, parts, move || wake()).map(|job| {
+                    let to = (0..parts).map(|part| job.env(part)).collect();
+                    let size = (filming.wish.width as u16, filming.wish.height as u16);
+                    let games = PcFilm {
+                        run: Arc::from(run),
+                        setup,
+                        games: job.games(),
+                        to,
+                        size,
+                        number,
+                        waiting: (0..parts).collect(),
+                        running: Vec::new(),
+                        said: Default::default(),
+                    };
+                    (job, FilmGames::Pc(games))
+                })
+            }
+            _ => Err("The run couldn't be read.".into()),
+        };
         match started {
-            Ok(made) => filming.made = Some(made),
+            Ok(made) => {
+                filming.made = Some(made);
+                self.film_more();
+            }
             Err(why) => self.video_failed(&why),
         }
+    }
+
+    /// Starts the PC games that there is room for, each for one recording of the run.
+    fn film_more(&mut self) {
+        let Some((_, FilmGames::Pc(film))) = self.video.as_mut().and_then(|filming| filming.made.as_mut()) else { return };
+        // Each takes a core or two and an encoder.
+        let most = std::thread::available_parallelism().map_or(1, |cores| (cores.get() / 4).clamp(1, 3));
+        while film.running.len() < most {
+            let Some(part) = film.waiting.pop_front() else { return };
+            film.running.push((part, None));
+            film.games.started(part);
+            let (run, setup, to, size, number) = (film.run.clone(), film.setup.clone(), film.to[part].clone(), film.size, film.number);
+            let (events, wake) = (self.events_tx.clone(), self.wake.clone());
+            // Off this thread: it copies the saves, and Wine may have to start.
+            std::thread::spawn(move || {
+                let started = run.film(&setup, part, (to, size), number, events.clone(), wake.clone());
+                let _ = events.send(Event::PcVideoStarted(number, part, started));
+                wake();
+            });
+        }
+    }
+
+    /// The PC games of the video with this number, if it is still being made.
+    fn pc_film(&mut self, number: u64) -> Option<&mut PcFilm> {
+        match self.video.as_mut()?.made.as_mut()? {
+            (_, FilmGames::Pc(film)) if film.number == number => Some(film),
+            _ => None,
+        }
+    }
+
+    fn pc_video_started(&mut self, number: u64, part: usize, started: Result<pc::ReplayGame, String>) {
+        match started {
+            Ok(game) => match self.pc_film(number).and_then(|film| film.running.iter_mut().find(|(of, _)| *of == part)) {
+                Some(running) => running.1 = Some(game),
+                // The video was stopped while it started.
+                None => game.stop("stopped"),
+            },
+            Err(why) if self.pc_film(number).is_some() => self.video_failed(&why),
+            Err(_) => {}
+        }
+    }
+
+    fn pc_video_exited(&mut self, number: u64, part: usize, code: Option<i32>) {
+        let dir = pc_watch::video_folder(&self.dirs.data, number, part);
+        let log = dir.with_extension("log");
+        pc_saves::cleanup(&dir);
+        let _ = std::fs::remove_dir(&dir);
+        let kept = self.dirs.data.join("pc-video.log");
+        let Some(film) = self.pc_film(number) else {
+            let _ = std::fs::remove_file(&log);
+            return;
+        };
+        film.running.retain(|(of, _)| *of != part);
+        let said = film.said.get(&part).cloned();
+        film.games.closed(part, said.as_deref().unwrap_or_default());
+        if said.is_none() {
+            // It closed without getting to the end of its recording. Its log says why.
+            let _ = std::fs::rename(&log, &kept);
+            self.video_failed(&pc_failure(code, &kept));
+            return;
+        }
+        let _ = std::fs::remove_file(&log);
+        self.film_more();
     }
 
     fn video_failed(&mut self, why: &str) {
@@ -2099,16 +2301,14 @@ impl App {
     /// for both until the game shows its first picture.
     fn video_progress(&self, path: &std::path::Path) -> Option<Option<(f32, f32)>> {
         let filming = self.video.as_ref().filter(|filming| filming.path == path)?;
-        let frames = match filming.made.as_ref().map(|(job, _)| job.state()) {
-            Some(video::State::Playing(frames)) => frames,
-            Some(video::State::Joining) => filming.frames,
-            _ => 0,
+        let seconds = match filming.made.as_ref().map(|(job, _)| job.state()) {
+            Some(video::State::Playing(frames)) => frames as f64 / filming.rate,
+            Some(video::State::Joining) => filming.seconds,
+            _ => 0.0,
         };
-        Some((frames > 0).then(|| {
-            // A GameCube shows 59.94 pictures a second.
-            let seconds = frames as f64 * 1.001 / 60.0;
-            let fraction = frames as f64 / filming.frames.max(1) as f64;
-            (fraction.min(1.0) as f32, (seconds / filming.began.elapsed().as_secs_f64().max(0.001)) as f32)
+        Some((seconds > 0.0).then(|| {
+            let fraction = (seconds / filming.seconds.max(0.001)).min(1.0);
+            (fraction as f32, (seconds / filming.began.elapsed().as_secs_f64().max(0.001)) as f32)
         }))
     }
 
@@ -2486,15 +2686,22 @@ impl App {
                 self.shaders_built = None;
                 self.shader_prep = None;
             }
-            Event::VideoEncoder(number, found) => {
+            Event::VideoReady(number, found) => {
                 if number != self.video_number || self.video.is_none() {
                     return;
                 }
                 match found {
-                    Ok((encoder, ffmpeg)) => self.film(encoder, ffmpeg),
+                    Ok((encoder, ffmpeg, run)) => self.film(encoder, ffmpeg, run),
                     Err(why) => self.video_failed(&why),
                 }
             }
+            Event::PcVideoStarted(number, part, started) => self.pc_video_started(number, part, started),
+            Event::PcVideoStatus(number, part, status, detail) => {
+                if let Some(film) = self.pc_film(number).filter(|_| status == "ended") {
+                    film.said.insert(part, detail);
+                }
+            }
+            Event::PcVideoExited(number, part, code) => self.pc_video_exited(number, part, code),
             Event::ShadersBuilt(key) => {
                 // One that was replaced meanwhile says nothing about the settings now.
                 if self.shader_prep.as_ref().is_some_and(|prep| prep.key == key) {
@@ -4387,6 +4594,53 @@ fn main() -> eframe::Result<()> {
 
 #[cfg(test)]
 mod tests {
+    /// Saves a real run as a video the way the Replays page does, with the real game. It needs that game, so
+    /// it is for a person or an agent to run: the recordings in PODRACE_TEST_VIDEO, the file to write in
+    /// PODRACE_TEST_VIDEO_OUT, and the disc in PODRACE_TEST_DISC or the PC game's folder in
+    /// PODRACE_TEST_PC_GAME. PODRACE_TEST_VIDEO_HEIGHT is how sharp, if not 1080.
+    #[test]
+    #[ignore]
+    fn saves_a_real_run_as_a_video() {
+        let Some(recordings) = std::env::var_os("PODRACE_TEST_VIDEO") else { return };
+        let paths: Vec<std::path::PathBuf> = std::env::split_paths(&recordings).collect();
+        let out = std::path::PathBuf::from(std::env::var_os("PODRACE_TEST_VIDEO_OUT").expect("where to save it"));
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = crate::ui::previews::app(dir.path(), true);
+        if let Some(height) = std::env::var("PODRACE_TEST_VIDEO_HEIGHT").ok().and_then(|h| h.parse().ok()) {
+            app.settings.video_height = height;
+        }
+        if paths[0].extension().is_some_and(|ending| ending == super::pc_replays::EXTENSION) {
+            app.settings.pc_game = std::env::var_os("PODRACE_TEST_PC_GAME").map(Into::into);
+            app.pc_check = None;
+            app.save_pc_video(paths, out);
+        } else {
+            app.settings.disc = std::env::var_os("PODRACE_TEST_DISC").map(Into::into);
+            app.save_video(paths[0].clone(), None, out);
+        }
+        assert_eq!(app.error, None);
+        let ctx = super::egui::Context::default();
+        let began = std::time::Instant::now();
+        let mut told = began;
+        while app.video.is_some() {
+            while let Ok(event) = app.events_rx.try_recv() {
+                app.handle(event);
+            }
+            app.follow_video(&ctx);
+            if told.elapsed().as_secs() >= 5 {
+                told = std::time::Instant::now();
+                let path = app.video.as_ref().map(|video| video.path.clone()).unwrap_or_default();
+                println!("{:.0} s: {:?}", began.elapsed().as_secs_f64(), app.video_progress(&path));
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            assert!(began.elapsed().as_secs() < 3600, "it never finished");
+        }
+        println!("{}", app.log.join("\n"));
+        assert_eq!(app.error, None);
+        let saved = app.video_saved.expect("no video was saved");
+        println!("saved {} in {:.1} s: {:.1} s of video", saved.out.display(), saved.took, saved.seconds);
+        assert!(saved.out.is_file());
+    }
+
     use std::time::{Duration, Instant};
 
     #[test]

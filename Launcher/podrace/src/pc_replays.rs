@@ -1351,6 +1351,8 @@ pub struct RunTimeline {
     pub total: u32,
     /// The game was restarted before it had shown more than its logos in these.
     pub empty: Vec<bool>,
+    /// How long it took from the first recording's start to the last one's end, in milliseconds.
+    pub length_ms: u32,
     marks: Vec<u8>,
 }
 
@@ -1390,6 +1392,7 @@ impl RunTimeline {
                 }
             }
             length = at.saturating_add(found.clock.ms(found.frames));
+            run.length_ms = length;
             if let Some((start, end)) = found.movie.filter(|&(start, _)| (1..=found.frames).contains(&start)) {
                 // The game was closed during it if it has no end.
                 let end = end.unwrap_or(found.frames + 1).clamp(start, found.frames + 1);

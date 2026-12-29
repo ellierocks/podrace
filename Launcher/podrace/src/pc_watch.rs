@@ -190,6 +190,59 @@ impl Run {
         )
     }
 
+    /// How many games a video of it takes: one for each recording, the short ones too, as a video leaves
+    /// nothing out.
+    pub fn recordings(&self) -> usize {
+        self.parts.len()
+    }
+
+    /// How long a video of it is, in milliseconds.
+    pub fn length_ms(&self) -> u32 {
+        self.timeline.length_ms
+    }
+
+    /// Starts the game that plays one recording of it unseen for a video, and sends its pictures and sound
+    /// `to` the launcher at this `size`. The folder it runs in is `video_folder`'s.
+    pub fn film(
+        &self,
+        setup: &Setup,
+        part: usize,
+        (to, size): (String, (u16, u16)),
+        number: u64,
+        events: Sender<Event>,
+        wake: Arc<dyn Fn() + Send + Sync>,
+    ) -> Result<pc::ReplayGame, String> {
+        let recording = self.parts.get(part).ok_or("That part isn't in the run.")?;
+        // It goes nowhere but through its own recording, so it needs no moments to go to.
+        let files = self.parts.iter().map(|other| Ok((pc::game_path(&other.path)?, String::new())));
+        let files = files.collect::<Result<Vec<_>, String>>()?;
+        // One for each game: another may be reading its own while this is written.
+        let timeline = self.temp.path().join(format!("timeline-video-{part}.txt"));
+        self.timeline.write(&timeline, &files).map_err(|e| format!("Couldn't write the run's timeline: {e}"))?;
+        let data = &setup.data;
+        let dir = video_folder(data, number, part);
+        let display = pc::Display {
+            windowed: true,
+            resolution: Some(size),
+            vsync: false,
+            obs_capture: false,
+            mangosplit: false,
+            ..setup.display
+        };
+        pc::launch_video(
+            &setup.install,
+            &dir,
+            &recording.saves,
+            &pc::prefix(data),
+            &dir.with_extension("log"),
+            display,
+            &recording.plan(pc::Shown::Video { timeline, part, to }),
+            (number, part),
+            events,
+            wake,
+        )
+    }
+
     pub fn trusted(&self) -> bool {
         self.parts[self.current].states
     }
@@ -502,6 +555,12 @@ impl Preparer {
 
 fn run_folder(data: &Path, slot: usize) -> PathBuf {
     data.join(format!("pc-prepare-{slot}"))
+}
+
+/// Where the game runs that plays this recording of a run for the video with this number. It is removed
+/// when the game has closed (`pc_saves::cleanup`).
+pub fn video_folder(data: &Path, number: u64, part: usize) -> PathBuf {
+    data.join(format!("pc-video-{number}-{part}"))
 }
 
 fn launch(

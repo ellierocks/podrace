@@ -3,7 +3,8 @@
 //! One or more games play the replay out of sight, each a part of it, and send their pictures and sound here
 //! (video_stream.rs). Each part's pictures go straight into an encoder of its own while the game plays, so
 //! parts are encoded side by side. At the end the parts are joined without encoding them again, and the sound
-//! is added.
+//! is added. Where the game was closed between two parts, as between the PC game's recordings of a run, the
+//! video is black and silent for as long as that took.
 //!
 //! Everything is written beside the finished file, never in the system's temporary folder: an hour of a run
 //! is gigabytes, and that folder is often memory.
@@ -22,8 +23,6 @@ use crate::video_stream::{self as stream, Frames, Header, Mixer, Place, Record};
 const STARTING: Duration = Duration::from_secs(180);
 /// Why there is no video of a replay that plays differently here than when it was recorded.
 pub const NOT_AS_RECORDED: &str = "The replay stopped matching its recording, so the video would be wrong from there on.";
-/// A second of sound, as kept on disk: 16-bit stereo.
-const SOUND_BYTES: u64 = stream::SOUND_RATE * 4;
 
 /// What the player asked for.
 #[derive(Clone, Debug)]
@@ -174,7 +173,8 @@ struct Shared {
     /// To stop: the encoders, and the games' connections.
     children: Mutex<Vec<Child>>,
     connections: Mutex<Vec<TcpStream>>,
-    /// What each part's game said last, once it has closed.
+    /// When each part's game was started, and what it said last once it has closed.
+    started: Mutex<Vec<Option<Instant>>>,
     gone: Mutex<Vec<Option<String>>>,
     state: Mutex<State>,
     wake: Box<dyn Fn() + Send + Sync>,
@@ -235,7 +235,6 @@ impl Shared {
 struct Part {
     header: Header,
     frames: u64,
-    samples: u64,
     ends_ns: u64,
     held: u64,
     left: u64,
@@ -309,10 +308,10 @@ fn take_part(shared: &Shared, index: usize, from: TcpStream) -> Result<Part, Str
     sound.write_all(&mixer.finish(ends_ns)).map_err(full)?;
     sound.flush().map_err(full)?;
     shared.finish_encoder(at, &log)?;
+    debug_assert_eq!(mixer.count(), stream::sample_at(ends_ns) - stream::sample_at(header.begins_ns));
     Ok(Part {
         header,
         frames: frames.count_from(header),
-        samples: mixer.count(),
         ends_ns,
         held: frames.held,
         left: frames.left,
@@ -323,7 +322,6 @@ fn take_part(shared: &Shared, index: usize, from: TcpStream) -> Result<Part, Str
 
 /// A game's connection, unless the video is stopped first or the game never comes.
 fn accept(shared: &Shared, index: usize, listener: &TcpListener) -> Result<TcpStream, String> {
-    let began = Instant::now();
     listener.set_nonblocking(true).map_err(|e| e.to_string())?;
     loop {
         if shared.stop.load(Ordering::Acquire) {
@@ -344,7 +342,7 @@ fn accept(shared: &Shared, index: usize, listener: &TcpListener) -> Result<TcpSt
         if let Some(said) = &shared.gone.lock().unwrap()[index] {
             return Err(format!("The game closed before it showed anything. {said}").trim_end().to_owned());
         }
-        if began.elapsed() > STARTING {
+        if shared.started.lock().unwrap()[index].is_some_and(|began| began.elapsed() > STARTING) {
             return Err("The game didn't start.".into());
         }
         std::thread::sleep(Duration::from_millis(20));
@@ -356,10 +354,48 @@ fn listed(path: &Path) -> String {
     format!("file '{}'\n", path.display().to_string().replace('\'', "'\\''"))
 }
 
-/// Joins the parts' pictures as they are and encodes the sound beside them.
-fn join(shared: &Shared, parts: &[Part]) -> Result<(), String> {
+/// The frames and the samples between two parts, while the game was closed. None for parts of one game's
+/// playing, which go on exactly where the one before ended.
+fn gap(before: &Part, after: &Part) -> Result<(u64, u64), String> {
+    let (ends, begins, rate) = (before.ends_ns, after.header.begins_ns, after.header.rate);
+    if begins < ends || rate != before.header.rate {
+        return Err(format!("Two parts of the run don't fit: one ends at {ends} and the next begins at {begins}."));
+    }
+    Ok((stream::frame_at(begins, rate) - stream::frame_at(ends, rate), stream::sample_at(begins) - stream::sample_at(ends)))
+}
+
+/// Encodes black pictures as a part of their own, the same way as the games' pictures so that they join.
+fn black(shared: &Shared, index: usize, frames: u64, rate: (u32, u32)) -> Result<PathBuf, String> {
+    let (path, log) = (shared.dir.join(format!("gap-{index}.mp4")), shared.dir.join(format!("gap-{index}.log")));
+    let mut command = quiet(&shared.ffmpeg);
+    picture_input(&mut command, &shared.wish, rate, true);
+    command.args(&shared.encoder.args).args(["-video_track_timescale", &rate.0.to_string(), "-f", "mp4"]).arg(&path);
+    let (at, mut stdin) = shared.encoder(command, &log)?;
+    let picture = vec![0u8; shared.wish.width as usize * shared.wish.height as usize * 4];
+    for _ in 0..frames {
+        if stdin.write_all(&picture).is_err() {
+            break;
+        }
+    }
+    drop(stdin);
+    shared.finish_encoder(at, &log)?;
+    Ok(path)
+}
+
+/// Joins the parts' pictures as they are and encodes the sound beside them. Gives back the frames it added
+/// between parts.
+fn join(shared: &Shared, parts: &[Part]) -> Result<u64, String> {
     let list = shared.dir.join("parts.txt");
-    let names: String = (0..parts.len()).map(|i| listed(&shared.part(i, "mp4"))).collect();
+    let (mut names, mut silences, mut added) = (String::new(), Vec::new(), 0);
+    for (index, part) in parts.iter().enumerate() {
+        let (frames, samples) = if index > 0 { gap(&parts[index - 1], part)? } else { (0, 0) };
+        if frames > 0 {
+            names += &listed(&black(shared, index, frames, part.header.rate)?);
+            added += frames;
+        }
+        silences.push(samples);
+        names += &listed(&shared.part(index, "mp4"));
+    }
     std::fs::write(&list, names).map_err(|e| format!("Couldn't write {}: {e}", list.display()))?;
     let whole = shared.dir.join("whole.mp4");
     let mut command = quiet(&shared.ffmpeg);
@@ -373,7 +409,12 @@ fn join(shared: &Shared, parts: &[Part]) -> Result<(), String> {
     let log = shared.dir.join("join.log");
     let (at, mut stdin) = shared.encoder(command, &log)?;
     let mut block = vec![0u8; 1 << 20];
-    for index in 0..parts.len() {
+    for (index, silence) in silences.into_iter().enumerate() {
+        let quiet = vec![0u8; 1 << 16];
+        let mut left = silence as usize * 4;
+        while left > 0 && stdin.write_all(&quiet[..left.min(quiet.len())]).is_ok() {
+            left -= left.min(quiet.len());
+        }
         let path = shared.part(index, "pcm");
         let mut sound = std::fs::File::open(&path).map_err(|e| format!("Couldn't read {}: {e}", path.display()))?;
         loop {
@@ -385,7 +426,8 @@ fn join(shared: &Shared, parts: &[Part]) -> Result<(), String> {
     }
     drop(stdin);
     shared.finish_encoder(at, &log)?;
-    std::fs::rename(&whole, &shared.wish.out).map_err(|e| format!("Couldn't write {}: {e}", shared.wish.out.display()))
+    std::fs::rename(&whole, &shared.wish.out).map_err(|e| format!("Couldn't write {}: {e}", shared.wish.out.display()))?;
+    Ok(added)
 }
 
 /// A video being made. Dropping it stops the work and removes what was written so far.
@@ -428,6 +470,7 @@ impl Job {
             frames: AtomicU64::new(0),
             children: Mutex::default(),
             connections: Mutex::default(),
+            started: Mutex::new(vec![None; listeners.len()]),
             gone: Mutex::new(vec![None; listeners.len()]),
             state: Mutex::new(State::Playing(0)),
             wake: Box::new(wake),
@@ -454,22 +497,10 @@ impl Job {
                 .map(|taker| taker.join().unwrap_or_else(|_| Err("The video stopped unexpectedly.".into())))
                 .collect();
             let result = parts.and_then(|parts| {
-                // Each part goes on exactly where the one before it ended, or a frame would be missing.
-                if let Some(pair) = parts.windows(2).find(|pair| pair[0].ends_ns != pair[1].header.begins_ns) {
-                    return Err(format!(
-                        "Two parts of the run don't meet: one ends at {} and the next begins at {}.",
-                        pair[0].ends_ns, pair[1].header.begins_ns
-                    ));
-                }
                 *work.state.lock().unwrap() = State::Joining;
                 (work.wake)();
-                join(&work, &parts)?;
                 let rate = parts[0].header.rate;
-                let frames: u64 = parts.iter().map(|p| p.frames).sum();
-                debug_assert_eq!(
-                    parts.iter().map(|p| p.samples).sum::<u64>() * SOUND_BYTES / stream::SOUND_RATE / 4,
-                    stream::sample_at(parts.last().unwrap().ends_ns) - stream::sample_at(parts[0].header.begins_ns)
-                );
+                let frames = parts.iter().map(|p| p.frames).sum::<u64>() + join(&work, &parts)?;
                 Ok(Summary {
                     out: work.wish.out.clone(),
                     frames,
@@ -510,19 +541,26 @@ impl Job {
         }
     }
 
-    /// For whoever starts the games, to say that one has closed.
-    pub fn closer(&self) -> Closer {
-        Closer(self.shared.clone())
+    /// For whoever starts the games, to say how they are doing.
+    pub fn games(&self) -> Games {
+        Games(self.shared.clone())
     }
 }
 
-/// Tells a video that a part's game has closed, so that it doesn't wait for one that never connected. A game
-/// that did connect is known by its connection.
+/// Tells a video about its parts' games, so that it doesn't wait for one that never connects. One that did
+/// connect is known by its connection.
 #[derive(Clone)]
-pub struct Closer(Arc<Shared>);
+pub struct Games(Arc<Shared>);
 
-impl Closer {
-    /// `said`: the last thing the game reported, if anything.
+impl Games {
+    /// The part's game was started. It has `STARTING` to connect.
+    pub fn started(&self, part: usize) {
+        if let Some(started) = self.0.started.lock().unwrap().get_mut(part) {
+            *started = Some(Instant::now());
+        }
+    }
+
+    /// It has closed. `said`: the last thing the game reported, if anything.
     pub fn closed(&self, part: usize, said: &str) {
         if let Some(gone) = self.0.gone.lock().unwrap().get_mut(part) {
             *gone = Some(said.to_owned());
@@ -670,8 +708,45 @@ mod tests {
         assert_eq!(left, ["run.mp4"]);
     }
 
+    /// The PC game is closed and started again between the recordings of a run. The video keeps that time.
     #[test]
-    fn parts_that_dont_meet_are_refused() {
+    fn the_time_between_two_recordings_is_black_and_silent() {
+        let Some(ffmpeg) = find_ffmpeg() else {
+            eprintln!("no ffmpeg: skipped");
+            return;
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let wish = Wish {
+            out: dir.path().join("run.mp4"),
+            width: 64,
+            height: 48,
+        };
+        let job = Job::start(ffmpeg.clone(), software(), wish.clone(), 2, || {}).unwrap();
+        // The first ends at half a second, and the second begins a tenth of one later.
+        play(job.ports()[0], &wish, 0, 30, true);
+        play(job.ports()[1], &wish, 600_000_000, 30, true);
+        let State::Done(summary) = wait(&job) else {
+            panic!("{:?}", job.state());
+        };
+        assert_eq!((summary.frames, summary.seconds), (66, 1.1));
+        let decoded = |args: &[&str]| {
+            let mut command = quiet(&ffmpeg);
+            command.arg("-i").arg(&wish.out).args(args).arg("-");
+            command.stdin(Stdio::null()).output().unwrap().stdout
+        };
+        let shades = decoded(&["-map", "0:v", "-vf", "scale=1:1", "-pix_fmt", "gray", "-f", "rawvideo"]);
+        assert_eq!(shades.len(), 66);
+        assert!(shades[30..36].iter().all(|shade| *shade <= 2), "{:?}", &shades[28..38]);
+        assert!(shades[29] >= 40 && shades[36] >= 40, "{:?}", &shades[28..38]);
+        let sound = decoded(&["-map", "0:a", "-f", "s16le"]);
+        let heard: Vec<i32> = sound.chunks_exact(4).map(|s| i32::from(i16::from_le_bytes([s[0], s[1]]))).collect();
+        let loudest = |from: usize, to: usize| heard[from..to].iter().map(|s| s.abs()).max().unwrap();
+        assert!(loudest(24_500, 28_300) < 300, "the gap has sound: {}", loudest(24_500, 28_300));
+        assert!(loudest(20_000, 23_000) > 4000 && loudest(30_000, 33_000) > 4000);
+    }
+
+    #[test]
+    fn parts_that_overlap_are_refused() {
         let Some(ffmpeg) = find_ffmpeg() else {
             eprintln!("no ffmpeg: skipped");
             return;
@@ -684,8 +759,8 @@ mod tests {
         };
         let job = Job::start(ffmpeg, software(), wish.clone(), 2, || {}).unwrap();
         play(job.ports()[0], &wish, 0, 30, true);
-        play(job.ports()[1], &wish, 600_000_000, 30, true);
-        assert!(matches!(wait(&job), State::Failed(why) if why.contains("don't meet")));
+        play(job.ports()[1], &wish, 400_000_000, 30, true);
+        assert!(matches!(wait(&job), State::Failed(why) if why.contains("don't fit")));
         assert!(!wish.out.exists());
     }
 
@@ -735,7 +810,7 @@ mod tests {
             height: 48,
         };
         let job = Job::start("ffmpeg".into(), software(), wish.clone(), 2, || {}).unwrap();
-        job.closer().closed(1, "couldn't find the disc");
+        job.games().closed(1, "couldn't find the disc");
         assert_eq!(wait(&job), State::Failed("The game closed before it showed anything. couldn't find the disc".into()));
         assert!(!wish.out.exists());
     }
