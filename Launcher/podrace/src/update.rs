@@ -652,9 +652,24 @@ fn run_installer(_: &Path, _: &Path, _: bool) -> Result<(), String> {
     Err("the installer is for Windows".into())
 }
 
+/// Where to get the Podrace of this version, for a recording that only plays as it was played in the one
+/// that made it. None for this version, and for a version that the recording doesn't name properly.
+pub fn release_page(version: &str) -> Option<String> {
+    let named = !version.is_empty() && version.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-');
+    (named && version != crate::VERSION).then(|| format!("https://github.com/{REPO}/releases/tag/podrace-v{version}"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_older_recording_is_offered_the_release_that_made_it() {
+        assert_eq!(release_page("0.9.4").as_deref(), Some("https://github.com/ellierocks/podrace/releases/tag/podrace-v0.9.4"));
+        assert_eq!(release_page(crate::VERSION), None);
+        assert_eq!(release_page(""), None);
+        assert_eq!(release_page("0.9.4/../.."), None);
+    }
 
     fn github_release(
         version: &str,
