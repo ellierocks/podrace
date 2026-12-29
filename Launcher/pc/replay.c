@@ -556,6 +556,9 @@ static DWORD WINAPI playback_commands(void *unused) {
             used = 0;
         }
     }
+    // Podrace has gone, and nothing more of the run comes without it.
+    if (live.on)
+        replay_stop_now();
     return 0;
 }
 

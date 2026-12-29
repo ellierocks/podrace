@@ -1074,7 +1074,8 @@ fn prepare_command(
         link,
         replay,
     );
-    if wine && replay.is_some() {
+    // A run being watched live hears more than Stop.
+    if wine && replay.is_some_and(|plan| !matches!(plan.shown, Shown::Live)) {
         command.env("PODRACE_PC_LOCAL_PIPE", "1");
     } else {
         command.env_remove("PODRACE_PC_LOCAL_PIPE");
