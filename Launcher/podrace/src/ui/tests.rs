@@ -718,6 +718,9 @@ fn pc_replay_card_shows_incompatible_warning_and_fits_width() {
     assert!(texts.iter().any(|(t, _)| t == "Can't be played here" || t.starts_with("Older version")));
     assert!(texts.iter().any(|(t, _)| t.starts_with("Ellie with A runner")));
     assert!(texts.iter().any(|(t, _)| t.contains("Made by an older version")));
+    // The release that made it is one click away.
+    let offer = format!("Get Podrace {}", incompatible.meta.version);
+    assert!(texts.iter().any(|(t, _)| *t == offer), "{texts:?}");
     for (text, rect) in &texts {
         assert!(
             rect.right() <= 600.0 - 40.0 - 20.0 + 1.0,
