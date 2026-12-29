@@ -776,8 +776,6 @@ struct App {
     shader_prep: Option<shader_prep::Prep>,
     /// What they were last built for since Podrace opened.
     shaders_built: Option<shader_prep::Key>,
-    /// Podrace's Wine folder is being set up, or that was tried, ahead of the first run.
-    wine_set_up: bool,
     opened: std::time::Instant,
 }
 
@@ -920,7 +918,6 @@ impl App {
             pc_linux: None,
             shader_prep: None,
             shaders_built: None,
-            wine_set_up: false,
             opened: std::time::Instant::now(),
         }
     }
@@ -1769,9 +1766,9 @@ impl App {
             || self.pc_starting
     }
 
-    /// Does what a game would wait for before there is one, while none runs.
-    fn prepare_next_start(&mut self, ctx: &egui::Context) {
-        if self.in_game() {
+    /// Builds the GameCube game's shaders before a start would wait for them, while no game runs.
+    fn prepare_shaders(&mut self, ctx: &egui::Context) {
+        if self.settings.play_pc || self.in_game() {
             self.shader_prep = None;
             return;
         }
@@ -1781,15 +1778,6 @@ impl App {
             ctx.request_repaint_after(left);
             return;
         }
-        if self.settings.play_pc {
-            self.shader_prep = None;
-            self.set_up_wine();
-        } else {
-            self.build_shaders();
-        }
-    }
-
-    fn build_shaders(&mut self) {
         let emulator = game::find_emulator(&self.settings);
         let Some(key) = emulator.and_then(|emulator| shader_prep::Key::new(emulator, &self.settings)) else { return };
         if self.shaders_built.as_ref() == Some(&key) || self.shader_prep.as_ref().is_some_and(|p| p.key == key) {
@@ -1802,24 +1790,6 @@ impl App {
             let _ = events.send(Event::ShadersBuilt(of));
             wake();
         }));
-    }
-
-    /// Makes Podrace's Wine folder if there is none. A start meanwhile waits for it and goes on from there.
-    /// If it fails, that start tries again and says why.
-    fn set_up_wine(&mut self) {
-        let prefix = pc::prefix(&self.dirs.data);
-        if self.wine_set_up || pc::prefix_ready(&prefix) {
-            return;
-        }
-        let Some(Ok(install)) = self.pc_install().cloned() else { return };
-        self.wine_set_up = true;
-        let (log, wake) = (self.dirs.data.join("pc-wineboot.log"), self.wake.clone());
-        std::thread::spawn(move || {
-            if let Err(why) = pc::set_up_wine(&prefix, &install, &log) {
-                eprintln!("podrace: couldn't set up Wine ahead: {why}");
-            }
-            wake();
-        });
     }
 
     /// Starts the next check when nothing else runs, and stops one when something does. It goes on from

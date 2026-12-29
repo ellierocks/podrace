@@ -793,14 +793,6 @@ pub fn launch_blocker(prefix: &Path, install: &Install, log: &Path) -> Option<St
         .map(|why| launch_error(&rotate_log(log), why))
 }
 
-/// Makes the prefix ahead of its first use, unless this computer can't start `install` anyway.
-pub fn set_up_wine(prefix: &Path, install: &Install, log: &Path) -> Result<(), String> {
-    match blocker(prefix, install).or_else(|| find_runner().err()) {
-        Some(why) => Err(why),
-        None => ensure_prefix(prefix, log),
-    }
-}
-
 /// Makes the prefix on first use. It takes a while, so this runs off the UI thread.
 fn ensure_prefix(prefix: &Path, log: &Path) -> Result<(), String> {
     // The controls page and the game can both be the first to need it.

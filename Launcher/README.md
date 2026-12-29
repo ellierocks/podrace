@@ -182,9 +182,8 @@ and offers **Use this game** when it finds one. You can also pick any folder wit
 Podrace keeps its own Wine prefix in `~/.local/share/podrace/pc-wine` (override with
 `PODRACE_WINEPREFIX`, and override the Wine binary with `PODRACE_WINE`). It never modifies the
 prefix where the game is installed, and refuses to start if `PODRACE_WINEPREFIX` contains the game
-folder. Once **PC** is chosen and the game folder checks out, Podrace runs `wineboot --init` to create
-`pc-wine` and marks it ready with `.podrace-ready`. A launch or **Look for controllers** meanwhile waits
-for it. Unless you already
+folder. On the first launch (or the first click of **Look for controllers**), Podrace runs
+`wineboot --init` to create `pc-wine` and marks it ready with `.podrace-ready`. Unless you already
 set them in your environment, Podrace passes `WINEDEBUG=-all,err+all` and
 `WINEDLLOVERRIDES="winemenubuilder.exe=d;mscoree,mshtml=;wineusb.sys=d"` so Wine skips desktop
 shortcuts, Mono/Gecko prompts and slow USB passthrough probes.
