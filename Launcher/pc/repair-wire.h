@@ -191,6 +191,7 @@ enum {
     FIX_BLOCK = 1, // `value` bytes into the globals' block `from`.
     FIX_ALIAS,     // What `from` held when the room began.
     FIX_OWN,       // A system object that nothing held then: the guest keeps its own there.
+                   // `value` is the word, in case it is only a number. See own_object().
 };
 typedef struct {
     uint32_t place, kind, from, value;
