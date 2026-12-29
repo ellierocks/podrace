@@ -16,7 +16,10 @@ pub(super) fn game_text(
     response
 }
 
-/// A page's content column: margins, and no wider than reads well.
+/// The widest a page gets. More than that is sky, the same on both sides.
+const PAGE_WIDTH: f32 = 1280.0;
+
+/// A page's content column: margins, no wider than reads well, and in the middle of what is left.
 pub(super) fn page_body(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
     egui::Frame::new()
         .inner_margin(Margin {
@@ -26,10 +29,15 @@ pub(super) fn page_body(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
             bottom: PAGE_BOTTOM as i8,
         })
         .show(ui, |ui| {
-            ui.set_max_width(ui.available_width().min(1040.0));
-            ui.spacing_mut().item_spacing.y = PANEL_GAP;
-            add(ui);
-            follow_focus(ui);
+            let mut column = ui.available_rect_before_wrap();
+            let width = column.width().min(PAGE_WIDTH);
+            column.min.x += ((column.width() - width) / 2.0).floor();
+            column.set_width(width);
+            ui.scope_builder(egui::UiBuilder::new().max_rect(column), |ui| {
+                ui.spacing_mut().item_spacing.y = PANEL_GAP;
+                add(ui);
+                follow_focus(ui);
+            });
         });
 }
 
@@ -46,6 +54,35 @@ fn follow_focus(ui: &egui::Ui) {
             ui.scroll_to_rect(response.rect.expand(8.0), None);
         }
     }
+}
+
+/// Whether a page is wide enough for a column at its side.
+pub(super) fn has_side(ui: &egui::Ui) -> bool {
+    ui.available_width() >= 1000.0
+}
+
+/// A page's main column over two thirds of it, and one at its side over the rest.
+pub(super) fn side_column(
+    ui: &mut egui::Ui,
+    app: &mut App,
+    main: impl FnOnce(&mut App, &mut egui::Ui),
+    side: impl FnOnce(&mut App, &mut egui::Ui),
+) {
+    let total = ui.available_width();
+    let width = ((total - 2.0 * PANEL_GAP) / 3.0).floor();
+    ui.horizontal_top(|ui| {
+        let inside = std::mem::replace(&mut ui.spacing_mut().item_spacing.x, PANEL_GAP);
+        ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing.x = inside;
+            ui.set_width(total - width - PANEL_GAP);
+            main(app, ui);
+        });
+        ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing.x = inside;
+            ui.set_width(width);
+            side(app, ui);
+        });
+    });
 }
 
 /// Two panels side by side, as far apart as stacked ones.

@@ -135,16 +135,32 @@ impl App {
                     if busy {
                         banner_fixed(ui, "Close the game to change its controls.", ACCENT);
                     }
-                    ui.add_enabled_ui(!busy, |ui| self.pc_controls(ui, busy, blocker, gc_adapter));
-                    hotkeys_card(
-                        ui,
-                        &[(
-                            "Restart",
-                            vec!["Ctrl+Shift+R".into()],
-                            "Closes the game and starts it again. In a room, it does that for both players.",
-                        )],
-                    );
-                    self.adapter_section(ui);
+                    let main = |app: &mut Self, ui: &mut egui::Ui| {
+                        ui.add_enabled_ui(!busy, |ui| app.pc_controls(ui, busy, blocker, gc_adapter));
+                    };
+                    let hotkeys = |_: &mut Self, ui: &mut egui::Ui| {
+                        hotkeys_card(
+                            ui,
+                            &[(
+                                "Restart",
+                                vec!["Ctrl+Shift+R".into()],
+                                "Closes the game and starts it again. In a room, it does that for both players.",
+                            )],
+                        );
+                    };
+                    let under = |app: &mut Self, ui: &mut egui::Ui| app.adapter_section(ui);
+                    if has_side(ui) {
+                        // The adapter's settings are too wide for the side.
+                        let main = |app: &mut Self, ui: &mut egui::Ui| {
+                            main(app, ui);
+                            under(app, ui);
+                        };
+                        side_column(ui, self, main, hotkeys);
+                    } else {
+                        main(self, ui);
+                        hotkeys(self, ui);
+                        under(self, ui);
+                    }
                 });
             });
     }
@@ -161,34 +177,50 @@ impl App {
                         [Face::QuiGon, Face::ObiWan],
                     );
                     self.banners(ui);
-                    self.controllers_section(ui);
-                    // Dolphin writes alternatives as "R|SDL/0/*:Back": a key, or a gamepad's button.
-                    let reset = controls::reset_binding(&self.dirs.user)
-                        .unwrap_or_else(|| "Not bound".into())
-                        .split('|')
-                        .map(|k| match k.rsplit_once(':') {
-                            Some((device, button)) if device.contains('/') => format!("{button} on a gamepad"),
-                            _ => k.to_string(),
-                        })
-                        .collect();
-                    let mut fullscreen = vec!["Alt+Enter".to_string()];
-                    if cfg!(windows) {
-                        fullscreen.push("F11".into());
+                    let main = |app: &mut Self, ui: &mut egui::Ui| app.controllers_section(ui);
+                    let hotkeys = |app: &mut Self, ui: &mut egui::Ui| {
+                        // Dolphin writes alternatives as "R|SDL/0/*:Back": a key, or a gamepad's button.
+                        let reset = controls::reset_binding(&app.dirs.user)
+                            .unwrap_or_else(|| "Not bound".into())
+                            .split('|')
+                            .map(|k| match k.rsplit_once(':') {
+                                Some((device, button)) if device.contains('/') => format!("{button} on a gamepad"),
+                                _ => k.to_string(),
+                            })
+                            .collect();
+                        let mut fullscreen = vec!["Alt+Enter".to_string()];
+                        if cfg!(windows) {
+                            fullscreen.push("F11".into());
+                        }
+                        hotkeys_card(
+                            ui,
+                            &[
+                                (
+                                    "Reset",
+                                    reset,
+                                    "The console's reset button, for both players on the same frame. Use it on an \
+                                     episode's last status screen to skip the ending.",
+                                ),
+                                ("Fullscreen", fullscreen, "Switches between a window and the whole screen."),
+                            ],
+                        );
+                    };
+                    let under = |app: &mut Self, ui: &mut egui::Ui| {
+                        app.adapter_section(ui);
+                        app.advanced_controls(ui);
+                    };
+                    if has_side(ui) {
+                        // The adapter's settings are too wide for the side.
+                        let main = |app: &mut Self, ui: &mut egui::Ui| {
+                            main(app, ui);
+                            under(app, ui);
+                        };
+                        side_column(ui, self, main, hotkeys);
+                    } else {
+                        main(self, ui);
+                        hotkeys(self, ui);
+                        under(self, ui);
                     }
-                    hotkeys_card(
-                        ui,
-                        &[
-                            (
-                                "Reset",
-                                reset,
-                                "The console's reset button, for both players on the same frame. Use it on an \
-                                 episode's last status screen to skip the ending.",
-                            ),
-                            ("Fullscreen", fullscreen, "Switches between a window and the whole screen."),
-                        ],
-                    );
-                    self.adapter_section(ui);
-                    self.advanced_controls(ui);
                 });
             });
     }

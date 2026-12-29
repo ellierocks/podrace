@@ -4,7 +4,7 @@ use super::*;
 
 /// How wide the chat is, beside what the room is at.
 fn chat_width(total: f32) -> f32 {
-    (total * 0.36).clamp(180.0, 260.0)
+    (total * 0.36).clamp(180.0, (total * 0.3).max(260.0))
 }
 
 impl App {

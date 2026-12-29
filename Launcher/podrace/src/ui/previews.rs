@@ -522,6 +522,16 @@ fn render_page_previews() {
         ("watch-ready", |a, _| watch(a, crate::live_net::Phase::Waiting)),
         ("watch-live", |a, _| watch(a, crate::live_net::Phase::Started)),
         ("play", |a, _| a.settings.emulator = std::env::current_exe().ok()),
+        ("play-runs", |a, mode| {
+            a.settings.emulator = std::env::current_exe().ok();
+            finish_any_percent(a);
+            for _ in 0..3 {
+                match mode {
+                    RoomMode::GameCube => a.replays.as_mut().unwrap().extend(replay_list()),
+                    RoomMode::Pc => a.pc_replays.as_mut().unwrap().extend(pc_replay_list()),
+                }
+            }
+        }),
         ("first-run", |a, _| {
             a.pc_linux = Some(pc_linux::Monitor::fixed(pc_linux::SetupReport {
                 ready: true,
@@ -887,7 +897,7 @@ fn render_page_previews() {
             for (w, h, size) in SIZES
                 .map(|(w, h)| (w, h, format!("{w}x{h}")))
                 .into_iter()
-                .chain([(1000, tall, "tall".to_string())])
+                .chain([(1000, tall, "tall".to_string()), (1700, 1370, "wide".to_string())])
             {
                 jobs.push((name, game, mode, setup, w, h, size));
             }

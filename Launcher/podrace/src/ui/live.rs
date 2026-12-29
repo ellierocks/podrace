@@ -36,6 +36,21 @@ impl App {
         ], self);
     }
 
+    /// The same two in a column of their own, where the page is wide enough.
+    pub(super) fn live_column(&mut self, ui: &mut egui::Ui, named: bool) {
+        for (title, controls) in [
+            ("Watch a run live", Self::watch_controls as fn(&mut Self, &mut egui::Ui, bool)),
+            ("Let people watch", Self::sharing_controls),
+        ] {
+            card(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.spacing_mut().item_spacing.y = 8.0;
+                play::card_title(ui, title, &[]);
+                controls(self, ui, named);
+            });
+        }
+    }
+
     fn watch_controls(&mut self, ui: &mut egui::Ui, named: bool) {
         let can = named && !self.busy();
         text(ui, "Enter the player's watch code. Your game plays their run as they play it.", WEAK);

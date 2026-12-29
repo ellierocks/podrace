@@ -2,6 +2,9 @@
 
 use super::*;
 
+/// The height of the line that says what this player plays with.
+const SETUP_LINE: f32 = 18.0;
+
 impl App {
     /// What Linux needs for the PC game: checked once, and again when `pc_linux` is cleared.
     pub(super) fn linux_report(&mut self) -> Option<pc_linux::SetupReport> {
@@ -45,10 +48,12 @@ impl App {
             (!pc && self.dolphin_open(ui.ctx())).then_some("Close Podrace Dolphin first.")
         });
 
+        let view = ui.available_height();
         egui::ScrollArea::vertical()
             .id_salt(("play", setting_up))
             .auto_shrink([false, false])
             .show(ui, |ui| {
+                let page = ui.cursor().top();
                 page_body(ui, |ui| {
                     if setting_up {
                         self.setup_page(ui, &game, report.as_ref());
@@ -73,13 +78,28 @@ impl App {
                             self.pc_linux = None;
                         }
                     }
-                    even_cards(ui, egui::Id::unique(("play cards", pc)), [
-                        &mut |app: &mut Self, ui: &mut egui::Ui| app.co_op_card(ui, mode, named, busy),
-                        &mut |app: &mut Self, ui: &mut egui::Ui| app.solo_card(ui, mode, solo),
-                    ], self);
-                    self.live_cards(ui, named);
-                    self.last_run(ui);
-                    if self.settings.server() != DEFAULT_SERVER {
+                    let play = |app: &mut Self, ui: &mut egui::Ui| {
+                        even_cards(ui, egui::Id::unique(("play cards", pc)), [
+                            &mut |app: &mut Self, ui: &mut egui::Ui| app.co_op_card(ui, mode, named, busy),
+                            &mut |app: &mut Self, ui: &mut egui::Ui| app.solo_card(ui, mode, solo),
+                        ], app);
+                    };
+                    let own_server = self.settings.server() != DEFAULT_SERVER;
+                    // Down to where the last runs can go without making the page scroll.
+                    let under = PAGE_BOTTOM + SETUP_LINE + PANEL_GAP + if own_server { 32.0 } else { 0.0 };
+                    let bottom = page + view - under;
+                    if has_side(ui) {
+                        let main = |app: &mut Self, ui: &mut egui::Ui| {
+                            play(app, ui);
+                            app.last_runs(ui, bottom);
+                        };
+                        side_column(ui, self, main, |app, ui| app.live_column(ui, named));
+                    } else {
+                        play(self, ui);
+                        self.live_cards(ui, named);
+                        self.last_runs(ui, bottom);
+                    }
+                    if own_server {
                         ui.horizontal_wrapped(|ui| {
                             ui.label(
                                 RichText::new(format!("Room server: {}", self.settings.server()))
@@ -98,7 +118,7 @@ impl App {
     /// What this player plays with, and the way back to the setup: at the bottom right of the window, or
     /// under the rest of the page if that fills it.
     fn setup_line(&mut self, ui: &mut egui::Ui, game: &GameCheck) {
-        const LINE: f32 = 18.0;
+        const LINE: f32 = SETUP_LINE;
         let bottom = ui.clip_rect().bottom() - PAGE_BOTTOM;
         ui.add_space((bottom - LINE - ui.cursor().top()).floor().max(0.0));
         let size = Vec2::new(ui.available_width(), LINE);
