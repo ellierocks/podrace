@@ -533,6 +533,32 @@ and the unverified exit code. This tour checked 169 hashes across eight restores
 straight through verified 150 hashes. The unpaced check also logged a watchdog warning after
 8.3 seconds without a new picture and exited successfully.
 
+### An imported PC replay
+
+Until now an imported PC replay was only prepared once someone watched it, though the README said otherwise.
+It's now prepared as soon as it's added. Measured on Star on 28 December 2026 with Wine 11.23, by the
+launcher's own code in a data folder of its own: import a copy of a 92,579-frame recording (25:43), press
+Watch, and jump to frame 90,000 at once. One run each.
+
+| Wait after pressing Watch | Before | After, once it's prepared | |
+| --- | ---: | ---: | ---: |
+| The jump to frame 90,000 has landed | 137.3 s | 6.3 s | 22x |
+| The whole timeline is ready | 159.4 s | 0.6 s | |
+
+The runs followed each other while Star was busy with other work: the load average went from 25 to 44 during
+the first and from 44 to 40 during the second. Both waits would be shorter on a quiet PC. Of the 6.3 s, 1.9 s
+is the jump and the rest is the game starting.
+
+Preparing itself is no faster: the hidden game took 109 s here, and about 42 s in an earlier run with a load of 4. Watch pressed
+straight after importing waits as long as it did before, less the seconds since the import.
+
+What limits it is that the hidden game is one busy thread, at about 2,200 frames a second. Of its time, 74% is
+the game's own code, spread out so that its costliest function takes 11% and the first 200 take 64%.
+Leaving out everything Podrace adds would give about 1.16x, going by that profile. Nor can several games share one
+recording: a stored moment holds what differs from that game's own memory, and the same room at two visits
+differs in hundreds to thousands of its pages, so a game that starts in the middle doesn't arrive at the
+memory of one that played there.
+
 ## PC character animation loads
 
 JP 1.0, Wine 11.23 with DXVK on Star, 640×480 windowed, silent audio. One paced

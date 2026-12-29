@@ -5,8 +5,8 @@
 # - gc: the GameCube mod kit, examples and shipped mod files.
 # - pc: the PC runner and DLL, and their unit tests. pc-windows runs the one that needs Windows.
 # - emulator: the Linux emulator and the unit tests, built with the release's switches (Qt off,
-#   tests on) so it reuses main's compiler cache. Skipped when the emulator's sources are
-#   unchanged.
+#   tests on). Skipped when the emulator's sources are unchanged. On pushes to main, builds
+#   without running the unit tests to keep main's ccache warm for pull requests.
 #
 # After compat, a pull request that only changes docs (Tools/podrace/docs-only.sh) skips the rest;
 # a skipped required check counts as passed.
@@ -17,7 +17,8 @@ name: podrace checks
 on:
   pull_request:
     branches: [main]
-  # Only the launcher job, for its cache: pull requests can restore only what main saved.
+  # Launcher and emulator (build only) run on main for their caches: pull requests can restore
+  # only what main saved.
   push:
     branches: [main]
   workflow_dispatch:
@@ -27,12 +28,17 @@ permissions:
 
 concurrency:
   group: podrace-checks-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  # A new push to a pull request replaces its run. On main the run in progress finishes, so a
+  # second merge does not cancel the emulator build that saves the cache pull requests restore.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   compat:
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
     outputs:
       emulator: ${{ steps.changes.outputs.emulator }}
       docs_only: ${{ steps.docs.outputs.docs_only }}
@@ -47,12 +53,38 @@ jobs:
       - name: LINK_COMPAT bumped if co-op changed
         run: Tools/podrace/check-link-compat.sh
 
-      # The release's rule, plus this file's own emulator job.
+      # The release's rule, plus this file's own emulator job. On pushes to main, compare against
+      # the commit of main's latest podrace-checks-ccache so cancelled pushes or cache evictions
+      # still trigger a cache refresh.
       - name: Emulator changed
         id: changes
         env:
-          BASE: ${{ github.event.pull_request.base.sha || 'HEAD^' }}
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before || 'HEAD^' }}
         run: |
+          if [ "$EVENT_NAME" = push ] && [ "$GITHUB_REF" = refs/heads/main ]; then
+            if cached_key=$(gh api \
+              "repos/$GITHUB_REPOSITORY/actions/caches?ref=refs/heads/main&key=podrace-checks-ccache-&sort=created_at&direction=desc&per_page=1" \
+              --jq '.actions_caches[0].key // ""'); then
+              if [ -z "$cached_key" ]; then
+                echo "emulator=1" >> "$GITHUB_OUTPUT"
+                echo "No podrace-checks-ccache on main: building emulator cache."
+                exit 0
+              fi
+              cached_sha="${cached_key#podrace-checks-ccache-}"
+              if git cat-file -e "$cached_sha^{commit}" 2>/dev/null; then
+                BASE="$cached_sha"
+              else
+                echo "emulator=1" >> "$GITHUB_OUTPUT"
+                echo "Cached main commit $cached_sha is not in history: rebuilding emulator cache."
+                exit 0
+              fi
+            fi
+          fi
+          if [ -z "$BASE" ] || ! git cat-file -e "$BASE^{commit}" 2>/dev/null; then
+            BASE=HEAD^
+          fi
           if Tools/podrace/emulator-unchanged.py "$BASE" --tests; then
             echo "emulator=" >> "$GITHUB_OUTPUT"
             echo "The emulator's sources are unchanged: no emulator build."
@@ -213,9 +245,12 @@ jobs:
 
   emulator:
     needs: [compat]
-    if: github.event_name != 'push' && needs.compat.outputs.emulator != ''
+    if: needs.compat.outputs.emulator != ''
     runs-on: ubuntu-22.04 # the release's OS and compiler
     timeout-minutes: 120
+    permissions:
+      contents: read
+      actions: write
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -258,8 +293,11 @@ jobs:
             libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-render-util0 libxcb-shape0 \
             libxcb-xinerama0 libxcb-xinput0 libxcb-xkb1
 
-      # Restored from main's release builds; saved only under this PR, for its next push.
-      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+      # Restored from main's check builds (falling back to main's release cache); saved only on
+      # main so pull requests start warm without filling the 10 GB cache quota with per-PR entries.
+      - name: Restore ccache
+        id: ccache
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ~/.cache/ccache
           key: podrace-checks-ccache-${{ github.sha }}
@@ -298,6 +336,7 @@ jobs:
           ccache --show-stats
 
       - name: Unit tests
+        if: github.event_name != 'push'
         run: |
           # One process per suite, on every processor. Tests in a suite can depend on each other
           # (CoreTiming.BasicOrder sets up CoreTiming.SharedSlot), so only the slow suites in SPLIT run
@@ -348,3 +387,43 @@ jobs:
               print(f"  {seconds:6.1f}s  {name}")
           sys.exit(any(r[1] for r in results))
           PY
+
+      - name: Save ccache
+        if: github.ref == 'refs/heads/main' && steps.ccache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ~/.cache/ccache
+          key: ${{ steps.ccache.outputs.cache-primary-key }}
+
+      - name: Prune superseded ccache entries
+        if: github.ref == 'refs/heads/main' && steps.ccache.outputs.cache-hit != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          KEEP_KEY: ${{ steps.ccache.outputs.cache-primary-key }}
+        run: |
+          # Delete older main podrace-checks-ccache entries once the new one is visible, keeping
+          # main's ccache to a single entry so it does not push the repo past the 10 GB limit.
+          found=""
+          for _ in 1 2 3; do
+            json=$(gh api --paginate \
+              "repos/$GITHUB_REPOSITORY/actions/caches?ref=refs/heads/main&key=podrace-checks-ccache-") || {
+              echo "Could not list caches; skipping prune."
+              exit 0
+            }
+            if jq -se --arg keep "$KEEP_KEY" \
+              '[.[].actions_caches[] | select(.key == $keep)] | length > 0' <<<"$json" >/dev/null; then
+              found=1
+              break
+            fi
+            sleep 2
+          done
+          if [ -z "$found" ]; then
+            echo "New cache $KEEP_KEY not visible yet; skipping prune."
+            exit 0
+          fi
+          jq -sr --arg keep "$KEEP_KEY" \
+            '.[].actions_caches[] | select(.key != $keep) | .id' <<<"$json" |
+            while read -r id; do
+              [ -n "$id" ] || continue
+              gh api -X DELETE "repos/$GITHUB_REPOSITORY/actions/caches/$id" || true
+            done

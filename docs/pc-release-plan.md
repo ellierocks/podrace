@@ -195,7 +195,9 @@ Finding a moment in a run should be quick, and both versions should have the sam
   progress on a first visit. See [PC measurements](pc-measurements.md) for timings and the
   difference from loading a file state into a new room.
 - [ ] **PC, outside the cache** — the opening sequence and evicted rooms can still require a
-  restart. An unseen room still has to load. PC has no background preparation or disk cache.
+  restart. An unseen room still has to load. A hidden game now stores moments of the whole run on disk,
+  after a run, on import and while watching, so this is only about a replay it hasn't finished. See
+  [PC measurements](pc-measurements.md) for why that can't be made several times faster.
 - [x] **Verified** still requires uninterrupted playback from the beginning with every hash
   matching. A viewing that jumped reports that it was not verified.
 - [x] The rule about whose states may be loaded still holds. States made on this PC while watching are
