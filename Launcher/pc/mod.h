@@ -70,7 +70,7 @@ enum { MOD_JUMP = 0x10, MOD_ATTACK = 0x20, MOD_SPECIAL = 0x40, MOD_TAG = 0x80, M
 enum { MOD_L = 0x200, MOD_R = 0x400 }; // Free Play's switch left and right, L and R on GameCube.
 typedef struct {
     unsigned buttons, pressed; // MOD_JUMP and so on: held, and new since the step before.
-    int x, y;                  // The direction, -22 to 22 with right and down positive.
+    int x, y;                  // The direction, -22 to 22 with right and down positive: a stick's to the nearest step.
 } ModPad;
 // Whether the last of these buttons went down on this step, with the rest of them held: for a `buttons` option.
 static inline int mod_pressed(const ModPad *pad, unsigned buttons) {

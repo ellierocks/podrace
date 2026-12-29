@@ -141,6 +141,14 @@ def stick(x, y):
     return cell >> 4 << 9 | cell & 15
 
 
+def fine(x, y):
+    # A stick position as the game reads it and pad-word.h packs it now: 127 each way.
+    bx, by = (128 + (int(v * 128 / 127) if v < 0 else v) for v in (x, y))
+    if bx in (0, 128, 255) and by in (0, 128, 255):
+        return (x < 0) | (x > 0) << 1 | (y < 0) << 2 | (y > 0) << 3
+    return 1 << 18 | bx << 24 | by >> 1 << 9 | (by & 1) << 19
+
+
 def gait(seat):
     # Player 1 crosses the diner and back at each tilt, so the state lines show its speed: a round
     # gate's corner as the game itself takes it, the same corner shaped, a little off it, half
@@ -181,7 +189,11 @@ def soak(seat, seed, frames, analog=False):
                 pause += 2400
                 continue
             if analog and rng.random() < 0.8:
-                direction = stick(rng.randint(-22, 22), rng.randint(-22, 22))
+                # Mostly what a controller gives now, and some of what older recordings hold.
+                if rng.random() < 0.8:
+                    direction = fine(rng.randint(-127, 127), rng.randint(-127, 127))
+                else:
+                    direction = stick(rng.randint(-22, 22), rng.randint(-22, 22))
             else:
                 direction = rng.choice((0, 1, 2, 4, 8, 5, 6, 9, 10))
             action = rng.choice((0, 0, 16, 32, 32, 64, 128))

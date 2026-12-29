@@ -140,14 +140,29 @@ static BOOL write_progress(uint32_t from, uint32_t count) {
 }
 
 static BOOL write_steps(uint32_t from, uint32_t count) {
-    static uint8_t frames[8 + MAX_BATCH * 12], summary[MAX_BATCH * SUMMARY_BYTES], switches[MAX_BATCH * 5];
-    uint32_t hashes = 0, switched = 0;
+    static uint8_t frames[8 + MAX_BATCH * 12], summary[MAX_BATCH * SUMMARY_BYTES], switches[MAX_BATCH * 5],
+        sticks[MAX_BATCH * 8];
+    uint32_t hashes = 0, switched = 0, tilted = 0;
     uint8_t *pads = frames + 8, *hash = pads + count * 4;
     for (uint32_t i = 0; i < count; ++i) {
         const Step *s = &steps[(from + i) % RING];
         splits_step(&room_splits, s->frame, &s->progress.split);
-        put_u16(pads + i * 4, (uint16_t)s->pad[0]);
-        put_u16(pads + i * 4 + 2, (uint16_t)s->pad[1]);
+        // FRAMES has 16 bits for a pad, so a stick goes there as the nearest cell of the old grid, for
+        // whoever reads the file without PODP_STICKS. The game is played back from the exact one.
+        put_u16(pads + i * 4, (uint16_t)pad_coarse(s->pad[0]));
+        put_u16(pads + i * 4 + 2, (uint16_t)pad_coarse(s->pad[1]));
+        if ((s->pad[0] | s->pad[1]) & PAD_FINE) {
+            put_u32(sticks + tilted, s->frame);
+            for (unsigned p = 0; p < 2; ++p) {
+                // 128 and 128, the middle, for a player with no stick position on this frame.
+                unsigned x = 128, y = 128;
+                if (s->pad[p] & PAD_FINE)
+                    pad_stick_bytes(s->pad[p], &x, &y);
+                sticks[tilted + 4 + p * 2] = (uint8_t)x;
+                sticks[tilted + 5 + p * 2] = (uint8_t)y;
+            }
+            tilted += 8;
+        }
         if ((s->pad[0] | s->pad[1]) & PAD_SWITCHES) {
             put_u32(switches + switched, s->frame);
             switches[switched + 4] = (uint8_t)(s->pad[0] >> 16 | s->pad[1] >> 16 << 2);
@@ -168,6 +183,7 @@ static BOOL write_steps(uint32_t from, uint32_t count) {
     put_u16(frames + 6, (uint16_t)hashes);
     if (!write_chunk(PODP_FRAMES, frames, 8 + count * 4 + hashes * 8) ||
         (switched && !write_chunk(PODP_SWITCHES, switches, switched)) ||
+        (tilted && !write_chunk(PODP_STICKS, sticks, tilted)) ||
         (hashes && !write_chunk(PODP_SUMMARY, summary, hashes * SUMMARY_BYTES)) ||
         !write_progress(from, count) || !write_rooms())
         return FALSE;

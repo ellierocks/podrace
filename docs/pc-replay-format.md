@@ -92,6 +92,7 @@ last.
 | 13 | SWITCHES | Free Play's switch left and right |
 | 14 | PROGRESS | The game's save table and Free Play, wherever they change |
 | 15 | BEGAN | The date and time recording began |
+| 16 | STICKS | The sticks' exact positions |
 
 ### META (1)
 
@@ -136,6 +137,10 @@ A pad is 16 bits:
 | 9 to 15 and 0 to 3 | Otherwise a stick position. Take bits 9 to 15 as the high part and 0 to 3 as the low four bits, and subtract 16. That is a cell in a 45 by 45 grid: `cell / 45 - 22` is right and `cell % 45 - 22` is down, each from -22 to 22 |
 
 Switch left and right don't fit in it, so they are in a SWITCHES chunk.
+
+The game reads a stick as two bytes, and since STICKS a recording has both of them. The 16 bits here
+then hold the nearest cell of that grid, and a STICKS chunk has the position itself. Read a frame's stick
+from STICKS if it is there, and from the cell if it isn't.
 
 There is a hash at frame 1, every 30 frames, and whenever the level, cutscene, menu or pause
 changes. It is 32-bit FNV-1a (start 2166136261, prime 16777619) over the 72 bytes of the state words
@@ -314,6 +319,26 @@ frame:
 |---|---|
 | `u32` | Frame |
 | `u8` | Bits 0 and 1: player 1's left and right. Bits 2 and 3: player 2's |
+
+### STICKS (16)
+
+Comes right after a FRAMES chunk in which someone's stick is pushed, after its SWITCHES chunk if it has one,
+with 8 bytes for each such frame:
+
+| Type | Field |
+|---|---|
+| `u32` | Frame |
+| 2 × `u8` | Player 1's stick: right, then down. Each is the byte the game reads, 0 to 255 with 128 in the middle |
+| 2 × `u8` | Player 2's, the same |
+
+A player whose direction on that frame comes from keys, a D-pad or nothing has 128 and 128, and FRAMES says
+which. A stick held all the way along an axis or a diagonal is recorded as keys, in FRAMES only. For a cell
+of the grid in a file without this chunk, the bytes are `128 + steps × 127 / 22` to the right or down and
+`128 + steps × 128 / 22` to the left or up, rounded towards 128, with steps from -22 to 22.
+
+Files from before this chunk have a stick only as a cell, which was all the game was given then, so they
+play back as they were recorded. An older Podrace skips the chunk and plays the cells, which isn't what was
+played: it will report differences.
 
 ### PROGRESS (14)
 

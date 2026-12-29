@@ -58,6 +58,8 @@ static PadWord actions(const Bindings *b, DWORD bits, const BYTE keys[256]) {
 // gate stops at 71% of both axes on a diagonal, so full tilt there walks. Stretch the circle to the
 // square it expects, keeping the angle, so the same tilt gives the same speed in every direction.
 // Full speed also starts a little inside the rim, for a worn stick that no longer reaches it.
+// The result is how far each axis is pushed, up to STICK_FULL: the game reads a byte for each, so that
+// is as fine as it can take.
 static void shape_stick(const SHORT *axis, float steps[2]) {
     float x = axis[0], y = axis[1], tilt = sqrtf(x * x + y * y);
     float larger = fabsf(x) > fabsf(y) ? fabsf(x) : fabsf(y);
@@ -65,32 +67,33 @@ static void shape_stick(const SHORT *axis, float steps[2]) {
     if (tilt <= XINPUT_GAMEPAD_LEFT_THUMB_DEADZONE)
         return;
     tilt /= 0.9f * 32767;
-    float scale = (tilt < 1 ? tilt : 1) * STICK_STEPS / larger;
+    float scale = (tilt < 1 ? tilt : 1) * STICK_FULL / larger;
     steps[0] = x * scale;
     steps[1] = y * scale;
 }
 
-// How far a direction is pushed, in steps: a stick's by its tilt, a button's all the way.
+// How far a direction is pushed, up to STICK_FULL: a stick's by its tilt, a button's all the way.
 static float push(BYTE code, DWORD bits, const float stick[4]) {
     int from = code >= CODE_RIGHT_STICK ? CODE_RIGHT_STICK : CODE_LEFT_STICK;
     if (code < CODE_LEFT_STICK || code == CODE_LEFT_TRIGGER || code == CODE_RIGHT_TRIGGER)
-        return bits & (1u << code) ? STICK_STEPS : 0;
+        return bits & (1u << code) ? STICK_FULL : 0;
     const float *axis = stick + (from == CODE_RIGHT_STICK ? 2 : 0);
     static const float sign[4] = {-1, 1, 1, -1}; // Left, right, up, down.
     float value = axis[(code - from) / 2] * sign[code - from];
     return value > 0 ? value : 0;
 }
 
-// Keeps a step until the stick has clearly left it. A held stick's noise would otherwise change
-// the input on every frame, and each change is a correction for the partner.
+// Keeps a position until the stick has clearly left it. A held stick's noise would otherwise change
+// the input on every frame, and each change is a correction for the partner. The limit is a little
+// over 1.5% of the stick's travel: under a degree of heading at full tilt.
 static int settle(float value, int before) {
     if (value == 0)
         return 0;
-    if (value > STICK_STEPS)
-        value = STICK_STEPS;
-    if (value < -STICK_STEPS)
-        value = -STICK_STEPS;
-    return fabsf(value - before) < 0.75f ? before : (int)lroundf(value);
+    if (value > STICK_FULL)
+        value = STICK_FULL;
+    if (value < -STICK_FULL)
+        value = -STICK_FULL;
+    return fabsf(value - before) < 2 ? before : (int)lroundf(value);
 }
 
 static PadWord stick_direction(const Bindings *b, const Pad *pad, DWORD bits, int before[2]) {
@@ -99,7 +102,7 @@ static PadWord stick_direction(const Bindings *b, const Pad *pad, DWORD bits, in
     shape_stick(pad->axis + 2, stick + 2);
     before[0] = settle(push(b->code[RIGHT], bits, stick) - push(b->code[LEFT], bits, stick), before[0]);
     before[1] = settle(push(b->code[DOWN], bits, stick) - push(b->code[UP], bits, stick), before[1]);
-    return pad_direction(before[0], before[1]);
+    return pad_fine(before[0], before[1]);
 }
 
 // A complete reset chord can be queued while the game is loading. Consume it
@@ -200,10 +203,16 @@ static void sample(void) {
         if (b->device)
             mask = (mask & PAD_BUTTONS) | stick_direction(b, &pad, bits, stick[p]);
         if (trace && mask != frame_input[p])
-            fprintf(stderr, "Podrace PC: P%d actions %05x\n", p + 1, mask);
+            fprintf(stderr, "Podrace PC: P%d actions %08x\n", p + 1, mask);
         frame_input[p] = mask;
     }
     memset(pressed, 0, sizeof(pressed));
+}
+
+// The menus' own direction keys for a stick's bytes, from where the game's menus count a stick as
+// pushed (0x456590: more than 85 from 127.5). That is from 15 of the old grid's 22 steps, as before.
+static PadWord menu_keys(unsigned x, unsigned y) {
+    return pad_keys((x > 212) - (x < 43), (y > 212) - (y < 43));
 }
 
 // Feed JP 1.0's own pad mapper virtual scan codes. It handles menu changes,
@@ -220,14 +229,11 @@ static void apply_actions(BYTE *pad, DWORD port, PadWord mask) {
     // Movement, cross, square, circle, triangle, start, L1 and R1.
     static const BYTE slots[ACTIONS] = {0, 1, 2, 3, 10, 11, 9, 8, 20, 16, 18};
     static const BYTE menu[] = {0xcb, 0xcd, 0xc8, 0xd0, 0x1c};
-    int stick[2];
-    BOOL analog = pad_stick(mask, &stick[0], &stick[1]);
-    if (analog) {
-        // The menus' own direction keys, from where the game's menus count a stick as pushed.
-        // The stick itself goes in below.
-        const int edge = STICK_STEPS * 2 / 3 + 1;
-        mask = (mask & PAD_BUTTONS) | pad_direction(stick[0] / edge * STICK_STEPS, stick[1] / edge * STICK_STEPS);
-    }
+    unsigned stick[2];
+    BOOL analog = pad_stick_bytes(mask, &stick[0], &stick[1]);
+    // The stick itself goes in below.
+    if (analog)
+        mask = (mask & PAD_BUTTONS) | menu_keys(stick[0], stick[1]);
     memcpy(saved, map, sizeof(saved));
     memset(map, 0xff, sizeof(saved));
     for (int i = 0; i < ACTIONS; ++i) {
@@ -251,9 +257,8 @@ static void apply_actions(BYTE *pad, DWORD port, PadWord mask) {
     memcpy(map, saved, sizeof(saved));
     // The left stick's bytes, 0 to 255, and the same around 0.
     for (int i = 0; analog && i < 2; ++i) {
-        int value = stick[i] * (stick[i] < 0 ? 128 : 127) / STICK_STEPS;
-        pad[0x7e + i] = (BYTE)(value + 128);
-        ((int *)(pad + 0x10))[i] = value;
+        pad[0x7e + i] = (BYTE)stick[i];
+        ((int *)(pad + 0x10))[i] = (int)stick[i] - 128;
     }
 }
 
