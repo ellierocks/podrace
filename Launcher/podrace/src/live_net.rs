@@ -166,6 +166,11 @@ impl Share {
         Self { tx, state }
     }
 
+    #[cfg(test)]
+    pub fn shown(state: Shared) -> Self {
+        Self { tx: std::sync::mpsc::channel().0, state: Arc::new(Mutex::new(state)) }
+    }
+
     pub fn state(&self) -> Shared {
         lock(&self.state).clone()
     }
@@ -469,6 +474,11 @@ impl View {
             ViewThread { server, code: code.clone(), name, folder, rx, state: state.clone(), wake, run: Viewing::default() };
         std::thread::spawn(move || thread.run());
         Self { tx, state, code }
+    }
+
+    #[cfg(test)]
+    pub fn shown(state: Viewed) -> Self {
+        Self { tx: std::sync::mpsc::channel().0, state: Arc::new(Mutex::new(state)), code: "KDRTW".into() }
     }
 
     pub fn state(&self) -> Viewed {

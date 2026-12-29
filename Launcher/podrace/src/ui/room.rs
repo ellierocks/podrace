@@ -41,6 +41,14 @@ impl App {
                         if !in_run {
                             self.this_run(ui, is_pc);
                         }
+                        if self.lobby.as_ref().is_some_and(|l| l.seat == 0) {
+                            card(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                ui.spacing_mut().item_spacing.y = 8.0;
+                                heading(ui, "Watch live");
+                                self.sharing_controls(ui, true);
+                            });
+                        }
                         if is_pc {
                             play::restart_tip(ui);
                         }
@@ -181,7 +189,8 @@ impl App {
         if host && !watched {
             shared.push(&delay);
         }
-        shared.push(if self.settings.save_replays { "saving a replay" } else { "no replay" });
+        let mode = lobby.mode;
+        shared.push(if self.settings.save_replays || self.shares(mode) { "saving a replay" } else { "no replay" });
         let port = self.my_pc_controls();
         let mine = is_pc.then(|| {
             let device = setup::device_name(self.settings.pc_players[port].controller);

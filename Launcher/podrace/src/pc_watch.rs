@@ -241,6 +241,33 @@ impl Run {
     }
 }
 
+/// Plays the recording of a run that someone else is still playing. Nothing in it is trusted with more than
+/// a replay from a stranger is.
+pub fn play_live(
+    setup: &Setup,
+    path: &Path,
+    events: Sender<Event>,
+    wake: Arc<dyn Fn() + Send + Sync>,
+) -> Result<pc::ReplayGame, String> {
+    let opened = pc_replays::open_for_playback(path).map_err(|e| e.to_string())?;
+    let all = setup.mods.as_deref().map_err(Clone::clone);
+    let (mods, _) = mods::for_playback(RoomMode::Pc, all, &opened.mods, opened.meta.seat)?;
+    let names = game::seat_names(opened.meta.seat, &opened.meta.me, &opened.meta.partner);
+    let plan = pc::ReplayPlan { path: path.into(), names, mods, states: false, shown: pc::Shown::Live };
+    let data = &setup.data;
+    pc::launch_replay(
+        &setup.install,
+        &pc_saves::playback_dir(data),
+        &opened.saves,
+        &pc::prefix(data),
+        &data.join("pc-replay.log"),
+        pc::Display { windowed: true, ..setup.display },
+        &plan,
+        events,
+        wake,
+    )
+}
+
 const EXTENSION: &str = "seek";
 /// Half an hour takes about 400 MB.
 const MOST_BYTES: u64 = 6 << 30;

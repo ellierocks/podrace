@@ -12,6 +12,7 @@ rollback hides the delay, so both games stay frame-for-frame identical.
 - A launcher that finds your partner through a room code, checks that you both have the same
   game and version, then starts both games together.
 - Replays of every run as a single compact file, to watch again in the game.
+- Watching a run live, in your own game, with a code from whoever plays it.
 - **Solo** for runs on one machine: no added input delay, saved to Replays like a co-op run.
 
 ## What you need
@@ -526,6 +527,27 @@ run loading screens at full speed (muted), for NoCuts runs that allow it. Unlike
 in each new room and when Podrace restarts, so you don't record a run with it by accident.
 
 Solo runs are saved to **Replays** too. Click **Stop** or close the game window to end one.
+
+### Letting people watch live
+
+People who aren't playing can watch a run as you play it, in their own copy of the game. They get your inputs, not
+a video, so they need the game and the same version of Podrace. It works for solo and co-op
+runs, on GameCube and PC.
+
+1. Click **Get a watch code** under **Let people watch** on the Play page, or in the room if you're its host. The
+   code isn't the room's code, so nobody can take your partner's place with it. Your partner reads in the chat
+   that people can watch.
+2. Whoever wants to watch enters it under **Watch a run live** and clicks **I'm ready**. You see who they are, and
+   **Remove** takes someone out.
+3. Start your run. It starts without those who aren't ready, and nobody can join until your next run.
+
+They keep watching when you reset or restart the game. If their connection drops, they get what they missed. You
+never wait for them, and nothing they do reaches your game. They see your name and your inputs, and neither of you
+sees the other's IP address. For a race you can keep them up to 5 minutes behind.
+
+The run is always recorded while people can watch, since that recording is what they're sent. The room server
+passes it on without keeping it. Watchers get the names of your mods but not their files, so they need
+the mods that change the game too.
 
 ### Saving
 
