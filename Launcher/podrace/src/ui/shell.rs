@@ -46,7 +46,9 @@ impl App {
         ui.with_layout(Layout::bottom_up(Align::Center), |ui| {
             ui.spacing_mut().item_spacing.y = 3.0;
             ui.spacing_mut().interact_size.y = 18.0;
-            sidebar_line(ui, None, &format!("Podrace {VERSION}"), WEAK);
+            if version_line(ui, self.news_unread(), self.page == Page::News).clicked() {
+                self.open_news();
+            }
             self.update_line(ui);
             ui.add_space(3.0);
             if let Some(l) = self.lobby.as_ref().filter(|l| l.offline) {

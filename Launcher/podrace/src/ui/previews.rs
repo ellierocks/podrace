@@ -622,10 +622,27 @@ fn render_page_previews() {
         ("settings", |a, _| a.page = Page::Settings),
         ("settings-offline", |a, _| {
             a.page = Page::Settings;
+            a.settings_tab = SettingsTab::Podrace;
             a.update = Some(update::Status::CheckFailed("http status: 504".into()));
+        }),
+        ("settings-online", |a, _| {
+            a.page = Page::Settings;
+            a.settings_tab = SettingsTab::Online;
+        }),
+        ("news", |a, _| {
+            a.page = Page::News;
+            a.news.since = "0.0.1".into();
+            // PODRACE_RELEASES: GitHub's own answer, saved to a file.
+            let json = match std::env::var_os("PODRACE_RELEASES") {
+                Some(path) => serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap(),
+                None => crate::news::tests::sample(),
+            };
+            a.news.found = Some(Ok(crate::news::releases(&json, crate::VERSION, true)));
         }),
         ("advanced", |a, _| {
             a.page = Page::Settings;
+            a.settings_tab = SettingsTab::Advanced;
+            a.settings.news_read = "0.0.1".into();
             a.settings.host_port += 1;
             a.settings.turn = "relay.example.org:3478".into();
             a.settings.emulator = Some("/games/Podrace Dolphin/emulator".into());
@@ -742,11 +759,11 @@ fn render_page_previews() {
                 continue;
             }
             // The tall one shows what the window scrolls to.
-            let tall = if name == "advanced" { 2100 } else { 1500 };
+            let tall = 1500;
             for (w, h, size) in SIZES
                 .map(|(w, h)| (w, h, format!("{w}x{h}")))
                 .into_iter()
-                .chain([(if name == "advanced" { 820 } else { 1000 }, tall, "tall".to_string())])
+                .chain([(1000, tall, "tall".to_string())])
             {
                 jobs.push((name, game, mode, setup, w, h, size));
             }
@@ -765,11 +782,6 @@ fn render_page_previews() {
                 app.settings.play_pc = *mode == RoomMode::Pc;
                 setup(&mut app, *mode);
                 let img = rasterize_egui(*w, *h, |ui| {
-                    if *name == "advanced" {
-                        egui::collapsing_header::CollapsingState::load_with_default_open(
-                            ui.ctx(), advanced_id(app.settings.play_pc), true,
-                        ).store(ui.ctx());
-                    }
                     app.draw(ui);
                 });
                 img.save(out.join(format!("page_{name}_{game}_{size}.png"))).unwrap();
