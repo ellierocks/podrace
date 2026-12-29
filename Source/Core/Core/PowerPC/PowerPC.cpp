@@ -117,7 +117,12 @@ void PowerPCManager::DoState(PointerWrap& p)
   p.Do(m_ppc_state.reserve_address);
 
   auto& memory = m_system.GetMemory();
-  m_ppc_state.iCache.DoState(memory, p);
+  {
+    // Copies of code in RAM, made when the JIT compiles it. That depends on what it had compiled
+    // before, so on where playing began. RAM itself is compared.
+    const Rollback::HostOnlyScope host_only(p);
+    m_ppc_state.iCache.DoState(memory, p);
+  }
   const bool ring_snapshot = Rollback::InRingSnapshotDoState();
   bool has_dcache = !ring_snapshot || m_ppc_state.m_enable_dcache;
   if (ring_snapshot)

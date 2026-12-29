@@ -93,6 +93,11 @@ bool RestoreWithDiff(
     u64 id,
     const std::function<void(u32 physical_address, const u8* live, const u8* pre_image, u32 length)>&
         on_diff);
+// Calls f(physical address, contents now, length) for each page that differs from what it was at
+// snapshot `id`. RAM can't be written meanwhile, but f must not write it either. False if `id` is
+// not held.
+bool ForEachChange(u64 id,
+                   const std::function<void(u32 physical_address, const u8* live, u32 length)>& f);
 // Forgets snapshot `id`; its saved pages merge into the next older snapshot's log. While a worker
 // checksum hashes `id`, the drop waits until it ends.
 void Drop(u64 id);

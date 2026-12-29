@@ -15,6 +15,7 @@
 #include "Core/HW/EXI/EXI_Device.h"
 #include "Core/HW/MMIO.h"
 #include "Core/Movie.h"
+#include "Core/Rollback/Rollback.h"
 #include "Core/System.h"
 
 namespace ExpansionInterface
@@ -243,7 +244,12 @@ void CEXIChannel::DoState(PointerWrap& p)
   p.Do(m_imm_data);
 
   Memcard::HeaderData old_header_data = m_memcard_header_data;
-  p.Do(m_memcard_header_data);
+  {
+    // What a new card would be formatted with: a serial number and the date from this computer. The
+    // game only sees the card itself.
+    const Rollback::HostOnlyScope host_only(p);
+    p.Do(m_memcard_header_data);
+  }
 
   for (int device_index = 0; device_index < NUM_DEVICES; ++device_index)
   {

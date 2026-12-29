@@ -300,7 +300,8 @@ void MemoryCard::DoState(PointerWrap& p)
     }
     return;
   }
-  p.DoArray(&m_memcard_data[0], m_memory_card_size);
+  if (!Rollback::KeepBeside(p, m_memcard_data.get(), m_memory_card_size))
+    p.DoArray(&m_memcard_data[0], m_memory_card_size);
   if (p.IsReadMode())
   {
     m_rollback_versions.clear();

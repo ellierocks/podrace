@@ -620,7 +620,30 @@ no sound, low priority) that plays the replay ahead and stores them, and the wat
 for one build, one replay and one set of mods, and is never part of a replay.
 
 A solo run stores a state at every level change while it records, in `recorded-<replay>.seekcache`. A replay's
-hash is only known at its end, so the first viewing takes that file over. The copy takes about 9 ms.
+hash is only known at its end, so the first viewing takes that file over.
+
+Such a state (`SeekCapture.h`) keeps the memories that seldom change (FakeVMEM, ARAM and the memory cards)
+beside the savestate. So preparing follows what is written to memory with the write protection that rollback
+uses (`Cow.h`), and copies, hashes and stores only the pages that changed since the last state. None of
+that is on while a run is played.
+
+**Sharing the work.** If a run was recorded with states in it, up to three more hidden emulators
+(`ORCA_LINK_REPLAY_HELPER=<k>`) each play a part of it, from one of those states to the next, into a file of
+their own (`<replay hash>.part<k>.seekcache`). The first one decides how many are worth it, and says so
+(`helpers`). A part counts only if it ends in exactly the state that the next one began from, byte for byte
+(`GameHash`), and every checksum in it matched. So all of them together are the same as one that was played
+from the start. If any part doesn't fit, every state is dropped and the whole replay is played from the start
+as before. A co-op or console recording has no such states, so one process plays all of it.
+
+`GameHash` leaves out these parts of a state, as two runs that are the same still differ there:
+
+| Left out | Why it differs | Why it can't reach the game |
+|---|---|---|
+| Shader constants, and the vertex, presenter, widescreen and XF managers (`DoManagers` in `VideoState.cpp`) | A run that is played draws everything, and one that is prepared nothing | It is made from the GPU's registers and is only for drawing. The registers, texture memory, FIFO and pixel engine come before it and are compared |
+| The CPU's instruction cache (`PowerPC.cpp`) | The JIT fills it when it compiles code, which depends on what it had compiled before | It is a copy of code in RAM, which is compared |
+| Which texture each texture unit last drew with (`TMEM::DoState`) | As for the managers | Only the texture cache uses it, to draw |
+| In a disc read that hasn't finished, the time on this computer's clock and the unset bytes between fields (`DVDThread::DoState`) | They come from this computer | The time is only for the log. What is read, to where, when it finishes and its data are compared |
+| What a new memory card would be formatted with (`CEXIChannel::DoState`) | It has a serial number and a date from this computer | The game sees the card itself, which is compared |
 
 Preparing also finds what the launcher checks a run with: `seen` lines with markers (`frame`, `kind`, `flags`,
 `value` as in `PodraceReplay.h`) and, for a replay without them, `room` lines. It plays every part that no

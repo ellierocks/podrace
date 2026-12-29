@@ -790,6 +790,8 @@ add_library(core
   Rollback/ReplayStream.h
   Rollback/Rollback.cpp
   Rollback/Rollback.h
+  Rollback/SeekCapture.cpp
+  Rollback/SeekCapture.h
   Rollback/SessionPort.cpp
   Rollback/SessionPort.h
   Rollback/UndoLog.cpp

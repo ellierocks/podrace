@@ -96,6 +96,9 @@ constexpr u8 kMarkerSeen = 7;
 // one step of the game, which takes none for its movies and parts of a reset, and a few refreshes
 // more or fewer around a load.
 constexpr u8 kMarkerClock = 8;
+// Only in a cache of states (ReplayCache.h): a part of the run, from `frame` to `value`, was played
+// on its own. flags: 1 if it led to exactly the state that the next part began from, 0 if not.
+constexpr u8 kMarkerStretch = 9;
 
 constexpr u8 kRoomSplit = 1;
 constexpr u8 kRoomChapterEnd = 2;

@@ -12,6 +12,7 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <numeric>
 #include <optional>
 #include <span>
 #include <string>
@@ -34,6 +35,7 @@
 #include "Common/CommonPaths.h"
 #include "Common/FileUtil.h"
 #include "Common/Logging/Log.h"
+#include "Common/MemoryUtil.h"
 #include "Common/Version.h"
 #include "Core/Config/MainSettings.h"
 #include "Core/Core.h"
@@ -50,6 +52,7 @@
 #include "Core/Rollback/PodraceReplay.h"
 #include "Core/Rollback/RamWatch.h"
 #include "Core/Rollback/ReplayCache.h"
+#include "Core/Rollback/SeekCapture.h"
 #include "Core/Rollback/SessionPort.h"
 #include "Core/System.h"
 #include "InputCommon/ControllerEmu/ControllerEmu.h"
@@ -73,6 +76,8 @@ constexpr int MIN_STATE_GAP = 60;
 constexpr int MAX_STATE_GAP = 60 * 20;
 constexpr int MAX_STATES = 8000;
 constexpr int LEVEL_STATE_GAP = 30;
+// Shorter parts of a run aren't worth another process's time to get there.
+constexpr int MIN_STRETCH = 60 * 10;
 // Restoring a state takes about as long as replaying this many frames.
 constexpr int JUMP_WORTH = 30;
 
@@ -107,6 +112,8 @@ struct Settings
   bool hold = false;
   // Nobody is: play ahead as fast as possible and store states for the window that is watched.
   bool prepare = false;
+  // Not alone: it plays parts that the first such process shares out, and is this one of them.
+  int helper = 0;
   // Another process does that for this one.
   bool follow = false;
   std::string cache_dir;
@@ -127,6 +134,8 @@ std::optional<Settings> SettingsFromEnv()
   if (const std::string to = Orca::GetEnv("ORCA_LINK_REPLAY_TO"); !to.empty())
     s.to = std::atoi(to.c_str());
   s.prepare = Orca::GetEnv("ORCA_LINK_REPLAY_PREPARE") == "1";
+  if (s.prepare)
+    s.helper = std::atoi(Orca::GetEnv("ORCA_LINK_REPLAY_HELPER").c_str());
   const std::string view = s.prepare ? "" : Orca::GetEnv("ORCA_LINK_REPLAY_VIEW");
   s.view = !view.empty();
   s.hold = s.view && view != "close";
@@ -452,6 +461,14 @@ int FrameForTrackX(float x, const BarLayout& layout)
   return std::clamp(start + static_cast<int>(std::lround(frac * (last - start))), start, last);
 }
 
+struct Stretch
+{
+  int from = 0;
+  int to = 0;
+  // GameHash of the state at `to`, or 0 at the end of the replay.
+  u64 leads_to = 0;
+};
+
 struct Player
 {
   ConsoleReplay console;
@@ -489,6 +506,10 @@ struct Player
   // Preparing: the parts that are still to be played, each from a state to another.
   std::vector<std::pair<int, int>> holes;
   int seen_from = 0;
+  // Preparing with helpers. The run was recorded with states in it, and this is what lies between
+  // them. Each part is played by one process, and leads to the next one's state or none counts.
+  std::vector<Stretch> stretches;
+  std::optional<size_t> stretch;
   // What the launcher checks a run with, for a replay that doesn't have it.
   PodraceReplay::Lsw1ProgressMarkers progress_markers;
   PodraceReplay::Lsw1RoomTracker room_tracker;
@@ -511,7 +532,8 @@ struct Player
   bool arriving = false;
 
   // Preparing: a state waits here until the run's next checksum says it is right.
-  std::optional<std::pair<int, Rollback::MachineImage>> unchecked_state;
+  std::optional<std::pair<int, SeekChange>> unchecked_state;
+  SeekTracker tracker;
 
   // Live marker discovery while playing/seeking (populates timeline for older .podrace files).
   s32 last_level = -1;
@@ -634,19 +656,90 @@ void WaitForStdinToClose()
 #endif
 }
 
-// Lists the parts that preparing hasn't played yet, and tells the launcher what it found in the rest.
-// States alone don't say so: a recorded run has them at its levels, and a viewing leaves some too.
-void FindHoles(Player& player)
+void ReportFound(const Player& player)
 {
-  player.holes = player.cache.Unseen(player.last + 1);
   for (const auto& m : player.cache.Markers())
   {
-    if (m.kind != PodraceReplay::kMarkerSeen)
+    if (m.kind != PodraceReplay::kMarkerSeen && m.kind != PodraceReplay::kMarkerStretch)
       Report(m);
   }
   for (const auto& room : player.cache.Rooms())
     Report(room);
   std::fflush(stdout);
+}
+
+// Lists the parts that preparing hasn't played yet, and tells the launcher what it found in the
+// rest. States alone don't say so: a recorded run has them at its levels, and a viewing leaves some
+// too.
+void FindHoles(Player& player)
+{
+  player.holes = player.cache.Unseen(player.last + 1);
+  ReportFound(player);
+}
+
+// How many processes may share the work with this one. Each keeps a core and a bit busy, and takes
+// half a gigabyte or so.
+int HelpersWanted()
+{
+  const int allowed = std::atoi(Orca::GetEnv("ORCA_LINK_REPLAY_HELPERS").c_str());
+  const int cores = static_cast<int>(std::thread::hardware_concurrency()) / 4;
+  const int memory = static_cast<int>(Common::MemPhysical() / (5ull << 30));
+  return std::clamp(std::min({allowed, cores, memory}), 0, ReplayCache::kMaxHelpers);
+}
+
+// Splits a run at the states that were stored while it was recorded, if there are any and other
+// processes to share it with.
+void FindStretches(Player& player)
+{
+  const Settings& s = *TheSettings();
+  const int helpers = s.helper ? 0 : HelpersWanted();
+  if (!player.cache.WritesFile() || (helpers == 0 && !s.helper) ||
+      player.cache.CompleteTo().value_or(-1) >= player.last)
+  {
+    return;
+  }
+  std::vector<Stretch> stretches(1);
+  for (const auto& [frame, game] : player.cache.Starts())
+  {
+    if (frame - stretches.back().from < MIN_STRETCH || player.last - frame < MIN_STRETCH)
+      continue;
+    stretches.back().to = frame;
+    stretches.back().leads_to = game;
+    stretches.push_back({frame});
+  }
+  stretches.back().to = player.last + 1;
+  if (stretches.size() < 2)
+    return;
+  player.stretches = std::move(stretches);
+  // Whoever stored those states noted these in the recording too.
+  player.has_rooms = player.has_clock = true;
+  if (s.helper)
+    return;
+  player.cache.MakeRoomForHelpers(true);
+  player.cache.ForgetClaims(true);
+  std::printf("lk {\"helpers\":%d}\n",
+              std::min(helpers, static_cast<int>(player.stretches.size()) - 1));
+  std::fflush(stdout);
+}
+
+// How many frames have been played by all processes together.
+int SeenFrames(const Player& player)
+{
+  std::vector<std::pair<int, int>> seen{{player.seen_from, player.running + 1}};
+  for (const auto& m : player.cache.Markers())
+  {
+    if (m.kind == PodraceReplay::kMarkerSeen)
+      seen.emplace_back(static_cast<int>(m.frame), m.value);
+  }
+  std::ranges::sort(seen);
+  int at = 0;
+  int count = 0;
+  for (const auto& [from, to] : seen)
+  {
+    count += std::max(0, to - std::max(from, at));
+    at = std::max(at, to);
+  }
+  return count;
 }
 
 // Preparing has played all from the last state it passed to this one.
@@ -722,10 +815,16 @@ void Start(Core::System& system, Player& player)
     const std::string dir =
         s.cache_dir.empty() ? File::GetUserPath(D_CACHE_IDX) + "ReplaySeek" : s.cache_dir;
     player.cache.Init(s.path, dir, CacheCompatHash(system, player.loaded_initial_state),
-                      s.follow ? ReplayCache::Role::Follow : ReplayCache::Role::Write);
+                      s.follow ? ReplayCache::Role::Follow :
+                      s.helper ? ReplayCache::Role::Help :
+                                 ReplayCache::Role::Write,
+                      ReplayCache::kDefaultRamBudget, ReplayCache::kDefaultDiskBudget, s.helper);
     PollCache(player);
     if (s.prepare)
+    {
       FindHoles(player);
+      FindStretches(player);
+    }
   }
 
   // The frame meter is for playing. Here it would measure the pauses and seeks.
@@ -760,6 +859,7 @@ void End(Core::System& system, Player& player, const std::string& reason, bool e
   NOTICE_LOG_FMT(ROLLBACK, "Replay: ended at frame {} ({}): {} checksums matched, seeked={}",
                  player.running, reason, player.checked, player.seeked);
   player.watch.Close();
+  player.tracker.Reset(system);
   player.cache.Close();
   player.ring.Reset(system);
   if (player.port)
@@ -808,8 +908,17 @@ void SampleLiveMarkers(Core::System& system, Player& player, int frame, bool* le
   const auto prog = PodraceReplay::ReadLsw1Progress(system);
   if (!prog)
     return;
-  if (TheSettings()->prepare)
+  if (player.landed && player.stretch)
+  {
+    // Whoever plays the part before this one notes what changes here.
+    std::vector<PodraceReplay::Marker> known;
+    player.progress_markers.Reset();
+    player.progress_markers.Update(static_cast<u32>(frame), *prog, &known);
+  }
+  else if (TheSettings()->prepare)
+  {
     SeeProgress(player, frame, *prog);
+  }
   const bool loading = prog->pending >= 0;
   if (std::exchange(player.landed, false))
   {
@@ -973,7 +1082,9 @@ void UpdateSeek(Player& player, int frame, bool new_target)
   {
     player.next_status_ms = now + STATUS_EVERY_MS;
     ReportStatus(player, "seeking",
-                 fmt::format("{}/{}/{}", player.seek_begin, frame, player.target));
+                 player.stretches.empty() ?
+                     fmt::format("{}/{}/{}", player.seek_begin, frame, player.target) :
+                     fmt::format("0/{}/{}", SeenFrames(player), player.target));
   }
   if (TheSettings()->prepare)
     return;
@@ -996,6 +1107,8 @@ void UpdateSeek(Player& player, int frame, bool new_target)
 // Goes to the last usable state at or before `limit`. False if there is none.
 bool Jump(Core::System& system, Player& player, int limit, int* frame)
 {
+  player.unchecked_state.reset();
+  player.tracker.Reset(system);
   while (const auto best = player.cache.Nearest(limit))
   {
     const Rollback::MachineImage* image = player.cache.Load(*best);
@@ -1019,6 +1132,115 @@ bool NextHole(Core::System& system, Player& player, int* frame)
 {
   const int from = player.holes.front().first;
   return from > *frame && Jump(system, player, from, frame);
+}
+
+enum class Next
+{
+  Play,
+  // Every part was played, and each led to exactly the state that the next began from. So together
+  // they are the same as one that was played from the start.
+  Done,
+  // One of them didn't, or no longer matched the recording.
+  Failed,
+  // This helper isn't needed any more.
+  Leave,
+};
+
+// Goes to the start of a part that nobody plays yet, or to where it was left. The first process
+// waits here for the others at the end.
+Next NextStretch(Core::System& system, Player& player, int* frame)
+{
+  const bool helper = TheSettings()->helper != 0;
+  player.stretch.reset();
+  bool alone = false;
+  while (Core::GetState(system) != Core::State::Stopping)
+  {
+    player.cache.Poll();
+    if (player.cache.Starts().empty())
+      return helper ? Next::Leave : Next::Failed;
+    std::vector<std::pair<int, int>> seen;
+    std::vector<size_t> left(player.stretches.size());
+    std::iota(left.begin(), left.end(), size_t{0});
+    for (const auto& m : player.cache.Markers())
+    {
+      const int from = static_cast<int>(m.frame);
+      if (m.kind == PodraceReplay::kMarkerSeen)
+        seen.emplace_back(from, m.value);
+      if (m.kind != PodraceReplay::kMarkerStretch)
+        continue;
+      if (m.flags == 0)
+        return helper ? Next::Leave : Next::Failed;
+      std::erase_if(left, [&](size_t i) {
+        return player.stretches[i].from == from && player.stretches[i].to == m.value;
+      });
+    }
+    if (left.empty())
+      return helper ? Next::Leave : Next::Done;
+
+    // The longest first, so nobody is left with one at the end. The very first can only start from
+    // the game's own start until it has a state there, so it is for the first process.
+    std::ranges::sort(left, std::greater{}, [&](size_t i) {
+      const auto& [from, to, leads_to] = player.stretches[i];
+      return from == 0 ? player.last + 1 : to - from;
+    });
+    for (const size_t i : left)
+    {
+      const auto& [from, to, leads_to] = player.stretches[i];
+      if ((helper && from == 0) || (!player.cache.Claim(from) && !alone))
+        continue;
+      // An earlier preparing may have played some of it.
+      std::ranges::sort(seen);
+      int at = from;
+      for (const auto& [first, end] : seen)
+      {
+        if (first <= at)
+          at = std::max(at, end);
+      }
+      at = player.cache.Nearest(std::min(at, to - 1)).value_or(0);
+      if (at != *frame && (at < from || !Jump(system, player, at, frame) || *frame < from))
+        return Next::Failed;
+      player.seen_from = *frame;
+      player.stretch = i;
+      return Next::Play;
+    }
+    if (helper)
+      return Next::Leave;
+    // Another process plays the rest. If it stopped halfway, this one takes over.
+    alone = !player.cache.HasHelper();
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+  }
+  return Next::Leave;
+}
+
+// Notes whether this part led to exactly the state that the next one starts from: every byte of the
+// game's memory and hardware (GameHash).
+void EndStretch(Core::System& system, Player& player, int frame, bool matches)
+{
+  const auto [from, to, leads_to] = player.stretches[*player.stretch];
+  if (matches && leads_to != 0)
+  {
+    Rollback::MachineImage image;
+    matches = CaptureSeekImage(system, &image) && GameHash(image) == leads_to;
+  }
+  if (matches)
+  {
+    if (player.unchecked_state)
+    {
+      player.cache.Store(player.unchecked_state->first, std::move(player.unchecked_state->second));
+      NoteSeen(player, player.unchecked_state->first);
+    }
+    NoteSeen(player, frame);
+  }
+  else
+  {
+    WARN_LOG_FMT(ROLLBACK, "Replay: frames {} to {} don't lead to the state stored there", from,
+                 frame);
+    player.tracker.Reset(system);
+  }
+  player.unchecked_state.reset();
+  player.cache.StoreMarker({static_cast<u32>(from), PodraceReplay::kMarkerStretch,
+                            static_cast<u8>(matches ? 1 : 0), to});
+  player.stretch.reset();
 }
 
 // Moves to `requested`, or as near before it as there is a state. The frames between run unseen.
@@ -1071,6 +1293,25 @@ bool Seek(Core::System& system, Player& player, int requested, int* frame, bool*
     return true;
   }
   return requested >= *frame;
+}
+
+// Preparing: some part didn't fit the others, so none of the stored states can be trusted. Plays
+// all from the start, as a replay without them. Returns the frame to go to.
+int PlayAlone(Core::System& system, Player& player)
+{
+  WARN_LOG_FMT(ROLLBACK, "Replay: the parts don't fit together. Playing it all from the start");
+  player.stretches.clear();
+  player.stretch.reset();
+  player.unchecked_state.reset();
+  player.tracker.Reset(system);
+  player.cache.Distrust();
+  player.cache.ForgetClaims(false);
+  player.cache.MakeRoomForHelpers(false);
+  player.holes = {{0, player.last + 1}};
+  // Nothing before this counts, and what is wrong from here on is so in the recording itself.
+  player.checked = 0;
+  player.retried = true;
+  return player.last;
 }
 
 // The frame to go to now, or -1. While the timeline is dragged, first the nearest state, then,
@@ -1152,8 +1393,7 @@ bool MatchesRun(Core::System& system, Player& player, int frame, std::string* wh
   ++player.checked;
   if (player.unchecked_state)
   {
-    player.cache.StoreAsync(player.unchecked_state->first,
-                            std::move(player.unchecked_state->second));
+    player.cache.Store(player.unchecked_state->first, std::move(player.unchecked_state->second));
     NoteSeen(player, player.unchecked_state->first);
     player.unchecked_state.reset();
   }
@@ -1203,8 +1443,7 @@ void StoreState(Core::System& system, Player& player, int frame, bool level_chan
     // Some old recordings have no checksums.
     if (frame < player.unchecked_state->first + CHECKSUM_EVERY * 2)
       return;
-    player.cache.StoreAsync(player.unchecked_state->first,
-                            std::move(player.unchecked_state->second));
+    player.cache.Store(player.unchecked_state->first, std::move(player.unchecked_state->second));
     NoteSeen(player, player.unchecked_state->first);
     player.unchecked_state.reset();
   }
@@ -1213,21 +1452,32 @@ void StoreState(Core::System& system, Player& player, int frame, bool level_chan
   if (s.follow && !player.seeking)
     gap = player.state_gap * 4;
   // Past this part's share of the disk budget, spread the rest out.
-  if (s.prepare && player.cache.FileBytes() >
-                       ReplayCache::kDefaultDiskBudget / 8 +
-                           ReplayCache::kDefaultDiskBudget * 7 / 8 * frame / (player.last + 1))
+  if (player.stretch)
+  {
+    if (player.cache.FileBytes() > player.cache.FileBudget() * 3 / 4)
+      gap *= 4;
+  }
+  else if (s.prepare && player.cache.FileBytes() >
+                            ReplayCache::kDefaultDiskBudget / 8 +
+                                ReplayCache::kDefaultDiskBudget * 7 / 8 * frame / (player.last + 1))
   {
     gap *= 4;
   }
   if (nearest && frame - *nearest < gap)
     return;
-  Rollback::MachineImage image = player.cache.TakeSpare();
-  if (!PodraceReplay::CaptureState(system, &image))
+  SeekChange change = player.cache.TakeSpare();
+  if (!s.prepare)
+  {
+    if (CaptureSeekImage(system, &change.image))
+      player.cache.StoreAsync(frame, std::move(change.image));
     return;
-  if (s.prepare && frame > 0)
-    player.unchecked_state.emplace(frame, std::move(image));
+  }
+  if (!player.tracker.Capture(system, &change))
+    return;
+  if (frame > 0)
+    player.unchecked_state.emplace(frame, std::move(change));
   else
-    player.cache.StoreAsync(frame, std::move(image));
+    player.cache.Store(frame, std::move(change));
 }
 
 // Keeps the last frames for stepping back, whenever they are likely to be wanted.
@@ -2078,7 +2328,8 @@ std::optional<int> OnBoundary(Core::System& system,
       End(system, player, "already prepared", false);
       return std::nullopt;
     }
-    moved = NextHole(system, player, &frame) || moved;
+    if (player.stretches.empty())
+      moved = NextHole(system, player, &frame) || moved;
   }
   else if (frame == 0 && !player.watch.IsOpen() &&
            player.cache.Nearest(player.target).value_or(0) > JUMP_WORTH)
@@ -2106,6 +2357,45 @@ std::optional<int> OnBoundary(Core::System& system,
       {
         End(system, player, "couldn't restore a stored state", true);
         return std::nullopt;
+      }
+    }
+
+    if (!player.stretches.empty() &&
+        (!player.stretch || frame >= player.stretches[*player.stretch].to))
+    {
+      bool matches = true;
+      if (player.stretch)
+      {
+        if (frame <= player.last)
+        {
+          std::string why;
+          matches = MatchesRun(system, player, frame, &why);
+          bool level_changed = false;
+          SampleLiveMarkers(system, player, frame, &level_changed);
+        }
+        EndStretch(system, player, frame, matches);
+      }
+      const int before = frame;
+      const Next next = matches ? NextStretch(system, player, &frame) : Next::Failed;
+      if (frame != before)
+        moved = true;
+      if (next == Next::Leave || (next == Next::Failed && s.helper))
+      {
+        End(system, player, "the other processes do the rest", false);
+        return std::nullopt;
+      }
+      if (next == Next::Failed)
+      {
+        again = PlayAlone(system, player);
+        frame = player.last + 1;
+        continue;
+      }
+      if (next == Next::Done)
+      {
+        player.cache.ForgetClaims(false);
+        ReportFound(player);
+        player.stretches.clear();
+        frame = player.last + 1;
       }
     }
 
@@ -2160,6 +2450,19 @@ std::optional<int> OnBoundary(Core::System& system,
     std::string why;
     if (!MatchesRun(system, player, frame, &why))
     {
+      if (player.stretch)
+      {
+        WARN_LOG_FMT(ROLLBACK, "Replay: {}", why);
+        EndStretch(system, player, frame, false);
+        if (s.helper)
+        {
+          End(system, player, why, false);
+          return std::nullopt;
+        }
+        again = PlayAlone(system, player);
+        frame = player.last + 1;
+        continue;
+      }
       if (player.jumped && !player.retried)
       {
         // One of the stored states may be wrong, so play up to here without them.

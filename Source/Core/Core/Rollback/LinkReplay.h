@@ -33,6 +33,10 @@ class System;
 //                                 It says what happened in the run as "lk" lines too: "seen" is a
 //                                 marker and "room" a room split (PodraceReplay.h), also those that
 //                                 an earlier viewing found
+//   ORCA_LINK_REPLAY_HELPERS=<n>  with that: this many more may share the work. If the run was
+//                                 recorded with states in it, "helpers" in an "lk" line says how
+//                                 many to start
+//   ORCA_LINK_REPLAY_HELPER=<k>   one of those, from 1. It plays parts until none are left
 //   ORCA_LINK_REPLAY_FOLLOW=1     another process prepares this replay; use its states as they come
 //   ORCA_LINK_REPLAY_CACHE=<dir>  where the states are (default: ReplaySeek in the user's cache)
 //   ORCA_LINK_WATCH, ORCA_LINK_WATCH_OUT  as in a link run (RamWatch.h): logs the replay's RAM, to

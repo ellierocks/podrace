@@ -418,6 +418,48 @@ TEST(OrcaCow, WriteFaultsRestoreAndChecksum)
   EMM::UninstallExceptionHandler();
 }
 
+// Following the changes from one snapshot to the next, as a replay's stored states do, keeps a copy
+// equal to memory.
+TEST(OrcaCow, ChangesSinceASnapshotKeepACopyUpToDate)
+{
+  if (!EMM::IsExceptionHandlerSupported())
+    GTEST_SKIP() << "no fault handler on this platform";
+  EMM::InstallExceptionHandler();
+  {
+    CowMemory memory;
+    std::mt19937 rng(7);
+    EXPECT_FALSE(Rollback::Cow::ForEachChange(1, [](u32, const u8*, u32) {}));
+    ASSERT_TRUE(memory.Arm());
+    u64 id = Rollback::Cow::Snapshot();
+    std::vector<u8> copy = memory.Copy();
+    for (int step = 0; step < 300; ++step)
+    {
+      const int writes = static_cast<int>(rng() % 12);
+      for (int i = 0; i < writes; ++i)
+        memory.Write(rng);
+      // Written, but the same as before.
+      volatile u8* const same = memory.View(0, 0);
+      *same = *same;
+      int changes = 0;
+      ASSERT_TRUE(Rollback::Cow::ForEachChange(id, [&](u32 address, const u8* live, u32 length) {
+        const std::size_t offset =
+            address >= 0x10000000 ? memory.Size(0) + (address - 0x10000000) : address;
+        EXPECT_NE(std::memcmp(copy.data() + offset, live, length), 0);
+        std::memcpy(copy.data() + offset, live, length);
+        ++changes;
+      }));
+      ASSERT_EQ(copy, memory.Copy()) << "step " << step;
+      if (writes == 0)
+        EXPECT_EQ(changes, 0);
+      const u64 next = Rollback::Cow::Snapshot();
+      Rollback::Cow::Drop(id);
+      id = next;
+    }
+    Rollback::Cow::Disarm(&memory);
+  }
+  EMM::UninstallExceptionHandler();
+}
+
 // The worker checksum hashes a snapshot a few pages at a time while RAM keeps moving between its
 // batches: writes on its own thread, a newer snapshot, a restore to a newer snapshot, and a drop of
 // the very snapshot it hashes. It still matches that snapshot's checksum, the drop lands when it

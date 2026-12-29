@@ -47,12 +47,13 @@ public:
 
 private:
   u8** m_ptr_current;
+  u8* m_ptr_start;
   u8* m_ptr_end;
   Mode m_mode;
 
 public:
   PointerWrap(u8** ptr, size_t size, Mode mode)
-      : m_ptr_current(ptr), m_ptr_end(*ptr + size), m_mode(mode)
+      : m_ptr_current(ptr), m_ptr_start(*ptr), m_ptr_end(*ptr + size), m_mode(mode)
   {
   }
 
@@ -240,6 +241,9 @@ public:
     Do(temp);
     return previous_pointer;
   }
+
+  // How far into the state this is.
+  u32 GetOffset() const { return static_cast<u32>(*m_ptr_current - m_ptr_start); }
 
   u32 GetOffsetFromPreviousPosition(u8* previous_pointer)
   {
