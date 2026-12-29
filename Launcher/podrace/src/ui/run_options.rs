@@ -68,7 +68,9 @@ impl App {
         let s = &mut self.settings;
         if room.is_none() {
             let gc_solo = s.gc_record_solo.get_or_insert(s.save_replays);
-            option(ui, "Save a replay", gc_solo, None, "Saves each solo run on the Replays page.", "It doesn't change how the game plays.");
+            // What others watch is the recording.
+            let shares = self.sharing.is_some().then_some(true);
+            option(ui, "Save a replay", gc_solo, shares, "Saves each solo run on the Replays page.", "It doesn't change how the game plays.");
         }
         let host_spectator = shared.map(|r| r.spectator);
         let host_dual = shared.map(|r| r.dual_core);
