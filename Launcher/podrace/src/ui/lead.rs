@@ -351,12 +351,9 @@ impl App {
         let host = lobby.is_none_or(|l| l.seat == 0);
         let name = lobby.and_then(|l| l.peer.as_ref()).map_or("your partner", |p| p.player.name.as_str());
         let path = |path: &str| if path.is_empty() { String::new() } else { describe_path(path) };
-        let watching = run.spectate && !host;
         let lead = match run.status.as_str() {
             "ended" if run.detail.is_empty() => Lead::new(TEXT, "Run over", "Closing the game…").busy(),
             "ended" => Lead::new(TEXT, "Run over", ending::sentence(&run.detail)).busy(),
-            // The host plays on without its watcher.
-            _ if run.spectate && host && run.watcher_left => Lead::new(GOOD, "Playing", "Your watcher left."),
             _ if run.desync.is_some() => {
                 let why = crate::desync_notice(run.desync.as_deref().unwrap_or_default());
                 Lead::new(BAD, "Start the run again", why)
@@ -364,9 +361,6 @@ impl App {
             "starting" => Lead::new(TEXT, "Starting the game…", "").busy(),
             "preparing" => {
                 Lead::new(TEXT, "Preparing shaders…", format!("{}. This is only slow the first time.", run.detail)).busy()
-            }
-            "linking" if run.spectate && host && run.playing => {
-                Lead::new(ACCENT, "Playing", "Lost the link to your watcher. You can play on.")
             }
             "connecting" | "linking" if run.playing => Lead::new(
                 BAD,
@@ -381,7 +375,6 @@ impl App {
             "linked" => {
                 Lead::new(TEXT, "Connected", format!("{} Waiting for {name}'s game…", path(&run.detail))).busy()
             }
-            "playing" if watching => Lead::new(GOOD, format!("Watching {name}"), path(&run.path)),
             "playing" if run.path.is_empty() => Lead::new(GOOD, "Playing", run.detail.clone()),
             "playing" => Lead::new(GOOD, "Playing", path(&run.path)),
             other => Lead::new(TEXT, other, "").busy(),
@@ -414,12 +407,6 @@ impl App {
         };
         let name = &peer.player.name;
         let host = lobby.seat == 0;
-        let spectator = self.uses_synced_room_settings() && lobby.room_settings.spectator;
-        let role = match (spectator, host) {
-            (true, true) => format!(" You play both ports and {name} watches."),
-            (true, false) => format!(" You watch {name} play, a few frames behind."),
-            _ => String::new(),
-        };
         if lobby.restart && lobby.ready {
             return Lead::new(TEXT, "Restarting the run…", "It starts again once both games have closed.").busy();
         }
@@ -431,21 +418,21 @@ impl App {
         match (lobby.ready, peer.ready) {
             (false, theirs) => {
                 let detail = match (theirs, host) {
-                    (true, _) => format!("{name} is ready and waiting for you.{role}"),
-                    (false, true) => format!("You start the run once {name} is ready too.{role}"),
-                    (false, false) => format!("{name} starts the run once you're both ready.{role}"),
+                    (true, _) => format!("{name} is ready and waiting for you."),
+                    (false, true) => format!("You start the run once {name} is ready too."),
+                    (false, false) => format!("{name} starts the run once you're both ready."),
                 };
                 Lead::new(TEXT, "Are you ready?", detail).button("I'm ready", Do::Ready(true)).enabled(settled)
             }
-            (true, false) => Lead::new(TEXT, format!("Waiting for {name}"), format!("You're ready, and they aren't yet.{role}"))
+            (true, false) => Lead::new(TEXT, format!("Waiting for {name}"), format!("You're ready, and they aren't yet."))
                 .link("I'm not ready", Do::Ready(false)),
             (true, true) if host => {
-                Lead::new(GOOD, "You're both ready", format!("This starts the game on both computers.{role}"))
+                Lead::new(GOOD, "You're both ready", format!("This starts the game on both computers."))
                     .button("Start the run", Do::Start)
                     .enabled(settled)
                     .link("I'm not ready", Do::Ready(false))
             }
-            (true, true) => Lead::new(GOOD, "You're both ready", format!("Waiting for {name} to start the run.{role}"))
+            (true, true) => Lead::new(GOOD, "You're both ready", format!("Waiting for {name} to start the run."))
                 .link("I'm not ready", Do::Ready(false)),
         }
     }
