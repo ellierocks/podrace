@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-// D3D9 replay controls overlay and unified input handler for PC replays, matching the GameCube
-// replay player's layout, shortcuts, markers, hover tooltip, drag scrubbing and 2.5 s auto-hide.
+// The controls of a replay and what they answer to: mouse, keyboard and controller. The GameCube player
+// (LinkReplay.cpp) has the same ones, which look, show and hide by the same rules. Change both together.
 #include "replay-ui.h"
 #include "pacing.h"
 #include "present.h"
+#include "replay-art.h"
 #include "replay.h"
 
 #include <math.h>
@@ -18,11 +19,27 @@ enum {
     AUTO_HIDE_MS = 2500,
     DRAG_REST_MS = 80,
     MAX_VERTS = 32768,
+    MAX_CHAPTERS = 256,
+};
+
+// The game's own colours: its menus' and its captions'.
+enum {
+    WHITE = 0xffffff,
+    GREY = 0xafb1ae,
+    BLUE = 0x007fff,
+    CYAN = 0x00ffff,
+    GOLD = 0xfcb400,
+    RED = 0xff3c28,
+    GREEN = 0x66dd72,
+    LILAC = 0xb794f4,
+    TRACK = 0x3c4446, // Dexter's Diner's steel.
+    READY = 0x687476,
 };
 
 typedef struct {
     float x, y, z, rhw;
     D3DCOLOR color;
+    float u, v;
 } UiVert;
 
 typedef struct {
@@ -33,13 +50,26 @@ static BOOL nrect_hit(NRect r, float x, float y) {
     return r.x1 > r.x0 && r.y1 > r.y0 && x >= r.x0 && x <= r.x1 && y >= r.y0 && y <= r.y1;
 }
 
+enum {
+    PREVIOUS, BACK, STEP_BACK, PLAY, STEP, FORWARD, NEXT, // About the middle.
+    SLOWER, SPEED, FASTER, HIDE, CLOSE,                   // At the right.
+    BUTTONS,
+};
+
+// What the run was in for a while, with a portrait to go there by if there is room for one.
+typedef struct {
+    uint32_t from, to;
+    const char *name;
+    int level;
+    NRect face;
+} Chapter;
+
 typedef struct {
     BOOL valid;
     NRect bar;
     NRect track_hit;
     float track_x0, track_x1;
-    NRect btn_prev_level, btn_back, btn_step_back, btn_play, btn_step_fwd, btn_fwd, btn_next_level;
-    NRect btn_speed_down, btn_speed, btn_speed_up, btn_stop;
+    NRect buttons[BUTTONS];
 } UiLayout;
 
 static HWND ui_hwnd;
@@ -52,6 +82,7 @@ static volatile LONG ui_dirty;
 static double last_activity_ms;
 static double last_draw_ms = -1.0;
 static float bar_alpha = 1.0f;
+static BOOL put_away; // Until someone brings them back.
 
 static float ptr_x = -1.0f, ptr_y = -1.0f;
 static BOOL ptr_inside;
@@ -60,182 +91,61 @@ static uint32_t drag_frame;
 static double last_drag_ms;
 static BOOL drag_rested;
 static UiLayout cur_layout;
+static Chapter chapters[MAX_CHAPTERS];
+static unsigned chapter_count;
 static WORD prev_xinput_buttons;
 static double next_pad_poll_ms;
 
-// --- Compact 5x7 bitmap font (ASCII 32..126 + middle dot 0xB7) -----------------------------------
-// Each glyph is 5 columns (LSB = top row, 7 bits used).
-static const uint8_t font5x7[96][5] = {
-    {0x00,0x00,0x00,0x00,0x00}, // ' '
-    {0x00,0x00,0x5f,0x00,0x00}, // '!'
-    {0x00,0x07,0x00,0x07,0x00}, // '"'
-    {0x14,0x7f,0x14,0x7f,0x14}, // '#'
-    {0x24,0x2a,0x7f,0x2a,0x12}, // '$'
-    {0x23,0x13,0x08,0x64,0x62}, // '%'
-    {0x36,0x49,0x55,0x22,0x50}, // '&'
-    {0x00,0x05,0x03,0x00,0x00}, // '\''
-    {0x00,0x1c,0x22,0x41,0x00}, // '('
-    {0x00,0x41,0x22,0x1c,0x00}, // ')'
-    {0x14,0x08,0x3e,0x08,0x14}, // '*'
-    {0x08,0x08,0x3e,0x08,0x08}, // '+'
-    {0x00,0x50,0x30,0x00,0x00}, // ','
-    {0x08,0x08,0x08,0x08,0x08}, // '-'
-    {0x00,0x60,0x60,0x00,0x00}, // '.'
-    {0x20,0x10,0x08,0x04,0x02}, // '/'
-    {0x3e,0x51,0x49,0x45,0x3e}, // '0'
-    {0x00,0x42,0x7f,0x40,0x00}, // '1'
-    {0x42,0x61,0x51,0x49,0x46}, // '2'
-    {0x21,0x41,0x45,0x4b,0x31}, // '3'
-    {0x18,0x14,0x12,0x7f,0x10}, // '4'
-    {0x27,0x45,0x45,0x45,0x39}, // '5'
-    {0x3c,0x4a,0x49,0x49,0x30}, // '6'
-    {0x01,0x71,0x09,0x05,0x03}, // '7'
-    {0x36,0x49,0x49,0x49,0x36}, // '8'
-    {0x06,0x49,0x49,0x29,0x1e}, // '9'
-    {0x00,0x36,0x36,0x00,0x00}, // ':'
-    {0x00,0x56,0x36,0x00,0x00}, // ';'
-    {0x08,0x14,0x22,0x41,0x00}, // '<'
-    {0x14,0x14,0x14,0x14,0x14}, // '='
-    {0x00,0x41,0x22,0x14,0x08}, // '>'
-    {0x02,0x01,0x51,0x09,0x06}, // '?'
-    {0x32,0x49,0x79,0x41,0x3e}, // '@'
-    {0x7e,0x11,0x11,0x11,0x7e}, // 'A'
-    {0x7f,0x49,0x49,0x49,0x36}, // 'B'
-    {0x3e,0x41,0x41,0x41,0x22}, // 'C'
-    {0x7f,0x41,0x41,0x22,0x1c}, // 'D'
-    {0x7f,0x49,0x49,0x49,0x41}, // 'E'
-    {0x7f,0x09,0x09,0x09,0x01}, // 'F'
-    {0x3e,0x41,0x49,0x49,0x7a}, // 'G'
-    {0x7f,0x08,0x08,0x08,0x7f}, // 'H'
-    {0x00,0x41,0x7f,0x41,0x00}, // 'I'
-    {0x20,0x40,0x41,0x3f,0x01}, // 'J'
-    {0x7f,0x08,0x14,0x22,0x41}, // 'K'
-    {0x7f,0x40,0x40,0x40,0x40}, // 'L'
-    {0x7f,0x02,0x0c,0x02,0x7f}, // 'M'
-    {0x7f,0x04,0x08,0x10,0x7f}, // 'N'
-    {0x3e,0x41,0x41,0x41,0x3e}, // 'O'
-    {0x7f,0x09,0x09,0x09,0x06}, // 'P'
-    {0x3e,0x41,0x51,0x21,0x5e}, // 'Q'
-    {0x7f,0x09,0x19,0x29,0x46}, // 'R'
-    {0x46,0x49,0x49,0x49,0x31}, // 'S'
-    {0x01,0x01,0x7f,0x01,0x01}, // 'T'
-    {0x3f,0x40,0x40,0x40,0x3f}, // 'U'
-    {0x1f,0x20,0x40,0x20,0x1f}, // 'V'
-    {0x3f,0x40,0x38,0x40,0x3f}, // 'W'
-    {0x63,0x14,0x08,0x14,0x63}, // 'X'
-    {0x07,0x08,0x70,0x08,0x07}, // 'Y'
-    {0x61,0x51,0x49,0x45,0x43}, // 'Z'
-    {0x00,0x7f,0x41,0x41,0x00}, // '['
-    {0x02,0x04,0x08,0x10,0x20}, // '\\'
-    {0x00,0x41,0x41,0x7f,0x00}, // ']'
-    {0x04,0x02,0x01,0x02,0x04}, // '^'
-    {0x40,0x40,0x40,0x40,0x40}, // '_'
-    {0x00,0x01,0x02,0x04,0x00}, // '`'
-    {0x20,0x54,0x54,0x54,0x78}, // 'a'
-    {0x7f,0x48,0x44,0x44,0x38}, // 'b'
-    {0x38,0x44,0x44,0x44,0x20}, // 'c'
-    {0x38,0x44,0x44,0x48,0x7f}, // 'd'
-    {0x38,0x54,0x54,0x54,0x18}, // 'e'
-    {0x08,0x7e,0x09,0x01,0x02}, // 'f'
-    {0x0c,0x52,0x52,0x52,0x3e}, // 'g'
-    {0x7f,0x08,0x04,0x04,0x78}, // 'h'
-    {0x00,0x44,0x7d,0x40,0x00}, // 'i'
-    {0x20,0x40,0x44,0x3d,0x00}, // 'j'
-    {0x7f,0x10,0x28,0x44,0x00}, // 'k'
-    {0x00,0x41,0x7f,0x40,0x00}, // 'l'
-    {0x7c,0x04,0x18,0x04,0x78}, // 'm'
-    {0x7c,0x08,0x04,0x04,0x78}, // 'n'
-    {0x38,0x44,0x44,0x44,0x38}, // 'o'
-    {0x7c,0x14,0x14,0x14,0x08}, // 'p'
-    {0x08,0x14,0x14,0x18,0x7c}, // 'q'
-    {0x7c,0x08,0x04,0x04,0x08}, // 'r'
-    {0x48,0x54,0x54,0x54,0x20}, // 's'
-    {0x04,0x3f,0x44,0x40,0x20}, // 't'
-    {0x3c,0x40,0x40,0x20,0x7c}, // 'u'
-    {0x1c,0x20,0x40,0x20,0x1c}, // 'v'
-    {0x3c,0x40,0x30,0x40,0x3c}, // 'w'
-    {0x44,0x28,0x10,0x28,0x44}, // 'x'
-    {0x0c,0x50,0x50,0x50,0x3c}, // 'y'
-    {0x44,0x64,0x54,0x4c,0x44}, // 'z'
-    {0x00,0x08,0x36,0x41,0x00}, // '{'
-    {0x00,0x00,0x7f,0x00,0x00}, // '|'
-    {0x00,0x41,0x36,0x08,0x00}, // '}'
-    {0x10,0x08,0x08,0x10,0x08}, // '~'
-    {0x00,0x00,0x18,0x18,0x00}, // 127: middle dot placeholder
-};
+static float clamp(float value, float low, float high) { return value < low ? low : value > high ? high : value; }
 
-static D3DCOLOR rgba_a(int r, int g, int b, int a, float alpha) {
-    int aa = (int)(a * alpha + 0.5f);
-    if (aa < 0) aa = 0;
-    if (aa > 255) aa = 255;
-    return D3DCOLOR_ARGB(aa, r, g, b);
-}
-
-static void push_tri(float x0, float y0, float x1, float y1, float x2, float y2, D3DCOLOR c) {
-    if (vert_count + 3 > MAX_VERTS)
+// A part of the art, or with ART_WHITE a plain box.
+static void push_piece(const ArtPiece *piece, float x0, float y0, float x1, float y1, unsigned rgb, float alpha,
+                       BOOL mirrored) {
+    if (!piece || vert_count + 6 > MAX_VERTS || x1 <= x0 || y1 <= y0)
         return;
-    verts[vert_count++] = (UiVert){x0 - 0.5f, y0 - 0.5f, 0.0f, 1.0f, c};
-    verts[vert_count++] = (UiVert){x1 - 0.5f, y1 - 0.5f, 0.0f, 1.0f, c};
-    verts[vert_count++] = (UiVert){x2 - 0.5f, y2 - 0.5f, 0.0f, 1.0f, c};
+    alpha = clamp(alpha * bar_alpha, 0, 1);
+    D3DCOLOR c = D3DCOLOR_ARGB((int)(255 * alpha + 0.5f), (int)((rgb >> 16) * alpha + 0.5f),
+                               (int)((rgb >> 8 & 255) * alpha + 0.5f), (int)((rgb & 255) * alpha + 0.5f));
+    float u0 = mirrored ? piece->u1 : piece->u0, u1 = mirrored ? piece->u0 : piece->u1;
+    UiVert a = {x0, y0, 0, 1, c, u0, piece->v0}, b = {x1, y0, 0, 1, c, u1, piece->v0};
+    UiVert d = {x1, y1, 0, 1, c, u1, piece->v1}, e = {x0, y1, 0, 1, c, u0, piece->v1};
+    UiVert both[] = {a, b, d, a, d, e};
+    memcpy(verts + vert_count, both, sizeof(both));
+    vert_count += 6;
 }
 
-static void push_rect(float x0, float y0, float x1, float y1, D3DCOLOR c) {
-    if (x1 <= x0 || y1 <= y0)
-        return;
-    push_tri(x0, y0, x1, y0, x1, y1, c);
-    push_tri(x0, y0, x1, y1, x0, y1, c);
+static void push_rect(float x0, float y0, float x1, float y1, unsigned rgb, float alpha) {
+    push_piece(replay_art_piece(ART_WHITE), x0, y0, x1, y1, rgb, alpha, FALSE);
 }
 
-static void push_border(float x0, float y0, float x1, float y1, float t, D3DCOLOR c) {
-    push_rect(x0, y0, x1, y0 + t, c);
-    push_rect(x0, y1 - t, x1, y1, c);
-    push_rect(x0, y0 + t, x0 + t, y1 - t, c);
-    push_rect(x1 - t, y0 + t, x1, y1 - t, c);
+static void push_middle(const ArtPiece *piece, float x, float y, float size, unsigned rgb, BOOL mirrored) {
+    push_piece(piece, x - size / 2, y - size / 2, x + size / 2, y + size / 2, rgb, 1, mirrored);
 }
 
-static void push_circle(float cx, float cy, float r, D3DCOLOR c) {
-    const int segs = 12;
-    for (int i = 0; i < segs; ++i) {
-        float a0 = (float)i * (6.2831853f / segs);
-        float a1 = (float)(i + 1) * (6.2831853f / segs);
-        push_tri(cx, cy, cx + cosf(a0) * r, cy + sinf(a0) * r, cx + cosf(a1) * r, cy + sinf(a1) * r, c);
+static float text_width(const char *s, float size) {
+    float width = 0;
+    for (; *s; ++s) {
+        const ArtPiece *letter = replay_art_letter(*s);
+        width += letter ? letter->width + 1 : 12;
     }
+    return width * size / ART_LINE;
 }
 
-static float text_width(const char *s, float scale) {
-    size_t glyphs = 0;
-    for (; *s; ++s, ++glyphs) {
-        if ((unsigned char)s[0] == 0xc2 && (unsigned char)s[1] == 0xb7)
-            ++s;
+// `size` is the height of a line, whose letters are about `y`. Gives where the text ends.
+static float push_text(float x, float y, float size, unsigned rgb, const char *s) {
+    float scale = size / ART_LINE;
+    y -= 21 * scale;
+    for (; *s; ++s) {
+        const ArtPiece *letter = replay_art_letter(*s);
+        if (letter)
+            push_piece(letter, x, y, x + letter->width * scale, y + size, rgb, 1, FALSE);
+        x += (letter ? letter->width + 1 : 12) * scale;
     }
-    return glyphs ? (float)glyphs * 6.0f * scale - scale : 0.0f;
+    return x;
 }
 
-static void push_text(float x, float y, float scale, D3DCOLOR c, const char *s) {
-    float cx = floorf(x + 0.5f), cy = floorf(y + 0.5f);
-    for (; *s; ++s, cx += 6.0f * scale) {
-        unsigned char ch = (unsigned char)*s;
-        int idx;
-        if (ch == 0xc2 && (unsigned char)s[1] == 0xb7) {
-            ++s;
-            idx = 95;
-        } else {
-            idx = (ch >= 32 && ch <= 126) ? (ch - 32) : (ch == 0xb7 ? 95 : 0);
-        }
-        const uint8_t *cols = font5x7[idx];
-        for (int col = 0; col < 5; ++col) {
-            uint8_t bits = cols[col];
-            if (!bits)
-                continue;
-            for (int row = 0; row < 7; ++row) {
-                if (bits & (1u << row)) {
-                    float px = cx + (float)col * scale;
-                    float py = cy + (float)row * scale;
-                    push_rect(px, py, px + scale, py + scale, c);
-                }
-            }
-        }
-    }
+static float fitting(const char *s, float size, float room) {
+    return size * clamp(room / fmaxf(1, text_width(s, size)), 0, 1);
 }
 
 static void fmt_time(uint32_t ms, char *out, size_t cap) {
@@ -255,24 +165,6 @@ static void fmt_split_time(uint32_t ms, char *out, size_t cap) {
         snprintf(out, cap, "%u:%02u:%02u.%02u", h, m, s, cs);
     else
         snprintf(out, cap, "%u:%02u.%02u", m, s, cs);
-}
-
-static const char *speed_label(int idx) {
-    static const char *const labels[6] = {"0.25x", "0.5x", "1x", "2x", "4x", "8x"};
-    if (idx < 0) idx = 0;
-    if (idx > 5) idx = 5;
-    return labels[idx];
-}
-
-static const char *level_at(const ReplayUiState *st, uint32_t f) {
-    int32_t lvl = -1;
-    for (uint32_t i = 0; i < st->marker_count; ++i) {
-        if (st->markers[i].kind == REPLAY_MARKER_LEVEL && st->markers[i].frame <= f)
-            lvl = st->markers[i].value;
-        else if (st->markers[i].frame > f)
-            break;
-    }
-    return lvl >= 0 ? replay_level_name(lvl) : NULL;
 }
 
 static uint32_t frame_for_x(float x, uint32_t total) {
@@ -297,9 +189,158 @@ void replay_ui_lost(void) {
         saved_state->lpVtbl->Release(saved_state);
         saved_state = NULL;
     }
+    replay_art_lost();
 }
 
 BOOL replay_ui_dragging(void) { return dragging; }
+
+static void find_chapters(const ReplayUiState *st) {
+    chapter_count = 0;
+    Chapter *last = NULL;
+    BOOL restarted = FALSE;
+    for (uint32_t i = 0; i < st->marker_count && chapter_count < MAX_CHAPTERS; ++i) {
+        const ReplayMarker *m = &st->markers[i];
+        restarted |= m->kind == REPLAY_MARKER_RESTART;
+        const char *name = m->kind == REPLAY_MARKER_LEVEL ? replay_level_name(m->value) : NULL;
+        if (!name || !m->frame || m->frame > st->total || (last && !restarted && !strcmp(last->name, name)))
+            continue;
+        if (last)
+            last->to = m->frame;
+        last = &chapters[chapter_count++];
+        *last = (Chapter){.from = m->frame, .to = st->total + 1, .name = name, .level = m->value};
+        restarted = FALSE;
+    }
+}
+
+static const Chapter *chapter_at(uint32_t frame) {
+    for (unsigned i = 0; i < chapter_count; ++i)
+        if (frame >= chapters[i].from && frame < chapters[i].to)
+            return &chapters[i];
+    return NULL;
+}
+
+static const Chapter *face_under(float x, float y) {
+    for (unsigned i = 0; i < chapter_count; ++i)
+        if (nrect_hit(chapters[i].face, x, y))
+            return &chapters[i];
+    return NULL;
+}
+
+static int button_under(float x, float y) {
+    for (int i = 0; i < BUTTONS; ++i)
+        if (nrect_hit(cur_layout.buttons[i], x, y))
+            return i;
+    return -1;
+}
+
+// What something under the pointer is, above the controls. The portrait and the lower line are optional.
+static void draw_label(float x, float bottom, float left, float right, const ArtPiece *face, const char *name,
+                       unsigned colour, const char *first, const char *second) {
+    float inset = face ? 72.0f : 12.0f;
+    float width = fmaxf(name ? text_width(name, 28) : 0, text_width(first, 24) + 14 + text_width(second, 20));
+    float scale = clamp((right - left) / (width + inset + 14), 0, 1);
+    float height = (name ? 68.0f : 38.0f) * scale;
+    width = (width + inset + 14) * scale;
+    x = clamp(x - width / 2, left, right - width);
+    float y = bottom - 8 - height;
+    push_rect(x, y, x + width, y + height, 0, 0.8f);
+    push_middle(face, x + 38 * scale, y + height / 2, 58 * scale, WHITE, FALSE);
+    if (name)
+        push_text(x + inset * scale, y + 21 * scale, 28 * scale, colour, name);
+    float line = y + (name ? 49 : 19) * scale;
+    float end = push_text(x + inset * scale, line, 24 * scale, WHITE, first);
+    push_text(end + 14 * scale, line, 20 * scale, GREY, second);
+}
+
+static void draw_track(const ReplayUiState *st, float x0, float x1, float y, uint32_t shown, const Chapter *pointed) {
+    const float span = (float)max(st->total - 1, 1), width = x1 - x0;
+#define AT(FRAME) (x0 + width * clamp(((float)(FRAME) - 1) / span, 0, 1))
+    float now = AT(shown);
+    for (unsigned i = 0; i <= chapter_count; ++i) {
+        // Before the first there can be a little that has no name.
+        const Chapter *c = i ? &chapters[i - 1] : NULL;
+        float from = c ? AT(c->from) : x0, to = c ? AT(c->to) : chapter_count ? AT(chapters[0].from) : x1;
+        if (to - from > 6 && i < chapter_count)
+            to -= 3;
+        float half = c && c == pointed ? 8.0f : 5.5f;
+        push_rect(from, y - half, to, y + half, TRACK, 1);
+        for (unsigned r = 0; r < st->ready_count; ++r)
+            push_rect(fmaxf(from, AT(st->ready[r][0])), y - half, fminf(to, AT(st->ready[r][1])), y + half, READY, 1);
+        push_rect(from, y - half, fminf(to, now), y + half, c && c == pointed ? CYAN : BLUE, 1);
+    }
+    // Half of the room is for the rest, however much happened.
+    for (uint32_t i = 0; i < st->room_count && vert_count < MAX_VERTS / 2; ++i) {
+        const ReplayRoom *r = &st->rooms[i];
+        if (r->start_frame < 1 || r->start_frame > st->total)
+            continue;
+        float x = AT(r->start_frame);
+        if (r->kind == ROOM_KIND_NEW_GAME)
+            push_rect(x - 1, y - 10, x + 1, y + 10, GREEN, 1);
+        else if (r->kind == ROOM_KIND_RUN_END)
+            push_rect(x - 1.5f, y - 10, x + 1.5f, y + 10, GOLD, 1);
+        else if (r->kind == ROOM_KIND_SPLIT || r->kind == ROOM_KIND_CHAPTER_END)
+            push_rect(x - 0.75f, y - 5.5f, x + 0.75f, y + 5.5f, 0, 0.7f);
+    }
+    for (uint32_t i = 0; i < st->marker_count && vert_count < MAX_VERTS / 2; ++i) {
+        const ReplayMarker *m = &st->markers[i];
+        if (m->frame < 1 || m->frame > st->total)
+            continue;
+        float x = AT(m->frame);
+        if (m->kind == REPLAY_MARKER_LOAD)
+            push_rect(x - 1, y + 7, x + 1, y + 12, GOLD, 0.8f);
+        else if (m->kind == REPLAY_MARKER_PAUSE)
+            push_rect(x - 1, y + 7, x + 1, y + 12, LILAC, 0.8f);
+        else if (m->kind == REPLAY_MARKER_RESTART)
+            push_rect(x - 1.5f, y - 10, x + 1.5f, y + 10, WHITE, 1);
+        else if (m->kind == REPLAY_MARKER_DESYNC)
+            push_rect(x - 1.5f, y - 10, x + 1.5f, y + 10, RED, 1);
+    }
+    // How far a seek has come on its way there.
+    if (st->seeking && !dragging && st->frame < shown)
+        push_rect(AT(st->frame) - 1, y - 8, AT(st->frame) + 1, y + 8, WHITE, 1);
+#undef AT
+}
+
+static void describe_place(const ReplayUiState *st, uint32_t frame, float x, float bottom, float left, float right) {
+    const Chapter *chapter = chapter_at(frame);
+    char time[32], more[128] = "", duration[32];
+    fmt_time(replay_time(frame), time, sizeof(time));
+    const ReplayRoom *room = NULL;
+    for (uint32_t i = 0; i < st->room_count; ++i) {
+        const ReplayRoom *r = &st->rooms[i];
+        if ((r->kind == ROOM_KIND_SPLIT || r->kind == ROOM_KIND_CHAPTER_END) && r->start_frame <= frame &&
+            (r->end_frame == 0 || frame <= r->end_frame))
+            room = r;
+    }
+    if (room && room->name[0]) {
+        // "Theed · Hangar": the chapter's name is above it already.
+        const char *dot = strstr(room->name, "\xc2\xb7");
+        const char *name = !dot ? room->name : dot[2] == ' ' ? dot + 3 : dot + 2;
+        if (room->end_frame > room->start_frame) {
+            fmt_split_time(replay_time(room->end_frame) - replay_time(room->start_frame), duration, sizeof(duration));
+            snprintf(more, sizeof(more), "%s %s", name, duration);
+        } else {
+            snprintf(more, sizeof(more), "%s", name);
+        }
+    }
+    uint32_t near_frames = max(st->total / 80, 30);
+    for (uint32_t i = 0; i < st->marker_count; ++i) {
+        const ReplayMarker *m = &st->markers[i];
+        if (m->kind == REPLAY_MARKER_LEVEL || max(m->frame, frame) - min(m->frame, frame) > near_frames)
+            continue;
+        size_t used = strlen(more);
+        snprintf(more + used, sizeof(more) - used, "%s%s", used ? "  " : "",
+                 m->kind == REPLAY_MARKER_RESTART  ? "Restart"
+                 : m->kind == REPLAY_MARKER_DESYNC ? "Desync"
+                 : m->kind == REPLAY_MARKER_LOAD   ? "Load"
+                                                   : "Paused");
+        break;
+    }
+    draw_label(x, bottom, left, right, chapter ? replay_art_face(chapter->level) : NULL, chapter ? chapter->name : NULL,
+               GOLD, time, more);
+}
+
+static void draw_controls(IDirect3DDevice9 *device, IDirect3DTexture9 *art, UINT width, UINT height);
 
 void replay_ui_draw(IDirect3DDevice9 *device, IDirect3DSurface9 *source, IDirect3DSurface9 *real,
                     UINT width, UINT height) {
@@ -313,19 +354,23 @@ void replay_ui_draw(IDirect3DDevice9 *device, IDirect3DSurface9 *source, IDirect
     double now = pacing_now_ms();
     if (last_activity_ms == 0.0)
         last_activity_ms = now;
-    BOOL hover_bar = ptr_inside && cur_layout.valid && nrect_hit(cur_layout.bar, ptr_x, ptr_y);
-    BOOL want = st.paused || st.seeking || dragging || hover_bar || (now - last_activity_ms < AUTO_HIDE_MS);
-
-    float dt = (last_draw_ms < 0.0 || now < last_draw_ms) ? 0.016f : (float)((now - last_draw_ms) / 1000.0);
-    if (dt > 0.1f) dt = 0.1f;
+    BOOL pointed_at = ptr_inside && cur_layout.valid && nrect_hit(cur_layout.bar, ptr_x, ptr_y);
+    BOOL stays = st.paused || st.seeking || dragging || pointed_at || st.frame == st.total;
+    float dt = last_draw_ms < 0.0 || now < last_draw_ms ? 0.016f : (float)((now - last_draw_ms) / 1000.0);
+    dt = fminf(dt, 0.1f);
     last_draw_ms = now;
-    if (st.paused || st.seeking || dragging || hover_bar || st.frame == st.total)
+    if (put_away)
+        bar_alpha = 0.0f;
+    else if (stays)
         bar_alpha = 1.0f;
-    else if (want)
+    else if (now - last_activity_ms < AUTO_HIDE_MS)
         bar_alpha = fminf(1.0f, bar_alpha + dt / 0.12f);
     else
         bar_alpha = fmaxf(0.0f, bar_alpha - dt / 0.25f);
     if (bar_alpha <= 0.01f) {
+        // The pointer goes with them. Windows only asks again once it moves.
+        if (cur_layout.valid && ptr_inside)
+            SetCursor(NULL);
         cur_layout.valid = FALSE;
         return;
     }
@@ -335,18 +380,14 @@ void replay_ui_draw(IDirect3DDevice9 *device, IDirect3DSurface9 *source, IDirect
     RECT client;
     if (!GetClientRect(ui_hwnd, &client) || IsRectEmpty(&client))
         client = (RECT){0, 0, (LONG)width, (LONG)height};
-    float unit = fminf(client.bottom / 900.0f, client.right / 960.0f);
-    float w = client.right / unit, h = client.bottom / unit;
-    float bar_h = 88.0f;
-    float available = h - 132.0f * bar_alpha;
-    float bar_y0 = available + 32.0f, bar_y1 = bar_y0 + bar_h;
-    float bar_w = fminf(w - 24.0f, fmaxf(900.0f, (h - 132.0f) * 4.0f / 3.0f));
-    float bar_x0 = (w - bar_w) * 0.5f, bar_x1 = bar_x0 + bar_w;
+    const float unit = fminf(client.bottom / 900.0f, client.right / 960.0f);
+    const float w = client.right / unit, h = client.bottom / unit;
+    const float room = 132.0f, top = h - room * bar_alpha;
 
     // The clean back buffer already includes the game's letterboxing. Shrink it
-    // uniformly, leaving space for the controls and the room name on hover.
+    // uniformly, so that the controls never cover the run.
     if (source) {
-        LONG bottom = (LONG)roundf(height * available / h);
+        LONG bottom = (LONG)roundf(height * top / h);
         LONG side = ((LONG)width - MulDiv(width, bottom, height)) / 2;
         RECT dest = {side, 0, (LONG)width - side, bottom};
         if (SUCCEEDED(device->lpVtbl->StretchRect(device, source, NULL, real, &dest, D3DTEXF_LINEAR))) {
@@ -354,263 +395,147 @@ void replay_ui_draw(IDirect3DDevice9 *device, IDirect3DSurface9 *source, IDirect
                            {0, bottom, (LONG)width, (LONG)height}};
             for (unsigned i = 0; i < ARRAYSIZE(bars); ++i)
                 if (!IsRectEmpty(&bars[i]))
-                    // Black beside the picture, like the bars it already has.
-                    device->lpVtbl->ColorFill(device, real, &bars[i], i < 2 ? D3DCOLOR_XRGB(0, 0, 0) : D3DCOLOR_XRGB(9, 12, 17));
+                    device->lpVtbl->ColorFill(device, real, &bars[i], D3DCOLOR_XRGB(0, 0, 0));
         }
     }
-    float pad_x = 14.0f;
-    float track_x0 = bar_x0 + pad_x, track_x1 = bar_x1 - pad_x;
-    float track_w = fmaxf(40.0f, track_x1 - track_x0);
-    float track_y = bar_y0 + bar_h * 0.28f;
-    float row_y0 = bar_y0 + bar_h * 0.48f, row_y1 = bar_y1 - 8.0f;
-    float row_cy = (row_y0 + row_y1) * 0.5f;
 
-    float gap = 6.0f, bw_sm = 48.0f, bw_skip = 54.0f, bw_play = 76.0f;
-    float bw_stop = 66.0f, bw_spd = 72.0f, bw_pm = 36.0f;
-    float text_scale = 2.0f;
+    const float bar = fminf(w - 52.0f, 1600.0f), left = (w - bar) / 2, right = left + bar;
+    const float track_y = top + 54.0f, row = top + 98.0f;
+    find_chapters(&st);
+    UiLayout l = {.valid = TRUE, .bar = {0, top / h, 1, 1}, .track_x0 = left / w, .track_x1 = right / w};
+    l.track_hit = (NRect){(left - 8) / w, (track_y - 14) / h, (right + 8) / w, (track_y + 14) / h};
 
-    UiLayout L = {.valid = TRUE};
-    L.bar = (NRect){bar_x0 / w, bar_y0 / h, bar_x1 / w, bar_y1 / h};
-    L.track_x0 = track_x0 / w;
-    L.track_x1 = track_x1 / w;
-    L.track_hit = (NRect){(track_x0 - 6.0f) / w, (bar_y0 + 2.0f) / h, (track_x1 + 6.0f) / w, (row_y0 - 2.0f) / h};
+    // The right side first: its words are as wide as they are, and the middle keeps clear of them.
+    char speed[8];
+    static const char *const speeds[] = {"0.25x", "0.5x", "1x", "2x", "4x", "8x"};
+    snprintf(speed, sizeof(speed), "%s", speeds[max(0, min(st.speed_index, 5))]);
+    const char *const words[BUTTONS] = {[BACK] = "-5s", [STEP_BACK] = "-1f", [STEP] = "+1f", [FORWARD] = "+5s",
+                                        [SLOWER] = "<", [SPEED] = speed, [FASTER] = ">", [HIDE] = "Hide", [CLOSE] = "Close"};
+    float middles[BUTTONS], halves[BUTTONS];
+    float x = right;
+    for (int i = CLOSE; i >= SLOWER; --i) {
+        halves[i] = i == SPEED ? 43 : i >= HIDE ? text_width(words[i], 28) / 2 + 9 : 19;
+        middles[i] = x + (i == CLOSE ? 9 : 0) - halves[i];
+        x = middles[i] - halves[i] - (i == HIDE ? 12 : 0);
+    }
+    static const float apart[] = {-171, -114, -58, 0, 58, 114, 171};
+    const float middle = fminf(w / 2, x - 200);
+    for (int i = PREVIOUS; i <= NEXT; ++i) {
+        middles[i] = middle + apart[i];
+        halves[i] = 28;
+    }
+    for (int i = 0; i < BUTTONS; ++i)
+        l.buttons[i] = (NRect){(middles[i] - halves[i]) / w, (row - 26) / h, (middles[i] + halves[i]) / w, (row + 26) / h};
 
-    float cx = track_x0;
-#define PLACE_L(field, bw) do { L.field = (NRect){cx / w, row_y0 / h, (cx + (bw)) / w, row_y1 / h}; cx += (bw) + gap; } while (0)
-    PLACE_L(btn_prev_level, bw_sm);
-    PLACE_L(btn_back, bw_skip);
-    PLACE_L(btn_step_back, bw_sm);
-    PLACE_L(btn_play, bw_play);
-    PLACE_L(btn_step_fwd, bw_sm);
-    PLACE_L(btn_fwd, bw_skip);
-    PLACE_L(btn_next_level, bw_sm);
-#undef PLACE_L
-    float left_end = cx;
+    // Portraits where they fit, but always that of the chapter that is playing.
+    const uint32_t shown = dragging && drag_frame >= 1 ? drag_frame : st.seeking ? st.target : st.frame;
+    const Chapter *playing = chapter_at(shown);
+    const float span = (float)max(st.total - 1, 1), face = 40.0f;
+    float playing_at = playing ? left + bar * (playing->from - 1) / span : 0, free_from = left;
+    for (unsigned i = 0; i < chapter_count; ++i) {
+        Chapter *c = &chapters[i];
+        float at = clamp(left + bar * (c->from - 1) / span, left, right - face);
+        if (!replay_art_face(c->level) || (c != playing && at < free_from) ||
+            (playing && replay_art_face(playing->level) && c < playing && at + face > playing_at))
+            continue;
+        c->face = (NRect){at / w, (track_y - 50) / h, (at + face) / w, (track_y - 10) / h};
+        free_from = at + face + 2;
+    }
+    cur_layout = l;
 
-    float rx = track_x1;
-#define PLACE_R(field, bw) do { rx -= (bw); L.field = (NRect){rx / w, row_y0 / h, (rx + (bw)) / w, row_y1 / h}; rx -= gap; } while (0)
-    PLACE_R(btn_stop, bw_stop);
-    PLACE_R(btn_speed_up, bw_pm);
-    PLACE_R(btn_speed, bw_spd);
-    PLACE_R(btn_speed_down, bw_pm);
-#undef PLACE_R
-    float right_start = rx;
-    cur_layout = L;
-
+    const BOOL on_track = ptr_inside && nrect_hit(l.track_hit, ptr_x, ptr_y);
+    const int button = ptr_inside && !dragging ? button_under(ptr_x, ptr_y) : -1;
+    const Chapter *on_face = ptr_inside && !dragging && !on_track ? face_under(ptr_x, ptr_y) : NULL;
+    const uint32_t pointed = dragging && drag_frame >= 1 ? drag_frame
+                             : on_face                   ? on_face->from
+                             : on_track                  ? frame_for_x(ptr_x, st.total)
+                                                         : 0;
     vert_count = 0;
-    // Floating bar background + subtle border.
-    push_rect(bar_x0, bar_y0, bar_x1, bar_y1, rgba_a(16, 19, 26, 228, bar_alpha));
-    push_border(bar_x0, bar_y0, bar_x1, bar_y1, 1.0f, rgba_a(255, 255, 255, 36, bar_alpha));
-
-    // Timeline track.
-    float span = (float)(st.total > 1 ? st.total - 1 : 1);
-    float track_h = 5.0f;
-    push_rect(track_x0, track_y - track_h * 0.5f, track_x1, track_y + track_h * 0.5f,
-              rgba_a(75, 84, 98, 220, bar_alpha));
-
-    for (unsigned i = 0; i < st.ready_count; ++i) {
-        float from = (float)(st.ready[i][0] - 1) / span, to = fminf((float)(st.ready[i][1] - 1) / span, 1.0f);
-        push_rect(track_x0 + track_w * from, track_y - track_h * 0.5f, track_x0 + track_w * to, track_y + track_h * 0.5f,
-                  rgba_a(115, 201, 255, 65, bar_alpha));
+    draw_track(&st, left, right, track_y, shown, pointed ? chapter_at(pointed) : NULL);
+    for (unsigned i = 0; i < chapter_count; ++i) {
+        const Chapter *c = &chapters[i];
+        if (c->face.x1 > 0)
+            push_middle(replay_art_face(c->level), (c->face.x0 + c->face.x1) / 2 * w, track_y - 30, c == on_face ? 46 : face,
+                        WHITE, FALSE);
     }
+    push_middle(replay_art_piece(ART_STUD), left + bar * (shown > 1 ? (shown - 1) / span : 0), track_y,
+                dragging || on_track ? 36 : 30, WHITE, FALSE);
 
-    uint32_t shown_frame = (dragging && drag_frame >= 1) ? drag_frame : st.seeking ? st.target : st.frame;
-    float pfrac = shown_frame > 1 ? (float)(shown_frame - 1) / span : 0.0f;
-    if (pfrac > 1.0f) pfrac = 1.0f;
-    float cur_x = track_x0 + track_w * pfrac;
-    push_rect(track_x0, track_y - track_h * 0.5f, cur_x, track_y + track_h * 0.5f,
-              rgba_a(115, 201, 255, 255, bar_alpha));
-
-    // Markers (Level cyan, Load amber, Pause lavender, Desync red).
-    // Reserve half the buffer for controls and text even on long, event-heavy runs.
-    for (uint32_t i = 0; i < st.marker_count && vert_count < MAX_VERTS / 2; ++i) {
-        uint32_t mf = st.markers[i].frame;
-        if (mf < 1 || mf > st.total)
-            continue;
-        float mx = track_x0 + track_w * ((float)(mf - 1) / span);
-        D3DCOLOR mc = rgba_a(125, 211, 252, 235, bar_alpha);
-        float hh = 6.5f, tw = 2.0f;
-        if (st.markers[i].kind == REPLAY_MARKER_RESTART) {
-            mc = rgba_a(52, 211, 153, 255, bar_alpha);
-            hh = 10.0f; tw = 3.0f;
-        } else if (st.markers[i].kind == REPLAY_MARKER_LOAD) {
-            mc = rgba_a(242, 184, 75, 210, bar_alpha);
-            hh = 5.0f; tw = 1.5f;
-        } else if (st.markers[i].kind == REPLAY_MARKER_PAUSE) {
-            mc = rgba_a(183, 148, 244, 210, bar_alpha);
-            hh = 4.5f; tw = 1.5f;
-        } else if (st.markers[i].kind == REPLAY_MARKER_DESYNC) {
-            mc = rgba_a(245, 101, 101, 255, bar_alpha);
-            hh = 8.0f; tw = 2.5f;
-        }
-        push_rect(mx - tw * 0.5f, track_y - hh, mx + tw * 0.5f, track_y + hh, mc);
+    // The time and where that is.
+    const float space = middles[PREVIOUS] - halves[PREVIOUS] - 10 - left;
+    char time[32], more[48];
+    fmt_time(shown == st.frame ? st.ms : replay_time(shown), time, sizeof(time));
+    fmt_time(replay_time(st.total), more + 2, sizeof(more) - 2);
+    memcpy(more, "/ ", 2);
+    float end = push_text(left, row - 13, fitting(time, 32, space), WHITE, time) + 8;
+    if (st.paused) {
+        char exact[48];
+        snprintf(exact, sizeof(exact), "%s  Frame %u", more, shown);
+        if (end + text_width(exact, 21) <= left + space)
+            memcpy(more, exact, sizeof(more));
+        else
+            snprintf(more, sizeof(more), "Frame %u", shown);
     }
+    push_text(end, row - 10.5f, fitting(more, 21, left + space - end), GREY, more);
+    const char *where = st.frame == st.total && !st.seeking ? "End of replay" : playing ? playing->name : "";
+    end = push_text(left, row + 17, fitting(where, 24, space), GOLD, where) + 12;
+    if (st.seeked && end + text_width("Unverified", 19) <= left + space)
+        push_text(end, row + 18, 19, GREY, "Unverified");
 
-    // Little room-split markers along the track (subtle ice ticks, green New Game, gold Run End).
-    for (uint32_t i = 0; i < st.room_count && vert_count < MAX_VERTS / 2; ++i) {
-        const ReplayRoom *r = &st.rooms[i];
-        if (r->start_frame < 1 || r->start_frame > st.total)
-            continue;
-        float rmx = track_x0 + track_w * ((float)(r->start_frame - 1) / span);
-        if (r->kind == ROOM_KIND_NEW_GAME) {
-            push_rect(rmx - 1.0f, track_y - 8.0f, rmx + 1.0f, track_y + 8.0f,
-                      rgba_a(74, 222, 128, 255, bar_alpha));
-        } else if (r->kind == ROOM_KIND_RUN_END) {
-            push_rect(rmx - 1.25f, track_y - 8.5f, rmx + 1.25f, track_y + 8.5f,
-                      rgba_a(250, 204, 21, 255, bar_alpha));
-        } else if (r->kind == ROOM_KIND_SPLIT || r->kind == ROOM_KIND_CHAPTER_END) {
-            push_rect(rmx - 0.75f, track_y - 4.5f, rmx + 0.75f, track_y + 4.5f,
-                      rgba_a(186, 230, 253, 200, bar_alpha));
-        }
-    }
-
-    // Playhead thumb.
-    BOOL hover_track = ptr_inside && nrect_hit(L.track_hit, ptr_x, ptr_y);
-    float thumb_r = (dragging || hover_track) ? 7.5f : 5.5f;
-    push_circle(cur_x, track_y, thumb_r + 1.0f, rgba_a(115, 201, 255, 255, bar_alpha));
-    push_circle(cur_x, track_y, thumb_r - 0.5f, rgba_a(235, 245, 255, 255, bar_alpha));
-
-    // Hover / drag tooltip above the track.
-    if (dragging || hover_track) {
-        uint32_t tip_f = (dragging && drag_frame >= 1) ? drag_frame : frame_for_x(ptr_x, st.total);
-        float tip_x = track_x0 + track_w * ((float)(tip_f - 1) / span);
-        char tbuf[32], sbuf[32], tip[192];
-        fmt_time(replay_time(tip_f), tbuf, sizeof(tbuf));
-        const ReplayRoom *active_room = NULL;
-        for (uint32_t i = 0; i < st.room_count; ++i) {
-            const ReplayRoom *r = &st.rooms[i];
-            if ((r->kind == ROOM_KIND_SPLIT || r->kind == ROOM_KIND_CHAPTER_END) &&
-                r->start_frame <= tip_f && (r->end_frame == 0 || tip_f <= r->end_frame))
-                active_room = r;
-        }
-        if (active_room && active_room->name[0]) {
-            if (active_room->end_frame > active_room->start_frame) {
-                fmt_split_time(replay_time(active_room->end_frame) - replay_time(active_room->start_frame), sbuf, sizeof(sbuf));
-                snprintf(tip, sizeof(tip), "%s \xb7 %s (%s)", tbuf, active_room->name, sbuf);
-            } else {
-                snprintf(tip, sizeof(tip), "%s \xb7 %s", tbuf, active_room->name);
-            }
+    BOOL off[BUTTONS] = {[SLOWER] = st.speed_index <= 0, [FASTER] = st.speed_index >= 5};
+    off[PREVIOUS] = off[BACK] = off[STEP_BACK] = shown <= 1;
+    off[STEP] = off[FORWARD] = off[NEXT] = shown >= st.total;
+    for (int i = 0; i < BUTTONS; ++i) {
+        const BOOL lit = i == button && !off[i];
+        const float grow = lit ? 1.12f : 1.0f;
+        unsigned colour = off[i] ? READY : lit ? CYAN : WHITE;
+        if (i == PLAY) {
+            push_middle(replay_art_piece(st.paused ? ART_PLAY : ART_PAUSE), middles[i], row, 58 * grow,
+                        st.paused ? CYAN : colour, FALSE);
+        } else if (i == PREVIOUS || i == NEXT) {
+            push_middle(replay_art_piece(ART_SKIP), middles[i], row, 48 * grow, colour, i == PREVIOUS);
         } else {
-            const char *lvl = level_at(&st, tip_f);
-            if (lvl)
-                snprintf(tip, sizeof(tip), "%s \xb7 %s", tbuf, lvl);
-            else
-                snprintf(tip, sizeof(tip), "%s", tbuf);
-        }
-        uint32_t near_f = st.total / 80;
-        if (near_f < 30) near_f = 30;
-        for (uint32_t i = 0; i < st.marker_count; ++i) {
-            if (st.markers[i].kind == REPLAY_MARKER_LEVEL)
-                continue;
-            uint32_t mf = st.markers[i].frame;
-            uint32_t diff = mf > tip_f ? mf - tip_f : tip_f - mf;
-            if (diff <= near_f) {
-                size_t used = strlen(tip);
-                const char *ev = st.markers[i].kind == REPLAY_MARKER_RESTART ? "Restart"
-                                 : st.markers[i].kind == REPLAY_MARKER_DESYNC ? "Desync"
-                                 : st.markers[i].kind == REPLAY_MARKER_LOAD ? "Load"
-                                                                            : "Paused";
-                snprintf(tip + used, sizeof(tip) - used, " \xb7 %s", ev);
-                break;
-            }
-        }
-        float tip_scale = fminf(text_scale, (bar_w - 14.0f) / fmaxf(1.0f, text_width(tip, 1.0f)));
-        float tw = text_width(tip, tip_scale) + 14.0f;
-        float th = 7.0f * tip_scale + 10.0f;
-        float tx0 = tip_x - tw * 0.5f;
-        if (tx0 < bar_x0) tx0 = bar_x0;
-        if (tx0 + tw > bar_x1) tx0 = bar_x1 - tw;
-        float ty1 = bar_y0 - 6.0f, ty0 = ty1 - th;
-        push_rect(tx0, ty0, tx0 + tw, ty1, rgba_a(14, 17, 24, 242, bar_alpha));
-        push_border(tx0, ty0, tx0 + tw, ty1, 1.0f, rgba_a(115, 201, 255, 120, bar_alpha));
-        push_text(tx0 + 7.0f, ty0 + 5.0f, tip_scale, rgba_a(240, 245, 252, 255, bar_alpha), tip);
-    }
-
-    // Buttons.
-#define DRAW_BTN(nr, lbl, accent) do {                                                              \
-    float bx0 = (nr).x0 * w, by0 = (nr).y0 * h, bx1 = (nr).x1 * w, by1 = (nr).y1 * h;              \
-    BOOL hov = ptr_inside && nrect_hit((nr), ptr_x, ptr_y);                                        \
-    D3DCOLOR bg = (accent) ? (hov ? rgba_a(115, 201, 255, 240, bar_alpha)                          \
-                                  : rgba_a(80, 165, 230, 215, bar_alpha))                          \
-                           : (hov ? rgba_a(255, 255, 255, 44, bar_alpha)                           \
-                                  : rgba_a(255, 255, 255, 20, bar_alpha));                         \
-    D3DCOLOR fg = (accent) ? rgba_a(12, 16, 22, 255, bar_alpha)                                    \
-                           : rgba_a(236, 241, 248, 255, bar_alpha);                                \
-    push_rect(bx0, by0, bx1, by1, bg);                                                             \
-    float bts = text_scale;                                                                        \
-    if (text_width((lbl), bts) > (bx1 - bx0) - 4.0f) bts = 1.0f;                                   \
-    float bw_t = text_width((lbl), bts);                                                           \
-    push_text((bx0 + bx1 - bw_t) * 0.5f, (by0 + by1 - 7.0f * bts) * 0.5f, bts, fg, (lbl));         \
-} while (0)
-
-    DRAW_BTN(L.btn_prev_level, "|<", FALSE);
-    DRAW_BTN(L.btn_back, "-5s", FALSE);
-    DRAW_BTN(L.btn_step_back, "-1f", FALSE);
-    DRAW_BTN(L.btn_play, st.paused ? "Play" : "Pause", TRUE);
-    DRAW_BTN(L.btn_step_fwd, "+1f", FALSE);
-    DRAW_BTN(L.btn_fwd, "+5s", FALSE);
-    DRAW_BTN(L.btn_next_level, ">|", FALSE);
-
-    DRAW_BTN(L.btn_speed_down, "-", FALSE);
-    DRAW_BTN(L.btn_speed, speed_label(st.speed_index), FALSE);
-    DRAW_BTN(L.btn_speed_up, "+", FALSE);
-    DRAW_BTN(L.btn_stop, "Stop", FALSE);
-#undef DRAW_BTN
-
-    // Center readout.
-    float avail_c = right_start - left_end - 12.0f;
-    if (avail_c > 56.0f) {
-        char center[160], cur_t[32], tot_t[32];
-        fmt_time(shown_frame == st.frame ? st.ms : replay_time(shown_frame), cur_t, sizeof(cur_t));
-        fmt_time(replay_time(st.total), tot_t, sizeof(tot_t));
-        if (st.frame == st.total) {
-            snprintf(center, sizeof(center), "End of replay");
-        } else {
-            const char *lvl = level_at(&st, shown_frame);
-            if (lvl && st.seeked)
-                snprintf(center, sizeof(center), "%s / %s \xb7 %s \xb7 Unverified", cur_t, tot_t, lvl);
-            else if (lvl)
-                snprintf(center, sizeof(center), "%s / %s \xb7 %s", cur_t, tot_t, lvl);
-            else if (st.seeked)
-                snprintf(center, sizeof(center), "%s / %s \xb7 Unverified", cur_t, tot_t);
-            else
-                snprintf(center, sizeof(center), "%s / %s", cur_t, tot_t);
-        }
-        if (st.paused && st.frame < st.total)
-            snprintf(center, sizeof(center), "%s / %s  #%u", cur_t, tot_t, shown_frame);
-        float cts = text_scale;
-        if (text_width(center, cts) > avail_c && st.frame < st.total) {
-            if (st.paused)
-                snprintf(center, sizeof(center), "%s  #%u", cur_t, shown_frame);
-            else
-                snprintf(center, sizeof(center), "%s / %s", cur_t, tot_t);
-        }
-        if (text_width(center, cts) > avail_c) {
-            cts = 1.0f;
-            if (text_width(center, cts) > avail_c) {
-                if (st.paused)
-                    snprintf(center, sizeof(center), "%s  #%u", cur_t, shown_frame);
-                else
-                    snprintf(center, sizeof(center), "%s / %s", cur_t, tot_t);
-            }
-        }
-        float cw = text_width(center, cts);
-        if (cw <= avail_c) {
-            push_text((left_end + right_start - cw) * 0.5f, row_cy - 3.5f * cts, cts,
-                      rgba_a(232, 238, 246, 255, bar_alpha), center);
+            float size = 28 * grow;
+            if (i == SPEED && st.speed_index != 2 && !lit)
+                colour = GOLD; // Not as it was played.
+            push_text(middles[i] - text_width(words[i], size) / 2, row, size, colour, words[i]);
         }
     }
 
-    if (!vert_count)
-        return;
+    if (pointed) {
+        describe_place(&st, pointed, left + bar * (pointed - 1) / span, top, left, right);
+    } else if (button >= 0) {
+        static const char *const does[BUTTONS][2] = {
+            [PREVIOUS] = {"Previous room", "P"},
+            [BACK] = {"Back 5 seconds", "Left"},
+            [STEP_BACK] = {"Back one frame", "Comma"},
+            [PLAY] = {"Pause", "Space"},
+            [STEP] = {"Forward one frame", "Period"},
+            [FORWARD] = {"Forward 5 seconds", "Right"},
+            [NEXT] = {"Next room", "N"},
+            [SLOWER] = {"Slower", "Minus"},
+            [SPEED] = {"Normal speed", "0"},
+            [FASTER] = {"Faster", "Plus"},
+            [HIDE] = {"Hide until you press H", ""},
+            [CLOSE] = {"Close the replay", "Esc"},
+        };
+        draw_label(middles[button], top, left, right, NULL, NULL, 0,
+                   button == PLAY && st.paused ? "Play" : does[button][0], does[button][1]);
+    }
 
     for (UINT i = 0; i < vert_count; ++i) {
-        verts[i].x = (verts[i].x + 0.5f) * width / w - 0.5f;
-        verts[i].y = (verts[i].y + 0.5f) * height / h - 0.5f;
+        verts[i].x = verts[i].x * width / w - 0.5f;
+        verts[i].y = verts[i].y * height / h - 0.5f;
     }
-    if (!saved_state) {
-        if (FAILED(device->lpVtbl->CreateStateBlock(device, D3DSBT_ALL, &saved_state)))
-            return;
+    IDirect3DTexture9 *art = replay_art(device);
+    if (vert_count && art)
+        draw_controls(device, art, width, height);
+}
+
+static void draw_controls(IDirect3DDevice9 *device, IDirect3DTexture9 *art, UINT width, UINT height) {
+    if (!saved_state && FAILED(device->lpVtbl->CreateStateBlock(device, D3DSBT_ALL, &saved_state))) {
+        saved_state = NULL;
+        return;
     }
     saved_state->lpVtbl->Capture(saved_state);
 
@@ -618,22 +543,42 @@ void replay_ui_draw(IDirect3DDevice9 *device, IDirect3DSurface9 *source, IDirect
     device->lpVtbl->SetViewport(device, &vp);
     device->lpVtbl->SetVertexShader(device, NULL);
     device->lpVtbl->SetPixelShader(device, NULL);
-    device->lpVtbl->SetTexture(device, 0, NULL);
-    device->lpVtbl->SetFVF(device, D3DFVF_XYZRHW | D3DFVF_DIFFUSE);
-    device->lpVtbl->SetRenderState(device, D3DRS_ZENABLE, D3DZB_FALSE);
-    device->lpVtbl->SetRenderState(device, D3DRS_LIGHTING, FALSE);
-    device->lpVtbl->SetRenderState(device, D3DRS_CULLMODE, D3DCULL_NONE);
-    device->lpVtbl->SetRenderState(device, D3DRS_ALPHABLENDENABLE, TRUE);
-    device->lpVtbl->SetRenderState(device, D3DRS_SRCBLEND, D3DBLEND_SRCALPHA);
-    device->lpVtbl->SetRenderState(device, D3DRS_DESTBLEND, D3DBLEND_INVSRCALPHA);
-    device->lpVtbl->SetRenderState(device, D3DRS_SCISSORTESTENABLE, FALSE);
-    device->lpVtbl->SetRenderState(device, D3DRS_FOGENABLE, FALSE);
-    device->lpVtbl->SetRenderState(device, D3DRS_STENCILENABLE, FALSE);
-    device->lpVtbl->SetRenderState(device, D3DRS_SRGBWRITEENABLE, FALSE);
-    device->lpVtbl->SetTextureStageState(device, 0, D3DTSS_COLOROP, D3DTOP_SELECTARG1);
-    device->lpVtbl->SetTextureStageState(device, 0, D3DTSS_COLORARG1, D3DTA_DIFFUSE);
-    device->lpVtbl->SetTextureStageState(device, 0, D3DTSS_ALPHAOP, D3DTOP_SELECTARG1);
-    device->lpVtbl->SetTextureStageState(device, 0, D3DTSS_ALPHAARG1, D3DTA_DIFFUSE);
+    device->lpVtbl->SetTexture(device, 0, (IDirect3DBaseTexture9 *)art);
+    device->lpVtbl->SetFVF(device, D3DFVF_XYZRHW | D3DFVF_DIFFUSE | D3DFVF_TEX1);
+    static const DWORD render[][2] = {
+        {D3DRS_ZENABLE, D3DZB_FALSE},          {D3DRS_LIGHTING, FALSE},
+        {D3DRS_CULLMODE, D3DCULL_NONE},        {D3DRS_FILLMODE, D3DFILL_SOLID},
+        {D3DRS_ALPHABLENDENABLE, TRUE},        {D3DRS_SEPARATEALPHABLENDENABLE, FALSE},
+        {D3DRS_BLENDOP, D3DBLENDOP_ADD},       {D3DRS_SRCBLEND, D3DBLEND_ONE},
+        {D3DRS_DESTBLEND, D3DBLEND_INVSRCALPHA}, {D3DRS_ALPHATESTENABLE, FALSE},
+        {D3DRS_SPECULARENABLE, FALSE},         {D3DRS_COLORWRITEENABLE, 15},
+        {D3DRS_SCISSORTESTENABLE, FALSE},      {D3DRS_FOGENABLE, FALSE},
+        {D3DRS_STENCILENABLE, FALSE},          {D3DRS_SRGBWRITEENABLE, FALSE},
+        {D3DRS_WRAP0, 0},
+    };
+    for (unsigned i = 0; i < ARRAYSIZE(render); ++i)
+        device->lpVtbl->SetRenderState(device, render[i][0], render[i][1]);
+    static const DWORD stage[][2] = {
+        {D3DTSS_COLOROP, D3DTOP_MODULATE},   {D3DTSS_COLORARG1, D3DTA_TEXTURE}, {D3DTSS_COLORARG2, D3DTA_DIFFUSE},
+        {D3DTSS_ALPHAOP, D3DTOP_MODULATE},   {D3DTSS_ALPHAARG1, D3DTA_TEXTURE}, {D3DTSS_ALPHAARG2, D3DTA_DIFFUSE},
+        {D3DTSS_RESULTARG, D3DTA_CURRENT},   {D3DTSS_TEXCOORDINDEX, 0},
+        {D3DTSS_TEXTURETRANSFORMFLAGS, D3DTTFF_DISABLE},
+    };
+    for (unsigned i = 0; i < ARRAYSIZE(stage); ++i)
+        device->lpVtbl->SetTextureStageState(device, 0, stage[i][0], stage[i][1]);
+    device->lpVtbl->SetTextureStageState(device, 1, D3DTSS_COLOROP, D3DTOP_DISABLE);
+    device->lpVtbl->SetTextureStageState(device, 1, D3DTSS_ALPHAOP, D3DTOP_DISABLE);
+    const float sharper = -0.5f;
+    DWORD bias;
+    memcpy(&bias, &sharper, sizeof(bias));
+    const DWORD sampler[][2] = {
+        {D3DSAMP_ADDRESSU, D3DTADDRESS_CLAMP}, {D3DSAMP_ADDRESSV, D3DTADDRESS_CLAMP},
+        {D3DSAMP_MINFILTER, D3DTEXF_LINEAR},   {D3DSAMP_MAGFILTER, D3DTEXF_LINEAR},
+        {D3DSAMP_MIPFILTER, D3DTEXF_LINEAR},   {D3DSAMP_MIPMAPLODBIAS, bias},
+        {D3DSAMP_MAXMIPLEVEL, 0},              {D3DSAMP_SRGBTEXTURE, FALSE},
+    };
+    for (unsigned i = 0; i < ARRAYSIZE(sampler); ++i)
+        device->lpVtbl->SetSamplerState(device, 0, sampler[i][0], sampler[i][1]);
 
     if (SUCCEEDED(device->lpVtbl->BeginScene(device))) {
         device->lpVtbl->DrawPrimitiveUP(device, D3DPT_TRIANGLELIST, vert_count / 3, verts, sizeof(UiVert));
@@ -641,6 +586,17 @@ void replay_ui_draw(IDirect3DDevice9 *device, IDirect3DSurface9 *source, IDirect
     }
 
     saved_state->lpVtbl->Apply(saved_state);
+}
+
+BOOL replay_ui_hidden(void) { return put_away; }
+
+void replay_ui_hide(BOOL hidden) {
+    if (put_away != hidden)
+        tell_launcher("controls", hidden ? "hidden" : "shown");
+    put_away = hidden;
+    if (ptr_inside)
+        SetCursor(hidden ? NULL : LoadCursorA(NULL, IDC_ARROW));
+    replay_ui_touch();
 }
 
 // --- Window input subclass (mouse drag + unified keyboard shortcuts) -----------------------------
@@ -694,12 +650,32 @@ static BOOL handle_key(WPARAM vk, BOOL repeat) {
     case VK_HOME:
         if (!repeat) replay_request_seek(1);
         return TRUE;
+    case 'H':
+        if (!repeat) replay_ui_hide(!put_away);
+        return TRUE;
     case 'Q':
     case VK_ESCAPE:
         if (!repeat) replay_stop_now();
         return TRUE;
     default:
         return FALSE;
+    }
+}
+
+static void press(int button) {
+    switch (button) {
+    case PREVIOUS: replay_jump_level(-1); break;
+    case BACK: replay_request_relative(-STEP_SKIP_FRAMES); break;
+    case STEP_BACK: replay_step_frame(-1); break;
+    case PLAY: replay_toggle_pause(); break;
+    case STEP: replay_step_frame(1); break;
+    case FORWARD: replay_request_relative(STEP_SKIP_FRAMES); break;
+    case NEXT: replay_jump_level(1); break;
+    case SLOWER: replay_adjust_speed(-1); break;
+    case SPEED: replay_reset_speed(); break;
+    case FASTER: replay_adjust_speed(1); break;
+    case HIDE: replay_ui_hide(TRUE); break;
+    case CLOSE: replay_stop_now(); break;
     }
 }
 
@@ -753,6 +729,7 @@ static LRESULT CALLBACK replay_wndproc(HWND hwnd, UINT msg, WPARAM wParam, LPARA
             ptr_inside = TRUE;
             if (cur_layout.valid && nrect_hit(cur_layout.bar, nx, ny)) {
                 replay_ui_touch();
+                const Chapter *chapter = face_under(nx, ny);
                 if (nrect_hit(cur_layout.track_hit, nx, ny)) {
                     ReplayUiState st;
                     replay_ui_snapshot(&st);
@@ -761,28 +738,10 @@ static LRESULT CALLBACK replay_wndproc(HWND hwnd, UINT msg, WPARAM wParam, LPARA
                     drag_rested = TRUE;
                     SetCapture(hwnd);
                     replay_request_seek(drag_frame);
-                } else if (nrect_hit(cur_layout.btn_stop, nx, ny)) {
-                    replay_stop_now();
-                } else if (nrect_hit(cur_layout.btn_play, nx, ny)) {
-                    replay_toggle_pause();
-                } else if (nrect_hit(cur_layout.btn_back, nx, ny)) {
-                    replay_request_relative(-STEP_SKIP_FRAMES);
-                } else if (nrect_hit(cur_layout.btn_fwd, nx, ny)) {
-                    replay_request_relative(STEP_SKIP_FRAMES);
-                } else if (nrect_hit(cur_layout.btn_step_back, nx, ny)) {
-                    replay_step_frame(-1);
-                } else if (nrect_hit(cur_layout.btn_step_fwd, nx, ny)) {
-                    replay_step_frame(1);
-                } else if (nrect_hit(cur_layout.btn_prev_level, nx, ny)) {
-                    replay_jump_level(-1);
-                } else if (nrect_hit(cur_layout.btn_next_level, nx, ny)) {
-                    replay_jump_level(1);
-                } else if (nrect_hit(cur_layout.btn_speed_down, nx, ny)) {
-                    replay_adjust_speed(-1);
-                } else if (nrect_hit(cur_layout.btn_speed_up, nx, ny)) {
-                    replay_adjust_speed(1);
-                } else if (nrect_hit(cur_layout.btn_speed, nx, ny)) {
-                    replay_cycle_speed();
+                } else if (chapter) {
+                    replay_request_seek(chapter->from);
+                } else {
+                    press(button_under(nx, ny));
                 }
                 return 0;
             }
@@ -802,10 +761,9 @@ static LRESULT CALLBACK replay_wndproc(HWND hwnd, UINT msg, WPARAM wParam, LPARA
             drag_frame = 0;
             return 0;
         } else if (msg == WM_SETCURSOR && LOWORD(lParam) == HTCLIENT) {
-            if (bar_alpha > 0.05f) {
-                SetCursor(LoadCursorA(NULL, IDC_ARROW));
-                return TRUE;
-            }
+            // It moves, so the controls are about to show, unless they are put away.
+            SetCursor(put_away ? NULL : LoadCursorA(NULL, IDC_ARROW));
+            return TRUE;
         } else if (msg == WM_KEYDOWN) {
             BOOL repeat = (lParam & (1 << 30)) != 0;
             if (handle_key(wParam, repeat))
@@ -818,6 +776,8 @@ static LRESULT CALLBACK replay_wndproc(HWND hwnd, UINT msg, WPARAM wParam, LPARA
 void replay_ui_attach(HWND hwnd) {
     if (!hwnd || !replay_playing() || hwnd == ui_hwnd)
         return;
+    if (!replay_preparing())
+        replay_art_load();
     WNDPROC prev = (WNDPROC)SetWindowLongPtrW(hwnd, GWLP_WNDPROC, (LONG_PTR)replay_wndproc);
     if (prev && prev != replay_wndproc) {
         orig_wndproc = prev;
@@ -866,5 +826,5 @@ void replay_ui_poll_pad(void) {
     else if (pressed & XINPUT_GAMEPAD_BACK)
         replay_cycle_speed();
     else if (pressed & XINPUT_GAMEPAD_B)
-        replay_ui_touch();
+        replay_ui_hide(!put_away && cur_layout.valid); // Away if they show, or back.
 }

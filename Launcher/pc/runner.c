@@ -295,15 +295,17 @@ int wmain(int argc, WCHAR **argv) {
             image.error = result;
             continue;
         }
-        // Seamless backward cross-room seek: replay.c exits with 0x50000000 | (speed<<25) | (paused<<24) | target.
+        // Seamless backward cross-room seek: replay.c exits with 0x50000000 | (speed<<25) | (paused<<24) |
+        // (controls hidden<<23) | target.
         if (replaying && !failure && (result & 0xf0000000u) == 0x50000000u) {
-            DWORD target = result & 0x00ffffffu;
+            DWORD target = result & 0x007fffffu;
             DWORD was_paused = (result >> 24) & 1u;
             DWORD spd = (result >> 25) & 7u;
             char buf[32];
             snprintf(buf, sizeof(buf), "%lu", target ? target : 1ul);
             SetEnvironmentVariableA("PODRACE_PC_REPLAY_FROM", buf);
             SetEnvironmentVariableA("PODRACE_PC_REPLAY_PAUSED", was_paused ? "1" : "0");
+            SetEnvironmentVariableA("PODRACE_PC_REPLAY_HIDDEN", result >> 23 & 1u ? "1" : "0");
             snprintf(buf, sizeof(buf), "%lu", spd);
             SetEnvironmentVariableA("PODRACE_PC_REPLAY_SPEED", buf);
             SetEnvironmentVariableA("PODRACE_PC_REPLAY_SEEKED", "1");

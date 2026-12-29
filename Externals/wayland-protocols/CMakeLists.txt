@@ -12,7 +12,9 @@ endif()
 set(protocols
   stable/xdg-shell/xdg-shell
   unstable/xdg-decoration/xdg-decoration-unstable-v1
+  stable/tablet/tablet-v2 # cursor-shape names its interfaces
   staging/content-type/content-type-v1
+  staging/cursor-shape/cursor-shape-v1
   staging/pointer-warp/pointer-warp-v1
   unstable/pointer-constraints/pointer-constraints-unstable-v1
   unstable/relative-pointer/relative-pointer-unstable-v1

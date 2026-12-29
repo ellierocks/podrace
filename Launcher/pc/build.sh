@@ -56,7 +56,7 @@ start() {
 exe=(runner.c game-start.c watch.c pads.c devices.c)
 # Without hooks.c and stats.c, which the DLL has and input-test.exe doesn't have, or has differently.
 shared=(link.c audit.c cost.c snapshot.c effects.c music.c movie.c pacing.c present.c repair.c replay.c replay-cache.c
-  replay-graphics.c replay-saves.c replay-audio.c replay-ui.c replay-write.c replayed.c splits.c)
+  replay-graphics.c replay-saves.c replay-audio.c replay-ui.c replay-art.c replay-write.c replayed.c splits.c)
 shared_after_stats=(smooth.c crash.c affinity.c devices.c tour.c code.c mods.c added.c textures.c shot.c)
 for file in "${exe[@]}"; do
   start exe "$file" -municode

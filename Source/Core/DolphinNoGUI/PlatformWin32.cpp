@@ -81,6 +81,7 @@ private:
   HWND m_hwnd{};
   // --embed-adopted: the app's launcher made the window a child of the app's (Embed.h).
   bool m_adopted = false;
+  bool m_replay_pointer_hidden = false;
   int m_misplaced_notes = 0;
   // Embed mode: the app's "show" / "hide". A rect while hidden must not show the window again.
   bool m_embed_visible = true;
@@ -303,6 +304,14 @@ void PlatformWin32::MainLoop()
       UpdateEmbedFocus();
     if (m_adopted)
       KeepAdoptedPlaced();
+    if (const bool hide = Rollback::LinkReplay::HidesPointer(); hide != m_replay_pointer_hidden)
+    {
+      m_replay_pointer_hidden = hide;
+      // Windows only asks for the pointer again once it moves.
+      POINT at{};
+      if (GetCursorPos(&at) && WindowFromPoint(at) == m_hwnd)
+        SetCursorPos(at.x, at.y);
+    }
 
     // TODO: Is this sleep appropriate?
     std::this_thread::sleep_for(std::chrono::milliseconds(1));
@@ -618,6 +627,7 @@ LRESULT PlatformWin32::WndProc(const HWND hwnd, const UINT msg, const WPARAM wPa
       case VK_NEXT: rk = RK::PageDown; break;
       case VK_HOME: rk = RK::Home; break;
       case VK_END: rk = RK::End; break;
+      case 'H': rk = RK::H; break;
       case 'Q': rk = RK::Q; break;
       case VK_ESCAPE: rk = RK::Escape; break;
       default: break;
@@ -723,6 +733,20 @@ LRESULT PlatformWin32::WndProc(const HWND hwnd, const UINT msg, const WPARAM wPa
       if (GetClientRect(hwnd, &area) && area.right > 0 && area.bottom > 0)
         Rollback::LinkReplay::PointerMove(static_cast<float>(GET_X_LPARAM(lParam)) / area.right,
                                           static_cast<float>(GET_Y_LPARAM(lParam)) / area.bottom);
+      TRACKMOUSEEVENT track{sizeof(track), TME_LEAVE, hwnd, 0};
+      TrackMouseEvent(&track);
+    }
+    return DefWindowProc(hwnd, msg, wParam, lParam);
+
+  case WM_MOUSELEAVE:
+    Rollback::LinkReplay::PointerLeave();
+    return DefWindowProc(hwnd, msg, wParam, lParam);
+
+  case WM_SETCURSOR:
+    if (LOWORD(lParam) == HTCLIENT && Rollback::LinkReplay::HidesPointer())
+    {
+      SetCursor(nullptr);
+      return TRUE;
     }
     return DefWindowProc(hwnd, msg, wParam, lParam);
 

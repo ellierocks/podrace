@@ -6,9 +6,12 @@
 #include <algorithm>
 #include <cerrno>
 #include <chrono>
+#include <cursor-shape-v1-client-protocol.h>
 #include <linux/input-event-codes.h>
+#include <optional>
 #include <poll.h>
 #include <unistd.h>
+#include <utility>
 #include <wayland-client.h>
 #include <xdg-decoration-unstable-v1-client-protocol.h>
 #include <xdg-shell-client-protocol.h>
@@ -46,6 +49,7 @@ private:
   void UpdateSeat(uint32_t capabilities);
   void UpdateKey(uint32_t key, bool pressed, bool repeat = false);
   void RepeatHeldKey();
+  void UpdatePointer();
   bool DispatchEvents();
 
   wl_display* m_display = nullptr;
@@ -57,6 +61,10 @@ private:
   wl_pointer* m_pointer = nullptr;
   double m_pointer_x = 0;
   double m_pointer_y = 0;
+  uint32_t m_pointer_serial = 0;
+  bool m_pointer_inside = false;
+  std::optional<bool> m_pointer_hidden;
+  wp_cursor_shape_manager_v1* m_shapes = nullptr;
   bool m_left_shift = false;
   bool m_right_shift = false;
   bool m_left_alt = false;
@@ -84,6 +92,8 @@ private:
 PlatformWayland::~PlatformWayland()
 {
   Common::Wayland::ShutdownContentType();
+  if (m_shapes)
+    wp_cursor_shape_manager_v1_destroy(m_shapes);
   if (m_pointer)
     wl_pointer_release(m_pointer);
   if (m_keyboard)
@@ -122,6 +132,9 @@ void PlatformWayland::BindGlobal(wl_registry* registry, uint32_t name, std::stri
   else if (interface == zxdg_decoration_manager_v1_interface.name && !m_decoration_manager)
     m_decoration_manager = static_cast<zxdg_decoration_manager_v1*>(
         wl_registry_bind(registry, name, &zxdg_decoration_manager_v1_interface, 1));
+  else if (interface == wp_cursor_shape_manager_v1_interface.name && !m_shapes)
+    m_shapes = static_cast<wp_cursor_shape_manager_v1*>(
+        wl_registry_bind(registry, name, &wp_cursor_shape_manager_v1_interface, 1));
   else if (interface == wl_seat_interface.name && !m_seat &&
            version >= WL_SEAT_RELEASE_SINCE_VERSION)
   {
@@ -299,17 +312,21 @@ void PlatformWayland::UpdateSeat(uint32_t capabilities)
   {
     static constexpr wl_pointer_listener listener = [] {
       wl_pointer_listener callbacks{};
-      callbacks.enter = [](void* data, wl_pointer*, uint32_t, wl_surface*, wl_fixed_t x,
+      callbacks.enter = [](void* data, wl_pointer*, uint32_t serial, wl_surface*, wl_fixed_t x,
                            wl_fixed_t y) {
         auto& self = *static_cast<PlatformWayland*>(data);
+        self.m_pointer_serial = serial;
+        self.m_pointer_inside = true;
+        self.m_pointer_hidden.reset();
         self.m_pointer_x = wl_fixed_to_double(x);
         self.m_pointer_y = wl_fixed_to_double(y);
         if (self.m_width > 0 && self.m_height > 0)
           Rollback::LinkReplay::PointerMove(static_cast<float>(self.m_pointer_x / self.m_width),
                                             static_cast<float>(self.m_pointer_y / self.m_height));
       };
-      callbacks.leave = [](void*, wl_pointer*, uint32_t, wl_surface*) {
-        Rollback::LinkReplay::PointerMove(-1.0f, -1.0f);
+      callbacks.leave = [](void* data, wl_pointer*, uint32_t, wl_surface*) {
+        static_cast<PlatformWayland*>(data)->m_pointer_inside = false;
+        Rollback::LinkReplay::PointerLeave();
       };
       callbacks.motion = [](void* data, wl_pointer*, uint32_t, wl_fixed_t x, wl_fixed_t y) {
         auto& self = *static_cast<PlatformWayland*>(data);
@@ -411,6 +428,7 @@ void PlatformWayland::UpdateKey(uint32_t key, bool pressed, bool repeat)
     case KEY_PAGEDOWN: rk = RK::PageDown; break;
     case KEY_HOME: rk = RK::Home; break;
     case KEY_END: rk = RK::End; break;
+    case KEY_H: rk = RK::H; break;
     case KEY_Q: rk = RK::Q; break;
     case KEY_ESC: rk = RK::Escape; break;
     default: break;
@@ -464,6 +482,25 @@ void PlatformWayland::RepeatHeldKey()
   UpdateKey(m_held_key, true, true);
 }
 
+// The pointer comes and goes with the replay controls, where the compositor can bring it back.
+void PlatformWayland::UpdatePointer()
+{
+  if (!m_pointer || !m_pointer_inside || !m_shapes)
+    return;
+  const bool hide = Rollback::LinkReplay::HidesPointer();
+  if (std::exchange(m_pointer_hidden, hide) == hide)
+    return;
+  if (hide)
+  {
+    wl_pointer_set_cursor(m_pointer, m_pointer_serial, nullptr, 0, 0);
+    return;
+  }
+  wp_cursor_shape_device_v1* device = wp_cursor_shape_manager_v1_get_pointer(m_shapes, m_pointer);
+  wp_cursor_shape_device_v1_set_shape(device, m_pointer_serial,
+                                      WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_DEFAULT);
+  wp_cursor_shape_device_v1_destroy(device);
+}
+
 bool PlatformWayland::DispatchEvents()
 {
   if (wl_display_dispatch_pending(m_display) < 0)
@@ -499,6 +536,7 @@ void PlatformWayland::MainLoop()
     if (!DispatchEvents())
       Stop();
     RepeatHeldKey();
+    UpdatePointer();
     if (m_resize_pending && g_presenter)
     {
       m_resize_pending = false;
