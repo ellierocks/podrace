@@ -58,8 +58,8 @@ stop 1.0.
 - **Co-op freeze.** Once the candidate is named, only a blocker may change what the games run in co-op.
 - **Few co-op breaks.** A `LINK_COMPAT` bump makes both testers update. Batch them, and never merge
   one while a test session is planned or running.
-- **Testers stay on one version.** Every releasable merge to `main` publishes a beta, so name the
-  version for each session.
+- **Testers stay on one version.** Merging doesn't publish anything: put out a beta before a
+  session (`Tools/podrace/publish-beta.sh`) and name its version.
 - **A fix restarts only what it touches.** A change to co-op code needs the sync test and a soak again.
   A launcher text change doesn't.
 - **Every problem gets an issue** with both logs, the version and the frame number.
@@ -327,7 +327,7 @@ Ship 1.0 only if all of these hold:
 - [ ] No open blocker: a desync, crash, freeze, lost save, or failed connection on normal networks.
 - [ ] The guides match the candidate, and it installs and updates cleanly on Windows and Linux.
 
-Then merge a `chore(release):` commit for 1.0.0, install that beta from its release page, play one
+Then merge a `chore(release):` commit for 1.0.0, publish it as a beta, install that beta from its release page, play one
 linked level, and run `Tools/podrace/promote-release.sh`. If the build is bad after promotion,
 promote a fixed 1.0.1; players already on 1.0 won't go back to an older release by themselves.
 
@@ -402,7 +402,7 @@ The PC runner uses the same contract as the emulator, so rooms treat both alike.
 ## After 1.0
 
 - Signed Windows builds. SignPath signs open source projects for free, but each signing needs a manual
-  approval, which doesn't fit automatic betas, and a project has to be accepted first.
+  approval, and a project has to be accepted first.
 - Everything under *Cut from 1.0*.
 
 ## Notes for contributors

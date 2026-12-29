@@ -7,7 +7,7 @@ A load is timed from the first frame of a level's opening crawl to the first fra
 which is the frame "Please press START to begin" appears.
 
   load-times.py podrace DISC -o podrace.json      play the record route headless, Fast loads off
-  load-times.py console RAW -o wii.json          time a raw podrace.dol recording
+  load-times.py console RUN -o wii.json          time a podrace.dol recording
   load-times.py footage VIDEO -o wii1.json        find and time the crawls in a 60 fps video
   load-times.py table podrace.json wii1.json ...  every load, with ranges and verdicts
                                                   (--player coolestto for the ones to match)
