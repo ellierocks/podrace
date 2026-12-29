@@ -150,6 +150,8 @@ pub enum Event {
     PcVideoStarted(u64, usize, Result<pc::ReplayGame, String>),
     PcVideoStatus(u64, usize, String, String),
     PcVideoExited(u64, usize, Option<i32>),
+    /// The emulator that filmed this recording of a combined run, for the video with this number, has closed.
+    GcVideoGone(u64, usize),
 }
 
 /// The two versions of the game. A room is for one of them, and so are its mods.
@@ -654,13 +656,33 @@ pub enum VideoStage {
 
 enum FilmPlan {
     Gc(game::ReplayPlan),
+    /// A combined GameCube run: each of its recordings with how many frames it has, and the folder they were
+    /// taken out to.
+    GcRun(Vec<(game::ReplayPlan, u32)>, tempfile::TempDir),
     Pc(pc_watch::Setup),
 }
 
 enum FilmGames {
     /// Kept only to be dropped, which stops them.
     Gc(#[allow(dead_code)] game::Filming),
+    GcRun(GcRunFilm),
     Pc(PcFilm),
+}
+
+/// The emulators that play a combined GameCube run for a video: one for each of its recordings, a few at a time.
+struct GcRunFilm {
+    plans: Vec<(game::ReplayPlan, u32)>,
+    games: video::Games,
+    /// Where each recording's emulator sends to.
+    to: Vec<String>,
+    height: u32,
+    /// The video's number.
+    number: u64,
+    most: usize,
+    waiting: std::collections::VecDeque<usize>,
+    /// The recordings whose emulators run. Dropping one stops it.
+    running: Vec<(usize, game::Filming)>,
+    _files: tempfile::TempDir,
 }
 
 /// The PC games that play a run for a video: one for each of its recordings, or several for a long one, a
@@ -2168,8 +2190,62 @@ impl App {
         self.begin_video(filming, || Ok(None));
     }
 
+    /// Saves a combined GameCube run as a video file: its recordings, one after the other, with nothing between.
+    fn save_gc_run_video(&mut self, run: std::path::PathBuf, out: std::path::PathBuf) {
+        self.error = None;
+        self.confirm_video = None;
+        self.video_saved = None;
+        if let Some(why) = self.video_blocked() {
+            self.error = Some(why.into());
+            return;
+        }
+        let (files, paths) = match combined_runs::extract_for_playback(&run) {
+            Ok((_, files, paths)) => (files, paths),
+            Err(e) => {
+                self.error = Some(format!("Couldn't open combined run: {e}"));
+                return;
+            }
+        };
+        let mut plans = Vec::new();
+        for path in &paths {
+            let Some(replay) = replays::load(path) else {
+                self.error = Some("Couldn't open a recording of that run.".into());
+                return;
+            };
+            match self.replay_plan(&replay, None, 0, false) {
+                Ok((plan, note)) => {
+                    self.notice = note;
+                    plans.push((plan, replay.frames));
+                }
+                Err(why) => {
+                    self.error = Some(why);
+                    return;
+                }
+            }
+        }
+        let frames: u32 = plans.iter().map(|(_, frames)| frames).sum();
+        let height = u32::from(self.settings.video_height);
+        let wish = video::Wish { out, width: video::width(height, self.settings.aspect == 1), height };
+        let rate = 60.0 / 1.001;
+        let filming = Filming {
+            path: run,
+            wish,
+            rate,
+            seconds: f64::from(frames) / rate,
+            began: std::time::Instant::now(),
+            frames,
+            // Each takes two or three cores with its encoder.
+            parts: std::thread::available_parallelism().map_or(1, |cores| cores.get() / 4).clamp(1, video::MOST_AT_ONCE),
+            range: None,
+            shortest: pc_watch::SHORTEST_PIECE,
+            plan: Some(FilmPlan::GcRun(plans, files)),
+            made: None,
+        };
+        self.begin_video(filming, || Ok(None));
+    }
+
     /// Saves a PC run as a video file: its recordings, one after the other.
-    fn save_pc_video(&mut self, paths: Vec<std::path::PathBuf>, range: Option<(u32, u32)>, out: std::path::PathBuf) {
+    fn save_pc_video(&mut self, source: pc_watch::Source, range: Option<(u32, u32)>, out: std::path::PathBuf) {
         self.error = None;
         self.confirm_video = None;
         self.video_saved = None;
@@ -2199,7 +2275,10 @@ impl App {
         let height = u32::from(self.settings.video_height);
         let wish = video::Wish { out, width: video::width(height, wide), height };
         let filming = Filming {
-            path: paths.first().cloned().unwrap_or_default(),
+            path: match &source {
+                pc_watch::Source::Files(paths) => paths.first().cloned().unwrap_or_default(),
+                pc_watch::Source::Archive(path) => path.clone(),
+            },
             wish,
             rate: 60.0,
             // Until the recordings have been read.
@@ -2213,7 +2292,6 @@ impl App {
             plan: Some(FilmPlan::Pc(setup.clone())),
             made: None,
         };
-        let source = pc_watch::Source::Files(paths);
         self.begin_video(filming, move || pc_watch::Run::open_for_video(&setup, &source).map(|run| Some(Box::new(run))));
     }
 
@@ -2246,6 +2324,22 @@ impl App {
                 }
                 Ok((job, FilmGames::Gc(emulators)))
             }),
+            (Some(FilmPlan::GcRun(plans, files)), _) => {
+                video::Job::start_apart(ffmpeg, encoder, wish, plans.len(), move || wake()).map(|job| {
+                    let film = GcRunFilm {
+                        to: (0..plans.len()).map(|part| job.env(part)).collect(),
+                        waiting: (0..plans.len()).collect(),
+                        plans,
+                        games: job.games(),
+                        height: filming.wish.height,
+                        number,
+                        most: parts,
+                        running: Vec::new(),
+                        _files: files,
+                    };
+                    (job, FilmGames::GcRun(film))
+                })
+            }
             (Some(FilmPlan::Pc(_)), Some(run)) if run.pieces(parts, filming.shortest, filming.range).is_empty() => {
                 Err("That part isn't in the run.".into())
             }
@@ -2289,8 +2383,37 @@ impl App {
         }
     }
 
+    /// Starts the emulators that there is room for, each for one recording of a combined GameCube run.
+    fn film_more_recordings(&mut self) -> Result<(), String> {
+        let Some((_, FilmGames::GcRun(film))) = self.video.as_mut().and_then(|filming| filming.made.as_mut()) else { return Ok(()) };
+        while film.running.len() < film.most {
+            let Some(part) = film.waiting.pop_front() else { break };
+            let (plan, frames) = &film.plans[part];
+            let said = {
+                let (games, events, wake, number) = (film.games.clone(), self.events_tx.clone(), self.wake.clone(), film.number);
+                move |_, gone: Option<String>| match gone {
+                    Some(last) => {
+                        games.closed(part, &last);
+                        let _ = events.send(Event::GcVideoGone(number, part));
+                        wake();
+                    }
+                    None => games.started(part),
+                }
+            };
+            let to = std::slice::from_ref(&film.to[part]);
+            let emulator = game::Filming::start(&self.settings, &self.dirs, plan, film.height, (*frames, None), to, said)?;
+            film.games.started(part);
+            film.running.push((part, emulator));
+        }
+        Ok(())
+    }
+
     /// Starts the PC games that there is room for, each for one piece of the run.
     fn film_more(&mut self) {
+        if let Err(why) = self.film_more_recordings() {
+            self.video_failed(&why);
+            return;
+        }
         let Some((_, FilmGames::Pc(film))) = self.video.as_mut().and_then(|filming| filming.made.as_mut()) else { return };
         while film.running.len() < film.most {
             let Some(part) = film.waiting.pop_front() else { return };
@@ -2786,6 +2909,14 @@ impl App {
                 }
             }
             Event::PcVideoExited(number, part, code) => self.pc_video_exited(number, part, code),
+            Event::GcVideoGone(number, part) => {
+                if let Some((_, FilmGames::GcRun(film))) = self.video.as_mut().and_then(|filming| filming.made.as_mut()) {
+                    if film.number == number {
+                        film.running.retain(|(of, _)| *of != part);
+                    }
+                }
+                self.film_more();
+            }
             Event::ShadersBuilt(key) => {
                 // One that was replaced meanwhile says nothing about the settings now.
                 if self.shader_prep.as_ref().is_some_and(|prep| prep.key == key) {
@@ -4705,13 +4836,35 @@ mod tests {
             let (first, last) = range.split_once('-')?;
             Some((first.parse().ok()?, last.parse().ok()?))
         });
-        if paths[0].extension().is_some_and(|ending| ending == super::pc_replays::EXTENSION) {
+        // A combined run, or several recordings to make one of: GameCube ones always, PC ones when asked,
+        // as those are a run by themselves too.
+        use super::combined_runs::Platform;
+        let is = |path: &std::path::Path, ending: &str| path.extension().is_some_and(|has| has == ending);
+        let platform = if is(&paths[0], super::replays::EXTENSION) { Platform::Gc } else { Platform::Pc };
+        let combine = platform == Platform::Gc || std::env::var_os("PODRACE_TEST_VIDEO_COMBINE").is_some();
+        let combined = match paths.as_slice() {
+            [run] if is(run, super::combined_runs::EXTENSION) => Some(super::combined_runs::load(run).expect("a combined run")),
+            [_, _, ..] if combine => Some(super::combined_runs::create(dir.path(), platform, &paths, Some("test")).unwrap()),
+            _ => None,
+        };
+        let pc = match &combined {
+            Some(run) => run.manifest.platform == super::combined_runs::Platform::Pc,
+            None => paths[0].extension().is_some_and(|ending| ending == super::pc_replays::EXTENSION),
+        };
+        if pc {
             app.settings.pc_game = std::env::var_os("PODRACE_TEST_PC_GAME").map(Into::into);
             app.pc_check = None;
-            app.save_pc_video(paths, range, out);
+            let source = match combined {
+                Some(run) => super::pc_watch::Source::Archive(run.path),
+                None => super::pc_watch::Source::Files(paths),
+            };
+            app.save_pc_video(source, range, out);
         } else {
             app.settings.disc = std::env::var_os("PODRACE_TEST_DISC").map(Into::into);
-            app.save_video(paths[0].clone(), None, range, out);
+            match combined {
+                Some(run) => app.save_gc_run_video(run.path, out),
+                None => app.save_video(paths[0].clone(), None, range, out),
+            }
         }
         // A test may have fewer cores to itself than the computer has, and a short recording to share out.
         let number = |name| std::env::var(name).ok().and_then(|n| n.parse::<u32>().ok());

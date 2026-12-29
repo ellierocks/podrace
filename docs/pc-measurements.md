@@ -695,6 +695,9 @@ low. H.264 from the graphics card's encoder, at 1080p.
 | PC, one recording of 12,187 frames | 210.6 s | 1 | 84.7 s | 2.5 | |
 | PC, the same | 210.6 s | 3 | 61.4 s | 3.4 | |
 
+**Combined runs**, at 720p with two games at once: a GameCube run of two recordings, 198.2 s of video, took 31.0 s
+(6.4 times as fast as played), and a PC run of two, 144.8 s, took 29.4 s (4.9 times).
+
 **The same video.** Filmed by three emulators, every picture is the one that a single emulator gives, and the sound
 differs by at most 5 in 32,768. Each emulator plays 8 frames before its part and 2 after it for the sound alone,
 which the launcher needs to bring the console's 32,029 Hz to 48,000 Hz without a click at the joins. Two videos by

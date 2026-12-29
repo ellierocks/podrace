@@ -747,6 +747,15 @@ impl App {
         let mut export_path: Option<PathBuf> = None;
         let mut delete_path: Option<PathBuf> = None;
         let mut folder_path: Option<PathBuf> = None;
+        // The run to save as a video, and what was clicked beside one that is being saved or was.
+        let mut video_path: Option<PathBuf> = None;
+        let mut video_did: Option<ReplayAction> = None;
+        let filming = self.video.as_ref().and_then(|v| Some((v.path.clone(), self.video_progress(&v.path)?)));
+        let saved = self.video_saved.as_ref().map(|saved| {
+            let speed = saved.seconds / saved.took.max(0.001);
+            let how = format!("Saved as a video in {}, {speed:.1} times as fast as it was played.", took(saved.took));
+            (saved.path.clone(), (saved.out.clone(), how))
+        });
 
         panel(ui, |ui| {
             for (idx, run) in runs.iter().enumerate() {
@@ -818,6 +827,10 @@ impl App {
                             {
                                 export_path = Some(run.path.clone());
                             }
+                            let hint = "Save this run as a video file, as sharp as you chose last under Save as video….";
+                            if ui.add_enabled(filming.is_none(), quiet("Video…")).on_hover_text(hint).clicked() {
+                                video_path = Some(run.path.clone());
+                            }
                             if ui
                                 .add(quiet(if is_open { "Hide rooms" } else { "Rooms…" }))
                                 .on_hover_text("Inspect segment continuity and every room's time.")
@@ -847,6 +860,11 @@ impl App {
                             });
                         });
                     });
+                    let stage = filming.as_ref().filter(|(path, _)| *path == run.path).map(|(_, stage)| *stage);
+                    let video = saved.as_ref().filter(|(path, _)| *path == run.path).map(|(_, video)| video);
+                    if let Some(did) = video_lines(ui, stage, video) {
+                        video_did = Some(did);
+                    }
 
                     if is_open {
                         ui.add_space(4.0);
@@ -950,6 +968,23 @@ impl App {
             self.refresh_replays();
         } else if let Some(dir) = folder_path {
             open_path(&dir);
+        } else if let Some(run) = video_path {
+            let name = run.file_stem().unwrap_or_default().to_string_lossy();
+            let out = rfd::FileDialog::new()
+                .set_title("Save as video")
+                .set_file_name(format!("{name}.mp4"))
+                .add_filter("MP4 video", &["mp4"])
+                .save_file();
+            match out.map(|out| out.with_extension("mp4")) {
+                Some(out) if pc => self.save_pc_video(Source::Archive(run), None, out),
+                Some(out) => self.save_gc_run_video(run, out),
+                None => {}
+            }
+        }
+        match video_did {
+            Some(ReplayAction::StopVideo) => self.video = None,
+            Some(ReplayAction::VideoShown) => self.video_saved = None,
+            _ => {}
         }
     }
 
@@ -1154,7 +1189,7 @@ impl App {
                     .add_filter("MP4 video", &["mp4"])
                     .save_file();
                 match out.map(|out| out.with_extension("mp4")) {
-                    Some(out) if pc => self.save_pc_video(self.pc_run_files(&path), range, out),
+                    Some(out) if pc => self.save_pc_video(Source::Files(self.pc_run_files(&path)), range, out),
                     Some(out) => self.save_video(path, attempt, range, out),
                     None => {}
                 }
@@ -1797,6 +1832,43 @@ impl RunCard<'_> {
     }
 }
 
+/// How far a run's video is, with **Stop** beside it, and where it is once it has been saved.
+fn video_lines(ui: &mut egui::Ui, filming: Option<crate::VideoStage>, video: Option<&(PathBuf, String)>) -> Option<ReplayAction> {
+    let mut action = None;
+    if let Some(progress) = filming {
+        ui.horizontal(|ui| {
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if ui.add(quiet("Stop")).clicked() {
+                    action = Some(ReplayAction::StopVideo);
+                }
+                use crate::VideoStage::{Playing, Starting};
+                let text = match progress {
+                    Starting => "Saving as a video: starting the game out of sight.".into(),
+                    Playing(done, _) if done >= 1.0 => "Saving as a video: finishing the file.".into(),
+                    Playing(done, speed) => {
+                        format!("Saving as a video: {:.0}%, {speed:.1} times as fast as it was played", done * 100.0)
+                    }
+                };
+                let done = if let Playing(done, _) = progress { done } else { 0.0 };
+                let bar = egui::ProgressBar::new(done).fill(EDGE_CTRL).desired_height(18.0);
+                ui.add(bar.text(RichText::new(text).small().color(TEXT)));
+            });
+        });
+    }
+    if let Some((out, how)) = video {
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new(how).color(GOOD));
+            if ui.button("Show in folder").clicked() {
+                open_path(out.parent().unwrap_or(out.as_path()));
+            }
+            if ui.add(quiet("OK")).clicked() {
+                action = Some(ReplayAction::VideoShown);
+            }
+        });
+    }
+    action
+}
+
 /// What an open run says of itself, above its splits.
 fn details(ui: &mut egui::Ui, run: &RunCard<'_>) {
     if let Some(warning) = &run.warning {
@@ -2042,36 +2114,8 @@ pub(super) fn replay_card(
                 });
             });
         }
-        if let Some(progress) = run.filming {
-            ui.horizontal(|ui| {
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if ui.add(quiet("Stop")).clicked() {
-                        action = Some(ReplayAction::StopVideo);
-                    }
-                    use crate::VideoStage::{Playing, Starting};
-                    let text = match progress {
-                        Starting => "Saving as a video: starting the game out of sight.".into(),
-                        Playing(done, _) if done >= 1.0 => "Saving as a video: finishing the file.".into(),
-                        Playing(done, speed) => {
-                            format!("Saving as a video: {:.0}%, {speed:.1} times as fast as it was played", done * 100.0)
-                        }
-                    };
-                    let done = if let Playing(done, _) = progress { done } else { 0.0 };
-                    let bar = egui::ProgressBar::new(done).fill(EDGE_CTRL).desired_height(18.0);
-                    ui.add(bar.text(RichText::new(text).small().color(TEXT)));
-                });
-            });
-        }
-        if let Some((out, how)) = &run.video {
-            ui.horizontal_wrapped(|ui| {
-                ui.label(RichText::new(how).color(GOOD));
-                if ui.button("Show in folder").clicked() {
-                    open_path(out.parent().unwrap_or(out.as_path()));
-                }
-                if ui.add(quiet("OK")).clicked() {
-                    action = Some(ReplayAction::VideoShown);
-                }
-            });
+        if let Some(did) = video_lines(ui, run.filming, run.video.as_ref()) {
+            action = Some(did);
         }
         match confirming {
             Some(Confirming::Video(chosen)) => {

@@ -22,7 +22,8 @@ Windows (`.msi` installer or zip) or Linux x86-64. Bring your own game: the USA 
   **Room retry**, **Hide scenes**, **English menus**, **Nocuts Noships**), plus custom code or texture
   mods from `.zip` files.
 - Replays that check whether a run's inputs alone reproduce it, with seeking, speeds, frame stepping,
-  room splits and combined save-and-reset runs.
+  room splits and combined save-and-reset runs. Any of them can be saved as an MP4 video.
+- Watching a run live, in your own game, with a code from whoever plays it.
 
 The rest of this list is about the GameCube version, though rooms, updates and solo play work the same
 way on both.
@@ -71,7 +72,7 @@ way on both.
 
 ## Requirements
 
-- **Game:** your own disc image of the USA GameCube release, `GL5E4F` (ISO, RVZ, WIA or CISO), or the
+- **Game:** your own disc image of the USA GameCube release, `GL5E4F` (ISO, GCM, RVZ, WIA or CISO), or the
   Japanese 1.0 PC release, installed. Podrace never downloads or shares either.
 - **Windows:** Windows 10 or later, x86-64.
 - **Linux:** x86-64 with glibc 2.35 or newer (Ubuntu 22.04, Debian 12, SteamOS 3 and later).
@@ -106,7 +107,7 @@ mods, Gecko codes, replays and settings.
 This section is about the GameCube version. For the PC version, see
 [its guide](docs/PC-GUIDE.md#if-something-goes-wrong).
 
-Start with a solo run and turn on **Settings → On screen → Frame meter → FPS, frame time and graph**.
+Start with a solo run and turn on **Settings → Game → On screen → Frame meter → FPS, frame time and graph**.
 Use the same section of a level when comparing settings. If solo runs are smooth but co-op hitches,
 turn on **Connection stats → Ping, delay and rollbacks** to see whether the hitches line up with
 rollbacks or ping spikes.
@@ -157,8 +158,8 @@ rollbacks or ping spikes.
 
 [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md) explains the launcher's messages and what
 a report holds. Bugs and questions go in
-[issues](https://github.com/ellierocks/podrace/issues); attach the zip from **Save a report** or
-*Settings → Help* after a bad run.
+[issues](https://github.com/ellierocks/podrace/issues); attach the zip from **Save a report…**,
+in the room after a bad run or under *Settings → Updates and help*.
 
 ## How it works
 
