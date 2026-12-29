@@ -32,6 +32,7 @@ mod shell;
 mod splits;
 mod theme;
 mod widgets;
+mod wii_guide;
 #[cfg(test)]
 pub(crate) mod previews;
 #[cfg(test)]

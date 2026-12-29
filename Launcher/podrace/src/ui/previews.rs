@@ -148,6 +148,7 @@ fn replay_list() -> Vec<replays::Replay> {
             attempts: Vec::new(),
             check: None,
             run: None,
+            on_card: false,
         })
         .collect()
 }
@@ -202,7 +203,7 @@ pub(crate) fn add_attempts(app: &mut App) {
     let run = &console_runs()[0];
     let replay = &mut app.replays.as_mut().unwrap()[0];
     let path = std::mem::take(&mut replay.path);
-    *replay = replays::Replay { path, ..run.replay() };
+    *replay = replays::Replay { path, on_card: false, ..run.replay() };
 }
 
 /// Gives the first PC run the same attempts, with a restart before each but the first.
@@ -227,9 +228,6 @@ pub(crate) fn finish_any_percent(app: &mut App) {
     }
     replays[1].run = Some(run(638, (6..11).chain(0..6).chain(11..18), 2, None));
     app.pc_replays.as_mut().unwrap()[0].run = Some(run(638, 0..17, 3, None));
-    if let Some(run) = app.console_runs.first_mut() {
-        run.attempts.clone_from(&app.replays.as_ref().unwrap()[0].attempts);
-    }
 }
 
 /// Rooms for the first chapter of a run.
@@ -265,6 +263,33 @@ pub(crate) fn open_splits(app: &mut App, pc: bool) {
     app.start_from = Some(crate::StartFrom { path, chapter, rooms, room_times, time_text: "0:46".into() });
 }
 
+pub(crate) fn sd_card(recorder: crate::sd_cards::Recorder) -> crate::sd_cards::Card {
+    crate::sd_cards::Card {
+        root: "/run/media/runner/3645-21BE".into(),
+        name: "3645-21BE".into(),
+        free: Some(22 << 30),
+        problem: None,
+        recorder,
+        used: recorder != crate::sd_cards::Recorder::Missing,
+    }
+}
+
+/// Puts in an SD card with runs on it, which may have been copied.
+pub(crate) fn add_card(app: &mut App, copied: bool) {
+    let runs = match std::env::var_os("PODRACE_CARD") {
+        Some(card) => {
+            let empty = tempfile::tempdir().unwrap();
+            crate::console_replays::list(&[card.into()], empty.path(), &[])
+        }
+        None => console_runs(),
+    };
+    let list = app.replays.as_mut().unwrap();
+    list.extend(runs.iter().map(|run| replays::Replay { on_card: !copied, ..run.replay() }));
+    replays::sort(list);
+    app.only_on_cards = if copied { Vec::new() } else { runs };
+    app.cards = vec![sd_card(crate::sd_cards::Recorder::Ready)];
+}
+
 /// A whole run and one cut short, as read from an SD card.
 pub(crate) fn console_runs() -> Vec<crate::console_replays::Run> {
     [(7, 60 * 60 * 74, 2, 44, true, 64, 1), (6, 60 * 95, 0, -1, false, 64, 0)]
@@ -278,7 +303,8 @@ pub(crate) fn console_runs() -> Vec<crate::console_replays::Run> {
                 resets,
                 level,
                 finished,
-                copied: finished,
+                copied: false,
+                copied_before: false,
                 id: format!("{number:064}"),
                 card_mbits,
                 save_count,
@@ -515,10 +541,28 @@ fn render_page_previews() {
         }),
         ("replays", |a, _| {
             a.page = Page::Replays;
-            a.console_runs = match std::env::var_os("PODRACE_CAPTURE") {
-                Some(path) => vec![crate::console_replays::read(std::path::Path::new(&path)).unwrap()],
-                None => console_runs(),
-            };
+            add_card(a, true);
+        }),
+        ("replays-card", |a, _| {
+            a.page = Page::Replays;
+            a.settings.copy_from_cards = false;
+            add_card(a, false);
+            a.cards[0].recorder = crate::sd_cards::Recorder::Old;
+        }),
+        ("replays-wii", |a, _| {
+            a.page = Page::Replays;
+            a.wii_guide = true;
+            a.cards = vec![sd_card(crate::sd_cards::Recorder::Missing)];
+        }),
+        ("replays-wii-locked", |a, _| {
+            a.page = Page::Replays;
+            a.wii_guide = true;
+            a.cards = vec![sd_card(crate::sd_cards::Recorder::Old)];
+            a.cards[0].problem = Some(crate::sd_cards::Problem::Locked);
+        }),
+        ("replays-wii-none", |a, _| {
+            a.page = Page::Replays;
+            a.wii_guide = true;
         }),
         ("replays-attempts", |a, _| {
             a.page = Page::Replays;

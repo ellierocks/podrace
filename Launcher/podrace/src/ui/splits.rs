@@ -91,44 +91,6 @@ fn evidence(shown: Shown<'_>) -> Vec<String> {
     lines
 }
 
-/// The chapters side by side, each as wide as it took. Returns the frame of the one that was clicked.
-pub(super) fn strip(ui: &mut egui::Ui, shown: Shown<'_>, blocked: Option<&str>) -> Option<u32> {
-    let segments: Vec<Segment> = shown.run.segments().into_iter().filter(|s| s.end.is_some()).collect();
-    let total: u64 = segments.iter().map(|s| u64::from(s.ms)).sum();
-    if total == 0 {
-        return None;
-    }
-    ui.add_space(4.0);
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 14.0), Sense::hover());
-    let mut clicked = None;
-    let mut before = 0u64;
-    for (i, segment) in segments.iter().enumerate() {
-        let x = |at: u64| rect.left() + rect.width() * (at as f32 / total as f32);
-        let from = x(before);
-        before += u64::from(segment.ms);
-        let part = Rect::from_x_y_ranges(from..=(x(before) - 2.0).max(from + 1.0), rect.y_range());
-        let sense = if blocked.is_none() { Sense::click() } else { Sense::hover() };
-        let response = ui.interact(part, ui.scope_id().with(("chapter", i)), sense);
-        let color = match (is_best(shown, segment), response.hovered()) {
-            (true, false) => ACCENT.gamma_multiply(0.75),
-            (true, true) => ACCENT,
-            (false, false) => EDGE_CTRL,
-            (false, true) => EDGE_HOVER,
-        };
-        ui.painter().rect_filled(part, 3.0, color);
-        let mut hint = format!("{}\n{}   ·   at {}", segment.name(), format_ms(segment.ms), format_ms(segment.split));
-        hint.push_str(if blocked.is_none() { "\nClick to watch from here." } else { "" });
-        if response.on_hover_text(hint).clicked() {
-            clicked = Some(segment.entered.frame);
-        }
-    }
-    clicked
-}
-
-fn is_best(shown: Shown<'_>, segment: &Segment) -> bool {
-    segment.end.is_some() && shown.best.and_then(|b| b.of(segment.chapter)) == Some(segment.ms)
-}
-
 pub(super) enum SplitsAction {
     /// Watch from this frame on.
     Watch(u32),

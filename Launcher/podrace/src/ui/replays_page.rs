@@ -36,14 +36,14 @@ impl ReplayFilter {
     fn rows(&self, app: &App) -> Vec<ReplayRow> {
         let query = self.query.trim().to_lowercase();
         let chapter = |i: usize| crate::chapters::NAMES.get(i).is_some_and(|name| name.to_lowercase().contains(&query));
-        let matches = |path: &Path, me: &str, partner: &str, started: u64, run: Option<&crate::runs::Run>| {
+        let matches = |path: &Path, me: &str, partner: &str, date: String, run: Option<&crate::runs::Run>| {
             if self.complete && !run.is_some_and(|r| r.verdict() == crate::runs::Verdict::Complete) {
                 return false;
             }
             query.is_empty()
                 || [me, partner].iter().any(|name| name.to_lowercase().contains(&query))
                 || path.file_name().is_some_and(|n| n.to_string_lossy().to_lowercase().contains(&query))
-                || replays::date(started).to_lowercase().contains(&query)
+                || date.to_lowercase().contains(&query)
                 || run.is_some_and(|r| r.ends.iter().any(|e| chapter(e.chapter))
                     || r.current.is_some_and(|(i, _)| chapter(i)))
         };
@@ -52,7 +52,7 @@ impl ReplayFilter {
         if app.settings.play_pc {
             app.pc_replays.iter().flatten().enumerate().filter_map(|(i, r)| {
                 let m = &r.meta;
-                matches(&r.path, &m.me, &m.partner, m.started, r.run.as_ref()).then_some(ReplayRow::Run(i))
+                matches(&r.path, &m.me, &m.partner, replays::date(m.started), r.run.as_ref()).then_some(ReplayRow::Run(i))
             }).collect()
         } else {
             let list = app.replays.as_deref().unwrap_or_default();
@@ -62,10 +62,10 @@ impl ReplayFilter {
             list.iter().enumerate().filter_map(|(i, r)| {
                 let m = &r.meta;
                 let found = if r.attempts.is_empty() {
-                    matches(&r.path, &m.me, &m.partner, m.started, r.run.as_ref())
+                    matches(&r.path, &m.me, &m.partner, m.date(), r.run.as_ref())
                         || (!self.complete && r.progress.and_then(|p| crate::chapters::index(p.furthest)).is_some_and(chapter))
                 } else {
-                    r.attempts.iter().any(|a| matches(&r.path, &m.me, &m.partner, m.started, Some(&a.run)))
+                    r.attempts.iter().any(|a| matches(&r.path, &m.me, &m.partner, m.date(), Some(&a.run)))
                 };
                 found.then_some(ReplayRow::Run(i))
             }).collect()
@@ -122,18 +122,16 @@ impl App {
                 if let Some(action) = self.best_run(ui, installed) {
                     self.replay_action(action);
                 }
-                if !pc {
-                    self.console_replays(ui);
-                }
                 self.replay_toolbar(ui);
+                if !pc {
+                    self.wii_guide(ui);
+                    self.card_notes(ui);
+                }
                 self.combine_picker_panel(ui);
                 self.suggested_chains(ui);
                 self.combined_runs_list(ui, installed);
                 if let Some(action) = self.replay_list(ui, installed) {
                     self.replay_action(action);
-                }
-                if !pc && self.console_runs.is_empty() {
-                    self.recorder_line(ui);
                 }
             });
         });
@@ -212,12 +210,17 @@ impl App {
                     .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
                 egui::containers::menu::MenuButton::new("More").config(menu).ui(ui, |ui| self.replay_menu(ui));
                 let hint = if pc {
-                    "Add a .podrace-pc replay or .podrace-run archive."
+                    "Add .podrace-pc replays or a .podrace-run archive."
                 } else {
-                    "Copy a console replay or add a combined run."
+                    "Add .podrace replays or a .podrace-run archive."
                 };
                 if ui.button("Import…").on_hover_text(hint).clicked() {
                     self.pick_import();
+                }
+                let hint = "Get an SD card ready to record your runs on a Wii.";
+                let label = if ui.available_width() > 480.0 { "Record on a Wii" } else { "Wii" };
+                if !pc && ui.add(egui::Button::new(label).selected(self.wii_guide)).on_hover_text(hint).clicked() {
+                    self.wii_guide = !self.wii_guide;
                 }
                 ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                     if any {
@@ -233,32 +236,25 @@ impl App {
             (false, true) => "Co-op runs aren't being saved.",
             (false, false) => "Runs aren't being saved.",
         };
-        ui.horizontal(|ui| {
-            ui.spacing_mut().interact_size.y = 20.0;
-            dot(ui, ACCENT);
-            ui.label(RichText::new(off).color(WEAK));
-            let idle = !self.pc_starting && self.pc_game.is_none();
-            if ui.add_enabled(idle, egui::Link::new("Save them")).clicked() {
-                self.settings.save_replays = true;
-                if pc {
-                    self.settings.pc_record_solo = true;
-                } else {
-                    self.settings.gc_record_solo = Some(true);
-                }
+        let idle = !self.pc_starting && self.pc_game.is_none();
+        if ui.add_enabled_ui(idle, |ui| wii_guide::note(ui, off, "Save them")).inner {
+            self.settings.save_replays = true;
+            if pc {
+                self.settings.pc_record_solo = true;
+            } else {
+                self.settings.gc_record_solo = Some(true);
             }
-        });
+        }
     }
 
     fn pick_import(&mut self) {
         let (name, extensions) = if self.settings.play_pc {
             ("Podrace PC replay or combined run", [pc_replays::EXTENSION, combined_runs::EXTENSION])
         } else {
-            ("Console replay or combined run", [replays::EXTENSION, combined_runs::EXTENSION])
+            ("Podrace GameCube replay or combined run", [replays::EXTENSION, combined_runs::EXTENSION])
         };
-        let dialog = rfd::FileDialog::new().set_title("Import a replay or combined run").add_filter(name, &extensions);
-        if let Some(src) = dialog.pick_file() {
-            self.import_any_replay(&src);
-        }
+        let dialog = rfd::FileDialog::new().set_title("Import replays or a combined run").add_filter(name, &extensions);
+        self.import_replays(&dialog.pick_files().unwrap_or_default());
     }
 
     /// What is saved, and what's done now and then.
@@ -274,6 +270,11 @@ impl App {
             });
         } else {
             setting_switch(ui, "Save solo runs", gc_solo, "Save GameCube solo runs as replays.");
+            let hint = "Copy what podrace.dol recorded as soon as its SD card is in. Nothing on the card changes.";
+            let switched = setting_switch(ui, "Copy runs from a Wii", &mut settings.copy_from_cards, hint).changed();
+            if switched && settings.copy_from_cards {
+                self.copy_new_from_cards();
+            }
         }
         ui.separator();
         let platform = if pc { combined_runs::Platform::Pc } else { combined_runs::Platform::Gc };
@@ -298,22 +299,6 @@ impl App {
             open_path(&root(&self.dirs.data));
             ui.close();
         }
-        if !pc && dol_button(ui, false) {
-            self.save_console_dol();
-            ui.close();
-        }
-    }
-
-    /// How to get runs from a console here.
-    fn recorder_line(&mut self, ui: &mut egui::Ui) {
-        let mut save = false;
-        ui.horizontal_wrapped(|ui| {
-            small(ui, "Record on a Wii with podrace.dol. Runs on its SD card show up here.");
-            save = dol_button(ui, true);
-        });
-        if save {
-            self.save_console_dol();
-        }
     }
 
     /// Why no replay can be watched now, if so.
@@ -329,70 +314,6 @@ impl App {
             Some("Close the game to watch a replay.")
         } else {
             None
-        }
-    }
-
-    /// The runs on mounted SD cards.
-    fn console_replays(&mut self, ui: &mut egui::Ui) {
-        if self.console_runs.is_empty() {
-            return;
-        }
-        let blocked = self.watch_blocked(true);
-        let mut save = false;
-        let mut action = None;
-        // Those that are copied are in the list below, and those without a run are rarely wanted.
-        let hidden = |run: &console_replays::Run| run.copied || console_replays::furthest(&run.attempts).is_none_or(Attempt::is_reset);
-        let count = self.console_runs.iter().filter(|r| hidden(r)).count();
-        let mut show_all = self.show_all_console;
-        ui.horizontal(|ui| {
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                save = dol_button(ui, false);
-                if count > 0 {
-                    let text = if show_all { "Show less".into() } else { format!("Show {count} more") };
-                    let hint = "Recordings that are copied already, or were given up in the first chapter.";
-                    if ui.add(quiet(&text)).on_hover_text(hint).clicked() {
-                        show_all = !show_all;
-                    }
-                }
-                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                    heading(ui, "On your SD card");
-                });
-            });
-        });
-        self.show_all_console = show_all;
-        if count == self.console_runs.len() && !show_all {
-            ui.label(RichText::new("Nothing new to copy.").color(WEAK));
-            ui.add_space(8.0);
-        }
-        let best = self.best.get(&console_replays::BEST_OF);
-        for (index, run) in self.console_runs.iter().enumerate().filter(|(_, r)| show_all || !hidden(r)) {
-            let open = self.open_attempts.contains(&run.path);
-            if let Some(clicked) = console_card(ui, run, best, blocked, open) {
-                action = Some((index, clicked));
-            }
-        }
-        if save {
-            self.save_console_dol();
-        }
-        if let Some((index, action)) = action {
-            let run = &self.console_runs[index];
-            let path = run.path.clone();
-            match action {
-                ConsoleAction::Play(attempt, from) => {
-                    let mut title = format!("Console · Run {}", run.number);
-                    if let Some(attempt) = &attempt {
-                        title.push_str(&format!(" · Attempt {}", attempt.number));
-                    }
-                    self.combined_playback = None;
-                    self.play_gc_file(&path, title, from, true, attempt);
-                }
-                ConsoleAction::Copy => self.import_any_replay(&path),
-                ConsoleAction::CopyAttempt(attempt) => {
-                    let replay = run.replay();
-                    self.copy_attempt(&replay, &attempt);
-                }
-                ConsoleAction::Attempts => self.toggle_attempts(path),
-            }
         }
     }
 
@@ -486,7 +407,7 @@ impl App {
             list.filter(|(_, r)| newest(r.frames, r.run.as_ref())).map(|(i, r)| (i, RunCard::pc(r, None))).next()
         } else {
             let list = self.replays.iter().flatten().enumerate();
-            list.filter(|(_, r)| newest(r.frames, r.run())).map(|(i, r)| (i, RunCard::gc(r, None))).next()
+            list.filter(|(_, r)| !r.on_card && newest(r.frames, r.run())).map(|(i, r)| (i, RunCard::gc(r, None))).next()
         };
         let Some((index, run)) = found else { return };
         let blocked = self.watch_blocked(true);
@@ -611,6 +532,7 @@ impl App {
             self.replays
                 .iter()
                 .flatten()
+                .filter(|r| !r.on_card)
                 .map(|r| {
                     let lvl = r
                         .progress
@@ -619,10 +541,10 @@ impl App {
                         .unwrap_or_default();
                     let label = format!(
                         "{}  ·  {}{lvl}",
-                        replays::date(r.meta.started),
+                        r.meta.date(),
                         replays::duration(r.frames)
                     );
-                    (vec![r.path.clone()], label, r.meta.started)
+                    (vec![r.path.clone()], label, r.meta.wall_time())
                 })
                 .collect()
         };
@@ -859,10 +781,9 @@ impl App {
                         });
                     });
 
-                    let started = m.segments.first().map_or(m.created, |s| s.started);
+                    let started = m.segments.first().map_or_else(|| replays::date(m.created), segment_date);
                     let mut about = format!(
-                        "{}   ·   {} segments",
-                        replays::date(started),
+                        "{started}   ·   {} segments",
                         m.segments.len()
                     );
                     if let Some(ap) = &m.any_percent {
@@ -936,7 +857,7 @@ impl App {
                                 format!(
                                     "Seg 1: {} ({})",
                                     replays::duration(seg.frames),
-                                    replays::date(seg.started)
+                                    segment_date(seg)
                                 )
                             } else {
                                 format!(
@@ -1203,14 +1124,30 @@ impl App {
             }
             ReplayAction::Delete(path) => {
                 self.cancel_check(&path);
+                let on_card = !pc && console_replays::journal(&path);
                 let result = if pc { self.delete_pc_run(&self.pc_run_files(&path)) } else { replays::delete(&path) };
                 if let Err(e) = result {
-                    self.error = Some(format!("Couldn't delete the replay: {e}"));
+                    let why = if on_card { crate::sd_cards::why(&e) } else { e.to_string() };
+                    self.error = Some(format!("Couldn't delete the replay. {why}"));
                 }
                 self.confirm_delete = None;
                 self.refresh_replays();
             }
-            ReplayAction::Export(src) => self.pick_pc_export(self.pc_run_files(&src)),
+            ReplayAction::Export(src) if pc => self.pick_pc_export(self.pc_run_files(&src)),
+            ReplayAction::Export(src) => {
+                if let Some(dst) = rfd::FileDialog::new()
+                    .set_title("Export GameCube replay")
+                    .set_file_name(src.file_name().unwrap_or_default().to_string_lossy())
+                    .add_filter("Podrace GameCube replay", &[replays::EXTENSION])
+                    .save_file()
+                {
+                    self.export_gc_replay(&src, &dst);
+                }
+            }
+            ReplayAction::Copy(path) => {
+                let runs = self.only_on_cards.iter().filter(|r| r.path == path).cloned().collect();
+                self.copy_recordings(runs);
+            }
         }
     }
 
@@ -1265,13 +1202,16 @@ fn empty_replays(ui: &mut egui::Ui, s: &settings::Settings) {
         }
         (false, false) => "Turn on saving for co-op or solo to keep your next run.",
     };
+    let import = if s.play_pc {
+        "You can also import a .podrace-pc file."
+    } else {
+        "You can also import a .podrace file, or record on a Wii."
+    };
     card(ui, |ui| {
         ui.set_width(ui.available_width());
         heading(ui, "No replays yet");
         ui.label(RichText::new(note).color(WEAK));
-        if s.play_pc {
-            ui.label(RichText::new("You can also import a .podrace-pc file.").color(WEAK));
-        }
+        ui.label(RichText::new(import).color(WEAK));
     });
 }
 
@@ -1297,17 +1237,11 @@ pub(super) enum ReplayAction {
     CancelCheck(PathBuf),
     Folder(PathBuf),
     Export(PathBuf),
+    /// Copies it from an SD card.
+    Copy(PathBuf),
     Confirm(Option<PathBuf>),
     ConfirmStates(Option<PathBuf>),
     Delete(PathBuf),
-}
-
-enum ConsoleAction {
-    /// An attempt, or all of it, from this frame on.
-    Play(Option<Attempt>, u32),
-    Copy,
-    CopyAttempt(Attempt),
-    Attempts,
 }
 
 enum AttemptAction {
@@ -1414,99 +1348,10 @@ fn settings_to_check(meta: &replays::Meta, codes: &[String]) -> Vec<String> {
     found
 }
 
-/// Saves the console recorder to a card. `inline` sits in a line of small text.
-fn dol_button(ui: &mut egui::Ui, inline: bool) -> bool {
-    let label = "Save podrace.dol…";
-    let button = if inline {
-        egui::Button::new(RichText::new(label).small().color(PINK)).frame(false)
-    } else {
-        egui::Button::new(label)
-    };
-    ui.add(button)
-        .on_hover_text(
-            "Put the console recorder on your SD card. Opens the download page if it didn't come with Podrace.",
-        )
-        .clicked()
-}
-
-/// One run on an SD card.
-fn console_card(
-    ui: &mut egui::Ui,
-    recording: &console_replays::Run,
-    best: Option<&crate::runs::Best>,
-    blocked: Option<&str>,
-    open: bool,
-) -> Option<ConsoleAction> {
-    let mut action = None;
-    let attempt = recording.attempt();
-    let shown = recording.run().map(|run| Shown { run, check: None, best, find_out: if run.table.is_none() { " Copy it to this computer and check it to find out." } else { "" } });
-    card(ui, |ui| {
-        ui.set_width(ui.available_width());
-        ui.spacing_mut().item_spacing.y = 4.0;
-        ui.horizontal(|ui| {
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let copy = egui::Button::new(if recording.copied { "Copied" } else { "Copy" })
-                    .min_size(Vec2::new(80.0, 32.0));
-                if ui
-                    .add_enabled(!recording.copied, copy)
-                    .on_hover_text("Keep the whole recording in your GameCube replays. The one on the card stays.")
-                    .on_disabled_hover_text("It's already in your GameCube replays.")
-                    .clicked()
-                {
-                    action = Some(ConsoleAction::Copy);
-                }
-                let play = egui::Button::new("Play").min_size(Vec2::new(80.0, 32.0));
-                let response = ui.add_enabled(blocked.is_none(), play);
-                if response.on_disabled_hover_text(blocked.unwrap_or_default()).clicked() {
-                    action = Some(ConsoleAction::Play(attempt.cloned(), 0));
-                }
-                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                    let complete = shown.and_then(|s| s.run.complete().first().copied());
-                    let frames = attempt.map_or(recording.frames, Attempt::frames);
-                    main_time(ui, complete.map(|(c, ms)| (c.name(), ms)), replays::duration(frames), &splits::time_hint(shown));
-                    ui.separator();
-                    // The console's own clock, which has no time zone.
-                    let date = replays::date(recording.started);
-                    let title = RichText::new(date.trim_end_matches(" UTC")).font(display(21.0)).color(TEXT);
-                    ui.add(egui::Label::new(title).truncate());
-                });
-            });
-        });
-        if let Some(shown) = shown {
-            splits::verdict_line(ui, shown, &[]);
-            let strip = ui.push_id((&recording.path, "strip"), |ui| splits::strip(ui, shown, blocked));
-            if let Some(from) = strip.inner {
-                action = Some(ConsoleAction::Play(attempt.cloned(), from));
-            }
-        }
-        ui.horizontal(|ui| {
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if attempt.is_some() && attempts_button(ui, recording.attempts.len(), open) {
-                    action = Some(ConsoleAction::Attempts);
-                }
-                let mut line = format!("Recording {}", recording.number);
-                if !recording.finished {
-                    line.push_str("   ·   Cut off");
-                }
-                if let Some(save) = console_replays::save_badge(recording.card_mbits, recording.save_count) {
-                    line.push_str(&format!("   ·   {save}"));
-                }
-                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                    ui.add(egui::Label::new(RichText::new(line).small().color(WEAK)).truncate());
-                });
-            });
-        });
-        if let Some(attempt) = attempt.filter(|_| open) {
-            let verbs = ("Play", "Copy", "Keep only this attempt in your GameCube replays.");
-            let rows = |ui: &mut egui::Ui| attempts_rows(ui, &recording.attempts, attempt, recording.frames, blocked, verbs);
-            match ui.push_id(&recording.path, rows).inner {
-                Some(AttemptAction::Play(attempt)) => action = Some(ConsoleAction::Play(attempt, 0)),
-                Some(AttemptAction::Take(attempt)) => action = Some(ConsoleAction::CopyAttempt(attempt)),
-                None => {}
-            }
-        }
-    });
-    action
+/// When a part of a combined run was recorded.
+fn segment_date(seg: &combined_runs::SegmentInfo) -> String {
+    // A Wii's clock has no time zone.
+    if seg.version == console_replays::VERSION { replays::wall_date(seg.started) } else { replays::date(seg.started) }
 }
 
 fn continuity_color(c: combined_runs::Continuity) -> Color32 {
@@ -1553,23 +1398,24 @@ pub(super) fn resets_card(ui: &mut egui::Ui, group: &[&replays::Replay], open: b
     let frames: u32 = group.iter().map(|r| r.frames).sum();
     let size_on_disk: u64 = group.iter().map(|r| r.size).sum();
     let count = if group.len() == 1 { "1 reset".to_string() } else { format!("{} resets", group.len()) };
-    let who = if newest.meta.solo {
+    let who = if group.iter().all(|r| r.meta.console.is_some()) {
+        "Solo on a Wii".to_string()
+    } else if newest.meta.solo {
         "Solo".to_string()
     } else if newest.meta.partner.is_empty() {
         "With your partner".to_string()
     } else {
         format!("With {}", newest.meta.partner)
     };
-    let mut about = replays::date(oldest.meta.started);
+    let mut about = oldest.meta.date();
     if group.len() > 1 {
-        let (y0, m0, d0, ..) = replays::civil(oldest.meta.started);
-        let (y1, m1, d1, h, mi, _) = replays::civil(newest.meta.started);
+        let (y0, m0, d0, ..) = replays::civil(oldest.meta.wall_time());
+        let (y1, m1, d1, h, mi, _) = replays::civil(newest.meta.wall_time());
         if (y0, m0, d0) == (y1, m1, d1) {
-            // "7 Dec 2026, 23:47 to 23:58 UTC"
-            about.truncate(about.len() - " UTC".len());
-            about.push_str(&format!(" to {h:02}:{mi:02} UTC"));
+            // "7 Dec 2026, 23:47 to 23:58"
+            about.push_str(&format!(" to {h:02}:{mi:02}"));
         } else {
-            about.push_str(&format!(" to {}", replays::date(newest.meta.started)));
+            about.push_str(&format!(" to {}", newest.meta.date()));
         }
     }
     let first = ui.min_rect().height() < 1.0;
@@ -1649,6 +1495,8 @@ pub(super) struct RunCard<'a> {
     pc: bool,
     /// Recorded on a console, whose clock has no time zone.
     console: bool,
+    /// It's only on an SD card.
+    on_card: bool,
     playable: bool,
     warning: Option<String>,
     /// The file has game states that Podrace won't load without asking.
@@ -1698,12 +1546,17 @@ impl<'a> RunCard<'a> {
         let codes = &replay.code_names;
         // Playing it only helps where it still plays as it was recorded.
         let differed = matches!(replay.check, Some(crate::checks::Outcome::Differs(_)));
-        let can_check = !differed
+        let can_check = !replay.on_card
+            && !differed
             && replay.warning().is_none()
             && replay.run().is_some_and(|run| {
                 run.seen && run.cleared() > 0 && (run.untimed || (run.table.is_none() && replay.check.is_none()))
             });
-        let find_out = if can_check { " Check it to find out." } else { "" };
+        let find_out = match (can_check, replay.on_card) {
+            (true, _) => " Check it to find out.",
+            (_, true) => " Copy it to this computer to find out.",
+            _ => "",
+        };
         Self {
             path: &replay.path,
             folder: replay.folder(),
@@ -1725,6 +1578,7 @@ impl<'a> RunCard<'a> {
                 .collect(),
             pc: false,
             console: m.console.is_some(),
+            on_card: replay.on_card,
             playable: true,
             warning: replay.warning(),
             asks: false,
@@ -1779,6 +1633,7 @@ impl<'a> RunCard<'a> {
             extras: (!mods.is_empty()).then(|| format!("Mods: {}", mods.join(", "))).into_iter().collect(),
             pc: true,
             console: false,
+            on_card: false,
             playable: replay.can_play(),
             warning: compat.message(),
             asks: !replay.own && replay.can_play(),
@@ -1801,14 +1656,14 @@ impl RunCard<'_> {
     }
 
     fn date(&self) -> String {
-        let date = replays::date(self.started);
-        if self.console { date.trim_end_matches(" UTC").into() } else { date }
+        if self.console { replays::wall_date(self.started) } else { replays::date(self.started) }
     }
 
     /// Who played it.
     fn who(&self) -> String {
         let partner = self.partner.map(|name| if name.is_empty() { "your partner" } else { name });
         match (self.by, partner) {
+            (None, None) if self.console => "Solo on a Wii".into(),
             (None, None) => "Solo".into(),
             (None, Some(p)) => format!("With {p}"),
             (Some(me), None) => format!("Solo by {me}"),
@@ -1826,6 +1681,7 @@ impl RunCard<'_> {
     fn title(&self) -> String {
         let partner = self.partner.map(|name| if name.is_empty() { "your partner" } else { name });
         match (self.pc, self.by, partner) {
+            (false, _, None) if self.console => "your Wii run".into(),
             (false, _, None) => "your GameCube solo run".into(),
             (false, _, Some(p)) => format!("the GameCube run with {p}"),
             (true, by, partner) => {
@@ -1890,6 +1746,9 @@ fn row_note(run: &RunCard<'_>) -> Option<(String, Color32)> {
     if run.warning.is_some() {
         return Some((if run.playable { "Older version" } else { "Can't be played here" }.into(), BAD));
     }
+    if run.on_card {
+        return Some(("Only on the SD card".into(), ACCENT));
+    }
     let wrong = run.badges.iter().find(|(_, color)| *color != WEAK);
     wrong.cloned().or_else(|| match run.watch_for.as_slice() {
         [] => None,
@@ -1928,11 +1787,14 @@ fn row_menu(
         let hint = "Put the game back to the recording wherever it plays differently.";
         item(ui, blocked.is_none(), "Watch with corrections…", hint, ReplayAction::ConfirmStates(Some(path())));
     }
-    if run.pc {
-        item(ui, true, "Export…", "Save a copy to share.", ReplayAction::Export(path()));
+    if run.on_card {
+        let hint = "Keep it with your replays. The one on the card stays.";
+        item(ui, true, "Copy to this computer", hint, ReplayAction::Copy(path()));
     }
+    item(ui, true, "Export…", "Save a copy to share.", ReplayAction::Export(path()));
     item(ui, true, "Open folder", "Open this recording's folder.", ReplayAction::Folder(run.folder.to_path_buf()));
-    item(ui, can_delete, "Delete…", "", ReplayAction::Confirm(Some(path())));
+    let label = if run.on_card { "Delete from the SD card…" } else { "Delete…" };
+    item(ui, can_delete, label, "", ReplayAction::Confirm(Some(path())));
     action
 }
 
@@ -2088,7 +1950,11 @@ pub(super) fn replay_card(
                 });
             }
             Some(Confirming::Delete) => _ = ui.horizontal(|ui| {
-                let label = if run.files > 1 { format!("Delete all {} recordings", run.files) } else { "Delete it".into() };
+                let label = match run.files {
+                    _ if run.on_card => "Delete the only copy, on the SD card".into(),
+                    1 => "Delete it".into(),
+                    n => format!("Delete all {n} recordings"),
+                };
                 if ui.button(RichText::new(label).color(BAD)).clicked() {
                     action = Some(ReplayAction::Delete(run.path.to_owned()));
                 }
@@ -2277,15 +2143,14 @@ mod tests {
             let row = after_click(&mut app, "…", page);
             let asks = pc && RunCard::pc(&app.pc_replays.as_ref().unwrap()[0], None).asks;
             assert_eq!(count_of(&row, "Watch with corrections…"), usize::from(asks));
-            assert_eq!(count_of(&row, "Export…"), usize::from(pc));
-            for label in ["Splits and details", "Open folder", "Delete…", "Import…", "Delete it", "Keep"] {
+            for label in ["Export…", "Splits and details", "Open folder", "Delete…", "Import…", "Delete it", "Keep"] {
                 assert_eq!(count_of(&row, label), 1, "pc={pc}: {label}: {row:?}");
             }
             let more = after_click(&mut app, "More", page);
             for label in ["Save co-op runs", "Save solo runs", "Combine…", "Refresh", "Open folder"] {
                 assert_eq!(count_of(&more, label), 1, "pc={pc}: {label}: {more:?}");
             }
-            assert_eq!(count_of(&more, "Save podrace.dol…"), usize::from(!pc));
+            assert_eq!(count_of(&more, "Copy runs from a Wii"), usize::from(!pc));
         }
     }
 
@@ -2401,37 +2266,62 @@ mod tests {
     }
 
     #[test]
-    fn the_sd_card_shows_what_is_new_on_it() {
+    fn a_run_only_on_the_card_is_in_the_list_and_can_be_copied() {
         let dir = tempfile::tempdir().unwrap();
         let mut app = previews::app(dir.path(), true);
         app.settings.play_pc = false;
+        previews::add_card(&mut app, false);
         let page = |app: &mut App, ui: &mut egui::Ui| {
-            app.console_replays(ui);
-            if app.console_runs.is_empty() {
-                app.recorder_line(ui);
-            }
+            app.replay_toolbar(ui);
+            app.card_notes(ui);
+            app.replay_list(ui, true);
         };
-        // The recorder can be saved before there's anything on a card.
-        let empty = texts(&mut app, page);
-        assert_eq!((count_of(&empty, "Save podrace.dol…"), count_of(&empty, "On your SD card")), (1, 0));
-
-        // One is copied and the other has no run in it.
-        app.console_runs = previews::console_runs();
-        app.console_runs[0].frames = 60 * 60 * 60 * 12;
-        let folded = texts(&mut app, page);
-        assert_eq!((count_of(&folded, "Nothing new to copy."), count_of(&folded, "Show 2 more")), (1, 1));
-        assert_eq!(count_of(&folded, "Play"), 0);
-        app.show_all_console = true;
-        let all = texts(&mut app, page);
-        assert_eq!((count_of(&all, "Play"), count_of(&all, "Copied"), count_of(&all, "Copy")), (2, 1, 1));
-        app.show_all_console = false;
-        app.console_runs[0].copied = false;
-        let new = texts(&mut app, page);
-        for label in ["Play", "Copy", "Show 1 more", "3 other attempts"] {
-            assert_eq!(count_of(&new, label), 1, "{label}: {new:?}");
+        let shown = texts(&mut app, page);
+        for label in ["2 recordings are only on the SD card.", "Copy them here", "Solo on a Wii"] {
+            assert!(count_of(&shown, label) >= 1, "{label}: {shown:?}");
         }
-        assert!(new.iter().any(|t| t.starts_with("Not complete   ·   10 of 17 chapters. Left: ")), "{new:?}");
-        assert!(!new.iter().any(|t| t.contains("UTC")));
+        assert!(!shown.iter().any(|t| t.contains("UTC")));
+        // The other has no run in it, and is folded with the resets.
+        assert_eq!(shown.iter().filter(|t| t.starts_with("Only on the SD card")).count(), 1, "{shown:?}");
+        let menu = after_click(&mut app, "…", page);
+        for label in ["Copy to this computer", "Delete from the SD card…"] {
+            assert_eq!(count_of(&menu, label), 1, "{label}: {menu:?}");
+        }
+        assert_eq!(count_of(&menu, "Check"), 0);
+        // Those that were deleted here are not brought up again.
+        app.only_on_cards.iter_mut().for_each(|r| r.copied_before = true);
+        assert_eq!(count_of(&texts(&mut app, page), "Copy them here"), 0);
+    }
+
+    #[test]
+    fn the_guide_goes_by_the_card() {
+        use crate::sd_cards::{Problem, Recorder};
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = previews::app(dir.path(), true);
+        let page = |app: &mut App, ui: &mut egui::Ui| {
+            app.wii_guide(ui);
+            app.card_notes(ui);
+        };
+        assert!(texts(&mut app, page).is_empty());
+        app.wii_guide = true;
+        let none = texts(&mut app, page);
+        for label in ["Put the SD card in this computer.", "Save it somewhere else…"] {
+            assert_eq!(count_of(&none, label), 1, "{label}: {none:?}");
+        }
+        app.cards = vec![previews::sd_card(Recorder::Missing)];
+        assert_eq!(count_of(&texts(&mut app, page), "Copy podrace.dol to the card"), 1);
+        app.cards[0].recorder = Recorder::Ready;
+        assert_eq!(count_of(&texts(&mut app, page), "podrace.dol is on the card."), 1);
+        app.cards[0].recorder = Recorder::Old;
+        let old = texts(&mut app, page);
+        assert_eq!((count_of(&old, "Update podrace.dol"), count_of(&old, "Update it")), (1, 0));
+        app.wii_guide = false;
+        assert_eq!(count_of(&texts(&mut app, page), "Update it"), 1);
+        // Nothing can be written to this one.
+        app.cards[0].problem = Some(Problem::Locked);
+        assert_eq!(count_of(&texts(&mut app, page), "Update it"), 0);
+        app.wii_guide = true;
+        assert!(texts(&mut app, page).iter().any(|t| t.contains("switch on its side")));
     }
 
     #[test]
@@ -2510,7 +2400,7 @@ mod tests {
         }
     }
 
-    /// PODRACE_CAPTURE: a recording, copied first. PODRACE_EMULATOR and PODRACE_DISC: what plays it.
+    /// PODRACE_CAPTURE: a recording, as it is on the SD card or copied. PODRACE_EMULATOR and PODRACE_DISC: what plays it.
     #[test]
     #[ignore = "manual test with a recording and the disc"]
     fn check_capture() {
@@ -2522,8 +2412,12 @@ mod tests {
         app.settings.disc = Some(var("PODRACE_DISC"));
         let root = replays::root(&app.dirs.data);
         std::fs::create_dir_all(&root).unwrap();
-        let path = root.join("capture.podrace");
-        std::fs::copy(var("PODRACE_CAPTURE"), &path).unwrap();
+        let capture = var("PODRACE_CAPTURE");
+        let path = if console_replays::journal(&capture) {
+            console_replays::import(&console_replays::read(&capture).unwrap(), &root).unwrap()
+        } else {
+            replays::import(&capture, &root).unwrap()
+        };
         let load = |app: &mut App| {
             app.invalidate_replays();
             app.load_replays();

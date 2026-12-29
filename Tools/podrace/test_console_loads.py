@@ -30,6 +30,17 @@ class ConsoleLoads(unittest.TestCase):
         self.assertEqual(opening["frames"], 10)
         self.assertEqual(opening["end"] - opening["start"], 4)
 
+    def test_a_copy_reads_like_the_original(self):
+        data = journal()
+        chunk = lambda tag, payload: struct.pack("<BI", tag, len(payload)) + payload
+        parts = [chunk(1, b"{}"), chunk(0x45, data[:512]), chunk(0x44, bytes(4) + bytes(300)),
+                 chunk(3, b"frames"), chunk(0x43, data[1024:1536])]
+        copy = b"PODR\2\0\0\0" + b"".join(parts)
+        self.assertEqual(list(samples(io.BytesIO(copy))), list(samples(io.BytesIO(data))))
+        del parts[1]
+        with self.assertRaisesRegex(ValueError, "header"):
+            list(samples(io.BytesIO(b"PODR\2\0\0\0" + b"".join(parts))))
+
     def test_flags(self):
         for flags, known in ((3, True), (7, True), (1, False), (11, False)):
             data = journal()
