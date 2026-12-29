@@ -550,6 +550,12 @@ int OldDiscTiming()
   return SessionActive() ? old : 0;
 }
 
+bool OldNametags()
+{
+  static const bool old = EnvIs("PODRACE_OLD_NAMETAGS", "1");
+  return old && SessionActive();
+}
+
 int TestSnapshotEvery()
 {
   const std::string value = GetEnv("ORCA_TEST_SNAPSHOT_EVERY");

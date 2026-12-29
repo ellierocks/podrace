@@ -1,7 +1,9 @@
 // Player nametags for LEGO Star Wars: The Video Game (GameCube, NTSC-U), drawn by the game.
 //
+// Only for replays from up to LINK_COMPAT 160. Runs since have the mod in Launcher/gc/mods/nametags.
+//
 // This is guest code: gen.py compiles it for the GameCube's CPU, links it into the dead title
-// movie player (fn_80048B04) and writes it into Data/Sys/Orca/GL5E4F.patches. The HUD pass
+// movie player (fn_80048B04) and writes it into Data/Sys/Orca/GL5E4F.oldnametags.patches. The HUD pass
 // (fn_800D8038) calls nt_hook in place of fn_800D5EC8, which projects the game's own floating
 // text and is skipped in cutscenes. nt_hook runs that and then draws a name over each joined
 // player with the game's text renderer (fn_8007AC80), so the names are part of the game's picture:

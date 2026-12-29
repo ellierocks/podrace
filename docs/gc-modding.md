@@ -2,7 +2,7 @@
 
 Podrace's mods for the US GameCube release of LEGO Star Wars (`GL5E4F`) are small C programs compiled to
 PowerPC code. They ship inside Podrace and stay off until a player ticks them on the launcher's **Mods**
-page, alongside Gecko codes. A mod can also be [packed into one file](#share-it) that players import on
+page, alongside Gecko codes (only [Nametags](../Launcher/gc/mods/nametags) starts on). A mod can also be [packed into one file](#share-it) that players import on
 the **Mods** page, without waiting for a release and without the 3,264-byte Gecko code limit.
 
 GameCube mods work only in Podrace, not on a GameCube console or in other Dolphin builds. Podrace loads
@@ -91,7 +91,7 @@ If nothing has the name you want:
 - Read the Evidence tables of the mods in [`Launcher/gc/mods`](../Launcher/gc/mods). They cover the HUD,
   menus, fades and room changes.
 - Look at what Podrace already uses in `Launcher/gc/runtime/runtime.c`,
-  `Source/Core/Core/Orca/Games/Lsw1/DropOut.cpp` and `Tools/podrace/lsw1-nametags/nametags.c`.
+  `Source/Core/Core/Orca/Games/Lsw1/DropOut.cpp`.
 - `uses` finds direct branches, small-data accesses through `r2` and `r13`, nearby `lis` + low-half pairs,
   and 4-byte pointer tables. Indirect calls through a register or vtable can be missed.
 
@@ -168,7 +168,7 @@ The build checks each folder and explains what is wrong:
 - **Reserved addresses:** `modkit.py` refuses changes to `0x800a137c` and `0x800a1464`, because Podrace's
   runtime takes those two calls to drive `step()` and `draw()`. At boot, Podrace also refuses any mod that
   clashes with its own patches (`Data/Sys/Orca/GL5E4F.patches`, `GL5E4F.fastloads.patches`, `0x80025c0c`,
-  and nametags), another mod, or an enabled Gecko code.
+  and the players' names from `0x8010ca18`), another mod, or an enabled Gecko code.
 - **`start`** runs once just before the first step, after the game has loaded and your memory is zeroed.
 - **`step`** runs just before each step of the game, with both players' pads (`ModStep`). On a GameCube
   controller, `MOD_JUMP` is A, `MOD_ATTACK` is B, `MOD_SPECIAL` is X, `MOD_TAG` is Y and `MOD_PAUSE` is
@@ -191,6 +191,8 @@ The build checks each folder and explains what is wrong:
   Something beside the portraits should come and go with them. The float at `0x8040a6bc` goes from 0 to 1
   as they slide in, and [input-display](../Launcher/gc/mods/input-display)'s Evidence table says when the
   game draws them.
+- To draw at a character, or under the HUD instead of over it, see how [nametags](../Launcher/gc/mods/nametags)
+  projects its place and hooks the HUD pass.
 - **`mod_player_name`** returns the players' room names (0 for Player 1, 1 for Player 2), or `"P1"` and
   `"P2"` without names.
 - **`mod_log`** writes a line to Podrace's rollback log (`GameCube mod: ...`). Lines written during a

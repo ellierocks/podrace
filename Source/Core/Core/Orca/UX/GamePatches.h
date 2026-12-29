@@ -82,6 +82,8 @@ std::string FastLoadsPatchesPath(std::string_view game);
 std::string QuickLoadsPatchesPath(std::string_view game);
 // and what it adds since Orca::QuietLoads.
 std::string QuietLoadsPatchesPath(std::string_view game);
+// The nametags of a replay from before they were a mod (Orca::OldNametags).
+std::string OldNametagsPatchesPath(std::string_view game);
 
 // Nullopt, with a reason, for the first malformed line or a repeated address.
 std::optional<std::vector<GamePatch>> ParseGamePatches(std::string_view text, std::string* error);

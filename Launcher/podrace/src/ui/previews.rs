@@ -62,6 +62,7 @@ pub(crate) fn app(dir: &std::path::Path, ready: bool) -> App {
         ..Default::default()
     };
     app.gc_mods.found = Some(Ok(vec![
+        module("nametags", "Nametags", "Shows each player's name over their character, in that player's color.", false),
         module("room-timer", "Room timer", "Shows how long the room took, and the time of the room before it.", false),
         module("room-retry", "Room retry", "Press Z and Start to go back to the start of the room.", true),
     ]));
@@ -587,7 +588,6 @@ fn render_page_previews() {
             // Only Player 1's controls set up, though a guest plays with Player 2's.
             a.settings.pc_players[0].controller = Some(1);
             let settings = &mut a.lobby.as_mut().unwrap().room_settings;
-            settings.nametags = false;
             settings.fast_loads = true;
             let (id, name) = match mode {
                 RoomMode::GameCube => ("room-retry", "Room retry"),

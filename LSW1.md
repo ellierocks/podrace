@@ -31,11 +31,11 @@ controller on port 2, and that is how LSW1 drop-in co-op already works.
 | Our own transport: direct ICE link (libjuice, STUN, optional TURN), signalled by the launcher's room server | done |
 | Podrace: the launcher, the room server and the rebranded emulator; Linux and Windows release zips, and a Windows installer (MSI) with GameCube adapter setup | done |
 | Co-op runs with two players on different networks | done |
-| Room settings the host controls: input delay, Wii or fast loads, dual core, drop-out pause, player names, mods, Gecko codes | done |
+| Room settings the host controls: input delay, Wii or fast loads, dual core, drop-out pause, mods, Gecko codes | done |
 | Mods for this game: code that Podrace puts in the game's memory, with room for more than Gecko codes have (see [docs/gc-modding.md](docs/gc-modding.md)) | done |
 | Spectating: the host plays ports 1 and 2 and the guest watches | done |
 | Replays: each run saved as one `.podrace` file, with seeking | done |
-| Player names over each player, drawn by the game as an in-game mod (see "Player names") | done |
+| Player names over each player, drawn by the game, as the mod Nametags (see "Player names") | done |
 | Updates in the launcher: full and emulator-reusing partial updates, hotfixes applied on close | done |
 | Shared shader lists between runners, through the room server | done |
 | Required PR checks: LINK_COMPAT, launcher tests, the Linux emulator and unit tests | done |
@@ -232,22 +232,24 @@ loop that reads the pending level, `0x804093B0`), as Brawl's profile does.
 
 ## Player names
 
-The names over the players are drawn by the game itself. `Tools/podrace/lsw1-nametags/nametags.c`
-is PowerPC code that `gen.py` compiles, links into code the game never runs (the dead title movie
-player `fn_80048B04`, unused `movie_data`, and the rest of `fn_8010CA18`) and writes into
-`Data/Sys/Orca/GL5E4F.patches`. The HUD pass (`fn_800D8038`) calls it in place of
-`fn_800D5EC8`, which projects the game's floating text and portrait bubbles. It runs that call,
-then draws each name with the game's text renderer (`fn_8007AC80`): in the game's font, under its
-HUD, in the picture the game made, at the game's frame rate. There is no host overlay, so there
+The names over the players are drawn by the game itself, by the mod
+[`Launcher/gc/mods/nametags`](Launcher/gc/mods/nametags). The HUD pass (`fn_800D8038`) calls it in
+place of `fn_800D5EC8`, which projects the game's floating text and portrait bubbles. It runs that
+call, then draws each name with the game's text renderer (`fn_8007AC80`): in the game's font, under
+its HUD, in the picture the game made, at the game's frame rate. There is no host overlay, so there
 is nothing to latch to the picture, and a name can't lag or judder behind its player.
 
-Podrace writes the names and the switch into a block at `0x8010CAF0` at each frame boundary
-(`Lsw1::WriteNametags`, from the session's frame callback and rollback's re-run frames), and the
-code reads only game memory. Both peers and replays therefore draw the same names from the same
-RAM, and the few words of easing state (`0x8010CA28`) roll back with everything else. The switch
-is a room setting: the host's "Player names" choice applies to both players and is kept in the
-replay. Names are cut to 24 characters, and characters the game's font lacks are spelled with
-ones it has (`Lsw1::Shown`).
+Podrace writes the names into a block at `0x8010CAF0` at each frame boundary (`Lsw1::WriteNametags`,
+from the session's frame callback and rollback's re-run frames), and mods read them there through
+`mod_player_name`. Both peers and replays therefore draw the same names from the same RAM, and the
+easing state is in the mod's memory, which rolls back with everything else. As with every GameCube
+mod, the host's choice applies to both players and is kept in the replay. Names are cut to 24
+characters, and characters the game's font lacks are spelled with ones it has (`Lsw1::Shown`).
+
+Up to `LINK_COMPAT` 160 every run had this code as a forced patch, on or off, and a replay's
+checksums cover it. So a replay from then sets `PODRACE_OLD_NAMETAGS=1`, which adds
+`Data/Sys/Orca/GL5E4F.oldnametags.patches`, and `ORCA_NAMEPLATES` says whether the names show.
+`Tools/podrace/lsw1-nametags/gen.py` made that file from `nametags.c` there. Leave both as they are.
 
 **Where a name goes.** Over the head, from the character's own model extents (as the camera's
 aim, `fn_800ACAF8`, adds them), so a tall model or Yoda gets its name just over its head. While
@@ -269,9 +271,6 @@ Flag `0x4000` of the level info's second word marks hub levels such as the Diner
 `cut.c` test it); it doesn't hide the HUD. `fn_8007AC80` measures its text before skipping text off
 the picture, and its height comes back negative because the font's scale flips y. Flag `0x4` puts
 the text's bottom at y.
-
-Run `gen.py <GL5E4F main.dol>` after editing `nametags.c` (it needs clang and ld.lld), and
-`gen.py <main.dol> --check` to confirm the patches are up to date.
 
 ## Input latency
 

@@ -28,8 +28,6 @@ pub struct LinkPlan {
     pub pause_rollback_on_dropout: bool,
     pub dual_core: bool,
     pub fast_loads: bool,
-    /// The names over the players (the host's choice when synced).
-    pub nametags: bool,
     /// The Gecko codes both players agreed on (codes.rs), if any are on.
     pub codes: Option<PathBuf>,
     /// The list of the mods that both players run (gc_mods.rs), if any are on.
@@ -53,8 +51,8 @@ pub struct ReplayPlan {
     pub quiet_loads: bool,
     /// The older normal loads it was recorded with, if not today's (replays::Meta::old_disc_timing).
     pub old_disc_timing: Option<&'static str>,
-    /// Whether the run was recorded with the names over the players.
-    pub nametags: bool,
+    /// Whether the names showed, if it's from before they were a mod (replays::Meta::old_nametags).
+    pub old_nametags: Option<bool>,
     /// The list of the mods it was recorded with (gc_mods.rs), if any were on.
     pub mods: Option<PathBuf>,
     /// The one attempt to play, of a console recording with several.
@@ -322,9 +320,8 @@ fn replay_env(command: &mut Command, plan: &ReplayPlan, files: &replays::Playbac
         .env("ORCA_SESSION", "1")
         .env("ORCA_NAME_P1", names[0].trim())
         .env("ORCA_NAME_P2", names[1].trim())
-        .env("ORCA_NAMEPLATES", if plan.nametags { "on" } else { "off" })
         .env("ORCA_LINK_REPLAY", &files.pads);
-    for name in ["ORCA_LINK", "ORCA_LINK_GECKO", "PODRACE_FAST_LOADS", "PODRACE_OLD_DISC_TIMING", "YG_DUAL_CORE"] {
+    for name in ["ORCA_LINK", "ORCA_LINK_GECKO", "PODRACE_FAST_LOADS", "PODRACE_OLD_DISC_TIMING", "PODRACE_OLD_NAMETAGS", "ORCA_NAMEPLATES", "YG_DUAL_CORE"] {
         command.env_remove(name);
     }
     if let Some((start, last)) = files.part {
@@ -351,6 +348,9 @@ fn replay_env(command: &mut Command, plan: &ReplayPlan, files: &replays::Playbac
     }
     if let Some(timing) = plan.old_disc_timing {
         command.env("PODRACE_OLD_DISC_TIMING", timing);
+    }
+    if let Some(shown) = plan.old_nametags {
+        command.env("PODRACE_OLD_NAMETAGS", "1").env("ORCA_NAMEPLATES", if shown { "on" } else { "off" });
     }
     if plan.dual_core {
         command.env("YG_DUAL_CORE", "1");
@@ -541,12 +541,6 @@ impl Game {
         let _ = std::fs::create_dir_all(&logs);
         // 0.2.10 installed a texture pack here; Podrace no longer ships one.
         let _ = std::fs::remove_dir_all(user.join("Load/Textures/GL5E4F/podrace-ui"));
-        // Synced game memory holds the switch, so a link and a replay take the run's own.
-        let nametags = match &launch {
-            Launch::Link(plan) => plan.nametags,
-            Launch::Solo { .. } => settings.nametags,
-            Launch::Replay(plan) => plan.nametags,
-        };
         let kind = match launch {
             Launch::Link(plan) => Kind::Link(plan.generation),
             Launch::Solo { .. } => Kind::Solo,
@@ -585,10 +579,11 @@ impl Game {
             .arg("-e")
             .arg(disc)
             .env("ORCA_SESSION", "1")
-            // The names over the players in LEGO Star Wars (Games/Lsw1/Nameplates.h).
+            // The players' names, for the game's mods (Games/Lsw1/Nameplates.h).
             .env("ORCA_NAME_P1", names[0].trim())
             .env("ORCA_NAME_P2", names[1].trim())
-            .env("ORCA_NAMEPLATES", if nametags { "on" } else { "off" })
+            .env_remove("ORCA_NAMEPLATES")
+            .env_remove("PODRACE_OLD_NAMETAGS")
             .env_remove("ORCA_UX_STATS")
             .env_remove("ORCA_LINK_PARK")
             .env_remove("ORCA_LINK_SPECTATE")
@@ -895,7 +890,7 @@ mod tests {
                 mods: gc_mods::stage(dir.path(), &mods).unwrap(),
                 seat_names: seat_names(meta.seat, &meta.me, &meta.partner),
                 dual_core: meta.dual_core,
-                nametags: meta.nametags,
+                old_nametags: meta.old_nametags(),
                 fast_loads: meta.fast_loads,
                 quick_loads: meta.quick_loads(),
                 quiet_loads: meta.link_compat.is_some_and(|compat| compat >= 155),
@@ -1068,7 +1063,7 @@ mod tests {
         let fake_emu = root.join("fake-emu.sh");
         std::fs::write(
             &fake_emu,
-            "#!/bin/sh\nprintf '%s\\n' \"$PODRACE_LAUNCHER_CONFIG\" \"$@\" > \"$2/args\"\nprintf 'STATS=%s\\nPERF=%s\\nPARK=%s\\nDUAL=%s\\nSPECTATE=%s\\nFAST=%s\\nOLDDISC=%s\\nTAGS=%s\\nMODS=%s\\nPART=%s-%s from %s\\n' \"${ORCA_UX_STATS-unset}\" \"${ORCA_LINK_PERF-unset}\" \"${ORCA_LINK_PARK-unset}\" \"${YG_DUAL_CORE-unset}\" \"${ORCA_LINK_SPECTATE-unset}\" \"${PODRACE_FAST_LOADS-unset}\" \"${PODRACE_OLD_DISC_TIMING-unset}\" \"${ORCA_NAMEPLATES-unset}\" \"${ORCA_GAME_MODS-unset}\" \"${ORCA_LINK_REPLAY_START-unset}\" \"${ORCA_LINK_REPLAY_TO-unset}\" \"${ORCA_LINK_REPLAY_FROM-unset}\"\nif [ \"$ORCA_LINK\" = 1 ]; then\nprintf '%s\\n' 'lk {\"signal\":{\"key\":\"test-key\"}}' 'lk {\"status\":\"playing\"}'\nfi\n",
+            "#!/bin/sh\nprintf '%s\\n' \"$PODRACE_LAUNCHER_CONFIG\" \"$@\" > \"$2/args\"\nprintf 'STATS=%s\\nPERF=%s\\nPARK=%s\\nDUAL=%s\\nSPECTATE=%s\\nFAST=%s\\nOLDDISC=%s\\nTAGS=%s-%s\\nMODS=%s\\nPART=%s-%s from %s\\n' \"${ORCA_UX_STATS-unset}\" \"${ORCA_LINK_PERF-unset}\" \"${ORCA_LINK_PARK-unset}\" \"${YG_DUAL_CORE-unset}\" \"${ORCA_LINK_SPECTATE-unset}\" \"${PODRACE_FAST_LOADS-unset}\" \"${PODRACE_OLD_DISC_TIMING-unset}\" \"${PODRACE_OLD_NAMETAGS-unset}\" \"${ORCA_NAMEPLATES-unset}\" \"${ORCA_GAME_MODS-unset}\" \"${ORCA_LINK_REPLAY_START-unset}\" \"${ORCA_LINK_REPLAY_TO-unset}\" \"${ORCA_LINK_REPLAY_FROM-unset}\"\nif [ \"$ORCA_LINK\" = 1 ]; then\nprintf '%s\\n' 'lk {\"signal\":{\"key\":\"test-key\"}}' 'lk {\"status\":\"playing\"}'\nfi\n",
         )
         .unwrap();
         std::fs::set_permissions(&fake_emu, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -1115,7 +1110,6 @@ mod tests {
             pause_rollback_on_dropout: true,
             dual_core: false,
             fast_loads: false,
-            nametags: false,
             codes: None,
             mods: None,
             record: None,
@@ -1134,7 +1128,7 @@ mod tests {
         assert!(out.contains("PARK=1\n"), "got:\n{out}");
         assert!(out.contains("FAST=unset\n"), "got:\n{out}");
         assert!(out.contains("DUAL=unset\n"), "got:\n{out}");
-        assert!(out.contains("TAGS=off\n"), "got:\n{out}");
+        assert!(out.contains("TAGS=unset-unset\n"), "got:\n{out}");
 
         assert!(out.contains("MODS=unset\n"), "got:\n{out}");
         plan.mods = Some(list.clone());
@@ -1146,9 +1140,7 @@ mod tests {
         settings.perf = "fps".into();
         settings.pause_rollback_on_dropout = false;
         settings.dual_core = false;
-        settings.nametags = false;
         plan.pause_rollback_on_dropout = true;
-        plan.nametags = true;
         plan.dual_core = true;
         plan.fast_loads = true;
         let out = run(&settings, Launch::Link(&plan));
@@ -1157,8 +1149,6 @@ mod tests {
         assert!(out.contains("PARK=1\n"), "got:\n{out}");
         assert!(out.contains("FAST=3\n"), "got:\n{out}");
         assert!(out.contains("DUAL=1\n"), "got:\n{out}");
-        assert!(out.contains("TAGS=on\n"), "got:\n{out}");
-        plan.nametags = false;
 
         // Off removes ORCA_UX_STATS; LinkPlan off removes PARK and DUAL even if local Settings are on.
         settings.link_stats = "off".into();
@@ -1202,8 +1192,7 @@ mod tests {
         assert!(out.contains("PARK=unset\n"), "got:\n{out}");
         assert!(out.contains("FAST=unset\n"), "got:\n{out}");
         assert!(out.contains("DUAL=1\n"), "got:\n{out}");
-        // Solo has no room, so this player's own switch decides.
-        assert!(out.contains("TAGS=off\n"), "got:\n{out}");
+        assert!(out.contains("TAGS=unset-unset\n"), "got:\n{out}");
 
         let out = run(
             &settings,
@@ -1232,7 +1221,7 @@ mod tests {
             quick_loads: true,
             quiet_loads: true,
             old_disc_timing: None,
-            nametags: true,
+            old_nametags: None,
             mods: Some(list.clone()),
             attempt: None,
             from_frame: 0,
@@ -1251,7 +1240,7 @@ mod tests {
         let out = run(&settings, Launch::Replay(&replay_part));
         assert!(out.contains("PART=600-899 from 700\n"), "got:\n{out}");
         let replay_sc = ReplayPlan { attempt: None, from_frame: 0, ..replay_part };
-        assert!(out.contains("TAGS=on\n"), "got:\n{out}");
+        assert!(out.contains("TAGS=unset-unset\n"), "got:\n{out}");
         assert!(out.contains("FAST=unset\n"), "got:\n{out}");
         assert!(out.contains("DUAL=unset\n"), "got:\n{out}");
 
@@ -1271,6 +1260,11 @@ mod tests {
         };
         let out = run(&settings, Launch::Replay(&replay_quick));
         assert!(out.contains("FAST=2\n"), "got:\n{out}");
+        // One from before the nametags were a mod gets the ones it had in the game's memory.
+        for (shown, tags) in [(true, "TAGS=1-on\n"), (false, "TAGS=1-off\n")] {
+            let old = ReplayPlan { old_nametags: Some(shown), ..replay_dc.clone() };
+            assert!(run(&settings, Launch::Replay(&old)).contains(tags));
+        }
         // A recording from before quick loads keeps the load times it was made with.
         let replay_old = ReplayPlan {
             quick_loads: false,

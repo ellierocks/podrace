@@ -339,6 +339,11 @@ std::string QuietLoadsPatchesPath(std::string_view game)
   return File::GetSysDirectory() + "Orca/" + std::string(game) + ".quietloads.patches";
 }
 
+std::string OldNametagsPatchesPath(std::string_view game)
+{
+  return File::GetSysDirectory() + "Orca/" + std::string(game) + ".oldnametags.patches";
+}
+
 namespace
 {
 // Reloaded when the profile or Fast loads changes. CPU thread only.
@@ -421,6 +426,8 @@ const std::vector<GamePatch>& ActivePatches()
     s_for = want;
     s_patches.clear();
     std::vector<std::string> paths{File::GetSysDirectory() + "Orca/" + game + ".patches"};
+    if (Orca::OldNametags())
+      paths.push_back(OldNametagsPatchesPath(game));
     if (fast_loads)
       paths.push_back(FastLoadsPatchesPath(game));
     if (fast_loads && Orca::QuickLoads())

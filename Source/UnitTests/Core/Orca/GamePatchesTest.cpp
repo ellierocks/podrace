@@ -582,6 +582,22 @@ TEST(OrcaGamePatches, TheQuickLoadsFileReplacesOnlyNuStrIStr)
   EXPECT_TRUE(PlanGamePatches(patches, m, false).writes.empty());
 }
 
+TEST(OrcaGamePatches, TheOldNametagsAreApartFromWhatEveryRunHas)
+{
+  // Only a replay from before they were a mod gets them, on top of a file they share no word with.
+  std::set<u32> every;
+  for (const GamePatch& p : Shipped("GL5E4F.patches"))
+    every.insert(p.address);
+  bool hook = false;
+  for (const GamePatch& p : Shipped("GL5E4F.oldnametags.patches"))
+  {
+    EXPECT_FALSE(every.contains(p.address)) << std::hex << p.address;
+    hook |= p.address == 0x800D806C;
+  }
+  EXPECT_TRUE(hook);
+  EXPECT_FALSE(every.contains(0x800D806C));
+}
+
 TEST(OrcaGamePatches, TheGamesBubbleStays)
 {
   // FindContext (fn_80102BE0) draws its portrait bubble over a player it marks at

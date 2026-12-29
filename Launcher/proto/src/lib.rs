@@ -16,7 +16,7 @@ pub const PROTOCOL: u32 = 1;
 /// send the same number can run together whatever their versions, so a release that leaves co-op
 /// as it was keeps playing with the one before it. Bump it with any change to those; the release
 /// workflow checks (Tools/podrace/check-link-compat.sh).
-pub const LINK_COMPAT: u32 = 160;
+pub const LINK_COMPAT: u32 = 161;
 
 /// How long a room server holds the seat of a player whose connection dropped mid-run.
 pub const SEAT_HOLD_SECS: u64 = 120;
@@ -113,8 +113,7 @@ pub struct RoomSettings {
     pub code_names: Vec<String>,
     /// Spectator mode: the host plays ports 1 and 2 and the guest watches (ORCA_LINK_SPECTATE).
     pub spectator: bool,
-    /// The players' names over their characters in LEGO Star Wars (ORCA_NAMEPLATES). The game
-    /// draws them from synced memory, so both players need the host's choice.
+    /// GameCube: the mod nametags is on. `mods` lists it too: this is for launchers from before it was a mod.
     pub nametags: bool,
     /// PC: the mod baby-menu is on. `mods` lists it too: this is for launchers and room servers
     /// before 0.9.0, which know no other mod.

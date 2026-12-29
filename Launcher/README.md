@@ -25,7 +25,7 @@ rollback hides the delay, so both games stay frame-for-frame identical.
 
 The PC version has its own [section](#pc-version). From [Playing a run](#playing-a-run) on, this guide
 covers both, and says where something is GameCube only: Gecko codes, the memory
-card, **Player names**, **Fast loads** and TURN relays.
+card, **Fast loads** and TURN relays.
 
 ## PC version
 
@@ -424,7 +424,7 @@ its whole image on every 300th confirmed frame, for `pc/image-diff.py` to compar
    the ones that count for both players, and changing those makes both ready up again. On GameCube the
    host can also click **Swap ports** to switch who plays as Player 1 and Player 2.
    **Fast loads** defaults to off in every new room, which uses Wii disc timing for the GameCube
-   disc. The host can turn it on to skip emulated disc delays, and the game's wait for a screen
+   disc. The host can turn it on on the **Mods** page to skip emulated disc delays, and the game's wait for a screen
    refresh after each file it loads, for NoCuts runs that allow it.
    The room server needs Fast loads support to offer the toggle.
 6. Both players click **I'm ready**, and the host clicks **Start the run**. The host can change the input delay
@@ -496,9 +496,10 @@ no rollback. It uses your settings, mods, Gecko codes and a fresh memory card, a
 Port 1 is your controller, as in a co-op run. Port 2 is the GameCube adapter's port 2 when a controller
 is plugged in there. Otherwise it's the keys or gamepad set for Port 2 on the **Controls** page.
 
-**Fast loads** defaults to off, which uses Wii disc timing for the GameCube disc. Turn it on under
-**Solo**, or as the host in a room, to skip emulated disc delays and the game's wait after each file it loads, and to
-run loading screens at full speed (muted), for NoCuts runs that allow it.
+**Fast loads** defaults to off, which uses Wii disc timing for the GameCube disc. Turn it on on
+the **Mods** page, alone or as the host in a room, to skip emulated disc delays and the game's wait after each file it loads, and to
+run loading screens at full speed (muted), for NoCuts runs that allow it. Unlike a mod it turns itself off again,
+in each new room and when Podrace restarts, so you don't record a run with it by accident.
 
 Solo runs are saved to **Replays** too. Click **Stop** or close the game window to end one.
 
@@ -566,9 +567,9 @@ with the round trip.
 ## Mods
 
 Both versions have a **Mods** page, each with its own mods: one made for the GameCube version doesn't run in the PC
-version, or the other way round. It lists the mods that come with Podrace, all off at first, and the ones you tick run
-in every game. For the GameCube version those are Room timer, Input display, Room retry and Hide scenes, all for
-practice; [the PC guide](../docs/PC-GUIDE.md#mods) describes the PC version's. Podrace says which mod is missing, doesn't fit the game or clashes with another, and doesn't start the
+version, or the other way round. It lists the mods that come with Podrace, and the ones you tick run
+in every game. They are off at first, except the GameCube version's **Nametags**, which shows each player's name over
+their character. Its others are Room timer, Input display, Room retry and Hide scenes, all for practice; [the PC guide](../docs/PC-GUIDE.md#mods) describes the PC version's. Podrace says which mod is missing, doesn't fit the game or clashes with another, and doesn't start the
 run.
 
 For the GameCube version the page also has your Gecko codes, and says under each name whether it is a full mod or a
@@ -786,9 +787,6 @@ playback counts too, so you can jump around and still get it.
 - **Failed:** it differed and couldn't go on (including an untrusted file where **Watch** doesn't load
   saved states; use **Watch with corrections…** only if you trust who made it).
 
-On Play or in a room, **Player names** shows each name over the character, in that player's color. It's
-on at first. In co-op, the host chooses for both players.
-
 ## Settings
 
 **Help** is at the top: **Save a report…** saves one zip for a bug report, and nothing is sent by itself.
@@ -798,7 +796,7 @@ Everything a run needs is in the launcher. See the [performance guide](../Readme
 for graphics, system and connection settings.
 
 The switch at the top of the sidebar picks the GameCube or PC version, and every page follows it. Options
-that change a run, such as player names, fast loads and dual core, are on Play and in the room. Recording is on Replays. The rest is in Settings:
+that change a run, such as spectator mode and dual core, are on Play and in the room. Mods and fast loads are on Mods. Recording is on Replays. The rest is in Settings:
 
 - **Display:** for GameCube, the graphics backend, internal resolution, aspect ratio, anti-aliasing, texture
   filtering and fullscreen. For PC, resolution, VSync, windowed mode and, on Windows, refresh rate.

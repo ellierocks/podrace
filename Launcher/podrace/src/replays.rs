@@ -234,6 +234,10 @@ pub const FITTED_LOADS_COMPAT: u32 = 117;
 /// The first `LINK_COMPAT` whose normal loads use the drive measured on real Wiis.
 pub const WII_LOADS_COMPAT: u32 = 120;
 
+/// The first `LINK_COMPAT` whose nametags are a mod. A replay from before that gets the ones every run had
+/// in the game's memory then, on or off, or its checksums wouldn't match.
+pub const NAMETAGS_MOD_COMPAT: u32 = 161;
+
 /// The game runs at 60 frames a second (NTSC).
 pub const FPS: u32 = 60;
 
@@ -263,7 +267,8 @@ pub struct Meta {
     pub fast_loads: bool,
     /// Spectator mode: the host played ports 1 and 2 and the guest watched.
     pub spectator: bool,
-    /// Recorded with the names over the players (on unless the run turned them off).
+    /// The names over the players showed, in a run from before `NAMETAGS_MOD_COMPAT` (on unless the run turned
+    /// them off). Now `mods` has them.
     #[serde(default = "yes")]
     pub nametags: bool,
     /// The mods that were on.
@@ -283,6 +288,12 @@ impl Meta {
             Some(compat) if compat >= FITTED_LOADS_COMPAT => Some("2"),
             _ => Some("1"),
         }
+    }
+
+    /// Whether the names showed, for a replay from before they were a mod.
+    pub fn old_nametags(&self) -> Option<bool> {
+        let old = self.link_compat.is_none_or(|compat| compat < NAMETAGS_MOD_COMPAT);
+        old.then_some(self.nametags)
     }
 
     pub fn mod_names(&self) -> Vec<String> {

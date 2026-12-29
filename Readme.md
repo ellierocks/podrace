@@ -31,7 +31,7 @@ way on both.
 
 - A fresh shared memory card in slot A for each run, so you can save as on a console.
 - A synced reset (**Ctrl+Shift+R**): both games reset on the same frame, for episode-end skips.
-- Optional player names above each character.
+- Player names above each character (the **Nametags** mod, on at first).
 
 **Timing you can compare**
 
@@ -43,7 +43,7 @@ way on both.
 
 - Four-letter room codes, with no port forwarding for most home connections.
 - The lobby checks the disc and co-op compatibility before **I'm ready** turns on. The host
-  controls player port swaps, active Gecko codes, player names and rollback settings.
+  controls player port swaps, mods, active Gecko codes and rollback settings.
 - Included Gecko codes (Baby Menu, Cutscene Pausing, No Title Movie, Nocuts Noships 3.9 and Only Barrel)
   and built-in practice mods (**Room timer**, **Input display**, **Room retry** and **Hide scenes**), all
   off at first, plus importing your Dolphin mappings, Gecko codes and custom `.zip` mods.

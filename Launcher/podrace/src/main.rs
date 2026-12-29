@@ -1363,7 +1363,7 @@ impl App {
             fast_loads: self.lobby.as_ref().is_some_and(|lobby| {
                 lobby.seat == 0 && lobby.fast_loads_supported && lobby.fast_loads
             }),
-            nametags: self.settings.nametags,
+            nametags: mods.iter().any(|m| m.id == mods::NAMETAGS),
             codes_ini: self.codes.active_ini(),
             code_names: self.codes.active_names(),
             spectator: self
@@ -2724,11 +2724,6 @@ impl App {
         } else {
             self.settings.dual_core
         };
-        let nametags = if synced {
-            lobby.room_settings.nametags
-        } else {
-            self.settings.nametags
-        };
         let codes_result = if synced && lobby.seat != 0 {
             match lobby.room_settings.codes_ini.as_deref() {
                 Some(ini) => Codes::write_sanitized_ini(ini, &self.dirs.user),
@@ -2763,7 +2758,7 @@ impl App {
                 dual_core,
                 fast_loads,
                 spectator: spectate,
-                nametags,
+                nametags: false,
                 mods: used_mods,
             };
             match replays::create(&replays::root(&self.dirs.data), &meta, codes.as_deref()) {
@@ -2788,7 +2783,6 @@ impl App {
             pause_rollback_on_dropout,
             dual_core,
             fast_loads,
-            nametags,
             codes,
             mods,
             record: record.clone(),
@@ -3237,7 +3231,7 @@ impl App {
                 game::seat_names(replay.meta.seat, &replay.meta.me, &replay.meta.partner)
             },
             dual_core: replay.meta.dual_core,
-            nametags: replay.meta.nametags,
+            old_nametags: replay.meta.old_nametags(),
             fast_loads: replay.meta.fast_loads,
             quick_loads: replay.meta.quick_loads(),
             quiet_loads: replay.meta.quick_loads()
@@ -3817,7 +3811,6 @@ impl App {
                 codes: codes.is_some(),
                 dual_core: self.settings.dual_core,
                 fast_loads: self.solo_fast_loads,
-                nametags: self.settings.nametags,
                 mods: used_mods,
                 ..Default::default()
             };

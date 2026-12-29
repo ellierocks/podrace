@@ -24,6 +24,8 @@ struct Row {
     missing: bool,
     /// The file that the player added it from, and its hash.
     file: Option<(PathBuf, String)>,
+    /// Fast loads: the emulator does it, so it's no mod and has its own setting.
+    fast_loads: bool,
 }
 
 /// What the player clicked in the list.
@@ -75,10 +77,11 @@ impl App {
                 host: theirs.is_some(),
                 missing: false,
                 file: m.file.clone().filter(|_| m.added()).map(|file| (file, m.hash.clone())),
+                fast_loads: false,
             }
         };
         let list = self.mod_list(game);
-        let mut rows: Vec<Row> = list.iter().map(row).collect();
+        let mut rows: Vec<Row> = self.fast_loads_row().into_iter().chain(list.iter().map(row)).collect();
         let here = |id: &str| list.iter().any(|m| m.id == id);
         let missing = |id: &str, name: &str, version: &str, host| Row {
             id: id.into(),
@@ -92,6 +95,7 @@ impl App {
             host,
             missing: true,
             file: None,
+            fast_loads: false,
         };
         for m in host.unwrap_or_default().iter().filter(|m| !here(&m.id)) {
             rows.push(missing(&m.id, &m.name, &m.version, true));
@@ -102,6 +106,37 @@ impl App {
             rows.push(missing(id, id, "", false));
         }
         rows
+    }
+
+    /// Fast loads is off again in each new room and when Podrace restarts, so nobody records a run with it by
+    /// accident. None for the PC game, or in a room that can't pass it on.
+    fn fast_loads_row(&self) -> Option<Row> {
+        if self.shown_game() != RoomMode::GameCube {
+            return None;
+        }
+        let lobby = self.lobby.as_ref().filter(|l| l.mode == RoomMode::GameCube);
+        if lobby.is_some_and(|l| !l.fast_loads_supported || !self.uses_synced_room_settings()) {
+            return None;
+        }
+        let host = lobby.is_some_and(|l| l.seat != 0);
+        Some(Row {
+            id: String::new(),
+            name: "Fast loads".into(),
+            version: String::new(),
+            author: String::new(),
+            about: "Runs loading screens at full speed, for runs that allow it. Turns itself off in each new room and when Podrace restarts.".into(),
+            shared: true,
+            changes_game: true,
+            on: match lobby {
+                Some(l) if host => l.room_settings.fast_loads,
+                Some(l) => l.fast_loads,
+                None => self.solo_fast_loads,
+            },
+            host,
+            missing: false,
+            file: None,
+            fast_loads: true,
+        })
     }
 
     /// The names of what the next run has on: mods, then Gecko codes.
@@ -242,6 +277,13 @@ impl App {
         // Only what the player clicked: a file added above can have changed the rest.
         let clicked: Vec<_> = rows.iter().zip(before).filter(|(r, was)| !r.host && r.on != *was).collect();
         for (row, _) in &clicked {
+            if row.fast_loads {
+                match self.lobby.as_mut().filter(|l| l.mode == RoomMode::GameCube) {
+                    Some(lobby) => lobby.fast_loads = row.on,
+                    None => self.solo_fast_loads = row.on,
+                }
+                continue;
+            }
             let ids = self.settings.mods_mut(game);
             ids.retain(|id| *id != row.id);
             if row.on {
@@ -479,6 +521,8 @@ fn mod_row(
                         "Add its file again, or turn it off to play."
                     };
                     (format!("{}You don't have it. {fix}", if mixed { "Full mod. " } else { "" }), BAD)
+                } else if row.fast_loads {
+                    (format!("Part of Podrace · {}", row.about), WEAK)
                 } else {
                     let by = if mixed { "Full mod by" } else { "by" };
                     (format!("{by} {} · {}", row.author, row.about), WEAK)
@@ -549,17 +593,74 @@ mod tests {
         app.settings.gc_mods = vec!["room-timer".into(), "gone".into()];
         app.settings.pc_mods = vec!["test-hud".into()];
         let row = |id: &str, on, missing| (id.to_string(), on, missing);
+        let on = |app: &App| on(app).split_off(2); // After Fast loads and Nametags.
         let [timer, retry] = ["room-timer", "room-retry"];
         assert_eq!(on(&app), [row(timer, true, false), row(retry, false, false), row("gone", true, true)]);
 
         // The timer changes only what's drawn, and still follows the host.
         previews::enter_room(&mut app, game, 1, true);
         assert_eq!(on(&app), [row(timer, false, false), row(retry, false, false)]);
-        let picked = app.mod_list(game)[0].room_mod();
+        let picked = app.mod_list(game)[1].room_mod();
         app.lobby.as_mut().unwrap().room_settings.mods = vec![picked];
         assert_eq!(app.mods_on(), ["Room timer"]);
         assert!(app.mod_rows().iter().all(|r| r.shared));
         assert_eq!(app.settings.gc_mods, [timer, "gone"], "their own choice stays");
+    }
+
+    /// Clicks the page's first checkbox, which is Fast loads.
+    fn click_first(app: &mut App) {
+        let ctx = egui::Context::default();
+        style(&ctx);
+        app.page = Page::Mods;
+        let mut frame = |events| {
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(820.0, 1500.0))),
+                events,
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| app.draw(ui));
+            out.textures_delta.clear();
+            shape_texts(&out.shapes)
+        };
+        frame(vec![]);
+        let texts = frame(vec![]);
+        let name = texts.iter().find(|(text, _)| text == "Fast loads").unwrap().1;
+        let about = texts.iter().find(|(text, _)| text.starts_with("Part of Podrace")).unwrap().1;
+        let pos = Pos2::new(name.left() - 16.0, (name.top() + about.bottom()) / 2.0);
+        for pressed in [true, false] {
+            let button = egui::PointerButton::Primary;
+            let modifiers = egui::Modifiers::NONE;
+            frame(vec![egui::Event::PointerMoved(pos), egui::Event::PointerButton { pos, pressed, button, modifiers }]);
+        }
+    }
+
+    #[test]
+    fn fast_loads_is_picked_with_the_mods_and_starts_off() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = app(dir.path(), RoomMode::GameCube);
+        let picked = app.settings.gc_mods.clone();
+        assert_eq!(app.mods_on(), ["Nametags"]);
+        click_first(&mut app);
+        assert!(app.solo_fast_loads);
+        assert_eq!(app.mods_on(), ["Fast loads", "Nametags"]);
+        assert_eq!(app.settings.gc_mods, picked, "it's no mod");
+
+        // Each room has its own choice, which the host makes.
+        previews::enter_room(&mut app, RoomMode::GameCube, 0, true);
+        assert!(!app.mods_on().contains(&"Fast loads".into()));
+        click_first(&mut app);
+        assert!(app.lobby.as_ref().unwrap().room_settings.fast_loads && app.solo_fast_loads);
+        previews::enter_room(&mut app, RoomMode::GameCube, 1, true);
+        click_first(&mut app);
+        let lobby = app.lobby.as_mut().unwrap();
+        assert!(!lobby.fast_loads && !lobby.room_settings.fast_loads);
+        lobby.room_settings.fast_loads = true;
+        assert_eq!(app.mods_on(), ["Fast loads"]);
+        // A room that can't pass it on doesn't offer it.
+        app.lobby.as_mut().unwrap().fast_loads_supported = false;
+        assert!(app.mods_on().is_empty());
+        app.settings.play_pc = true;
+        assert!(!page(&mut app, None).contains("Fast loads"));
     }
 
     /// What the page says, in the window's smallest width.
@@ -618,7 +719,7 @@ mod tests {
         app.gc_mods.found = Some(Ok(vec![Mod { id: "hud".into(), name: "HUD".into(), ..Default::default() }]));
         app.settings.gc_mods = vec!["hud".into()];
         let text = page(&mut app, None);
-        for part in ["3 of 4 on", "Full mod by", "My studs", "Gecko code by Ada · Mine.", "My other", "Only Barrel"] {
+        for part in ["3 of 5 on", "Full mod by", "My studs", "Gecko code by Ada · Mine.", "My other", "Only Barrel"] {
             assert!(text.contains(part), "missing {part} in {text}");
         }
         assert_eq!(app.mods_on(), ["HUD", "My studs", "Only Barrel"]);
@@ -637,12 +738,12 @@ mod tests {
         let mut app = app(dir.path(), RoomMode::GameCube);
         app.codes.add(codes::parse("$Mine\n04001234 00000001\n$Both\n04001238 00000001"));
         app.codes.list[1].enabled = false;
-        assert_eq!((app.codes_locked(), app.mods_on()), (None, vec!["Mine".to_string()]));
+        assert_eq!((app.codes_locked(), app.mods_on()), (None, vec!["Nametags".to_string(), "Mine".to_string()]));
         previews::enter_room(&mut app, RoomMode::GameCube, 1, true);
         app.lobby.as_mut().unwrap().room_settings.code_names = vec!["Both".into(), "Theirs".into()];
         let before = app.codes.list.clone();
         let text = page(&mut app, None);
-        assert!(text.contains("2 of 5 on") && text.contains("Gecko code from the host"), "{text}");
+        assert!(text.contains("2 of 7 on") && text.contains("Gecko code from the host"), "{text}");
         assert_eq!(app.mods_on(), ["Both", "Theirs"]);
         assert!(app.codes_locked().unwrap().contains("the host picks"));
 
@@ -680,7 +781,7 @@ mod tests {
         let ids = |game| mod_files::list(game, &app.dirs.data).0.into_iter().map(|m| m.id).collect::<Vec<_>>();
         assert_eq!(ids(RoomMode::GameCube), ["moon"]);
         assert!(ids(RoomMode::Pc).is_empty());
-        assert!(app.settings.gc_mods.is_empty(), "it starts off");
+        assert_eq!(app.settings.gc_mods, ["nametags"], "it starts off");
 
         app.settings.play_pc = true;
         app.open_mod_file(&file);

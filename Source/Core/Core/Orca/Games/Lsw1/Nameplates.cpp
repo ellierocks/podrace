@@ -28,7 +28,7 @@ bool Lsw1()
   return profile && (profile->game_id == GAME_ID || profile->disc == GAME_ID);
 }
 
-// The launcher's names and switch, read once.
+// The launcher's names, read once.
 const Names& LauncherNames()
 {
   static const Names names = [] {
@@ -43,11 +43,12 @@ const Names& LauncherNames()
   return names;
 }
 
+// Whether the old nametags show, in a replay from when they weren't a mod.
 bool LauncherEnabled()
 {
   static const bool enabled = [] {
     const char* value = std::getenv("ORCA_NAMEPLATES");
-    return !value || std::string_view(value) != "off";
+    return Orca::OldNametags() && (!value || std::string_view(value) != "off");
   }();
   return enabled;
 }
