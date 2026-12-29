@@ -13,8 +13,9 @@ room server in `Launcher/`. See [Launcher/README.md](Launcher/README.md), [ORCA.
 - If a change alters what the games run in co-op (the emulator, `Data/Sys`, `Launcher/pc` or
   `Launcher/podrace/src/game.rs`), bump `LINK_COMPAT` in `Launcher/proto/src/lib.rs` in the same PR, or
   the release build fails. `Tools/podrace/check-link-compat.sh` checks.
-- Merging doesn't deploy the room server. After a change to `Launcher/cloudflare/src`, run
-  `npm ci && npm run deploy` there. An old server drops fields it doesn't know.
+- Merging doesn't deploy the room server, and an old one drops fields it doesn't know. When a PR that
+  changes `Launcher/cloudflare/src` is ready, update it from `main`, run `npm ci && npm run deploy` there,
+  then merge at once. `Tools/podrace/check-room-server.sh` stops a release whose server is out of date.
 
 ## Building
 

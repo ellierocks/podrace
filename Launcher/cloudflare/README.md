@@ -35,6 +35,9 @@ npx wrangler login      # opens the browser to authorise wrangler with your acco
 npm run deploy          # prints https://podrace.<your-subdomain>.workers.dev
 ```
 
+`/version` on the Worker answers with the git hash of the `src` it was deployed from. A Podrace release
+stops if its own room server runs anything else (`Tools/podrace/check-room-server.sh`).
+
 Players enter `podrace.<your-subdomain>.workers.dev` under *Room server*. The launcher connects to a
 domain over `wss://`. To use your own domain, add a
 [custom domain](https://developers.cloudflare.com/workers/configuration/routing/custom-domains/)

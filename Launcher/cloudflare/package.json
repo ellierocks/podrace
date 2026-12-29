@@ -6,7 +6,7 @@
   "type": "module",
   "scripts": {
     "dev": "wrangler dev",
-    "deploy": "wrangler deploy",
+    "deploy": "./deploy.sh",
     "check": "tsc --noEmit",
     "test": "node test/protocol.mjs"
   },
