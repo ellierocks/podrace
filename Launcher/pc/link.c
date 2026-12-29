@@ -712,6 +712,8 @@ static BOOL playing(void) { return step_flag && gameplay(); }
 // Whether the next step can run on predicted inputs and be undone.
 static BOOL predictable(void) { return snapshot_undoable(step_flag); }
 
+static BOOL may_predict(void) { return link_predicting() && remote.rollback && predictable(); }
+
 // Only while playing: loading and cutscenes stream into the same memory. A sync test
 // compares one game with itself, so it covers everything that can be predicted.
 static uint16_t audit(unsigned frame) {
@@ -1131,7 +1133,9 @@ void link_frame(PadWord pads[2]) {
                 remote = peer;
                 LeaveCriticalSection(&lock);
             }
-            advance(pads, first != 0);
+            // After a load, the partner begins its next history at the first step that can have one. So
+            // does this, though it's still replaying: no repair is possible between different ones.
+            advance(pads, first || may_predict());
             return;
         }
         double elapsed = cost_end(live, live - replay_origin, !verifying);
@@ -1211,7 +1215,7 @@ void link_frame(PadWord pads[2]) {
             return;
         }
     }
-    resolve(pads, link_predicting() && remote.rollback && predictable());
+    resolve(pads, may_predict());
 }
 
 // repair.c's view of the game thread's state. It holds the lock around both of these.

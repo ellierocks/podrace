@@ -1,0 +1,21 @@
+# LSW1 (GL5E4F) into story levels without playing up to them: once the Diner has loaded, ask the game's
+# own loop for a room, as a story door does. 0x804093B0 is the room it goes to next and 0x80408F00 the
+# fade that leads there (1.0). Rooms are the game's own numbers, the same as pair.py --rooms on PC.
+500 540 1 DOWN
+560 563 1 A
+mash 700 1500 1 60 START
+mash 730 1500 1 60 A
+# Player 2 joins, then both pads are fuzzed.
+1900 1903 2 START
+fuzz 1950 99999 1 11
+fuzz 1950 99999 2 22
+peek 1500 99999 0x804093B0
+# Player 2, once they have joined.
+peek 1500 99999 0x80409008
+# Negotiations, then Invasion of Naboo with its opening text, then Darth Maul.
+poke 2100 0x804093B0 2
+poke 2100 0x80408F00 0x3F800000
+poke 6000 0x804093B0 8
+poke 6000 0x80408F00 0x3F800000
+poke 10000 0x804093B0 45
+poke 10000 0x80408F00 0x3F800000

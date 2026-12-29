@@ -11,6 +11,8 @@ heavy slot. Each failure comes with the command that repeats it, and only its lo
 """
 
 import argparse
+import bisect
+import itertools
 import os
 import queue
 import shlex
@@ -37,14 +39,8 @@ CHAPTER_ENDS = (6, 13, 22, 32, 43, 51, 61, 71, 75, 78, 83, 87, 97, 99, 104, 110,
 
 def groups(rooms, size):
     """Rooms a few at a time from one chapter, so that starting the games costs less."""
-    part = []
-    for room in rooms:
-        part.append(room)
-        if len(part) == size or room in CHAPTER_ENDS:
-            yield part
-            part = []
-    if part:
-        yield part
+    for _, chapter in itertools.groupby(rooms, lambda room: bisect.bisect_left(CHAPTER_ENDS, room)):
+        yield from itertools.batched(chapter, size)
 
 
 def sweep(name, rooms, size, options):
@@ -65,6 +61,9 @@ def quick(_):
 
 
 def saves(_):
+    # Player 2's press on a status screen starts a load that Player 1's game has already run past.
+    yield "late-press", ("--rooms 44,45,46,49,50 --fast --latency 5 --repair-test 3950,5450,6950,8450,9950 "
+                         "--repair-seat 1")
     # The tour asks for a save at frame 1450.
     yield "save-then-load", f"{FAST} --saves SAVES", f"{FAST} --saves SAVES"
     for seat in (0, 1):
@@ -84,13 +83,22 @@ def ends(only):
 
 def repairs(only):
     """A repair in each room, from each seat: a while in, just after it begins, and just before the next load."""
-    for part in groups(only, 5):
+    for part in groups([room for room in only if room not in CHAPTER_ENDS], 5):
         listed = ",".join(map(str, part))
         for seat in (0, 1):
-            for name, into in (("in", 700), ("start", 20), ("load", 1490)):
+            # The delay makes a pad several steps late, as online, such as the press in a menu that starts a load.
+            for name, into, late in (("in", 700, 3), ("start", 20, 0), ("load", 1490, 3)):
                 frames = ",".join(str(3250 + 1500 * i + into) for i in range(len(part)))
                 yield (f"repair-{name}-p{seat + 1}:{listed}",
-                       f"--rooms {listed} --fast --repair-test {frames} --repair-seat {seat}")
+                       f"--rooms {listed} --fast --latency {late} --repair-test {frames} --repair-seat {seat}")
+    # Nothing can be repaired on a status screen, so that waits for the next room, after its opening text.
+    # The first one leaves for the diner by itself.
+    for room in only:
+        if room in CHAPTER_ENDS:
+            for seat in (0, 1):
+                yield (f"repair-status-p{seat + 1}:{room}",
+                       f"--rooms {room}{'' if room == 6 else ',2'} --room-frames 3400 --fast --repair-test 3400 "
+                       f"--repair-seat {seat}")
 
 
 SETS = {"quick": (quick, "the tour with the sync test, and that a wrong hash, a drift and repairs are noticed")}

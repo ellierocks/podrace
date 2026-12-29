@@ -119,6 +119,9 @@ void repair_history(unsigned frame) {
     touched = 0;
     base_lost = FALSE;
     epoch = frame;
+    // A repair needs both games to have begun on the same frame. pair.py compares these.
+    if (trace)
+        fprintf(stderr, "PC history from %u\n", frame);
 }
 
 void repair_touch(unsigned page, const BYTE *before) {
