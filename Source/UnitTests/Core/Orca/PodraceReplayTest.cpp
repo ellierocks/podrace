@@ -9,6 +9,7 @@
 #include <optional>
 #include <random>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -992,10 +993,19 @@ TEST(PodraceReplayTest, OnlyWhatWasSearchedCountsAsSeen)
   seen(0, 240);
   seen(240, 480);
   seen(960, 1200);
+  // Markers are stored in the background.
+  const auto stored = [&](size_t count) {
+    const auto limit = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    while (cache.Markers().size() < count && std::chrono::steady_clock::now() < limit)
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    return cache.Markers().size() == count;
+  };
+  ASSERT_TRUE(stored(3));
   f.ExpectAll(cache, 8);
   EXPECT_EQ(cache.Unseen(2000), (Parts{{480, 960}, {1200, 2000}}));
   // Without a state there, it starts from the one before.
   seen(480, 500);
+  ASSERT_TRUE(stored(4));
   f.Store(cache, 0, 8);
   f.ExpectAll(cache, 8);
   EXPECT_EQ(cache.Unseen(2000), (Parts{{480, 960}, {1200, 2000}}));
