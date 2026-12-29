@@ -151,16 +151,15 @@ impl App {
     fn this_run(&mut self, ui: &mut egui::Ui, is_pc: bool) {
         let Some(lobby) = &self.lobby else { return };
         let host = lobby.seat == 0;
-        let synced = self.uses_synced_room_settings();
         let on = self.mods_on();
         let mods = if on.is_empty() { "No mods".to_string() } else { on.join(", ") };
         let mut shared = Vec::new();
         let delay = match self.settings.delay {
-            0 => "auto input delay".into(),
+            0 => "auto input delay".to_string(),
             n => format!("{} of input delay", count(usize::from(n), "frame")),
         };
         if host {
-            shared.push(&delay);
+            shared.push(delay.as_str());
         }
         let mode = lobby.mode;
         shared.push(if self.settings.save_replays || self.shares(mode) { "saving a replay" } else { "no replay" });

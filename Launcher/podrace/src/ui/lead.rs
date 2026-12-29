@@ -348,7 +348,6 @@ impl App {
 
     fn running_lead(&self, run: &Run) -> Lead {
         let lobby = self.lobby.as_ref();
-        let host = lobby.is_none_or(|l| l.seat == 0);
         let name = lobby.and_then(|l| l.peer.as_ref()).map_or("your partner", |p| p.player.name.as_str());
         let path = |path: &str| if path.is_empty() { String::new() } else { describe_path(path) };
         let lead = match run.status.as_str() {
