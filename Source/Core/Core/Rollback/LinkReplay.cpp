@@ -604,6 +604,9 @@ Player& ThePlayer()
 // act twice, or act on keys that aren't controls.
 void PollControllerShortcuts(Player& player)
 {
+  // A check or a video plays where nobody sees it, and the player may be using the pad for a game.
+  if (TheSettings()->prepare || VideoExport::Wanted())
+    return;
   const s64 now = NowMs();
   if (player.live || !player.read_local_pad || now < player.next_pad_poll_ms)
     return;
@@ -2583,8 +2586,7 @@ std::optional<int> OnBoundary(Core::System& system,
     moved = Jump(system, player, JumpLimit(player), &frame) || moved;
   }
 
-  if (!s.prepare)
-    PollControllerShortcuts(player);
+  PollControllerShortcuts(player);
   if (player.live)
   {
     if (NowMs() >= player.next_poll_ms)
