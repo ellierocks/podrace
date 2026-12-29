@@ -342,10 +342,35 @@ static void describe_place(const ReplayUiState *st, uint32_t frame, float x, flo
 
 static void draw_controls(IDirect3DDevice9 *device, IDirect3DTexture9 *art, UINT width, UINT height);
 
+// A live run has no controls, only a word in the corner about why nothing moves, or as the pointer does.
+static void draw_live(IDirect3DDevice9 *device, const char *text, UINT width, UINT height) {
+    static double noticed;
+    const double now = pacing_now_ms();
+    if (strcmp(text, "Live"))
+        noticed = now;
+    const BOOL shown = !put_away && now - fmax(last_activity_ms, noticed) < AUTO_HIDE_MS;
+    if (!shown && ptr_inside)
+        SetCursor(NULL);
+    IDirect3DTexture9 *art = shown ? replay_art(device) : NULL;
+    if (!art)
+        return;
+    const float unit = fminf(height / 900.0f, width / 960.0f), size = 28 * unit;
+    bar_alpha = 1;
+    vert_count = 0;
+    push_rect(20 * unit, height - 62 * unit, 44 * unit + text_width(text, size), height - 20 * unit, 0, 0.6f);
+    push_text(32 * unit, height - 41 * unit, size, strcmp(text, "Live") ? WHITE : GOLD, text);
+    draw_controls(device, art, width, height);
+}
+
 void replay_ui_draw(IDirect3DDevice9 *device, IDirect3DSurface9 *source, IDirect3DSurface9 *real,
                     UINT width, UINT height) {
     if (!replay_playing() || !device || width < 160 || height < 140)
         return;
+    const char *live = replay_live();
+    if (live) {
+        draw_live(device, live, width, height);
+        return;
+    }
     ReplayUiState st;
     replay_ui_snapshot(&st);
     if (!st.total)
