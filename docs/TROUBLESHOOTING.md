@@ -19,9 +19,10 @@ page](https://github.com/ellierocks767/podrace/releases), click **More info**, t
 
 ## Reporting a bad run
 
-After a run goes wrong, open *Settings → Help and logs → Export logs…*. It saves one
-zip. Attach it to an [issue](https://github.com/ellierocks767/podrace/issues) with a line about
-what happened and roughly when. If you can, have your partner export theirs too: each side's log
+After a run goes wrong, click **Save a report…** where Podrace says so, in the room or on **Play**.
+*Settings → Help and logs → Export logs…* does the same at any time. It saves one zip, and nothing is
+sent by itself. Attach it to an [issue](https://github.com/ellierocks767/podrace/issues) with a line
+about what happened and roughly when. If you can, have your partner export theirs too: each side's log
 only shows its own half of the link.
 
 The zip contains:
@@ -30,7 +31,7 @@ The zip contains:
 |---|---|
 | `about.txt` | The Podrace version, your OS, the emulator's path and the emulator's data folder. |
 | `settings.json` | Your launcher settings. A TURN user and password are replaced by `(set, not exported)`. |
-| `launcher.txt` | The launcher's own messages from this session, as shown under the lobby. |
+| `launcher.txt` | The launcher's own messages from this session, as shown in the room's chat. |
 | `Logs/` | The emulator's logs (`podrace-run.log`, `podrace-solo.log`, `podrace-replay.log`) and, if present, the PC game's logs (`pc-game.log`, `pc-run.log`, `pc-replay.log`), up to ten earlier runs of each (`podrace-run.N.log`, `pc-game.N.log`, and so on) and any small minidumps from a PC crash or freeze (`.dmp`). A log over 8 MB keeps its last 8 MB, since the end of a run explains how it ended. |
 | `Config/Dolphin.ini`, `Config/GFX.ini` | The emulator options the run used. No other config files are included, because some hold logins. |
 
@@ -80,13 +81,17 @@ for two minutes so that player can get back in. See [Mid-run drops](#mid-run-dro
 The launcher and the room server are different generations. Restart Podrace to update it. If
 you run your own room server, update it too: see [Self-hosting](SELF-HOSTING.md#updating).
 
-**Your partner needs a newer version of Podrace** or the lobby says you can't run together
+**(name) needs a newer Podrace** or **You need a newer Podrace**
 
-The two copies run different co-op versions. Both players restart Podrace to update. With
-betas on for only one player, the beta player turns **Beta releases** off and waits for the
-next stable release, or the other player turns betas on.
+The two copies run different co-op versions. Whoever has the older one restarts Podrace to update and joins
+again. **Copy a message for them** has what to tell your partner. With betas on for only one player, the beta
+player turns **Beta releases** off and waits for the next stable release, or the other player turns betas on.
 
-**Finding a path to your partner…** stays up
+**You can't play together yet** or **Check the mods**
+
+The panel says what differs: the game or disc revision, Gecko codes, or a mod that one of you doesn't have.
+
+**Finding a path to (name)…** stays up
 
 The room works, but the two games can't reach each other directly. This happens when both
 players are behind strict NAT (CGNAT, some mobile, campus and office networks). Connect through
@@ -94,16 +99,17 @@ players are behind strict NAT (CGNAT, some mobile, campus and office networks). 
 relay under *Settings → Advanced*; the PC version has no relay. See
 [connecting](../Launcher/README.md#when-the-direct-link-wont-connect).
 
-**Connecting… No link yet** in a PC room
+**Connecting to (name)…** stays up in a PC room
 
-The launcher says what seems to be in the way. On Windows, check that Windows Defender Firewall allows
+Under it, Podrace says what seems to be in the way. On Windows, check that Windows Defender Firewall allows
 `LegoStarwars.exe` on both PCs. The
 [PC guide](PC-GUIDE.md#if-you-cant-connect) lists what to try next.
 
-**I'm ready** stays off
+There's no **I'm ready**
 
-Your partner hasn't joined yet, or the lobby shows a compatibility message. Close **Podrace
-Dolphin** if you opened it from *Settings → Advanced*.
+The panel at the top of the room says what comes first: your partner has to join, one of you has to update,
+or the mods don't match. **Close Podrace Dolphin** means it's open from *Settings → Advanced*, and your run needs
+the same data.
 
 **The host closed the room.**
 
@@ -141,51 +147,56 @@ rather than running ahead. Most drops recover within a few seconds. The game sho
 
 ### How a GameCube run ended
 
-When a run ends on its own, the launcher shows **Run over: (reason). Log: (path)**. The log
-path is the run's `podrace-run.log`.
+The panel at the top of the room says how it ended. After a crash, **Open the log** there opens the run's
+`podrace-run.log`. If the room is gone too, **Play** says it instead.
 
-**the other player stopped answering**
+**Lost your partner**
 
 Nothing arrived from the other game for a minute. Their game or computer closed, or their
 connection went down for longer than a short drop. Start a new run.
 
-**the other player's game didn't start**
+**Your partner's game didn't start**
 
 The other game sent no input within a minute of the start. It may have failed to start or is still
 compiling shaders after an update. Check that both players can start a solo run.
 
-**Desync at frame N: … here, … there**
+**The games stopped matching**
 
-The two games stopped matching, so the run ends rather than carrying on as two different
+*Desync at frame N* says where. The two games stopped matching, so the run ends rather than carrying on as two different
 games. Desyncs haven't been seen in normal play. The usual cause is a Gecko code that rewrites
 the game's code while it runs, or a mod you added. Try the run with custom Gecko codes and added mods
-off. If it still happens, export logs from both sides and open an issue.
+off. If it still happens, save a report on both sides and open an issue.
 
-**the emulator couldn't start the mods**
+**The game didn't start**
 
 A mod that is on can't run, so the game didn't start. On the computer where it happened, the message goes on to say
 which mod and why. Turn that mod off on the **Mods** page, or get its file again. For a mod that comes with Podrace,
 update or reinstall Podrace.
 
-**the emulator stopped (code N)** or **the emulator crashed**
+**The game crashed** or **The game stopped by itself**
 
-The game's emulator closed unexpectedly on this computer. Export logs and open an issue.
+The game's emulator closed unexpectedly on this computer. The replay is saved up to there. Click **Save a
+report…** and open an issue.
 
-**the game was closed**
+**(name)'s game ended**
 
-Someone closed the game window. That ends the run for both players.
+The same on your partner's computer. Their Podrace has the report that says why.
+
+**Run over**
+
+Someone stopped the run or closed the game window. That ends it for both players.
 
 ### How a PC run ended
 
-The launcher shows **Run over: (reason). Log: (path)** too. The log is `pc-run.log`.
+The room says it in the same way. The log is `pc-run.log`, or `pc-game.log` for a solo run.
 
-**couldn't connect. …**
+**Couldn't connect**
 
 The games never reached each other within two minutes. The rest of the message says what seems to be in
 the way: a partner whose game didn't start, a firewall or VPN, or a network that blocks direct
 connections. See the [PC guide](PC-GUIDE.md#if-you-cant-connect).
 
-**the other player stopped answering**
+**Lost your partner**
 
 Nothing arrived from the other game for 30 seconds.
 
@@ -194,14 +205,14 @@ Nothing arrived from the other game for 30 seconds.
 These don't end the run. `REPAIRED` means the two games differed and the guest's was corrected: play on,
 and please report it. `DESYNC` means they no longer match, so stop and start the run again.
 
-**The PC game ended unexpectedly (code 1)** right after starting
+**The game stopped by itself** with the code 1, right after starting
 
-Open the log it names. If it says `LegoStarwars.exe is set to run as administrator`, turn that off in
+Click **Open the log**. If it says `LegoStarwars.exe is set to run as administrator`, turn that off in
 the file's *Properties → Compatibility*.
 
-**A PC mod stopped the game from starting**
+**The game couldn't start**, because of a mod
 
-The launcher names the mod and what went wrong (a missing file, a mod that doesn't fit this build, or two
+The panel names the mod and what went wrong (a missing file, a mod that doesn't fit this build, or two
 mods that change the same place). Turn that mod off on **Mods**, or get an updated file. For a mod that
 comes with Podrace, update or reinstall Podrace.
 

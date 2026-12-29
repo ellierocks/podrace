@@ -19,6 +19,7 @@ use crate::{
 mod backdrop;
 mod controls_page;
 mod gecko_codes;
+mod lead;
 mod mods_page;
 mod pc_display;
 mod play;
@@ -43,6 +44,7 @@ use controls_page::*;
 use replays_page::*;
 use settings_page::*;
 use theme::*;
+use replays_page::RunCard;
 use widgets::*;
 pub use controls_page::PcBinding;
 pub use theme::style;

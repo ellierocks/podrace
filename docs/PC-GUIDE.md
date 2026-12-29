@@ -68,8 +68,8 @@ If Steam Input or DS4Windows is running, a PlayStation controller can be listed 
    reach you.
 4. When the game reaches the diner, the guest presses Start to join.
 
-Resolution, VSync and Windowed are under *Settings → Display*, and **Show ping** is in the room. They're each
-player's own and don't have to match your partner's.
+Resolution, VSync and Windowed are under *Settings → Display*, and **Show ping** is in the room under
+**This run → Change**. They're each player's own and don't have to match your partner's.
 
 The run uses the **host's** saves and game options, and the host keeps the progress. Your solo saves
 stay separate.
@@ -79,7 +79,7 @@ stay separate.
 ### If you can't connect
 
 The two PCs connect directly and there is no relay for the PC version, so a few networks can't reach
-each other. The launcher says what seems to be wrong. Try these in order:
+each other. The room says **Couldn't connect** and what seems to be wrong. Try these in order:
 
 1. Allow `LegoStarwars.exe` through Windows Defender Firewall on both PCs, and turn off any VPN.
 2. Install [Tailscale](https://tailscale.com) on both PCs and share the connection.
@@ -207,7 +207,7 @@ whoever made it.
   the run still counts, but please report it.
 - **`DESYNC` shows on screen:** the games no longer match. Stop and restart the run.
 
-To report a problem, use *Settings → Help and logs → Export logs…* **before** starting many more runs, and
-have your partner do the same. Attach both zips to an
-[issue](https://github.com/ellierocks767/podrace/issues) with what happened and roughly when.
-[What the zip contains](TROUBLESHOOTING.md#reporting-a-bad-run), which includes your player name.
+To report a problem, click **Save a report…** where Podrace says that the run went wrong, or use *Settings →
+Help and logs → Export logs…*, **before** starting many more runs, and have your partner do the same. Attach
+both zips to an [issue](https://github.com/ellierocks767/podrace/issues) with what happened and roughly
+when. [What the zip contains](TROUBLESHOOTING.md#reporting-a-bad-run), which includes your player name.

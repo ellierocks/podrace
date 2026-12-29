@@ -148,19 +148,17 @@ rollbacks or ping spikes.
 - **Stuck on "Finding a path to your partner…"**: you're both behind strict NAT (CGNAT, some mobile
   and campus networks). Connect through [Tailscale](https://tailscale.com) or another VPN or, for the
   GameCube version, set a TURN relay under *Settings → Advanced*.
-- **The lobby says you can't run together**: one of you is on an older release. Restart Podrace to
-  update.
-- **I'm ready stays off**: check that your partner has joined and read the lobby's compatibility
-  message. Close **Podrace Dolphin** if you opened it from **Settings → Advanced**.
+- **The room says someone needs a newer Podrace**: whoever it names restarts Podrace to update.
+- **There's no I'm ready**: the panel at the top of the room says what's in the way and what to do about it.
 - **The game stutters on a long-distance link**: check **Ping, delay and rollbacks** and try raising input
   delay if rollback spikes coincide with the stutter.
 - **The run ends with a desync**: turn off any Gecko code or added mod that rewrites the game's code while
   it runs. Try the run with custom Gecko codes and added mods disabled to isolate the cause.
 
 [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md) explains the launcher's messages and what
-**Export logs** collects. Bugs and questions go in
-[issues](https://github.com/ellierocks767/podrace/issues); attach the exported logs zip after a
-bad run.
+a report holds. Bugs and questions go in
+[issues](https://github.com/ellierocks767/podrace/issues); attach the zip from **Save a report** or
+**Export logs** after a bad run.
 
 ## How it works
 

@@ -370,6 +370,41 @@ pub(crate) fn enter_room(app: &mut App, mode: RoomMode, seat: u8, partner: bool)
     app.log = vec!["Partner joined the room.".into(), "Partner: gl hf".into()];
 }
 
+/// The room's last run ended like this, and is the `nth` replay in the list. An empty `why` is a game
+/// that didn't say.
+pub(crate) fn end_run(app: &mut App, mode: RoomMode, nth: usize, code: i32, why: &str) {
+    let mut run = running(mode);
+    if !why.is_empty() {
+        (run.status, run.detail) = ("ended".into(), why.into());
+    }
+    run.replay = match mode {
+        RoomMode::Pc => app.pc_replays.as_ref().unwrap().get(nth).map(|r| r.path.clone()),
+        RoomMode::GameCube => app.replays.as_ref().unwrap().get(nth).map(|r| r.path.clone()),
+    };
+    app.ended = Some(crate::ending::Ending::of_room(&run, Some(code), "/logs/run.log".into()));
+}
+
+pub(crate) fn running(mode: RoomMode) -> crate::Run {
+    crate::Run {
+        generation: 1,
+        mode,
+        game: None,
+        swapped: false,
+        spectate: false,
+        status: "playing".into(),
+        detail: String::new(),
+        stopping: false,
+        stop_reason: None,
+        playing: true,
+        desync: None,
+        repairs: Vec::new(),
+        peer_ended: false,
+        watcher_left: false,
+        path: String::new(),
+        replay: None,
+    }
+}
+
 #[test]
 #[ignore]
 fn render_page_previews() {
@@ -575,16 +610,48 @@ fn render_page_previews() {
             a.settings.delay = 6;
             a.settings.pc_resolution = Some((1920, 1080));
         }),
+        ("room-start", |a, mode| {
+            enter_room(a, mode, 0, true);
+            a.lobby.as_mut().unwrap().ready = true;
+        }),
+        ("room-options", |a, mode| {
+            enter_room(a, mode, 0, true);
+            a.room_options = true;
+        }),
+        ("room-blocked", |a, mode| {
+            enter_room(a, mode, 0, true);
+            let them = &mut a.lobby.as_mut().unwrap().peer.as_mut().unwrap().player;
+            (them.version, them.link) = ("0.8.4".into(), Some(1));
+        }),
+        ("room-finished", |a, mode| {
+            enter_room(a, mode, 0, true);
+            finish_any_percent(a);
+            end_run(a, mode, 0, 0, "stopped");
+        }),
+        ("room-over", |a, mode| {
+            enter_room(a, mode, 1, true);
+            end_run(a, mode, 2, 0, "Partner stopped the run");
+        }),
+        ("room-crashed", |a, mode| {
+            enter_room(a, mode, 0, true);
+            end_run(a, mode, 0, if mode == RoomMode::Pc { pc::CRASH_CODE } else { 3 }, "");
+        }),
+        ("room-nolink", |a, mode| {
+            enter_room(a, mode, 0, true);
+            end_run(a, mode, 9, 0, "couldn't connect. Your partner's game is running, but nothing from it arrives here. A firewall or VPN on either side may be in the way.");
+        }),
+        ("play-crashed", |a, mode| {
+            a.settings.emulator = std::env::current_exe().ok();
+            end_run(a, mode, 0, if mode == RoomMode::Pc { pc::CRASH_CODE } else { 3 }, "");
+        }),
         ("room-playing", |a, mode| {
             enter_room(a, mode, 0, true);
             let lobby = a.lobby.as_mut().unwrap();
             lobby.offline = true;
             a.run = Some(crate::Run {
-                generation: 1, mode, game: None, swapped: false, spectate: false,
-                status: "connecting".into(), detail: String::new(), stopping: false,
-                stop_reason: None, playing: true, desync: None,
-                repairs: vec!["frame 1200".into()], peer_ended: false,
-                watcher_left: false, path: String::new(), replay: None,
+                status: "connecting".into(),
+                repairs: vec!["frame 1200".into()],
+                ..running(mode)
             });
         }),
         ("room-spectate", |a, mode| {

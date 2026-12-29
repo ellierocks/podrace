@@ -419,17 +419,20 @@ its whole image on every 300th confirmed frame, for `pc/image-diff.py` to compar
 3. Choose who hosts the room (see [Connecting](#connecting)).
 4. One player clicks **Open a room** and sends the four-letter room code. The other enters the
    code and clicks **Join**.
-5. The host can click **Swap ports** to switch who plays as Player 1 and Player 2, and can
-   change shared room settings for both players. Changing them clears both Ready buttons.
+   The panel at the top of the room always says what to do next, or what's in the way.
+5. **This run** lists what the next run has on, and **Change** beside it opens the options. The host picks
+   the ones that count for both players, and changing those makes both ready up again. On GameCube the
+   host can also click **Swap ports** to switch who plays as Player 1 and Player 2.
    **Fast loads** defaults to off in every new room, which uses Wii disc timing for the GameCube
    disc. The host can turn it on to skip emulated disc delays, and the game's wait for a screen
    refresh after each file it loads, for NoCuts runs that allow it.
    The room server needs Fast loads support to offer the toggle.
-6. Both players click **I'm ready**. The host can change the input delay (Auto by default) and clicks **Start the run**.
+6. Both players click **I'm ready**, and the host clicks **Start the run**. The host can change the input delay
+   (Auto by default) under **This run**.
 
 Both players need releases that run the same co-op. A newer release that only changes the launcher
-still plays with the one before it. The lobby says when you and your partner can't run together;
-updating both copies fixes it.
+still plays with the one before it. The room says which of you needs a newer one, and has a message to
+copy for your partner if it's them.
 
 ### Updates
 
@@ -459,12 +462,16 @@ In the game:
 | Key | Does |
 |---|---|
 | **Ctrl+Shift+R** | Reset both games (the console's reset button). Hold it briefly. |
-| Your controller | P1 or P2, as the lobby shows |
+| Your controller | P1 or P2, as the room shows |
 
 Each player's game window shows only their own controller. Your partner's inputs come over the link.
 
 To end a run, click **Stop the game** in the launcher or close the game window. Your partner's
-game stops too, and you both return to the lobby to start the next one.
+game stops too, and you're both back in the room. It says how the run ended: the time and how it compares with
+your best if you finished, or how far you got. **Play again** readies you up for the next one, and **Show replay**
+opens Replays. You can watch it once you leave the room.
+
+If the game crashed, **Save a report…** saves a zip to attach to a bug report. Podrace never sends it by itself.
 
 ### If the connection drops
 
@@ -473,8 +480,8 @@ your partner, showing **Waiting for** and then **Reconnecting to** their name, a
 the link is back. If your launcher loses the room server, the run carries on over its own link
 while the launcher gets back into the room; the room server holds your seat for two minutes.
 
-A run ends if nothing arrives from the other game for a minute. The launcher then says
-**Run over: the other player stopped answering**. [Troubleshooting](../docs/TROUBLESHOOTING.md)
+A run ends if nothing arrives from the other game for a minute. The room then says
+**Lost your partner**. [Troubleshooting](../docs/TROUBLESHOOTING.md)
 explains this and the launcher's other messages.
 
 ### Playing solo
