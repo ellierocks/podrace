@@ -78,7 +78,8 @@ impl Part {
             sum.update(bytes);
         };
         let runner = pc::find_runner()?;
-        add(&fs::read(runner.with_extension("dll")).or_else(|_| fs::read(&runner)).map_err(|e| e.to_string())?);
+        let dll = fs::read(runner.with_extension("dll")).or_else(|_| fs::read(&runner));
+        add(&unversioned(dll.map_err(|e| e.to_string())?));
         mods.iter().for_each(|m| add(format!("{} {}", m.id, m.hash).as_bytes()));
         names.iter().for_each(|name| add(name.as_bytes()));
         add(format!("{states} {:?}", setup.display.resolution).as_bytes());
@@ -97,6 +98,17 @@ impl Part {
         let (path, names, mods) = (self.path.clone(), self.names.clone(), self.mods.clone());
         pc::ReplayPlan { path, names, mods, states: self.states, shown }
     }
+}
+
+/// The game's DLL without its version, so that what one build kept goes on being used after an update that didn't
+/// change the code. stats.c has the version, and build.sh leaves out all else that differs between builds.
+fn unversioned(mut dll: Vec<u8>) -> Vec<u8> {
+    const MARK: &[u8] = b"PODRACE-VERSION\0";
+    let version = dll.windows(MARK.len()).position(|bytes| bytes == MARK).map(|at| at + MARK.len());
+    if let Some(version) = version.and_then(|at| dll.get_mut(at..at + 64)) {
+        version.fill(0);
+    }
+    dll
 }
 
 /// A run being watched.
@@ -576,6 +588,21 @@ mod tests {
         assert!(!preparer.has_room());
         preparer.now(vec![job("a")]);
         assert!(preparer.has_room());
+    }
+
+    #[test]
+    fn only_the_version_of_the_dll_is_left_out() {
+        let dll = |version: &str, code: u8| {
+            let mut bytes = b"MZ PODRACE-VERSION\0".to_vec();
+            bytes.extend(version.bytes().chain(std::iter::repeat(0)).take(64));
+            bytes.push(code);
+            unversioned(bytes)
+        };
+        assert!(dll("0.9.13-abc", 5) == dll("0.9.14", 5));
+        assert!(dll("0.9.13-abc", 5) != dll("0.9.13-abc", 6));
+        for other in [b"".as_slice(), b"MZ", b"PODRACE-VERSION\0short"] {
+            assert_eq!(unversioned(other.to_vec()), other);
+        }
     }
 
     #[test]

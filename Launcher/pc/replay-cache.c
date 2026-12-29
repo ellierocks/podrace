@@ -408,8 +408,11 @@ static void swap_own(unsigned page, BYTE *data, BOOL to_file) {
     }
 }
 
+static void settle(void);
+
 void replay_cache_device_reset(BOOL done) {
     static BYTE *before;
+    settle();
     if (!opening.frame || (!before && !(before = malloc((globals - arena) * PAGE))))
         return;
     for (unsigned i = arena; i < globals; ++i) {
@@ -531,6 +534,67 @@ static uint32_t keep_page(unsigned page, const BYTE *data, unsigned size) {
 static Change *asset_changes;
 static unsigned asset_change_count, asset_change_room;
 
+// A moment, as copied from the game. Packing and writing it takes a tenth of a hidden game's time, so another
+// thread does that while the game goes on.
+typedef struct {
+    unsigned asset;
+    GraphicsContent content;
+} Kept;
+typedef struct {
+    unsigned frame;
+    int flag;
+    ReplayAudio audio;
+    unsigned page_count, page_room, data_size, data_room, asset_count, asset_room;
+    unsigned *pages; // In order, with their contents in `data`.
+    BYTE *data;
+    Kept *assets;
+} Copy;
+static Copy *copying;
+
+static BOOL copy_asset(unsigned asset, const GraphicsContent *c) {
+    BYTE *data = malloc(c->size ? c->size : 1);
+    if (!data || !more(&copying->assets, &copying->asset_room, copying->asset_count + 1, sizeof(*copying->assets))) {
+        free(data);
+        return FALSE;
+    }
+    memcpy(data, c->data, c->size);
+    copying->assets[copying->asset_count++] = (Kept){asset, {data, c->size, c->key}};
+    return TRUE;
+}
+
+static void empty(Copy *c) {
+    for (unsigned i = 0; i < c->asset_count; ++i)
+        free((void *)c->assets[i].content.data);
+    c->page_count = c->data_size = c->asset_count = 0;
+}
+
+static BOOL copy_moment(Copy *c, unsigned frame, int flag) {
+    BYTE *changes = snapshot_changes();
+    if (!changes)
+        return FALSE;
+    c->frame = frame;
+    c->flag = flag;
+    c->audio = replay_audio;
+    unsigned pages = 0, size = 0;
+    for (unsigned i = 0; i < count; ++i)
+        if (i >= arena || changes[i] == 1)
+            ++pages, size += layout[i].size;
+    copying = c;
+    if (!more(&c->pages, &c->page_room, pages, sizeof(*c->pages)) || !more(&c->data, &c->data_room, size, 1) ||
+        !replay_graphics_keep(copy_asset))
+        return FALSE;
+    for (unsigned i = 0; i < count; ++i) {
+        if (i < arena && changes[i] != 1)
+            continue;
+        memcpy(c->data + c->data_size, layout[i].ptr, layout[i].size);
+        c->data_size += layout[i].size;
+        c->pages[c->page_count++] = i;
+        if (i < arena)
+            changes[i] = 2;
+    }
+    return TRUE;
+}
+
 static BOOL keep_asset(unsigned asset, const GraphicsContent *c) {
     if ((asset < store->asset_room && store->asset_at[asset]) || pack_bound(c->size) > LARGEST - sizeof(Content))
         return TRUE;
@@ -579,10 +643,9 @@ static BOOL disk_is_full(void) {
     return GetDiskFreeSpaceExW(folder, &left, NULL, NULL) && left.QuadPart < 2ull << 30;
 }
 
-static void save(unsigned frame, int flag) {
+static void write_moment(Copy *c) {
     static Change *changed;
-    BYTE *changes = snapshot_changes(), page[PAGE];
-    if (!changes || (!changed && !(changed = malloc(count * sizeof(*changed)))))
+    if (store->given_up || (!changed && !(changed = malloc(count * sizeof(*changed)))))
         return;
     if (store->end > (4000u << 20) / UNIT) {
         stop_writing("it's full");
@@ -596,28 +659,29 @@ static void save(unsigned frame, int flag) {
     part_size = 0;
     asset_change_count = 0;
     Part *head = (Part *)extend(sizeof(*head), &at);
-    unsigned n = 0;
-    BOOL good = head && replay_graphics_keep(keep_asset);
+    unsigned n = 0, next = 0;
+    BOOL good = head != NULL;
+    for (unsigned i = 0; good && i < c->asset_count; ++i)
+        good = keep_asset(c->assets[i].asset, &c->assets[i].content);
+    BYTE *data = c->data;
     for (unsigned i = 0; good && i < count; ++i) {
-        uint32_t blob = known[i];
-        if (i >= arena || changes[i] == 1) {
-            const BYTE *from = layout[i].ptr;
-            if (i >= arena && i < globals && own_from && own_from[i] != own_from[i + 1]) {
-                from = memcpy(page, from, layout[i].size);
-                swap_own(i, page, TRUE);
-            }
-            blob = known[i] = keep_page(i, from, layout[i].size);
-            good = blob != 0;
+        if (next < c->page_count && c->pages[next] == i) {
+            ++next;
+            if (i >= arena && i < globals)
+                swap_own(i, data, TRUE);
+            known[i] = keep_page(i, data, layout[i].size);
+            data += layout[i].size;
+            good = known[i] != 0;
         }
-        if (blob != latest(i))
-            changed[n++] = (Change){i, blob};
+        if (known[i] != latest(i))
+            changed[n++] = (Change){i, known[i]};
     }
     State *s = good ? (State *)extend(sizeof(*s) + (n + asset_change_count) * sizeof(Change), &at) : NULL;
     if (!s) {
         stop_writing("out of memory");
         return;
     }
-    *s = (State){frame, n, asset_change_count, flag, replay_audio};
+    *s = (State){c->frame, n, asset_change_count, c->flag, c->audio};
     memcpy(s + 1, changed, n * sizeof(Change));
     memcpy((Change *)(s + 1) + n, asset_changes, asset_change_count * sizeof(Change));
     unsigned state = at, state_size = part_size - (at - store->end) * UNIT;
@@ -631,9 +695,64 @@ static void save(unsigned frame, int flag) {
     add_state((const State *)(part + (state - store->end) * UNIT), state_size);
     store->end += part_size / UNIT;
     write_at(offsetof(Header, end) / UNIT, &(uint32_t[4]){store->end}, UNIT);
-    for (unsigned i = 0; i < arena; ++i)
-        if (changes[i])
-            changes[i] = 2;
+}
+
+// The game that prepares only ever adds, so from its first moment on the file and its index are the other
+// thread's until `settle`. A game that someone watches also reads its own file, and writes it at once.
+enum { COPIES = 3 };
+static Copy copies[COPIES];
+static HANDLE writer, room_left, to_write;
+static unsigned copied_to; // The last frame handed over, if any was.
+
+static DWORD WINAPI write_moments(void *unused) {
+    (void)unused;
+    for (unsigned i = 0;; i = (i + 1) % COPIES) {
+        WaitForSingleObject(to_write, INFINITE);
+        write_moment(&copies[i]);
+        empty(&copies[i]);
+        ReleaseSemaphore(room_left, 1, NULL);
+    }
+}
+
+static BOOL start_writer(void) {
+    if (!writer && (room_left || (room_left = CreateSemaphoreW(NULL, COPIES, COPIES, NULL))) &&
+        (to_write || (to_write = CreateSemaphoreW(NULL, 0, COPIES, NULL))))
+        writer = CreateThread(NULL, 256 * 1024, write_moments, NULL, 0, NULL);
+    return writer != NULL;
+}
+
+// Waits until all that was handed over is in the file.
+static void settle(void) {
+    for (unsigned i = 0; writer && i < COPIES; ++i)
+        WaitForSingleObject(room_left, INFINITE);
+    if (writer)
+        ReleaseSemaphore(room_left, COPIES, NULL);
+}
+
+static void save(unsigned frame, int flag) {
+    static unsigned next;
+    BOOL ahead = preparing && start_writer();
+    if (ahead)
+        WaitForSingleObject(room_left, INFINITE);
+    Copy *c = &copies[ahead ? next : 0];
+    BOOL good = copy_moment(c, frame, flag);
+    if (!good)
+        empty(c);
+    if (ahead && good) {
+        next = (next + 1) % COPIES;
+        copied_to = frame;
+        ReleaseSemaphore(to_write, 1, NULL);
+        return;
+    }
+    if (ahead)
+        ReleaseSemaphore(room_left, 1, NULL);
+    if (!good) {
+        settle();
+        stop_writing("out of memory");
+        return;
+    }
+    write_moment(c);
+    empty(c);
 }
 
 // --- Reading along --------------------------------------------------------------------------------
@@ -864,11 +983,16 @@ BOOL replay_cache_has(unsigned part) {
 BOOL replay_cache_complete(void) { return store->header && store->header->complete && store->fit == FITS && store->end == store->header->end; }
 
 void replay_cache_finish(void) {
+    settle();
     if (writing && store->moment_count)
         write_at(offsetof(Header, end) / UNIT, &(uint32_t[4]){store->end, TRUE}, UNIT);
 }
 
 static unsigned nearest(const Store *store, unsigned target) {
+    // The index can move while the other thread adds to it. Nothing asks for it in a game that prepares, apart
+    // from messages.
+    if (writer && store == home)
+        settle();
     unsigned low = 0, high = store && store->fit == FITS && !checking ? store->moment_count : 0;
     while (low < high) {
         unsigned mid = (low + high) / 2;
@@ -956,7 +1080,7 @@ void replay_cache_step(unsigned frame, int flag, BOOL room) {
     replay_cache_poll();
     if (checking && store->fit == FITS && !writing)
         check_moment(frame);
-    if (writing && !store->given_up && frame > replay_cache_last())
+    if (writing && !store->given_up && frame > (copied_to ? copied_to : replay_cache_last()))
         save(frame, flag);
 }
 

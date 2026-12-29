@@ -300,6 +300,7 @@ cc -O2 -Wall -Wextra -Werror pc/pacing-test.c -lm -o target/pacing-test && targe
 cc -O2 -Wall -Wextra -Werror pc/stats-test.c -lm -o target/stats-test && target/stats-test
 cc -O2 -Wall -Wextra -Werror pc/replay-test.c -o target/replay-test && target/replay-test
 cc -O2 -Wall -Wextra -Werror pc/replay-pack-test.c -o target/replay-pack-test && target/replay-pack-test
+cc -O2 -Wall -Wextra -Werror pc/replay-speed-test.c -o target/replay-speed-test && target/replay-speed-test
 cc -O2 -Wall -Wextra -Werror pc/code-test.c -o target/code-test && target/code-test
 python3 pc/mods-test.py
 i686-w64-mingw32-clang -O2 -Wall -Wextra -Werror pc/pacing-test.c pc/pacing.c -lgdi32 -lwinmm \

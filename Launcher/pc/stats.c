@@ -21,6 +21,12 @@
 #define PODRACE_BUILD_VERSION "dev"
 #endif
 
+// The launcher leaves this out when it tells whether another build of this DLL left moments that still fit
+// (`unversioned` in pc_watch.rs), so the version may only be here.
+__attribute__((used)) static const struct {
+    char mark[16], version[64];
+} build = {"PODRACE-VERSION", PODRACE_BUILD_VERSION};
+
 #define STATS_REPORT_INTERVAL_MS 60000.0
 
 static SRWLOCK stats_lock = SRWLOCK_INIT;
@@ -445,7 +451,7 @@ void stats_log_startup(const char *gpu, UINT width, UINT height, UINT refresh_hz
     int n = snprintf(line, sizeof(line),
                      "Podrace PC: startup build=%s run=%s os=\"%s\" cpu=\"%s\" gpu=\"%s\" "
                      "res=%ux%u refresh=%s mode=%s vblank=%s\n",
-                     PODRACE_BUILD_VERSION, run_str, os_name, cpu_name, gpu_name, width, height,
+                     build.version, run_str, os_name, cpu_name, gpu_name, width, height,
                      refresh_str, mode ? mode : "unknown", vblank_on ? "on" : "off");
     if (n > 0) {
         size_t len = (size_t)n >= sizeof(line) ? sizeof(line) - 1 : (size_t)n;

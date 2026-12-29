@@ -549,12 +549,13 @@ The runs followed each other while Star was busy with other work: the load avera
 the first and from 44 to 40 during the second. Both waits would be shorter on a quiet PC. Of the 6.3 s, 1.9 s
 is the jump and the rest is the game starting.
 
-Preparing itself is no faster: the hidden game took 109 s here, and about 42 s in an earlier run with a load of 4. Watch pressed
-straight after importing waits as long as it did before, less the seconds since the import.
+Preparing itself is no faster: the hidden game took 109 s here, and about 42 s in an earlier run with a load
+of 4. Watch pressed straight after importing waits as long as it did before, less the seconds since the
+import.
 
 What limits it is that the hidden game is one busy thread, at about 2,200 frames a second. Of its time, 74% is
-the game's own code, spread out so that its costliest function takes 11% and the first 200 take 64%.
-Leaving out everything Podrace adds would give about 1.16x, going by that profile. Nor can several games share one
+the game's own code, spread out so that its costliest function takes 11% and the first 200 take 64%. Leaving
+out everything Podrace adds would give about 1.16x, going by that profile. Nor can several games share one
 recording: a stored moment holds what differs from that game's own memory, and the same room at two visits
 differs in hundreds to thousands of its pages, so a game that starts in the middle doesn't arrive at the
 memory of one that played there.

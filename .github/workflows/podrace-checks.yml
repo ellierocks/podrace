@@ -204,7 +204,7 @@ jobs:
           install -m 644 "$HOME/.cache/podrace-dxvk"/podrace-dxvk* "$RUNNER_TEMP/pc/"
           test -s "$RUNNER_TEMP/pc/podrace-dxvk.dll"
           pids=()
-          for spec in link-test: repair-test: pacing-test:-lm stats-test:-lm replay-test: replay-pack-test: code-test:; do
+          for spec in link-test: repair-test: pacing-test:-lm stats-test:-lm replay-test: replay-pack-test: replay-speed-test: code-test:; do
             name="${spec%%:*}"
             libs="${spec#*:}"
             (

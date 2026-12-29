@@ -20,6 +20,7 @@ static BOOL trace;
 #include "replay-cache.h"
 #include "replay-graphics.h"
 #include "replayed.h"
+#include "replay-speed.h"
 #include "smooth.h"
 #include "stats.h"
 #include "tour.h"
@@ -745,7 +746,7 @@ static BOOL install(void) {
     if (((linked || replay_recording()) && !n) ||
         (linked && (!effects_install(redirect) || !smooth_install(redirect))) ||
         ((linked || replay_playing()) && !replayed_install(redirect)) ||
-        (replay_playing() && !text_waits()) ||
+        (replay_playing() && (!text_waits() || !replay_speed_install(redirect))) ||
         (steady && !redirect((BYTE *)0x480c20, 0x528920, snapshot_arena)))
         return FALSE;
     // Solo too: Alt+Tab out of fullscreen can lose the device again while the game recovers.
