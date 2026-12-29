@@ -1,4 +1,4 @@
-# GL5E4F names and addresses from https://github.com/ellierocks/lsw1-decomp (CC0-1.0) at afcad065.
+# GL5E4F names and addresses from https://github.com/ellierocks767/lsw1-decomp (CC0-1.0) at afcad065.
 # config/GL5E4F/symbols.txt, omitting labels. See docs/gc-modding.md.
 kind	name	address
 func	__start	0x80003100

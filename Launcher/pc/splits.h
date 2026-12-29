@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Tracks LSW1 PC JP 1.0 room splits, New Game start, Continue and Darth Maul / Vader / ANH run end
-// using the exact rules from ellierocks/autosplitters (lsw1-pc), with fallback on other level
+// using the exact rules from ellierocks767/autosplitters (lsw1-pc), with fallback on other level
 // loads. A chapter ends where its player loses control, as the leaderboard times it: when the game asks
 // for the outro, or for the status screen if there is none. The GameCube recorder does the same. Pure C with no Windows dependency so replay-test.c tests it natively.
 #pragma once
