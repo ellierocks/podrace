@@ -9,6 +9,9 @@
 
 BOOL video_init(void); // FALSE if it's asked for and can't be made.
 BOOL video_on(void);
+// Another game films the recording until the step at `ms`, and this one from there. It plays what comes before
+// all the same, for the sound to be where it would be.
+void video_from(uint32_t ms);
 // The step that begins at `ms`, and the one after it at `next`. The first one starts the video.
 void video_step(uint32_t ms, uint32_t next);
 void video_loading(void);

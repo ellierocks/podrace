@@ -691,6 +691,9 @@ low. H.264 from the graphics card's encoder, at 1080p.
 | GameCube, the same, nothing stored for it | 99.1 s | 3 | 33.5 s | 3.0 | 47.9 s |
 | PC, the opening movie and the cantina | 93.3 s | 1 | 43.0 s | 2.2 | 85.5 s |
 | PC, three recordings with restarts | 197.3 s | 1 | 81.4 s | 2.4 | 186.3 s |
+| PC, the same | 197.3 s | 3 | 64.7 s | 3.0 | |
+| PC, one recording of 12,187 frames | 210.6 s | 1 | 84.7 s | 2.5 | |
+| PC, the same | 210.6 s | 3 | 61.4 s | 3.4 | |
 
 **The same video.** Filmed by three emulators, every picture is the one that a single emulator gives, and the sound
 differs by at most 5 in 32,768. Each emulator plays 8 frames before its part and 2 after it for the sound alone,
@@ -706,14 +709,27 @@ converts every picture again by way of RGB, at 16 ms of processor time for each.
 
 **What limits it now.** On GameCube, the emulator: alone, with the pictures thrown away, it plays this run at
 230 frames a second at 640×480 and 178 at 1440×1080, and one emulator's video was made at 171. Three emulators
-were no faster than one here because six threads are not enough for them; they are for a PC with its cores free.
+were no faster than one here because six threads (three cores) are not enough for them; they are for a PC with its
+cores free.
 On PC the game plays at 457 and 268 alone, and its video was made at 160 to 175: the game is waiting for its
 pictures to be taken, each of which is copied five times on its way to the graphics card (out of the game, through
 a socket, through a pipe). One encoder alone takes 410 pictures a second at 1080p from a pipe and 470 from a file.
+
+**Several games for one PC recording.** A PC recording of two minutes or more is shared between the games that
+run at once, in pieces of a minute or more. Each game plays what comes before its piece without drawing it, at
+some 2,200 frames a second, and films from there. It draws the last 60 of those steps, so that its first picture
+has what the ones before it leave on the screen, and it draws all of a movie, which is read a picture at a time.
+On the steps that it doesn't draw it still hands every sound its volume and place, which the game otherwise
+leaves out with the drawing: without that, sounds that began there were a little off for 2 to 5 s into the
+piece. With it, the videos by one, two and three games have the same sound to the sample (two recordings, 93 s
+and 211 s), the same frames, and pictures that differ only as two encodings of one picture do (46 dB at least).
+The moments stored for watching aren't used for this: a game that goes to one doesn't arrive at the memory of a
+game that played there.
 
 **Stored states.** An emulator that starts in the middle of a run goes there from the nearest state that was stored
 for it, and plays the rest unseen at 400 to 480 frames a second. With none stored, three emulators still finish
 sooner than one: the last of them gets to its part while the first two film theirs.
 
-**Not measured:** a PC with nothing else running, Windows, macOS, other encoders, and a run of an hour.
+**Not measured:** a PC with nothing else running, where several games at once should gain far more than they do
+on six threads; Windows, macOS, other encoders, and a run of an hour.
 
