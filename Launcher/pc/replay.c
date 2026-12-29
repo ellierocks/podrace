@@ -704,6 +704,8 @@ static BOOL init_playback(const WCHAR *path) {
         seeked = TRUE;
     if (env_flag(L"PODRACE_PC_REPLAY_PAUSED"))
         InterlockedExchange(&paused_flag, 1);
+    if (env_flag(L"PODRACE_PC_REPLAY_HIDDEN"))
+        replay_ui_hide(TRUE);
     char spd_buf[16] = {0};
     if (GetEnvironmentVariableA("PODRACE_PC_REPLAY_SPEED", spd_buf, sizeof(spd_buf)) && spd_buf[0]) {
         long si = strtol(spd_buf, NULL, 10);
@@ -1135,7 +1137,8 @@ static BOOL handle_seek_request(unsigned part, uint32_t target) {
     // with PODRACE_PC_REPLAY_FROM=target, preserving pause state and playback speed.
     DWORD was_paused = InterlockedCompareExchange(&paused_flag, 0, 0) ? 1u : 0u;
     DWORD spd = (DWORD)InterlockedCompareExchange(&speed_idx, 0, 0) & 7u;
-    DWORD code = REPLAY_SEEK_MAGIC | (spd << 25) | (was_paused << 24) | (target & 0x00ffffffu);
+    DWORD code = REPLAY_SEEK_MAGIC | (spd << 25) | (was_paused << 24) | (replay_ui_hidden() ? 1u << 23 : 0) |
+                 (target & 0x007fffffu);
     if (part_count > 1)
         leave_for(part, target); // The runner would go back to the part it was started with.
     say("replay seeking backward across rooms to frame %u (restart)", target);

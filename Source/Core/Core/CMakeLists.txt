@@ -769,6 +769,8 @@ add_library(core
   Rollback/LinkRepair.h
   Rollback/LinkReplay.cpp
   Rollback/LinkReplay.h
+  Rollback/ReplayArt.cpp
+  Rollback/ReplayArt.h
   Rollback/ReplayCache.cpp
   Rollback/ReplayCache.h
   Rollback/DiscRefs.cpp

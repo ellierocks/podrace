@@ -445,6 +445,11 @@ void PlatformMacOS::MainLoop()
       TrackParent();
     else
       UpdateWindowPosition();
+    if (Rollback::LinkReplay::Enabled() &&
+        !NSPointInRect([NSEvent mouseLocation], [m_window frame]))
+      Rollback::LinkReplay::PointerLeave();
+    if (Rollback::LinkReplay::HidesPointer() && [m_window isKeyWindow])
+      [NSCursor setHiddenUntilMouseMoves:YES];
     UpdateSurfaceVisible();
   }
 }
@@ -966,6 +971,7 @@ void PlatformMacOS::ProcessEvents()
           case kVK_PageDown: rk = RK::PageDown; break;
           case kVK_Home: rk = RK::Home; break;
           case kVK_End: rk = RK::End; break;
+          case kVK_ANSI_H: rk = RK::H; break;
           case kVK_ANSI_Q: rk = RK::Q; break;
           case kVK_Escape: rk = RK::Escape; break;
           default: break;

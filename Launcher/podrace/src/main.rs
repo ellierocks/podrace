@@ -2148,6 +2148,7 @@ impl App {
                     let run = playback.run.as_mut();
                     match status.as_str() {
                         "transport" => _ = run.map(|run| run.set_speed(detail.parse().ok())),
+                        "controls" => _ = run.map(|run| run.set_hidden(detail == "hidden")),
                         "part" => _ = run.map(|run| run.entered(detail.parse().unwrap_or(0))),
                         "mismatch" => _ = playback.mismatch.get_or_insert(detail),
                         "corrected" => playback.corrections.push(detail),

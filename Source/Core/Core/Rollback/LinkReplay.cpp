@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <cfloat>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -51,6 +52,7 @@
 #include "Core/Rollback/Loopback.h"
 #include "Core/Rollback/PodraceReplay.h"
 #include "Core/Rollback/RamWatch.h"
+#include "Core/Rollback/ReplayArt.h"
 #include "Core/Rollback/ReplayCache.h"
 #include "Core/Rollback/SeekCapture.h"
 #include "Core/Rollback/SessionPort.h"
@@ -220,6 +222,23 @@ struct NormRect
   }
 };
 
+enum Button
+{
+  PREVIOUS,  // About the middle.
+  BACK,
+  STEP_BACK,
+  PLAY,
+  STEP,
+  FORWARD,
+  NEXT,
+  SLOWER,  // At the right.
+  SPEED,
+  FASTER,
+  HIDE,
+  CLOSE,
+  BUTTONS,
+};
+
 struct BarLayout
 {
   bool valid = false;
@@ -227,17 +246,28 @@ struct BarLayout
   NormRect track_hit{};
   float track_x0 = 0.05f;
   float track_x1 = 0.95f;
-  NormRect btn_prev_level{};
-  NormRect btn_back{};
-  NormRect btn_step_back{};
-  NormRect btn_play{};
-  NormRect btn_step_fwd{};
-  NormRect btn_fwd{};
-  NormRect btn_next_level{};
-  NormRect btn_speed_down{};
-  NormRect btn_speed{};
-  NormRect btn_speed_up{};
-  NormRect btn_stop{};
+  std::array<NormRect, BUTTONS> buttons{};
+  // The chapters' portraits, with the frame each goes to.
+  std::vector<std::pair<NormRect, int>> faces;
+
+  int ButtonAt(float x, float y) const
+  {
+    for (int i = 0; i < BUTTONS; ++i)
+    {
+      if (buttons[i].Contains(x, y))
+        return i;
+    }
+    return -1;
+  }
+  int FaceAt(float x, float y) const
+  {
+    for (const auto& [face, frame] : faces)
+    {
+      if (face.Contains(x, y))
+        return frame;
+    }
+    return -1;
+  }
 };
 
 // Shared state between CPU thread, video thread, and platform input thread.
@@ -263,6 +293,10 @@ enum class Stage
 std::atomic<Stage> s_stage{Stage::Playing};
 std::atomic<bool> s_ui_dirty{false};
 std::atomic<s64> s_last_activity_ms{0};
+std::atomic<bool> s_put_away{false};  // Until someone brings the controls back.
+std::atomic<bool> s_controls_shown{true};
+std::atomic<float> s_picture_share{1.0f};
+float s_controls_alpha = 0.0f;  // Video thread only.
 
 // Pointer & drag state (guarded by s_ui_mutex).
 std::mutex s_ui_mutex;
@@ -352,6 +386,12 @@ void StepFrame(int delta)
   TouchActivity();
 }
 
+void PutAway(bool away)
+{
+  s_put_away.store(away, std::memory_order_relaxed);
+  TouchActivity();
+}
+
 void AdjustSpeed(int delta)
 {
   int idx = s_speed_index.load(std::memory_order_relaxed);
@@ -430,24 +470,6 @@ void AddMarkerSorted(const PodraceReplay::Marker& m)
             [](const PodraceReplay::Marker& a, const PodraceReplay::Marker& b) {
               return a.frame != b.frame ? a.frame < b.frame : a.kind < b.kind;
             });
-}
-
-std::string LevelAtFrame(int frame)
-{
-  std::lock_guard lock(s_ui_mutex);
-  s32 level = -1;
-  for (const auto& m : s_markers)
-  {
-    if (m.kind == PodraceReplay::kMarkerLevel && static_cast<int>(m.frame) <= frame)
-      level = m.value;
-    else if (static_cast<int>(m.frame) > frame)
-      break;
-  }
-  if (level < 0)
-    return {};
-  if (const char* name = PodraceReplay::Lsw1LevelName(level))
-    return name;
-  return fmt::format("Level {}", level);
 }
 
 int FrameForTrackX(float x, const BarLayout& layout)
@@ -605,7 +627,8 @@ void PollControllerShortcuts(Player& player)
   }
   else if (pressed & PAD_BUTTON_B)
   {
-    TouchActivity();
+    // Away if they show, or back.
+    PutAway(!s_put_away.load() && s_controls_shown.load());
   }
 }
 
@@ -826,6 +849,9 @@ void Start(Core::System& system, Player& player)
       FindStretches(player);
     }
   }
+
+  if (s.view)
+    ReplayArt::Load(Orca::GetEnv("ORCA_LINK_REPLAY_ART"));
 
   // The frame meter is for playing. Here it would measure the pauses and seeks.
   Orca::UX::SetPerf(Orca::UX::Perf::Off);
@@ -1562,9 +1588,242 @@ bool Rushing()
   return s_rush.load(std::memory_order_relaxed);
 }
 
+float PictureShare()
+{
+  return s_picture_share.load(std::memory_order_relaxed);
+}
+
+bool HidesPointer()
+{
+  return Enabled() && !s_controls_shown.load(std::memory_order_relaxed);
+}
+
+namespace
+{
+// The game's own colours: its menus' and its captions'.
+constexpr u32 WHITE = 0xffffff;
+constexpr u32 GREY = 0xafb1ae;
+constexpr u32 BLUE = 0x007fff;
+constexpr u32 CYAN = 0x00ffff;
+constexpr u32 GOLD = 0xfcb400;
+constexpr u32 RED = 0xff3c28;
+constexpr u32 GREEN = 0x66dd72;
+constexpr u32 LILAC = 0xb794f4;
+constexpr u32 STEEL = 0x3c4446;  // Dexter's Diner's.
+constexpr u32 READY = 0x687476;
+
+// Everything is laid out in units, which are pixels in a window 900 high.
+constexpr float ROOM = 132.0f;
+
+float Unit(const ImVec2& size)
+{
+  return std::min(size.y / 900.0f, size.x / 960.0f);
+}
+
+struct Canvas
+{
+  ImDrawList* draw;
+  ImFont* font;
+  float unit;
+  float alpha;
+
+  ImU32 Colour(u32 rgb, float strength = 1) const
+  {
+    return IM_COL32(rgb >> 16, rgb >> 8 & 255, rgb & 255,
+                    static_cast<int>(std::lround(255 * strength * alpha)));
+  }
+  ImVec2 At(float x, float y) const { return {x * unit, y * unit}; }
+  void Rect(float x0, float y0, float x1, float y1, u32 rgb, float strength = 1) const
+  {
+    if (x1 > x0 && y1 > y0)
+      draw->AddRectFilled(At(x0, y0), At(x1, y1), Colour(rgb, strength));
+  }
+  float Width(const std::string& text, float size) const
+  {
+    return font->CalcTextSizeA(size * unit, FLT_MAX, 0, text.c_str()).x / unit;
+  }
+  // The letters are about `y`. Gives where the text ends.
+  float Text(float x, float y, float size, u32 rgb, const std::string& text) const
+  {
+    draw->AddText(font, size * unit, At(x, y - 0.455f * size), Colour(rgb), text.c_str());
+    return x + Width(text, size);
+  }
+  float Fitting(const std::string& text, float size, float room) const
+  {
+    return std::max(1.0f, size * std::clamp(room / std::max(1.0f, Width(text, size)), 0.0f, 1.0f));
+  }
+};
+
+enum class Sign
+{
+  Play,
+  Pause,
+  Again,
+  Previous,
+  Next,
+};
+
+void DrawSign(const Canvas& c, Sign sign, float x, float y, float size, u32 rgb)
+{
+  const float s = size / 64;
+  const ImU32 colour = c.Colour(rgb);
+  const auto box = [&](float x0, float x1, float half) {
+    c.Rect(x + x0 * s, y - half * s, x + x1 * s, y + half * s, rgb);
+  };
+  switch (sign)
+  {
+  case Sign::Play:
+    c.draw->AddTriangleFilled(c.At(x - 17 * s, y - 22 * s), c.At(x + 21 * s, y),
+                              c.At(x - 17 * s, y + 22 * s), colour);
+    break;
+  case Sign::Pause:
+    box(-18, -5, 21);
+    box(5, 18, 21);
+    break;
+  case Sign::Next:
+    c.draw->AddTriangleFilled(c.At(x - 21 * s, y - 17 * s), c.At(x + 9 * s, y),
+                              c.At(x - 21 * s, y + 17 * s), colour);
+    box(12, 19, 17);
+    break;
+  case Sign::Previous:
+    // Clockwise, or the edges aren't smoothed.
+    c.draw->AddTriangleFilled(c.At(x - 9 * s, y), c.At(x + 21 * s, y - 17 * s),
+                              c.At(x + 21 * s, y + 17 * s), colour);
+    box(-19, -12, 17);
+    break;
+  case Sign::Again:
+  {
+    constexpr float pi = 3.14159265f;
+    c.draw->PathArcTo(c.At(x, y), 17 * s * c.unit, -0.25f * pi, 1.4f * pi, 32);
+    c.draw->PathStroke(colour, 0, 7 * s * c.unit);
+    const float ax = x + 12 * s, ay = y - 12 * s, a = 11 * s;
+    c.draw->AddTriangleFilled(c.At(ax + a, ay - a), c.At(ax + a, ay + a),
+                              c.At(ax - a, ay + a * 0.4f), colour);
+    break;
+  }
+  }
+}
+
+// What something under the pointer is, above the controls. The portrait and the upper line are
+// optional.
+void DrawLabel(const Canvas& c, float x, float bottom, float left, float right, int level,
+               const std::string& name, const std::string& first, const std::string& second)
+{
+  const bool face = ReplayArt::HasFace(level);
+  const float inset = face ? 72.0f : 12.0f;
+  float width = std::max(name.empty() ? 0.0f : c.Width(name, 28),
+                         c.Width(first, 24) + (second.empty() ? 0 : 14 + c.Width(second, 20)));
+  const float scale = std::clamp((right - left) / (width + inset + 14), 0.1f, 1.0f);
+  const float height = (name.empty() ? 38.0f : 68.0f) * scale;
+  width = (width + inset + 14) * scale;
+  x = std::clamp(x - width / 2, left, std::max(left, right - width));
+  const float y = bottom - 8 - height;
+  c.Rect(x, y, x + width, y + height, 0, 0.8f);
+  if (face)
+    ReplayArt::DrawFace(c.draw, level, c.At(x + 38 * scale, y + height / 2), 58 * scale * c.unit,
+                        c.alpha);
+  if (!name.empty())
+    c.Text(x + inset * scale, y + 21 * scale, 28 * scale, GOLD, name);
+  const float line = y + (name.empty() ? 19 : 49) * scale;
+  const float end = c.Text(x + inset * scale, line, 24 * scale, WHITE, first);
+  c.Text(end + 14 * scale, line, 20 * scale, GREY, second);
+}
+
+// What the run was in for a while, with a portrait to go there by if there is room for one.
+struct Chapter
+{
+  int from = 0;
+  int to = 0;
+  std::string name;
+  int level = -1;
+  NormRect face{};
+};
+
+std::vector<Chapter> FindChapters(const std::vector<PodraceReplay::Marker>& markers, int start,
+                                  int last)
+{
+  std::vector<Chapter> chapters;
+  for (const auto& m : markers)
+  {
+    const char* name =
+        m.kind == PodraceReplay::kMarkerLevel ? PodraceReplay::Lsw1LevelName(m.value) : nullptr;
+    const int frame = std::max(static_cast<int>(m.frame), start);
+    if (!name || frame > last)
+      continue;
+    if (!chapters.empty())
+    {
+      if (chapters.back().name == name)
+        continue;
+      // A part of a replay can start in the middle of one.
+      if (chapters.back().from == frame)
+        chapters.pop_back();
+      else
+        chapters.back().to = frame;
+    }
+    chapters.push_back({frame, last + 1, name, m.value});
+  }
+  return chapters;
+}
+
+const Chapter* ChapterAt(const std::vector<Chapter>& chapters, int frame)
+{
+  for (const Chapter& chapter : chapters)
+  {
+    if (frame >= chapter.from && frame < chapter.to)
+      return &chapter;
+  }
+  return nullptr;
+}
+}  // namespace
+
+void UpdateControls(int width, int height)
+{
+  const int frame = s_frame.load(std::memory_order_relaxed);
+  const int last = s_last.load(std::memory_order_relaxed);
+  const ImVec2 size(static_cast<float>(width), static_cast<float>(height));
+  if (!Enabled() || TheSettings()->prepare || frame < 0 || last < TheSettings()->start ||
+      size.x < 160 || size.y < 140)
+  {
+    s_picture_share.store(1.0f, std::memory_order_relaxed);
+    return;
+  }
+  bool pointed_at = false;
+  {
+    std::lock_guard lock(s_ui_mutex);
+    pointed_at =
+        s_pointer_inside && s_layout.valid && s_layout.bar.Contains(s_pointer_x, s_pointer_y);
+  }
+  const s64 now = NowMs();
+  const bool stays = s_paused.load(std::memory_order_relaxed) ||
+                     s_target.load(std::memory_order_relaxed) >= 0 || s_dragging || pointed_at ||
+                     s_stage.load(std::memory_order_relaxed) != Stage::Playing;
+  static float s_alpha = 1.0f;
+  static s64 s_last_ms = now;
+  const float dt = std::clamp(static_cast<float>(now - s_last_ms) / 1000.0f, 0.0f, 0.1f);
+  s_last_ms = now;
+  if (s_put_away.load(std::memory_order_relaxed))
+    s_alpha = 0.0f;
+  else if (stays)
+    s_alpha = 1.0f;
+  else if (now - s_last_activity_ms.load(std::memory_order_relaxed) < AUTO_HIDE_MS)
+    s_alpha = std::min(1.0f, s_alpha + dt / 0.12f);
+  else
+    s_alpha = std::max(0.0f, s_alpha - dt / 0.25f);
+  const bool shown = s_alpha > 0.01f;
+  if (!shown)
+  {
+    std::lock_guard lock(s_ui_mutex);
+    s_layout.valid = false;
+  }
+  s_controls_shown.store(shown, std::memory_order_relaxed);
+  s_controls_alpha = shown ? s_alpha : 0.0f;
+  s_picture_share.store(1.0f - ROOM * Unit(size) / size.y * s_controls_alpha,
+                        std::memory_order_relaxed);
+}
+
 void DrawControls()
 {
-  if (!Enabled())
+  if (!Enabled() || s_controls_alpha <= 0.0f)
     return;
   const int frame = s_frame.load(std::memory_order_relaxed);
   const int last = s_last.load(std::memory_order_relaxed);
@@ -1576,16 +1835,16 @@ void DrawControls()
   if (size.x < 160 || size.y < 140)
     return;
 
-  const int target = s_target.load(std::memory_order_relaxed);
   const bool paused = s_paused.load(std::memory_order_relaxed);
-  const bool seeking = target >= 0;
+  const bool seeking = s_target.load(std::memory_order_relaxed) >= 0;
   const int speed_idx = s_speed_index.load(std::memory_order_relaxed);
   const Stage stage = s_stage.load(std::memory_order_relaxed);
+  const bool over = stage != Stage::Playing;
   // Where playback is going counts as where it is, so the bar answers before the picture can.
   const int destination = Destination();
-  const bool can_go_back = destination > start;
   const bool has_next_level = LevelTarget(1) >= 0;
-  const s64 seeking_ms = NowMs() - s_seek_started_ms.load(std::memory_order_relaxed);
+  const bool long_seek =
+      seeking && NowMs() - s_seek_started_ms.load(std::memory_order_relaxed) >= SEEK_PREVIEW_AFTER_MS;
 
   float ptr_x = -1.0f;
   float ptr_y = -1.0f;
@@ -1596,7 +1855,6 @@ void DrawControls()
   std::vector<PodraceReplay::RoomSplit> rooms;
   std::vector<std::pair<int, int>> covered;
   std::string message;
-  BarLayout prev_layout;
   {
     std::lock_guard lock(s_ui_mutex);
     ptr_x = s_pointer_x;
@@ -1607,453 +1865,276 @@ void DrawControls()
     markers = s_markers;
     rooms = s_rooms;
     covered = s_covered;
-    if (stage != Stage::Playing)
+    if (over)
       message = s_message;
-    prev_layout = s_layout;
   }
 
-  const s64 idle_ms = NowMs() - s_last_activity_ms.load(std::memory_order_relaxed);
-  const bool stays = paused || seeking || dragging || stage != Stage::Playing;
-  const bool want_visible = stays || idle_ms < AUTO_HIDE_MS;
-
-  // Smooth fade-in / fade-out alpha using steady wall clock.
-  static float s_alpha = 1.0f;
-  static s64 s_last_draw_ms = -1;
-  const s64 now_ms = NowMs();
-  const float dt = (s_last_draw_ms < 0 || now_ms < s_last_draw_ms) ?
-                       0.016f :
-                       std::min(0.1f, static_cast<float>(now_ms - s_last_draw_ms) / 1000.0f);
-  s_last_draw_ms = now_ms;
-  if (stays)
-    s_alpha = 1.0f;
-  else if (want_visible)
-    s_alpha = std::min(1.0f, s_alpha + dt / 0.12f);
-  else
-    s_alpha = std::max(0.0f, s_alpha - dt / 0.25f);
-
-  if (s_alpha <= 0.01f)
-    return;
-
-  const auto col = [&](int r, int g, int b, int a) {
-    return IM_COL32(r, g, b, static_cast<int>(std::lround(a * s_alpha)));
-  };
-
-  // Compute pixel layout and store normalized hit rects.
-  const float margin_x = std::clamp(size.x * 0.025f, 12.0f, 36.0f);
-  const float margin_bottom = std::clamp(size.y * 0.025f, 10.0f, 24.0f);
-  const float bar_h = std::clamp(size.y * 0.085f, 64.0f, 150.0f);
-  const float bar_x0 = margin_x;
-  const float bar_x1 = size.x - margin_x;
-  const float bar_y1 = size.y - margin_bottom;
-  const float bar_y0 = bar_y1 - bar_h;
-  const float pad_x = 14.0f;
-
-  const float track_x0 = bar_x0 + pad_x;
-  const float track_x1 = bar_x1 - pad_x;
-  const float track_y = bar_y0 + bar_h * 0.28f;
-  const float row_y0 = bar_y0 + bar_h * 0.48f;
-  const float row_y1 = bar_y1 - 8.0f;
-  const float row_cy = (row_y0 + row_y1) * 0.5f;
-
-  const auto to_norm = [&](float x0, float y0, float x1, float y1) -> NormRect {
-    return {x0 / size.x, y0 / size.y, x1 / size.x, y1 / size.y};
-  };
-
-  const float track_w = std::max(40.0f, track_x1 - track_x0);
-  const bool show_pm = track_w >= 540.0f;
-  const float gap = track_w >= 460.0f ? 5.0f : 3.0f;
-  float btn_w_sm = std::clamp(bar_h * 0.44f, 26.0f, 66.0f);
-  float btn_w_skip = btn_w_sm + 4.0f;
-  float btn_w_play = std::clamp(bar_h * 0.85f, 48.0f, 128.0f);
-  float btn_w_stop = std::clamp(bar_h * 0.72f, 42.0f, 108.0f);
-  float btn_w_speed = std::clamp(bar_h * 0.72f, 40.0f, 108.0f);
-  float btn_w_pm = show_pm ? std::clamp(bar_h * 0.36f, 22.0f, 54.0f) : 0.0f;
-
-  // Guarantee zero overlap even on very narrow windows by scaling button widths proportionally.
-  const float left_raw = btn_w_sm * 4 + btn_w_skip * 2 + btn_w_play + gap * 6;
-  const float right_raw = btn_w_stop + btn_w_speed + (show_pm ? (btn_w_pm * 2 + gap * 3) : gap);
-  const float min_mid = 8.0f;
-  float scale = 1.0f;
-  if (left_raw + right_raw + min_mid > track_w)
-  {
-    const float gaps_total = gap * (show_pm ? 9.0f : 7.0f) + min_mid;
-    const float widths_raw = (left_raw + right_raw) - gap * (show_pm ? 9.0f : 7.0f);
-    scale = std::clamp((track_w - gaps_total) / std::max(1.0f, widths_raw), 0.45f, 1.0f);
-    btn_w_sm *= scale;
-    btn_w_skip *= scale;
-    btn_w_play *= scale;
-    btn_w_stop *= scale;
-    btn_w_speed *= scale;
-    btn_w_pm *= scale;
-  }
-
-  const float font_size = std::clamp(bar_h * 0.22f * std::min(1.0f, scale + 0.12f), 10.0f, 30.0f);
-  const float small_font = std::clamp(bar_h * 0.19f * std::min(1.0f, scale + 0.12f), 9.5f, 25.0f);
-  ImFont* font = ImGui::GetFont();
-
-  auto measure = [&](const std::string& text, float sz) {
-    return font->CalcTextSizeA(sz, size.x, 0.0f, text.c_str()).x;
+  const Canvas c{ImGui::GetForegroundDrawList(), ReplayArt::Lettering(), Unit(size),
+                 s_controls_alpha};
+  const float w = size.x / c.unit, h = size.y / c.unit, top = h - ROOM * s_controls_alpha;
+  const float bar = std::min(w - 52.0f, 1600.0f), left = (w - bar) / 2, right = left + bar;
+  const float track_y = top + 54.0f, row = top + 98.0f;
+  const auto norm = [&](float x0, float y0, float x1, float y1) {
+    return NormRect{x0 / w, y0 / h, x1 / w, y1 / h};
   };
 
   BarLayout layout;
   layout.valid = true;
-  layout.bar = to_norm(bar_x0, bar_y0, bar_x1, bar_y1);
-  layout.track_x0 = track_x0 / size.x;
-  layout.track_x1 = track_x1 / size.x;
-  layout.track_hit = to_norm(track_x0 - 6.0f, bar_y0 + 2.0f, track_x1 + 6.0f, row_y0 - 2.0f);
+  layout.bar = norm(0, top, w, h + 1);
+  layout.track_x0 = left / w;
+  layout.track_x1 = right / w;
+  layout.track_hit = norm(left - 8, track_y - 14, right + 8, track_y + 14);
 
-  float cx = track_x0;
-  auto place_left = [&](float w) -> NormRect {
-    NormRect r = to_norm(cx, row_y0, cx + w, row_y1);
-    cx += w + gap;
-    return r;
+  // The right side first: its words are as wide as they are, and the middle keeps clear of them.
+  std::array<std::string, BUTTONS> words;
+  words[BACK] = "-5s";
+  words[STEP_BACK] = "-1f";
+  words[STEP] = "+1f";
+  words[FORWARD] = "+5s";
+  words[SLOWER] = "<";
+  words[SPEED] = SpeedText(speed_idx);
+  words[FASTER] = ">";
+  words[HIDE] = "Hide";
+  words[CLOSE] = "Close";
+  std::array<float, BUTTONS> middles, halves;
+  float x = right;
+  for (int i = CLOSE; i >= SLOWER; --i)
+  {
+    halves[i] = i == SPEED ? 43 : i >= HIDE ? c.Width(words[i], 28) / 2 + 9 : 19;
+    middles[i] = x + (i == CLOSE ? 9 : 0) - halves[i];
+    x = middles[i] - halves[i] - (i == HIDE ? 12 : 0);
+  }
+  constexpr std::array<float, 7> apart{-171, -114, -58, 0, 58, 114, 171};
+  const float middle = std::min(w / 2, x - 200);
+  for (int i = PREVIOUS; i <= NEXT; ++i)
+  {
+    middles[i] = middle + apart[i];
+    halves[i] = 28;
+  }
+  for (int i = 0; i < BUTTONS; ++i)
+    layout.buttons[i] = norm(middles[i] - halves[i], row - 26, middles[i] + halves[i], row + 26);
+
+  // Portraits where they fit, but always that of the chapter that is playing.
+  std::vector<Chapter> chapters = FindChapters(markers, start, last);
+  const int shown = std::clamp(dragging && drag_frame >= start ? drag_frame : destination, start, last);
+  const Chapter* playing = ChapterAt(chapters, shown);
+  const float span = static_cast<float>(std::max(1, last - start));
+  const auto at = [&](int f) {
+    return left + bar * std::clamp(static_cast<float>(f - start) / span, 0.0f, 1.0f);
   };
-  layout.btn_prev_level = place_left(btn_w_sm);
-  layout.btn_back = place_left(btn_w_skip);
-  layout.btn_step_back = place_left(btn_w_sm);
-  layout.btn_play = place_left(btn_w_play);
-  layout.btn_step_fwd = place_left(btn_w_sm);
-  layout.btn_fwd = place_left(btn_w_skip);
-  layout.btn_next_level = place_left(btn_w_sm);
-  const float left_end_px = cx;
-
-  float rx = track_x1;
-  auto place_right = [&](float w) -> NormRect {
-    rx -= w;
-    NormRect r = to_norm(rx, row_y0, rx + w, row_y1);
-    rx -= gap;
-    return r;
-  };
-  layout.btn_stop = place_right(btn_w_stop);
-  if (show_pm)
-    layout.btn_speed_up = place_right(btn_w_pm);
-  layout.btn_speed = place_right(btn_w_speed);
-  if (show_pm)
-    layout.btn_speed_down = place_right(btn_w_pm);
-  const float right_start_px = rx;
-
+  constexpr float FACE = 40.0f;
+  const bool playing_face = playing && ReplayArt::HasFace(playing->level);
+  const float playing_at = playing ? std::clamp(at(playing->from), left, right - FACE) : 0;
+  float free_from = left;
+  for (Chapter& chapter : chapters)
+  {
+    const float place = std::clamp(at(chapter.from), left, right - FACE);
+    if (!ReplayArt::HasFace(chapter.level) || (&chapter != playing && place < free_from) ||
+        (playing_face && &chapter < playing && place + FACE > playing_at))
+    {
+      continue;
+    }
+    chapter.face = norm(place, track_y - 50, place + FACE, track_y - 10);
+    layout.faces.emplace_back(chapter.face, chapter.from);
+    free_from = place + FACE + 2;
+  }
   {
     std::lock_guard lock(s_ui_mutex);
     s_layout = layout;
   }
 
-  ImDrawList* draw = ImGui::GetForegroundDrawList();
-  // Floating panel with subtle border.
-  draw->AddRectFilled(ImVec2(bar_x0, bar_y0), ImVec2(bar_x1, bar_y1), col(16, 19, 26, 228), 9.0f);
-  draw->AddRect(ImVec2(bar_x0, bar_y0), ImVec2(bar_x1, bar_y1), col(255, 255, 255, 32), 9.0f, 0,
-                1.0f);
+  const bool on_track = ptr_in && layout.track_hit.Contains(ptr_x, ptr_y);
+  const int button = ptr_in && !dragging && !on_track ? layout.ButtonAt(ptr_x, ptr_y) : -1;
+  const int on_face = ptr_in && !dragging && !on_track ? layout.FaceAt(ptr_x, ptr_y) : -1;
+  const int pointed = dragging && drag_frame >= start ? drag_frame :
+                      on_face >= 0                    ? on_face :
+                      on_track                        ? FrameForTrackX(ptr_x, layout) :
+                                                        -1;
+  const Chapter* pointed_chapter = pointed >= 0 ? ChapterAt(chapters, pointed) : nullptr;
 
-  // Timeline track.
-  const int span = std::max(1, last - start);
-  auto x_for_frame = [&](int f) {
-    const float frac = std::clamp(static_cast<float>(f - start) / span, 0.0f, 1.0f);
-    return track_x0 + (track_x1 - track_x0) * frac;
-  };
-  const float track_h = 5.0f;
-  draw->AddRectFilled(ImVec2(track_x0, track_y - track_h * 0.5f),
-                      ImVec2(track_x1, track_y + track_h * 0.5f), col(75, 84, 98, 220), 2.5f);
-
-  // The parts a jump reaches at once.
-  for (const auto& [first, end] : covered)
+  // The track, in pieces that are the chapters.
+  const float now_x = at(shown);
+  for (size_t i = 0; i <= chapters.size(); ++i)
   {
-    if (end <= start || first >= last)
-      continue;
-    draw->AddRectFilled(ImVec2(x_for_frame(first), track_y - track_h * 0.5f),
-                        ImVec2(x_for_frame(end), track_y + track_h * 0.5f), col(115, 201, 255, 70),
-                        2.5f);
+    // Before the first there can be a little that has no name.
+    const Chapter* chapter = i ? &chapters[i - 1] : nullptr;
+    const float from = chapter ? at(chapter->from) : left;
+    float to = chapter ? at(chapter->to) : chapters.empty() ? right : at(chapters[0].from);
+    if (to - from > 6 && i < chapters.size())
+      to -= 3;
+    const bool lit = chapter && chapter == pointed_chapter;
+    const float half = lit ? 8.0f : 5.5f;
+    c.Rect(from, track_y - half, to, track_y + half, STEEL);
+    // The parts a jump reaches at once.
+    for (const auto& [first, end] : covered)
+      c.Rect(std::max(from, at(first)), track_y - half, std::min(to, at(end)), track_y + half, READY);
+    c.Rect(from, track_y - half, std::min(to, now_x), track_y + half, lit ? CYAN : BLUE);
   }
-
-  // Progress fill.
-  const int shown_frame =
-      std::clamp(dragging && drag_frame >= start ? drag_frame : destination, start, last);
-  const float cur_x = x_for_frame(shown_frame);
-  draw->AddRectFilled(ImVec2(track_x0, track_y - track_h * 0.5f),
-                      ImVec2(cur_x, track_y + track_h * 0.5f), col(115, 201, 255, 255), 2.5f);
-
-  // Markers along the track.
-  for (const auto& m : markers)
-  {
-    const int mf = static_cast<int>(m.frame);
-    if (mf < start || mf > last)
-      continue;
-    const float mx = x_for_frame(mf);
-    ImU32 mc = col(115, 201, 255, 220);
-    float half_h = 5.5f;
-    float thick = 2.0f;
-    if (m.kind == PodraceReplay::kMarkerLevel)
-    {
-      mc = col(125, 211, 252, 235);
-      half_h = 7.0f;
-      thick = 2.0f;
-    }
-    else if (m.kind == PodraceReplay::kMarkerLoad)
-    {
-      mc = col(242, 184, 75, 210);
-      half_h = 5.0f;
-      thick = 1.5f;
-    }
-    else if (m.kind == PodraceReplay::kMarkerPause)
-    {
-      mc = col(183, 148, 244, 210);
-      half_h = 4.5f;
-      thick = 1.5f;
-    }
-    else if (m.kind == PodraceReplay::kMarkerDesync)
-    {
-      mc = col(245, 101, 101, 255);
-      half_h = 8.0f;
-      thick = 2.5f;
-    }
-    draw->AddLine(ImVec2(mx, track_y - half_h), ImVec2(mx, track_y + half_h), mc, thick);
-  }
-
-  // Little room-split markers along the track (subtle mint/ice ticks, green New Game, gold Run
-  // End).
   for (const auto& r : rooms)
   {
     const int rf = static_cast<int>(r.start_frame);
     if (rf < start || rf > last)
       continue;
-    const float room_x = x_for_frame(rf);
+    const float rx = at(rf);
     if (r.kind == PodraceReplay::kRoomNewGame)
-    {
-      draw->AddLine(ImVec2(room_x, track_y - 8.0f), ImVec2(room_x, track_y + 8.0f),
-                    col(74, 222, 128, 255), 2.0f);
-    }
+      c.Rect(rx - 1, track_y - 10, rx + 1, track_y + 10, GREEN);
     else if (r.kind == PodraceReplay::kRoomRunEnd)
-    {
-      draw->AddLine(ImVec2(room_x, track_y - 8.5f), ImVec2(room_x, track_y + 8.5f),
-                    col(250, 204, 21, 255), 2.5f);
-    }
+      c.Rect(rx - 1.5f, track_y - 10, rx + 1.5f, track_y + 10, GOLD);
     else if (r.kind == PodraceReplay::kRoomSplit || r.kind == PodraceReplay::kRoomChapterEnd)
+      c.Rect(rx - 0.75f, track_y - 5.5f, rx + 0.75f, track_y + 5.5f, 0, 0.7f);
+  }
+  for (const auto& m : markers)
+  {
+    const int mf = static_cast<int>(m.frame);
+    if (mf < start || mf > last)
+      continue;
+    const float mx = at(mf);
+    if (m.kind == PodraceReplay::kMarkerLoad)
+      c.Rect(mx - 1, track_y + 7, mx + 1, track_y + 12, GOLD, 0.8f);
+    else if (m.kind == PodraceReplay::kMarkerPause)
+      c.Rect(mx - 1, track_y + 7, mx + 1, track_y + 12, LILAC, 0.8f);
+    else if (m.kind == PodraceReplay::kMarkerDesync)
+      c.Rect(mx - 1.5f, track_y - 10, mx + 1.5f, track_y + 10, RED);
+  }
+  // How far a seek has come on its way there.
+  if (long_seek && !dragging && frame >= start)
+    c.Rect(at(frame) - 1, track_y - 8, at(frame) + 1, track_y + 8, WHITE);
+  for (const Chapter& chapter : chapters)
+  {
+    if (chapter.face.x1 > 0)
     {
-      draw->AddLine(ImVec2(room_x, track_y - 4.5f), ImVec2(room_x, track_y + 4.5f),
-                    col(186, 230, 253, 200), 1.5f);
+      ReplayArt::DrawFace(
+          c.draw, chapter.level,
+          c.At((chapter.face.x0 + chapter.face.x1) / 2 * w, track_y - 30),
+          (chapter.from == on_face ? 46 : FACE) * c.unit, c.alpha);
+    }
+  }
+  const float stud = dragging || on_track ? 36.0f : 30.0f;
+  if (!ReplayArt::DrawStud(c.draw, c.At(now_x, track_y), stud * c.unit, c.alpha))
+    c.draw->AddCircleFilled(c.At(now_x, track_y), stud * 0.4f * c.unit, c.Colour(GOLD));
+
+  // The time and where that is.
+  const float space = middles[PREVIOUS] - halves[PREVIOUS] - 10 - left;
+  const std::string time = Time(shown - start);
+  std::string more = fmt::format("/ {}", Time(last - start));
+  float end = c.Text(left, row - 13, c.Fitting(time, 32, space), WHITE, time) + 8;
+  if (long_seek && !dragging)
+  {
+    more = fmt::format("{}%", s_seek_percent.load(std::memory_order_relaxed));
+  }
+  else if (paused)
+  {
+    const std::string exact = fmt::format("Frame {}", shown - start + 1);
+    const std::string both = more + "  " + exact;
+    more = end + c.Width(both, 21) <= left + space ? both : exact;
+  }
+  c.Text(end, row - 10.5f, c.Fitting(more, 21, left + space - end), GREY, more);
+  if (const std::string where = stage == Stage::Finished ? "End of replay" :
+                                playing                  ? playing->name :
+                                                           "";
+      !where.empty())
+  {
+    c.Text(left, row + 17, c.Fitting(where, 24, space), GOLD, where);
+  }
+
+  std::array<bool, BUTTONS> off{};
+  off[PREVIOUS] = off[BACK] = off[STEP_BACK] = destination <= start;
+  off[STEP] = over;
+  off[FORWARD] = destination >= last || over;
+  off[NEXT] = !has_next_level;
+  off[SLOWER] = speed_idx <= 0;
+  off[FASTER] = speed_idx + 1 >= static_cast<int>(kSpeeds.size());
+  for (int i = 0; i < BUTTONS; ++i)
+  {
+    const bool lit = i == button && !off[i];
+    const float grow = lit ? 1.12f : 1.0f;
+    const u32 colour = off[i] ? READY : lit ? CYAN : WHITE;
+    if (i == PLAY)
+    {
+      DrawSign(c, over ? Sign::Again : paused ? Sign::Play : Sign::Pause, middles[i], row, 58 * grow,
+               over || paused ? CYAN : colour);
+    }
+    else if (i == PREVIOUS || i == NEXT)
+    {
+      DrawSign(c, i == NEXT ? Sign::Next : Sign::Previous, middles[i], row, 48 * grow, colour);
+    }
+    else
+    {
+      // Gold when it isn't as it was played.
+      const bool odd = i == SPEED && speed_idx != kDefaultSpeedIndex && !lit;
+      c.Text(middles[i] - c.Width(words[i], 28 * grow) / 2, row, 28 * grow, odd ? GOLD : colour,
+             words[i]);
     }
   }
 
-  // How far a long seek has come.
-  if (seeking && !dragging && seeking_ms >= SEEK_PREVIEW_AFTER_MS && frame >= start)
-    draw->AddCircle(ImVec2(x_for_frame(frame), track_y), 4.5f, col(242, 184, 75, 255), 0, 2.0f);
-
-  // Playhead thumb.
-  const bool hover_track = ptr_in && layout.track_hit.Contains(ptr_x, ptr_y);
-  const float thumb_r = (dragging || hover_track) ? 7.5f : 5.5f;
-  draw->AddCircleFilled(ImVec2(cur_x, track_y), thumb_r, col(235, 245, 255, 255));
-  draw->AddCircle(ImVec2(cur_x, track_y), thumb_r, col(115, 201, 255, 255), 0, 1.5f);
-
-  const auto draw_tip = [&](const std::string& tip, float tip_x) {
-    const float tw = measure(tip, small_font) + 16.0f;
-    const float tx0 = std::clamp(tip_x - tw * 0.5f, bar_x0, std::max(bar_x0, bar_x1 - tw));
-    const float ty1 = bar_y0 - 6.0f;
-    const float ty0 = ty1 - small_font - 10.0f;
-    draw->AddRectFilled(ImVec2(tx0, ty0), ImVec2(tx0 + tw, ty1), col(14, 17, 24, 242), 5.0f);
-    draw->AddRect(ImVec2(tx0, ty0), ImVec2(tx0 + tw, ty1), col(115, 201, 255, 110), 5.0f, 0, 1.0f);
-    draw->AddText(font, small_font, ImVec2(tx0 + 8.0f, ty0 + 5.0f), col(240, 245, 252, 255),
-                  tip.c_str());
-  };
-
-  // Hover / drag tooltip above the track.
-  if (dragging || hover_track)
+  if (pointed >= 0)
   {
-    const int tip_frame =
-        dragging && drag_frame >= start ? drag_frame : FrameForTrackX(ptr_x, layout);
-    const float tip_x = x_for_frame(tip_frame);
-    std::string tip = Time(tip_frame - start);
-    const PodraceReplay::RoomSplit* active_room = nullptr;
+    // The room, and whatever else happened close by.
+    std::string about;
+    const PodraceReplay::RoomSplit* room = nullptr;
     for (const auto& r : rooms)
     {
       if ((r.kind == PodraceReplay::kRoomSplit || r.kind == PodraceReplay::kRoomChapterEnd) &&
-          static_cast<int>(r.start_frame) <= tip_frame &&
-          (r.end_frame == 0 || tip_frame <= static_cast<int>(r.end_frame)))
+          static_cast<int>(r.start_frame) <= pointed &&
+          (r.end_frame == 0 || pointed <= static_cast<int>(r.end_frame)))
       {
-        active_room = &r;
+        room = &r;
       }
     }
-    if (active_room)
+    if (room)
     {
-      tip += "  ·  " + active_room->name;
-      if (active_room->end_frame > active_room->start_frame)
-      {
-        tip += " (" +
-               SplitDuration(static_cast<int>(active_room->end_frame - active_room->start_frame)) +
-               ")";
-      }
+      // "Theed · Hangar": the chapter's name is above it already.
+      constexpr std::string_view DOT = "\xc2\xb7";
+      about = room->name;
+      if (const size_t dot = about.find(DOT); dot != std::string::npos)
+        about.erase(0, about.find_first_not_of(' ', dot + DOT.size()));
+      if (room->end_frame > room->start_frame)
+        about += " " + SplitDuration(static_cast<int>(room->end_frame - room->start_frame));
     }
-    else if (const std::string lvl = LevelAtFrame(tip_frame); !lvl.empty())
-    {
-      tip += "  ·  " + lvl;
-    }
-    // Check if pointer is close to a Load / Pause / Desync marker.
-    const int near_frames = std::max(30, span / 80);
+    const int near_frames = std::max(30, (last - start) / 80);
     for (const auto& m : markers)
     {
-      if (m.kind == PodraceReplay::kMarkerLevel)
-        continue;
-      if (std::abs(static_cast<int>(m.frame) - tip_frame) <= near_frames)
+      if (m.kind == PodraceReplay::kMarkerLevel ||
+          std::abs(static_cast<int>(m.frame) - pointed) > near_frames)
       {
-        if (m.kind == PodraceReplay::kMarkerDesync)
-          tip += "  ·  Desync";
-        else if (m.kind == PodraceReplay::kMarkerLoad)
-          tip += "  ·  Load";
-        else if (m.kind == PodraceReplay::kMarkerPause)
-          tip += "  ·  Paused";
-        break;
-      }
-    }
-    draw_tip(tip, tip_x);
-  }
-
-  enum class Icon
-  {
-    None,
-    PreviousLevel,
-    StepBack,
-    Play,
-    Pause,
-    Again,
-    StepForward,
-    NextLevel,
-  };
-  const auto draw_btn = [&](const NormRect& nr, Icon icon, const std::string& text, const char* tip,
-                            bool enabled = true, bool accent = false) {
-    const float x0 = nr.x0 * size.x;
-    const float y0 = nr.y0 * size.y;
-    const float x1 = nr.x1 * size.x;
-    const float y1 = nr.y1 * size.y;
-    const bool hovered = ptr_in && !dragging && nr.Contains(ptr_x, ptr_y);
-    const bool lit = hovered && enabled;
-    const ImU32 bg = accent ? (lit ? col(115, 201, 255, 240) : col(80, 165, 230, 215)) :
-                              (lit ? col(255, 255, 255, 42) : col(255, 255, 255, 18));
-    const ImU32 fg = accent ? col(12, 16, 22, 255) : col(236, 241, 248, enabled ? 255 : 70);
-    draw->AddRectFilled(ImVec2(x0, y0), ImVec2(x1, y1), bg, 5.0f);
-    const float mx = (x0 + x1) * 0.5f;
-    const float my = (y0 + y1) * 0.5f;
-    const float h = std::min(y1 - y0, x1 - x0) * 0.24f;  // Half an icon's height
-    const float w = h * 0.85f;
-    const float bar_w = std::max(1.5f, h * 0.36f);
-    const auto triangle = [&](float x, float direction) {
-      ImVec2 tip_point(x + direction * w, my);
-      ImVec2 top(x - direction * w, my - h);
-      ImVec2 bottom(x - direction * w, my + h);
-      // Clockwise, or the edges aren't smoothed.
-      if (direction > 0)
-        draw->AddTriangleFilled(top, tip_point, bottom, fg);
-      else
-        draw->AddTriangleFilled(tip_point, top, bottom, fg);
-    };
-    const auto upright = [&](float x) {
-      draw->AddRectFilled(ImVec2(x - bar_w * 0.5f, my - h), ImVec2(x + bar_w * 0.5f, my + h), fg);
-    };
-    switch (icon)
-    {
-    case Icon::None:
-      draw->AddText(font, small_font,
-                    ImVec2(mx - measure(text, small_font) * 0.5f, my - small_font * 0.5f), fg,
-                    text.c_str());
-      break;
-    case Icon::PreviousLevel:
-      upright(mx - w * 1.3f);
-      triangle(mx + w * 0.3f, -1.0f);
-      break;
-    case Icon::NextLevel:
-      triangle(mx - w * 0.3f, 1.0f);
-      upright(mx + w * 1.3f);
-      break;
-    case Icon::StepBack:
-      triangle(mx - w * 0.45f, -1.0f);
-      upright(mx + w * 1.15f);
-      break;
-    case Icon::StepForward:
-      upright(mx - w * 1.15f);
-      triangle(mx + w * 0.45f, 1.0f);
-      break;
-    case Icon::Play:
-      triangle(mx + w * 0.12f, 1.0f);
-      break;
-    case Icon::Pause:
-      upright(mx - h * 0.45f);
-      upright(mx + h * 0.45f);
-      break;
-    case Icon::Again:
-    {
-      constexpr float pi = 3.14159265f;
-      draw->PathArcTo(ImVec2(mx, my), h, -0.25f * pi, 1.4f * pi, 20);
-      draw->PathStroke(fg, 0, std::max(1.5f, h * 0.24f));
-      const ImVec2 at(mx + h * 0.71f, my - h * 0.71f);
-      const float a = h * 0.55f;
-      draw->AddTriangleFilled(ImVec2(at.x + a, at.y - a), ImVec2(at.x + a, at.y + a),
-                              ImVec2(at.x - a, at.y + a * 0.4f), fg);
-      break;
-    }
-    }
-    if (hovered && tip)
-      draw_tip(tip, mx);
-  };
-
-  const bool over = stage != Stage::Playing;
-  draw_btn(layout.btn_prev_level, Icon::PreviousLevel, {}, "Previous level (P)", can_go_back);
-  draw_btn(layout.btn_back, Icon::None, "-5s", "Back 5 seconds (Left; J for 10)", can_go_back);
-  draw_btn(layout.btn_step_back, Icon::StepBack, {}, "Back one frame (,)", can_go_back);
-  draw_btn(layout.btn_play,
-           over   ? Icon::Again :
-           paused ? Icon::Play :
-                    Icon::Pause,
-           {},
-           over   ? "Watch again (Space)" :
-           paused ? "Play (Space)" :
-                    "Pause (Space)",
-           true, true);
-  draw_btn(layout.btn_step_fwd, Icon::StepForward, {}, "Forward one frame (.)", !over);
-  draw_btn(layout.btn_fwd, Icon::None, "+5s", "Forward 5 seconds (Right; L for 10)",
-           destination < last && !over);
-  draw_btn(layout.btn_next_level, Icon::NextLevel, {}, "Next level (N)", has_next_level);
-
-  if (show_pm)
-    draw_btn(layout.btn_speed_down, Icon::None, "-", "Slower (-)", speed_idx > 0);
-  draw_btn(layout.btn_speed, Icon::None, SpeedText(speed_idx), "Speed (0 for normal)");
-  if (show_pm)
-  {
-    draw_btn(layout.btn_speed_up, Icon::None, "+", "Faster (+)",
-             speed_idx + 1 < static_cast<int>(kSpeeds.size()));
-  }
-  draw_btn(layout.btn_stop, Icon::None, "Close", "Close the replay (Esc)");
-
-  // What the end means, above the bar.
-  if (!message.empty() && !(ptr_in && layout.bar.Contains(ptr_x, ptr_y)))
-    draw_tip(message, (bar_x0 + bar_x1) * 0.5f);
-
-  // The time and level, and how far a long seek is.
-  const std::string time = fmt::format("{} / {}", Time(shown_frame - start), Time(last - start));
-  std::string progress;
-  if (seeking && !dragging && seeking_ms >= SEEK_PREVIEW_AFTER_MS)
-    progress = fmt::format("  ·  {}%", s_seek_percent.load(std::memory_order_relaxed));
-  std::string level;
-  if (const std::string name = LevelAtFrame(shown_frame); !name.empty())
-    level = "  ·  " + name;
-  const float avail_center = right_start_px - left_end_px - 12.0f;
-  if (avail_center > 40.0f)
-  {
-    // The longest one that fits.
-    std::string center = time;
-    float used_font = small_font;
-    for (const auto& [text, font_px] :
-         {std::pair{time + level + progress, font_size},
-          std::pair{time + level + progress, small_font}, std::pair{time + progress, small_font}})
-    {
-      if (measure(text, font_px) > avail_center)
         continue;
-      center = text;
-      used_font = font_px;
+      }
+      about += about.empty() ? "" : "  ";
+      about += m.kind == PodraceReplay::kMarkerDesync ? "Desync" :
+               m.kind == PodraceReplay::kMarkerLoad   ? "Load" :
+                                                        "Paused";
       break;
     }
-    const float cw = measure(center, used_font);
-    if (cw <= avail_center)
-    {
-      draw->AddText(font, used_font,
-                    ImVec2((left_end_px + right_start_px - cw) * 0.5f, row_cy - used_font * 0.5f),
-                    col(232, 238, 246, 255), center.c_str());
-    }
+    DrawLabel(c, at(pointed), top, left, right, pointed_chapter ? pointed_chapter->level : -1,
+              pointed_chapter ? pointed_chapter->name : "", Time(pointed - start), about);
+  }
+  else if (button >= 0)
+  {
+    static constexpr std::array<std::pair<const char*, const char*>, BUTTONS> does{{
+        {"Previous room", "P"},
+        {"Back 5 seconds", "Left"},
+        {"Back one frame", "Comma"},
+        {"Pause", "Space"},
+        {"Forward one frame", "Period"},
+        {"Forward 5 seconds", "Right"},
+        {"Next room", "N"},
+        {"Slower", "Minus"},
+        {"Normal speed", "0"},
+        {"Faster", "Plus"},
+        {"Hide until you press H", ""},
+        {"Close the replay", "Esc"},
+    }};
+    DrawLabel(c, middles[button], top, left, right, -1, "",
+              button != PLAY ? does[button].first :
+              over           ? "Watch again" :
+              paused         ? "Play" :
+                               "Pause",
+              does[button].second);
+  }
+  else if (!message.empty())
+  {
+    // What the end means.
+    DrawLabel(c, w / 2, top, left, right, -1, "", message, "");
   }
 }
 
@@ -2089,6 +2170,16 @@ bool PointerMove(float x, float y)
   if (moved)
     TouchActivity();
   return consumed;
+}
+
+void PointerLeave()
+{
+  {
+    std::lock_guard lock(s_ui_mutex);
+    if (!std::exchange(s_pointer_inside, false))
+      return;
+  }
+  TouchActivity();
 }
 
 bool PointerButton(float x, float y, bool down)
@@ -2140,60 +2231,49 @@ bool PointerButton(float x, float y, bool down)
     RequestSeek(target);
     return true;
   }
-  if (layout.btn_stop.Contains(x, y))
+  if (const int chapter = layout.FaceAt(x, y); chapter >= 0)
   {
-    Core::Stop(Core::System::GetInstance());
+    RequestSeek(chapter);
     return true;
   }
-  if (layout.btn_play.Contains(x, y))
+  switch (layout.ButtonAt(x, y))
   {
-    TogglePause();
-    return true;
-  }
-  if (layout.btn_back.Contains(x, y))
-  {
-    RequestRelativeSeek(-STEP_SKIP_FRAMES);
-    return true;
-  }
-  if (layout.btn_fwd.Contains(x, y))
-  {
-    RequestRelativeSeek(STEP_SKIP_FRAMES);
-    return true;
-  }
-  if (layout.btn_step_back.Contains(x, y))
-  {
-    StepFrame(-1);
-    return true;
-  }
-  if (layout.btn_step_fwd.Contains(x, y))
-  {
-    StepFrame(1);
-    return true;
-  }
-  if (layout.btn_prev_level.Contains(x, y))
-  {
+  case PREVIOUS:
     JumpLevel(-1);
-    return true;
-  }
-  if (layout.btn_next_level.Contains(x, y))
-  {
+    break;
+  case BACK:
+    RequestRelativeSeek(-STEP_SKIP_FRAMES);
+    break;
+  case STEP_BACK:
+    StepFrame(-1);
+    break;
+  case PLAY:
+    TogglePause();
+    break;
+  case STEP:
+    StepFrame(1);
+    break;
+  case FORWARD:
+    RequestRelativeSeek(STEP_SKIP_FRAMES);
+    break;
+  case NEXT:
     JumpLevel(1);
-    return true;
-  }
-  if (layout.btn_speed_down.Contains(x, y))
-  {
+    break;
+  case SLOWER:
     AdjustSpeed(-1);
-    return true;
-  }
-  if (layout.btn_speed_up.Contains(x, y))
-  {
+    break;
+  case SPEED:
+    ResetSpeed();
+    break;
+  case FASTER:
     AdjustSpeed(1);
-    return true;
-  }
-  if (layout.btn_speed.Contains(x, y))
-  {
-    CycleSpeed();
-    return true;
+    break;
+  case HIDE:
+    PutAway(true);
+    break;
+  case CLOSE:
+    Core::Stop(Core::System::GetInstance());
+    break;
   }
   return true;
 }
@@ -2264,6 +2344,10 @@ bool KeyEvent(ReplayKey key, bool repeat)
   case ReplayKey::End:
     if (!repeat)
       RequestSeek(s_last.load());
+    return true;
+  case ReplayKey::H:
+    if (!repeat)
+      PutAway(!s_put_away.load());
     return true;
   case ReplayKey::Q:
   case ReplayKey::Escape:
