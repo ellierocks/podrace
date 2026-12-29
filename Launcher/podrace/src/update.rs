@@ -27,7 +27,7 @@ use std::time::Duration;
 use sha2::{Digest, Sha256};
 
 pub const REPO: &str = "ellierocks/podrace";
-const TAG_PREFIX: &str = "podrace-v";
+pub const TAG_PREFIX: &str = "podrace-v";
 /// Left beside podrace.exe by the Windows installer (Tools/podrace/podrace.wxs).
 pub const MSI_MARKER: &str = "installer.txt";
 /// The files a zip update moved aside, one path per line, for the next start to delete.
@@ -238,6 +238,11 @@ pub fn retry<T>(
         sleep(wait);
     }
     check()
+}
+
+/// The recent releases, for their notes (news.rs).
+pub fn recent() -> Result<serde_json::Value, String> {
+    get(&format!("https://api.github.com/repos/{REPO}/releases?per_page=50"))
 }
 
 fn get(url: &str) -> Result<serde_json::Value, String> {

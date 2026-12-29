@@ -70,7 +70,7 @@ If Steam Input or DS4Windows is running, a PlayStation controller can be listed 
    reach you.
 4. When the game reaches the diner, the guest presses Start to join.
 
-Resolution, VSync and Windowed are under *Settings → Display*, and **Show ping** is in the room under
+Resolution, VSync and Windowed are under *Settings → Game → Display*, and **Show ping** is in the room under
 **This run → Change**. They're each player's own and don't have to match your partner's.
 
 The run uses the **host's** saves and game options, and the host keeps the progress. Your solo saves
@@ -212,6 +212,6 @@ whoever made it.
 - **`DESYNC` shows on screen:** the games no longer match. Stop and restart the run.
 
 To report a problem, click **Save a report…** where Podrace says that the run went wrong, or use *Settings →
-Help → Save a report…*, **before** starting many more runs, and have your partner do the same. Attach
+Updates and help → Save a report…*, **before** starting many more runs, and have your partner do the same. Attach
 both zips to an [issue](https://github.com/ellierocks/podrace/issues) with what happened and roughly
 when. [What the zip contains](TROUBLESHOOTING.md#reporting-a-bad-run), which includes your player name.

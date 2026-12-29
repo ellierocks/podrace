@@ -6,10 +6,10 @@ you report a bad run. For first steps with Podrace, see the [player guide](../La
 ## Before anything else
 
 - **Both players should be on the latest release.** Restart Podrace and it updates itself. If you
-turned on **Beta releases** under *Settings → Updates*, your partner may need betas on too.
+turned on **Beta releases** under *Settings → Updates and help*, your partner may need betas on too.
 - **Try a solo run.** If **Solo** stutters too, the cause is this computer's settings rather
 than the link. See the [performance guide](../Readme.md#performance-and-input-latency).
-- **Turn on connection stats.** *Settings → On screen → Connection stats → Ping, delay and rollbacks*
+- **Turn on connection stats.** *Settings → Game → On screen → Connection stats → Ping, delay and rollbacks*
 shows the round trip, the path (direct or TURN), input delay and rollbacks per second in the
 top left of the game.
 
@@ -20,7 +20,7 @@ page](https://github.com/ellierocks/podrace/releases), click **More info**, then
 ## Reporting a bad run
 
 After a run goes wrong, click **Save a report…** where Podrace says so, in the room or on **Play**.
-*Settings → Help → Save a report…* does the same at any time. It saves one zip, and nothing is
+*Settings → Updates and help → Save a report…* does the same at any time. It saves one zip, and nothing is
 sent by itself. Attach it to an [issue](https://github.com/ellierocks/podrace/issues) with a line
 about what happened and roughly when. If you can, have your partner save theirs too: each side's log
 only shows its own half of the link.
@@ -62,7 +62,7 @@ when an issue asks for it, and turn it off for runs.
 **Reaching the room server…** stays up, or **Couldn't reach the room server at …**
 
 The launcher can't reach the room server. Check your internet connection. If you entered a
-room server under *Settings → Network → Room server*, check the address, or clear it to use
+room server under *Settings → Online → Room server*, check the address, or clear it to use
 Podrace's own server.
 
 **There is no room ABCD. Check the code with the host.**
@@ -300,5 +300,5 @@ Vulkan packages for pure WoW64 Wine such as Arch's `wine`). If a Vulkan driver c
 
 **Saving a report on Linux**
 
-Click *Settings → Help → Save a report…*. The zip includes `pc-game.log`,
+Click *Settings → Updates and help → Save a report…*. The zip includes `pc-game.log`,
 `pc-run.log`, `pc-replay.log` and up to ten earlier runs of each from `~/.local/share/podrace`.
