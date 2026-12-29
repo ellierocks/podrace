@@ -412,9 +412,11 @@ Ellie agreed to this on 29 December 2026, and asked that it be good and extremel
 - [x] A proof on each game: half a minute with picture and sound, checked for sync and for dropped frames.
 - [ ] Ellie's choice of encoder, with its licence and whether anything has to be downloaded.
 - [x] Saving a whole replay from the Replays page, at a chosen resolution, on GameCube and PC.
-- [ ] Saving one chapter or one moment.
+- [x] Saving one chapter or one moment: a chapter by name, or from one time to another.
 - [ ] Runs made of several recordings, with the PC game's start between them.
-- [ ] The speed measured, and whatever limits it removed.
+- [x] The speed measured, and whatever limits it removed: pictures go to the encoder as it takes them, and a
+      long run is shared between up to three games on both. What is left is in
+      [pc-measurements.md](pc-measurements.md), with what a PC with its cores free still has to show.
 
 ## Cut from 1.0
 

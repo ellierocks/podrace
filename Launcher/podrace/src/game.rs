@@ -328,8 +328,8 @@ fn split(first: u32, last: u32, parts: usize) -> Vec<(u32, u32)> {
 }
 
 impl Filming {
-    /// `frames`: how many the run has. `to`: where each emulator sends to (`video::Job::env`). They share
-    /// the run between them, in that order. One that doesn't start with the run first plays up to its part
+    /// `frames`: how many the run has. `range`: the first and the last of them that the video has, if not all.
+    /// `to`: where each emulator sends to (`video::Job::env`). They share the run between them, in that order. One that doesn't start with the run first plays up to its part
     /// unseen, from the nearest state that the run was stored with or that a check stored since, which takes
     /// a moment or a while. `said` is told as long as that lasts, with None, and when an emulator has gone,
     /// with what it said last.
@@ -338,7 +338,7 @@ impl Filming {
         dirs: &crate::settings::Dirs,
         plan: &ReplayPlan,
         height: u32,
-        frames: u32,
+        (frames, range): (u32, Option<(u32, u32)>),
         to: &[String],
         said: impl Fn(usize, Option<String>) + Send + Clone + 'static,
     ) -> Result<Filming, String> {
@@ -360,9 +360,10 @@ impl Filming {
             _users: Vec::new(),
             _files: files,
         };
-        // The run may be one attempt in a longer recording.
-        let whole = filming._files.part.is_none();
-        let (first, last) = filming._files.part.unwrap_or((0, frames.saturating_sub(1)));
+        // The run may be one attempt in a longer recording, and the video one chapter of it.
+        let part = range.or(filming._files.part);
+        let whole = part.is_none();
+        let (first, last) = part.unwrap_or((0, frames.saturating_sub(1)));
         let parts = split(first, last.max(first), to.len().max(1));
         for (index, (to, &(first, last))) in to.iter().zip(&parts).enumerate() {
             let own = tempfile::tempdir().map_err(|e| format!("Couldn't make a folder for the video: {e}"))?;

@@ -633,6 +633,8 @@ struct Filming {
     /// How many frames a GameCube run has, and how many emulators film it at once.
     frames: u32,
     parts: usize,
+    /// The first and the last of the run's frames that the video has, if not all.
+    range: Option<(u32, u32)>,
     /// The fewest frames of a PC recording that get a game of their own.
     shortest: u32,
     /// How to play the run, until the games start.
@@ -691,6 +693,17 @@ impl Drop for PcFilm {
             }
         }
     }
+}
+
+/// What of a run its video is to have.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub enum VideoPart {
+    #[default]
+    All,
+    /// One row of its splits.
+    Chapter(usize),
+    /// From one time to another, as they are typed.
+    Times(String, String),
 }
 
 /// A video that was saved.
@@ -864,6 +877,8 @@ struct App {
     unasked: std::collections::HashSet<std::path::PathBuf>,
     /// The run whose card asks how sharp its video should be.
     confirm_video: Option<std::path::PathBuf>,
+    /// What of that run the video is to have.
+    video_part: VideoPart,
     video: Option<Filming>,
     /// Counts the videos, so that an answer for one that was stopped isn't taken for the next.
     video_number: u64,
@@ -1054,6 +1069,7 @@ impl App {
             to_check: Default::default(),
             unasked: Default::default(),
             confirm_video: None,
+            video_part: VideoPart::All,
             video: None,
             video_number: 0,
             video_saved: None,
@@ -2094,8 +2110,15 @@ impl App {
         self.video = Some(filming);
     }
 
-    /// Saves a GameCube run, or one attempt in its recording, as a video file.
-    fn save_video(&mut self, path: std::path::PathBuf, attempt: Option<console_replays::Attempt>, out: std::path::PathBuf) {
+    /// Saves a GameCube run, or one attempt in its recording, as a video file. `range`: the first and the last
+    /// of the recording's frames that it has, if not all.
+    fn save_video(
+        &mut self,
+        path: std::path::PathBuf,
+        attempt: Option<console_replays::Attempt>,
+        range: Option<(u32, u32)>,
+        out: std::path::PathBuf,
+    ) {
         self.error = None;
         self.confirm_video = None;
         self.video_saved = None;
@@ -2107,7 +2130,14 @@ impl App {
             self.error = Some("Couldn't open that GameCube replay file.".into());
             return;
         };
-        let frames = attempt.as_ref().map_or(replay.frames, |attempt| attempt.frames());
+        let all = attempt.as_ref().map_or((0, replay.frames.saturating_sub(1)), |a| (a.start, a.end.saturating_sub(1)));
+        let range = range.map(|(first, last)| (first.max(all.0), last.min(all.1)));
+        let (first, last) = range.unwrap_or(all);
+        if first > last {
+            self.error = Some("That part isn't in the run.".into());
+            return;
+        }
+        let frames = last - first + 1;
         let plan = match self.replay_plan(&replay, attempt, 0, false) {
             Ok((plan, note)) => {
                 self.notice = note;
@@ -2130,6 +2160,7 @@ impl App {
             began: std::time::Instant::now(),
             frames,
             parts: game::video_parts(frames),
+            range,
             shortest: pc_watch::SHORTEST_PIECE,
             plan: Some(FilmPlan::Gc(plan)),
             made: None,
@@ -2138,7 +2169,7 @@ impl App {
     }
 
     /// Saves a PC run as a video file: its recordings, one after the other.
-    fn save_pc_video(&mut self, paths: Vec<std::path::PathBuf>, out: std::path::PathBuf) {
+    fn save_pc_video(&mut self, paths: Vec<std::path::PathBuf>, range: Option<(u32, u32)>, out: std::path::PathBuf) {
         self.error = None;
         self.confirm_video = None;
         self.video_saved = None;
@@ -2177,6 +2208,7 @@ impl App {
             frames: 0,
             // Each takes a core or two and an encoder.
             parts: std::thread::available_parallelism().map_or(1, |cores| cores.get() / 4).clamp(1, video::MOST_AT_ONCE),
+            range,
             shortest: pc_watch::SHORTEST_PIECE,
             plan: Some(FilmPlan::Pc(setup.clone())),
             made: None,
@@ -2206,7 +2238,7 @@ impl App {
                         None => games.started(part),
                     }
                 };
-                let (height, frames) = (filming.wish.height, filming.frames);
+                let (height, frames) = (filming.wish.height, (filming.frames, filming.range));
                 let emulators = game::Filming::start(&self.settings, &self.dirs, &plan, height, frames, &to, said)?;
                 (0..parts).for_each(|part| games.started(part));
                 if parts > 1 {
@@ -2214,12 +2246,19 @@ impl App {
                 }
                 Ok((job, FilmGames::Gc(emulators)))
             }),
+            (Some(FilmPlan::Pc(_)), Some(run)) if run.pieces(parts, filming.shortest, filming.range).is_empty() => {
+                Err("That part isn't in the run.".into())
+            }
             (Some(FilmPlan::Pc(setup)), Some(run)) => {
-                let pieces = run.pieces(parts, filming.shortest);
-                if pieces.iter().any(|piece| piece.frames.is_some()) {
+                let pieces = run.pieces(parts, filming.shortest, filming.range);
+                if pieces.len() > run.recordings() {
                     self.log.push(format!("Video: {} games film it, {parts} at once.", pieces.len()));
                 }
-                filming.seconds = f64::from(run.length_ms()) / 1000.0;
+                // A part's length isn't known to the millisecond before it is played, and this is only for how far it is.
+                filming.seconds = match filming.range {
+                    Some((first, last)) => f64::from(last.saturating_sub(first) + 1) / 60.0,
+                    None => f64::from(run.length_ms()) / 1000.0,
+                };
                 video::Job::start(ffmpeg, encoder, wish, pieces.len(), move || wake()).map(|job| {
                     let to = (0..pieces.len()).map(|part| job.env(part)).collect();
                     let size = (filming.wish.width as u16, filming.wish.height as u16);
@@ -4661,13 +4700,18 @@ mod tests {
         if let Some(height) = std::env::var("PODRACE_TEST_VIDEO_HEIGHT").ok().and_then(|h| h.parse().ok()) {
             app.settings.video_height = height;
         }
+        // "first-last": only those frames of the run.
+        let range = std::env::var("PODRACE_TEST_VIDEO_RANGE").ok().and_then(|range| {
+            let (first, last) = range.split_once('-')?;
+            Some((first.parse().ok()?, last.parse().ok()?))
+        });
         if paths[0].extension().is_some_and(|ending| ending == super::pc_replays::EXTENSION) {
             app.settings.pc_game = std::env::var_os("PODRACE_TEST_PC_GAME").map(Into::into);
             app.pc_check = None;
-            app.save_pc_video(paths, out);
+            app.save_pc_video(paths, range, out);
         } else {
             app.settings.disc = std::env::var_os("PODRACE_TEST_DISC").map(Into::into);
-            app.save_video(paths[0].clone(), None, out);
+            app.save_video(paths[0].clone(), None, range, out);
         }
         // A test may have fewer cores to itself than the computer has, and a short recording to share out.
         let number = |name| std::env::var(name).ok().and_then(|n| n.parse::<u32>().ok());

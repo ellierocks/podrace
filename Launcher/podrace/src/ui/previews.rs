@@ -678,6 +678,19 @@ fn render_page_previews() {
             a.page = Page::Replays;
             a.confirm_video = Some(a.replays.as_ref().unwrap()[0].path.clone());
         }),
+        ("replays-video-chapter", |a, _| {
+            a.page = Page::Replays;
+            finish_any_percent(a);
+            let runs = a.replays.as_ref().unwrap();
+            let split = runs.iter().find(|replay| replay.run().is_some_and(|run| run.segments().len() > 1));
+            a.confirm_video = Some(split.unwrap_or(&runs[0]).path.clone());
+            a.video_part = crate::VideoPart::Chapter(1);
+        }),
+        ("replays-video-times", |a, _| {
+            a.page = Page::Replays;
+            a.confirm_video = Some(a.replays.as_ref().unwrap()[0].path.clone());
+            a.video_part = crate::VideoPart::Times("12:30".into(), "13:10".into());
+        }),
         ("replays-video-saving", |a, _| {
             a.page = Page::Replays;
             let runs = a.replays.as_ref().unwrap();
@@ -689,6 +702,7 @@ fn render_page_previews() {
                 began: std::time::Instant::now(),
                 frames: 0,
                 parts: 1,
+                range: None,
                 shortest: 0,
                 plan: Some(crate::FilmPlan::Gc(game::ReplayPlan {
                     path: runs[0].path.clone(),
