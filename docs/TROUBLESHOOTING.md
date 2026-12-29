@@ -13,6 +13,10 @@ than the link. See the [performance guide](../Readme.md#performance-and-input-la
 shows the round trip, the path (direct or TURN), input delay and rollbacks per second in the
 top left of the game.
 
+- **Windows says it protected your PC** when you open the installer or Podrace. Podrace isn't signed, so
+Windows doesn't know it. If you got it from the [releases
+page](https://github.com/ellierocks767/podrace/releases), click **More info**, then **Run anyway**.
+
 ## Reporting a bad run
 
 After a run goes wrong, open *Settings → Help and logs → Export logs…*. It saves one

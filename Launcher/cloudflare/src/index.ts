@@ -40,6 +40,8 @@ function exceedsUtf8Bytes(text: string, max: number): boolean {
 
 interface Env extends ShadersEnv {
   ROOMS: DurableObjectNamespace<Rooms>;
+  /** The git hash of src this was deployed from (deploy.sh). */
+  SOURCE?: string;
 }
 
 interface PlayerInfo {
@@ -133,6 +135,11 @@ type ServerMsg =
 
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
+    if (new URL(request.url).pathname === "/version") {
+      return new Response(`${env.SOURCE ?? "unknown"}\n`, {
+        headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" },
+      });
+    }
     const shaders = await handleShaders(request, env);
     if (shaders) return shaders;
     if (request.headers.get("Upgrade")?.toLowerCase() !== "websocket") {

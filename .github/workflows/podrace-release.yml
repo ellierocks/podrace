@@ -141,6 +141,10 @@ jobs:
         if: github.event_name == 'push'
         run: Tools/podrace/check-link-compat.sh
 
+      - name: Room server deployed
+        if: steps.gate.outputs.decision == 'release'
+        run: Tools/podrace/check-room-server.sh
+
       - name: Cache llvm-mingw and DXVK
         if: steps.build.outputs.build != ''
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4

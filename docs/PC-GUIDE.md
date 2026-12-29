@@ -21,7 +21,8 @@ your PC. Joining a stranger's room is like running a program they gave you.
 ## Set up
 
 1. Get Podrace from the [releases page](https://github.com/ellierocks767/podrace/releases). On Windows
-   run the `.msi`; on Linux unzip the `linux-x64` zip and start `podrace`.
+   run the `.msi`; on Linux unzip the `linux-x64` zip and start `podrace`. Podrace isn't signed, so Windows
+   may say it protected your PC: if the file came from that page, click **More info**, then **Run anyway**.
 2. Choose **PC** at the top of the sidebar and open **Play**. Click **Browse…** and choose the folder with
    `LegoStarwars.exe`.
 3. Open **Controls** and pick a keyboard or controller for each player. **Set all in order** goes

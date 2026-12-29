@@ -1,6 +1,6 @@
 # PC release plan
 
-**Goal:** Podrace 1.0, when the list under priority 10 is done. Two players with the Japanese 1.0 PC
+**Goal:** Podrace 1.0, when the list under priority 10 is done, for the GameCube and PC versions. On PC, two players with the Japanese 1.0 PC
 release of *LEGO Star Wars* open a room, link over ordinary home connections, and play Episode I in
 co-op from a new game to the end on Windows. No desync stops the run, neither player feels the link, and
 the replay file is enough to verify the run, now and years from now.
@@ -9,7 +9,7 @@ the replay file is enough to verify the run, now and years from now.
 belongs in Podrace, what is right for the game and what counts on the leaderboard are her calls.
 Agents bring her facts and a recommendation when something is borderline, and build what she rules.
 
-Updated 26 December 2026, for 0.9.0. Measurements are in [pc-measurements.md](pc-measurements.md).
+Updated 28 December 2026, after 0.9.9. Measurements are in [pc-measurements.md](pc-measurements.md).
 
 ## The way to 1.0
 
@@ -17,9 +17,12 @@ Updated 26 December 2026, for 0.9.0. Measurements are in [pc-measurements.md](pc
 |---|---|
 | **0.8.0** | The first stable release with PC support |
 | **0.8.x** | Fixes for what players report, a first PC session between two homes, and full PC runs |
-| **0.9.0** | Much better replays (priority 5), and a mod framework and manager for the PC version (priority 6). It is also the release candidate for 1.0 |
-| **0.9.x** | Only fixes |
-| **1.0.0** | The same build once priority 10 holds, with any blockers fixed |
+| **0.9.0** | Much better replays (priority 5), and a mod framework and manager for the PC version (priority 6) |
+| **0.9.x** | The launcher overhaul and fixes, then the freeze: one beta is named the release candidate |
+| **1.0.0** | The release candidate once priority 10 holds, with any blockers fixed |
+
+0.9.0 was meant to be the candidate, but co-op changed after it: `LINK_COMPAT` went from 152 to 158 by
+0.9.8. What was tested on 0.9.0 has to hold again on the candidate.
 
 There is no date for 1.0. Most of what is left needs real players, and 0.8.0 already gives everyone a
 stable version. Ellie asked for replays and PC mods before 1.0 on 24 December, and for both in 0.9.0 on
@@ -27,7 +30,8 @@ stable version. Ellie asked for replays and PC mods before 1.0 on 24 December, a
 
 ## Where we are
 
-Runners have played full runs on the GameCube version with great feedback. The PC version has seemed
+Runners played full runs on the GameCube version before 0.8.0, with great feedback. Its rollback, sound,
+input delay, desync recovery and loads have changed since, so it needs a full co-op run again. The PC version has seemed
 good so far, but nobody has tested it in full runs yet.
 
 The features are built: rooms, direct link with reconnect, rollback up to 8 steps, live desync
@@ -38,7 +42,7 @@ Ellie reports that testing the current build on Windows is mostly done. What isn
 
 | Unknown | Why it matters |
 |---|---|
-| No link between two real home networks | There is no relay, so some pairs may never connect |
+| No link between two real home networks | Nobody has checked that ordinary home routers work |
 | No Intel machine against an AMD one | Every sync result comes from one AMD CPU |
 | No full run has been played on the PC version, and rooms have had only short automated runs | Bosses, the later parts of rooms and later saves could desync or crash |
 | No hour-long replay has been played on another machine | Playback is only proven on runs of about a minute, on the PC that made them |
@@ -49,8 +53,9 @@ stop 1.0.
 
 ## Rules until 1.0
 
-- **Feature freeze.** Replays and PC mods are the two big features left. After 0.9.0, only fixes for
+- **Feature freeze.** The launcher overhaul is the last big change. Apart from it, only fixes for
   problems found in testing. A new idea goes under *After 1.0*.
+- **Co-op freeze.** Once the candidate is named, only a blocker may change what the games run in co-op.
 - **Few co-op breaks.** A `LINK_COMPAT` bump makes both testers update. Batch them, and never merge
   one while a test session is planned or running.
 - **Testers stay on one version.** Every releasable merge to `main` publishes a beta, so name the
@@ -61,7 +66,7 @@ stop 1.0.
 
 ## Priorities
 
-1 to 4, 7 and 8 are what 0.8.x has left. 5 and 6 are the work for 0.9.0. 9 and 10 follow them.
+5 and 6 shipped in 0.9.0. What is open in the others is needed for 1.0 only where priority 10 says so.
 
 ### 1. Prove the current build (agent)
 
@@ -284,16 +289,22 @@ automated, two people have played it through.
 ### 8. Say why a connection failed (agent)
 
 - [x] Tell the players when their networks can't reach each other directly, and what to try.
-- [ ] Count how many real pairs connect. If a normal home pair can't, a relay becomes a 1.0
-  decision for Ellie. Otherwise it stays after 1.0.
+- [ ] Try a few real pairs. If two ordinary home networks can't connect, look for a bug in the link.
+
+There will be no hosted relay. Ellie ruled on 28 December 2026 that she won't pay for one because of some
+players' providers. Pairs whose networks block direct connections can use Tailscale, and GameCube
+players can enter a TURN server of their own.
 
 ### 9. Release candidate (everyone, 0.9.x)
 
-- [ ] Promote 0.9.0 to stable once priorities 5 and 6 are done and the replay format is final. Then freeze
-  `main` except for fixes to blockers.
+- [x] Promote 0.9.0 to stable.
+- [ ] Finish the launcher overhaul: guided setup, a room that says the next step, and simpler Replays.
+- [ ] Name one beta as the candidate and freeze `main` except for fixes to blockers. The replay format is
+  final from then on.
 - [ ] Two or three more pairs from the Discord play it, on different PCs and networks.
 - [ ] One full Episode I co-op run from a new game, on Windows, between two networks.
 - [x] Full GameCube runs by runners, before 0.8.0.
+- [ ] One full GameCube co-op run on the candidate, between two networks.
 - [x] [#165](https://github.com/ellierocks767/podrace/issues/165) was the test, not a link fault (#223).
 - [x] [A guide](PC-GUIDE.md) for setup, the firewall prompt, controllers, what differs from stock, and
   how to send logs.
@@ -302,13 +313,15 @@ automated, two people have played it through.
 
 Ship 1.0 only if all of these hold:
 
-- [ ] The full Episode I run finished with no repair, crash or freeze.
+- [ ] The full Episode I run on PC finished with no repair, crash or freeze.
+- [ ] A full GameCube co-op run finished with no desync, crash or freeze.
 - [ ] At least three pairs connected and played for an hour with nothing unexplained.
 - [ ] At least one of those pairs was Intel against AMD.
 - [ ] Priority 7 has no level left out.
 - [ ] Priority 3's lists have no unexplained row.
 - [ ] The full run's replay verifies on a third machine, and the file format is final.
 - [ ] No open blocker: a desync, crash, freeze, lost save, or failed connection on normal networks.
+- [ ] The guides match the candidate, and it installs and updates cleanly on Windows and Linux.
 
 Then merge a `chore(release):` commit for 1.0.0, install that beta from its release page, play one
 linked level, and run `Tools/podrace/promote-release.sh`. If the build is bad after promotion,
@@ -338,7 +351,7 @@ promote a fixed 1.0.1; players already on 1.0 won't go back to an older release 
 | Mods break co-op | A sync test differs only with a mod on | The mod isn't merged. If the interface let it happen, fix that |
 | No partner for PC sessions | No session between two homes by the time priority 5 is done | Post in the Discord; hold 1.0 rather than skip the test |
 | Intel and AMD differ | Repairs or audit differences in session 1 | Drop other work and find the first part that differs |
-| Home networks don't connect | One normal pair fails | Find the cause, then decide on a relay |
+| Home networks don't connect | One normal pair fails | Find the bug. A hosted relay isn't an option |
 | Late fixes break sync | A co-op change after 0.9.0 | Repeat priority 1 before 1.0 |
 
 ## What a change may do
@@ -384,7 +397,8 @@ The PC runner uses the same contract as the emulator, so rooms treat both alike.
 
 ## After 1.0
 
-- A relay for players whose networks can't connect directly, unless priority 8 brings it forward.
+- Signed Windows builds. SignPath signs open source projects for free, but each signing needs a manual
+  approval, which doesn't fit automatic betas, and a project has to be accepted first.
 - Everything under *Cut from 1.0*.
 
 ## Notes for contributors
