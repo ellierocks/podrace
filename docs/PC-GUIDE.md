@@ -23,12 +23,18 @@ your PC. Joining a stranger's room is like running a program they gave you.
 1. Get Podrace from the [releases page](https://github.com/ellierocks767/podrace/releases). On Windows
    run the `.msi`; on Linux unzip the `linux-x64` zip and start `podrace`. Podrace isn't signed, so Windows
    may say it protected your PC: if the file came from that page, click **More info**, then **Run anyway**.
-2. Choose **PC** at the top of the sidebar and open **Play**. Click **Browse…** and choose the folder with
-   `LegoStarwars.exe`.
-3. Open **Controls** and pick a keyboard or controller for each player. **Set all in order** goes
-   through every action.
-4. Click **Start** under **Play solo** to check that the picture, sound and controls are right. On Linux the first
-   start takes longer, while Podrace sets up its own Wine folder.
+2. Choose **PC** at the top of the sidebar. **Play** takes you through four steps, and goes on where you
+   were if you close Podrace halfway:
+   1. **Find your game.** On Linux, Podrace offers the copy it finds. Otherwise click **Choose folder…** and
+      pick the folder with `LegoStarwars.exe`.
+   2. **Your name**, as your partner sees it. Solo runs don't need one.
+   3. **Your controls.** Press a button on the controller you want, or keep the keyboard. On Linux, click
+      **Look for controllers** first.
+   4. **Try it.** Start the game, check the picture, sound and controls, then close it. On Linux the first
+      start takes longer, while Podrace sets up its own Wine folder.
+3. **Play** says **Ready** at the bottom when you're set up. **Change setup** there brings the steps back.
+
+To change single buttons, open **Controls**. **Set all in order** goes through every action.
 
 ### Controls
 
@@ -43,7 +49,7 @@ your PC. Joining a stranger's room is like running a program they gave you.
 | Join | | F2, or Start on the second controller |
 
 These are the defaults. Online, the host uses their Player 1 controls and the guest uses their Player 2
-controls, so the guest should set up Player 2. The room shows which controls you'll play with.
+controls. A guest who only set up Player 1 plays with those. The room shows which controls you'll play with.
 
 | Controller | Windows | Linux |
 |---|---|---|
@@ -92,7 +98,7 @@ Levels, cutscenes and gameplay are the original game's. Podrace changes how it r
 - **Online and recorded solo runs:** some loads finish at once instead of in the background. The opening
   Nvidia movie plays, as a run's time includes it, and Start, jump or special skips it. Only the movie that the
   title screen plays when nobody touches it is left out.
-- **Solo runs you don't record** can turn on **Skip intro** under **Play solo** to skip the opening movies without
+- **Solo runs you don't record** can turn on **Skip intro** under **Solo** to skip the opening movies without
   changing loading, cutscenes or timing. It's off at first.
 - **Online only:** level music and ambience play on each PC from that player's own Music setting.
   Cutscenes and sound effects still play.
@@ -124,7 +130,7 @@ that were on, for both players, and **Watch** turns on the same ones.
 ## Replays
 
 Co-op runs are saved to **Replays** as `.podrace-pc` files. Solo runs are too, unless you turn
-off **Save a replay** under **Play solo** (the same switch as **Save solo runs** on **Replays**). Recording a solo
+off **Save a replay** under **Solo** (the same switch as **Save solo runs** on **Replays**). Recording a solo
 run finishes background loads at once, so the file can be played back reliably, and **Skip intro** does nothing
 while it's on. If you had **Skip intro** on or saving co-op runs off before solo runs were saved by default, saving
 them stays off until you turn it on.

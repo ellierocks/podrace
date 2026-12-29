@@ -166,6 +166,17 @@ pub(super) fn big_button(text: &str, primary: bool) -> egui::Button<'static> {
     }
 }
 
+/// A big button as wide as what it's in. True when clicked.
+pub(super) fn wide_button(ui: &mut egui::Ui, text: &str, primary: bool, enabled: bool) -> bool {
+    let size = [ui.available_width(), 46.0];
+    ui.add_enabled_ui(enabled, |ui| ui.add_sized(size, big_button(text, primary && enabled))).inner.clicked()
+}
+
+/// A line or two of fine print.
+pub(super) fn small(ui: &mut egui::Ui, text: &str) {
+    ui.add(egui::Label::new(RichText::new(text).small().color(WEAK)).wrap());
+}
+
 /// A short status in its own colour.
 pub(super) fn status_text(ui: &mut egui::Ui, text: &str, color: Color32) {
     ui.add(

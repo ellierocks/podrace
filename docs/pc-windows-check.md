@@ -6,7 +6,7 @@
    on **Play** with **PC** chosen. Set **Refresh rate** to Automatic, **VSync** on and **Resolution** to
    640 × 480, which has looked smoothest in motion so far. 1600 × 1200 is sharper. Note the monitor, GPU,
    Windows refresh setting and whether variable refresh is enabled.
-2. **Play solo → Start** with **Windowed** off, then on. From the first logo on, circles must be
+2. **Solo → Start a run** with **Windowed** off, then on. From the first logo on, circles must be
    round with black bars at the sides, never stretched. Check the picture and controls.
    Then play the same room once per change, putting each back before the next: **VSync** off, then
    variable refresh switched the other way in the driver, if the display has it. Say which feels
@@ -16,7 +16,7 @@
    a crash, export the logs. Earlier runs are in there too.
 3. Close Podrace completely. In the release folder containing `podrace.exe`, type `cmd`
    in Explorer's address bar and press Enter. Run `set PODRACE_PC_STOCK=1`, then
-   `podrace.exe`. Choose **Play solo → Start**. Use the game's own controls. Let the opening
+   `podrace.exe`. Choose **Solo → Start a run**. Use the game's own controls. Let the opening
    play, start a new game and stand still for one minute in the diner. Play into
    Negotiations. Quit normally. **Settings → Help and logs → Export logs…** and label the
    archive `Windows-stock-60`. Quit Podrace and close that command window.

@@ -99,6 +99,10 @@ pub struct Settings {
     /// In a linked PC run, the game's FPS readout shows the round trip to the partner instead
     /// (PODRACE_PC_SHOW_PING). Each player's own choice.
     pub pc_show_ping: bool,
+    /// The guided setup is finished, for each version (ui/setup.rs). `with_finished_setup` decides
+    /// for settings saved before there was one.
+    pub setup_gc: bool,
+    pub setup_pc: bool,
     /// The game every page is about: the PC version, not the GameCube one.
     pub play_pc: bool,
     pub pc_players: [crate::pc_input::Player; 2],
@@ -161,6 +165,8 @@ impl Default for Settings {
             pc_record_solo: true,
             pc_skip_intro: false,
             pc_show_ping: true,
+            setup_gc: false,
+            setup_pc: false,
             play_pc: false,
             pc_players: std::array::from_fn(crate::pc_input::defaults),
             pc_resolution: None,
@@ -233,7 +239,7 @@ impl Settings {
         std::fs::read_to_string(dirs.config.join("settings.json"))
             .map(|text| {
                 let copy = std::fs::read_to_string(dirs.config.join(COPY)).unwrap_or_default();
-                Self::parse(&with_solo_recording(&with_dropped(&text, &copy)))
+                Self::parse(&with_finished_setup(&with_solo_recording(&with_dropped(&text, &copy))))
             })
             .unwrap_or_default()
             .with_offered_resolution()
@@ -292,6 +298,26 @@ impl Settings {
         self.gc_record_solo.unwrap_or(self.save_replays)
     }
 
+    pub fn set_up(&self, pc: bool) -> &bool {
+        if pc { &self.setup_pc } else { &self.setup_gc }
+    }
+
+    pub fn set_up_mut(&mut self, pc: bool) -> &mut bool {
+        if pc { &mut self.setup_pc } else { &mut self.setup_gc }
+    }
+
+    /// The setup is for Player 1, and a guest is Player 2. Without this their controller did nothing.
+    pub fn guest_plays_player_1(&self) -> bool {
+        use crate::pc_input::defaults;
+        self.pc_players[1] == defaults(1) && self.pc_players[0] != defaults(0)
+    }
+
+    /// The controls for a room's PC run, where the host plays the first and the guest the second.
+    pub fn pc_link_players(&self) -> [crate::pc_input::Player; 2] {
+        let [first, second] = self.pc_players;
+        [first, if self.guest_plays_player_1() { first } else { second }]
+    }
+
     pub fn pc_display(&self) -> crate::pc::Display {
         crate::pc::Display {
             windowed: self.pc_windowed,
@@ -346,6 +372,19 @@ fn with_solo_recording(text: &str) -> String {
     Value::Object(saved).to_string()
 }
 
+/// Whoever has chosen a game already isn't sent through its setup.
+fn with_finished_setup(text: &str) -> String {
+    use serde_json::{Map, Value};
+    let Ok(mut saved) = serde_json::from_str::<Map<String, Value>>(text) else {
+        return text.to_string();
+    };
+    for (key, game) in [("setup_gc", "disc"), ("setup_pc", "pc_game")] {
+        let chosen = saved.get(game).is_some_and(|path| !path.is_null());
+        saved.entry(key).or_insert(chosen.into());
+    }
+    Value::Object(saved).to_string()
+}
+
 /// Replaces a settings file in one step, so a crash never leaves half of one. A link stays a link.
 /// It doesn't wait for the disk: settings are saved while a slider moves.
 pub fn write_whole(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
@@ -362,7 +401,7 @@ pub fn write_whole(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 mod tests {
     #[cfg(unix)]
     use super::write_whole;
-    use super::{with_solo_recording, Dirs, Settings};
+    use super::{with_finished_setup, with_solo_recording, Dirs, Settings};
 
     #[test]
     fn settings_an_older_podrace_dropped_come_back() {
@@ -498,6 +537,27 @@ mod tests {
             assert_eq!(Settings::parse(&with_solo_recording(saved)).pc_record_solo, on, "{saved}");
         }
         assert_eq!(with_solo_recording("{\"name\":"), "{\"name\":");
+    }
+
+    #[test]
+    fn only_new_players_are_sent_through_the_setup() {
+        let load = |text| Settings::parse(&with_finished_setup(text));
+        let old = load(r#"{"name":"Runner","disc":"/a.iso","pc_game":null}"#);
+        assert!(old.setup_gc && !old.setup_pc);
+        let halfway = load(r#"{"disc":"/a.iso","setup_gc":false}"#);
+        assert!(!halfway.setup_gc);
+        let new = Settings::default();
+        assert!(!new.setup_gc && !new.setup_pc);
+    }
+
+    #[test]
+    fn a_guest_who_only_set_up_player_1_plays_with_that() {
+        let mut s = Settings::default();
+        assert_eq!(s.pc_link_players(), s.pc_players);
+        s.pc_players[0].choose(Some(1));
+        assert_eq!(s.pc_link_players(), [s.pc_players[0]; 2]);
+        s.pc_players[1].choose(Some(5));
+        assert_eq!(s.pc_link_players(), s.pc_players);
     }
 
     #[test]

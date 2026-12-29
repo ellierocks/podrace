@@ -296,11 +296,11 @@ impl App {
                         if is_pc {
                             ui.separator();
                             self.room_display(ui);
-                            play::restart_tip(ui, true);
+                            play::restart_tip(ui);
                         }
                     });
                 } else if is_pc {
-                    play::restart_tip(ui, true);
+                    play::restart_tip(ui);
                 }
                 let lobby = self.lobby.as_mut().unwrap();
                 // Chat and what happened.
@@ -384,33 +384,16 @@ impl App {
             }
             ui.label(RichText::new("Your partner picks their own.").small().color(WEAK));
         });
-        // Each seat has its own controls, and a guest who only set up Player 1's finds their
-        // controller does nothing.
-        let port = usize::from(!host);
-        let players = s.pc_players;
-        let missed = !host
-            && players[1] == crate::pc_input::defaults(1)
-            && players[0] != crate::pc_input::defaults(0);
+        // A guest plays Player 2's controls, or Player 1's if only those were ever set up.
+        let port = usize::from(!host && !s.guest_plays_player_1());
         ui.horizontal_wrapped(|ui| {
-            let (kind, n) = crate::pc_input::device(players[port].controller);
-            use crate::pc_input::Kind;
-            let device = match kind {
-                Kind::Keyboard => "keyboard".to_owned(),
-                Kind::Xbox => format!("Xbox controller {n}"),
-                Kind::GameCube => format!("GameCube port {n}"),
-                Kind::PlayStation => format!("PlayStation controller {n}"),
-            };
-            let text = format!("You play with your Player {} controls: {device}.", port + 1);
-            ui.label(RichText::new(text).color(if missed { ACCENT } else { TEXT }));
+            let device = setup::device_name(s.pc_players[port].controller);
+            ui.label(format!("You play with your Player {} controls: {device}.", port + 1));
             if ui.link("Change controls").clicked() {
                 self.page = Page::Controls;
                 self.controls_port = port as u8 + 1;
             }
         });
-        if missed {
-            let why = "You've only changed Player 1's, which play when you host or play solo.";
-            ui.add(egui::Label::new(RichText::new(why).small().color(WEAK)).wrap());
-        }
         ui.checkbox(&mut s.pc_show_ping, "Show ping").on_hover_text(
             "Show the round trip to your partner in place of the frame counter at the bottom right of your game.",
         );

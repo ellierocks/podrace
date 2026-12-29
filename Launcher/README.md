@@ -12,7 +12,7 @@ rollback hides the delay, so both games stay frame-for-frame identical.
 - A launcher that finds your partner through a room code, checks that you both have the same
   game and version, then starts both games together.
 - Replays of every run as a single compact file, to watch again in the game.
-- **Play solo** for runs on one machine: no added input delay, saved to Replays like a co-op run.
+- **Solo** for runs on one machine: no added input delay, saved to Replays like a co-op run.
 
 ## What you need
 
@@ -36,7 +36,7 @@ Podrace also supports the **Japanese 1.0 PC release** of *LEGO Star Wars: The Vi
 zips (Windows and Linux) and the Windows installer include `podrace-pc.exe` and `podrace-pc.dll`
 beside the launcher; the same 32-bit binaries run natively on Windows and through Wine on Linux.
 
-Choose **PC** at the top of the sidebar. On **Play**, select **Browse…** and choose the folder containing `LegoStarwars.exe`. Podrace
+Choose **PC** at the top of the sidebar. On **Play**, select **Choose folder…** and pick the folder containing `LegoStarwars.exe`. Podrace
 checks the executable's SHA-256 and changes nothing inside the game folder except the options
 file, `SWLEGO.BIN`, after a co-op run you host. It starts a private copy of the game that can use
 up to 4 GB of address space, and on a processor with fast and slow cores it keeps the game on the fast
@@ -116,7 +116,7 @@ These local controls are independent of Dolphin and the game's own binding menu.
 
 In a PC room both players must select the Japanese 1.0 PC install on **Play** (a room
 won't mix GameCube and PC players). The host uses Player 1's bindings and the guest uses Player
-2's. The room shows the guest which controls those are. Press Start to join as Player 2 in the diner.
+2's, or Player 1's if Player 2's were never changed. The room shows the guest which controls those are. Press Start to join as Player 2 in the diner.
 
 Both games in a room boot from the host's saves. The host's launcher sends them just before the
 run starts, and each launcher runs the linked game from `pc-link` in Podrace's data folder. That
@@ -177,7 +177,7 @@ blocking setups that still work.
 
 If no game folder is chosen yet, Podrace checks common Wine (`$WINEPREFIX`, `~/.wine`), Lutris
 (`~/Games` and `~/.config/lutris/games/*.yml`), Bottles and Steam/Proton prefixes for Japanese 1.0
-and offers **Use found install** when it finds one. You can also choose any folder with **Browse…**.
+and offers **Use this game** when it finds one. You can also pick any folder with **Choose folder…**.
 
 Podrace keeps its own Wine prefix in `~/.local/share/podrace/pc-wine` (override with
 `PODRACE_WINEPREFIX`, and override the Wine binary with `PODRACE_WINE`). It never modifies the
@@ -204,7 +204,7 @@ For missing Wine, DXVK fallback, prefix resets or controller issues, see
 Podrace records co-op and solo runs as `.podrace-pc` files
 in the `Replays/PC` folder. Each holds the run's inputs, starting saves and settings, mods, room splits,
 and the game's state in every room and every 30 seconds. See [Replays](#replays) for the playback
-controls, splits, complete runs, resets, and what each result means. **Save a replay** under **Play solo**, on by
+controls, splits, complete runs, resets, and what each result means. **Save a replay** under **Solo**, on by
 default, is the same switch as **Save solo runs** under **Replays**. Settings from before that default keep it off if
 **Skip intro** was on or co-op runs weren't saved.
 
@@ -227,7 +227,7 @@ is corrected, characters and the camera slide and turn to their real place over 
 Co-op runs and recorded solo runs play the opening Nvidia movie, as a run's time has it, and Start, jump or
 special skips it. In co-op either player can. They leave out the movie that the title screen plays when nobody
 touches it, and finish background loads synchronously. For solo runs that aren't recorded,
-**Skip intro** under **Play solo** (`PODRACE_PC_SKIP_INTRO=1`) skips both movies
+**Skip intro** under **Solo** (`PODRACE_PC_SKIP_INTRO=1`) skips both movies
 without changing loading, timing or cutscenes. Set `PODRACE_PC_ROLLBACK=0`
 on either seat for delay-based lockstep throughout the run. In that mode **Auto** chooses 1–6 frames
 from the round-trip time.
@@ -269,7 +269,7 @@ The slowest also gives its frame.
 
 To time the stock game on Windows, close Podrace. In the release folder type `cmd` in
 Explorer's address bar, press Enter, then run `set PODRACE_PC_STOCK=1` followed by
-`podrace.exe`. Choose **PC**, then **Start** under **Play solo**. Stock keeps the game's own controls,
+`podrace.exe`. Choose **PC**, then **Start a run** under **Solo**. Stock keeps the game's own controls,
 display settings, renderer, movies, loads and game clock. The switch only applies to solo
 play. Quit the game normally, export logs, quit Podrace and close that command window.
 Launch normally for the Podrace comparison. Keep the same display, resolution, refresh
@@ -414,7 +414,8 @@ its whole image on every 300th confirmed frame, for `pc/image-diff.py` to compar
    On Windows, run the `.msi` installer: it needs no administrator and adds Podrace to the Start
    menu and desktop. Otherwise unzip the zip for your system and start **podrace** (`podrace.exe`
    on Windows).
-2. Enter your name and choose your disc image.
+2. Follow the four steps on **Play**: find your game, enter your name, check your controls and try it.
+   **Change setup** at the bottom of **Play** brings them back.
 3. Choose who hosts the room (see [Connecting](#connecting)).
 4. One player clicks **Open a room** and sends the four-letter room code. The other enters the
    code and clicks **Join**.
@@ -478,7 +479,7 @@ explains this and the launcher's other messages.
 
 ### Playing solo
 
-**Play solo** on the Play page starts a run on this machine, with no room and no partner. It has no
+**Solo** on the Play page starts a run on this machine, with no room and no partner. It has no
 link to wait on, so the game reads your controller on the frame it runs: no added input delay and
 no rollback. It uses your settings, mods, Gecko codes and a fresh memory card, as a co-op run does, and the
 **Ctrl+Shift+R** resets the game the same way.
@@ -487,7 +488,7 @@ Port 1 is your controller, as in a co-op run. Port 2 is the GameCube adapter's p
 is plugged in there. Otherwise it's the keys or gamepad set for Port 2 on the **Controls** page.
 
 **Fast loads** defaults to off, which uses Wii disc timing for the GameCube disc. Turn it on under
-**Play solo**, or as the host in a room, to skip emulated disc delays and the game's wait after each file it loads, and to
+**Solo**, or as the host in a room, to skip emulated disc delays and the game's wait after each file it loads, and to
 run loading screens at full speed (muted), for NoCuts runs that allow it.
 
 Solo runs are saved to **Replays** too. Click **Stop** or close the game window to end one.
@@ -524,7 +525,7 @@ Pick one:
   unless you enter another under *Settings → Network → Room server*, so there is nothing to set up.
 - **A community room server.** Everyone enters its address under *Room server*. A group can run one
   for free on Cloudflare: see [Launcher/cloudflare](cloudflare).
-- **The host runs it.** Turn on *Host on this computer*, under *More…* in the **Host a room** card. Your partner enters your address
+- **The host runs it.** Turn on *Host on this computer*, under *More…* in the **Co-op** card. Your partner enters your address
   as their room server. They have to reach TCP port 47800 on your computer: on the same network,
   through a VPN like [Tailscale](https://tailscale.com), or with that port forwarded on your router.
 - **Run `podrace-server` yourself** on any small server (`podrace-server 0.0.0.0:47800`). Put it

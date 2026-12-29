@@ -23,7 +23,7 @@ on another.
 
 ## Host from the launcher
 
-The host opens *More…* in the **Host a room** card on **Play** and turns on **Host on this computer**. The launcher runs
+The host opens *More…* in the **Co-op** card on **Play** and turns on **Host on this computer**. The launcher runs
 the room server itself on TCP port 47800 (change it under *Settings → Advanced → Hosting port*).
 The partner enters the host's address under *Settings → Network → Room server* and joins with
 the code.

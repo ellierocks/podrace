@@ -7,7 +7,7 @@ you report a bad run. For first steps with Podrace, see the [player guide](../La
 
 - **Both players should be on the latest release.** Restart Podrace and it updates itself. If you
 turned on **Beta releases** under *Settings → Updates*, your partner may need betas on too.
-- **Try a solo run.** If **Play solo** stutters too, the cause is this computer's settings rather
+- **Try a solo run.** If **Solo** stutters too, the cause is this computer's settings rather
 than the link. See the [performance guide](../Readme.md#performance-and-input-latency).
 - **Turn on connection stats.** *Settings → On screen → Connection stats → Ping, delay and rollbacks*
 shows the round trip, the path (direct or TURN), input delay and rollbacks per second in the

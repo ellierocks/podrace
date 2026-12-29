@@ -642,6 +642,8 @@ struct App {
     saved: Settings,
     codes: Codes,
     page: Page,
+    /// The guided setup of the GameCube version and the PC version.
+    setup: [ui::Setup; 2],
     gc_mods: ModList,
     pc_mods: ModList,
     /// The code open in the editor.
@@ -745,6 +747,8 @@ struct App {
     controls_port: u8,
     /// The PC install as last checked, and the path it was checked at.
     pc_check: Option<(std::path::PathBuf, Result<pc::Install, pc::InstallError>)>,
+    /// Finds what runs the PC game. Previews have one that isn't there.
+    pc_runner: fn() -> Result<std::path::PathBuf, String>,
     /// Setting up Wine and starting the PC game.
     pc_starting: bool,
     /// The PC game, while it runs.
@@ -811,6 +815,7 @@ impl App {
             settings,
             codes,
             page: Page::Play,
+            setup: Default::default(),
             gc_mods: ModList::default(),
             pc_mods: ModList::default(),
             code_open: None,
@@ -881,6 +886,7 @@ impl App {
             binding: None,
             controls_port: 1,
             pc_check: None,
+            pc_runner: pc::find_runner,
             pc_starting: false,
             pc_game: None,
             pc_pads: None,
@@ -1682,7 +1688,8 @@ impl App {
         if self.start_from.as_ref().is_some_and(gone) {
             self.start_from = None;
         }
-        if self.start_from.is_some() || self.splits_closed {
+        // Play reads the list too, for the last run. The splits take a while to read.
+        if self.start_from.is_some() || self.splits_closed || self.page != Page::Replays {
             return;
         }
         let has_splits = |run: Option<&runs::Run>| run.is_some_and(|r| r.cleared() > 0);
@@ -3020,7 +3027,7 @@ impl App {
             replay: record,
         });
         let display = self.settings.pc_display();
-        let players = self.settings.pc_players;
+        let players = self.settings.pc_link_players();
         let log = self.dirs.data.join("pc-run.log");
         let run_dir = pc_saves::run_dir(&self.dirs.data);
         let events = self.events_tx.clone();
