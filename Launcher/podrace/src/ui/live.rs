@@ -42,7 +42,7 @@ impl App {
         ui.allocate_ui_with_layout(Vec2::new(ui.available_width(), 44.0), Layout::right_to_left(Align::Center), |ui| {
             let watch = ui.add_enabled(can, big_button("Watch", false).min_size(Vec2::new(80.0, 44.0)));
             // As wide as the button leaves it, whatever that takes.
-            let width = ui.available_width() - 16.0;
+            let width = ui.available_width();
             let edit = ui.add(
                 egui::TextEdit::singleline(&mut self.watch_code)
                     .hint_text("Code")
@@ -73,7 +73,7 @@ impl App {
     pub(super) fn sharing_controls(&mut self, ui: &mut egui::Ui, named: bool) {
         let Some(sharing) = &self.sharing else {
             text(ui, "Give people a code to watch your runs live in their own game.", WEAK);
-            let width = ui.available_width() - 2.0 * ui.spacing().button_padding.x;
+            let width = ui.available_width();
             egui::ComboBox::from_id_salt("watch delay").selected_text(delay_name(self.watch_delay)).width(width).show_ui(ui, |ui| {
                 for (seconds, name) in DELAYS {
                     ui.selectable_value(&mut self.watch_delay, seconds, name);
@@ -98,7 +98,9 @@ impl App {
             stop = ui.link("Cancel").clicked();
         } else {
             ui.horizontal(|ui| {
-                game_text(ui, &state.code, 40.0, 5.0, ACCENT);
+                // The narrowest window's card has just enough room for this with both buttons.
+                let (size, gap) = if ui.available_width() < 270.0 { (28.0, 3.0) } else { (40.0, 5.0) };
+                game_text(ui, &state.code, size, gap, ACCENT);
                 if ui.button("Copy").on_hover_text("Copy the watch code. It isn't the room's code.").clicked() {
                     ui.ctx().copy_text(state.code.clone());
                 }

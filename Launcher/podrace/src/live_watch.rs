@@ -438,4 +438,109 @@ mod tests {
         assert_eq!(next(&state(2, true, Over), 1, true, false, false), Next::TellOver);
         assert_eq!(next(&state(2, true, Over), 2, false, true, false), Next::NextRun);
     }
+
+    fn app(dir: &std::path::Path, name: &str, server: &str) -> App {
+        let dirs = crate::settings::Dirs { config: dir.join("config"), data: dir.join("data"), user: dir.join("data/User") };
+        let var = |name| std::env::var_os(name).map(std::path::PathBuf::from);
+        let settings = crate::settings::Settings {
+            name: name.into(),
+            server: server.into(),
+            disc: var("PODRACE_DISC"),
+            // The player's game writes its saves there.
+            pc_game: var("PODRACE_PC_GAMES").map(|games| games.join(name)),
+            fullscreen: false,
+            pc_windowed: true,
+            ..Default::default()
+        };
+        let disc = settings.disc.as_deref().and_then(crate::disc::read_id);
+        let install = crate::update::Install::Zip("/nowhere".into());
+        let codes = crate::codes::Codes::load(&dirs);
+        App::assemble(dirs, settings, codes, disc, install, std::sync::mpsc::channel(), Default::default())
+    }
+
+    /// One app plays and shares its runs, and another watches them in its own game, with the real games. The
+    /// player's has to play by itself, so $PODRACE_EMU (with $PODRACE_DISC), or $PODRACE_WINE and
+    /// $PODRACE_PC_RUNNER (with $PODRACE_PC_GAMES, a folder with a copy of the game for "player" and one for
+    /// "watcher"), are scripts that make it. $PODRACE_LIVE_PARTS is how many games the player's run takes, and
+    /// the apps' folders are in $PODRACE_LIVE_DIR.
+    #[test]
+    #[ignore = "manual test with the games"]
+    fn a_run_is_watched_from_one_app_in_another() {
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let listener = runtime.block_on(tokio::net::TcpListener::bind("127.0.0.1:0")).unwrap();
+        let server = format!("ws://{}", listener.local_addr().unwrap());
+        runtime.spawn(podrace_server::serve(listener));
+        let dir = std::path::PathBuf::from(std::env::var_os("PODRACE_LIVE_DIR").unwrap());
+        let parts: usize = std::env::var("PODRACE_LIVE_PARTS").unwrap().parse().unwrap();
+        let mode = if std::env::var_os("PODRACE_PC_GAMES").is_some() { RoomMode::Pc } else { RoomMode::GameCube };
+        let mut player = app(&dir.join("player"), "player", &server);
+        let mut watcher = app(&dir.join("watcher"), "watcher", &server);
+        (player.settings.play_pc, player.solo_fast_loads) = (mode == RoomMode::Pc, true);
+
+        let began = std::time::Instant::now();
+        let mut said = String::new();
+        let mut turn = |player: &mut App, watcher: &mut App| {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            assert!(began.elapsed().as_secs() < 400, "took too long: {said}");
+            for app in [&mut *player, &mut *watcher] {
+                while let Ok(event) = app.events_rx.try_recv() {
+                    app.handle(event);
+                }
+                app.poll_pc_game();
+                app.drive_live();
+                assert_eq!(app.error, None);
+            }
+            let sharing = player.sharing.as_ref().unwrap();
+            let shared = sharing.share.state();
+            let watching = watcher.watching.as_ref();
+            let viewed = watching.map(|w| (w.view.state(), w.part, w.playing(), w.ended.clone(), w.mismatch.clone()));
+            let now = format!(
+                "playing {} watched by {:?}, watching {:?}",
+                sharing.running,
+                shared.watchers.iter().map(|w| (&w.name, w.ready)).collect::<Vec<_>>(),
+                viewed.as_ref().map(|(v, part, playing, ended, _)| (v.phase, v.ready, v.parts.len(), v.complete, *part, *playing, ended)),
+            );
+            if now != said {
+                println!("{:6.1} {now}", began.elapsed().as_secs_f32());
+                said = now;
+            }
+            assert_eq!(shared.error, None);
+            if let Some((state, _, _, _, mismatch)) = &viewed {
+                assert_eq!((&state.error, mismatch), (&None, &None));
+            }
+        };
+
+        player.start_sharing(0);
+        while player.sharing.as_ref().unwrap().share.state().code.is_empty() {
+            turn(&mut player, &mut watcher);
+        }
+        let code = player.sharing.as_ref().unwrap().share.state().code;
+        watcher.watch(code);
+        while watcher.watching.as_ref().unwrap().view.state().about.is_none() {
+            turn(&mut player, &mut watcher);
+        }
+        let about = watcher.watching.as_ref().unwrap().view.state().about.unwrap();
+        assert_eq!(watcher.watch_blocker(&about), None);
+        watcher.watching.as_ref().unwrap().view.ready(true);
+        while !player.sharing.as_ref().unwrap().share.state().watchers.iter().any(|w| w.ready) {
+            turn(&mut player, &mut watcher);
+        }
+        match mode {
+            RoomMode::Pc => player.start_pc(false, false),
+            RoomMode::GameCube => player.start_solo(),
+        }
+        let mut watched = 0;
+        // Until it is in line for the next run.
+        while watched < parts || watcher.watching.as_ref().unwrap().part > 0 {
+            turn(&mut player, &mut watcher);
+            let watching = watcher.watching.as_ref().unwrap();
+            if watching.part > watched {
+                watched = watching.part;
+                println!("part {watched}: {:?}", watching.ended);
+            }
+            assert!(!watching.closed);
+        }
+        assert_eq!(watched, parts);
+        assert!(!player.sharing.as_ref().unwrap().running);
+    }
 }
