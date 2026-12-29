@@ -296,6 +296,16 @@ impl Meta {
         old.then_some(self.nametags)
     }
 
+    /// When it started by the clock on the wall, in seconds as `civil` takes them.
+    pub fn wall_time(&self) -> u64 {
+        // A console's clock has no time zone.
+        if self.console.is_some() { self.started } else { local(self.started) }
+    }
+
+    pub fn date(&self) -> String {
+        wall_date(self.wall_time())
+    }
+
     pub fn mod_names(&self) -> Vec<String> {
         self.mods.iter().map(|used| used.label_in(self.solo)).collect()
     }
@@ -325,6 +335,9 @@ pub struct Replay {
     pub check: Option<crate::checks::Outcome>,
     /// The run in an emulator recording, or the one that got furthest of several.
     pub run: Option<Run>,
+    /// It's only on an SD card.
+    #[serde(default)]
+    pub on_card: bool,
 }
 
 /// The last PROGRESS chunk in a replay.
@@ -362,10 +375,14 @@ impl Replay {
         self.meta.console.as_ref().is_some_and(|c| c.attempt.is_some())
     }
 
-    /// It has nothing past the first level: a New Game that was given up, or on a console just the title.
+    /// It has nothing past the first level: a New Game that was given up, or on a console a short recording
+    /// without a finished chapter.
     pub fn is_reset(&self) -> bool {
         if self.meta.console.is_some() {
-            return console_replays::furthest(&self.attempts).is_none_or(console_replays::Attempt::is_reset);
+            // One recording can have a whole evening of them, which isn't one to fold away.
+            const SHORT: u32 = 5 * 60 * FPS;
+            return self.frames < SHORT
+                && console_replays::furthest(&self.attempts).is_none_or(console_replays::Attempt::is_reset);
         }
         self.progress
             .is_some_and(|p| p.new_game && p.furthest < FIRST_LEVEL_CLEARED)
@@ -860,6 +877,7 @@ pub fn load(path: &Path) -> Option<Replay> {
         attempts,
         check,
         run,
+        on_card: false,
     })
 }
 
@@ -1215,6 +1233,7 @@ pub(crate) fn inspect_for_combine(path: &Path) -> io::Result<Option<(Replay, Vec
         progress,
         code_names: codes.into_iter().filter(|c| c.enabled).map(|c| c.name).collect(),
         attempts: Vec::new(),
+        on_card: false,
     };
     Ok(Some((replay, rooms, sha256)))
 }
@@ -1233,7 +1252,13 @@ pub fn list(root: &Path) -> Vec<Replay> {
     replays.sort_by(|a, b| {
         (b.meta.started, b.path.file_stem()).cmp(&(a.meta.started, a.path.file_stem()))
     });
+    sort(&mut replays);
     replays
+}
+
+/// Newest first, whatever clock each was recorded by.
+pub fn sort(replays: &mut [Replay]) {
+    replays.sort_by_cached_key(|r| std::cmp::Reverse(r.meta.wall_time()));
 }
 
 /// Creates a new single-file `.podrace` replay, named for the time (UTC) it started, with its
@@ -1295,6 +1320,19 @@ pub fn import(src: &Path, root: &Path) -> io::Result<PathBuf> {
     Ok(dest)
 }
 
+/// Saves a copy to share, whole or not at all.
+pub fn export(src: &Path, dst: &Path) -> io::Result<()> {
+    if matches!((fs::canonicalize(src), fs::canonicalize(dst)), (Ok(a), Ok(b)) if a == b) {
+        return Err(io::Error::other("That's the replay itself. Choose another place."));
+    }
+    let dir = dst.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    let mut temp = tempfile::NamedTempFile::new_in(dir)?;
+    io::copy(&mut File::open(src)?, temp.as_file_mut())?;
+    temp.as_file_mut().sync_all()?;
+    temp.persist(dst).map_err(|e| e.error)?;
+    Ok(())
+}
+
 pub fn delete(path: &Path) -> io::Result<()> {
     if path.is_dir() {
         fs::remove_dir_all(path)
@@ -1334,13 +1372,59 @@ pub fn civil(secs: u64) -> (i64, u32, u32, u32, u32, u32) {
     )
 }
 
-/// "5 Dec 2026, 14:03 UTC".
+/// Seconds since 1970 as a clock on the wall here shows them then, for `civil`.
+#[cfg(unix)]
+pub fn local(secs: u64) -> u64 {
+    let Ok(time) = libc::time_t::try_from(secs) else { return secs };
+    let mut tm = std::mem::MaybeUninit::<libc::tm>::uninit();
+    // SAFETY: both outlive the call, and `tm` is only read once the call has filled it in.
+    let ahead = unsafe {
+        if libc::localtime_r(&time, tm.as_mut_ptr()).is_null() {
+            return secs;
+        }
+        tm.assume_init().tm_gmtoff
+    };
+    #[allow(clippy::useless_conversion)]
+    secs.saturating_add_signed(ahead.into())
+}
+
+#[cfg(windows)]
+pub fn local(secs: u64) -> u64 {
+    use windows_sys::Win32::{Foundation::SYSTEMTIME, System::Time::SystemTimeToTzSpecificLocalTime};
+    let (y, m, d, h, i, s) = civil(secs);
+    let utc = SYSTEMTIME {
+        wYear: y as u16,
+        wMonth: m as u16,
+        wDayOfWeek: 0,
+        wDay: d as u16,
+        wHour: h as u16,
+        wMinute: i as u16,
+        wSecond: s as u16,
+        wMilliseconds: 0,
+    };
+    let mut here = utc;
+    // SAFETY: both outlive the call, and null means this PC's time zone.
+    if unsafe { SystemTimeToTzSpecificLocalTime(std::ptr::null(), &utc, &mut here) } == 0 {
+        return secs;
+    }
+    let day = |t: &SYSTEMTIME| (t.wYear, t.wMonth, t.wDay);
+    let minutes = |t: &SYSTEMTIME| i64::from(t.wHour) * 60 + i64::from(t.wMinute);
+    let days = day(&here).cmp(&day(&utc)) as i64;
+    secs.saturating_add_signed((days * 24 * 60 + minutes(&here) - minutes(&utc)) * 60)
+}
+
+/// "5 Dec 2026, 14:03", in this PC's time zone.
 pub fn date(secs: u64) -> String {
+    wall_date(local(secs))
+}
+
+/// The same for a time that's already the wall clock's.
+pub fn wall_date(secs: u64) -> String {
     const MONTHS: [&str; 12] = [
         "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
     ];
     let (y, m, d, h, mi, _) = civil(secs);
-    format!("{d} {} {y}, {h:02}:{mi:02} UTC", MONTHS[(m - 1) as usize])
+    format!("{d} {} {y}, {h:02}:{mi:02}", MONTHS[(m - 1) as usize])
 }
 
 /// Frames as "1:02:03" or "2:03".
@@ -1389,7 +1473,11 @@ pub fn parse_time(text: &str) -> Option<u32> {
 
 /// File size as "184 KB" or "1.4 MB".
 pub fn format_size(bytes: u64) -> String {
-    if bytes >= 1024 * 1024 {
+    if bytes >= 10 << 30 {
+        format!("{} GB", bytes >> 30)
+    } else if bytes >= 1 << 30 {
+        format!("{:.1} GB", bytes as f64 / (1u64 << 30) as f64)
+    } else if bytes >= 1024 * 1024 {
         format!("{:.1} MB", bytes as f64 / (1024.0 * 1024.0))
     } else if bytes >= 1024 {
         format!("{} KB", (bytes + 512) / 1024)

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Makes a beta (a prerelease main's build published) the stable release: the Latest release that
+# Makes a beta (a prerelease, from publish-beta.sh) the stable release: the Latest release that
 # every launcher without Beta releases on updates to (Launcher/podrace/src/update.rs).
 #
 #   Tools/podrace/promote-release.sh [VERSION]
