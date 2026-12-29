@@ -18,6 +18,7 @@ use crate::{
 
 mod backdrop;
 mod controls_page;
+mod dialogs;
 mod gecko_codes;
 mod lead;
 mod live;
@@ -51,6 +52,7 @@ use theme::*;
 use replays_page::RunCard;
 use widgets::*;
 pub use controls_page::PcBinding;
+pub(crate) use dialogs::Asked;
 pub(crate) use news_page::News;
 pub(crate) use settings_page::SettingsTab;
 pub use theme::style;
@@ -62,6 +64,7 @@ impl eframe::App for App {
         while let Ok(event) = self.events_rx.try_recv() {
             self.handle(event);
         }
+        self.follow_dialog();
         self.reconnect_room(ctx);
         self.drive_live();
         self.run_checks();
@@ -125,6 +128,10 @@ impl App {
             self.load_mods(self.shown_game());
         }
         ui.painter().add(backdrop::starfield(ui.max_rect()));
+        // A file dialog is open beside the window: wait for it, as a window does behind its own dialog.
+        if self.asked.is_some() {
+            ui.disable();
+        }
         egui::Panel::left("nav")
             .exact_size(212.0)
             .resizable(false)

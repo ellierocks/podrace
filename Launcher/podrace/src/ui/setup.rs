@@ -199,17 +199,27 @@ impl App {
                     dialog = dialog.set_directory(dir);
                 }
             }
-            let Some(dir) = dialog.pick_folder() else { return };
-            self.settings.pc_game = Some(dir);
-            self.pc_check = None;
+            let ctx = ctx.clone();
+            self.ask(move || dialog.pick_folder(), move |app, dir| {
+                app.settings.pc_game = Some(dir);
+                app.pc_check = None;
+                app.game_chosen(&ctx, true);
+            });
         } else {
             let dialog = rfd::FileDialog::new().add_filter("GameCube disc", &["iso", "gcm", "rvz", "wia", "ciso"]);
-            let Some(path) = dialog.pick_file() else { return };
-            self.disc_id = disc::read_id(&path);
-            self.settings.disc = Some(path);
+            let ctx = ctx.clone();
+            self.ask(move || dialog.pick_file(), move |app, path| {
+                app.disc_id = disc::read_id(&path);
+                app.settings.disc = Some(path);
+                app.game_chosen(&ctx, false);
+            });
         }
+    }
+
+    /// The player picked their copy of the PC game, or of the GameCube one.
+    fn game_chosen(&mut self, ctx: &egui::Context, pc: bool) {
         crate::game_art::reload(ctx);
-        self.setup[usize::from(self.settings.play_pc)].close();
+        self.setup[usize::from(pc)].close();
     }
 
     fn pick_name(&mut self, ui: &mut egui::Ui) {

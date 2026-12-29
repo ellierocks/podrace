@@ -254,7 +254,7 @@ impl App {
             ("Podrace GameCube replay or combined run", [replays::EXTENSION, combined_runs::EXTENSION])
         };
         let dialog = rfd::FileDialog::new().set_title("Import replays or a combined run").add_filter(name, &extensions);
-        self.import_replays(&dialog.pick_files().unwrap_or_default());
+        self.ask(move || dialog.pick_files(), |app, paths| app.import_replays(&paths));
     }
 
     /// What is saved, and what's done now and then.
@@ -952,14 +952,11 @@ impl App {
             }
         } else if let Some(src) = export_path {
             let name = src.file_name().and_then(|n| n.to_str()).unwrap_or("run.podrace-run");
-            if let Some(dst) = rfd::FileDialog::new()
+            let dialog = rfd::FileDialog::new()
                 .set_title("Export combined run")
                 .set_file_name(name)
-                .add_filter("Podrace combined run", &[combined_runs::EXTENSION])
-                .save_file()
-            {
-                self.export_combined_run(&src, &dst);
-            }
+                .add_filter("Podrace combined run", &[combined_runs::EXTENSION]);
+            self.ask(move || dialog.save_file(), move |app, dst| app.export_combined_run(&src, &dst));
         } else if let Some(path) = delete_path {
             if let Err(e) = combined_runs::delete(&path) {
                 self.error = Some(format!("Couldn't delete combined run: {e}"));
@@ -970,16 +967,15 @@ impl App {
             open_path(&dir);
         } else if let Some(run) = video_path {
             let name = run.file_stem().unwrap_or_default().to_string_lossy();
-            let out = rfd::FileDialog::new()
-                .set_title("Save as video")
-                .set_file_name(format!("{name}.mp4"))
-                .add_filter("MP4 video", &["mp4"])
-                .save_file();
-            match out.map(|out| out.with_extension("mp4")) {
-                Some(out) if pc => self.save_pc_video(Source::Archive(run), None, out),
-                Some(out) => self.save_gc_run_video(run, out),
-                None => {}
-            }
+            let dialog = video_dialog(&name);
+            self.ask(move || dialog.save_file(), move |app, out| {
+                let out = out.with_extension("mp4");
+                if pc {
+                    app.save_pc_video(Source::Archive(run), None, out);
+                } else {
+                    app.save_gc_run_video(run, out);
+                }
+            });
         }
         match video_did {
             Some(ReplayAction::StopVideo) => self.video = None,
@@ -1140,14 +1136,11 @@ impl App {
                     self.error = Some("Couldn't open that recording.".into());
                     return;
                 };
-                if let Some(dst) = rfd::FileDialog::new()
+                let dialog = rfd::FileDialog::new()
                     .set_title("Export attempt")
                     .set_file_name(console_replays::attempt_filename(&replay, &attempt))
-                    .add_filter("Podrace GameCube replay", &[replays::EXTENSION])
-                    .save_file()
-                {
-                    self.export_attempt(&replay, &attempt, &dst);
-                }
+                    .add_filter("Podrace GameCube replay", &[replays::EXTENSION]);
+                self.ask(move || dialog.save_file(), move |app, dst| app.export_attempt(&replay, &attempt, &dst));
             }
             ReplayAction::Splits(path) => {
                 self.confirm_delete = None;
@@ -1183,16 +1176,15 @@ impl App {
             ReplayAction::SaveVideo(path, attempt, range, part) => {
                 let name = path.file_stem().unwrap_or_default().to_string_lossy();
                 let name = if part.is_empty() { name.into_owned() } else { format!("{name} - {part}") };
-                let out = rfd::FileDialog::new()
-                    .set_title("Save as video")
-                    .set_file_name(format!("{name}.mp4"))
-                    .add_filter("MP4 video", &["mp4"])
-                    .save_file();
-                match out.map(|out| out.with_extension("mp4")) {
-                    Some(out) if pc => self.save_pc_video(Source::Files(self.pc_run_files(&path)), range, out),
-                    Some(out) => self.save_video(path, attempt, range, out),
-                    None => {}
-                }
+                let dialog = video_dialog(&name);
+                self.ask(move || dialog.save_file(), move |app, out| {
+                    let out = out.with_extension("mp4");
+                    if pc {
+                        app.save_pc_video(Source::Files(app.pc_run_files(&path)), range, out);
+                    } else {
+                        app.save_video(path, attempt, range, out);
+                    }
+                });
             }
             ReplayAction::StopVideo => self.video = None,
             ReplayAction::VideoShown => self.video_saved = None,
@@ -1209,14 +1201,11 @@ impl App {
             }
             ReplayAction::Export(src) if pc => self.pick_pc_export(self.pc_run_files(&src)),
             ReplayAction::Export(src) => {
-                if let Some(dst) = rfd::FileDialog::new()
+                let dialog = rfd::FileDialog::new()
                     .set_title("Export GameCube replay")
                     .set_file_name(src.file_name().unwrap_or_default().to_string_lossy())
-                    .add_filter("Podrace GameCube replay", &[replays::EXTENSION])
-                    .save_file()
-                {
-                    self.export_gc_replay(&src, &dst);
-                }
+                    .add_filter("Podrace GameCube replay", &[replays::EXTENSION]);
+                self.ask(move || dialog.save_file(), move |app, dst| app.export_gc_replay(&src, &dst));
             }
             ReplayAction::Copy(path) => {
                 let runs = self.only_on_cards.iter().filter(|r| r.path == path).cloned().collect();
@@ -1244,15 +1233,17 @@ impl App {
             _ => ("Podrace run", combined_runs::EXTENSION),
         };
         let name = paths[0].with_extension(extension);
-        if let Some(dst) = rfd::FileDialog::new()
+        let dialog = rfd::FileDialog::new()
             .set_title("Export PC replay")
             .set_file_name(name.file_name().unwrap_or_default().to_string_lossy())
-            .add_filter(what, &[extension])
-            .save_file()
-        {
-            self.export_pc_replay(&paths, &dst);
-        }
+            .add_filter(what, &[extension]);
+        self.ask(move || dialog.save_file(), move |app, dst| app.export_pc_replay(&paths, &dst));
     }
+}
+
+/// The dialog that asks where to save a video called `name`.
+fn video_dialog(name: &str) -> rfd::FileDialog {
+    rfd::FileDialog::new().set_title("Save as video").set_file_name(format!("{name}.mp4")).add_filter("MP4 video", &["mp4"])
 }
 
 pub(super) fn record_solo_checkbox(ui: &mut egui::Ui, on: &mut bool) {

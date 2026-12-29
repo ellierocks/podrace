@@ -223,14 +223,13 @@ impl App {
                             ))
                             .clicked()
                         {
-                            if let Some(dir) = rfd::FileDialog::new()
-                                .set_title("Dolphin's GCPadNew.ini")
-                                .add_filter("GCPadNew.ini", &["ini"])
-                                .pick_file()
-                                .and_then(|file| file.parent().map(std::path::Path::to_path_buf))
-                            {
-                                self.import_controls(&dir);
-                            }
+                            let dialog =
+                                rfd::FileDialog::new().set_title("Dolphin's GCPadNew.ini").add_filter("GCPadNew.ini", &["ini"]);
+                            self.ask(move || dialog.pick_file(), |app, file| {
+                                if let Some(dir) = file.parent() {
+                                    app.import_controls(dir);
+                                }
+                            });
                         }
                         if ui
                             .button("Reset all controls")
