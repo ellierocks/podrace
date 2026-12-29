@@ -199,7 +199,7 @@ a kind and a source, for an address that is different in every process:
 |---:|---|
 | 1 | Points at the place given by the source |
 | 2 | Holds what the word at the source held when the room began |
-| 3 | Is a system object, such as a sound or texture. Keep the one already there. The source is 0 |
+| 3 | Looks like a system object, such as a sound or texture. Keep the one already there. The source is what the word was, and goes there if that place holds a number instead. It is 0 in older files, which means to keep the word |
 
 Places don't depend on where a process put its memory:
 
