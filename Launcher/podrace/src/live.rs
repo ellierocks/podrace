@@ -336,7 +336,8 @@ impl Sink {
     /// that comes too early: false, and `at` says what it needs.
     pub fn take(&mut self, from: usize, piece: &[u8]) -> io::Result<bool> {
         let Some(known) = self.at.checked_sub(from) else { return Ok(false) };
-        let Some(piece) = piece.get(known..) else { return Ok(true) };
+        // The decoder takes nothing new, several times over, for a broken stream.
+        let Some(piece) = piece.get(known..).filter(|piece| !piece.is_empty()) else { return Ok(true) };
         self.at += piece.len();
         let mut buffer = [0; 16 << 10];
         let mut input = InBuffer::around(piece);
