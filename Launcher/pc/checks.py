@@ -1,0 +1,192 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""Run a named set of co-op checks with pair.py, and print only what fails.
+
+    python3 pc/checks.py /path/to/LegoStarwars.exe BUILD quick rooms1
+    python3 pc/checks.py /path/to/LegoStarwars.exe BUILD rooms1 --rooms 40-43     only these rooms of it
+    python3 pc/checks.py --list
+
+Two pairs run at once. With agent-computer and heavy installed, as on Star, they run on a hidden desktop in one
+heavy slot. Each failure comes with the command that repeats it, and only its log is kept, in ~/.cache/podrace-checks.
+"""
+
+import argparse
+import os
+import queue
+import shlex
+import shutil
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+
+from pair import room_list
+
+HERE = Path(__file__).resolve().parent
+KEEP = Path(os.getenv("PODRACE_CHECKS_DIR") or Path.home() / ".cache/podrace-checks")
+FAST = "--fast --synctest 4"
+EPISODES = {"1": range(0, 52), "2": range(52, 84), "3": range(86, 116)}
+
+
+# The last room of each chapter, its status screen. Opening another chapter's room plays its opening text first,
+# which takes as long as a room's turn does.
+CHAPTER_ENDS = (6, 13, 22, 32, 43, 51, 61, 71, 75, 78, 83, 87, 97, 99, 104, 110, 115)
+
+
+def groups(rooms, size):
+    """Rooms a few at a time from one chapter, so that starting the games costs less."""
+    part = []
+    for room in rooms:
+        part.append(room)
+        if len(part) == size or room in CHAPTER_ENDS:
+            yield part
+            part = []
+    if part:
+        yield part
+
+
+def sweep(name, rooms, size, options):
+    for part in groups(rooms, size):
+        listed = ",".join(map(str, part))
+        yield f"{name}:{listed}", f"--rooms {listed} {options}"
+
+
+def quick(_):
+    yield "tour", "--fast --tour --synctest 8"
+    yield "wrong-hash", "--fast --tour --desync-test"
+    yield "drift", "--fast --tour --drift-test"
+    yield "repair-p1", "--fast --tour --repair-test 3250,3580 --repair-seat 0"
+    yield "repair-p2", "--fast --tour --repair-test 3250,3580"
+    yield "repair-refused", "--fast --tour --repair-test 3250 --repair-refused"
+    yield "door-p1", "--fast --tour --repair-test 1649 --door-test 0"
+    yield "door-p2", "--fast --tour --repair-test 1649 --door-test 1"
+
+
+def rooms(only):
+    yield from sweep("rooms", only, 6, f"{FAST} --roam")
+
+
+def ends(only):
+    yield from sweep("ends", only, 4, f"{FAST} --room-end 300 --room-frames 1800")
+
+
+def repairs(only):
+    """A repair in each room, from each seat: a while in, just after it begins, and just before the next load."""
+    for part in groups(only, 5):
+        listed = ",".join(map(str, part))
+        for seat in (0, 1):
+            for name, into in (("in", 700), ("start", 20), ("load", 1490)):
+                frames = ",".join(str(3250 + 1500 * i + into) for i in range(len(part)))
+                yield (f"repair-{name}-p{seat + 1}:{listed}",
+                       f"--rooms {listed} --fast --repair-test {frames} --repair-seat {seat}")
+
+
+SETS = {"quick": (quick, "the tour with the sync test, and that a wrong hash, a drift and repairs are noticed")}
+for number, numbers in EPISODES.items():
+    SETS[f"rooms{number}"] = (rooms, f"every room of Episode {number}, with its opponents fought", numbers)
+    SETS[f"ends{number}"] = (ends, f"leaving each room of Episode {number}, and what comes after it", numbers)
+    SETS[f"repairs{number}"] = (repairs, f"a repair in each room of Episode {number}, from each seat", numbers)
+
+
+def chosen(args):
+    for name in args.sets:
+        make, _, *numbers = SETS[name]
+        only = [room for room in (numbers[0] if numbers else ()) if not args.rooms or room in args.rooms]
+        for check, options in make(only):
+            if args.seed is not None and "--rooms" in options:
+                options += f" --soak {args.seed}"
+            yield check, options
+
+
+def run(args, checks):
+    KEEP.mkdir(parents=True, exist_ok=True)
+    todo = queue.Queue()
+    for check in checks:
+        todo.put(check)
+    failed, say = [], threading.Lock()
+
+    def work(number):
+        # A prefix each, as the first start of one takes a while and two games in one share its registry.
+        scratch = KEEP / f"tmp{number}"
+        scratch.mkdir(exist_ok=True)
+        while True:
+            try:
+                name, options = todo.get_nowait()
+            except queue.Empty:
+                return
+            command = [sys.executable, str(HERE / "pair.py"), str(args.exe), str(args.build), *options.split()]
+            log = KEEP / (name.replace(":", "-").replace(",", "+") + ".log")
+            with log.open("w") as out:
+                code = subprocess.run([*command, "--prefix", str(KEEP / f"wine{number}"), "--timeout", "150"],
+                                      stdout=out, stderr=subprocess.STDOUT, env=dict(os.environ, TMPDIR=str(scratch))
+                                      ).returncode
+            if not code:
+                log.unlink()
+                continue
+            lines = log.read_text(errors="replace").strip().splitlines()
+            wrong = next((l for l in lines if l[2:].startswith(("PC desync", "PC audit", "Podrace PC: crash: "))), "")
+            with say:
+                failed.append(name)
+                print(f"FAILED {name}: {lines[-1] if lines else code}", *filter(None, [wrong[:200]]),
+                      shlex.join(command), log, sep="\n    ", flush=True)
+
+    start = time.monotonic()
+    workers = [threading.Thread(target=work, args=(number,)) for number in range(args.jobs)]
+    for worker in workers:
+        worker.start()
+    for worker in workers:
+        worker.join()
+    print(f"{len(checks) - len(failed)} of {len(checks)} checks passed in {time.monotonic() - start:.0f} s", flush=True)
+    return bool(failed)
+
+
+def hidden(argv):
+    """The same command on a hidden desktop, in a heavy slot there. heavy has to be inside, as launch returns at once."""
+    KEEP.mkdir(parents=True, exist_ok=True)
+    out, done = KEEP / f"out-{os.getpid()}", KEEP / f"done-{os.getpid()}"
+    out.touch()
+    inside = shlex.join([sys.executable, str(HERE / "checks.py"), *argv, "--here"])
+    script = f"heavy {inside} > {shlex.quote(str(out))} 2>&1; echo $? > {shlex.quote(str(done))}"
+    subprocess.run(["agent-computer", "launch", "sh", "-c", script], check=True, stdout=subprocess.DEVNULL)
+    try:
+        with out.open() as lines:
+            while True:
+                over = done.exists() and done.read_text().strip()
+                print(lines.read(), end="", flush=True)
+                if over:
+                    return int(over)
+                time.sleep(0.5)
+    finally:
+        out.unlink(missing_ok=True)
+        done.unlink(missing_ok=True)
+        subprocess.run(["agent-computer", "close"], stdout=subprocess.DEVNULL)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("exe", type=Path, nargs="?")
+    parser.add_argument("build", type=Path, nargs="?")
+    parser.add_argument("sets", nargs="*", metavar="SET")
+    parser.add_argument("--list", action="store_true", help="show the sets and how many checks each has")
+    parser.add_argument("--rooms", type=room_list, metavar="LIST", help="only these rooms of the sets, as in 2-4,8")
+    parser.add_argument("--seed", type=int, help="other random pads for the sets that go through rooms")
+    parser.add_argument("--jobs", type=int, default=2, help="how many pairs run at once")
+    parser.add_argument("--here", action="store_true", help="run on this desktop, not a hidden one")
+    args = parser.parse_args()
+    if args.list:
+        for name, (make, about, *numbers) in SETS.items():
+            print(f"{name:10} {len(list(make(numbers[0] if numbers else ()))):3}  {about}")
+        return 0
+    if not args.exe or not args.build or not args.sets or set(args.sets) - set(SETS):
+        parser.error("Name the game, the build and at least one set: " + ", ".join(SETS))
+    if not args.here and shutil.which("agent-computer") and shutil.which("heavy"):
+        args.exe, args.build = args.exe.resolve(), args.build.resolve()
+        return hidden([str(args.exe), str(args.build), *args.sets, "--jobs", str(args.jobs)]
+                      + (["--rooms", ",".join(map(str, args.rooms))] if args.rooms else [])
+                      + (["--seed", str(args.seed)] if args.seed is not None else []))
+    return run(args, list(chosen(args)))
+
+
+if __name__ == "__main__":
+    sys.exit(main())

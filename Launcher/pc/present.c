@@ -59,7 +59,7 @@ static BOOL dpi_aware;
 
 static void measure_scene(IDirect3DDevice9 *device) {
     if (gpu.available && device == display_device && GetCurrentThreadId() == main_thread_id &&
-        !link_replaying())
+        !link_undrawn())
         gpu_begin();
 }
 
@@ -751,18 +751,13 @@ static HRESULT WINAPI hooked_present(IDirect3DDevice9 *device, const RECT *sourc
     }
 
     BOOL is_main = (device == display_device && GetCurrentThreadId() == main_thread_id);
-    if (!is_main && device == display_device && replay_skip_render())
-        return S_OK; // A movie or loading screen during a replay seek.
+    if (!is_main && device == display_device && (replay_skip_render() || fast_pair))
+        return S_OK; // A movie or loading screen during a replay seek or a fast test.
     if (is_main)
         learn_size(present_start);
-    // Keep drawing and running the input latch on every step. Show an occasional
-    // live picture so the runner can still detect a freeze during an unpaced test.
-    if (is_main && fast_pair && !link_replaying()) {
-        static double next_picture;
-        if (present_start < next_picture)
-            return S_OK;
-        next_picture = present_start + 500.0;
-    }
+    // An unpaced test still shows a picture now and then, so that the runner can detect a freeze.
+    if (is_main && fast_pair && link_undrawn())
+        return S_OK;
     // Rollback and catch-up skip presenting intermediate pictures. On a fast display catch-up
     // shows them, as they fit between its refreshes. The newest
     // frame is shown at once, even if it still predicts the partner's pad.

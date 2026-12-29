@@ -17,7 +17,9 @@ class FastPairTests(unittest.TestCase):
         fast = validate_args(parser, parser.parse_args(base + ["--fast"]))
         self.assertFalse(normal.fast)
         self.assertTrue(fast.fast)
-        self.assertEqual(vars(normal) | {"fast": True}, vars(fast))
+        # Each step is still played again once, not once for every step after it that goes back.
+        self.assertEqual((normal.sync_every, fast.sync_every), (1, fast.synctest))
+        self.assertEqual(vars(normal) | {"fast": True, "sync_every": fast.synctest}, vars(fast))
 
     @patch.dict(os.environ, clear=True)
     def test_timing_tests_stay_paced(self):
