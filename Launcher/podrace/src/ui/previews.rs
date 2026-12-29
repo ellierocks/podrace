@@ -702,6 +702,7 @@ fn render_page_previews() {
                     attempt: None,
                     from_frame: 0,
                     hold: false,
+                    live: false,
                 },
                 made: None,
             });

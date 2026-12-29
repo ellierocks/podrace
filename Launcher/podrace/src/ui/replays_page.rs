@@ -2027,7 +2027,7 @@ pub(super) fn replay_card(
         match confirming {
             Some(Confirming::Video(chosen)) => {
                 let text = "Podrace plays the run again out of sight and saves what you would see and hear, all of                             it and at the speed it happened. It can be sharper than it was when it was played.";
-                ui.horizontal_wrapped(|ui| ui.label(RichText::new(text).color(WEAK)));
+                ui.add(egui::Label::new(RichText::new(text).color(WEAK)).wrap().halign(Align::LEFT));
                 ui.horizontal(|ui| {
                     for (height, name) in crate::video::HEIGHTS {
                         if ui.selectable_label(height == chosen, name).clicked() {
