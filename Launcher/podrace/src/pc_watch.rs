@@ -199,14 +199,16 @@ impl Run {
         )
     }
 
+    /// How many recordings it is made of.
+    pub fn recordings(&self) -> usize {
+        self.parts.len()
+    }
+
     /// What each game of a video plays when `games` run at once: every recording, the short ones too, as a
-    /// video leaves nothing out, and the long ones shared between them.
-    pub fn pieces(&self, games: usize, shortest: u32) -> Vec<Piece> {
-        let starts = &self.timeline.starts;
-        let lengths: Vec<u32> = (0..self.parts.len())
-            .map(|part| starts.get(part + 1).unwrap_or(&self.timeline.total) - starts[part])
-            .collect();
-        pieces(&lengths, games, shortest)
+    /// video leaves nothing out, and the long ones shared between them. `range`: the first and the last of the
+    /// run's frames that the video has, if not all.
+    pub fn pieces(&self, games: usize, shortest: u32, range: Option<(u32, u32)>) -> Vec<Piece> {
+        pieces(&spans(&self.timeline.starts, self.timeline.total, range), games, shortest)
     }
 
     /// How long a video of it is, in milliseconds.
@@ -427,21 +429,47 @@ pub struct Piece {
 /// worth that.
 pub const SHORTEST_PIECE: u32 = 60 * 60;
 
-/// Recordings of these lengths in frames, as pieces of about what each of `games` at once can have. A game
-/// gets to the middle of a recording some ten times sooner than it films there, so a recording that is
-/// most of a run is filmed by several.
-fn pieces(lengths: &[u32], games: usize, shortest: u32) -> Vec<Piece> {
+/// What a video has of one recording: its frames from `first` to before `end`, which may be the `whole` of it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Span {
+    first: u32,
+    end: u32,
+    whole: bool,
+}
+
+/// What a video has of each recording of a run. `starts`: how many of the run's frames come before each, of
+/// `total`. `range`: the first and the last of the run's frames that the video has, if not all.
+fn spans(starts: &[u32], total: u32, range: Option<(u32, u32)>) -> Vec<Span> {
+    let one = |(part, &base): (usize, &u32)| {
+        let frames = starts.get(part + 1).unwrap_or(&total) - base;
+        let (first, end) = match range {
+            Some((from, to)) => (from.saturating_sub(base).max(1), to.saturating_sub(base).saturating_add(1).min(frames + 1)),
+            None => (1, frames + 1),
+        };
+        // Without a range a recording with nothing in it is in the video all the same: its game shows that.
+        Span { first, end, whole: range.is_none() || (first == 1 && end == frames + 1 && frames > 0) }
+    };
+    starts.iter().enumerate().map(one).collect()
+}
+
+/// A run's recordings as pieces of about what each of `games` at once can have. A game gets to the middle of
+/// a recording some ten times sooner than it films there, so a recording that is most of a run is filmed by
+/// several.
+fn pieces(spans: &[Span], games: usize, shortest: u32) -> Vec<Piece> {
     let shortest = u64::from(shortest.max(1));
-    let total: u64 = lengths.iter().map(|&frames| u64::from(frames)).sum();
-    let share = (total / games.max(1) as u64).max(shortest);
+    let length = |span: &Span| u64::from(span.end.saturating_sub(span.first));
+    let share = (spans.iter().map(length).sum::<u64>() / games.max(1) as u64).max(shortest);
     let mut all = Vec::new();
-    for (recording, &frames) in lengths.iter().enumerate() {
-        let frames = u64::from(frames);
+    for (recording, span) in spans.iter().enumerate() {
+        let (whole, frames) = (span.whole, length(span));
+        if frames == 0 && !whole {
+            continue;
+        }
         let count = ((frames + share / 2) / share).min(frames / shortest).max(1);
-        let edge = |piece: u64| (1 + frames * piece / count) as u32;
+        let edge = |piece: u64| span.first + (frames * piece / count) as u32;
         all.extend((0..count).map(|piece| Piece {
             recording,
-            frames: (count > 1).then(|| (edge(piece), edge(piece + 1))),
+            frames: (count > 1 || !whole).then(|| (edge(piece), edge(piece + 1))),
         }));
     }
     all
@@ -650,7 +678,9 @@ mod tests {
     fn a_long_recording_is_filmed_by_several_games() {
         let whole = |recording| Piece { recording, frames: None };
         let part = |recording, first, end| Piece { recording, frames: Some((first, end)) };
-        let pieces = |lengths: &[u32], games| pieces(lengths, games, SHORTEST_PIECE);
+        let starts = |lengths: &[u32]| lengths.iter().scan(0, |at, frames| Some(std::mem::replace(at, *at + frames))).collect::<Vec<_>>();
+        let of = |lengths: &[u32], games, range| pieces(&spans(&starts(lengths), lengths.iter().sum(), range), games, SHORTEST_PIECE);
+        let pieces = |lengths: &[u32], games| of(lengths, games, None);
         // An hour in one recording: three games, which together play every frame once.
         assert_eq!(pieces(&[216_000], 3), [part(0, 1, 72_001), part(0, 72_001, 144_001), part(0, 144_001, 216_001)]);
         // Three recordings of a run have a game each as it is.
@@ -662,6 +692,12 @@ mod tests {
         assert_eq!(pieces(&[7_000], 3), [whole(0)]);
         assert_eq!(pieces(&[7_200], 3), [part(0, 1, 3_601), part(0, 3_601, 7_201)]);
         assert_eq!(pieces(&[0], 3), [whole(0)]);
+        // A chapter: only the recordings it is in, and of those only its frames.
+        assert_eq!(of(&[500, 100_000, 9_000], 3, Some((601, 4_000))), [part(1, 101, 3_501)]);
+        assert_eq!(of(&[500, 100_000, 9_000], 3, Some((100_001, 101_000))), [part(1, 99_501, 100_001), part(2, 1, 501)]);
+        assert_eq!(of(&[500, 100_000], 3, Some((1, 500))), [whole(0)]);
+        assert_eq!(of(&[0, 500, 0, 9_000], 3, Some((1, 500))), [whole(1)]);
+        assert_eq!(of(&[90_000], 3, Some((30_001, 60_000))), [part(0, 30_001, 40_001), part(0, 40_001, 50_001), part(0, 50_001, 60_001)]);
     }
 
     fn job(name: &str) -> Job {

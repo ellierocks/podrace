@@ -1032,6 +1032,9 @@ impl App {
             run.checking = checking.iter().find(|(p, _)| p == run.path).map(|(_, fraction)| *fraction);
             run.filming = filming.as_ref().filter(|(path, _)| path == run.path).map(|(_, progress)| *progress);
             run.video = saved.clone().filter(|(path, ..)| path == run.path).map(|(_, out, how)| (out, how));
+            if matches!(confirming, Some(Confirming::Video(_))) {
+                run.video_part = self.video_part.clone();
+            }
             let picker = self.start_from.as_mut().filter(|s| s.path == run.path);
             let top = ui.cursor().min;
             if let Some(clicked) =
@@ -1135,21 +1138,24 @@ impl App {
                 self.confirm_video = None;
             }
             ReplayAction::Video(path) => {
+                self.video_part = Default::default();
                 self.confirm_video = path;
                 self.confirm_delete = None;
                 self.confirm_states = None;
             }
             ReplayAction::VideoHeight(height) => self.settings.video_height = height,
-            ReplayAction::SaveVideo(path, attempt) => {
+            ReplayAction::VideoPart(part) => self.video_part = part,
+            ReplayAction::SaveVideo(path, attempt, range, part) => {
                 let name = path.file_stem().unwrap_or_default().to_string_lossy();
+                let name = if part.is_empty() { name.into_owned() } else { format!("{name} - {part}") };
                 let out = rfd::FileDialog::new()
                     .set_title("Save as video")
                     .set_file_name(format!("{name}.mp4"))
                     .add_filter("MP4 video", &["mp4"])
                     .save_file();
                 match out.map(|out| out.with_extension("mp4")) {
-                    Some(out) if pc => self.save_pc_video(self.pc_run_files(&path), out),
-                    Some(out) => self.save_video(path, attempt, out),
+                    Some(out) if pc => self.save_pc_video(self.pc_run_files(&path), range, out),
+                    Some(out) => self.save_video(path, attempt, range, out),
                     None => {}
                 }
             }
@@ -1286,8 +1292,10 @@ pub(super) enum ReplayAction {
     /// Asks how sharp the video of this run should be, or stops asking.
     Video(Option<PathBuf>),
     VideoHeight(u16),
-    /// Asks where to save it, and saves it: the run, or the only attempt of its recording.
-    SaveVideo(PathBuf, Option<Attempt>),
+    VideoPart(crate::VideoPart),
+    /// Asks where to save it, and saves it: the run, or the only attempt of its recording. With frames, only
+    /// from the first of them to the last, which the name says in words to put in the file's name.
+    SaveVideo(PathBuf, Option<Attempt>, Option<(u32, u32)>, String),
     StopVideo,
     /// The note about the saved video has been read.
     VideoShown,
@@ -1570,6 +1578,37 @@ pub(super) struct RunCard<'a> {
     filming: Option<crate::VideoStage>,
     /// The video of it that was saved, and how that went.
     video: Option<(PathBuf, String)>,
+    /// What of it a video is to have, while that is asked.
+    video_part: crate::VideoPart,
+}
+
+/// A video of one chapter begins this many frames before it and ends this many after it, so that it doesn't
+/// start or stop on the cut.
+const VIDEO_BEFORE: u32 = 2 * 60;
+const VIDEO_AFTER: u32 = 3 * 60;
+
+/// The first and the last frame that a video of the chosen part of the run has. Ok(None) for all of the
+/// recording, and Err when what is chosen or typed isn't a part of the run.
+fn video_frames(run: &RunCard<'_>) -> Result<Option<(u32, u32)>, ()> {
+    use crate::VideoPart::{All, Chapter, Times};
+    let first = run.shown.map_or(0, |attempt| attempt.start);
+    let last = first + run.frames.saturating_sub(1);
+    match &run.video_part {
+        // A GameCube attempt is cut out by what plays it. A PC one is a part of its run like any other.
+        All => Ok(run.shown.filter(|_| run.pc).map(|attempt| (attempt.start, attempt.end.saturating_sub(1)))),
+        Chapter(row) => {
+            let segment = run.run.and_then(|shown| shown.run.segments().get(*row).copied()).ok_or(())?;
+            let end = segment.end.ok_or(())?;
+            Ok(Some((segment.entered.frame.saturating_sub(VIDEO_BEFORE).max(first), (end.frame + VIDEO_AFTER).min(last))))
+        }
+        Times(from, to) => {
+            let (from, to) = (replays::parse_time(from).ok_or(())?, replays::parse_time(to).ok_or(())?);
+            if to <= from || first + from > last {
+                return Err(());
+            }
+            Ok(Some((first + from, (first + to - 1).min(last))))
+        }
+    }
 }
 
 impl<'a> RunCard<'a> {
@@ -1647,6 +1686,7 @@ impl<'a> RunCard<'a> {
             checking: None,
             filming: None,
             video: None,
+            video_part: Default::default(),
         }
     }
 
@@ -1704,6 +1744,7 @@ impl<'a> RunCard<'a> {
             checking: None,
             filming: None,
             video: None,
+            video_part: Default::default(),
         }
     }
 }
@@ -2027,8 +2068,9 @@ pub(super) fn replay_card(
         }
         match confirming {
             Some(Confirming::Video(chosen)) => {
-                let text = "Podrace plays the run again out of sight and saves what you would see and hear: all of it, at \
-                            the speed it happened. It can be sharper than it was when it was played.";
+                let text = "Podrace plays the run again out of sight and saves what you would see and hear, at the speed \
+                            it happened: all of it, one chapter, or from one time to another. It can be sharper than it \
+                            was when it was played.";
                 ui.add(egui::Label::new(RichText::new(text).color(WEAK)).wrap().halign(Align::LEFT));
                 ui.horizontal(|ui| {
                     for (height, name) in crate::video::HEIGHTS {
@@ -2037,9 +2079,51 @@ pub(super) fn replay_card(
                         }
                     }
                 });
+                let rows = run.run.map(|shown| shown.run.segments()).unwrap_or_default();
                 ui.horizontal(|ui| {
-                    if ui.button("Save video…").clicked() {
-                        action = Some(ReplayAction::SaveVideo(run.path.to_owned(), run.shown.cloned()));
+                    use crate::VideoPart::{All, Chapter, Times};
+                    let chosen = match &run.video_part {
+                        All => "All of it",
+                        Chapter(row) => rows.get(*row).map_or("One chapter", |segment| segment.name()),
+                        Times(..) => "From a time",
+                    };
+                    let mut pick = None;
+                    egui::ComboBox::from_id_salt((run.path, "video part")).selected_text(chosen).show_ui(ui, |ui| {
+                        if ui.selectable_label(run.video_part == All, "All of it").clicked() {
+                            pick = Some(All);
+                        }
+                        for (row, segment) in rows.iter().enumerate().filter(|(_, segment)| segment.end.is_some()) {
+                            if ui.selectable_label(run.video_part == Chapter(row), segment.name()).clicked() {
+                                pick = Some(Chapter(row));
+                            }
+                        }
+                        if ui.selectable_label(matches!(run.video_part, Times(..)), "From a time").clicked() {
+                            pick = Some(Times(String::new(), String::new()));
+                        }
+                    });
+                    if let Times(from, to) = &run.video_part {
+                        let (mut from, mut to) = (from.clone(), to.clone());
+                        let first = ui.add(egui::TextEdit::singleline(&mut from).desired_width(64.0).hint_text("m:ss"));
+                        ui.label("to");
+                        let second = ui.add(egui::TextEdit::singleline(&mut to).desired_width(64.0).hint_text("m:ss"));
+                        if first.changed() || second.changed() {
+                            pick = Some(Times(from, to));
+                        }
+                    }
+                    if let Some(pick) = pick {
+                        action = Some(ReplayAction::VideoPart(pick));
+                    }
+                });
+                let frames = video_frames(&run);
+                ui.horizontal(|ui| {
+                    if ui.add_enabled(frames.is_ok(), egui::Button::new("Save video…")).clicked() {
+                        let part = match &run.video_part {
+                            crate::VideoPart::All => String::new(),
+                            crate::VideoPart::Chapter(row) => rows.get(*row).map_or(String::new(), |segment| segment.name().to_owned()),
+                            crate::VideoPart::Times(from, to) => format!("{from} to {to}").replace(':', "."),
+                        };
+                        let frames = frames.unwrap_or(None);
+                        action = Some(ReplayAction::SaveVideo(run.path.to_owned(), run.shown.cloned(), frames, part));
                     }
                     if ui.button("Cancel").clicked() {
                         action = Some(ReplayAction::Video(None));

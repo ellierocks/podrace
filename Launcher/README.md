@@ -673,7 +673,10 @@ its splits and details. **…** beside it has the rest: other attempts, **Check*
 **Save as video…** turns a run into an MP4 file, so nobody has to record while they play. It works for both
 games. Pick how sharp it should be, from 480p to 4K, and where to save it. Podrace plays the run again out of
 sight, faster than it was played, and saves what you would see and hear: the whole run at the speed it
-happened, loads and resets included, at 60 pictures a second. A PC run made of several recordings becomes one
+happened, loads and resets included, at 60 pictures a second. Under the sharpness you can choose one chapter
+instead of **All of it**, which gives a video from two seconds before the chapter to three seconds after it, or
+**From a time** with the two times to save between, counted from the start of the run as **Watch from time**
+counts them. A PC run made of several recordings becomes one
 video, and the time the game was closed between them is black. A longer run is shared between up to three
 games that play it at once, so it takes most of the processor while it lasts. The run's card shows how far it
 is, and **Stop** gives it up. It needs [FFmpeg](https://ffmpeg.org) installed.
