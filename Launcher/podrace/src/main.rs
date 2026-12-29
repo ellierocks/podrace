@@ -2151,7 +2151,7 @@ impl App {
             made: None,
         };
         let source = pc_watch::Source::Files(paths);
-        self.begin_video(filming, move || pc_watch::Run::open(&setup, &source, false, pc_watch::Place::Run(0)).map(|run| Some(Box::new(run))));
+        self.begin_video(filming, move || pc_watch::Run::open_for_video(&setup, &source).map(|run| Some(Box::new(run))));
     }
 
     /// Starts the video's games, now that there is an encoder for their pictures.

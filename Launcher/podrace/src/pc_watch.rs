@@ -122,6 +122,15 @@ pub struct Run {
 
 impl Run {
     pub fn open(setup: &Setup, source: &Source, trusted: bool, from: Place) -> Result<Self, String> {
+        Self::open_as(setup, source, trusted, from, false)
+    }
+
+    /// The run on a video's timeline (`RunTimeline::open_for_video`), from its beginning.
+    pub fn open_for_video(setup: &Setup, source: &Source) -> Result<Self, String> {
+        Self::open_as(setup, source, false, Place::Run(0), true)
+    }
+
+    fn open_as(setup: &Setup, source: &Source, trusted: bool, from: Place, video: bool) -> Result<Self, String> {
         let (temp, paths, mismatch) = match source {
             Source::Files(paths) => (tempfile::tempdir().map_err(|e| e.to_string())?, paths.clone(), false),
             Source::Archive(path) => {
@@ -133,7 +142,7 @@ impl Run {
         };
         let mut note = None;
         let mut parts = Vec::new();
-        let (timeline, recordings) = RunTimeline::open(&paths)?;
+        let (timeline, recordings) = if video { RunTimeline::open_for_video(&paths)? } else { RunTimeline::open(&paths)? };
         for (path, recording) in paths.iter().zip(recordings) {
             let (part, about) = Part::open(setup, path, trusted, recording)?;
             note = note.or(about);

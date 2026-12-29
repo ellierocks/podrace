@@ -910,8 +910,15 @@ static BOOL init_playback(const WCHAR *path) {
     return TRUE;
 }
 
+// When this frame's picture gives way to the next. The recording's last has a sixtieth of a second: what comes
+// after it is from another game, which may have been started much later.
+static uint32_t frame_until(uint32_t at) {
+    uint32_t next = replay_time(rec->offset + at + 1);
+    return at < rec->frame_count ? next : min(next, replay_time(rec->offset + at) + 17);
+}
+
 static void finish(void) {
-    video_finish(replay_time(rec->offset + min(frame, rec->frame_count + 1)), !apart);
+    video_finish(frame > rec->frame_count ? frame_until(rec->frame_count) : replay_time(rec->offset + frame), !apart);
     if (preparing)
         replay_cache_finish();
     if (part_count > 1)
@@ -1407,7 +1414,7 @@ void replay_play_frame(PadWord out[2]) {
         if (preparing && frame % 600 == 0)
             crash_other_picture();
         if (video_on())
-            video_step(replay_time(rec->offset + frame), replay_time(rec->offset + frame + 1));
+            video_step(replay_time(rec->offset + frame), frame_until(frame));
         static BOOL told;
         if (!told)
             tell_launcher("playing", "%s", "");

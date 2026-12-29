@@ -1000,6 +1000,9 @@ pub fn together(list: Vec<PcReplay>) -> Vec<PcReplay> {
     groups.into_iter().rev().map(merge).collect()
 }
 
+/// The most of the time between two sittings that a video of a run shows.
+const MOST_CLOSED_MS: u32 = 15_000;
+
 /// When in a run a recording of it began, by when the first of them and this one did, after `length` so far. The time
 /// between them counts, if both say when they began.
 fn goes_on_at(first: Option<u64>, this: Option<u64>, length: u32) -> u32 {
@@ -1359,17 +1362,37 @@ pub struct RunTimeline {
 impl RunTimeline {
     /// Reads each part once for both the shared timeline and the data needed to launch it.
     pub fn open(paths: &[PathBuf]) -> Result<(Self, Vec<PcPlaybackData>), String> {
+        Self::open_with(paths, None)
+    }
+
+    /// The same for a video, which has the time the game was closed in it. Between two games of one sitting
+    /// (Ctrl+Shift+R) that is all of it. A run that was saved and carried on later has `MOST_CLOSED_MS` of it,
+    /// as it has when it's watched (Launcher/pc/replay.c).
+    pub fn open_for_video(paths: &[PathBuf]) -> Result<(Self, Vec<PcPlaybackData>), String> {
+        Self::open_with(paths, Some(MOST_CLOSED_MS))
+    }
+
+    fn open_with(paths: &[PathBuf], most_closed: Option<u32>) -> Result<(Self, Vec<PcPlaybackData>), String> {
         let mut run = Self::default();
         let mut recordings = Vec::with_capacity(paths.len());
         let (mut began, mut length) = (None, 0);
+        // The sitting of the part before, and how much time between parts was left out so far.
+        let (mut sitting, mut cut) = (0, 0u64);
         for (part, path) in paths.iter().enumerate() {
             let mut found = open_contents(path).map_err(|e| e.to_string())?;
+            let (session, started) = found.meta.as_ref().map_or((0, 0), |meta| (meta.session, meta.started));
             recordings.push(playback_data(&mut found).map_err(|e| e.to_string())?);
             let base = run.total;
             if part == 0 {
                 began = found.began;
             }
-            let at = goes_on_at(began, found.began, length);
+            let mut at = goes_on_at(began, found.began.map(|at| at.saturating_sub(cut)), length);
+            let latest = most_closed.filter(|_| part > 0 && (session == 0 || session != sitting));
+            if let Some(latest) = latest.map(|most| length.saturating_add(most)).filter(|&latest| at > latest) {
+                cut += u64::from(at - latest);
+                at = latest;
+            }
+            sitting = if session != 0 { session } else { started };
             // Never rely on the lengths that an archive gives.
             run.total = base.checked_add(found.frames).filter(|&n| n <= i32::MAX as u32).ok_or("The run is too long.")?;
             run.starts.push(base);
@@ -1829,6 +1852,35 @@ pub(crate) mod tests {
         let lines = |of: &str| text.lines().filter_map(|l| l.strip_prefix(of)).map(str::to_owned).collect::<Vec<_>>();
         assert_eq!(lines("movie "), ["60 90", "180 241"]);
         assert_eq!(lines("clock "), ["1 800", "60 5000", "121 10800", "180 15000", "241 20800", "300 25000"]);
+    }
+
+    #[test]
+    fn a_video_has_the_time_between_games_of_a_sitting_and_little_of_a_night() {
+        let dir = tempfile::tempdir().unwrap();
+        let made = |name: &str, began: u64, session: u64| {
+            let path = dir.path().join(name);
+            let meta = PcMeta { session, ..sample_meta() };
+            fs::copy(create(dir.path(), &meta, &[], &sample_saves()).unwrap(), &path).unwrap();
+            append_frames_chunk(&path, 1, &[(0, 0); 120], &[(1, 1)]);
+            append(&path, TAG_SUMMARY, &summary(1, 800, 124));
+            append(&path, TAG_BEGAN, &began.to_le_bytes());
+            append_footer(&path, 120, 1);
+            path
+        };
+        // Restarted after a minute, carried on an hour later, and restarted again.
+        let paths = [made("a", 1_000_000, 7), made("b", 1_060_000, 7), made("c", 4_660_000, 9), made("d", 4_700_000, 9)];
+        let clocks = |run: RunTimeline| {
+            let file = dir.path().join("timeline.txt");
+            run.write(&file, &["a", "b", "c", "d"].map(|name| (name.to_owned(), String::new()))).unwrap();
+            let text = fs::read_to_string(&file).unwrap();
+            text.lines().filter_map(|l| l.strip_prefix("clock ")).map(str::to_owned).collect::<Vec<_>>()
+        };
+        let (watched, _) = RunTimeline::open(&paths).unwrap();
+        assert_eq!(watched.length_ms, 3_702_783);
+        assert_eq!(clocks(watched), ["1 800", "121 60800", "241 3660800", "361 3700800"]);
+        let (video, _) = RunTimeline::open_for_video(&paths).unwrap();
+        assert_eq!(video.length_ms, 120_566);
+        assert_eq!(clocks(video), ["1 800", "121 60800", "241 78583", "361 118583"]);
     }
 
     #[test]

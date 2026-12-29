@@ -292,7 +292,11 @@ fn take_part(shared: &Shared, index: usize, from: TcpStream) -> Result<Part, Str
                 sound.write_all(&mixer.take(ns)).map_err(full)?;
             }
             Record::Sound { ns, stream, rate } => mixer.sound(stream, ns, rate, &payload),
-            Record::End { ns, whole: true } => break ns,
+            Record::End { ns, whole: true } => {
+                // The game waits to hear that everything arrived before it closes, and the next may wait for it.
+                let _ = from.get_ref().shutdown(std::net::Shutdown::Both);
+                break ns;
+            }
             Record::End { .. } => return Err(NOT_AS_RECORDED.into()),
         }
     };
