@@ -674,6 +674,42 @@ fn render_page_previews() {
             finish_any_percent(a);
             open_splits(a, mode == RoomMode::Pc);
         }),
+        ("replays-video", |a, _| {
+            a.page = Page::Replays;
+            a.confirm_video = Some(a.replays.as_ref().unwrap()[0].path.clone());
+        }),
+        ("replays-video-saving", |a, _| {
+            a.page = Page::Replays;
+            let runs = a.replays.as_ref().unwrap();
+            a.video = Some(crate::Filming {
+                path: runs[0].path.clone(),
+                wish: crate::video::Wish { out: "/videos/run.mp4".into(), width: 1440, height: 1080 },
+                frames: 216_000,
+                began: std::time::Instant::now(),
+                plan: game::ReplayPlan {
+                    path: runs[0].path.clone(),
+                    seat_names: Default::default(),
+                    dual_core: false,
+                    fast_loads: false,
+                    quick_loads: false,
+                    quiet_loads: false,
+                    old_disc_timing: None,
+                    old_nametags: None,
+                    mods: None,
+                    attempt: None,
+                    from_frame: 0,
+                    hold: false,
+                    live: false,
+                },
+                made: None,
+            });
+            a.video_saved = Some(crate::SavedVideo {
+                path: runs[1].path.clone(),
+                out: "/videos/any-percent.mp4".into(),
+                seconds: 2980.0,
+                took: 385.0,
+            });
+        }),
         ("replays-trust", |a, _| {
             a.page = Page::Replays;
             let runs = a.pc_replays.as_mut().unwrap();
@@ -823,7 +859,7 @@ fn render_page_previews() {
         }
         for (game, mode) in [("gc", RoomMode::GameCube), ("pc", RoomMode::Pc)] {
             if match game {
-                "pc" => name.starts_with("codes"),
+                "pc" => name.starts_with("codes") || name.starts_with("replays-video"),
                 _ => name == "playing",
             } {
                 continue;

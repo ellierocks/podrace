@@ -16,4 +16,5 @@ void video_loaded(void); // Whatever time is left until the next step went to th
 // What a step or a loading screen shows. `from` is a surface of any size without samples.
 void video_picture(IDirect3DDevice9 *device, IDirect3DSurface9 *from, BOOL main);
 void video_lost(void); // Before the device is reset.
-void video_finish(uint32_t ms);
+// `whole`: the replay played to its end as it was recorded.
+void video_finish(uint32_t ms, BOOL whole);

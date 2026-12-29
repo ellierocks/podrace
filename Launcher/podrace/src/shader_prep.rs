@@ -114,11 +114,7 @@ impl Drop for Prep {
 
 fn compile(key: &Key, data: &Path, user: &Path, shared: &Mutex<Shared>) -> std::io::Result<()> {
     let own = tempfile::Builder::new().prefix("podrace-shaders").tempdir()?;
-    // The settings from Podrace Dolphin that change what is compiled, and what is known already.
-    copy_files(&user.join("GameSettings"), &own.path().join("GameSettings"), |_| true)?;
-    copy_files(&user.join("Config"), &own.path().join("Config"), |name| name == "GFX.ini")?;
-    copy_files(&user.join("Cache"), &own.path().join("Cache"), |name| name.ends_with(".uidcache"))?;
-    copy_files(&user.join(COMPILED), &own.path().join(COMPILED), |_| true)?;
+    lend(user, own.path())?;
     shaders::merge(data, own.path());
 
     let mut child = {
@@ -202,6 +198,15 @@ fn command(key: &Key, user: &Path) -> Command {
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
     command
+}
+
+/// Gives an emulator that works in a folder of its own the player's compiled shaders, so that it starts as
+/// quickly as theirs: the settings from Podrace Dolphin that change what is compiled, and what is known already.
+pub fn lend(user: &Path, own: &Path) -> std::io::Result<()> {
+    copy_files(&user.join("GameSettings"), &own.join("GameSettings"), |_| true)?;
+    copy_files(&user.join("Config"), &own.join("Config"), |name| name == "GFX.ini")?;
+    copy_files(&user.join("Cache"), &own.join("Cache"), |name| name.ends_with(".uidcache"))?;
+    copy_files(&user.join(COMPILED), &own.join(COMPILED), |_| true)
 }
 
 /// Copies the files in `from` that `which` picks, each one whole or not at all.

@@ -911,7 +911,7 @@ static BOOL init_playback(const WCHAR *path) {
 }
 
 static void finish(void) {
-    video_finish(replay_time(rec->offset + min(frame, rec->frame_count + 1)));
+    video_finish(replay_time(rec->offset + min(frame, rec->frame_count + 1)), !apart);
     if (preparing)
         replay_cache_finish();
     if (part_count > 1)
@@ -1346,7 +1346,8 @@ void replay_play_frame(PadWord out[2]) {
             pending_seek = (LONG)seek_target, part = seek_part;
     }
     unsigned next = next_part(rec - parts);
-    if (!pending_seek && frame == rec->frame_count && next < part_count &&
+    // A video has a game for each part.
+    if (!pending_seek && !video_on() && frame == rec->frame_count && next < part_count &&
         (replay_cache_has(next) || in_opening(next, 1))) {
         // The run goes on in its next part, from when that was started.
         advancing = TRUE;

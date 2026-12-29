@@ -65,6 +65,7 @@ impl eframe::App for App {
         self.reconnect_room(ctx);
         self.drive_live();
         self.run_checks();
+        self.follow_video(ctx);
         self.prepare_pc_replays();
         self.prepare_shaders(ctx);
     }
@@ -86,6 +87,7 @@ impl eframe::App for App {
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         self.check = None;
+        self.video = None;
         self.shader_prep = None;
         self.settings.save(&self.dirs);
         self.codes.save(&self.dirs);

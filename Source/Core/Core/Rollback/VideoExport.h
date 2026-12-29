@@ -18,7 +18,8 @@
 //                    stream says which: 0 is RGBA, as here, and 1 is BGRA, as the PC game sends.
 //   kind 2, sound:   u32 rate dividend, u32 rate divisor, then 16-bit stereo. Stream 0 is what the
 //                    game mixes and stream 1 is what plays from the disc. Both play at once.
-//   kind 3, the end: nothing. Its time is when the video ends.
+//   kind 3, the end: nothing. Its time is when the video ends. Its stream is 0 if the replay played
+//                    to its end as it was recorded, and 1 if it stopped before that.
 // Times count from the start of the run, so that two processes playing neighbouring parts of it send
 // neighbouring times, and the launcher can join them without a frame or a sample missing.
 namespace Rollback::VideoExport
@@ -28,7 +29,8 @@ bool Wanted();
 // Between Begin and End, which run on the CPU thread.
 bool Active();
 void Begin(u64 ticks);
-void End(u64 ticks);
+// `whole`: the replay played to its end, and matched the recording all the way.
+void End(u64 ticks, bool whole);
 
 struct Size
 {

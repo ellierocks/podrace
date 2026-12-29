@@ -496,6 +496,11 @@ void soft_sound_movie(const int16_t *samples, unsigned count, unsigned channels,
         movie.at = 0;
     } else if (movie.samples || (movie.samples = malloc(MOVIE_SAMPLES * sizeof(*movie.samples)))) {
         movie.rate = rate;
+        // What has been heard makes room, so a movie of any length fits.
+        unsigned heard = min((unsigned)movie.at, movie.count);
+        memmove(movie.samples, movie.samples + heard, (movie.count - heard) * sizeof(*movie.samples));
+        movie.count -= heard;
+        movie.at -= heard;
         for (unsigned i = 0; i < count && movie.count < MOVIE_SAMPLES; ++i, ++movie.count)
             for (unsigned c = 0; c < 2; ++c)
                 movie.samples[movie.count][c] = samples[i * channels + (channels > 1 ? c : 0)];

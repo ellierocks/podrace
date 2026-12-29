@@ -99,8 +99,11 @@ void movie_lost(void) {
 
 void movie_close(void) {
     movie_lost();
-    if (movie.track)
+    if (movie.track) {
         bink_close_track(movie.track);
+        // Bink reads its sound ahead of its pictures. None of that is heard once the movie is closed.
+        soft_sound_movie(NULL, 0, 0, 0);
+    }
     free(movie.sound);
     movie.track = NULL;
     movie.sound = NULL;

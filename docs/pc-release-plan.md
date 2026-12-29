@@ -409,7 +409,7 @@ Ellie agreed to this on 29 December 2026, and asked that it be good and extremel
 
 **Steps**
 
-- [ ] A proof on each game: half a minute with picture and sound, checked for sync and for dropped frames.
+- [x] A proof on each game: half a minute with picture and sound, checked for sync and for dropped frames.
 - [ ] Ellie's choice of encoder, with its licence and whether anything has to be downloaded.
 - [ ] Saving a whole replay from the Replays page, at a chosen resolution, on GameCube and PC.
 - [ ] Saving one chapter or one moment.

@@ -924,7 +924,8 @@ void Start(Core::System& system, Player& player)
     const std::string dir =
         s.cache_dir.empty() ? File::GetUserPath(D_CACHE_IDX) + "ReplaySeek" : s.cache_dir;
     player.cache.Init(s.path, dir, CacheCompatHash(system, player.loaded_initial_state),
-                      s.follow ? ReplayCache::Role::Follow :
+                      // A video only reads the states that are there.
+                      s.follow || VideoExport::Wanted() ? ReplayCache::Role::Follow :
                       s.helper ? ReplayCache::Role::Help :
                                  ReplayCache::Role::Write,
                       ReplayCache::kDefaultRamBudget, ReplayCache::kDefaultDiskBudget, s.helper);
@@ -941,7 +942,7 @@ void Start(Core::System& system, Player& player)
 
   // The frame meter is for playing. Here it would measure the pauses and seeks.
   Orca::UX::SetPerf(Orca::UX::Perf::Off);
-  if (s.prepare)
+  if (s.prepare || VideoExport::Wanted())
   {
     // The launcher holds the other end, so this also closes when the launcher does.
     std::thread([] {
@@ -970,7 +971,8 @@ void End(Core::System& system, Player& player, const std::string& reason, bool e
   system.GetCoreTiming().SetReplaySpeed(0.0);
   NOTICE_LOG_FMT(ROLLBACK, "Replay: ended at frame {} ({}): {} checksums matched, seeked={}",
                  player.running, reason, player.checked, player.seeked);
-  VideoExport::End(system.GetCoreTiming().GetTicks());
+  VideoExport::End(system.GetCoreTiming().GetTicks(),
+                   !error && reason.starts_with("end of the ") && !player.console.Differs());
   player.watch.Close();
   player.tracker.Reset(system);
   player.cache.Close();
