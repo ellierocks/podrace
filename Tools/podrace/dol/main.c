@@ -10,7 +10,11 @@ extern const u8 stage[], stage_end[];
 int main(void)
 {
   start_screen();
-  printf("\n  Podrace  -  experimental console recording\n\n");
+#define TEXT_OF(x) #x
+#define TEXT(x) TEXT_OF(x)
+  // One piece, so the launcher finds it in the file.
+  static const char version[] = "podrace.dol version " TEXT(RECORDER);
+  printf("\n  %s  -  experimental console recording\n\n", version);
   FileHeader header = {0};
   const u32 frames_60 = time_60_frames();
   if (frames_60 > 55000000)

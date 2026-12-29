@@ -90,7 +90,7 @@ impl App {
                 });
             });
             step(ui, 3, |ui| {
-                line(ui, "On the Wii, open podrace.dol in Swiss, with the disc in. Press X to start a full run.");
+                line(ui, "On the Wii, open podrace.dol in Swiss, with the disc in. Press A to record.");
             });
             step(ui, 4, |ui| {
                 line(ui, "Play. Resets and Load Game stay in the recording.");
