@@ -662,8 +662,13 @@ pub fn extract_for_playback(path: &Path) -> io::Result<(Manifest, tempfile::Temp
 }
 
 /// Validates and copies an external `.podrace-run` archive into the appropriate replays folder.
-pub fn import(src: &Path, gc_root: &Path, pc_root: &Path) -> io::Result<(CombinedRun, PathBuf)> {
-    let (manifest, _temp, _paths) = extract_for_playback(src)?;
+/// Also gives back its recordings, extracted.
+pub fn import(
+    src: &Path,
+    gc_root: &Path,
+    pc_root: &Path,
+) -> io::Result<(CombinedRun, tempfile::TempDir, Vec<PathBuf>)> {
+    let (manifest, temp, paths) = extract_for_playback(src)?;
     let root = match manifest.platform {
         Platform::Gc => gc_root,
         Platform::Pc => pc_root,
@@ -684,7 +689,7 @@ pub fn import(src: &Path, gc_root: &Path, pc_root: &Path) -> io::Result<(Combine
     let run = load(&dst).ok_or_else(|| {
         io::Error::new(io::ErrorKind::InvalidData, "Imported run archive could not be reopened.")
     })?;
-    Ok((run, dst))
+    Ok((run, temp, paths))
 }
 
 pub fn export(src: &Path, dst: &Path) -> io::Result<()> {
@@ -1577,8 +1582,9 @@ mod tests {
 
         let gc_dst = tempfile::tempdir().unwrap();
         let pc_dst = tempfile::tempdir().unwrap();
-        let (imported, imported_path) = import(&exported, gc_dst.path(), pc_dst.path()).unwrap();
-        assert!(imported_path.starts_with(gc_dst.path()));
+        let (imported, temp, paths) = import(&exported, gc_dst.path(), pc_dst.path()).unwrap();
+        assert_eq!(paths.len(), imported.manifest.segments.len());
+        assert!(paths.iter().all(|path| path.starts_with(temp.path()) && path.exists()));
         assert_eq!(imported.manifest.title, "GC Any%");
         assert_eq!(list(gc_dst.path(), Platform::Gc).len(), 1);
         assert!(list(pc_dst.path(), Platform::Pc).is_empty());
