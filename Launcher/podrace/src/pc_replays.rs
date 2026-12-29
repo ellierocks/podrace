@@ -367,13 +367,13 @@ pub fn root(data: &Path) -> PathBuf {
 }
 
 /// Writes chunks in the current format, each with a checksum of it and everything before it.
-struct Writer {
+pub(crate) struct Writer {
     file: File,
     sum: crc32fast::Hasher,
 }
 
 impl Writer {
-    fn new(mut file: File) -> io::Result<Self> {
+    pub(crate) fn new(mut file: File) -> io::Result<Self> {
         let mut header = [0u8; HEADER_SIZE as usize];
         header[0..4].copy_from_slice(MAGIC);
         header[4..6].copy_from_slice(&FORMAT_VERSION.to_le_bytes());
@@ -383,7 +383,7 @@ impl Writer {
         Ok(Self { file, sum })
     }
 
-    fn chunk(&mut self, tag: u8, payload: &[u8]) -> io::Result<()> {
+    pub(crate) fn chunk(&mut self, tag: u8, payload: &[u8]) -> io::Result<()> {
         let len = u32::try_from(payload.len())
             .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "replay chunk too large"))?;
         let mut header = [0u8; CHUNK_HEADER_SIZE as usize];
