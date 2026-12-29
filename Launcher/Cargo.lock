@@ -2197,6 +2197,7 @@ dependencies = [
  "directories",
  "eframe",
  "image",
+ "libc",
  "nod",
  "podrace-proto",
  "podrace-server",

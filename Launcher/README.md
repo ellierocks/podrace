@@ -621,12 +621,12 @@ finished. Runs with fast loads, codes or mods the rules may not allow don't coun
 your runs, newest first, with how long each took, who played and when. **Watch** plays one. Click a run for
 its splits and details. **…** beside it has the rest: other attempts, **Check**, **Export…**,
 **Open folder** and **Delete…**. **More** at the top has the switches for what's saved, **Combine…**,
-**Refresh**, **Open folder** and, for GameCube, **Save podrace.dol…**.
+**Refresh** and **Open folder**. Dates and times are in your time zone.
 
 Both versions save each run as a single compact, crash-durable file: `.podrace` for GameCube and
 `.podrace-pc` for PC, with controller inputs, metadata, mods (and Gecko codes on GameCube) and room
-splits. To share a single run, send its `.podrace` file, which another player adds with **Import…**, or use
-**Export…** / **Import…** for `.podrace-pc` files and combined runs. Updating to the single-file
+splits. To share a run, use **Export…**, and another player adds the file with **Import…**, which takes
+several at once. Updating to the single-file
 GameCube format clears older v1 replay folders automatically on first launch.
 
 On GameCube, runs split into a new `.podrace` file only when you start a **New Game** (matching the
@@ -636,9 +636,15 @@ All Episodes or 100% stay together in one file.
 A Wii recording (`podrace.dol`) can't start a new file, so it has every attempt since the Wii was turned
 on. The Replays page shows the best one: a complete run before any other, then the one with the most
 chapters. **Other attempts**, under **…**, has the rest. An attempt starts at the reset before a **New Game**. A save, a
-reset and **Load Game** stay in it. **Watch** plays only that attempt, and **Export…** (**Copy** for one on an SD card) saves it as its own
-replay. The recording itself is kept whole. Recordings on an SD card that are copied already, or that were
-given up in the first chapter, are behind **Show more**.
+reset and **Load Game** stay in it. **Watch** plays only that attempt, and **Export…** saves it as its own
+replay. The recording itself is kept whole.
+
+**Record on a Wii** puts `podrace.dol` on an SD card and lists the steps. It says when the card can't be
+used and when it has an older `podrace.dol`. Once you've recorded, put the card back in the computer and open
+Replays: Podrace copies what is new on it, and never changes the card by itself. Delete a copy and Podrace won't
+make it again unless you ask. To copy by hand, turn off **Copy runs from a Wii** under **More**. Runs you haven't
+copied say **Only on the SD card**, and you can watch them from there. Wii runs show the date of the Wii's own
+clock. See [podrace-dol.md](../docs/podrace-dol.md).
 
 The PC game starts again on a reset, so it makes a new `.podrace-pc` file each time. The Replays page shows
 all of them as one run: everything from starting the game to closing it, resets included, with the time and

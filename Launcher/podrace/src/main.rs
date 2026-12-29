@@ -31,6 +31,7 @@ mod pc_watch;
 mod index;
 mod replays;
 mod runs;
+mod sd_cards;
 mod console_replays;
 mod settings;
 mod shader_prep;
@@ -54,6 +55,26 @@ use settings::{Dirs, Settings};
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
+/// The GameCube replays, and what SD cards have of them.
+#[derive(Default)]
+pub struct ReplayList {
+    /// Those on this computer, and those that are only on a card.
+    replays: Vec<replays::Replay>,
+    cards: Vec<sd_cards::Card>,
+    only_on_cards: Vec<console_replays::Run>,
+    combined: Vec<combined_runs::CombinedRun>,
+    suggestions: Vec<combined_runs::SuggestedChain>,
+    /// The cards' signature from just before they were read.
+    signature: u64,
+}
+
+/// What came of copying console recordings: the new files, and why the others weren't copied.
+#[derive(Default)]
+pub struct Copied {
+    paths: Vec<std::path::PathBuf>,
+    error: Option<String>,
+}
+
 pub enum Event {
     Server(u64, ServerMsg),
     Disconnected(u64, Option<String>),
@@ -66,18 +87,13 @@ pub enum Event {
     GameExited(game::Kind, Option<i32>),
     Update(update::Status),
     News(Result<serde_json::Value, String>),
-    ReplaysListed(
-        u64,
-        Vec<replays::Replay>,
-        Vec<console_replays::Run>,
-        Vec<combined_runs::CombinedRun>,
-        Vec<combined_runs::SuggestedChain>,
-        /// The SD cards' signature from just before they were read.
-        u64,
-    ),
+    /// Tagged with the list's generation.
+    ReplaysListed(u64, ReplayList),
     /// The SD cards' signature now, tagged with the replay list's generation when it was asked for.
     SdSignature(u64, u64),
-    ConsoleCopied(Result<(std::path::PathBuf, String), String>),
+    ConsoleCopied(Copied),
+    /// podrace.dol was put on a card, or why not.
+    RecorderInstalled(Result<(), String>),
     PcReplayFinalized(
         std::path::PathBuf,
         bool,
@@ -684,12 +700,20 @@ struct App {
     dolphin: Option<std::process::Child>,
     /// The saved replays, newest first, once the Replays page has read them.
     replays: Option<Vec<replays::Replay>>,
-    console_runs: Vec<console_replays::Run>,
+    /// The recordings that are only on an SD card. They're in `replays` too.
+    only_on_cards: Vec<console_replays::Run>,
+    cards: Vec<sd_cards::Card>,
+    /// The guide to recording on a Wii is open, and the card picked in it.
+    wii_guide: bool,
+    card_picked: Option<std::path::PathBuf>,
+    /// The recordings that Podrace has tried to copy by itself since it opened, by id.
+    copy_tried: std::collections::HashSet<String>,
+    installing_recorder: bool,
     gc_combined: Vec<combined_runs::CombinedRun>,
     gc_suggestions: Vec<combined_runs::SuggestedChain>,
     replays_loading: bool,
     replays_generation: u64,
-    /// The SD cards as `console_runs` was read from them, to notice a card put in or taken out.
+    /// The SD cards as `cards` was read from them, to notice a card put in or taken out.
     last_sd_signature: Option<u64>,
     sd_checked_at: Option<std::time::Instant>,
     sd_checking: bool,
@@ -733,8 +757,6 @@ struct App {
     to_check: std::collections::VecDeque<std::path::PathBuf>,
     /// The ones among them nobody asked for: they play unseen so that jumps are quick from the start.
     unasked: std::collections::HashSet<std::path::PathBuf>,
-    /// Show the recordings on the SD card that are copied already or have no run in them.
-    show_all_console: bool,
     /// The recordings whose list of attempts is open.
     open_attempts: std::collections::HashSet<std::path::PathBuf>,
     /// Folded runs of resets the player opened, by their newest replay's path.
@@ -878,7 +900,12 @@ impl App {
             room_options: false,
             dolphin: None,
             replays: None,
-            console_runs: Vec::new(),
+            only_on_cards: Vec::new(),
+            cards: Vec::new(),
+            wii_guide: false,
+            card_picked: None,
+            copy_tried: Default::default(),
+            installing_recorder: false,
             gc_combined: Vec::new(),
             gc_suggestions: Vec::new(),
             replays_loading: false,
@@ -911,7 +938,6 @@ impl App {
             check: None,
             to_check: Default::default(),
             unasked: Default::default(),
-            show_all_console: false,
             open_attempts: Default::default(),
             replay_filters: Default::default(),
             open_resets: Default::default(),
@@ -1714,15 +1740,19 @@ impl App {
         let wake = self.wake.clone();
         std::thread::spawn(move || {
             // First, so a card that changes while it's read is read again.
-            let sd = console_replays::sd_signature();
-            let list = replays::list(&root);
-            let console_runs = console_replays::list(&root, &list);
+            let signature = console_replays::sd_signature();
+            let mounts = sd_cards::mounts();
+            let mut replays = replays::list(&root);
+            let roots: Vec<_> = mounts.iter().map(|m| m.root.clone()).collect();
+            let mut only_on_cards = console_replays::list(&roots, &root, &replays);
+            only_on_cards.retain(|run| !run.copied);
             let combined = combined_runs::list(&root, combined_runs::Platform::Gc);
-            let suggestions = combined_runs::detect_chains_from_gc(&list, &combined);
-            if events
-                .send(Event::ReplaysListed(generation, list, console_runs, combined, suggestions, sd))
-                .is_ok()
-            {
+            let suggestions = combined_runs::detect_chains_from_gc(&replays, &combined);
+            replays.extend(only_on_cards.iter().map(console_replays::Run::replay));
+            replays::sort(&mut replays);
+            let cards = sd_cards::cards(&mounts);
+            let list = ReplayList { replays, cards, only_on_cards, combined, suggestions, signature };
+            if events.send(Event::ReplaysListed(generation, list)).is_ok() {
                 wake();
             }
         });
@@ -1761,9 +1791,6 @@ impl App {
         };
         for replay in self.replays.iter().flatten() {
             add(replay.best_of(), &mut replay.attempts.iter().map(|a| &a.run).chain(&replay.run));
-        }
-        for run in &self.console_runs {
-            add(console_replays::BEST_OF, &mut run.attempts.iter().map(|a| &a.run));
         }
         for replay in self.pc_replays.iter().flatten() {
             add(replay.best_of(), &mut replay.attempts.iter().map(|a| &a.run).chain(&replay.run));
@@ -2191,16 +2218,20 @@ impl App {
                     (_, Err(e)) => self.error = Some(e),
                 }
             }
-            Event::ReplaysListed(generation, list, console_runs, combined, suggestions, sd) => {
+            Event::ReplaysListed(generation, list) => {
                 self.replays_loading = false;
                 if generation == self.replays_generation {
-                    self.replays = Some(list);
-                    self.console_runs = console_runs;
-                    self.gc_combined = combined;
-                    self.gc_suggestions = suggestions;
-                    self.last_sd_signature = Some(sd);
+                    self.replays = Some(list.replays);
+                    self.only_on_cards = list.only_on_cards;
+                    self.cards = list.cards;
+                    self.gc_combined = list.combined;
+                    self.gc_suggestions = list.suggestions;
+                    self.last_sd_signature = Some(list.signature);
                     self.sd_checked_at = Some(std::time::Instant::now());
                     self.replays_changed();
+                    if self.settings.copy_from_cards {
+                        self.copy_new_from_cards();
+                    }
                 }
             }
             Event::CheckProgress(path, fraction) => {
@@ -2242,13 +2273,24 @@ impl App {
             }
             Event::ConsoleCopied(result) => {
                 self.console_copy = None;
-                if self.notice.as_deref() == Some("Copying console replay…") {
-                    self.notice = None;
+                let Copied { paths, error } = result;
+                if !paths.is_empty() {
+                    let what = if paths.len() == 1 { "a recording".into() } else { format!("{} recordings", paths.len()) };
+                    self.notice = Some(format!("Copied {what} from the Wii."));
+                    self.invalidate_replays();
+                    self.load_replays();
                 }
+                for path in paths {
+                    self.prepare_replay(path);
+                }
+                if error.is_some() {
+                    self.error = error;
+                }
+            }
+            Event::RecorderInstalled(result) => {
+                self.installing_recorder = false;
                 match result {
-                    Ok((path, notice)) => {
-                        self.notice = Some(notice);
-                        self.check_replay(path);
+                    Ok(()) => {
                         self.invalidate_replays();
                         self.load_replays();
                     }
@@ -3589,6 +3631,34 @@ impl App {
         }
     }
 
+    /// Adds the picked files, and says what didn't work of them.
+    fn import_replays(&mut self, files: &[std::path::PathBuf]) {
+        let (journals, others): (Vec<_>, Vec<_>) = files.iter().partition(|file| console_replays::journal(file));
+        let mut failed = Vec::new();
+        let name = |file: &std::path::Path| file.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        for file in others {
+            self.import_any_replay(file);
+            failed.extend(self.error.take().map(|why| (name(file), why)));
+        }
+        let mut runs = Vec::new();
+        for file in journals {
+            match console_replays::read(file) {
+                Ok(run) => runs.push(run),
+                Err(e) => failed.push((name(file), format!("Couldn't read that recording: {e}"))),
+            }
+        }
+        self.copy_recordings(runs);
+        self.error = match failed.as_slice() {
+            [] => self.error.take(),
+            [(_, why)] if files.len() == 1 => Some(why.clone()),
+            [(file, why)] => Some(format!("{file}: {why}")),
+            [(file, why), more @ ..] => Some(format!("{} files weren't added. {file}: {why}", more.len() + 1)),
+        };
+        if files.len() > failed.len() + 1 && self.notice.is_some() {
+            self.notice = Some(format!("Added {} files.", files.len() - failed.len()));
+        }
+    }
+
     fn import_any_replay(&mut self, src: &std::path::Path) {
         self.error = None;
         if src.extension().and_then(|e| e.to_str()) == Some(combined_runs::EXTENSION) {
@@ -3620,13 +3690,10 @@ impl App {
             return;
         }
         if console_replays::journal(src) {
-            let src = src.to_owned();
-            self.copy_console(move |root| {
-                console_replays::read(&src)
-                    .and_then(|run| console_replays::import(&run, root))
-                    .map(|path| (path, "Copied console run to GameCube Replays.".into()))
-                    .map_err(|e| format!("Could not copy console run: {e}"))
-            });
+            match console_replays::read(src) {
+                Ok(run) => self.copy_recordings(vec![run]),
+                Err(e) => self.error = Some(format!("Couldn't read that recording: {e}")),
+            }
             return;
         }
         if replays::is_replay(src) {
@@ -3647,38 +3714,77 @@ impl App {
         self.import_pc_replay(src);
     }
 
-    fn copy_console(
-        &mut self,
-        copy: impl FnOnce(&std::path::Path) -> Result<(std::path::PathBuf, String), String> + Send + 'static,
-    ) {
-        if self.console_copy.is_some() {
+    /// Copies console recordings to this computer in the background.
+    fn copy_recordings(&mut self, runs: Vec<console_replays::Run>) {
+        if runs.is_empty() {
             return;
         }
-        self.error = None;
-        self.notice = Some("Copying console replay…".into());
+        if self.console_copy.is_some() {
+            self.error = Some("Podrace is still copying recordings. Try again when it's done.".into());
+            return;
+        }
         let root = replays::root(&self.dirs.data);
         let events = self.events_tx.clone();
         let wake = self.wake.clone();
         self.console_copy = Some(std::thread::spawn(move || {
-            if events.send(Event::ConsoleCopied(copy(&root))).is_ok() {
+            let mut copied = Copied::default();
+            for run in &runs {
+                match console_replays::import(run, &root) {
+                    Ok(path) => copied.paths.push(path),
+                    // The card may be gone, which goes for all of them.
+                    Err(e) => copied.error = Some(format!("Couldn't copy recording {}: {e}", run.number)),
+                }
+            }
+            if events.send(Event::ConsoleCopied(copied)).is_ok() {
                 wake();
             }
         }));
     }
 
-    /// Adds one attempt of a recording on an SD card to the GameCube replays.
-    fn copy_attempt(&mut self, replay: &replays::Replay, attempt: &console_replays::Attempt) {
-        let (replay, attempt) = (replay.clone(), attempt.clone());
-        self.copy_console(move |root| {
-            let number = attempt.number;
-            match console_replays::import_attempt(&replay, &attempt, root) {
-                Ok(path) => Ok((path, format!("Copied attempt {number} to GameCube Replays."))),
-                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                    Err(format!("Attempt {number} is already in GameCube Replays."))
-                }
-                Err(e) => Err(format!("Couldn't copy attempt {number}: {e}")),
+    /// Copies what is new on a card. A copy that was deleted stays deleted, and one that failed isn't
+    /// tried again and again.
+    fn copy_new_from_cards(&mut self) {
+        if self.console_copy.is_some() {
+            return;
+        }
+        let new = |run: &&console_replays::Run| !run.copied_before && !self.copy_tried.contains(&run.id);
+        let runs: Vec<_> = self.only_on_cards.iter().filter(new).cloned().collect();
+        self.copy_tried.extend(runs.iter().map(|run| run.id.clone()));
+        self.copy_recordings(runs);
+    }
+
+    /// Puts the recorder on this card in the background.
+    fn install_recorder(&mut self, card: std::path::PathBuf) {
+        let Some(src) = sd_cards::bundled() else {
+            self.save_console_dol();
+            return;
+        };
+        if std::mem::replace(&mut self.installing_recorder, true) {
+            return;
+        }
+        self.error = None;
+        let (events, wake) = (self.events_tx.clone(), self.wake.clone());
+        std::thread::spawn(move || {
+            let result = sd_cards::install(&src, &card)
+                .map_err(|e| format!("Couldn't copy podrace.dol. {}", sd_cards::why(&e)));
+            if events.send(Event::RecorderInstalled(result)).is_ok() {
+                wake();
             }
         });
+    }
+
+    /// Saves a GameCube replay as a file to share.
+    fn export_gc_replay(&mut self, src: &std::path::Path, dst: &std::path::Path) {
+        self.error = None;
+        let result = if console_replays::journal(src) {
+            console_replays::read(src).and_then(|run| console_replays::save(&run, dst))
+        } else {
+            replays::export(src, dst)
+        };
+        match result {
+            Ok(()) => self.notice = Some(format!("Exported the replay to {}.", dst.display())),
+            Err(e) => self.error = Some(format!("Couldn't export the replay: {e}")),
+        }
     }
 
     /// Saves one attempt of a console recording as a file to share.
@@ -3689,7 +3795,7 @@ impl App {
         dst: &std::path::Path,
     ) {
         self.error = None;
-        match console_replays::save_attempt(replay, attempt, dst, true) {
+        match console_replays::save_attempt(replay, attempt, dst) {
             Ok(()) => {
                 self.notice = Some(format!("Exported attempt {} to {}.", attempt.number, dst.display()));
                 // It may have been saved among them.
@@ -3734,7 +3840,7 @@ impl App {
     /// Podrace came without it.
     fn save_console_dol(&mut self) {
         self.error = None;
-        let Some(src) = console_replays::bundled_dol() else {
+        let Some(src) = sd_cards::bundled() else {
             open_url(&format!("https://github.com/{}/releases", update::REPO));
             self.notice = Some("Get podrace.dol from the releases page that opened.".into());
             return;
@@ -4470,7 +4576,7 @@ mod tests {
 
         app.handle(Event::SdSignature(generation, 2));
         assert!(!app.sd_checking && app.replays.is_none() && app.replays_loading);
-        app.handle(Event::ReplaysListed(generation + 1, vec![], vec![], vec![], vec![], 2));
+        app.handle(Event::ReplaysListed(generation + 1, super::ReplayList { signature: 2, ..Default::default() }));
         assert_eq!(app.last_sd_signature, Some(2));
     }
 
@@ -4606,22 +4712,59 @@ mod tests {
     }
 
     #[test]
-    fn a_console_copy_reports_back_after_the_launcher_can_continue() {
+    fn what_is_new_on_a_card_is_copied_once() {
+        let (dir, card) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let mut app = super::ui::previews::app(dir.path(), true);
+        let folder = card.path().join("podrace/replays/2026-12");
+        std::fs::create_dir_all(&folder).unwrap();
+        let file = folder.join("20261227_140058_000003.podrace");
+        super::console_replays::tests::fixture(&file);
+        let root = super::replays::root(&app.dirs.data);
+        let list = |app: &mut super::App| {
+            let replays = super::replays::list(&root);
+            let mut found = super::console_replays::list(&[card.path().into()], &root, &replays);
+            found.retain(|run| !run.copied);
+            let count = found.len();
+            app.replays_generation += 1;
+            app.console_copy = None;
+            let list = super::ReplayList { replays, only_on_cards: found, ..Default::default() };
+            app.handle(super::Event::ReplaysListed(app.replays_generation, list));
+            count
+        };
+        app.settings.copy_from_cards = false;
+        assert_eq!(list(&mut app), 1);
+        assert!(app.console_copy.is_none());
+
+        app.settings.copy_from_cards = true;
+        list(&mut app);
+        app.console_copy.take().unwrap().join().unwrap();
+        let copy = super::replays::list(&root).pop().unwrap();
+        assert!(!copy.on_card);
+        assert_eq!(list(&mut app), 0);
+        // Deleting the copy leaves the one on the card, and doesn't bring it back.
+        super::replays::delete(&copy.path).unwrap();
+        app.copy_tried.clear();
+        assert_eq!(list(&mut app), 1);
+        assert!(app.console_copy.is_none());
+        assert!(file.is_file());
+        // But it can still be asked for.
+        app.copy_recordings(app.only_on_cards.clone());
+        app.console_copy.take().unwrap().join().unwrap();
+        assert_eq!(super::replays::list(&root).len(), 1);
+    }
+
+    #[test]
+    fn a_copy_that_fails_says_so_and_is_not_tried_again() {
         let dir = tempfile::tempdir().unwrap();
-        let mut app = super::ui::previews::app(dir.path(), false);
-        let (release, worker) = std::sync::mpsc::channel();
-        app.copy_console(move |_| {
-            worker.recv().unwrap();
-            Err("SD card removed".into())
-        });
-        assert!(app.console_copy.is_some());
-        assert_eq!(app.notice.as_deref(), Some("Copying console replay…"));
-        app.copy_console(|_| panic!("started a second copy"));
-        release.send(()).unwrap();
+        let mut app = super::ui::previews::app(dir.path(), true);
+        app.only_on_cards = super::ui::previews::console_runs();
+        app.copy_new_from_cards();
+        app.console_copy.take().unwrap().join().unwrap();
         let event = app.events_rx.recv_timeout(std::time::Duration::from_secs(2)).unwrap();
         app.handle(event);
+        assert!(app.error.take().is_some_and(|why| why.starts_with("Couldn't copy recording ")));
+        app.copy_new_from_cards();
         assert!(app.console_copy.is_none());
-        assert_eq!(app.error.as_deref(), Some("SD card removed"));
     }
 
     #[test]
