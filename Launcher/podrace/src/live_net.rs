@@ -144,6 +144,7 @@ pub struct Shared {
 }
 
 enum Tell {
+    About(About),
     Began(Game, PathBuf),
     GoesOn(PathBuf),
     Over,
@@ -167,6 +168,11 @@ impl Share {
 
     pub fn state(&self) -> Shared {
         lock(&self.state).clone()
+    }
+
+    /// What watchers are told, from the next run on.
+    pub fn about(&self, about: About) {
+        let _ = self.tx.send(Tell::About(about));
     }
 
     /// A run starts, and its game writes this file. Nobody can join until it's over.
@@ -266,7 +272,7 @@ impl ShareThread {
             if resend {
                 next_resend = now + RESEND_EVERY;
             }
-            let went = self.send(open, now, resend).and_then(|()| open.hear()).and_then(|heard| self.hears(heard));
+            let went = self.send(open, now, resend).and_then(|()| Ok(open.hear()?)).and_then(|heard| self.hears(heard));
             match went {
                 Ok(Some(true)) => tries = 0,
                 Ok(_) => {}
@@ -300,6 +306,7 @@ impl ShareThread {
                     let delay = Duration::from_secs(self.about.delay.into());
                     self.run.source = Source::new(game, path, delay).ok();
                 }
+                Ok(Tell::About(about)) => self.about = about,
                 Ok(Tell::GoesOn(path)) => {
                     if let Some(source) = &mut self.run.source {
                         source.goes_on(path);
@@ -909,7 +916,8 @@ mod tests {
             assert_eq!(fs::read(&file).unwrap(), fs::read(&whole).unwrap());
             // Its file can go, as it's only being looked at.
             timed(&mut || fs::remove_file(&file).unwrap());
-            timed(&mut || drop(share));
+            let mut share = Some(share);
+            timed(&mut || drop(share.take()));
             assert!(slowest < Duration::from_millis(100), "{slowest:?}");
         }
     }
