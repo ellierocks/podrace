@@ -3053,6 +3053,9 @@ impl App {
                 }
                 lobby.ready = false;
                 lobby.swapped = false;
+                // They left after a reset, so the next run is a new one, with whoever comes next.
+                (lobby.restart, lobby.same_session) = (false, false);
+                self.share_over();
             }
             ServerMsg::PeerReady { ready } => {
                 lobby.starting = false;
@@ -3395,6 +3398,10 @@ impl App {
     /// A reset's game has closed: ready up again, and the host starts once both are.
     fn ready_to_restart(&mut self) {
         let Some(lobby) = &mut self.lobby else { return };
+        if lobby.peer.is_none() {
+            (lobby.restart, lobby.same_session) = (false, false);
+            return self.share_over();
+        }
         lobby.ready = true;
         lobby.room.send(ClientMsg::Ready {
             ready: true,

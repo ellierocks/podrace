@@ -439,6 +439,33 @@ mod tests {
         assert_eq!(next(&state(2, true, Over), 2, false, true, false), Next::NextRun);
     }
 
+    #[test]
+    fn a_partner_who_leaves_after_a_reset_ends_the_run() {
+        use crate::ui::previews;
+        let dir = tempfile::tempdir().unwrap();
+        for left_first in [true, false] {
+            let mut app = previews::app(dir.path(), true);
+            previews::enter_room(&mut app, RoomMode::Pc, 0, true);
+            let mut sharing = Sharing::shown(Default::default());
+            sharing.running = true;
+            app.sharing = Some(sharing);
+            let lobby = app.lobby.as_mut().unwrap();
+            (lobby.restart, lobby.same_session) = (true, true);
+            // They can leave before or after the host's game has closed.
+            if left_first {
+                app.run = Some(previews::running(RoomMode::Pc));
+            }
+            app.on_server(podrace_proto::ServerMsg::PeerLeft);
+            if left_first {
+                app.run = None;
+                app.ready_to_restart();
+            }
+            let lobby = app.lobby.as_ref().unwrap();
+            assert!(!lobby.restart && !lobby.same_session && !lobby.ready);
+            assert!(!app.sharing.as_ref().unwrap().running);
+        }
+    }
+
     fn app(dir: &std::path::Path, name: &str, server: &str) -> App {
         let dirs = crate::settings::Dirs { config: dir.join("config"), data: dir.join("data"), user: dir.join("data/User") };
         let var = |name| std::env::var_os(name).map(std::path::PathBuf::from);
@@ -450,6 +477,7 @@ mod tests {
             pc_game: var("PODRACE_PC_GAMES").map(|games| games.join(name)),
             fullscreen: false,
             pc_windowed: true,
+            gc_mods: Vec::new(),
             ..Default::default()
         };
         let disc = settings.disc.as_deref().and_then(crate::disc::read_id);
@@ -541,5 +569,112 @@ mod tests {
         }
         assert_eq!(watched, parts);
         assert!(!player.sharing.as_ref().unwrap().running);
+    }
+
+    /// Two apps play in a room, and a third watches from its own game, through a reset by each player. The games
+    /// play by themselves as in the test above, so the scripts have to start each reset and end the last game.
+    /// $PODRACE_LIVE_REPAIRS is how many desyncs they cause, and $PODRACE_LIVE_SWAP swaps the GameCube ports.
+    #[test]
+    #[ignore = "manual test with the games"]
+    fn a_rooms_runs_are_watched_through_resets() {
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let listener = runtime.block_on(tokio::net::TcpListener::bind("127.0.0.1:0")).unwrap();
+        let server = format!("ws://{}", listener.local_addr().unwrap());
+        runtime.spawn(podrace_server::serve(listener));
+        let dir = std::path::PathBuf::from(std::env::var_os("PODRACE_LIVE_DIR").unwrap());
+        let parts: usize = std::env::var("PODRACE_LIVE_PARTS").unwrap().parse().unwrap();
+        let mode = if std::env::var_os("PODRACE_PC_GAMES").is_some() { RoomMode::Pc } else { RoomMode::GameCube };
+        let repairs = std::env::var("PODRACE_LIVE_REPAIRS").map_or(0, |n| n.parse().unwrap());
+        let mut apps = ["host", "guest", "watcher"].map(|name| app(&dir.join(name), name, &server));
+
+        let began = std::time::Instant::now();
+        let (mut said, mut logged, mut repaired) = (String::new(), [0; 3], [0; 3]);
+        // How many of the run's games were watched to the end.
+        let mut watched = 0;
+        let mut turn = |apps: &mut [App; 3], repaired: &mut [usize; 3]| -> usize {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            assert!(began.elapsed().as_secs() < 600, "took too long: {said}");
+            for ((app, logged), repaired) in apps.iter_mut().zip(&mut logged).zip(&mut *repaired) {
+                while let Ok(event) = app.events_rx.try_recv() {
+                    app.handle(event);
+                }
+                watched = app.watching.as_ref().map_or(0, |w| w.part).max(watched);
+                app.drive_live();
+                for line in &app.log[*logged..] {
+                    println!("{:6.1} {}: {line}", began.elapsed().as_secs_f32(), app.settings.name);
+                }
+                *logged = app.log.len();
+                assert_eq!(app.error, None, "{}", app.settings.name);
+                if let Some(run) = &app.run {
+                    assert_eq!(run.desync, None);
+                    *repaired = run.repairs.len().max(*repaired);
+                }
+            }
+            let shared = apps[0].sharing.as_ref().unwrap().share.state();
+            assert_eq!(shared.error, None);
+            let Some(w) = &apps[2].watching else { return watched };
+            let state = w.view.state();
+            assert_eq!((&state.error, &w.mismatch, w.closed), (&None, &None, false));
+            let now = format!(
+                "running {}, watching part {} of {}, playing {}, ended {:?}",
+                apps[0].sharing.as_ref().unwrap().running,
+                w.part,
+                state.parts.len(),
+                w.playing(),
+                w.ended
+            );
+            if now != said {
+                println!("{:6.1} {now}", began.elapsed().as_secs_f32());
+                said = now;
+            }
+            watched
+        };
+
+        apps[0].settings.play_pc = mode == RoomMode::Pc;
+        apps[0].start_sharing(0);
+        apps[0].connect(mode, None);
+        while apps[0].lobby.as_ref().unwrap().code.is_none() {
+            turn(&mut apps, &mut repaired);
+        }
+        let room = apps[0].lobby.as_ref().unwrap().code.clone();
+        apps[1].connect(mode, room);
+        assert_eq!(apps[1].error, None);
+        while apps[..2].iter().any(|app| app.lobby.as_ref().unwrap().peer.is_none())
+            || !apps[1].log.iter().any(|l| l.contains("letting people watch"))
+        {
+            turn(&mut apps, &mut repaired);
+        }
+        let code = apps[0].sharing.as_ref().unwrap().share.state().code;
+        apps[2].watch(code);
+        while apps[2].watching.as_ref().unwrap().view.state().about.is_none() {
+            turn(&mut apps, &mut repaired);
+        }
+        let about = apps[2].watching.as_ref().unwrap().view.state().about.unwrap();
+        assert_eq!(apps[2].watch_blocker(&about), None);
+        apps[2].watching.as_ref().unwrap().view.ready(true);
+        while !apps[0].sharing.as_ref().unwrap().share.state().watchers.iter().any(|w| w.ready) {
+            turn(&mut apps, &mut repaired);
+        }
+        let swapped = std::env::var_os("PODRACE_LIVE_SWAP").is_some();
+        if swapped {
+            apps[0].lobby.as_ref().unwrap().room.send(podrace_proto::ClientMsg::SetPlayerPorts { swapped });
+            while apps[..2].iter().any(|app| !app.lobby.as_ref().unwrap().swapped) {
+                turn(&mut apps, &mut repaired);
+            }
+        }
+        for app in &mut apps[..2] {
+            let lobby = app.lobby.as_mut().unwrap();
+            lobby.ready = true;
+            lobby.room.send(podrace_proto::ClientMsg::Ready { ready: true, swapped });
+        }
+        while !apps[0].lobby.as_ref().unwrap().peer.as_ref().unwrap().ready {
+            turn(&mut apps, &mut repaired);
+        }
+        apps[0].start_room_run();
+        // Until it is in line for the next run.
+        while turn(&mut apps, &mut repaired) < parts || apps[2].watching.as_ref().unwrap().part > 0 {}
+        assert_eq!((turn(&mut apps, &mut repaired), repaired), (parts, [repairs, repairs, 0]));
+        assert!(!apps[0].sharing.as_ref().unwrap().running);
+        assert!(apps[1].log.iter().any(|l| l == "host: Watching this run live: watcher."), "{:?}", apps[1].log);
     }
 }
