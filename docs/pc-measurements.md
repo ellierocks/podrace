@@ -614,3 +614,32 @@ At 100 ms round trip postponing made no clear difference, as most corrections fi
 **Windows, not measured.** The game's thread joins Windows' "Games" scheduling class, its GPU work
 asks for above-normal priority, and the last stretch before a deadline spins for longer when the
 timer keeps waking late. The `scheduling:` line in the log says whether Windows allowed the first two.
+
+## From Play to the first picture
+
+Released 0.9.13 against the launcher that builds the GameCube shaders ahead, 28 December 2026, on Star
+(Ryzen 7 3700X, RTX 3070 Ti, Linux) with the Windows VM running. One run each, back to back. Seconds from
+the click on **Start a run** to the first frame, or in a room from the first game's first output to both
+games playing. Nothing after the first frame changes.
+
+| GameCube | Before | After | Load before / after |
+|---|---|---|---|
+| Nothing compiled yet, solo | 8.52 | 1.34 (6.4×) | 4.5 / 3.6 |
+| The same on a busy PC | 15.36 | 2.65 (5.8×) | 40 / 38 |
+| Nothing compiled yet, room | 9.52 | 1.54 (6.2×) | 4.1 / 6.8 |
+| Only the driver's cache gone | 1.30 | 0.90 (1.4×) | 7.7 / 6.1 |
+| Everything compiled | 0.98 | 1.01 (same) | 8.3 / 8.3 |
+
+Players meet the first rows after installing, after a graphics driver update and after changing graphics
+settings; every other start is the last one. The build takes about 8 s here, from half a second after the
+launcher opens, and 1.3 s with little to compile. A start 3 s into it took 5.3 s, at a load of 12.
+
+**Tried and left out.** Making the PC game's Wine folder ahead of the first start: 8.39 s to the game's
+window before, 12.26 s after. Keeping Wine running between PC games: 4.44 and 2.29 s before, 1.57 and
+1.94 s after. Only the first pair showed much, and its first run also had cold files, and a Wine update
+meanwhile would break the next start.
+
+**Other waits in 0.9.13.** The launcher's window opens in 0.10 to 0.17 s. After closing the window, the
+GameCube game is gone in 0.34 s. A PC room took 8.3 s until both played.
+
+**Not measured:** Windows, slower GPUs, and other makes of GPU.

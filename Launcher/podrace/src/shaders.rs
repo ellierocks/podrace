@@ -130,12 +130,14 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 }
 
 /// Fetches the shared lists into `data`/Shaders. Off the UI thread; a failure keeps the last copy.
-pub fn fetch(data: &Path) {
+/// Gives whether there was anything new.
+pub fn fetch(data: &Path) -> bool {
     let dir = dir(data);
     if std::fs::create_dir_all(&dir).is_err() {
-        return;
+        return false;
     }
     let agent = agent();
+    let mut new = false;
     for kind in KINDS {
         let file = kind.file();
         let path = dir.join(&file);
@@ -170,7 +172,9 @@ pub fn fetch(data: &Path) {
             continue;
         }
         let _ = write_atomic(&etag_path, new_etag.as_bytes());
+        new = true;
     }
+    new
 }
 
 /// Adds the shared shaders the game's cache in `user`/Cache doesn't have yet, before a game starts.

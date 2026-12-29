@@ -454,8 +454,10 @@ Every change goes out first as a beta. Podrace updates to the stable release unl
 players need the same co-op version to play together, so a beta player may need their partner on
 the beta too. Turning betas off keeps your beta until a newer stable release comes out.
 
-The first start compiles the game's shaders, which takes about a minute. The launcher shows
-progress. Later starts are quick.
+The game's shaders have to be compiled after installing Podrace, changing graphics settings or updating
+the graphics driver, which can take a minute. With **GameCube** chosen, the launcher does it unseen while
+no game runs. Starting a game first is fine: it stops that, and the launcher shows the progress of what is
+left. Later starts are quick.
 
 In the game:
 
