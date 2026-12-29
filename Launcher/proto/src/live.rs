@@ -3,7 +3,8 @@
 //! `Piece` each. The server doesn't read or keep them. The player's launcher has all of the run, and sends a part
 //! again when a watcher asks for it (`From`).
 //!
-//! A room's run has the room's code. One without a room has a longer one, so that they never meet.
+//! The code is the launcher's own, for a room's run too, and longer than a room's so that they never meet: with
+//! the room's, a watcher could take the partner's place.
 
 use serde::{Deserialize, Serialize};
 
@@ -11,7 +12,7 @@ use crate::CODE_ALPHABET;
 
 /// Bumped for changes that older launchers or servers can't follow.
 pub const PROTOCOL: u32 = 1;
-/// The length of a code for a run without a room.
+/// The length of the codes that launchers make.
 pub const CODE_LEN: usize = 5;
 pub const MAX_CODE_LEN: usize = 6;
 /// The most of a run in one message.
