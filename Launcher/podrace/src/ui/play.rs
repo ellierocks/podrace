@@ -20,6 +20,10 @@ impl App {
             self.lobby_view(ui);
             return;
         }
+        if self.watching.is_some() {
+            self.watching_page(ui);
+            return;
+        }
 
         let pc = self.settings.play_pc;
         let mode = if pc { RoomMode::Pc } else { RoomMode::GameCube };
@@ -73,6 +77,9 @@ impl App {
                         &mut |app: &mut Self, ui: &mut egui::Ui| app.co_op_card(ui, mode, named, busy),
                         &mut |app: &mut Self, ui: &mut egui::Ui| app.solo_card(ui, mode, solo),
                     ], self);
+                    if pc {
+                        self.live_cards(ui, named);
+                    }
                     self.last_run(ui);
                     if self.settings.server() != DEFAULT_SERVER {
                         ui.horizontal_wrapped(|ui| {
@@ -321,7 +328,7 @@ pub(super) struct GameCheck {
 type CardPart<'a> = &'a mut dyn FnMut(&mut App, &mut egui::Ui);
 
 /// Two cards side by side, the shorter one as tall as the other.
-fn even_cards(ui: &mut egui::Ui, id: egui::Id, parts: [CardPart<'_>; 2], app: &mut App) {
+pub(super) fn even_cards(ui: &mut egui::Ui, id: egui::Id, parts: [CardPart<'_>; 2], app: &mut App) {
     let heights = ui.data(|d| d.get_temp::<[f32; 2]>(id)).unwrap_or_default();
     let mut now = [0.0; 2];
     panel_columns(ui, |cols| {
@@ -347,7 +354,7 @@ fn even_cards(ui: &mut egui::Ui, id: egui::Id, parts: [CardPart<'_>; 2], app: &m
 
 /// A card's title in the big heading font, after portraits from the player's own game, with its health
 /// bar's heart between two of them.
-fn card_title(ui: &mut egui::Ui, text: &str, players: &[Face]) {
+pub(super) fn card_title(ui: &mut egui::Ui, text: &str, players: &[Face]) {
     // The smallest window leaves little room beside the title.
     let (size, title) = if ui.available_width() < 260.0 { (34.0, 24.0) } else { (44.0, 28.0) };
     ui.set_min_height(size);

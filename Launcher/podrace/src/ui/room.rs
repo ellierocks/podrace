@@ -41,6 +41,14 @@ impl App {
                         if !in_run {
                             self.this_run(ui, is_pc);
                         }
+                        if is_pc && self.lobby.as_ref().is_some_and(|l| l.seat == 0) {
+                            card(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                ui.spacing_mut().item_spacing.y = 8.0;
+                                heading(ui, "Watch live");
+                                self.sharing_controls(ui, true);
+                            });
+                        }
                         if is_pc {
                             play::restart_tip(ui);
                         }

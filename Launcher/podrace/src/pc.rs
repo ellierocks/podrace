@@ -589,6 +589,8 @@ pub enum Shown {
         /// The viewer put the controls away.
         hidden: bool,
     },
+    /// In a window, as someone else plays it: its launcher still adds to the file (`live_watch.rs`).
+    Live,
     /// Unseen and as fast as it can, to keep its moments in this file for others to go to.
     Unseen(PathBuf),
 }
@@ -602,6 +604,8 @@ enum Purpose {
     /// A room's run, of this generation.
     Link(u64),
     Watch,
+    /// Someone else's run, as they play it.
+    Live,
     /// `pc_watch::Preparer`'s, by its number.
     Prepare(u64),
 }
@@ -621,6 +625,14 @@ impl LinkedGame {
         let line = format!("lk {}\n", serde_json::json!({ "signal": data }));
         if let Some(stdin) = self.stdin.lock().unwrap().as_mut() {
             let _ = stdin.write_all(line.as_bytes());
+            let _ = stdin.flush();
+        }
+    }
+
+    /// A live run: nothing more is added to its file.
+    pub fn over(&self) {
+        if let Some(stdin) = self.stdin.lock().unwrap().as_mut() {
+            let _ = stdin.write_all(b"lk {\"over\":true}\n");
             let _ = stdin.flush();
         }
     }
@@ -674,7 +686,7 @@ fn wait_for_stop(child: &Mutex<Child>, sleep: impl Fn(Duration)) {
     let _ = child.wait();
 }
 
-const LINK_VARS: [&str; 23] = [
+const LINK_VARS: [&str; 24] = [
     "PODRACE_PC_LINK",
     "PODRACE_PC_SEAT",
     "PODRACE_PC_RUN",
@@ -689,6 +701,7 @@ const LINK_VARS: [&str; 23] = [
     "PODRACE_PC_REPLAY",
     "PODRACE_PC_REPLAY_STATES",
     "PODRACE_PC_REPLAY_TIMELINE",
+    "PODRACE_PC_REPLAY_LIVE",
     "PODRACE_PC_REPLAY_PART",
     "PODRACE_PC_REPLAY_PREPARE",
     "PODRACE_PC_REPLAY_CACHE",
@@ -999,6 +1012,7 @@ fn configure_env(
                         .env("PODRACE_PC_REPLAY_SEEKED", "1");
                 }
             }
+            Shown::Live => _ = command.env("PODRACE_PC_REPLAY_LIVE", "1"),
             Shown::Unseen(moments) => {
                 command
                     .env("PODRACE_PC_REPLAY_PREPARE", "1")
@@ -1242,7 +1256,10 @@ pub fn launch_replay(
 ) -> Result<ReplayGame, String> {
     let log = &rotate_log(log);
     replay_command(install, playback_dir, saves, prefix, log, display, plan)
-        .and_then(|command| spawn_replay(command, log, events, wake))
+        .and_then(|command| {
+            let purpose = if plan.shown == Shown::Live { Purpose::Live } else { Purpose::Watch };
+            spawn_protocol(command, log, purpose, events, wake)
+        })
         .inspect_err(|_| crate::pc_saves::cleanup(playback_dir))
 }
 
@@ -1377,6 +1394,7 @@ fn spawn_protocol(
                     let event = match purpose {
                         Purpose::Link(id) => Event::GameStatus(game::Kind::Link(id), status.to_string(), detail),
                         Purpose::Watch => Event::PcReplayStatus(status.to_string(), detail),
+                        Purpose::Live => Event::LiveStatus(status.to_string(), detail),
                         Purpose::Prepare(id) => Event::PcPrepareStatus(id, status.to_string(), detail),
                     };
                     let _ = events.send(event);
@@ -1405,6 +1423,7 @@ fn spawn_protocol(
             let event = match purpose {
                 Purpose::Link(id) => Event::GameExited(game::Kind::Link(id), code),
                 Purpose::Watch => Event::PcReplayExited(code),
+                Purpose::Live => Event::LiveExited(code),
                 Purpose::Prepare(id) => Event::PcPrepareExited(id, code),
             };
             let _ = events.send(event);

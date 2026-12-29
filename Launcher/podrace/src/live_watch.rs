@@ -1,0 +1,345 @@
+//! Live watching in the window's hands: when the run played here is shared, and which game plays someone else's.
+
+use podrace_proto::live::About;
+
+use crate::live::Game;
+use crate::live_net::{Phase, Share, View, Viewed};
+use crate::{net, pc, pc_saves, pc_watch, App, RoomMode, VERSION};
+
+/// The run played here, for others to watch.
+pub struct Sharing {
+    pub share: Share,
+    pub mode: RoomMode,
+    /// Seconds that watchers are kept behind.
+    pub delay: u32,
+    /// A run is going on. A reset doesn't end it.
+    pub running: bool,
+    /// What the room was told of it.
+    pub told: Option<String>,
+}
+
+/// Someone else's run.
+pub struct Watching {
+    pub view: View,
+    pub mode: RoomMode,
+    /// Its recordings. They go with it.
+    _folder: tempfile::TempDir,
+    /// The one of them that is played, or comes next.
+    part: usize,
+    game: Option<pc::ReplayGame>,
+    starting: bool,
+    /// The game was told that nothing more comes.
+    told_over: bool,
+    /// The viewer closed the game, or it failed.
+    pub closed: bool,
+    /// Where it first ran differently from theirs.
+    pub mismatch: Option<String>,
+    ended: Option<String>,
+}
+
+impl Watching {
+    pub fn playing(&self) -> bool {
+        self.starting || self.game.is_some()
+    }
+
+    pub fn stop(&self) {
+        if let Some(game) = &self.game {
+            game.stop("closed");
+        }
+    }
+
+    pub fn wait_for_exit(&self) -> bool {
+        self.game.as_ref().is_none_or(|game| game.wait_for_exit())
+    }
+}
+
+/// What the window does about it now.
+#[derive(Debug, PartialEq)]
+enum Next {
+    Nothing,
+    Play,
+    /// The game has all of its recording.
+    TellOver,
+    /// Get in line for the player's next run.
+    NextRun,
+}
+
+fn next(state: &Viewed, part: usize, playing: bool, told_over: bool, closed: bool) -> Next {
+    if playing {
+        let whole = state.parts.len() > part + 1 || (state.parts.len() == part + 1 && state.complete);
+        return if whole && !told_over { Next::TellOver } else { Next::Nothing };
+    }
+    if part < state.parts.len() {
+        return if closed { Next::Nothing } else { Next::Play };
+    }
+    if state.phase == Phase::Over { Next::NextRun } else { Next::Nothing }
+}
+
+impl App {
+    // --- The run here -----------------------------------------------------------------------------
+
+    fn about(&self, mode: RoomMode, delay: u32) -> About {
+        let me = self.player_for(mode);
+        let partner = self.lobby.as_ref().and_then(|l| l.peer.as_ref()).map(|p| p.player.name.clone());
+        let mods = self.picked_mods(mode).unwrap_or_default();
+        let shared = mods.iter().filter(|m| m.shared(mode)).map(|m| (m.room_mod().key(), m.name.clone())).collect();
+        About {
+            players: std::iter::once(me.name).chain(partner).collect(),
+            game: me.game.unwrap_or_default(),
+            revision: me.revision,
+            link: podrace_proto::LINK_COMPAT,
+            version: VERSION.into(),
+            mods: shared,
+            delay,
+        }
+    }
+
+    /// Lets people watch the runs played here from now on. Only a room's host can.
+    pub fn start_sharing(&mut self, delay: u32) {
+        if self.lobby.as_ref().is_some_and(|l| l.seat != 0) {
+            return;
+        }
+        let mode = self.lobby.as_ref().map_or(self.shown_game(), |l| l.mode);
+        self.load_mods(mode);
+        let server = net::server_urls(self.settings.server());
+        let share = Share::new(server, self.about(mode, delay), self.wake.clone());
+        self.sharing = Some(Sharing { share, mode, delay, running: false, told: None });
+    }
+
+    /// Whether runs of this game are for others to watch, so they have to be recorded.
+    pub fn shares(&self, mode: RoomMode) -> bool {
+        self.sharing.as_ref().is_some_and(|s| s.mode == mode && s.share.state().error.is_none())
+    }
+
+    /// A game has started that writes this. `again`: it was reset, so the same run goes on.
+    pub fn share_run(&mut self, mode: RoomMode, recording: Option<&std::path::Path>, again: bool) {
+        if self.lobby.as_ref().is_some_and(|l| l.seat != 0) {
+            return;
+        }
+        let Some(delay) = self.sharing.as_ref().filter(|s| s.mode == mode).map(|s| s.delay) else { return };
+        let about = self.about(mode, delay);
+        let Some(sharing) = &mut self.sharing else { return };
+        let Some(recording) = recording else { return self.share_over() };
+        if again && sharing.running {
+            sharing.share.goes_on(recording.into());
+            return;
+        }
+        sharing.running = true;
+        sharing.share.about(about);
+        sharing.share.began(if mode == RoomMode::Pc { Game::Pc } else { Game::GameCube }, recording.into());
+    }
+
+    pub fn share_over(&mut self) {
+        if let Some(sharing) = self.sharing.as_mut().filter(|s| s.running) {
+            sharing.running = false;
+            sharing.share.over();
+        }
+    }
+
+    /// The partner hears in the chat that people can watch, whatever version they have, before they get ready.
+    fn tell_partner(&mut self) {
+        let host = self.lobby.as_ref().filter(|l| l.seat == 0 && l.peer.is_some());
+        let Some(lobby) = host else {
+            if let Some(sharing) = &mut self.sharing {
+                sharing.told = None;
+            }
+            return;
+        };
+        let Some(sharing) = self.sharing.as_mut().filter(|s| s.mode == lobby.mode) else { return };
+        let state = sharing.share.state();
+        if state.code.is_empty() || state.error.is_some() {
+            return;
+        }
+        let names: Vec<_> = state.watchers.iter().map(|w| w.name.as_str()).collect();
+        let text = if sharing.running && !names.is_empty() {
+            format!("Watching this run live: {}.", names.join(", "))
+        } else if sharing.told.is_none() {
+            "I'm letting people watch our runs live.".to_string()
+        } else {
+            return;
+        };
+        // Who is watching only changes between runs, so once in each is enough.
+        let said = if sharing.running { "run" } else { "on" };
+        if sharing.told.as_deref() == Some(said) || (sharing.running && sharing.told.is_none() && names.is_empty()) {
+            return;
+        }
+        sharing.told = Some(said.into());
+        self.log.push(format!("{}: {text}", self.settings.name.trim()));
+        lobby.room.send(podrace_proto::ClientMsg::Chat { text });
+    }
+
+    pub fn stop_sharing(&mut self) {
+        let told = self.sharing.take().is_some_and(|s| s.told.is_some());
+        if let Some(lobby) = self.lobby.as_ref().filter(|l| told && l.peer.is_some()) {
+            let text = "Nobody can watch our runs any more.".to_string();
+            self.log.push(format!("{}: {text}", self.settings.name.trim()));
+            lobby.room.send(podrace_proto::ClientMsg::Chat { text });
+        }
+    }
+
+    // --- Someone else's run -----------------------------------------------------------------------
+
+    pub fn watch(&mut self, code: String) {
+        (self.error, self.notice, self.ended) = (None, None, None);
+        if self.busy() || self.watching.is_some() {
+            self.error = Some("Close the game or the replay first.".into());
+            return;
+        }
+        let folder = std::fs::create_dir_all(&self.dirs.data)
+            .and_then(|()| tempfile::Builder::new().prefix("watching-").tempdir_in(&self.dirs.data));
+        let folder = match folder {
+            Ok(folder) => folder,
+            Err(e) => {
+                self.error = Some(format!("Couldn't make a folder for the run: {e}"));
+                return;
+            }
+        };
+        let (server, name) = (net::server_urls(self.settings.server()), self.settings.name.trim().to_string());
+        let view = View::new(server, code, name, folder.path().into(), self.wake.clone());
+        self.watching = Some(Watching {
+            view,
+            mode: self.shown_game(),
+            _folder: folder,
+            part: 0,
+            game: None,
+            starting: false,
+            told_over: false,
+            closed: false,
+            mismatch: None,
+            ended: None,
+        });
+    }
+
+    /// Why this player can't watch that run.
+    pub fn watch_blocker(&mut self, about: &About) -> Option<String> {
+        let mode = if about.game == podrace_proto::PC_JP_1_0 { RoomMode::Pc } else { RoomMode::GameCube };
+        if mode == RoomMode::GameCube {
+            return Some("They play the GameCube version, which can't be watched live yet.".into());
+        }
+        if about.link != podrace_proto::LINK_COMPAT {
+            return Some(format!(
+                "They have Podrace {} and you have {VERSION}. Both need the same version.",
+                about.version
+            ));
+        }
+        self.load_mods(mode);
+        match self.pc_install() {
+            None => return Some("Choose your PC game folder on Play first.".into()),
+            Some(Err(why)) => return Some(why.to_string()),
+            Some(Ok(_)) => {}
+        }
+        let have = crate::mods::game_keys(mode, self.mod_list(mode));
+        let missing: Vec<_> = about.mods.iter().filter(|(key, _)| !have.contains(key)).map(|(_, name)| &name[..]).collect();
+        (!missing.is_empty()).then(|| {
+            format!("They play with a mod that you don't have: {}. Ask for its file and add it on the Mods page.", missing.join(", "))
+        })
+    }
+
+    /// Plays the run as it comes in, one game after the other.
+    pub fn drive_live(&mut self) {
+        self.tell_partner();
+        let Some(watching) = &mut self.watching else { return };
+        let state = watching.view.state();
+        match next(&state, watching.part, watching.playing(), watching.told_over, watching.closed) {
+            Next::Nothing => {}
+            Next::TellOver => {
+                if let Some(game) = &watching.game {
+                    game.over();
+                    watching.told_over = true;
+                }
+            }
+            Next::NextRun => {
+                watching.view.next();
+                (watching.part, watching.closed, watching.mismatch) = (0, false, None);
+            }
+            Next::Play => {
+                (watching.starting, watching.told_over, watching.ended) = (true, false, None);
+                let path = state.parts[watching.part].clone();
+                let setup = self.pc_setup();
+                let (events, wake) = (self.events_tx.clone(), self.wake.clone());
+                std::thread::spawn(move || {
+                    let started = match setup {
+                        Some(Ok(setup)) => pc_watch::play_live(&setup, &path, events.clone(), wake.clone()),
+                        Some(Err(why)) => Err(why),
+                        None => Err("Choose your PC game folder on Play first.".into()),
+                    };
+                    let _ = events.send(crate::Event::LiveStarted(started));
+                    wake();
+                });
+            }
+        }
+    }
+
+    pub fn live_started(&mut self, started: Result<pc::ReplayGame, String>) {
+        match (&mut self.watching, started) {
+            (Some(watching), Ok(game)) => (watching.starting, watching.game) = (false, Some(game)),
+            // They left meanwhile.
+            (None, Ok(game)) => game.stop("closed"),
+            (Some(watching), Err(why)) => {
+                (watching.starting, watching.closed) = (false, true);
+                self.error = Some(why);
+            }
+            (None, Err(_)) => {}
+        }
+    }
+
+    pub fn live_status(&mut self, status: String, detail: String) {
+        let Some(watching) = &mut self.watching else { return };
+        match status.as_str() {
+            "mismatch" => _ = watching.mismatch.get_or_insert(detail),
+            "ended" => watching.ended = Some(detail),
+            _ => {}
+        }
+    }
+
+    pub fn live_exited(&mut self, code: Option<i32>) {
+        pc_saves::cleanup(&pc_saves::playback_dir(&self.dirs.data));
+        let Some(watching) = &mut self.watching else { return };
+        let Some(game) = watching.game.take() else { return };
+        match watching.ended.as_deref() {
+            Some("stopped") => watching.closed = true,
+            Some(_) => watching.part += 1,
+            None => {
+                watching.closed = true;
+                self.error = Some(crate::pc_failure(code, &game.log));
+            }
+        }
+    }
+
+    pub fn stop_watching(&mut self) {
+        if let Some(watching) = self.watching.take() {
+            watching.stop();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_watchers_game_follows_the_run_through_resets() {
+        let state = |parts: usize, complete: bool, phase: Phase| Viewed {
+            phase,
+            parts: vec!["part".into(); parts],
+            complete,
+            ..Default::default()
+        };
+        use Phase::*;
+        assert_eq!(next(&state(0, false, Waiting), 0, false, false, false), Next::Nothing);
+        assert_eq!(next(&state(0, true, Started), 0, false, false, false), Next::Nothing);
+        assert_eq!(next(&state(1, false, Started), 0, false, false, false), Next::Play);
+        assert_eq!(next(&state(1, false, Started), 0, true, false, false), Next::Nothing);
+        // The player reset, and the new game has begun or shown something.
+        assert_eq!(next(&state(1, true, Started), 0, true, false, false), Next::TellOver);
+        assert_eq!(next(&state(2, false, Started), 0, true, false, false), Next::TellOver);
+        assert_eq!(next(&state(2, false, Started), 0, true, true, false), Next::Nothing);
+        assert_eq!(next(&state(1, true, Started), 1, false, true, false), Next::Nothing);
+        assert_eq!(next(&state(2, false, Started), 1, false, true, false), Next::Play);
+        // Closed by the viewer: it stays so until they open it again.
+        assert_eq!(next(&state(2, false, Started), 1, false, true, true), Next::Nothing);
+        assert_eq!(next(&state(2, true, Over), 1, false, true, true), Next::Nothing);
+        assert_eq!(next(&state(2, true, Over), 1, true, false, false), Next::TellOver);
+        assert_eq!(next(&state(2, true, Over), 2, false, true, false), Next::NextRun);
+    }
+}
