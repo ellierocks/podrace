@@ -24,6 +24,14 @@ per network per day and the lists are capped. Pipeline records the game couldn't
 neither kept nor served, since a bad one crashes the emulator at boot. To start the lists over, for
 instance if a bad entry got in, change `SHADERS_EPOCH` in `wrangler.jsonc` and deploy again.
 
+## Watching live
+
+`/live?code=CODE` (`src/live.ts`) passes a run on to the people watching it. Each run has a Durable Object of its own,
+so rooms don't depend on it. A run is one message a second of a few hundred bytes. It isn't stored: the player's
+launcher keeps it, and sends a part again to a watcher who missed it. Outgoing messages are free, so watchers cost
+next to nothing. All runs together get 150 hours a day, well inside the free plan, because using that up would
+stop the rooms too.
+
 ## Deploy
 
 Needs Node.js 20 or newer and a Cloudflare account (free).
@@ -52,6 +60,7 @@ npm run dev                                   # ws://127.0.0.1:8787
 npm test                                      # the protocol test against it
 node test/shaders.mjs http://127.0.0.1:8787   # the shared shader lists
 node test/protocol.mjs ws://127.0.0.1:47800   # the same test against podrace-server
+node test/live.mjs ws://127.0.0.1:47800       # and live watching
 npm run check                                 # TypeScript
 ```
 
