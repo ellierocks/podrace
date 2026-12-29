@@ -76,7 +76,6 @@ impl eframe::App for App {
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         self.check = None;
         self.shader_prep = None;
-        self.idle_wine = None;
         self.settings.save(&self.dirs);
         self.codes.save(&self.dirs);
         if let Some(run) = &mut self.run {

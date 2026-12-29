@@ -778,10 +778,6 @@ struct App {
     shaders_built: Option<shader_prep::Key>,
     /// Podrace's Wine folder is being set up, or that was tried, ahead of the first run.
     wine_set_up: bool,
-    /// Wine running ahead of the next PC game, while PC is chosen.
-    idle_wine: Option<pc::IdleWine>,
-    /// It was started, or can't be.
-    wine_started: bool,
     opened: std::time::Instant,
 }
 
@@ -925,8 +921,6 @@ impl App {
             shader_prep: None,
             shaders_built: None,
             wine_set_up: false,
-            idle_wine: None,
-            wine_started: false,
             opened: std::time::Instant::now(),
         }
     }
@@ -1791,8 +1785,6 @@ impl App {
             self.shader_prep = None;
             self.set_up_wine();
         } else {
-            self.idle_wine = None;
-            self.wine_started = false;
             self.build_shaders();
         }
     }
@@ -1812,21 +1804,14 @@ impl App {
         }));
     }
 
-    /// Makes Podrace's Wine folder if there is none, and then keeps Wine running in it. A start meanwhile
-    /// waits for the folder and goes on from there. If it fails, that start tries again and says why.
+    /// Makes Podrace's Wine folder if there is none. A start meanwhile waits for it and goes on from there.
+    /// If it fails, that start tries again and says why.
     fn set_up_wine(&mut self) {
         let prefix = pc::prefix(&self.dirs.data);
-        let ready = pc::prefix_ready(&prefix);
-        let tried = if ready { self.wine_started } else { self.wine_set_up };
-        if tried {
+        if self.wine_set_up || pc::prefix_ready(&prefix) {
             return;
         }
         let Some(Ok(install)) = self.pc_install().cloned() else { return };
-        if ready {
-            self.wine_started = true;
-            self.idle_wine = pc::idle_wine(&prefix);
-            return;
-        }
         self.wine_set_up = true;
         let (log, wake) = (self.dirs.data.join("pc-wineboot.log"), self.wake.clone());
         std::thread::spawn(move || {

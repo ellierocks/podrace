@@ -1008,27 +1008,6 @@ pub fn prefix_ready(prefix: &Path) -> bool {
     !WINE || prefix.join(".podrace-ready").is_file()
 }
 
-/// Wine kept running in Podrace's prefix without a game. Starting Wine takes seconds that a game started
-/// meanwhile doesn't wait for. It ends when this is dropped, and with the launcher, whose pipe it reads.
-pub struct IdleWine(Child);
-
-/// None on Windows, or if Wine can't be run, which the next game says.
-pub fn idle_wine(prefix: &Path) -> Option<IdleWine> {
-    if !WINE {
-        return None;
-    }
-    let mut command = wine_command(Path::new("cmd"), prefix);
-    command.stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null());
-    command.spawn().ok().map(IdleWine)
-}
-
-impl Drop for IdleWine {
-    fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
-    }
-}
-
 /// The runner, reporting the controllers the game can read (crate::pc_pads).
 pub fn pads_command(prefix: &Path, log: &Path) -> Result<Command, String> {
     let runner = find_runner()?;
