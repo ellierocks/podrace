@@ -385,8 +385,9 @@ impl App {
         }
     }
 
-    /// The newest run, to watch from Play. What's being watched takes its place.
-    pub(super) fn last_run(&mut self, ui: &mut egui::Ui) {
+    /// The newest runs, to watch from Play: as many as fit above `bottom`, and always one. What's being
+    /// watched takes their place.
+    pub(super) fn last_runs(&mut self, ui: &mut egui::Ui, bottom: f32) {
         if self.playback.is_some() || self.pc_playback.is_some() {
             self.now_playing(ui);
             return;
@@ -399,61 +400,56 @@ impl App {
                 self.load_replays();
             }
         }
+        const MOST: usize = 16;
+        const HEADING: f32 = 30.0;
+        const ROW: f32 = 38.0;
+        const LINE: f32 = 17.0;
+        let space = bottom - ui.cursor().top() - PANEL_PAD.sum().y - HEADING;
+        let fit = ((space / (ROW + LINE)) as usize).clamp(1, MOST);
         // Not a reset, or the logos before one.
         const SHORT: u32 = 60 * 60;
         let newest = |frames: u32, run: Option<&crate::runs::Run>| frames > SHORT || run.is_some_and(|r| r.cleared() > 0);
-        let found = if pc {
+        let runs: Vec<(usize, RunCard<'_>)> = if pc {
             let list = self.pc_replays.iter().flatten().enumerate();
-            list.filter(|(_, r)| newest(r.frames, r.run.as_ref())).map(|(i, r)| (i, RunCard::pc(r, None))).next()
+            list.filter(|(_, r)| newest(r.frames, r.run.as_ref())).take(fit).map(|(i, r)| (i, RunCard::pc(r, None))).collect()
         } else {
             let list = self.replays.iter().flatten().enumerate();
-            list.filter(|(_, r)| !r.on_card && newest(r.frames, r.run())).map(|(i, r)| (i, RunCard::gc(r, None))).next()
+            list.filter(|(_, r)| !r.on_card && newest(r.frames, r.run())).take(fit).map(|(i, r)| (i, RunCard::gc(r, None))).collect()
         };
-        let Some((index, run)) = found else { return };
+        if runs.is_empty() {
+            return;
+        }
         let blocked = self.watch_blocked(true);
-        let complete = run.run.and_then(|s| s.run.complete().first().copied());
-        let (time, color) = match complete {
-            Some((_, ms)) => (replays::format_ms(ms), GOOD),
-            None => (run.length(), TEXT),
-        };
-        let mut title = match complete {
-            Some((category, _)) => format!("Your last run, {}", category.name()),
-            None => "Your last run".to_string(),
-        };
-        match run.partner {
-            Some("") => title.push_str(" with your partner"),
-            Some(partner) => title.push_str(&format!(" with {partner}")),
-            None => title.push_str(" solo"),
-        }
-        let mut about = run.date();
-        if let (None, Some(level)) = (complete, run.level) {
-            about.push_str(&format!("  ·  Reached {level}"));
-        }
         let mut action = None;
+        let mut all = false;
         card(ui, |ui| {
             ui.set_width(ui.available_width());
-            let size = Vec2::new(ui.available_width(), 38.0);
-            ui.allocate_ui_with_layout(size, Layout::right_to_left(Align::Center), |ui| {
-                let watch = egui::Button::new("Watch").min_size(Vec2::new(88.0, 34.0));
-                let can = blocked.is_none() && run.playable;
-                let why = run.unplayable().or(blocked).unwrap_or_default();
-                if ui.add_enabled(can, watch).on_disabled_hover_text(why).clicked() {
-                    action = Some(ReplayAction::Watch(index, run.title(), false, 0, run.shown.cloned()));
-                }
-                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                    ui.label(RichText::new(time).font(display(26.0)).color(color));
-                    ui.vertical(|ui| {
-                        ui.add_space(1.0);
-                        ui.spacing_mut().item_spacing.y = 0.0;
-                        ui.spacing_mut().interact_size.y = 18.0;
-                        ui.add(egui::Label::new(title).truncate());
-                        ui.add(egui::Label::new(RichText::new(about).small().color(WEAK)).truncate());
-                    });
+            ui.spacing_mut().item_spacing.y = 0.0;
+            // With room for only one, it says itself what it is.
+            let list = fit > 1;
+            if list {
+                ui.allocate_ui_with_layout(Vec2::new(ui.available_width(), HEADING), Layout::right_to_left(Align::Min), |ui| {
+                    ui.set_min_height(HEADING);
+                    all = ui.link("All replays").clicked();
+                    ui.with_layout(Layout::left_to_right(Align::Min), |ui| heading(ui, "Last runs"));
                 });
-            });
+            }
+            for (nth, (index, run)) in runs.iter().enumerate() {
+                if nth > 0 {
+                    ui.add(egui::Separator::default().spacing(LINE));
+                }
+                ui.push_id(nth, |ui| {
+                    if last_run(ui, run, list, blocked) {
+                        action = Some(ReplayAction::Watch(*index, run.title(), false, 0, run.shown.cloned()));
+                    }
+                });
+            }
         });
         if let Some(action) = action {
             self.replay_action(action);
+        }
+        if all {
+            self.page = Page::Replays;
         }
     }
 
@@ -1292,6 +1288,51 @@ pub(super) enum Confirming {
 fn took(seconds: f64) -> String {
     let whole = seconds.round() as u64;
     if whole < 60 { format!("{whole} s") } else { format!("{}:{:02}", whole / 60, whole % 60) }
+}
+
+/// One of the newest runs on Play, in a list of them or alone. True once it's to be watched.
+fn last_run(ui: &mut egui::Ui, run: &RunCard<'_>, list: bool, blocked: Option<&str>) -> bool {
+    let complete = run.run.and_then(|s| s.run.complete().first().copied());
+    let (time, color) = match complete {
+        Some((_, ms)) => (replays::format_ms(ms), GOOD),
+        None => (run.length(), TEXT),
+    };
+    let reached = run.level.filter(|_| complete.is_none()).map(|level| format!("Reached {level}"));
+    let what = complete.map(|(category, _)| category.name().to_string());
+    let (title, about) = if list {
+        match what.or(reached) {
+            Some(what) => (what, format!("{}  ·  {}", run.date(), run.who())),
+            None => (run.who(), run.date()),
+        }
+    } else {
+        let title = what.map_or("Your last run".into(), |what| format!("Your last run, {what}"));
+        let about = reached.map_or(run.date(), |reached| format!("{}  ·  {reached}", run.date()));
+        (format!("{title} {}", run.who_after()), about)
+    };
+    let mut watch = false;
+    let size = Vec2::new(ui.available_width(), 38.0);
+    ui.allocate_ui_with_layout(size, Layout::right_to_left(Align::Center), |ui| {
+        let button = egui::Button::new("Watch").min_size(Vec2::new(88.0, 34.0));
+        let can = blocked.is_none() && run.playable;
+        let why = run.unplayable().or(blocked).unwrap_or_default();
+        watch = ui.add_enabled(can, button).on_disabled_hover_text(why).clicked();
+        ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+            let left = ui.cursor().left();
+            ui.label(RichText::new(time).font(display(26.0)).color(color));
+            if list {
+                // In line below each other, whatever the times.
+                ui.add_space((left + 104.0 - ui.cursor().left()).max(0.0));
+            }
+            ui.vertical(|ui| {
+                ui.add_space(1.0);
+                ui.spacing_mut().item_spacing.y = 0.0;
+                ui.spacing_mut().interact_size.y = 18.0;
+                ui.add(egui::Label::new(title).truncate());
+                ui.add(egui::Label::new(RichText::new(about).small().color(WEAK)).truncate());
+            });
+        });
+    });
+    watch
 }
 
 pub(super) enum ReplayAction {
