@@ -683,7 +683,8 @@ instead of **All of it**, which gives a video from two seconds before the chapte
 counts them. A PC run made of several recordings becomes one
 video, and the time the game was closed between them is black. A longer run is shared between up to three
 games that play it at once, so it takes most of the processor while it lasts. The run's card shows how far it
-is, and **Stop** gives it up. It needs [FFmpeg](https://ffmpeg.org) installed.
+is, and **Stop** gives it up. The [FFmpeg](https://ffmpeg.org) that makes the file comes with Podrace, and uses
+an NVIDIA or AMD graphics card's encoder when there is one.
 
 A combined run has **Video…** beside **Rooms…**. It saves the whole run as one video at the sharpness you
 chose last. A GameCube run's recordings follow each other with nothing between them, and a PC run's are

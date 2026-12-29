@@ -413,7 +413,10 @@ Ellie agreed to this on 29 December 2026, and asked that it be good and extremel
 **Steps**
 
 - [x] A proof on each game: half a minute with picture and sound, checked for sync and for dropped frames.
-- [ ] Ellie's choice of encoder, with its licence and whether anything has to be downloaded.
+- [x] Ellie's choice of encoder, with its licence and whether anything has to be downloaded: FFmpeg comes with
+      Podrace (29 December 2026), built by `Tools/podrace/build-ffmpeg.sh` with x264 under the GPL, as H.264
+      and AAC in an MP4. Nothing is downloaded. It uses an NVIDIA or AMD card's encoder, and the processor
+      otherwise, Intel's graphics included.
 - [x] Saving a whole replay from the Replays page, at a chosen resolution, on GameCube and PC.
 - [x] Saving one chapter or one moment: a chapter by name, or from one time to another.
 - [x] Runs made of several recordings, with the PC game's start between them: a PC run's recordings, and a

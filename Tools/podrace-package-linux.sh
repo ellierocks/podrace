@@ -9,12 +9,13 @@
 #   podrace/podrace-pc.exe  the 32-bit PC game runner (runs natively on Windows, via Wine on Linux)
 #   podrace/podrace-pc.dll  the 32-bit PC hooks and link DLL loaded by podrace-pc.exe
 #   podrace/podrace-dxvk.dll the Direct3D the PC game draws through (DXVK), with its licence
+#   podrace/ffmpeg          the FFmpeg that saves a run as a video, with its licence (Tools/podrace/build-ffmpeg.sh)
 #   podrace/Sys/            the emulator's data, read from beside it
 #   podrace/README.md, COPYING, LICENSES/, THIRD_PARTY/, SOURCE.txt
 #   podrace/emulator.sha256 the emulator part's files and their SHA-256s (below)
 #
-# The emulator part (podrace-emu, podrace-dolphin, qt.conf, lib/, plugins/, THIRD_PARTY/) only
-# changes when the emulator's source does. Two zips come out: podrace-X.Y.Z-linux-x64.zip, all of
+# The emulator part (podrace-emu, podrace-dolphin, qt.conf, lib/, plugins/, THIRD_PARTY/, and ffmpeg
+# with its licence) only changes when the emulator's source or FFmpeg's build script does. Two zips come out: podrace-X.Y.Z-linux-x64.zip, all of
 # it, and podrace-X.Y.Z-linux-x64-update.zip, all but the emulator part. A launcher whose emulator
 # part matches emulator.sha256 updates from the small one (Launcher/podrace/src/update.rs).
 #
@@ -30,7 +31,8 @@
 # a newer glibc; the release workflow builds on Ubuntu 22.04 and sets it. Needs cmake, ninja,
 # pkg-config, zip, cargo, patchelf, GCC 12 or newer, Qt 6 (Core, Gui, Widgets, Svg; found through
 # CMAKE_PREFIX_PATH or the system) and the X11, EGL/OpenGL, PulseAudio and ALSA headers (see
-# .github/workflows/podrace-release.yml for the Debian/Ubuntu package list).
+# .github/workflows/podrace-release.yml for the Debian/Ubuntu package list), and nasm for FFmpeg.
+# PODRACE_FFMPEG_DIR keeps the built FFmpeg between runs (default <build-dir>/ffmpeg).
 set -euo pipefail
 export LC_ALL=C
 
@@ -56,7 +58,7 @@ for tool in $TOOLS; do
   command -v "$tool" >/dev/null || fail "needs $tool"
 done
 # The emulator part, as paths in the package (also in the release workflow's Windows list).
-EMULATOR_PART=(podrace-emu podrace-dolphin qt.conf lib plugins THIRD_PARTY)
+EMULATOR_PART=(podrace-emu podrace-dolphin qt.conf lib plugins THIRD_PARTY ffmpeg ffmpeg-LICENSE.txt)
 # ccache, when there is one, makes rebuilds after small changes take minutes.
 if [ -z "${CMAKE_CXX_COMPILER_LAUNCHER:-}" ] && command -v ccache >/dev/null; then
   export CMAKE_C_COMPILER_LAUNCHER=ccache CMAKE_CXX_COMPILER_LAUNCHER=ccache
@@ -165,7 +167,7 @@ if [ -n "$FROM" ]; then
   done
   QT_VERSION="$(sed -n 's/^.*window uses Qt \(6\.[0-9.]*\) .*$/\1/p' "$FROM/SOURCE.txt")"
   [ -n "$QT_VERSION" ] || fail "$FROM/SOURCE.txt doesn't name its Qt version"
-  glibc_check "$PKG/podrace-emu" "$PKG/podrace-dolphin" "$PKG"/lib/*.so* "$PKG"/plugins/*/*.so
+  glibc_check "$PKG/podrace-emu" "$PKG/podrace-dolphin" "$PKG/ffmpeg" "$PKG"/lib/*.so* "$PKG"/plugins/*/*.so
 else
   # Self-contained: what the emulator loads ships with every desktop Linux, or with Podrace (its Qt
   # Core and D-Bus, for keeping the screensaver off during a run, come in lib/ below).
@@ -242,6 +244,17 @@ $FOREIGN"
 $MISSING"
   glibc_check "$PKG"/lib/*.so* "$PKG"/plugins/*/*.so
 
+  # FFmpeg, built once for each version of its script.
+  FFMPEG_DIR="${PODRACE_FFMPEG_DIR:-$BUILD_DIR/ffmpeg}"
+  FFMPEG_SCRIPT="$(sha256sum "$ROOT/Tools/podrace/build-ffmpeg.sh" | cut -d' ' -f1)"
+  if [ ! -x "$FFMPEG_DIR/ffmpeg" ] || [ "$(cat "$FFMPEG_DIR/built-by" 2>/dev/null)" != "$FFMPEG_SCRIPT" ]; then
+    "$ROOT/Tools/podrace/build-ffmpeg.sh" linux "$FFMPEG_DIR"
+    printf '%s\n' "$FFMPEG_SCRIPT" >"$FFMPEG_DIR/built-by"
+  fi
+  install -m 755 "$FFMPEG_DIR/ffmpeg" "$PKG/ffmpeg"
+  install -m 644 "$FFMPEG_DIR/ffmpeg-LICENSE.txt" "$PKG/ffmpeg-LICENSE.txt"
+  glibc_check "$PKG/ffmpeg"
+
   mkdir -p "$PKG/THIRD_PARTY"
   cp "$ROOT/Externals/licenses.md" "$PKG/THIRD_PARTY/"
   for dir in "$ROOT"/Externals/*/; do
@@ -274,6 +287,9 @@ Qt 6 build; Qt's source is at https://download.qt.io/official_releases/qt/.
 
 podrace-dxvk.dll is DXVK's 32-bit d3d9.dll, unmodified, under the zlib licence
 (podrace-dxvk-LICENSE.txt). Source: https://github.com/doitsujin/dxvk.
+
+ffmpeg is FFmpeg (https://ffmpeg.org) built with x264, unmodified, under the GNU GPL v2 or later.
+ffmpeg-LICENSE.txt has the versions, where their source is and how it was built.
 EOF
 
 # What the small update zip leaves out, for the launcher to check its own copy against, and

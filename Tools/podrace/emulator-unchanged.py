@@ -13,6 +13,8 @@ import sys
 RELEASE = ".github/workflows/podrace-release.yml"
 CHECKS = ".github/workflows/podrace-checks.yml"
 LINUX_PACKAGE = "Tools/podrace-package-linux.sh"
+# The FFmpeg that ships in the emulator's part of a package, though nothing of the emulator's is built from it.
+FFMPEG = "Tools/podrace/build-ffmpeg.sh"
 # Everything else counts. Data/Sys is packaged fresh each time.
 NOT_EMULATOR = ("Launcher", "Tools/podrace", "Data/Sys", "docs", ".github/workflows", "*.md", LINUX_PACKAGE)
 
@@ -59,6 +61,9 @@ def reason(previous, ref, tests):
     changed = git("diff", "--name-only", previous, ref, "--", ".", *(f":!{p}" for p in NOT_EMULATOR)).split("\n")
     if changed[0]:
         return changed[0]
+    # The checks' emulator job builds no FFmpeg.
+    if not tests and git("diff", "--name-only", previous, ref, "--", FFMPEG).strip():
+        return FFMPEG
     parts = [(RELEASE, emulator_steps), (LINUX_PACKAGE, emulator_package)]
     if tests:
         parts.append((CHECKS, emulator_tests))
