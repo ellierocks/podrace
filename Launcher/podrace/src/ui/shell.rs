@@ -4,6 +4,7 @@ use super::*;
 
 const SPEEDRUN_URL: &str = "https://www.speedrun.com/lsw";
 const GUIDES_URL: &str = "https://www.speedrun.com/lsw/guides";
+const KOFI_URL: &str = "https://ko-fi.com/elletrees";
 
 impl App {
     pub(super) fn sidebar(&mut self, ui: &mut egui::Ui) {
@@ -37,7 +38,8 @@ impl App {
         }
 
         ui.add_space(14.0);
-        for (label, url) in [("Leaderboards", SPEEDRUN_URL), ("Rules and guides", GUIDES_URL)] {
+        let links = [("Leaderboards", SPEEDRUN_URL), ("Rules and guides", GUIDES_URL), ("Donate on Ko-fi", KOFI_URL)];
+        for (label, url) in links {
             if sidebar_link(ui, label).on_hover_text(url).clicked() {
                 open_url(url);
             }
@@ -319,7 +321,7 @@ mod tests {
         let code_badge = find("3 on");
         let controls = find("Controls");
         let settings = find("Settings");
-        let guides = find("Rules and guides");
+        let donate = find("Donate on Ko-fi");
         assert!(!texts.iter().any(|(t, r)| t.starts_with("Disc ready") && r.left() < 212.0));
         let update_btn = find("Restart for 0.8.1");
         let version = find(&format!("Podrace {VERSION}"));
@@ -334,7 +336,7 @@ mod tests {
         assert!((code_badge.center().x - mods.center().x).abs() < 1.5);
 
         // The links and the update block at the bottom must not collide at 820x560.
-        assert!(guides.bottom() + 10.0 < update_btn.top(), "guides={guides:?} update={update_btn:?}");
+        assert!(donate.bottom() + 10.0 < update_btn.top(), "donate={donate:?} update={update_btn:?}");
         assert!(update_btn.bottom() < version.top());
         assert!(version.bottom() <= 560.0);
         let _ = std::fs::remove_dir_all(&dir);
