@@ -533,6 +533,31 @@ and the unverified exit code. This tour checked 169 hashes across eight restores
 straight through verified 150 hashes. The unpaced check also logged a watchdog warning after
 8.3 seconds without a new picture and exited successfully.
 
+### An imported PC replay
+
+Until now an imported PC replay was only prepared once someone watched it, though the README said otherwise.
+It's now prepared as soon as it's added. Measured on Star on 28 December 2026 with Wine 11.23, by the
+launcher's own code in a data folder of its own: import a copy of a 92,579-frame recording (25:43), press
+Watch, and jump to frame 90,000 at once. One run each.
+
+| Wait after pressing Watch | Before | After, once it's prepared | |
+| --- | ---: | ---: | ---: |
+| The jump to frame 90,000 has landed | 89.4 s | 4.5 s | 20x |
+| The whole timeline is ready | 115.6 s | 0.3 s | |
+
+The load average was 18 to 29 before and 28 to 51 after, from other work, so the second run had it harder.
+The 4.5 s is nearly all the game starting.
+
+Preparing itself is no faster: the hidden game took 65 s here, and about 42 s on a quieter PC. Watch pressed
+straight after importing waits as long as it did before, less the seconds since the import.
+
+What limits it is that the hidden game is one busy thread, at about 2,200 frames a second. Of its time, 74% is
+the game's own code, spread out so that its costliest function takes 11% and the first 200 take 64%.
+Leaving out everything Podrace adds would give about 1.16x, going by that profile. Nor can several games share one
+recording: a stored moment holds what differs from that game's own memory, and the same room at two visits
+differs in hundreds to thousands of its pages, so a game that starts in the middle doesn't arrive at the
+memory of one that played there.
+
 ## PC character animation loads
 
 JP 1.0, Wine 11.23 with DXVK on Star, 640×480 windowed, silent audio. One paced

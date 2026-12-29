@@ -223,7 +223,10 @@ impl Run {
     /// What to play unseen for it, the most wanted first.
     pub fn jobs(&self) -> Vec<Job> {
         let order = (self.current..self.parts.len()).chain((0..self.current).rev());
-        let job = |i: usize| Job { path: self.parts[i].path.clone(), trusted: self.parts[i].states, _temp: None };
+        let job = |i: usize| {
+            let part = &self.parts[i];
+            Job { path: part.path.clone(), trusted: part.states, _temp: None, watched: true }
+        };
         order.filter(|&i| !self.timeline.empty[i]).map(job).collect()
     }
 
@@ -272,6 +275,8 @@ pub struct Job {
     trusted: bool,
     /// The folder it was extracted to, which goes with the last job for it.
     _temp: Option<Arc<tempfile::TempDir>>,
+    /// Someone is watching it.
+    watched: bool,
 }
 
 impl PartialEq for Job {
@@ -301,7 +306,8 @@ pub struct Preparer {
     last_id: u64,
     /// Whether each one that it played matched the recording from start to end.
     exact: HashMap<PathBuf, bool>,
-    /// They couldn't start.
+    /// They couldn't start for someone watching. One that failed before that gets another chance, as it may
+    /// have needed a mod that has been added since.
     failed: HashSet<PathBuf>,
 }
 
@@ -331,7 +337,7 @@ impl Preparer {
 
     /// A new recording, once nothing else is going on.
     pub fn later(&mut self, path: PathBuf) {
-        self.add(Job { path, trusted: true, _temp: None });
+        self.add(Job { path, trusted: true, _temp: None, watched: false });
     }
 
     /// One that was just imported. Its game states are only for the PC that recorded it.
@@ -348,7 +354,7 @@ impl Preparer {
     fn add_imported(&mut self, data: &Path, path: PathBuf, temp: Option<Arc<tempfile::TempDir>>) {
         if pc_replays::load(&path).is_some_and(|replay| worth_preparing(replay.frames)) {
             let trusted = pc_replays::recorded_here(data, &path);
-            self.add(Job { path, trusted, _temp: temp });
+            self.add(Job { path, trusted, _temp: temp, watched: false });
         }
     }
 
@@ -420,7 +426,7 @@ impl Preparer {
             }
             result => {
                 let running = self.running.remove(at);
-                if result.is_err() && !running.stopping {
+                if result.is_err() && !running.stopping && running.job.watched {
                     self.failed.insert(running.job.path);
                 }
             }
@@ -503,7 +509,7 @@ mod tests {
     use std::time::Duration;
 
     fn job(name: &str) -> Job {
-        Job { path: name.into(), trusted: true, _temp: None }
+        Job { path: name.into(), trusted: true, _temp: None, watched: true }
     }
 
     fn running(id: u64, name: &str) -> Running {
@@ -560,6 +566,16 @@ mod tests {
         preparer.started(1, Err("no".into()));
         preparer.now(vec![job("a")]);
         assert!(!preparer.has_room());
+    }
+
+    #[test]
+    fn one_that_failed_before_anyone_watched_is_tried_again() {
+        let mut preparer = Preparer { running: vec![running(1, "a")], ..Default::default() };
+        preparer.running[0].job.watched = false;
+        preparer.started(1, Err("a mod is missing".into()));
+        assert!(!preparer.has_room());
+        preparer.now(vec![job("a")]);
+        assert!(preparer.has_room());
     }
 
     #[test]

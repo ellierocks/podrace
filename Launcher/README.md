@@ -699,7 +699,8 @@ timeline is filled in.
 
 - **What fills it in:** Podrace plays each recording once, unseen and silent, and keeps moments of it on disk.
   It does that by itself after a run, as soon as you import a replay or a combined run, and while you watch
-  one that isn't done, and pauses while you play. An hour of a PC run takes a minute or two, an hour of a GameCube run about six.
+  one that isn't done, and pauses while you play. An hour of a PC run takes a minute or two, an hour of a
+  GameCube run about six.
 - **Before that,** a jump past what's ready has to play the rest unseen, which can take a while in a long
   GameCube run. Solo GameCube runs store a state at every level while you play, so those are quick at once.
 - **Space:** up to 2 GB for GameCube and 6 GB for PC. The oldest go first, and are made again when you watch.
