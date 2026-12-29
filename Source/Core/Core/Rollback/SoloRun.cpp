@@ -25,6 +25,7 @@
 #include "Core/Rollback/RamWatch.h"
 #include "Core/Rollback/ReplayCache.h"
 #include "Core/Rollback/Rollback.h"
+#include "Core/Rollback/SeekCapture.h"
 #include "Core/System.h"
 #include "InputCommon/ControllerInterface/ControllerInterface.h"
 #include "InputCommon/GCAdapter.h"
@@ -78,12 +79,12 @@ void OpenStates(Run& run, Core::System& system)
   if (run.cache_dir.empty())
     return;
   // The first copy makes room for the others, which takes longer. Do that before anything plays.
-  Rollback::MachineImage image = run.states.TakeSpare();
-  if (image.mem1.empty())
-    PodraceReplay::CaptureState(system, &image, &run.scratch);
+  Rollback::SeekChange spare = run.states.TakeSpare();
+  if (spare.image.mem1.empty())
+    CaptureSeekImage(system, &spare.image, &run.scratch);
   run.states.InitRecording(run.record.CurrentPath(), run.record.CurrentMeta(), run.cache_dir,
                            LinkReplay::CacheCompatHash(system, run.split));
-  run.states.KeepSpare(std::move(image));
+  run.states.KeepSpare(std::move(spare));
 }
 
 // Keeps a state where a level starts. The copy takes a few milliseconds, right after a load.
@@ -92,8 +93,8 @@ void StoreState(Run& run, Core::System& system, s32 level)
   if (level < 0 || std::exchange(run.level, level) == level || !run.states.WritesFile())
     return;
   const auto start = std::chrono::steady_clock::now();
-  Rollback::MachineImage image = run.states.TakeSpare();
-  if (!PodraceReplay::CaptureState(system, &image, &run.scratch))
+  Rollback::MachineImage image = run.states.TakeSpare().image;
+  if (!CaptureSeekImage(system, &image, &run.scratch))
     return;
   const int frame = run.frame - run.replay_base;
   run.states.StoreAsync(frame, std::move(image));

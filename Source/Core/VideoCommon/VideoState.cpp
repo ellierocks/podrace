@@ -320,7 +320,11 @@ static void DoRegisters(PointerWrap& p, bool copy_to_preprocess, bool use_tmem_u
   p.DoMarker("texMem");
 
   // TMEM
-  TMEM::DoState(p);
+  {
+    // Which texture each unit last drew with, for the texture cache. Only drawing uses it.
+    const Rollback::HostOnlyScope host_only(p);
+    TMEM::DoState(p);
+  }
   p.DoMarker("TMEM");
 }
 
@@ -328,6 +332,10 @@ static void DoRegisters(PointerWrap& p, bool copy_to_preprocess, bool use_tmem_u
 static void DoManagers(PointerWrap& p, Core::System& system)
 {
   const bool rollback_snapshot = VideoCommon_IsRollbackSnapshot();
+  // What a snapshot has of this is for drawing. The registers it is made from come before and are
+  // compared. A run that is played has drawn everything, and one that is played ahead unseen
+  // nothing.
+  const Rollback::HostOnlyScope host_only(p);
 
   // the old way of replaying current bpmem as writes to push side effects to pixel shader manager
   // doesn't really work.

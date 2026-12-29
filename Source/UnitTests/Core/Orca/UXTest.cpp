@@ -54,6 +54,7 @@
 #include "Core/Orca/UX/OrbCombo.h"
 #include "Core/Orca/UX/Overlay.h"
 #include "Core/Orca/UX/OverlayKey.h"
+#include "Core/Orca/UX/SetEnd.h"
 #include "Core/Orca/UX/YgOrbDraw.h"
 #include "Core/Rollback/Rollback.h"
 #include "InputCommon/GCPadStatus.h"
@@ -689,6 +690,11 @@ protected:
     io.BackendFlags |=
         ImGuiBackendFlags_RendererHasTextures | ImGuiBackendFlags_RendererHasVtxOffset;
     io.Fonts->AddFontDefault();
+    // These last as long as the process. Other tests leave toasts and an ended set in them.
+    std::destroy_at(&Overlay());
+    std::construct_at(&Overlay());
+    std::destroy_at(&SetEnd::Current());
+    std::construct_at(&SetEnd::Current());
     InitOverlay();
     ShowToast("ada joined on port 2");
   }

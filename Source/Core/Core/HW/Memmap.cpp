@@ -615,8 +615,11 @@ void MemoryManager::DoState(PointerWrap& p)
   // FakeVMEM (32 MB on GameCube without MMU) is tracked copy-on-write when armed for ring
   // snapshots; full-copy snapshots, keyframes and normal savestates still serialize it here.
   const bool skip_fake_vmem = Rollback::InRingSnapshotWithCowFakeVMem();
-  if (current_have_fake_vmem && !skip_fake_vmem)
+  if (current_have_fake_vmem && !skip_fake_vmem &&
+      !Rollback::KeepBeside(p, m_fake_vmem, current_fake_vmem_size))
+  {
     p.DoArray(m_fake_vmem, current_fake_vmem_size);
+  }
   p.DoMarker("Memory FakeVMEM");
   if (current_have_exram && !skip_ram)
     p.DoArray(m_exram, current_exram_size);

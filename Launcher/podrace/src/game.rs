@@ -141,8 +141,11 @@ const SEEK_CACHE: &str = "Cache/ReplaySeek";
 /// that window's cache, so jumps are quick on a first viewing too (LinkReplay.h).
 struct PlayAhead {
     command: Command,
-    _user: tempfile::TempDir,
-    child: Option<Child>,
+    /// More of the same, for a run that can be split. The first says how many it wants.
+    helpers: Vec<Command>,
+    _users: Vec<tempfile::TempDir>,
+    /// All that run. None once they were stopped, so none starts after that.
+    children: Arc<Mutex<Option<Vec<Child>>>>,
     /// The part of the recording that it plays.
     part: Option<(u32, u32)>,
     skipped: u32,
@@ -150,6 +153,11 @@ struct PlayAhead {
     done: Option<Done>,
     progress: Option<Box<dyn Fn(f32) + Send>>,
 }
+
+/// The most processes that help play a replay ahead, and while it is watched. The emulator takes fewer on
+/// a computer with little memory or few cores.
+const HELPERS: usize = 3;
+const HELPERS_WATCHING: usize = 2;
 
 type Done = Box<dyn FnOnce(Result<Check, String>) + Send>;
 
@@ -160,35 +168,47 @@ impl PlayAhead {
         cache: &Path,
         disc: &Path,
         files: &replays::PlaybackFiles,
+        helpers: usize,
         done: impl FnOnce(Result<Check, String>) + Send + 'static,
-        env: impl FnOnce(&mut Command),
+        env: impl Fn(&mut Command),
     ) -> Option<PlayAhead> {
-        let user = tempfile::tempdir().ok()?;
         let settings = Settings {
             backend: "Null".into(),
             ..settings.clone()
         };
-        let mut command = emulator_command(emulator, &settings, user.path(), false);
-        command
-            .args(["-p", "headless", "-C", "Dolphin.DSP.Backend=No Audio Output"])
-            .args(["-C", "Dolphin.General.UseDiscordPresence=False", "-e"])
-            .arg(disc)
-            // It closes when this pipe does, so it never outlives the launcher.
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null());
-        env(&mut command);
-        command
-            .env("ORCA_LINK_REPLAY_PREPARE", "1")
-            .env("ORCA_LINK_REPLAY_CACHE", cache)
-            .env_remove("ORCA_LINK_REPLAY_VIEW")
-            .env_remove("ORCA_LINK_REPLAY_FOLLOW")
-            .env_remove("ORCA_LINK_REPLAY_FROM");
-        no_console(&mut command);
+        let users: Vec<_> = (0..=helpers).map(|_| tempfile::tempdir().ok()).collect::<Option<_>>()?;
+        let mut commands = users.iter().enumerate().map(|(i, user)| {
+            let mut command = emulator_command(emulator, &settings, user.path(), false);
+            command
+                .args(["-p", "headless", "-C", "Dolphin.DSP.Backend=No Audio Output"])
+                .args(["-C", "Dolphin.General.UseDiscordPresence=False", "-e"])
+                .arg(disc)
+                // It closes when this pipe does, so it never outlives the launcher.
+                .stdin(Stdio::piped())
+                .stdout(if i == 0 { Stdio::piped() } else { Stdio::null() })
+                .stderr(Stdio::null());
+            env(&mut command);
+            command
+                .env("ORCA_LINK_REPLAY_PREPARE", "1")
+                .env("ORCA_LINK_REPLAY_CACHE", cache)
+                .env_remove("ORCA_LINK_REPLAY_VIEW")
+                .env_remove("ORCA_LINK_REPLAY_FOLLOW")
+                .env_remove("ORCA_LINK_REPLAY_FROM")
+                .env_remove("ORCA_LINK_REPLAY_HELPER")
+                .env("ORCA_LINK_REPLAY_HELPERS", helpers.to_string());
+            if i > 0 {
+                command.env("ORCA_LINK_REPLAY_HELPER", i.to_string());
+            }
+            no_console(&mut command);
+            command
+        });
+        let command = commands.next()?;
+        let helpers = commands.collect();
         Some(PlayAhead {
             command,
-            _user: user,
-            child: None,
+            helpers,
+            _users: users,
+            children: Arc::default(),
             part: files.part.map(|(first, last)| (first + files.skipped, last + files.skipped)),
             skipped: files.skipped,
             done: Some(Box::new(done)),
@@ -205,7 +225,8 @@ impl PlayAhead {
             Err(e) => return done(Err(format!("Couldn't start the emulator: {e}"))),
         };
         let stdout = child.stdout.take().unwrap();
-        self.child = Some(child);
+        *self.children.lock().unwrap() = Some(vec![child]);
+        let (children, mut helpers) = (self.children.clone(), std::mem::take(&mut self.helpers).into_iter());
         let (skipped, progress) = (self.skipped, self.progress.take());
         let mut check = Check::of(self.part.or((skipped > 0).then_some((skipped, u32::MAX))));
         std::thread::spawn(move || {
@@ -214,6 +235,12 @@ impl PlayAhead {
                     continue;
                 };
                 check.add(&line, skipped);
+                if let Some(wanted) = line.get("helpers").and_then(|n| n.as_u64()) {
+                    if let Some(children) = children.lock().unwrap().as_mut() {
+                        // Without them it only takes longer.
+                        children.extend(helpers.by_ref().take(wanted as usize).filter_map(|mut c| c.spawn().ok()));
+                    }
+                }
                 let text = |name: &str| line.get(name).and_then(|v| v.as_str()).unwrap_or_default();
                 match (text("status"), text("detail")) {
                     ("seeking", detail) => {
@@ -256,7 +283,7 @@ impl Checker {
         let files = replays::PlaybackFiles::open(&plan.path, plan.attempt.as_ref())
             .map_err(|error| format!("Couldn't open the replay: {error}"))?;
         let cache = user.join(SEEK_CACHE);
-        let mut ahead = PlayAhead::new(&emulator, settings, &cache, disc, &files, done, |command| {
+        let mut ahead = PlayAhead::new(&emulator, settings, &cache, disc, &files, HELPERS, done, |command| {
             replay_env(command, plan, &files, &plan.seat_names)
         })
         .ok_or("Couldn't make a folder for the check.")?;
@@ -268,8 +295,11 @@ impl Checker {
 
 impl Drop for PlayAhead {
     fn drop(&mut self) {
-        if let Some(child) = &mut self.child {
+        let mut children = self.children.lock().unwrap().take().unwrap_or_default();
+        for child in &mut children {
             let _ = child.kill();
+        }
+        for child in &mut children {
             let _ = child.wait();
         }
     }
@@ -675,7 +705,7 @@ impl Game {
                         wake();
                     }
                 };
-                play_ahead = PlayAhead::new(emulator, settings, &cache, disc, &files, seen, |command| {
+                play_ahead = PlayAhead::new(emulator, settings, &cache, disc, &files, HELPERS_WATCHING, seen, |command| {
                     replay_env(command, plan, &files, names)
                 });
                 command.env("ORCA_LINK_REPLAY_CACHE", &cache);

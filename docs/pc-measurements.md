@@ -643,3 +643,38 @@ meanwhile would break the next start.
 GameCube game is gone in 0.34 s. A PC room took 8.3 s until both played.
 
 **Not measured:** Windows, slower GPUs, and other makes of GPU.
+
+## Preparing GameCube replays
+
+Main before the change against the change, 28 December 2026, on Star (Ryzen 7 3700X, Linux) with the
+Windows VM running. Same compiler, same recordings, prepared as the launcher does it, one run each. The load was
+between 3 and 5 all through. Seconds until every part of the timeline is filled in, starting the emulator included.
+
+| Recording | Length | Before | After | Per hour of play, before / after |
+|---|---|---|---|---|
+| Solo, all four files | 9:28 | 96.4 | 61.7 (1.56×) | 612 / 391 |
+| – up to the 1st reset, 5 level changes | 2:38 | 26.7 | 15.2 (1.76×) | |
+| – up to the 2nd reset, 5 level changes | 2:21 | 24.9 | 10.2 (2.45×) | |
+| – up to the 3rd reset, 2 level changes | 2:22 | 23.7 | 19.4 (1.22×) | |
+| – to the end, 1 level change | 2:07 | 21.2 | 16.9 (1.25×) | |
+| Co-op | 2:27 | 22.2 | 20.4 (1.09×) | 543 / 500 |
+| Converted from a console | 12:01 | 75.4 | 66.7 (1.13×) | 377 / 333 |
+
+The solo run is a script that mashes through menus and runs about, with the console's reset button pressed three
+times. The other two are real runs. A reset starts a new file, and each file is prepared by itself.
+
+**What gives it.** Storing only what changed since the last state helps every recording a little. The rest is up to
+three more processes for a solo run, which start from the states that it stored at its level changes. A file with one
+or two of those had no use for them. The longest stretch without a level change sets the limit: in the first file it is
+65% of the whole. Four processes used 2.7 GB in all, the largest 740 MB.
+
+**In real time** it is little for a short attempt: 5 to 15 s of a wait that happens after the run, unseen. For
+co-op and console recordings it is about 45 s per hour of play.
+
+**Also cheaper:** storing a state at a level change during a solo run, 9 to 11 ms before and 6 to 7 ms after.
+
+**The same states.** In the second file, 73 states that the shared parts and one process alone both stored had the same
+game memory, L1 cache, ARAM and memory cards. The savestates differed only in the parts listed in [ORCA.md](../ORCA.md).
+A solo run recorded with the released 0.9.13 opens and ends verified.
+
+**Not measured:** Windows, a PC with fewer cores, and a real solo run of an hour.

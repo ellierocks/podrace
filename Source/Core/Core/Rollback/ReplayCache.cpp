@@ -28,7 +28,7 @@ namespace Rollback::LinkReplay
 namespace
 {
 constexpr char kMagic[4] = {'P', 'R', 'S', 'C'};
-constexpr u32 kVersion = 2;
+constexpr u32 kVersion = 3;
 constexpr size_t kHeaderSize = 32;
 constexpr size_t kRecordHeaderSize = 5;
 constexpr u8 kRecordMarker = 2;
@@ -38,17 +38,18 @@ constexpr u8 kRecordComplete = 5;
 constexpr u8 kRecordDistrust = 6;
 constexpr u8 kRecordRooms = 7;
 constexpr size_t kMarkerSize = 12;
-constexpr size_t kStateFixedSize = 32;
+constexpr size_t kStateFixedSize = 24 + SEEK_SECTIONS * 4;
 constexpr size_t kHashedChunkSize = 20;
 
 constexpr int kZstdLevel = 1;
-constexpr size_t kPageSize = 4096;
 constexpr size_t kMinChunk = 2048;
 constexpr size_t kMaxChunk = 16384;
 constexpr size_t kBlockSize = 256 << 10;
 constexpr size_t kMaxImageBytes = 256ull << 20;
 constexpr u32 kMaxChunks = kMaxImageBytes / kMinChunk + 8;
 constexpr size_t kMaxQueue = 3;
+// Of the disk budget, for each helper.
+constexpr size_t kHelperShare = 4;
 
 void PutU32(std::vector<u8>* out, u32 v)
 {
@@ -84,27 +85,6 @@ void PutRecord(std::vector<u8>* out, u8 type, size_t length)
 std::string DistrustPath(const std::string& path)
 {
   return path + ".distrusted";
-}
-
-// The sections of an image, in the order they are stored.
-std::array<const std::vector<u8>*, 4> Sections(const Rollback::MachineImage& image)
-{
-  return {&image.state, &image.mem1, &image.mem2, &image.l1_cache};
-}
-
-std::array<std::vector<u8>*, 4> Sections(Rollback::MachineImage& image)
-{
-  return {&image.state, &image.mem1, &image.mem2, &image.l1_cache};
-}
-
-u64 HashImage(const Rollback::MachineImage& image)
-{
-  const std::unique_ptr<XXH3_state_t, decltype(&XXH3_freeState)> state(XXH3_createState(),
-                                                                       &XXH3_freeState);
-  XXH3_64bits_reset(state.get());
-  for (const auto* section : Sections(image))
-    XXH3_64bits_update(state.get(), section->data(), section->size());
-  return XXH3_64bits_digest(state.get());
 }
 
 constexpr std::array<u64, 256> MakeGear()
@@ -170,23 +150,26 @@ StateStore::~StateStore()
 void StateStore::Close()
 {
   std::scoped_lock lock(m_mutex, m_data_mutex);
-  m_blocks.clear();
-  m_chunks.clear();
-  m_states.clear();
-  m_markers.clear();
-  m_rooms.clear();
-  m_complete_to.reset();
-  m_known = {};
+  ClearIndex();
+  m_last_pages = {};
   m_path.clear();
   m_in_memory = m_writes = false;
   m_end = 0;
   m_reader.Close();
   m_writer.Close();
   m_memory = {};
-  m_decoded = {};
-  m_image = {};
-  m_spare_state = {};
-  m_image_ids.clear();
+}
+
+void StateStore::ClearIndex()
+{
+  m_blocks.clear();
+  m_chunks.clear();
+  m_hashes.clear();
+  m_states.clear();
+  m_markers.clear();
+  m_rooms.clear();
+  m_complete_to.reset();
+  m_known = {};
 }
 
 void StateStore::OpenMemory(size_t budget)
@@ -210,6 +193,24 @@ void StateStore::Open(const std::string& path, const Identity& identity, bool ke
   Poll();
 }
 
+static bool LockForWriting([[maybe_unused]] File::IOFile& file)
+{
+#ifndef _WIN32
+  return flock(fileno(file.GetHandle()), LOCK_EX | LOCK_NB) == 0;
+#else
+  return true;
+#endif
+}
+
+bool StateStore::IsBeingWritten(const std::string& path)
+{
+  if (!File::Exists(path))
+    return false;
+  File::IOFile file;
+  file.Open(path, "r+b", File::SharedAccess::Read);
+  return !file.IsOpen() || !LockForWriting(file);
+}
+
 bool StateStore::OpenWriter(const std::string& path, const Identity& identity, size_t budget)
 {
   Close();
@@ -220,13 +221,11 @@ bool StateStore::OpenWriter(const std::string& path, const Identity& identity, s
   m_writer.Open(path, "r+b", File::SharedAccess::Read);
   if (!m_writer.IsOpen())
     return false;
-#ifndef _WIN32
-  if (flock(fileno(m_writer.GetHandle()), LOCK_EX | LOCK_NB) != 0)
+  if (!LockForWriting(m_writer))
   {
     m_writer.Close();
     return false;
   }
-#endif
   Open(path, identity, true);
   m_budget = budget;
   const u64 end = m_end;
@@ -297,6 +296,14 @@ bool StateStore::Poll()
     if ((!writer && File::Exists(DistrustPath(m_path))) || !ReadHeader())
       return false;
   }
+  else if (!m_writer.IsOpen() && File::Exists(DistrustPath(m_path)))
+  {
+    // It is read again once whoever writes it has dropped them.
+    ClearIndex();
+    m_reader.Close();
+    m_end = 0;
+    return true;
+  }
   const u64 before = m_end;
   ReadRecords();
   return m_end != before;
@@ -353,10 +360,13 @@ void StateStore::ReadRecords()
       }
       if (offset != raw)
         break;
-      for (u32 i = 0; m_keep_hashes && i < count; ++i)
+      for (u32 i = 0; i < count; ++i)
       {
         const u8* at = data.data() + i * kHashedChunkSize;
-        m_known.emplace(Hash{GetU64(at), GetU64(at + 8)}, static_cast<u32>(m_chunks.size() + i));
+        const Hash hash{GetU64(at), GetU64(at + 8)};
+        if (m_keep_hashes)
+          m_known.emplace(hash, static_cast<u32>(m_hashes.size()));
+        m_hashes.push_back(hash);
       }
       m_chunks.insert(m_chunks.end(), chunks.begin(), chunks.end());
       m_blocks.push_back({body + 8 + table, static_cast<u32>(length - 8 - table), raw});
@@ -367,8 +377,10 @@ void StateStore::ReadRecords()
       const int frame = static_cast<s32>(GetU32(data.data()));
       for (size_t i = 0; i < state.sizes.size(); ++i)
         state.sizes[i] = GetU32(data.data() + 4 + i * 4);
-      state.hash = GetU64(data.data() + 20);
-      state.count = GetU32(data.data() + 28);
+      const u8* at = data.data() + 4 + state.sizes.size() * 4;
+      state.hash = GetU64(at);
+      state.game = GetU64(at + 8);
+      state.count = GetU32(at + 16);
       state.offset = body + kStateFixedSize;
       state.compressed = length - kStateFixedSize;
       const u64 total = std::accumulate(state.sizes.begin(), state.sizes.end(), u64{0});
@@ -478,9 +490,20 @@ bool StateStore::AppendDistrust()
   return true;
 }
 
-bool StateStore::Append(int frame, const Rollback::MachineImage& image)
+u64 StateStore::HashPieces(const std::vector<Piece>& pieces,
+                           const std::array<u32, SEEK_SECTIONS>& sizes)
+{
+  static_assert(sizeof(Piece) == 24);
+  return XXH3_64bits_withSeed(pieces.data(), pieces.size() * sizeof(Piece),
+                              XXH3_64bits(sizes.data(), sizeof(sizes)));
+}
+
+bool StateStore::Append(int frame, const SeekChange& change, bool start)
 {
   if (!m_writes)
+    return false;
+  auto pages = std::exchange(m_last_pages, {});
+  if (!change.whole && pages[1].empty())
     return false;
   struct New
   {
@@ -488,7 +511,6 @@ bool StateStore::Append(int frame, const Rollback::MachineImage& image)
     std::span<const u8> data;
   };
   std::vector<New> added;
-  std::vector<u32> ids;
   const u32 first_id = static_cast<u32>(m_chunks.size());
   const auto add = [&](std::span<const u8> data) {
     const XXH128_hash_t h = XXH3_128bits(data.data(), data.size());
@@ -496,25 +518,47 @@ bool StateStore::Append(int frame, const Rollback::MachineImage& image)
     const auto [it, is_new] = m_known.try_emplace(hash, first_id + static_cast<u32>(added.size()));
     if (is_new)
       added.push_back({hash, data});
-    ids.push_back(it->second);
+    return it->second;
   };
-  const auto sections = Sections(image);
+  State state;
+  const auto sections = SeekSections(change.image);
+  std::vector<u32> ids;
+  state.sizes[0] = static_cast<u32>(sections[0]->size());
   for (std::span<const u8> rest = *sections[0]; !rest.empty();)
   {
     const size_t cut = NextCut(rest);
-    add(rest.first(cut));
+    ids.push_back(add(rest.first(cut)));
     rest = rest.subspan(cut);
   }
   // Memory never moves, so fixed pages do.
+  bool ok = true;
   for (size_t s = 1; s < sections.size(); ++s)
   {
+    // The L1 cache is so small that it always comes whole.
+    if (!change.whole && sections[s] != &change.image.l1_cache)
+    {
+      state.sizes[s] = m_last_sizes[s];
+      continue;
+    }
+    state.sizes[s] = static_cast<u32>(sections[s]->size());
+    pages[s].clear();
     for (std::span<const u8> rest = *sections[s]; !rest.empty();)
     {
-      const size_t size = std::min(kPageSize, rest.size());
-      add(rest.first(size));
+      const size_t size = std::min(SEEK_PAGE, rest.size());
+      pages[s].push_back(add(rest.first(size)));
       rest = rest.subspan(size);
     }
   }
+  for (size_t i = 0; i < change.pages.size(); ++i)
+  {
+    const auto [section, index] = change.pages[i];
+    ok = ok && section < pages.size() && index < pages[section].size() &&
+         (index + 1) * SEEK_PAGE <= state.sizes[section];
+    if (ok)
+      pages[section][index] = add(std::span(change.bytes).subspan(i * SEEK_PAGE, SEEK_PAGE));
+  }
+  for (const auto& section : pages)
+    ids.insert(ids.end(), section.begin(), section.end());
 
   std::vector<u8> data;
   std::vector<Block> blocks;
@@ -531,7 +575,6 @@ bool StateStore::Append(int frame, const Rollback::MachineImage& image)
     return true;
   };
   const u64 base = m_end;
-  bool ok = true;
   for (size_t first = 0; first < added.size() && ok;)
   {
     raw.clear();
@@ -558,10 +601,16 @@ bool StateStore::Append(int frame, const Rollback::MachineImage& image)
     data.insert(data.end(), compressed.begin(), compressed.end());
   }
 
-  State state;
-  for (size_t s = 0; s < sections.size(); ++s)
-    state.sizes[s] = static_cast<u32>(sections[s]->size());
-  state.hash = HashImage(image);
+  std::vector<Piece> pieces;
+  pieces.reserve(ids.size());
+  for (const u32 id : ids)
+  {
+    pieces.push_back(id < first_id ?
+                         Piece{m_hashes[id], m_chunks[id].size} :
+                         Piece{added[id - first_id].hash, added[id - first_id].data.size()});
+  }
+  state.hash = HashPieces(pieces, state.sizes);
+  state.game = start && change.whole ? GameHash(change.image) : 0;
   state.count = static_cast<u32>(ids.size());
   raw.clear();
   u32 previous = 0;
@@ -573,6 +622,7 @@ bool StateStore::Append(int frame, const Rollback::MachineImage& image)
   for (const u32 size : state.sizes)
     PutU32(&data, size);
   PutU64(&data, state.hash);
+  PutU64(&data, state.game);
   PutU32(&data, state.count);
   state.offset = base + data.size();
   state.compressed = static_cast<u32>(compressed.size());
@@ -584,9 +634,13 @@ bool StateStore::Append(int frame, const Rollback::MachineImage& image)
       m_known.erase(chunk.hash);
     return false;
   }
+  m_last_pages = std::move(pages);
+  m_last_sizes = state.sizes;
   std::lock_guard lock(m_mutex);
   m_blocks.insert(m_blocks.end(), blocks.begin(), blocks.end());
   m_chunks.insert(m_chunks.end(), chunks.begin(), chunks.end());
+  for (const New& chunk : added)
+    m_hashes.push_back(chunk.hash);
   m_states[frame] = state;
   return true;
 }
@@ -631,6 +685,9 @@ void StateStore::ForgetAll()
 void StateStore::ForgetIndexed()
 {
   std::erase_if(m_states, [](const auto& state) { return state.first != 0; });
+  std::erase_if(m_markers, [](const PodraceReplay::Marker& m) {
+    return m.kind == PodraceReplay::kMarkerSeen || m.kind == PodraceReplay::kMarkerStretch;
+  });
   m_complete_to.reset();
 }
 
@@ -652,7 +709,19 @@ std::optional<int> StateStore::CompleteTo() const
   return m_complete_to;
 }
 
-const Rollback::MachineImage* StateStore::Load(int frame)
+std::vector<std::pair<int, u64>> StateStore::Starts() const
+{
+  std::lock_guard lock(m_mutex);
+  std::vector<std::pair<int, u64>> starts;
+  for (const auto& [frame, state] : m_states)
+  {
+    if (state.game != 0)
+      starts.emplace_back(frame, state.game);
+  }
+  return starts;
+}
+
+const Rollback::MachineImage* StateStore::Load(int frame, Loaded* loaded)
 {
   State state;
   {
@@ -674,108 +743,111 @@ const Rollback::MachineImage* StateStore::Load(int frame)
   for (size_t i = 0; i < ids.size(); ++i)
     ids[i] = previous += GetU32(raw.data() + i * 4);
 
-  if (Assemble(state, ids) && HashImage(m_image) == state.hash)
-  {
-    m_image_ids = std::move(ids);
-    m_image_sizes = state.sizes;
-    return &m_image;
-  }
+  if (Assemble(state, ids, loaded))
+    return &loaded->image;
   // The image is now a mix, so the next one starts from nothing.
-  m_image_ids.clear();
+  loaded->pieces.clear();
+  loaded->state_pieces = 0;
   return nullptr;
 }
 
-bool StateStore::Assemble(const State& state, const std::vector<u32>& ids)
+bool StateStore::Assemble(const State& state, const std::vector<u32>& ids, Loaded* loaded)
 {
+  std::vector<Piece> pieces(ids.size());
+  {
+    std::lock_guard lock(m_mutex);
+    for (size_t i = 0; i < ids.size(); ++i)
+    {
+      if (ids[i] >= m_chunks.size())
+        return false;
+      pieces[i] = {m_hashes[ids[i]], m_chunks[ids[i]].size};
+    }
+  }
+  if (HashPieces(pieces, state.sizes) != state.hash)
+    return false;
+
+  // The savestate's chunks can move. If they did, put it together in the other buffer from the
+  // pieces of the old one.
+  const std::vector<Piece>& old = loaded->pieces;
+  size_t state_pieces = 0;
+  for (size_t at = 0; at < state.sizes[0]; ++state_pieces)
+  {
+    if (state_pieces >= pieces.size())
+      return false;
+    at += pieces[state_pieces].size;
+  }
+  bool same_places = !old.empty() && state_pieces == loaded->state_pieces;
+  for (size_t i = 0; same_places && i < state_pieces; ++i)
+    same_places = pieces[i].size == old[i].size;
+  std::unordered_map<Hash, size_t, HashOfHash> old_places;
+  if (!same_places)
+  {
+    size_t at = 0;
+    for (size_t i = 0; i < loaded->state_pieces; ++i)
+    {
+      old_places.emplace(old[i].hash, at);
+      at += old[i].size;
+    }
+    loaded->spare_state.resize(state.sizes[0]);
+  }
+  // Memory pages stay where they are, whatever the savestate before them does.
+  const bool same_memory = !old.empty() && std::equal(state.sizes.begin() + 1, state.sizes.end(),
+                                                      loaded->sizes.begin() + 1);
+
+  std::vector<std::pair<u32, u8*>> missing;
+  const auto sections = SeekSections(loaded->image);
+  size_t next = 0;
+  for (size_t s = 0; s < sections.size(); ++s)
+  {
+    const bool moved = s == 0 && !same_places;
+    std::vector<u8>& section = moved ? loaded->spare_state : *sections[s];
+    section.resize(state.sizes[s]);
+    for (size_t at = 0; at < section.size(); ++next)
+    {
+      if (next >= pieces.size() || pieces[next].size > section.size() - at)
+        return false;
+      const auto& [hash, size] = pieces[next];
+      u8* const to = section.data() + at;
+      at += size;
+      if (moved)
+      {
+        if (const auto place = old_places.find(hash); place != old_places.end())
+          std::memcpy(to, loaded->image.state.data() + place->second, size);
+        else
+          missing.emplace_back(ids[next], to);
+        continue;
+      }
+      const size_t was = s == 0 ? next : next - state_pieces + loaded->state_pieces;
+      if ((s != 0 && !same_memory) || was >= old.size() || old[was] != pieces[next])
+        missing.emplace_back(ids[next], to);
+    }
+  }
+  if (next != pieces.size())
+    return false;
+  if (!same_places)
+    std::swap(loaded->image.state, loaded->spare_state);
+  loaded->pieces = std::move(pieces);
+  loaded->state_pieces = state_pieces;
+  loaded->sizes = state.sizes;
+
   struct Need
   {
     Chunk chunk;
+    Hash hash;
     u8* to;
   };
   std::vector<Need> needs;
   std::vector<Block> blocks;
+  std::ranges::sort(missing);
+  needs.reserve(missing.size());
   {
     std::lock_guard lock(m_mutex);
-    const auto chunk_size = [&](u32 id) { return id < m_chunks.size() ? m_chunks[id].size : 0; };
-
-    // The savestate's chunks can move. If they did, put it together in the other buffer from the
-    // pieces of the old one.
-    size_t state_chunks = 0;
-    bool same_places = m_image_ids.size() == ids.size() && m_image_sizes == state.sizes;
-    for (size_t at = 0; at < state.sizes[0]; ++state_chunks)
-    {
-      if (state_chunks >= ids.size() || chunk_size(ids[state_chunks]) == 0)
-        return false;
-      at += chunk_size(ids[state_chunks]);
-      same_places =
-          same_places && chunk_size(ids[state_chunks]) == chunk_size(m_image_ids[state_chunks]);
-    }
-    std::unordered_map<u32, size_t> old_places;
-    if (!same_places)
-    {
-      size_t at = 0;
-      for (size_t i = 0; i < m_image_ids.size() && at < m_image_sizes[0]; ++i)
-      {
-        old_places.emplace(m_image_ids[i], at);
-        at += chunk_size(m_image_ids[i]);
-      }
-      m_spare_state.resize(state.sizes[0]);
-    }
-    const size_t old_state_chunks = old_places.empty() ? 0 : [&] {
-      size_t count = 0;
-      for (size_t at = 0; count < m_image_ids.size() && at < m_image_sizes[0]; ++count)
-        at += chunk_size(m_image_ids[count]);
-      return count;
-    }();
-
-    std::vector<std::pair<u32, u8*>> missing;
-    const auto sections = Sections(m_image);
-    size_t next = 0;
-    for (size_t s = 0; s < sections.size(); ++s)
-    {
-      std::vector<u8>& section = s == 0 && !same_places ? m_spare_state : *sections[s];
-      section.resize(state.sizes[s]);
-      const size_t skipped = same_places ? 0 : state_chunks;
-      for (size_t at = 0; at < section.size(); ++next)
-      {
-        if (next >= ids.size())
-          return false;
-        const u32 id = ids[next];
-        const u32 size = chunk_size(id);
-        if (size == 0 || size > section.size() - at)
-          return false;
-        u8* const to = section.data() + at;
-        at += size;
-        if (s == 0 && !same_places)
-        {
-          if (const auto old = old_places.find(id); old != old_places.end())
-            std::memcpy(to, m_image.state.data() + old->second, size);
-          else
-            missing.emplace_back(id, to);
-          continue;
-        }
-        // Memory pages stay where they are, whatever the savestate before them does.
-        const size_t old = same_places ? next : next - skipped + old_state_chunks;
-        const bool usable = m_image_sizes[1] == state.sizes[1] &&
-                            m_image_sizes[2] == state.sizes[2] &&
-                            m_image_sizes[3] == state.sizes[3];
-        if (!usable || old >= m_image_ids.size() || m_image_ids[old] != id)
-          missing.emplace_back(id, to);
-      }
-    }
-    if (next != ids.size())
-      return false;
-    if (!same_places)
-      std::swap(m_image.state, m_spare_state);
-
-    std::ranges::sort(missing);
-    needs.reserve(missing.size());
     for (const auto& [id, to] : missing)
     {
       const Chunk& chunk = m_chunks[id];
       if (needs.empty() || needs.back().chunk.block != chunk.block)
         blocks.push_back(m_blocks[chunk.block]);
-      needs.push_back({chunk, to});
+      needs.push_back({chunk, m_hashes[id], to});
     }
   }
 
@@ -791,24 +863,24 @@ bool StateStore::Assemble(const State& state, const std::vector<u32>& ids)
   }
   // Assign each slot to one group before launching helpers. Collisions use scratch space so
   // two workers can never read and overwrite the same buffer.
-  std::array<bool, std::tuple_size_v<decltype(m_decoded)>> claimed{};
-  std::vector<Decoded*> slots(groups.size());
+  std::array<bool, std::tuple_size_v<decltype(loaded->decoded)>> claimed{};
+  std::vector<Loaded::Decoded*> slots(groups.size());
   for (size_t g = 0; g < groups.size(); ++g)
   {
-    const size_t index = groups[g].front().chunk.block % m_decoded.size();
+    const size_t index = groups[g].front().chunk.block % loaded->decoded.size();
     if (!std::exchange(claimed[index], true))
-      slots[g] = &m_decoded[index];
+      slots[g] = &loaded->decoded[index];
   }
   std::atomic<size_t> next_group{0};
   const auto unpack = [&] {
     std::vector<u8> compressed;
-    Decoded scratch;
+    Loaded::Decoded scratch;
     for (size_t g; (g = next_group.fetch_add(1)) < groups.size();)
     {
       const Block& block = blocks[g];
-      Decoded& decoded = slots[g] ? *slots[g] : scratch;
+      Loaded::Decoded& decoded = slots[g] ? *slots[g] : scratch;
       auto& raw = decoded.bytes;
-      if (decoded.offset != block.offset || raw.size() != block.raw)
+      if (decoded.store != this || decoded.offset != block.offset || raw.size() != block.raw)
       {
         compressed.resize(block.compressed);
         raw.resize(block.raw);
@@ -819,10 +891,17 @@ bool StateStore::Assemble(const State& state, const std::vector<u32>& ids)
           raw.clear();  // Or it could pass for the block at offset 0
           return false;
         }
+        decoded.store = this;
         decoded.offset = block.offset;
       }
       for (const Need& need : groups[g])
-        std::memcpy(need.to, raw.data() + need.chunk.offset, need.chunk.size);
+      {
+        const u8* const from = raw.data() + need.chunk.offset;
+        const XXH128_hash_t h = XXH3_128bits(from, need.chunk.size);
+        if (Hash{h.low64, h.high64} != need.hash)
+          return false;
+        std::memcpy(need.to, from, need.chunk.size);
+      }
     }
     return true;
   };
@@ -878,21 +957,27 @@ u64 ReplayCache::HashReplayFile(const std::string& path, u64* out_size)
   return XXH3_64bits(data.data(), data.size());
 }
 
+std::array<const StateStore*, 2 + ReplayCache::kMaxHelpers> ReplayCache::All() const
+{
+  return {&m_files[0], &m_files[1], &m_files[2], &m_files[3], &m_memory};
+}
+
 void ReplayCache::Init(const std::string& replay_path, const std::string& cache_dir,
-                       u64 compat_hash, Role role, size_t ram_budget, size_t disk_budget)
+                       u64 compat_hash, Role role, size_t ram_budget, size_t disk_budget,
+                       int helper)
 {
   Close();
   StateStore::Identity identity{compat_hash};
   identity.replay_hash = HashReplayFile(replay_path, &identity.replay_size);
-  m_writes_file = false;
   m_distrusted = false;
-  m_file_path.clear();
   if (!cache_dir.empty() && identity.replay_hash != 0)
   {
     File::CreateFullPath(cache_dir + DIR_SEP);
-    const std::string path =
-        cache_dir + DIR_SEP + fmt::format("{:016x}.seekcache", identity.replay_hash);
-    m_file_path = path;
+    const std::string base = cache_dir + DIR_SEP + fmt::format("{:016x}", identity.replay_hash);
+    m_paths[0] = base + ".seekcache";
+    for (int i = 1; i <= kMaxHelpers; ++i)
+      m_paths[i] = fmt::format("{}.part{}.seekcache", base, i);
+    const std::string& path = m_paths[0];
     if (!File::Exists(path) &&
         StateStore::Adopt(RecordedPath(cache_dir, replay_path),
                           RecordedIdentity(compat_hash, PodraceReplay::ReadMeta(replay_path)), path,
@@ -903,10 +988,22 @@ void ReplayCache::Init(const std::string& replay_path, const std::string& cache_
     if (role == Role::Write)
     {
       PruneCacheDirectory(cache_dir, path, disk_budget);
-      m_writes_file = m_file.OpenWriter(path, identity, disk_budget);
+      m_disk_budget = disk_budget;
+      m_writes_file = m_files[0].OpenWriter(path, identity, disk_budget);
+      MakeRoomForHelpers(false);
     }
-    if (!m_writes_file)
-      m_file.OpenReader(path, identity);
+    else if (role == Role::Help && helper >= 1 && helper <= kMaxHelpers)
+    {
+      m_writes_file =
+          m_files[helper].OpenWriter(m_paths[helper], identity, disk_budget / kHelperShare);
+    }
+    if (m_writes_file)
+      m_own = &m_files[role == Role::Help ? helper : 0];
+    for (size_t i = 0; i < m_files.size(); ++i)
+    {
+      if (!m_writes_file || m_own != &m_files[i])
+        m_files[i].OpenReader(m_paths[i], identity);
+    }
   }
   if (!m_writes_file)
     m_memory.OpenMemory(ram_budget);
@@ -919,13 +1016,28 @@ void ReplayCache::InitRecording(const std::string& replay_path, const std::strin
   Close();
   m_distrusted = false;
   File::CreateFullPath(cache_dir + DIR_SEP);
-  m_file_path = RecordedPath(cache_dir, replay_path);
-  File::Delete(m_file_path, File::IfAbsentBehavior::NoConsoleWarning);
-  PruneCacheDirectory(cache_dir, m_file_path, disk_budget);
+  m_paths[0] = RecordedPath(cache_dir, replay_path);
+  File::Delete(m_paths[0], File::IfAbsentBehavior::NoConsoleWarning);
+  PruneCacheDirectory(cache_dir, m_paths[0], disk_budget);
   m_writes_file =
-      m_file.OpenWriter(m_file_path, RecordedIdentity(compat_hash, meta), disk_budget / 4);
-  if (m_writes_file)
-    StartWorker();
+      m_files[0].OpenWriter(m_paths[0], RecordedIdentity(compat_hash, meta), disk_budget / 4);
+  if (!m_writes_file)
+    return;
+  m_own = &m_files[0];
+  m_recording = true;
+  StartWorker();
+}
+
+void ReplayCache::MakeRoomForHelpers(bool more_to_come)
+{
+  size_t theirs = 0;
+  for (int i = 1; i <= kMaxHelpers; ++i)
+  {
+    theirs += more_to_come             ? m_disk_budget / kHelperShare :
+              File::Exists(m_paths[i]) ? static_cast<size_t>(File::GetSize(m_paths[i])) :
+                                         0;
+  }
+  m_files[0].SetBudget(m_disk_budget - std::min(m_disk_budget, theirs));
 }
 
 void ReplayCache::StartWorker()
@@ -945,44 +1057,69 @@ void ReplayCache::Close()
     m_cv.notify_all();
     m_worker.join();
   }
-  m_file.Close();
+  for (StateStore& file : m_files)
+    file.Close();
   m_memory.Close();
-  m_writes_file = false;
+  m_paths = {};
+  m_own = &m_memory;
+  m_writes_file = m_recording = false;
   m_spare = {};
+  m_loaded = {};
+}
+
+// The name that a replay's files share.
+static std::string CacheGroup(const std::filesystem::path& path)
+{
+  std::string name = PathToString(path.stem());
+  if (const auto part = name.rfind(".part"); part != std::string::npos && part + 6 == name.size())
+    name.resize(part);
+  return name;
 }
 
 void ReplayCache::PruneCacheDirectory(const std::string& dir, const std::string& keep,
                                       size_t budget) const
 {
   namespace fs = std::filesystem;
+  // The files of one replay go together, as the parts are of no use without the rest.
   struct Found
   {
-    fs::path path;
-    u64 size;
-    fs::file_time_type time;
+    std::vector<fs::path> paths;
+    u64 size = 0;
+    fs::file_time_type time = fs::file_time_type::min();
   };
   std::error_code ec;
-  std::vector<Found> files;
+  std::map<std::string, Found> groups;
   u64 total = 0;
   for (const auto& entry : fs::directory_iterator(StringToPath(dir), ec))
   {
     if (entry.path().extension() != ".seekcache")
       continue;
-    Found file{entry.path(), entry.file_size(ec), entry.last_write_time(ec)};
+    const u64 size = entry.file_size(ec);
+    const auto time = entry.last_write_time(ec);
     if (ec)
       continue;
-    total += file.size;
-    files.push_back(std::move(file));
+    Found& group = groups[CacheGroup(entry.path())];
+    group.paths.push_back(entry.path());
+    group.size += size;
+    group.time = std::max(group.time, time);
+    total += size;
   }
+  groups.erase(CacheGroup(StringToPath(keep)));
+  std::vector<Found> files;
+  for (auto& [name, group] : groups)
+    files.push_back(std::move(group));
   std::ranges::sort(files, {}, &Found::time);
-  for (const Found& file : files)
+  for (const Found& group : files)
   {
     if (total <= budget)
       break;
-    if (file.path != StringToPath(keep) && fs::remove(file.path, ec))
+    for (const fs::path& path : group.paths)
     {
-      total -= file.size;
-      fs::remove(StringToPath(DistrustPath(PathToString(file.path))), ec);
+      const u64 size = fs::file_size(path, ec);
+      if (!fs::remove(path, ec))
+        continue;
+      total -= size;
+      fs::remove(StringToPath(DistrustPath(PathToString(path))), ec);
     }
   }
 }
@@ -1011,28 +1148,42 @@ void ReplayCache::StoreAsync(int frame, Rollback::MachineImage image)
   std::lock_guard lock(m_mutex);
   if (!m_running || m_queue.size() >= kMaxQueue)
     return;
+  SeekChange change;
+  change.image = std::move(image);
+  Queue(frame, std::move(change));
+}
+
+void ReplayCache::Store(int frame, SeekChange change)
+{
+  std::unique_lock lock(m_mutex);
+  m_done_cv.wait(lock, [this] { return m_queue.size() < kMaxQueue; });
+  if (m_running)
+    Queue(frame, std::move(change));
+}
+
+void ReplayCache::Queue(int frame, SeekChange change)
+{
   ++m_queued_frames[frame];
-  m_queue.push_back(
-      [this, frame, image = std::make_shared<Rollback::MachineImage>(std::move(image))] {
-        Own().Append(frame, *image);
-        std::lock_guard done(m_mutex);
-        if (--m_queued_frames[frame] == 0)
-          m_queued_frames.erase(frame);
-        m_spare = std::move(*image);
-      });
+  m_queue.push_back([this, frame, change = std::make_shared<SeekChange>(std::move(change))] {
+    m_own->Append(frame, *change, m_recording);
+    std::lock_guard done(m_mutex);
+    if (--m_queued_frames[frame] == 0)
+      m_queued_frames.erase(frame);
+    m_spare = std::move(*change);
+  });
   m_cv.notify_one();
 }
 
-Rollback::MachineImage ReplayCache::TakeSpare()
+SeekChange ReplayCache::TakeSpare()
 {
   std::lock_guard lock(m_mutex);
   return std::exchange(m_spare, {});
 }
 
-void ReplayCache::KeepSpare(Rollback::MachineImage image)
+void ReplayCache::KeepSpare(SeekChange change)
 {
   std::lock_guard lock(m_mutex);
-  m_spare = std::move(image);
+  m_spare = std::move(change);
 }
 
 void ReplayCache::StoreMarker(const PodraceReplay::Marker& marker)
@@ -1047,7 +1198,7 @@ void ReplayCache::StoreMarker(const PodraceReplay::Marker& marker)
              other.flags == marker.flags && other.value == marker.value;
     };
     if (std::ranges::none_of(Markers(), same))
-      Own().AppendMarker(marker);
+      m_own->AppendMarker(marker);
   });
   m_cv.notify_one();
 }
@@ -1062,7 +1213,7 @@ void ReplayCache::StoreRoom(const PodraceReplay::RoomSplit& room)
       return other.start_frame == room.start_frame && other.kind == room.kind;
     };
     if (std::ranges::none_of(Rooms(), same))
-      Own().AppendRoom(room);
+      m_own->AppendRoom(room);
   });
   m_cv.notify_one();
 }
@@ -1072,27 +1223,36 @@ void ReplayCache::MarkComplete(int last_frame)
   std::lock_guard lock(m_mutex);
   if (!m_running)
     return;
-  m_queue.push_back([this, last_frame] { Own().AppendComplete(last_frame); });
+  m_queue.push_back([this, last_frame] { m_own->AppendComplete(last_frame); });
   m_cv.notify_one();
 }
 
 bool ReplayCache::Poll()
 {
-  return !m_writes_file && !m_distrusted && m_file.Poll();
+  if (m_distrusted)
+    return false;
+  bool any = false;
+  for (StateStore& file : m_files)
+  {
+    if (&file != m_own)
+      any = file.Poll() || any;
+  }
+  return any;
 }
 
 std::vector<PodraceReplay::Marker> ReplayCache::Markers() const
 {
-  auto markers = m_file.Markers();
-  const auto more = m_memory.Markers();
-  markers.insert(markers.end(), more.begin(), more.end());
+  std::vector<PodraceReplay::Marker> markers;
+  for (const StateStore* store : All())
+    std::ranges::move(store->Markers(), std::back_inserter(markers));
   return markers;
 }
 
 std::vector<PodraceReplay::RoomSplit> ReplayCache::Rooms() const
 {
-  auto rooms = m_file.Rooms();
-  std::ranges::move(m_memory.Rooms(), std::back_inserter(rooms));
+  std::vector<PodraceReplay::RoomSplit> rooms;
+  for (const StateStore* store : All())
+    std::ranges::move(store->Rooms(), std::back_inserter(rooms));
   return rooms;
 }
 
@@ -1103,7 +1263,7 @@ bool ReplayCache::Has(int frame) const
     if (m_queued_frames.contains(frame))
       return true;
   }
-  return m_file.Has(frame) || m_memory.Has(frame);
+  return std::ranges::any_of(All(), [&](const StateStore* store) { return store->Has(frame); });
 }
 
 std::optional<int> ReplayCache::Nearest(int target) const
@@ -1114,7 +1274,9 @@ std::optional<int> ReplayCache::Nearest(int target) const
     if (const auto it = m_queued_frames.upper_bound(target); it != m_queued_frames.begin())
       best = std::prev(it)->first;
   }
-  return std::max({best, m_file.Nearest(target), m_memory.Nearest(target)});
+  for (const StateStore* store : All())
+    best = std::max(best, store->Nearest(target));
+  return best;
 }
 
 const Rollback::MachineImage* ReplayCache::Load(int frame)
@@ -1123,16 +1285,21 @@ const Rollback::MachineImage* ReplayCache::Load(int frame)
     std::unique_lock lock(m_mutex);
     m_done_cv.wait(lock, [&] { return !m_queued_frames.contains(frame); });
   }
-  for (StateStore* store : {&m_file, &m_memory})
-  {
-    if (!store->Has(frame))
-      continue;
-    if (const auto* image = store->Load(frame))
+  const auto load = [&](StateStore& store) -> const Rollback::MachineImage* {
+    if (!store.Has(frame))
+      return nullptr;
+    if (const auto* image = store.Load(frame, &m_loaded))
       return image;
     WARN_LOG_FMT(ROLLBACK, "ReplayCache: the state at frame {} is damaged", frame);
-    store->Forget(frame);
+    store.Forget(frame);
+    return nullptr;
+  };
+  for (StateStore& file : m_files)
+  {
+    if (const auto* image = load(file))
+      return image;
   }
-  return nullptr;
+  return load(m_memory);
 }
 
 void ReplayCache::Distrust()
@@ -1143,33 +1310,59 @@ void ReplayCache::Distrust()
   }
   m_distrusted = true;
   m_memory.ForgetAll();
-  m_file.ForgetAll();
-  if (m_file_path.empty())
-    return;
-  const auto mark = [this] { File::CreateEmptyFile(DistrustPath(m_file_path)); };
-  if (!m_writes_file)
+  for (size_t i = 0; i < m_files.size(); ++i)
   {
-    mark();
-    return;
+    m_files[i].ForgetAll();
+    if (&m_files[i] != m_own && File::Exists(m_paths[i]))
+      File::CreateEmptyFile(DistrustPath(m_paths[i]));
   }
+  if (!m_writes_file)
+    return;
   std::lock_guard lock(m_mutex);
   // Before anything stored from now on.
-  m_queue.push_back([this, mark] {
-    if (!m_file.AppendDistrust())
-      mark();
+  m_queue.push_back([this, path = m_paths[m_own - m_files.data()]] {
+    if (!m_own->AppendDistrust())
+      File::CreateEmptyFile(DistrustPath(path));
   });
   m_cv.notify_one();
 }
 
 std::vector<int> ReplayCache::Frames() const
 {
-  std::vector<int> frames = m_file.Frames();
-  const std::vector<int> more = m_memory.Frames();
-  frames.insert(frames.end(), more.begin(), more.end());
+  std::vector<int> frames;
+  for (const StateStore* store : All())
+    std::ranges::move(store->Frames(), std::back_inserter(frames));
   std::ranges::sort(frames);
   const auto repeated = std::ranges::unique(frames);
   frames.erase(repeated.begin(), repeated.end());
   return frames;
+}
+
+// Each claim is a folder, as making one tells whether it was there on every system.
+static std::string ClaimsPath(const std::string& path)
+{
+  return path + ".claims";
+}
+
+bool ReplayCache::Claim(int frame) const
+{
+  std::error_code ec;
+  const auto dir = StringToPath(ClaimsPath(m_paths[0]));
+  return std::filesystem::create_directory(dir / std::to_string(frame), ec) && !ec;
+}
+
+void ReplayCache::ForgetClaims(bool more_to_come) const
+{
+  std::error_code ec;
+  const auto dir = StringToPath(ClaimsPath(m_paths[0]));
+  std::filesystem::remove_all(dir, ec);
+  if (more_to_come)
+    std::filesystem::create_directory(dir, ec);
+}
+
+bool ReplayCache::HasHelper() const
+{
+  return std::any_of(m_paths.begin() + 1, m_paths.end(), StateStore::IsBeingWritten);
 }
 
 std::vector<std::pair<int, int>> ReplayCache::Unseen(int end) const
@@ -1213,7 +1406,7 @@ int ReplayCache::LastFrame() const
 
 std::optional<int> ReplayCache::CompleteTo() const
 {
-  return std::max(m_file.CompleteTo(), m_memory.CompleteTo());
+  return std::max(m_files[0].CompleteTo(), m_memory.CompleteTo());
 }
 
 std::vector<std::pair<int, int>> ReplayCache::Covered(int reach) const

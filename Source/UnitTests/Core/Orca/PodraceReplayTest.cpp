@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cstring>
 #include <filesystem>
 #include <map>
@@ -15,9 +16,9 @@
 #include "Common/CommonPaths.h"
 #include "Common/FileUtil.h"
 #include "Common/Hash.h"
-#include "Common/Swap.h"
 #include "Common/IOFile.h"
 #include "Common/ScopeGuard.h"
+#include "Common/Swap.h"
 #include "Core/HW/EXI/EXI.h"
 #include "Core/HW/GCMemcard/GCMemcard.h"
 #include "Core/HW/GCMemcard/GCMemcardRaw.h"
@@ -26,6 +27,7 @@
 #include "Core/Rollback/Loopback.h"
 #include "Core/Rollback/PodraceReplay.h"
 #include "Core/Rollback/ReplayCache.h"
+#include "Core/Rollback/SeekCapture.h"
 
 namespace
 {
@@ -151,8 +153,12 @@ std::vector<u8> RandomBytes(size_t size, u32 seed)
 
 Rollback::MachineImage RandomImage(size_t state, size_t mem1, size_t mem2, size_t l1, u32 seed)
 {
-  return {RandomBytes(state, seed), RandomBytes(mem1, seed + 1), RandomBytes(mem2, seed + 2),
-          RandomBytes(l1, seed + 3)};
+  return {RandomBytes(state, seed),
+          RandomBytes(mem1, seed + 1),
+          RandomBytes(mem2, seed + 2),
+          RandomBytes(l1, seed + 3),
+          RandomBytes(size_t{1} << 18, seed + 4),
+          {}};
 }
 
 void ExpectSameImage(const Rollback::MachineImage& actual, const Rollback::MachineImage& expected)
@@ -162,6 +168,7 @@ void ExpectSameImage(const Rollback::MachineImage& actual, const Rollback::Machi
   EXPECT_TRUE(actual.mem1 == expected.mem1);
   EXPECT_TRUE(actual.mem2 == expected.mem2);
   EXPECT_TRUE(actual.l1_cache == expected.l1_cache);
+  EXPECT_TRUE(actual.beside == expected.beside);
 }
 }  // namespace
 
@@ -1041,6 +1048,196 @@ TEST(PodraceReplayTest, LargeReplayStatesStayRightWhenJumpingBetweenThem)
   }
 }
 
+namespace
+{
+// What a SeekTracker gives for `now` after `before`.
+Rollback::SeekChange Change(const Rollback::MachineImage& before, const Rollback::MachineImage& now)
+{
+  Rollback::SeekChange change;
+  change.whole = false;
+  change.image.state = now.state;
+  change.image.l1_cache = now.l1_cache;
+  for (const u32 section : {1u, 2u, 4u})
+  {
+    const auto& was = *Rollback::SeekSections(before)[section];
+    const auto& is = *Rollback::SeekSections(now)[section];
+    for (u32 page = 0; page < is.size() / Rollback::SEEK_PAGE; ++page)
+    {
+      const auto at = is.begin() + page * Rollback::SEEK_PAGE;
+      if (std::equal(at, at + Rollback::SEEK_PAGE, was.begin() + page * Rollback::SEEK_PAGE))
+        continue;
+      change.pages.push_back({section, page});
+      change.bytes.insert(change.bytes.end(), at, at + Rollback::SEEK_PAGE);
+    }
+  }
+  return change;
+}
+
+Rollback::SeekChange Whole(const Rollback::MachineImage& image)
+{
+  Rollback::SeekChange change;
+  change.image = image;
+  return change;
+}
+}  // namespace
+
+TEST(PodraceReplayTest, StatesStoredAsChangesAreTheSameAsWholeOnes)
+{
+  CacheFixture f;
+  for (size_t i = 1; i < f.images.size(); ++i)
+  {
+    // Memory beside the savestate changes too, and changes back.
+    f.images[i].beside = f.images[i - 1].beside;
+    f.images[i].beside[(i % 3) * 5000] ^= 0xff;
+  }
+  {
+    ReplayCache cache;
+    cache.Init(f.replay, f.dir, 1);
+    cache.Store(0, Whole(f.images[0]));
+    // More at once than the queue holds: none may be dropped.
+    for (int i = 1; i < 8; ++i)
+    {
+      const auto change = Change(f.images[i - 1], f.images[i]);
+      EXPECT_LT(change.pages.size(), 8u);
+      cache.Store(i * 240, change);
+    }
+    f.ExpectAll(cache, 8);
+  }
+  ReplayCache reopened;
+  reopened.Init(f.replay, f.dir, 1);
+  f.ExpectAll(reopened, 8);
+
+  // There is nothing for a change to build on, so it isn't stored until a whole one was.
+  reopened.Store(9000, Change(f.images[6], f.images[7]));
+  EXPECT_EQ(reopened.Load(9000), nullptr);
+  reopened.Store(9240, Whole(f.images[6]));
+  reopened.Store(9480, Change(f.images[6], f.images[7]));
+  const auto* image = reopened.Load(9480);
+  ASSERT_NE(image, nullptr);
+  ExpectSameImage(*image, f.images[7]);
+
+  // A page outside of the memory is refused, and so is all that builds on it.
+  auto wrong = Change(f.images[6], f.images[7]);
+  wrong.pages[0].index = 1u << 20;
+  reopened.Store(9720, wrong);
+  reopened.Store(9960, Change(f.images[6], f.images[7]));
+  EXPECT_EQ(reopened.Load(9720), nullptr);
+  EXPECT_EQ(reopened.Load(9960), nullptr);
+}
+
+TEST(PodraceReplayTest, OnlyWhatIsNotTheGamesIsLeftOutOfItsHash)
+{
+  auto image = GameImage(1);
+  image.host_only = {{200, 10}, {1000, 50}};
+  const u64 hash = Rollback::GameHash(image);
+  const auto changed = [&](std::vector<u8> Rollback::MachineImage::* section, size_t at) {
+    auto other = image;
+    (other.*section)[at] ^= 1;
+    return Rollback::GameHash(other) != hash;
+  };
+  using Image = Rollback::MachineImage;
+  for (const size_t at : {200, 209, 1000, 1049})
+    EXPECT_FALSE(changed(&Image::state, at)) << at;
+  for (const size_t at : {0, 199, 210, 999, 1050, 299999})
+    EXPECT_TRUE(changed(&Image::state, at)) << at;
+  EXPECT_TRUE(changed(&Image::beside, 200));
+  EXPECT_TRUE(changed(&Image::mem1, 0));
+  EXPECT_TRUE(changed(&Image::mem1, 1000));
+  EXPECT_TRUE(changed(&Image::l1_cache, 1000));
+  // Such a part may have another size.
+  auto grown = image;
+  grown.state.insert(grown.state.begin() + 1010, 7, 0);
+  grown.host_only[1].size += 7;
+  EXPECT_EQ(Rollback::GameHash(grown), hash);
+}
+
+TEST(PodraceReplayTest, HelpersStoreTheirPartsForEverybody)
+{
+  using Rollback::PodraceReplay::kMarkerSeen;
+  using Rollback::PodraceReplay::kMarkerStretch;
+  const CacheFixture f;
+  const auto init = [&](ReplayCache& cache, ReplayCache::Role role, int helper = 0) {
+    cache.Init(f.replay, f.dir, 1, role, ReplayCache::kDefaultRamBudget,
+               ReplayCache::kDefaultDiskBudget, helper);
+  };
+  {
+    ReplayCache first, second, third, viewer;
+    init(first, ReplayCache::Role::Write);
+    f.Store(first, 0, 2);
+    // Nothing is shared out yet.
+    EXPECT_FALSE(first.Claim(0));
+    first.ForgetClaims(true);
+    EXPECT_FALSE(first.HasHelper());
+    init(second, ReplayCache::Role::Help, 1);
+    init(third, ReplayCache::Role::Help, 2);
+    init(viewer, ReplayCache::Role::Follow);
+    ASSERT_TRUE(second.WritesFile());
+    ASSERT_TRUE(third.WritesFile());
+    EXPECT_TRUE(first.HasHelper());
+    EXPECT_TRUE(first.Claim(0));
+    EXPECT_TRUE(second.Claim(480));
+    EXPECT_FALSE(third.Claim(480));
+    EXPECT_FALSE(first.Claim(480));
+
+    // They start from the first one's states.
+    f.ExpectAll(second, 2);
+    f.Store(second, 2, 4);
+    f.Store(third, 4, 8);
+    second.StoreMarker({480, kMarkerSeen, 0, 960});
+    second.StoreMarker({480, kMarkerStretch, 1, 960});
+    f.ExpectAll(second, 4);
+    second.Close();
+    EXPECT_TRUE(viewer.Poll());
+    EXPECT_TRUE(first.Poll());
+    f.ExpectAll(viewer, 8);
+    f.ExpectAll(first, 8);
+    EXPECT_EQ(first.Markers().size(), 2u);
+    third.Close();
+    EXPECT_FALSE(first.HasHelper());
+
+    // Were one of them wrong, none would count, for whoever looks now or later.
+    first.Distrust();
+    EXPECT_EQ(first.Count(), 1u);
+    EXPECT_TRUE(first.Markers().empty());
+    EXPECT_TRUE(viewer.Poll());
+    f.Store(first, 1, 3);
+    viewer.Poll();
+    EXPECT_EQ(viewer.Count(), 3u);
+    first.ForgetClaims(false);
+    EXPECT_FALSE(second.Claim(720));
+  }
+  ReplayCache viewer;
+  init(viewer, ReplayCache::Role::Follow);
+  EXPECT_EQ(viewer.Count(), 3u);
+  ReplayCache helper;
+  init(helper, ReplayCache::Role::Help, 2);
+  EXPECT_EQ(helper.Count(), 3u);
+  EXPECT_TRUE(helper.Markers().empty());
+}
+
+TEST(PodraceReplayTest, OldReplayStatesAreRemovedWithTheirParts)
+{
+  const CacheFixture f;
+  const auto file = [&](const std::string& name) { return fs::path(f.dir) / name; };
+  fs::create_directories(f.dir);
+  const auto old = fs::file_time_type::clock::now() - std::chrono::hours(48);
+  for (const std::string name : {"a.seekcache", "a.part1.seekcache", "b.seekcache"})
+  {
+    EXPECT_TRUE(File::WriteStringToFile(file(name).string(), std::string(1000, 'x')));
+    if (name != "a.part1.seekcache")
+      fs::last_write_time(file(name), name[0] == 'a' ? old : old + std::chrono::hours(24));
+  }
+  ReplayCache cache;
+  cache.Init(f.replay, f.dir, 1, ReplayCache::Role::Write, 0, 2500);
+  // One of the parts of "a" is the newest, so "b" goes first.
+  EXPECT_TRUE(fs::exists(file("a.seekcache")));
+  EXPECT_TRUE(fs::exists(file("a.part1.seekcache")));
+  EXPECT_FALSE(fs::exists(file("b.seekcache")));
+  cache.Init(f.replay, f.dir, 1, ReplayCache::Role::Write, 0, 1500);
+  EXPECT_FALSE(fs::exists(file("a.seekcache")));
+  EXPECT_FALSE(fs::exists(file("a.part1.seekcache")));
+}
+
 TEST(PodraceReplayTest, ReplayStatesAppearInAnotherProcessAsTheyAreStored)
 {
   const CacheFixture f;
@@ -1100,6 +1297,9 @@ TEST(PodraceReplayTest, StatesStoredWhileRecordingAreUsedForTheReplay)
     ReplayCache cache;
     cache.Init(f.replay, f.dir, build);
     ASSERT_TRUE(cache.WritesFile());
+    ASSERT_EQ(cache.Starts().size(), build == 1 ? 3u : 0u);
+    if (build == 1)
+      EXPECT_EQ(cache.Starts()[1], (std::pair{480, Rollback::GameHash(f.images[2])}));
     // Not in another build of the game.
     EXPECT_EQ(cache.Count(), build == 1 ? 3u : 0u);
     EXPECT_EQ(cache.CompleteTo(), std::nullopt);

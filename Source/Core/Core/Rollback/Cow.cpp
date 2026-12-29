@@ -743,6 +743,21 @@ bool Restore(u64 id, const std::function<void(u32 physical_address, u32 length)>
       });
 }
 
+bool ForEachChange(u64 id,
+                   const std::function<void(u32 physical_address, const u8* live, u32 length)>& f)
+{
+  Tracker& t = T();
+  std::lock_guard lock(t.lock);
+  if (!t.log || !t.log->Has(id))
+    return false;
+  t.log->ForEachPreImage(id, [&](std::size_t page, const u8* pre_image) {
+    const u8* const live = t.aliases[page];
+    if (std::memcmp(live, pre_image, t.page_size) != 0)
+      f(PhysicalOf(t, page), live, static_cast<u32>(t.page_size));
+  });
+  return true;
+}
+
 void Drop(u64 id)
 {
   Tracker& t = T();

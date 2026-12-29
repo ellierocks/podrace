@@ -3,6 +3,8 @@
 
 #include "Core/HW/DVD/DVDThread.h"
 
+#include <array>
+#include <cstddef>
 #include <map>
 #include <memory>
 #include <optional>
@@ -24,6 +26,7 @@
 #include "Core/HW/Memmap.h"
 #include "Core/HW/SystemTimers.h"
 #include "Core/IOS/ES/Formats.h"
+#include "Core/Rollback/Rollback.h"
 #include "Core/System.h"
 
 #include "DiscIO/Enums.h"
@@ -71,7 +74,29 @@ void DVDThread::DoState(PointerWrap& p)
   while (m_result_queue.Pop(result))
     m_result_map.emplace(result.first.id, std::move(result));
 
+  u32 offset = p.GetOffset() + sizeof(u32);
   p.Do(m_result_map);
+  if (p.IsWriteMode())
+  {
+    // A read is saved as it is in memory, with the time on this computer's clock and with the unset
+    // bytes between its fields. The time is only for the log. All else about the read is the
+    // game's.
+    using R = ReadRequest;
+    constexpr auto gap = [](u32 end, u32 next) { return std::pair(end, next - end); };
+    constexpr std::array HOST_ONLY{
+        gap(offsetof(R, copy_to_ram) + sizeof(R::copy_to_ram), offsetof(R, output_address)),
+        gap(offsetof(R, length) + sizeof(R::length), offsetof(R, partition)),
+        gap(offsetof(R, reply_type) + sizeof(R::reply_type), offsetof(R, id)),
+        gap(offsetof(R, realtime_started_us), sizeof(R)),
+    };
+    for (const auto& [id, read] : m_result_map)
+    {
+      offset += sizeof(id);
+      for (const auto& [begin, size] : HOST_ONLY)
+        Rollback::MarkHostOnly(p, offset + begin, size);
+      offset += u32(sizeof(R) + sizeof(u32) + read.second.size());
+    }
+  }
   p.Do(m_next_id);
 
   // m_disc isn't savestated (because it points to files on the

@@ -84,7 +84,8 @@ void DSPManager::DoState(PointerWrap& p)
   const bool skip_aram = !m_aram.wii_mode && Rollback::InRingSnapshotWithAram();
   if (!m_aram.wii_mode && !skip_aram)
   {
-    p.DoArray(m_aram.ptr, m_aram.size);
+    if (!Rollback::KeepBeside(p, m_aram.ptr, m_aram.size))
+      p.DoArray(m_aram.ptr, m_aram.size);
     if (p.IsReadMode())
       ResetARAMSnapshots();
   }
@@ -136,6 +137,15 @@ void DSPManager::DropARAMSnapshot(u64 id)
 void DSPManager::ResetARAMSnapshots()
 {
   m_aram_undo_log.reset();
+}
+
+bool DSPManager::ForEachWrittenARAMPage(u64 id,
+                                        const std::function<void(std::size_t page)>& f) const
+{
+  if (!m_aram_undo_log || !m_aram.ptr || !m_aram_undo_log->Has(id))
+    return false;
+  m_aram_undo_log->ForEachPreImage(id, [&f](std::size_t page, const u8*) { f(page); });
+  return true;
 }
 
 void DSPManager::TouchARAMRange(u32 offset, u32 length)

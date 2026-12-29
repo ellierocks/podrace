@@ -21,6 +21,8 @@
 #include "Common/CommonTypes.h"
 #include "InputCommon/GCPadStatus.h"
 
+class PointerWrap;
+
 namespace Core
 {
 class CPUThreadGuard;
@@ -70,10 +72,70 @@ public:
 // NAND contents are sent separately.
 struct MachineImage
 {
+  // A part of `state` that isn't the game's: see HostOnlyScope.
+  struct HostOnly
+  {
+    u32 offset = 0;
+    u32 size = 0;
+  };
+
   std::vector<u8> state;
   std::vector<u8> mem1;
   std::vector<u8> mem2;
   std::vector<u8> l1_cache;
+  // Only in a replay's states to seek to (SeekCapture.h): the large memories that `state` leaves
+  // out.
+  std::vector<u8> beside;
+  // In order. Only known while the state is captured.
+  std::vector<HostOnly> host_only;
+};
+
+// A memory that a state to seek to keeps beside its savestate, as it seldom changes.
+struct BesideRegion
+{
+  u8* data = nullptr;
+  u32 size = 0;
+  bool operator==(const BesideRegion&) const = default;
+};
+// For DoState of such a memory: true if a replay's state to seek to takes care of it (BesideScope),
+// so it isn't written or read here. Always false in co-op.
+bool KeepBeside(PointerWrap& p, u8* data, u32 size);
+
+struct SeekLayout
+{
+  std::vector<BesideRegion> beside;
+  std::vector<MachineImage::HostOnly> host_only;
+};
+
+// What a savestate gets in its lifetime depends on the computer or on how the game was run (with
+// pictures or without) and can't reach the game. Two states are of the same moment of a run if all
+// the rest is the same. It changes nothing in what is saved or loaded.
+class HostOnlyScope
+{
+public:
+  explicit HostOnlyScope(PointerWrap& p);
+  ~HostOnlyScope();
+  HostOnlyScope(const HostOnlyScope&) = delete;
+  HostOnlyScope& operator=(const HostOnlyScope&) = delete;
+
+private:
+  PointerWrap& m_p;
+  u32 m_begin;
+};
+
+// The same for bytes that `p` has already passed.
+void MarkHostOnly(const PointerWrap& p, u32 offset, u32 size);
+
+// Holds snapshots to that for its lifetime. Saving lists the memories; loading copies them from
+// `beside`.
+class BesideScope
+{
+public:
+  explicit BesideScope(SeekLayout* save);
+  explicit BesideScope(const std::vector<u8>& beside);
+  ~BesideScope();
+  BesideScope(const BesideScope&) = delete;
+  BesideScope& operator=(const BesideScope&) = delete;
 };
 
 // A ring of snapshots keyed by frame number. Saving overwrites the oldest slot.

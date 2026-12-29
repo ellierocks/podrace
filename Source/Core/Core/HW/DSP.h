@@ -3,6 +3,8 @@
 
 #pragma once
 
+#include <cstddef>
+#include <functional>
 #include <memory>
 
 #include "Common/CommonTypes.h"
@@ -99,6 +101,8 @@ public:
   bool RestoreARAM(u64 id);
   void DropARAMSnapshot(u64 id);
   void ResetARAMSnapshots();
+  // Calls f(page) for each 4 KB page of ARAM written since that snapshot. False if it is gone.
+  bool ForEachWrittenARAMPage(u64 id, const std::function<void(std::size_t page)>& f) const;
 
   // TODO: Maybe rethink this? The timing is unpredictable.
   void GenerateDSPInterruptFromDSPEmu(DSPInterruptType type, int cycles_into_future = 0);

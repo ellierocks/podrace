@@ -7,6 +7,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstring>
+#include <optional>
 #include <span>
 #include <tuple>
 #include <unordered_set>
@@ -19,6 +20,7 @@
 #include <intrin.h>
 #endif
 
+#include "Common/ChunkFile.h"
 #include "Common/Config/Config.h"
 #include "Common/FPURoundMode.h"
 #include "Common/Logging/Log.h"
@@ -33,7 +35,6 @@
 #include "Core/HW/SystemTimers.h"
 #include "Core/HW/VideoInterface.h"
 #include "Core/IOS/FS/HostBackend/FS.h"
-#include "VideoCommon/Fifo.h"
 #include "Core/IOS/IOS.h"
 #include "Core/Orca/Activity.h"
 #include "Core/Orca/Games/Lsw1/ChapterLoad.h"
@@ -41,15 +42,15 @@
 #include "Core/Orca/Games/Lsw1/PadClamp.h"
 #include "Core/Orca/JitWarm.h"
 #include "Core/Orca/Perf.h"
-#include "Core/Orca/RunProfile.h"
 #include "Core/Orca/Profile.h"
+#include "Core/Orca/RunProfile.h"
 #include "Core/Orca/Session/Events.h"
 #include "Core/Orca/Session/Online.h"
 #include "Core/Orca/Session/PadCodec.h"
 #include "Core/Orca/Status.h"
-#include "Core/Orca/UX/OrbCombo.h"
 #include "Core/Orca/UX/Controllers.h"
 #include "Core/Orca/UX/GamePatches.h"
+#include "Core/Orca/UX/OrbCombo.h"
 #include "Core/Orca/UX/OverlayKey.h"
 #include "Core/PowerPC/JitCommon/JitBase.h"
 #include "Core/PowerPC/JitInterface.h"
@@ -69,6 +70,7 @@
 #include "InputCommon/ControllerInterface/ControllerInterface.h"
 #include "InputCommon/GCAdapter.h"
 #include "InputCommon/LocalInput.h"
+#include "VideoCommon/Fifo.h"
 #include "VideoCommon/Present.h"
 #include "VideoCommon/VideoState.h"
 
@@ -325,6 +327,72 @@ SnapshotScope::~SnapshotScope()
   s_ring_cow_fake_vmem.store(false, std::memory_order_relaxed);
   s_in_ring_snapshot.store(false, std::memory_order_relaxed);
   s_in_snapshot.store(false, std::memory_order_relaxed);
+}
+
+// CPU thread only.
+static SeekLayout* s_seek_save = nullptr;
+static const std::vector<u8>* s_beside_load = nullptr;
+static std::size_t s_beside_offset = 0;
+
+BesideScope::BesideScope(SeekLayout* save)
+{
+  save->beside.clear();
+  save->host_only.clear();
+  s_seek_save = save;
+}
+
+BesideScope::BesideScope(const std::vector<u8>& beside)
+{
+  s_beside_load = &beside;
+  s_beside_offset = 0;
+}
+
+BesideScope::~BesideScope()
+{
+  s_seek_save = nullptr;
+  s_beside_load = nullptr;
+}
+
+bool KeepBeside(PointerWrap& p, u8* data, u32 size)
+{
+  if (s_seek_save)
+  {
+    // Saving starts over if its buffer was too small.
+    auto& regions = s_seek_save->beside;
+    const auto same = [&](const BesideRegion& region) { return region.data == data; };
+    if (std::ranges::none_of(regions, same))
+      regions.push_back({data, size});
+    return true;
+  }
+  if (!s_beside_load || !p.IsReadMode())
+    return false;
+  if (size > s_beside_load->size() - s_beside_offset)
+  {
+    p.SetVerifyMode();
+    return true;
+  }
+  std::memcpy(data, s_beside_load->data() + s_beside_offset, size);
+  s_beside_offset += size;
+  return true;
+}
+
+HostOnlyScope::HostOnlyScope(PointerWrap& p) : m_p(p), m_begin(p.GetOffset())
+{
+}
+
+HostOnlyScope::~HostOnlyScope()
+{
+  MarkHostOnly(m_p, m_begin, m_p.GetOffset() - m_begin);
+}
+
+void MarkHostOnly(const PointerWrap& p, u32 offset, u32 size)
+{
+  if (!s_seek_save || !p.IsWriteMode())
+    return;
+  // Saving starts over if its buffer was too small.
+  auto& all = s_seek_save->host_only;
+  std::erase_if(all, [offset](const auto& other) { return other.offset >= offset; });
+  all.push_back({offset, size});
 }
 
 SnapshotRing::SnapshotRing(std::size_t slots) : m_slots(std::max<std::size_t>(slots, 2))
@@ -769,6 +837,9 @@ bool SnapshotRing::RestoreImage(Core::System& system, const MachineImage& image)
   std::memcpy(memory.GetL1Cache(), image.l1_cache.data(), image.l1_cache.size());
   ForgetLearnedJitAddresses(system, changed_code_lines);
   SnapshotScope scope;
+  std::optional<BesideScope> beside;
+  if (!image.beside.empty())
+    beside.emplace(image.beside);
   VideoCommon_SetSnapshotRedisplays(true);
   // Loading only reads the buffer.
   const bool ok = State::LoadFromBufferForRollback(
