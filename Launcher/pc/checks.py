@@ -11,6 +11,8 @@ heavy slot. Each failure comes with the command that repeats it, and only its lo
 """
 
 import argparse
+import bisect
+import itertools
 import os
 import queue
 import shlex
@@ -37,14 +39,8 @@ CHAPTER_ENDS = (6, 13, 22, 32, 43, 51, 61, 71, 75, 78, 83, 87, 97, 99, 104, 110,
 
 def groups(rooms, size):
     """Rooms a few at a time from one chapter, so that starting the games costs less."""
-    part = []
-    for room in rooms:
-        part.append(room)
-        if len(part) == size or room in CHAPTER_ENDS:
-            yield part
-            part = []
-    if part:
-        yield part
+    for _, chapter in itertools.groupby(rooms, lambda room: bisect.bisect_left(CHAPTER_ENDS, room)):
+        yield from itertools.batched(chapter, size)
 
 
 def sweep(name, rooms, size, options):
@@ -92,11 +88,13 @@ def repairs(only):
                 yield (f"repair-{name}-p{seat + 1}:{listed}",
                        f"--rooms {listed} --fast --repair-test {frames} --repair-seat {seat}")
     # Nothing can be repaired on a status screen, so that waits for the next room, after its opening text.
+    # The first one leaves for the diner by itself.
     for room in only:
         if room in CHAPTER_ENDS:
             for seat in (0, 1):
                 yield (f"repair-status-p{seat + 1}:{room}",
-                       f"--rooms {room},{8 if room == 6 else 2} --room-frames 3400 --fast --repair-test 3600 --repair-seat {seat}")
+                       f"--rooms {room}{'' if room == 6 else ',2'} --room-frames 3400 --fast --repair-test 3400 "
+                       f"--repair-seat {seat}")
 
 
 SETS = {"quick": (quick, "the tour with the sync test, and that a wrong hash, a drift and repairs are noticed")}
