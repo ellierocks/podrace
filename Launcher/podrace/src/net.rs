@@ -12,10 +12,10 @@ use tungstenite::{Error, Message, WebSocket};
 use crate::settings::DEFAULT_SERVER;
 use crate::Event;
 
-const PING_EVERY: Duration = Duration::from_secs(10);
+pub(crate) const PING_EVERY: Duration = Duration::from_secs(10);
 /// Both room servers answer pings, so this long without a word means the connection is gone even
 /// if the system hasn't noticed (a changed address, a router that forgot it).
-const SILENT_LIMIT: Duration = Duration::from_secs(25);
+pub(crate) const SILENT_LIMIT: Duration = Duration::from_secs(25);
 
 pub struct Room {
     pub tx: Sender<ClientMsg>,
@@ -94,18 +94,24 @@ pub fn connect(
     Room { tx }
 }
 
-fn set_timeout(ws: &WebSocket<MaybeTlsStream<TcpStream>>, timeout: Option<Duration>) {
-    let stream: &TcpStream = match ws.get_ref() {
-        MaybeTlsStream::Plain(s) => s,
-        MaybeTlsStream::Rustls(s) => s.get_ref(),
-        _ => return,
-    };
+pub(crate) type Socket = WebSocket<MaybeTlsStream<TcpStream>>;
+
+pub(crate) fn stream(ws: &Socket) -> Option<&TcpStream> {
+    match ws.get_ref() {
+        MaybeTlsStream::Plain(s) => Some(s),
+        MaybeTlsStream::Rustls(s) => Some(s.get_ref()),
+        _ => None,
+    }
+}
+
+fn set_timeout(ws: &Socket, timeout: Option<Duration>) {
+    let Some(stream) = stream(ws) else { return };
     let _ = stream.set_read_timeout(timeout);
     let _ = stream.set_nodelay(true);
 }
 
 /// Opens the first of `urls` that answers.
-fn open(urls: &[String]) -> Result<WebSocket<MaybeTlsStream<TcpStream>>, String> {
+pub(crate) fn open(urls: &[String]) -> Result<Socket, String> {
     let config = WebSocketConfig::default()
         .max_message_size(Some(MAX_MESSAGE))
         .max_frame_size(Some(MAX_MESSAGE));

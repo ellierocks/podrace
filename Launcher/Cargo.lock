@@ -2196,6 +2196,7 @@ dependencies = [
  "crc32fast",
  "directories",
  "eframe",
+ "fastrand",
  "image",
  "libc",
  "nod",
