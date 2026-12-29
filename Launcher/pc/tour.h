@@ -4,7 +4,8 @@
 
 // Test only: what the automated tests do to the game, the same in co-op, a solo recording and its
 // playback. PODRACE_PC_TOUR picks the short tour (1), the long soak (2) or
-// every room in PODRACE_PC_ROOMS (3).
+// every room in PODRACE_PC_ROOMS (3), where PODRACE_PC_ROAM takes the players to every opponent and
+// PODRACE_PC_ROOM_END leaves each room that many frames in.
 
 BOOL tour_init(void);
 // As a step begins, before its pads.

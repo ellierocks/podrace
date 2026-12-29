@@ -336,7 +336,7 @@ static void draw_mods(void) {
 // The panel: hearts, studs and all else in front of the scene. Menus come through here too.
 static int draw_panel(void) {
     int result = ((int (*)(void))0x480760)();
-    if (!link_replaying())
+    if (!link_undrawn())
         draw_mods();
     return result;
 }

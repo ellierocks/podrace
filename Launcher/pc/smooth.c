@@ -224,7 +224,7 @@ static int draw_character(int model, int anim, const float *matrix, int second, 
                           const BYTE *who, int flags) {
     size_t i = (size_t)(who - object(0)) / OBJECT_SIZE;
     drawing = NULL;
-    if (!link_replaying() && i < OBJECTS &&
+    if (!link_undrawn() && i < OBJECTS &&
         (offsets[i][0] || offsets[i][1] || offsets[i][2] || turns[i])) {
         drawing = offsets[i];
         turning[0] = sinf(turns[i]);
@@ -316,7 +316,7 @@ static void set_view(int state, const float *view) {
 // Update sets the camera before it is known whether this step will be drawn, so the shifted view
 // goes to Direct3D just before the scene and the real one goes back after it.
 static void draw_scene(void) {
-    shifted = scene_shifted = !link_replaying() && shifting() && !*(int *)0x7a0e98;
+    shifted = scene_shifted = !link_undrawn() && shifting() && !*(int *)0x7a0e98;
     if (shifted)
         set_view(2, VIEW);
     ((void (*)(void))0x457b80)();

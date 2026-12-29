@@ -310,8 +310,11 @@ def launch_seat(args, root, seat, run, me, peer, base_env, extra_env=None):
         PODRACE_PC_INPUT="00414457534a4b4c491b5145002527262861626365716466",
         PODRACE_PC_ROOMS=",".join(map(str, args.rooms or ())),
         PODRACE_PC_ROOM_FRAMES=str(args.room_frames),
+        **({"PODRACE_PC_ROAM": "1"} if args.roam else {}),
+        PODRACE_PC_ROOM_END=str(args.room_end or 0),
         PODRACE_PC_TOUR="3" if args.rooms else "2" if args.soak is not None else str(int(args.tour)),
         PODRACE_PC_SYNCTEST=str(args.synctest),
+        PODRACE_PC_SYNCTEST_EVERY=str(args.sync_every),
         PODRACE_PC_TRACE="1",
         PODRACE_WINDOWED="1",
         PODRACE_PC_RESOLUTION="640x480",
@@ -1270,6 +1273,9 @@ def build_parser():
         "--lose-device", type=int, metavar="FRAMES", help="lose the Direct3D device this often, as alt-tab does"
     )
     parser.add_argument("--synctest", type=int, choices=range(9), default=0)
+    parser.add_argument("--sync-every", type=int, metavar="STEPS",
+                        help="go back on every one of this many steps: each (1), or with --fast as many as --synctest, "
+                             "so that every step is still played again once")
     parser.add_argument("--mods", metavar="IDS", default="", help="mods to turn on, with commas between")
     parser.add_argument("--guest-mods", metavar="IDS", default="", help="more of them, only in P2's game")
     parser.add_argument("--mod-options", metavar="LIST", default="",
@@ -1282,6 +1288,10 @@ def build_parser():
     parser.add_argument("--soak", type=int, metavar="SEED", help="random pads across three rooms")
     parser.add_argument("--rooms", type=room_list, metavar="LIST", help="random pads in each of these rooms, as in 2-4,8")
     parser.add_argument("--room-frames", type=int, default=ROOM_FRAMES, help="how long --rooms gives each room")
+    parser.add_argument("--roam", action="store_true",
+                        help="with --rooms, take both players to everyone else in the room in turn, bosses too, and hit them")
+    parser.add_argument("--room-end", type=int, metavar="FRAMES",
+                        help="with --rooms, leave each room by a door after this long, or end the chapter if it has none")
     parser.add_argument("--saves", type=Path, help="continue from the saves in this folder, or fill it if there are none")
     parser.add_argument("--stick", action="store_true", help="with --soak, mostly analog directions")
     parser.add_argument("--gait", action="store_true", help="show Player 1's speed at several stick tilts")
@@ -1316,6 +1326,10 @@ def build_parser():
 def validate_args(parser, args):
     if args.seeks and (not args.play or args.expect != 6 or min(args.seeks) <= 1 or len(args.seeks) < 2):
         parser.error("--seeks needs --play --expect 6 and at least two frames after the first")
+    if (args.roam or args.room_end) and not args.rooms:
+        parser.error("--roam and --room-end need --rooms")
+    if args.room_end and not 0 < args.room_end < args.room_frames:
+        parser.error("--room-end comes before the end of --room-frames")
     if args.rooms:
         args.tour = True
         args.frames = FIRST_ROOM + args.room_frames * len(args.rooms)
@@ -1337,7 +1351,7 @@ def validate_args(parser, args):
         parser.error("Expected finite nonnegative latency and jitter, and loss below 100 percent")
     if args.fast and (
         args.seat is not None or args.solo or args.play or args.connect_test or needs_net_proxy(args)
-        or args.blackout_secs or args.address_change or args.timeout_test or args.soak is not None
+        or args.blackout_secs or args.address_change or args.timeout_test or (args.soak is not None and not args.rooms)
         or args.lose_device or args.fullscreen or args.shots or args.gait
         or os.getenv("PODRACE_PC_TEST_HITCH") or os.getenv("PODRACE_PC_TEST_VBLANK_HZ")
     ):
@@ -1346,6 +1360,10 @@ def validate_args(parser, args):
         parser.error("--solo needs --record")
     if args.movie and (args.tour or args.gait):
         parser.error("--movie needs the plain script, as the others count from a start without it")
+    if args.sync_every is None:
+        args.sync_every = max(1, args.synctest) if args.fast else 1
+    if args.sync_every < 1:
+        parser.error("--sync-every counts from 1")
     if args.frames is None:
         args.frames = 4200 if args.tour else 6920 if args.movie else 6780
     if args.seat is not None and args.synctest:

@@ -15,7 +15,7 @@
 
 // 4b65d0 draws a rigid model. The answer is at 0x14(%esp) before it takes its matrix.
 __attribute__((naked)) static void rigid(void) {
-    __asm__("call _link_replaying\n"
+    __asm__("call _link_undrawn\n"
             "test %eax, %eax\n"
             "jnz 1f\n"
             "mov 0x779514, %eax\n" // what the jump replaced
@@ -32,7 +32,7 @@ __attribute__((naked)) static void skinned(void) {
     __asm__("test %eax, %eax\n"
             "jz 2f\n"
             "push %eax\n"
-            "call _link_replaying\n"
+            "call _link_undrawn\n"
             "test %eax, %eax\n"
             "pop %eax\n"
             "jnz 1f\n"
@@ -46,7 +46,7 @@ __attribute__((naked)) static void skinned(void) {
 
 // The glows on a skinned model go in a queue of their own.
 __attribute__((naked)) static void glows(void) {
-    __asm__("call _link_replaying\n"
+    __asm__("call _link_undrawn\n"
             "test %eax, %eax\n"
             "jnz 1f\n"
             "mov 0x3c(%ebp), %ebx\n"
@@ -60,13 +60,13 @@ __attribute__((naked)) static void glows(void) {
 // Text, sprites and other single polygons fill in their own entry first.
 static void queue(BYTE *material, void *entry) {
     // While it records a list to draw again later, keep everything.
-    if (!link_replaying() || *(DWORD *)0x2fc94cc)
+    if (!link_undrawn() || *(DWORD *)0x2fc94cc)
         ((void (*)(BYTE *, void *))0x519580)(material, entry);
 }
 
 // 519990 draws and empties the queues. Leave the counters as it does.
 static void draw_queues(void) {
-    if (!link_replaying()) {
+    if (!link_undrawn()) {
         ((void (*)(void))0x519990)();
         return;
     }
@@ -83,7 +83,7 @@ static void draw_queues(void) {
 // The window's messages wait for the next frame that is shown. Each look for one is a trip to
 // the server in Wine, and a lost focus should not land halfway through a replay.
 static int pump(void) {
-    if (link_replaying()) {
+    if (link_undrawn()) {
         replay_pump_seek();
         return 1;
     }
@@ -93,7 +93,7 @@ static int pump(void) {
 // Update hands every playing sound its volume and position here, taking DirectSound's lock for
 // each. None of that is in the snapshots, and the next frame that is shown does it again.
 static void update_sounds(void) {
-    if (!link_replaying())
+    if (!link_undrawn())
         ((void (*)(void))0x4e7110)();
 }
 

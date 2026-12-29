@@ -653,7 +653,9 @@ static void report_state(unsigned frame, uint32_t hash, BOOL always) {
 // confirmed counts actual pads consumed. Packet.confirmed is the last
 // publishable start-of-step hash, so it can be one frame further ahead.
 // first is zero outside a reversible stretch of gameplay.
-static unsigned live, cursor, confirmed, first, depth, corrected, replayed, tested, replay_origin;
+static unsigned live, cursor, confirmed, first, corrected, replayed, tested, replay_origin;
+// The sync test goes back this many steps, on every one of this many.
+static unsigned depth, every = 1;
 static unsigned agreed, heard; // The last step held for a load, and the last whose sounds played.
 static BOOL verifying, desync, retry, fallback, repaired;
 // The last frame the host's state replaced here. The desync test must not break those again.
@@ -683,6 +685,11 @@ BOOL link_desynced(void) { return desync; }
 BOOL link_predicting(void) { return local.rollback && !fallback && !desync; }
 BOOL link_pre_correcting(void) { return pre_state != PRE_IDLE; }
 BOOL link_replaying(void) { return cursor < live || link_pre_correcting() || replay_skip_render(); }
+// Shown on different steps in the two games, so that a step which only comes out the same when it is
+// drawn makes them differ.
+BOOL link_undrawn(void) {
+    return link_replaying() || (present_fast_pair() && live % 60 != (seat ? 30 : 0));
+}
 int link_seat(void) { return seat; }
 unsigned link_current(void) { return cursor; }
 void link_fallback(void) {
@@ -1139,7 +1146,9 @@ void link_frame(PadWord pads[2]) {
             fprintf(stderr, "PC verify level=%d depth=%u replay_us=%.1f %s\n", *(int *)0x772434,
                     depth, elapsed * 1000, costs);
         }
-        if (verifying && trace && !(live % 30))
+        static unsigned next_told;
+        if (verifying && trace && live >= next_told) {
+            next_told = live - live % 30 + 30;
             fprintf(stderr, "PC sync level=%d k=%u through=%u in=%s\n", *(int *)0x772434, depth, live,
                     *(DWORD *)0x2f53ccc     ? "save"
                     : *(DWORD *)0x78b348    ? "pause"
@@ -1147,6 +1156,7 @@ void link_frame(PadWord pads[2]) {
                     : *(DWORD *)0x32a02e8   ? "cutscene"
                     : *(float *)0x7732d0 >= 0 ? "fade"
                                             : "play");
+        }
         verifying = FALSE;
     } else {
         cost_stop(); // One that rewound to the current step and replayed nothing.
@@ -1154,6 +1164,8 @@ void link_frame(PadWord pads[2]) {
         if (live == 1) {
             const char *k = getenv("PODRACE_PC_SYNCTEST");
             depth = k ? atoi(k) : 0;
+            const char *n = getenv("PODRACE_PC_SYNCTEST_EVERY");
+            every = n && atoi(n) > 1 ? atoi(n) : 1;
             if (getenv("PODRACE_PC_SCRIPT"))
                 tour_init();
             if (depth > WINDOW)
@@ -1190,7 +1202,9 @@ void link_frame(PadWord pads[2]) {
                     tested);
             snapshot_report(replayed, replay_ms);
         }
-        if (depth && first && live - first >= depth && predictable()) {
+        if (depth && first && live - first >= depth && predictable() &&
+            // Not on the same steps in both games, so that what one goes back to the other doesn't.
+            (live + (seat ? every / 2 : 0)) % every == 0) {
             verifying = TRUE;
             rewind_to(live - depth);
             advance(pads, TRUE);

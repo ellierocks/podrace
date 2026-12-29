@@ -320,10 +320,25 @@ and checks both players move in Episode I's first level with matching hashes. Pa
 `--jitter 5 --jitter-seed 171` varies each one-way delay by up to 5 ms with independent
 random streams in each direction. Run `python3 pc/pair-test.py` to check the proxy options.
 
-For local simulation checks, add `--fast` to run without frame pacing and show two pictures per second.
-For example, `--fast --tour --synctest 8` keeps every scripted step, rollback check and save
-assertion. Use regular speed for network, display, timing and soak tests. A fast tour does
-not replace the two network runs below.
+For local simulation checks, add `--fast`: no frame pacing, and only one step in 60 draws, on different
+steps in the two games. The rest run the game's drawing code without the renderer, as a replayed step
+does. With `--synctest N` it goes back `N` steps on every `N`th step, so each step is still played again
+once. `--sync-every 1` goes back on every step. The games run at normal speed while a repair is on its way.
+Confirmed hashes are the same at both speeds. Use regular speed for network, display, timing and long
+soak tests. A fast tour does not replace the two network runs below.
+
+`pc/checks.py` runs a named set of fast checks, two pairs at a time, and prints only what fails, with the
+command that repeats it:
+
+```sh
+python3 pc/checks.py /path/to/LegoStarwars.exe target/debug quick
+python3 pc/checks.py --list
+```
+
+On Star it needs nothing around it: it takes one `heavy` slot and a hidden desktop by itself. `quick`
+takes under a minute and also checks that a wrong hash, a drift and repairs are still noticed. `rooms1`,
+`ends1` and `repairs1` go through Episode I, and 2 and 3 through the others. After a fix, add `--rooms 40-43`
+to rerun only the rooms it touches, and `--seed` for other random pads.
 
 For the rollback test, use the stock Japanese 1.0 executable. The tour starts a new game,
 joins Player 2 and uses scripted room requests to reach Negotiations and Invasion of Naboo
@@ -363,6 +378,10 @@ and again twice while the game recovers.
 seconds, with `--soak SEED` picking the inputs. The numbers are the game's own, up to 123, and the
 test fails if a room is never seen. Random inputs sometimes walk straight back out of one, so try it
 again by itself before looking for a bug. Add `--synctest 4` to check every step of them.
+`--roam` takes both players to each opponent in the room in turn, bosses too, and hits them there, which
+random pads rarely manage. `--room-end 300` leaves each room by one of its doors after 300 frames, or ends
+the chapter if it has none, and then the game goes on by itself. Both are part of the scripted steps in
+`pc/tour.c`, which only run with a script.
 `--room-frames 4500` stays in each for 75 seconds instead, long enough for an intro or outro to play and
 lead to the next room by itself.
 `--saves DIR` checks that both games wrote the same saves and keeps them in `DIR`. When `DIR` already has

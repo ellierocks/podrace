@@ -238,13 +238,13 @@ static BOOL unfiltered(IDirect3DDevice9 *d) {
         InterlockedExchange(&foreign_calls, 0);
         clear_known();
     }
-    if (deferred && !link_replaying())
+    if (deferred && !link_undrawn())
         flush(d);
     return FALSE;
 }
 
 static HRESULT set(IDirect3DDevice9 *d, UINT at, DWORD value) {
-    return link_replaying() ? remember(at, value) : pass(d, at, value);
+    return link_undrawn() ? remember(at, value) : pass(d, at, value);
 }
 
 static HRESULT WINAPI set_render_state(IDirect3DDevice9 *d, D3DRENDERSTATETYPE state, DWORD value) {
@@ -334,7 +334,7 @@ static HRESULT set_constants(IDirect3DDevice9 *d, Constants *c, SetConstants rea
                              const float *data, UINT count) {
     if (start >= CONSTANTS || count > CONSTANTS - start || !data || unfiltered(d))
         return real(d, start, data, count);
-    if (!link_replaying())
+    if (!link_undrawn())
         return send_constants(d, c, real, start, data, count, FALSE);
     if (!count)
         return D3D_OK;
@@ -390,7 +390,7 @@ static HRESULT WINAPI get_depth(IDirect3DDevice9 *d, IDirect3DSurface9 **surface
 }
 
 static HRESULT WINAPI set_viewport(IDirect3DDevice9 *d, const D3DVIEWPORT9 *viewport) {
-    if (!viewport || unfiltered(d) || !link_replaying())
+    if (!viewport || unfiltered(d) || !link_undrawn())
         return stock.SetViewport(d, viewport);
     want_viewport = *viewport;
     viewport_queued = deferred = TRUE;
@@ -400,27 +400,27 @@ static HRESULT WINAPI set_viewport(IDirect3DDevice9 *d, const D3DVIEWPORT9 *view
 // Without the frame's draws, clearing or copying would only spoil what the last shown one left.
 static HRESULT WINAPI clear(IDirect3DDevice9 *d, DWORD count, const D3DRECT *rects, DWORD flags,
                             D3DCOLOR color, float z, DWORD stencil) {
-    if (!unfiltered(d) && link_replaying())
+    if (!unfiltered(d) && link_undrawn())
         return D3D_OK;
     return stock.Clear(d, count, rects, flags, color, z, stencil);
 }
 
 static HRESULT WINAPI stretch(IDirect3DDevice9 *d, IDirect3DSurface9 *from, const RECT *source,
                               IDirect3DSurface9 *to, const RECT *dest, D3DTEXTUREFILTERTYPE filter) {
-    if (!unfiltered(d) && link_replaying())
+    if (!unfiltered(d) && link_undrawn())
         return D3D_OK;
     return stock.StretchRect(d, from, source, to, dest, filter);
 }
 
 static HRESULT WINAPI draw(IDirect3DDevice9 *d, D3DPRIMITIVETYPE type, UINT start, UINT count) {
-    if (!unfiltered(d) && link_replaying())
+    if (!unfiltered(d) && link_undrawn())
         return D3D_OK;
     return stock.DrawPrimitive(d, type, start, count);
 }
 
 static HRESULT WINAPI draw_indexed(IDirect3DDevice9 *d, D3DPRIMITIVETYPE type, INT base,
                                    UINT min_vertex, UINT vertices, UINT index, UINT count) {
-    if (!unfiltered(d) && link_replaying())
+    if (!unfiltered(d) && link_undrawn())
         return D3D_OK;
     return stock.DrawIndexedPrimitive(d, type, base, min_vertex, vertices, index, count);
 }
@@ -429,7 +429,7 @@ static HRESULT WINAPI draw_indexed(IDirect3DDevice9 *d, D3DPRIMITIVETYPE type, I
 static HRESULT WINAPI draw_up(IDirect3DDevice9 *d, D3DPRIMITIVETYPE type, UINT count,
                               const void *vertices, UINT stride) {
     BOOL filtered = !unfiltered(d);
-    if (filtered && link_replaying())
+    if (filtered && link_undrawn())
         return D3D_OK;
     if (filtered)
         cells[AT_STREAM].known = FALSE;
@@ -440,7 +440,7 @@ static HRESULT WINAPI draw_indexed_up(IDirect3DDevice9 *d, D3DPRIMITIVETYPE type
                                       UINT vertices, UINT count, const void *indices, D3DFORMAT format,
                                       const void *data, UINT stride) {
     BOOL filtered = !unfiltered(d);
-    if (filtered && link_replaying())
+    if (filtered && link_undrawn())
         return D3D_OK;
     if (filtered)
         cells[AT_STREAM].known = cells[AT_INDICES].known = FALSE;
@@ -450,7 +450,7 @@ static HRESULT WINAPI draw_indexed_up(IDirect3DDevice9 *d, D3DPRIMITIVETYPE type
 
 // Overlays also draw from EndScene, where a frame that isn't shown has no place for them.
 static HRESULT WINAPI begin_scene(IDirect3DDevice9 *d) {
-    if (!unfiltered(d) && link_replaying())
+    if (!unfiltered(d) && link_undrawn())
         return D3D_OK;
     HRESULT result = stock.BeginScene(d);
     if (SUCCEEDED(result))
@@ -459,7 +459,7 @@ static HRESULT WINAPI begin_scene(IDirect3DDevice9 *d) {
 }
 
 static HRESULT WINAPI end_scene(IDirect3DDevice9 *d) {
-    return !unfiltered(d) && link_replaying() ? D3D_OK : stock.EndScene(d);
+    return !unfiltered(d) && link_undrawn() ? D3D_OK : stock.EndScene(d);
 }
 
 // The game doesn't use state blocks, but an overlay puts the state back with one.
@@ -505,7 +505,7 @@ static const EffectCall stock_commit_changes = (EffectCall)0x58c926;
 static const EffectCall stock_end_pass = (EffectCall)0x579e1d;
 
 static BOOL skip_pass(void) {
-    return link_replaying() && filtering && !InterlockedCompareExchange(&filter_recovering, 0, 0) &&
+    return link_undrawn() && filtering && !InterlockedCompareExchange(&filter_recovering, 0, 0) &&
            GetCurrentThreadId() == filter_thread;
 }
 

@@ -425,7 +425,8 @@ static int present(int a, int b) {
     } else {
         present_clear_sample();
     }
-    if (live_step && !present_fast_pair() && !replay_fast())
+    // A repair is sent at a real rate, and its frame would soon be too old for an unpaced game.
+    if (live_step && (!present_fast_pair() || repair_active()) && !replay_fast())
         pacing_wait_linked(linked ? link_wake_event() : NULL, linked ? link_arm_pre_correction : NULL);
     else if (linked && !live_step && link_finish_pre_correction())
         pacing_resume_wait(link_wake_event(), link_arm_pre_correction);
@@ -478,7 +479,7 @@ static BOOL keep_active(void) {
 static BOOL ping_shown;
 // The opening text waits a little in each step, on top of the pacing. Seeking and unpaced playback don't.
 static void WINAPI text_sleep(DWORD ms) {
-    if (!replay_fast())
+    if (!replay_fast() && !present_fast_pair())
         Sleep(ms);
 }
 
@@ -745,7 +746,7 @@ static BOOL install(void) {
     if (((linked || replay_recording()) && !n) ||
         (linked && (!effects_install(redirect) || !smooth_install(redirect))) ||
         ((linked || replay_playing()) && !replayed_install(redirect)) ||
-        (replay_playing() && !text_waits()) ||
+        ((replay_playing() || present_fast_pair()) && !text_waits()) ||
         (steady && !redirect((BYTE *)0x480c20, 0x528920, snapshot_arena)))
         return FALSE;
     // Solo too: Alt+Tab out of fullscreen can lose the device again while the game recovers.
