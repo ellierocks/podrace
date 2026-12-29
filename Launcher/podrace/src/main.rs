@@ -2038,8 +2038,7 @@ impl App {
                         if let Some(error) = replay.saves_error {
                             self.log.push(format!("Couldn't note the saves after the PC game stopped: {error}"));
                         }
-                        // Short recordings are only the logos before a reset.
-                        if replay.frames > 600 {
+                        if pc_watch::worth_preparing(replay.frames) {
                             self.pc_preparer.later(path);
                         }
                         if closed && replay.truncated {
@@ -3505,7 +3504,7 @@ impl App {
                 &replays::root(&self.dirs.data),
                 &pc_replays::root(&self.dirs.data),
             ) {
-                Ok((run, _dst)) => {
+                Ok((run, temp, paths)) => {
                     self.notice = Some(format!(
                         "Imported combined run \"{}\" ({} segments).",
                         run.manifest.title,
@@ -3517,6 +3516,7 @@ impl App {
                             self.load_replays();
                         }
                         combined_runs::Platform::Pc => {
+                            self.pc_preparer.imported_run(&self.dirs.data, temp, paths);
                             self.invalidate_pc_replays();
                             self.load_pc_replays();
                         }
@@ -3616,6 +3616,7 @@ impl App {
                     .and_then(|n| n.to_str())
                     .unwrap_or("the replay");
                 self.notice = Some(format!("Imported {name}."));
+                self.pc_preparer.imported(&self.dirs.data, dst);
                 self.invalidate_pc_replays();
                 self.load_pc_replays();
             }
@@ -4527,6 +4528,19 @@ mod tests {
         app.handle(event);
         assert!(app.console_copy.is_none());
         assert_eq!(app.error.as_deref(), Some("SD card removed"));
+    }
+
+    #[test]
+    fn an_imported_pc_replay_is_prepared_before_anyone_watches_it() {
+        let (dir, from) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let mut app = super::ui::previews::app(dir.path(), true);
+        let meta = super::pc_replays::PcMeta { game: podrace_proto::PC_JP_1_0.into(), ..Default::default() };
+        let path = super::pc_replays::create(from.path(), &meta, &[], &Default::default()).unwrap();
+        super::pc_replays::tests::append_frames_chunk(&path, 1, &[(0, 0); 601], &[]);
+        assert!(!app.pc_preparer.has_room());
+        app.import_any_replay(&path);
+        assert!(app.error.is_none());
+        assert!(app.pc_preparer.has_room());
     }
 
     #[test]
