@@ -685,24 +685,31 @@ A solo run recorded with the released 0.9.13 opens and ends verified.
 of the processor (6 threads), and other agents' jobs had the other half and used the graphics card too, so these are
 low. H.264 from the graphics card's encoder, at 1080p.
 
-| Run | Length | Games at once | Took | Times as fast as played |
-|---|---|---|---|---|
-| GameCube, 5,910 frames | 99.1 s | 1 | 73.7 s | 1.3 |
-| GameCube, the same, nothing stored for it | 99.1 s | 3 | 47.9 s | 2.1 |
-| PC, the opening movie and the cantina | 93.3 s | 1 | 85.5 s | 1.1 |
-| PC, three recordings with restarts | 197.3 s | 1 | 186.3 s | 1.1 |
+| Run | Length | Games at once | Took | Times as fast as played | Before NV12 |
+|---|---|---|---|---|---|
+| GameCube, 5,910 frames | 99.1 s | 1 | 34.7 s | 2.9 | 73.7 s |
+| GameCube, the same, nothing stored for it | 99.1 s | 3 | 33.5 s | 3.0 | 47.9 s |
+| PC, the opening movie and the cantina | 93.3 s | 1 | 43.0 s | 2.2 | 85.5 s |
+| PC, three recordings with restarts | 197.3 s | 1 | 81.4 s | 2.4 | 186.3 s |
 
 **The same video.** Filmed by three emulators, every picture is the one that a single emulator gives, and the sound
 differs by at most 5 in 32,768. Each emulator plays 8 frames before its part and 2 after it for the sound alone,
 which the launcher needs to bring the console's 32,029 Hz to 48,000 Hz without a click at the joins. Two videos by
 one emulator have the same sound to the sample.
 
-**What limits it.** Getting the pictures to the encoder, not the games. Alone, with the pictures thrown away, the
-emulator plays this run at 230 frames a second at 640×480 and 178 at 1440×1080, and the PC game at 457 and 268.
-One encoder took 180 to 200 pictures a second at 1080p in these runs whatever they were sent as (BGRA or NV12),
-and 370 through a pipe when the processor was free. Two encoders at once took 260 to 320 in all. So more games at
-once help as long as there are cores for them, and a PC with all of its cores free should do much better than this
-table.
+**NV12.** The games send each picture as the encoder takes it: NV12 for BT.709 video, three eighths of the bytes
+that four a pixel are. Making it takes the game 0.5 ms for a 1080p picture with SSSE3 and 3.3 ms without. Before,
+they sent four bytes a pixel and FFmpeg converted them, which was most of the time a video took. The file says
+what its colours are, which it didn't before, and its pictures are within one level in 255 of the old ones.
+FFmpeg has to be told the colours of what it reads as well as of what it writes: told the second alone, it
+converts every picture again by way of RGB, at 16 ms of processor time for each.
+
+**What limits it now.** On GameCube, the emulator: alone, with the pictures thrown away, it plays this run at
+230 frames a second at 640×480 and 178 at 1440×1080, and one emulator's video was made at 171. Three emulators
+were no faster than one here because six threads are not enough for them; they are for a PC with its cores free.
+On PC the game plays at 457 and 268 alone, and its video was made at 160 to 175: the game is waiting for its
+pictures to be taken, each of which is copied five times on its way to the graphics card (out of the game, through
+a socket, through a pipe). One encoder alone takes 410 pictures a second at 1080p from a pipe and 470 from a file.
 
 **Stored states.** An emulator that starts in the middle of a run goes there from the nearest state that was stored
 for it, and plays the rest unseen at 400 to 480 frames a second. With none stored, three emulators still finish

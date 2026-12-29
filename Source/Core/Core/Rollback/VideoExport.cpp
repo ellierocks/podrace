@@ -22,14 +22,16 @@
 #include "Core/HW/SystemTimers.h"
 #include "Core/HW/VideoInterface.h"
 #include "Core/Orca/Profile.h"
+#include "Core/Rollback/Nv12.h"
 #include "Core/System.h"
 
 namespace Rollback::VideoExport
 {
 namespace
 {
-constexpr u32 VERSION = 2;
+constexpr u32 VERSION = 3;
 constexpr u8 PICTURE = 1;
+constexpr u8 NV12 = 2;
 constexpr u8 SOUND = 2;
 constexpr u8 END = 3;
 constexpr std::size_t SOUND_BLOCK = 512;
@@ -223,19 +225,19 @@ void Picture(const u8* rgba, int width, int height, int stride, u64 ticks)
 {
   if (const u64 quiet = s_quiet_ticks.load(); quiet && ticks >= quiet)
     return;
+  // NV12 has a sample of colour for every four pixels.
+  width &= ~1;
+  height &= ~1;
+  // Only the frame dumper's thread comes here.
+  static std::vector<u8> s_nv12;
+  s_nv12.resize(static_cast<std::size_t>(width) * height * 3 / 2);
+  Nv12::From(rgba, stride, width, height, 0, 2, s_nv12.data());
   const std::array<u32, 2> size{static_cast<u32>(width), static_cast<u32>(height)};
-  const std::size_t row = static_cast<std::size_t>(width) * 4;
-  std::vector<u8> head = Head(PICTURE, 0, sizeof(size) + row * height, ticks);
+  std::vector<u8> head = Head(PICTURE, NV12, sizeof(size) + s_nv12.size(), ticks);
   Put(&head, size.data(), sizeof(size));
   std::lock_guard lock(s_mutex);
   Send(head);
-  if (static_cast<std::size_t>(stride) == row)
-  {
-    Send({rgba, row * height});
-    return;
-  }
-  for (int y = 0; y < height; ++y)
-    Send({rgba + static_cast<std::size_t>(y) * stride, row});
+  Send(s_nv12);
 }
 
 void Sound(int stream, const s16* samples, std::size_t count, u32 rate_divisor, int left_volume,

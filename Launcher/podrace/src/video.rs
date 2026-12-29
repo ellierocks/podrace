@@ -61,12 +61,11 @@ fn words(text: &str) -> Vec<String> {
 /// Every encoder worth trying, the fastest first. All make H.264, which everything plays.
 pub fn encoders() -> Vec<Encoder> {
     // Two seconds between pictures that stand by themselves, so the file is quick to skip around in.
-    const COMMON: &str = "-g 120 -pix_fmt yuv420p -color_range tv";
-    const BT709: &str = "-vf scale=out_color_matrix=bt709:out_range=tv -colorspace bt709 -color_primaries bt709 -color_trc bt709";
+    const COMMON: &str = "-g 120";
     let hardware = |name, args: &str| Encoder {
         name,
         hardware: true,
-        args: words(&format!("{args} {COMMON}")),
+        args: words(&format!("{args} {COMMON} {COLOUR}")),
     };
     let mut all = vec![
         hardware("NVIDIA", "-c:v h264_nvenc -preset p1 -rc constqp -qp 20"),
@@ -79,7 +78,7 @@ pub fn encoders() -> Vec<Encoder> {
     all.push(Encoder {
         name: "the processor",
         hardware: false,
-        args: words(&format!("-c:v libx264 -preset superfast -crf 18 {BT709} {COMMON}")),
+        args: words(&format!("-c:v libx264 -preset superfast -crf 18 {COMMON} {COLOUR}")),
     });
     all
 }
@@ -107,20 +106,26 @@ fn quiet(ffmpeg: &Path) -> Command {
     command
 }
 
-fn picture_input(command: &mut Command, wish: &Wish, rate: (u32, u32), bgra: bool) {
+/// The games' pictures: NV12 (video_stream.rs), which none of the encoders has to change first.
+/// What the games' pictures are, said to FFmpeg about both what it reads and what it writes. Said about the
+/// output alone, FFmpeg takes the input for something else and converts every picture, by way of RGB.
+const COLOUR: &str = "-color_range tv -colorspace bt709 -color_primaries bt709 -color_trc bt709";
+
+fn picture_input(command: &mut Command, wish: &Wish, rate: (u32, u32)) {
     command
-        .args(["-f", "rawvideo", "-pixel_format", if bgra { "bgr0" } else { "rgb0" }])
+        .args(["-f", "rawvideo", "-pixel_format", "nv12"])
+        .args(words(COLOUR))
         .args(["-video_size", &format!("{}x{}", wish.width, wish.height)])
         .args(["-framerate", &format!("{}/{}", rate.0, rate.1), "-i", "pipe:0"]);
 }
 
 /// The first encoder that works on this computer at this size. It encodes a few black pictures with each.
 pub fn choose_encoder(ffmpeg: &Path, wish: &Wish) -> Result<Encoder, String> {
-    let black = vec![0u8; wish.width as usize * wish.height as usize * 4];
+    let black = stream::black(wish.width, wish.height);
     let mut last = String::new();
     for encoder in encoders() {
         let mut command = quiet(ffmpeg);
-        picture_input(&mut command, wish, (60, 1), true);
+        picture_input(&mut command, wish, (60, 1));
         command.args(&encoder.args).args(["-f", "null", "-"]);
         command.stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped());
         let mut child = command.spawn().map_err(|e| format!("Couldn't start {}: {e}", ffmpeg.display()))?;
@@ -145,10 +150,10 @@ pub fn at_once(ffmpeg: &Path, encoder: &Encoder, wish: &Wish) -> usize {
     if !encoder.hardware {
         return MOST_AT_ONCE;
     }
-    let black = vec![0u8; wish.width as usize * wish.height as usize * 4];
+    let black = stream::black(wish.width, wish.height);
     let started = (0..MOST_AT_ONCE).filter_map(|_| {
         let mut command = quiet(ffmpeg);
-        picture_input(&mut command, wish, (60, 1), true);
+        picture_input(&mut command, wish, (60, 1));
         command.args(&encoder.args).args(["-f", "null", "-"]);
         command.stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null());
         let mut child = command.spawn().ok()?;
@@ -238,6 +243,7 @@ impl Shared {
         command.stdin(Stdio::piped()).stdout(Stdio::null()).stderr(errors);
         let mut child = command.spawn().map_err(|e| format!("Couldn't start the encoder: {e}"))?;
         let stdin = child.stdin.take().unwrap();
+        roomy(&stdin);
         let mut children = self.children.lock().unwrap();
         children.push(child);
         Ok((children.len() - 1, stdin))
@@ -256,6 +262,19 @@ impl Shared {
         let said = std::fs::read_to_string(log).unwrap_or_default();
         Err(format!("The encoder stopped. {}", said.lines().last().unwrap_or_default()))
     }
+}
+
+/// Makes the pipe to an encoder hold a megabyte where the system lets a program say so. A picture is several,
+/// and through the usual 64 KB the encoder took a fifth fewer of them.
+fn roomy(pipe: &ChildStdin) {
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::fd::AsRawFd;
+        // Without it the pipe stays as it was.
+        unsafe { libc::fcntl(pipe.as_raw_fd(), libc::F_SETPIPE_SZ, 1 << 20) };
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = pipe;
 }
 
 /// What one part came to.
@@ -278,7 +297,7 @@ fn take_part(shared: &Shared, index: usize, from: TcpStream) -> Result<Part, Str
     let sound_path = shared.part(index, "pcm");
     let mut sound = std::fs::File::create(&sound_path).map_err(|e| format!("Couldn't write {}: {e}", sound_path.display()))?;
     let log = shared.part(index, "log");
-    let mut encoder: Option<(usize, ChildStdin, bool)> = None;
+    let mut encoder: Option<(usize, ChildStdin)> = None;
     let (mut payload, mut last) = (Vec::new(), Vec::new());
     let full = |e: std::io::Error| format!("Couldn't write the video: {e}");
     let (mut for_game, mut for_encoder) = (Duration::ZERO, Duration::ZERO);
@@ -287,23 +306,20 @@ fn take_part(shared: &Shared, index: usize, from: TcpStream) -> Result<Part, Str
         let record = stream::read_record(&mut from, &mut payload).map_err(closed)?;
         for_game += asked.elapsed();
         match record {
-            Record::Picture { ns, bgra, width, height } => {
+            Record::Picture { ns, width, height } => {
                 if (width, height) != (shared.wish.width, shared.wish.height) {
                     return Err(format!("The game sent pictures of {width} by {height}."));
-                }
-                if encoder.as_ref().is_some_and(|(.., was)| *was != bgra) {
-                    return Err("The game changed how it sends pictures.".into());
                 }
                 let Place::Show { repeat_last } = frames.place(ns) else { continue };
                 if encoder.is_none() {
                     let mut command = quiet(&shared.ffmpeg);
-                    picture_input(&mut command, &shared.wish, header.rate, bgra);
+                    picture_input(&mut command, &shared.wish, header.rate);
                     command
                         .args(&shared.encoder.args)
                         .args(["-video_track_timescale", &header.rate.0.to_string(), "-f", "mp4"])
                         .arg(shared.part(index, "mp4"));
                     let (at, stdin) = shared.encoder(command, &log)?;
-                    encoder = Some((at, stdin, bgra));
+                    encoder = Some((at, stdin));
                 }
                 let stdin = &mut encoder.as_mut().unwrap().1;
                 // The part's first frames show its first picture, if that one came late.
@@ -327,7 +343,7 @@ fn take_part(shared: &Shared, index: usize, from: TcpStream) -> Result<Part, Str
             Record::End { .. } => return Err(NOT_AS_RECORDED.into()),
         }
     };
-    let Some((at, mut stdin, _)) = encoder else {
+    let Some((at, mut stdin)) = encoder else {
         return Err("The game sent no pictures.".into());
     };
     let more = frames.finish(ends_ns);
@@ -399,10 +415,10 @@ fn gap(before: &Part, after: &Part) -> Result<(u64, u64), String> {
 fn black(shared: &Shared, index: usize, frames: u64, rate: (u32, u32)) -> Result<PathBuf, String> {
     let (path, log) = (shared.dir.join(format!("gap-{index}.mp4")), shared.dir.join(format!("gap-{index}.log")));
     let mut command = quiet(&shared.ffmpeg);
-    picture_input(&mut command, &shared.wish, rate, true);
+    picture_input(&mut command, &shared.wish, rate);
     command.args(&shared.encoder.args).args(["-video_track_timescale", &rate.0.to_string(), "-f", "mp4"]).arg(&path);
     let (at, mut stdin) = shared.encoder(command, &log)?;
-    let picture = vec![0u8; shared.wish.width as usize * shared.wish.height as usize * 4];
+    let picture = stream::black(shared.wish.width, shared.wish.height);
     for _ in 0..frames {
         if stdin.write_all(&picture).is_err() {
             break;
@@ -636,8 +652,10 @@ mod tests {
         for n in 0..frames {
             let ns = begins_ns + n * 1_000_000_000 / 60;
             let shade = ((first + n) % 200) as u8 + 20;
-            let picture = [shade, shade, shade, 0].repeat((wish.width * wish.height) as usize);
-            bytes.extend(record(1, 1, ns, [wish.width, wish.height], &picture));
+            // That grey, in the range that video has.
+            let mut picture = stream::black(wish.width, wish.height);
+            picture[..(wish.width * wish.height) as usize].fill(16 + ((u32::from(shade) * 219 + 127) / 255) as u8);
+            bytes.extend(record(1, 2, ns, [wish.width, wish.height], &picture));
             let tone: Vec<u8> = (0..800u64)
                 .flat_map(|i| {
                     let at = (stream::sample_at(ns) + i) as f64 / 48_000.0;
@@ -715,6 +733,9 @@ mod tests {
         // Four seconds of sound in frames of 1,024 samples, and what an encoder puts before them.
         let sound: u32 = sound.strip_prefix("aac,").unwrap().parse().unwrap();
         assert!((188..=190).contains(&sound), "{sound} frames of sound");
+        // A player has to be told what the colours are, or it guesses, and some guess wrong.
+        let colours = probe(&ffmpeg, &wish.out, "stream=color_range,color_space,color_transfer,color_primaries");
+        assert!(colours.starts_with("tv,bt709,bt709,bt709"), "{colours}");
         // Every frame is the game's, in order, across the join.
         let decoded = |args: &[&str]| {
             let mut command = quiet(&ffmpeg);
