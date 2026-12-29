@@ -200,7 +200,7 @@ impl App {
                                 banner_fixed(ui, &crate::desync_notice(detail), BAD);
                             } else if !run.repairs.is_empty() {
                                 ui.add_space(8.0);
-                                banner_fixed(ui, &crate::repair_notice(&run.repairs), BAD);
+                                banner_fixed(ui, &crate::repair_notice(&run.repairs), ACCENT);
                             }
                         }
                     } else {

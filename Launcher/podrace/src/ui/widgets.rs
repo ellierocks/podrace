@@ -401,12 +401,13 @@ pub(super) fn dot(ui: &mut egui::Ui, color: Color32) {
     ui.painter().circle_filled(rect.center(), 4.0, color);
 }
 
-pub(super) fn status_line(ui: &mut egui::Ui, ok: bool, text: &str) {
+pub(super) fn status_line(ui: &mut egui::Ui, ok: bool, text: &str) -> egui::Response {
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 6.0;
         // The dot's left edge lines up with the text above and below it.
         ui.add_space(8.0);
         dot(ui, if ok { GOOD } else { ACCENT });
-        ui.add(egui::Label::new(RichText::new(text).small().color(WEAK)).truncate());
-    });
+        ui.add(egui::Label::new(RichText::new(text).small().color(WEAK)).truncate())
+    })
+    .inner
 }

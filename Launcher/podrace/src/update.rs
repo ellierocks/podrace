@@ -170,6 +170,12 @@ pub struct Release {
 
 #[derive(Clone, Debug)]
 pub enum Status {
+    /// Asking GitHub for releases.
+    Checking,
+    /// GitHub had nothing newer.
+    UpToDate,
+    /// GitHub couldn't be asked, however often this check tried.
+    CheckFailed(String),
     /// Downloading this version.
     Downloading(String),
     /// Downloaded and checked: installs on restart or close.
@@ -216,6 +222,22 @@ pub fn check(install: &Install, current: &str, beta: bool) -> Result<Option<Rele
         current,
         json.as_array().map(Vec::as_slice).unwrap_or_default(),
     ))
+}
+
+/// Calls `check` until it answers, sleeping for each of `waits` between tries. The last error if none did.
+pub fn retry<T>(
+    waits: &[Duration],
+    sleep: impl Fn(Duration),
+    mut check: impl FnMut() -> Result<T, String>,
+) -> Result<T, String> {
+    for &wait in waits {
+        match check() {
+            Err(e) => eprintln!("Podrace: {e}; trying again in {} s", wait.as_secs()),
+            answer => return answer,
+        }
+        sleep(wait);
+    }
+    check()
 }
 
 fn get(url: &str) -> Result<serde_json::Value, String> {
@@ -674,6 +696,24 @@ mod tests {
         let stable = [github_release("0.6.5", false, false, true)];
         let found = newest(&install, "0.6.3", &stable).map(|r| r.version);
         assert_eq!(found.as_deref(), Some("0.6.5"));
+    }
+
+    #[test]
+    fn a_check_tries_again_after_an_error() {
+        let waits = [Duration::from_secs(5), Duration::from_secs(20)];
+        for (failures, answer, slept) in [
+            (0, Ok(()), 0),
+            (1, Ok(()), 5),
+            (2, Ok(()), 25),
+            (3, Err("504".to_string()), 25),
+        ] {
+            let (mut tries, total) = (0, std::cell::Cell::new(0));
+            let got = retry(&waits, |wait| total.set(total.get() + wait.as_secs()), || {
+                tries += 1;
+                if tries <= failures { Err("504".to_string()) } else { Ok(()) }
+            });
+            assert_eq!((got, total.get()), (answer, slept));
+        }
     }
 
     #[test]

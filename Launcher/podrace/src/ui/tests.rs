@@ -356,7 +356,8 @@ fn render_ui_previews() {
     };
     let img = rasterize_egui(900, 260, |ui| {
         page_body(ui, |ui| {
-            updates_section(ui, &mut updates, &update::Install::Zip("/nowhere".into()));
+            let failed = update::Status::CheckFailed("http status: 504".into());
+            updates_section(ui, &mut updates, &update::Install::Zip("/nowhere".into()), Some(&failed), true);
         });
     });
     img.save(dir.join("updates_settings.png")).unwrap();
