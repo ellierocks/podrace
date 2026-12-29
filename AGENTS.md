@@ -30,6 +30,10 @@ A cold build compiles all of Dolphin, so edit first and build once.
   `./build/Binaries/Tests/tests --gtest_filter='Suite.*'`. You don't need `dolphin-emu` for those.
 - Launcher changes only need `cargo test -p podrace` in `Launcher/`.
 - Benchmarks, loopbacks and soaks are for finished changes, not for deciding what to edit.
+- Search with `rg` or `git grep`, not `grep -r`: `Launcher/target` and `build` are gigabytes, and a
+  recursive grep over them has taken four minutes.
+- Star's `/tmp` is memory. A game copy or Wine prefix goes under `~/.cache/podrace-scratch`
+  (`cp -r --reflink=auto` takes no extra disk); delete it when you finish.
 
 ## CI
 
