@@ -48,7 +48,7 @@ bool CaptureState(Core::System& system, Common::UniqueBuffer<u8>* scratch, Machi
   return true;
 }
 
-void CopyMemory(Core::System& system, const std::vector<BesideRegion>& beside, MachineImage* image)
+void CopyMemories(Core::System& system, const std::vector<BesideRegion>& beside, MachineImage* image)
 {
   auto& memory = system.GetMemory();
   image->mem1.assign(memory.GetRAM(), memory.GetRAM() + memory.GetRamSize());
@@ -85,7 +85,7 @@ bool CaptureSeekImage(Core::System& system, MachineImage* image, Common::UniqueB
   SeekLayout layout;
   if (!CaptureState(system, scratch ? scratch : &own, image, &layout))
     return false;
-  CopyMemory(system, layout.beside, image);
+  CopyMemories(system, layout.beside, image);
   return true;
 }
 
@@ -140,7 +140,7 @@ bool SeekTracker::Capture(Core::System& system, SeekChange* change)
   {
     change->pages.clear();
     change->bytes.clear();
-    CopyMemory(system, m_layout.beside, &change->image);
+    CopyMemories(system, m_layout.beside, &change->image);
     Reset(system);
     if (Cow::ArmForSystem(system, this))
       Snapshot(system);
