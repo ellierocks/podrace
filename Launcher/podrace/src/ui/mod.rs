@@ -21,6 +21,7 @@ mod controls_page;
 mod gecko_codes;
 mod lead;
 mod mods_page;
+mod news_page;
 mod pc_display;
 mod play;
 mod replays_page;
@@ -47,6 +48,8 @@ use theme::*;
 use replays_page::RunCard;
 use widgets::*;
 pub use controls_page::PcBinding;
+pub(crate) use news_page::News;
+pub(crate) use settings_page::SettingsTab;
 pub use theme::style;
 pub(crate) use replays_page::ReplayFilter;
 pub(crate) use setup::Setup;
@@ -145,6 +148,7 @@ impl App {
                     Page::Replays => self.replays_page(ui),
                     Page::Settings => self.settings_page(ui),
                     Page::Controls => self.controls_page(ui),
+                    Page::News => self.news_page(ui),
                 }
             });
         if !self.pc_controls_shown {

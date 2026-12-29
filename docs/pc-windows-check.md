@@ -18,7 +18,7 @@
    in Explorer's address bar and press Enter. Run `set PODRACE_PC_STOCK=1`, then
    `podrace.exe`. Choose **Solo → Start a run**. Use the game's own controls. Let the opening
    play, start a new game and stand still for one minute in the diner. Play into
-   Negotiations. Quit normally. **Settings → Help → Save a report…** and label the
+   Negotiations. Quit normally. **Settings → Updates and help → Save a report…** and label the
    archive `Windows-stock-60`. Quit Podrace and close that command window.
 4. Start Podrace normally. Repeat the same route and minute in the diner fullscreen.
    Export as `Windows-Podrace-60`. Keep resolution, refresh and graphics settings fixed.

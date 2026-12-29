@@ -5,6 +5,8 @@ Mods: [docs/pc-modding.md](docs/pc-modding.md) and [docs/gc-modding.md](docs/gc-
 
 - Squash-merge into `main`. A releasable commit there publishes a beta to players, so don't merge to test
   something. The release workflow owns versions and tags.
+- Players read `feat`, `fix` and `perf` PR titles under What's new. Title work they can't notice `build`, `test`,
+  `ci`, `docs` or `refactor`.
 - If a PR changes `Launcher/cloudflare/src`, deploy the room server from it (`npm ci && npm run deploy`)
   just before merging. Merging doesn't deploy it, and an old one drops fields it doesn't know.
 - Configure with `Tools/podrace/configure-build.sh`, not cmake: a cold build compiles all of Dolphin.

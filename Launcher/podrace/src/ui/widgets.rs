@@ -488,6 +488,29 @@ pub(super) fn checkbox(ui: &mut egui::Ui, on: &mut bool, text: &str) -> egui::Re
     .inner
 }
 
+/// This version at the bottom of the sidebar, which opens its notes. `unread`: after an update.
+pub(super) fn version_line(ui: &mut egui::Ui, unread: bool, open: bool) -> egui::Response {
+    let version = format!("Podrace {VERSION}");
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 20.0), Sense::click());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{version}, what's new")));
+    let color = if open || response.hovered() { TEXT } else { WEAK };
+    let p = ui.painter();
+    let small = egui::TextStyle::Small.resolve(ui.style());
+    let left = p.layout_no_wrap(version, small.clone(), color);
+    let right = p.layout_no_wrap("What's new".into(), small, if unread { ACCENT } else { color });
+    let gap = 12.0;
+    let start = rect.center().x - (left.size().x + gap + right.size().x) / 2.0;
+    let y = rect.center().y - left.size().y / 2.0;
+    let next = start + left.size().x + gap;
+    p.circle_filled(Pos2::new(next - gap / 2.0, rect.center().y), 1.3, color);
+    p.galley(Pos2::new(start, y), left, color);
+    p.galley(Pos2::new(next, y), right, color);
+    if response.has_focus() {
+        paint_focus_ring(ui, rect, ROUND);
+    }
+    response.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
 /// Whether something is ready, at the bottom of the sidebar.
 pub(super) fn status_line(ui: &mut egui::Ui, ok: bool, text: &str) -> egui::Response {
     sidebar_line(ui, Some(if ok { GOOD } else { ACCENT }), text, SUBTEXT)

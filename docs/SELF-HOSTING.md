@@ -6,7 +6,7 @@ each other directly, and the room server only matters again if a player's launch
 back into the room.
 
 Most groups don't need one. Podrace uses its own server,
-`podrace.podrace-room-server.workers.dev`, unless you enter another under *Settings → Network →
+`podrace.podrace-room-server.workers.dev`, unless you enter another under *Settings → Online →
 Room server*. Host your own if you'd rather not depend on Podrace's, or to play on a network
 that can't reach the internet.
 
@@ -24,8 +24,8 @@ on another.
 ## Host from the launcher
 
 The host opens *More…* in the **Co-op** card on **Play** and turns on **Host on this computer**. The launcher runs
-the room server itself on TCP port 47800 (change it under *Settings → Advanced → Hosting port*).
-The partner enters the host's address under *Settings → Network → Room server* and joins with
+the room server itself on TCP port 47800 (change it under *Settings → Online → Hosting port*).
+The partner enters the host's address under *Settings → Online → Room server* and joins with
 the code.
 
 The partner has to reach that port on the host's computer:

@@ -509,8 +509,8 @@ fn state_line(ui: &mut egui::Ui, color: Color32, text: &str) -> egui::Response {
     .inner
 }
 
-/// The width of a group of bindings, and the space between two.
-const GROUP: f32 = 268.0;
+/// The most a group of bindings takes, and the space between two.
+const GROUP: f32 = 360.0;
 const GAP: f32 = 28.0;
 
 /// Text at the left of a cell `width` wide.
@@ -1155,7 +1155,7 @@ pub(super) fn controllers_card(ui: &mut egui::Ui, view: PortView) -> Option<Port
                 ui,
                 GOOD,
                 &format!(
-                    "GameCube adapter connected. A controller in port {port} overrides the bindings below."),
+                    "GameCube adapter connected. A controller in port {port} works without any setup."),
             ),
             AdapterSeen::Missing => ui.label(
                 RichText::new(format!(
@@ -1232,12 +1232,9 @@ fn port_bindings(ui: &mut egui::Ui, view: &PortView, action: &mut Option<PortAct
         ));
     }
     ui.add_space(4.0);
-    // Four groups to a row when they fit, else two, so a row never holds one alone.
-    let room = ui.available_width();
-    let per_row = if room >= 4.0 * GROUP + 3.0 * GAP { 4 } else { 2 };
-    let group_width = ((room - GAP) / 2.0).min(GROUP);
+    let group_width = ((ui.available_width() - GAP) / 2.0).min(GROUP);
     let button = (group_width - 56.0) / 2.0;
-    for row in ["Buttons", "Control stick", "C-stick", "D-pad"].chunks(per_row) {
+    for row in ["Buttons", "Control stick", "C-stick", "D-pad"].chunks(2) {
         ui.horizontal_top(|ui| {
             ui.spacing_mut().item_spacing = Vec2::new(GAP, 14.0);
             for &group in row {
@@ -1294,6 +1291,16 @@ fn port_bindings(ui: &mut egui::Ui, view: &PortView, action: &mut Option<PortAct
                                     }
                                 });
                             });
+                            // "South" alone doesn't say which button that is.
+                            let long: Vec<_> = bindings
+                                .buttons
+                                .get(input.key)
+                                .into_iter()
+                                .flatten()
+                                .filter_map(|b| controls::GAMEPAD_CONTROLS.iter().find(|c| c.0 == b).map(|c| c.2))
+                                .collect();
+                            let response =
+                                if long.is_empty() { response } else { response.on_hover_text(long.join("\n")) };
                             if response.secondary_clicked() {
                                 *action = Some(PortAction::Button(input.key, None));
                             }

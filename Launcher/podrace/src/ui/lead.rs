@@ -13,6 +13,7 @@ pub(super) enum Do {
     CheckForUpdate,
     RestartToUpdate,
     Open(Page),
+    OpenSettings(SettingsTab),
     OpenUrl(String),
     Ready(bool),
     Start,
@@ -340,7 +341,7 @@ impl App {
             Some(update::Status::UpToDate) if !self.settings.beta_updates => lead(
                 "Theirs is a beta. Turn on Beta releases in Settings, or ask them to turn theirs off and wait for the next release.",
             )
-            .button("Open Settings", Do::Open(Page::Settings)),
+            .button("Open Settings", Do::OpenSettings(SettingsTab::Podrace)),
             _ => lead("Then join the room again.").button("Check for updates", Do::CheckForUpdate),
         }
     }
@@ -465,6 +466,7 @@ impl App {
             Do::CheckForUpdate => {}
             Do::RestartToUpdate => self.restart_to_update(ctx),
             Do::Open(page) => self.page = page,
+            Do::OpenSettings(tab) => self.open_settings(tab),
             Do::OpenUrl(url) => open_url(&url),
             Do::Ready(ready) => {
                 if let Some(lobby) = &mut self.lobby {
@@ -558,7 +560,7 @@ mod tests {
         let new = lead("99.0.0", None);
         assert_eq!((new.head.as_str(), does(&new)), ("You need a newer Podrace", vec![Do::CheckForUpdate]));
         // Nothing newer for this player, so theirs is a beta.
-        assert_eq!(does(&lead("99.0.0", Some(update::Status::UpToDate))), [Do::Open(Page::Settings)]);
+        assert_eq!(does(&lead("99.0.0", Some(update::Status::UpToDate))), [Do::OpenSettings(SettingsTab::Podrace)]);
         assert!(does(&lead("99.0.0", Some(update::Status::Checking))).is_empty());
     }
 
