@@ -41,8 +41,6 @@ fn follow_focus(ui: &egui::Ui) {
         return;
     }
     ui.data_mut(|d| d.insert_temp(last, focused));
-    #[cfg(test)]
-    println!("focus {focused:?} {:?} clip {:?} min {:?}", focused.and_then(|id| ui.ctx().read_response(id)).map(|r| (r.rect, r.layer_id == ui.layer_id())), ui.clip_rect(), ui.min_rect());
     if let Some(response) = focused.and_then(|id| ui.ctx().read_response(id)) {
         if response.layer_id == ui.layer_id() && ui.min_rect().intersects(response.rect) {
             ui.scroll_to_rect(response.rect.expand(8.0), None);

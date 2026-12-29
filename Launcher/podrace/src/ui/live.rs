@@ -5,7 +5,13 @@ use crate::live_net::{Phase, Viewed};
 use podrace_proto::live;
 
 /// How far behind people can be kept, in seconds.
-const DELAYS: [(u32, &str); 5] = [(0, "No delay"), (30, "30 seconds"), (60, "1 minute"), (120, "2 minutes"), (300, "5 minutes")];
+const DELAYS: [(u32, &str); 5] = [
+    (0, "No delay"),
+    (30, "30 seconds behind"),
+    (60, "1 minute behind"),
+    (120, "2 minutes behind"),
+    (300, "5 minutes behind"),
+];
 
 fn delay_name(delay: u32) -> &'static str {
     DELAYS.iter().find(|(seconds, _)| *seconds == delay).map_or("Delayed", |(_, name)| name)
@@ -67,14 +73,11 @@ impl App {
     pub(super) fn sharing_controls(&mut self, ui: &mut egui::Ui, named: bool) {
         let Some(sharing) = &self.sharing else {
             text(ui, "Give people a code to watch your runs live in their own game.", WEAK);
-            ui.horizontal_wrapped(|ui| {
-                ui.label(RichText::new("Behind you by").color(WEAK));
-                let name = delay_name(self.watch_delay);
-                egui::ComboBox::from_id_salt("watch delay").selected_text(name).width(90.0).show_ui(ui, |ui| {
-                    for (seconds, name) in DELAYS {
-                        ui.selectable_value(&mut self.watch_delay, seconds, name);
-                    }
-                });
+            let width = ui.available_width() - 2.0 * ui.spacing().button_padding.x;
+            egui::ComboBox::from_id_salt("watch delay").selected_text(delay_name(self.watch_delay)).width(width).show_ui(ui, |ui| {
+                for (seconds, name) in DELAYS {
+                    ui.selectable_value(&mut self.watch_delay, seconds, name);
+                }
             });
             let running = self.run.is_some() || self.pc_game.is_some() || self.pc_starting;
             if wide_button(ui, "Get a watch code", false, named && !running) {
@@ -129,7 +132,7 @@ impl App {
             if !state.open {
                 small(ui, "Reconnecting to the room server. Your game isn't affected.");
             } else if delay > 0 {
-                small(ui, &format!("They see it {} late.", delay_name(delay).to_lowercase()));
+                small(ui, &format!("They're {} you.", delay_name(delay)));
             }
         }
         if let Some(id) = remove {
@@ -174,7 +177,7 @@ impl App {
                         text(ui, format!("Your game stopped matching theirs ({at}). What you see can be wrong until they reset."), BAD);
                     }
                     if let Some(about) = state.about.as_ref().filter(|about| about.delay > 0) {
-                        small(ui, &format!("You see it {} late.", delay_name(about.delay).to_lowercase()));
+                        small(ui, &format!("You're {} them.", delay_name(about.delay)));
                     }
                 });
             });
