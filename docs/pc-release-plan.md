@@ -340,14 +340,20 @@ promote a fixed 1.0.1; players already on 1.0 won't go back to an older release 
 Someone who isn't playing enters a code, and their own copy of the game plays the run as it happens. Solo and
 co-op, GameCube and PC. Only the inputs are sent, never video, so a watcher needs the game and Podrace.
 
+Ellie ruled on 29 December 2026 that watchers join and ready up before the first start. Joining a run that has
+started is out of scope, and watching carries on through every reset.
+
 **How it should work**
 
 - The launcher reads the replay file while the game writes it, and sends what is new to the room server once a
   second. The game doesn't know about it, so a watcher can't slow it down or change it.
-- The room server passes it on to everyone watching and keeps the run so far for those who join later. Watchers
-  and players never connect to each other, so neither sees the other's IP address.
+- The room server passes it on to everyone watching and doesn't store it. Watchers and players never connect to
+  each other, so neither sees the other's IP address.
 - The game's saved states are left out: they're most of the file, and a watcher shouldn't load a stranger's.
-  Someone who joins late plays the run so far unseen, as a seek does.
+- A reset needs nothing from a watcher. On GameCube the game goes on in one stream, memory card included. On PC
+  the player's game starts again, and so does the watcher's, from the saves that the new recording begins with.
+- After the first start nobody new can join, and the room says so. A watcher whose connection drops for a short
+  while gets what they missed. One who is gone for longer is out until the next run. The players never wait.
 - Watching is off until a player turns it on for a run. Both players see it before they ready up, and see who
   is watching.
 - A player can add a delay, for races. The launcher holds the run back, so nobody can get around it.
@@ -357,6 +363,7 @@ co-op, GameCube and PC. Only the inputs are sent, never video, so a watcher need
 
 - [ ] A stream of a run in progress from the launcher, with a test that a dead or slow server changes nothing for
   the game.
+- [ ] Watching through a save, a reset and Continue at the end of an episode, tested on GameCube and PC.
 - [ ] The room server's side, on Cloudflare and in `podrace-server`, with a daily limit so that watching can never
   use up what rooms need.
 - [ ] Playing a run that is still growing, on PC and on GameCube.
