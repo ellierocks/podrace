@@ -6,9 +6,9 @@
 mash 700 1500 1 60 START
 mash 730 1500 1 60 A
 # Player 2 joins, then both pads are fuzzed.
-1700 1703 2 START
-fuzz 1800 99999 1 11
-fuzz 1800 99999 2 22
+1900 1903 2 START
+fuzz 1950 99999 1 11
+fuzz 1950 99999 2 22
 peek 1500 99999 0x804093B0
 # Player 2, once they have joined.
 peek 1500 99999 0x80409008

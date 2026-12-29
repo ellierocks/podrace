@@ -1,0 +1,24 @@
+# LSW1 (GL5E4F) as runners do it: save on the status screen that ends Episode I, reset there, then load
+# that save. The Diner's own loop is asked for room 50, that screen, as in lsw1-story.txt.
+500 540 1 DOWN
+560 563 1 A
+mash 700 1500 1 60 START
+mash 730 1500 1 60 A
+1900 1903 2 START
+peek 1500 99999 0x804093B0
+peek 1500 99999 0x80409008
+peek 1500 99999 0x8040A434
+poke 2300 0x804093B0 50
+poke 2300 0x80408F00 0x3F800000
+2600 2603 1 START
+3000 3003 1 A
+3130 3133 1 UP
+3170 3173 1 A
+3510 3513 1 A
+3610 3613 1 UP
+3650 3653 1 A
+4110 4140 1 RESET
+5350 5353 1 A
+5710 5713 1 A
+5902 5904 1 UP
+5922 5924 1 A

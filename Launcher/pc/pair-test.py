@@ -24,7 +24,7 @@ class FastPairTests(unittest.TestCase):
     @patch.dict(os.environ, clear=True)
     def test_timing_tests_stay_paced(self):
         parser = build_parser()
-        for flags in ("--latency 10", "--loss 1", "--jitter 5", "--timeout-test", "--blackout-secs 2",
+        for flags in ("--latency 11", "--loss 1", "--jitter 5", "--timeout-test", "--blackout-secs 2",
                       "--soak 0", "--shots 300", "--fullscreen", "--lose-device 900", "--gait",
                       "--seat 0 --relay-listen localhost:4200"):
             with self.subTest(flags=flags), contextlib.redirect_stderr(io.StringIO()) as errors:

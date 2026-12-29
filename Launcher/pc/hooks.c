@@ -125,6 +125,21 @@ static int cached_load(AssetCache *cache, const char *path, void *dst, int capac
     return size;
 }
 
+// The game shows these in a box and waits, so without a line in the log it only looks frozen.
+static int WINAPI error_box(HWND owner, const char *text, const char *title, UINT type) {
+    fprintf(stderr, "Podrace PC: the game shows an error:");
+    for (const char *c = text; *c; ++c)
+        fputc(*c == '\n' || *c == '\r' ? ' ' : *c, stderr);
+    fputc('\n', stderr);
+    fflush(stderr);
+    return MessageBoxA(owner, text, title, type);
+}
+
+static BOOL log_errors(void) {
+    DWORD stock = (DWORD)MessageBoxA, ours = (DWORD)error_box;
+    return patch(0x64627c, (const BYTE *)&stock, (const BYTE *)&ours, sizeof(ours)); // Its import.
+}
+
 static int load_animation(const char *path, void *dst, int capacity) {
     if (!asset_path_has_prefix(path, "chars\\"))
         return load_buffer(path, dst, capacity);
@@ -733,7 +748,7 @@ static BOOL install(void) {
     }
     if (GetEnvironmentVariableW(L"PODRACE_PC_TEST_PLAIN_D3DX", NULL, 0) && !plain_d3dx())
         return FALSE;
-    if (!skip_file_exists_debug_write() || !effects_fix_sounds(redirect))
+    if (!skip_file_exists_debug_write() || !log_errors() || !effects_fix_sounds(redirect))
         return FALSE;
     char mode[2];
     linked = GetEnvironmentVariableA("PODRACE_PC_LINK", mode, sizeof(mode)) == 1 && mode[0] == '1';

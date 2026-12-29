@@ -61,6 +61,9 @@ def quick(_):
 
 
 def saves(_):
+    # Player 2's press on a status screen starts a load that Player 1's game has already run past.
+    yield "late-press", ("--rooms 44,45,46,49,50 --fast --latency 5 --repair-test 3950,5450,6950,8450,9950 "
+                         "--repair-seat 1")
     # The tour asks for a save at frame 1450.
     yield "save-then-load", f"{FAST} --saves SAVES", f"{FAST} --saves SAVES"
     for seat in (0, 1):
@@ -83,10 +86,11 @@ def repairs(only):
     for part in groups([room for room in only if room not in CHAPTER_ENDS], 5):
         listed = ",".join(map(str, part))
         for seat in (0, 1):
-            for name, into in (("in", 700), ("start", 20), ("load", 1490)):
+            # The delay makes a pad several steps late, as online, such as the press in a menu that starts a load.
+            for name, into, late in (("in", 700, 3), ("start", 20, 0), ("load", 1490, 3)):
                 frames = ",".join(str(3250 + 1500 * i + into) for i in range(len(part)))
                 yield (f"repair-{name}-p{seat + 1}:{listed}",
-                       f"--rooms {listed} --fast --repair-test {frames} --repair-seat {seat}")
+                       f"--rooms {listed} --fast --latency {late} --repair-test {frames} --repair-seat {seat}")
     # Nothing can be repaired on a status screen, so that waits for the next room, after its opening text.
     # The first one leaves for the diner by itself.
     for room in only:

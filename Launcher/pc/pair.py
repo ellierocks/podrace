@@ -440,6 +440,7 @@ class Progress:
         self.refused = refused
         self.corrected = 0
         self.checked = 0
+        self.histories = []  # Where each began. Nothing can be repaired unless both games' are the same.
 
     def update(self, seat, line):
         if not line.startswith((b"PC ", b"Podrace PC:", b"lk ", b"SHIM")) or b"actions" in line:
@@ -462,6 +463,8 @@ class Progress:
             self.gave_up = True
         if text.startswith("PC checked"):
             self.checked = int(text.split()[2])
+        if text.startswith("PC history from "):
+            self.histories.append(int(text.split()[3]))
         if text.startswith("PC rollback switching"):
             raise RuntimeError("Unexpected fallback to lockstep")
         if text.startswith("PC rollback frame="):
@@ -843,6 +846,10 @@ def pair_local(args, root):
                 raise RuntimeError("Both games must say when a desync isn't repaired")
             if desynced != [int(args.desync_test or args.repair_refused)] * 2:
                 raise RuntimeError(f"Unexpected desync reports: {desynced}")
+            if not (args.desync_test or args.repair_refused or args.door_test is not None):
+                for frames in zip(*(result.histories for result in progress)):
+                    if frames[0] != frames[1]:
+                        raise RuntimeError(f"The histories to repair from began on different frames: {frames}")
             if args.drift_test and not all(len(p.drifted) == 8 for p in progress):
                 raise RuntimeError(f"Expected both games to report drift: {[p.drifted for p in progress]}")
             if args.address_change and not rebound_ports:
@@ -1363,12 +1370,12 @@ def validate_args(parser, args):
     ):
         parser.error("Expected finite nonnegative latency and jitter, and loss below 100 percent")
     if args.fast and (
-        args.seat is not None or args.solo or args.play or args.connect_test or needs_net_proxy(args)
-        or args.blackout_secs or args.address_change or args.timeout_test or (args.soak is not None and not args.rooms)
+        args.seat is not None or args.solo or args.play or args.connect_test or args.jitter or args.loss
+        or args.latency > 10 or args.blackout_secs or args.address_change or args.timeout_test or (args.soak is not None and not args.rooms)
         or args.lose_device or args.fullscreen or args.shots or args.gait
         or os.getenv("PODRACE_PC_TEST_HITCH") or os.getenv("PODRACE_PC_TEST_VBLANK_HZ")
     ):
-        parser.error("--fast requires a local pair without timing, soak or display tests")
+        parser.error("--fast requires a local pair without timing, soak or display tests, and at most --latency 10")
     if args.solo and not args.record:
         parser.error("--solo needs --record")
     if args.movie and (args.tour or args.gait):
