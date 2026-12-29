@@ -46,9 +46,8 @@ impl App {
             self.paste = Some(String::new());
         }
         if item(ui, "Gecko codes from a file…").clicked() {
-            if let Some(path) = rfd::FileDialog::new().add_filter("Codes", &["ini", "txt"]).pick_file() {
-                self.import_codes_file(&path, &path.display().to_string());
-            }
+            let dialog = rfd::FileDialog::new().add_filter("Codes", &["ini", "txt"]);
+            self.ask(move || dialog.pick_file(), |app, path| app.import_codes_file(&path, &path.display().to_string()));
         }
         for ini in codes::dolphin_game_inis() {
             if item(ui, "Gecko codes from Dolphin").on_hover_text(ini.display().to_string()).clicked() {

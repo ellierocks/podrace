@@ -813,6 +813,8 @@ struct App {
     events_tx: Sender<Event>,
     events_rx: Receiver<Event>,
     wake: Arc<dyn Fn() + Send + Sync>,
+    /// The file dialog that's open, on Linux.
+    asked: Option<ui::Asked>,
     disc_id: Option<DiscId>,
     join_code: String,
     host_here: bool,
@@ -1032,6 +1034,7 @@ impl App {
             events_tx,
             events_rx,
             wake: Arc::new(move || ctx.request_repaint()),
+            asked: None,
             disc_id,
             join_code: String::new(),
             host_here: false,
@@ -4501,23 +4504,19 @@ impl App {
             self.notice = Some("Get podrace.dol from the releases page that opened.".into());
             return;
         };
-        let Some(dst) = rfd::FileDialog::new()
+        let dialog = rfd::FileDialog::new()
             .set_title("Save podrace.dol to your SD card")
             .set_file_name("podrace.dol")
-            .add_filter("GameCube DOL", &["dol"])
-            .save_file()
-        else {
-            return;
-        };
-        match copy_to_card(&src, &dst) {
+            .add_filter("GameCube DOL", &["dol"]);
+        self.ask(move || dialog.save_file(), move |app, dst| match copy_to_card(&src, &dst) {
             Ok(()) => {
-                self.notice = Some(format!(
+                app.notice = Some(format!(
                     "Saved podrace.dol to {}. Eject the card before you take it out.",
                     dst.display()
                 ))
             }
-            Err(e) => self.error = Some(format!("Couldn't save podrace.dol: {e}")),
-        }
+            Err(e) => app.error = Some(format!("Couldn't save podrace.dol: {e}")),
+        });
     }
 
     fn export_combined_run(&mut self, src: &std::path::Path, dst: &std::path::Path) {

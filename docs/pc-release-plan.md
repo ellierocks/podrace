@@ -342,7 +342,9 @@ Ship 1.0 only if all of these hold:
 - [ ] No open blocker: a desync, crash, freeze, lost save, or failed connection on normal networks.
 - [ ] Someone has watched a whole run live, on GameCube and on PC (priority 11).
 - [ ] A whole run has been saved as a video, on GameCube and on PC (priority 12).
-- [ ] The guides match the candidate, and it installs and updates cleanly on Windows and Linux.
+- [ ] The guides match the candidate, and it installs and updates cleanly on Windows and Linux. Linux was
+  checked on 29 December 2026 with 0.9.22: a clean install set up both games, and 0.9.0 updated to it in one
+  click with its replays, saves, mods and codes unchanged. Windows is for the testers.
 
 Then merge a `chore(release):` commit for 1.0.0, publish it as a beta, install that beta from its release page, play one
 linked level, and run `Tools/podrace/promote-release.sh`. If the build is bad after promotion,

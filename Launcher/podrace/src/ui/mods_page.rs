@@ -367,10 +367,8 @@ impl App {
                 .clicked()
         };
         if clicked {
-            let picked = rfd::FileDialog::new().set_title("Add a mod").add_filter("Mod", &["zip"]).pick_file();
-            if let Some(path) = picked {
-                self.open_mod_file(&path);
-            }
+            let dialog = rfd::FileDialog::new().set_title("Add a mod").add_filter("Mod", &["zip"]);
+            self.ask(move || dialog.pick_file(), |app, path| app.open_mod_file(&path));
         }
     }
 

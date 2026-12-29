@@ -158,7 +158,7 @@ impl App {
             || self.playback.is_some()
             || self.lobby.as_ref().is_some_and(|l| l.mode == RoomMode::GameCube && l.ready);
         heading(ui, "Emulator");
-        let mut launch = false;
+        let (mut launch, mut choose) = (false, false);
         let s = &mut self.settings;
         let width = ui.available_width() - FORM_LABEL - FORM_GAP;
         form(ui, "emulator", |ui| {
@@ -173,11 +173,7 @@ impl App {
                 )
                 .on_hover_text("Podrace looks beside the launcher unless you choose a different emulator.");
                 ui.horizontal_wrapped(|ui| {
-                    if ui.button("Choose…").clicked() {
-                        if let Some(path) = rfd::FileDialog::new().pick_file() {
-                            s.emulator = Some(path);
-                        }
-                    }
+                    choose = ui.button("Choose…").clicked();
                     if s.emulator.is_some() && ui.button("Find automatically").clicked() {
                         s.emulator = None;
                     }
@@ -211,15 +207,18 @@ impl App {
         if launch {
             self.open_dolphin();
         }
+        if choose {
+            self.ask(|| rfd::FileDialog::new().pick_file(), |app, path| app.settings.emulator = Some(path));
+        }
     }
 
     pub(super) fn export_logs(&mut self) {
-        let Some(path) =
-            rfd::FileDialog::new().set_file_name("podrace-report.zip").add_filter("Zip", &["zip"]).save_file()
-        else {
-            return;
-        };
-        match crate::export::write(&path, &self.dirs, &self.settings, &self.log) {
+        let dialog = rfd::FileDialog::new().set_file_name("podrace-report.zip").add_filter("Zip", &["zip"]);
+        self.ask(move || dialog.save_file(), |app, path| app.save_logs(&path));
+    }
+
+    fn save_logs(&mut self, path: &std::path::Path) {
+        match crate::export::write(path, &self.dirs, &self.settings, &self.log) {
             Ok(_) => {
                 self.error = None;
                 self.notice = Some(format!("Saved the report to {}. Attach it where you ask for help.", path.display()));
