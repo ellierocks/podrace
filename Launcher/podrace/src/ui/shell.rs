@@ -112,6 +112,21 @@ impl App {
             return;
         }
         match status {
+            // Settings shows these.
+            update::Status::Checking | update::Status::UpToDate => {}
+            update::Status::CheckFailed(error) => {
+                let busy = self.busy_for_update();
+                let again = egui::Button::new(RichText::new("Try again").size(13.0))
+                    .min_size(Vec2::new(ui.available_width(), 30.0));
+                if ui
+                    .add_enabled(!busy, again)
+                    .on_disabled_hover_text("Close the game first.")
+                    .clicked()
+                {
+                    self.check_for_update(ui.ctx(), &[]);
+                }
+                status_line(ui, false, "Couldn't check for updates").on_hover_text(error);
+            }
             update::Status::Downloading(version) => {
                 ui.horizontal(|ui| {
                     ui.add_space(6.0);

@@ -348,8 +348,8 @@ fn repair_notice(repairs: &[String]) -> String {
         n => format!("{n} times"),
     };
     format!(
-        "The games stopped matching and Podrace repaired it {times} ({}). You can play on, but \
-         this isn't a clean run. Its log and replay say so. Ask a moderator before submitting it.",
+        "The games stopped matching and Podrace repaired it {times} ({}). You can play on, and \
+         the run still counts. Its log and replay show the repair.",
         repairs.join(", ")
     )
 }
@@ -772,18 +772,27 @@ impl App {
         let disc_id = settings.disc.as_deref().and_then(disc::read_id);
         let install = update::install();
         update::clean_up(&install, &update_downloads(&dirs));
-        if settings.check_updates {
-            check_for_update(
-                &install,
-                &dirs,
-                settings.beta_updates,
-                events_tx.clone(),
-                cc.egui_ctx.clone(),
-            );
-        }
         let data = dirs.data.clone();
         std::thread::spawn(move || shaders::fetch(&data));
-        Self::assemble(dirs, settings, codes, disc_id, install, (events_tx, events_rx), ctx)
+        let mut app =
+            Self::assemble(dirs, settings, codes, disc_id, install, (events_tx, events_rx), ctx);
+        if app.settings.check_updates {
+            app.check_for_update(&cc.egui_ctx, UPDATE_RETRIES);
+        }
+        app
+    }
+
+    /// Whether asking GitHub again makes sense: no check, download or finished download would be lost.
+    fn can_check_for_update(&self) -> bool {
+        use update::Status::{Checking, Downloading, Ready};
+        !matches!(self.update, Some(Checking | Downloading(_) | Ready(_)))
+    }
+
+    /// Looks for a newer release, trying again after each of `waits` while GitHub doesn't answer.
+    fn check_for_update(&mut self, ctx: &egui::Context, waits: &'static [std::time::Duration]) {
+        self.update = Some(update::Status::Checking);
+        let (beta, events) = (self.settings.beta_updates, self.events_tx.clone());
+        check_for_update(&self.install, &self.dirs, beta, waits, events, ctx.clone());
     }
 
     /// The app at rest on the Play page, with nothing started: `new` and the page previews.
@@ -3854,12 +3863,18 @@ fn update_downloads(dirs: &Dirs) -> std::path::PathBuf {
     dirs.data.join("Updates")
 }
 
+/// The waits between the tries of the check at startup. They end soon, so that a download never
+/// starts in the middle of a run.
+const UPDATE_RETRIES: &[std::time::Duration] =
+    &[std::time::Duration::from_secs(5), std::time::Duration::from_secs(20)];
+
 /// Asks GitHub for a newer release on a thread of its own, and downloads it if this install can
 /// take it. Reports each step as an Event::Update.
 fn check_for_update(
     install: &update::Install,
     dirs: &Dirs,
     beta: bool,
+    waits: &'static [std::time::Duration],
     events: Sender<Event>,
     ctx: egui::Context,
 ) {
@@ -3872,12 +3887,12 @@ fn check_for_update(
         };
         // PODRACE_UPDATE_TEST_FROM=0.1.0: check as that version, to test an update.
         let current = std::env::var("PODRACE_UPDATE_TEST_FROM").unwrap_or_else(|_| VERSION.into());
-        let release = match update::check(&install, &current, beta) {
+        let release = match update::retry(waits, std::thread::sleep, || update::check(&install, &current, beta)) {
             Ok(Some(release)) => release,
-            Ok(None) => return,
+            Ok(None) => return send(update::Status::UpToDate),
             Err(e) => {
                 eprintln!("Podrace: {e}");
-                return;
+                return send(update::Status::CheckFailed(e));
             }
         };
         if let update::Install::Manual(why) = &install {
@@ -4280,7 +4295,7 @@ mod tests {
         assert!(!run.on_status("repaired".into(), "frame 1100".into()));
         assert_eq!(run.status, "playing");
         let notice = super::repair_notice(&run.repairs);
-        assert!(notice.contains("2 times (frame 900, frame 1100)") && notice.contains("isn't a clean run"));
+        assert!(notice.contains("2 times (frame 900, frame 1100)") && notice.contains("still counts"));
 
         // "ended" still transitions cleanly so GameExited sees run.status == "ended".
         assert!(!run.on_status("ended".into(), "reset".into()));

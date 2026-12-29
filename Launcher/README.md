@@ -435,6 +435,9 @@ Podrace checks for updates at startup and verifies downloads against the release
 updates, **Restart for X.Y.Z** in the sidebar installs the update now, or you can close Podrace
 to install it.
 
+If GitHub doesn't answer, Podrace tries twice more within half a minute, then says **Couldn't check for updates** in the
+sidebar with **Try again**. **Check now** under *Settings → Updates* asks at any time.
+
 ZIP and writable MSI installs can use the small update ZIP when their emulator files match the
 release. A full update to an MSI install runs the next installer. If Podrace can't write to its
 folder, it links to the new release. Turn off automatic updates under *Settings → Updates*.

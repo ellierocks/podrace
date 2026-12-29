@@ -27,7 +27,10 @@ impl App {
                         gamecube_settings(ui, &mut self.settings);
                     }
                     network_settings(ui, &mut self.settings);
-                    updates_section(ui, &mut self.settings, &self.install);
+                    let can_check = self.can_check_for_update() && !self.busy_for_update();
+                    if updates_section(ui, &mut self.settings, &self.install, self.update.as_ref(), can_check) {
+                        self.check_for_update(ui.ctx(), &[]);
+                    }
                     self.help_section(ui);
                     self.advanced_section(ui);
                 });
@@ -399,7 +402,14 @@ pub(super) fn network_settings(ui: &mut egui::Ui, s: &mut Settings) {
     });
 }
 
-pub(super) fn updates_section(ui: &mut egui::Ui, s: &mut Settings, install: &update::Install) {
+/// True when the player asks for a check now.
+pub(super) fn updates_section(
+    ui: &mut egui::Ui,
+    s: &mut Settings,
+    install: &update::Install,
+    status: Option<&update::Status>,
+    can_check: bool,
+) -> bool {
     section(ui, |ui| {
         heading(ui, "Updates");
         ui.columns(2, |cols| {
@@ -413,7 +423,34 @@ pub(super) fn updates_section(ui: &mut egui::Ui, s: &mut Settings, install: &upd
         if let update::Install::Manual(why) = install {
             ui.label(RichText::new(format!("This copy only links new releases: {why}.")).small().color(WEAK));
         }
-    });
+        ui.horizontal(|ui| {
+            use update::Status;
+            let failed = matches!(status, Some(Status::CheckFailed(_)));
+            let label = if failed { "Try again" } else { "Check now" };
+            let check = ui
+                .add_enabled(can_check, egui::Button::new(label))
+                .on_disabled_hover_text("Podrace is checking or updating already, or a game is open.")
+                .clicked();
+            let (text, color) = match status {
+                None => return check,
+                Some(Status::Checking) => ("Checking…".into(), WEAK),
+                Some(Status::UpToDate) => (format!("Podrace {VERSION} is the newest version."), WEAK),
+                Some(Status::CheckFailed(_)) => ("Couldn't check for updates.".into(), ACCENT),
+                Some(Status::Downloading(version)) => (format!("Downloading Podrace {version}…"), WEAK),
+                Some(Status::Ready(ready)) => {
+                    (format!("Podrace {} installs when you close Podrace.", ready.version), GOOD)
+                }
+                Some(Status::Manual(release)) => (format!("Podrace {} is out.", release.version), GOOD),
+                Some(Status::Failed(_)) => ("The update couldn't be installed.".into(), BAD),
+            };
+            let shown = ui.label(RichText::new(text).color(color));
+            if let Some(Status::CheckFailed(why) | Status::Failed(why)) = status {
+                shown.on_hover_text(why);
+            }
+            check
+        })
+        .inner
+    })
 }
 
 fn advanced_changes(s: &Settings) -> usize {

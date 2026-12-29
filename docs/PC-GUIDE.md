@@ -88,10 +88,11 @@ Levels, cutscenes and gameplay are the original game's. Podrace changes how it r
   on a round stick only walks.
 - **Short taps count**, even ones shorter than a frame.
 - **Starting is faster**, because the slow graphics card check is skipped.
-- **Online, recorded solo runs and replays:** the opening movies are skipped, and some loads finish at
-  once instead of in the background. Unrecorded solo runs keep the stock opening movies by default, or
-  you can turn on **Skip intro** under **Play solo** to skip only those movies without changing loading,
-  cutscenes or timing.
+- **Online and recorded solo runs:** some loads finish at once instead of in the background. The opening
+  Nvidia movie plays, as a run's time includes it, and Start, jump or special skips it. Only the movie that the
+  title screen plays when nobody touches it is left out.
+- **Unrecorded solo runs** can turn on **Skip intro** under **Play solo** to skip the opening movies without
+  changing loading, cutscenes or timing. It's off at first.
 - **Online only:** level music and ambience play on each PC from that player's own Music setting.
   Cutscenes and sound effects still play.
 
@@ -122,8 +123,8 @@ that were on, for both players, and **Watch** turns on the same ones.
 ## Replays
 
 Co-op runs are saved to **Replays** as `.podrace-pc` files. Turn on **Save solo runs** to save solo runs
-too. Recording a solo run also skips the opening movies and finishes background loads at once, so the file
-can be played back reliably.
+too. Recording a solo run finishes background loads at once, so the file can be played back reliably, and
+**Skip intro** does nothing while it's on.
 
 **Watch** opens the replay in a window with a floating control bar at the bottom. It hides itself after
 2.5 seconds of playing and comes back when you move the mouse, pause, jump or reach the end. Hover or drag
@@ -143,10 +144,11 @@ loads, pauses, desyncs and (in combined runs) restarts.
 | Show controls | Move mouse | `B` |
 | Stop | `Esc` or `Q` | |
 
-Each replay says whether the run is complete for Any% or All Levels, or what's missing, and **Splits** has
+Each replay says whether the run is complete for Any%, All Levels, All Minikits, 100% or Free Play, or what's
+missing, and **Splits** has
 each chapter with its time and the difference to your best. **Watch** beside a chapter plays from there. Click
-a chapter to see its rooms, or type a time (`m:ss`). Minikits, True Jedi and Free Play aren't in a PC
-recording, so the replay can't tell those categories. Moderators still verify runs.
+a chapter to see its rooms, or type a time (`m:ss`). Recordings from before 0.9.0
+don't have minikits, True Jedi and Free Play, so they can't tell those categories. Moderators still verify runs.
 
 ### Joining save-and-reset runs
 
@@ -192,8 +194,8 @@ whoever made it.
 - **Solo ends at once with `code 1` on Windows:** `LegoStarwars.exe` may be set to run as administrator.
   Turn that off in its *Properties → Compatibility*.
 - **The game froze:** wait 10 seconds before closing it, so the log can say where.
-- **`REPAIRED` shows on screen:** the two games differed and the guest's was corrected. You can play on,
-  but please report it.
+- **`REPAIRED` shows on screen:** the two games differed and the guest's was corrected. You can play on and
+  the run still counts, but please report it.
 - **`DESYNC` shows on screen:** the games no longer match. Stop and restart the run.
 
 To report a problem, use *Settings → Help and logs → Export logs…* **before** starting many more runs, and

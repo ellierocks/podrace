@@ -496,6 +496,10 @@ fn render_page_previews() {
             });
         }),
         ("settings", |a, _| a.page = Page::Settings),
+        ("settings-offline", |a, _| {
+            a.page = Page::Settings;
+            a.update = Some(update::Status::CheckFailed("http status: 504".into()));
+        }),
         ("advanced", |a, _| {
             a.page = Page::Settings;
             a.settings.host_port += 1;
