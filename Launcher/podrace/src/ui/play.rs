@@ -81,7 +81,7 @@ impl App {
                                     .color(WEAK),
                             );
                             if ui.link("Change").clicked() {
-                                self.page = Page::Settings;
+                                self.open_settings(SettingsTab::Online);
                             }
                         });
                     }
