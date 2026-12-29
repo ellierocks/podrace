@@ -248,6 +248,9 @@ impl Source {
 
     /// The run is over, and its game has closed its file.
     pub fn end(&mut self, now: Instant) -> io::Result<()> {
+        if self.ended {
+            return Ok(());
+        }
         while !self.ended {
             let before = self.sent.len();
             self.poll(now)?;
@@ -262,6 +265,11 @@ impl Source {
             self.add(&footer, now)?;
         }
         Ok(())
+    }
+
+    /// Nothing more can be read.
+    pub fn give_up(&mut self) {
+        self.ended = true;
     }
 
     fn add(&mut self, chunks: &[u8], now: Instant) -> io::Result<()> {
@@ -294,9 +302,14 @@ impl Source {
         self.sent.get(from..to).unwrap_or_default()
     }
 
+    /// How much of the stream watchers can have.
+    pub fn ready(&self, now: Instant) -> usize {
+        self.since(0, now).len()
+    }
+
     /// Everybody can have all of it.
     pub fn done(&self, now: Instant) -> bool {
-        self.ended && self.since(0, now).len() == self.sent.len()
+        self.ended && self.ready(now) == self.sent.len()
     }
 }
 
@@ -317,6 +330,8 @@ pub struct Sink {
     written: u64,
     /// Its recordings so far. Each is a game that started, so the first of them is on the way.
     pub parts: Vec<PathBuf>,
+    /// How many of them have a frame to play.
+    pub playable: usize,
 }
 
 impl Sink {
@@ -324,7 +339,7 @@ impl Sink {
         let mut decoder = Decoder::new()?;
         decoder.set_parameter(DParameter::WindowLogMax(WINDOW_LOG))?;
         let (file, written) = (None, 0);
-        Ok(Self { folder: folder.into(), decoder, game, at: 0, pending: Vec::new(), file, written, parts: Vec::new() })
+        Ok(Self { folder: folder.into(), decoder, game, at: 0, pending: Vec::new(), file, written, parts: Vec::new(), playable: 0 })
     }
 
     /// Where to ask for the stream from.
@@ -397,6 +412,9 @@ impl Sink {
         if !self.game.passes(tag) {
             return Err(invalid("the run has something in it that watchers don't take"));
         }
+        if tag == replays::TAG_FRAMES {
+            self.playable = self.parts.len();
+        }
         match &mut self.file {
             Some(Writing::Pc(file)) => file.chunk(tag, payload),
             Some(Writing::GameCube(file)) => replays::write_chunk(file, tag, payload),
@@ -406,14 +424,14 @@ impl Sink {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::io::Write;
 
     use super::*;
 
     const NOW: Duration = Duration::ZERO;
 
-    fn chunks(path: &Path, sum: usize) -> Vec<(u8, Vec<u8>)> {
+    pub(crate) fn chunks(path: &Path, sum: usize) -> Vec<(u8, Vec<u8>)> {
         let bytes = fs::read(path).unwrap();
         let mut rest = &bytes[HEADER as usize..];
         let mut found = Vec::new();
@@ -426,7 +444,7 @@ mod tests {
     }
 
     /// A PC recording of `seconds`, with a state in it.
-    fn pc_recording(folder: &Path, name: &str, seconds: u32) -> PathBuf {
+    pub(crate) fn pc_recording(folder: &Path, name: &str, seconds: u32) -> PathBuf {
         let path = folder.join(name);
         let mut file = pc_replays::Writer::new(File::create(&path).unwrap()).unwrap();
         file.chunk(pc_replays::TAG_META, br#"{"game":"pc-jp-1.0","room":"KDRT","me":"Ada"}"#).unwrap();

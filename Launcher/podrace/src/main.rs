@@ -33,6 +33,8 @@ mod index;
 // Only its tests use it so far.
 #[allow(dead_code)]
 mod live;
+#[allow(dead_code)]
+mod live_net;
 mod replays;
 mod runs;
 mod sd_cards;
