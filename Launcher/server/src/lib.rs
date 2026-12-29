@@ -1,6 +1,8 @@
 //! The Podrace room server: pairs two launchers by room code and passes their messages along.
 //! It holds no state beyond open connections and never sees game inputs.
 
+mod live;
+
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
@@ -14,6 +16,7 @@ use podrace_proto::{
 };
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::mpsc;
+use tokio_tungstenite::tungstenite::handshake::server::{Request, Response};
 use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 use tokio_tungstenite::tungstenite::Message;
 
@@ -104,6 +107,8 @@ struct State {
     connections: usize,
     /// Numbers each connection, so a closing socket only frees a seat it still holds.
     next_conn: u64,
+    /// Runs being watched, by code.
+    live: HashMap<String, live::Run>,
 }
 
 type Shared = Arc<Mutex<State>>;
@@ -148,9 +153,18 @@ async fn connection(stream: TcpStream, addr: SocketAddr, state: &Shared) {
     let config = WebSocketConfig::default()
         .max_message_size(Some(MAX_MESSAGE))
         .max_frame_size(Some(MAX_MESSAGE));
-    let Ok(ws) = tokio_tungstenite::accept_async_with_config(stream, Some(config)).await else {
+    // `/live?code=CODE` is for watching a run (live.rs). Rooms are at any other path.
+    let mut code = None;
+    let read_path = |request: &Request, response: Response| {
+        code = live::code(request.uri());
+        Ok(response)
+    };
+    let Ok(ws) = tokio_tungstenite::accept_hdr_async_with_config(stream, read_path, Some(config)).await else {
         return;
     };
+    if let Some(code) = code {
+        return live::connection(ws, addr, state, code).await;
+    }
     let (mut sink, mut stream) = ws.split();
 
     // The first message must be a hello.

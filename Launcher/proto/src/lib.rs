@@ -6,6 +6,8 @@
 //! The server only pairs players and passes messages between them: it never sees inputs, which go
 //! straight between the two games over their own link.
 
+pub mod live;
+
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
