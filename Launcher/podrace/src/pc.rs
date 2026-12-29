@@ -593,6 +593,9 @@ pub enum Shown {
     Live,
     /// Unseen and as fast as it can, to keep its moments in this file for others to go to.
     Unseen(PathBuf),
+    /// Unseen, as one part of the run in `timeline`, with its pictures and sound sent to the launcher for a
+    /// video (`video::Job::env`).
+    Video { timeline: PathBuf, part: usize, to: String },
 }
 
 /// Both use the same command pipe, bounded log and exit handling.
@@ -608,6 +611,8 @@ enum Purpose {
     Live,
     /// `pc_watch::Preparer`'s, by its number.
     Prepare(u64),
+    /// One recording of the run that this video is of, by the video's number and the recording's place.
+    Video(u64, usize),
 }
 
 /// A linked PC game process: relays `lk` signalling and status lines on stdin/stdout as
@@ -686,7 +691,7 @@ fn wait_for_stop(child: &Mutex<Child>, sleep: impl Fn(Duration)) {
     let _ = child.wait();
 }
 
-const LINK_VARS: [&str; 24] = [
+const LINK_VARS: [&str; 25] = [
     "PODRACE_PC_LINK",
     "PODRACE_PC_SEAT",
     "PODRACE_PC_RUN",
@@ -711,6 +716,7 @@ const LINK_VARS: [&str; 24] = [
     "PODRACE_PC_REPLAY_HIDDEN",
     "PODRACE_PC_REPLAY_SEEKED",
     "PODRACE_PC_DXVK_PASSED",
+    "PODRACE_VIDEO",
 ];
 
 /// Switches that only `Launcher/pc/pair.py` uses, for scripted runs and faults made on purpose. One
@@ -1018,6 +1024,12 @@ fn configure_env(
                     .env("PODRACE_PC_REPLAY_PREPARE", "1")
                     .env("PODRACE_PC_REPLAY_CACHE", env_path(moments, wine));
             }
+            Shown::Video { timeline, part, to } => {
+                command
+                    .env("PODRACE_PC_REPLAY_TIMELINE", env_path(timeline, wine))
+                    .env("PODRACE_PC_REPLAY_PART", part.to_string())
+                    .env("PODRACE_VIDEO", to);
+            }
         }
     }
 }
@@ -1283,6 +1295,25 @@ pub fn launch_unseen(
         .inspect_err(|_| crate::pc_saves::cleanup(dir))
 }
 
+/// The same for one that plays a recording for a video (`pc_watch::Run::film`).
+#[allow(clippy::too_many_arguments)]
+pub fn launch_video(
+    install: &Install,
+    dir: &Path,
+    saves: &crate::pc_saves::Saves,
+    prefix: &Path,
+    log: &Path,
+    display: Display,
+    plan: &ReplayPlan,
+    (number, part): (u64, usize),
+    events: Sender<Event>,
+    wake: Arc<dyn Fn() + Send + Sync>,
+) -> Result<ReplayGame, String> {
+    replay_command(install, dir, saves, prefix, log, display, plan)
+        .and_then(|command| spawn_protocol(command, log, Purpose::Video(number, part), events, wake))
+        .inspect_err(|_| crate::pc_saves::cleanup(dir))
+}
+
 fn replay_command(
     install: &Install,
     playback_dir: &Path,
@@ -1397,6 +1428,7 @@ fn spawn_protocol(
                         Purpose::Watch => Event::PcReplayStatus(status.to_string(), detail),
                         Purpose::Live => Event::LiveStatus(status.to_string(), detail),
                         Purpose::Prepare(id) => Event::PcPrepareStatus(id, status.to_string(), detail),
+                        Purpose::Video(number, part) => Event::PcVideoStatus(number, part, status.to_string(), detail),
                     };
                     let _ = events.send(event);
                     drop(log);
@@ -1426,6 +1458,7 @@ fn spawn_protocol(
                 Purpose::Watch => Event::PcReplayExited(code),
                 Purpose::Live => Event::LiveExited(code),
                 Purpose::Prepare(id) => Event::PcPrepareExited(id, code),
+                Purpose::Video(number, part) => Event::PcVideoExited(number, part, code),
             };
             let _ = events.send(event);
             wake();

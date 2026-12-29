@@ -1142,13 +1142,15 @@ impl App {
             ReplayAction::VideoHeight(height) => self.settings.video_height = height,
             ReplayAction::SaveVideo(path, attempt) => {
                 let name = path.file_stem().unwrap_or_default().to_string_lossy();
-                if let Some(out) = rfd::FileDialog::new()
+                let out = rfd::FileDialog::new()
                     .set_title("Save as video")
                     .set_file_name(format!("{name}.mp4"))
                     .add_filter("MP4 video", &["mp4"])
-                    .save_file()
-                {
-                    self.save_video(path, attempt, out.with_extension("mp4"));
+                    .save_file();
+                match out.map(|out| out.with_extension("mp4")) {
+                    Some(out) if pc => self.save_pc_video(self.pc_run_files(&path), out),
+                    Some(out) => self.save_video(path, attempt, out),
+                    None => {}
                 }
             }
             ReplayAction::StopVideo => self.video = None,
@@ -1847,10 +1849,8 @@ fn row_menu(
         let hint = "Keep it with your replays. The one on the card stays.";
         item(ui, true, "Copy to this computer", hint, ReplayAction::Copy(path()));
     }
-    if !run.pc {
-        let hint = "Podrace plays it again out of sight and saves what you would see and hear as a video file.";
-        item(ui, run.playable && run.filming.is_none(), "Save as video…", hint, ReplayAction::Video(Some(path())));
-    }
+    let hint = "Podrace plays it again out of sight and saves what you would see and hear as a video file.";
+    item(ui, run.playable && run.filming.is_none(), "Save as video…", hint, ReplayAction::Video(Some(path())));
     item(ui, true, "Export…", "Save a copy to share.", ReplayAction::Export(path()));
     item(ui, true, "Open folder", "Open this recording's folder.", ReplayAction::Folder(run.folder.to_path_buf()));
     let label = if run.on_card { "Delete from the SD card…" } else { "Delete…" };

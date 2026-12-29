@@ -684,9 +684,10 @@ fn render_page_previews() {
             a.video = Some(crate::Filming {
                 path: runs[0].path.clone(),
                 wish: crate::video::Wish { out: "/videos/run.mp4".into(), width: 1440, height: 1080 },
-                frames: 216_000,
+                rate: 60.0,
+                seconds: 3600.0,
                 began: std::time::Instant::now(),
-                plan: game::ReplayPlan {
+                plan: Some(crate::FilmPlan::Gc(game::ReplayPlan {
                     path: runs[0].path.clone(),
                     seat_names: Default::default(),
                     dual_core: false,
@@ -700,7 +701,7 @@ fn render_page_previews() {
                     from_frame: 0,
                     hold: false,
                     live: false,
-                },
+                })),
                 made: None,
             });
             a.video_saved = Some(crate::SavedVideo {
