@@ -586,6 +586,8 @@ pub enum Shown {
         /// As they were before a jump that needed another game.
         speed: Option<u32>,
         paused: bool,
+        /// The viewer put the controls away.
+        hidden: bool,
     },
     /// Unseen and as fast as it can, to keep its moments in this file for others to go to.
     Unseen(PathBuf),
@@ -672,7 +674,7 @@ fn wait_for_stop(child: &Mutex<Child>, sleep: impl Fn(Duration)) {
     let _ = child.wait();
 }
 
-const LINK_VARS: [&str; 22] = [
+const LINK_VARS: [&str; 23] = [
     "PODRACE_PC_LINK",
     "PODRACE_PC_SEAT",
     "PODRACE_PC_RUN",
@@ -693,6 +695,7 @@ const LINK_VARS: [&str; 22] = [
     "PODRACE_PC_REPLAY_FROM",
     "PODRACE_PC_REPLAY_SPEED",
     "PODRACE_PC_REPLAY_PAUSED",
+    "PODRACE_PC_REPLAY_HIDDEN",
     "PODRACE_PC_REPLAY_SEEKED",
     "PODRACE_PC_DXVK_PASSED",
 ];
@@ -924,11 +927,18 @@ fn configure_env(
     if let Some((w, h)) = display.resolution.filter(|size| RESOLUTIONS.contains(size)) {
         command.env("PODRACE_PC_RESOLUTION", format!("{w}x{h}"));
     }
+    let name = |m: &Mod| if m.added() { mod_files::staged_name(m) } else { m.id.clone() };
     if mods.is_empty() {
         command.env_remove("PODRACE_PC_MODS");
     } else {
-        let name = |m: &Mod| if m.added() { mod_files::staged_name(m) } else { m.id.clone() };
         command.env("PODRACE_PC_MODS", mods.iter().map(name).collect::<Vec<_>>().join(","));
+    }
+    let options: Vec<_> =
+        mods.iter().filter_map(|m| Some(format!("{}={}", name(m), m.options.encode(&m.set, crate::RoomMode::Pc)?))).collect();
+    if options.is_empty() {
+        command.env_remove("PODRACE_PC_MOD_OPTIONS");
+    } else {
+        command.env("PODRACE_PC_MOD_OPTIONS", options.join(","));
     }
     match mod_files {
         Some(folder) => command.env("PODRACE_PC_MOD_FILES", env_path(folder, wine)),
@@ -970,12 +980,15 @@ fn configure_env(
             command.env("PODRACE_PC_REPLAY_STATES", "1");
         }
         match &plan.shown {
-            Shown::Run { timeline, part, from, speed, paused } => {
+            Shown::Run { timeline, part, from, speed, paused, hidden } => {
                 command
                     .env("PODRACE_PC_REPLAY_TIMELINE", env_path(timeline, wine))
                     .env("PODRACE_PC_REPLAY_PART", part.to_string());
                 if *paused {
                     command.env("PODRACE_PC_REPLAY_PAUSED", "1");
+                }
+                if *hidden {
+                    command.env("PODRACE_PC_REPLAY_HIDDEN", "1");
                 }
                 if let Some(speed) = speed {
                     command.env("PODRACE_PC_REPLAY_SPEED", speed.to_string());
@@ -1480,6 +1493,11 @@ mod tests {
         let mut mods = [shipped("baby-menu"), shipped("moon")];
         mods[1].file = Some("moon.zip".into());
         mods[1].hash = "0011223344556677".into();
+        let options = r#"[{"id":"n","name":"N","type":"number","min":0,"max":999,"default":5}]"#;
+        for (module, n) in mods.iter_mut().zip([5, 258]) {
+            module.options = serde_json::from_str(options).unwrap();
+            module.set = [("n".to_string(), crate::mod_options::Value::Number(n))].into();
+        }
         configure_env(&mut command, false, WINDOWED_768P, Some(players), &mods, Some(Path::new("staged")), None, None);
         let env = |command: &Command, key: &str| {
             command
@@ -1497,6 +1515,11 @@ mod tests {
             env(&command, "PODRACE_PC_MODS"),
             Some(Some("baby-menu,moon@0011223344556677".into()))
         );
+        assert_eq!(
+            env(&command, "PODRACE_PC_MOD_OPTIONS"),
+            Some(Some("moon@0011223344556677=02010000".into())),
+            "only of the one that isn't at its defaults"
+        );
         let files = env(&command, "PODRACE_PC_MOD_FILES").flatten().unwrap();
         assert!(Path::new(&files).is_absolute() && files.ends_with("staged"), "{files}");
         for var in LINK_VARS {
@@ -1506,6 +1529,7 @@ mod tests {
         assert!(!test_only("PODRACE_PC_STOCK") && !test_only("PODRACE_PC_REFRESH"));
         configure_env(&mut command, false, Display::default(), Some(players), &[], None, None, None);
         assert_eq!(env(&command, "PODRACE_PC_MODS"), Some(None));
+        assert_eq!(env(&command, "PODRACE_PC_MOD_OPTIONS"), Some(None));
         assert_eq!(env(&command, "PODRACE_PC_MOD_FILES"), Some(None));
 
         // Unrecorded solo opts in with PODRACE_PC_SKIP_INTRO=1. A recorded run always has its opening movie.
@@ -1722,7 +1746,7 @@ mod tests {
         assert_eq!(env(&command, "PODRACE_PC_REPLAY_PREPARE"), Some(Some("1".into())));
         assert_eq!(env(&command, "PODRACE_PC_REPLAY_CACHE"), Some(Some("Z:\\tmp\\a.seek".into())));
         plan.states = true;
-        let run = |from| Shown::Run { timeline: "/tmp/timeline.txt".into(), part: 1, from, speed: Some(3), paused: true };
+        let run = |from| Shown::Run { timeline: "/tmp/timeline.txt".into(), part: 1, from, speed: Some(3), paused: true, hidden: true };
         plan.shown = run(1800);
         configure(&mut command, &plan);
         assert_eq!(env(&command, "PODRACE_PC_REPLAY_STATES"), Some(Some("1".into())));
@@ -1736,6 +1760,7 @@ mod tests {
         assert_eq!(env(&command, "PODRACE_PC_REPLAY_PART"), Some(Some("1".into())));
         assert_eq!(env(&command, "PODRACE_PC_REPLAY_SPEED"), Some(Some("3".into())));
         assert_eq!(env(&command, "PODRACE_PC_REPLAY_PAUSED"), Some(Some("1".into())));
+        assert_eq!(env(&command, "PODRACE_PC_REPLAY_HIDDEN"), Some(Some("1".into())));
     }
 
     #[cfg(unix)]

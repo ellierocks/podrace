@@ -16,6 +16,7 @@ use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use zip::ZipArchive;
 
+use crate::mod_options::Options;
 use crate::mods::Mod;
 use crate::{gc_mods, RoomMode};
 
@@ -65,6 +66,8 @@ struct Manifest {
     version: String,
     about: String,
     changes_game: bool,
+    #[serde(default)]
+    options: Options,
 }
 
 pub fn root(game: RoomMode, data: &Path) -> PathBuf {
@@ -85,7 +88,7 @@ fn valid_id(id: &str) -> bool {
 }
 
 /// Shows as nothing, or changes how the text around it reads.
-fn hidden(c: char) -> bool {
+pub fn hidden(c: char) -> bool {
     c.is_control()
         || (c.is_whitespace() && c != ' ')
         || matches!(c, '\u{ad}' | '\u{61c}' | '\u{180e}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}'
@@ -306,7 +309,7 @@ fn read(game: RoomMode, zip: Vec<u8>) -> Result<Package, String> {
                 "It's a mod for the {other} version of the game. Add it on the Mods page of that version."
             ));
         }
-        Some(code) if game == RoomMode::GameCube => gc_mods::check(code)?,
+        Some(code) if game == RoomMode::GameCube => gc_mods::check(code, manifest.options.size())?,
         Some(code) if !is_dll(code) => {
             return Err("Its mod.dll isn't code for this game. Whoever made it can pack it again with modkit.py.".into());
         }
@@ -316,6 +319,9 @@ fn read(game: RoomMode, zip: Vec<u8>) -> Result<Package, String> {
         None if game == RoomMode::GameCube => return Err("There is no code in it.".into()),
         None if manifest.changes_game => {
             return Err("Its mod.json says that it changes the game, but there is no code in it.".into());
+        }
+        None if !manifest.options.is_empty() => {
+            return Err("Its mod.json has options, but there is no code in it to use them.".into());
         }
         None if textures.is_empty() => {
             return Err("There is nothing in it: a mod has code or textures.".into());
@@ -334,6 +340,8 @@ fn read(game: RoomMode, zip: Vec<u8>) -> Result<Package, String> {
         file: Some(PathBuf::new()),
         ships: false,
         code: code.is_some(),
+        options: manifest.options,
+        set: Default::default(),
     };
     Ok(Package { info, zip, code, textures })
 }

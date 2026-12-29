@@ -3,6 +3,7 @@
 // level again, and gives the game back what it kept about the room and the players as they came in.
 // docs/practice-tools.md has the rules, which the GameCube code keeps too.
 #include "mod.h"
+#include "options.h"
 
 enum { NONE = -1, CHAPTERS = 19, SLOTS = 8, STATUS_SCREEN = 0x4000, ONE_LEVEL = 8 };
 
@@ -106,7 +107,9 @@ static void note_party(void) {
 // The game got a new press of Pause and would pause now.
 static void pause_or_retry(int player) {
     unsigned held = player == 0 || player == 1 ? state->buttons[player] : 0;
-    if ((held & (MOD_TAG | MOD_JUMP | MOD_ATTACK | MOD_SPECIAL)) != MOD_TAG || !state->settled ||
+    unsigned hold = mod_options->hold;
+    // The other buttons that do something in play have to be up.
+    if ((held & (MOD_TAG | MOD_JUMP | MOD_ATTACK | MOD_SPECIAL | hold)) != hold || !state->settled ||
         TARGET != NONE || RESTART != NONE || state->level != LEVEL || !in_chapter()) {
         MOD_GAME(void, 0x456210, (int))(player);
         return;

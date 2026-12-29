@@ -89,7 +89,7 @@ TEST(GameMods, RejectsShortOrInconsistentHeaders)
     auto plan = Blank();
     EXPECT_FALSE(Append(plan, "test", file.substr(0, size)).empty()) << size;
   }
-  for (u32 offset : {0, 4, 8, 12, 16, 20, 24, 28, 32, 36, 40, 60, 64})
+  for (u32 offset : {0, 4, 8, 12, 16, 20, 24, 28, 32, 36, 40, 44, 48, 60, 64})
     EXPECT_FALSE(Refused(file, offset, 0xfffffffe).empty()) << offset;
   EXPECT_FALSE(Refused(file, 28, 100).empty());
   EXPECT_FALSE(Refused(file, 32, 128).empty());
@@ -125,6 +125,46 @@ TEST(GameMods, RelocatesAtEachBaseAndAllocatesPrivateZeroedMemory)
     EXPECT_EQ(BASE + start + 128, Word(plan.image, start + 72));
     EXPECT_EQ(BASE + 512, Word(plan.image, start + 76));
     EXPECT_EQ(std::string(64, '\0'), plan.image.substr(start + 128, 64));
+  }
+}
+
+TEST(GameMods, GivesAModItsOptions)
+{
+  // Its pointer at 64 has the defaults at 80, and it keeps 33 bytes.
+  auto file = FileWith({{0x0100000c, 72}, {0x01000040, 80}});
+  Set(file, 40, 64);
+  Set(file, 44, 8);
+  Set(file, HEADER + 16, 33);
+  auto plan = Blank();
+  ASSERT_EQ("", Append(plan, "test", file));
+  EXPECT_EQ(BASE + 1024 + 80, Word(plan.image, 1024 + 64));
+  const size_t without = plan.image.size();
+
+  plan = Blank();
+  ASSERT_EQ("", Append(plan, "test", file, "12345678"));
+  EXPECT_EQ(without + 32, plan.image.size());
+  EXPECT_EQ(BASE + without, Word(plan.image, 1024 + 64));
+  EXPECT_EQ("12345678", plan.image.substr(without, 8));
+  EXPECT_EQ(BASE + 1024 + 128, Word(plan.image, 1024 + 72));
+
+  for (std::string_view wrong : {"1234", "123456789012"})
+  {
+    plan = Blank();
+    EXPECT_FALSE(Append(plan, "test", file, wrong).empty());
+  }
+  plan = Blank();
+  EXPECT_FALSE(Append(plan, "test", FileWith(), "1234").empty());
+  for (u32 at : {66u, 128u, 0xfffffffcu})
+    EXPECT_FALSE(Refused(file, 40, at).empty()) << at;
+  for (u32 size : {0u, 6u, 1028u})
+    EXPECT_FALSE(Refused(file, 44, size).empty()) << size;
+  // The pointer to its memory, and its own descriptor.
+  for (u32 at : {72u, 20u})
+  {
+    auto aliased = file;
+    Set(aliased, 40, at);
+    plan = Blank();
+    EXPECT_FALSE(Append(plan, "test", aliased, "12345678").empty()) << at;
   }
 }
 

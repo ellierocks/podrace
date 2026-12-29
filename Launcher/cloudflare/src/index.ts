@@ -19,6 +19,9 @@ const MAX_CODE_NAME_CHARS = 80;
 const MAX_MODS = 64;
 const MAX_MOD_CHARS = 80;
 const MOD_KEY = /^[a-z0-9:-]{1,64}$/;
+const MAX_MOD_OPTIONS = 32;
+const MAX_OPTION_CHARS = 80;
+const OPTION_ID = /^[a-z0-9-]{1,40}$/;
 const CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ";
 const CODE_LEN = 4;
 const HELLO_TIMEOUT_MS = 10_000;
@@ -63,7 +66,11 @@ interface RoomMod {
   name: string;
   version: string;
   hash: string;
+  /** What the host set. Left out without any, as podrace-proto does. */
+  options?: Record<string, OptionValue>;
 }
+
+type OptionValue = boolean | number | string;
 
 interface RoomSettings {
   pause_rollback_on_dropout: boolean;
@@ -119,7 +126,7 @@ type ClientMsg =
   | { t: "signal"; data: unknown }
   | { t: "chat"; text: string };
 type ServerMsg =
-  | { t: "joined"; room: string; seat: number; id: string; player_ports: boolean; room_settings: boolean; fast_loads_supported: boolean; resume: string }
+  | { t: "joined"; room: string; seat: number; id: string; player_ports: boolean; room_settings: boolean; fast_loads_supported: boolean; mod_options: boolean; resume: string }
   | { t: "peer"; seat: number; id: string; player: PlayerInfo }
   | { t: "peer_left" }
   | { t: "peer_away" }
@@ -281,7 +288,7 @@ export class Rooms extends DurableObject<Env> {
 
     const id = randomString("0123456789abcdef", 16);
     const token = randomString("0123456789abcdef", 32);
-    send(ws, { t: "joined", room: code, seat, id, player_ports: true, room_settings: true, fast_loads_supported: true, resume: token });
+    send(ws, { t: "joined", room: code, seat, id, player_ports: true, room_settings: true, fast_loads_supported: true, mod_options: true, resume: token });
     const otherWs = seats[1 - seat];
     if (otherWs) {
       const other = member(otherWs) as Seated;
@@ -328,7 +335,7 @@ export class Rooms extends DurableObject<Env> {
       close(oldWs, 1000, "");
     }
 
-    send(ws, { t: "joined", room: code, seat, id, player_ports: true, room_settings: true, fast_loads_supported: true, resume: token });
+    send(ws, { t: "joined", room: code, seat, id, player_ports: true, room_settings: true, fast_loads_supported: true, mod_options: true, resume: token });
     if (otherWs) {
       const other = member(otherWs) as Seated;
       send(ws, { t: "peer", seat: other.seat, id: other.id, player: other.player });
@@ -528,8 +535,18 @@ function sanitizeRoomSettings(settings: RoomSettings): RoomSettings {
       name: chars(m.name, MAX_MOD_CHARS),
       version: chars(m.version, MAX_MOD_CHARS),
       hash: chars(m.hash, MAX_MOD_CHARS),
+      ...cutOptions(m.options),
     })),
   };
+}
+
+/** The options that fit, in a fixed order, as podrace-proto's cut_options. */
+function cutOptions(options: Record<string, OptionValue> | undefined): Pick<RoomMod, "options"> {
+  const good = Object.entries(options ?? {})
+    .filter(([id, v]) => OPTION_ID.test(id) && (!isStr(v) || Array.from(v).length <= MAX_OPTION_CHARS))
+    .sort(([a], [b]) => (a < b ? -1 : 1))
+    .slice(0, MAX_MOD_OPTIONS);
+  return good.length > 0 ? { options: Object.fromEntries(good) } : {};
 }
 
 function member(ws: WebSocket): Member {
@@ -599,6 +616,9 @@ const isUint = (v: unknown, max: number): v is number => Number.isInteger(v) && 
 const opt = <T>(v: unknown, check: (v: unknown) => v is T): T | null | undefined =>
   v === undefined || v === null ? null : check(v) ? v : undefined;
 
+const isOptions = (v: unknown): v is Record<string, OptionValue> =>
+  isObj(v) && Object.values(v).every((o) => typeof o === "boolean" || isStr(o) || (Number.isInteger(o) && (o as number) === ((o as number) | 0)));
+
 /** Text left out is empty, as in podrace-proto. */
 function roomMods(v: unknown): RoomMod[] | null {
   if (!Array.isArray(v)) return null;
@@ -606,8 +626,9 @@ function roomMods(v: unknown): RoomMod[] | null {
   for (const m of v) {
     if (!isObj(m)) return null;
     const { id = "", name = "", version = "", hash = "" } = m;
-    if (!isStr(id) || !isStr(name) || !isStr(version) || !isStr(hash)) return null;
-    mods.push({ id, name, version, hash });
+    const { options = {} } = m;
+    if (!isStr(id) || !isStr(name) || !isStr(version) || !isStr(hash) || !isOptions(options)) return null;
+    mods.push({ id, name, version, hash, options });
   }
   return mods;
 }

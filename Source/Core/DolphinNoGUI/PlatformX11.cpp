@@ -106,6 +106,7 @@ private:
   Display* m_display = nullptr;
   Window m_window = {};
   Cursor m_blank_cursor = X_None;
+  bool m_replay_pointer_hidden = false;
 #ifdef HAVE_XRANDR
   X11Utils::XRRConfiguration* m_xrr_config = nullptr;
 #endif
@@ -181,7 +182,7 @@ bool PlatformX11::Init()
   XSelectInput(m_display, m_window,
                StructureNotifyMask | KeyPressMask | KeyReleaseMask | FocusChangeMask |
                    (Rollback::LinkReplay::Enabled() ?
-                        (ButtonPressMask | ButtonReleaseMask | PointerMotionMask) :
+                        (ButtonPressMask | ButtonReleaseMask | PointerMotionMask | LeaveWindowMask) :
                         0));
   Atom wmProtocols[1];
   wmProtocols[0] = XInternAtom(m_display, "WM_DELETE_WINDOW", True);
@@ -208,7 +209,8 @@ bool PlatformX11::Init()
   m_xrr_config = new X11Utils::XRRConfiguration(m_display, m_window);
 #endif
 
-  if (Config::Get(Config::MAIN_SHOW_CURSOR) == Config::ShowCursor::Never)
+  const bool show_cursor = Config::Get(Config::MAIN_SHOW_CURSOR) != Config::ShowCursor::Never;
+  if (!show_cursor || Rollback::LinkReplay::Enabled())
   {
     // make a blank cursor
     Pixmap Blank;
@@ -217,7 +219,8 @@ bool PlatformX11::Init()
     Blank = XCreateBitmapFromData(m_display, m_window, ZeroData, 1, 1);
     m_blank_cursor = XCreatePixmapCursor(m_display, Blank, Blank, &DummyColor, &DummyColor, 0, 0);
     XFreePixmap(m_display, Blank);
-    XDefineCursor(m_display, m_window, m_blank_cursor);
+    if (!show_cursor)
+      XDefineCursor(m_display, m_window, m_blank_cursor);
   }
 
   // Enter fullscreen if enabled.
@@ -332,6 +335,15 @@ void PlatformX11::MainLoop()
     UpdateRunningFlag();
     Core::HostDispatchJobs(Core::System::GetInstance());
     ProcessEvents();
+    if (const bool hide = Rollback::LinkReplay::HidesPointer(); hide != m_replay_pointer_hidden)
+    {
+      m_replay_pointer_hidden = hide;
+      if (hide)
+        XDefineCursor(m_display, m_window, m_blank_cursor);
+      else
+        XUndefineCursor(m_display, m_window);
+      XFlush(m_display);
+    }
     UpdateWindowPosition();
     if (IsEmbedded())
     {
@@ -630,6 +642,9 @@ void PlatformX11::ProcessEvents()
         Rollback::LinkReplay::PointerMove(static_cast<float>(event.xmotion.x) / m_window_width,
                                           static_cast<float>(event.xmotion.y) / m_window_height);
       break;
+    case LeaveNotify:
+      Rollback::LinkReplay::PointerLeave();
+      break;
     case ButtonPress:
       if (event.xbutton.button == Button1 && m_window_width > 0 && m_window_height > 0)
         Rollback::LinkReplay::PointerButton(static_cast<float>(event.xbutton.x) / m_window_width,
@@ -676,6 +691,7 @@ void PlatformX11::ProcessEvents()
         case XK_Page_Down: rk = RK::PageDown; break;
         case XK_Home: rk = RK::Home; break;
         case XK_End: rk = RK::End; break;
+        case XK_h: case XK_H: rk = RK::H; break;
         case XK_q: case XK_Q: rk = RK::Q; break;
         case XK_Escape: rk = RK::Escape; break;
         default: break;

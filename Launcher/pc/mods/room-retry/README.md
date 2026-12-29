@@ -12,6 +12,11 @@ It asks the game to load the level that is already there. The game has a restart
 floors that fell. Loading again would keep what you picked up and broke, so the mod notes the game's own record of the
 room as it first loads, and puts it back.
 
+## Options
+
+**Hold with Pause** sets what to hold: any of Jump, Attack, Special, Tag, L and R together. Pause pauses as usual
+if Jump, Attack, Special or Tag is down without being one of them.
+
 ## Evidence
 
 Confidence is lsw1-decomp's for its match with the GameCube version. "Read" means the decomp has no

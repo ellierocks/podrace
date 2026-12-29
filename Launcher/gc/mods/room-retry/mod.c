@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-// Hold Y and press Start to load this level again from the last door. The party is as it was at
+// Hold Y, or what the options say, and press Start to load this level again from the last door. The party is as it was at
 // that door, and studs and the chapter's records are as they were when the level loaded.
 #include "mod.h"
+#include "options.h"
 
 enum { NONE = -1, DINER = 123, SLOTS = 8 };
 #define LEVEL MOD_VALUE(int, 0x804093ac)
@@ -93,7 +94,9 @@ static int playable(void) {
 // Leave the first port's L+R+Z+Start shortcut to Nocuts Noships.
 static void pause_or_retry(int player) {
     unsigned held = (unsigned)player < 2 ? state->buttons[player] : 0;
-    if ((held & (MOD_TAG | MOD_JUMP | MOD_ATTACK | MOD_SPECIAL)) != MOD_TAG ||
+    unsigned hold = mod_options->hold;
+    // The other buttons that do something in play have to be up.
+    if ((held & (MOD_TAG | MOD_JUMP | MOD_ATTACK | MOD_SPECIAL | hold)) != hold ||
         (MOD_VALUE(uint16_t, 0x802292c0) & 0x1070) == 0x1070 ||
         !state->ready || MOD_VALUE(int, 0x8040afac) || state->level != LEVEL || TARGET != NONE || RESTART != NONE) {
         MOD_GAME(void, 0x8009ec80, (int))(player);

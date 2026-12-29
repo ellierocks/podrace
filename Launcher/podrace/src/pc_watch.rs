@@ -79,7 +79,7 @@ impl Part {
         };
         let runner = pc::find_runner()?;
         add(&fs::read(runner.with_extension("dll")).or_else(|_| fs::read(&runner)).map_err(|e| e.to_string())?);
-        mods.iter().for_each(|m| add(format!("{} {}", m.id, m.hash).as_bytes()));
+        mods.iter().for_each(|m| add(format!("{} {} {:?}", m.id, m.hash, m.set).as_bytes()));
         names.iter().for_each(|name| add(name.as_bytes()));
         add(format!("{states} {:?}", setup.display.resolution).as_bytes());
         let name: String = sum.finalize().iter().take(16).map(|b| format!("{b:02x}")).collect();
@@ -89,7 +89,7 @@ impl Part {
 
     /// Whether a game that started as `self` did can go on with `other`.
     fn like(&self, other: &Self) -> bool {
-        let of = |p: &Self| p.mods.iter().map(|m| (m.id.clone(), m.hash.clone())).collect::<Vec<_>>();
+        let of = |p: &Self| p.mods.iter().map(|m| (m.id.clone(), m.hash.clone(), m.set.clone())).collect::<Vec<_>>();
         self.names == other.names && self.states == other.states && of(self) == of(other)
     }
 
@@ -110,6 +110,8 @@ pub struct Run {
     from: u32,
     speed: Option<u32>,
     paused: bool,
+    /// Whether the viewer put the controls away, which lasts until they bring them back.
+    hidden: bool,
     /// What Podrace has to say about its mods.
     pub note: Option<String>,
     /// The saves in an archive don't fit together.
@@ -150,7 +152,7 @@ impl Run {
         }
         let current = (current..parts.len()).find(|&part| from > 0 || !timeline.empty[part]).unwrap_or(current);
         let exact = current == 0 && from == 0;
-        Ok(Self { parts, timeline, temp, current, from, speed: None, paused: false, note, mismatch, exact })
+        Ok(Self { parts, timeline, temp, current, from, speed: None, paused: false, hidden: false, note, mismatch, exact })
     }
 
     /// Starts the game that shows it.
@@ -172,8 +174,8 @@ impl Run {
         }
         let timeline = self.temp.path().join("timeline.txt");
         self.timeline.write(&timeline, &files).map_err(|e| format!("Couldn't write the run's timeline: {e}"))?;
-        let (from, speed, paused) = (self.from, self.speed, self.paused);
-        let plan = part.plan(pc::Shown::Run { timeline, part: self.current, from, speed, paused });
+        let (from, speed, paused, hidden) = (self.from, self.speed, self.paused, self.hidden);
+        let plan = part.plan(pc::Shown::Run { timeline, part: self.current, from, speed, paused, hidden });
         let data = &setup.data;
         pc::launch_replay(
             &setup.install,
@@ -199,6 +201,10 @@ impl Run {
 
     pub fn set_speed(&mut self, speed: Option<u32>) {
         self.speed = speed;
+    }
+
+    pub fn set_hidden(&mut self, hidden: bool) {
+        self.hidden = hidden;
     }
 
     /// Where the game asks to go, which takes another one: "frame/speed/paused".

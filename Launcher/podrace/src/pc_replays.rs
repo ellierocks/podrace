@@ -964,7 +964,15 @@ fn attempts(events: &[(Point, What)], boots: &[u32], frames: u32) -> Vec<Attempt
 fn goes_on(before: &PcReplay, next: &PcReplay) -> bool {
     let (a, b) = (&before.meta, &next.meta);
     let who = |m: &PcMeta| (m.solo, m.seat, m.me.clone(), m.partner.clone(), m.game.clone());
-    if who(a) != who(b) || before.mods != next.mods {
+    // Another look partway through is still the same run.
+    let mods = |replay: &PcReplay| {
+        let mut mods = replay.mods.clone();
+        for m in mods.iter_mut().filter(|m| !m.changes_game) {
+            (m.options, m.changed) = Default::default();
+        }
+        mods
+    };
+    if who(a) != who(b) || mods(before) != mods(next) {
         return false;
     }
     if b.session != 0 && b.session == if a.session != 0 { a.session } else { a.started } {
@@ -1513,6 +1521,7 @@ pub(crate) mod tests {
             changes_game: true,
             added: false,
             seats: vec![0, 1],
+            ..Used::default()
         }]
     }
 

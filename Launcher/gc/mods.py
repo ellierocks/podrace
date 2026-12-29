@@ -5,6 +5,7 @@ import json
 import os
 import re
 import subprocess
+import sys
 import tempfile
 import zipfile
 from pathlib import Path
@@ -14,6 +15,9 @@ from compiler import compiler
 from game import function
 
 HERE = Path(__file__).resolve().parent
+sys.path.insert(1, str(HERE.parent))
+import mod_options  # noqa: E402
+
 MODS = HERE / "mods"
 SHIPPED = HERE.parents[1] / "Data/Sys/Orca/Mods/GL5E4F"
 TEXT = {"name": 40, "author": 60, "version": 12, "about": 200}
@@ -33,8 +37,9 @@ def manifest(raw):
         fields = json.loads(raw)
     except ValueError as error:
         raise ValueError(f"mod.json: {error}") from error
-    if not isinstance(fields, dict) or set(fields) != {*TEXT, "changes_game"}:
-        raise ValueError(f"mod.json needs exactly these fields: {', '.join(TEXT)}, changes_game")
+    if not isinstance(fields, dict) or set(fields) - {"options"} != {*TEXT, "changes_game"}:
+        raise ValueError(f"mod.json needs exactly these fields: {', '.join(TEXT)}, changes_game, "
+                         "and options if it has any")
     for key, limit in TEXT.items():
         value = fields[key]
         if not isinstance(value, str) or not value or value != value.strip() or len(value) > limit:
@@ -45,6 +50,8 @@ def manifest(raw):
         raise ValueError('"version" in mod.json must be like 1.0 or 1.0.2')
     if not isinstance(fields["changes_game"], bool):
         raise ValueError('"changes_game" in mod.json must be true or false')  # noqa: TRY004
+    mod_options.check(fields.setdefault("options", []))
+    return fields
 
 
 def source(name, code, headers, explained):
@@ -85,12 +92,14 @@ def read(folder):
             raise ValueError(f"{name} is missing")
     if len(files["mod.json"]) > 64 << 10:
         raise ValueError("mod.json exceeds the launcher's 64 KiB limit")
-    manifest(files["mod.json"])
+    options = mod_options.real(manifest(files["mod.json"])["options"])
+    if options and "options.h" in files:
+        raise ValueError("options.h is made from mod.json, so a file of the mod needs another name")
     evidence = re.search(r"^##+\s+Evidence\s*$(.*?)(?=^##? |\Z)", files["README.md"].decode(),
                          re.MULTILINE | re.IGNORECASE | re.DOTALL)
     rows = (line for line in evidence[1].splitlines() if "|" in line) if evidence else ()
     explained = {int(a, 0) for line in rows for a in ADDRESS.findall(line)}
-    headers = HEADERS | {name for name in files if name.endswith(".h")}
+    headers = HEADERS | {name for name in files if name.endswith(".h")} | ({"options.h"} if options else set())
     for name, data in files.items():
         if name.endswith((".c", ".h")):
             source(name, data.decode(), headers, explained)
@@ -100,7 +109,7 @@ def read(folder):
 def check_calls(ir):
     # At this point clang has resolved macros, constants and casts. Besides direct
     # calls, accept only known game functions, MOD_ORIGINAL and mod_api callbacks.
-    slots = set(re.findall(r'^(@[\w.]+) = .*section "\.modptr"', ir, re.MULTILINE))
+    slots = set(re.findall(r'^(@[\w.]+) = .*section "\.modptr"', ir, re.MULTILINE)) - {"@mod_options"}
     allowed = set()
     api = set()
     for line in ir.splitlines():
@@ -127,6 +136,7 @@ def check_calls(ir):
 
 
 def compile_mod(files, game=None):
+    options = manifest(files["mod.json"])["options"]
     zig = compiler()
     flags = ["cc", "-target", "powerpc-freestanding-none", "-Oz", "-g0", "-ffreestanding", "-fno-builtin",
              "-fno-stack-protector", "-fno-sanitize=all", "-fno-pic", "-ffunction-sections", "-fdata-sections",
@@ -136,6 +146,8 @@ def compile_mod(files, game=None):
         out = Path(tmp)
         for name, data in files.items():
             (out / name).write_bytes(data)
+        if mod_options.real(options):
+            (out / "options.h").write_text(mod_options.header(options), encoding="utf-8")
         for file in [HERE / "mod.h", HERE / "lib.c", HERE / "mod.ld", *(HERE / "include").glob("*.h")]:
             (out / file.name).write_bytes(file.read_bytes())
 
@@ -150,7 +162,7 @@ def compile_mod(files, game=None):
         run(*c, "-c", "lib.c", "-o", "lib.o")
         run("ld.lld", "-m", "elf32ppc", "-T", "mod.ld", "--emit-relocs", "--gc-sections", "-e", "mod",
             "-o", "mod.elf", "mod.o", "lib.o")
-        return image.build(out / "mod.elf", game)
+        return image.build(out / "mod.elf", game, mod_options.size(options))
 
 
 def pack(name, files):

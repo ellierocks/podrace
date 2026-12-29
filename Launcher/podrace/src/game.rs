@@ -594,6 +594,7 @@ impl Game {
             .env_remove("ORCA_LINK_WATCH_OUT")
             .env_remove("ORCA_LINK_RECORD")
             .env_remove("ORCA_LINK_REPLAY")
+            .env_remove("ORCA_LINK_REPLAY_ART")
             .env_remove("ORCA_LINK_REPLAY_VIEW")
             .env_remove("ORCA_LINK_REPLAY_PREPARE")
             .env_remove("ORCA_LINK_REPLAY_FOLLOW")
@@ -684,6 +685,7 @@ impl Game {
                     .map_err(|error| format!("Couldn't open the replay: {error}"))?;
                 command
                     .args(["-C", "Dolphin.Interface.CursorVisibility=1"])
+                    .env("ORCA_LINK_REPLAY_ART", disc)
                     .env("ORCA_LINK_REPLAY_VIEW", if plan.hold { "hold" } else { "close" });
                 replay_env(&mut command, plan, &files, names);
                 let first = files.part.map_or(0, |(start, _)| start);

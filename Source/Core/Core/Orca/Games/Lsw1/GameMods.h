@@ -39,8 +39,10 @@ struct Plan
   std::string key;
 };
 
-// Parses one untrusted mod.gcm (Launcher/gc/FORMAT.md). On error discard the whole plan.
-std::string Append(Plan& plan, std::string_view id, std::string_view file);
+// Parses one untrusted mod.gcm (Launcher/gc/FORMAT.md). `options` is its whole ModOptions as the
+// player set it, or empty for the mod's own defaults. On error discard the whole plan.
+std::string Append(Plan& plan, std::string_view id, std::string_view file,
+                   std::string_view options = {});
 std::string Prepare(const DiscIO::VolumeDisc* disc);
 std::string_view Key();
 bool Install(const Core::CPUThreadGuard& guard);

@@ -1,6 +1,7 @@
 # Moon gravity
 
-Let the game apply gravity. For a player, give back half the upward speed it took away.
+Let the game apply gravity. For a player, give back part of the upward speed it took away:
+half, unless the option in `mod.json` says otherwise.
 Jump in the diner to see the difference.
 
 ## Evidence

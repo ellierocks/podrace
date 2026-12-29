@@ -4,6 +4,7 @@
 
 use super::tests::rasterize_egui;
 use super::*;
+use crate::mod_options::Value;
 use crate::{Lobby, Peer};
 use podrace_proto::{PlayerInfo, RoomSettings};
 
@@ -94,9 +95,52 @@ fn add_mods(app: &mut App, game: RoomMode) {
             file: Some(format!("/data/mods/{id}.zip").into()),
             ships: false,
             code: changes_game,
+            ..Default::default()
         });
     }
     *app.settings.mods_mut(game) = vec!["moon-gravity".into()];
+}
+
+/// The room timer with its real options, some of them changed, and its menu open.
+pub(crate) fn add_options(app: &mut App, game: RoomMode) {
+    let text = match game {
+        RoomMode::GameCube => include_str!("../../../gc/mods/room-timer/mod.json"),
+        RoomMode::Pc => include_str!("../../../pc/mods/room-timer/mod.json"),
+    };
+    let mut timer: crate::mods::Mod = serde_json::from_value({
+        let mut fields: serde_json::Value = serde_json::from_str(text).unwrap();
+        fields["id"] = "room-timer".into();
+        fields["hash"] = "0011223344556677".into();
+        fields
+    })
+    .unwrap();
+    timer.code = true;
+    let Some(Ok(mods)) = &mut app.mods_mut(game).found else { return };
+    mods[1] = timer;
+    let id = "room-timer".to_string();
+    app.mods_mut(game).open.insert(id.clone());
+    app.settings.mods_mut(game).push(id.clone());
+    let set = [("size".to_string(), Value::Number(120)), ("previous".into(), Value::Switch(false))];
+    app.settings.mod_options_mut(game).insert(id, set.into());
+}
+
+/// The kinds of options that the room timer doesn't have.
+fn add_more_options(app: &mut App, game: RoomMode) {
+    add_options(app, game);
+    let (tags, retry) = match game {
+        RoomMode::GameCube => (include_str!("../../../gc/mods/nametags/mod.json"), include_str!("../../../gc/mods/room-retry/mod.json")),
+        RoomMode::Pc => (include_str!("../../../pc/mods/nametags/mod.json"), include_str!("../../../pc/mods/room-retry/mod.json")),
+    };
+    let mut mods = Vec::new();
+    for (id, text) in [("nametags", tags), ("room-retry", retry)] {
+        let mut fields: serde_json::Value = serde_json::from_str(text).unwrap();
+        fields["id"] = id.into();
+        fields["hash"] = "0011223344556677".into();
+        mods.push(serde_json::from_value(fields).unwrap());
+        app.mods_mut(game).open.insert(id.into());
+    }
+    app.mods_mut(game).found = Some(Ok(mods));
+    *app.settings.mods_mut(game) = vec!["nametags".into(), "room-retry".into()];
 }
 
 /// The codes that come with Podrace, and one of the player's own that doesn't run.
@@ -376,6 +420,7 @@ pub(crate) fn enter_room(app: &mut App, mode: RoomMode, seat: u8, partner: bool)
         swapped: false,
         room_settings_sync: true,
         fast_loads_supported: true,
+        mod_options_supported: true,
         room_settings: RoomSettings::default(),
         spectator: false,
         fast_loads: false,
@@ -498,6 +543,22 @@ fn render_page_previews() {
             on.push("old-mod".into());
             *a.settings.mods_mut(mode) = on;
         }),
+        ("mods-options", |a, mode| {
+            add_options(a, mode);
+            a.page = Page::Mods;
+        }),
+        ("mods-options-more", |a, mode| {
+            add_more_options(a, mode);
+            a.page = Page::Mods;
+        }),
+        ("mods-options-guest", |a, mode| {
+            add_options(a, mode);
+            enter_room(a, mode, 1, true);
+            a.page = Page::Mods;
+            let mut picked = a.mod_list(mode)[1].room_mod();
+            picked.options = [("size".to_string(), Value::Number(80))].into();
+            a.lobby.as_mut().unwrap().room_settings.mods = vec![picked];
+        }),
         ("mods-guest", |a, mode| {
             enter_room(a, mode, 1, true);
             a.page = Page::Mods;
@@ -529,6 +590,7 @@ fn render_page_previews() {
                 name: "Big heads".into(),
                 version: "0.3".into(),
                 hash: "ffff".into(),
+                ..Default::default()
             }];
             let removing = a.mod_list(mode)[2].file.clone();
             let list = a.mods_mut(mode);
@@ -659,6 +721,7 @@ fn render_page_previews() {
                 name: name.into(),
                 version: "1.1".into(),
                 hash: "ffff".into(),
+                ..Default::default()
             }];
             settings.code_names = vec!["Nocuts Noships 3.9".into()];
         }),

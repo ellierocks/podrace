@@ -15,6 +15,12 @@ Loading screens have no steps. The first two crossings of `door_B` split the pod
 [rooms.h](rooms.h) lists the room boundaries from the GameCube autosplitter.
 [Practice tools](../../../../docs/practice-tools.md) describes the split rules.
 
+## Options
+
+Turn off the level's time, the room's or the one before, and the hiding of the game's hints. Set the size (60 to 160%),
+the colour of the level's and the room's time, and how many decimals to show. The numbers are cut off, not rounded, so a
+time never shows as longer than it was.
+
 ## Evidence
 
 | Function or data | GameCube | Confidence | What it does |

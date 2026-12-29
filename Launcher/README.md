@@ -577,6 +577,9 @@ in every game. They are off at first, except the GameCube version's **Nametags**
 their character. Its others are Room timer, Input display, Room retry and Hide scenes, all for practice; [the PC guide](../docs/PC-GUIDE.md#mods) describes the PC version's. Podrace says which mod is missing, doesn't fit the game or clashes with another, and doesn't start the
 run.
 
+**Options** on a mod opens its settings, such as the size and colour of Room timer. They count from the next start of the
+game, and **Reset to defaults** puts them back.
+
 For the GameCube version the page also has your Gecko codes, and says under each name whether it is a full mod or a
 Gecko code. Both work, and you can have both on.
 
@@ -586,6 +589,8 @@ In a room, both players need the same build of each mod that both games run:
   whole memory of the two games. The guest's own choice stays saved for their other games.
 - **PC:** the host picks the mods that change the game. Mods that only change how it looks are each player's own choice.
 
+A mod that the host picks runs with the host's options for both players.
+
 **Add a mod** (for the GameCube version, **Add**, then **Full mod from a file…**) takes a mod's `.zip` file from you or
 another player, for one that isn't part of Podrace. The launcher checks that the file is whole and fits, but nobody has
 checked what its code does, so it asks before it adds one that has code. Code in a PC mod can do anything on your PC.
@@ -593,8 +598,9 @@ Code in a GameCube mod runs inside the emulated console, which isn't meant to le
 game, damage your saves or misuse a mistake in the emulator. Podrace keeps the files in `gc-mods` and `pc-mods` in its
 data folder, and never sends or downloads any. In a room both players need the same file.
 
-A replay lists the mods that were on for both players, with their versions, and says which were added from a file. For
-the GameCube version it also lists the Gecko codes. **Watch** turns on the same ones.
+A replay lists the mods that were on for both players, with their versions and changed options, and says which were added
+from a file. For
+the GameCube version it also lists the Gecko codes. **Watch** turns on the same ones, with the same options.
 
 Anyone can make one, and [the guide for the PC version](../docs/pc-modding.md) and [the one for the GameCube
 version](../docs/gc-modding.md) go from the idea to a pull request. A PC mod can also replace textures. A GameCube one
@@ -700,12 +706,24 @@ Leave your room before watching, and use the same game disc revision (GameCube) 
 install as the recording. **Watch** turns on the same mods (and Gecko codes on GameCube) that the run
 used, and opens the replay in a window with the same controls in both games.
 
-A floating bar appears at the bottom when you move the mouse, pause, seek or reach the end, and hides
-itself after 2.5 seconds of playing. It has buttons for previous/next level, `-5s` / `+5s`, `-1f` / `+1f`
-frame stepping, Play/Pause (or Watch again at the end on GameCube), playback speed (`0.25x`, `0.5x`, `1x`,
-`2x`, `4x`, `8x`) and Stop/Close, plus a timeline you can click or drag. Hovering or dragging shows the
-time, room name and split time (or level), and markers along the bar for levels, room splits, loads,
-pauses, desyncs and (in combined PC runs) restarts.
+The controls appear along the bottom when you move the mouse, pause, seek or reach the end. While they show,
+the picture is a little smaller, so they never cover the run. After 2.5 seconds of playing without the mouse
+on them they leave again, and the pointer goes with them.
+
+**To record a clean picture,** press `H`, click **Hide** or press `B` on a controller. The controls and the
+pointer then stay away, also when you pause, seek or move the mouse, until you press `H` or `B` again. Every
+other key keeps working.
+
+- **The timeline** is split into chapters, each with the portrait of a character from it. Click a portrait to go
+  to the start of its chapter. Point at the timeline, or drag it, to see the time, chapter, room and split time.
+  Under it are loads (gold) and pauses (purple). A tall green line is New Game, gold the end of the run, white a
+  restart and red a desync.
+- **The buttons** go to the previous or next room, 5 seconds or one frame either way, play and pause (or watch
+  again at the end on GameCube), change the speed from `0.25x` to `8x`, hide the controls and close the replay.
+  Click the speed itself for normal speed. Point at a button to see what it does and its key.
+- **While paused** the frame number shows beside the time.
+
+The portraits and lettering come from your own copy of the game.
 
 Click anywhere on the timeline to go there, or drag it to see the run go by under the pointer. A jump lands in
 about a tenth of a second, in both directions and across the resets of a PC run, wherever the
@@ -729,15 +747,16 @@ timeline is filled in.
 | Back / forward 5 seconds | `Left` / `Right` | D-pad `Left` / `Right` | D-pad `Left` / `Right` |
 | Back / forward 10 seconds | `J` / `L` | | |
 | Back / forward one frame (pauses) | `,` / `.` | `X` / `Y` | `X` / `Y` |
-| Previous / next level | `P` or `Page Up` / `N` or `Page Down` | `L` / `R` | `LB` / `RB` |
+| Previous / next room | `P` or `Page Up` / `N` or `Page Down` | `L` / `R` | `LB` / `RB` |
 | Slower / faster (`0.25x` to `8x`) | `-` or `[` / `+` or `]` | `Z` cycles speed | `Back` cycles speed |
 | Normal speed (`1x`) | `0` | | |
 | Start / end of replay | `Home` / `End` | | |
-| Show controls | Move mouse | `B` | `B` |
+| Hide the controls until you bring them back | `H` | `B` | `B` |
+| Full screen (GameCube) | `F` | | |
 | Close / stop replay | `Esc` or `Q` | | |
 
 On GameCube, controller shortcuts are ignored when Port 1 is mapped to the keyboard so your keys don't
-trigger twice. Pressing previous level within 1.5 seconds of a level's start jumps to the level before it.
+trigger twice. Pressing previous room within 1.5 seconds of a room's start goes to the room before it.
 
 ### Splits
 

@@ -251,6 +251,8 @@ Japanese 1.0 PC release, and get one that works, holds up in co-op and can be co
   list, and it can be read without the game. Playback turns on the same ones, or says which is missing.
 - [x] Players can add a mod from a file, one they made or got from another player, without waiting for it to be
   merged. Ellie asked for this on 25 December 2026.
+- [x] A mod can have options of its own, with a menu on the Mods page, for both versions. The host's count in a room
+  and replays keep them. Ellie asked for this before 1.0 on 29 December 2026, during the feature freeze.
 
 **Rules for mods**
 

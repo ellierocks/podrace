@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "mod.h"
+#include "options.h" // Made from the options in mod.json.
 
 MOD_ORIGINAL(void, apply_gravity,
              (char *object, const float *pull, const float *ground, float height, float rate));
@@ -12,7 +13,7 @@ static void lighter(char *object, const float *pull, const float *ground, float 
     if (object != MOD_VALUE(char *, 0x80409004) && object != MOD_VALUE(char *, 0x80409008))
         return;
     if (*rising < before)
-        *rising = before + (*rising - before) * 0.5f;
+        *rising = before + (*rising - before) * (mod_options->gravity / 100.0f);
 }
 
 static const ModChange changes[] = {

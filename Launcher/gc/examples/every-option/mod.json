@@ -1,0 +1,21 @@
+{
+  "name": "Every option",
+  "author": "ellierocks",
+  "version": "1.0",
+  "about": "Shows a panel that uses one of every kind of option.",
+  "changes_game": false,
+  "options": [
+    {"section": "Panel"},
+    {"id": "panel", "name": "Show it", "type": "switch", "default": true},
+    {"id": "corner", "name": "Side", "type": "choice",
+     "choices": [{"id": "left", "name": "Left"}, {"id": "right", "name": "Right"}], "default": "left",
+     "when": "panel"},
+    {"id": "size", "name": "Size", "type": "number", "min": 50, "max": 150, "step": 10, "unit": "%",
+     "default": 100, "when": "panel", "about": "The box grows with the text."},
+    {"id": "colour", "name": "Colour", "type": "colour", "default": "#ffd200", "when": "panel"},
+    {"id": "title", "name": "Title", "type": "text", "max": 16, "default": "Every option", "when": "panel"},
+    {"section": "Buttons"},
+    {"id": "press", "name": "Count", "type": "buttons", "from": "jump+attack+special+tag", "default": "tag",
+     "about": "How often either player presses these together."}
+  ]
+}
