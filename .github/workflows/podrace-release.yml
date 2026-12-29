@@ -1,18 +1,18 @@
 # Podrace release builds: the Linux and Windows zips (launcher, emulator, Podrace Dolphin, room server)
 # and the Windows installer (.msi, the zip's folder installed per user: Tools/podrace/podrace.wxs).
 #
-# On main, check non-merge commits since the last reachable podrace-v* tag, including
-# prereleases. Publish for feat, fix, perf or security outside the ci, build, test, docs
-# and release-tooling scopes. Breaking changes and chore(release) always qualify.
-# Main still builds both packages to warm caches, except after a push that only changed docs
-# (Tools/podrace/docs-only.sh). A beta (prerelease) gets the next version
-# (Tools/podrace/release-version.sh), tagging the commit podrace-vX.Y.Z. Launchers with Beta
-# releases on take it; Tools/podrace/promote-release.sh makes a beta the stable (Latest) release
+# A push to main builds both packages, which shows a broken build and warms the caches, but publishes
+# nothing. A push that only changed docs (Tools/podrace/docs-only.sh) builds nothing. A build that has
+# started finishes, and of the pushes waiting behind it only the newest builds.
+#
+# Ellie decides when a beta goes out: Tools/podrace/publish-beta.sh, or Run workflow on GitHub with
+# "Publish as a beta" ticked. It publishes everything merged since the last podrace-v* tag as a
+# prerelease with the next version (Tools/podrace/release-version.sh), tagging the commit
+# podrace-vX.Y.Z, and stops if release-gate.py finds nothing players would notice. Launchers with
+# Beta releases on take it; Tools/podrace/promote-release.sh makes a beta the stable (Latest) release
 # everyone else updates to. A pushed podrace-vX.Y.Z tag does the same with its own version, as a
-# stable release. A newer push cancels the builds already running, so a burst of merges ships one
-# release of the tip. Both platforms are published together once both are built, and a release that
-# has started publishing always finishes: the newer push's run waits for it. Run it by hand to
-# build the packages as workflow artifacts only; a manual run does not cancel a release.
+# stable release. Both platforms are published together once both are built. Without the tick, a
+# manual run only builds the packages as workflow artifacts.
 #
 # Launchers update themselves from the Latest release's packages and SHA256SUMS, or with Beta
 # releases on from the newest prerelease's (update.rs), so package names and the SHA256SUMS format
@@ -28,15 +28,19 @@ on:
     # cache saved on the default branch).
     branches: [main]
   workflow_dispatch:
+    inputs:
+      beta:
+        description: Publish as a beta
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
-# The group name for a push to main is the one already in use, so the first run of this
-# file cancels the build that was queued ahead of it. Manual runs and tags get their own group.
+# Merges, manual runs and tags each get their own group, so a merge can't cancel or hold up a beta.
 concurrency:
-  group: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'podrace-release-refs/heads/main' || format('podrace-release-{0}-{1}', github.event_name, github.ref) }}
-  cancel-in-progress: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+  group: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'podrace-release-refs/heads/main' || format('podrace-release-{0}-{1}-{2}', github.event_name, github.ref, inputs.beta) }}
+  cancel-in-progress: false
 
 jobs:
   # The build's version, and the LINK_COMPAT check: launchers with the same LINK_COMPAT run together
@@ -59,25 +63,28 @@ jobs:
           submodules: false
           persist-credentials: false
 
-      - name: Check for releasable commits
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+      - name: Something to put in the beta
+        if: inputs.beta
         id: gate
         run: |
-          decision=$(Tools/podrace/release-gate.py)
-          echo "decision=$decision" >> "$GITHUB_OUTPUT"
-          if [ "$decision" = skip ]; then
-            echo "Skipping release. No releasable commits since the last podrace-v* tag." | tee -a "$GITHUB_STEP_SUMMARY"
+          if [ "$GITHUB_REF" != refs/heads/main ]; then
+            echo "::error::Betas are published from main, not $GITHUB_REF."
+            exit 1
           fi
+          decision=$(Tools/podrace/release-gate.py)
+          if [ "$decision" != release ]; then
+            echo "::error::Nothing players would notice was merged since the last release."
+            exit 1
+          fi
+          echo "decision=$decision" >> "$GITHUB_OUTPUT"
 
-      # A docs push with nothing to release has nothing to build. If it cancelled a build that did,
-      # the gate says release here, and this run publishes it.
       - name: Anything to build
         id: build
         env:
-          DECISION: ${{ steps.gate.outputs.decision }}
+          MAIN_PUSH: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
           BEFORE: ${{ github.event.before }}
         run: |
-          if [ "$DECISION" = skip ] && [ -n "$(Tools/podrace/docs-only.sh "$BEFORE")" ]; then
+          if [ "$MAIN_PUSH" = true ] && [ -n "$(Tools/podrace/docs-only.sh "$BEFORE")" ]; then
             echo "build=" >> "$GITHUB_OUTPUT"
             echo "Only docs changed: no packages to build." | tee -a "$GITHUB_STEP_SUMMARY"
           else
@@ -138,7 +145,7 @@ jobs:
           fi
 
       - name: LINK_COMPAT bumped if co-op changed
-        if: github.event_name == 'push'
+        if: github.event_name == 'push' || inputs.beta
         run: Tools/podrace/check-link-compat.sh
 
       - name: Room server deployed
@@ -607,13 +614,13 @@ jobs:
             ${{ runner.temp }}/out/SHA256SUMS-windows
           if-no-files-found: error
 
-  # Both platforms go out in one release, or none does. always() keeps a newer push from cancelling
-  # this job partway, and the results it checks keep it from running unless both builds succeeded.
+  # Both platforms go out in one release, or none does. always() keeps this job from being cancelled
+  # partway, and the results it checks keep it from running unless both builds succeeded.
   release:
     if: >-
-      always() && github.event_name == 'push' &&
+      always() &&
       needs.linux.result == 'success' && needs.windows.result == 'success' &&
-      (github.ref_type == 'tag' || needs.prepare.outputs.decision == 'release')
+      ((github.event_name == 'push' && github.ref_type == 'tag') || needs.prepare.outputs.decision == 'release')
     needs: [prepare, linux, windows]
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -648,7 +655,7 @@ jobs:
             test -s "podrace-$VERSION-$package"
             grep -q "  podrace-$VERSION-$package\$" SHA256SUMS
           done
-          # Main's builds are betas (prereleases), for launchers with Beta releases on; one becomes
+          # A beta is a prerelease, for launchers with Beta releases on; one becomes
           # the stable release with Tools/podrace/promote-release.sh. A pushed tag is stable at once.
           case "$GITHUB_REF" in
             refs/tags/*) channel=(--latest) ;;
