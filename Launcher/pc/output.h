@@ -190,6 +190,20 @@ static BOOL output_show_locked(IDirect3DDevice9 *device) {
     return SUCCEEDED(result);
 }
 
+// What the game has drawn, at its own size and without samples.
+static IDirect3DSurface9 *output_picture(IDirect3DDevice9 *device) {
+    AcquireSRWLockShared(&picture_lock);
+    IDirect3DSurface9 *from = picture_resolved ? picture_resolved : picture;
+    if (picture_resolved && FAILED(stock.StretchRect(device, picture, NULL, picture_resolved, NULL, D3DTEXF_NONE)))
+        from = NULL;
+    else if (from)
+        from->lpVtbl->AddRef(from);
+    else
+        from = real_back_buffer(device);
+    ReleaseSRWLockShared(&picture_lock);
+    return from;
+}
+
 static void output_close(IDirect3DDevice9 *device) {
     AcquireSRWLockExclusive(&picture_lock);
     output_close_locked(device);

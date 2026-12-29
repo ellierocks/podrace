@@ -378,7 +378,8 @@ started is out of scope, and watching carries on through every reset.
 
 - [x] A stream of a run in progress from the launcher, with a test that a dead or slow server changes nothing for
   the game.
-- [ ] Watching through a save, a reset and Continue at the end of an episode, tested on GameCube and PC.
+- [x] Watching through a save, a reset and Continue, tested on GameCube (at the end of an episode) and PC (in the
+  Diner).
 - [x] The room server's side, on Cloudflare and in `podrace-server`, with a daily limit so that watching can never
   use up what rooms need.
 - [x] Playing a run that is still growing on PC.

@@ -56,6 +56,7 @@
 #include "Core/Rollback/ReplayCache.h"
 #include "Core/Rollback/SeekCapture.h"
 #include "Core/Rollback/SessionPort.h"
+#include "Core/Rollback/VideoExport.h"
 #include "Core/System.h"
 #include "InputCommon/ControllerEmu/ControllerEmu.h"
 #include "InputCommon/InputConfig.h"
@@ -906,7 +907,7 @@ void Start(Core::System& system, Player& player)
   player.target = s.prepare ? player.last : std::clamp(s.from, 0, player.last);
   player.state_gap = std::clamp(player.last / MAX_STATES, MIN_STATE_GAP, MAX_STATE_GAP);
   player.seeked = s.from > 0 || s.start > 0;
-  player.port = std::make_unique<RingPort>(system, 0, false, CHECKSUM_EVERY);
+  player.port = std::make_unique<RingPort>(system, 0, VideoExport::Wanted(), CHECKSUM_EVERY);
 
   {
     std::lock_guard lock(s_ui_mutex);
@@ -969,6 +970,7 @@ void End(Core::System& system, Player& player, const std::string& reason, bool e
   system.GetCoreTiming().SetReplaySpeed(0.0);
   NOTICE_LOG_FMT(ROLLBACK, "Replay: ended at frame {} ({}): {} checksums matched, seeked={}",
                  player.running, reason, player.checked, player.seeked);
+  VideoExport::End(system.GetCoreTiming().GetTicks());
   player.watch.Close();
   player.tracker.Reset(system);
   player.cache.Close();
@@ -2802,6 +2804,8 @@ std::optional<int> OnBoundary(Core::System& system,
   UpdateSeek(player, frame, new_target);
   if (s.prepare && player.cache.Has(frame))
     NoteSeen(player, frame);
+  if (VideoExport::Wanted() && !player.seeking)
+    VideoExport::Begin(system.GetCoreTiming().GetTicks());
   StoreState(system, player, frame, level_changed);
   StoreStep(system, player, frame);
   ApplyConsole(system, player, frame);

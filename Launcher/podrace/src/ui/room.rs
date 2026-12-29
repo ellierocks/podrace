@@ -162,7 +162,8 @@ impl App {
         if host {
             shared.push(&delay);
         }
-        shared.push(if self.settings.save_replays { "saving a replay" } else { "no replay" });
+        let mode = lobby.mode;
+        shared.push(if self.settings.save_replays || self.shares(mode) { "saving a replay" } else { "no replay" });
         let port = self.my_pc_controls();
         let mine = is_pc.then(|| {
             let device = setup::device_name(self.settings.pc_players[port].controller);

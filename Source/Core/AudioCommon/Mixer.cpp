@@ -20,6 +20,7 @@
 #include "Core/Orca/Profile.h"
 #include "Core/Rollback/LinkReplay.h"
 #include "Core/Rollback/Rollback.h"
+#include "Core/Rollback/VideoExport.h"
 #include "Core/System.h"
 
 static u32 DPL2QualityToFrameBlockSize(AudioCommon::DPL2Quality quality)
@@ -261,6 +262,12 @@ std::size_t Mixer::MixSurround(float* samples, std::size_t num_samples)
 
 void Mixer::PushSamples(const s16* samples, std::size_t num_samples)
 {
+  if (Rollback::VideoExport::Active())
+  {
+    const auto [left, right] = m_dma_mixer.GetVolume();
+    Rollback::VideoExport::Sound(0, samples, num_samples, m_dma_mixer.GetInputSampleRateDivisor(), left,
+                                 right);
+  }
   // Orca rollback: frames re-run after a load already played their sound the first time. A fast
   // load's sound would come in faster than it plays (Rollback::IsFastLoad).
   if (Rollback::IsResimulating() || Rollback::IsFastLoad() || Rollback::LinkReplay::MuteAudio())
@@ -288,6 +295,12 @@ void Mixer::PushSamples(const s16* samples, std::size_t num_samples)
 
 void Mixer::PushStreamingSamples(const s16* samples, std::size_t num_samples)
 {
+  if (Rollback::VideoExport::Active())
+  {
+    const auto [left, right] = m_streaming_mixer.GetVolume();
+    Rollback::VideoExport::Sound(1, samples, num_samples, m_streaming_mixer.GetInputSampleRateDivisor(), left,
+                                 right);
+  }
   if (Rollback::IsResimulating() || Rollback::IsFastLoad() || Rollback::LinkReplay::MuteAudio())
     return;
   if (IsOutputSampleRateValid())

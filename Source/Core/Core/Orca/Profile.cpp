@@ -48,6 +48,7 @@
 #include "Core/Orca/Session/Session.h"
 #include "Core/PowerPC/MMU.h"
 #include "Core/PowerPC/PowerPC.h"
+#include "Core/Rollback/VideoExport.h"
 #include "DiscIO/Volume.h"
 #include "DiscIO/VolumeDisc.h"
 #include "VideoCommon/VideoConfig.h"
@@ -190,7 +191,8 @@ void ForEachUniversalSetting(F&& f, bool fast_loads = false)
   // ImmediateSwap is skipped on re-runs, the VI throttle it bypasses only sleeps, and SyncGPU does
   // nothing in single core. Brawl and P+ make one XFB copy per frame, so CapImmediateXFB stays off.
   // See ORCA.md, "Input latency".
-  f(Config::GFX_HACK_IMMEDIATE_XFB, true);
+  // A video is what a console shows: one picture for each field, at that field's time.
+  f(Config::GFX_HACK_IMMEDIATE_XFB, !Rollback::VideoExport::Wanted());
   // Smooth Early Presentation: Immediate XFB frames are shown at a steady offset from their VI time
   // that covers the usual rollback re-run (VideoCommon/PresentPacing.h), so with the v-sync move's
   // early copy a re-run doesn't move the picture. Host-side only.

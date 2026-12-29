@@ -15,6 +15,7 @@ BOOL replay_recording_alone(void);
 BOOL replay_playing(void);
 unsigned replay_current(void); // The step being played, or being recorded outside co-op.
 BOOL replay_fast(void);
+BOOL replay_unseen(void); // Without a window: for a video, or as below.
 BOOL replay_preparing(void); // Unseen, to keep its moments for whoever watches it.
 // A line for the launcher. The status "ended" gives the reason a game stops.
 void tell_launcher(const char *status, const char *format, ...);

@@ -479,6 +479,7 @@ mod tests {
 
         let began = std::time::Instant::now();
         let mut said = String::new();
+        // How many of the run's games it has watched to the end.
         let mut turn = |player: &mut App, watcher: &mut App| {
             std::thread::sleep(std::time::Duration::from_millis(50));
             assert!(began.elapsed().as_secs() < 400, "took too long: {said}");
@@ -487,9 +488,11 @@ mod tests {
                     app.handle(event);
                 }
                 app.poll_pc_game();
-                app.drive_live();
                 assert_eq!(app.error, None);
             }
+            let watched = watcher.watching.as_ref().map_or(0, |w| w.part);
+            player.drive_live();
+            watcher.drive_live();
             let sharing = player.sharing.as_ref().unwrap();
             let shared = sharing.share.state();
             let watching = watcher.watching.as_ref();
@@ -508,6 +511,7 @@ mod tests {
             if let Some((state, _, _, _, mismatch)) = &viewed {
                 assert_eq!((&state.error, mismatch), (&None, &None));
             }
+            watched
         };
 
         player.start_sharing(0);
@@ -532,13 +536,8 @@ mod tests {
         let mut watched = 0;
         // Until it is in line for the next run.
         while watched < parts || watcher.watching.as_ref().unwrap().part > 0 {
-            turn(&mut player, &mut watcher);
-            let watching = watcher.watching.as_ref().unwrap();
-            if watching.part > watched {
-                watched = watching.part;
-                println!("part {watched}: {:?}", watching.ended);
-            }
-            assert!(!watching.closed);
+            watched = watched.max(turn(&mut player, &mut watcher));
+            assert!(!watcher.watching.as_ref().unwrap().closed);
         }
         assert_eq!(watched, parts);
         assert!(!player.sharing.as_ref().unwrap().running);

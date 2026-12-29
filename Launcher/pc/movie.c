@@ -3,6 +3,8 @@
 #include "link.h"
 #include "pacing.h"
 #include "replay.h"
+#include "soft-sound.h"
+#include "video.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -15,6 +17,11 @@ typedef struct {
     uint32_t width, height, frames, at, last, rate, rate_div;
 } Bink;
 
+// A sound track of it, to read and not to play.
+typedef struct {
+    uint32_t rate, bits, channels, most;
+} Track;
+
 static Bink *(WINAPI *bink_open)(const char *, uint32_t);
 static void(WINAPI *bink_close)(Bink *);
 static int(WINAPI *bink_do_frame)(Bink *);
@@ -24,6 +31,10 @@ static void(WINAPI *bink_goto)(Bink *, uint32_t, int);
 static int(WINAPI *bink_pause)(Bink *, int);
 static int(WINAPI *bink_sound)(Bink *, int);
 static int(WINAPI *bink_copy)(Bink *, void *, int, uint32_t, uint32_t, uint32_t, uint32_t);
+static void(WINAPI *bink_played)(uint32_t, uint32_t *);
+static Track *(WINAPI *bink_open_track)(Bink *, uint32_t);
+static uint32_t(WINAPI *bink_track_data)(Track *, void *);
+static void(WINAPI *bink_close_track)(Track *);
 
 static struct {
     Bink *bink;
@@ -34,6 +45,8 @@ static struct {
     BOOL heard;
     IDirect3DSurface9 *bits, *shown;
     uint32_t uploaded;
+    Track *track; // For a video.
+    int16_t *sound;
 } movie;
 
 static BOOL find_bink(void) {
@@ -42,20 +55,32 @@ static BOOL find_bink(void) {
     return dll && FIND(bink_open, "_BinkOpen@8") && FIND(bink_close, "_BinkClose@4") &&
            FIND(bink_do_frame, "_BinkDoFrame@4") && FIND(bink_next_frame, "_BinkNextFrame@4") &&
            FIND(bink_wait, "_BinkWait@4") && FIND(bink_goto, "_BinkGoto@12") && FIND(bink_pause, "_BinkPause@8") &&
-           FIND(bink_sound, "_BinkSetSoundOnOff@8") && FIND(bink_copy, "_BinkCopyToBuffer@28");
+           FIND(bink_sound, "_BinkSetSoundOnOff@8") && FIND(bink_copy, "_BinkCopyToBuffer@28") &&
+           FIND(bink_played, "_BinkSetSoundTrack@8") && FIND(bink_open_track, "_BinkOpenTrack@8") &&
+           FIND(bink_track_data, "_BinkGetTrackData@8") && FIND(bink_close_track, "_BinkCloseTrack@4");
 #undef FIND
 }
 
 static BOOL open_movie(void) {
     if (movie.bink || movie.failed || !movie.path[0])
         return movie.bink != NULL;
-    if (find_bink())
+    enum { CHOSEN_TRACKS = 0x4000 };
+    if (find_bink() && video_on()) {
+        // It plays none of its sound itself: a video's is read with each picture.
+        bink_played(0, NULL);
+        movie.bink = bink_open(movie.path, CHOSEN_TRACKS);
+    } else if (find_bink()) {
         movie.bink = bink_open(movie.path, 0);
+    }
     if (movie.bink && (!movie.bink->width || !movie.bink->height || !movie.bink->rate || !movie.bink->rate_div)) {
         bink_close(movie.bink);
         movie.bink = NULL;
     }
     movie.failed = !movie.bink;
+    if (movie.bink && video_on() && (movie.track = bink_open_track(movie.bink, 0))) {
+        movie.sound = movie.track->bits == 16 && movie.track->channels ? malloc(movie.track->most) : NULL;
+        soft_sound_movie(NULL, 0, 0, 0);
+    }
     movie.decoded = movie.uploaded = 0;
     movie.heard = TRUE;
     if (movie.failed)
@@ -74,6 +99,11 @@ void movie_lost(void) {
 
 void movie_close(void) {
     movie_lost();
+    if (movie.track)
+        bink_close_track(movie.track);
+    free(movie.sound);
+    movie.track = NULL;
+    movie.sound = NULL;
     if (movie.bink)
         bink_close(movie.bink);
     movie.bink = NULL;
@@ -111,7 +141,17 @@ BOOL movie_picture(IDirect3DDevice9 *device, IDirect3DSurface9 *to, const RECT *
         return FALSE;
     uint32_t want = 1 + (uint32_t)fmin(fmax(ms, 0.0) * bink->rate / bink->rate_div / 1000.0, bink->frames - 1.0);
     uint32_t have = movie.decoded;
-    if (sound && have && want + 6 >= have && want <= have + 6) {
+    if (video_on()) {
+        // Every picture in turn, each with its sound.
+        for (uint32_t at = have; at < want; ++at) {
+            if (at)
+                bink_next_frame(bink);
+            bink_do_frame(bink);
+            if (movie.sound)
+                soft_sound_movie(movie.sound, bink_track_data(movie.track, movie.sound) / (2 * movie.track->channels),
+                                 movie.track->channels, movie.track->rate);
+        }
+    } else if (sound && have && want + 6 >= have && want <= have + 6) {
         // Bink keeps the picture and the sound together.
         if (!movie.heard) {
             bink_pause(bink, 0);

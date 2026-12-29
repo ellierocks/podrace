@@ -1,0 +1,45 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+#pragma once
+
+#include <cstddef>
+
+#include "Common/CommonTypes.h"
+
+// Saving a replay as a video. The launcher sets PODRACE_VIDEO=<port>:<width>x<height> beside
+// ORCA_LINK_REPLAY and listens there on this computer. The replay then plays unpaced, and every
+// picture and sound goes to the launcher with the time it has in the game. The launcher does the
+// rest (Launcher/podrace/src/video.rs), the same for the PC game.
+//
+// What is sent, little endian: "PODV", u32 version (2), the pictures' rate as u32 dividend and u32
+// divisor, and u64 the time it begins at in ns. Then records of
+//   u8 kind, u8 stream, u16 0, u32 payload bytes, u64 time in ns, payload
+//   kind 1, picture: u32 width, u32 height, then rows of four bytes a pixel with no padding. Its
+//                    stream says which: 0 is RGBA, as here, and 1 is BGRA, as the PC game sends.
+//   kind 2, sound:   u32 rate dividend, u32 rate divisor, then 16-bit stereo. Stream 0 is what the
+//                    game mixes and stream 1 is what plays from the disc. Both play at once.
+//   kind 3, the end: nothing. Its time is when the video ends.
+// Times count from the start of the run, so that two processes playing neighbouring parts of it send
+// neighbouring times, and the launcher can join them without a frame or a sample missing.
+namespace Rollback::VideoExport
+{
+// A video was asked for, whether or not it has begun.
+bool Wanted();
+// Between Begin and End, which run on the CPU thread.
+bool Active();
+void Begin(u64 ticks);
+void End(u64 ticks);
+
+struct Size
+{
+  int width = 0;
+  int height = 0;
+};
+Size PictureSize();
+
+// On the frame dumper's thread. Waits for the launcher, so no picture is ever dropped.
+void Picture(const u8* rgba, int width, int height, int stride, u64 ticks);
+// On the CPU thread: big-endian samples, right before left, as the mixer gets them.
+void Sound(int stream, const s16* samples, std::size_t count, u32 rate_divisor, int left_volume,
+           int right_volume);
+}  // namespace Rollback::VideoExport

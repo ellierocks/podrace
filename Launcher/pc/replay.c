@@ -15,6 +15,7 @@
 #include "replay-audio.h"
 #include "snapshot.h"
 #include "tour.h"
+#include "video.h"
 
 #include <stdarg.h>
 #include <stdio.h>
@@ -556,6 +557,9 @@ static DWORD WINAPI playback_commands(void *unused) {
             used = 0;
         }
     }
+    // Podrace has gone, and nothing more of the run comes without it.
+    if (live.on)
+        replay_stop_now();
     return 0;
 }
 
@@ -816,6 +820,8 @@ uint32_t replay_time(uint32_t at) {
 }
 
 static BOOL init_playback(const WCHAR *path) {
+    if (!video_init())
+        return refuse("Could not start the video");
     static WCHAR other[4096];
     unsigned part = 0;
     if (resolve_env_path(L"PODRACE_PC_REPLAY_TIMELINE", other, ARRAYSIZE(other))) {
@@ -852,7 +858,8 @@ static BOOL init_playback(const WCHAR *path) {
     }
 
     preparing = env_flag(L"PODRACE_PC_REPLAY_PREPARE");
-    fast = preparing || env_flag(L"PODRACE_PC_REPLAY_FAST");
+    // A video needs every picture drawn.
+    fast = preparing || (env_flag(L"PODRACE_PC_REPLAY_FAST") && !video_on());
     strict = env_flag(L"PODRACE_PC_REPLAY_STRICT");
     trusted = env_flag(L"PODRACE_PC_REPLAY_STATES");
     if (env_flag(L"PODRACE_PC_REPLAY_SEEKED"))
@@ -904,6 +911,7 @@ static BOOL init_playback(const WCHAR *path) {
 }
 
 static void finish(void) {
+    video_finish(replay_time(rec->offset + min(frame, rec->frame_count + 1)));
     if (preparing)
         replay_cache_finish();
     if (part_count > 1)
@@ -1323,7 +1331,7 @@ void replay_play_frame(PadWord out[2]) {
 
     if (seek_target && !seek_started)
         seek_started = pacing_now_ms();
-    if (!fast)
+    if (!fast && !video_on())
         replay_ui_poll_pad();
     LONG pending_seek = InterlockedExchange(&req_seek, 0);
     unsigned part = req_part;
@@ -1397,6 +1405,8 @@ void replay_play_frame(PadWord out[2]) {
         seek_started = 0;
         if (preparing && frame % 600 == 0)
             crash_other_picture();
+        if (video_on())
+            video_step(replay_time(rec->offset + frame), replay_time(rec->offset + frame + 1));
         static BOOL told;
         if (!told)
             tell_launcher("playing", "%s", "");
@@ -1454,7 +1464,7 @@ static BOOL at_the_end(void) {
 
 void replay_pause_loop(void) {
     // The device also presents during startup, before the first recorded input.
-    if (!playing || !frame)
+    if (!playing || !frame || video_on())
         return;
     // pair.py drives the same controls a viewer uses, after each landing.
     if (test_next && *test_next && !seek_target && !req_seek) {
@@ -1737,10 +1747,11 @@ void replay_room_built(unsigned at, BOOL reseeded) {
 
 unsigned replay_current(void) { return playing ? frame : replay_recorded(); }
 BOOL replay_playing(void) { return playing; }
-BOOL replay_fast(void) { return playing && (fast || seek_target > 0 || paused_flag); }
+BOOL replay_fast(void) { return playing && (fast || video_on() || seek_target > 0 || paused_flag); }
 BOOL replay_preparing(void) { return playing && preparing; }
+BOOL replay_unseen(void) { return playing && (preparing || video_on()); }
 BOOL replay_skip_render(void) { return playing && skip_render; }
-BOOL replay_starting(void) { return playing && !live.on && !started && !fast && frame && !movie_on(); }
+BOOL replay_starting(void) { return playing && !live.on && !started && !fast && !video_on() && frame && !movie_on(); }
 BOOL replay_seeking(void) { return playing && seek_target; }
 BOOL replay_at_normal_speed(void) {
     return !seek_target && !paused_flag && !replay_ui_dragging() && speed_idx == DEFAULT_SPEED_INDEX;
