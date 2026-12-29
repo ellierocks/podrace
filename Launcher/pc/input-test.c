@@ -62,6 +62,48 @@ static void test_words(void) {
     assert(pad_direction(STICK_STEPS, -STICK_STEPS) == (1 << RIGHT | 1 << UP));
     assert(!pad_valid(0xfe0f));
     assert(!pad_valid(1u << 18));
+
+    // A stick's two bytes go through whole, beside the buttons and the switches.
+    for (int x = -STICK_FULL; x <= STICK_FULL; ++x)
+        for (int y = -STICK_FULL; y <= STICK_FULL; ++y) {
+            PadWord word = pad_fine(x, y) | PAD_BUTTONS;
+            unsigned bx = 999, by = 999;
+            int steps[2];
+            assert(pad_valid(word) && (word & PAD_BUTTONS) == PAD_BUTTONS);
+            if (x % STICK_FULL || y % STICK_FULL) {
+                assert(pad_stick_bytes(word, &bx, &by) && bx == pad_byte(x) && by == pad_byte(y));
+                assert(bx == (unsigned)(x < 0 ? 128 + x * 128 / 127 : 128 + x));
+                assert(pad_stick(word, &steps[0], &steps[1]) && abs(steps[0]) <= STICK_STEPS &&
+                       abs(steps[0] * 127 - x * STICK_STEPS) <= 127 && abs(steps[1] * 127 - y * STICK_STEPS) <= 127);
+                // What a replay's FRAMES chunk keeps of it is a word of the old kind.
+                assert(pad_coarse(word) < 0x10000 && pad_valid(pad_coarse(word)) &&
+                       (pad_coarse(word) & 0x1f0) == 0x1f0);
+            } else {
+                // All the way along an axis or a diagonal is what keys give, as it always was.
+                assert(!pad_stick_bytes(word, &bx, &by) && (word & 0xffff) < 512);
+                assert((word & 15) == pad_direction(x / STICK_FULL * STICK_STEPS, y / STICK_FULL * STICK_STEPS));
+            }
+        }
+    assert(pad_byte(-STICK_FULL) == 0 && pad_byte(0) == 128 && pad_byte(STICK_FULL) == 255);
+    // A cell of the old grid still gives the game the bytes it gave then.
+    for (int x = -STICK_STEPS; x <= STICK_STEPS; ++x)
+        for (int y = -STICK_STEPS; y <= STICK_STEPS; ++y) {
+            unsigned bx, by;
+            if (pad_stick_bytes(pad_direction(x, y), &bx, &by))
+                assert(bx == (unsigned)(128 + x * (x < 0 ? 128 : 127) / STICK_STEPS) &&
+                       by == (unsigned)(128 + y * (y < 0 ? 128 : 127) / STICK_STEPS));
+        }
+    // So a recording from before plays as it did: the same bytes, and the same menu keys from 15 steps.
+    for (int x = -STICK_STEPS; x <= STICK_STEPS; ++x)
+        for (int y = -STICK_STEPS; y <= STICK_STEPS; ++y) {
+            unsigned bx, by;
+            const int edge = STICK_STEPS * 2 / 3 + 1;
+            if (pad_stick_bytes(pad_direction(x, y), &bx, &by))
+                assert(menu_keys(bx, by) == pad_direction(x / edge * STICK_STEPS, y / edge * STICK_STEPS));
+        }
+    // Keys' bytes with the stick's bit, and stray bits, aren't a pad.
+    assert(!pad_valid(pad_bytes(255, 0)) && !pad_valid(pad_bytes(128, 128)) && pad_valid(pad_bytes(255, 1)));
+    assert(!pad_valid(pad_bytes(200, 90) | 1) && !pad_valid(pad_bytes(200, 90) | 1u << 20));
 }
 
 static void test_sticks(void) {
@@ -73,7 +115,7 @@ static void test_sticks(void) {
             float steps[2];
             shape_stick(axis, steps);
             float larger = fmaxf(fabsf(steps[0]), fabsf(steps[1]));
-            assert(fabsf(larger - STICK_STEPS) < 0.01f);
+            assert(fabsf(larger - STICK_FULL) < 0.05f);
             assert(cos(atan2(steps[1], steps[0]) - angle) > 0.9999);
         }
     float steps[2];
@@ -82,18 +124,23 @@ static void test_sticks(void) {
 
     // Half tilt stays a walk at every angle: below the game's 80%, above its dead zone.
     shape_stick((SHORT[2]){11585, 11585}, steps);
-    assert(steps[0] > 0.5f * STICK_STEPS && steps[0] < 0.6f * STICK_STEPS);
+    assert(steps[0] > 0.5f * STICK_FULL && steps[0] < 0.6f * STICK_FULL);
 
     const Bindings stick = {5, {16, 17, 18, 19}}, dpad = {5, {2, 3, 0, 1}}, flipped = {5, {23, 22, 25, 24}};
-    int before[2] = {0}, x, y;
+    int before[2] = {0};
+    unsigned x, y;
     Pad pad = {.axis = {23170, 23170}};
     assert(stick_direction(&stick, &pad, pad_bits(&pad), before) == (1 << RIGHT | 1 << UP));
     pad = (Pad){.axis = {32767, 9000}};
     PadWord word = stick_direction(&stick, &pad, pad_bits(&pad), before);
-    assert(pad_stick(word, &x, &y) && x == STICK_STEPS && y == -6);
+    assert(pad_stick_bytes(word, &x, &y) && x == 255 && y == 128 - 35);
     // Noise doesn't change it, letting go does.
     pad.axis[1] += 500;
     assert(stick_direction(&stick, &pad, pad_bits(&pad), before) == word);
+    // A small turn does: half a degree was lost in the old grid's 22 steps.
+    pad.axis[1] += 300;
+    PadWord turned = stick_direction(&stick, &pad, pad_bits(&pad), before);
+    assert(turned != word && pad_stick_bytes(turned, &x, &y) && x == 255 && y == 128 - 38);
     pad = (Pad){0};
     assert(!stick_direction(&stick, &pad, 0, before));
     pad = (Pad){.buttons = XINPUT_GAMEPAD_DPAD_LEFT | XINPUT_GAMEPAD_DPAD_DOWN};
@@ -111,12 +158,7 @@ static int game_speed(int x, int y) {
     return larger < 0.2 ? 0 : larger < 0.5 ? 1 : larger < 0.8 ? 2 : 3;
 }
 
-static int byte_for(int step) {
-    return 128 + step * (step < 0 ? 128 : 127) / STICK_STEPS;
-}
-
 static void test_game_bytes(void) {
-    assert(byte_for(-STICK_STEPS) == 0 && byte_for(STICK_STEPS) == 255 && byte_for(0) == 128);
     int walked = 0;
     for (int degrees = 0; degrees < 360; ++degrees) {
         double angle = degrees * 3.14159265358979 / 180;
@@ -126,7 +168,15 @@ static void test_game_bytes(void) {
             SHORT axis[2] = {(SHORT)(327.67 * tilt * cos(angle)), (SHORT)(327.67 * tilt * sin(angle))};
             float steps[2];
             shape_stick(axis, steps);
-            int speed = game_speed(byte_for(lroundf(steps[0])), byte_for(lroundf(steps[1])));
+            // Through the word the game gets it from, so the corner fix can't be lost on the way.
+            unsigned x = 128, y = 128;
+            int was[2] = {0};
+            PadWord word = pad_fine(settle(steps[0], was[0]), settle(steps[1], was[1]));
+            if (!pad_stick_bytes(word, &x, &y)) {
+                x = word & 1 ? 0 : word & 2 ? 255 : 128;
+                y = word & 4 ? 0 : word & 8 ? 255 : 128;
+            }
+            int speed = game_speed((int)x, (int)y);
             assert(speed == (tilt <= 40 ? 1 : tilt <= 70 ? 2 : 3));
         }
     }
@@ -157,19 +207,19 @@ static void test_adapter(void) {
     assert(decode_adapter_origin(skewed, sizeof(skewed), 0, &origin, &pad));
     assert(origin.ready && !pad.axis[0] && !pad.axis[1] && !pad.axis[2] && !pad.axis[3]);
 
-    // Full left (-85 from resting 138) and full diagonal (-62, -62) reach full STICK_STEPS.
+    // Full left (-85 from resting 138) and full diagonal (-62, -62) reach full STICK_FULL.
     float steps[2];
     skewed[1 + 3] = 138 - 85;
     assert(decode_adapter_origin(skewed, sizeof(skewed), 0, &origin, &pad));
     assert(pad.axis[1] == 0);
     shape_stick(pad.axis, steps);
-    assert(lroundf(steps[0]) == -STICK_STEPS && lroundf(steps[1]) == 0);
+    assert(lroundf(steps[0]) == -STICK_FULL && lroundf(steps[1]) == 0);
 
     skewed[1 + 3] = 138 - 62;
     skewed[1 + 4] = 118 - 62;
     assert(decode_adapter_origin(skewed, sizeof(skewed), 0, &origin, &pad));
     shape_stick(pad.axis, steps);
-    assert(lroundf(steps[0]) == -STICK_STEPS && lroundf(steps[1]) == -STICK_STEPS);
+    assert(lroundf(steps[0]) == -STICK_FULL && lroundf(steps[1]) == -STICK_FULL);
 
     // Disconnect resets origin, and a stick held far off-center on connect falls back to 128.
     skewed[1] = 0;

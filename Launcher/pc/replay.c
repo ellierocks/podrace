@@ -297,6 +297,27 @@ static BOOL load_switches(const PodpChunk *c) {
     return TRUE;
 }
 
+// The exact stick positions for frames of the FRAMES chunk before, which only has the nearest cell.
+static BOOL load_sticks(const PodpChunk *c) {
+    if (c->size % 8)
+        return FALSE;
+    for (uint32_t i = 0; i < c->size; i += 8) {
+        uint32_t f = get_u32(c->data + i);
+        if (!f || f > rec->frame_count)
+            return FALSE;
+        for (unsigned p = 0; p < 2; ++p) {
+            unsigned x = c->data[i + 4 + p * 2], y = c->data[i + 5 + p * 2];
+            if (x == 128 && y == 128)
+                continue;
+            PadWord word = pad_bytes(x, y);
+            if (!pad_valid(word))
+                return FALSE;
+            rec->pads[f - 1][p] = (rec->pads[f - 1][p] & PAD_BUTTONS) | word;
+        }
+    }
+    return TRUE;
+}
+
 static void load_summary(const PodpChunk *c, uint32_t *checked_to) {
     static uint32_t last_level = (uint32_t)-1;
     static BOOL last_paused = FALSE;
@@ -334,6 +355,9 @@ static int load_chunks(PodpReader *r) {
                 return DAMAGED;
         } else if (c.tag == PODP_SWITCHES) {
             if (!load_switches(&c))
+                return DAMAGED;
+        } else if (c.tag == PODP_STICKS) {
+            if (!load_sticks(&c))
                 return DAMAGED;
         } else if (c.tag == PODP_SUMMARY) {
             load_summary(&c, &summarized);

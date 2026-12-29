@@ -28,6 +28,7 @@ enum {
     PODP_SWITCHES = 0x0d,  // Free Play's switch left and right, in the FRAMES chunk before it.
     PODP_PROGRESS = 0x0e,  // The game's save table and Free Play, wherever they change.
     PODP_BEGAN = 0x0f,     // The date and time that every time in milliseconds counts from.
+    PODP_STICKS = 0x10,    // The sticks' exact positions, in the FRAMES chunk before it.
     PODP_MAX_CHUNK = 64 << 20,
 };
 
