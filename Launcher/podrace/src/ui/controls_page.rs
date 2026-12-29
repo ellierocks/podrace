@@ -138,7 +138,7 @@ impl App {
                     let main = |app: &mut Self, ui: &mut egui::Ui| {
                         ui.add_enabled_ui(!busy, |ui| app.pc_controls(ui, busy, blocker, gc_adapter));
                     };
-                    let rest = |app: &mut Self, ui: &mut egui::Ui| {
+                    let hotkeys = |_: &mut Self, ui: &mut egui::Ui| {
                         hotkeys_card(
                             ui,
                             &[(
@@ -147,13 +147,19 @@ impl App {
                                 "Closes the game and starts it again. In a room, it does that for both players.",
                             )],
                         );
-                        app.adapter_section(ui);
                     };
+                    let under = |app: &mut Self, ui: &mut egui::Ui| app.adapter_section(ui);
                     if has_side(ui) {
-                        side_column(ui, self, main, rest);
+                        // The adapter's settings are too wide for the side.
+                        let main = |app: &mut Self, ui: &mut egui::Ui| {
+                            main(app, ui);
+                            under(app, ui);
+                        };
+                        side_column(ui, self, main, hotkeys);
                     } else {
                         main(self, ui);
-                        rest(self, ui);
+                        hotkeys(self, ui);
+                        under(self, ui);
                     }
                 });
             });
@@ -172,7 +178,7 @@ impl App {
                     );
                     self.banners(ui);
                     let main = |app: &mut Self, ui: &mut egui::Ui| app.controllers_section(ui);
-                    let rest = |app: &mut Self, ui: &mut egui::Ui| {
+                    let hotkeys = |app: &mut Self, ui: &mut egui::Ui| {
                         // Dolphin writes alternatives as "R|SDL/0/*:Back": a key, or a gamepad's button.
                         let reset = controls::reset_binding(&app.dirs.user)
                             .unwrap_or_else(|| "Not bound".into())
@@ -198,14 +204,22 @@ impl App {
                                 ("Fullscreen", fullscreen, "Switches between a window and the whole screen."),
                             ],
                         );
+                    };
+                    let under = |app: &mut Self, ui: &mut egui::Ui| {
                         app.adapter_section(ui);
                         app.advanced_controls(ui);
                     };
                     if has_side(ui) {
-                        side_column(ui, self, main, rest);
+                        // The adapter's settings are too wide for the side.
+                        let main = |app: &mut Self, ui: &mut egui::Ui| {
+                            main(app, ui);
+                            under(app, ui);
+                        };
+                        side_column(ui, self, main, hotkeys);
                     } else {
                         main(self, ui);
-                        rest(self, ui);
+                        hotkeys(self, ui);
+                        under(self, ui);
                     }
                 });
             });

@@ -1321,7 +1321,7 @@ fn last_run(ui: &mut egui::Ui, run: &RunCard<'_>, list: bool, blocked: Option<&s
             ui.label(RichText::new(time).font(display(26.0)).color(color));
             if list {
                 // In line below each other, whatever the times.
-                ui.add_space((left + 104.0 - ui.cursor().left()).max(0.0));
+                ui.add_space((left + 124.0 - ui.cursor().left()).max(0.0));
             }
             ui.vertical(|ui| {
                 ui.add_space(1.0);
