@@ -9,7 +9,8 @@
 //! The stream, little endian: `PODV`, version, the pictures' rate as two numbers, the time the part begins at.
 //! Then records of `kind, stream, 0, 0`, the payload's size and a time in nanoseconds, followed by the payload.
 //! A picture's payload is its width, its height and its rows. A sound's is its rate as two numbers and 16-bit
-//! stereo samples. The last record says when the part ends.
+//! stereo samples. The last record says when the part ends, and whether the replay played to there as it was
+//! recorded.
 
 use std::collections::VecDeque;
 use std::io::{self, Read};
@@ -46,7 +47,8 @@ pub enum Record {
     Picture { ns: u64, bgra: bool, width: u32, height: u32 },
     /// Its samples are in the payload.
     Sound { ns: u64, stream: u8, rate: (u32, u32) },
-    End { ns: u64 },
+    /// `whole`: the replay played to its end as it was recorded.
+    End { ns: u64, whole: bool },
 }
 
 pub fn read_header(from: &mut impl Read) -> io::Result<Header> {
@@ -105,7 +107,7 @@ pub fn read_record(from: &mut impl Read, payload: &mut Vec<u8>) -> io::Result<Re
             stream: head[1],
             rate: pair,
         }),
-        END => Ok(Record::End { ns }),
+        END => Ok(Record::End { ns, whole: head[1] == 0 }),
         _ => Err(invalid("The game sent a record that can't be read")),
     }
 }
@@ -423,7 +425,7 @@ mod tests {
             Record::Sound { ns: 8_000, stream: 1, rate: (54_000_000, 1686) }
         );
         assert_eq!(payload, [9, 0, 10, 0]);
-        assert_eq!(read_record(&mut from, &mut payload).unwrap(), Record::End { ns: 9_000 });
+        assert_eq!(read_record(&mut from, &mut payload).unwrap(), Record::End { ns: 9_000, whole: true });
         assert!(read_record(&mut from, &mut payload).is_err());
     }
 

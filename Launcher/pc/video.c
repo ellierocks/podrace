@@ -211,14 +211,14 @@ void video_lost(void) {
     LeaveCriticalSection(&video.lock);
 }
 
-void video_finish(uint32_t ms) {
+void video_finish(uint32_t ms, BOOL whole) {
     if (!video.on || !video.begun)
         return;
     EnterCriticalSection(&video.lock);
     while (video.count)
         send_picture();
     mix_until(ms * 1000000ull);
-    put_head(END, 0, 0, video.now);
+    put_head(END, whole ? 0 : 1, 0, video.now);
     shutdown(video.socket, SD_SEND);
     // Until the launcher has it all.
     char rest;

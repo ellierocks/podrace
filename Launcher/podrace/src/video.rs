@@ -20,6 +20,8 @@ use crate::video_stream::{self as stream, Frames, Header, Mixer, Place, Record};
 
 /// How long a game may take to start sending.
 const STARTING: Duration = Duration::from_secs(180);
+/// Why there is no video of a replay that plays differently here than when it was recorded.
+pub const NOT_AS_RECORDED: &str = "The replay stopped matching its recording, so the video would be wrong from there on.";
 /// A second of sound, as kept on disk: 16-bit stereo.
 const SOUND_BYTES: u64 = stream::SOUND_RATE * 4;
 
@@ -30,6 +32,18 @@ pub struct Wish {
     pub width: u32,
     pub height: u32,
 }
+
+/// The heights to choose from, and what each is called.
+pub const HEIGHTS: [(u16, &str); 5] = [(480, "480p"), (720, "720p"), (1080, "1080p"), (1440, "1440p"), (2160, "4K")];
+
+/// How wide a video this tall is: as the game is shown, and even, as the encoders want.
+pub fn width(height: u32, wide: bool) -> u32 {
+    let (across, down) = if wide { (16, 9) } else { (4, 3) };
+    (height * across / down + 1) & !1
+}
+
+/// Why there is no video without the encoder program.
+pub const NO_FFMPEG: &str = "FFmpeg isn't beside Podrace or installed on this computer.";
 
 /// A way to encode the pictures: a graphics card's own encoder where there is one, as that is several times
 /// faster than the processor and leaves it to the games.
@@ -160,6 +174,8 @@ struct Shared {
     /// To stop: the encoders, and the games' connections.
     children: Mutex<Vec<Child>>,
     connections: Mutex<Vec<TcpStream>>,
+    /// What each part's game said last, once it has closed.
+    gone: Mutex<Vec<Option<String>>>,
     state: Mutex<State>,
     wake: Box<dyn Fn() + Send + Sync>,
 }
@@ -277,7 +293,8 @@ fn take_part(shared: &Shared, index: usize, from: TcpStream) -> Result<Part, Str
                 sound.write_all(&mixer.take(ns)).map_err(full)?;
             }
             Record::Sound { ns, stream, rate } => mixer.sound(stream, ns, rate, &payload),
-            Record::End { ns } => break ns,
+            Record::End { ns, whole: true } => break ns,
+            Record::End { .. } => return Err(NOT_AS_RECORDED.into()),
         }
     };
     let Some((at, mut stdin, _)) = encoder else {
@@ -305,7 +322,7 @@ fn take_part(shared: &Shared, index: usize, from: TcpStream) -> Result<Part, Str
 }
 
 /// A game's connection, unless the video is stopped first or the game never comes.
-fn accept(shared: &Shared, listener: &TcpListener) -> Result<TcpStream, String> {
+fn accept(shared: &Shared, index: usize, listener: &TcpListener) -> Result<TcpStream, String> {
     let began = Instant::now();
     listener.set_nonblocking(true).map_err(|e| e.to_string())?;
     loop {
@@ -322,6 +339,10 @@ fn accept(shared: &Shared, listener: &TcpListener) -> Result<TcpStream, String> 
             }
             Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {}
             Err(e) => return Err(format!("The game couldn't connect: {e}")),
+        }
+        // Only now: a game that connected and closed at once is still waiting above.
+        if let Some(said) = &shared.gone.lock().unwrap()[index] {
+            return Err(format!("The game closed before it showed anything. {said}").trim_end().to_owned());
         }
         if began.elapsed() > STARTING {
             return Err("The game didn't start.".into());
@@ -407,6 +428,7 @@ impl Job {
             frames: AtomicU64::new(0),
             children: Mutex::default(),
             connections: Mutex::default(),
+            gone: Mutex::new(vec![None; listeners.len()]),
             state: Mutex::new(State::Playing(0)),
             wake: Box::new(wake),
         });
@@ -419,7 +441,7 @@ impl Job {
                 .map(|(index, listener)| {
                     let shared = work.clone();
                     std::thread::spawn(move || {
-                        let part = accept(&shared, &listener).and_then(|from| take_part(&shared, index, from));
+                        let part = accept(&shared, index, &listener).and_then(|from| take_part(&shared, index, from));
                         if let Err(why) = &part {
                             shared.fail(why.clone());
                         }
@@ -471,6 +493,7 @@ impl Job {
     }
 
     /// Where each part's game sends to (`PODRACE_VIDEO`).
+    #[cfg(test)]
     pub fn ports(&self) -> &[u16] {
         &self.ports
     }
@@ -487,9 +510,23 @@ impl Job {
         }
     }
 
-    /// A game closed before its part was over.
-    pub fn game_failed(&self, why: &str) {
-        self.shared.fail(why.to_owned());
+    /// For whoever starts the games, to say that one has closed.
+    pub fn closer(&self) -> Closer {
+        Closer(self.shared.clone())
+    }
+}
+
+/// Tells a video that a part's game has closed, so that it doesn't wait for one that never connected. A game
+/// that did connect is known by its connection.
+#[derive(Clone)]
+pub struct Closer(Arc<Shared>);
+
+impl Closer {
+    /// `said`: the last thing the game reported, if anything.
+    pub fn closed(&self, part: usize, said: &str) {
+        if let Some(gone) = self.0.gone.lock().unwrap().get_mut(part) {
+            *gone = Some(said.to_owned());
+        }
     }
 }
 
@@ -507,7 +544,7 @@ mod tests {
     use super::*;
 
     /// A game: `frames` pictures at 60 a second from `begins_ns`, each of one colour, and a tone.
-    fn play(port: u16, wish: &Wish, begins_ns: u64, frames: u64) {
+    fn play(port: u16, wish: &Wish, begins_ns: u64, frames: u64, whole: bool) {
         let mut to = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
         let mut bytes = b"PODV".to_vec();
         for n in [stream::VERSION, 60, 1] {
@@ -541,7 +578,7 @@ mod tests {
                 .collect();
             bytes.extend(record(2, 0, ns, [48_000, 1], &tone));
         }
-        bytes.extend(record(3, 0, begins_ns + frames * 1_000_000_000 / 60, [0; 2], &[]));
+        bytes.extend(record(3, u8::from(!whole), begins_ns + frames * 1_000_000_000 / 60, [0; 2], &[]));
         to.write_all(&bytes).unwrap();
     }
 
@@ -592,7 +629,7 @@ mod tests {
             .into_iter()
             .map(|(part, begins, frames)| {
                 let (port, wish) = (job.ports()[part], wish.clone());
-                std::thread::spawn(move || play(port, &wish, begins, frames))
+                std::thread::spawn(move || play(port, &wish, begins, frames, true))
             })
             .collect();
         for game in games {
@@ -603,7 +640,12 @@ mod tests {
         };
         assert_eq!((summary.frames, summary.held, summary.left), (240, 0, 0));
         assert_eq!(summary.seconds, 4.0);
-        assert_eq!(probe(&ffmpeg, &wish.out, "stream=codec_name,nb_read_frames"), "h264,240 aac,188");
+        let counts = probe(&ffmpeg, &wish.out, "stream=codec_name,nb_read_frames");
+        let (pictures, sound) = counts.split_once(' ').unwrap();
+        assert_eq!(pictures, "h264,240");
+        // Four seconds of sound in frames of 1,024 samples, and what an encoder puts before them.
+        let sound: u32 = sound.strip_prefix("aac,").unwrap().parse().unwrap();
+        assert!((188..=190).contains(&sound), "{sound} frames of sound");
         // Every frame is the game's, in order, across the join.
         let decoded = |args: &[&str]| {
             let mut command = quiet(&ffmpeg);
@@ -641,9 +683,27 @@ mod tests {
             height: 48,
         };
         let job = Job::start(ffmpeg, software(), wish.clone(), 2, || {}).unwrap();
-        play(job.ports()[0], &wish, 0, 30);
-        play(job.ports()[1], &wish, 600_000_000, 30);
+        play(job.ports()[0], &wish, 0, 30, true);
+        play(job.ports()[1], &wish, 600_000_000, 30, true);
         assert!(matches!(wait(&job), State::Failed(why) if why.contains("don't meet")));
+        assert!(!wish.out.exists());
+    }
+
+    #[test]
+    fn a_replay_that_stopped_matching_gets_no_video() {
+        let Some(ffmpeg) = find_ffmpeg() else {
+            eprintln!("no ffmpeg: skipped");
+            return;
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let wish = Wish {
+            out: dir.path().join("run.mp4"),
+            width: 64,
+            height: 48,
+        };
+        let job = Job::start(ffmpeg, software(), wish.clone(), 1, || {}).unwrap();
+        play(job.ports()[0], &wish, 0, 30, false);
+        assert_eq!(wait(&job), State::Failed(NOT_AS_RECORDED.into()));
         assert!(!wish.out.exists());
     }
 
@@ -663,6 +723,27 @@ mod tests {
         drop(TcpStream::connect((Ipv4Addr::LOCALHOST, job.ports()[0])).unwrap());
         assert!(matches!(wait(&job), State::Failed(why) if why.contains("stopped sending")));
         assert!(!wish.out.exists());
+    }
+
+    /// It doesn't wait three minutes for a game that will never come.
+    #[test]
+    fn a_game_that_closes_before_it_connects_fails_the_video() {
+        let dir = tempfile::tempdir().unwrap();
+        let wish = Wish {
+            out: dir.path().join("run.mp4"),
+            width: 64,
+            height: 48,
+        };
+        let job = Job::start("ffmpeg".into(), software(), wish.clone(), 2, || {}).unwrap();
+        job.closer().closed(1, "couldn't find the disc");
+        assert_eq!(wait(&job), State::Failed("The game closed before it showed anything. couldn't find the disc".into()));
+        assert!(!wish.out.exists());
+    }
+
+    #[test]
+    fn a_video_is_as_wide_as_the_game_and_even() {
+        assert_eq!(HEIGHTS.map(|(h, _)| width(h.into(), false)), [640, 960, 1440, 1920, 2880]);
+        assert_eq!(HEIGHTS.map(|(h, _)| width(h.into(), true)), [854, 1280, 1920, 2560, 3840]);
     }
 
     #[test]

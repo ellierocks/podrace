@@ -1011,6 +1011,12 @@ impl App {
         let running = self.check.iter().map(|c| (c.path.clone(), Some(c.fraction)));
         let checking = running.chain(self.to_check.iter().map(|p| (p.clone(), None)));
         let checking: Vec<_> = checking.filter(|(path, _)| !self.unasked.contains(path)).collect();
+        let filming = self.video.as_ref().and_then(|v| Some((v.path.clone(), self.video_progress(&v.path)?)));
+        let saved = self.video_saved.as_ref().map(|saved| {
+            let speed = saved.seconds / saved.took.max(0.001);
+            let how = format!("Saved as a video in {}, {speed:.1} times as fast as it was played.", took(saved.took));
+            (saved.path.clone(), saved.out.clone(), how)
+        });
         let mut show = |ui: &mut egui::Ui, index, mut run: RunCard<'_>| {
             run.attempts_open = open_attempts.contains(run.path);
             let can_delete = watching != Some(run.path);
@@ -1018,10 +1024,14 @@ impl App {
                 Some(Confirming::Delete)
             } else if self.confirm_states.as_deref() == Some(run.path) {
                 Some(Confirming::States)
+            } else if self.confirm_video.as_deref() == Some(run.path) {
+                Some(Confirming::Video(self.settings.video_height))
             } else {
                 None
             };
             run.checking = checking.iter().find(|(p, _)| p == run.path).map(|(_, fraction)| *fraction);
+            run.filming = filming.as_ref().filter(|(path, _)| path == run.path).map(|(_, progress)| *progress);
+            run.video = saved.clone().filter(|(path, ..)| path == run.path).map(|(_, out, how)| (out, how));
             let picker = self.start_from.as_mut().filter(|s| s.path == run.path);
             let top = ui.cursor().min;
             if let Some(clicked) =
@@ -1117,11 +1127,32 @@ impl App {
             ReplayAction::Confirm(path) => {
                 self.confirm_delete = path;
                 self.confirm_states = None;
+                self.confirm_video = None;
             }
             ReplayAction::ConfirmStates(path) => {
                 self.confirm_states = path;
                 self.confirm_delete = None;
+                self.confirm_video = None;
             }
+            ReplayAction::Video(path) => {
+                self.confirm_video = path;
+                self.confirm_delete = None;
+                self.confirm_states = None;
+            }
+            ReplayAction::VideoHeight(height) => self.settings.video_height = height,
+            ReplayAction::SaveVideo(path, attempt) => {
+                let name = path.file_stem().unwrap_or_default().to_string_lossy();
+                if let Some(out) = rfd::FileDialog::new()
+                    .set_title("Save as video")
+                    .set_file_name(format!("{name}.mp4"))
+                    .add_filter("MP4 video", &["mp4"])
+                    .save_file()
+                {
+                    self.save_video(path, attempt, out.with_extension("mp4"));
+                }
+            }
+            ReplayAction::StopVideo => self.video = None,
+            ReplayAction::VideoShown => self.video_saved = None,
             ReplayAction::Delete(path) => {
                 self.cancel_check(&path);
                 let on_card = !pc && console_replays::journal(&path);
@@ -1219,6 +1250,14 @@ fn empty_replays(ui: &mut egui::Ui, s: &settings::Settings) {
 pub(super) enum Confirming {
     Delete,
     States,
+    /// With the height that is chosen.
+    Video(u16),
+}
+
+/// How long something took, as "1:05" or "42 s".
+fn took(seconds: f64) -> String {
+    let whole = seconds.round() as u64;
+    if whole < 60 { format!("{whole} s") } else { format!("{}:{:02}", whole / 60, whole % 60) }
 }
 
 pub(super) enum ReplayAction {
@@ -1242,6 +1281,14 @@ pub(super) enum ReplayAction {
     Confirm(Option<PathBuf>),
     ConfirmStates(Option<PathBuf>),
     Delete(PathBuf),
+    /// Asks how sharp the video of this run should be, or stops asking.
+    Video(Option<PathBuf>),
+    VideoHeight(u16),
+    /// Asks where to save it, and saves it: the run, or the only attempt of its recording.
+    SaveVideo(PathBuf, Option<Attempt>),
+    StopVideo,
+    /// The note about the saved video has been read.
+    VideoShown,
 }
 
 enum AttemptAction {
@@ -1516,6 +1563,11 @@ pub(super) struct RunCard<'a> {
     can_check: bool,
     /// How far that is, or None while it waits.
     checking: Option<Option<f32>>,
+    /// It's being saved as a video: how far, and how many times as fast as it was played, once the game
+    /// shows pictures.
+    filming: Option<Option<(f32, f32)>>,
+    /// The video of it that was saved, and how that went.
+    video: Option<(PathBuf, String)>,
 }
 
 impl<'a> RunCard<'a> {
@@ -1591,6 +1643,8 @@ impl<'a> RunCard<'a> {
             files: 1,
             can_check,
             checking: None,
+            filming: None,
+            video: None,
         }
     }
 
@@ -1646,6 +1700,8 @@ impl<'a> RunCard<'a> {
             files: replay.parts.len().max(1),
             can_check: false,
             checking: None,
+            filming: None,
+            video: None,
         }
     }
 }
@@ -1791,6 +1847,10 @@ fn row_menu(
         let hint = "Keep it with your replays. The one on the card stays.";
         item(ui, true, "Copy to this computer", hint, ReplayAction::Copy(path()));
     }
+    if !run.pc {
+        let hint = "Podrace plays it again out of sight and saves what you would see and hear as a video file.";
+        item(ui, run.playable && run.filming.is_none(), "Save as video…", hint, ReplayAction::Video(Some(path())));
+    }
     item(ui, true, "Export…", "Save a copy to share.", ReplayAction::Export(path()));
     item(ui, true, "Open folder", "Open this recording's folder.", ReplayAction::Folder(run.folder.to_path_buf()));
     let label = if run.on_card { "Delete from the SD card…" } else { "Delete…" };
@@ -1911,7 +1971,8 @@ pub(super) fn replay_card(
         action = Some(ReplayAction::Splits(run.path.to_owned()));
     }
     let attempts = run.shown.filter(|_| run.attempts.len() > 1 && run.attempts_open);
-    if !open && attempts.is_none() && run.checking.is_none() && confirming.is_none() {
+    let video = run.filming.is_some() || run.video.is_some();
+    if !open && attempts.is_none() && run.checking.is_none() && confirming.is_none() && !video {
         return action;
     }
 
@@ -1933,7 +1994,56 @@ pub(super) fn replay_card(
                 });
             });
         }
+        if let Some(progress) = run.filming {
+            ui.horizontal(|ui| {
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if ui.add(quiet("Stop")).clicked() {
+                        action = Some(ReplayAction::StopVideo);
+                    }
+                    let text = match progress {
+                        Some((done, _)) if done >= 1.0 => "Saving as a video: finishing the file.".into(),
+                        Some((done, speed)) => {
+                            format!("Saving as a video: {:.0}%, {speed:.1} times as fast as it was played", done * 100.0)
+                        }
+                        None => "Saving as a video: starting the game out of sight.".into(),
+                    };
+                    let done = progress.map_or(0.0, |(done, _)| done);
+                    let bar = egui::ProgressBar::new(done).fill(EDGE_CTRL).desired_height(18.0);
+                    ui.add(bar.text(RichText::new(text).small().color(TEXT)));
+                });
+            });
+        }
+        if let Some((out, how)) = &run.video {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new(how).color(GOOD));
+                if ui.button("Show in folder").clicked() {
+                    open_path(out.parent().unwrap_or(out.as_path()));
+                }
+                if ui.add(quiet("OK")).clicked() {
+                    action = Some(ReplayAction::VideoShown);
+                }
+            });
+        }
         match confirming {
+            Some(Confirming::Video(chosen)) => {
+                let text = "Podrace plays the run again out of sight and saves what you would see and hear, all of                             it and at the speed it happened. It can be sharper than it was when it was played.";
+                ui.add(egui::Label::new(RichText::new(text).color(WEAK)).wrap());
+                ui.horizontal(|ui| {
+                    for (height, name) in crate::video::HEIGHTS {
+                        if ui.selectable_label(height == chosen, name).clicked() {
+                            action = Some(ReplayAction::VideoHeight(height));
+                        }
+                    }
+                });
+                ui.horizontal(|ui| {
+                    if ui.button("Save video…").clicked() {
+                        action = Some(ReplayAction::SaveVideo(run.path.to_owned(), run.shown.cloned()));
+                    }
+                    if ui.button("Cancel").clicked() {
+                        action = Some(ReplayAction::Video(None));
+                    }
+                });
+            }
             Some(Confirming::States) => {
                 let text = "This loads the game states saved in the file wherever it plays differently. \
                             A file made to do harm could take over your PC that way, so only do this if \

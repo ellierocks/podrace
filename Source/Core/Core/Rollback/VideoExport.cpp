@@ -164,14 +164,14 @@ void Begin(u64 ticks)
   NOTICE_LOG_FMT(ROLLBACK, "Video: began at tick {}", ticks);
 }
 
-void End(u64 ticks)
+void End(u64 ticks, bool whole)
 {
   if (!s_active.exchange(false))
     return;
   SendSound(0);
   SendSound(1);
   std::lock_guard lock(s_mutex);
-  Send(Head(END, 0, 0, ticks));
+  Send(Head(END, whole ? 0 : 1, 0, ticks));
   s_socket.reset();
 }
 

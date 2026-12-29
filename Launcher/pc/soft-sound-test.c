@@ -116,5 +116,19 @@ int main(void) {
     soft_sound_movie(film[10], 10, 2, SOFT_RATE / 2);
     soft_sound_mix(out[0], 30);
     assert(out[0][0] == 0 && out[1][0] == 50 && out[2][1] == -100 && out[29][0] == 1450);
+    // Closing the movie ends its sound at once, whatever was read ahead.
+    soft_sound_movie(NULL, 0, 0, 0);
+    soft_sound_mix(out[0], 4);
+    assert(!out[0][0] && !out[3][1]);
+    // A movie may be as long as it likes: what was heard makes room for more.
+    for (int n = 1; n <= 12000; ++n) {
+        for (int i = 0; i < 20; ++i)
+            film[i][0] = film[i][1] = (int16_t)n;
+        for (int i = 0; i < 5; ++i)
+            soft_sound_movie(film[0], 20, 2, SOFT_RATE);
+        soft_sound_mix(out[0], 100);
+        // The last sample waits for the one after it.
+        assert(out[0][0] == (n > 1 ? n - 1 : 1) && out[1][0] == n && (n == 1 || out[99][1] == n));
+    }
     return 0;
 }

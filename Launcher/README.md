@@ -644,9 +644,15 @@ codes. A code that rewrites the game's own code while you play can make the two 
 The page starts with your best finished run: the fastest Any%, or the first of the other categories you've
 finished. Runs with fast loads, codes or mods the rules may not allow don't count for it. Below are all
 your runs, newest first, with how long each took, who played and when. **Watch** plays one. Click a run for
-its splits and details. **…** beside it has the rest: other attempts, **Check**, **Export…**,
-**Open folder** and **Delete…**. **More** at the top has the switches for what's saved, **Combine…**,
+its splits and details. **…** beside it has the rest: other attempts, **Check**, **Save as video…**,
+**Export…**, **Open folder** and **Delete…**. **More** at the top has the switches for what's saved, **Combine…**,
 **Refresh** and **Open folder**. Dates and times are in your time zone.
+
+**Save as video…** turns a GameCube run into an MP4 file, so nobody has to record while they play. Pick how
+sharp it should be, from 480p to 4K, and where to save it. Podrace plays the run again out of sight, faster
+than it was played, and saves what you would see and hear: the whole run at the speed it happened, loads and
+resets included, at 60 pictures a second. The run's card shows how far it is, and **Stop** gives it up. It
+needs [FFmpeg](https://ffmpeg.org) installed. PC runs can't be saved as videos yet.
 
 Both versions save each run as a single compact, crash-durable file: `.podrace` for GameCube and
 `.podrace-pc` for PC, with controller inputs, metadata, mods (and Gecko codes on GameCube) and room

@@ -120,11 +120,12 @@ jobs:
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ~/.cache/podrace-apt
-          key: podrace-apt-launcher-2204-${{ steps.week.outputs.week }}
+          key: podrace-apt-launcher-2204-ffmpeg-${{ steps.week.outputs.week }}
 
       - name: Packages
         run: |
-          Tools/podrace/ci-packages.sh pkg-config zip binutils \
+          # ffmpeg: the tests of saving a run as a video encode with it (video.rs).
+          Tools/podrace/ci-packages.sh pkg-config zip binutils ffmpeg \
             libx11-dev libxkbcommon-dev libwayland-dev libegl-dev libgl-dev &
           apt_pid=$!
           (

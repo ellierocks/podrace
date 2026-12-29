@@ -125,6 +125,8 @@ pub struct Settings {
     /// such choice while it saved this as true, so there it has its own name.
     #[cfg_attr(not(windows), serde(rename = "pc_vsync_linux"))]
     pub pc_vsync: bool,
+    /// How many lines a run saved as a video has (video.rs).
+    pub video_height: u16,
 }
 
 /// The room server Podrace uses when none is set: a free Cloudflare Worker (Launcher/cloudflare).
@@ -188,6 +190,7 @@ impl Default for Settings {
             pc_resolution: None,
             pc_refresh: None,
             pc_vsync: !crate::pc::WINE,
+            video_height: 1080,
         }
     }
 }

@@ -291,6 +291,117 @@ impl Checker {
     }
 }
 
+/// Plays a replay out of sight for a video (video.rs). Each emulator plays one part of it and sends its
+/// pictures and sound to the launcher. Dropping this stops them.
+pub struct Filming {
+    children: Vec<Child>,
+    _users: Vec<tempfile::TempDir>,
+    _files: replays::PlaybackFiles,
+}
+
+/// How many times a console's 480 lines the game is drawn at for a video this tall, so that it is never
+/// drawn smaller than it is shown.
+pub fn video_scale(height: u32) -> u8 {
+    height.div_ceil(480).clamp(1, 8) as u8
+}
+
+/// What draws a video's pictures. OpenGL needs a window on some systems, and nothing is shown here.
+fn video_backend(chosen: &str) -> &str {
+    if chosen == "OGL" && !cfg!(target_os = "macos") { "Vulkan" } else { chosen }
+}
+
+impl Filming {
+    /// `parts`: where each emulator sends to (`video::Job::env`), and the frames of the recording that it
+    /// plays, the last one included. None is all of it. `closed` is told when one of them has gone, with
+    /// what it said last.
+    pub fn start(
+        settings: &Settings,
+        dirs: &crate::settings::Dirs,
+        plan: &ReplayPlan,
+        height: u32,
+        parts: &[(String, Option<(u32, u32)>)],
+        closed: impl Fn(usize, String) + Send + Clone + 'static,
+    ) -> Result<Filming, String> {
+        let emulator = find_emulator(settings).ok_or("The emulator isn't beside Podrace.")?;
+        let disc = settings.disc.as_ref().ok_or("Choose your game disc first.")?;
+        let files = replays::PlaybackFiles::open(&plan.path, plan.attempt.as_ref())
+            .map_err(|error| format!("Couldn't open the replay: {error}"))?;
+        // Every picture has to be right, so nothing is drawn before its shader is ready.
+        let settings = Settings {
+            resolution: video_scale(height),
+            // The player's choice may draw to a window only.
+            backend: video_backend(&settings.backend).into(),
+            shader_mode: "sync".into(),
+            osd: false,
+            ..settings.clone()
+        };
+        let mut filming = Filming {
+            children: Vec::new(),
+            _users: Vec::new(),
+            _files: files,
+        };
+        for (index, (to, frames)) in parts.iter().enumerate() {
+            let own = tempfile::tempdir().map_err(|e| format!("Couldn't make a folder for the video: {e}"))?;
+            // Without them it only starts more slowly.
+            let _ = crate::shader_prep::lend(&dirs.user, own.path());
+            crate::shaders::merge(&dirs.data, own.path());
+            let mut command = emulator_command(&emulator, &settings, own.path(), false);
+            command
+                .args(["-p", "headless", "-C", "Dolphin.DSP.Backend=No Audio Output"])
+                .args(["-C", "Dolphin.General.UseDiscordPresence=False", "-e"])
+                .arg(disc)
+                // It closes when this pipe does, so it never outlives the launcher.
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null());
+            replay_env(&mut command, plan, &filming._files, &plan.seat_names);
+            command
+                .env("PODRACE_VIDEO", to)
+                // The states that a check stored let a part start in the middle of the run.
+                .env("ORCA_LINK_REPLAY_CACHE", dirs.user.join(SEEK_CACHE))
+                .env_remove("ORCA_LINK_REPLAY_FOLLOW")
+                .env_remove("ORCA_LINK_REPLAY_VIEW")
+                .env_remove("ORCA_LINK_REPLAY_PREPARE")
+                .env_remove("ORCA_LINK_REPLAY_FROM");
+            if let Some((first, last)) = frames {
+                let skipped = filming._files.skipped;
+                command
+                    .env("ORCA_LINK_REPLAY_FROM", first.saturating_sub(skipped).to_string())
+                    .env("ORCA_LINK_REPLAY_TO", last.saturating_sub(skipped).to_string());
+            }
+            no_console(&mut command);
+            let mut child = command.spawn().map_err(|e| format!("Couldn't start the emulator {}: {e}", emulator.display()))?;
+            let stdout = child.stdout.take().unwrap();
+            filming.children.push(child);
+            filming._users.push(own);
+            let closed = closed.clone();
+            std::thread::spawn(move || {
+                let mut last = String::new();
+                for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+                    let status = line.strip_prefix("lk ").and_then(|l| serde_json::from_str::<serde_json::Value>(l).ok());
+                    let text = |name: &str| status.as_ref().and_then(|s| s.get(name)?.as_str()).unwrap_or_default();
+                    if text("status") == "ended" {
+                        last = text("detail").to_owned();
+                    }
+                }
+                closed(index, last);
+            });
+        }
+        Ok(filming)
+    }
+}
+
+impl Drop for Filming {
+    fn drop(&mut self) {
+        for child in &mut self.children {
+            let _ = child.kill();
+        }
+        for child in &mut self.children {
+            let _ = child.wait();
+        }
+    }
+}
+
 impl Drop for PlayAhead {
     fn drop(&mut self) {
         let mut children = self.children.lock().unwrap().take().unwrap_or_default();
@@ -473,7 +584,12 @@ fn emulator_command(emulator: &Path, settings: &Settings, user: &Path, fullscree
         .arg("-C")
         .arg(format!(
             "Graphics.Settings.ShaderCompilationMode={}",
-            if settings.shader_mode == "async_skip" { 3 } else { 2 }
+            match settings.shader_mode.as_str() {
+                "async_skip" => 3,
+                // Only a video's emulator: the player has no such setting.
+                "sync" => 0,
+                _ => 2,
+            }
         ))
         .arg("-C")
         .arg(format!(

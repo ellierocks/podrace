@@ -45,10 +45,7 @@ mod shaders;
 mod ui;
 mod news;
 mod update;
-// Only their tests use them so far.
-#[allow(dead_code)]
 mod video;
-#[allow(dead_code)]
 mod video_stream;
 
 use std::net::SocketAddr;
@@ -143,6 +140,8 @@ pub enum Event {
     ShadersFetched,
     /// The shaders are built for games started with these settings, or can't be.
     ShadersBuilt(shader_prep::Key),
+    /// The encoder that works here and its program, for the video with this number, or why there is none.
+    VideoEncoder(u64, Result<(video::Encoder, std::path::PathBuf), String>),
 }
 
 /// The two versions of the game. A room is for one of them, and so are its mods.
@@ -620,6 +619,29 @@ struct StartFrom {
     time_text: String,
 }
 
+/// A run being saved as a video (video.rs).
+struct Filming {
+    /// The run's recording.
+    path: std::path::PathBuf,
+    wish: video::Wish,
+    /// How many frames the video will have.
+    frames: u64,
+    began: std::time::Instant,
+    plan: game::ReplayPlan,
+    /// The video, and the games that play the run for it, once the encoder is chosen. Dropping them stops it.
+    made: Option<(video::Job, game::Filming)>,
+}
+
+/// A video that was saved.
+struct SavedVideo {
+    /// The run's recording.
+    path: std::path::PathBuf,
+    out: std::path::PathBuf,
+    /// How long the video is and how long it took, in seconds.
+    seconds: f64,
+    took: f64,
+}
+
 /// A replay being played unseen (checks.rs).
 struct RunningCheck {
     path: std::path::PathBuf,
@@ -772,6 +794,12 @@ struct App {
     to_check: std::collections::VecDeque<std::path::PathBuf>,
     /// The ones among them nobody asked for: they play unseen so that jumps are quick from the start.
     unasked: std::collections::HashSet<std::path::PathBuf>,
+    /// The run whose card asks how sharp its video should be.
+    confirm_video: Option<std::path::PathBuf>,
+    video: Option<Filming>,
+    /// Counts the videos, so that an answer for one that was stopped isn't taken for the next.
+    video_number: u64,
+    video_saved: Option<SavedVideo>,
     /// The recordings whose list of attempts is open.
     open_attempts: std::collections::HashSet<std::path::PathBuf>,
     /// Folded runs of resets the player opened, by their newest replay's path.
@@ -953,6 +981,10 @@ impl App {
             check: None,
             to_check: Default::default(),
             unasked: Default::default(),
+            confirm_video: None,
+            video: None,
+            video_number: 0,
+            video_saved: None,
             open_attempts: Default::default(),
             replay_filters: Default::default(),
             open_resets: Default::default(),
@@ -992,6 +1024,7 @@ impl App {
             || self.dolphin.is_some()
             || self.pc_starting
             || self.pc_game.is_some()
+            || self.video.is_some()
     }
 
     /// Installs the downloaded update and starts the new version. The window closes after.
@@ -1841,7 +1874,7 @@ impl App {
 
     /// Whether anything runs that a check would slow down.
     fn busy(&mut self) -> bool {
-        self.lobby.is_some() || self.in_game()
+        self.lobby.is_some() || self.video.is_some() || self.in_game()
     }
 
     fn in_game(&mut self) -> bool {
@@ -1939,6 +1972,123 @@ impl App {
         if self.check.as_ref().is_some_and(|c| c.path == path) {
             self.check = None;
         }
+    }
+
+    /// Saves a GameCube run, or one attempt in its recording, as a video file. The games start once it's
+    /// known which encoder works here.
+    fn save_video(&mut self, path: std::path::PathBuf, attempt: Option<console_replays::Attempt>, out: std::path::PathBuf) {
+        self.error = None;
+        self.confirm_video = None;
+        self.video_saved = None;
+        if self.video.is_some() {
+            self.error = Some("Another video is still being saved.".into());
+            return;
+        }
+        if self.in_game() || self.lobby.is_some() {
+            self.error = Some("Close the game first to save a video.".into());
+            return;
+        }
+        let Some(replay) = replays::load(&path) else {
+            self.error = Some("Couldn't open that GameCube replay file.".into());
+            return;
+        };
+        let frames = attempt.as_ref().map_or(replay.frames, |attempt| attempt.frames());
+        let plan = match self.replay_plan(&replay, attempt, 0, false) {
+            Ok((plan, note)) => {
+                self.notice = note;
+                plan
+            }
+            Err(why) => {
+                self.error = Some(why);
+                return;
+            }
+        };
+        let height = u32::from(self.settings.video_height);
+        let wish = video::Wish { out, width: video::width(height, self.settings.aspect == 1), height };
+        self.video_number += 1;
+        let (events, wake, number, wanted) = (self.events_tx.clone(), self.wake.clone(), self.video_number, wish.clone());
+        // Off this thread: it encodes a few pictures with each encoder until one works.
+        std::thread::spawn(move || {
+            let found = video::find_ffmpeg()
+                .ok_or_else(|| video::NO_FFMPEG.to_owned())
+                .and_then(|ffmpeg| Ok((video::choose_encoder(&ffmpeg, &wanted)?, ffmpeg)));
+            let _ = events.send(Event::VideoEncoder(number, found));
+            wake();
+        });
+        self.video = Some(Filming {
+            path,
+            wish,
+            frames: frames.into(),
+            began: std::time::Instant::now(),
+            plan,
+            made: None,
+        });
+    }
+
+    /// Starts the video's games, now that there is an encoder for their pictures.
+    fn film(&mut self, encoder: video::Encoder, ffmpeg: std::path::PathBuf) {
+        let Some(filming) = self.video.as_mut() else { return };
+        let by = if encoder.hardware { "the graphics card" } else { "the processor" };
+        self.log.push(format!("Video: {} by {}, encoded by {by} ({}).", filming.wish.width, filming.wish.height, encoder.name));
+        let wake = self.wake.clone();
+        let started = video::Job::start(ffmpeg, encoder, filming.wish.clone(), 1, move || wake()).and_then(|job| {
+            let closer = job.closer();
+            let parts = [(job.env(0), None)];
+            let closed = move |part, said: String| closer.closed(part, &said);
+            let games = game::Filming::start(&self.settings, &self.dirs, &filming.plan, filming.wish.height, &parts, closed)?;
+            Ok((job, games))
+        });
+        match started {
+            Ok(made) => filming.made = Some(made),
+            Err(why) => self.video_failed(&why),
+        }
+    }
+
+    fn video_failed(&mut self, why: &str) {
+        self.video = None;
+        self.error = Some(format!("Couldn't save the video. {why}"));
+    }
+
+    /// Notes when the video is finished, or why it couldn't be.
+    fn follow_video(&mut self, ctx: &egui::Context) {
+        let Some((job, _)) = self.video.as_ref().and_then(|filming| filming.made.as_ref()) else { return };
+        match job.state() {
+            video::State::Done(summary) => {
+                let filming = self.video.take().unwrap();
+                let took = filming.began.elapsed().as_secs_f64();
+                self.log.push(format!(
+                    "Video: {} frames ({:.1} s) in {took:.1} s, {:.1} times as fast as played. Held {}, left out {}. Waited {:.1} s for the game and {:.1} s for the encoder.",
+                    summary.frames,
+                    summary.seconds,
+                    summary.seconds / took.max(0.001),
+                    summary.held,
+                    summary.left,
+                    summary.for_games.as_secs_f64(),
+                    summary.for_encoders.as_secs_f64(),
+                ));
+                self.video_saved = Some(SavedVideo { path: filming.path, out: summary.out, seconds: summary.seconds, took });
+            }
+            video::State::Failed(why) => self.video_failed(&why),
+            // The card says how far it is.
+            video::State::Playing(_) | video::State::Joining => ctx.request_repaint_after(std::time::Duration::from_millis(250)),
+        }
+    }
+
+    /// How far the video of this run is, from 0 to 1, and how many times as fast as the run it is made. None
+    /// for both until the game shows its first picture.
+    fn video_progress(&self, path: &std::path::Path) -> Option<Option<(f32, f32)>> {
+        let filming = self.video.as_ref().filter(|filming| filming.path == path)?;
+        let frames = match filming.made.as_ref().map(|(job, _)| job.state()) {
+            Some(video::State::Playing(frames)) => frames,
+            Some(video::State::Joining) => filming.frames,
+            _ => 0,
+        };
+        Some((frames > 0).then(|| {
+            // A GameCube shows 59.94 pictures a second.
+            let seconds = frames as f64 * 1.001 / 60.0;
+            let fraction = frames as f64 / filming.frames.max(1) as f64;
+            (fraction.min(1.0) as f32, (seconds / filming.began.elapsed().as_secs_f64().max(0.001)) as f32)
+        }))
     }
 
     /// Whether the open page lists the replays on SD cards.
@@ -2306,6 +2456,15 @@ impl App {
             Event::ShadersFetched => {
                 self.shaders_built = None;
                 self.shader_prep = None;
+            }
+            Event::VideoEncoder(number, found) => {
+                if number != self.video_number || self.video.is_none() {
+                    return;
+                }
+                match found {
+                    Ok((encoder, ffmpeg)) => self.film(encoder, ffmpeg),
+                    Err(why) => self.video_failed(&why),
+                }
             }
             Event::ShadersBuilt(key) => {
                 // One that was replaced meanwhile says nothing about the settings now.
