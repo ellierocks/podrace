@@ -531,7 +531,8 @@ Solo runs are saved to **Replays** too. Click **Stop** or close the game window 
 ### Letting people watch live
 
 People who aren't playing can watch a run as you play it, in their own copy of the game. They get your inputs, not
-a video, so they need the game and the same version of Podrace. It works for PC runs, solo and co-op.
+a video, so they need the game and the same version of Podrace. It works for solo and co-op
+runs, on GameCube and PC.
 
 1. Click **Get a watch code** under **Let people watch** on the Play page, or in the room if you're its host. The
    code isn't the room's code, so nobody can take your partner's place with it. Your partner reads in the chat

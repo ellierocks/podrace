@@ -382,9 +382,8 @@ started is out of scope, and watching carries on through every reset.
 - [x] The room server's side, on Cloudflare and in `podrace-server`, with a daily limit so that watching can never
   use up what rooms need.
 - [x] Playing a run that is still growing on PC.
-- [ ] Playing a run that is still growing on GameCube.
-- [x] Turning it on, the code, the delay and the list of watchers in the launcher, for PC.
-- [ ] The same for GameCube.
+- [x] Playing a run that is still growing on GameCube.
+- [x] Turning it on, the code, the delay and the list of watchers in the launcher.
 - [ ] Remove GameCube spectator mode once this covers it. Rooms with players on 0.9.0 keep working, and
   replays made with it still play.
 
