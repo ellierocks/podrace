@@ -1,5 +1,5 @@
 # The game's functions and data that lsw1-decomp has matched to the Japanese 1.0 PC version, for
-# "Launcher/pc/modkit.py find". From https://github.com/ellierocks767/lsw1-decomp (CC0-1.0) at b3478b8d:
+# "Launcher/pc/modkit.py find". From https://github.com/ellierocks/lsw1-decomp (CC0-1.0) at b3478b8d:
 # columns 1 to 7 of what its tools/pc_jp_symbols.py writes.
 # tier: confirmed > strong > partial > unverified. pc_size runs to the next function, so it can be too long.
 kind	name	gc_addr	gc_size	pc_addr	pc_size	tier

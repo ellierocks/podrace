@@ -594,7 +594,7 @@ per second, so even an abrupt close leaves a playable single-file replay. Record
 one second are dropped.
 
 When players start another **New Game** mid-session (`0x80409118` transitioning `0 -> != 0`,
-matching `ellierocks767/autosplitters`), the recorder closes the finished run and starts a fresh
+matching `ellierocks/autosplitters`), the recorder closes the finished run and starts a fresh
 `.podrace` file with a compressed `STATE` (`MachineImage`) chunk at that frame so multi-hour
 sessions stay split into one file per run while mid-run resets and save loads (All Episodes, 100%,
 NG+) stay in the same file.

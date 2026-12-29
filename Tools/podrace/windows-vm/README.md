@@ -48,10 +48,10 @@ Then, over SSH:
 2. Unpack the runner into `C:\actions-runner`. Put `RUSTUP_HOME=C:\rust\rustup` and
    `CARGO_HOME=C:\rust\cargo` in its `.env`.
 3. Register it with a token from
-   `gh api -X POST repos/ellierocks767/podrace/actions/runners/registration-token`:
+   `gh api -X POST repos/ellierocks/podrace/actions/runners/registration-token`:
 
    ```
-   config.cmd --unattended --url https://github.com/ellierocks767/podrace --token TOKEN --name star-vm --labels podrace-vm --work _work --runasservice --windowslogonaccount "NT AUTHORITY\SYSTEM"
+   config.cmd --unattended --url https://github.com/ellierocks/podrace --token TOKEN --name star-vm --labels podrace-vm --work _work --runasservice --windowslogonaccount "NT AUTHORITY\SYSTEM"
    sc.exe config actions.runner.ellierocks767-podrace.star-vm start= auto
    ```
 

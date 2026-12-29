@@ -10,7 +10,7 @@
 # VERSION defaults to the newest release. It needs every file launchers update from, so a beta whose
 # Windows build hasn't finished can't be promoted yet.
 set -euo pipefail
-repo=ellierocks767/podrace
+repo=ellierocks/podrace
 if [ $# -gt 0 ]; then
   tag=podrace-v${1#podrace-v}
 else

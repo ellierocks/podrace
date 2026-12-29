@@ -557,7 +557,7 @@ jobs:
           Copy-Item 'Launcher\podrace\assets\hidusbf\*' "$pkg\hidusbf" -Exclude '.gitattributes'
           @(
             "Podrace $env:VERSION is free software under the GNU GPL v2 or later."
-            "Source: https://github.com/ellierocks767/podrace/tree/podrace-v$env:VERSION"
+            "Source: https://github.com/ellierocks/podrace/tree/podrace-v$env:VERSION"
             ""
             "Built for Windows (x64) from commit $env:GITHUB_SHA. Podrace's emulator is based on YG Dolphin (Orca)"
             "and the Dolphin emulator (https://github.com/dolphin-emu/dolphin)."

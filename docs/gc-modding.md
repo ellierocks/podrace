@@ -38,7 +38,7 @@ commands.
   SHA-256 and never changes your disc.
 - LLVM's `llvm-mc` on `PATH`, only for `modkit.py code` (PowerPC disassembly).
 - Podrace's emulator, only for `modkit.py test`: `podrace-emu`, beside the launcher in a
-  [release](https://github.com/ellierocks767/podrace/releases) that has GameCube mods, or
+  [release](https://github.com/ellierocks/podrace/releases) that has GameCube mods, or
   `dolphin-emu-nogui` from [your own build](../Launcher/README.md#building). Point `--emulator` or
   `PODRACE_GC_EMULATOR` at it.
   Tests run headless and play no sound (`Dolphin.DSP.Backend=No Audio Output`).
@@ -67,7 +67,7 @@ later. To build or change an example, [copy it](#write-it) first.
 ## Find the place in the game
 
 [`gc-functions.tsv`](gc-functions.tsv) lists the functions and data from
-[lsw1-decomp](https://github.com/ellierocks767/lsw1-decomp) (`config/GL5E4F/symbols.txt`): names and
+[lsw1-decomp](https://github.com/ellierocks/lsw1-decomp) (`config/GL5E4F/symbols.txt`): names and
 addresses only, with no bytes from the game. You do not need a checkout of `lsw1-decomp` to search them.
 
 ```sh
@@ -327,7 +327,7 @@ python3 modkit.py pack low-gravity
 That writes `Launcher/target/gc-mods/low-gravity.zip` (or the file named by `-o`), containing
 `low-gravity/{mod.json,mod.c,<headers>,README.md,mod.gcm}`.
 
-Players add the `.zip` on the [launcher](https://github.com/ellierocks767/podrace/releases)'s GameCube
+Players add the `.zip` on the [launcher](https://github.com/ellierocks/podrace/releases)'s GameCube
 **Mods** page, with **Add → Full mod from a file…**. Do that yourself before you share it: check the name and
 description, tick the mod and play. It must be off until ticked.
 

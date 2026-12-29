@@ -4,8 +4,8 @@ use super::pc_display::pc_display_options;
 use super::*;
 use settings::Settings;
 
-const ISSUES_URL: &str = "https://github.com/ellierocks767/podrace/issues";
-const FIXES_URL: &str = "https://github.com/ellierocks767/podrace/blob/main/docs/TROUBLESHOOTING.md";
+const ISSUES_URL: &str = "https://github.com/ellierocks/podrace/issues";
+const FIXES_URL: &str = "https://github.com/ellierocks/podrace/blob/main/docs/TROUBLESHOOTING.md";
 
 pub(super) fn advanced_id(pc: bool) -> egui::Id {
     egui::Id::unique(("advanced_settings", pc))

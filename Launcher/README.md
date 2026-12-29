@@ -29,7 +29,7 @@ card, **Player names**, **Fast loads** and TURN relays.
 
 ## PC version
 
-New to it? Start with the [short guide](https://github.com/ellierocks767/podrace/blob/main/docs/PC-GUIDE.md).
+New to it? Start with the [short guide](https://github.com/ellierocks/podrace/blob/main/docs/PC-GUIDE.md).
 
 Podrace also supports the **Japanese 1.0 PC release** of *LEGO Star Wars: The Video Game*
 (`LegoStarwars.exe`, the one PC build without SecuROM) for solo play and online co-op. Release
@@ -410,7 +410,7 @@ its whole image on every 300th confirmed frame, for `pc/image-diff.py` to compar
 
 ## Playing a run
 
-1. Get Podrace from the [latest release](https://github.com/ellierocks767/podrace/releases/latest).
+1. Get Podrace from the [latest release](https://github.com/ellierocks/podrace/releases/latest).
    On Windows, run the `.msi` installer: it needs no administrator and adds Podrace to the Start
    menu and desktop. Otherwise unzip the zip for your system and start **podrace** (`podrace.exe`
    on Windows).

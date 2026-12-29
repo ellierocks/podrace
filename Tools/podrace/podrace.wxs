@@ -16,7 +16,7 @@
     <MajorUpgrade DowngradeErrorMessage="A newer Podrace is already installed." />
     <MediaTemplate EmbedCab="yes" />
 
-    <Property Id="ARPURLINFOABOUT" Value="https://github.com/ellierocks767/podrace" />
+    <Property Id="ARPURLINFOABOUT" Value="https://github.com/ellierocks/podrace" />
     <Property Id="ARPNOMODIFY" Value="1" />
     <Property Id="ARPNOREPAIR" Value="1" />
 

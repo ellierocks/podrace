@@ -49,7 +49,7 @@ Prefer real code to changed bytes. C that wraps a named function can be read, ch
 ## Find the place in the game
 
 [`pc-functions.tsv`](pc-functions.tsv) lists the functions and data that
-[lsw1-decomp](https://github.com/ellierocks767/lsw1-decomp) has matched between the GameCube and PC versions.
+[lsw1-decomp](https://github.com/ellierocks/lsw1-decomp) has matched between the GameCube and PC versions.
 
 ```sh
 python3 modkit.py find gravity          # by part of a name, or by an address of either version

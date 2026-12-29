@@ -11,7 +11,7 @@
 # on GitHub's runner instead.
 set -u
 
-REPO=${PODRACE_REPO:-ellierocks767/podrace}
+REPO=${PODRACE_REPO:-ellierocks/podrace}
 VM=${PODRACE_VM:-win11-desk}
 WORKFLOW=podrace-release.yml
 LABEL=podrace-vm
