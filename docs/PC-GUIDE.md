@@ -154,11 +154,12 @@ loads, pauses, desyncs and (in combined runs) restarts.
 | Back / forward 5 seconds | `Left` / `Right` | D-pad `Left` / `Right` |
 | Back / forward 10 seconds | `J` / `L` | |
 | Back / forward one frame (pauses) | `,` / `.` | `X` / `Y` |
-| Previous / next level | `P` or `Page Up` / `N` or `Page Down` | `LB` / `RB` |
+| Previous / next room | `P` or `Page Up` / `N` or `Page Down` | `LB` / `RB` |
 | Slower / faster (`0.25x` to `8x`) | `-` or `[` / `+` or `]` | `Back` cycles speed |
 | Normal speed (`1x`) | `0` | |
 | Start / end of replay | `Home` / `End` | |
-| Show controls | Move mouse | `B` |
+| Show the controls | Move mouse | |
+| Hide the controls until you bring them back | `H` | `B` |
 | Stop | `Esc` or `Q` | |
 
 A run you click says whether it's complete for Any%, All Levels, All Minikits, 100% or Free Play, or what's

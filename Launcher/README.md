@@ -11,14 +11,14 @@ rollback hides the delay, so both games stay frame-for-frame identical.
   frame, which skips episode-end cutscenes. On PC the same keys restart both games.
 - A launcher that finds your partner through a room code, checks that you both have the same
   game and version, then starts both games together.
-- Replays of every run as a single compact file, to watch again in the game.
+- Replays of every run as a single compact file, to watch again in the game or save as a video.
 - Watching a run live, in your own game, with a code from whoever plays it.
 - **Solo** for runs on one machine: no added input delay, saved to Replays like a co-op run.
 
 ## What you need
 
 - Your own copy of the game, either one. Podrace never downloads or shares it.
-  - **GameCube:** a disc image of the USA release, `GL5E4F` (ISO, RVZ, WIA or CISO).
+  - **GameCube:** a disc image of the USA release, `GL5E4F` (ISO, GCM, RVZ, WIA or CISO).
   - **PC:** the Japanese 1.0 release, installed or as a copied game folder. On Linux it also needs Wine.
 - Windows 10 or later, or Linux on x86-64 (glibc 2.35 or newer: Ubuntu 22.04, Debian 12, SteamOS 3
   and later).
@@ -443,7 +443,9 @@ its whole image on every 300th confirmed frame, for `pc/image-diff.py` to compar
    The panel at the top of the room always says what to do next, or what's in the way.
 5. **This run** lists what the next run has on, and **Change** beside it opens the options. The host picks
    the ones that count for both players, and changing those makes both ready up again. On GameCube the
-   host can also click **Swap ports** to switch who plays as Player 1 and Player 2.
+   host can also click **Swap ports** to switch who plays as Player 1 and Player 2, and under **Advanced**
+   turn off **Pause rollback on drop-out**. With that on, a player who has dropped out for 3 seconds watches
+   live, and pressing Start to rejoin adds about one round trip of latency.
    **Fast loads** defaults to off in every new room, which uses Wii disc timing for the GameCube
    disc. The host can turn it on on the **Mods** page to skip emulated disc delays, and the game's wait for a screen
    refresh after each file it loads, for NoCuts runs that allow it.
@@ -503,11 +505,13 @@ If the game crashed, **Save a report…** saves a zip to attach to a bug report.
 ### If the connection drops
 
 A short drop doesn't end the run. If the link between the two games drops, the game waits for
-your partner, showing **Waiting for** and then **Reconnecting to** their name, and carries on once
-the link is back. If your launcher loses the room server, the run carries on over its own link
+your partner and carries on once the link is back. On GameCube it shows **Waiting for** and then
+**Reconnecting to** their name. On PC both games stand still and the room says
+**Lost the link, reconnecting…**. If your launcher loses the room server, the run carries on over its own link
 while the launcher gets back into the room; the room server holds your seat for two minutes.
 
-A run ends if nothing arrives from the other game for a minute. The room then says
+A run ends if nothing arrives from the other game for a minute on GameCube, or for 30 seconds on PC. The room
+then says
 **Lost your partner**. [Troubleshooting](../docs/TROUBLESHOOTING.md)
 explains this and the launcher's other messages.
 
@@ -537,8 +541,8 @@ runs, on GameCube and PC.
 1. Click **Get a watch code** under **Let people watch** on the Play page, or in the room if you're its host. The
    code isn't the room's code, so nobody can take your partner's place with it. Your partner reads in the chat
    that people can watch.
-2. Whoever wants to watch enters it under **Watch a run live** and clicks **I'm ready**. You see who they are, and
-   **Remove** takes someone out.
+2. Whoever wants to watch enters it under **Watch a run live**, clicks **Watch**, and then clicks **I'm ready** on
+   the page that opens. You see who they are, and **Remove** takes someone out.
 3. Start your run. It starts without those who aren't ready, and nobody can join until your next run.
 
 They keep watching when you reset or restart the game. If their connection drops, they get what they missed. You
@@ -693,7 +697,7 @@ All Episodes or 100% stay together in one file.
 
 A Wii recording (`podrace.dol`) can't start a new file, so it has every attempt since the Wii was turned
 on. The Replays page shows the best one: a complete run before any other, then the one with the most
-chapters. **Other attempts**, under **…**, has the rest. An attempt starts at the reset before a **New Game**. A save, a
+chapters. The item under **…** that counts them, such as **3 other attempts**, has the rest. An attempt starts at the reset before a **New Game**. A save, a
 reset and **Load Game** stay in it. **Watch** plays only that attempt, and **Export…** saves it as its own
 replay. The recording itself is kept whole.
 
@@ -723,7 +727,7 @@ follows the categories on [speedrun.com](https://www.speedrun.com/lsw):
 | Any% | All 17 chapters of Episodes I, II and III ended after its New Game, in any order |
 | All Levels | A New Hope ended too |
 | All Minikits | The game's save table has all 17 minikits |
-| 100% | Every level, minikit and True Jedi. What was bought isn't recorded, so it can't tell 100% Normal from NSR |
+| 100% NSR | Every level, minikit and True Jedi. What was bought isn't recorded, so it can't tell whether a run is 100% Normal as well |
 | Free Play | The 14 levels of that category ended in Free Play, timed from when the picture wipes from the first one's intro text to the level |
 
 A complete run shows its time in green, from **New Game** to losing control in the last chapter, in real time
@@ -748,7 +752,7 @@ replay says so.
 the one you don't want before a practice run. On PC, recording a solo run finishes background loads at once, so
 the file can be played back reliably.
 
-Search saved recordings by chapter, player, UTC date or filename. **Finished only** shows recordings
+Search saved recordings by chapter, player, date as the list shows it, or filename. **Finished only** shows recordings
 with a completed category. Each game keeps its own search while the launcher is open. The list shows
 12 rows at a time. Click the page number to go straight to a page, or drag it to browse.
 
@@ -894,7 +898,7 @@ under **Game**, **Online**, **Updates and help** and, for GameCube, **Advanced**
 - **On screen** (GameCube): connection stats, a frame meter and on-screen messages. The PC
   version's **Show ping** is in the room.
 - **Sound and input** (GameCube): game volume and background input.
-- **Online:** the room server, the hosting port and, for the GameCube version on Linux and macOS, sharing shader lists.
+- **Online:** the room server, the hosting port and, for the GameCube version, **Share shaders**.
 - **Updates:** automatic updates and betas.
 - **Advanced** (GameCube): STUN and TURN servers, shader mode (Hybrid
   ubershaders or Skip drawing), GPU texture decoding, CPU culling, backend multithreading, a custom
