@@ -20,7 +20,7 @@ your PC. Joining a stranger's room is like running a program they gave you.
 
 ## Set up
 
-1. Get Podrace from the [releases page](https://github.com/ellierocks767/podrace/releases). On Windows
+1. Get Podrace from the [releases page](https://github.com/ellierocks/podrace/releases). On Windows
    run the `.msi`; on Linux unzip the `linux-x64` zip and start `podrace`. Podrace isn't signed, so Windows
    may say it protected your PC: if the file came from that page, click **More info**, then **Run anyway**.
 2. Choose **PC** at the top of the sidebar. **Play** takes you through four steps, and goes on where you
@@ -211,5 +211,5 @@ whoever made it.
 
 To report a problem, click **Save a report…** where Podrace says that the run went wrong, or use *Settings →
 Help → Save a report…*, **before** starting many more runs, and have your partner do the same. Attach
-both zips to an [issue](https://github.com/ellierocks767/podrace/issues) with what happened and roughly
+both zips to an [issue](https://github.com/ellierocks/podrace/issues) with what happened and roughly
 when. [What the zip contains](TROUBLESHOOTING.md#reporting-a-bad-run), which includes your player name.

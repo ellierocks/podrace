@@ -136,7 +136,7 @@ enum Replay {
     Here(Recorded),
 }
 
-const GUIDE: &str = "https://github.com/ellierocks767/podrace/blob/main/";
+const GUIDE: &str = "https://github.com/ellierocks/podrace/blob/main/";
 
 impl App {
     /// Reads the replays once the last run's is written, for its time.

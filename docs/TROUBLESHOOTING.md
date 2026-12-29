@@ -15,13 +15,13 @@ top left of the game.
 
 - **Windows says it protected your PC** when you open the installer or Podrace. Podrace isn't signed, so
 Windows doesn't know it. If you got it from the [releases
-page](https://github.com/ellierocks767/podrace/releases), click **More info**, then **Run anyway**.
+page](https://github.com/ellierocks/podrace/releases), click **More info**, then **Run anyway**.
 
 ## Reporting a bad run
 
 After a run goes wrong, click **Save a report…** where Podrace says so, in the room or on **Play**.
 *Settings → Help → Save a report…* does the same at any time. It saves one zip, and nothing is
-sent by itself. Attach it to an [issue](https://github.com/ellierocks767/podrace/issues) with a line
+sent by itself. Attach it to an [issue](https://github.com/ellierocks/podrace/issues) with a line
 about what happened and roughly when. If you can, have your partner save theirs too: each side's log
 only shows its own half of the link.
 
@@ -227,7 +227,7 @@ If you keep the emulator elsewhere, set it under *Settings → Advanced*.
 
 If it stops about a second in, it was recorded with an older Podrace. GameCube replays from 0.7.0 only
 play in 0.7.0, because the game's data changed since (0.8.0 and 0.8.1 replays still play). The files
-aren't damaged: [that version](https://github.com/ellierocks767/podrace/releases/tag/podrace-v0.7.0)
+aren't damaged: [that version](https://github.com/ellierocks/podrace/releases/tag/podrace-v0.7.0)
 still plays them. Take its zip, not the installer, and extract it into its own folder. It updates itself
 when you close it, so keep the zip and extract it again next time.
 

@@ -5,7 +5,7 @@ solo and co-op speedruns. Both players run the game on their own computer, input
 rollback keeps the two games frame-for-frame identical. The GameCube game runs in a Dolphin fork, the
 PC game by itself.
 
-**[Download the latest release](https://github.com/ellierocks767/podrace/releases/latest)** for
+**[Download the latest release](https://github.com/ellierocks/podrace/releases/latest)** for
 Windows (`.msi` installer or zip) or Linux x86-64. Bring your own game: the USA GameCube disc
 (`GL5E4F`) or the Japanese 1.0 PC release. New to the PC version? Start with the
 **[PC guide](docs/PC-GUIDE.md)**.
@@ -157,7 +157,7 @@ rollbacks or ping spikes.
 
 [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md) explains the launcher's messages and what
 a report holds. Bugs and questions go in
-[issues](https://github.com/ellierocks767/podrace/issues); attach the zip from **Save a report** or
+[issues](https://github.com/ellierocks/podrace/issues); attach the zip from **Save a report** or
 *Settings → Help* after a bad run.
 
 ## How it works

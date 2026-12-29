@@ -5,7 +5,7 @@ use super::play::GameCheck;
 use super::*;
 use crate::pc_input::{self, Kind};
 
-const PC_RELEASES: &str = "https://github.com/ellierocks767/podrace/blob/main/docs/PC-GUIDE.md#you-need";
+const PC_RELEASES: &str = "https://github.com/ellierocks/podrace/blob/main/docs/PC-GUIDE.md#you-need";
 const BUTTON: f32 = 44.0;
 
 const GAME: usize = 0;

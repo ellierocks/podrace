@@ -87,7 +87,7 @@ Finish what #210 stopped, on `main` as it is now:
 Ellie has mostly finished testing the current build on Windows. Tick what that covered; the rest still
 stands.
 
-[#171](https://github.com/ellierocks767/podrace/issues/171), with the [checklist](pc-windows-check.md).
+[#171](https://github.com/ellierocks/podrace/issues/171), with the [checklist](pc-windows-check.md).
 Keep it to about 45 minutes, because its job is to find problems while there is time to fix them.
 Don't wait for priority 1 if a partner is free sooner. Ask the Discord for runners with the Japanese
 1.0 PC release, noting their CPU and region, and keep the others for priorities 7 and 9.
@@ -224,7 +224,7 @@ Japanese 1.0 PC release, and get one that works, holds up in co-op and can be co
 - [x] One folder per mod, `Launcher/pc/mods/<name>/`: a manifest (name, author, version, what it does, and
   whether it changes the game or only how it looks), its source, and its evidence.
 - [x] **Real code patches come first:** C that replaces or wraps a game function, not a list of bytes to
-  poke. Each one names the function in [lsw1-decomp](https://github.com/ellierocks767/lsw1-decomp), its
+  poke. Each one names the function in [lsw1-decomp](https://github.com/ellierocks/lsw1-decomp), its
   PC address and how sure the match is (`confirmed`, `strong`, `partial` or `unverified`, from
   `tools/pc_jp_symbols.py`). Anything below `strong` is read in the PC game first, and the finding goes
   back to lsw1-decomp through the pull request.
@@ -305,7 +305,7 @@ players can enter a TURN server of their own.
 - [ ] One full Episode I co-op run from a new game, on Windows, between two networks.
 - [x] Full GameCube runs by runners, before 0.8.0.
 - [ ] One full GameCube co-op run on the candidate, between two networks.
-- [x] [#165](https://github.com/ellierocks767/podrace/issues/165) was the test, not a link fault (#223).
+- [x] [#165](https://github.com/ellierocks/podrace/issues/165) was the test, not a link fault (#223).
 - [x] [A guide](PC-GUIDE.md) for setup, the firewall prompt, controllers, what differs from stock, and
   how to send logs.
 

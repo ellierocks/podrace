@@ -26,7 +26,7 @@ use std::time::Duration;
 
 use sha2::{Digest, Sha256};
 
-pub const REPO: &str = "ellierocks767/podrace";
+pub const REPO: &str = "ellierocks/podrace";
 const TAG_PREFIX: &str = "podrace-v";
 /// Left beside podrace.exe by the Windows installer (Tools/podrace/podrace.wxs).
 pub const MSI_MARKER: &str = "installer.txt";
