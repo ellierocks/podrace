@@ -33,11 +33,13 @@ impl App {
     fn watch_controls(&mut self, ui: &mut egui::Ui, named: bool) {
         let can = named && !self.busy();
         text(ui, "Enter the player's watch code. Your game plays their run as they play it.", WEAK);
-        ui.horizontal(|ui| {
-            let width = ui.available_width() - 100.0;
+        ui.allocate_ui_with_layout(Vec2::new(ui.available_width(), 44.0), Layout::right_to_left(Align::Center), |ui| {
+            let watch = ui.add_enabled(can, big_button("Watch", false).min_size(Vec2::new(80.0, 44.0)));
+            // As wide as the button leaves it, whatever that takes.
+            let width = ui.available_width() - 16.0;
             let edit = ui.add(
                 egui::TextEdit::singleline(&mut self.watch_code)
-                    .hint_text("Watch code")
+                    .hint_text("Code")
                     .char_limit(9)
                     .font(display(22.0))
                     .align(Align2::CENTER_CENTER)
@@ -48,7 +50,6 @@ impl App {
                 self.watch_code.make_ascii_uppercase();
             }
             let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-            let watch = ui.add_enabled(can, big_button("Watch", false).min_size(Vec2::new(90.0, 44.0)));
             if can && (watch.clicked() || enter) {
                 match live::normalize_code(&self.watch_code).filter(|code| code.len() == live::CODE_LEN) {
                     Some(code) => self.watch(code),
@@ -66,10 +67,10 @@ impl App {
     pub(super) fn sharing_controls(&mut self, ui: &mut egui::Ui, named: bool) {
         let Some(sharing) = &self.sharing else {
             text(ui, "Give people a code to watch your runs live in their own game.", WEAK);
-            ui.horizontal(|ui| {
-                ui.label(RichText::new("Keep them behind").color(WEAK));
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new("Behind you by").color(WEAK));
                 let name = delay_name(self.watch_delay);
-                egui::ComboBox::from_id_salt("watch delay").selected_text(name).show_ui(ui, |ui| {
+                egui::ComboBox::from_id_salt("watch delay").selected_text(name).width(90.0).show_ui(ui, |ui| {
                     for (seconds, name) in DELAYS {
                         ui.selectable_value(&mut self.watch_delay, seconds, name);
                     }
