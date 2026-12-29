@@ -15,6 +15,7 @@ import os
 import queue
 import shlex
 import shutil
+import signal
 import subprocess
 import sys
 import threading
@@ -63,6 +64,16 @@ def quick(_):
     yield "door-p2", "--fast --tour --repair-test 1649 --door-test 1"
 
 
+def saves(_):
+    # The tour asks for a save at frame 1450.
+    yield "save-then-load", f"{FAST} --saves SAVES", f"{FAST} --saves SAVES"
+    for seat in (0, 1):
+        for into in (1440, 1449, 1451, 1470):
+            yield f"repair-save-p{seat + 1}:{into}", f"--fast --tour --repair-test {into} --repair-seat {seat}"
+        yield (f"repair-load-p{seat + 1}", "--fast --saves SAVES",
+               f"--fast --saves SAVES --repair-test 1450,3300 --repair-seat {seat}")
+
+
 def rooms(only):
     yield from sweep("rooms", only, 6, f"{FAST} --roam")
 
@@ -83,6 +94,7 @@ def repairs(only):
 
 
 SETS = {"quick": (quick, "the tour with the sync test, and that a wrong hash, a drift and repairs are noticed")}
+SETS["saves"] = (saves, "a save, going on from it, and repairs around both")
 for number, numbers in EPISODES.items():
     SETS[f"rooms{number}"] = (rooms, f"every room of Episode {number}, with its opponents fought", numbers)
     SETS[f"ends{number}"] = (ends, f"leaving each room of Episode {number}, and what comes after it", numbers)
@@ -93,10 +105,10 @@ def chosen(args):
     for name in args.sets:
         make, _, *numbers = SETS[name]
         only = [room for room in (numbers[0] if numbers else ()) if not args.rooms or room in args.rooms]
-        for check, options in make(only):
-            if args.seed is not None and "--rooms" in options:
-                options += f" --soak {args.seed}"
-            yield check, options
+        for check, *steps in make(only):
+            if args.seed is not None:
+                steps = [step + f" --soak {args.seed}" if "--rooms" in step else step for step in steps]
+            yield check, steps
 
 
 def run(args, checks):
@@ -112,15 +124,22 @@ def run(args, checks):
         scratch.mkdir(exist_ok=True)
         while True:
             try:
-                name, options = todo.get_nowait()
+                name, steps = todo.get_nowait()
             except queue.Empty:
                 return
-            command = [sys.executable, str(HERE / "pair.py"), str(args.exe), str(args.build), *options.split()]
-            log = KEEP / (name.replace(":", "-").replace(",", "+") + ".log")
-            with log.open("w") as out:
-                code = subprocess.run([*command, "--prefix", str(KEEP / f"wine{number}"), "--timeout", "150"],
-                                      stdout=out, stderr=subprocess.STDOUT, env=dict(os.environ, TMPDIR=str(scratch))
-                                      ).returncode
+            title = name.replace(":", "-").replace(",", "+")
+            log, folder = KEEP / f"{title}.log", KEEP / f"{title}-saves"
+            shutil.rmtree(folder, ignore_errors=True)
+            commands = [[sys.executable, str(HERE / "pair.py"), str(args.exe), str(args.build),
+                         *(str(folder) if word == "SAVES" else word for word in step.split())] for step in steps]
+            for command in commands:
+                with log.open("w") as out:
+                    code = subprocess.run([*command, "--prefix", str(KEEP / f"wine{number}"), "--timeout", "150"],
+                                          stdout=out, stderr=subprocess.STDOUT,
+                                          env=dict(os.environ, TMPDIR=str(scratch))).returncode
+                if code:
+                    break
+            shutil.rmtree(folder, ignore_errors=True)
             if not code:
                 log.unlink()
                 continue
@@ -129,7 +148,7 @@ def run(args, checks):
             with say:
                 failed.append(name)
                 print(f"FAILED {name}: {lines[-1] if lines else code}", *filter(None, [wrong[:200]]),
-                      shlex.join(command), log, sep="\n    ", flush=True)
+                      " && ".join(map(shlex.join, commands)), log, sep="\n    ", flush=True)
 
     start = time.monotonic()
     workers = [threading.Thread(target=work, args=(number,)) for number in range(args.jobs)]
@@ -144,11 +163,13 @@ def run(args, checks):
 def hidden(argv):
     """The same command on a hidden desktop, in a heavy slot there. heavy has to be inside, as launch returns at once."""
     KEEP.mkdir(parents=True, exist_ok=True)
-    out, done = KEEP / f"out-{os.getpid()}", KEEP / f"done-{os.getpid()}"
+    out, done, group = (KEEP / f"{name}-{os.getpid()}" for name in ("out", "done", "group"))
     out.touch()
     inside = shlex.join([sys.executable, str(HERE / "checks.py"), *argv, "--here"])
-    script = f"heavy {inside} > {shlex.quote(str(out))} 2>&1; echo $? > {shlex.quote(str(done))}"
-    subprocess.run(["agent-computer", "launch", "sh", "-c", script], check=True, stdout=subprocess.DEVNULL)
+    script = f"echo $$ > {group}; heavy {inside} > {out} 2>&1; echo $? > {done}"
+    subprocess.run(["agent-computer", "launch", "setsid", "sh", "-c", script], check=True, stdout=subprocess.DEVNULL)
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
+    over = ""
     try:
         with out.open() as lines:
             while True:
@@ -158,9 +179,13 @@ def hidden(argv):
                     return int(over)
                 time.sleep(0.5)
     finally:
-        out.unlink(missing_ok=True)
-        done.unlink(missing_ok=True)
-        subprocess.run(["agent-computer", "close"], stdout=subprocess.DEVNULL)
+        if not over and group.exists():
+            os.killpg(int(group.read_text()), signal.SIGTERM)  # Stopped early, so its games stop too.
+            time.sleep(8)
+        for file in (out, done, group):
+            file.unlink(missing_ok=True)
+        if not list(KEEP.glob("out-*")):  # Otherwise another run is still on that desktop.
+            subprocess.run(["agent-computer", "close"], stdout=subprocess.DEVNULL)
 
 
 def main():
