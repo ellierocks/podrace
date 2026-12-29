@@ -26,7 +26,8 @@ controller on port 2, and that is how LSW1 drop-in co-op already works.
 | Sync test (`YG_SYNCTEST=7`) from boot through the Diner load and fuzzed co-op: 7200 frames, 49,931 re-run frames, 0 RAM mismatches | done |
 | Memory card in a session: buy a hint in the Diner, create the file, save to Game 1; sync test from boot through the save (4200 frames, 28,931 re-run frames, 0 RAM mismatches) | done |
 | Synced reset button: the press travels with the pad and both machines hold reset on the same frames; after a Diner save the game hot-resets to the title. Sync test across save and reset (3900-4800, 6251 re-run frames, 0 RAM mismatches) | done |
-| Sync test into a story level and across an episode-end save and reset | todo: needs a recorded run that reaches a story level |
+| Sync test into story levels (`lsw1-story.txt`): both players fuzzed through the loads into Negotiations, Invasion of Naboo and Darth Maul, and for 1200 to 2700 frames in each; 60,963 re-run frames, 0 RAM mismatches | done |
+| Sync test across an episode-end save and reset (`lsw1-episode-save-reset.txt`): save on Episode I's last status screen, reset there or during the load after it, then load that save in the Diner; 40,593 re-run frames, 0 RAM mismatches | done |
 | Two instances over a real link, through the launcher: host, join, start, synced reset, stop | done |
 | Our own transport: direct ICE link (libjuice, STUN, optional TURN), signalled by the launcher's room server | done |
 | Podrace: the launcher, the room server and the rebranded emulator; Linux and Windows release zips, and a Windows installer (MSI) with GameCube adapter setup | done |

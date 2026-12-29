@@ -104,14 +104,21 @@ is repaired in that room. Before a load or a save, both games first compare ever
 in a cutscene or the opening crawl, where there is nothing to repair from, is repaired as the next room
 begins.
 
+A repair also needs both games to have begun this room's history on the same frame. Until `LINK_COMPAT` 164, a
+partner's press in a menu that started a load at once could arrive so late that a game was already past it.
+That game reached the load while replaying and saved nothing for the rest of the replay, so its history began a few
+frames later than the partner's, and every repair was refused until the next load. `link.c` now begins a
+history on the first step that can have one, replayed or not. `pair.py` fails any run where the two differ, and
+`checks.py saves` repeats the case (`late-press`).
+
 A repair in real play is a bug. File an issue with both logs, and add the cause here.
 
 ## What isn't covered
 
-- `pair.py --rooms` has opened every playable room of all three episodes with random inputs and the sync
-  test, about 25 seconds each. Later parts of a room, such as its boss or its ending, may not have run.
-- With `--room-frames`, the intros, outros and endings of all three episodes have played through into the
-  next room or the diner, with ordinary rollback but not the sync test.
+- `checks.py` runs the sync test in every room of all three episodes with both players taken to their opponents,
+  bosses included, and from each room into what comes after it. A room gets about 25 seconds. That isn't a
+  played run: puzzles, minikits and long stays in one room are only covered by chance.
+- Repairs have been forced in every room of Episode I, and in none of Episodes II and III.
 - The variables were sorted from the disassembly, not from matched decomp source. Functions that
   lsw1-decomp hasn't named were read as machine code.
 - Reads of memory that was never written were not searched for. Both games use the same addresses and
