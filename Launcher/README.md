@@ -18,7 +18,7 @@ rollback hides the delay, so both games stay frame-for-frame identical.
 
 - Your own copy of the game, either one. Podrace never downloads or shares it.
   - **GameCube:** a disc image of the USA release, `GL5E4F` (ISO, RVZ, WIA or CISO).
-  - **PC:** the Japanese 1.0 release, installed. On Linux it also needs Wine.
+  - **PC:** the Japanese 1.0 release, installed or as a copied game folder. On Linux it also needs Wine.
 - Windows 10 or later, or Linux on x86-64 (glibc 2.35 or newer: Ubuntu 22.04, Debian 12, SteamOS 3
   and later).
 - A controller or the keyboard. Your Dolphin mappings can be imported for the GameCube version.
@@ -36,7 +36,8 @@ Podrace also supports the **Japanese 1.0 PC release** of *LEGO Star Wars: The Vi
 zips (Windows and Linux) and the Windows installer include `podrace-pc.exe` and `podrace-pc.dll`
 beside the launcher; the same 32-bit binaries run natively on Windows and through Wine on Linux.
 
-Choose **PC** at the top of the sidebar. On **Play**, select **Choose folder…** and pick the folder containing `LegoStarwars.exe`. Podrace
+Choose **PC** at the top of the sidebar. On **Play**, select **Choose folder…** and pick the folder containing `LegoStarwars.exe`. The game
+doesn't have to be installed: a folder with `LegoStarwars.exe`, `binkw32.dll` and `lego_data` is enough. Podrace
 checks the executable's SHA-256 and changes nothing inside the game folder except the options
 file, `SWLEGO.BIN`, after a co-op run you host. It starts a private copy of the game that can use
 up to 4 GB of address space, and on a processor with fast and slow cores it keeps the game on the fast

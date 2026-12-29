@@ -183,7 +183,7 @@ impl std::fmt::Display for InstallError {
             ),
             Self::Incomplete(missing) => write!(
                 f,
-                "The game's folder is missing {}. Reinstall it from the disc.",
+                "The game's folder is missing {}. Copy the whole folder again, or reinstall the game.",
                 missing.join(", ")
             ),
         }
