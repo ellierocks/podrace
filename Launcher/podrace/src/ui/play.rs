@@ -59,6 +59,7 @@ impl App {
                     };
                     logo_band(ui, "Play", &subtitle);
                     self.banners(ui);
+                    self.bad_ending(ui);
                     if let Some(report) = report.as_ref().filter(|r| pc::WINE && r.ready) {
                         if linux_setup_banners(ui, report) {
                             self.pc_linux = None;
@@ -357,6 +358,6 @@ fn host_here(ui: &mut egui::Ui, enabled: &mut bool, port: u16) {
 }
 
 pub(super) fn restart_tip(ui: &mut egui::Ui) {
-    let tip = "Ctrl+Shift+R restarts the game for both of you, from the host's saves.";
-    ui.add(egui::Label::new(RichText::new(tip).color(WEAK)).wrap());
+    let tip = "Ctrl+Shift+R restarts the game for both of you.";
+    ui.add(egui::Label::new(RichText::new(tip).color(WEAK)).wrap()).on_hover_text("It starts again from the host's saves.");
 }

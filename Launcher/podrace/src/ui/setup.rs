@@ -368,7 +368,12 @@ impl App {
             return;
         }
         let tried = self.setup[which].tried;
-        let failed = tried && self.error.is_some();
+        let ended = self.ended.as_ref().filter(|e| tried && e.pc == pc && e.bad());
+        let failed = tried && (self.error.is_some() || ended.is_some());
+        if let Some(ended) = ended {
+            let why = format!("{} {}", crate::ending::sentence(&ended.what), ended.why);
+            ui.add(egui::Label::new(RichText::new(why.trim()).color(BAD)).wrap());
+        }
         note(ui, match (tried, failed) {
             (false, _) if pc && pc::WINE && !pc::prefix_ready(&pc::prefix(&self.dirs.data)) => {
                 "Start the game once. Check the picture, the sound and your controls, then close it. The first start \

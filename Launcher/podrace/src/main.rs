@@ -13,6 +13,7 @@ mod codes;
 mod combined_runs;
 mod controls;
 mod disc;
+mod ending;
 mod export;
 mod game;
 mod game_art;
@@ -45,6 +46,7 @@ use podrace_proto::{ClientMsg, PlayerInfo, RoomSettings, ServerMsg};
 
 use codes::Codes;
 use disc::DiscId;
+use ending::Ending;
 use game::{Game, LinkPlan};
 use settings::{Dirs, Settings};
 
@@ -560,7 +562,7 @@ struct PcPlayback {
     corrections: Vec<String>,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Page {
     Play,
     Mods,
@@ -665,6 +667,10 @@ struct App {
     log: Vec<String>,
     error: Option<String>,
     notice: Option<String>,
+    /// How the last run ended, until the next one starts.
+    ended: Option<Ending>,
+    /// The options of a room's run are open.
+    room_options: bool,
     /// Podrace Dolphin, while its window is open.
     dolphin: Option<std::process::Child>,
     /// The saved replays, newest first, once the Replays page has read them.
@@ -835,6 +841,8 @@ impl App {
             log: Vec::new(),
             error: None,
             notice: None,
+            ended: None,
+            room_options: false,
             dolphin: None,
             replays: None,
             console_runs: Vec::new(),
@@ -1052,6 +1060,7 @@ impl App {
                 let log = game.log.clone();
                 let code = status.code();
                 let replay = game.replay.take();
+                let recording = replay.clone();
                 let ended = game.ended().filter(|_| code != Some(pc::CRASH_CODE));
                 self.pc_game = None;
                 if let Some(path) = replay {
@@ -1061,15 +1070,12 @@ impl App {
                 if code == Some(pc::RESET_CODE) {
                     self.start_pc(true, pc::dxvk_passed(&log));
                     return false;
-                } else if let (Some(why), false) = (ended, status.success()) {
-                    self.error = Some(format!("{why}. Log: {}", log.display()));
-                } else if !status.success() {
-                    self.error = Some(pc_failure(code, &log));
                 }
+                self.ended = Some(Ending::of_solo(code, ended.as_deref(), false, recording, log, true));
             }
             Err(_) => {
-                self.error = Some(pc_failure(None, &game.log));
                 let replay = game.replay.take();
+                self.ended = Some(Ending::of_solo(None, None, false, replay.clone(), game.log.clone(), true));
                 self.pc_game = None;
                 if let Some(path) = replay {
                     self.finish_pc_replay(path, false, true);
@@ -1082,7 +1088,7 @@ impl App {
     /// Starts the PC game solo, off the UI thread: Wine's first run sets up its prefix. `again`: it was just
     /// reset, so this goes on with the same run.
     fn start_pc(&mut self, again: bool, dxvk_passed: bool) {
-        self.error = None;
+        (self.error, self.ended) = (None, None);
         if self.lobby.is_some() || self.run.is_some() {
             self.error = Some("Leave the room first.".into());
             return;
@@ -1422,7 +1428,7 @@ impl App {
     }
 
     fn connect(&mut self, mode: RoomMode, room: Option<String>) {
-        self.error = None;
+        (self.error, self.ended) = (None, None);
         if self.lobby.is_some() {
             self.error = Some("Leave your current room first.".into());
             return;
@@ -2218,31 +2224,16 @@ impl App {
                     self.after_run();
                 }
                 if let Some(solo) = self.solo.take() {
+                    self.ended = Some(Ending::of_solo(
+                        code,
+                        Some(&solo.detail),
+                        solo.stopping,
+                        solo.replay.clone(),
+                        solo.game.log.clone(),
+                        false,
+                    ));
                     if let Some(path) = solo.replay {
                         self.finish_replay(path);
-                    }
-                    match code {
-                        _ if solo.stopping => {}
-                        Some(0) => {}
-                        _ if solo.detail.starts_with(game::MODS_FAILED) => {
-                            self.error = Some(format!(
-                                "The solo run stopped: {}. Log: {}",
-                                solo.detail,
-                                solo.game.log.display()
-                            ))
-                        }
-                        Some(code) => {
-                            self.error = Some(format!(
-                                "The solo run ended unexpectedly (code {code}). Log: {}",
-                                solo.game.log.display()
-                            ))
-                        }
-                        None => {
-                            self.error = Some(format!(
-                                "The solo run crashed. Log: {}",
-                                solo.game.log.display()
-                            ))
-                        }
                     }
                 }
             }
@@ -2329,29 +2320,19 @@ impl App {
                     self.keep_host_saves();
                 }
                 if let Some(run) = self.run.take() {
+                    let log = run.game.as_ref().map(|game| game.log().to_path_buf());
+                    let ending = Ending::of_room(&run, code, log.unwrap_or_else(|| {
+                        self.dirs.data.join(if pc_run { "pc-run.log" } else { "podrace-run.log" })
+                    }));
+                    // After a reset it goes on by itself.
+                    let restarting = pc_run && self.lobby.as_ref().is_some_and(|l| l.restart);
+                    if ending.bad() || !restarting {
+                        self.ended = Some(ending);
+                    }
                     if let Some(path) = run.replay {
                         match run.mode {
                             RoomMode::GameCube => self.finish_replay(path),
                             RoomMode::Pc => self.finish_pc_replay(path, code == Some(0), false),
-                        }
-                    }
-                    if run.detail.starts_with(game::MODS_FAILED) {
-                        let log = run.game.as_ref().map(|game| game.log().display().to_string());
-                        self.error = Some(format!(
-                            "The run stopped: {}. Log: {}",
-                            run.detail,
-                            log.unwrap_or_default()
-                        ));
-                    }
-                    if pc_run && !run.stopping && code != Some(0) {
-                        let log = run.game.as_ref().map(|game| game.log().to_path_buf())
-                            .unwrap_or_else(|| self.dirs.data.join("pc-run.log"));
-                        if run.status != "ended" || code == Some(pc::CRASH_CODE)
-                            || run.detail.starts_with("PC game failed")
-                        {
-                            self.error = Some(pc_failure(code, &log));
-                        } else if code == Some(pc::START_FAILED) {
-                            self.error = Some(format!("{}. Log: {}", run.detail, log.display()));
                         }
                     }
                     if run.status != "ended" {
@@ -2372,13 +2353,7 @@ impl App {
                                 });
                             }
                         }
-                        match run.game.as_ref() {
-                            Some(game) => self.log.push(format!(
-                                "Run over: {reason}. Log: {}",
-                                game.log().display()
-                            )),
-                            None => self.log.push(format!("Run over: {reason}.")),
-                        }
+                        self.log.push(format!("Run over: {reason}."));
                     }
                 }
                 if !self.leave_gone_room() {
@@ -2646,6 +2621,7 @@ impl App {
         if self.run.is_some() {
             return;
         }
+        (self.error, self.ended) = (None, None);
         self.load_mods(mode);
         if let Err(why) = self.compatible(&peer_player) {
             if let Some(lobby) = &self.lobby {
@@ -3733,7 +3709,7 @@ impl App {
     }
 
     fn start_solo(&mut self) {
-        self.error = None;
+        (self.error, self.ended) = (None, None);
         if self.solo.is_some() || self.lobby.is_some() {
             return;
         }
@@ -4218,7 +4194,7 @@ mod tests {
         assert!(super::compatible_players(&pc("Host"), &old_pc, false).is_err());
     }
 
-    fn pc_run() -> super::Run {
+    pub(crate) fn pc_run() -> super::Run {
         super::Run {
             generation: 1,
             mode: super::RoomMode::Pc,

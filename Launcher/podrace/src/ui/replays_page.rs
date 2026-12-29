@@ -1562,7 +1562,7 @@ pub(super) struct RunCard<'a> {
     length: Option<u32>,
     size: u64,
     version: &'a str,
-    level: Option<&'static str>,
+    pub(super) level: Option<&'static str>,
     badges: Vec<(String, Color32)>,
     /// The mods and Gecko codes that were on, on lines of their own so none is cut off.
     extras: Vec<String>,

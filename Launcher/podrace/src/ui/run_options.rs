@@ -29,17 +29,10 @@ impl App {
             } else {
                 "You pick these for both players."
             };
-            ui.horizontal_wrapped(|ui| {
-                heading(ui, "Run options");
-                ui.label(RichText::new(note).color(WEAK));
-            });
+            small(ui, note);
         }
 
         let on = self.mods_on();
-        // Play has half a page for them, so what each does is under the pointer.
-        let notes = room.is_some();
-        let option = if notes { option } else { short_option };
-        let picked = if notes { picked_row } else { short_picked };
         if pc {
             if room.is_none() {
                 option(
@@ -123,34 +116,11 @@ impl App {
     }
 }
 
-const COLUMN: f32 = 206.0;
-
 /// The names of what's on, and a link to the page where they are picked. True when it was clicked.
-fn picked_row(ui: &mut egui::Ui, names: &[String], manage: bool) -> bool {
-    ui.horizontal(|ui| {
-        ui.scope(|ui| {
-            ui.set_width(COLUMN);
-            ui.add_space(ui.spacing().icon_width + ui.spacing().icon_spacing);
-            ui.label("Mods");
-        });
-        let summary = if names.is_empty() { "None on".into() } else { names.join(", ") };
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            let clicked = manage && ui.link("Manage").clicked();
-            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                ui.add(egui::Label::new(RichText::new(&summary).color(WEAK)).truncate())
-                    .on_hover_text(summary);
-            });
-            clicked
-        })
-        .inner
-    })
-    .inner
-}
-
-fn short_picked(ui: &mut egui::Ui, names: &[String], _: bool) -> bool {
+fn picked(ui: &mut egui::Ui, names: &[String], manage: bool) -> bool {
     ui.horizontal(|ui| {
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            let clicked = ui.link(if names.is_empty() { "Add mods" } else { "Change" }).clicked();
+            let clicked = manage && ui.link(if names.is_empty() { "Add mods" } else { "Change" }).clicked();
             ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                 let summary = if names.is_empty() { "No mods".into() } else { names.join(", ") };
                 ui.add(egui::Label::new(RichText::new(&summary).color(WEAK)).truncate()).on_hover_text(summary);
@@ -162,7 +132,9 @@ fn short_picked(ui: &mut egui::Ui, names: &[String], _: bool) -> bool {
     .inner
 }
 
-fn short_option(ui: &mut egui::Ui, label: &str, local: &mut bool, fixed: Option<bool>, note: &str, tip: &str) {
+/// What it does is under the pointer. A fixed value is read-only, such as the host's, and must never
+/// overwrite the player's own.
+fn option(ui: &mut egui::Ui, label: &str, local: &mut bool, fixed: Option<bool>, note: &str, tip: &str) {
     let mut value = fixed.unwrap_or(*local);
     ui.scope(|ui| {
         ui.visuals_mut().disabled_alpha = 0.7;
@@ -172,34 +144,6 @@ fn short_option(ui: &mut egui::Ui, label: &str, local: &mut bool, fixed: Option<
         }
         let tip = format!("{note}\n{tip}");
         check.on_hover_text(&tip).on_disabled_hover_text(tip);
-    });
-}
-
-/// A host value is read-only and must never overwrite the guest's own preferences.
-fn option(
-    ui: &mut egui::Ui,
-    label: &str,
-    local: &mut bool,
-    host: Option<bool>,
-    note: &str,
-    tip: &str,
-) {
-    ui.horizontal(|ui| {
-        let mut value = host.unwrap_or(*local);
-        ui.visuals_mut().disabled_alpha = 0.7;
-        let check = ui
-            .add_enabled_ui(host.is_none(), |ui| {
-                ui.set_width(COLUMN);
-                ui.checkbox(&mut value, label)
-            })
-            .inner;
-        if check.changed() && host.is_none() {
-            *local = value;
-        }
-        check.on_hover_text(tip).on_disabled_hover_text(tip);
-        ui.add(egui::Label::new(RichText::new(note).color(WEAK)).wrap())
-            .on_hover_text(tip)
-            .on_disabled_hover_text(tip);
     });
 }
 
@@ -352,18 +296,23 @@ mod tests {
         }
 
         previews::enter_room(&mut app, RoomMode::GameCube, 0, true);
+        // Closed, it's what the run has on.
+        let summary = render(&mut app, 1000.0, false);
+        assert!(summary.iter().any(|(s, _)| s.contains("auto input delay")));
+        assert!(!summary.iter().any(|(s, _)| s == "Input delay"));
+        app.room_options = true;
         let host = render(&mut app, 1000.0, true);
         for label in [
-            "Copy",
+            "Copy code",
             "Runner",
             "Partner",
             "I'm ready",
-            "Input delay",
-            "Start the run",
+            "This run",
         ] {
             assert!(rect(&host, label).bottom() < 680.0);
         }
-        rect(&host, "Manage");
+        rect(&host, "Add mods");
+        rect(&host, "Input delay");
         assert!(rect(&host, "Spectator mode").bottom() < rect(&host, "Dual core").top());
         assert!(
             rect(&host, "Dual core").bottom() < rect(&host, "Pause rollback on drop-out").top()
@@ -384,12 +333,11 @@ mod tests {
             "Fast loads",
             "Spectator mode",
             "Room retry, Nocuts Noships 3.9",
-            "Spectator mode has no rollback.",
             "The host picks these for both players.",
         ] {
             rect(&guest, label);
         }
-        assert!(!guest.iter().any(|(s, _)| s == "Manage"));
+        assert!(!guest.iter().any(|(s, _)| s == "Change" || s == "Add mods"));
         app.lobby
             .as_mut()
             .unwrap()
@@ -400,14 +348,14 @@ mod tests {
             .room_settings = false;
         let legacy = render(&mut app, 820.0, true);
         rect(&legacy, "Match these settings with your partner.");
-        rect(&legacy, "Manage");
+        assert!(legacy.iter().any(|(s, _)| s == "Change" || s == "Add mods"));
         assert!(!legacy
             .iter()
             .any(|(s, _)| s == "Fast loads" || s == "Spectator mode"));
 
         previews::enter_room(&mut app, RoomMode::Pc, 1, true);
         let pc = render(&mut app, 820.0, false);
-        for label in ["Mods", "None on", "Manage", "Show ping", "Change"] {
+        for label in ["No mods", "Add mods", "Show ping", "Settings", "Save a replay"] {
             rect(&pc, label);
         }
         assert!(!pc
