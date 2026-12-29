@@ -1146,7 +1146,7 @@ impl App {
                     Some((root, meta)) => Some(
                         pc_saves::solo(&install.root)
                             .and_then(|saves| pc_replays::create(&root, &meta, &used, &saves))
-                            .map_err(|e| format!("Couldn't start recording: {e}"))?,
+                            .map_err(|e| format!("Couldn't start recording: {e}. To play without a replay, turn off Save a replay on Play."))?,
                     ),
                     None => None,
                 };

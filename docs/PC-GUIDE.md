@@ -92,7 +92,7 @@ Levels, cutscenes and gameplay are the original game's. Podrace changes how it r
 - **Online and recorded solo runs:** some loads finish at once instead of in the background. The opening
   Nvidia movie plays, as a run's time includes it, and Start, jump or special skips it. Only the movie that the
   title screen plays when nobody touches it is left out.
-- **Unrecorded solo runs** can turn on **Skip intro** under **Play solo** to skip the opening movies without
+- **Solo runs you don't record** can turn on **Skip intro** under **Play solo** to skip the opening movies without
   changing loading, cutscenes or timing. It's off at first.
 - **Online only:** level music and ambience play on each PC from that player's own Music setting.
   Cutscenes and sound effects still play.
@@ -123,9 +123,11 @@ that were on, for both players, and **Watch** turns on the same ones.
 
 ## Replays
 
-Co-op runs are saved to **Replays** as `.podrace-pc` files. Turn on **Save solo runs** to save solo runs
-too. Recording a solo run finishes background loads at once, so the file can be played back reliably, and
-**Skip intro** does nothing while it's on.
+Co-op runs are saved to **Replays** as `.podrace-pc` files. Solo runs are too, unless you turn
+off **Save a replay** under **Play solo** (the same switch as **Save solo runs** on **Replays**). Recording a solo
+run finishes background loads at once, so the file can be played back reliably, and **Skip intro** does nothing
+while it's on. If you had **Skip intro** on or saving co-op runs off before solo runs were saved by default, saving
+them stays off until you turn it on.
 
 **Watch** opens the replay in a window with a floating control bar at the bottom. It hides itself after
 2.5 seconds of playing and comes back when you move the mouse, pause, jump or reach the end. Hover or drag

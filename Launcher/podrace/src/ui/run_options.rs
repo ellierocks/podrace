@@ -40,6 +40,14 @@ impl App {
             if room.is_none() {
                 option(
                     ui,
+                    "Save a replay",
+                    &mut self.settings.pc_record_solo,
+                    None,
+                    "Background loads finish at once, and Skip intro is off.",
+                    "Saves each solo run on the Replays page. Loads that the game runs in the background finish at once, so the replay plays back reliably.",
+                );
+                option(
+                    ui,
                     "Skip intro",
                     &mut self.settings.pc_skip_intro,
                     self.settings.pc_record_solo.then_some(false),
@@ -371,7 +379,12 @@ mod tests {
         app.settings.play_pc = true;
         assert!(!app.settings.pc_skip_intro);
 
+        let recorded = render(&mut app, 820.0, false);
+        rect(&recorded, "Save a replay");
+        rect(&recorded, "Background loads finish at once, and Skip intro is off.");
+
         // Unrecorded solo: checkbox is interactive and toggles pc_skip_intro.
+        app.settings.pc_record_solo = false;
         let unrecorded = render(&mut app, 820.0, false);
         rect(&unrecorded, "Skip intro");
         rect(&unrecorded, "Skip the opening movies.");
