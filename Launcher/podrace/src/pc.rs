@@ -674,7 +674,7 @@ fn wait_for_stop(child: &Mutex<Child>, sleep: impl Fn(Duration)) {
     let _ = child.wait();
 }
 
-const LINK_VARS: [&str; 22] = [
+const LINK_VARS: [&str; 23] = [
     "PODRACE_PC_LINK",
     "PODRACE_PC_SEAT",
     "PODRACE_PC_RUN",
