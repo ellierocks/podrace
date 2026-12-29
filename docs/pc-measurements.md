@@ -542,13 +542,14 @@ Watch, and jump to frame 90,000 at once. One run each.
 
 | Wait after pressing Watch | Before | After, once it's prepared | |
 | --- | ---: | ---: | ---: |
-| The jump to frame 90,000 has landed | 89.4 s | 4.5 s | 20x |
-| The whole timeline is ready | 115.6 s | 0.3 s | |
+| The jump to frame 90,000 has landed | 137.3 s | 6.3 s | 22x |
+| The whole timeline is ready | 159.4 s | 0.6 s | |
 
-The load average was 18 to 29 before and 28 to 51 after, from other work, so the second run had it harder.
-The 4.5 s is nearly all the game starting.
+The runs followed each other while Star was busy with other work: the load average went from 25 to 44 during
+the first and from 44 to 40 during the second. Both waits would be shorter on a quiet PC. Of the 6.3 s, 1.9 s
+is the jump and the rest is the game starting.
 
-Preparing itself is no faster: the hidden game took 65 s here, and about 42 s on a quieter PC. Watch pressed
+Preparing itself is no faster: the hidden game took 109 s here, and about 42 s in an earlier run with a load of 4. Watch pressed
 straight after importing waits as long as it did before, less the seconds since the import.
 
 What limits it is that the hidden game is one busy thread, at about 2,200 frames a second. Of its time, 74% is
