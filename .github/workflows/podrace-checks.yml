@@ -28,7 +28,9 @@ permissions:
 
 concurrency:
   group: podrace-checks-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  # A new push to a pull request replaces its run. On main the run in progress finishes, so a
+  # second merge does not cancel the emulator build that saves the cache pull requests restore.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   compat:
