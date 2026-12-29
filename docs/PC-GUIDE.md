@@ -5,8 +5,10 @@ online co-op. [The README](../Launcher/README.md#pc-version) has the details beh
 
 ## You need
 
-- **The Japanese 1.0 PC release**, already installed. Podrace only accepts that `LegoStarwars.exe`,
-  because the other PC releases have SecuROM copy protection. It never downloads or shares the game.
+- **The Japanese 1.0 PC release**, installed or just its files: a copied game folder works anywhere, as long
+  as `LegoStarwars.exe`, `binkw32.dll` and `lego_data` are in it. Podrace only accepts that
+  `LegoStarwars.exe`, because the other PC releases have SecuROM copy protection. It never downloads or
+  shares the game.
 - **Windows 10 or later**, or **Linux** with Wine. Wine 10.1 or newer and a Vulkan driver work best.
   [Packages for each distribution](../Launcher/README.md#requirements-by-distribution).
 - For co-op, a partner with the same game and a Podrace version that runs the same co-op. The room says

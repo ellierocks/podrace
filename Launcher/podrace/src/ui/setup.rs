@@ -135,7 +135,7 @@ impl App {
     fn find_game(&mut self, ui: &mut egui::Ui, game: &GameCheck, report: Option<&pc_linux::SetupReport>) {
         let pc = self.settings.play_pc;
         note(ui, if pc {
-            "Podrace runs your own copy. The PC version needs the Japanese 1.0 release, already installed."
+            "Podrace runs your own copy. The PC version needs the Japanese 1.0 release. A copied game folder works too, without installing it."
         } else {
             "Podrace runs your own copy. The GameCube version needs the USA disc as an ISO, RVZ, GCM, WIA or CISO file."
         });
