@@ -455,7 +455,7 @@ until you open it. A stable release shows its notes from `docs/releases`. A beta
 `fix` and `perf` pull requests.
 
 Every change goes out first as a beta. Podrace updates to the stable release unless you turn on
-**Beta releases** under *Settings → Updates and help*, which takes each beta as soon as it's built. Both
+**Beta releases** under *Settings → Updates and help*, which takes each beta as it comes out. Both
 players need the same co-op version to play together, so a beta player may need their partner on
 the beta too. Turning betas off keeps your beta until a newer stable release comes out.
 
@@ -868,12 +868,12 @@ release zip. [LSW1.md](../LSW1.md) covers how the rollback works for this game.
 ### Releases
 
 Every push to `main` that changes more than docs builds the Linux and Windows zips and the Windows
-installer (`Tools/podrace/podrace.wxs`, WiX 5) to keep compiler caches warm. When
-`Tools/podrace/release-gate.py` finds a releasable commit since the last tag,
-`.github/workflows/podrace-release.yml` tags the commit with the
-next version (`Tools/podrace/release-version.sh`: the newest `podrace-v*` tag's patch number up by
-one) and publishes both platforms together as a prerelease, which launchers with *Beta releases* on update to
-(`podrace/src/update.rs`). `Tools/podrace/promote-release.sh [VERSION]` makes a beta with both
+installer (`Tools/podrace/podrace.wxs`, WiX 5) to catch a broken build and keep compiler caches warm. Nothing is
+published until someone runs `Tools/podrace/publish-beta.sh`, or runs `.github/workflows/podrace-release.yml` on
+GitHub with *Publish as a beta* ticked. That puts everything merged since the last release into one beta: it tags
+the commit with the next version (`Tools/podrace/release-version.sh`: the newest `podrace-v*` tag's patch number
+up by one) and publishes both platforms together as a prerelease, which launchers with *Beta releases* on update
+to (`podrace/src/update.rs`). `Tools/podrace/promote-release.sh [VERSION]` makes a beta with both
 platforms' packages the stable (Latest) release, which every other launcher updates to, with
 `docs/releases/VERSION.md` as its notes. A pushed
 `podrace-vX.Y.Z` tag is published as stable directly.
