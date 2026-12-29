@@ -223,7 +223,7 @@ impl Run {
     /// What to play unseen for it, the most wanted first.
     pub fn jobs(&self) -> Vec<Job> {
         let order = (self.current..self.parts.len()).chain((0..self.current).rev());
-        let job = |i: usize| Job { path: self.parts[i].path.clone(), trusted: self.parts[i].states };
+        let job = |i: usize| Job { path: self.parts[i].path.clone(), trusted: self.parts[i].states, _temp: None };
         order.filter(|&i| !self.timeline.empty[i]).map(job).collect()
     }
 
@@ -266,10 +266,18 @@ fn prune(folder: &Path, most: u64) {
 }
 
 /// A recording to play unseen.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug)]
 pub struct Job {
     path: PathBuf,
     trusted: bool,
+    /// The folder it was extracted to, which goes with the last job for it.
+    _temp: Option<Arc<tempfile::TempDir>>,
+}
+
+impl PartialEq for Job {
+    fn eq(&self, other: &Self) -> bool {
+        self.path == other.path && self.trusted == other.trusted
+    }
 }
 
 struct Running {
@@ -297,6 +305,11 @@ pub struct Preparer {
     failed: HashSet<PathBuf>,
 }
 
+/// Short recordings are only the logos before a reset.
+pub fn worth_preparing(frames: u32) -> bool {
+    frames > 600
+}
+
 fn most_at_once() -> usize {
     1 + usize::from(std::thread::available_parallelism().is_ok_and(|cores| cores.get() >= 8))
 }
@@ -318,7 +331,29 @@ impl Preparer {
 
     /// A new recording, once nothing else is going on.
     pub fn later(&mut self, path: PathBuf) {
-        self.waiting.push_front(Job { path, trusted: true });
+        self.add(Job { path, trusted: true, _temp: None });
+    }
+
+    /// One that was just imported. Its game states are only for the PC that recorded it.
+    pub fn imported(&mut self, data: &Path, path: PathBuf) {
+        self.add_imported(data, path, None);
+    }
+
+    /// The recordings of an imported archive, extracted to `temp`. The first is played first.
+    pub fn imported_run(&mut self, data: &Path, temp: tempfile::TempDir, paths: Vec<PathBuf>) {
+        let temp = Some(Arc::new(temp));
+        paths.into_iter().rev().for_each(|path| self.add_imported(data, path, temp.clone()));
+    }
+
+    fn add_imported(&mut self, data: &Path, path: PathBuf, temp: Option<Arc<tempfile::TempDir>>) {
+        if pc_replays::load(&path).is_some_and(|replay| worth_preparing(replay.frames)) {
+            let trusted = pc_replays::recorded_here(data, &path);
+            self.add(Job { path, trusted, _temp: temp });
+        }
+    }
+
+    fn add(&mut self, job: Job) {
+        self.waiting.push_front(job);
         self.waiting.truncate(100);
     }
 
@@ -468,7 +503,7 @@ mod tests {
     use std::time::Duration;
 
     fn job(name: &str) -> Job {
-        Job { path: name.into(), trusted: true }
+        Job { path: name.into(), trusted: true, _temp: None }
     }
 
     fn running(id: u64, name: &str) -> Running {
@@ -494,6 +529,29 @@ mod tests {
         assert_eq!(preparer.exact.get(Path::new("b")), Some(&true));
         preparer.forget(Path::new("a"));
         assert!(!preparer.waiting.contains(&job("a")));
+    }
+
+    #[test]
+    fn imported_recordings_are_queued_without_trust() {
+        let data = tempfile::tempdir().unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let folder = temp.path().to_owned();
+        let recording = |frames: usize| {
+            let meta = pc_replays::PcMeta { game: podrace_proto::PC_JP_1_0.into(), ..Default::default() };
+            let path = pc_replays::create(&folder, &meta, &[], &Default::default()).unwrap();
+            pc_replays::tests::append_frames_chunk(&path, 1, &vec![(0, 0); frames], &[]);
+            path
+        };
+        let paths = vec![recording(601), recording(600), recording(700)];
+        let mut preparer = Preparer::default();
+        preparer.imported_run(data.path(), temp, paths.clone());
+        let queued: Vec<_> = preparer.waiting.iter().map(|job| (job.path.clone(), job.trusted)).collect();
+        assert_eq!(queued, [(paths[0].clone(), false), (paths[2].clone(), false)]);
+        // The files stay until the last of them has been played.
+        preparer.waiting.pop_front();
+        assert!(paths[2].exists());
+        preparer.waiting.clear();
+        assert!(!folder.exists());
     }
 
     #[test]
