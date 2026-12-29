@@ -304,7 +304,7 @@ and save them in `textures/` under the names of those they replace, for example 
      know. Findings go back there, so the next mod can start from them.
 
 When you change a mod later, raise its version. Players in a room need the same build of it, and replays list the
-version. Once it's merged, the next beta has it.
+version. Once it's merged, it's in the next beta.
 
 What a reviewer looks for: the evidence is right, the change is as small as it can be, nothing is skipped
 or shortened in the game without the mod's description saying so, and with the mod off nothing differs from stock.

@@ -3,9 +3,11 @@ use crate::{
     chapters,
     runs::{self, Point, Run as Timed, Tracker, What},
     replays::{self, Meta, Replay},
+    sd_cards,
 };
 use sha2::{Digest, Sha256};
 use std::{
+    collections::HashSet,
     fs::{self, File},
     io::{self, BufReader, BufWriter, Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
@@ -20,6 +22,9 @@ const GC_BLOCK_SIZE: usize = 8192;
 const MAX_DIR_ENTRIES: usize = 127;
 pub const TAG_CONSOLE: u8 = 0x43;
 const TAG_CONSOLE_SAVE: u8 = 0x44;
+/// The recording's first sector as it is on the card, with the disc, the drive and the console it came
+/// from. With the save and the blocks, it's all that the card has of the run.
+const TAG_CONSOLE_HEADER: u8 = 0x45;
 /// The memory card states in journal.h's `card` that matter here (NGCCARD_STATE_*).
 const CARD_LOAD: u8 = 12;
 /// Creating, saving, formatting and deleting, from the call that starts one to the wait for it.
@@ -38,8 +43,13 @@ const LAST_FIGHTS: [usize; 2] = [16, 17];
 const TICKS_PER_MS: u64 = 40_500;
 const DINER: u8 = 123;
 const TITLE: u8 = 124;
+/// `Meta::version` of a recording from a console.
+pub const VERSION: &str = "podrace.dol";
 /// What `list` has read from the cards (index.rs).
 const SD_INDEX: &str = ".index-sd.json";
+/// The recordings that have been copied from a card, by `Run::id`. Podrace doesn't copy one by itself
+/// again once its copy is deleted.
+const COPIED: &str = ".copied.json";
 pub type Block = [u8; SECTOR];
 fn word(data: &Block, at: usize) -> u32 {
     u32::from_be_bytes(data[at..at + 4].try_into().unwrap())
@@ -388,6 +398,9 @@ pub struct Run {
     pub card_mbits: u16,
     pub save_count: u8,
     pub copied: bool,
+    /// It has been copied before, whether or not the copy is still there.
+    #[serde(default)]
+    pub copied_before: bool,
     pub id: String,
     pub attempts: Vec<Attempt>,
 }
@@ -401,15 +414,10 @@ pub fn save_badge(card_mbits: u16, save_count: u8) -> Option<String> {
     }
 }
 
-pub fn bundled_dol() -> Option<PathBuf> {
-    let path = std::env::current_exe().ok()?.parent()?.join("podrace.dol");
-    path.is_file().then_some(path)
-}
-
 impl Run {
     fn meta(&self) -> Meta {
         Meta {
-            version: "podrace.dol".into(),
+            version: VERSION.into(),
             console: Some(Info {
                 id: self.id.clone(),
                 number: self.number,
@@ -441,17 +449,8 @@ impl Run {
             attempts: self.attempts.clone(),
             check: None,
             run: None,
+            on_card: true,
         }
-    }
-
-    /// The attempt to show: the one that got furthest, if there are several.
-    pub fn attempt(&self) -> Option<&Attempt> {
-        furthest(&self.attempts).filter(|_| self.attempts.len() > 1)
-    }
-
-    /// The run it shows.
-    pub fn run(&self) -> Option<&Timed> {
-        Some(&furthest(&self.attempts)?.run)
     }
 
     fn filename(&self) -> String {
@@ -473,6 +472,7 @@ pub fn journal(path: &Path) -> bool {
 }
 
 enum ScanItem<'a> {
+    Header(&'a Block),
     Save(&'a ConsoleSave),
     Block(&'a Block, &'a [Event]),
 }
@@ -510,6 +510,7 @@ fn scan(path: &Path, end: u32, mut visit: impl FnMut(ScanItem<'_>) -> io::Result
 
     let mut hash = Sha256::new();
     hash.update(b);
+    visit(ScanItem::Header(&b))?;
 
     let mut gci = Vec::new();
     if save_sectors > 0 {
@@ -537,6 +538,7 @@ fn scan(path: &Path, end: u32, mut visit: impl FnMut(ScanItem<'_>) -> io::Result
         card_mbits,
         save_count,
         copied: false,
+        copied_before: false,
         id: String::new(),
         attempts: Vec::new(),
     };
@@ -683,6 +685,7 @@ pub fn convert(run: &Run, file: &mut File) -> io::Result<()> {
     start_file(&mut file, &run.meta())?;
     let mut timeline = Timeline::default();
     let current = scan(&run.path, u32::MAX, |item| match item {
+        ScanItem::Header(b) => replays::write_chunk(&mut file, TAG_CONSOLE_HEADER, b),
         ScanItem::Save(save) => write_console_save(&mut file, save),
         ScanItem::Block(b, events) => {
             timeline.add(b, events);
@@ -696,18 +699,27 @@ pub fn convert(run: &Run, file: &mut File) -> io::Result<()> {
     file.flush()
 }
 
-/// The starting save and blocks of a console recording, from the SD card or converted.
-fn contents(path: &Path, end: u32) -> io::Result<(Option<Vec<u8>>, Vec<Block>)> {
-    let (mut save, mut blocks) = (None, Vec::new());
+/// What a console recording is made of. Older copies lack the header.
+#[derive(Default)]
+struct Contents {
+    header: Option<Block>,
+    save: Option<Vec<u8>>,
+    blocks: Vec<Block>,
+}
+
+/// Reads one from the SD card or converted, up to the frame `end`.
+fn contents(path: &Path, end: u32) -> io::Result<Contents> {
+    let mut found = Contents::default();
     if journal(path) {
         scan(path, end, |item| {
             match item {
-                ScanItem::Save(s) => save = Some(save_chunk(s)),
-                ScanItem::Block(b, _) => blocks.push(*b),
+                ScanItem::Header(b) => found.header = Some(*b),
+                ScanItem::Save(s) => found.save = Some(save_chunk(s)),
+                ScanItem::Block(b, _) => found.blocks.push(*b),
             }
             Ok(())
         })?;
-        return Ok((save, blocks));
+        return Ok(found);
     }
     let mut reader = BufReader::with_capacity(64 << 10, File::open(path)?);
     let size = reader.get_ref().metadata()?.len();
@@ -724,17 +736,20 @@ fn contents(path: &Path, end: u32) -> io::Result<(Option<Vec<u8>>, Vec<Block>)> 
             TAG_CONSOLE if len as usize == SECTOR => {
                 let mut b = [0; SECTOR];
                 reader.read_exact(&mut b)?;
-                blocks.push(b);
+                found.blocks.push(b);
             }
-            TAG_CONSOLE_SAVE if save.is_none() => {
+            TAG_CONSOLE_HEADER if len as usize == SECTOR => {
+                reader.read_exact(found.header.insert([0; SECTOR]))?;
+            }
+            TAG_CONSOLE_SAVE if found.save.is_none() => {
                 let mut payload = vec![0; len as usize];
                 reader.read_exact(&mut payload)?;
-                save = Some(payload);
+                found.save = Some(payload);
             }
             _ => reader.seek_relative(len.into())?,
         }
     }
-    Ok((save, blocks))
+    Ok(found)
 }
 
 /// Writes a replay of one attempt. If it needs what came before it to play, that is in there too, and
@@ -758,7 +773,10 @@ pub fn cut(replay: &Replay, attempt: &Attempt, file: &mut File) -> io::Result<()
     let mut compressor = zstd::bulk::Compressor::new(1)?;
     start_file(&mut file, &meta)?;
 
-    let (save, blocks) = contents(&replay.path, attempt.end)?;
+    let Contents { header, save, blocks } = contents(&replay.path, attempt.end)?;
+    if let Some(header) = &header {
+        replays::write_chunk(&mut file, TAG_CONSOLE_HEADER, header)?;
+    }
     if let Some(save) = &save {
         replays::write_chunk(&mut file, TAG_CONSOLE_SAVE, save)?;
     }
@@ -797,23 +815,14 @@ pub fn attempt_filename(replay: &Replay, attempt: &Attempt) -> String {
     )
 }
 
-/// Adds one attempt to the replays in `root`.
-pub fn import_attempt(replay: &Replay, attempt: &Attempt, root: &Path) -> io::Result<PathBuf> {
-    fs::create_dir_all(root)?;
-    let dest = root.join(attempt_filename(replay, attempt));
-    save_attempt(replay, attempt, &dest, false)?;
-    Ok(dest)
-}
-
-/// Writes one attempt to a file, whole or not at all.
-pub fn save_attempt(replay: &Replay, attempt: &Attempt, dest: &Path, replace: bool) -> io::Result<()> {
-    let same = |a: &Path, b: &Path| matches!((fs::canonicalize(a), fs::canonicalize(b)), (Ok(a), Ok(b)) if a == b);
-    if journal(dest) || same(dest, &replay.path) {
-        return Err(io::Error::other("That file is a whole recording. Choose another name."));
+/// Has `fill` write a file, which appears whole or not at all. `replace`: it may take another's place.
+fn write_whole(dest: &Path, replace: bool, fill: impl FnOnce(&mut File) -> io::Result<()>) -> io::Result<()> {
+    if journal(dest) {
+        return Err(io::Error::other("That file is a recording from a card. Choose another name."));
     }
     let dir = dest.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
     let mut temp = tempfile::NamedTempFile::new_in(dir)?;
-    cut(replay, attempt, temp.as_file_mut())?;
+    fill(temp.as_file_mut())?;
     temp.as_file_mut().sync_all()?;
     if replace {
         temp.persist(dest).map_err(|e| e.error)?;
@@ -823,6 +832,20 @@ pub fn save_attempt(replay: &Replay, attempt: &Attempt, dest: &Path, replace: bo
     Ok(())
 }
 
+/// Saves one attempt as a file to share.
+pub fn save_attempt(replay: &Replay, attempt: &Attempt, dest: &Path) -> io::Result<()> {
+    if matches!((fs::canonicalize(dest), fs::canonicalize(&replay.path)), (Ok(a), Ok(b)) if a == b) {
+        return Err(io::Error::other("That file is the whole recording. Choose another name."));
+    }
+    write_whole(dest, true, |file| cut(replay, attempt, file))
+}
+
+/// Saves a whole recording from a card as a file to share.
+pub fn save(run: &Run, dest: &Path) -> io::Result<()> {
+    write_whole(dest, true, |file| convert(run, file))
+}
+
+/// Adds a recording to the replays in `root`.
 pub fn import(run: &Run, root: &Path) -> io::Result<PathBuf> {
     if let Some(existing) = replays::list(root)
         .into_iter()
@@ -835,56 +858,28 @@ pub fn import(run: &Run, root: &Path) -> io::Result<PathBuf> {
     }
     fs::create_dir_all(root)?;
     let dest = root.join(run.filename());
-    let mut temp = tempfile::NamedTempFile::new_in(root)?;
-    convert(run, temp.as_file_mut())?;
-    temp.as_file_mut().sync_all()?;
-    temp.persist_noclobber(&dest).map_err(|e| e.error)?;
+    write_whole(&dest, false, |file| convert(run, file))?;
+    remember(root, [run.id.clone()]);
     Ok(dest)
 }
 
-fn mounts() -> Vec<PathBuf> {
-    #[cfg(target_os = "linux")]
-    {
-        let table = fs::read_to_string("/proc/self/mountinfo").unwrap_or_default();
-        return table
-            .lines()
-            .filter_map(|line| {
-                let (fields, kind) = line.split_once(" - ")?;
-                if !matches!(
-                    kind.split_whitespace().next()?,
-                    "vfat" | "exfat" | "fuseblk" | "msdos"
-                ) {
-                    return None;
-                }
-                Some(PathBuf::from(
-                    fields
-                        .split_whitespace()
-                        .nth(4)?
-                        .replace("\\040", " ")
-                        .replace("\\134", "\\"),
-                ))
-            })
-            .collect();
+fn copied_before(root: &Path) -> HashSet<String> {
+    fs::read(root.join(COPIED)).ok().and_then(|data| serde_json::from_slice(&data).ok()).unwrap_or_default()
+}
+
+/// Notes that these have been copied. Losing the file only means that a deleted copy comes back.
+fn remember(root: &Path, ids: impl IntoIterator<Item = String>) {
+    let mut known = copied_before(root);
+    let before = known.len();
+    known.extend(ids);
+    if known.len() == before {
+        return;
     }
-    #[cfg(windows)]
-    {
-        #[link(name = "kernel32")]
-        unsafe extern "system" {
-            fn GetDriveTypeW(root: *const u16) -> u32;
+    let Ok(data) = serde_json::to_vec(&known) else { return };
+    if let Ok(mut temp) = tempfile::NamedTempFile::new_in(root) {
+        if temp.write_all(&data).is_ok() {
+            let _ = temp.persist(root.join(COPIED));
         }
-        return (b'A'..=b'Z')
-            .filter_map(|letter| {
-                let root = format!("{}:\\", letter as char);
-                let wide: Vec<_> = root.encode_utf16().chain([0]).collect();
-                // DRIVE_REMOVABLE or a USB adapter exposed as a local disk.
-                matches!(unsafe { GetDriveTypeW(wide.as_ptr()) }, 2 | 3)
-                    .then(|| PathBuf::from(root))
-            })
-            .collect();
-    }
-    #[cfg(not(any(target_os = "linux", windows)))]
-    {
-        entries(Path::new("/Volumes")).collect()
     }
 }
 
@@ -931,7 +926,12 @@ fn on_cards(cards: &[PathBuf], root: &Path) -> Vec<Run> {
 
 /// Poll mounted cards without opening journals or reading their reserved sectors.
 pub fn sd_signature() -> u64 {
-    signature_for(&mounts())
+    let mounts = sd_cards::mounts();
+    let roots: Vec<_> = mounts.iter().map(|m| m.root.clone()).collect();
+    let mut hash = Sha256::new();
+    hash.update(signature_for(&roots).to_le_bytes());
+    sd_cards::sign(&mounts, &mut hash);
+    u64::from_le_bytes(hash.finalize()[..8].try_into().unwrap())
 }
 
 fn signature_for(cards: &[PathBuf]) -> u64 {
@@ -959,22 +959,30 @@ fn signature_for(cards: &[PathBuf]) -> u64 {
     u64::from_le_bytes(hash.finalize()[..8].try_into().unwrap())
 }
 
-pub fn list(root: &Path, local: &[Replay]) -> Vec<Run> {
-    let mut runs: Vec<_> = on_cards(&mounts(), root);
+/// The recordings on these cards, and which of them are among the `local` ones already.
+pub fn list(cards: &[PathBuf], root: &Path, local: &[Replay]) -> Vec<Run> {
+    let mut runs: Vec<_> = on_cards(cards, root);
+    let ids: HashSet<_> = local.iter().filter_map(|r| Some(&r.meta.console.as_ref()?.id)).collect();
     for run in &mut runs {
-        run.copied |= local
-            .iter()
-            .any(|r| r.meta.console.as_ref().is_some_and(|c| c.id == run.id));
+        run.copied |= ids.contains(&run.id);
     }
-    runs.sort_by_key(|r| std::cmp::Reverse((r.started, r.number)));
+    // Those from before Podrace kept a list of them.
+    remember(root, runs.iter().filter(|r| r.copied).map(|r| r.id.clone()));
+    let known = copied_before(root);
+    for run in &mut runs {
+        run.copied_before = known.contains(&run.id);
+    }
+    // The same recording can be on two cards.
+    runs.sort_by(|a, b| (a.started, a.number, &a.path).cmp(&(b.started, b.number, &b.path)).reverse());
+    runs.dedup_by(|a, b| a.id == b.id);
     runs
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
-    fn fixture(path: &Path) {
+    pub(crate) fn fixture(path: &Path) {
         let mut h = [0; 512];
         h[..4].copy_from_slice(b"PRG1");
         h[32..38].copy_from_slice(b"GL5E4F");
@@ -1181,21 +1189,21 @@ mod tests {
         // From the card or from the copy of all of it, an attempt is the same but for when it was made.
         for replay in [&run.replay(), &whole] {
             let second = dir.path().join("second.podrace");
-            save_attempt(replay, &run.attempts[1], &second, true).unwrap();
+            save_attempt(replay, &run.attempts[1], &second).unwrap();
             let copy = replays::load(&second).unwrap();
             assert_eq!((copy.frames, copy.attempts.len(), copy.attempts[0].number), (900, 1, 2));
             assert!(copy.is_copy() && copy.attempt().is_none() && copy.attempts[0].alone);
             let info = copy.meta.console.as_ref().unwrap();
             assert_eq!((info.resets, info.level, info.finished), (0, 111, true));
             assert_eq!(copy.meta.started, run.started + 10);
-            let (_, blocks) = contents(&second, u32::MAX).unwrap();
+            let blocks = contents(&second, u32::MAX).unwrap().blocks;
             let place = |b: &Block| (word(b, 8), word(b, 12), word(b, 16));
             assert_eq!((place(&blocks[0]), place(&blocks[8])), ((0, 0, 0), (8, 800, 0)));
             assert!(blocks.iter().all(|b| crc32fast::hash(&b[..508]) == word(b, 508)));
 
             // The third one follows a save, so what came before it stays, and isn't shown.
             let third = dir.path().join("third.podrace");
-            save_attempt(replay, &run.attempts[2], &third, true).unwrap();
+            save_attempt(replay, &run.attempts[2], &third).unwrap();
             let copy = replays::load(&third).unwrap();
             assert_eq!((copy.frames, copy.attempts.len()), (2100, 1));
             let shown = copy.attempt().unwrap();
@@ -1207,13 +1215,9 @@ mod tests {
         assert_eq!((files.skipped, files.part), (600, None));
         assert_eq!(replays::load(&files.pads).unwrap().frames, 900);
 
-        let copied = import_attempt(&whole, &run.attempts[1], &root).unwrap();
-        assert!(replays::load(&copied).unwrap().is_copy());
-        let again = import_attempt(&whole, &run.attempts[1], &root).unwrap_err();
-        assert_eq!(again.kind(), io::ErrorKind::AlreadyExists);
         // A whole recording is never written over.
-        assert!(save_attempt(&run.replay(), &run.attempts[1], &path, true).is_err());
-        assert!(save_attempt(&whole, &run.attempts[1], &whole.path, true).is_err());
+        assert!(save_attempt(&run.replay(), &run.attempts[1], &path).is_err());
+        assert!(save_attempt(&whole, &run.attempts[1], &whole.path).is_err());
         assert_eq!(fs::read(&path).unwrap(), original);
         assert_eq!(replays::load(&whole.path).unwrap().frames, 2100);
     }
@@ -1245,6 +1249,12 @@ mod tests {
         assert!(imported.warning().is_some());
         let playback = replays::PlaybackFiles::open(&path, None).unwrap();
         assert_eq!(fs::read(playback.pads).unwrap(), fs::read(&dest).unwrap());
+        // Nothing the card has of the run is lost: the copy can be put together as it was.
+        for file in [&path, &dest] {
+            let Contents { header, save, blocks } = contents(file, u32::MAX).unwrap();
+            assert_eq!(save, None);
+            assert_eq!([&[header.unwrap()], blocks.as_slice()].concat().concat(), original);
+        }
         for n in [1024, 1025, 1280, 1535] {
             fs::write(&path, &original[..n]).unwrap();
             let r = read(&path).unwrap();
@@ -1528,7 +1538,7 @@ mod tests {
         assert_eq!(replay.attempts, run.attempts);
         for attempt in &run.attempts {
             let dest = path.with_extension(format!("attempt{}.podrace", attempt.number));
-            save_attempt(&replay, attempt, &dest, false).unwrap();
+            save_attempt(&replay, attempt, &dest).unwrap();
             let copy = replays::load(&dest).unwrap();
             println!("{} {} frames, shows {:?}, from {attempt:?}", dest.display(), copy.frames, copy.attempt());
         }

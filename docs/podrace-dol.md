@@ -12,8 +12,8 @@ an in-memory slot A card of the recorded size with those starting `GL5E` saves
 
 ## First hardware test
 
-Podrace releases include `podrace.dol`. Save it to the SD card from
-**GameCube → Replays** in the launcher or download it from the release page.
+**GameCube → Replays → Record on a Wii** in the launcher puts `podrace.dol` on the SD card,
+says what is wrong with a card that can't be used, and lists the steps. It's also on the release page.
 
 1. Back up a spare FAT32 SDHC card. Leave at least 3 MiB free (17 MiB for a
    16 MiB long run) and put `podrace.dol` on it. Use an SD adapter in slot B.
@@ -33,11 +33,10 @@ Podrace releases include `podrace.dol`. Save it to the SD card from
    errors stopped recording early (white ticks show the phase code). It shows for
    ten seconds, then only while you hold these buttons. The game draws over it
    every frame, so it can flicker. These inputs still reach the game.
-5. Mount the SD card on the computer. **GameCube → Replays** automatically
-   detects mounted SD cards.
-   Under **Console Replays**, Play uses a temporary conversion and Copy
-   adds a local version. Neither writes to the SD. If the card isn't listed,
-   use Import on the file under `/podrace/replays/YYYY-MM/`.
+5. Put the SD card in the computer. While **GameCube → Replays** is open, Podrace copies
+   what is new on it to your replays. With **More → Copy runs from a Wii** off, the runs are in the
+   list as **Only on the SD card**, to watch from there or copy. Neither writes to the card. If the
+   card isn't found, use **Import…** on the files under `/podrace/replays/YYYY-MM/`.
    Watch from boot and see whether the replay reproduces what you played.
    Keep the original. Partial means the last intact block has no finish flag.
 
@@ -52,9 +51,10 @@ A matching replay alone cannot establish load parity.
 ## Timing a full run
 
 Choose **X** for a speedrun, play through saves and soft resets, then stop as above.
-Keep the original SD recording. The converted launcher replay omits the DVD samples.
-The recording includes save data. To share timing without sharing saves or inputs, generate
-the JSON below and share only that file. No separate benchmark is needed.
+The launcher's copy has everything that the SD recording has. Copies made before Podrace
+kept the header lack it, so use the file on the SD card for those. The recording includes save
+data. To share timing without sharing saves or inputs, generate the JSON below and share only
+that file. No separate benchmark is needed.
 
     python3 Tools/podrace/load-times.py console RUN.podrace --player NAME -o run.json
 
@@ -120,8 +120,9 @@ packed `GL5E` GCI records in sectors `1..save_sectors`. Each PAD1 sector starts
 at `1 + save_sectors` and has a sequence number, starting step, boot count,
 samples, delta events and CRC32. The launcher stops at the first gap, torn
 sector or invalid event. It converts the intact prefix to PODR v2 frames,
-preserves starting slot A saves in chunk 0x44, and preserves each PAD1 sector
-in chunk 0x43. See [journal.h](../Tools/podrace/dol/journal.h) for the layout.
+preserves starting slot A saves in chunk 0x44, each PAD1 sector
+in chunk 0x43 and the PRG1 header sector in chunk 0x45. Together they are
+the recording as it was on the card. See [journal.h](../Tools/podrace/dol/journal.h) for the layout.
 
 During console playback only, the emulator reads ahead and holds loader jobs,
 model publication, animations (added and removed), cutscenes, memory card work and resets to

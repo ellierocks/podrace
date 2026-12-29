@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Print release or skip for a main push. Replay a release with [PREVIOUS [REF]]."""
+"""Print release if a beta of REF would have something for players, or skip. Replay a release with [PREVIOUS [REF]]."""
 
 import re
 import subprocess

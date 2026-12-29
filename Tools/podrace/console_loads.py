@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""Measure loader flags in raw podrace.dol journals (dol/journal.h)."""
+"""Measure loader flags in podrace.dol journals (dol/journal.h)."""
 from dataclasses import dataclass
+import io
 import struct
 import zlib
 
@@ -61,10 +62,36 @@ def events(block, boot, first, length):
         raise ValueError("DVD snapshots do not match loader transitions")
 
 
+def journal(file):
+    """The recording as it was on the SD card, put back together if Podrace has converted it."""
+    start = file.read(8)
+    if start != b"PODR\2\0\0\0":
+        file.seek(0)
+        return file
+    header, save, blocks = None, b"", []
+    while len(head := file.read(5)) == 5:
+        tag, length = struct.unpack("<BI", head)
+        chunk = file.read(length)
+        if len(chunk) != length:
+            break
+        if tag == 0x45:
+            header = chunk
+        elif tag == 0x44:
+            save = chunk[4:]
+        elif tag == 0x43:
+            blocks.append(chunk)
+    if header is None:
+        raise ValueError("this copy lacks the recording's header. Use the file on the SD card, or copy it again")
+    # A copy of one attempt starts at its own first step, as if it were a whole recording.
+    save += bytes(-len(save) % 512)
+    return io.BytesIO(header + save + b"".join(blocks))
+
+
 def samples(file, *, partial=False):
+    file = journal(file)
     header = file.read(512)
     if len(header) != 512 or header[:4] != b"PRG1" or header[32:40] != b"GL5E4F\0\0":
-        raise ValueError("expected a raw USA podrace.dol recording, not a converted replay")
+        raise ValueError("expected a USA podrace.dol recording")
     run, _, sectors, clock = struct.unpack_from(">4I", header, 4)
     saves, = struct.unpack_from(">H", header, 42)
     if not (run and saves <= 1024 and saves + 2 <= sectors <= 32768 and clock == 40500000):
