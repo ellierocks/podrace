@@ -29,7 +29,6 @@ enum Told {
 /// Someone else's run.
 pub(crate) struct Watching {
     pub view: View,
-    pub mode: RoomMode,
     /// Its recordings. They go with it.
     _folder: tempfile::TempDir,
     /// The one of them that is played, or comes next.
@@ -55,15 +54,14 @@ impl Sharing {
 #[cfg(test)]
 impl Watching {
     pub fn shown(state: Viewed) -> Self {
-        Self::new(View::shown(state), RoomMode::Pc, tempfile::tempdir().unwrap())
+        Self::new(View::shown(state), tempfile::tempdir().unwrap())
     }
 }
 
 impl Watching {
-    fn new(view: View, mode: RoomMode, folder: tempfile::TempDir) -> Self {
+    fn new(view: View, folder: tempfile::TempDir) -> Self {
         Self {
             view,
-            mode,
             _folder: folder,
             part: 0,
             game: None,
@@ -230,7 +228,7 @@ impl App {
         };
         let (server, name) = (net::server_urls(self.settings.server()), self.settings.name.trim().to_string());
         let view = View::new(server, code, name, folder.path().into(), self.wake.clone());
-        self.watching = Some(Watching::new(view, self.shown_game(), folder));
+        self.watching = Some(Watching::new(view, folder));
     }
 
     /// Why this player can't watch that run.

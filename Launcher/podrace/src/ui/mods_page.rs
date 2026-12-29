@@ -48,7 +48,7 @@ fn quiet(text: &str) -> egui::Button<'_> {
 
 impl App {
     /// The version of the game that the pages are about.
-    pub(super) fn shown_game(&self) -> RoomMode {
+    pub(crate) fn shown_game(&self) -> RoomMode {
         if self.settings.play_pc { RoomMode::Pc } else { RoomMode::GameCube }
     }
 
