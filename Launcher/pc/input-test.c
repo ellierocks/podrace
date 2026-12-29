@@ -576,6 +576,16 @@ static void test_asset_cache(void) {
     write_test_file(f3, p3, sizeof(p3));
     write_test_file(fempty, NULL, 0);
 
+    // The game can open a file, its way, while the pre-read has it open, and the other way around.
+    HANDLE reading = asset_open_shared(f1);
+    FILE *game = fopen(f1, "rb+");
+    assert(reading != INVALID_HANDLE_VALUE && game);
+    CloseHandle(reading);
+    reading = asset_open_shared(f1);
+    assert(reading != INVALID_HANDLE_VALUE);
+    CloseHandle(reading);
+    fclose(game);
+
     // Extension filter (".ani"): caches .ani/.ANI case-insensitively and skips .hgp models.
     AssetCache filtered = ASSET_CACHE_INIT(64 * 1024, 64);
     assert(asset_cache_start_preread(&filtered, root, tn, ".ani", 64 * 1024));
