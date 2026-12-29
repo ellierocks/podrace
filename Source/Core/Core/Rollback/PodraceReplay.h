@@ -79,8 +79,8 @@ constexpr u8 kTagConsole = 0x43;      // One PAD1 sector following its FRAMES ch
 constexpr u8 kTagConsoleSave = 0x44;  // Optional starting Slot A card_mbits + GL5E GCI records.
 
 constexpr u8 kMarkerLevel = 1;
-// `flags` is 1 when a load starts. It is 0 when the level comes into the picture, `value` being that
-// level, which is when Free Play runs are timed from.
+// `flags` is 1 when a load starts. It is 0 when the level comes into the picture, `value` being
+// that level, which is when Free Play runs are timed from.
 constexpr u8 kMarkerLoad = 2;
 constexpr u8 kMarkerPause = 3;
 constexpr u8 kMarkerDesync = 4;
@@ -178,8 +178,8 @@ std::optional<Lsw1Progress> ReadLsw1Progress(Core::System& system);
 // Human-readable name for an LSW1 level index (story chapter, hub, title, ending, credits).
 const char* Lsw1LevelName(s32 level);
 
-// Notes what changes in the save table and Free Play, from a table with nothing in it, and when each
-// load ends.
+// Notes what changes in the save table and Free Play, from a table with nothing in it, and when
+// each load ends.
 class Lsw1ProgressMarkers
 {
 public:
@@ -399,6 +399,29 @@ private:
 // STATE chunk), and falls back to Loopback::LoadRecording for legacy text `run.pads` files.
 // Stops cleanly at the last complete chunk if the recording was cut off by a crash.
 Loaded Load(const std::string& path);
+
+// Reads a recording while it's still being written, for someone who watches the run live.
+class Follower
+{
+public:
+  enum class State
+  {
+    Going,
+    Over,    // Its FOOTER is there.
+    Broken,  // Nothing more can be read.
+  };
+
+  bool Open(const std::string& path);
+  // Adds what has been written in whole since the last time.
+  State Poll(std::vector<Loopback::RecordedFrame>* frames, std::vector<Marker>* markers);
+
+private:
+  File::IOFile m_file;
+  u64 m_at = 0;
+  State m_state = State::Going;
+  std::vector<u8> m_payload;
+  std::vector<u8> m_raw;
+};
 
 // A replay's metadata, or an empty string.
 std::string ReadMeta(const std::string& path);
