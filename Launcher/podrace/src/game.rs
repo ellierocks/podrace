@@ -61,6 +61,8 @@ pub struct ReplayPlan {
     pub from_frame: u32,
     /// Whether the window stays open on the last frame. Not when another part of the run follows.
     pub hold: bool,
+    /// Someone else's run, which is still going: the file grows until its end.
+    pub live: bool,
 }
 
 /// Maps the launcher's `link_stats` setting to Orca's `ORCA_UX_STATS` value (Overlay.cpp).
@@ -121,6 +123,8 @@ pub enum Kind {
     Link(u64),
     Solo,
     Replay,
+    /// Someone else's run, watched live.
+    Live,
 }
 
 /// How the detail of a game that couldn't run its mods begins. What follows is why.
@@ -660,12 +664,14 @@ impl Game {
         let kind = match launch {
             Launch::Link(plan) => Kind::Link(plan.generation),
             Launch::Solo { .. } => Kind::Solo,
+            Launch::Replay(plan) if plan.live => Kind::Live,
             Launch::Replay(_) => Kind::Replay,
         };
         let log = crate::pc::rotate_log(&logs.join(match kind {
             Kind::Link(_) => "podrace-run.log",
             Kind::Solo => "podrace-solo.log",
             Kind::Replay => "podrace-replay.log",
+            Kind::Live => "podrace-live.log",
         }));
 
         let timer = match &launch {
@@ -680,7 +686,7 @@ impl Game {
                 emulator,
                 settings,
                 user,
-                settings.fullscreen && kind != Kind::Replay,
+                settings.fullscreen && !matches!(kind, Kind::Replay | Kind::Live),
             ),
             settings.obs_capture,
             timer.filter(|_| settings.mangosplit),
@@ -712,6 +718,7 @@ impl Game {
             .env_remove("ORCA_LINK_REPLAY")
             .env_remove("ORCA_LINK_REPLAY_ART")
             .env_remove("ORCA_LINK_REPLAY_VIEW")
+            .env_remove("ORCA_LINK_REPLAY_LIVE")
             .env_remove("ORCA_LINK_REPLAY_PREPARE")
             .env_remove("ORCA_LINK_REPLAY_FOLLOW")
             .env_remove("ORCA_LINK_REPLAY_CACHE")
@@ -795,6 +802,16 @@ impl Game {
                     // It keeps a state at each level, to jump to as soon as the replay opens.
                     command.env("ORCA_LINK_REPLAY_CACHE", user.join(SEEK_CACHE));
                 }
+            }
+            Launch::Replay(plan) if plan.live => {
+                let files = replays::PlaybackFiles::open(&plan.path, None)
+                    .map_err(|error| format!("Couldn't open the run: {error}"))?;
+                command
+                    .args(["-C", "Dolphin.Interface.CursorVisibility=1"])
+                    .env("ORCA_LINK_REPLAY_ART", disc)
+                    .env("ORCA_LINK_REPLAY_LIVE", "1");
+                replay_env(&mut command, plan, &files, names);
+                replay_files = Some(files);
             }
             Launch::Replay(plan) => {
                 let files = replays::PlaybackFiles::open(&plan.path, plan.attempt.as_ref())
@@ -1016,6 +1033,7 @@ mod tests {
                 attempt: replay.attempt().cloned(),
                 from_frame: 0,
                 hold: false,
+                live: false,
             };
             let (tx, rx) = std::sync::mpsc::channel();
             let began = std::time::Instant::now();
@@ -1344,6 +1362,7 @@ mod tests {
             attempt: None,
             from_frame: 0,
             hold: true,
+            live: false,
         };
         let out = run(&settings, Launch::Replay(&replay_sc));
         assert!(out.contains(&with_mods), "got:\n{out}");

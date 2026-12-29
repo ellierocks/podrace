@@ -366,22 +366,25 @@ started is out of scope, and watching carries on through every reset.
 - The game's saved states are left out: they're most of the file, and a watcher shouldn't load a stranger's.
 - A reset needs nothing from a watcher. On GameCube the game goes on in one stream, memory card included. On PC
   the player's game starts again, and so does the watcher's, from the saves that the new recording begins with.
-- After the first start nobody new can join, and the room says so. A watcher whose connection drops for a short
-  while gets what they missed. One who is gone for longer is out until the next run. The players never wait.
-- Watching is off until a player turns it on for a run. Both players see it before they ready up, and see who
-  is watching.
+- After the first start nobody new can join, and they're told so. A watcher whose connection drops gets what
+  they missed for as long as the run goes on. The players never wait.
+- Watching is off until a player turns it on. In a room only the host can, and their partner reads it in the chat
+  before they ready up, whatever version they have. It has a code of its own: with the room's code a watcher could
+  take the partner's place.
 - A player can add a delay, for races. The launcher holds the run back, so nobody can get around it.
 - No splits, timers or comparisons for watchers, and no in-between frames.
 
 **Steps**
 
-- [ ] A stream of a run in progress from the launcher, with a test that a dead or slow server changes nothing for
+- [x] A stream of a run in progress from the launcher, with a test that a dead or slow server changes nothing for
   the game.
-- [ ] Watching through a save, a reset and Continue at the end of an episode, tested on GameCube and PC.
-- [ ] The room server's side, on Cloudflare and in `podrace-server`, with a daily limit so that watching can never
+- [x] Watching through a save, a reset and Continue, tested on GameCube (at the end of an episode) and PC (in the
+  Diner).
+- [x] The room server's side, on Cloudflare and in `podrace-server`, with a daily limit so that watching can never
   use up what rooms need.
-- [ ] Playing a run that is still growing, on PC and on GameCube.
-- [ ] Turning it on, the code, the delay and the list of watchers in the launcher.
+- [x] Playing a run that is still growing on PC.
+- [x] Playing a run that is still growing on GameCube.
+- [x] Turning it on, the code, the delay and the list of watchers in the launcher.
 - [ ] Remove GameCube spectator mode once this covers it. Rooms with players on 0.9.0 keep working, and
   replays made with it still play.
 

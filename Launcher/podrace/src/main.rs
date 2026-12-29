@@ -30,11 +30,9 @@ mod pc_replays;
 mod pc_saves;
 mod pc_watch;
 mod index;
-// Only its tests use it so far.
-#[allow(dead_code)]
 mod live;
-#[allow(dead_code)]
 mod live_net;
+mod live_watch;
 mod replays;
 mod runs;
 mod sd_cards;
@@ -128,6 +126,10 @@ pub enum Event {
     PcReplayStatus(String, String),
     /// A running PC replay exited.
     PcReplayExited(Option<i32>),
+    /// The same for a game that plays someone else's run live (live_watch.rs).
+    LiveStarted(Result<live_watch::Player, String>),
+    LiveStatus(String, String),
+    LiveExited(Option<i32>),
     /// The same for a game that plays a recording unseen (pc_watch.rs).
     PcPrepareStarted(u64, pc_watch::Started),
     PcPrepareStatus(u64, String, String),
@@ -777,6 +779,13 @@ struct App {
     combine_picker: Option<CombinePicker>,
     /// Combined run whose unified Rooms list is expanded.
     open_combined_rooms: Option<std::path::PathBuf>,
+    /// The runs played here are for others to watch live.
+    sharing: Option<live_watch::Sharing>,
+    /// Someone else's run, being watched live.
+    watching: Option<live_watch::Watching>,
+    /// The code typed to watch one, and how many seconds behind others are kept here.
+    watch_code: String,
+    watch_delay: u32,
     solo: Option<Solo>,
     /// Skip disc timing for solo runs (off by default, not saved).
     solo_fast_loads: bool,
@@ -971,6 +980,10 @@ impl App {
             dismissed_suggestions: Default::default(),
             combine_picker: None,
             open_combined_rooms: None,
+            sharing: None,
+            watching: None,
+            watch_code: String::new(),
+            watch_delay: 0,
             solo: None,
             solo_fast_loads: false,
             confirm_delete: None,
@@ -1109,6 +1122,9 @@ impl App {
             }
         }
         self.pc_preparer.close(&self.dirs.data);
+        if self.watching.take().is_some_and(|watching| watching.playing() && watching.wait_for_exit()) {
+            pc_saves::cleanup(&pc_saves::playback_dir(&self.dirs.data));
+        }
         if let Some(game) = self.pc_playback.as_ref().and_then(|p| p.game.as_ref()) {
             if game.wait_for_exit() {
                 pc_saves::cleanup(&pc_saves::playback_dir(&self.dirs.data));
@@ -1184,12 +1200,14 @@ impl App {
                     self.start_pc(true, pc::dxvk_passed(&log));
                     return false;
                 }
+                self.share_over();
                 self.ended = Some(Ending::of_solo(code, ended.as_deref(), false, recording, log, true));
             }
             Err(_) => {
                 let replay = game.replay.take();
                 self.ended = Some(Ending::of_solo(None, None, false, replay.clone(), game.log.clone(), true));
                 self.pc_game = None;
+                self.share_over();
                 if let Some(path) = replay {
                     self.finish_pc_replay(path, false, true);
                 }
@@ -1212,6 +1230,10 @@ impl App {
         }
         if self.playback.is_some() || self.pc_playback.is_some() {
             self.error = Some("Close the replay first.".into());
+            return;
+        }
+        if self.watching.is_some() {
+            self.error = Some("Stop watching first.".into());
             return;
         }
         let Some(Ok(install)) = self.pc_install().cloned() else {
@@ -1240,7 +1262,7 @@ impl App {
         if !again {
             self.pc_session = started;
         }
-        let record = self.settings.pc_record_solo.then(|| {
+        let record = (self.settings.pc_record_solo || self.shares(RoomMode::Pc)).then(|| {
             let meta = pc_replays::PcMeta {
                 game: podrace_proto::PC_JP_1_0.to_string(),
                 version: VERSION.to_string(),
@@ -1579,6 +1601,10 @@ impl App {
             self.error = Some("Close the replay first.".into());
             return;
         }
+        if self.watching.is_some() {
+            self.error = Some("Stop watching first.".into());
+            return;
+        }
         if self.solo.is_some() {
             self.error = Some("Close your solo run first.".into());
             return;
@@ -1602,6 +1628,9 @@ impl App {
         } else {
             None
         };
+        if room.is_some() || self.sharing.as_ref().is_some_and(|s| s.mode != mode) {
+            self.sharing = None; // Only a room's host can.
+        }
         self.load_mods(mode);
         self.settings.save(&self.dirs);
         let url = if self.host_here && room.is_none() {
@@ -1714,6 +1743,7 @@ impl App {
             run.stop("the other player left the room");
         }
         self.lobby = None;
+        self.share_over();
         self.pending_signals.clear();
         if let Some(runtime) = self.hosted.take() {
             runtime.shutdown_background();
@@ -1884,6 +1914,7 @@ impl App {
             || self.solo.is_some()
             || self.playback.is_some()
             || self.pc_playback.is_some()
+            || self.watching.is_some()
             || self.pc_game.is_some()
             || self.pc_starting
     }
@@ -2239,9 +2270,13 @@ impl App {
                     Ok(child) => {
                         // The page only looks while it's drawn: a minimised window isn't.
                         child.notify_on_exit(self.events_tx.clone(), self.wake.clone());
+                        self.share_run(RoomMode::Pc, child.replay.as_deref(), true);
                         self.pc_game = Some(child);
                     }
-                    Err(why) => self.error = Some(why),
+                    Err(why) => {
+                        self.share_over();
+                        self.error = Some(why);
+                    }
                 }
             }
             Event::PcSoloExited => {
@@ -2268,6 +2303,7 @@ impl App {
                                 let _ = pc_replays::delete(&path);
                                 self.invalidate_pc_replays();
                             }
+                            self.share_over();
                             if !run.peer_ended {
                                 if let Some(lobby) = &self.lobby {
                                     lobby.room.send(ClientMsg::Ended {
@@ -2320,6 +2356,9 @@ impl App {
                 pc_saves::cleanup(&pc_saves::playback_dir(&self.dirs.data));
                 self.pc_replay_exited(code);
             }
+            Event::LiveStarted(started) => self.live_started(started),
+            Event::LiveStatus(status, detail) => self.live_status(status, detail),
+            Event::LiveExited(code) => self.live_exited(code),
             Event::PcPrepareStarted(id, started) => {
                 if let Err(why) = &started {
                     self.log.push(format!("Couldn't prepare a PC replay for jumps: {why}"));
@@ -2522,6 +2561,9 @@ impl App {
                 }
             }
             Event::GameReplay(kind, path) => {
+                if !matches!(kind, game::Kind::Replay | game::Kind::Live) {
+                    self.share_run(RoomMode::GameCube, Some(&path), true);
+                }
                 match kind {
                     game::Kind::Link(_) => {
                         if let Some(run) = &mut self.run {
@@ -2533,7 +2575,7 @@ impl App {
                             solo.replay = Some(path);
                         }
                     }
-                    game::Kind::Replay => {}
+                    game::Kind::Replay | game::Kind::Live => {}
                 }
                 self.invalidate_replays();
             }
@@ -2544,6 +2586,7 @@ impl App {
                 }
             }
             Event::GameExited(game::Kind::Solo, code) => {
+                self.share_over();
                 if self.solo.is_some() {
                     self.after_run();
                 }
@@ -2561,6 +2604,8 @@ impl App {
                     }
                 }
             }
+            Event::GameStatus(game::Kind::Live, status, detail) => self.live_status(status, detail),
+            Event::GameExited(game::Kind::Live, code) => self.live_exited(code),
             Event::GameStatus(game::Kind::Replay, status, detail) => {
                 if let Some(playback) = &mut self.playback {
                     playback.watched.note(status, detail);
@@ -2650,6 +2695,9 @@ impl App {
                     }));
                     // After a reset it goes on by itself.
                     let restarting = pc_run && self.lobby.as_ref().is_some_and(|l| l.restart);
+                    if !restarting {
+                        self.share_over();
+                    }
                     if ending.bad() || !restarting {
                         self.ended = Some(ending);
                     }
@@ -3021,7 +3069,7 @@ impl App {
                 return;
             }
         };
-        let record = if self.settings.save_replays {
+        let record = if self.settings.save_replays || self.shares(RoomMode::GameCube) {
             let meta = replays::Meta {
                 version: VERSION.to_string(),
                 link_compat: Some(podrace_proto::LINK_COMPAT),
@@ -3097,6 +3145,7 @@ impl App {
                     (false, _, _) => format!("Run started with input delay {delay}."),
                 });
                 self.run_generation += 1;
+                self.share_run(RoomMode::GameCube, record.as_deref(), false);
                 self.run = Some(Run {
                     generation: self.run_generation,
                     mode: RoomMode::GameCube,
@@ -3239,6 +3288,10 @@ impl App {
         let Some(lobby) = &mut self.lobby else { return };
         let started = replays::now();
         let again = std::mem::take(&mut lobby.same_session);
+        if !again {
+            self.share_over();
+        }
+        let Some(lobby) = &mut self.lobby else { return };
         let session = if again { lobby.session } else { started };
         lobby.session = session;
         let dxvk_passed = again && pc::dxvk_passed(&self.dirs.data.join("pc-run.log"));
@@ -3257,7 +3310,7 @@ impl App {
                 return;
             }
         };
-        let record = if self.settings.save_replays {
+        let record = if self.settings.save_replays || self.shares(RoomMode::Pc) {
             let meta = pc_replays::PcMeta {
                 game: podrace_proto::PC_JP_1_0.to_string(),
                 version: VERSION.to_string(),
@@ -3324,6 +3377,8 @@ impl App {
             path: String::new(),
             replay: record,
         });
+        let recording = self.run.as_ref().and_then(|run| run.replay.clone());
+        self.share_run(RoomMode::Pc, recording.as_deref(), again);
         let display = self.settings.pc_display();
         let players = self.settings.pc_link_players();
         let log = self.dirs.data.join("pc-run.log");
@@ -3519,6 +3574,7 @@ impl App {
             attempt,
             from_frame: from_frame.min(replay.frames.saturating_sub(1)),
             hold,
+            live: false,
         };
         Ok((plan, note))
     }
@@ -3567,6 +3623,10 @@ impl App {
             return;
         }
         if self.playback.is_some() || self.pc_playback.is_some() {
+            return;
+        }
+        if self.watching.is_some() {
+            self.error = Some("Stop watching the live run first.".into());
             return;
         }
         self.load_mods(RoomMode::Pc);
@@ -4107,6 +4167,10 @@ impl App {
             self.error = Some("Close the replay first.".into());
             return;
         }
+        if self.watching.is_some() {
+            self.error = Some("Stop watching first.".into());
+            return;
+        }
         if self
             .dolphin
             .as_mut()
@@ -4143,7 +4207,7 @@ impl App {
                 return;
             }
         };
-        let record = if self.settings.gc_records_solo() {
+        let record = if self.settings.gc_records_solo() || self.shares(RoomMode::GameCube) {
             let meta = replays::Meta {
                 version: VERSION.to_string(),
                 link_compat: Some(podrace_proto::LINK_COMPAT),
@@ -4187,6 +4251,7 @@ impl App {
             self.wake.clone(),
         ) {
             Ok(game) => {
+                self.share_run(RoomMode::GameCube, record.as_deref(), false);
                 self.solo = Some(Solo {
                     game,
                     status: "starting".into(),

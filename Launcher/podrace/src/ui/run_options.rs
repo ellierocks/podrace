@@ -35,11 +35,14 @@ impl App {
         let on = self.mods_on();
         if pc {
             if room.is_none() {
+                // What others watch is the recording.
+                let shares = self.sharing.is_some();
+                let recorded = shares || self.settings.pc_record_solo;
                 option(
                     ui,
                     "Save a replay",
                     &mut self.settings.pc_record_solo,
-                    None,
+                    shares.then_some(true),
                     "Background loads finish at once, and Skip intro is off.",
                     "Saves each solo run on the Replays page. Loads that the game runs in the background finish at once, so the replay plays back reliably.",
                 );
@@ -47,8 +50,8 @@ impl App {
                     ui,
                     "Skip intro",
                     &mut self.settings.pc_skip_intro,
-                    self.settings.pc_record_solo.then_some(false),
-                    if self.settings.pc_record_solo {
+                    recorded.then_some(false),
+                    if recorded {
                         "Off while recording, as a run's time has it."
                     } else {
                         "Skip the opening movies."
@@ -65,7 +68,9 @@ impl App {
         let s = &mut self.settings;
         if room.is_none() {
             let gc_solo = s.gc_record_solo.get_or_insert(s.save_replays);
-            option(ui, "Save a replay", gc_solo, None, "Saves each solo run on the Replays page.", "It doesn't change how the game plays.");
+            // What others watch is the recording.
+            let shares = self.sharing.is_some().then_some(true);
+            option(ui, "Save a replay", gc_solo, shares, "Saves each solo run on the Replays page.", "It doesn't change how the game plays.");
         }
         let host_spectator = shared.map(|r| r.spectator);
         let host_dual = shared.map(|r| r.dual_core);

@@ -20,6 +20,7 @@ mod backdrop;
 mod controls_page;
 mod gecko_codes;
 mod lead;
+mod live;
 mod mod_options_menu;
 mod mods_page;
 mod news_page;
@@ -62,6 +63,7 @@ impl eframe::App for App {
             self.handle(event);
         }
         self.reconnect_room(ctx);
+        self.drive_live();
         self.run_checks();
         self.follow_video(ctx);
         self.prepare_pc_replays();
@@ -103,6 +105,10 @@ impl eframe::App for App {
         }
         if let Some(solo) = &self.solo {
             solo.game.kill();
+        }
+        self.sharing = None;
+        if let Some(watching) = &self.watching {
+            watching.stop();
         }
         self.update_on_exit();
     }

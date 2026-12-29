@@ -477,6 +477,32 @@ pub(crate) fn running(mode: RoomMode) -> crate::Run {
     }
 }
 
+/// People watch the runs played here.
+pub(crate) fn share(app: &mut App) {
+    let watcher = |id: u32, name: &str| podrace_proto::live::Watcher { id, name: name.into(), ready: id != 2, here: id != 3 };
+    app.sharing = Some(crate::live_watch::Sharing::shown(crate::live_net::Shared {
+        code: "KDRTW".into(),
+        open: true,
+        watchers: vec![watcher(1, "Bo"), watcher(2, "A viewer with a very long name"), watcher(3, "Cy")],
+        error: None,
+    }));
+}
+
+/// Someone else's run is watched here.
+pub(crate) fn watch(app: &mut App, phase: crate::live_net::Phase) {
+    let about = podrace_proto::live::About {
+        players: vec!["Ada".into(), "Bo".into()],
+        game: podrace_proto::PC_JP_1_0.into(),
+        link: podrace_proto::LINK_COMPAT,
+        version: VERSION.into(),
+        delay: 60,
+        ..Default::default()
+    };
+    let (online, player) = (true, true);
+    let state = crate::live_net::Viewed { phase, about: Some(about), online, player, ..Default::default() };
+    app.watching = Some(crate::live_watch::Watching::shown(state));
+}
+
 #[test]
 #[ignore]
 fn render_page_previews() {
@@ -488,6 +514,16 @@ fn render_page_previews() {
     let only = std::env::var("PODRACE_UI_PAGE").ok();
     let dir = std::env::temp_dir().join(format!("podrace-ui-pages-{}", std::process::id()));
     let shots: &[(&str, fn(&mut App, RoomMode))] = &[
+        ("play-shared", |a, _| {
+            a.settings.emulator = std::env::current_exe().ok();
+            share(a);
+        }),
+        ("room-shared", |a, mode| {
+            enter_room(a, mode, 0, true);
+            share(a);
+        }),
+        ("watch-ready", |a, _| watch(a, crate::live_net::Phase::Waiting)),
+        ("watch-live", |a, _| watch(a, crate::live_net::Phase::Started)),
         ("play", |a, _| a.settings.emulator = std::env::current_exe().ok()),
         ("first-run", |a, _| {
             a.pc_linux = Some(pc_linux::Monitor::fixed(pc_linux::SetupReport {
