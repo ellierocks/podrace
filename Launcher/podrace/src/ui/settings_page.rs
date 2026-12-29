@@ -4,6 +4,9 @@ use super::pc_display::pc_display_options;
 use super::*;
 use settings::Settings;
 
+const ISSUES_URL: &str = "https://github.com/ellierocks767/podrace/issues";
+const FIXES_URL: &str = "https://github.com/ellierocks767/podrace/blob/main/docs/TROUBLESHOOTING.md";
+
 pub(super) fn advanced_id(pc: bool) -> egui::Id {
     egui::Id::unique(("advanced_settings", pc))
 }
@@ -20,43 +23,47 @@ impl App {
                     [Face::Anakin, Face::JarJar],
                 );
                 self.banners(ui);
+                self.help_card(ui);
                 panel(ui, |ui| {
                     if pc {
                         self.pc_display_section(ui);
                     } else {
                         gamecube_settings(ui, &mut self.settings);
                     }
+                    streaming_settings(ui, &mut self.settings);
                     network_settings(ui, &mut self.settings);
                     let can_check = self.can_check_for_update() && !self.busy_for_update();
                     if updates_section(ui, &mut self.settings, &self.install, self.update.as_ref(), can_check) {
                         self.check_for_update(ui.ctx(), &[]);
                     }
-                    self.help_section(ui);
                     self.advanced_section(ui);
                 });
             });
         });
     }
 
-    fn help_section(&mut self, ui: &mut egui::Ui) {
-        section(ui, |ui| {
-            heading(ui, "Help and logs");
-            ui.columns(2, |cols| {
-                if cols[0].horizontal(|ui| ui.button("Export logs…")).inner.on_hover_text(
-                    "Save a zip for a bug report with recent logs, packet counts, versions and settings. Your TURN login is left out.",
-                ).clicked() {
-                    self.export_logs();
-                }
-                if !self.settings.play_pc && crate::shaders::SHARED {
-                    let s = &mut self.settings;
-                    let mut on = s.share_shaders == Some(true);
-                    if setting_switch(&mut cols[1], "Share shaders", &mut on,
-                        "After a run, send the list of shaders your game compiled, without names, saves or inputs. You get the shared shaders before each run either way.",
-                    ).changed() {
-                        s.share_shaders = Some(on);
+    /// First, since it's what someone in trouble comes here for.
+    fn help_card(&mut self, ui: &mut egui::Ui) {
+        card(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.spacing_mut().item_spacing.y = 6.0;
+            ui.horizontal(|ui| {
+                heading(ui, "Help");
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = 16.0;
+                    if ui.button("Save a report…").on_hover_text(
+                        "Save a zip with recent logs, packet counts, versions and settings. Your TURN login is left out.",
+                    ).clicked() {
+                        self.export_logs();
                     }
-                }
+                    for (label, url) in [("Report a problem", ISSUES_URL), ("Fix a problem", FIXES_URL)] {
+                        if ui.link(label).on_hover_text(url).clicked() {
+                            open_url(url);
+                        }
+                    }
+                });
             });
+            small(ui, "If something went wrong, save a report and attach it where you ask for help. Nothing is sent by itself.");
         });
     }
 
@@ -119,7 +126,6 @@ impl App {
                     &mut self.settings,
                     if guest { "Same as the host's game" } else { "Game default" },
                 );
-                obs_settings(ui, &mut self.settings);
             });
             if pc::WINE && pc::prefix_ready(&pc::prefix(&self.dirs.data)) {
                 if let Some(ver) = self.linux_report().and_then(|r| r.wine_version) {
@@ -199,16 +205,16 @@ impl App {
 
     pub(super) fn export_logs(&mut self) {
         let Some(path) =
-            rfd::FileDialog::new().set_file_name("podrace-logs.zip").add_filter("Zip", &["zip"]).save_file()
+            rfd::FileDialog::new().set_file_name("podrace-report.zip").add_filter("Zip", &["zip"]).save_file()
         else {
             return;
         };
         match crate::export::write(&path, &self.dirs, &self.settings, &self.log) {
             Ok(_) => {
                 self.error = None;
-                self.notice = Some(format!("Saved the logs to {}.", path.display()));
+                self.notice = Some(format!("Saved the report to {}. Attach it where you ask for help.", path.display()));
             }
-            Err(e) => self.error = Some(format!("Couldn't export the logs: {e}")),
+            Err(e) => self.error = Some(format!("Couldn't save the report: {e}")),
         }
     }
 }
@@ -244,46 +250,44 @@ pub(super) fn choice<T: PartialEq>(
 }
 
 /// Starting the game for OBS's Game Capture and timer, on Linux. One choice of each for both games.
-fn obs_settings(ui: &mut egui::Ui, s: &mut Settings) {
+fn streaming_settings(ui: &mut egui::Ui, s: &mut Settings) {
     if !capture::SUPPORTED {
         return;
     }
-    let installed = capture::find_capture().is_some();
-    // Without obs-gamecapture it can still be turned off.
-    ui.add_enabled_ui(installed || s.obs_capture, |ui| {
-        setting_switch(
-            ui,
-            "OBS game capture",
-            &mut s.obs_capture,
-            "Start the game with obs-gamecapture, then add a Game Capture source in OBS. For both \
-             the GameCube and PC versions.",
-        );
+    section(ui, |ui| {
+        heading(ui, "Streaming");
+        ui.columns(2, |cols| {
+            // Without what it needs it can still be turned off.
+            let installed = capture::find_capture().is_some();
+            cols[0].add_enabled_ui(installed || s.obs_capture, |ui| {
+                setting_switch(
+                    ui,
+                    "OBS game capture",
+                    &mut s.obs_capture,
+                    "Start the game with obs-gamecapture, then add a Game Capture source in OBS. For both \
+                     the GameCube and PC versions.",
+                );
+            });
+            if !installed {
+                small(&mut cols[0], "Needs obs-gamecapture. Install obs-vkcapture to use this.");
+            }
+            let installed = capture::find_mangosplit().is_some();
+            cols[1].add_enabled_ui(installed || s.mangosplit, |ui| {
+                setting_switch(
+                    ui,
+                    "MangoSplit timer",
+                    &mut s.mangosplit,
+                    "Show the LiveSplit One timer from OBS in the game, fullscreen too, and load the splits and \
+                     autosplitter you saved for the game you start. For both the GameCube and PC versions.",
+                );
+            });
+            if !installed {
+                small(&mut cols[1], "Needs mangosplit-run. Install MangoSplit to use this.");
+            } else if s.mangosplit && !s.play_pc && s.backend != "Vulkan" {
+                small(&mut cols[1], "The timer shows only with the Vulkan graphics backend.");
+            }
+        });
     });
-    if !installed {
-        ui.label(
-            RichText::new("Needs obs-gamecapture. Install obs-vkcapture to use this.").small().color(WEAK),
-        );
-    }
-    let installed = capture::find_mangosplit().is_some();
-    ui.add_enabled_ui(installed || s.mangosplit, |ui| {
-        setting_switch(
-            ui,
-            "MangoSplit timer",
-            &mut s.mangosplit,
-            "Show the LiveSplit One timer from OBS in the game, fullscreen too, and load the splits and \
-             autosplitter you saved for the game you start. For both the GameCube and PC versions.",
-        );
-    });
-    let note = if !installed {
-        Some("Needs mangosplit-run. Install MangoSplit to use this.")
-    } else if s.mangosplit && !s.play_pc && s.backend != "Vulkan" {
-        Some("The timer shows only with the Vulkan graphics backend.")
-    } else {
-        None
-    };
-    if let Some(note) = note {
-        ui.label(RichText::new(note).small().color(WEAK));
-    }
 }
 
 fn gamecube_settings(ui: &mut egui::Ui, s: &mut Settings) {
@@ -348,7 +352,6 @@ fn gamecube_settings(ui: &mut egui::Ui, s: &mut Settings) {
                 },
             );
         });
-        obs_settings(ui, s);
     });
     section(ui, |ui| {
         heading(ui, "On screen");
@@ -399,6 +402,14 @@ pub(super) fn network_settings(ui: &mut egui::Ui, s: &mut Settings) {
                 .hint_text(DEFAULT_SERVER).desired_width(ui.available_width()))
                 .on_hover_text("Leave blank for Podrace's free server or enter an address like podrace.example.org or 203.0.113.5.");
         });
+        if !s.play_pc && crate::shaders::SHARED {
+            let mut on = s.share_shaders == Some(true);
+            if setting_switch(ui, "Share shaders", &mut on,
+                "After a run, send the list of shaders your game compiled, without names, saves or inputs. You get the shared shaders before each run either way.",
+            ).changed() {
+                s.share_shaders = Some(on);
+            }
+        }
     });
 }
 
@@ -566,7 +577,7 @@ mod tests {
             let texts = rendered_text(680.0, 1600.0, |ui| app.settings_page(ui));
             let has = |label| texts.iter().any(|(t, _)| t == label);
             for label in
-                ["Display", "Room server", "Check for updates", "Export logs…", "Advanced", "1 changed"]
+                ["Display", "Room server", "Check for updates", "Save a report…", "Advanced", "1 changed"]
             {
                 assert!(has(label), "missing {label} on PC={pc}");
             }

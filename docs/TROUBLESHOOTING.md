@@ -20,9 +20,9 @@ page](https://github.com/ellierocks767/podrace/releases), click **More info**, t
 ## Reporting a bad run
 
 After a run goes wrong, click **Save a report…** where Podrace says so, in the room or on **Play**.
-*Settings → Help and logs → Export logs…* does the same at any time. It saves one zip, and nothing is
+*Settings → Help → Save a report…* does the same at any time. It saves one zip, and nothing is
 sent by itself. Attach it to an [issue](https://github.com/ellierocks767/podrace/issues) with a line
-about what happened and roughly when. If you can, have your partner export theirs too: each side's log
+about what happened and roughly when. If you can, have your partner save theirs too: each side's log
 only shows its own half of the link.
 
 The zip contains:
@@ -247,7 +247,7 @@ to check the whole run.
 **Watch** doesn't use the game states in a file Podrace doesn't know is yours, so it can't put a
 difference right. That includes your own runs from an older beta, and solo runs you finished after closing
 Podrace.
-**Watch with corrections…** does. Only use it if you trust whoever made the file, because a file made to
+**Watch with corrections…**, under **…** beside the run, does. Only use it if you trust whoever made the file, because a file made to
 do harm could take over your PC that way.
 
 **Leave the room to watch a replay.**
@@ -298,7 +298,7 @@ Vulkan packages for pure WoW64 Wine such as Arch's `wine`). If a Vulkan driver c
 - For a **GameCube adapter** in Wii U mode, Wine's `wineusb.sys` is disabled by default. Run
   `gc2sdl` so it appears as an Xbox controller.
 
-**Exporting PC logs on Linux**
+**Saving a report on Linux**
 
-Open *Settings → Help and logs → Export logs…*. The zip includes `pc-game.log`,
+Click *Settings → Help → Save a report…*. The zip includes `pc-game.log`,
 `pc-run.log`, `pc-replay.log` and up to ten earlier runs of each from `~/.local/share/podrace`.

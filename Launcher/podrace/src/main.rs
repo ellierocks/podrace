@@ -715,8 +715,8 @@ struct App {
     /// The PC replay whose own game states the player is asked to trust.
     confirm_states: Option<std::path::PathBuf>,
     start_from: Option<StartFrom>,
-    /// The player closed the splits, so none open by themselves.
-    splits_closed: bool,
+    /// The run to go to on the Replays page.
+    show_replay: Option<std::path::PathBuf>,
     /// The best time of each chapter in the saved replays.
     best: std::collections::HashMap<BestOf, runs::Best>,
     check: Option<RunningCheck>,
@@ -873,7 +873,7 @@ impl App {
             confirm_delete: None,
             confirm_states: None,
             start_from: None,
-            splits_closed: false,
+            show_replay: None,
             best: Default::default(),
             check: None,
             to_check: Default::default(),
@@ -1686,26 +1686,12 @@ impl App {
         });
     }
 
-    /// Opens the splits of the newest run and finds the best chapters, after a list was read.
+    /// Finds the best chapters, after a list was read.
     fn replays_changed(&mut self) {
         self.find_best();
-        let pc = self.settings.play_pc;
         let gone = |s: &StartFrom| !s.path.is_file();
         if self.start_from.as_ref().is_some_and(gone) {
             self.start_from = None;
-        }
-        // Play reads the list too, for the last run. The splits take a while to read.
-        if self.start_from.is_some() || self.splits_closed || self.page != Page::Replays {
-            return;
-        }
-        let has_splits = |run: Option<&runs::Run>| run.is_some_and(|r| r.cleared() > 0);
-        let newest = if pc {
-            self.pc_replays.iter().flatten().find(|r| has_splits(r.run.as_ref())).map(|r| r.path.clone())
-        } else {
-            self.replays.iter().flatten().find(|r| has_splits(r.run())).map(|r| r.path.clone())
-        };
-        if let Some(path) = newest {
-            self.open_splits(path);
         }
     }
 

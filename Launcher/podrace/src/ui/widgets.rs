@@ -29,7 +29,23 @@ pub(super) fn page_body(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
             ui.set_max_width(ui.available_width().min(1040.0));
             ui.spacing_mut().item_spacing.y = PANEL_GAP;
             add(ui);
+            follow_focus(ui);
         });
+}
+
+/// Scrolls to what Tab has just moved to, which egui leaves to the page.
+fn follow_focus(ui: &egui::Ui) {
+    let last = ui.scope_id().with("last focus");
+    let focused = ui.memory(|m| m.focused());
+    if ui.data(|d| d.get_temp::<Option<egui::Id>>(last)).flatten() == focused {
+        return;
+    }
+    ui.data_mut(|d| d.insert_temp(last, focused));
+    if let Some(response) = focused.and_then(|id| ui.ctx().read_response(id)) {
+        if response.layer_id == ui.layer_id() && ui.min_rect().intersects(response.rect) {
+            ui.scroll_to_rect(response.rect.expand(8.0), None);
+        }
+    }
 }
 
 /// Two panels side by side, as far apart as stacked ones.

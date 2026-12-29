@@ -1,4 +1,4 @@
-//! "Export logs": one zip a runner can send after a bad run, with the emulator's logs (which hold
+//! "Save a report": one zip a runner can send after a bad run, with the emulator's logs (which hold
 //! the link's counters each way), the launcher's settings without the TURN login, the launcher's
 //! own messages and the versions.
 

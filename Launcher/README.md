@@ -205,11 +205,11 @@ Podrace records co-op and solo runs as `.podrace-pc` files
 in the `Replays/PC` folder. Each holds the run's inputs, starting saves and settings, mods, room splits,
 and the game's state in every room and every 30 seconds. See [Replays](#replays) for the playback
 controls, splits, complete runs, resets, and what each result means. **Save a replay** under **Solo**, on by
-default, is the same switch as **Save solo runs** under **Replays**. Settings from before that default keep it off if
+default, is the same switch as **Save solo runs** under **More** on **Replays**. Settings from before that default keep it off if
 **Skip intro** was on or co-op runs weren't saved.
 
 **Watch** never loads the game states in a file that isn't yours, so one of those that differs ends as
-**Failed**. **Watch with corrections…** loads them. A file made to do harm could take over your PC that
+**Failed**. **Watch with corrections…**, under **…** beside the run, loads them. A file made to do harm could take over your PC that
 way, so only use it if you trust whoever made it. Replays from Podrace versions before 0.7.55 count as
 someone else's.
 
@@ -243,7 +243,7 @@ confirmed frame once packets return (even if a peer's address changed). If nothi
 30 s, the run ends cleanly. On Windows, allow **`LegoStarwars.exe`** (normally in `%LOCALAPPDATA%\Podrace\pc-jp-laa`) through Windows Defender Firewall when
 prompted on the first online run so UDP packets from your partner aren't blocked. Solo output goes to
 `pc-game.log` and linked output to `pc-run.log` in Podrace's data folder. The ten runs before are
-kept as `pc-game.N.log`, the highest N the newest, and so on. *Settings → Help and logs → Export logs…*
+kept as `pc-game.N.log`, the highest N the newest, and so on. *Settings → Help → Save a report…*
 includes them all.
 
 The log always ends with how the game ended and how long it ran. If it crashes, `Podrace PC: crash`
@@ -271,7 +271,7 @@ To time the stock game on Windows, close Podrace. In the release folder type `cm
 Explorer's address bar, press Enter, then run `set PODRACE_PC_STOCK=1` followed by
 `podrace.exe`. Choose **PC**, then **Start a run** under **Solo**. Stock keeps the game's own controls,
 display settings, renderer, movies, loads and game clock. The switch only applies to solo
-play. Quit the game normally, export logs, quit Podrace and close that command window.
+play. Quit the game normally, save a report, quit Podrace and close that command window.
 Launch normally for the Podrace comparison. Keep the same display, resolution, refresh
 rate and route. [The Windows checklist](../docs/pc-windows-check.md) covers both runs.
 
@@ -608,6 +608,13 @@ codes. A code that rewrites the game's own code while you play can make the two 
 
 ## Replays
 
+The page starts with your best finished run: the fastest Any%, or the first of the other categories you've
+finished. Runs with fast loads, codes or mods the rules may not allow don't count for it. Below are all
+your runs, newest first, with how long each took, who played and when. **Watch** plays one. Click a run for
+its splits and details. **…** beside it has the rest: other attempts, **Check**, **Export…**,
+**Open folder** and **Delete…**. **More** at the top has the switches for what's saved, **Combine…**,
+**Refresh**, **Open folder** and, for GameCube, **Save podrace.dol…**.
+
 Both versions save each run as a single compact, crash-durable file: `.podrace` for GameCube and
 `.podrace-pc` for PC, with controller inputs, metadata, mods (and Gecko codes on GameCube) and room
 splits. To share a single run, send its `.podrace` file, which another player adds with **Import…**, or use
@@ -620,7 +627,7 @@ All Episodes or 100% stay together in one file.
 
 A Wii recording (`podrace.dol`) can't start a new file, so it has every attempt since the Wii was turned
 on. The Replays page shows the best one: a complete run before any other, then the one with the most
-chapters. **Other attempts** has the rest. An attempt starts at the reset before a **New Game**. A save, a
+chapters. **Other attempts**, under **…**, has the rest. An attempt starts at the reset before a **New Game**. A save, a
 reset and **Load Game** stay in it. **Watch** plays only that attempt, and **Export…** (**Copy** for one on an SD card) saves it as its own
 replay. The recording itself is kept whole. Recordings on an SD card that are copied already, or that were
 given up in the first chapter, are behind **Show more**.
@@ -636,7 +643,7 @@ from before this version are put together the same way, by their times. The file
 
 ### Whether a run is complete
 
-Each replay says **Complete**, **Not complete** with what's missing, or **Can't tell** with the reason. It
+Click a replay and it says **Complete**, **Not complete** with what's missing, or **Can't tell** with the reason. It
 follows the categories on [speedrun.com](https://www.speedrun.com/lsw):
 
 | Category | Complete when |
@@ -665,11 +672,11 @@ Podrace shows what a recording has in it, and moderators still verify runs. It c
 the diner's codes, so it never says whether a run fits No OoB or Glitchless. If fast loads, Gecko codes or a mod that changes the game were on, the
 replay says so.
 
-The Replays page has separate **Save co-op runs** and **Save solo runs** switches for both games. Turn off
+**More** has separate **Save co-op runs** and **Save solo runs** switches for both games. Turn off
 the one you don't want before a practice run. On PC, recording a solo run finishes background loads at once, so
 the file can be played back reliably.
 
-Search saved recordings by chapter, player, UTC date or filename. **Complete only** shows recordings
+Search saved recordings by chapter, player, UTC date or filename. **Finished only** shows recordings
 with a completed category. Each game keeps its own search while the launcher is open. The list shows
 12 rows at a time. Click the page number to go straight to a page, or drag it to browse.
 
@@ -718,8 +725,8 @@ trigger twice. Pressing previous level within 1.5 seconds of a level's start jum
 
 ### Splits
 
-Every replay has its **Splits**: each chapter with its time, the difference to your best, and the time in the
-run. The newest run's are open already. **Watch** beside a chapter plays from there. Click a chapter to see
+Click a replay for its splits: each chapter with its time, the difference to your best, and the time in the
+run. **Watch** beside a chapter plays from there. Click a chapter to see
 its rooms, or type a time (`m:ss` or `h:mm:ss`) and click **Watch from time**. Your best chapters come from the replays you
 have, compared only with runs of the same kind: GameCube, Wii or PC, solo or co-op, and with or without fast loads.
 
@@ -732,7 +739,7 @@ can be bundled into a single `.podrace-run` archive with unified room splits and
   `.podrace-run` file. If the game crashed, the launcher can still match the saves it found on disk when the
   game stopped. That match stays on this PC. A shared recording without ending save hashes cannot show **Save verified**.
 - **Suggestions and manual combining:** on GameCube, Podrace detects consecutive save-and-reset segments
-  and offers **Combine into run** at the top of **Replays**, or you can click **Combine…** to pick and
+  and offers **Combine into run** at the top of **Replays**, or you can click **More → Combine…** to pick and
   order segments yourself.
 - Combined runs show **Rooms…** to jump straight to any room in any segment, and **Export…** / **Import…**
   to share the whole run as one `.podrace-run` file.
@@ -780,6 +787,9 @@ on at first. In co-op, the host chooses for both players.
 
 ## Settings
 
+**Help** is at the top: **Save a report…** saves one zip for a bug report, and nothing is sent by itself.
+**Report a problem** opens the issues page and **Fix a problem** opens the guide.
+
 Everything a run needs is in the launcher. See the [performance guide](../Readme.md#performance-and-input-latency)
 for graphics, system and connection settings.
 
@@ -788,7 +798,7 @@ that change a run, such as player names, fast loads and dual core, are on Play a
 
 - **Display:** for GameCube, the graphics backend, internal resolution, aspect ratio, anti-aliasing, texture
   filtering and fullscreen. For PC, resolution, VSync, windowed mode and, on Windows, refresh rate.
-  On Linux, **OBS game capture** starts either game with `obs-gamecapture`, so OBS can record it with a
+- **Streaming** (Linux): **OBS game capture** starts either game with `obs-gamecapture`, so OBS can record it with a
   Game Capture source. Install [obs-vkcapture](https://github.com/nowrep/obs-vkcapture) first, with its
   32-bit library too (`lib32-obs-vkcapture` on Arch) if your Wine runs the PC game as 32-bit.
   **MangoSplit timer** shows OBS's LiveSplit One timer in either game, fullscreen too. It needs
@@ -799,10 +809,8 @@ that change a run, such as player names, fast loads and dual core, are on Play a
 - **On screen** (GameCube): connection stats, a frame meter and on-screen messages. The PC
   version's **Show ping** is in the room.
 - **Sound and input** (GameCube): game volume and background input.
-- **Network:** the room server.
+- **Network:** the room server and, for the GameCube version on Linux and macOS, sharing shader lists.
 - **Updates:** automatic updates and betas.
-- **Help and logs:** **Export logs…** for a bug report and, for the GameCube version on Linux and macOS,
-  sharing shader lists.
 - **Advanced:** the hosting port. For GameCube, also STUN and TURN servers, shader mode (Hybrid
   ubershaders or Skip drawing), GPU texture decoding, CPU culling, backend multithreading, a custom
   emulator path, debug logs, the emulator's data and log folders, and **Open Podrace Dolphin**, the

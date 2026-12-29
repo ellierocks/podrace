@@ -130,10 +130,13 @@ that were on, for both players, and **Watch** turns on the same ones.
 ## Replays
 
 Co-op runs are saved to **Replays** as `.podrace-pc` files. Solo runs are too, unless you turn
-off **Save a replay** under **Solo** (the same switch as **Save solo runs** on **Replays**). Recording a solo
+off **Save a replay** under **Solo** (the same switch as **Save solo runs** under **More** on **Replays**). Recording a solo
 run finishes background loads at once, so the file can be played back reliably, and **Skip intro** does nothing
 while it's on. If you had **Skip intro** on or saving co-op runs off before solo runs were saved by default, saving
 them stays off until you turn it on.
+
+Your best finished run is at the top. Click any run for its splits and details. **…** beside it has the
+rest, such as **Export…**, **Delete…** and its other attempts.
 
 **Watch** opens the replay in a window with a floating control bar at the bottom. It hides itself after
 2.5 seconds of playing and comes back when you move the mouse, pause, jump or reach the end. Hover or drag
@@ -153,9 +156,8 @@ loads, pauses, desyncs and (in combined runs) restarts.
 | Show controls | Move mouse | `B` |
 | Stop | `Esc` or `Q` | |
 
-Each replay says whether the run is complete for Any%, All Levels, All Minikits, 100% or Free Play, or what's
-missing, and **Splits** has
-each chapter with its time and the difference to your best. **Watch** beside a chapter plays from there. Click
+A run you click says whether it's complete for Any%, All Levels, All Minikits, 100% or Free Play, or what's
+missing, and lists each chapter with its time and the difference to your best. **Watch** beside a chapter plays from there. Click
 a chapter to see its rooms, or type a time (`m:ss`). Recordings from before 0.9.0
 don't have minikits, True Jedi and Free Play, so they can't tell those categories. Moderators still verify runs.
 
@@ -166,7 +168,7 @@ can bundle them into one `.podrace-run` archive with unified room splits and Any
 
 - **Automatic on PC:** when a finished recording continues from your previous recording's save (same
   players, mode, mods and matching save file), Podrace joins them automatically.
-- **Manual:** click **Combine into run** on the suggestion card, or **Combine…** at the top of
+- **Manual:** click **Combine into run** on the suggestion card, or **More → Combine…** on
   **Replays**. Click **Rooms…** on a combined run to jump straight to any room in any segment, or
   **Export…** / **Import…** to share it as one file.
 
@@ -190,7 +192,7 @@ When a replay reaches the end, Podrace reports whether the inputs alone reproduc
   doesn't count as verified.
 - **Failed:** it differed and couldn't go on.
 
-**Watch with corrections…** also uses the game states saved in a file you got from someone else, or from
+**Watch with corrections…**, under **…**, also uses the game states saved in a file you got from someone else, or from
 an older Podrace. A file made to do harm could take over your PC that way, so only use it if you trust
 whoever made it.
 
@@ -208,6 +210,6 @@ whoever made it.
 - **`DESYNC` shows on screen:** the games no longer match. Stop and restart the run.
 
 To report a problem, click **Save a report…** where Podrace says that the run went wrong, or use *Settings →
-Help and logs → Export logs…*, **before** starting many more runs, and have your partner do the same. Attach
+Help → Save a report…*, **before** starting many more runs, and have your partner do the same. Attach
 both zips to an [issue](https://github.com/ellierocks767/podrace/issues) with what happened and roughly
 when. [What the zip contains](TROUBLESHOOTING.md#reporting-a-bad-run), which includes your player name.

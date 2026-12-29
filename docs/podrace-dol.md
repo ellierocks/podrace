@@ -42,7 +42,7 @@ Podrace releases include `podrace.dol`. Save it to the SD card from
    Keep the original. Partial means the last intact block has no finish flag.
 
 A recording can have many attempts. The launcher shows the best, and
-**Other attempts** has the rest. See [Attempts](#attempts).
+**Other attempts**, under **…** beside it, has the rest. See [Attempts](#attempts).
 
 **Do not use for leaderboard runs yet.** The test device emulates SD traffic
 in shared memory. It cannot establish adapter compatibility, physical card

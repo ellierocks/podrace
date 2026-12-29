@@ -55,12 +55,12 @@ way on both.
 - Every run saves as a single compact, crash-durable file (`.podrace` on GameCube, `.podrace-pc` on PC)
   with inputs, metadata, mods and room splits. Both games share the same replay controls: play/pause,
   frame stepping, `0.25x` to `8x` speed, a timeline with room/level/load/pause/desync markers,
-  **Start from…** any room or timestamp, and keyboard and controller shortcuts.
+  watching from any chapter, room or time, and keyboard and controller shortcuts.
 - Multi-segment save-and-reset runs can be bundled into a single `.podrace-run` archive with continuity
   checks and Any% timing (automatic on PC when continuing from a matching save, or with **Combine…**). On
   GameCube, starting a New Game splits into a fresh replay file so mid-run resets stay in one run.
 - **Solo** runs on one machine with no added input delay, with separate **Save co-op runs** and
-  **Save solo runs** switches on **Replays**. On GameCube a second player can join on the adapter's port 2,
+  **Save solo runs** switches under **More** on **Replays**. On GameCube a second player can join on the adapter's port 2,
   or with the keys or gamepad set for Port 2.
 
 **Updates**
@@ -158,7 +158,7 @@ rollbacks or ping spikes.
 [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md) explains the launcher's messages and what
 a report holds. Bugs and questions go in
 [issues](https://github.com/ellierocks767/podrace/issues); attach the zip from **Save a report** or
-**Export logs** after a bad run.
+*Settings → Help* after a bad run.
 
 ## How it works
 

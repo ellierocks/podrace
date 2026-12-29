@@ -109,10 +109,17 @@ fn replay_card_renders_full_run_metadata_without_overflow() {
         run: None,
     };
     let texts = rendered_text(600.0, 480.0, |ui| {
-        replay_card(ui, &RunCard::gc(&replay, None), 0, None, true, None, None);
+        let mut open = crate::StartFrom {
+            path: replay.path.clone(),
+            chapter: None,
+            rooms: Vec::new(),
+            room_times: Vec::new(),
+            time_text: String::new(),
+        };
+        replay_card(ui, &RunCard::gc(&replay, None), 0, None, true, None, Some(&mut open));
     });
     assert!(texts.iter().any(|(t, _)| t == "With Alex"));
-    assert!(texts.iter().any(|(t, _)| t == "Watch anyway"));
+    assert!(texts.iter().any(|(t, _)| t == "Watch"));
     for detail in ["24:18", "214 KB", "Dual core", "Gecko codes", "Room ROOM", "Retake Theed Palace"] {
         assert!(texts.iter().any(|(t, _)| t.contains(detail)), "missing {detail}");
     }
@@ -690,14 +697,19 @@ fn pc_replay_card_shows_incompatible_warning_and_fits_width() {
         ..Default::default()
     };
     let texts = rendered_text(600.0, 480.0, |ui| {
-        replay_card(ui, &RunCard::pc(&incompatible, None), 0, None, true, None, None);
+        let mut open = crate::StartFrom {
+            path: incompatible.path.clone(),
+            chapter: None,
+            rooms: Vec::new(),
+            room_times: Vec::new(),
+            time_text: String::new(),
+        };
+        replay_card(ui, &RunCard::pc(&incompatible, None), 0, None, true, None, Some(&mut open));
     });
     assert!(texts.iter().any(|(t, _)| t.contains("Incompatible version")));
     assert!(texts.iter().any(|(t, _)| t.contains("Incomplete")));
     assert!(texts.iter().any(|(t, _)| t.contains("Desynced, repaired 2 times")));
-    assert!(texts.iter().any(|(t, _)| t == "Watch anyway"));
-    assert!(texts.iter().any(|(t, _)| t == "Export…"));
-    assert!(texts.iter().any(|(t, _)| t == "Watch with corrections…"));
+    assert!(texts.iter().any(|(t, _)| t == "Can't be played here" || t.starts_with("Older version")));
     assert!(texts.iter().any(|(t, _)| t.starts_with("Ellie with A runner")));
     assert!(texts.iter().any(|(t, _)| t.contains("Made by an older version")));
     for (text, rect) in &texts {
@@ -754,4 +766,68 @@ fn linux_setup_banners_wrap_and_fit_width() {
             "Linux setup banner text overflowed: {text:?} {rect:?}"
         );
     }
+}
+
+/// Tab reaches everything on a page, and brings it into a window of the smallest size.
+#[test]
+fn every_page_follows_the_keyboard() {
+    use crate::RoomMode;
+    let dir = tempfile::tempdir().unwrap();
+    let mut wrong = Vec::new();
+    for pc in [false, true] {
+        for page in [Page::Play, Page::Replays, Page::Mods, Page::Controls, Page::Settings] {
+            for room in [false, true] {
+                if room && page != Page::Play {
+                    continue;
+                }
+                let mut app = previews::app(&dir.path().join(format!("{page:?}{pc}{room}")), true);
+                app.settings.play_pc = pc;
+                if room {
+                    previews::enter_room(&mut app, if pc { RoomMode::Pc } else { RoomMode::GameCube }, 0, true);
+                    app.room_options = true;
+                } else {
+                    app.page = page;
+                }
+                let ctx = egui::Context::default();
+                style(&ctx);
+                ctx.all_styles_mut(|s| s.scroll_animation = egui::style::ScrollAnimation::none());
+                let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(820.0, 560.0));
+                let mut frame = |events: Vec<egui::Event>| {
+                    let raw = egui::RawInput { screen_rect: Some(screen), events, ..Default::default() };
+                    let mut out = ctx.run_ui(raw, |ui| {
+                        egui::CentralPanel::default().frame(egui::Frame::new()).show(ui, |ui| app.draw(ui));
+                    });
+                    out.textures_delta.clear();
+                };
+                for _ in 0..3 {
+                    frame(vec![]);
+                }
+                let mut seen = Vec::new();
+                for _ in 0..200 {
+                    frame(vec![egui::Event::Key {
+                        key: egui::Key::Tab,
+                        physical_key: None,
+                        pressed: true,
+                        repeat: false,
+                        modifiers: Default::default(),
+                    }]);
+                    for _ in 0..3 {
+                        frame(vec![]);
+                    }
+                    let Some(id) = ctx.memory(|m| m.focused()) else { continue };
+                    if seen.contains(&id) {
+                        break;
+                    }
+                    seen.push(id);
+                    let rect = ctx.read_response(id).unwrap().rect;
+                    if rect.height() < 500.0 && !screen.expand(1.0).contains_rect(rect) {
+                        wrong.push(format!("{page:?} pc={pc} room={room}: number {} at {rect:?}", seen.len()));
+                    }
+                }
+                println!("{page:?} pc={pc} room={room}: {}", seen.len());
+                assert!(seen.len() > 8, "{page:?} pc={pc} room={room}: only {}", seen.len());
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{} out of view:\n{}", wrong.len(), wrong.join("\n"));
 }
