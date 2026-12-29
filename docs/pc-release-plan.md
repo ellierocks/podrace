@@ -401,6 +401,12 @@ The PC runner uses the same contract as the emulator, so rooms treat both alike.
 
 - Signed Windows builds. SignPath signs open source projects for free, but each signing needs a manual
   approval, which doesn't fit automatic betas, and a project has to be accepted first.
+- Lightsaber colours, as a mod with options.
+- Profile pictures: a player's own picture in the circle in place of their character's icon. It needs a size limit,
+  a way to hide the other player's, and Ellie's ruling on sending pictures between players, as mods never are. In a
+  GameCube room both games need the same pictures in memory. Work on it starts once mod options are out.
+- Both are free for everyone, like the rest of Podrace. Donations go through Ko-fi, and unlock nothing. Ellie asked for
+  these on 29 December 2026.
 - Everything under *Cut from 1.0*.
 
 ## Notes for contributors
