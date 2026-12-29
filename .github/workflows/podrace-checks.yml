@@ -337,56 +337,7 @@ jobs:
 
       - name: Unit tests
         if: github.event_name != 'push'
-        run: |
-          # One process per suite, on every processor. Tests in a suite can depend on each other
-          # (CoreTiming.BasicOrder sets up CoreTiming.SharedSlot), so only the slow suites in SPLIT run
-          # one process per test, and start first. Their tests each make their own session or link, on
-          # ports the system picks.
-          python3 - <<'PY'
-          import concurrent.futures, json, os, subprocess, sys, tempfile, time
-
-          SPLIT = {"OrcaCoSeats", "OrcaDirectLink", "OrcaDoubles", "OrcaSessionRelay"}
-          exe = "build/Binaries/Tests/tests"
-          jobs, suite = [], ""
-          for line in subprocess.check_output([exe, "--gtest_list_tests"], text=True).splitlines():
-              if line.startswith("  "):
-                  if suite in SPLIT:
-                      jobs.append(f"{suite}.{line.split()[0]}")
-              elif line.split(" ")[0].endswith("."):
-                  suite = line.split(" ")[0][:-1]
-                  if suite not in SPLIT:
-                      jobs.append(f"{suite}.*")
-          jobs.sort(key=lambda name: name.endswith(".*"))
-
-          def run(name):
-              with tempfile.TemporaryDirectory(dir=os.environ["RUNNER_TEMP"]) as root:
-                  env = dict(os.environ)
-                  for key, sub in (("HOME", "home"), ("XDG_CONFIG_HOME", "config"), ("XDG_DATA_HOME", "data"),
-                                   ("XDG_CACHE_HOME", "cache"), ("TMPDIR", "tmp")):
-                      env[key] = os.path.join(root, sub)
-                      os.mkdir(env[key])
-                  report = os.path.join(root, "report.json")
-                  start = time.monotonic()
-                  proc = subprocess.run(
-                      [exe, "--gtest_brief=1", f"--gtest_filter={name}", f"--gtest_output=json:{report}"],
-                      env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-                  tests = 0
-                  if os.path.exists(report):
-                      with open(report) as f:
-                          tests = json.load(f)["tests"]
-                  # A process that dies early, or a filter that matches nothing, must not pass.
-                  return name, proc.returncode or (0 if tests else 1), time.monotonic() - start, tests, proc.stdout
-
-          with concurrent.futures.ThreadPoolExecutor(os.cpu_count()) as pool:
-              results = list(pool.map(run, jobs))
-          for name, code, seconds, tests, log in results:
-              if code:
-                  print(f"=== {name} FAILED (exit {code}, {seconds:.1f}s)\n{log}", flush=True)
-          print(f"{sum(r[3] for r in results)} tests in {len(results)} processes. Slowest:")
-          for name, _, seconds, _, _ in sorted(results, key=lambda r: -r[2])[:10]:
-              print(f"  {seconds:6.1f}s  {name}")
-          sys.exit(any(r[1] for r in results))
-          PY
+        run: Tools/podrace/run-tests.py --workdir . --jobs "$(nproc)"
 
       - name: Save ccache
         if: github.ref == 'refs/heads/main' && steps.ccache.outputs.cache-hit != 'true'

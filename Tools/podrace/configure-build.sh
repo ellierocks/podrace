@@ -6,6 +6,7 @@ set -euo pipefail
 cd "$(git rev-parse --show-toplevel)"
 if [ -f build/CMakeCache.txt ]; then
   echo "build/ is already configured. After the edit: ninja -C build tests"
+  echo "Then: Tools/podrace/run-tests.py"
   exit 0
 fi
 if ! command -v ccache >/dev/null; then
@@ -24,4 +25,4 @@ cmake -S . -B build -G Ninja \
   -DCMAKE_C_COMPILER_LAUNCHER="$PWD/Tools/podrace/ccache-launch.sh" \
   -DCMAKE_CXX_COMPILER_LAUNCHER="$PWD/Tools/podrace/ccache-launch.sh"
 echo "Configured. After the edit: ninja -C build tests"
-echo "Then: ./build/Binaries/Tests/tests --gtest_filter='Suite.*'"
+echo "Then: Tools/podrace/run-tests.py"
