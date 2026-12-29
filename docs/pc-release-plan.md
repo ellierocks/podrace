@@ -54,7 +54,8 @@ stop 1.0.
 ## Rules until 1.0
 
 - **Feature freeze.** The launcher overhaul is the last big change. Apart from it, only fixes for
-  problems found in testing. A new idea goes under *After 1.0*.
+  problems found in testing. A new idea goes under *After 1.0*. Ellie asked for priority 11 in 1.0 on
+  29 December 2026.
 - **Co-op freeze.** Once the candidate is named, only a blocker may change what the games run in co-op.
 - **Few co-op breaks.** A `LINK_COMPAT` bump makes both testers update. Batch them, and never merge
   one while a test session is planned or running.
@@ -325,6 +326,7 @@ Ship 1.0 only if all of these hold:
 - [ ] Priority 3's lists have no unexplained row.
 - [ ] The full run's replay verifies on a third machine, and the file format is final.
 - [ ] No open blocker: a desync, crash, freeze, lost save, or failed connection on normal networks.
+- [ ] Someone has watched a whole run live, on GameCube and on PC (priority 11).
 - [ ] The guides match the candidate, and it installs and updates cleanly on Windows and Linux.
 
 Then merge a `chore(release):` commit for 1.0.0, publish it as a beta, install that beta from its release page, play one
@@ -332,6 +334,35 @@ linked level, and run `Tools/podrace/promote-release.sh`. If the build is bad af
 promote a fixed 1.0.1; players already on 1.0 won't go back to an older release by themselves.
 
 **If a box is empty,** the release candidate stays the stable release and 1.0 waits.
+
+### 11. Watch a run live with a code (agent, for 1.0)
+
+Someone who isn't playing enters a code, and their own copy of the game plays the run as it happens. Solo and
+co-op, GameCube and PC. Only the inputs are sent, never video, so a watcher needs the game and Podrace.
+
+**How it should work**
+
+- The launcher reads the replay file while the game writes it, and sends what is new to the room server once a
+  second. The game doesn't know about it, so a watcher can't slow it down or change it.
+- The room server passes it on to everyone watching and keeps the run so far for those who join later. Watchers
+  and players never connect to each other, so neither sees the other's IP address.
+- The game's saved states are left out: they're most of the file, and a watcher shouldn't load a stranger's.
+  Someone who joins late plays the run so far unseen, as a seek does.
+- Watching is off until a player turns it on for a run. Both players see it before they ready up, and see who
+  is watching.
+- A player can add a delay, for races. The launcher holds the run back, so nobody can get around it.
+- No splits, timers or comparisons for watchers, and no in-between frames.
+
+**Steps**
+
+- [ ] A stream of a run in progress from the launcher, with a test that a dead or slow server changes nothing for
+  the game.
+- [ ] The room server's side, on Cloudflare and in `podrace-server`, with a daily limit so that watching can never
+  use up what rooms need.
+- [ ] Playing a run that is still growing, on PC and on GameCube.
+- [ ] Turning it on, the code, the delay and the list of watchers in the launcher.
+- [ ] Remove GameCube spectator mode once this covers it. Rooms with players on 0.9.0 keep working, and
+  replays made with it still play.
 
 ## Cut from 1.0
 
