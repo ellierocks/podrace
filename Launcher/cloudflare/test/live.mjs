@@ -62,6 +62,14 @@ class Client {
   }
 }
 
+// Connections don't wait for each other, so the start could overtake a watcher who is getting ready.
+async function allReady(player) {
+  for (;;) {
+    const msg = await player.next();
+    if (msg.t === "watchers" && msg.list.length > 0 && msg.list.every((w) => w.ready)) return;
+  }
+}
+
 async function share(code = newCode()) {
   const player = new Client(code, { t: "open", protocol: 1, about });
   const { t, token } = await player.next();
@@ -105,6 +113,7 @@ const tests = {
     const { code, player, token } = await share();
     const [ada, bo] = [await watch(code, "Ada"), await watch(code, "Bo")];
     for (const c of [ada, bo]) c.send({ t: "ready", ready: true });
+    await allReady(player);
     player.send({ t: "start" });
     await ada.is({ t: "started" });
     await bo.is({ t: "started" });
@@ -113,9 +122,11 @@ const tests = {
     await bo.is(piece(0, 0, "missed"));
     const back = await watch(code, "Ada", ada.token);
     assert.deepEqual([back.joined.id, back.joined.started, back.joined.ready], [1, true, true]);
-    player.inbox.length = 0;
     back.send({ t: "from", at: 0 });
-    await player.is({ t: "from", id: 1, at: 0 });
+    let asked;
+    do asked = await player.next();
+    while (asked.t === "watchers");
+    assert.deepEqual(asked, { t: "from", id: 1, at: 0 });
     player.send(piece(1, 0, "missed"));
     await back.is(piece(1, 0, "missed"));
     await bo.quiet();
@@ -166,10 +177,7 @@ const tests = {
     assert.equal(new Set(all.map((c) => c.joined.id)).size, 100);
     assert.equal((await watch(code, "More")).joined.message, "Too many people are watching this run.");
     for (const c of all) c.send({ t: "ready", ready: true });
-    const ready = async () => {
-      for (;;) if ((await player.next()).list.every((w) => w.ready)) return;
-    };
-    await ready();
+    await allReady(player);
     player.send({ t: "start" });
     for (const c of all) await c.is({ t: "started" });
     const from = performance.now();
