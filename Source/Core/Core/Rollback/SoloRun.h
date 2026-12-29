@@ -29,9 +29,8 @@ namespace Rollback::SoloRun
 // controller; `reset` is set while the reset button is held (RequestSyncedReset).
 void OnBoundary(Core::System& system, const GCPadStatus& local, bool reset);
 
-// The game's port 2 in a solo run or a spectated one (LinkMatch.h, ORCA_LINK_SPECTATE): the
-// GameCube adapter's port 2 when a controller is plugged in there, else Dolphin's port 2 mapping,
-// unplugged while its device is.
+// The game's port 2 in a solo run: the GameCube adapter's port 2 when a controller is plugged in
+// there, else Dolphin's port 2 mapping, unplugged while its device is.
 Orca::Net::Pad PortTwoPad();
 
 // The pad for the game's `port` this frame, reset bit included; nullopt before the first boundary

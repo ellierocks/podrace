@@ -422,7 +422,6 @@ pub(crate) fn enter_room(app: &mut App, mode: RoomMode, seat: u8, partner: bool)
         fast_loads_supported: true,
         mod_options_supported: true,
         room_settings: RoomSettings::default(),
-        spectator: false,
         fast_loads: false,
         chat: String::new(),
         offline: false,
@@ -462,7 +461,6 @@ pub(crate) fn running(mode: RoomMode) -> crate::Run {
         mode,
         game: None,
         swapped: false,
-        spectate: false,
         status: "playing".into(),
         detail: String::new(),
         stopping: false,
@@ -471,7 +469,6 @@ pub(crate) fn running(mode: RoomMode) -> crate::Run {
         desync: None,
         repairs: Vec::new(),
         peer_ended: false,
-        watcher_left: false,
         path: String::new(),
         replay: None,
     }
@@ -814,13 +811,6 @@ fn render_page_previews() {
                 ..running(mode)
             });
         }),
-        ("room-spectate", |a, mode| {
-            enter_room(a, mode, 0, true);
-            let lobby = a.lobby.as_mut().unwrap();
-            lobby.spectator = true;
-            lobby.room_settings.spectator = true;
-            lobby.room_settings.code_names = vec!["Nocuts Noships 3.9".into(), "Baby Menu".into()];
-        }),
         ("room-alone", |a, mode| {
             enter_room(a, mode, 0, false);
             a.log.clear();
@@ -833,7 +823,7 @@ fn render_page_previews() {
         }
         for (game, mode) in [("gc", RoomMode::GameCube), ("pc", RoomMode::Pc)] {
             if match game {
-                "pc" => name.starts_with("codes") || name == "room-spectate",
+                "pc" => name.starts_with("codes"),
                 _ => name == "playing",
             } {
                 continue;

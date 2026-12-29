@@ -206,8 +206,6 @@ struct Lobby {
     /// The server passes on what the host set in its mods' options.
     mod_options_supported: bool,
     room_settings: RoomSettings,
-    /// The host's pick for this room: it plays ports 1 and 2 and the guest watches. Not saved.
-    spectator: bool,
     fast_loads: bool,
     chat: String,
     /// The room server went away mid-run: the run carries on over its own link.
@@ -280,8 +278,6 @@ struct Run {
     /// None while a linked PC game is still starting off the UI thread (Wine prefix setup).
     game: Option<RunningGame>,
     swapped: bool,
-    /// Spectator mode: the host plays both ports and the guest watches.
-    spectate: bool,
     status: String,
     detail: String,
     /// Podrace asked the game to stop.
@@ -296,8 +292,6 @@ struct Run {
     repairs: Vec<String>,
     /// The other player's game ended first.
     peer_ended: bool,
-    /// Spectator mode: the watcher stopped watching and the host plays on.
-    watcher_left: bool,
     /// How the link reaches the other player ("direct host/host 23 ms").
     path: String,
     /// The replay file the run is saved in.
@@ -1475,10 +1469,7 @@ impl App {
             nametags: mods.iter().any(|m| m.id == mods::NAMETAGS),
             codes_ini: self.codes.active_ini(),
             code_names: self.codes.active_names(),
-            spectator: self
-                .lobby
-                .as_ref()
-                .is_some_and(|lobby| lobby.seat == 0 && lobby.spectator),
+            spectator: false,
             baby_menu: false,
             mods,
         }
@@ -1636,7 +1627,6 @@ impl App {
             fast_loads_supported: false,
             mod_options_supported: false,
             room_settings: initial_settings,
-            spectator: false,
             fast_loads: false,
             chat: String::new(),
             offline: false,
@@ -2765,15 +2755,6 @@ impl App {
                     format!("{name}'s game ended: {reason}")
                 };
                 match &mut self.run {
-                    // The host plays on when its watcher goes.
-                    Some(run) if run.spectate && lobby.seat == 0 => {
-                        run.watcher_left = true;
-                        self.log.push(if reason == "stopped" {
-                            format!("{name} stopped watching.")
-                        } else {
-                            format!("{name} stopped watching: {reason}.")
-                        });
-                    }
                     // Ours ends too, saying why: the games can't go on apart.
                     Some(run) if run.status != "ended" && !run.stopping => {
                         run.peer_ended = true;
@@ -2854,13 +2835,7 @@ impl App {
         let Some(lobby) = &self.lobby else { return };
         let Some(peer) = &lobby.peer else { return };
         let synced = self.uses_synced_room_settings();
-        // Spectator mode keeps the host on port 1 (and 2): a swap doesn't apply.
-        let spectate = synced && lobby.room_settings.spectator;
-        let port = if spectate {
-            lobby.seat
-        } else {
-            lobby.seat ^ u8::from(swapped)
-        };
+        let port = lobby.seat ^ u8::from(swapped);
         let Some(emulator) = game::find_emulator(&self.settings) else {
             lobby.room.send(ClientMsg::Ended {
                 reason: "couldn't find the emulator".into(),
@@ -2925,7 +2900,7 @@ impl App {
                 console: None,
                 dual_core,
                 fast_loads,
-                spectator: spectate,
+                spectator: false,
                 nametags: false,
                 mods: used_mods,
             };
@@ -2954,14 +2929,8 @@ impl App {
             codes,
             mods,
             record: record.clone(),
-            spectate,
         };
-        let names = if spectate {
-            let host = if port == 0 { &self.settings.name } else { &peer.player.name };
-            game::spectate_names(host)
-        } else {
-            game::seat_names(port, &self.settings.name, &peer.player.name)
-        };
+        let names = game::seat_names(port, &self.settings.name, &peer.player.name);
         let _ = controls::ensure_defaults(&self.dirs.user);
         // It writes to the same cache.
         self.shader_prep = None;
@@ -2979,11 +2948,9 @@ impl App {
                 for data in self.pending_signals.drain(..) {
                     game.signal(&data);
                 }
-                self.log.push(match (spectate, port, delay) {
-                    (true, 0, _) => format!("Run started. {} is watching.", peer.player.name),
-                    (true, _, _) => format!("Watching {}'s run.", peer.player.name),
-                    (false, _, 0) => "Run started with adaptive input delay.".to_string(),
-                    (false, _, _) => format!("Run started with input delay {delay}."),
+                self.log.push(match delay {
+                    0 => "Run started with adaptive input delay.".to_string(),
+                    _ => format!("Run started with input delay {delay}."),
                 });
                 self.run_generation += 1;
                 self.share_run(RoomMode::GameCube, record.as_deref(), false);
@@ -2992,7 +2959,6 @@ impl App {
                     mode: RoomMode::GameCube,
                     game: Some(RunningGame::Emulator(game)),
                     swapped,
-                    spectate,
                     status: "starting".into(),
                     detail: String::new(),
                     stopping: false,
@@ -3001,7 +2967,6 @@ impl App {
                     desync: None,
                     repairs: Vec::new(),
                     peer_ended: false,
-                    watcher_left: false,
                     path: String::new(),
                     replay: record,
                 });
@@ -3205,7 +3170,6 @@ impl App {
             mode: RoomMode::Pc,
             game: None,
             swapped: false,
-            spectate: false,
             status: "starting".into(),
             detail: String::new(),
             stopping: false,
@@ -3214,7 +3178,6 @@ impl App {
             desync: None,
             repairs: Vec::new(),
             peer_ended: false,
-            watcher_left: false,
             path: String::new(),
             replay: record,
         });
@@ -4497,7 +4460,6 @@ mod tests {
             mode: super::RoomMode::Pc,
             game: None,
             swapped: false,
-            spectate: false,
             status: "starting".into(),
             detail: String::new(),
             stopping: false,
@@ -4506,7 +4468,6 @@ mod tests {
             desync: None,
             repairs: Vec::new(),
             peer_ended: false,
-            watcher_left: false,
             path: String::new(),
             replay: None,
         }

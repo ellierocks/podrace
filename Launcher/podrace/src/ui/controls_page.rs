@@ -1145,7 +1145,7 @@ pub(super) fn controllers_card(ui: &mut egui::Ui, view: PortView) -> Option<Port
             RichText::new(if port == 1 {
                 "You play with these, in a room or solo."
             } else {
-                "A second player at this computer, in solo games or when you host in spectator mode."
+                "A second player at this computer, in solo games."
             })
             .color(WEAK),
         );
