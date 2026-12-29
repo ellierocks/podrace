@@ -533,6 +533,9 @@ fn mod_row(
                 "The host picks this one."
             });
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            if !row.options.is_empty() && ui.button(if row.open { "Done" } else { "Options" }).clicked() {
+                row.open = !row.open;
+            }
             if !row.missing {
                 let kind = if row.changes_game { "Changes the game" } else { "Looks only" };
                 let tip = if row.shared {
@@ -564,22 +567,15 @@ fn mod_row(
                     (format!("{by} {} · {}", row.author, row.about), WEAK)
                 };
                 ui.add(egui::Label::new(RichText::new(text).small().color(color)).wrap());
-                if row.file.is_none() && row.options.is_empty() {
-                    return;
-                }
+                let Some((file, hash)) = &row.file else { return };
                 ui.spacing_mut().interact_size.y = 20.0;
                 ui.horizontal(|ui| {
                     ui.spacing_mut().button_padding.x = 0.0;
                     ui.spacing_mut().item_spacing.x = 14.0;
-                    if !row.options.is_empty() {
-                        options_link(ui, &mut row.open);
-                    }
-                    if let Some((file, hash)) = &row.file {
-                        ui.label(RichText::new("Added by you").small().color(ACCENT)).on_hover_text(format!(
-                            "It isn't part of Podrace. Everyone in a room needs this same file: {hash}."
-                        ));
-                        file_buttons(ui, file, locked, removing, action);
-                    }
+                    ui.label(RichText::new("Added by you").small().color(ACCENT)).on_hover_text(format!(
+                        "It isn't part of Podrace. Everyone in a room needs this same file: {hash}."
+                    ));
+                    file_buttons(ui, file, locked, removing, action);
                 });
             });
         });
@@ -591,14 +587,6 @@ fn mod_row(
             ui.vertical(|ui| options_menu(ui, game, &row.options, &mut row.values, locked || row.host));
         });
         ui.add_space(4.0);
-    }
-}
-
-fn options_link(ui: &mut egui::Ui, open: &mut bool) {
-    let link = egui::Button::new(RichText::new("Options").small().color(PINK)).frame(false);
-    let response = ui.add(link);
-    if response.clicked() {
-        *open = !*open;
     }
 }
 

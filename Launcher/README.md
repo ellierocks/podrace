@@ -622,7 +622,7 @@ in every game. They are off at first, except the GameCube version's **Nametags**
 their character. Its others are Room timer, Input display, Room retry and Hide scenes, all for practice; [the PC guide](../docs/PC-GUIDE.md#mods) describes the PC version's. Podrace says which mod is missing, doesn't fit the game or clashes with another, and doesn't start the
 run.
 
-**Options** on a mod opens its settings, such as the size and colour of Room timer. They count from the next start of the
+The **Options** button on a mod opens its settings, such as the size and colour of Room timer. They count from the next start of the
 game, and **Reset to defaults** puts them back.
 
 For the GameCube version the page also has your Gecko codes, and says under each name whether it is a full mod or a
