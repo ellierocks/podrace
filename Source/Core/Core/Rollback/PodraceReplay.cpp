@@ -75,12 +75,11 @@ struct ChapterRange
 };
 
 constexpr ChapterRange kChapters[] = {
-    {0, 6, "Negotiations"},      {7, 13, "Invasion"},     {14, 22, "Escape"},
-    {23, 32, "Podrace"},         {33, 43, "Theed"},       {44, 50, "Darth Maul"},
-    {52, 61, "Kamino"},          {62, 71, "Factory"},     {72, 75, "Jedi Battle"},
-    {76, 78, "Gunship"},         {79, 83, "Dooku"},       {86, 87, "Coruscant"},
-    {88, 97, "Chancellor"},      {98, 99, "Grievous"},    {100, 104, "Kashyyyk"},
-    {105, 110, "Ruin"},          {111, 115, "Vader"},     {119, 122, "Bonus"},
+    {0, 6, "Negotiations"},  {7, 13, "Invasion"},    {14, 22, "Escape"},     {23, 32, "Podrace"},
+    {33, 43, "Theed"},       {44, 50, "Darth Maul"}, {52, 61, "Kamino"},     {62, 71, "Factory"},
+    {72, 75, "Jedi Battle"}, {76, 78, "Gunship"},    {79, 83, "Dooku"},      {86, 87, "Coruscant"},
+    {88, 97, "Chancellor"},  {98, 99, "Grievous"},   {100, 104, "Kashyyyk"}, {105, 110, "Ruin"},
+    {111, 115, "Vader"},     {119, 122, "Bonus"},
 };
 
 constexpr s32 kOutroLevels[] = {5, 12, 21, 30, 31, 42, 59, 60, 74, 82, 95, 96};
@@ -258,6 +257,72 @@ bool HasActiveUpperPorts(const std::vector<Orca::Net::Pads>& frames)
       return true;
   }
   return false;
+}
+
+// Adds a FRAMES chunk's frames, which have to follow the ones in `frames`. `raw` is only kept for
+// its memory.
+bool DecodeFrames(std::span<const u8> payload, std::vector<u8>* raw,
+                  std::vector<Loopback::RecordedFrame>* frames)
+{
+  if (payload.size() < kFramesPrefixSize)
+    return false;
+  const u32 first_frame = ReadU32(payload.data());
+  const u16 frame_count = ReadU16(payload.data() + 4);
+  const u8 ports = payload[6];
+  const u8 checksum_count = payload[7];
+  if (frame_count == 0 || (ports != 2 && ports != 4) || first_frame != frames->size())
+    return false;
+
+  const size_t lanes = static_cast<size_t>(ports) * kPadBytes;
+  const size_t expected_raw =
+      static_cast<size_t>(frame_count) * lanes + static_cast<size_t>(checksum_count) * 10;
+  raw->resize(expected_raw);
+  const size_t decompressed =
+      ZSTD_decompress(raw->data(), raw->size(), payload.data() + kFramesPrefixSize,
+                      payload.size() - kFramesPrefixSize);
+  if (ZSTD_isError(decompressed) || decompressed != expected_raw)
+    return false;
+
+  const size_t base = frames->size();
+  frames->resize(base + frame_count);
+  std::vector<u8> prev(lanes, 0);
+  for (size_t f = 0; f < frame_count; ++f)
+  {
+    Loopback::RecordedFrame& dst = (*frames)[base + f];
+    for (u8 p = 0; p < Orca::Net::MAX_SEATS; ++p)
+      dst.pads[p] = Orca::Net::UNPLUGGED_PAD;
+    for (u8 p = 0; p < ports; ++p)
+    {
+      for (size_t b = 0; b < kPadBytes; ++b)
+      {
+        const size_t lane = static_cast<size_t>(p) * kPadBytes + b;
+        const u8 val = (*raw)[lane * frame_count + f] ^ prev[lane];
+        prev[lane] = val;
+        dst.pads[p][b] = val;
+      }
+    }
+  }
+  const u8* cs = raw->data() + static_cast<size_t>(frame_count) * lanes;
+  for (u8 i = 0; i < checksum_count; ++i)
+  {
+    const u16 offset = ReadU16(cs + i * 10);
+    if (offset < frame_count)
+      (*frames)[base + offset].checksum = ReadU64(cs + i * 10 + 2);
+  }
+  return true;
+}
+
+void DecodeMarkers(std::span<const u8> payload, std::vector<Marker>* markers)
+{
+  for (size_t off = 0; off + 12 <= payload.size(); off += 12)
+  {
+    Marker m;
+    m.frame = ReadU32(payload.data() + off);
+    m.kind = payload[off + 4];
+    m.flags = payload[off + 5];
+    m.value = static_cast<s32>(ReadU32(payload.data() + off + 8));
+    markers->push_back(m);
+  }
 }
 
 bool WriteRawChunk(File::IOFile& file, u8 tag, const void* payload, size_t len)
@@ -485,8 +550,8 @@ void FrameClock::Start(u64 us)
 
 void FrameClock::Note(u32 frame, u64 us, s64 tolerance_us, std::vector<Marker>* out)
 {
-  const s64 expected = static_cast<s64>(m_noted_us) +
-                       RefreshesUs(s64{frame - m_noted_frame} * m_noted_step);
+  const s64 expected =
+      static_cast<s64>(m_noted_us) + RefreshesUs(s64{frame - m_noted_frame} * m_noted_step);
   if (std::abs(static_cast<s64>(us) - expected) <= tolerance_us)
     return;
   m_noted_frame = frame;
@@ -610,7 +675,8 @@ void Lsw1RoomTracker::Update(u32 frame, const Lsw1Progress& cur, std::vector<Roo
     if (!m_loaded)
     {
       m_run_ended = false;
-      out->push_back(RoomSplit{frame, 0, kLsw1Title, kRoomNewGame, kRoomFlagAnyPercent, "New Game"});
+      out->push_back(
+          RoomSplit{frame, 0, kLsw1Title, kRoomNewGame, kRoomFlagAnyPercent, "New Game"});
     }
     else
     {
@@ -826,7 +892,7 @@ bool Writer::Open(const std::string& path)
   {
     m_meta_json.clear();
     m_codes.clear();
-    File::IOFile init(path, "wb");
+    File::IOFile init(path, "wb", File::SharedAccess::Read);
     if (!init.IsOpen() || !WriteHeader(init) || !init.Flush())
       return false;
   }
@@ -834,7 +900,7 @@ bool Writer::Open(const std::string& path)
   {
     m_meta_json.clear();
     m_codes.clear();
-    File::IOFile init(path, "wb");
+    File::IOFile init(path, "wb", File::SharedAccess::Read);
     if (!init.IsOpen())
       return false;
   }
@@ -843,7 +909,7 @@ bool Writer::Open(const std::string& path)
 
   // Verify the file can be opened for append before starting the worker.
   {
-    File::IOFile check(path, "ab");
+    File::IOFile check(path, "ab", File::SharedAccess::Read);
     if (!check.IsOpen())
       return false;
   }
@@ -1370,7 +1436,8 @@ bool Writer::FinishFile(File::IOFile& file, const std::string& path, int total_f
 
 void Writer::WorkerLoop(std::string path)
 {
-  File::IOFile file(path, "ab");
+  // The launcher may be reading it, for people who watch the run live.
+  File::IOFile file(path, "ab", File::SharedAccess::Read);
   int file_frames = 0;
   bool ok = file.IsOpen();
 
@@ -1409,7 +1476,8 @@ void Writer::WorkerLoop(std::string path)
     {
       if (m_text_mode && file.IsOpen() && !op.markers.empty())
       {
-        if (!file.WriteString(fmt::format("# repair {}\n", op.markers.back().frame)) || !file.Flush())
+        if (!file.WriteString(fmt::format("# repair {}\n", op.markers.back().frame)) ||
+            !file.Flush())
         {
           ok = false;
           file.Close();
@@ -1482,7 +1550,8 @@ void Writer::WorkerLoop(std::string path)
         file_frames = 0;
         const std::shared_ptr<const DiscRefs::Index> index =
             op.split.disc_index.valid() ? op.split.disc_index.get() : nullptr;
-        ok = file.Open(path, "wb") && WriteHeader(file, index ? kDiscStateVersion : kVersion) &&
+        ok = file.Open(path, "wb", File::SharedAccess::Read) &&
+             WriteHeader(file, index ? kDiscStateVersion : kVersion) &&
              WriteRawChunk(file, kTagMeta, op.split.meta_json.data(), op.split.meta_json.size()) &&
              (op.split.codes.empty() ||
               WriteRawChunk(file, kTagCodes, op.split.codes.data(), op.split.codes.size())) &&
@@ -1607,9 +1676,8 @@ Loaded Load(const std::string& path)
         return loaded;
       }
       raw.resize(static_cast<size_t>(total));
-      const size_t decompressed =
-          ZSTD_decompress(raw.data(), raw.size(), payload.data() + kStatePrefixSize,
-                          len - kStatePrefixSize);
+      const size_t decompressed = ZSTD_decompress(
+          raw.data(), raw.size(), payload.data() + kStatePrefixSize, len - kStatePrefixSize);
       if (ZSTD_isError(decompressed) || decompressed != raw.size())
       {
         ERROR_LOG_FMT(ROLLBACK, "Replay: corrupt state chunk in {}", path);
@@ -1699,15 +1767,7 @@ Loaded Load(const std::string& path)
       if (len > 0 && !file.ReadBytes(payload.data(), len))
         break;
       pos += len;
-      for (size_t off = 0; off + 12 <= payload.size(); off += 12)
-      {
-        Marker m;
-        m.frame = ReadU32(payload.data() + off);
-        m.kind = payload[off + 4];
-        m.flags = payload[off + 5];
-        m.value = static_cast<s32>(ReadU32(payload.data() + off + 8));
-        loaded.markers.push_back(m);
-      }
+      DecodeMarkers(payload, &loaded.markers);
       continue;
     }
 
@@ -1769,54 +1829,11 @@ Loaded Load(const std::string& path)
       break;
     pos += len;
 
-    const u32 first_frame = ReadU32(payload.data());
-    const u16 frame_count = ReadU16(payload.data() + 4);
-    const u8 ports = payload[6];
-    const u8 checksum_count = payload[7];
-    if (frame_count == 0 || (ports != 2 && ports != 4))
-      break;
-    if (first_frame != loaded.frames.size())
-      break;
-
-    const size_t lanes = static_cast<size_t>(ports) * kPadBytes;
-    const size_t expected_raw =
-        static_cast<size_t>(frame_count) * lanes + static_cast<size_t>(checksum_count) * 10;
-    raw.resize(expected_raw);
-    const size_t decompressed =
-        ZSTD_decompress(raw.data(), raw.size(), payload.data() + kFramesPrefixSize,
-                        len - kFramesPrefixSize);
-    if (ZSTD_isError(decompressed) || decompressed != expected_raw)
+    if (!DecodeFrames(payload, &raw, &loaded.frames))
     {
-      ERROR_LOG_FMT(ROLLBACK, "Replay: corrupt frames chunk at frame {} in {}", first_frame, path);
+      ERROR_LOG_FMT(ROLLBACK, "Replay: corrupt frames chunk after frame {} in {}",
+                    loaded.frames.size(), path);
       break;
-    }
-
-    const size_t base = loaded.frames.size();
-    loaded.frames.resize(base + frame_count);
-    std::vector<u8> prev(lanes, 0);
-    for (size_t f = 0; f < frame_count; ++f)
-    {
-      Loopback::RecordedFrame& dst = loaded.frames[base + f];
-      for (u8 p = 0; p < Orca::Net::MAX_SEATS; ++p)
-        dst.pads[p] = Orca::Net::UNPLUGGED_PAD;
-      for (u8 p = 0; p < ports; ++p)
-      {
-        for (size_t b = 0; b < kPadBytes; ++b)
-        {
-          const size_t lane = static_cast<size_t>(p) * kPadBytes + b;
-          const u8 val = raw[lane * frame_count + f] ^ prev[lane];
-          prev[lane] = val;
-          dst.pads[p][b] = val;
-        }
-      }
-    }
-    const u8* cs = raw.data() + static_cast<size_t>(frame_count) * lanes;
-    for (u8 i = 0; i < checksum_count; ++i)
-    {
-      const u16 offset = ReadU16(cs + i * 10);
-      const u64 checksum = ReadU64(cs + i * 10 + 2);
-      if (offset < frame_count)
-        loaded.frames[base + offset].checksum = checksum;
     }
   }
   if (!loaded.console.Empty() && loaded.console.Length() != loaded.frames.size())
@@ -1827,9 +1844,57 @@ Loaded Load(const std::string& path)
   return loaded;
 }
 
+bool Follower::Open(const std::string& path)
+{
+  u8 header[kHeaderSize]{};
+  m_at = kHeaderSize;
+  // Someone else has it open to write to.
+  return m_file.Open(path, "rb", File::SharedAccess::ReadWrite) &&
+         m_file.ReadBytes(header, sizeof(header)) && std::memcmp(header, kMagic, 4) == 0 &&
+         KnownVersion(ReadU16(header + 4));
+}
+
+Follower::State Follower::Poll(std::vector<Loopback::RecordedFrame>* frames,
+                               std::vector<Marker>* markers)
+{
+  if (m_state != State::Going)
+    return m_state;
+  const u64 size = m_file.GetSize();
+  while (m_at + kChunkHeaderSize <= size)
+  {
+    u8 head[kChunkHeaderSize]{};
+    // Seeking also makes the C library look at the file again, after it saw the end of it.
+    if (!m_file.Seek(static_cast<s64>(m_at), File::SeekOrigin::Begin) ||
+        !m_file.ReadBytes(head, sizeof(head)))
+    {
+      return m_state = State::Broken;
+    }
+    const u32 len = ReadU32(head + 1);
+    if (len > size - m_at - kChunkHeaderSize)
+      break;  // The rest of it isn't there yet.
+    m_at += kChunkHeaderSize + len;
+    const u8 tag = head[0];
+    if (tag == kTagFooter)
+      return m_state = State::Over;
+    // It has to play from the inputs alone. A saved state could hold anything.
+    if (tag == kTagState || tag == kTagDiscState)
+      return m_state = State::Broken;
+    if (tag != kTagFrames && tag != kTagMarkers)
+      continue;
+    m_payload.resize(len);
+    if (len > 0 && !m_file.ReadBytes(m_payload.data(), len))
+      return m_state = State::Broken;
+    if (tag == kTagMarkers)
+      DecodeMarkers(m_payload, markers);
+    else if (!DecodeFrames(m_payload, &m_raw, frames))
+      return m_state = State::Broken;
+  }
+  return m_state;
+}
+
 std::optional<ConsoleReplay::StartingSave> LoadConsoleSave(const std::string& path)
 {
-  File::IOFile file(path, "rb");
+  File::IOFile file(path, "rb", File::SharedAccess::ReadWrite);
   if (!file.IsOpen())
     return std::nullopt;
 

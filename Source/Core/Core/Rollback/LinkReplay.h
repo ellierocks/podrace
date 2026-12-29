@@ -39,6 +39,10 @@ class System;
 //   ORCA_LINK_REPLAY_HELPER=<k>   one of those, from 1. It plays parts until none are left
 //   ORCA_LINK_REPLAY_FOLLOW=1     another process prepares this replay; use its states as they come
 //   ORCA_LINK_REPLAY_CACHE=<dir>  where the states are (default: ReplaySeek in the user's cache)
+//   ORCA_LINK_REPLAY_LIVE=1       the run is still going and the file grows: play it a little
+//   behind
+//                                 what is there, without controls or stored states, until its
+//                                 FOOTER. "failed" only says that it stopped matching the run
 //   ORCA_LINK_REPLAY_ART=<disc>   the player's copy of the game, for the controls' pictures
 //   ORCA_LINK_WATCH, ORCA_LINK_WATCH_OUT  as in a link run (RamWatch.h): logs the replay's RAM, to
 //                                 split a recording made without it
@@ -74,7 +78,8 @@ enum class ReplayKey
 // ORCA_LINK_REPLAY is set in a session that isn't a link run.
 bool Enabled();
 
-// Starting Slot A memory card state carried by a console replay (read before hardware init), if any.
+// Starting Slot A memory card state carried by a console replay (read before hardware init), if
+// any.
 const std::optional<ConsoleReplay::StartingSave>& StartingConsoleSave();
 
 // The controls of a replay. The PC game's (Launcher/pc/replay-ui.c) look, show and hide by the same
@@ -114,6 +119,9 @@ double AudioSpeed();
 // What a stored state depends on besides the replay, so that one is only used where it fits.
 // `has_initial_state`: the replay starts from a state in its file.
 u64 CacheCompatHash(Core::System& system, bool has_initial_state);
+
+// A run that is still going (ORCA_LINK_REPLAY_LIVE).
+bool Live();
 
 // This process only stores states for another one that is watched (ORCA_LINK_REPLAY_PREPARE).
 bool Preparing();

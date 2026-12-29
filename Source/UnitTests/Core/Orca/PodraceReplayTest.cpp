@@ -12,6 +12,7 @@
 #include <thread>
 #include <vector>
 
+#include <fmt/format.h>
 #include <gtest/gtest.h>
 
 #include "Common/CommonPaths.h"
@@ -290,6 +291,71 @@ TEST(PodraceReplayTest, CrashTruncatedTailStillLoadsCompleteChunks)
   const auto loaded = Rollback::PodraceReplay::Load(path.string());
   ASSERT_EQ(loaded.frames.size(), 180u);
   EXPECT_EQ(loaded.frames[179].pads, MakePads(179));
+}
+
+TEST(PodraceReplayTest, FollowerReadsARecordingAsItGrows)
+{
+  using Rollback::PodraceReplay::Follower;
+  TempDir tmp;
+  const std::string whole = (tmp.path / "whole.podrace").string();
+  WriteLauncherHeader(whole, R"({"version":"0.9"})", "");
+  Rollback::PodraceReplay::Writer writer;
+  ASSERT_TRUE(writer.Open(whole));
+  for (int f = 0; f < 200; ++f)
+    ASSERT_TRUE(writer.WriteFrame(f, MakePads(f), f % 60 == 0 ? 1000 + f : 0));
+  writer.NoteRepair();
+  ASSERT_TRUE(writer.Close());
+  std::string bytes;
+  ASSERT_TRUE(File::ReadFileToString(whole, bytes));
+  const auto expected = Rollback::PodraceReplay::Load(whole);
+  ASSERT_EQ(expected.frames.size(), 200u);
+
+  // It comes in pieces that end anywhere, the last one with the footer.
+  const std::string path = (tmp.path / "live.podrace").string();
+  File::IOFile out(path, "wb", File::SharedAccess::Read);
+  constexpr size_t kPiece = 7;
+  ASSERT_TRUE(out.WriteBytes(bytes.data(), 8) && out.Flush());
+  Follower follower;
+  ASSERT_TRUE(follower.Open(path));
+  std::vector<Rollback::Loopback::RecordedFrame> frames;
+  std::vector<Rollback::PodraceReplay::Marker> markers;
+  bool grew = false;
+  for (size_t at = 8; at < bytes.size(); at += kPiece)
+  {
+    ASSERT_EQ(follower.Poll(&frames, &markers), Follower::State::Going);
+    grew |= !frames.empty() && frames.size() < 200;
+    ASSERT_TRUE(out.WriteBytes(bytes.data() + at, std::min(kPiece, bytes.size() - at)) &&
+                out.Flush());
+  }
+  EXPECT_EQ(follower.Poll(&frames, &markers), Follower::State::Over);
+  EXPECT_TRUE(grew);
+  ASSERT_EQ(frames.size(), 200u);
+  for (size_t f = 0; f < frames.size(); ++f)
+  {
+    EXPECT_EQ(frames[f].pads, expected.frames[f].pads) << f;
+    EXPECT_EQ(frames[f].checksum, expected.frames[f].checksum) << f;
+  }
+  EXPECT_EQ(markers.size(), expected.markers.size());
+}
+
+TEST(PodraceReplayTest, FollowerRefusesSavedStatesAndGaps)
+{
+  using Rollback::PodraceReplay::Follower;
+  TempDir tmp;
+  for (const u8 tag : {Rollback::PodraceReplay::kTagState, Rollback::PodraceReplay::kTagDiscState,
+                       Rollback::PodraceReplay::kTagFrames})
+  {
+    const std::string path = (tmp.path / fmt::format("{}.podrace", tag)).string();
+    WriteLauncherHeader(path, "{}", "");
+    const std::array<u8, 5 + 16> chunk{tag, 16};
+    ASSERT_TRUE(File::IOFile(path, "ab").WriteBytes(chunk.data(), chunk.size()));
+    Follower follower;
+    ASSERT_TRUE(follower.Open(path));
+    std::vector<Rollback::Loopback::RecordedFrame> frames;
+    std::vector<Rollback::PodraceReplay::Marker> markers;
+    EXPECT_EQ(follower.Poll(&frames, &markers), Follower::State::Broken);
+    EXPECT_TRUE(frames.empty());
+  }
 }
 
 TEST(PodraceReplayTest, ShortRecordingIsDeletedOnCleanClose)
@@ -740,11 +806,10 @@ TEST(PodraceReplayTest, WritesAndLoadsTimelineMarkers)
   EXPECT_EQ(loaded.frames.size(), 130u);
   EXPECT_EQ(ClockAt(loaded.markers, 0), 0);
   EXPECT_NEAR(ClockAt(loaded.markers, 129), 3152, 1);
-  EXPECT_EQ(std::erase_if(loaded.markers,
-                          [](const auto& m) {
-                            return m.kind == Rollback::PodraceReplay::kMarkerClock;
-                          }),
-            2u);
+  EXPECT_EQ(
+      std::erase_if(loaded.markers,
+                    [](const auto& m) { return m.kind == Rollback::PodraceReplay::kMarkerClock; }),
+      2u);
   ASSERT_EQ(loaded.markers.size(), 5u);
   EXPECT_EQ(loaded.markers[0].frame, 0u);
   EXPECT_EQ(loaded.markers[0].kind, Rollback::PodraceReplay::kMarkerLevel);
@@ -880,7 +945,8 @@ TEST(PodraceReplayTest, EndingsAfterDarthMaulsStillCount)
   fight(49, "door_8");
   fight(114, "door_fight");
   fight(121, "door_from_room2");
-  std::erase_if(rooms, [](const auto& r) { return r.kind != Rollback::PodraceReplay::kRoomRunEnd; });
+  std::erase_if(rooms,
+                [](const auto& r) { return r.kind != Rollback::PodraceReplay::kRoomRunEnd; });
   ASSERT_EQ(rooms.size(), 3u);
   EXPECT_EQ(rooms[0].start_frame, 2u);
   EXPECT_EQ(rooms[1].start_frame, 6u);
@@ -1545,7 +1611,8 @@ TEST(PodraceReplayTest, ConsoleTimingRequiresContiguousIntactSamples)
   EXPECT_FALSE(console.Append(sector, 180));
   put(8, 1);
   put(12, 90);
-  for (const u32 bad : {0x5a000000u, 0x00000000u})  // past the block, and not after the event before
+  for (const u32 bad :
+       {0x5a000000u, 0x00000000u})  // past the block, and not after the event before
   {
     put(88, bad);
     seal();
@@ -1630,10 +1697,9 @@ TEST(PodraceReplayTest, ConsoleSaveChunkRoundTripsAndPopulatesInMemoryCard)
     const u8 hdr[8] = {'P', 'O', 'D', 'R', 2, 0, 0, 0};
     ASSERT_TRUE(file.WriteBytes(hdr, sizeof(hdr)));
     auto write_chunk = [&](u8 tag, std::span<const u8> data) {
-      u8 ch[5] = {tag, static_cast<u8>(data.size() & 0xff),
-                  static_cast<u8>((data.size() >> 8) & 0xff),
-                  static_cast<u8>((data.size() >> 16) & 0xff),
-                  static_cast<u8>((data.size() >> 24) & 0xff)};
+      u8 ch[5] = {
+          tag, static_cast<u8>(data.size() & 0xff), static_cast<u8>((data.size() >> 8) & 0xff),
+          static_cast<u8>((data.size() >> 16) & 0xff), static_cast<u8>((data.size() >> 24) & 0xff)};
       ASSERT_TRUE(file.WriteBytes(ch, sizeof(ch)));
       if (!data.empty())
       {
