@@ -820,7 +820,8 @@ void replay_ui_poll_drag(void) {
 }
 
 void replay_ui_poll_pad(void) {
-    if (!replay_playing())
+    // A check or a video plays where nobody sees it, and the player may be using the pad for a game.
+    if (!replay_playing() || replay_unseen())
         return;
     double now = pacing_now_ms();
     if (now < next_pad_poll_ms)
