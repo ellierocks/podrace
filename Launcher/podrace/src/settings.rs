@@ -64,6 +64,8 @@ pub struct Settings {
     /// Take beta releases too: every change as soon as it's built, before it's promoted to the
     /// stable release everyone else gets (update.rs).
     pub beta_updates: bool,
+    /// The last version whose notes the player opened (ui/news_page.rs).
+    pub news_read: String,
     /// Shader compilation mode: "async_uber" (Hybrid Ubershaders) or "async_skip" (Skip Drawing).
     pub shader_mode: String,
     /// Decode GameCube textures on the GPU instead of the CPU.
@@ -154,6 +156,7 @@ impl Default for Settings {
             copy_from_cards: true,
             check_updates: true,
             beta_updates: false,
+            news_read: crate::VERSION.into(),
             shader_mode: "async_uber".into(),
             gpu_texture_decoding: false,
             cpu_cull: false,

@@ -267,7 +267,7 @@ impl App {
         };
         let tip = "Your partner picks their own. If you leave resolution on the game default, the guest starts with the host's saved resolution.";
         if row(ui, format!("Display: {size}, {mode}"), "Settings", tip) {
-            self.page = Page::Settings;
+            self.open_settings(SettingsTab::Game);
         }
         let tip = format!("You play with your Player {} controls.", port + 1);
         if row(ui, format!("Controls: {device}"), "Controls", &tip) {

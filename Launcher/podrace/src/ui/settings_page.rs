@@ -1,20 +1,48 @@
 //! The Settings page.
 
 use super::pc_display::pc_display_options;
+use super::controls_page::segments;
 use super::*;
 use settings::Settings;
 
 const ISSUES_URL: &str = "https://github.com/ellierocks/podrace/issues";
 const FIXES_URL: &str = "https://github.com/ellierocks/podrace/blob/main/docs/TROUBLESHOOTING.md";
 
-pub(super) fn advanced_id(pc: bool) -> egui::Id {
-    egui::Id::unique(("advanced_settings", pc))
+/// The Settings page's parts, one shown at a time.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum SettingsTab {
+    #[default]
+    Game,
+    Online,
+    Podrace,
+    /// The emulator's, so only for the GameCube game.
+    Advanced,
+}
+
+impl SettingsTab {
+    fn all(pc: bool) -> &'static [(Self, &'static str)] {
+        const ALL: [(SettingsTab, &str); 4] = [
+            (SettingsTab::Game, "Game"),
+            (SettingsTab::Online, "Online"),
+            (SettingsTab::Podrace, "Updates and help"),
+            (SettingsTab::Advanced, "Advanced"),
+        ];
+        if pc { &ALL[..3] } else { &ALL }
+    }
 }
 
 impl App {
+    pub(super) fn open_settings(&mut self, tab: SettingsTab) {
+        self.page = Page::Settings;
+        self.settings_tab = tab;
+    }
+
     pub(super) fn settings_page(&mut self, ui: &mut egui::Ui) {
         let pc = self.settings.play_pc;
-        egui::ScrollArea::vertical().id_salt(("settings", pc)).auto_shrink([false, false]).show(ui, |ui| {
+        let tabs = SettingsTab::all(pc);
+        let at = tabs.iter().position(|(tab, _)| *tab == self.settings_tab).unwrap_or(0);
+        let tab = tabs[at].0;
+        egui::ScrollArea::vertical().id_salt(("settings", pc, at)).auto_shrink([false, false]).show(ui, |ui| {
             page_body(ui, |ui| {
                 page_header(
                     ui,
@@ -23,26 +51,36 @@ impl App {
                     [Face::Anakin, Face::JarJar],
                 );
                 self.banners(ui);
-                self.help_card(ui);
-                panel(ui, |ui| {
-                    if pc {
-                        self.pc_display_section(ui);
-                    } else {
-                        gamecube_settings(ui, &mut self.settings);
+                let labels: Vec<_> = tabs.iter().map(|(_, label)| label.to_string()).collect();
+                let width = ui.available_width() / tabs.len() as f32;
+                if let Some(i) = segments(ui, "settings-tabs", &labels, Some(at), width, true, None) {
+                    self.settings_tab = tabs[i].0;
+                }
+                match tab {
+                    SettingsTab::Game => panel(ui, |ui| {
+                        if pc {
+                            self.pc_display_section(ui);
+                        } else {
+                            gamecube_settings(ui, &mut self.settings);
+                        }
+                        streaming_settings(ui, &mut self.settings);
+                    }),
+                    SettingsTab::Online => panel(ui, |ui| network_settings(ui, &mut self.settings)),
+                    SettingsTab::Podrace => {
+                        panel(ui, |ui| {
+                            let can_check = self.can_check_for_update() && !self.busy_for_update();
+                            if updates_section(ui, &mut self.settings, &self.install, self.update.as_ref(), can_check) {
+                                self.check_for_update(ui.ctx(), &[]);
+                            }
+                        });
+                        self.help_card(ui);
                     }
-                    streaming_settings(ui, &mut self.settings);
-                    network_settings(ui, &mut self.settings);
-                    let can_check = self.can_check_for_update() && !self.busy_for_update();
-                    if updates_section(ui, &mut self.settings, &self.install, self.update.as_ref(), can_check) {
-                        self.check_for_update(ui.ctx(), &[]);
-                    }
-                    self.advanced_section(ui);
-                });
+                    SettingsTab::Advanced => self.advanced_settings(ui),
+                }
             });
         });
     }
 
-    /// First, since it's what someone in trouble comes here for.
     fn help_card(&mut self, ui: &mut egui::Ui) {
         card(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -67,45 +105,18 @@ impl App {
         });
     }
 
-    fn advanced_section(&mut self, ui: &mut egui::Ui) {
-        let pc = self.settings.play_pc;
-        section(ui, |ui| {
-            let changed = advanced_changes(&self.settings);
-            let mut state = egui::collapsing_header::CollapsingState::load_with_default_open(
-                ui.ctx(),
-                advanced_id(pc),
-                false,
-            );
-            ui.horizontal(|ui| {
-                state.show_toggle_button(ui, egui::collapsing_header::paint_default_icon);
-                let header = ui.horizontal(|ui| {
-                    heading(ui, "Advanced");
-                    if changed > 0 {
-                        status_text(ui, &format!("{changed} changed"), WEAK);
-                    }
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        let note = if pc { "Network port" } else { "Graphics, network and emulator" };
-                        ui.label(RichText::new(note).small().color(WEAK));
-                    });
-                });
-                if header
-                    .response
-                    .interact(Sense::click())
-                    .on_hover_cursor(egui::CursorIcon::PointingHand)
-                    .clicked()
-                {
-                    state.toggle(ui);
-                }
-            });
-            state.show_body_unindented(ui, |ui| {
-                if !pc {
-                    advanced_graphics(ui, &mut self.settings);
-                }
-                advanced_network(ui, &mut self.settings);
-                if !pc {
-                    self.emulator_settings(ui);
-                }
-            });
+    fn advanced_settings(&mut self, ui: &mut egui::Ui) {
+        let changed = advanced_changes(&self.settings);
+        let note = match changed {
+            0 => "Everything here is at its default.".to_string(),
+            1 => "1 of these is changed from its default.".into(),
+            n => format!("{n} of these are changed from their defaults."),
+        };
+        ui.label(RichText::new(note).color(if changed > 0 { SUBTEXT } else { WEAK }));
+        panel(ui, |ui| {
+            section(ui, |ui| advanced_graphics(ui, &mut self.settings));
+            section(ui, |ui| advanced_network(ui, &mut self.settings));
+            section(ui, |ui| self.emulator_settings(ui));
         });
     }
 
@@ -146,7 +157,6 @@ impl App {
             || self.solo.is_some()
             || self.playback.is_some()
             || self.lobby.as_ref().is_some_and(|l| l.mode == RoomMode::GameCube && l.ready);
-        ui.add_space(GROUP_GAP);
         heading(ui, "Emulator");
         let mut launch = false;
         let s = &mut self.settings;
@@ -395,22 +405,31 @@ fn gamecube_settings(ui: &mut egui::Ui, s: &mut Settings) {
 
 pub(super) fn network_settings(ui: &mut egui::Ui, s: &mut Settings) {
     section(ui, |ui| {
-        heading(ui, "Network");
-        ui.horizontal(|ui| {
-            ui.label(RichText::new("Room server").color(WEAK));
-            ui.add(egui::TextEdit::singleline(&mut s.server)
-                .hint_text(DEFAULT_SERVER).desired_width(ui.available_width()))
-                .on_hover_text("Leave blank for Podrace's free server or enter an address like podrace.example.org or 203.0.113.5.");
+        heading(ui, "Rooms");
+        let width = ui.available_width() - FORM_LABEL - FORM_GAP;
+        form(ui, "rooms", |ui| {
+            row(ui, "Room server", |ui| {
+                ui.add(egui::TextEdit::singleline(&mut s.server).hint_text(DEFAULT_SERVER).desired_width(width - 12.0))
+                    .on_hover_text("Leave blank for Podrace's free server or enter an address like podrace.example.org or 203.0.113.5.");
+            });
+            row(ui, "Hosting port", |ui| {
+                ui.add(egui::DragValue::new(&mut s.host_port).range(1024..=65535))
+                    .on_hover_text("The port for rooms hosted on this computer.");
+            });
         });
-        if !s.play_pc && crate::shaders::SHARED {
+    });
+    if !s.play_pc && crate::shaders::SHARED {
+        section(ui, |ui| {
+            heading(ui, "Sharing");
             let mut on = s.share_shaders == Some(true);
             if setting_switch(ui, "Share shaders", &mut on,
-                "After a run, send the list of shaders your game compiled, without names, saves or inputs. You get the shared shaders before each run either way.",
+                "You get the shared shaders before each run either way.",
             ).changed() {
                 s.share_shaders = Some(on);
             }
-        }
-    });
+            small(ui, "After a run, sends the list of shaders your game compiled, so other runners' games stutter less. It holds no names, saves or inputs.");
+        });
+    }
 }
 
 /// True when the player asks for a check now.
@@ -466,9 +485,7 @@ pub(super) fn updates_section(
 
 fn advanced_changes(s: &Settings) -> usize {
     let d = Settings::default();
-    let shared = [s.host_port != d.host_port];
-    // The PC version connects by itself, without these servers.
-    let gc = [
+    [
         s.stun != d.stun,
         s.turn != d.turn,
         s.turn_user != d.turn_user,
@@ -479,14 +496,14 @@ fn advanced_changes(s: &Settings) -> usize {
         s.backend_multithreading != d.backend_multithreading,
         s.emulator != d.emulator,
         s.debug_logs != d.debug_logs,
-    ];
-    shared.into_iter().chain(gc.into_iter().filter(|_| !s.play_pc)).filter(|&changed| changed).count()
+    ]
+    .into_iter()
+    .filter(|&changed| changed)
+    .count()
 }
 
 const FORM_LABEL: f32 = 180.0;
 const FORM_GAP: f32 = 16.0;
-/// Extra room above each group in Advanced, so its heading belongs to the rows below.
-const GROUP_GAP: f32 = 8.0;
 
 fn form(ui: &mut egui::Ui, id: &str, add: impl FnOnce(&mut egui::Ui)) {
     egui::Grid::new(id).num_columns(2).min_col_width(FORM_LABEL).spacing([FORM_GAP, 10.0]).show(ui, add);
@@ -517,17 +534,9 @@ fn advanced_graphics(ui: &mut egui::Ui, s: &mut Settings) {
 }
 
 fn advanced_network(ui: &mut egui::Ui, s: &mut Settings) {
-    ui.add_space(GROUP_GAP);
     heading(ui, "Connection");
     let width = ui.available_width() - FORM_LABEL - FORM_GAP;
     form(ui, "connection", |ui| {
-        row(ui, "Hosting port", |ui| {
-            ui.add(egui::DragValue::new(&mut s.host_port).range(1024..=65535))
-                .on_hover_text("The port for rooms hosted on this computer.");
-        });
-        if s.play_pc {
-            return;
-        }
         for (label, value, help, password) in [
             ("STUN server", &mut s.stun, "The server that helps your partner reach you directly.", false),
             (
@@ -553,50 +562,55 @@ mod tests {
     use crate::ui::tests::rendered_text;
 
     #[test]
-    fn advanced_counts_only_changes_for_this_game() {
+    fn advanced_counts_only_its_own_changes() {
         let mut s = Settings::default();
         assert_eq!(advanced_changes(&s), 0);
         s.server = "example.org".into();
+        s.host_port += 1;
         s.debug_logs = true;
         s.cpu_cull = !s.cpu_cull;
         s.turn_pass = "example".into();
         assert_eq!(advanced_changes(&s), 3);
-        s.play_pc = true;
-        assert_eq!(advanced_changes(&s), 0);
-        s.host_port += 1;
-        assert_eq!(advanced_changes(&s), 1);
     }
 
     #[test]
-    fn settings_follow_the_game_and_keep_run_options_out() {
+    fn each_tab_has_its_games_settings() {
+        use SettingsTab::*;
         let dir = tempfile::tempdir().unwrap();
         let mut app = previews::app(dir.path(), true);
-        app.settings.host_port += 1;
         for pc in [false, true] {
             app.settings.play_pc = pc;
-            let texts = rendered_text(680.0, 1600.0, |ui| app.settings_page(ui));
-            let has = |label| texts.iter().any(|(t, _)| t == label);
-            for label in
-                ["Display", "Room server", "Check for updates", "Save a report…", "Advanced", "1 changed"]
-            {
-                assert!(has(label), "missing {label} on PC={pc}");
-            }
-            assert_eq!(has("Windowed"), pc);
-            assert_eq!(has("OBS game capture"), capture::SUPPORTED);
-            assert_eq!(has("MangoSplit timer"), capture::SUPPORTED);
+            let mut shown = |tab| {
+                app.settings_tab = tab;
+                rendered_text(680.0, 1600.0, |ui| app.settings_page(ui))
+            };
+            let tabs = [shown(Game), shown(Online), shown(Podrace), shown(Advanced)];
+            // Only the tab named has the setting, or none does.
+            let only = |label: &str, tab: Option<SettingsTab>| {
+                for (texts, at) in tabs.iter().zip([Game, Online, Podrace, Advanced]) {
+                    // The PC game has no Advanced, so it shows Game.
+                    let at = if pc && at == Advanced { Game } else { at };
+                    assert_eq!(texts.iter().any(|(t, _)| t == label), Some(at) == tab, "{label} in {at:?}, PC={pc}");
+                }
+            };
+            only("Display", Some(Game));
+            only("Windowed", pc.then_some(Game));
             for label in ["On-screen messages", "Background input"] {
-                assert_eq!(has(label), !pc);
+                only(label, (!pc).then_some(Game));
             }
-            assert_eq!(has("Share shaders"), !pc && crate::shaders::SHARED);
-            for label in [
-                "Hosting port",
-                "Debug logs",
-                "Save replays",
-                "Player names",
-                "Dual core",
-                "Pause rollback on drop-out",
-            ] {
-                assert!(!has(label));
+            for label in ["OBS game capture", "MangoSplit timer"] {
+                only(label, capture::SUPPORTED.then_some(Game));
+            }
+            only("Room server", Some(Online));
+            only("Hosting port", Some(Online));
+            only("Share shaders", (!pc && crate::shaders::SHARED).then_some(Online));
+            only("Check for updates", Some(Podrace));
+            only("Save a report…", Some(Podrace));
+            for label in ["TURN relay", "Debug logs", "Shader mode"] {
+                only(label, (!pc).then_some(Advanced));
+            }
+            for label in ["Save replays", "Player names", "Dual core", "Pause rollback on drop-out"] {
+                only(label, None);
             }
         }
     }

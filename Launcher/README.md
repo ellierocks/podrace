@@ -53,7 +53,7 @@ resolution, so nothing changes modes at start or on Alt+Tab, and a saved size yo
 list no longer stops the game. Fullscreen is exclusive, on Wine too, where it falls back to a
 borderless window if the display refuses. **Windowed** makes the game draw in a normal window. The launcher saves
 these settings separately from Dolphin's graphics settings. They're under
-*Settings → Display* and apply in rooms too: each player picks their own, and they don't have to match. Only the guest's
+*Settings → Game → Display* and apply in rooms too: each player picks their own, and they don't have to match. Only the guest's
 default size comes from the host's game. The frame limit is 60 fps in either mode
 (the game can still run slower during movies and menus).
 
@@ -244,7 +244,7 @@ confirmed frame once packets return (even if a peer's address changed). If nothi
 30 s, the run ends cleanly. On Windows, allow **`LegoStarwars.exe`** (normally in `%LOCALAPPDATA%\Podrace\pc-jp-laa`) through Windows Defender Firewall when
 prompted on the first online run so UDP packets from your partner aren't blocked. Solo output goes to
 `pc-game.log` and linked output to `pc-run.log` in Podrace's data folder. The ten runs before are
-kept as `pc-game.N.log`, the highest N the newest, and so on. *Settings → Help → Save a report…*
+kept as `pc-game.N.log`, the highest N the newest, and so on. *Settings → Updates and help → Save a report…*
 includes them all.
 
 The log always ends with how the game ended and how long it ran. If it crashes, `Podrace PC: crash`
@@ -443,15 +443,19 @@ updates, **Restart for X.Y.Z** in the sidebar installs the update now, or you ca
 to install it.
 
 If GitHub doesn't answer, Podrace tries twice more within half a minute, then says **Couldn't check for updates** in the
-sidebar with **Try again**. **Check now** under *Settings → Updates* asks at any time.
+sidebar with **Try again**. **Check now** under *Settings → Updates and help* asks at any time.
 
 ZIP and writable MSI installs can use the small update ZIP when their emulator files match the
 release. A full update to an MSI install runs the next installer. If Podrace can't write to its
-folder, it links to the new release. Turn off automatic updates under *Settings → Updates*.
+folder, it links to the new release. Turn off automatic updates under *Settings → Updates and help*.
 Updates preserve your settings, codes and replays.
 
+**What's new** beside the version in the sidebar lists the changes in each release, and is gold after an update
+until you open it. A stable release shows its notes from `docs/releases`. A beta shows the titles of its `feat`,
+`fix` and `perf` pull requests.
+
 Every change goes out first as a beta. Podrace updates to the stable release unless you turn on
-**Beta releases** under *Settings → Updates*, which takes each beta as soon as it's built. Both
+**Beta releases** under *Settings → Updates and help*, which takes each beta as soon as it's built. Both
 players need the same co-op version to play together, so a beta player may need their partner on
 the beta too. Turning betas off keeps your beta until a newer stable release comes out.
 
@@ -533,7 +537,7 @@ the guest's PC. Joining a stranger's room is like running a program they gave yo
 Pick one:
 
 - **Podrace's own room server**, `podrace.podrace-room-server.workers.dev`. The launcher uses it
-  unless you enter another under *Settings → Network → Room server*, so there is nothing to set up.
+  unless you enter another under *Settings → Online → Room server*, so there is nothing to set up.
 - **A community room server.** Everyone enters its address under *Room server*. A group can run one
   for free on Cloudflare: see [Launcher/cloudflare](cloudflare).
 - **The host runs it.** Turn on *Host on this computer*, under *More…* in the **Co-op** card. Your partner enters your address
@@ -796,14 +800,15 @@ playback counts too, so you can jump around and still get it.
 
 ## Settings
 
-**Help** is at the top: **Save a report…** saves one zip for a bug report, and nothing is sent by itself.
+**Help** is under *Updates and help*: **Save a report…** saves one zip for a bug report, and nothing is sent by itself.
 **Report a problem** opens the issues page and **Fix a problem** opens the guide.
 
 Everything a run needs is in the launcher. See the [performance guide](../Readme.md#performance-and-input-latency)
 for graphics, system and connection settings.
 
 The switch at the top of the sidebar picks the GameCube or PC version, and every page follows it. Options
-that change a run, such as spectator mode and dual core, are on Play and in the room. Mods and fast loads are on Mods. Recording is on Replays. The rest is in Settings:
+that change a run, such as spectator mode and dual core, are on Play and in the room. Mods and fast loads are on Mods. Recording is on Replays. The rest is in Settings,
+under **Game**, **Online**, **Updates and help** and, for GameCube, **Advanced**:
 
 - **Display:** for GameCube, the graphics backend, internal resolution, aspect ratio, anti-aliasing, texture
   filtering and fullscreen. For PC, resolution, VSync, windowed mode and, on Windows, refresh rate.
@@ -818,9 +823,9 @@ that change a run, such as spectator mode and dual core, are on Play and in the 
 - **On screen** (GameCube): connection stats, a frame meter and on-screen messages. The PC
   version's **Show ping** is in the room.
 - **Sound and input** (GameCube): game volume and background input.
-- **Network:** the room server and, for the GameCube version on Linux and macOS, sharing shader lists.
+- **Online:** the room server, the hosting port and, for the GameCube version on Linux and macOS, sharing shader lists.
 - **Updates:** automatic updates and betas.
-- **Advanced:** the hosting port. For GameCube, also STUN and TURN servers, shader mode (Hybrid
+- **Advanced** (GameCube): STUN and TURN servers, shader mode (Hybrid
   ubershaders or Skip drawing), GPU texture decoding, CPU culling, backend multithreading, a custom
   emulator path, debug logs, the emulator's data and log folders, and **Open Podrace Dolphin**, the
   emulator's full settings window. It opens with the launcher’s settings on Podrace's own emulator data.

@@ -413,7 +413,7 @@ impl App {
             ui.horizontal(|ui| {
                 ui.label(RichText::new("If not:").color(WEAK));
                 if ui.link("Picture and sound").clicked() {
-                    self.page = Page::Settings;
+                    self.open_settings(SettingsTab::Game);
                 }
                 if ui.link("Controls").clicked() {
                     self.page = Page::Controls;

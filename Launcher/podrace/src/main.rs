@@ -37,6 +37,7 @@ mod settings;
 mod shader_prep;
 mod shaders;
 mod ui;
+mod news;
 mod update;
 
 use std::net::SocketAddr;
@@ -85,6 +86,7 @@ pub enum Event {
     GameReplay(game::Kind, std::path::PathBuf),
     GameExited(game::Kind, Option<i32>),
     Update(update::Status),
+    News(Result<serde_json::Value, String>),
     /// Tagged with the list's generation.
     ReplaysListed(u64, ReplayList),
     /// The SD cards' signature now, tagged with the replay list's generation when it was asked for.
@@ -590,6 +592,8 @@ enum Page {
     Replays,
     Settings,
     Controls,
+    /// The release notes. Not in the menu: the version in the sidebar opens it.
+    News,
 }
 
 /// The replay whose splits are open.
@@ -764,6 +768,8 @@ struct App {
     exe: Option<std::path::PathBuf>,
     /// A newer release: downloading, ready, or to download by hand.
     update: Option<update::Status>,
+    news: ui::News,
+    settings_tab: ui::SettingsTab,
     /// The GameCube adapter, as last read (the Controls page reads it every few seconds).
     adapter: Option<adapter::Status>,
     adapter_read_at: Option<std::time::Instant>,
@@ -840,6 +846,18 @@ impl App {
         self.update = Some(update::Status::Checking);
         let (beta, events) = (self.settings.beta_updates, self.events_tx.clone());
         check_for_update(&self.install, &self.dirs, beta, waits, events, ctx.clone());
+    }
+
+    /// Reads the release notes from GitHub, on a thread of its own.
+    fn load_news(&mut self) {
+        if std::mem::replace(&mut self.news.loading, true) {
+            return;
+        }
+        let (events, wake) = (self.events_tx.clone(), self.wake.clone());
+        std::thread::spawn(move || {
+            let _ = events.send(Event::News(update::recent()));
+            wake();
+        });
     }
 
     /// The app at rest on the Play page, with nothing started: `new` and the page previews.
@@ -926,6 +944,8 @@ impl App {
             install,
             exe: std::env::current_exe().ok(),
             update: None,
+            news: Default::default(),
+            settings_tab: Default::default(),
             adapter: None,
             adapter_read_at: None,
             adapter_reading: false,
@@ -2008,6 +2028,19 @@ impl App {
             }
             Event::Server(..) | Event::Disconnected(..) => {}
             Event::Update(status) => self.update = Some(status),
+            Event::News(answer) => {
+                self.news.loading = false;
+                let beta = self.settings.beta_updates;
+                match answer {
+                    Ok(json) => {
+                        self.news.read_at = Some(std::time::Instant::now());
+                        self.news.found = Some(Ok(news::releases(&json, VERSION, beta)));
+                    }
+                    // What was read before is still true.
+                    Err(e) if !matches!(self.news.found, Some(Ok(_))) => self.news.found = Some(Err(e)),
+                    Err(_) => {}
+                }
+            }
             Event::PcStarted(started) => {
                 self.pc_starting = false;
                 match started {
