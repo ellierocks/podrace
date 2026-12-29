@@ -1864,6 +1864,13 @@ fn video_lines(ui: &mut egui::Ui, filming: Option<crate::VideoStage>, video: Opt
 fn details(ui: &mut egui::Ui, run: &RunCard<'_>) {
     if let Some(warning) = &run.warning {
         ui.add(egui::Label::new(RichText::new(warning).color(BAD)).wrap());
+        // Every release stays on GitHub, so the one that made the file can still play it as it was played.
+        if let Some(page) = crate::update::release_page(run.version) {
+            let hint = "Opens that release on GitHub.";
+            if ui.link(format!("Get Podrace {}", run.version)).on_hover_text(hint).clicked() {
+                open_url(&page);
+            }
+        }
     }
     let done = run.run.is_some_and(|s| !s.run.complete().is_empty());
     if let Some(shown) = run.run {

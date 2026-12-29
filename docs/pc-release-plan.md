@@ -165,8 +165,9 @@ written down in [pc-replay-format.md](pc-replay-format.md).
   never reads as verified.
 - [x] Find why playback differs from the live run, starting with the lists from priority 3: load
   timing, frame waits and settings.
-- [ ] If the game's behaviour has changed since the recording, offer the Podrace release that made the
-  file. Releases stay on GitHub, so exact playback stays possible.
+- [x] If the game's behaviour has changed since the recording, offer the Podrace release that made the
+  file. Releases stay on GitHub, so exact playback stays possible. A recording that says it won't play
+  here as it was played has **Get Podrace** with its version under that, which opens the release's page.
 - [ ] Keep a set of reference replays, played before every release. One that stops verifying blocks
   the release unless the change was meant to do that.
 
