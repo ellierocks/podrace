@@ -99,6 +99,15 @@ constexpr s64 SEEK_PREVIEW_EVERY_MS = 100;
 constexpr s64 STATUS_EVERY_MS = 250;
 constexpr s64 POLL_CACHE_EVERY_MS = 250;
 
+// A run that's still being recorded is played this far behind what is there of it. That comes in
+// pieces of a second, some of them late.
+constexpr int LIVE_BEHIND = 150;
+// Further behind that by this much, it goes on unseen to where it should be. Less while the game
+// loads, when there is little to miss.
+constexpr int LIVE_TOO_FAR = 300;
+constexpr int LIVE_TOO_FAR_LOADING = 60;
+constexpr s64 LIVE_POLL_EVERY_MS = 50;
+
 constexpr std::array<double, 6> kSpeeds = {0.25, 0.5, 1.0, 2.0, 4.0, 8.0};
 constexpr int kDefaultSpeedIndex = 2;  // 1.0x
 
@@ -118,6 +127,8 @@ struct Settings
   int helper = 0;
   // Another process does that for this one.
   bool follow = false;
+  // The run is still going, and someone is watching it.
+  bool live = false;
   std::string cache_dir;
 };
 
@@ -138,7 +149,10 @@ std::optional<Settings> SettingsFromEnv()
   s.prepare = Orca::GetEnv("ORCA_LINK_REPLAY_PREPARE") == "1";
   if (s.prepare)
     s.helper = std::atoi(Orca::GetEnv("ORCA_LINK_REPLAY_HELPER").c_str());
-  const std::string view = s.prepare ? "" : Orca::GetEnv("ORCA_LINK_REPLAY_VIEW");
+  s.live = !s.prepare && Orca::GetEnv("ORCA_LINK_REPLAY_LIVE") == "1";
+  if (s.live)
+    s.start = s.from = 0, s.to = -1;
+  const std::string view = s.prepare || s.live ? "" : Orca::GetEnv("ORCA_LINK_REPLAY_VIEW");
   s.view = !view.empty();
   s.hold = s.view && view != "close";
   s.follow = s.view && Orca::GetEnv("ORCA_LINK_REPLAY_FOLLOW") == "1";
@@ -172,8 +186,8 @@ void Status(const std::string& word, const std::string& detail = {})
 
 void Report(const PodraceReplay::Marker& m)
 {
-  std::printf("lk {\"seen\":{\"frame\":%u,\"kind\":%u,\"flags\":%u,\"value\":%d}}\n", m.frame, m.kind,
-              m.flags, m.value);
+  std::printf("lk {\"seen\":{\"frame\":%u,\"kind\":%u,\"flags\":%u,\"value\":%d}}\n", m.frame,
+              m.kind, m.flags, m.value);
 }
 
 void Report(const PodraceReplay::RoomSplit& room)
@@ -291,6 +305,8 @@ enum class Stage
   Failed,    // Held where the replay stopped matching the run
 };
 std::atomic<Stage> s_stage{Stage::Playing};
+// A run that's still going: nothing of it has come for a while.
+std::atomic<bool> s_live_waiting{false};
 std::atomic<bool> s_ui_dirty{false};
 std::atomic<s64> s_last_activity_ms{0};
 std::atomic<bool> s_put_away{false};  // Until someone brings the controls back.
@@ -514,6 +530,11 @@ struct Player
   // Held buttons don't count as presses when the window opens or gets the focus back.
   u16 prev_pad_buttons = 0xffff;
   RamWatch watch;
+  // A run that's still being recorded.
+  std::optional<PodraceReplay::Follower> live;
+  PodraceReplay::Follower::State live_state = PodraceReplay::Follower::State::Going;
+  // It stopped matching the run. A live one goes on.
+  bool differs = false;
   bool started = false;
   bool ended = false;
   bool seeking = false;
@@ -561,6 +582,9 @@ struct Player
   s32 last_level = -1;
   bool last_loading = false;
   bool last_paused = false;
+
+  // It plays from the start to the end, with no stored states to jump to.
+  bool OnlyForward() const { return live || watch.IsOpen(); }
 };
 
 Player& ThePlayer()
@@ -574,7 +598,7 @@ Player& ThePlayer()
 void PollControllerShortcuts(Player& player)
 {
   const s64 now = NowMs();
-  if (!player.read_local_pad || now < player.next_pad_poll_ms)
+  if (player.live || !player.read_local_pad || now < player.next_pad_poll_ms)
     return;
   player.next_pad_poll_ms = now + 16;
   const bool keyboard = !ReadsLocalGameCubeAdapter() &&
@@ -770,15 +794,76 @@ void NoteSeen(Player& player, int state_frame)
 {
   if (!TheSettings()->prepare || state_frame <= player.seen_from)
     return;
-  player.cache.StoreMarker({static_cast<u32>(player.seen_from), PodraceReplay::kMarkerSeen, 0,
-                            state_frame});
+  player.cache.StoreMarker(
+      {static_cast<u32>(player.seen_from), PodraceReplay::kMarkerSeen, 0, state_frame});
   player.seen_from = state_frame;
+}
+
+void Redraw();
+
+// Takes in what has come of a run that's still going.
+void PollLive(Player& player)
+{
+  player.next_poll_ms = NowMs() + LIVE_POLL_EVERY_MS;
+  std::vector<PodraceReplay::Marker> markers;
+  player.live_state = player.live->Poll(&player.recording, &markers);
+  player.repaired |= std::ranges::any_of(
+      markers, [](const auto& marker) { return marker.kind == PodraceReplay::kMarkerDesync; });
+  player.last = static_cast<int>(player.recording.size()) - 1;
+  s_last.store(player.last, std::memory_order_relaxed);
+}
+
+void StartLive(Core::System& system, Player& player)
+{
+  const std::string& path = TheSettings()->path;
+  player.ring.Reset(system);
+  player.has_rooms = player.has_clock = true;
+  player.port = std::make_unique<RingPort>(system, 0, false, CHECKSUM_EVERY);
+  Orca::UX::SetPerf(Orca::UX::Perf::Off);
+  ReplayArt::Load(Orca::GetEnv("ORCA_LINK_REPLAY_ART"));
+  player.live.emplace();
+  if (player.live->Open(path))
+    PollLive(player);
+  else
+    player.live_state = PodraceReplay::Follower::State::Broken;
+  TouchActivity();
+  NOTICE_LOG_FMT(ROLLBACK, "Replay: {} frames so far of a run that's going, from {}",
+                 player.recording.size(), path);
+}
+
+// Waits, on the CPU thread, until enough of the run has come to go on at `frame`.
+void WaitForRun(Core::System& system, Player& player, int frame)
+{
+  s_mute_audio.store(true, std::memory_order_relaxed);
+  s_live_waiting.store(true, std::memory_order_relaxed);
+  const s64 began = NowMs();
+  s64 last_draw = began;
+  while (Core::GetState(system) != Core::State::Stopping &&
+         player.live_state == PodraceReplay::Follower::State::Going &&
+         player.last < frame + LIVE_BEHIND)
+  {
+    PollLive(player);
+    if (const s64 now = NowMs(); now - last_draw >= 100)
+    {
+      Redraw();
+      last_draw = now;
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  }
+  s_live_waiting.store(false, std::memory_order_relaxed);
+  NOTICE_LOG_FMT(ROLLBACK, "Replay: waited {} ms for the run at frame {}", NowMs() - began, frame);
+  player.port->ResetPacing();
 }
 
 void Start(Core::System& system, Player& player)
 {
   const Settings& s = *TheSettings();
   player.started = true;
+  if (s.live)
+  {
+    StartLive(system, player);
+    return;
+  }
   auto loaded = PodraceReplay::Load(s.path);
   player.console = std::move(loaded.console);
   ConsoleReplay::SetPlaying(!player.console.Empty());
@@ -787,10 +872,10 @@ void Start(Core::System& system, Player& player)
     return marker.kind == PodraceReplay::kMarkerDesync;
   });
   player.has_rooms = !loaded.rooms.empty();
-  player.has_clock = !player.console.Empty() ||
-                     std::ranges::any_of(loaded.markers, [](const auto& marker) {
-                       return marker.kind == PodraceReplay::kMarkerClock;
-                     });
+  player.has_clock =
+      !player.console.Empty() || std::ranges::any_of(loaded.markers, [](const auto& marker) {
+        return marker.kind == PodraceReplay::kMarkerClock;
+      });
   player.ring.Reset(system);
   if (player.recording.empty())
   {
@@ -962,7 +1047,7 @@ void SampleLiveMarkers(Core::System& system, Player& player, int frame, bool* le
     const PodraceReplay::Marker m{static_cast<u32>(frame), PodraceReplay::kMarkerLevel, 0,
                                   prog->level};
     AddMarkerSorted(m);
-    if (!player.watch.IsOpen())
+    if (!player.OnlyForward())
       player.cache.StoreMarker(m);
     if (TheSettings()->prepare)
       Report(m);
@@ -975,7 +1060,7 @@ void SampleLiveMarkers(Core::System& system, Player& player, int frame, bool* le
       const PodraceReplay::Marker m{static_cast<u32>(frame), PodraceReplay::kMarkerLoad, 1,
                                     prog->pending};
       AddMarkerSorted(m);
-      if (!player.watch.IsOpen())
+      if (!player.OnlyForward())
         player.cache.StoreMarker(m);
     }
   }
@@ -986,7 +1071,7 @@ void SampleLiveMarkers(Core::System& system, Player& player, int frame, bool* le
     {
       const PodraceReplay::Marker m{static_cast<u32>(frame), PodraceReplay::kMarkerPause, 1, 0};
       AddMarkerSorted(m);
-      if (!player.watch.IsOpen())
+      if (!player.OnlyForward())
         player.cache.StoreMarker(m);
     }
   }
@@ -995,6 +1080,8 @@ void SampleLiveMarkers(Core::System& system, Player& player, int frame, bool* le
 // Why reaching the end doesn't show that the inputs alone gave the whole run, or null if it does.
 const char* Doubt(const Player& player)
 {
+  if (player.differs)
+    return "it stopped matching the run";
   if (player.repaired)
     return "games repaired";
   if (player.seeked)
@@ -1426,8 +1513,8 @@ bool MatchesRun(Core::System& system, Player& player, int frame, std::string* wh
   return true;
 }
 
-// A console's run has samples of the game instead of checksums. A difference is shown and marked, and
-// the rest can still be watched, but it is never verified after that.
+// A console's run has samples of the game instead of checksums. A difference is shown and marked,
+// and the rest can still be watched, but it is never verified after that.
 void ApplyConsole(Core::System& system, Player& player, int frame)
 {
   if (player.console.Empty())
@@ -1461,7 +1548,7 @@ void ApplyConsole(Core::System& system, Player& player, int frame)
 void StoreState(Core::System& system, Player& player, int frame, bool level_changed)
 {
   const Settings& s = *TheSettings();
-  if ((!s.view && !s.prepare) || player.watch.IsOpen())
+  if ((!s.view && !s.prepare) || player.OnlyForward())
     return;
   const auto nearest = player.cache.Nearest(frame);
   if (player.unchecked_state)
@@ -1509,7 +1596,7 @@ void StoreState(Core::System& system, Player& player, int frame, bool level_chan
 // Keeps the last frames for stepping back, whenever they are likely to be wanted.
 void StoreStep(Core::System& system, Player& player, int frame)
 {
-  if (!TheSettings()->view || player.watch.IsOpen() || player.rough)
+  if (!TheSettings()->view || player.OnlyForward() || player.rough)
     return;
   const bool wanted = player.seeking ? player.target - frame < static_cast<int>(STEP_RING_SLOTS) &&
                                            s_paused.load() :
@@ -1533,9 +1620,8 @@ u64 CacheCompatHash(Core::System& system, bool has_initial_state)
       "v3|{}|dc={}|fl={}|quick={}|quiet={}|disc={}|init={}|tags={}{}|{}|{}|codes={:016x}{}",
       Common::GetScmRevGitStr(), system.IsDualCoreMode() ? 1 : 0,
       Config::Get(Config::MAIN_FAST_DISC_SPEED) ? 1 : 0, Orca::QuickLoads() ? 1 : 0,
-      Orca::QuietLoads() ? 1 : 0,
-      Orca::OldDiscTiming(), has_initial_state ? 1 : 0, Orca::OldNametags() ? "old-" : "",
-      Orca::GetEnv("ORCA_NAMEPLATES"),
+      Orca::QuietLoads() ? 1 : 0, Orca::OldDiscTiming(), has_initial_state ? 1 : 0,
+      Orca::OldNametags() ? "old-" : "", Orca::GetEnv("ORCA_NAMEPLATES"),
       Orca::GetEnv("ORCA_NAME_P1"), Orca::GetEnv("ORCA_NAME_P2"),
       XXH3_64bits(codes.data(), codes.size()), Orca::Lsw1::GameMods::Key());
   return XXH3_64bits(key.data(), key.size());
@@ -1576,6 +1662,11 @@ bool MuteAudio()
 double AudioSpeed()
 {
   return Enabled() ? kSpeeds[s_speed_index.load(std::memory_order_relaxed)] : 1.0;
+}
+
+bool Live()
+{
+  return Enabled() && TheSettings()->live;
 }
 
 bool Preparing()
@@ -1774,6 +1865,16 @@ const Chapter* ChapterAt(const std::vector<Chapter>& chapters, int frame)
   }
   return nullptr;
 }
+
+constexpr const char* LIVE = "Live";
+
+// What someone watching a run that's going sees about it.
+std::string LiveWord()
+{
+  if (s_live_waiting.load(std::memory_order_relaxed))
+    return "Waiting for the run";
+  return s_target.load(std::memory_order_relaxed) >= 0 ? "Catching up" : LIVE;
+}
 }  // namespace
 
 void UpdateControls(int width, int height)
@@ -1792,6 +1893,17 @@ void UpdateControls(int width, int height)
     std::lock_guard lock(s_ui_mutex);
     pointed_at =
         s_pointer_inside && s_layout.valid && s_layout.bar.Contains(s_pointer_x, s_pointer_y);
+  }
+  if (TheSettings()->live)
+  {
+    // Only a word, over the picture.
+    const bool shown =
+        !s_put_away.load(std::memory_order_relaxed) &&
+        (LiveWord() != LIVE ||
+         NowMs() - s_last_activity_ms.load(std::memory_order_relaxed) < AUTO_HIDE_MS);
+    s_controls_shown.store(shown, std::memory_order_relaxed);
+    s_controls_alpha = shown ? 1.0f : 0.0f;
+    return;
   }
   const s64 now = NowMs();
   const bool stays = s_paused.load(std::memory_order_relaxed) ||
@@ -1835,6 +1947,16 @@ void DrawControls()
   if (size.x < 160 || size.y < 140)
     return;
 
+  if (TheSettings()->live)
+  {
+    const Canvas c{ImGui::GetForegroundDrawList(), ReplayArt::Lettering(), Unit(size), 1.0f};
+    const std::string word = LiveWord();
+    const float bottom = size.y / c.unit - 20;
+    c.Rect(20, bottom - 42, 44 + c.Width(word, 28), bottom, 0, 0.6f);
+    c.Text(32, bottom - 21, 28, word == LIVE ? GOLD : WHITE, word);
+    return;
+  }
+
   const bool paused = s_paused.load(std::memory_order_relaxed);
   const bool seeking = s_target.load(std::memory_order_relaxed) >= 0;
   const int speed_idx = s_speed_index.load(std::memory_order_relaxed);
@@ -1843,8 +1965,8 @@ void DrawControls()
   // Where playback is going counts as where it is, so the bar answers before the picture can.
   const int destination = Destination();
   const bool has_next_level = LevelTarget(1) >= 0;
-  const bool long_seek =
-      seeking && NowMs() - s_seek_started_ms.load(std::memory_order_relaxed) >= SEEK_PREVIEW_AFTER_MS;
+  const bool long_seek = seeking && NowMs() - s_seek_started_ms.load(std::memory_order_relaxed) >=
+                                        SEEK_PREVIEW_AFTER_MS;
 
   float ptr_x = -1.0f;
   float ptr_y = -1.0f;
@@ -1916,7 +2038,8 @@ void DrawControls()
 
   // Portraits where they fit, but always that of the chapter that is playing.
   std::vector<Chapter> chapters = FindChapters(markers, start, last);
-  const int shown = std::clamp(dragging && drag_frame >= start ? drag_frame : destination, start, last);
+  const int shown =
+      std::clamp(dragging && drag_frame >= start ? drag_frame : destination, start, last);
   const Chapter* playing = ChapterAt(chapters, shown);
   const float span = static_cast<float>(std::max(1, last - start));
   const auto at = [&](int f) {
@@ -1967,7 +2090,8 @@ void DrawControls()
     c.Rect(from, track_y - half, to, track_y + half, STEEL);
     // The parts a jump reaches at once.
     for (const auto& [first, end] : covered)
-      c.Rect(std::max(from, at(first)), track_y - half, std::min(to, at(end)), track_y + half, READY);
+      c.Rect(std::max(from, at(first)), track_y - half, std::min(to, at(end)), track_y + half,
+             READY);
     c.Rect(from, track_y - half, std::min(to, now_x), track_y + half, lit ? CYAN : BLUE);
   }
   for (const auto& r : rooms)
@@ -2003,10 +2127,9 @@ void DrawControls()
   {
     if (chapter.face.x1 > 0)
     {
-      ReplayArt::DrawFace(
-          c.draw, chapter.level,
-          c.At((chapter.face.x0 + chapter.face.x1) / 2 * w, track_y - 30),
-          (chapter.from == on_face ? 46 : FACE) * c.unit, c.alpha);
+      ReplayArt::DrawFace(c.draw, chapter.level,
+                          c.At((chapter.face.x0 + chapter.face.x1) / 2 * w, track_y - 30),
+                          (chapter.from == on_face ? 46 : FACE) * c.unit, c.alpha);
     }
   }
   const float stud = dragging || on_track ? 36.0f : 30.0f;
@@ -2051,8 +2174,11 @@ void DrawControls()
     const u32 colour = off[i] ? READY : lit ? CYAN : WHITE;
     if (i == PLAY)
     {
-      DrawSign(c, over ? Sign::Again : paused ? Sign::Play : Sign::Pause, middles[i], row, 58 * grow,
-               over || paused ? CYAN : colour);
+      DrawSign(c,
+               over   ? Sign::Again :
+               paused ? Sign::Play :
+                        Sign::Pause,
+               middles[i], row, 58 * grow, over || paused ? CYAN : colour);
     }
     else if (i == PREVIOUS || i == NEXT)
     {
@@ -2290,6 +2416,9 @@ bool KeyEvent(ReplayKey key, bool repeat)
 {
   if (!Enabled())
     return false;
+  // Nobody can pause or go back in a run that's going.
+  if (Live() && key != ReplayKey::H && key != ReplayKey::Q && key != ReplayKey::Escape)
+    return true;
   switch (key)
   {
   case ReplayKey::Space:
@@ -2366,6 +2495,16 @@ void OnThrottle(Core::System& system)
   const u64 now = system.GetCoreTiming().GetTicks();
   if (now < player.boundary_ticks + system.GetSystemTimers().GetTicksPerSecond() / 10)
     return;
+  if (player.live)
+  {
+    // The player's own game was done with this load sooner, so catch up with it.
+    if (NowMs() >= player.next_poll_ms)
+      PollLive(player);
+    const bool rush = player.last >= player.running + LIVE_BEHIND;
+    s_rush.store(rush, std::memory_order_relaxed);
+    s_mute_audio.store(rush, std::memory_order_relaxed);
+    return;
+  }
   // The game shows its loading screens by itself, so no boundary comes until the load is over.
   PollControllerShortcuts(player);
   ApplySpeed(system, player);
@@ -2416,7 +2555,7 @@ std::optional<int> OnBoundary(Core::System& system,
     if (player.stretches.empty())
       moved = NextHole(system, player, &frame) || moved;
   }
-  else if (frame == 0 && !player.watch.IsOpen() &&
+  else if (frame == 0 && !player.OnlyForward() &&
            player.cache.Nearest(player.target).value_or(0) > JUMP_WORTH)
   {
     moved = Jump(system, player, player.target, &frame) || moved;
@@ -2424,6 +2563,25 @@ std::optional<int> OnBoundary(Core::System& system,
 
   if (!s.prepare)
     PollControllerShortcuts(player);
+  if (player.live)
+  {
+    if (NowMs() >= player.next_poll_ms)
+      PollLive(player);
+    if (frame > player.last)
+      WaitForRun(system, player, frame);
+    const int too_far = player.last_loading ? LIVE_TOO_FAR_LOADING : LIVE_TOO_FAR;
+    if (frame >= player.target && player.last > frame + LIVE_BEHIND + too_far)
+    {
+      player.target = player.last - LIVE_BEHIND;
+      s_seek_started_ms.store(NowMs(), std::memory_order_relaxed);
+      new_target = true;
+    }
+    if (frame > player.last && player.live_state == PodraceReplay::Follower::State::Broken)
+    {
+      End(system, player, "the run can't be read", true);
+      return std::nullopt;
+    }
+  }
   int again = -1;
   for (;;)
   {
@@ -2533,8 +2691,16 @@ std::optional<int> OnBoundary(Core::System& system,
     }
 
     std::string why;
-    if (!MatchesRun(system, player, frame, &why))
+    if (!player.differs && !MatchesRun(system, player, frame, &why))
     {
+      if (player.live)
+      {
+        // The rest can still be worth watching.
+        ERROR_LOG_FMT(ROLLBACK, "Replay: {}", why);
+        player.differs = true;
+        ReportStatus(player, "failed", why);
+        break;
+      }
       if (player.stretch)
       {
         WARN_LOG_FMT(ROLLBACK, "Replay: {}", why);
@@ -2571,7 +2737,8 @@ std::optional<int> OnBoundary(Core::System& system,
       {
         if (s.prepare)
         {
-          const PodraceReplay::Marker m{static_cast<u32>(frame), PodraceReplay::kMarkerDesync, 0, 0};
+          const PodraceReplay::Marker m{static_cast<u32>(frame), PodraceReplay::kMarkerDesync, 0,
+                                        0};
           player.cache.StoreMarker(m);
           Report(m);
         }
@@ -2614,7 +2781,7 @@ std::optional<int> OnBoundary(Core::System& system,
 
     // The process playing ahead may have got further than this seek.
     if (frame + JUMP_WORTH * 2 < player.target && frame % JUMP_WORTH == 0 && !s.prepare &&
-        !player.watch.IsOpen() &&
+        !player.OnlyForward() &&
         player.cache.Nearest(player.target).value_or(0) > frame + JUMP_WORTH * 2)
     {
       if (Jump(system, player, player.target, &frame))
@@ -2623,7 +2790,7 @@ std::optional<int> OnBoundary(Core::System& system,
     break;
   }
 
-  if (NowMs() >= player.next_poll_ms && !player.watch.IsOpen())
+  if (NowMs() >= player.next_poll_ms && !player.OnlyForward())
     PollCache(player);
   bool level_changed = false;
   SampleLiveMarkers(system, player, frame, &level_changed);
