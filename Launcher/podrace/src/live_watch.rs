@@ -7,19 +7,27 @@ use crate::live_net::{Phase, Share, View, Viewed};
 use crate::{net, pc, pc_saves, pc_watch, App, RoomMode, VERSION};
 
 /// The run played here, for others to watch.
-pub struct Sharing {
+pub(crate) struct Sharing {
     pub share: Share,
     pub mode: RoomMode,
     /// Seconds that watchers are kept behind.
     pub delay: u32,
     /// A run is going on. A reset doesn't end it.
     pub running: bool,
-    /// What the room was told of it.
-    pub told: Option<String>,
+    /// What the partner was told of it.
+    told: Option<Told>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Told {
+    /// That people can watch.
+    On,
+    /// And who does, in this run.
+    Who,
 }
 
 /// Someone else's run.
-pub struct Watching {
+pub(crate) struct Watching {
     pub view: View,
     pub mode: RoomMode,
     /// Its recordings. They go with it.
@@ -37,7 +45,36 @@ pub struct Watching {
     ended: Option<String>,
 }
 
+#[cfg(test)]
+impl Sharing {
+    pub fn shown(state: crate::live_net::Shared) -> Self {
+        Self { share: Share::shown(state), mode: RoomMode::Pc, delay: 60, running: false, told: None }
+    }
+}
+
+#[cfg(test)]
 impl Watching {
+    pub fn shown(state: Viewed) -> Self {
+        Self::new(View::shown(state), RoomMode::Pc, tempfile::tempdir().unwrap())
+    }
+}
+
+impl Watching {
+    fn new(view: View, mode: RoomMode, folder: tempfile::TempDir) -> Self {
+        Self {
+            view,
+            mode,
+            _folder: folder,
+            part: 0,
+            game: None,
+            starting: false,
+            told_over: false,
+            closed: false,
+            mismatch: None,
+            ended: None,
+        }
+    }
+
     pub fn playing(&self) -> bool {
         self.starting || self.game.is_some()
     }
@@ -150,20 +187,17 @@ impl App {
         if state.code.is_empty() || state.error.is_some() {
             return;
         }
-        let names: Vec<_> = state.watchers.iter().map(|w| w.name.as_str()).collect();
-        let text = if sharing.running && !names.is_empty() {
-            format!("Watching this run live: {}.", names.join(", "))
-        } else if sharing.told.is_none() {
-            "I'm letting people watch our runs live.".to_string()
-        } else {
-            return;
+        let names: Vec<_> = state.watchers.iter().filter(|w| w.ready).map(|w| w.name.as_str()).collect();
+        let text = match sharing.told {
+            None => "I'm letting people watch our runs live.".to_string(),
+            Some(Told::On) if sharing.running && !names.is_empty() => format!("Watching this run live: {}.", names.join(", ")),
+            Some(Told::Who) if !sharing.running => {
+                sharing.told = Some(Told::On);
+                return;
+            }
+            Some(_) => return,
         };
-        // Who is watching only changes between runs, so once in each is enough.
-        let said = if sharing.running { "run" } else { "on" };
-        if sharing.told.as_deref() == Some(said) || (sharing.running && sharing.told.is_none() && names.is_empty()) {
-            return;
-        }
-        sharing.told = Some(said.into());
+        sharing.told = Some(if sharing.told.is_none() { Told::On } else { Told::Who });
         self.log.push(format!("{}: {text}", self.settings.name.trim()));
         lobby.room.send(podrace_proto::ClientMsg::Chat { text });
     }
@@ -196,18 +230,7 @@ impl App {
         };
         let (server, name) = (net::server_urls(self.settings.server()), self.settings.name.trim().to_string());
         let view = View::new(server, code, name, folder.path().into(), self.wake.clone());
-        self.watching = Some(Watching {
-            view,
-            mode: self.shown_game(),
-            _folder: folder,
-            part: 0,
-            game: None,
-            starting: false,
-            told_over: false,
-            closed: false,
-            mismatch: None,
-            ended: None,
-        });
+        self.watching = Some(Watching::new(view, self.shown_game(), folder));
     }
 
     /// Why this player can't watch that run.
@@ -222,7 +245,9 @@ impl App {
                 about.version
             ));
         }
-        self.load_mods(mode);
+        if self.mods(mode).found.is_none() {
+            self.load_mods(mode);
+        }
         match self.pc_install() {
             None => return Some("Choose your PC game folder on Play first.".into()),
             Some(Err(why)) => return Some(why.to_string()),
