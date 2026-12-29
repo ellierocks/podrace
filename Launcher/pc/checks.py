@@ -84,13 +84,19 @@ def ends(only):
 
 def repairs(only):
     """A repair in each room, from each seat: a while in, just after it begins, and just before the next load."""
-    for part in groups(only, 5):
+    for part in groups([room for room in only if room not in CHAPTER_ENDS], 5):
         listed = ",".join(map(str, part))
         for seat in (0, 1):
             for name, into in (("in", 700), ("start", 20), ("load", 1490)):
                 frames = ",".join(str(3250 + 1500 * i + into) for i in range(len(part)))
                 yield (f"repair-{name}-p{seat + 1}:{listed}",
                        f"--rooms {listed} --fast --repair-test {frames} --repair-seat {seat}")
+    # Nothing can be repaired on a status screen, so that waits for the next room, after its opening text.
+    for room in only:
+        if room in CHAPTER_ENDS:
+            for seat in (0, 1):
+                yield (f"repair-status-p{seat + 1}:{room}",
+                       f"--rooms {room},{8 if room == 6 else 2} --room-frames 3400 --fast --repair-test 3600 --repair-seat {seat}")
 
 
 SETS = {"quick": (quick, "the tour with the sync test, and that a wrong hash, a drift and repairs are noticed")}

@@ -112,16 +112,20 @@ uint16_t audit_hash(unsigned frame) {
     return hash ^ hash >> 16;
 }
 
-// Testing only: changes one bit of the group this frame hashes.
+// Testing only: changes the last bit of one number in the group this frame hashes. Not of a pointer or a
+// count, which the game would crash on or write through, so what follows is only about the difference.
 void audit_test_drift(unsigned frame) {
     const BYTE *world = *(BYTE **)JP_DATA(0x7731fc);
     if (frame % AUDIT_GROUPS == COUNTERS)
         ((DWORD *)JP_DATA(counters[0].end))[-1] ^= 1;
     for (unsigned i = 0; world && i < ARRAYSIZE(tables); ++i) {
-        DWORD end = tables[i].group == frame % AUDIT_GROUPS
-                        ? table_end(world, *(DWORD *)(world + tables[i].offset)) : 0;
-        if (end) {
-            ((DWORD *)(end & ~3u))[-1] ^= 1;
+        DWORD start = *(DWORD *)(world + tables[i].offset);
+        DWORD end = tables[i].group == frame % AUDIT_GROUPS ? table_end(world, start) : 0;
+        for (DWORD *word = (DWORD *)(end & ~3u); end && (DWORD)--word >= start;) {
+            DWORD size = *word & 0x7fffffff;
+            if (size < 0x3a800000 || size > 0x47800000 || !(*word & 0x7fffff)) // 1/1024 to 65536, and not a round one
+                continue;
+            *word ^= 1;
             return;
         }
     }

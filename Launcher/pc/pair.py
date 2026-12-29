@@ -421,7 +421,7 @@ def stop_game(game):
 
 
 class Progress:
-    def __init__(self, expect_desync=False, expect_drift=False, diverge=(), refused=False, loads=False):
+    def __init__(self, expect_desync=False, expect_drift=False, diverge=(), refused=False, loads=0):
         self.reached = set()
         self.initial = {}
         self.moved = set()
@@ -432,8 +432,9 @@ class Progress:
         self.drifted = set()
         self.diverge = diverge  # Frames where a game is changed, for a repair.
         # Everything has been checked again long before this many frames have passed. The tour's
-        # opening crawl has to end first, and so does a load that --rooms has at that frame.
-        self.wait = 1200 if loads or any(1650 < test < 2760 for test in diverge) else 64
+        # opening crawl has to end first, and so does what --rooms has at that frame: a load, or a status
+        # screen that stays for the whole of its turn, with the next chapter's opening text after it.
+        self.wait = max(1200, loads + 1700 if loads > ROOM_FRAMES else 0) if loads or any(1650 < test < 2760 for test in diverge) else 64
         self.repairs = []
         self.gave_up = False
         self.refused = refused
@@ -694,7 +695,7 @@ def pair_local(args, root):
     diverge = args.repair_test or []
     progress = [
         Progress(args.desync_test or diverge, args.desync_test or args.drift_test, diverge,
-                 args.repair_refused, bool(args.rooms)) for _ in range(2)
+                 args.repair_refused, args.room_frames if args.rooms else 0) for _ in range(2)
     ]
     repaired = [0, 0]
     ended = [0, 0]
