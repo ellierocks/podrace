@@ -54,8 +54,8 @@ stop 1.0.
 ## Rules until 1.0
 
 - **Feature freeze.** The launcher overhaul is the last big change. Apart from it, only fixes for
-  problems found in testing. A new idea goes under *After 1.0*. Ellie asked for priority 11 in 1.0 on
-  29 December 2026.
+  problems found in testing. A new idea goes under *After 1.0*. Ellie asked for priorities 11 and 12 in
+  1.0 on 29 December 2026.
 - **Co-op freeze.** Once the candidate is named, only a blocker may change what the games run in co-op.
 - **Few co-op breaks.** A `LINK_COMPAT` bump makes both testers update. Batch them, and never merge
   one while a test session is planned or running.
@@ -327,6 +327,7 @@ Ship 1.0 only if all of these hold:
 - [ ] The full run's replay verifies on a third machine, and the file format is final.
 - [ ] No open blocker: a desync, crash, freeze, lost save, or failed connection on normal networks.
 - [ ] Someone has watched a whole run live, on GameCube and on PC (priority 11).
+- [ ] A whole run has been saved as a video, on GameCube and on PC (priority 12).
 - [ ] The guides match the candidate, and it installs and updates cleanly on Windows and Linux.
 
 Then merge a `chore(release):` commit for 1.0.0, publish it as a beta, install that beta from its release page, play one
@@ -370,6 +371,34 @@ started is out of scope, and watching carries on through every reset.
 - [ ] Turning it on, the code, the delay and the list of watchers in the launcher.
 - [ ] Remove GameCube spectator mode once this covers it. Rooms with players on 0.9.0 keep working, and
   replays made with it still play.
+
+### 12. Save a run as a video (agent, for 1.0)
+
+A player picks a replay, or one chapter or moment of it, and gets a video file at the resolution they choose.
+Nobody has to record while they play. GameCube and PC, and runs made of several recordings.
+
+Ellie agreed to this on 29 December 2026, and asked that it be good and extremely fast.
+
+**How it should work**
+
+- The game plays the replay out of sight, as fast as it can, and hands every picture and its sound to the
+  launcher, which writes the file. Nothing is captured from the screen, so the video doesn't depend on the
+  player's monitor, their settings or what else is running.
+- The video is the run in real time. Loads, resets, movies and the PC game's start are all in it, and nothing is
+  cut or shortened.
+- 60 frames a second, from the game's own frames. No in-between frames, even as an option.
+- No splits, timers or comparisons: that's what LiveSplit is for.
+- Speed is a goal of its own. It's measured as a multiple of real time and kept in
+  [pc-measurements.md](pc-measurements.md).
+
+**Steps**
+
+- [ ] A proof on each game: half a minute with picture and sound, checked for sync and for dropped frames.
+- [ ] Ellie's choice of encoder, with its licence and whether anything has to be downloaded.
+- [ ] Saving a whole replay from the Replays page, at a chosen resolution, on GameCube and PC.
+- [ ] Saving one chapter or one moment.
+- [ ] Runs made of several recordings, with the PC game's start between them.
+- [ ] The speed measured, and whatever limits it removed.
 
 ## Cut from 1.0
 
