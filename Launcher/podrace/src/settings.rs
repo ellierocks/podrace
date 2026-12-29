@@ -89,8 +89,10 @@ pub struct Settings {
     /// The Baby menu, from before `pc_mods`: `load` moves it there.
     #[serde(skip_serializing)]
     pub pc_baby_menu: bool,
-    /// Save solo PC runs as replays. Off by default: background loads finish at once while
-    /// recording.
+    /// Save solo PC runs as replays. On by default, though background loads finish at once and
+    /// `pc_skip_intro` does nothing while recording. It was off by default as `pc_record_solo`, so
+    /// `with_solo_recording` decides for settings saved then.
+    #[serde(rename = "pc_save_solo")]
     pub pc_record_solo: bool,
     /// Skip only the opening movies in unrecorded solo play.
     pub pc_skip_intro: bool,
@@ -156,7 +158,7 @@ impl Default for Settings {
             pc_mods: Vec::new(),
             gc_mods: Vec::new(),
             pc_baby_menu: false,
-            pc_record_solo: false,
+            pc_record_solo: true,
             pc_skip_intro: false,
             pc_show_ping: true,
             play_pc: false,
@@ -231,7 +233,7 @@ impl Settings {
         std::fs::read_to_string(dirs.config.join("settings.json"))
             .map(|text| {
                 let copy = std::fs::read_to_string(dirs.config.join(COPY)).unwrap_or_default();
-                Self::parse(&with_dropped(&text, &copy))
+                Self::parse(&with_solo_recording(&with_dropped(&text, &copy)))
             })
             .unwrap_or_default()
             .with_offered_resolution()
@@ -327,6 +329,23 @@ fn with_dropped(text: &str, copy: &str) -> String {
     Value::Object(saved).to_string()
 }
 
+/// `text` with a choice for saving PC solo runs, if it's from before that was on by default. A `false`
+/// from then says nothing, as everyone had it. It stays off for a player who skips the intro, which
+/// recording would stop, or who doesn't save co-op runs either.
+fn with_solo_recording(text: &str) -> String {
+    use serde_json::{Map, Value};
+    let Ok(mut saved) = serde_json::from_str::<Map<String, Value>>(text) else {
+        return text.to_string();
+    };
+    if saved.contains_key("pc_save_solo") {
+        return text.to_string();
+    }
+    let is = |key: &str, value: bool| saved.get(key) == Some(&Value::Bool(value));
+    let on = is("pc_record_solo", true) || !(is("pc_skip_intro", true) || is("save_replays", false));
+    saved.insert("pc_save_solo".into(), on.into());
+    Value::Object(saved).to_string()
+}
+
 /// Replaces a settings file in one step, so a crash never leaves half of one. A link stays a link.
 /// It doesn't wait for the disk: settings are saved while a slider moves.
 pub fn write_whole(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
@@ -343,7 +362,7 @@ pub fn write_whole(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 mod tests {
     #[cfg(unix)]
     use super::write_whole;
-    use super::{Dirs, Settings};
+    use super::{with_solo_recording, Dirs, Settings};
 
     #[test]
     fn settings_an_older_podrace_dropped_come_back() {
@@ -461,6 +480,39 @@ mod tests {
             s.gc_record_solo = Some(!old);
             assert_eq!((s.save_replays, s.gc_records_solo()), (old, !old));
         }
+    }
+
+    #[test]
+    fn pc_solo_recording_is_on_unless_older_settings_say_otherwise() {
+        assert!(Settings::default().pc_record_solo);
+        for (saved, on) in [
+            (r#"{"name":"ellie"}"#, true),
+            (r#"{"pc_record_solo":false}"#, true),
+            (r#"{"pc_record_solo":false,"pc_skip_intro":true}"#, false),
+            (r#"{"pc_record_solo":false,"save_replays":false}"#, false),
+            (r#"{"pc_record_solo":true,"pc_skip_intro":true}"#, true),
+            // Chosen since, whatever an older Podrace wrote beside it.
+            (r#"{"pc_save_solo":false,"pc_record_solo":false}"#, false),
+            (r#"{"pc_save_solo":true,"pc_skip_intro":true}"#, true),
+        ] {
+            assert_eq!(Settings::parse(&with_solo_recording(saved)).pc_record_solo, on, "{saved}");
+        }
+        assert_eq!(with_solo_recording("{\"name\":"), "{\"name\":");
+    }
+
+    #[test]
+    fn a_choice_not_to_save_pc_solo_runs_stays() {
+        let dir = tempfile::tempdir().unwrap();
+        let dirs = Dirs {
+            config: dir.path().join("config"),
+            data: dir.path().join("data"),
+            user: dir.path().join("data/User"),
+        };
+        Settings { pc_record_solo: false, ..Settings::default() }.save(&dirs);
+        assert!(!Settings::load(&dirs).pc_record_solo);
+        // An older Podrace saves its own name for it and drops this one.
+        std::fs::write(dirs.config.join("settings.json"), r#"{"pc_record_solo":false}"#).unwrap();
+        assert!(!Settings::load(&dirs).pc_record_solo);
     }
 
     #[test]

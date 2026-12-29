@@ -201,10 +201,12 @@ Numpad keys (`Num 0`–`Num 9`) or Caps Lock explicitly.
 For missing Wine, DXVK fallback, prefix resets or controller issues, see
 [Troubleshooting: PC version on Linux](../docs/TROUBLESHOOTING.md#pc-version-on-linux).
 
-Podrace records every co-op run, and solo runs when **Save solo runs** is on under **Replays**, as `.podrace-pc` files
+Podrace records co-op and solo runs as `.podrace-pc` files
 in the `Replays/PC` folder. Each holds the run's inputs, starting saves and settings, mods, room splits,
 and the game's state in every room and every 30 seconds. See [Replays](#replays) for the playback
-controls, splits, complete runs, resets, and what each result means.
+controls, splits, complete runs, resets, and what each result means. **Save a replay** under **Play solo**, on by
+default, is the same switch as **Save solo runs** under **Replays**. Settings from before that default keep it off if
+**Skip intro** was on or co-op runs weren't saved.
 
 **Watch** never loads the game states in a file that isn't yours, so one of those that differs ends as
 **Failed**. **Watch with corrections…** loads them. A file made to do harm could take over your PC that
