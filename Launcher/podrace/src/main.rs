@@ -43,6 +43,11 @@ mod shaders;
 mod ui;
 mod news;
 mod update;
+// Only their tests use them so far.
+#[allow(dead_code)]
+mod video;
+#[allow(dead_code)]
+mod video_stream;
 
 use std::net::SocketAddr;
 use std::sync::mpsc::{Receiver, Sender};

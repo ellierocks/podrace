@@ -1,0 +1,19 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// PODRACE_VIDEO=<port>:<width>x<height>, beside a replay: plays it unseen and unheard, as fast as it goes, and
+// sends every picture and all sound to the launcher, which makes the video. Each has its time on the recording's
+// clock. The format is the emulator's too: see Source/Core/Core/Rollback/VideoExport.h.
+#pragma once
+#include <d3d9.h>
+#include <stdint.h>
+#include <windows.h>
+
+BOOL video_init(void); // FALSE if it's asked for and can't be made.
+BOOL video_on(void);
+// The step that begins at `ms`, and the one after it at `next`. The first one starts the video.
+void video_step(uint32_t ms, uint32_t next);
+void video_loading(void);
+void video_loaded(void); // Whatever time is left until the next step went to that load.
+// What a step or a loading screen shows. `from` is a surface of any size without samples.
+void video_picture(IDirect3DDevice9 *device, IDirect3DSurface9 *from, BOOL main);
+void video_lost(void); // Before the device is reset.
+void video_finish(uint32_t ms);

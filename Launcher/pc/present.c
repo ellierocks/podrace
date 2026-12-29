@@ -13,6 +13,7 @@
 #include "shot.h"
 #include "stats.h"
 #include "stock.h"
+#include "video.h"
 
 #include <d3d9.h>
 #include <math.h>
@@ -255,6 +256,7 @@ void present_end_render(void) {
 }
 
 static void release_frame_queries(void) {
+    video_lost();
     replay_ui_lost();
     start_lost();
     movie_lost();
@@ -476,7 +478,7 @@ static void set_refresh(D3DPRESENT_PARAMETERS *display) {
 // In Wine it stays hidden until configure or cover_monitor has given it its real place.
 HWND WINAPI present_create_window(DWORD ex, LPCSTR class, LPCSTR title, DWORD style, int x, int y, int w, int h,
                                   HWND parent, HMENU menu, HINSTANCE instance, void *param) {
-    if (replay_preparing())
+    if (replay_unseen())
         style &= ~WS_VISIBLE;
     HWND window = CreateWindowExA(ex, class, title, style, x, y, w, h, parent, menu, instance, param);
     if (window)
@@ -485,7 +487,7 @@ HWND WINAPI present_create_window(DWORD ex, LPCSTR class, LPCSTR title, DWORD st
 }
 
 BOOL WINAPI present_show_window(HWND window, int how) {
-    return replay_preparing() || (!display_window && wine_runtime) ? FALSE : ShowWindow(window, how);
+    return replay_unseen() || (!display_window && wine_runtime) ? FALSE : ShowWindow(window, how);
 }
 
 // Wine hears from the desktop, such as that the window got another size, only while a program reads its
@@ -575,7 +577,7 @@ static void configure(D3DPRESENT_PARAMETERS *display) {
     SetWindowLongW(display_window, GWL_STYLE, style | (IsWindowVisible(display_window) ? WS_VISIBLE : 0));
     SetWindowPos(display_window, HWND_NOTOPMOST, 80, 80, bounds.right - bounds.left,
                  bounds.bottom - bounds.top,
-                 SWP_FRAMECHANGED | (replay_preparing() ? SWP_HIDEWINDOW | SWP_NOACTIVATE : SWP_SHOWWINDOW));
+                 SWP_FRAMECHANGED | (replay_unseen() ? SWP_HIDEWINDOW | SWP_NOACTIVATE : SWP_SHOWWINDOW));
 }
 
 static BOOL wine_exclusive(void) {
@@ -753,6 +755,15 @@ static HRESULT WINAPI hooked_present(IDirect3DDevice9 *device, const RECT *sourc
     BOOL is_main = (device == display_device && GetCurrentThreadId() == main_thread_id);
     if (!is_main && device == display_device && (replay_skip_render() || fast_pair))
         return S_OK; // A movie or loading screen during a replay seek or a fast test.
+    if (device == display_device && video_on()) {
+        IDirect3DSurface9 *from = output_picture(device);
+        if (from) {
+            video_picture(device, from, is_main);
+            from->lpVtbl->Release(from);
+        }
+        crash_other_picture();
+        return S_OK;
+    }
     if (is_main)
         learn_size(present_start);
     // An unpaced test still shows a picture now and then, so that the runner can detect a freeze.

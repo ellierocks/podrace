@@ -237,9 +237,9 @@ jobs:
         with:
           name: podrace-pc-tests
           path: pc-tests
-      - name: Crash reports, rollback memory and input
+      - name: Crash reports, rollback memory, a video's sound and input
         run: |
-          foreach ($test in 'game-start-test', 'watch-test', 'snapshot-test', 'input-test') {
+          foreach ($test in 'game-start-test', 'watch-test', 'snapshot-test', 'soft-sound-test', 'input-test') {
             & ".\pc-tests\$test.exe"
             if ($LASTEXITCODE -ne 0) { Write-Output "$test failed: $LASTEXITCODE"; exit 1 }
           }

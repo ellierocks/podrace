@@ -11,6 +11,7 @@
 #include "Core/Config/MainSettings.h"
 #include "Core/BroadcastSink.h"
 #include "Core/Core.h"
+#include "Core/Rollback/VideoExport.h"
 
 #include "VideoCommon/AbstractFramebuffer.h"
 #include "VideoCommon/AbstractGfx.h"
@@ -254,6 +255,12 @@ void FrameDumper::FrameDumpThreadFunc()
       m_screenshot_completed.Set();
     }
 
+    if (Rollback::VideoExport::Active())
+    {
+      Rollback::VideoExport::Picture(frame.data, frame.width, frame.height, frame.stride,
+                                     frame.state.ticks);
+    }
+
     if (Config::Get(Config::MAIN_MOVIE_DUMP_FRAMES))
     {
       if (!frame_dump_started)
@@ -377,7 +384,7 @@ bool FrameDumper::IsFrameDumping() const
   if (Config::Get(Config::MAIN_MOVIE_DUMP_FRAMES))
     return true;
 
-  return false;
+  return Rollback::VideoExport::Active();
 }
 
 int FrameDumper::GetRequiredResolutionLeastCommonMultiple() const
