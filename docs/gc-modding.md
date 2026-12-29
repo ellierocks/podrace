@@ -261,7 +261,8 @@ static void draw(void) {
 Try other values with `--set`, once for each option. With several mods, write `mod-id:size=150`:
 
 ```sh
-python3 modkit.py test every-option --set size=150 --set corner=right
+python3 modkit.py new my-mod --from every-option
+python3 modkit.py test my-mod --set size=150 --set corner=right
 ```
 
 Test the ends of your ranges, and look at the pictures.
