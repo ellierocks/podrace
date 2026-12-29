@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Shows each player's stick and buttons with the game's own ring and button prompts, and its own drawn to match.
 #include "mod.h"
+#include "options.h"
 
 enum { BUTTONS = 7 }; // MOD_JUMP to MOD_R, in the order of their bits. The game has no use for Z.
 typedef struct {
@@ -24,7 +25,6 @@ static const float A_X[2] = {175.25f, 468.5f};
 static const float SHOULDER_Y = 378.25f; // L is as far from the ring as well, and R from Y.
 static const float RING = 0.16f; // The size of a portrait's ring.
 static const float TRAVEL = 13;
-static const float REST = 0.6f, REST_RED = 0.45f; // B stands out more at rest than the others.
 
 // --- The art
 // The empty parts of the sheet these go in, in texels.
@@ -167,25 +167,33 @@ static void icon(int index, float x, float y, float size, float away) {
     MOD_GAME(int, 0x800272a0, (const void *, const float *, float))(object, place, 1);
 }
 
+// Everything is placed for the usual size, then drawn larger or smaller from the player's corner of the screen.
+static float scale(void) { return mod_options->size / 100.0f; }
+static float across(int player, float x) { return player ? 640 - (640 - x) * scale() : x * scale(); }
+static float along(float y) { return 480 - (480 - y) * scale(); }
+
+// How bright what isn't held is. B stands out more at rest than the others.
+static float rest(int button) { return mod_options->rest / 100.0f * (button == 1 ? 0.75f : 1); }
+
 // How large and bright a button is. A press is at its brightest at once.
-static float look(int player, int button, float rest, float *bright) {
+static float look(int player, int button, float *bright) {
     int held = state->held[player][button], left = state->left[player][button];
-    *bright = held ? 1 : rest + (0.8f - rest) * left / FADE;
-    return held ? POP[held - 1] : LAND[left];
+    *bright = held ? 1 : rest(button) + (0.8f - rest(button)) * left / FADE;
+    return (held ? POP[held - 1] : LAND[left]) * scale();
 }
 
 // One of the game's prompts. The middle of it is 32 down at size 1.
-static void prompt(int player, int button, float x, float y, float size, float rest, const char *text) {
+static void prompt(int player, int button, float x, float y, float size, const char *text) {
     float bright;
-    size *= look(player, button, rest, &bright);
-    mod_text(x, y - 32 * size, size, grey(bright, 255), MOD_ALIGN_CENTRE, text);
+    size *= look(player, button, &bright);
+    mod_text(across(player, x), along(y) - 32 * size, size, grey(bright, 255), MOD_ALIGN_CENTRE, text);
 }
 
 // One of the mod's, with its texels as large as a prompt's of the same size.
 static void drawn(int player, int button, float x, float y, float size, int which) {
     float bright;
-    size *= look(player, button, REST, &bright);
-    sprite(which, x, y, size * 1.0227f, 1.106f, bright);
+    size *= look(player, button, &bright);
+    sprite(which, across(player, x), along(y), size * 1.0227f, 1.106f, bright);
 }
 
 // Whether the game keeps this picture as the still behind the pause menu. Its ring shows for the whole pause,
@@ -196,19 +204,22 @@ static void controller(int player, float down) {
     const ModPad *pad = &state->pads[player];
     float stick = player ? 640 - STICK_X : STICK_X, centre = CENTRE_Y + down;
     // The ring is drawn a little up and towards the middle of the screen from where it is put.
-    icon(player ? 200 : 201, player ? stick + 0.75f : stick - 0.75f, centre + 1, RING, 1.001f);
+    icon(player ? 200 : 201, across(player, player ? stick + 0.75f : stick - 0.75f), along(centre + 1), RING * scale(),
+         1.001f);
     if (KEPT_AS_STILL)
         return;
-    float bright = pad->x || pad->y ? 1 : REST + (0.8f - REST) * state->tilt[player] / FADE;
-    sprite(ART_STICK, stick + pad->x * TRAVEL / 22, centre + pad->y * TRAVEL / 22, 0.56f, 1.03f,
-           bright);
+    float bright = pad->x || pad->y ? 1 : rest(-1) + (0.8f - rest(-1)) * state->tilt[player] / FADE;
+    sprite(ART_STICK, across(player, stick + pad->x * TRAVEL / 22), along(centre + pad->y * TRAVEL / 22), 0.56f * scale(),
+           1.03f, bright);
     drawn(player, 4, player ? 640 - START_X : START_X, centre, 0.65f, ART_START);
 
     float a = A_X[player], y = centre + 5, shoulders = SHOULDER_Y + down;
-    prompt(player, 0, a, y, 0.7f, REST, MOD_GLYPH_A);
-    prompt(player, 1, a - 31.5f, y + 13, 0.5f, REST_RED, MOD_GLYPH_B);
-    prompt(player, 2, a + 29.5f, y - 7, 0.55f, REST, MOD_GLYPH_X);
-    prompt(player, 3, a - 15.25f, y - 25.75f, 0.55f, REST, MOD_GLYPH_Y);
+    prompt(player, 0, a, y, 0.7f, MOD_GLYPH_A);
+    prompt(player, 1, a - 31.5f, y + 13, 0.5f, MOD_GLYPH_B);
+    prompt(player, 2, a + 29.5f, y - 7, 0.55f, MOD_GLYPH_X);
+    prompt(player, 3, a - 15.25f, y - 25.75f, 0.55f, MOD_GLYPH_Y);
+    if (!mod_options->shoulders)
+        return;
     drawn(player, 5, stick, shoulders, 0.52f, ART_L);
     drawn(player, 6, a + 13.75f, shoulders, 0.52f, ART_R);
 }
@@ -261,7 +272,7 @@ static void draw(void) {
         return;
     float hud = below(MOD_VALUE(float, 0x8040a6bc));
     for (int player = 0; player < 2; ++player)
-        if (state->in[player]) {
+        if (state->in[player] && mod_options->players != (player ? OPTION_PLAYERS_ONE : OPTION_PLAYERS_TWO)) {
             float down = below((float)state->in[player] / IN);
             controller(player, down > hud ? down : hud);
         }

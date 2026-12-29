@@ -9,6 +9,7 @@ import sys
 import tempfile
 from pathlib import Path
 
+import mods
 from game import OUT, ROOT
 
 BENCHMARK = ROOT / "Tools/podrace/rollback-benchmark.py"
@@ -17,6 +18,8 @@ INPUT = ROOT / "Tools/orca/inputs/lsw1-diner-coop.txt"
 
 def options(parser):
     parser.add_argument("ids", nargs="+", metavar="ID")
+    parser.add_argument("--set", action="append", metavar="[ID:]OPTION=VALUE",
+                        help="set one of the mod's options, as in size=120 or buttons=tag+z. Give it once for each")
     parser.add_argument("--emulator", type=Path, default=os.getenv("PODRACE_GC_EMULATOR") or
                         ROOT / ("build/Binaries/DolphinNoGUI.exe" if os.name == "nt"
                                 else "build/Binaries/dolphin-emu-nogui"),
@@ -30,7 +33,8 @@ def options(parser):
     parser.add_argument("--stock", action="store_true", help="also play solo without mods for comparison")
 
 
-def handover(built, path):
+def handover(built, path, values=None):
+    """Writes the list of mods. `values` has the options of each that aren't at their defaults."""
     lines = []
     for name, files in sorted(built.items()):
         data = files["mod.gcm"]
@@ -38,7 +42,11 @@ def handover(built, path):
         file = path.parent / name / "mod.gcm"
         file.parent.mkdir()
         file.write_bytes(data)
-        lines.append(f"{name} {hashlib.sha256(data).hexdigest()} {file}\n")
+        options = ""
+        if values and name in values:
+            declared = mods.manifest(files["mod.json"])["options"]
+            options = f"options={mods.mod_options.encode(declared, values[name], 'big').hex()} "
+        lines.append(f"{name} {hashlib.sha256(data).hexdigest()} {options}{file}\n")
     path.write_bytes("".join(lines).encode())
 
 
@@ -101,9 +109,11 @@ def test(args, game, built):
     shots = [] if args.shots == "none" else [int(n) for n in args.shots.split(",")]
     if any(n <= 0 or n >= args.frames for n in shots):
         raise ValueError("Choose --shots before the last frame, or use --shots none.")
+    values = mods.mod_options.chosen(args.set, {name: mods.manifest(built[name]["mod.json"])["options"]
+                                                for name in args.ids})
     folder = Path(tempfile.mkdtemp(prefix="test-", dir=OUT))
     listing = folder / "mods.txt"
-    handover(built, listing)
+    handover(built, listing, values)
     if args.mode != "pair":
         solo(args, game.path, folder / "solo", listing, shots)
     if args.stock:

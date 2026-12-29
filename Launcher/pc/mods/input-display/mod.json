@@ -1,7 +1,17 @@
 {
   "name": "Input display",
   "author": "ellierocks",
-  "version": "1.0",
+  "version": "1.1",
   "about": "Shows each player's stick and buttons in the bottom corners, matching the game's HUD, and hides bottom hints.",
-  "changes_game": false
+  "changes_game": false,
+  "options": [
+    {"id": "players", "name": "Players", "type": "choice",
+     "choices": [{"id": "both", "name": "Both"}, {"id": "one", "name": "Player 1"}, {"id": "two", "name": "Player 2"}],
+     "default": "both"},
+    {"id": "shoulders", "name": "L and R", "type": "switch", "default": true},
+    {"id": "size", "name": "Size", "type": "number", "min": 60, "max": 130, "step": 5, "unit": "%",
+     "default": 100},
+    {"id": "rest", "name": "Unpressed buttons", "type": "number", "min": 20, "max": 80, "step": 5, "unit": "%",
+     "default": 60, "about": "How bright a button is while nobody holds it."}
+  ]
 }

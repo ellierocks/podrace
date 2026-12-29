@@ -12,6 +12,11 @@ A retry loads the level again from the last door.
 
 A death is not a door, so it doesn't change what a retry puts back.
 
+## Options
+
+**Hold with Start** sets what to hold: any of Jump, Attack, Special, Tag, L and R together. Start pauses as usual
+if Jump, Attack, Special or Tag is down without being one of them.
+
 ## Evidence
 
 | Function or data | GameCube | Confidence | What it does |

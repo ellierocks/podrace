@@ -70,6 +70,12 @@ def manifests(root):
     mods.read(make(root, **{"mod.c": CODE + "enum { AT = 0x471f90 };\n", "README.md": "| `0x471F90` |"}))
     mods.read(make(root, **{"mod.c": CODE + "// Not 0x471f90.\n"}))
 
+    size = {"id": "size", "name": "Size", "type": "number", "min": 0, "max": 9, "default": 4}
+    mods.read(make(root, manifest={"options": [size]}))
+    wrong("the option size", manifest={"options": [{**size, "max": 0}]})
+    wrong("options.h is made", manifest={"options": [size]}, **{"options.h": ""})
+    wrong("only code can use options", manifest={**looks, "options": [size]}, **{"mod.c": None, f"textures__{TEXTURE}": png(64, 64)})
+
     art = {"mod.c": None, f"textures__{TEXTURE}": png(128, 128)}
     mods.read(make(root, manifest=looks, **art))
     wrong("needs a mod.c, or pictures", manifest=looks, **{"mod.c": None})
@@ -133,6 +139,12 @@ def code(root):
     wrong("doesn't compile", "int x\n")
     wrong("outside its memory", "int count; int next(void) { return ++count; }\n")
     wrong("can't use rand", "#include <stdlib.h>\nint any(void) { return rand(); }\n")
+    size = {"id": "size", "name": "Size", "type": "number", "min": 0, "max": 9, "default": 4}
+    text = CODE.replace('mod.h"\n', 'mod.h"\n#include "options.h"\n') + "int f(void) { return mod_options->size; }\n"
+    dll = packed(root, manifest={"options": [size]}, **{"mod.c": text})["a-mod/mod.dll"]
+    assert b"podrace_options\0" in dll and b"podrace_options\0" not in inside["a-mod/mod.dll"]
+    folder = make(root, manifest={"options": [size]})
+    refused(lambda: mods.compile_mod(folder, out, [size]), 'needs #include "options.h"')
     wrong("can't use fopen", "#include <stdio.h>\nvoid *file(void) { return fopen(\"x\", \"r\"); }\n")
 
 

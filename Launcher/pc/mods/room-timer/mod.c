@@ -3,6 +3,7 @@
 // chapter to a player, and one of its maps to the game. docs/practice-tools.md has the rules, which the GameCube
 // code keeps too.
 #include "mod.h"
+#include "options.h"
 #include "rooms.h"
 #include <stdio.h>
 
@@ -293,6 +294,9 @@ static void show(unsigned steps, int right, float y, float size, uint32_t colour
     char text[24];
     unsigned ms = steps % 60 * 1000 / 60;
     snprintf(text, sizeof(text), "%u:%02u.%03u", steps / 3600, steps / 60 % 60, ms);
+    // Cut, not rounded, as a clock shows it.
+    int decimals = mod_options->decimals;
+    text[strlen(text) - (decimals ? 3 - decimals : 4)] = '\0';
     float cell = 0, x = right ? RIGHT_EDGE : LEFT_EDGE, widths[sizeof(text)], width = 0;
     for (char digit[2] = "0"; digit[0] <= '9'; ++digit[0]) {
         float wide = mod_text_width(size, digit);
@@ -315,13 +319,15 @@ static void show(unsigned steps, int right, float y, float size, uint32_t colour
 
 static void draw(void) {
     // The level under Player 1's portrait and hearts, and the rooms under Player 2's.
-    uint32_t gold = MOD_RGB(255, 210, 0);
-    if (state->level_shown)
-        show(state->level_time, 0, 93, 0.5f, gold);
-    if (state->seen && !state->ended)
-        show(state->time, 1, 93, 0.5f, gold);
-    if (state->has_previous)
-        show(state->previous, 1, 117, 0.35f, MOD_FADE(MOD_RGB(255, 255, 255), 0.7f));
+    uint32_t colour = mod_options->colour;
+    float size = mod_options->size / 100.0f;
+    if (state->level_shown && mod_options->level)
+        show(state->level_time, 0, 93, 0.5f * size, colour);
+    if (state->seen && !state->ended && mod_options->room)
+        show(state->time, 1, 93, 0.5f * size, colour);
+    if (state->has_previous && mod_options->previous)
+        show(state->previous, 1, mod_options->room ? 93 + 24 * size : 93, 0.35f * size,
+             MOD_FADE(MOD_RGB(255, 255, 255), 0.7f));
 }
 
 MOD_ORIGINAL(void, draw_hint, (void));
@@ -330,7 +336,7 @@ MOD_ORIGINAL(void, draw_hint, (void));
 // unlock message (0x490a72) and all hint state, timers, seen flags and sounds untouched. Wrapping 0x4803c0
 // instead of redirecting 0x480b31 lets room-timer and input-display run together without conflicting.
 static void hide_hint(void) {
-    if (__builtin_return_address(0) == (void *)0x480b36)
+    if (mod_options->hide_hints && __builtin_return_address(0) == (void *)0x480b36)
         return;
     draw_hint();
 }

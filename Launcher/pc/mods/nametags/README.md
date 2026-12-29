@@ -10,6 +10,11 @@ It changes nothing in the game, so each player chooses it alone.
 Ported from [`nametags.c`](../../../../Tools/podrace/lsw1-nametags/nametags.c), whose comments and behaviour it keeps.
 The game's own text functions take the place of that mod's drawing.
 
+## Options
+
+Show both names or one player's, set the size (70 to 150%) and each player's colour, and write other names than the ones in
+Podrace. Empty names mean Podrace's.
+
 ## Evidence
 
 Confidence is lsw1-decomp's for its match with the GameCube version. "Read" means the decomp has no

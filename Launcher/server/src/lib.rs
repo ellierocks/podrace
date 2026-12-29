@@ -86,7 +86,13 @@ fn sanitize_room_settings(settings: RoomSettings) -> RoomSettings {
             .take(MAX_MODS)
             .map(|m| {
                 let cut = |text: String| text.chars().take(MAX_MOD_CHARS).collect();
-                RoomMod { id: cut(m.id), name: cut(m.name), version: cut(m.version), hash: cut(m.hash) }
+                RoomMod {
+                    id: cut(m.id),
+                    name: cut(m.name),
+                    version: cut(m.version),
+                    hash: cut(m.hash),
+                    options: podrace_proto::cut_options(m.options),
+                }
             })
             .collect(),
     }
@@ -291,6 +297,7 @@ fn join(
         player_ports: true,
         room_settings: true,
         fast_loads_supported: true,
+        mod_options: true,
         resume: Some(token.clone()),
     });
     if let Some(other) = &room.seats[1 - seat] {
@@ -354,6 +361,7 @@ fn rejoin(
         player_ports: true,
         room_settings: true,
         fast_loads_supported: true,
+        mod_options: true,
         resume: Some(token.to_string()),
     });
     let other = 1 - seat;

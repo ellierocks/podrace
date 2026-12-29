@@ -21,6 +21,9 @@ import zipfile
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+sys.path.insert(1, str(HERE.parent))
+import mod_options  # noqa: E402
+
 COMPILER = "i686-w64-mingw32-clang"
 FLAGS = ["-O2", "-Wall", "-Wextra", "-Werror", "-std=gnu11", "-fno-math-errno"]
 # Longest text for each field the launcher shows.
@@ -94,8 +97,8 @@ def read(folder):
         manifest = json.loads((folder / "mod.json").read_text(encoding="utf-8"))
     except ValueError as error:
         raise Wrong(f"mod.json: {error}") from error
-    if not isinstance(manifest, dict) or set(manifest) != {*TEXT, "changes_game"}:
-        raise Wrong(f"mod.json needs exactly these: {', '.join([*TEXT, 'changes_game'])}")
+    if not isinstance(manifest, dict) or set(manifest) - {"options"} != {*TEXT, "changes_game"}:
+        raise Wrong(f"mod.json needs exactly these: {', '.join([*TEXT, 'changes_game'])}, and options if it has any")
     for field, longest in TEXT.items():
         value = manifest[field]
         if not isinstance(value, str) or not value.strip() or value != value.strip():
@@ -108,6 +111,16 @@ def read(folder):
         raise Wrong('"version" in mod.json must be like 1.0 or 1.0.2')
     if not isinstance(manifest["changes_game"], bool):
         raise Wrong('"changes_game" in mod.json must be true or false')
+
+    try:
+        mod_options.check(manifest.setdefault("options", []), z=False)
+    except ValueError as error:
+        raise Wrong(error) from error
+    if mod_options.real(manifest["options"]):
+        if not (folder / "mod.c").is_file():
+            raise Wrong("only code can use options, so a mod of textures can't have any")
+        if (folder / "options.h").exists():
+            raise Wrong("options.h is made from mod.json, so a file of the mod needs another name")
 
     if manifest["changes_game"] and not (folder / "mod.c").is_file():
         raise Wrong('textures only change how the game looks, so "changes_game" in mod.json has to be false')
@@ -141,11 +154,18 @@ def symbol_of(folder):
     return "mod_" + folder.name.replace("-", "_")
 
 
-def compile_mod(folder, out, *, legacy=False):
+def compile_mod(folder, out, options=(), *, legacy=False):
+    """Its object in `out`. A mod with options gets its options.h."""
     symbol = symbol_of(folder) + ("_legacy" if legacy else "")
+    includes = ["-I", str(HERE)]
+    if mod_options.real(options):
+        made = out / f"{symbol}.options"
+        made.mkdir(exist_ok=True)
+        (made / "options.h").write_text(mod_options.header(options), encoding="utf-8")
+        includes += ["-I", str(made), f"-Dmod_options=options_of_{symbol}"]
     defines = ["-DNOCUTS_1_1"] if legacy else []
     obj = out / f"{symbol}.o"
-    result = subprocess.run([COMPILER, *FLAGS, *defines, f"-Dmod={symbol}", "-I", str(HERE), "-c", str(folder / "mod.c"),
+    result = subprocess.run([COMPILER, *FLAGS, *defines, f"-Dmod={symbol}", *includes, "-c", str(folder / "mod.c"),
                              "-o", str(obj)], check=False)
     if result.returncode:
         raise Wrong("it doesn't compile")
@@ -158,6 +178,9 @@ def compile_mod(folder, out, *, legacy=False):
         name = line.removeprefix("_")
         if name not in CALLS and name not in PODRACE:
             raise Wrong(f"a mod can't use {name}")
+    if mod_options.real(options) and f"_options_of_{symbol}" not in tool(
+            "llvm-nm", "--defined-only", "--format=just-symbols", obj).split():
+        raise Wrong('mod.json has options, so mod.c needs #include "options.h"')
 
 
 def texture_list(folder):
@@ -183,24 +206,28 @@ def build(out):
     listed, entries, declared = [], [], []
     for folder, manifest in checked():
         symbol, pictures = symbol_of(folder), len(textures(folder))
+        options = mod_options.size(manifest["options"])
         if (folder / "mod.c").is_file():
             try:
-                compile_mod(folder, out)
+                compile_mod(folder, out, manifest["options"])
                 # Replay-only alias. Keep it out of the selectable catalogue.
                 if folder.name == "nocuts-noships":
                     compile_mod(folder, out, legacy=True)
                     declared.append(f"extern const Mod {symbol}_legacy;\n")
-                    entries.append(f'    {{&{symbol}_legacy, "nocuts-noships:1.1", "Nocuts 1.1", 1, 0, 0}},\n')
+                    entries.append(f'    {{&{symbol}_legacy, "nocuts-noships:1.1", "Nocuts 1.1", 1, 0, 0, 0, 0}},\n')
             except Wrong as error:
                 sys.exit(f"The mod {folder.name}: {error}")
             declared.append(f"extern const Mod {symbol};\n")
+            if options:
+                declared.append(f"extern const void *options_of_{symbol};\n")
         else:
             declared.append(f"static const Mod {symbol} = {{.made_for = MOD_INTERFACE}};\n")
         declared.append(texture_list(folder))
         listed.append(manifest)
-        entries.append("    {&%s, %s, %s, %d, %s, %d},\n" % (
+        entries.append("    {&%s, %s, %s, %d, %s, %d, %s, %d},\n" % (
             symbol, c_string(manifest["id"]), c_string(manifest["name"]), manifest["changes_game"],
-            f"{symbol}_textures" if pictures else "0", pictures))
+            f"{symbol}_textures" if pictures else "0", pictures,
+            f"&options_of_{symbol}" if options else "0", options))
     (out / "catalogue.c").write_text(
         "// Written by mods.py.\n#include \"mods.h\"\n#pragma clang diagnostic ignored \"-Wc23-extensions\" // #embed\n" + "".join(declared) +
         "const ModEntry mod_entries[] = {\n" + "".join(entries) + "    {0},\n};\n"
@@ -214,6 +241,14 @@ def build(out):
 # from the Podrace that is running, so that the file also works with later ones.
 PACKED = """#include "mod.h"
 %s
+// Where the pointer to the mod's options is, and their size. Not there without any.
+#ifdef OPTIONS_SIZE
+extern const void *mod_options;
+__declspec(dllexport) const void **podrace_options(unsigned *size) {
+    *size = OPTIONS_SIZE;
+    return &mod_options;
+}
+#endif
 __declspec(dllexport) const Mod *podrace_mod(void *(*find)(const char *)) {
     (void)find;
 %s    return &mod;
@@ -221,10 +256,12 @@ __declspec(dllexport) const Mod *podrace_mod(void *(*find)(const char *)) {
 """
 
 
-def compiled(folder, out):
+def compiled(folder, out, options):
     """The mod's code as a DLL that Podrace can load."""
-    compile_mod(folder, out)
+    compile_mod(folder, out, options)
     symbol = symbol_of(folder)
+    size = mod_options.size(options)
+    defines = [f"-DOPTIONS_SIZE={size}", f"-Dmod_options=options_of_{symbol}"] if size else []
     obj, stub, dll = out / f"{symbol}.o", out / "packed.c", out / "mod.dll"
     used = {line.removeprefix("_") for line in tool("llvm-nm", "--undefined-only", "--format=just-symbols", obj).split()}
     calls = sorted(used & PODRACE)
@@ -232,7 +269,7 @@ def compiled(folder, out):
         "".join(f'void *at_{n} __asm__("at_{n}");\n'
                 f'__asm__(".globl _{n}\\n_{n}: jmp *at_{n}");\n' for n in calls),
         "".join(f'    if (!(at_{n} = find("{n}")))\n        return 0;\n' for n in calls)), encoding="utf-8")
-    tool(COMPILER, *FLAGS, f"-Dmod={symbol}", "-I", HERE, "-shared", "-s", "-Wl,--no-insert-timestamp", stub, obj,
+    tool(COMPILER, *FLAGS, f"-Dmod={symbol}", *defines, "-I", HERE, "-shared", "-s", "-Wl,--no-insert-timestamp", stub, obj,
          "-o", dll)
     return dll.read_bytes()
 
@@ -251,7 +288,7 @@ def pack(folder, file):
     contents = {p.relative_to(folder).as_posix(): p.read_bytes() for p in sorted(folder.rglob("*")) if p.is_file()}
     if "mod.c" in contents:
         with tempfile.TemporaryDirectory() as out:
-            contents["mod.dll"] = compiled(folder, Path(out))
+            contents["mod.dll"] = compiled(folder, Path(out), manifest["options"])
     with zipfile.ZipFile(file, "w", zipfile.ZIP_DEFLATED) as packed:
         for name, data in contents.items():
             packed.writestr(zipfile.ZipInfo(f"{folder.name}/{name}"), data, zipfile.ZIP_DEFLATED)

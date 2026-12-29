@@ -6,6 +6,8 @@
 //! The server only pairs players and passes messages between them: it never sees inputs, which go
 //! straight between the two games over their own link.
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 
 /// Bumped for incompatible protocol changes. A server refuses launchers of another protocol.
@@ -16,7 +18,7 @@ pub const PROTOCOL: u32 = 1;
 /// send the same number can run together whatever their versions, so a release that leaves co-op
 /// as it was keeps playing with the one before it. Bump it with any change to those; the release
 /// workflow checks (Tools/podrace/check-link-compat.sh).
-pub const LINK_COMPAT: u32 = 161;
+pub const LINK_COMPAT: u32 = 162;
 
 /// How long a room server holds the seat of a player whose connection dropped mid-run.
 pub const SEAT_HOLD_SECS: u64 = 120;
@@ -34,6 +36,11 @@ pub const MAX_MODS: usize = 64;
 pub const MAX_MOD_CHARS: usize = 80;
 /// Longest `RoomMod::key`, as the room servers pass it on.
 pub const MAX_MOD_KEY: usize = 64;
+
+/// Most options a mod has, and the longest id and value of one, in characters.
+pub const MAX_MOD_OPTIONS: usize = 32;
+pub const MAX_OPTION_ID: usize = 40;
+pub const MAX_OPTION_CHARS: usize = 80;
 
 /// Room codes: four letters from an alphabet without look-alikes.
 pub const CODE_ALPHABET: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZ";
@@ -73,6 +80,32 @@ pub struct PlayerInfo {
     pub mods: Option<Vec<String>>,
 }
 
+/// What a mod's option is set to: a switch, a number, or text, which is also how a choice, a colour and
+/// buttons are written.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum OptionValue {
+    Switch(bool),
+    Number(i32),
+    Text(String),
+}
+
+/// A mod's options that aren't at their defaults, by id.
+pub type OptionValues = BTreeMap<String, OptionValue>;
+
+/// The options that a room server passes on. The launchers check them against the mod itself.
+pub fn cut_options(options: OptionValues) -> OptionValues {
+    let valid = |id: &str| {
+        (1..=MAX_OPTION_ID).contains(&id.len())
+            && id.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+    };
+    let fits = |value: &OptionValue| match value {
+        OptionValue::Text(text) => text.chars().count() <= MAX_OPTION_CHARS,
+        _ => true,
+    };
+    options.into_iter().filter(|(id, value)| valid(id) && fits(value)).take(MAX_MOD_OPTIONS).collect()
+}
+
 /// A mod the host picked for the room.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -82,6 +115,9 @@ pub struct RoomMod {
     pub version: String,
     /// Of its source or file: two builds that say the same version can still differ.
     pub hash: String,
+    /// What the host set, for both games. Servers from before `mod_options` in `Joined` drop it.
+    #[serde(skip_serializing_if = "OptionValues::is_empty")]
+    pub options: OptionValues,
 }
 
 impl RoomMod {
@@ -226,6 +262,9 @@ pub enum ServerMsg {
         room_settings: bool,
         #[serde(default)]
         fast_loads_supported: bool,
+        /// The server passes on `RoomMod::options`.
+        #[serde(default)]
+        mod_options: bool,
         /// Kept by the launcher to take this seat back after a dropped connection (`Hello::resume`).
         /// None from servers before Podrace 0.7.
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -338,6 +377,18 @@ mod tests {
         for bad in ["", "Baby", "caf\u{e9}:00", &"a".repeat(MAX_MOD_KEY + 1)] {
             assert!(!valid_mod_key(bad), "{bad}");
         }
+        // Without options it reads as it did before there were any.
+        assert!(!serde_json::to_string(&module).unwrap().contains("options"));
+        let text = r##"{"id":"a","options":{"on":true,"size":-5,"tint":"#ffd200"}}"##;
+        let set: RoomMod = serde_json::from_str(text).unwrap();
+        assert_eq!(set.options["on"], OptionValue::Switch(true));
+        assert_eq!(set.options["size"], OptionValue::Number(-5));
+        assert_eq!(cut_options(set.options.clone()), set.options);
+        let text = |n| OptionValue::Text("é".repeat(n));
+        let odd = [("Bad id".to_string(), text(1)), ("long".into(), text(MAX_OPTION_CHARS + 1)), ("ok".into(), text(MAX_OPTION_CHARS))];
+        assert_eq!(cut_options(odd.into()).into_keys().collect::<Vec<_>>(), ["ok"]);
+        let many = (0..99).map(|i| (format!("o{i}"), OptionValue::Switch(true))).collect();
+        assert_eq!(cut_options(many).len(), MAX_MOD_OPTIONS);
         // A host from before the list still has its Baby menu.
         let old: RoomSettings = serde_json::from_str(r#"{"baby_menu":true}"#).unwrap();
         assert!(old.baby_menu && old.mods.is_empty());

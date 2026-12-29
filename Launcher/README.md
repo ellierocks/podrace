@@ -577,6 +577,9 @@ in every game. They are off at first, except the GameCube version's **Nametags**
 their character. Its others are Room timer, Input display, Room retry and Hide scenes, all for practice; [the PC guide](../docs/PC-GUIDE.md#mods) describes the PC version's. Podrace says which mod is missing, doesn't fit the game or clashes with another, and doesn't start the
 run.
 
+**Options** on a mod opens its settings, such as the size and colour of Room timer. They count from the next start of the
+game, and **Reset to defaults** puts them back.
+
 For the GameCube version the page also has your Gecko codes, and says under each name whether it is a full mod or a
 Gecko code. Both work, and you can have both on.
 
@@ -586,6 +589,8 @@ In a room, both players need the same build of each mod that both games run:
   whole memory of the two games. The guest's own choice stays saved for their other games.
 - **PC:** the host picks the mods that change the game. Mods that only change how it looks are each player's own choice.
 
+A mod that the host picks runs with the host's options for both players.
+
 **Add a mod** (for the GameCube version, **Add**, then **Full mod from a file…**) takes a mod's `.zip` file from you or
 another player, for one that isn't part of Podrace. The launcher checks that the file is whole and fits, but nobody has
 checked what its code does, so it asks before it adds one that has code. Code in a PC mod can do anything on your PC.
@@ -593,8 +598,9 @@ Code in a GameCube mod runs inside the emulated console, which isn't meant to le
 game, damage your saves or misuse a mistake in the emulator. Podrace keeps the files in `gc-mods` and `pc-mods` in its
 data folder, and never sends or downloads any. In a room both players need the same file.
 
-A replay lists the mods that were on for both players, with their versions, and says which were added from a file. For
-the GameCube version it also lists the Gecko codes. **Watch** turns on the same ones.
+A replay lists the mods that were on for both players, with their versions and changed options, and says which were added
+from a file. For
+the GameCube version it also lists the Gecko codes. **Watch** turns on the same ones, with the same options.
 
 Anyone can make one, and [the guide for the PC version](../docs/pc-modding.md) and [the one for the GameCube
 version](../docs/gc-modding.md) go from the idea to a pull request. A PC mod can also replace textures. A GameCube one

@@ -81,6 +81,11 @@ typedef struct {
     unsigned buttons, pressed; // MOD_JUMP and so on: held, and new since the step before.
     int x, y;                  // The direction, -22 to 22 with right and down positive.
 } ModPad;
+// Whether the last of these buttons went down on this step, with the rest of them held: for a `buttons` option.
+static inline int mod_pressed(const ModPad *pad, unsigned buttons)
+{
+    return buttons && (pad->buttons & buttons) == buttons && (pad->pressed & buttons);
+}
 typedef struct {
     unsigned frame; // Rises by 1 or more each step.
     ModPad pads[2]; // Player 1 and Player 2, the same in both games of a room.

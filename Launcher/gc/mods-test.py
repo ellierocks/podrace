@@ -114,7 +114,12 @@ const Mod mod = {.made_for = MOD_INTERFACE, MOD_MEMORY(state)};
             raw, _ = mods.compile_mod(mods.read(example))
             magic, fmt, api, disc, size, count, mod, slot, whole = struct.unpack_from(">4sII8s5I", raw)
             self.assertEqual((magic, fmt, api, disc), (b"PGCM", 1, 1, b"GL5E4F\0\0"))
-            self.assertEqual(raw[40:64], bytes(24))
+            at, options = struct.unpack_from(">2I", raw, 40)
+            declared = json.loads((example / "mod.json").read_text(encoding="utf-8")).get("options", [])
+            self.assertEqual(options, mods.mod_options.size(declared))
+            self.assertEqual(bool(at), bool(declared))
+            self.assertLess(at, size)
+            self.assertEqual(raw[48:64], bytes(16))
             self.assertEqual(whole, len(raw))
             self.assertEqual(whole, 64 + size + 8 * count)
             self.assertEqual(size % 32, 0)
@@ -133,6 +138,30 @@ const Mod mod = {.made_for = MOD_INTERFACE, MOD_MEMORY(state)};
         bad = image.Section(".rela", 4, 0, 0, struct.pack(">IIi", 0, 42, 0), 0, 0)
         with self.assertRaisesRegex(ValueError, "unsupported PowerPC relocation"):
             list(image.relocations([bad], [("", 0, 0, 0)], 32))
+
+    def test_options(self):
+        fields = json.loads((mods.HERE / "examples/template/mod.json").read_text(encoding="utf-8"))
+        number = {"id": "size", "name": "Size", "type": "number", "min": 0, "max": 9, "default": 4}
+        text = json.dumps({**fields, "options": [number]})
+        read = CODE.replace('mod.h"\n', 'mod.h"\n#include "options.h"\n') + "int f(void) { return mod_options->size; }\n"
+        used = read.replace("MOD_INTERFACE}", "MOD_INTERFACE, .step = step}").replace(
+            "const Mod", "static void step(const ModStep *s) { MOD_VALUE(int, s) = mod_options->size; }\nconst Mod")
+        raw, _ = mods.compile_mod(mods.read(self.make(code=used, **{"mod.json": text})))
+        at, size = struct.unpack_from(">2I", raw, 40)
+        self.assertEqual(size, 4)
+        records = dict(struct.iter_unpack(">II", raw[64 + struct.unpack_from(">I", raw, 20)[0]:]))
+        self.assertEqual(struct.unpack_from(">I", raw, 64 + records[1 << 24 | at])[0], 4)  # Its default.
+        for code in (CODE, read):  # The linker drops what nothing uses.
+            with self.assertRaisesRegex(ValueError, 'needs #include "options.h"'):
+                mods.compile_mod(mods.read(self.make(code=code, **{"mod.json": text})))
+        with self.assertRaisesRegex(ValueError, "options.h is made from"):
+            mods.read(self.make(**{"mod.json": text, "options.h": ""}))
+        with self.assertRaisesRegex(ValueError, "option size"):
+            mods.read(self.make(**{"mod.json": text.replace('"max": 9', '"max": 0')}))
+        built = {"tiny": {"mod.json": text.encode(), "mod.gcm": b"x"}}
+        listing = self.root / "set.txt"
+        play.handover(built, listing, mods.mod_options.chosen(["size=7"], {"tiny": [number]}))
+        self.assertIn(" options=00000007 ", listing.read_text(encoding="utf-8"))
 
     def test_stock_and_overlap(self):
         code = '''#include "mod.h"

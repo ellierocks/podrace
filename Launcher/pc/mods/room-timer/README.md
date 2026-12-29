@@ -15,6 +15,12 @@ It changes nothing in the game, so each player chooses it alone.
 It counts the game's own steps, 60 a second. Loading screens have none, so a time is the same on every PC, and in a
 replay as in play.
 
+## Options
+
+Turn off the level's time, the room's or the one before, and the hiding of the game's hints. Set the size (60 to 160%),
+the colour of the level's and the room's time, and how many decimals to show. The numbers are cut off, not rounded, so a
+time never shows as longer than it was.
+
 ## Evidence
 
 Confidence is lsw1-decomp's for its match with the GameCube version. "Read" means the decomp has no

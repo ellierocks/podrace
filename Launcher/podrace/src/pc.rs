@@ -924,11 +924,18 @@ fn configure_env(
     if let Some((w, h)) = display.resolution.filter(|size| RESOLUTIONS.contains(size)) {
         command.env("PODRACE_PC_RESOLUTION", format!("{w}x{h}"));
     }
+    let name = |m: &Mod| if m.added() { mod_files::staged_name(m) } else { m.id.clone() };
     if mods.is_empty() {
         command.env_remove("PODRACE_PC_MODS");
     } else {
-        let name = |m: &Mod| if m.added() { mod_files::staged_name(m) } else { m.id.clone() };
         command.env("PODRACE_PC_MODS", mods.iter().map(name).collect::<Vec<_>>().join(","));
+    }
+    let options: Vec<_> =
+        mods.iter().filter_map(|m| Some(format!("{}={}", name(m), m.options.encode(&m.set, crate::RoomMode::Pc)?))).collect();
+    if options.is_empty() {
+        command.env_remove("PODRACE_PC_MOD_OPTIONS");
+    } else {
+        command.env("PODRACE_PC_MOD_OPTIONS", options.join(","));
     }
     match mod_files {
         Some(folder) => command.env("PODRACE_PC_MOD_FILES", env_path(folder, wine)),
@@ -1480,6 +1487,11 @@ mod tests {
         let mut mods = [shipped("baby-menu"), shipped("moon")];
         mods[1].file = Some("moon.zip".into());
         mods[1].hash = "0011223344556677".into();
+        let options = r#"[{"id":"n","name":"N","type":"number","min":0,"max":999,"default":5}]"#;
+        for (module, n) in mods.iter_mut().zip([5, 258]) {
+            module.options = serde_json::from_str(options).unwrap();
+            module.set = [("n".to_string(), crate::mod_options::Value::Number(n))].into();
+        }
         configure_env(&mut command, false, WINDOWED_768P, Some(players), &mods, Some(Path::new("staged")), None, None);
         let env = |command: &Command, key: &str| {
             command
@@ -1497,6 +1509,11 @@ mod tests {
             env(&command, "PODRACE_PC_MODS"),
             Some(Some("baby-menu,moon@0011223344556677".into()))
         );
+        assert_eq!(
+            env(&command, "PODRACE_PC_MOD_OPTIONS"),
+            Some(Some("moon@0011223344556677=02010000".into())),
+            "only of the one that isn't at its defaults"
+        );
         let files = env(&command, "PODRACE_PC_MOD_FILES").flatten().unwrap();
         assert!(Path::new(&files).is_absolute() && files.ends_with("staged"), "{files}");
         for var in LINK_VARS {
@@ -1506,6 +1523,7 @@ mod tests {
         assert!(!test_only("PODRACE_PC_STOCK") && !test_only("PODRACE_PC_REFRESH"));
         configure_env(&mut command, false, Display::default(), Some(players), &[], None, None, None);
         assert_eq!(env(&command, "PODRACE_PC_MODS"), Some(None));
+        assert_eq!(env(&command, "PODRACE_PC_MOD_OPTIONS"), Some(None));
         assert_eq!(env(&command, "PODRACE_PC_MOD_FILES"), Some(None));
 
         // Unrecorded solo opts in with PODRACE_PC_SKIP_INTRO=1. A recorded run always has its opening movie.

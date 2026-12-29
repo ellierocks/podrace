@@ -457,10 +457,21 @@ def test(args):
         if name not in found:
             sys.exit(f"There is no mod {name}. There are {', '.join(found)}")
     ids = ",".join(args.ids)
+    options = {name: found[name][1]["options"] for name in args.ids}
+    try:
+        values = mods.mod_options.chosen(args.set, options)
+    except ValueError as error:
+        sys.exit(str(error))
+
+    def changed(names):
+        return ",".join(f"{name}={mods.mod_options.encode(options[name], values[name], 'little').hex()}"
+                        for name in names if name in values)
+
     # A mod that only changes the look has to leave the game exactly as it is, so only Player 2 has it.
     shared = [name for name in args.ids if found[name][1]["changes_game"]]
     looks = [name for name in args.ids if name not in shared]
-    chosen = ["--mods", ",".join(shared), "--guest-mods", ",".join(looks)]
+    chosen = ["--mods", ",".join(shared), "--guest-mods", ",".join(looks),
+              "--mod-options", changed(shared), "--guest-mod-options", changed(looks)]
     replay = OUT / "tests" / f"{args.ids[0]}.podrace-pc"
     pictures = OUT / "tests" / f"{args.ids[0]}-pictures"
     replay.parent.mkdir(parents=True, exist_ok=True)
@@ -473,7 +484,7 @@ def test(args):
         "tour": [["--tour", "--synctest", "8", *chosen, "--shots", args.shots, "--shots-to", pictures]],
         "room": [["--tour", "--latency", "60", "--loss", "1", *chosen,
                   "--record-guest" if looks else "--record", replay],
-                 ["--tour", "--mods", ids, "--play", replay]],
+                 ["--tour", "--mods", ids, "--mod-options", changed(args.ids), "--play", replay]],
     }
     if args.stock:
         # Taken back like the tour, so that each picture is of the same step.
@@ -577,6 +588,8 @@ def main():
     command(build, "build Podrace's runner and hooks with every mod", False)
     made = command(test, "build, then test mods in a room")
     made.add_argument("ids", nargs="+", metavar="ID")
+    made.add_argument("--set", action="append", metavar="[ID:]OPTION=VALUE",
+                      help="set one of the mod's options, as in size=120 or buttons=tag+l. Give it once for each")
     made.add_argument("--rooms", metavar="LIST", help="test these rooms of the game too, as in 2-4,8")
     made.add_argument("--shots", metavar="FRAMES", default="1400,1480,3300,3650,4000",
                       help="take pictures at these frames (default: %(default)s)")

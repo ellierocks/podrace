@@ -89,7 +89,7 @@ const tests = {
     const bj = await b.next();
     assert.match(bj.resume, /^[0-9a-f]{32}$/);
     assert.notEqual(bj.resume, joined.resume);
-    assert.deepEqual({ ...bj, id: "", resume: "" }, { t: "joined", room: joined.room, seat: 1, id: "", player_ports: true, room_settings: true, fast_loads_supported: true, resume: "" });
+    assert.deepEqual({ ...bj, id: "", resume: "" }, { t: "joined", room: joined.room, seat: 1, id: "", player_ports: true, room_settings: true, fast_loads_supported: true, mod_options: true, resume: "" });
     assert.deepEqual(await b.next(), { t: "peer", seat: 0, id: joined.id, player: player("Ellie") });
     assert.deepEqual(await b.next(), { t: "peer_ready", ready: true });
     assert.deepEqual(await a.next(), {
@@ -238,9 +238,17 @@ const tests = {
       spectator: true,
       nametags: false,
       baby_menu: true,
-      mods: [{ id: "baby-menu", name: "Baby menu", version: "1.0", hash: "0123456789abcdef" }],
+      mods: [
+        { id: "baby-menu", name: "Baby menu", version: "1.0", hash: "0123456789abcdef" },
+        { id: "timer", name: "Timer", version: "1.1", hash: "ff", options: { size: -5, on: false, tint: "#ffd200" } },
+      ],
     };
-    host.send({ t: "set_room_settings", settings: initial });
+    // What can't be an option's id or value is left out, and so are options without any.
+    const bad = { "Bad id": 1, long: "x".repeat(81) };
+    const sent = structuredClone(initial);
+    sent.mods[0].options = bad;
+    Object.assign(sent.mods[1].options, bad);
+    host.send({ t: "set_room_settings", settings: sent });
     assert.deepEqual(await host.next(), { t: "room_settings", settings: initial });
 
     // A joining guest receives the host's current settings automatically.

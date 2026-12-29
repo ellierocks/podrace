@@ -17,7 +17,7 @@ A mod is one folder in `Launcher/gc/mods`. Its folder name is the mod's id.
 
 | File | What it is |
 | --- | --- |
-| `mod.json` | Name, author, version, one line on what it does, and whether it changes gameplay |
+| `mod.json` | Name, author, version, one line on what it does, whether it changes gameplay, and its options |
 | `README.md` | What it does and the evidence: every game address the code uses and what is there |
 | `mod.c` | The code |
 | `*.h` | Optional local header files in the same folder |
@@ -62,7 +62,8 @@ Take the first one that fits.
 | Point a game table entry at data in your mod | `MOD_POINTER` | `mod.h` |
 
 Prefer real C code wrapping a named function over raw `MOD_WORDS`. C can be read, reviewed and changed
-later. To build or change an example, [copy it](#write-it) first.
+later. To build or change an example, [copy it](#write-it) first. A mod can also have
+[options of its own](#give-it-options) on the Mods page.
 
 ## Find the place in the game
 
@@ -203,6 +204,69 @@ The build checks each folder and explains what is wrong:
   refuses calls to addresses that are not functions in `gc-functions.tsv`, and refuses indirect function
   pointers other than `MOD_ORIGINAL` and `mod_api`.
 
+### Give it options
+
+A mod can have settings of its own. List them in `mod.json`, and the **Mods** page makes a menu from the list, under
+the mod's **Options**. [every-option](../Launcher/gc/examples/every-option) has one of each kind.
+
+```json
+  "options": [
+    {"section": "Look"},
+    {"id": "size", "name": "Size", "type": "number", "min": 50, "max": 150, "step": 10, "unit": "%", "default": 100},
+    {"id": "show-time", "name": "Show the time", "type": "switch", "default": true},
+    {"id": "colour", "name": "Colour", "type": "colour", "default": "#ffd200", "when": "show-time"}
+  ]
+```
+
+| `type` | The player gets | Also needs | `default` | In `mod_options` |
+| --- | --- | --- | --- | --- |
+| `switch` | A tick box | | `true` or `false` | `int`, 0 or 1 |
+| `choice` | A list to pick from | `choices`: 2 to 32 of `{"id": …, "name": …}` | The id of one | `int`, compared with `OPTION_<ID>_<CHOICE>` |
+| `number` | A slider | `min` and `max`. `step` and `unit` if you like | A whole number | `int` |
+| `colour` | A colour picker | | `"#rrggbb"`, lowercase | `unsigned`, as `mod_text` takes it |
+| `buttons` | A button for each of the game's | `from`, if only some make sense | `"tag+pause"` | `unsigned`, the same bits as a pad's `buttons` |
+| `text` | A text box | `max`: up to 40 characters | Text | `char[]`, UTF-8 with an ending zero |
+
+- Each has an `id`, unique in the mod, and a `name`. `about` adds a line under it. `when` names a switch
+  higher up, and hides the option while that is off. `{"section": "Look"}` starts a group.
+- Buttons are `jump`, `attack`, `special`, `tag`, `pause`, `l` and `r`, in that order. `z` is the GameCube controller's, so leave it out of a mod you mean to port to PC.
+- A mod can have 32 options. The build says what is wrong with one it can't take.
+
+In `mod.c`, include `options.h`. The build makes it from `mod.json`, so there is no such file in your folder. A `-` in
+an id becomes `_`:
+
+```c
+#include "mod.h"
+#include "options.h"
+
+static void draw(void) {
+    if (mod_options->show_time)
+        mod_text(48, 200, 0.5f * mod_options->size / 100, mod_options->colour, MOD_ALIGN_LEFT, "1:23");
+}
+```
+
+`mod_pressed(pad, mod_options->hold)` is true on the step that completes a `buttons` option.
+
+- **Defaults should be what the mod did before it had options.** They are part of the compiled mod, and what it uses
+  until a player changes something.
+- **They can't change while the game runs.** They are set before the first step and can only be read, so they
+  are the same each time a step runs again. A player's change counts from the next start.
+- **In a room, the host's options run for both players**, like the host's mods, even in a mod that only changes the look.
+  The guest sees what they are and can't change them. Their own stay as they were.
+- **Replays keep the options.** Playback uses the recorded ones, not the player's own.
+- **When you change the list later,** Podrace keeps each player's choice that still fits and uses your default for the
+  rest. A choice is stored by `id`, so keep ids, and only change names. Use a new id if an option comes to mean
+  something else.
+
+Try other values with `--set`, once for each option. With several mods, write `mod-id:size=150`:
+
+```sh
+python3 modkit.py new my-mod --from every-option
+python3 modkit.py test my-mod --set size=150 --set corner=right
+```
+
+Test the ends of your ranges, and look at the pictures.
+
 ### How GameCube co-op works
 
 In a GameCube room, Podrace runs the full emulated console on both sides and checks all of RAM against
@@ -246,6 +310,8 @@ What changes when porting:
   EABI (`r3`..`r10`, `f1`..`f8`), so no calling-convention attribute is needed on hooks. `MOD_WRAP` takes
   the single 4-byte stock instruction word instead of a byte count and byte list, and cannot wrap a function
   whose first instruction is a branch (use `MOD_CALL` at its callers instead).
+- **Options:** The list in `mod.json` and the code that reads it are the same on both, except that only GameCube has
+  the button `z`.
 - **Drawing and rooms:** `mod_drawn_at` is provided as a no-op on GameCube so shared drawing code compiles.
   In a GameCube room, both players run the host's mods, even when `changes_game` is `false`.
   GameCube mods do not support `textures/` yet.

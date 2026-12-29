@@ -5,6 +5,7 @@
 // draw() comes after the step it shows and has to leave the memory alone. So the step after it eases the
 // names on, from what the game then still holds, and draw() does the same to a copy.
 #include "mod.h"
+#include "options.h"
 
 typedef struct {
     int valid, bubble, missing;
@@ -176,11 +177,16 @@ static Box box_of(const Name *n, float lift) {
     return (Box){n->at[0] - n->width / 2, bottom - n->height, n->at[0] + n->width / 2, bottom};
 }
 
+static const char *name_of(int player) {
+    const char *own = player ? mod_options->name_2 : mod_options->name_1;
+    return *own ? own : mod_player_name(player);
+}
+
 // Places one player's name and eases it on. FALSE when there is none to show.
 static int place_name(Motion *motion, int who, const float *m, Bubble bubble, float time, int drawing, Name *name) {
     const uint8_t *player = ((const uint8_t *const *)0x78b294)[who];
     float head[3], at[2], top = 0;
-    if (!player || !find_head(player, head))
+    if (mod_options->players == (who ? OPTION_PLAYERS_ONE : OPTION_PLAYERS_TWO) || !player || !find_head(player, head))
         return 0;
     if (drawing)
         mod_drawn_at(player, head);
@@ -200,9 +206,9 @@ static int place_name(Motion *motion, int who, const float *m, Bubble bubble, fl
 
     name->player = who;
     name->bubble = top > 0;
-    name->height = NAME_HEIGHT * motion->scale;
+    name->height = NAME_HEIGHT * (mod_options->size / 100.0f) * motion->scale;
     name->size = name->height * 480 / LETTERS;
-    name->width = mod_text_width(name->size, mod_player_name(who)) / 640;
+    name->width = mod_text_width(name->size, name_of(who)) / 640;
     at[1] -= top + (top > 0 ? 0.2f : 0.4f * motion->scale) * 0.01f;
     for (int i = 0; i < 2; ++i) {
         if (!fresh && motion->bubble != name->bubble)
@@ -271,7 +277,7 @@ static void step(const ModStep *now) {
 }
 
 static void draw(void) {
-    static const uint32_t colours[2] = {MOD_RGB(0x3f, 0x7f, 0xff), MOD_RGB(0, 0xff, 0)}; // As in the panel.
+    const uint32_t colours[2] = {mod_options->colour_1, mod_options->colour_2}; // By default as in the panel.
     State next = *state;
     Name names[2];
     int count = advance(&next, 1, names);
@@ -286,7 +292,7 @@ static void draw(void) {
         float x = within(n->at[0], half, most(half, 1 - half));
         float y = within(box.y1, 0.008f + n->height, 1 - 0.008f) - n->height;
         mod_text(x * 640, y * 480, n->size, MOD_FADE(colours[n->player], alpha), MOD_ALIGN_CENTRE,
-                 mod_player_name(n->player));
+                 name_of(n->player));
     }
 }
 

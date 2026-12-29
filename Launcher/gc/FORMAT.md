@@ -14,7 +14,9 @@ Everything in it is untrusted: the emulator checks each offset, size and count b
 | 0x1c | 4 | Where `const Mod mod` is in the image |
 | 0x20 | 4 | Where `mod_api` is in the image, or 0xffffffff if the mod doesn't use it |
 | 0x24 | 4 | Size of the whole file |
-| 0x28 | 24 | Zero |
+| 0x28 | 4 | Where `mod_options` is in the image, or 0 without options |
+| 0x2c | 4 | Size of the mod's `ModOptions`, a multiple of 4 up to 1024, or 0 without options |
+| 0x30 | 16 | Zero |
 | 0x40 | | The image: code, constants and the `.modptr` pointers, linked as if it started at address 0 |
 | after it | 8 each | The relocations, by rising offset |
 
@@ -37,5 +39,11 @@ its own, zeroed, and puts its address in the `MOD_KEEP` pointer.
 A mod has no variables of its own outside `.modptr`: `modkit.py` refuses `.data` and `.bss`.
 
 The launcher names the mods of a run in a UTF-8 text file whose path is in `ORCA_GAME_MODS`. Each line is
-`<id> <sha256 of mod.gcm, 64 lower-case hex digits> <absolute path of mod.gcm>`, ends in LF, and the lines are
-sorted by id. The path is the rest of the line and can have spaces. Without the variable there are no mods.
+`<id> <sha256 of mod.gcm, 64 lower-case hex digits> [options=<hex> ]<absolute path of mod.gcm>`, ends in LF, and
+the lines are sorted by id. The path is the rest of the line and can have spaces. Without the variable there are
+no mods.
+
+`options` is there when the player set any of the mod's options to something other than its default. It is the
+whole `ModOptions` structure of the mod's `options.h`: 4 big-endian bytes for each option, or a text's bytes. The
+emulator puts it after the mod's memory, points `mod_options` at it, and makes it part of what the two games of a
+room compare before they start.
