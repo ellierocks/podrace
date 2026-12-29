@@ -111,6 +111,12 @@ frames later than the partner's, and every repair was refused until the next loa
 history on the first step that can have one, replayed or not. `pair.py` fails any run where the two differ, and
 `checks.py saves` repeats the case (`late-press`).
 
+A repair has to tell addresses from numbers too, as the host's address of a system object means nothing to the
+guest. The game packs decimal numbers at odd places, and in room 27 (Podrace) the end of one and the start of the
+next came to `14990008`, where the host had a real object. The guest had none to match it with, so it refused every
+attempt. The host now sends such a word as it is, and the guest uses it if it holds a number there itself. It
+still keeps its own object if it has one, and refuses if it has nothing there. `repair-test.c` covers each case.
+
 A repair in real play is a bug. File an issue with both logs, and add the cause here.
 
 ## What isn't covered

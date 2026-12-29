@@ -254,7 +254,10 @@ typedef struct StateCapture StateCapture;
 typedef struct { BOOL readable; } RegionCache;
 enum { ALIAS = 0x50000000, OBJECT = 0x51000000, TERRAIN = 0x60000000 };
 static void find_region(RegionCache *cache, DWORD v) { cache->readable = v == ALIAS || v == OBJECT; }
-static BOOL system_object_in(RegionCache *cache, DWORD v) { return cache->readable && v == OBJECT; }
+static BOOL system_object_in(RegionCache *cache, DWORD v) {
+    find_region(cache, v);
+    return v == OBJECT;
+}
 static const uintptr_t replay_seeds[ROOM_SEEDS] = {0x76b024};
 static BOOL audit_counter(DWORD at) { return at == 0x76b028; }
 static BOOL audit_counter_overlaps(DWORD start, DWORD end) { return start <= 0x76b028 && end > 0x76b028; }
@@ -273,6 +276,24 @@ static int snapshot_view(unsigned frame, const BYTE **pages) {
 }
 static DWORD page_start(unsigned page) { return starts[page]; }
 static uint32_t page_size(unsigned page) { return page == 6 ? 19 : PAGE; }
+
+static void objects(void) {
+    enum { AT = 0x20000100, NUMBER = 0x98720008 };
+    RegionCache cache = {0};
+    DWORD value;
+    // The guest's own object wins, whatever the host sent.
+    assert(own_object(&cache, AT, OBJECT, 0x51000008, 0x20000000, 1, &value) && value == OBJECT);
+    // A number that happened to be an object's address in the host's game.
+    assert(own_object(&cache, AT, NUMBER, OBJECT + 8, 0x20000000, 1, &value) && value == OBJECT + 8);
+    // Readable here, but still no object.
+    assert(own_object(&cache, AT, ALIAS, OBJECT + 8, 0x20000000, 1, &value) && value == OBJECT + 8);
+    // Never the host's address where this game holds nothing.
+    assert(!own_object(&cache, AT, 0, OBJECT + 8, 0x20000000, 1, &value));
+    assert(own_object(&cache, PIECES + 12, 0, OBJECT + 8, 0x20000000, 1, &value) && !value);
+    // Files from before the word was kept.
+    assert(own_object(&cache, AT, ALIAS, 0, 0x20000000, 1, &value) && value == ALIAS);
+    assert(!own_object(&cache, AT, NUMBER, 0, 0x20000000, 1, &value));
+}
 
 static void checkpoints(void) {
     static DWORD before[7][REPAIR_WORDS], now[7][REPAIR_WORDS];
@@ -319,7 +340,7 @@ static void checkpoints(void) {
         PLACE_ARENA, 2, 11, 12, 0x76b024, 2, 42, 43, CONSOLE - 4, 1, 99,
         PLACE_ARENA + 8, FIX_BLOCK, PLACE_BLOCKS + PAGE + 7,
         PLACE_ARENA + 12, FIX_ALIAS, PLACE_ARENA + 2 * PAGE + 20,
-        PLACE_ARENA + 16, FIX_OWN, 0,
+        PLACE_ARENA + 16, FIX_OWN, OBJECT,
     };
     assert(size == sizeof(head) + sizeof(expected) && !memcmp(async + sizeof(head), expected, sizeof(expected)));
     free(sync);
@@ -343,6 +364,7 @@ static void checkpoints(void) {
 }
 
 int main(void) {
+    objects();
     checkpoints();
     bad_chunks();
     messages();

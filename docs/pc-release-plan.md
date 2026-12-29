@@ -21,8 +21,8 @@ Updated 28 December 2026, after 0.9.9. Measurements are in [pc-measurements.md](
 | **0.9.x** | The launcher overhaul and fixes, then the freeze: one beta is named the release candidate |
 | **1.0.0** | The release candidate once priority 10 holds, with any blockers fixed |
 
-0.9.0 was meant to be the candidate, but co-op changed after it: `LINK_COMPAT` went from 152 to 158 by
-0.9.8. What was tested on 0.9.0 has to hold again on the candidate.
+0.9.0 was meant to be the candidate, but co-op changed after it: `LINK_COMPAT` went from 152 to 164 by
+29 December 2026. What was tested on 0.9.0 has to hold again on the candidate.
 
 There is no date for 1.0. Most of what is left needs real players, and 0.8.0 already gives everyone a
 stable version. Ellie asked for replays and PC mods before 1.0 on 24 December, and for both in 0.9.0 on
@@ -38,13 +38,25 @@ The features are built: rooms, direct link with reconnect, rollback up to 8 step
 repair, saves for both players, restart, replays, controllers, steady display, and logs that explain
 a failure. On one AMD machine, long simulated runs show no differences between the two games.
 
+On 29 December 2026 the automated co-op tests went through the PC version again, two games on one PC under Wine:
+
+- **Episode I:** the sync test in every room and from each room into the next, saves and loads, and a repair forced
+  from each seat in every room.
+- **Episodes II and III:** the sync test only, once, in every room and into the next. No forced repairs.
+- **GameCube:** the sync test on the first two levels and Darth Maul with both players, and an episode's end
+  with its save, a reset and a load.
+
+The sync tests found no differences. The repairs and saves found three bugs, all fixed: a menu press that arrived
+late stopped every later repair, loading a character could freeze the game, and a number that looked like an
+address stopped a repair in the Podrace. Those tests have to pass once more on the candidate.
+
 Ellie reports that testing the current build on Windows is mostly done. What isn't recorded yet:
 
 | Unknown | Why it matters |
 |---|---|
 | No link between two real home networks | Nobody has checked that ordinary home routers work |
 | No Intel machine against an AMD one | Every sync result comes from one AMD CPU |
-| No full run has been played on the PC version, and rooms have had only short automated runs | Bosses, the later parts of rooms and later saves could desync or crash |
+| No full run has been played on the PC version. Each room has had about 25 automated seconds, bosses included | The later parts of rooms and later saves could desync or crash |
 | No hour-long replay has been played on another machine | Playback is only proven on runs of about a minute, on the PC that made them |
 
 The old plan finished performance first and made everything else wait. That order is gone: what
@@ -116,9 +128,10 @@ test has differed" to "we know why it can't". Write the result in `docs/pc-deter
 - [x] Fix what the lists turn up, in as few `LINK_COMPAT` breaks as possible.
 - [ ] Test what the lists don't cover hardest in priority 7: see *What isn't covered* in
   [pc-determinism.md](pc-determinism.md).
-- [ ] Make repair a fallback that can be trusted. Force one in every kind of room, on both seats,
-  during cutscenes and next to loads and saves. Loads, saves and cutscenes no longer make it refuse;
-  the levels outside the tour are still to do.
+- [x] Make repair a fallback that can be trusted. Force one in every kind of room, on both seats,
+  during cutscenes and next to loads and saves. (29 December 2026, in every room of Episode I. A desync on
+  a status screen or in the crawl is repaired as the next room begins. After three repairs within a minute, a
+  fourth desync isn't repaired.)
 - [ ] Treat every repair in real play as a bug, with an issue that ends in a cause.
 
 **Done when:** both lists have no unexplained row, and every forced repair recovers or has a written
