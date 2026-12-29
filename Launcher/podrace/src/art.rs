@@ -1,10 +1,11 @@
-//! Podrace Menu for display lettering and Barlow for the rest of the launcher.
+//! Podrace Menu, the game's own lettering, for display text and Nunito for the rest of the launcher.
 
 use std::sync::Arc;
 
 use eframe::egui::{self, Color32, FontFamily, FontId, Galley, Painter, Pos2, Vec2};
 
-const MENU: &str = "podrace-menu";
+/// The family of the game's lettering.
+pub const MENU: &str = "podrace-menu";
 
 pub fn menu_layout(painter: &Painter, text: &str, height: f32, spacing: f32) -> Arc<Galley> {
     let mut job = egui::text::LayoutJob::simple_singleline(
@@ -32,8 +33,9 @@ pub fn paint_menu(painter: &Painter, pos: Pos2, galley: Arc<Galley>, color: Colo
     painter.galley_with_override_text_color(pos, galley, color);
 }
 
-/// Barlow for text and Barlow Condensed for headings (SIL OFL, assets/fonts/OFL.txt), with
-/// egui's own fonts behind them for the symbols Barlow lacks.
+/// Nunito for text (SIL OFL, assets/fonts/OFL.txt) and the game's lettering for headings, with egui's
+/// own fonts behind them for the symbols they lack. Nunito's digits are all as wide as each other, so
+/// times line up.
 pub fn fonts(ctx: &egui::Context) {
     let mut fonts = egui::FontDefinitions::default();
     for (name, bytes) in [
@@ -42,42 +44,18 @@ pub fn fonts(ctx: &egui::Context) {
             &include_bytes!("../../../Data/Sys/Orca/Fonts/PodraceMenu-Regular.ttf")[..],
         ),
         (
-            "barlow",
-            &include_bytes!("../assets/fonts/Barlow-Medium.ttf")[..],
-        ),
-        (
-            "barlow-condensed",
-            &include_bytes!("../assets/fonts/BarlowCondensed-Bold.ttf")[..],
+            "nunito",
+            &include_bytes!("../assets/fonts/Nunito-SemiBold.ttf")[..],
         ),
     ] {
         fonts
             .font_data
             .insert(name.into(), egui::FontData::from_static(bytes).into());
     }
-    fonts
-        .families
-        .get_mut(&egui::FontFamily::Proportional)
-        .unwrap()
-        .insert(0, "barlow".into());
-    let mut display = vec!["barlow-condensed".to_string()];
-    display.extend(
-        fonts.families[&egui::FontFamily::Proportional]
-            .iter()
-            .skip(1)
-            .cloned(),
-    );
-    fonts
-        .families
-        .insert(egui::FontFamily::Name(DISPLAY.into()), display);
-    let mut menu = vec![MENU.into()];
-    menu.extend(
-        fonts.families[&egui::FontFamily::Proportional]
-            .iter()
-            .cloned(),
-    );
+    let text = fonts.families.get_mut(&FontFamily::Proportional).unwrap();
+    text.insert(0, "nunito".into());
+    let mut menu = vec![MENU.to_string()];
+    menu.extend(text.iter().cloned());
     fonts.families.insert(FontFamily::Name(MENU.into()), menu);
     ctx.set_fonts(fonts);
 }
-
-/// The heading font's family name.
-pub const DISPLAY: &str = "display";

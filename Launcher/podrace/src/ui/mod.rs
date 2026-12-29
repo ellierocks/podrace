@@ -1,4 +1,4 @@
-//! Barlow for body text and Podrace Menu for titles, headings, seat badges and room codes.
+//! The window: Nunito for body text and the game's own lettering for the menu, titles, headings and times.
 
 use eframe::egui::{
     self, Align, Align2, Color32, CornerRadius, FontFamily, FontId, Layout, Margin, Pos2, Rect,
@@ -107,15 +107,16 @@ impl App {
         if self.mods(self.shown_game()).found.is_none() {
             self.load_mods(self.shown_game());
         }
+        ui.painter().add(backdrop::starfield(ui.max_rect()));
         egui::Panel::left("nav")
             .exact_size(212.0)
             .resizable(false)
             .show_separator_line(false)
-            .frame(egui::Frame::new().fill(SIDEBAR).inner_margin(Margin {
+            .frame(egui::Frame::new().inner_margin(Margin {
                 left: 14,
                 right: 14,
                 top: 14,
-                bottom: 12,
+                bottom: PAGE_BOTTOM as i8,
             }))
             .show(ui, |ui| {
                 let (before, game) = (self.page, self.shown_game());
@@ -136,7 +137,7 @@ impl App {
             });
         self.pc_controls_shown = false;
         egui::CentralPanel::default()
-            .frame(egui::Frame::new().fill(BG))
+            .frame(egui::Frame::new())
             .show(ui, |ui| {
                 match self.page {
                     Page::Play => self.play_page(ui),

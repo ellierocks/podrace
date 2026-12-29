@@ -137,7 +137,7 @@ impl App {
             line(ui, self.codes.list.len() + i);
             ui.push_id(("host code", i), |ui| {
                 ui.horizontal(|ui| {
-                    ui.add_enabled(false, egui::Checkbox::without_text(&mut true))
+                    ui.add_enabled_ui(false, |ui| checkbox(ui, &mut true, "")).inner
                         .on_disabled_hover_text("The host picks this one.");
                     ui.vertical(|ui| {
                         ui.spacing_mut().item_spacing.y = 1.0;
@@ -200,7 +200,7 @@ fn code_row(
     };
     ui.horizontal(|ui| {
         let switch = ui
-            .add_enabled(locked.is_none(), egui::Checkbox::without_text(&mut on))
+            .add_enabled_ui(locked.is_none(), |ui| checkbox(ui, &mut on, "")).inner
             .on_disabled_hover_text(locked.unwrap_or_default());
         if switch.changed() {
             code.enabled = on;

@@ -23,7 +23,7 @@ pub(super) fn page_body(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
             left: 40,
             right: 40,
             top: backdrop::PAGE_TOP as i8,
-            bottom: 24,
+            bottom: PAGE_BOTTOM as i8,
         })
         .show(ui, |ui| {
             ui.set_max_width(ui.available_width().min(1040.0));
@@ -176,7 +176,7 @@ pub(super) fn big_button(text: &str, primary: bool) -> egui::Button<'static> {
     }))
     .min_size(Vec2::new(0.0, 42.0));
     if primary {
-        button.fill(ACCENT).stroke(Stroke::NONE)
+        button.fill(BOOTH).stroke(Stroke::NONE)
     } else {
         button
     }
@@ -262,57 +262,82 @@ pub(super) fn linux_setup_banners(ui: &mut egui::Ui, report: &pc_linux::SetupRep
     recheck
 }
 
+/// A panel's fill when it's about something `color` stands for: only a hint of it, and `tint_edge` says
+/// the rest.
+pub(super) fn tint(color: Color32) -> Color32 {
+    if color == WEAK || color == TEXT { SURFACE } else { SURFACE.lerp_to_gamma(color, 0.07) }
+}
+
+pub(super) fn tint_edge(color: Color32) -> Stroke {
+    if color == WEAK || color == TEXT {
+        Stroke::NONE
+    } else {
+        Stroke::new(1.5, SURFACE.lerp_to_gamma(color, 0.6))
+    }
+}
+
 /// A banner: a panel tinted with `color`.
 pub(super) fn banner_frame(color: Color32) -> egui::Frame {
     egui::Frame::new()
-        .fill(if color == WEAK { SURFACE } else { BG.lerp_to_gamma(color, 0.2) })
+        .fill(tint(color))
+        .stroke(tint_edge(color))
         .corner_radius(ROUND)
         .inner_margin(Margin::symmetric(14, 10))
 }
 
-/// Draws a crisp gold focus ring around custom interactive widgets when keyboard-focused.
+/// Draws a crisp pink focus ring around custom interactive widgets when keyboard-focused.
 pub(super) fn paint_focus_ring(ui: &egui::Ui, rect: Rect, radius: impl Into<CornerRadius>) {
     ui.painter().rect_stroke(
         rect.expand(1.0),
         radius,
-        Stroke::new(2.0, ACCENT),
+        Stroke::new(2.0, PINK),
         egui::StrokeKind::Outside,
     );
 }
 
-/// A sidebar entry, in the heading font; the open page's is gold.
+/// A sidebar entry, as in the game's pause menu: centred blue lettering, and cyan for the open page.
+/// Picking one flashes it as the game does, but only for a moment. `badge` goes under it.
 pub(super) fn nav_item(
     ui: &mut egui::Ui,
     label: &str,
     selected: bool,
     badge: Option<&str>,
 ) -> egui::Response {
+    const ROW: f32 = 36.0;
+    const BADGE: f32 = 15.0;
+    let height = ROW + if badge.is_some() { BADGE } else { 0.0 };
     let (rect, response) =
-        ui.allocate_exact_size(Vec2::new(ui.available_width(), 34.0), Sense::click());
-    let p = ui.painter();
-    if selected || response.hovered() {
-        p.rect_filled(rect, ROUND, SURFACE);
+        ui.allocate_exact_size(Vec2::new(ui.available_width(), height), Sense::click());
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(egui::Role::Button, true, selected, label)
+    });
+    let now = ui.input(|i| i.time);
+    if response.clicked() {
+        ui.data_mut(|d| d.insert_temp(response.id, now));
     }
-    p.text(
-        Pos2::new(rect.left() + 10.0, rect.center().y),
-        Align2::LEFT_CENTER,
-        label,
-        display(20.0),
-        if selected {
-            ACCENT
-        } else if response.hovered() {
-            TEXT
-        } else {
-            SUBTEXT
-        },
-    );
+    let color = if selected {
+        let picked = ui.data(|d| d.get_temp::<f64>(response.id));
+        let (color, again) = menu_flash(picked.map_or(f64::MAX, |at| now - at));
+        if let Some(wait) = again {
+            ui.ctx().request_repaint_after(wait);
+        }
+        color
+    } else if response.hovered() {
+        MENU_HOVER
+    } else {
+        MENU_ITEM
+    };
+    let p = ui.painter();
+    let galley = art::menu_layout(p, label, 30.0, 0.0);
+    let center = Pos2::new(rect.center().x, rect.top() + ROW / 2.0);
+    art::paint_menu(p, center - galley.size() / 2.0, galley, color);
     if let Some(badge) = badge {
         p.text(
-            Pos2::new(rect.right() - 10.0, rect.center().y),
-            Align2::RIGHT_CENTER,
+            Pos2::new(rect.center().x, rect.top() + ROW + BADGE / 2.0 - 3.0),
+            Align2::CENTER_CENTER,
             badge,
             FontId::proportional(13.0),
-            WEAK,
+            ACCENT,
         );
     }
     if response.has_focus() {
@@ -321,15 +346,30 @@ pub(super) fn nav_item(
     response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
+/// The open page's colour `since` seconds after it was picked, and how long until the next one. The
+/// game swaps the two every 6 frames for as long as its menu is up; a launcher stops after 3 flashes.
+fn menu_flash(since: f64) -> (Color32, Option<std::time::Duration>) {
+    const SWAP: f64 = 0.1;
+    const SWAPS: f64 = 6.0;
+    let step = (since / SWAP).max(0.0);
+    if step >= SWAPS {
+        return (MENU_CHOSEN, None);
+    }
+    let color = if step as u32 % 2 == 0 { MENU_FLASH } else { MENU_CHOSEN };
+    let left = (step.floor() + 1.0 - step) * SWAP;
+    (color, Some(std::time::Duration::from_secs_f64(left)))
+}
+
 /// A sidebar link to a page on the web.
 pub(super) fn sidebar_link(ui: &mut egui::Ui, label: &str) -> egui::Response {
     let (rect, response) =
         ui.allocate_exact_size(Vec2::new(ui.available_width(), 26.0), Sense::click());
-    let color = if response.hovered() { TEXT } else { WEAK };
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Link, true, label));
+    let color = if response.hovered() { TEXT } else { SUBTEXT };
     let p = ui.painter();
     let text = p.text(
-        Pos2::new(rect.left() + 10.0, rect.center().y),
-        Align2::LEFT_CENTER,
+        rect.center() - Vec2::new(7.0, 0.0),
+        Align2::CENTER_CENTER,
         label,
         FontId::proportional(14.0),
         color,
@@ -368,7 +408,7 @@ pub(super) fn segmented_switch(
     let width = ui.available_width();
     let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 34.0), Sense::hover());
     let p = ui.painter();
-    p.rect_filled(rect, ROUND, SURFACE.lerp_to_gamma(SIDEBAR, 0.5));
+    p.rect_filled(rect, ROUND, SURFACE);
 
     let pad = 3.0;
     let gap = 2.0;
@@ -390,7 +430,7 @@ pub(super) fn segmented_switch(
         if selected {
             p.rect_filled(seg_rect, ROUND_SEGMENT, segment_fill(enabled));
         } else if hovered {
-            p.rect_filled(seg_rect, ROUND_SEGMENT, SURFACE);
+            p.rect_filled(seg_rect, ROUND_SEGMENT, RAISED);
         }
 
         let label_color = if selected {
@@ -428,13 +468,69 @@ pub(super) fn dot(ui: &mut egui::Ui, color: Color32) {
     ui.painter().circle_filled(rect.center(), 4.0, color);
 }
 
-pub(super) fn status_line(ui: &mut egui::Ui, ok: bool, text: &str) -> egui::Response {
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 6.0;
-        // The dot's left edge lines up with the text above and below it.
-        ui.add_space(8.0);
-        dot(ui, if ok { GOOD } else { ACCENT });
-        ui.add(egui::Label::new(RichText::new(text).small().color(WEAK)).truncate())
+/// A checkbox that fills with red when it's on.
+pub(super) fn checkbox(ui: &mut egui::Ui, on: &mut bool, text: &str) -> egui::Response {
+    ui.scope(|ui| {
+        let w = &mut ui.visuals_mut().widgets;
+        for state in [&mut w.noninteractive, &mut w.inactive, &mut w.hovered, &mut w.active] {
+            state.corner_radius = CornerRadius::same(ROUND_CHECK);
+            if *on {
+                state.bg_fill = BOOTH;
+                state.fg_stroke = Stroke::new(2.2, INK);
+            }
+        }
+        if text.is_empty() {
+            ui.add(egui::Checkbox::without_text(on))
+        } else {
+            ui.checkbox(on, RichText::new(text).color(TEXT))
+        }
     })
     .inner
+}
+
+/// Whether something is ready, at the bottom of the sidebar.
+pub(super) fn status_line(ui: &mut egui::Ui, ok: bool, text: &str) -> egui::Response {
+    sidebar_line(ui, Some(if ok { GOOD } else { ACCENT }), text, SUBTEXT)
+}
+
+/// A centred line of small print in the sidebar, after a dot if it has one.
+pub(super) fn sidebar_line(
+    ui: &mut egui::Ui,
+    dot: Option<Color32>,
+    text: &str,
+    color: Color32,
+) -> egui::Response {
+    const DOT: f32 = 14.0;
+    let before = if dot.is_some() { DOT } else { 0.0 };
+    let width = ui.available_width();
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 18.0), Sense::hover());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, text));
+    let font = egui::TextStyle::Small.resolve(ui.style());
+    let mut job = egui::text::LayoutJob::simple_singleline(text.into(), font, color);
+    job.wrap = egui::text::TextWrapping::truncate_at_width(width - before);
+    let p = ui.painter();
+    let galley = p.layout_job(job);
+    let left = rect.center().x - (galley.size().x + before) / 2.0;
+    if let Some(dot) = dot {
+        p.circle_filled(Pos2::new(left + 4.0, rect.center().y), 4.0, dot);
+    }
+    let at = Pos2::new(left + before, rect.center().y - galley.size().y / 2.0);
+    p.galley(at, galley, color);
+    response
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_picked_page_flashes_three_times_and_rests() {
+        assert_eq!(menu_flash(0.0).0, MENU_FLASH);
+        assert_eq!(menu_flash(0.15).0, MENU_CHOSEN);
+        assert_eq!(menu_flash(0.45).0, MENU_FLASH);
+        assert!(menu_flash(0.55).1.is_some());
+        // Nothing keeps drawing once it's done.
+        assert_eq!(menu_flash(0.61), (MENU_CHOSEN, None));
+        assert_eq!(menu_flash(f64::MAX), (MENU_CHOSEN, None));
+    }
 }

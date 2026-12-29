@@ -7,13 +7,10 @@ const GUIDES_URL: &str = "https://www.speedrun.com/lsw/guides";
 
 impl App {
     pub(super) fn sidebar(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal(|ui| {
-            ui.add_space(8.0);
-            game_text(ui, "Podrace", 38.0, 0.0, ACCENT);
-        });
-        ui.add_space(6.0);
+        ui.vertical_centered(|ui| game_text(ui, "Podrace", 42.0, 0.0, ACCENT));
+        ui.add_space(4.0);
         self.game_switch(ui);
-        ui.add_space(12.0);
+        ui.add_space(14.0);
 
         let play = if self.pc_starting || self.pc_game.is_some() || self.run.is_some() {
             Some("playing".to_string())
@@ -32,7 +29,7 @@ impl App {
             (Page::Controls, "Controls", None),
             (Page::Settings, "Settings", None),
         ];
-        ui.spacing_mut().item_spacing.y = 2.0;
+        ui.spacing_mut().item_spacing.y = 0.0;
         for (page, label, badge) in pages {
             if nav_item(ui, label, self.page == page, badge.as_deref()).clicked() {
                 self.page = page;
@@ -46,25 +43,20 @@ impl App {
             }
         }
 
-        ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
+        ui.with_layout(Layout::bottom_up(Align::Center), |ui| {
             ui.spacing_mut().item_spacing.y = 3.0;
             ui.spacing_mut().interact_size.y = 18.0;
-            ui.horizontal(|ui| {
-                ui.add_space(10.0);
-                ui.label(
-                    RichText::new(format!("Podrace {VERSION}"))
-                        .small()
-                        .color(FAINT),
-                );
-            });
+            sidebar_line(ui, None, &format!("Podrace {VERSION}"), WEAK);
             self.update_line(ui);
             ui.add_space(3.0);
             if let Some(l) = self.lobby.as_ref().filter(|l| l.offline) {
                 let text = if l.reconnect.is_some() { "Reconnecting…" } else { "Room server lost" };
                 status_line(ui, false, text);
             }
-            let (ok, text) = self.game_status();
-            status_line(ui, ok, &text);
+            // Play says what's ready. This is for the other pages, when something isn't.
+            if let (false, text) = self.game_status() {
+                status_line(ui, false, &text);
+            }
         });
     }
 
@@ -222,7 +214,7 @@ impl App {
                 ui.add_space(4.0);
                 ui.horizontal(|ui| {
                     let share = egui::Button::new(RichText::new("Share").color(INK))
-                        .fill(ACCENT)
+                        .fill(BOOTH)
                         .stroke(Stroke::NONE);
                     if ui.add(share).clicked() {
                         choice = Some(true);
@@ -326,7 +318,7 @@ mod tests {
         let controls = find("Controls");
         let settings = find("Settings");
         let guides = find("Rules and guides");
-        let status = find("Disc ready, rev 1");
+        assert!(!texts.iter().any(|(t, r)| t.starts_with("Disc ready") && r.left() < 212.0));
         let update_btn = find("Restart for 0.8.1");
         let version = find(&format!("Podrace {VERSION}"));
 
@@ -335,11 +327,12 @@ mod tests {
         assert!(replays.top() < mods.top());
         assert!(mods.top() < controls.top());
         assert!(controls.top() < settings.top());
-        assert!((code_badge.center().y - mods.center().y).abs() < 6.0);
+        // What a page has going on is under its name.
+        assert!(code_badge.center().y > mods.center().y && code_badge.bottom() <= controls.top() + 4.0);
+        assert!((code_badge.center().x - mods.center().x).abs() < 1.5);
 
-        // The links and the bottom status and update block must not collide at 820x560.
-        assert!(guides.bottom() + 10.0 < status.top(), "guides={guides:?} status={status:?}");
-        assert!(status.bottom() < update_btn.top());
+        // The links and the update block at the bottom must not collide at 820x560.
+        assert!(guides.bottom() + 10.0 < update_btn.top(), "guides={guides:?} update={update_btn:?}");
         assert!(update_btn.bottom() < version.top());
         assert!(version.bottom() <= 560.0);
         let _ = std::fs::remove_dir_all(&dir);

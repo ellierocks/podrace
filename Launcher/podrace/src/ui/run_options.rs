@@ -123,7 +123,7 @@ fn option(ui: &mut egui::Ui, label: &str, local: &mut bool, fixed: Option<bool>,
     let mut value = fixed.unwrap_or(*local);
     ui.scope(|ui| {
         ui.visuals_mut().disabled_alpha = 0.7;
-        let check = ui.add_enabled(fixed.is_none(), egui::Checkbox::new(&mut value, label));
+        let check = ui.add_enabled_ui(fixed.is_none(), |ui| checkbox(ui, &mut value, label)).inner;
         if check.changed() {
             *local = value;
         }

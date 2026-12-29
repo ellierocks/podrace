@@ -79,7 +79,7 @@ impl App {
                         self.act(ui.ctx(), lead::Do::CopyCode);
                     }
                 }
-                None => _ = game_text(ui, "Room", height, 0.0, TEXT),
+                None => _ = game_text(ui, "Room", height, 0.0, ACCENT),
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 *leave = ui
@@ -206,7 +206,7 @@ impl App {
                 return;
             }
             self.run_options(ui);
-            ui.checkbox(&mut self.settings.save_replays, "Save a replay");
+            checkbox(ui, &mut self.settings.save_replays, "Save a replay");
             if host && !watched {
                 self.delay_slider(ui, is_pc);
             }
@@ -242,7 +242,7 @@ impl App {
     fn room_display(&mut self, ui: &mut egui::Ui, port: usize) {
         let host = self.lobby.as_ref().is_some_and(|l| l.seat == 0);
         let s = &mut self.settings;
-        ui.checkbox(&mut s.pc_show_ping, "Show ping").on_hover_text(
+        checkbox(ui, &mut s.pc_show_ping, "Show ping").on_hover_text(
             "Show the round trip to your partner in place of the frame counter at the bottom right of your game.",
         );
         let size = match s.pc_resolution {

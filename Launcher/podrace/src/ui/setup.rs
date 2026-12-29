@@ -569,7 +569,7 @@ fn step_mark(ui: &egui::Ui, center: Pos2, n: usize, state: &State) {
         return;
     }
     let ink = if let State::Now = state {
-        p.circle_filled(center, 14.0, ACCENT);
+        p.circle_filled(center, 14.0, BOOTH);
         INK
     } else {
         p.circle_stroke(center, 13.0, Stroke::new(1.5, FAINT));

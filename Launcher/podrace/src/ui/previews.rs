@@ -413,7 +413,7 @@ fn render_page_previews() {
         .map(std::path::PathBuf::from)
         .unwrap_or_else(|_| std::env::temp_dir().join("podrace-ui-preview"));
     std::fs::create_dir_all(&out).unwrap();
-    // One page only: PODRACE_UI_PAGE=play.
+    // Some pages only: PODRACE_UI_PAGE=play,mods.
     let only = std::env::var("PODRACE_UI_PAGE").ok();
     let dir = std::env::temp_dir().join(format!("podrace-ui-pages-{}", std::process::id()));
     let shots: &[(&str, fn(&mut App, RoomMode))] = &[
@@ -668,7 +668,7 @@ fn render_page_previews() {
     ];
     let mut jobs = Vec::new();
     for &(name, setup) in shots {
-        if only.as_ref().is_some_and(|only| only != name) {
+        if only.as_ref().is_some_and(|only| !only.split(',').any(|page| page == name)) {
             continue;
         }
         for (game, mode) in [("gc", RoomMode::GameCube), ("pc", RoomMode::Pc)] {

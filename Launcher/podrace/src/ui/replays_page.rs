@@ -27,7 +27,7 @@ impl ReplayFilter {
             .margin(Margin::symmetric(10, 7))
             .hint_text("Search");
         let edit = ui.add(edit).on_hover_text("A chapter, player, date or filename.");
-        let changed = edit.changed() | ui.checkbox(&mut self.complete, "Finished only").changed();
+        let changed = edit.changed() | checkbox(ui, &mut self.complete, "Finished only").changed();
         if changed {
             self.page = 0;
         }
@@ -1418,7 +1418,7 @@ fn settings_to_check(meta: &replays::Meta, codes: &[String]) -> Vec<String> {
 fn dol_button(ui: &mut egui::Ui, inline: bool) -> bool {
     let label = "Save podrace.dol…";
     let button = if inline {
-        egui::Button::new(RichText::new(label).small().color(ACCENT)).frame(false)
+        egui::Button::new(RichText::new(label).small().color(PINK)).frame(false)
     } else {
         egui::Button::new(label)
     };
@@ -1474,7 +1474,8 @@ fn console_card(
         });
         if let Some(shown) = shown {
             splits::verdict_line(ui, shown, &[]);
-            if let Some(from) = splits::strip(ui, shown, blocked) {
+            let strip = ui.push_id((&recording.path, "strip"), |ui| splits::strip(ui, shown, blocked));
+            if let Some(from) = strip.inner {
                 action = Some(ConsoleAction::Play(attempt.cloned(), from));
             }
         }
