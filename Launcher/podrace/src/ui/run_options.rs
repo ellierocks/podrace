@@ -63,6 +63,10 @@ impl App {
         }
 
         let s = &mut self.settings;
+        if room.is_none() {
+            let gc_solo = s.gc_record_solo.get_or_insert(s.save_replays);
+            option(ui, "Save a replay", gc_solo, None, "Saves each solo run on the Replays page.", "It doesn't change how the game plays.");
+        }
         option(
             ui,
             "Player names",

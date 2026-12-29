@@ -490,7 +490,15 @@ impl App {
             }
             Do::Dismiss => self.ended = None,
             Do::Report => self.export_logs(),
-            Do::ShowReplay => self.page = Page::Replays,
+            Do::ShowReplay => {
+                self.page = Page::Replays;
+                let path = self.ended.as_ref().and_then(|ended| ended.replay.clone());
+                // A PC run's card goes by its first recording.
+                let run = self.pc_replays.iter().flatten().find(|r| path.as_ref().is_some_and(|p| r.paths().contains(p)));
+                if let Some(path) = run.map(|r| r.path.clone()).or(path) {
+                    self.show_replay(path);
+                }
+            }
             Do::OpenLog => {
                 if let Some(ended) = &self.ended {
                     open_path(&ended.log);

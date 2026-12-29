@@ -18,7 +18,7 @@
    in Explorer's address bar and press Enter. Run `set PODRACE_PC_STOCK=1`, then
    `podrace.exe`. Choose **Solo → Start a run**. Use the game's own controls. Let the opening
    play, start a new game and stand still for one minute in the diner. Play into
-   Negotiations. Quit normally. **Settings → Help and logs → Export logs…** and label the
+   Negotiations. Quit normally. **Settings → Help → Save a report…** and label the
    archive `Windows-stock-60`. Quit Podrace and close that command window.
 4. Start Podrace normally. Repeat the same route and minute in the diner fullscreen.
    Export as `Windows-Podrace-60`. Keep resolution, refresh and graphics settings fixed.
@@ -39,6 +39,6 @@
    Swap hosts once after exporting both logs. The new host supplies the saves.
 4. For each problem note the time, frame if visible, room, action, ping, who felt it and
    what each screen did. Capture a short clip if possible. Stop on a desync and save logs.
-5. Send the solo archives and both **Export logs…** archives per session, labelled with
+5. Send the solo archives and both **Save a report…** archives per session, labelled with
    machine, host and time. Include **pc-game.log** for solo and **pc-run.log** from both
    seats for co-op, plus the notes and clips. Export before starting another game.
