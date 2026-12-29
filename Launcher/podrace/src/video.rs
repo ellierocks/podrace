@@ -200,6 +200,8 @@ struct Shared {
     ffmpeg: PathBuf,
     encoder: Encoder,
     dir: PathBuf,
+    /// Each part is a recording of its own, timed from its own start. They follow each other with nothing between.
+    apart: bool,
     stop: AtomicBool,
     frames: AtomicU64,
     /// To stop: the encoders, and the games' connections.
@@ -435,7 +437,10 @@ fn join(shared: &Shared, parts: &[Part]) -> Result<u64, String> {
     let list = shared.dir.join("parts.txt");
     let (mut names, mut silences, mut added) = (String::new(), Vec::new(), 0);
     for (index, part) in parts.iter().enumerate() {
-        let (frames, samples) = if index > 0 { gap(&parts[index - 1], part)? } else { (0, 0) };
+        if part.header.rate != parts[0].header.rate {
+            return Err("Two parts of the run don't fit: they have different numbers of pictures a second.".into());
+        }
+        let (frames, samples) = if index > 0 && !shared.apart { gap(&parts[index - 1], part)? } else { (0, 0) };
         if frames > 0 {
             names += &listed(&black(shared, index, frames, part.header.rate)?);
             added += frames;
@@ -494,6 +499,29 @@ impl Job {
         parts: usize,
         wake: impl Fn() + Send + Sync + 'static,
     ) -> Result<Job, String> {
+        Self::begin(ffmpeg, encoder, wish, parts, false, wake)
+    }
+
+    /// The same for a run whose parts are recordings of their own, such as a combined GameCube run: each is
+    /// timed from its own start, and the video has them one after the other with nothing between.
+    pub fn start_apart(
+        ffmpeg: PathBuf,
+        encoder: Encoder,
+        wish: Wish,
+        parts: usize,
+        wake: impl Fn() + Send + Sync + 'static,
+    ) -> Result<Job, String> {
+        Self::begin(ffmpeg, encoder, wish, parts, true, wake)
+    }
+
+    fn begin(
+        ffmpeg: PathBuf,
+        encoder: Encoder,
+        wish: Wish,
+        parts: usize,
+        apart: bool,
+        wake: impl Fn() + Send + Sync + 'static,
+    ) -> Result<Job, String> {
         let folder = wish.out.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
         let dir = tempfile::Builder::new()
             .prefix(".podrace-video-")
@@ -513,6 +541,7 @@ impl Job {
             ffmpeg,
             encoder,
             dir: dir.path().to_owned(),
+            apart,
             stop: AtomicBool::new(false),
             frames: AtomicU64::new(0),
             children: Mutex::default(),
@@ -802,6 +831,31 @@ mod tests {
         let Some(ffmpeg) = find_ffmpeg() else { return };
         let wish = Wish { out: PathBuf::new(), width: 64, height: 48 };
         assert_eq!(at_once(&ffmpeg, &encoders().pop().unwrap(), &wish), MOST_AT_ONCE);
+    }
+
+    /// A combined run's recordings each count from their own start. The video has one after the other.
+    #[test]
+    fn recordings_of_their_own_follow_each_other() {
+        let Some(ffmpeg) = find_ffmpeg() else {
+            eprintln!("no ffmpeg: skipped");
+            return;
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let wish = Wish {
+            out: dir.path().join("run.mp4"),
+            width: 64,
+            height: 48,
+        };
+        let job = Job::start_apart(ffmpeg.clone(), software(), wish.clone(), 2, || {}).unwrap();
+        for (part, frames) in [(0, 90), (1, 150)] {
+            let (port, wish) = (job.ports()[part], wish.clone());
+            std::thread::spawn(move || play(port, &wish, 0, frames, true)).join().unwrap();
+        }
+        let State::Done(summary) = wait(&job) else {
+            panic!("{:?}", job.state());
+        };
+        assert_eq!((summary.frames, summary.seconds), (240, 4.0));
+        assert_eq!(probe(&ffmpeg, &wish.out, "stream=codec_name,nb_read_frames").split_once(' ').unwrap().0, "h264,240");
     }
 
     #[test]
