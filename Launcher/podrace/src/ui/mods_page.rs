@@ -434,7 +434,7 @@ impl App {
             ui.add_space(4.0);
             ui.horizontal(|ui| {
                 let add = egui::Button::new(RichText::new("I trust it, add it").color(INK))
-                    .fill(ACCENT)
+                    .fill(BOOTH)
                     .stroke(Stroke::NONE);
                 if ui.add_enabled(!locked, add).clicked() {
                     choice = Some(true);
@@ -490,7 +490,7 @@ fn mod_row(
     action: &mut Option<Action>,
 ) {
     ui.horizontal(|ui| {
-        ui.add_enabled(!locked && !row.host, egui::Checkbox::without_text(&mut row.on))
+        ui.add_enabled_ui(!locked && !row.host, |ui| checkbox(ui, &mut row.on, "")).inner
             .on_disabled_hover_text(if locked {
                 "Stop the game first."
             } else {

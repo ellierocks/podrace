@@ -57,6 +57,10 @@ impl App {
                     } else {
                         format!("LEGO Star Wars: The Video Game  ·  {copy}")
                     };
+                    let subtitle = match self.settings.name.trim() {
+                        "" => subtitle,
+                        name => format!("Hi, {name}!  ·  {subtitle}"),
+                    };
                     logo_band(ui, "Play", &subtitle);
                     self.banners(ui);
                     self.bad_ending(ui);
@@ -70,7 +74,6 @@ impl App {
                         &mut |app: &mut Self, ui: &mut egui::Ui| app.solo_card(ui, mode, solo),
                     ], self);
                     self.last_run(ui);
-                    self.setup_line(ui, &game);
                     if self.settings.server() != DEFAULT_SERVER {
                         ui.horizontal_wrapped(|ui| {
                             ui.label(
@@ -82,27 +85,34 @@ impl App {
                             }
                         });
                     }
+                    self.setup_line(ui, &game);
                 });
             });
     }
 
-    /// What this player plays with, and the way back to the setup.
+    /// What this player plays with, and the way back to the setup: at the bottom right of the window, or
+    /// under the rest of the page if that fills it.
     fn setup_line(&mut self, ui: &mut egui::Ui, game: &GameCheck) {
-        ui.horizontal(|ui| {
-            dot(ui, GOOD);
-            ui.label("Ready");
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ui.link("Change setup").clicked() {
-                    self.setup[usize::from(self.settings.play_pc)].editing = true;
-                }
-                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                    let device = self.device_name();
-                    let parts = [self.settings.name.trim(), &game.file, &game.status, device.as_deref().unwrap_or("")];
-                    let parts: Vec<_> = parts.into_iter().filter(|part| !part.is_empty()).collect();
-                    ui.add(egui::Label::new(RichText::new(parts.join("  ·  ")).color(WEAK)).truncate())
-                        .on_hover_text(&game.path);
-                });
+        const LINE: f32 = 18.0;
+        let bottom = ui.clip_rect().bottom() - PAGE_BOTTOM;
+        ui.add_space((bottom - LINE - ui.cursor().top()).floor().max(0.0));
+        let size = Vec2::new(ui.available_width(), LINE);
+        ui.allocate_ui_with_layout(size, Layout::right_to_left(Align::Center), |ui| {
+            ui.spacing_mut().interact_size.y = LINE;
+            if ui.link("Change setup").clicked() {
+                self.setup[usize::from(self.settings.play_pc)].editing = true;
+            }
+            let device = self.device_name();
+            let parts = [self.settings.name.trim(), &game.file, &game.status, device.as_deref().unwrap_or("")];
+            let parts: Vec<_> = parts.into_iter().filter(|part| !part.is_empty()).collect();
+            // Leaves room for the dot at its left.
+            let width = ui.available_width() - 24.0;
+            ui.allocate_ui_with_layout(Vec2::new(width, LINE), Layout::right_to_left(Align::Center), |ui| {
+                ui.set_max_width(width);
+                ui.add(egui::Label::new(RichText::new(parts.join("  ·  ")).color(WEAK)).truncate())
+                    .on_hover_text(&game.path);
             });
+            dot(ui, GOOD);
         });
     }
 
@@ -120,7 +130,7 @@ impl App {
             }
         });
         let text = busy.unwrap_or(if named {
-            "Share a code with your partner."
+            "Share a code with a friend."
         } else {
             "Enter your name, then open a room."
         });
@@ -335,21 +345,32 @@ fn even_cards(ui: &mut egui::Ui, id: egui::Id, parts: [CardPart<'_>; 2], app: &m
     }
 }
 
-/// A card's title in the big heading font, after portraits from the player's own game.
+/// A card's title in the big heading font, after portraits from the player's own game, with its health
+/// bar's heart between two of them.
 fn card_title(ui: &mut egui::Ui, text: &str, players: &[Face]) {
-    const SIZE: f32 = 44.0;
-    ui.set_min_height(SIZE);
-    if crate::game_art::get(ui.ctx()).is_some() {
+    // The smallest window leaves little room beside the title.
+    let (size, title) = if ui.available_width() < 260.0 { (34.0, 24.0) } else { (44.0, 28.0) };
+    ui.set_min_height(size);
+    if let Some(game) = crate::game_art::get(ui.ctx()) {
         for (seat, player) in players.iter().enumerate() {
-            let (rect, _) = ui.allocate_exact_size(Vec2::splat(SIZE), Sense::hover());
-            face(ui, rect.center(), SIZE, *player, SEAT[seat]);
+            let (rect, _) = ui.allocate_exact_size(Vec2::splat(size), Sense::hover());
+            face(ui, rect.center(), size, *player, SEAT[seat]);
+            if seat > 0 {
+                let between = rect.left_center() + Vec2::new(-ui.spacing().item_spacing.x / 2.0, size * 0.25);
+                ui.painter().image(
+                    game.heart.id(),
+                    Rect::from_center_size(between, Vec2::splat(22.0)),
+                    Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                    Color32::WHITE,
+                );
+            }
         }
     }
-    ui.label(RichText::new(text).font(display(28.0)).color(TEXT));
+    ui.label(RichText::new(text).font(display(title)).color(TEXT));
 }
 
 fn host_here(ui: &mut egui::Ui, enabled: &mut bool, port: u16) {
-    ui.checkbox(enabled, "Host on this computer").on_hover_text(format!(
+    checkbox(ui, enabled, "Host on this computer").on_hover_text(format!(
         "Your partner enters your address as their room server. TCP port {port} must be open to them over the same network, a VPN like Tailscale or port forwarding."
     ));
     if *enabled && port != podrace_proto::DEFAULT_PORT {

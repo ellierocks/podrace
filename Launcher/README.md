@@ -907,8 +907,8 @@ shows plain stars when it can't. Disc images are read with [nod](https://github.
 The launcher headings use [Podrace Menu](../assets/fonts/README.md), a
 scalable version of the game's menu lettering. The original letterforms belong to LEGO and
 Lucasfilm and are outside the GPL. Podrace Dolphin's window uses [Qt](https://www.qt.io) under the
-LGPL v3 (`LICENSES/LGPL-3.0-only.txt`). The zips ship its unmodified libraries. The Barlow fonts are
-under the SIL Open Font License (`LICENSES/barlow-fonts.txt`).
+LGPL v3 (`LICENSES/LGPL-3.0-only.txt`). The zips ship its unmodified libraries. The Nunito font is
+under the SIL Open Font License (`LICENSES/nunito-font.txt`).
 
 The packages' `LICENSES` folder also has the licences of the Rust crates, the emulator's libraries and
 the MinGW-w64 runtime (`Launcher/licenses` in the source). After changing `Launcher/Cargo.lock` or a

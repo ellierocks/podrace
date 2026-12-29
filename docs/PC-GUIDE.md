@@ -34,7 +34,7 @@ your PC. Joining a stranger's room is like running a program they gave you.
       **Look for controllers** first.
    4. **Try it.** Start the game, check the picture, sound and controls, then close it. On Linux the first
       start takes longer, while Podrace sets up its own Wine folder.
-3. **Play** says **Ready** at the bottom when you're set up. **Change setup** there brings the steps back.
+3. **Play** shows a green dot at the bottom right when you're set up. **Change setup** there brings the steps back.
 
 To change single buttons, open **Controls**. **Set all in order** goes through every action.
 

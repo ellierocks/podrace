@@ -519,7 +519,7 @@ fn cell(ui: &mut egui::Ui, text: &str, width: f32, height: f32, size: f32, color
     ui.painter().text(rect.left_center(), Align2::LEFT_CENTER, text, FontId::proportional(size), color);
 }
 
-/// One binding: gold while it waits, green while it's held.
+/// One binding: red while it waits, green while it's held.
 fn bind_button(ui: &mut egui::Ui, text: &str, width: f32, waiting: bool, held: bool) -> egui::Response {
     let color = match (waiting, text) {
         (true, _) => INK,
@@ -528,7 +528,7 @@ fn bind_button(ui: &mut egui::Ui, text: &str, width: f32, waiting: bool, held: b
     };
     let mut button = egui::Button::new(RichText::new(text).size(14.0).color(color)).min_size(Vec2::new(width, 28.0));
     if waiting {
-        button = button.fill(ACCENT);
+        button = button.fill(BOOTH);
     } else if held {
         button = button.stroke(Stroke::new(2.0, GOOD));
     }
@@ -680,7 +680,7 @@ pub(super) fn adapter_windows(
         let apply = ui.add_enabled(
             can_change && changed,
             egui::Button::new(RichText::new(label).color(if changed { INK } else { WEAK }))
-                .fill(if changed { ACCENT } else { RAISED })
+                .fill(if changed { BOOTH } else { RAISED })
                 .min_size(Vec2::new(96.0, 36.0)),
         );
         if apply.clicked() {

@@ -1,4 +1,4 @@
-//! The launcher's game art: LEGO Star Wars' own title logo and character portraits, read from the
+//! The launcher's game art: LEGO Star Wars' own title logo, character portraits and heart, read from the
 //! player's copy of the game each time Podrace opens. Podrace ships none of it. Without a readable
 //! copy the pages just go without.
 
@@ -33,7 +33,10 @@ const FACES: [(Face, usize, usize); 8] = [
     (Face::Anakin, 122, 122),
     (Face::JarJar, 108, 109),
 ];
-/// The sizes the two games have them in.
+/// The heart of the health bar, in the same two files. Both games have it at the same size.
+const HEART: (usize, usize) = (119, 119);
+const HEART_SIZE: usize = 32;
+/// The sizes the two games have the faces in.
 const PC_FACE: usize = 128;
 const GC_FACE: usize = 64;
 const LOGO: [usize; 2] = [1024, 512];
@@ -41,6 +44,7 @@ const LOGO: [usize; 2] = [1024, 512];
 /// The art as textures, once it's loaded.
 pub struct GameArt {
     pub logo: TextureHandle,
+    pub heart: TextureHandle,
     faces: Vec<TextureHandle>,
 }
 
@@ -52,6 +56,7 @@ impl GameArt {
 
 struct Images {
     logo: ColorImage,
+    heart: ColorImage,
     faces: Vec<ColorImage>,
 }
 
@@ -110,6 +115,7 @@ fn upload(ctx: &egui::Context, images: Images) -> GameArt {
     };
     GameArt {
         logo: ctx.load_texture("game-logo", images.logo, options),
+        heart: ctx.load_texture("game-heart", images.heart, options),
         faces: images
             .faces
             .into_iter()
@@ -138,6 +144,7 @@ fn from_pc(game: &Path) -> Option<Images> {
     let portraits = dds_offsets(&things);
     Some(Images {
         logo: dxt3(&titles, *dds_offsets(&titles).first()?, LOGO)?,
+        heart: dxt3(&things, *portraits.get(HEART.0)?, [HEART_SIZE; 2])?,
         faces: FACES
             .iter()
             .map(|&(_, pc, _)| dxt3(&things, *portraits.get(pc)?, [PC_FACE; 2]))
@@ -164,6 +171,7 @@ fn from_disc(disc: &Path) -> Option<Images> {
     let titles = file("/Levels/Titles/titles.csc")?;
     Some(Images {
         logo: gx_texture(&titles, 0, LOGO)?,
+        heart: gx_texture(&things, HEART.1, [HEART_SIZE; 2])?,
         faces: FACES
             .iter()
             .map(|&(_, _, gc)| gx_texture(&things, gc, [GC_FACE; 2]))
@@ -370,6 +378,15 @@ mod tests {
                 let started = std::time::Instant::now();
                 assert!(load(&source).is_some(), "{name}: {source:?}");
                 eprintln!("{name}: {:?}", started.elapsed());
+                // To look at: the heart's place in the files is only known from what's there.
+                if let Some(out) = std::env::var_os("PODRACE_ART_OUT") {
+                    let heart = load(&source).unwrap().heart;
+                    let pixels = heart.pixels().iter().flat_map(|c| c.to_srgba_unmultiplied()).collect();
+                    image::RgbaImage::from_raw(32, 32, pixels)
+                        .unwrap()
+                        .save(PathBuf::from(out).join(format!("heart-{name}.png")))
+                        .unwrap();
+                }
             }
         }
     }

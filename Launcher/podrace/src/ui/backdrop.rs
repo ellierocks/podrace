@@ -1,11 +1,13 @@
-//! The band across the top of every page: plain stars with the game's own art on them (game_art.rs).
+//! The sky behind the whole window, and the top of every page: its title beside the game's own art
+//! (game_art.rs). The menu, the titles and the panels all sit on the one sky, as the game's menus do on
+//! its scenes, so nothing frames the page.
 
 use eframe::egui::epaint::Shape;
 
 use super::*;
 use crate::game_art::{self, Face};
 
-/// The space above the first thing on a page, which a band fills.
+/// The space above the first thing on a page.
 pub(super) const PAGE_TOP: f32 = 18.0;
 
 /// The logo's place in its texture, which is squashed sideways to fit a power of two.
@@ -16,21 +18,14 @@ const LOGO_UV: Rect = Rect {
 const LOGO_ASPECT: f32 = 2.63;
 const FULL_UV: Rect = Rect { min: Pos2::ZERO, max: Pos2::new(1.0, 1.0) };
 
-/// Stars behind `add`, from the top of the page and edge to edge. Must come first on a page.
+/// The top of a page, `height` tall. Must come first on it.
 pub(super) fn band<R>(ui: &mut egui::Ui, height: f32, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
-    let behind = ui.painter().add(Shape::Noop);
     let size = Vec2::new(ui.available_width(), height);
     let inner = ui.allocate_ui_with_layout(size, Layout::left_to_right(Align::Center), |ui| {
         ui.set_min_size(size);
         add(ui)
     });
-    let content = inner.response.rect;
-    let rect = Rect::from_x_y_ranges(
-        ui.clip_rect().x_range(),
-        content.top() - PAGE_TOP..=content.bottom() + PAGE_TOP,
-    );
-    ui.painter().set(behind, starfield(rect));
-    ui.add_space(PAGE_TOP + 10.0);
+    ui.add_space(6.0);
     inner.inner
 }
 
@@ -87,27 +82,24 @@ fn titles(ui: &mut egui::Ui, title: &str, subtitle: &str, art: f32) {
         // Centre the two lines on the art.
         let lines = 40.0 + if subtitle.is_empty() { 0.0 } else { 18.0 };
         ui.add_space(((ui.max_rect().height() - lines) / 2.0).max(0.0));
-        game_text(ui, title, 40.0, 0.0, TEXT);
+        game_text(ui, title, 40.0, 0.0, ACCENT);
         if !subtitle.is_empty() {
             ui.add(egui::Label::new(RichText::new(subtitle).color(SUBTEXT)).wrap());
         }
     });
 }
 
-/// A plain night sky: the same stars wherever the band is and however wide.
-fn starfield(rect: Rect) -> Shape {
-    const CELL: f32 = 26.0;
-    let mut shapes = vec![Shape::rect_filled(rect, 0, Color32::from_rgb(4, 4, 6))];
+/// The title screen's sky: black, with small dim stars, the same ones however big `rect` is. They stay
+/// dim enough not to pass for full stops beside the text over them.
+pub(super) fn starfield(rect: Rect) -> Shape {
+    const CELL: f32 = 20.0;
+    let mut shapes = vec![Shape::rect_filled(rect, 0, BG)];
     let (cols, rows) = ((rect.width() / CELL) as i32, (rect.height() / CELL) as i32);
     for (x, y) in (0..=rows).flat_map(|y| (0..=cols).map(move |x| (x, y))) {
         let n = |k: i32| hash(x * 8 + k, y);
         let at = rect.min + Vec2::new(x as f32 + n(0), y as f32 + n(1)) * CELL;
-        // Many faint, few bright.
-        let bright = n(2).powi(4);
-        let light = Color32::from_white_alpha((38.0 + 190.0 * bright) as u8);
-        if rect.shrink(2.0).contains(at) {
-            shapes.push(Shape::circle_filled(at, 0.55 + 0.45 * bright, light));
-        }
+        let light = Color32::from_white_alpha((36.0 + 90.0 * n(2).powi(3)) as u8);
+        shapes.push(Shape::circle_filled(at, 0.7, light));
     }
     Shape::Vec(shapes)
 }
@@ -126,7 +118,7 @@ mod tests {
     use crate::ui::tests::shape_texts;
 
     #[test]
-    fn band_reaches_the_edges_and_keeps_its_text_inside() {
+    fn a_pages_title_stays_inside_its_band() {
         let ctx = egui::Context::default();
         style(&ctx);
         for width in [820.0_f32, 608.0] {
@@ -146,20 +138,11 @@ mod tests {
                 out.textures_delta.clear();
                 shapes = out.shapes;
             }
-            let mut sky = Rect::NOTHING;
-            for clipped in &shapes {
-                if let Shape::Vec(v) = &clipped.shape {
-                    if let Some(Shape::Rect(r)) = v.first() {
-                        sky = r.rect;
-                    }
-                }
-            }
-            assert!(sky.left() <= 0.0 && sky.right() >= width && sky.top() <= 0.0, "{sky:?}");
-            assert!(sky.height() < 130.0, "{sky:?}");
+            let band = Rect::from_min_max(Pos2::ZERO, Pos2::new(width, 110.0));
             let texts = shape_texts(&shapes);
             assert!(!texts.is_empty());
             for (text, rect) in texts {
-                assert!(sky.shrink(4.0).contains_rect(rect), "{text} {rect:?} outside {sky:?}");
+                assert!(band.shrink(4.0).contains_rect(rect), "{text} {rect:?} outside {band:?}");
             }
         }
     }

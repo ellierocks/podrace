@@ -174,7 +174,7 @@ impl App {
                 });
             });
             row(ui, "Debug logs", |ui| {
-                ui.checkbox(&mut s.debug_logs, "").on_hover_text(
+                checkbox(ui, &mut s.debug_logs, "").on_hover_text(
                     "Log the JIT, warm-up, CPU and connection in detail from the next game. Leave off for runs.",
                 );
             });
@@ -220,7 +220,7 @@ impl App {
 }
 
 pub(super) fn setting_switch(ui: &mut egui::Ui, label: &str, on: &mut bool, help: &str) -> egui::Response {
-    ui.checkbox(on, label).on_hover_text(help)
+    checkbox(ui, on, label).on_hover_text(help)
 }
 
 /// How far down a checkbox sits to line up with the menu of a `choice` beside it.
@@ -502,15 +502,15 @@ fn advanced_graphics(ui: &mut egui::Ui, s: &mut Settings) {
             ]).on_hover_text("Hybrid ubershaders are recommended. Skip drawing is lighter on slow GPUs but can hide objects while shaders compile.");
         });
         row(ui, "GPU texture decoding", |ui| {
-            ui.checkbox(&mut s.gpu_texture_decoding, "")
+            checkbox(ui, &mut s.gpu_texture_decoding, "")
                 .on_hover_text("Decode GameCube textures on the graphics card instead of the CPU.");
         });
         row(ui, "CPU culling", |ui| {
-            ui.checkbox(&mut s.cpu_cull, "")
+            checkbox(ui, &mut s.cpu_cull, "")
                 .on_hover_text("Skip off-screen draws before sending them to the graphics card.");
         });
         row(ui, "Backend multithreading", |ui| {
-            ui.checkbox(&mut s.backend_multithreading, "")
+            checkbox(ui, &mut s.backend_multithreading, "")
                 .on_hover_text("Record graphics commands on a worker thread with Vulkan.");
         });
     });

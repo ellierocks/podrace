@@ -81,8 +81,7 @@ impl Lead {
     /// Draws it, and says what was clicked.
     pub(super) fn show(&self, ui: &mut egui::Ui) -> Option<Do> {
         let mut clicked = None;
-        let fill = if self.color == TEXT { SURFACE } else { BG.lerp_to_gamma(self.color, 0.16) };
-        egui::Frame::new().fill(fill).corner_radius(ROUND_PANEL).inner_margin(PANEL_PAD).show(ui, |ui| {
+        egui::Frame::new().fill(tint(self.color)).stroke(tint_edge(self.color)).corner_radius(ROUND_PANEL).inner_margin(PANEL_PAD).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.spacing_mut().item_spacing.y = 8.0;
             ui.add(egui::Label::new(RichText::new(&self.head).font(display(28.0)).color(TEXT)).wrap());
