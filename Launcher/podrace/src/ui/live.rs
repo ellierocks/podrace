@@ -149,6 +149,7 @@ impl App {
         let (state, code) = (watching.view.state(), watching.view.code.clone());
         let (playing, closed, mismatch) = (watching.playing(), watching.closed, watching.mismatch.clone());
         let blocker = state.about.clone().filter(|_| state.phase == Phase::Waiting).and_then(|about| self.watch_blocker(&about));
+        let pc = state.about.as_ref().is_some_and(|about| crate::live_watch::mode_of(about) == RoomMode::Pc);
         let (mut leave, mut ready, mut open) = (false, None, false);
         egui::ScrollArea::vertical().id_salt("watching").auto_shrink([false, false]).show(ui, |ui| {
             page_body(ui, |ui| {
@@ -174,7 +175,7 @@ impl App {
                         open = wide_button(ui, "Open the game again", true, true);
                     }
                     if let Some(at) = &mismatch {
-                        text(ui, format!("Your game stopped matching theirs ({at}). What you see can be wrong until they reset."), BAD);
+                        text(ui, format!("Your game stopped matching theirs ({at}). What you see can be wrong until {}.", if pc { "they reset" } else { "their next run" }), BAD);
                     }
                     if let Some(about) = state.about.as_ref().filter(|about| about.delay > 0) {
                         small(ui, &format!("You're {} them.", delay_name(about.delay)));
@@ -215,6 +216,9 @@ fn watching_text(state: &Viewed, playing: bool, closed: bool, blocker: Option<&s
         _ if closed => say("You closed the game", "It starts this part of the run again and catches up unseen, which can take a while."),
         Phase::Started if !state.online => say(&format!("Watching {players}"), "Reconnecting to the room server. You get what you missed."),
         Phase::Started if !state.player => say(&format!("Watching {players}"), "Their connection to the room server dropped. The run goes on once it's back."),
+        _ if playing && state.about.as_ref().is_some_and(|a| a.game != podrace_proto::PC_JP_1_0) => {
+            say(&format!("Watching {players}"), "Their resets and new games play in the same window.")
+        }
         _ if playing => say(&format!("Watching {players}"), "When they reset, the game closes and opens again by itself."),
         _ => say(&format!("Watching {players}"), "Waiting for their game."),
     }

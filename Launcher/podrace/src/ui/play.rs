@@ -77,9 +77,7 @@ impl App {
                         &mut |app: &mut Self, ui: &mut egui::Ui| app.co_op_card(ui, mode, named, busy),
                         &mut |app: &mut Self, ui: &mut egui::Ui| app.solo_card(ui, mode, solo),
                     ], self);
-                    if pc {
-                        self.live_cards(ui, named);
-                    }
+                    self.live_cards(ui, named);
                     self.last_run(ui);
                     if self.settings.server() != DEFAULT_SERVER {
                         ui.horizontal_wrapped(|ui| {

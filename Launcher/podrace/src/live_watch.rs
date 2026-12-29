@@ -4,7 +4,7 @@ use podrace_proto::live::About;
 
 use crate::live::Game;
 use crate::live_net::{Phase, Share, View, Viewed};
-use crate::{net, pc, pc_saves, pc_watch, App, RoomMode, VERSION};
+use crate::{game, net, pc, pc_saves, pc_watch, replays, shaders, App, RoomMode, VERSION};
 
 /// The run played here, for others to watch.
 pub(crate) struct Sharing {
@@ -26,6 +26,33 @@ enum Told {
     Who,
 }
 
+/// The game that plays someone else's run.
+pub(crate) enum Player {
+    Pc(pc::ReplayGame),
+    GameCube(game::Game),
+}
+
+impl Player {
+    fn stop(&self) {
+        match self {
+            Self::Pc(game) => game.stop("closed"),
+            Self::GameCube(game) => game.kill(),
+        }
+    }
+
+    fn log(&self) -> &std::path::Path {
+        match self {
+            Self::Pc(game) => &game.log,
+            Self::GameCube(game) => &game.log,
+        }
+    }
+}
+
+/// The game that a run is of.
+pub(crate) fn mode_of(about: &About) -> RoomMode {
+    if about.game == podrace_proto::PC_JP_1_0 { RoomMode::Pc } else { RoomMode::GameCube }
+}
+
 /// Someone else's run.
 pub(crate) struct Watching {
     pub view: View,
@@ -33,7 +60,7 @@ pub(crate) struct Watching {
     _folder: tempfile::TempDir,
     /// The one of them that is played, or comes next.
     part: usize,
-    game: Option<pc::ReplayGame>,
+    game: Option<Player>,
     starting: bool,
     /// The game was told that nothing more comes.
     told_over: bool,
@@ -79,12 +106,15 @@ impl Watching {
 
     pub fn stop(&self) {
         if let Some(game) = &self.game {
-            game.stop("closed");
+            game.stop();
         }
     }
 
     pub fn wait_for_exit(&self) -> bool {
-        self.game.as_ref().is_none_or(|game| game.wait_for_exit())
+        match &self.game {
+            Some(Player::Pc(game)) => game.wait_for_exit(),
+            _ => true,
+        }
     }
 }
 
@@ -233,10 +263,7 @@ impl App {
 
     /// Why this player can't watch that run.
     pub fn watch_blocker(&mut self, about: &About) -> Option<String> {
-        let mode = if about.game == podrace_proto::PC_JP_1_0 { RoomMode::Pc } else { RoomMode::GameCube };
-        if mode == RoomMode::GameCube {
-            return Some("They play the GameCube version, which can't be watched live yet.".into());
-        }
+        let mode = mode_of(about);
         if about.link != podrace_proto::LINK_COMPAT {
             return Some(format!(
                 "They have Podrace {} and you have {VERSION}. Both need the same version.",
@@ -246,10 +273,20 @@ impl App {
         if self.mods(mode).found.is_none() {
             self.load_mods(mode);
         }
-        match self.pc_install() {
-            None => return Some("Choose your PC game folder on Play first.".into()),
-            Some(Err(why)) => return Some(why.to_string()),
-            Some(Ok(_)) => {}
+        if mode == RoomMode::GameCube {
+            let mine = self.player_for(mode);
+            if mine.game.is_none() {
+                return Some("They play the GameCube version. Choose your game disc on Play first.".into());
+            }
+            if mine.game.as_ref() != Some(&about.game) || mine.revision != about.revision {
+                return Some("They play from another version of the disc than yours.".into());
+            }
+        } else {
+            match self.pc_install() {
+                None => return Some("They play the PC version. Choose your PC game folder on Play first.".into()),
+                Some(Err(why)) => return Some(why.to_string()),
+                Some(Ok(_)) => {}
+            }
         }
         let have = crate::mods::game_keys(mode, self.mod_list(mode));
         let missing: Vec<_> = about.mods.iter().filter(|(key, _)| !have.contains(key)).map(|(_, name)| &name[..]).collect();
@@ -266,10 +303,11 @@ impl App {
         match next(&state, watching.part, watching.playing(), watching.told_over, watching.closed) {
             Next::Nothing => {}
             Next::TellOver => {
-                if let Some(game) = &watching.game {
+                // On GameCube the recording itself says so.
+                if let Some(Player::Pc(game)) = &watching.game {
                     game.over();
-                    watching.told_over = true;
                 }
+                watching.told_over = true;
             }
             Next::NextRun => {
                 watching.view.next();
@@ -278,11 +316,16 @@ impl App {
             Next::Play => {
                 (watching.starting, watching.told_over, watching.ended) = (true, false, None);
                 let path = state.parts[watching.part].clone();
+                if state.about.as_ref().is_some_and(|about| mode_of(about) == RoomMode::GameCube) {
+                    let started = self.play_gamecube(&path);
+                    self.live_started(started.map(Player::GameCube));
+                    return;
+                }
                 let setup = self.pc_setup();
                 let (events, wake) = (self.events_tx.clone(), self.wake.clone());
                 std::thread::spawn(move || {
                     let started = match setup {
-                        Some(Ok(setup)) => pc_watch::play_live(&setup, &path, events.clone(), wake.clone()),
+                        Some(Ok(setup)) => pc_watch::play_live(&setup, &path, events.clone(), wake.clone()).map(Player::Pc),
                         Some(Err(why)) => Err(why),
                         None => Err("Choose your PC game folder on Play first.".into()),
                     };
@@ -293,11 +336,30 @@ impl App {
         }
     }
 
-    pub fn live_started(&mut self, started: Result<pc::ReplayGame, String>) {
+    fn play_gamecube(&mut self, path: &std::path::Path) -> Result<game::Game, String> {
+        let replay = replays::load(path).ok_or("The run couldn't be read.")?;
+        let (plan, _) = self.replay_plan(&replay, None, 0, false)?;
+        let plan = game::ReplayPlan { live: true, ..plan };
+        let emulator = game::find_emulator(&self.settings).ok_or("The emulator isn't beside Podrace.")?;
+        // It writes to the same cache.
+        self.shader_prep = None;
+        shaders::merge(&self.dirs.data, &self.dirs.user);
+        game::Game::start(
+            &emulator,
+            &self.settings,
+            &self.dirs.user,
+            game::Launch::Replay(&plan),
+            &plan.seat_names,
+            self.events_tx.clone(),
+            self.wake.clone(),
+        )
+    }
+
+    pub fn live_started(&mut self, started: Result<Player, String>) {
         match (&mut self.watching, started) {
             (Some(watching), Ok(game)) => (watching.starting, watching.game) = (false, Some(game)),
             // They left meanwhile.
-            (None, Ok(game)) => game.stop("closed"),
+            (None, Ok(game)) => game.stop(),
             (Some(watching), Err(why)) => {
                 (watching.starting, watching.closed) = (false, true);
                 self.error = Some(why);
@@ -309,7 +371,7 @@ impl App {
     pub fn live_status(&mut self, status: String, detail: String) {
         let Some(watching) = &mut self.watching else { return };
         match status.as_str() {
-            "mismatch" => _ = watching.mismatch.get_or_insert(detail),
+            "mismatch" | "failed" => _ = watching.mismatch.get_or_insert(detail),
             "ended" => watching.ended = Some(detail),
             _ => {}
         }
@@ -319,12 +381,23 @@ impl App {
         pc_saves::cleanup(&pc_saves::playback_dir(&self.dirs.data));
         let Some(watching) = &mut self.watching else { return };
         let Some(game) = watching.game.take() else { return };
+        let gamecube = matches!(game, Player::GameCube(_));
         match watching.ended.as_deref() {
             Some("stopped") => watching.closed = true,
+            Some(why) if gamecube && !why.starts_with("end of the replay") => {
+                watching.closed = true;
+                self.error = Some(format!("Your game stopped: {why}. Log: {}", game.log().display()));
+            }
             Some(_) => watching.part += 1,
+            // Its window was closed, which says nothing on GameCube.
+            None if gamecube && code == Some(0) => watching.closed = true,
+            None if gamecube => {
+                watching.closed = true;
+                self.error = Some(format!("Your game stopped unexpectedly. Log: {}", game.log().display()));
+            }
             None => {
                 watching.closed = true;
-                self.error = Some(crate::pc_failure(code, &game.log));
+                self.error = Some(crate::pc_failure(code, game.log()));
             }
         }
     }

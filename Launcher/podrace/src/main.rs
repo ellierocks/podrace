@@ -125,7 +125,7 @@ pub enum Event {
     /// A running PC replay exited.
     PcReplayExited(Option<i32>),
     /// The same for a game that plays someone else's run live (live_watch.rs).
-    LiveStarted(Result<pc::ReplayGame, String>),
+    LiveStarted(Result<live_watch::Player, String>),
     LiveStatus(String, String),
     LiveExited(Option<i32>),
     /// The same for a game that plays a recording unseen (pc_watch.rs).
@@ -2397,7 +2397,7 @@ impl App {
                 }
             }
             Event::GameReplay(kind, path) => {
-                if kind != game::Kind::Replay {
+                if !matches!(kind, game::Kind::Replay | game::Kind::Live) {
                     self.share_run(RoomMode::GameCube, Some(&path), true);
                 }
                 match kind {
@@ -2411,7 +2411,7 @@ impl App {
                             solo.replay = Some(path);
                         }
                     }
-                    game::Kind::Replay => {}
+                    game::Kind::Replay | game::Kind::Live => {}
                 }
                 self.invalidate_replays();
             }
@@ -2440,6 +2440,8 @@ impl App {
                     }
                 }
             }
+            Event::GameStatus(game::Kind::Live, status, detail) => self.live_status(status, detail),
+            Event::GameExited(game::Kind::Live, code) => self.live_exited(code),
             Event::GameStatus(game::Kind::Replay, status, detail) => {
                 if let Some(playback) = &mut self.playback {
                     playback.watched.note(status, detail);
@@ -3408,6 +3410,7 @@ impl App {
             attempt,
             from_frame: from_frame.min(replay.frames.saturating_sub(1)),
             hold,
+            live: false,
         };
         Ok((plan, note))
     }
