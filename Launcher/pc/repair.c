@@ -206,6 +206,20 @@ static BOOL own_address(RegionCache *cache, DWORD arena_start, unsigned pages, D
     return cache->readable;
 }
 
+// What the guest writes where the host's word looks like a system object. Now and then a number does:
+// the game packs floats at odd places, and in room 27 one came to 14990008, where the host had a real
+// object. Both games keep the same kind of thing at a place, so a number here means the host's word
+// (`sent`, 0 from an older file) is one too. FALSE when this game holds nothing there.
+static BOOL own_object(RegionCache *cache, DWORD at, DWORD here, DWORD sent, DWORD arena_start,
+                       unsigned pages, DWORD *value) {
+    *value = here;
+    if (system_object_in(cache, here) || (!sent && own_address(cache, arena_start, pages, here)))
+        return TRUE;
+    BOOL piece = at >= PIECES && at < PIECES_END;
+    *value = piece ? 0 : sent;
+    return piece || (here && sent);
+}
+
 // Coalesced non-image collision blocks (typically <= 4 terrain allocations).
 typedef struct {
     DWORD start, end;
@@ -439,7 +453,7 @@ static BOOL send_word(Encoder *e, uint32_t place, DWORD value) {
         if (e->suspects[slot].value && e->suspects[slot].found) {
             put_fix(e, place, FIX_ALIAS, e->suspects[slot].from, 0);
         } else if (e->suspects[slot].value && system_object_in(&e->region, value)) {
-            put_fix(e, place, FIX_OWN, 0, 0);
+            put_fix(e, place, FIX_OWN, 0, value);
             DWORD at = page_range(e->cap, place / REPAIR_WORDS).start + place % REPAIR_WORDS * 4;
             if (e->trace_seq && (at < PIECES || at >= PIECES_END))
                 fprintf(stderr, "PC repair %u: %08lx holds a system object, %08lx\n", e->trace_seq,
@@ -670,11 +684,7 @@ static BOOL own_value(const RepairFix *f, DWORD *value, DWORD arena_start) {
     }
     if (f->kind == FIX_ALIAS)
         return TRUE; // Read once the memory is as the room began.
-    *value = *(DWORD *)address;
-    if (own_address(&region, arena_start, arena_pages, *value))
-        return TRUE;
-    *value = 0;
-    return address >= PIECES && address < PIECES_END;
+    return own_object(&region, address, *(DWORD *)address, f->value, arena_start, arena_pages, value);
 }
 
 static BOOL match_fixes(const RepairFix *fixes, uint32_t count, DWORD *values) {
@@ -682,9 +692,9 @@ static BOOL match_fixes(const RepairFix *fixes, uint32_t count, DWORD *values) {
     for (uint32_t i = 0; i < count; ++i) {
         if (own_value(&fixes[i], &values[i], arena_start))
             continue;
-        fprintf(stderr, "Podrace PC: repair can't match the address at %08lx (kind %u, here %08lx)\n",
+        fprintf(stderr, "Podrace PC: repair can't match the address at %08lx (kind %u, sent %08lx)\n",
                 page_start(fixes[i].place / REPAIR_WORDS) + fixes[i].place % REPAIR_WORDS * 4,
-                (unsigned)fixes[i].kind, values[i]);
+                (unsigned)fixes[i].kind, (DWORD)fixes[i].value);
         return FALSE;
     }
     return TRUE;
@@ -821,7 +831,7 @@ BOOL state_encode(const StateCapture *cap, uint8_t **data, uint32_t *size) {
             out[at++] = f->kind;
             out[at++] = f->kind == FIX_BLOCK   ? to_file(cap, lasting, f->from * REPAIR_WORDS) + f->value
                         : f->kind == FIX_ALIAS ? to_file(cap, lasting, f->from)
-                                               : 0;
+                                               : f->value;
         }
         *data = (uint8_t *)out;
         *size = at * 4;
@@ -904,7 +914,9 @@ static BOOL read_state(PlaybackPages *pages, const StateHead *head, const uint32
                 return FALSE;
             fix.from = place / REPAIR_WORDS;
             fix.value = place % REPAIR_WORDS * 4 + f[2] % 4;
-        } else if (fix.kind == FIX_ALIAS ? !from_file(pages, f[2], &fix.from) : fix.kind != FIX_OWN) {
+        } else if (fix.kind == FIX_OWN) {
+            fix.value = f[2];
+        } else if (fix.kind != FIX_ALIAS || !from_file(pages, f[2], &fix.from)) {
             return FALSE;
         }
         fixes[(*fix_count)++] = fix;
