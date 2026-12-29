@@ -678,3 +678,35 @@ game memory, L1 cache, ARAM and memory cards. The savestates differed only in th
 A solo run recorded with the released 0.9.13 opens and ends verified.
 
 **Not measured:** Windows, a PC with fewer cores, and a real solo run of an hour.
+
+## Saving a run as a video
+
+29 December 2026, on Star (Ryzen 7 3700X, RTX 3070 Ti, Linux), through the launcher's own code. Every run had half
+of the processor (6 threads), and other agents' jobs had the other half and used the graphics card too, so these are
+low. H.264 from the graphics card's encoder, at 1080p.
+
+| Run | Length | Games at once | Took | Times as fast as played |
+|---|---|---|---|---|
+| GameCube, 5,910 frames | 99.1 s | 1 | 73.7 s | 1.3 |
+| GameCube, the same, nothing stored for it | 99.1 s | 3 | 47.9 s | 2.1 |
+| PC, the opening movie and the cantina | 93.3 s | 1 | 85.5 s | 1.1 |
+| PC, three recordings with restarts | 197.3 s | 1 | 186.3 s | 1.1 |
+
+**The same video.** Filmed by three emulators, every picture is the one that a single emulator gives, and the sound
+differs by at most 5 in 32,768. Each emulator plays 8 frames before its part and 2 after it for the sound alone,
+which the launcher needs to bring the console's 32,029 Hz to 48,000 Hz without a click at the joins. Two videos by
+one emulator have the same sound to the sample.
+
+**What limits it.** Getting the pictures to the encoder, not the games. Alone, with the pictures thrown away, the
+emulator plays this run at 230 frames a second at 640×480 and 178 at 1440×1080, and the PC game at 457 and 268.
+One encoder took 180 to 200 pictures a second at 1080p in these runs whatever they were sent as (BGRA or NV12),
+and 370 through a pipe when the processor was free. Two encoders at once took 260 to 320 in all. So more games at
+once help as long as there are cores for them, and a PC with all of its cores free should do much better than this
+table.
+
+**Stored states.** An emulator that starts in the middle of a run goes there from the nearest state that was stored
+for it, and plays the rest unseen at 400 to 480 frames a second. With none stored, three emulators still finish
+sooner than one: the last of them gets to its part while the first two film theirs.
+
+**Not measured:** a PC with nothing else running, Windows, macOS, other encoders, and a run of an hour.
+

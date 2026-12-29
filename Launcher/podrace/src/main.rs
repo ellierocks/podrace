@@ -144,7 +144,8 @@ pub enum Event {
     ShadersBuilt(shader_prep::Key),
     /// What the video with this number needs before its games start, or why there is none: the encoder that
     /// works here, its program, and a PC run's recordings.
-    VideoReady(u64, Result<(video::Encoder, std::path::PathBuf, Option<Box<pc_watch::Run>>), String>),
+    /// The encoder, how many of it work at once, FFmpeg, and a PC run.
+    VideoReady(u64, Result<(video::Encoder, usize, std::path::PathBuf, Option<Box<pc_watch::Run>>), String>),
     /// The PC game that plays this recording of a run for the video with this number started, or why not.
     PcVideoStarted(u64, usize, Result<pc::ReplayGame, String>),
     PcVideoStatus(u64, usize, String, String),
@@ -629,10 +630,22 @@ struct Filming {
     rate: f64,
     seconds: f64,
     began: std::time::Instant,
+    /// How many frames a GameCube run has, and how many emulators film it at once.
+    frames: u32,
+    parts: usize,
     /// How to play the run, until the games start.
     plan: Option<FilmPlan>,
     /// The video, and the games that play the run for it, once the encoder is chosen. Dropping them stops it.
     made: Option<(video::Job, FilmGames)>,
+}
+
+/// How far a video is.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum VideoStage {
+    /// No game has shown a picture yet.
+    Starting,
+    /// How much of it is made, from 0 to 1, and how many times as fast as the run was played.
+    Playing(f32, f32),
 }
 
 enum FilmPlan {
@@ -656,6 +669,8 @@ struct PcFilm {
     size: (u16, u16),
     /// The video's number.
     number: u64,
+    /// The most games at once that the encoder has room for.
+    most: usize,
     waiting: std::collections::VecDeque<usize>,
     /// The recordings whose games run, each with its game once that has started.
     running: Vec<(usize, Option<pc::ReplayGame>)>,
@@ -2063,7 +2078,11 @@ impl App {
         std::thread::spawn(move || {
             let found = video::find_ffmpeg()
                 .ok_or_else(|| video::NO_FFMPEG.to_owned())
-                .and_then(|ffmpeg| Ok((video::choose_encoder(&ffmpeg, &wanted)?, ffmpeg, ready()?)));
+                .and_then(|ffmpeg| {
+                    let encoder = video::choose_encoder(&ffmpeg, &wanted)?;
+                    let at_once = video::at_once(&ffmpeg, &encoder, &wanted);
+                    Ok((encoder, at_once, ffmpeg, ready()?))
+                });
             let _ = events.send(Event::VideoReady(number, found));
             wake();
         });
@@ -2104,6 +2123,8 @@ impl App {
             rate,
             seconds: f64::from(frames) / rate,
             began: std::time::Instant::now(),
+            frames,
+            parts: game::video_parts(frames),
             plan: Some(FilmPlan::Gc(plan)),
             made: None,
         };
@@ -2147,6 +2168,8 @@ impl App {
             // Until the recordings have been read.
             seconds: 0.0,
             began: std::time::Instant::now(),
+            frames: 0,
+            parts: 1,
             plan: Some(FilmPlan::Pc(setup.clone())),
             made: None,
         };
@@ -2154,23 +2177,33 @@ impl App {
         self.begin_video(filming, move || pc_watch::Run::open_for_video(&setup, &source).map(|run| Some(Box::new(run))));
     }
 
-    /// Starts the video's games, now that there is an encoder for their pictures.
-    fn film(&mut self, encoder: video::Encoder, ffmpeg: std::path::PathBuf, run: Option<Box<pc_watch::Run>>) {
+    /// Starts the video's games, now that there is an encoder for their pictures. `at_once`: how many videos
+    /// it makes at the same time.
+    fn film(&mut self, encoder: video::Encoder, at_once: usize, ffmpeg: std::path::PathBuf, run: Option<Box<pc_watch::Run>>) {
         let Some(filming) = self.video.as_mut() else { return };
         let by = if encoder.hardware { "the graphics card" } else { "the processor" };
         self.log.push(format!("Video: {} by {}, encoded by {by} ({}).", filming.wish.width, filming.wish.height, encoder.name));
+        let parts = filming.parts.min(at_once);
         let wake = self.wake.clone();
         let (wish, number) = (filming.wish.clone(), self.video_number);
         let started = match (filming.plan.take(), run) {
-            (Some(FilmPlan::Gc(plan)), _) => video::Job::start(ffmpeg, encoder, wish, 1, move || wake()).and_then(|job| {
+            (Some(FilmPlan::Gc(plan)), _) => video::Job::start(ffmpeg, encoder, wish, parts, move || wake()).and_then(|job| {
                 let games = job.games();
-                let parts = [(job.env(0), None)];
-                let closed = {
+                let to: Vec<String> = (0..parts).map(|part| job.env(part)).collect();
+                let said = {
                     let games = games.clone();
-                    move |part, said: String| games.closed(part, &said)
+                    move |part, gone: Option<String>| match gone {
+                        Some(last) => games.closed(part, &last),
+                        // Still on its way to its part, so it isn't late.
+                        None => games.started(part),
+                    }
                 };
-                let emulators = game::Filming::start(&self.settings, &self.dirs, &plan, filming.wish.height, &parts, closed)?;
-                games.started(0);
+                let (height, frames) = (filming.wish.height, filming.frames);
+                let emulators = game::Filming::start(&self.settings, &self.dirs, &plan, height, frames, &to, said)?;
+                (0..parts).for_each(|part| games.started(part));
+                if parts > 1 {
+                    self.log.push(format!("Video: {parts} emulators film it at once."));
+                }
                 Ok((job, FilmGames::Gc(emulators)))
             }),
             (Some(FilmPlan::Pc(setup)), Some(run)) => {
@@ -2186,6 +2219,7 @@ impl App {
                         to,
                         size,
                         number,
+                        most: at_once,
                         waiting: (0..parts).collect(),
                         running: Vec::new(),
                         said: Default::default(),
@@ -2208,7 +2242,7 @@ impl App {
     fn film_more(&mut self) {
         let Some((_, FilmGames::Pc(film))) = self.video.as_mut().and_then(|filming| filming.made.as_mut()) else { return };
         // Each takes a core or two and an encoder.
-        let most = std::thread::available_parallelism().map_or(1, |cores| (cores.get() / 4).clamp(1, 3));
+        let most = std::thread::available_parallelism().map_or(1, |cores| (cores.get() / 4).clamp(1, film.most));
         while film.running.len() < most {
             let Some(part) = film.waiting.pop_front() else { return };
             film.running.push((part, None));
@@ -2297,19 +2331,19 @@ impl App {
         }
     }
 
-    /// How far the video of this run is, from 0 to 1, and how many times as fast as the run it is made. None
-    /// for both until the game shows its first picture.
-    fn video_progress(&self, path: &std::path::Path) -> Option<Option<(f32, f32)>> {
+    /// How far the video of this run is, if one is being made.
+    fn video_progress(&self, path: &std::path::Path) -> Option<VideoStage> {
         let filming = self.video.as_ref().filter(|filming| filming.path == path)?;
         let seconds = match filming.made.as_ref().map(|(job, _)| job.state()) {
             Some(video::State::Playing(frames)) => frames as f64 / filming.rate,
             Some(video::State::Joining) => filming.seconds,
             _ => 0.0,
         };
-        Some((seconds > 0.0).then(|| {
-            let fraction = (seconds / filming.seconds.max(0.001)).min(1.0);
-            (fraction as f32, (seconds / filming.began.elapsed().as_secs_f64().max(0.001)) as f32)
-        }))
+        if seconds <= 0.0 {
+            return Some(VideoStage::Starting);
+        }
+        let fraction = (seconds / filming.seconds.max(0.001)).min(1.0);
+        Some(VideoStage::Playing(fraction as f32, (seconds / filming.began.elapsed().as_secs_f64().max(0.001)) as f32))
     }
 
     /// Whether the open page lists the replays on SD cards.
@@ -2691,7 +2725,7 @@ impl App {
                     return;
                 }
                 match found {
-                    Ok((encoder, ffmpeg, run)) => self.film(encoder, ffmpeg, run),
+                    Ok((encoder, at_once, ffmpeg, run)) => self.film(encoder, at_once, ffmpeg, run),
                     Err(why) => self.video_failed(&why),
                 }
             }
@@ -4623,6 +4657,10 @@ mod tests {
         } else {
             app.settings.disc = std::env::var_os("PODRACE_TEST_DISC").map(Into::into);
             app.save_video(paths[0].clone(), None, out);
+            // A test may have fewer cores to itself than the computer has.
+            if let (Some(video), Some(parts)) = (app.video.as_mut(), std::env::var("PODRACE_TEST_VIDEO_PARTS").ok().and_then(|n| n.parse().ok())) {
+                video.parts = parts;
+            }
         }
         assert_eq!(app.error, None);
         let ctx = super::egui::Context::default();

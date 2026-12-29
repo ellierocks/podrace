@@ -262,7 +262,7 @@ std::size_t Mixer::MixSurround(float* samples, std::size_t num_samples)
 
 void Mixer::PushSamples(const s16* samples, std::size_t num_samples)
 {
-  if (Rollback::VideoExport::Active())
+  if (Rollback::VideoExport::Wanted())
   {
     const auto [left, right] = m_dma_mixer.GetVolume();
     Rollback::VideoExport::Sound(0, samples, num_samples, m_dma_mixer.GetInputSampleRateDivisor(), left,
@@ -295,7 +295,7 @@ void Mixer::PushSamples(const s16* samples, std::size_t num_samples)
 
 void Mixer::PushStreamingSamples(const s16* samples, std::size_t num_samples)
 {
-  if (Rollback::VideoExport::Active())
+  if (Rollback::VideoExport::Wanted())
   {
     const auto [left, right] = m_streaming_mixer.GetVolume();
     Rollback::VideoExport::Sound(1, samples, num_samples, m_streaming_mixer.GetInputSampleRateDivisor(), left,

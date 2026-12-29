@@ -674,8 +674,9 @@ its splits and details. **…** beside it has the rest: other attempts, **Check*
 games. Pick how sharp it should be, from 480p to 4K, and where to save it. Podrace plays the run again out of
 sight, faster than it was played, and saves what you would see and hear: the whole run at the speed it
 happened, loads and resets included, at 60 pictures a second. A PC run made of several recordings becomes one
-video, and the time the game was closed between them is black. The run's card shows how far it is, and
-**Stop** gives it up. It needs [FFmpeg](https://ffmpeg.org) installed.
+video, and the time the game was closed between them is black. A longer GameCube run is shared between up to
+three emulators that play it at once, so it takes most of the processor while it lasts. The run's card shows how
+far it is, and **Stop** gives it up. It needs [FFmpeg](https://ffmpeg.org) installed.
 
 Both versions save each run as a single compact, crash-durable file: `.podrace` for GameCube and
 `.podrace-pc` for PC, with controller inputs, metadata, mods (and Gecko codes on GameCube) and room

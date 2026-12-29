@@ -21,7 +21,9 @@
 //   kind 3, the end: nothing. Its time is when the video ends. Its stream is 0 if the replay played
 //                    to its end as it was recorded, and 1 if it stopped before that.
 // Times count from the start of the run, so that two processes playing neighbouring parts of it send
-// neighbouring times, and the launcher can join them without a frame or a sample missing.
+// neighbouring times, and the launcher can join them without a frame or a sample missing. A part's
+// sound starts a little before its first picture and goes on a little after its end, as the launcher
+// needs both sides of a sample to bring it to another rate.
 namespace Rollback::VideoExport
 {
 // A video was asked for, whether or not it has begun.
@@ -29,6 +31,9 @@ bool Wanted();
 // Between Begin and End, which run on the CPU thread.
 bool Active();
 void Begin(u64 ticks);
+// The video ends here. The game may play on a little for the sound: its pictures from here on are
+// left out, and End says this time.
+void Quiet(u64 ticks);
 // `whole`: the replay played to its end, and matched the recording all the way.
 void End(u64 ticks, bool whole);
 
@@ -41,7 +46,8 @@ Size PictureSize();
 
 // On the frame dumper's thread. Waits for the launcher, so no picture is ever dropped.
 void Picture(const u8* rgba, int width, int height, int stride, u64 ticks);
-// On the CPU thread: big-endian samples, right before left, as the mixer gets them.
+// On the CPU thread: big-endian samples, right before left, as the mixer gets them. Also before
+// Begin, as the launcher needs a moment of what played before the video's first sample.
 void Sound(int stream, const s16* samples, std::size_t count, u32 rate_divisor, int left_volume,
            int right_volume);
 }  // namespace Rollback::VideoExport

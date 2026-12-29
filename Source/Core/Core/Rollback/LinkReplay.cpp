@@ -83,6 +83,10 @@ constexpr int LEVEL_STATE_GAP = 30;
 constexpr int MIN_STRETCH = 60 * 10;
 // Restoring a state takes about as long as replaying this many frames.
 constexpr int JUMP_WORTH = 30;
+// A part of a video plays this many frames before its first one and after its last one, unseen, for
+// the sound that goes with them (VideoExport.h).
+constexpr int VIDEO_LEAD = 8;
+constexpr int VIDEO_TAIL = 2;
 
 // The frames just played, for stepping back at once. The video thread keeps at most 64 of these.
 constexpr std::size_t STEP_RING_SLOTS = 60;
@@ -539,6 +543,8 @@ struct Player
   bool started = false;
   bool ended = false;
   bool seeking = false;
+  // The last frame of a video's part, when the game plays on after it. -1: it doesn't.
+  int video_last = -1;
   bool loaded_initial_state = false;
   bool has_initial_state = false;
   bool repaired = false;
@@ -905,6 +911,11 @@ void Start(Core::System& system, Player& player)
   const int last = static_cast<int>(player.recording.size()) - 1;
   player.last = s.to >= 0 ? std::min(s.to, last) : last;
   player.target = s.prepare ? player.last : std::clamp(s.from, 0, player.last);
+  if (VideoExport::Wanted() && player.last < last)
+  {
+    player.video_last = player.last;
+    player.last = std::min(player.last + VIDEO_TAIL, last);
+  }
   player.state_gap = std::clamp(player.last / MAX_STATES, MIN_STATE_GAP, MAX_STATE_GAP);
   player.seeked = s.from > 0 || s.start > 0;
   player.port = std::make_unique<RingPort>(system, 0, VideoExport::Wanted(), CHECKSUM_EVERY);
@@ -1195,7 +1206,8 @@ void UpdateSeek(Player& player, int frame, bool new_target)
   const int length = std::max(1, player.target - player.seek_begin);
   s_seek_percent.store(static_cast<int>(100LL * (frame - player.seek_begin) / length),
                        std::memory_order_relaxed);
-  if (TheSettings()->prepare && now >= player.next_status_ms)
+  // A video's launcher waits as long as this goes on.
+  if ((TheSettings()->prepare || VideoExport::Wanted()) && now >= player.next_status_ms)
   {
     player.next_status_ms = now + STATUS_EVERY_MS;
     ReportStatus(player, "seeking",
@@ -1222,6 +1234,12 @@ void UpdateSeek(Player& player, int frame, bool new_target)
 }
 
 // Goes to the last usable state at or before `limit`. False if there is none.
+// The latest state worth jumping to on the way to the target.
+int JumpLimit(const Player& player)
+{
+  return VideoExport::Wanted() ? std::max(player.target - VIDEO_LEAD, 0) : player.target;
+}
+
 bool Jump(Core::System& system, Player& player, int limit, int* frame)
 {
   player.unchecked_state.reset();
@@ -2560,9 +2578,9 @@ std::optional<int> OnBoundary(Core::System& system,
       moved = NextHole(system, player, &frame) || moved;
   }
   else if (frame == 0 && !player.OnlyForward() &&
-           player.cache.Nearest(player.target).value_or(0) > JUMP_WORTH)
+           player.cache.Nearest(JumpLimit(player)).value_or(0) > JUMP_WORTH)
   {
-    moved = Jump(system, player, player.target, &frame) || moved;
+    moved = Jump(system, player, JumpLimit(player), &frame) || moved;
   }
 
   if (!s.prepare)
@@ -2786,9 +2804,9 @@ std::optional<int> OnBoundary(Core::System& system,
     // The process playing ahead may have got further than this seek.
     if (frame + JUMP_WORTH * 2 < player.target && frame % JUMP_WORTH == 0 && !s.prepare &&
         !player.OnlyForward() &&
-        player.cache.Nearest(player.target).value_or(0) > frame + JUMP_WORTH * 2)
+        player.cache.Nearest(JumpLimit(player)).value_or(0) > frame + JUMP_WORTH * 2)
     {
-      if (Jump(system, player, player.target, &frame))
+      if (Jump(system, player, JumpLimit(player), &frame))
         moved = true;
     }
     break;
@@ -2808,6 +2826,8 @@ std::optional<int> OnBoundary(Core::System& system,
     NoteSeen(player, frame);
   if (VideoExport::Wanted() && !player.seeking)
     VideoExport::Begin(system.GetCoreTiming().GetTicks());
+  if (player.video_last >= 0 && frame == player.video_last + 1)
+    VideoExport::Quiet(system.GetCoreTiming().GetTicks());
   StoreState(system, player, frame, level_changed);
   StoreStep(system, player, frame);
   ApplyConsole(system, player, frame);

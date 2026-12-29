@@ -22,7 +22,8 @@ class System;
 //   ORCA_SESSION=1
 //   ORCA_LINK_REPLAY=<file>       the recording
 //   ORCA_LINK_REPLAY_START=<frame> first frame on the clip timeline (default 0)
-//   ORCA_LINK_REPLAY_FROM=<frame> frames before it run unseen, silent and unthrottled (default 0)
+//   ORCA_LINK_REPLAY_FROM=<frame> frames before it run unseen, silent and unthrottled (default 0).
+//                                 For a video (VideoExport.h) it says "seeking" as long as that lasts
 //   ORCA_LINK_REPLAY_TO=<frame>   close the game after this frame (default: the recording's end)
 //   ORCA_LINK_REPLAY_VIEW=<hold|close> someone is watching: hold where the replay stops matching
 //   the
