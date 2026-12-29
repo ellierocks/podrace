@@ -68,6 +68,7 @@ typedef struct {
 } ReplayUiState;
 
 void replay_ui_snapshot(ReplayUiState *out);
+const char *replay_live(void); // What to say about a run that is still being played, or NULL for a replay.
 uint32_t replay_time(uint32_t frame); // When the runner's game was there, in ms.
 BOOL replay_starting(void);           // This game shows its first screens, which present.c keeps.
 BOOL replay_seeking(void);
