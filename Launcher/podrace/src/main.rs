@@ -633,6 +633,8 @@ struct Filming {
     /// How many frames a GameCube run has, and how many emulators film it at once.
     frames: u32,
     parts: usize,
+    /// The fewest frames of a PC recording that get a game of their own.
+    shortest: u32,
     /// How to play the run, until the games start.
     plan: Option<FilmPlan>,
     /// The video, and the games that play the run for it, once the encoder is chosen. Dropping them stops it.
@@ -659,22 +661,25 @@ enum FilmGames {
     Pc(PcFilm),
 }
 
-/// The PC games that play a run for a video: one for each of its recordings, a few at a time.
+/// The PC games that play a run for a video: one for each of its recordings, or several for a long one, a
+/// few at a time.
 struct PcFilm {
     run: Arc<pc_watch::Run>,
     setup: pc_watch::Setup,
     games: video::Games,
-    /// Where each recording's game sends to, and the size of its pictures.
+    /// What each game plays.
+    pieces: Vec<pc_watch::Piece>,
+    /// Where each game sends to, and the size of its pictures.
     to: Vec<String>,
     size: (u16, u16),
     /// The video's number.
     number: u64,
-    /// The most games at once that the encoder has room for.
+    /// The most games at once that the computer and the encoder have room for.
     most: usize,
     waiting: std::collections::VecDeque<usize>,
-    /// The recordings whose games run, each with its game once that has started.
+    /// The pieces whose games run, each with its game once that has started.
     running: Vec<(usize, Option<pc::ReplayGame>)>,
-    /// How each recording ended, in its game's words.
+    /// How each piece ended, in its game's words.
     said: std::collections::HashMap<usize, String>,
 }
 
@@ -2125,6 +2130,7 @@ impl App {
             began: std::time::Instant::now(),
             frames,
             parts: game::video_parts(frames),
+            shortest: pc_watch::SHORTEST_PIECE,
             plan: Some(FilmPlan::Gc(plan)),
             made: None,
         };
@@ -2169,7 +2175,9 @@ impl App {
             seconds: 0.0,
             began: std::time::Instant::now(),
             frames: 0,
-            parts: 1,
+            // Each takes a core or two and an encoder.
+            parts: std::thread::available_parallelism().map_or(1, |cores| cores.get() / 4).clamp(1, video::MOST_AT_ONCE),
+            shortest: pc_watch::SHORTEST_PIECE,
             plan: Some(FilmPlan::Pc(setup.clone())),
             made: None,
         };
@@ -2207,20 +2215,24 @@ impl App {
                 Ok((job, FilmGames::Gc(emulators)))
             }),
             (Some(FilmPlan::Pc(setup)), Some(run)) => {
-                let parts = run.recordings();
+                let pieces = run.pieces(parts, filming.shortest);
+                if pieces.iter().any(|piece| piece.frames.is_some()) {
+                    self.log.push(format!("Video: {} games film it, {parts} at once.", pieces.len()));
+                }
                 filming.seconds = f64::from(run.length_ms()) / 1000.0;
-                video::Job::start(ffmpeg, encoder, wish, parts, move || wake()).map(|job| {
-                    let to = (0..parts).map(|part| job.env(part)).collect();
+                video::Job::start(ffmpeg, encoder, wish, pieces.len(), move || wake()).map(|job| {
+                    let to = (0..pieces.len()).map(|part| job.env(part)).collect();
                     let size = (filming.wish.width as u16, filming.wish.height as u16);
                     let games = PcFilm {
                         run: Arc::from(run),
                         setup,
                         games: job.games(),
+                        waiting: (0..pieces.len()).collect(),
+                        pieces,
                         to,
                         size,
                         number,
-                        most: at_once,
-                        waiting: (0..parts).collect(),
+                        most: parts,
                         running: Vec::new(),
                         said: Default::default(),
                     };
@@ -2238,20 +2250,19 @@ impl App {
         }
     }
 
-    /// Starts the PC games that there is room for, each for one recording of the run.
+    /// Starts the PC games that there is room for, each for one piece of the run.
     fn film_more(&mut self) {
         let Some((_, FilmGames::Pc(film))) = self.video.as_mut().and_then(|filming| filming.made.as_mut()) else { return };
-        // Each takes a core or two and an encoder.
-        let most = std::thread::available_parallelism().map_or(1, |cores| (cores.get() / 4).clamp(1, film.most));
-        while film.running.len() < most {
+        while film.running.len() < film.most {
             let Some(part) = film.waiting.pop_front() else { return };
             film.running.push((part, None));
             film.games.started(part);
             let (run, setup, to, size, number) = (film.run.clone(), film.setup.clone(), film.to[part].clone(), film.size, film.number);
+            let piece = film.pieces[part];
             let (events, wake) = (self.events_tx.clone(), self.wake.clone());
             // Off this thread: it copies the saves, and Wine may have to start.
             std::thread::spawn(move || {
-                let started = run.film(&setup, part, (to, size), number, events.clone(), wake.clone());
+                let started = run.film(&setup, (part, piece), (to, size), number, events.clone(), wake.clone());
                 let _ = events.send(Event::PcVideoStarted(number, part, started));
                 wake();
             });
@@ -4657,10 +4668,14 @@ mod tests {
         } else {
             app.settings.disc = std::env::var_os("PODRACE_TEST_DISC").map(Into::into);
             app.save_video(paths[0].clone(), None, out);
-            // A test may have fewer cores to itself than the computer has.
-            if let (Some(video), Some(parts)) = (app.video.as_mut(), std::env::var("PODRACE_TEST_VIDEO_PARTS").ok().and_then(|n| n.parse().ok())) {
-                video.parts = parts;
-            }
+        }
+        // A test may have fewer cores to itself than the computer has, and a short recording to share out.
+        let number = |name| std::env::var(name).ok().and_then(|n| n.parse::<u32>().ok());
+        if let (Some(video), Some(parts)) = (app.video.as_mut(), number("PODRACE_TEST_VIDEO_PARTS")) {
+            video.parts = parts as usize;
+        }
+        if let (Some(video), Some(frames)) = (app.video.as_mut(), number("PODRACE_TEST_VIDEO_SHORTEST")) {
+            video.shortest = frames;
         }
         assert_eq!(app.error, None);
         let ctx = super::egui::Context::default();

@@ -522,6 +522,12 @@ static uint32_t undo_start, undo_end;
 static ReplayAudio undo_audio[2 * WINDOW + 1];
 static BOOL new_history = TRUE;
 static BOOL skip_render;
+// A long recording's video is made by several games at once, each with a part of it: the steps from
+// `video_first` to before `video_end`. A game plays what comes before its part without drawing it, but for
+// this many steps, so that its first picture has what the ones before it leave on the screen. The sound
+// needs none of them (replayed.c).
+enum { VIDEO_LEAD = 60 };
+static uint32_t video_first = 1, video_end = UINT32_MAX;
 static unsigned own_part; // The one this game started with.
 static BOOL started; // Past its first screens, to where playback can go.
 static uint32_t start_end; // The frame that was at.
@@ -883,6 +889,14 @@ static BOOL init_playback(const WCHAR *path) {
             seek_target = (uint32_t)from_val;
             seeked = TRUE;
         }
+    }
+    if (video_on()) {
+        char text[16] = {0};
+        if (GetEnvironmentVariableA("PODRACE_PC_VIDEO_FROM", text, sizeof(text)))
+            video_first = min(max(strtoul(text, NULL, 10), 1ul), (unsigned long)rec->frame_count);
+        if (GetEnvironmentVariableA("PODRACE_PC_VIDEO_TO", text, sizeof(text)) && strtoul(text, NULL, 10) > video_first)
+            video_end = strtoul(text, NULL, 10);
+        video_from(replay_time(rec->offset + video_first));
     }
     DWORD length = GetEnvironmentVariableA("PODRACE_PC_TEST_SEEKS", test_seeks, sizeof(test_seeks));
     if (!fast && length && length < sizeof(test_seeks) && !env_flag(L"PODRACE_PC_REPLAY_SEEKED"))
@@ -1368,7 +1382,8 @@ void replay_play_frame(PadWord out[2]) {
         out[0] = out[1] = 0;
         return;
     }
-    if (!restored && ++frame > rec->frame_count)
+    // A video's next part is another game's.
+    if (!restored && (++frame > rec->frame_count || frame == video_end))
         finish();
     test_apart();
     uint32_t words[STATE_WORDS], actual = game_state(words);
@@ -1413,8 +1428,11 @@ void replay_play_frame(PadWord out[2]) {
         seek_started = 0;
         if (preparing && frame % 600 == 0)
             crash_other_picture();
-        if (video_on())
+        if (video_on()) {
+            // A movie is read a picture at a time, so it is drawn.
+            skip_render = frame + VIDEO_LEAD < video_first && !movie_on();
             video_step(replay_time(rec->offset + frame), frame_until(frame));
+        }
         static BOOL told;
         if (!told)
             tell_launcher("playing", "%s", "");

@@ -21,9 +21,11 @@ typedef struct {
 
 static struct {
     BOOL on, begun, failed;
+    BOOL seen; // The video has got to this game's part of the recording.
     unsigned port, width, height;
     SOCKET socket;
     uint64_t start, now, next; // In ns, on the recording's clock.
+    uint64_t from;             // Where this game's part begins.
     uint64_t samples;          // Of the sound, sent so far.
     BOOL shown;                // The step has its picture.
     unsigned others;           // Pictures from a loading screen since the step began.
@@ -35,6 +37,7 @@ static struct {
 } video;
 
 BOOL video_on(void) { return video.on; }
+void video_from(uint32_t ms) { video.from = ms * 1000000ull; }
 
 BOOL video_init(void) {
     char text[32];
@@ -85,13 +88,15 @@ static BOOL begin(uint64_t ns) {
         TerminateProcess(GetCurrentProcess(), 1);
         return FALSE;
     }
+    // The sound counts from the recording's start in every game that plays it, so that the parts meet.
+    uint64_t first = max(ns, video.from);
     uint32_t hello[] = {3, 60, 1};
     put("PODV", 4);
     put(hello, sizeof(hello));
-    put(&ns, sizeof(ns));
+    put(&first, sizeof(first));
     video.start = video.now = ns;
     video.begun = TRUE;
-    fprintf(stderr, "Podrace PC: video: %ux%u from %.3f s\n", video.width, video.height, ns / 1e9);
+    fprintf(stderr, "Podrace PC: video: %ux%u from %.3f s\n", video.width, video.height, first / 1e9);
     return TRUE;
 }
 
@@ -107,8 +112,10 @@ static void mix_until(uint64_t ns) {
         if (!count)
             break;
         soft_sound_mix(block.samples[0], count);
-        put_head(SOUND, 0, 8 + count * 4, video.start + video.samples * 1000000000 / SOFT_RATE);
-        put(&block, 8 + count * 4);
+        if (video.seen) {
+            put_head(SOUND, 0, 8 + count * 4, video.start + video.samples * 1000000000 / SOFT_RATE);
+            put(&block, 8 + count * 4);
+        }
         video.samples += count;
     }
     video.now = max(video.now, ns);
@@ -155,6 +162,8 @@ void video_step(uint32_t ms, uint32_t next) {
     uint64_t ns = ms * 1000000ull;
     if (video.begun || begin(ns)) {
         mix_until(ns);
+        // The sound until here is in the part before this one.
+        video.seen = ns >= video.from;
         video.next = max(ns, next * 1000000ull);
         video.shown = FALSE;
         video.others = 0;
@@ -175,7 +184,10 @@ void video_loaded(void) {
 void video_picture(IDirect3DDevice9 *device, IDirect3DSurface9 *from, BOOL main) {
     EnterCriticalSection(&video.lock);
     uint64_t ns = video.now;
-    BOOL wanted = video.begun && !(main && video.shown);
+    BOOL wanted = video.seen && !(main && video.shown);
+    // A movie is read a picture at a time, each with its sound, so it is read before the part as well.
+    if (video.begun && !video.seen && main && movie_on() && surfaces(device))
+        movie_draw(device, video.small, &(RECT){0, 0, (LONG)video.width, (LONG)video.height});
     if (!main) {
         // A loading screen, at the 60 it goes at. It stays when it has more than the load took.
         ns += ++video.others * STEP_NS;

@@ -199,10 +199,14 @@ impl Run {
         )
     }
 
-    /// How many games a video of it takes: one for each recording, the short ones too, as a video leaves
-    /// nothing out.
-    pub fn recordings(&self) -> usize {
-        self.parts.len()
+    /// What each game of a video plays when `games` run at once: every recording, the short ones too, as a
+    /// video leaves nothing out, and the long ones shared between them.
+    pub fn pieces(&self, games: usize, shortest: u32) -> Vec<Piece> {
+        let starts = &self.timeline.starts;
+        let lengths: Vec<u32> = (0..self.parts.len())
+            .map(|part| starts.get(part + 1).unwrap_or(&self.timeline.total) - starts[part])
+            .collect();
+        pieces(&lengths, games, shortest)
     }
 
     /// How long a video of it is, in milliseconds.
@@ -210,18 +214,19 @@ impl Run {
         self.timeline.length_ms
     }
 
-    /// Starts the game that plays one recording of it unseen for a video, and sends its pictures and sound
-    /// `to` the launcher at this `size`. The folder it runs in is `video_folder`'s.
+    /// Starts the game that plays one piece of it unseen for a video, and sends its pictures and sound `to`
+    /// the launcher at this `size`. `part`: which of the video's games it is. The folder it runs in is
+    /// `video_folder`'s.
     pub fn film(
         &self,
         setup: &Setup,
-        part: usize,
+        (part, piece): (usize, Piece),
         (to, size): (String, (u16, u16)),
         number: u64,
         events: Sender<Event>,
         wake: Arc<dyn Fn() + Send + Sync>,
     ) -> Result<pc::ReplayGame, String> {
-        let recording = self.parts.get(part).ok_or("That part isn't in the run.")?;
+        let recording = self.parts.get(piece.recording).ok_or("That part isn't in the run.")?;
         // It goes nowhere but through its own recording, so it needs no moments to go to.
         let files = self.parts.iter().map(|other| Ok((pc::game_path(&other.path)?, String::new())));
         let files = files.collect::<Result<Vec<_>, String>>()?;
@@ -245,7 +250,7 @@ impl Run {
             &pc::prefix(data),
             &dir.with_extension("log"),
             display,
-            &recording.plan(pc::Shown::Video { timeline, part, to }),
+            &recording.plan(pc::Shown::Video { timeline, part: piece.recording, frames: piece.frames, to }),
             (number, part),
             events,
             wake,
@@ -409,6 +414,37 @@ pub struct Preparer {
 /// Short recordings are only the logos before a reset.
 pub fn worth_preparing(frames: u32) -> bool {
     frames > 600
+}
+
+/// What one game of a video plays: a recording, or its `frames` from the first of them to before the second.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Piece {
+    pub recording: usize,
+    pub frames: Option<(u32, u32)>,
+}
+
+/// A game takes seconds to start, and plays to its piece before it films it. A piece of fewer frames isn't
+/// worth that.
+pub const SHORTEST_PIECE: u32 = 60 * 60;
+
+/// Recordings of these lengths in frames, as pieces of about what each of `games` at once can have. A game
+/// gets to the middle of a recording some ten times sooner than it films there, so a recording that is
+/// most of a run is filmed by several.
+fn pieces(lengths: &[u32], games: usize, shortest: u32) -> Vec<Piece> {
+    let shortest = u64::from(shortest.max(1));
+    let total: u64 = lengths.iter().map(|&frames| u64::from(frames)).sum();
+    let share = (total / games.max(1) as u64).max(shortest);
+    let mut all = Vec::new();
+    for (recording, &frames) in lengths.iter().enumerate() {
+        let frames = u64::from(frames);
+        let count = ((frames + share / 2) / share).min(frames / shortest).max(1);
+        let edge = |piece: u64| (1 + frames * piece / count) as u32;
+        all.extend((0..count).map(|piece| Piece {
+            recording,
+            frames: (count > 1).then(|| (edge(piece), edge(piece + 1))),
+        }));
+    }
+    all
 }
 
 fn most_at_once() -> usize {
@@ -608,6 +644,25 @@ fn launch(
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    /// A long recording is shared between the games that run at once. Short ones keep a game each.
+    #[test]
+    fn a_long_recording_is_filmed_by_several_games() {
+        let whole = |recording| Piece { recording, frames: None };
+        let part = |recording, first, end| Piece { recording, frames: Some((first, end)) };
+        let pieces = |lengths: &[u32], games| pieces(lengths, games, SHORTEST_PIECE);
+        // An hour in one recording: three games, which together play every frame once.
+        assert_eq!(pieces(&[216_000], 3), [part(0, 1, 72_001), part(0, 72_001, 144_001), part(0, 144_001, 216_001)]);
+        // Three recordings of a run have a game each as it is.
+        assert_eq!(pieces(&[70_000, 80_000, 66_000], 3), [whole(0), whole(1), whole(2)]);
+        // Logos before a reset, then the run.
+        assert_eq!(pieces(&[500, 100_000], 2), [whole(0), part(1, 1, 50_001), part(1, 50_001, 100_001)]);
+        // Nothing is shared by one game, and nothing short is.
+        assert_eq!(pieces(&[216_000], 1), [whole(0)]);
+        assert_eq!(pieces(&[7_000], 3), [whole(0)]);
+        assert_eq!(pieces(&[7_200], 3), [part(0, 1, 3_601), part(0, 3_601, 7_201)]);
+        assert_eq!(pieces(&[0], 3), [whole(0)]);
+    }
 
     fn job(name: &str) -> Job {
         Job { path: name.into(), trusted: true, _temp: None, watched: true }

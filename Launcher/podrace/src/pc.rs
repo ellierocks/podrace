@@ -594,8 +594,9 @@ pub enum Shown {
     /// Unseen and as fast as it can, to keep its moments in this file for others to go to.
     Unseen(PathBuf),
     /// Unseen, as one part of the run in `timeline`, with its pictures and sound sent to the launcher for a
-    /// video (`video::Job::env`).
-    Video { timeline: PathBuf, part: usize, to: String },
+    /// video (`video::Job::env`). With `frames`, only from the first of them to before the second: other games
+    /// film the rest of the recording.
+    Video { timeline: PathBuf, part: usize, frames: Option<(u32, u32)>, to: String },
 }
 
 /// Both use the same command pipe, bounded log and exit handling.
@@ -691,7 +692,7 @@ fn wait_for_stop(child: &Mutex<Child>, sleep: impl Fn(Duration)) {
     let _ = child.wait();
 }
 
-const LINK_VARS: [&str; 25] = [
+const LINK_VARS: [&str; 27] = [
     "PODRACE_PC_LINK",
     "PODRACE_PC_SEAT",
     "PODRACE_PC_RUN",
@@ -717,6 +718,8 @@ const LINK_VARS: [&str; 25] = [
     "PODRACE_PC_REPLAY_SEEKED",
     "PODRACE_PC_DXVK_PASSED",
     "PODRACE_VIDEO",
+    "PODRACE_PC_VIDEO_FROM",
+    "PODRACE_PC_VIDEO_TO",
 ];
 
 /// Switches that only `Launcher/pc/pair.py` uses, for scripted runs and faults made on purpose. One
@@ -1024,11 +1027,14 @@ fn configure_env(
                     .env("PODRACE_PC_REPLAY_PREPARE", "1")
                     .env("PODRACE_PC_REPLAY_CACHE", env_path(moments, wine));
             }
-            Shown::Video { timeline, part, to } => {
+            Shown::Video { timeline, part, frames, to } => {
                 command
                     .env("PODRACE_PC_REPLAY_TIMELINE", env_path(timeline, wine))
                     .env("PODRACE_PC_REPLAY_PART", part.to_string())
                     .env("PODRACE_VIDEO", to);
+                if let Some((first, end)) = frames {
+                    command.env("PODRACE_PC_VIDEO_FROM", first.to_string()).env("PODRACE_PC_VIDEO_TO", end.to_string());
+                }
             }
         }
     }
@@ -1814,6 +1820,14 @@ mod tests {
         assert_eq!(env(&command, "PODRACE_PC_REPLAY_SPEED"), Some(Some("3".into())));
         assert_eq!(env(&command, "PODRACE_PC_REPLAY_PAUSED"), Some(Some("1".into())));
         assert_eq!(env(&command, "PODRACE_PC_REPLAY_HIDDEN"), Some(Some("1".into())));
+        // A video's game may have only a share of its recording to film. It is told nothing of the above.
+        let (timeline, to) = ("/tmp/timeline.txt".into(), "5000:1920x1080".to_owned());
+        plan.shown = Shown::Video { timeline, part: 1, frames: Some((3601, 7201)), to };
+        configure(&mut command, &plan);
+        assert_eq!(env(&command, "PODRACE_VIDEO"), Some(Some("5000:1920x1080".into())));
+        assert_eq!(env(&command, "PODRACE_PC_VIDEO_FROM"), Some(Some("3601".into())));
+        assert_eq!(env(&command, "PODRACE_PC_VIDEO_TO"), Some(Some("7201".into())));
+        assert_eq!(env(&command, "PODRACE_PC_REPLAY_FROM"), Some(None));
     }
 
     #[cfg(unix)]
