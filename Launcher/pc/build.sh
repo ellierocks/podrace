@@ -56,7 +56,7 @@ start() {
 exe=(runner.c game-start.c watch.c pads.c devices.c)
 # Without hooks.c and stats.c, which the DLL has and input-test.exe doesn't have, or has differently.
 shared=(link.c audit.c cost.c snapshot.c effects.c music.c movie.c pacing.c present.c repair.c replay.c replay-cache.c
-  replay-graphics.c replay-saves.c replay-audio.c replay-ui.c replay-art.c replay-write.c replayed.c splits.c)
+  replay-graphics.c replay-saves.c replay-audio.c replay-ui.c replay-art.c replay-write.c replayed.c splits.c video.c soft-sound.c)
 shared_after_stats=(smooth.c crash.c affinity.c devices.c tour.c code.c mods.c added.c textures.c shot.c)
 for file in "${exe[@]}"; do
   start exe "$file" -municode
@@ -68,7 +68,7 @@ done
 start dll stats.c -I. -DPODRACE_BUILD_VERSION="\"$ver\""
 start test stats.c -I.
 start test watch.c
-for file in game-start-test.c watch-test.c snapshot-test.c; do
+for file in game-start-test.c watch-test.c snapshot-test.c soft-sound-test.c; do
   start test "$file"
 done
 start test input-test.c -I.
@@ -100,6 +100,7 @@ mapfile -t after < <(built dll "${shared_after_stats[@]}")
   -o "$out/watch-test.exe"
 "$cc" -Wl,--large-address-aware "$objects/test/snapshot-test.o" "$objects/dll/audit.o" "$objects/dll/cost.o" \
   -o "$out/snapshot-test.exe"
+"$cc" "$objects/test/soft-sound-test.o" -o "$out/soft-sound-test.exe"
 "$cc" "$objects/test/input-test.o" "${before[@]}" "$objects/test/stats.o" "${after[@]}" \
   "$objects/dll/catalogue.o" "$objects"/*.o \
   -lgdi32 -lws2_32 -liphlpapi -lbcrypt -lwinmm -lxinput9_1_0 \

@@ -26,6 +26,7 @@
 #include "Core/Orca/Perf.h"
 #include "Core/Rollback/LinkReplay.h"
 #include "Core/Rollback/Rollback.h"
+#include "Core/Rollback/VideoExport.h"
 #include "Core/System.h"
 
 #include "InputCommon/ControllerInterface/ControllerInterface.h"
@@ -411,6 +412,14 @@ void Presenter::ProcessFrameDumping(u64 ticks) const
   {
     g_frame_dumper->DumpCurrentFrame(m_test_target.get(), m_test_target->GetRect(),
                                      m_test_target->GetRect(), ticks, m_frame_count);
+    return;
+  }
+  if (g_frame_dumper->IsFrameDumping() && m_xfb_entry && Rollback::VideoExport::Active())
+  {
+    const auto [width, height] = Rollback::VideoExport::PictureSize();
+    g_frame_dumper->DumpCurrentFrame(m_xfb_entry->texture.get(), m_xfb_rect,
+                                     MathUtil::Rectangle<int>(0, 0, width, height), ticks,
+                                     m_frame_count);
     return;
   }
   if (g_frame_dumper->IsFrameDumping() && m_xfb_entry)

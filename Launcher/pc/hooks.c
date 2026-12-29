@@ -23,6 +23,7 @@ static BOOL trace;
 #include "smooth.h"
 #include "stats.h"
 #include "tour.h"
+#include "video.h"
 static BOOL linked;
 #include "input.h"
 
@@ -193,10 +194,14 @@ static void load_now(Load load, Load done, void *data, DWORD size) {
         replay_leaving();
     replay_note(EVENT_LOAD, frame);
     crash_state(WATCH_LOAD, TRUE);
+    if (video_on())
+        video_loading();
     load();
     if (done)
         done();
     crash_state(WATCH_LOAD, FALSE);
+    if (video_on())
+        video_loaded();
     replay_note(EVENT_LOADED, frame);
     pacing_mark_outlier();
     pin_fpu();

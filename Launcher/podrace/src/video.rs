@@ -1,0 +1,674 @@
+//! Saving a run as a video file.
+//!
+//! One or more games play the replay out of sight, each a part of it, and send their pictures and sound here
+//! (video_stream.rs). Each part's pictures go straight into an encoder of its own while the game plays, so
+//! parts are encoded side by side. At the end the parts are joined without encoding them again, and the sound
+//! is added.
+//!
+//! Everything is written beside the finished file, never in the system's temporary folder: an hour of a run
+//! is gigabytes, and that folder is often memory.
+
+use std::io::{BufReader, Read, Write};
+use std::net::{Ipv4Addr, Shutdown, TcpListener, TcpStream};
+use std::path::{Path, PathBuf};
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use crate::video_stream::{self as stream, Frames, Header, Mixer, Place, Record};
+
+/// How long a game may take to start sending.
+const STARTING: Duration = Duration::from_secs(180);
+/// A second of sound, as kept on disk: 16-bit stereo.
+const SOUND_BYTES: u64 = stream::SOUND_RATE * 4;
+
+/// What the player asked for.
+#[derive(Clone, Debug)]
+pub struct Wish {
+    pub out: PathBuf,
+    pub width: u32,
+    pub height: u32,
+}
+
+/// A way to encode the pictures: a graphics card's own encoder where there is one, as that is several times
+/// faster than the processor and leaves it to the games.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Encoder {
+    pub name: &'static str,
+    /// Whether the graphics card does the work.
+    pub hardware: bool,
+    args: Vec<String>,
+}
+
+fn words(text: &str) -> Vec<String> {
+    text.split_whitespace().map(str::to_owned).collect()
+}
+
+/// Every encoder worth trying, the fastest first. All make H.264, which everything plays.
+pub fn encoders() -> Vec<Encoder> {
+    // Two seconds between pictures that stand by themselves, so the file is quick to skip around in.
+    const COMMON: &str = "-g 120 -pix_fmt yuv420p -color_range tv";
+    const BT709: &str = "-vf scale=out_color_matrix=bt709:out_range=tv -colorspace bt709 -color_primaries bt709 -color_trc bt709";
+    let hardware = |name, args: &str| Encoder {
+        name,
+        hardware: true,
+        args: words(&format!("{args} {COMMON}")),
+    };
+    let mut all = vec![
+        hardware("NVIDIA", "-c:v h264_nvenc -preset p1 -rc constqp -qp 20"),
+        hardware("AMD", "-c:v h264_amf -quality speed -rc cqp -qp_i 20 -qp_p 20 -qp_b 22"),
+        hardware("Intel", "-c:v h264_qsv -preset veryfast -global_quality 20"),
+    ];
+    if cfg!(target_os = "macos") {
+        all.push(hardware("Apple", "-c:v h264_videotoolbox -q:v 65 -realtime 0"));
+    }
+    all.push(Encoder {
+        name: "the processor",
+        hardware: false,
+        args: words(&format!("-c:v libx264 -preset superfast -crf 18 {BT709} {COMMON}")),
+    });
+    all
+}
+
+/// The encoder program: beside Podrace, or the system's.
+pub fn find_ffmpeg() -> Option<PathBuf> {
+    let name = if cfg!(windows) { "ffmpeg.exe" } else { "ffmpeg" };
+    let beside = std::env::current_exe().ok().and_then(|exe| Some(exe.parent()?.join(name)));
+    beside.filter(|path| path.is_file()).or_else(|| {
+        std::env::split_paths(&std::env::var_os("PATH")?)
+            .map(|dir| dir.join(name))
+            .find(|path| path.is_file())
+    })
+}
+
+fn quiet(ffmpeg: &Path) -> Command {
+    let mut command = Command::new(ffmpeg);
+    command.args(["-hide_banner", "-loglevel", "error", "-nostdin", "-y"]);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    command
+}
+
+fn picture_input(command: &mut Command, wish: &Wish, rate: (u32, u32), bgra: bool) {
+    command
+        .args(["-f", "rawvideo", "-pixel_format", if bgra { "bgr0" } else { "rgb0" }])
+        .args(["-video_size", &format!("{}x{}", wish.width, wish.height)])
+        .args(["-framerate", &format!("{}/{}", rate.0, rate.1), "-i", "pipe:0"]);
+}
+
+/// The first encoder that works on this computer at this size. It encodes a few black pictures with each.
+pub fn choose_encoder(ffmpeg: &Path, wish: &Wish) -> Result<Encoder, String> {
+    let black = vec![0u8; wish.width as usize * wish.height as usize * 4];
+    let mut last = String::new();
+    for encoder in encoders() {
+        let mut command = quiet(ffmpeg);
+        picture_input(&mut command, wish, (60, 1), true);
+        command.args(&encoder.args).args(["-f", "null", "-"]);
+        command.stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped());
+        let mut child = command.spawn().map_err(|e| format!("Couldn't start {}: {e}", ffmpeg.display()))?;
+        let mut stdin = child.stdin.take().unwrap();
+        let wrote = (0..3).all(|_| stdin.write_all(&black).is_ok());
+        drop(stdin);
+        let output = child.wait_with_output().map_err(|e| e.to_string())?;
+        if wrote && output.status.success() {
+            return Ok(encoder);
+        }
+        last = String::from_utf8_lossy(&output.stderr).lines().last().unwrap_or_default().to_owned();
+    }
+    Err(format!("No video encoder works here. {last}"))
+}
+
+/// How it went.
+#[derive(Clone, Debug, PartialEq)]
+pub enum State {
+    /// Frames written by all parts together.
+    Playing(u64),
+    /// The parts are being joined.
+    Joining,
+    Done(Summary),
+    Failed(String),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Summary {
+    pub out: PathBuf,
+    pub frames: u64,
+    pub seconds: f64,
+    /// How long it took.
+    pub took: Duration,
+    /// A picture stayed for these frames because the game had no new one, and these pictures had no frame.
+    pub held: u64,
+    pub left: u64,
+    /// What it waited for, added up over the parts: the games' next pictures, and the encoders taking them.
+    /// Whichever is larger is what a faster computer would have to be faster at.
+    pub for_games: Duration,
+    pub for_encoders: Duration,
+}
+
+struct Shared {
+    wish: Wish,
+    ffmpeg: PathBuf,
+    encoder: Encoder,
+    dir: PathBuf,
+    stop: AtomicBool,
+    frames: AtomicU64,
+    /// To stop: the encoders, and the games' connections.
+    children: Mutex<Vec<Child>>,
+    connections: Mutex<Vec<TcpStream>>,
+    state: Mutex<State>,
+    wake: Box<dyn Fn() + Send + Sync>,
+}
+
+impl Shared {
+    fn fail(&self, why: String) {
+        let mut state = self.state.lock().unwrap();
+        if !matches!(*state, State::Failed(_) | State::Done(_)) {
+            *state = State::Failed(why);
+        }
+        drop(state);
+        self.halt();
+        (self.wake)();
+    }
+
+    fn halt(&self) {
+        self.stop.store(true, Ordering::Release);
+        for connection in self.connections.lock().unwrap().drain(..) {
+            let _ = connection.shutdown(Shutdown::Both);
+        }
+        for child in self.children.lock().unwrap().iter_mut() {
+            let _ = child.kill();
+        }
+    }
+
+    fn part(&self, index: usize, ending: &str) -> PathBuf {
+        self.dir.join(format!("part-{index}.{ending}"))
+    }
+
+    /// Starts an encoder and keeps it where `halt` finds it.
+    fn encoder(&self, mut command: Command, log: &Path) -> Result<(usize, ChildStdin), String> {
+        let errors = std::fs::File::create(log).map_err(|e| format!("Couldn't write {}: {e}", log.display()))?;
+        command.stdin(Stdio::piped()).stdout(Stdio::null()).stderr(errors);
+        let mut child = command.spawn().map_err(|e| format!("Couldn't start the encoder: {e}"))?;
+        let stdin = child.stdin.take().unwrap();
+        let mut children = self.children.lock().unwrap();
+        children.push(child);
+        Ok((children.len() - 1, stdin))
+    }
+
+    /// Waits for an encoder whose input is closed.
+    fn finish_encoder(&self, at: usize, log: &Path) -> Result<(), String> {
+        loop {
+            match self.children.lock().unwrap()[at].try_wait() {
+                Ok(Some(status)) if status.success() => return Ok(()),
+                Ok(Some(_)) | Err(_) => break,
+                Ok(None) => {}
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let said = std::fs::read_to_string(log).unwrap_or_default();
+        Err(format!("The encoder stopped. {}", said.lines().last().unwrap_or_default()))
+    }
+}
+
+/// What one part came to.
+struct Part {
+    header: Header,
+    frames: u64,
+    samples: u64,
+    ends_ns: u64,
+    held: u64,
+    left: u64,
+    for_game: Duration,
+    for_encoder: Duration,
+}
+
+/// Takes one game's pictures and sound until it says the part is over.
+fn take_part(shared: &Shared, index: usize, from: TcpStream) -> Result<Part, String> {
+    let closed = |e: std::io::Error| format!("The game stopped sending: {e}");
+    let mut from = BufReader::with_capacity(1 << 16, from);
+    let header = stream::read_header(&mut from).map_err(closed)?;
+    let (mut frames, mut mixer) = (Frames::new(header), Mixer::new(header));
+    let sound_path = shared.part(index, "pcm");
+    let mut sound = std::fs::File::create(&sound_path).map_err(|e| format!("Couldn't write {}: {e}", sound_path.display()))?;
+    let log = shared.part(index, "log");
+    let mut encoder: Option<(usize, ChildStdin, bool)> = None;
+    let (mut payload, mut last) = (Vec::new(), Vec::new());
+    let full = |e: std::io::Error| format!("Couldn't write the video: {e}");
+    let (mut for_game, mut for_encoder) = (Duration::ZERO, Duration::ZERO);
+    let ends_ns = loop {
+        let asked = Instant::now();
+        let record = stream::read_record(&mut from, &mut payload).map_err(closed)?;
+        for_game += asked.elapsed();
+        match record {
+            Record::Picture { ns, bgra, width, height } => {
+                if (width, height) != (shared.wish.width, shared.wish.height) {
+                    return Err(format!("The game sent pictures of {width} by {height}."));
+                }
+                if encoder.as_ref().is_some_and(|(.., was)| *was != bgra) {
+                    return Err("The game changed how it sends pictures.".into());
+                }
+                let Place::Show { repeat_last } = frames.place(ns) else { continue };
+                if encoder.is_none() {
+                    let mut command = quiet(&shared.ffmpeg);
+                    picture_input(&mut command, &shared.wish, header.rate, bgra);
+                    command
+                        .args(&shared.encoder.args)
+                        .args(["-video_track_timescale", &header.rate.0.to_string(), "-f", "mp4"])
+                        .arg(shared.part(index, "mp4"));
+                    let (at, stdin) = shared.encoder(command, &log)?;
+                    encoder = Some((at, stdin, bgra));
+                }
+                let stdin = &mut encoder.as_mut().unwrap().1;
+                // The part's first frames show its first picture, if that one came late.
+                let again = if last.is_empty() { &payload } else { &last };
+                let gave = Instant::now();
+                for _ in 0..repeat_last {
+                    stdin.write_all(again).map_err(full)?;
+                }
+                stdin.write_all(&payload).map_err(full)?;
+                for_encoder += gave.elapsed();
+                shared.frames.fetch_add(repeat_last + 1, Ordering::Relaxed);
+                std::mem::swap(&mut payload, &mut last);
+                sound.write_all(&mixer.take(ns)).map_err(full)?;
+            }
+            Record::Sound { ns, stream, rate } => mixer.sound(stream, ns, rate, &payload),
+            Record::End { ns } => break ns,
+        }
+    };
+    let Some((at, mut stdin, _)) = encoder else {
+        return Err("The game sent no pictures.".into());
+    };
+    let more = frames.finish(ends_ns);
+    for _ in 0..more {
+        stdin.write_all(&last).map_err(full)?;
+    }
+    shared.frames.fetch_add(more, Ordering::Relaxed);
+    drop(stdin);
+    sound.write_all(&mixer.finish(ends_ns)).map_err(full)?;
+    sound.flush().map_err(full)?;
+    shared.finish_encoder(at, &log)?;
+    Ok(Part {
+        header,
+        frames: frames.count_from(header),
+        samples: mixer.count(),
+        ends_ns,
+        held: frames.held,
+        left: frames.left,
+        for_game,
+        for_encoder,
+    })
+}
+
+/// A game's connection, unless the video is stopped first or the game never comes.
+fn accept(shared: &Shared, listener: &TcpListener) -> Result<TcpStream, String> {
+    let began = Instant::now();
+    listener.set_nonblocking(true).map_err(|e| e.to_string())?;
+    loop {
+        if shared.stop.load(Ordering::Acquire) {
+            return Err("Stopped.".into());
+        }
+        match listener.accept() {
+            Ok((connection, _)) => {
+                connection.set_nonblocking(false).map_err(|e| e.to_string())?;
+                if let Ok(copy) = connection.try_clone() {
+                    shared.connections.lock().unwrap().push(copy);
+                }
+                return Ok(connection);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {}
+            Err(e) => return Err(format!("The game couldn't connect: {e}")),
+        }
+        if began.elapsed() > STARTING {
+            return Err("The game didn't start.".into());
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// A path as the encoder's list of files wants it.
+fn listed(path: &Path) -> String {
+    format!("file '{}'\n", path.display().to_string().replace('\'', "'\\''"))
+}
+
+/// Joins the parts' pictures as they are and encodes the sound beside them.
+fn join(shared: &Shared, parts: &[Part]) -> Result<(), String> {
+    let list = shared.dir.join("parts.txt");
+    let names: String = (0..parts.len()).map(|i| listed(&shared.part(i, "mp4"))).collect();
+    std::fs::write(&list, names).map_err(|e| format!("Couldn't write {}: {e}", list.display()))?;
+    let whole = shared.dir.join("whole.mp4");
+    let mut command = quiet(&shared.ffmpeg);
+    command
+        .args(["-f", "concat", "-safe", "0", "-i"])
+        .arg(&list)
+        .args(["-f", "s16le", "-ar", &stream::SOUND_RATE.to_string(), "-ac", "2", "-i", "pipe:0"])
+        .args(["-map", "0:v", "-map", "1:a", "-c:v", "copy", "-c:a", "aac", "-b:a", "192k"])
+        .args(["-movflags", "+faststart", "-f", "mp4"])
+        .arg(&whole);
+    let log = shared.dir.join("join.log");
+    let (at, mut stdin) = shared.encoder(command, &log)?;
+    let mut block = vec![0u8; 1 << 20];
+    for index in 0..parts.len() {
+        let path = shared.part(index, "pcm");
+        let mut sound = std::fs::File::open(&path).map_err(|e| format!("Couldn't read {}: {e}", path.display()))?;
+        loop {
+            let got = sound.read(&mut block).map_err(|e| format!("Couldn't read {}: {e}", path.display()))?;
+            if got == 0 || stdin.write_all(&block[..got]).is_err() {
+                break;
+            }
+        }
+    }
+    drop(stdin);
+    shared.finish_encoder(at, &log)?;
+    std::fs::rename(&whole, &shared.wish.out).map_err(|e| format!("Couldn't write {}: {e}", shared.wish.out.display()))
+}
+
+/// A video being made. Dropping it stops the work and removes what was written so far.
+pub struct Job {
+    shared: Arc<Shared>,
+    ports: Vec<u16>,
+    _dir: tempfile::TempDir,
+}
+
+impl Job {
+    /// Waits for `parts` games, which are to be started with `ports` after this. `wake` is called when
+    /// `state` has something new.
+    pub fn start(
+        ffmpeg: PathBuf,
+        encoder: Encoder,
+        wish: Wish,
+        parts: usize,
+        wake: impl Fn() + Send + Sync + 'static,
+    ) -> Result<Job, String> {
+        let folder = wish.out.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+        let dir = tempfile::Builder::new()
+            .prefix(".podrace-video-")
+            .tempdir_in(folder)
+            .map_err(|e| format!("Couldn't write in {}: {e}", folder.display()))?;
+        let listeners: Vec<TcpListener> = (0..parts.max(1))
+            .map(|_| TcpListener::bind((Ipv4Addr::LOCALHOST, 0)))
+            .collect::<Result<_, _>>()
+            .map_err(|e| format!("Couldn't listen for the game: {e}"))?;
+        let ports = listeners
+            .iter()
+            .map(|l| l.local_addr().map(|a| a.port()))
+            .collect::<Result<_, _>>()
+            .map_err(|e| e.to_string())?;
+        let shared = Arc::new(Shared {
+            wish,
+            ffmpeg,
+            encoder,
+            dir: dir.path().to_owned(),
+            stop: AtomicBool::new(false),
+            frames: AtomicU64::new(0),
+            children: Mutex::default(),
+            connections: Mutex::default(),
+            state: Mutex::new(State::Playing(0)),
+            wake: Box::new(wake),
+        });
+        let work = shared.clone();
+        std::thread::spawn(move || {
+            let began = Instant::now();
+            let takers: Vec<_> = listeners
+                .into_iter()
+                .enumerate()
+                .map(|(index, listener)| {
+                    let shared = work.clone();
+                    std::thread::spawn(move || {
+                        let part = accept(&shared, &listener).and_then(|from| take_part(&shared, index, from));
+                        if let Err(why) = &part {
+                            shared.fail(why.clone());
+                        }
+                        part
+                    })
+                })
+                .collect();
+            let parts: Result<Vec<Part>, String> = takers
+                .into_iter()
+                .map(|taker| taker.join().unwrap_or_else(|_| Err("The video stopped unexpectedly.".into())))
+                .collect();
+            let result = parts.and_then(|parts| {
+                // Each part goes on exactly where the one before it ended, or a frame would be missing.
+                if let Some(pair) = parts.windows(2).find(|pair| pair[0].ends_ns != pair[1].header.begins_ns) {
+                    return Err(format!(
+                        "Two parts of the run don't meet: one ends at {} and the next begins at {}.",
+                        pair[0].ends_ns, pair[1].header.begins_ns
+                    ));
+                }
+                *work.state.lock().unwrap() = State::Joining;
+                (work.wake)();
+                join(&work, &parts)?;
+                let rate = parts[0].header.rate;
+                let frames: u64 = parts.iter().map(|p| p.frames).sum();
+                debug_assert_eq!(
+                    parts.iter().map(|p| p.samples).sum::<u64>() * SOUND_BYTES / stream::SOUND_RATE / 4,
+                    stream::sample_at(parts.last().unwrap().ends_ns) - stream::sample_at(parts[0].header.begins_ns)
+                );
+                Ok(Summary {
+                    out: work.wish.out.clone(),
+                    frames,
+                    seconds: frames as f64 * f64::from(rate.1) / f64::from(rate.0),
+                    took: began.elapsed(),
+                    held: parts.iter().map(|p| p.held).sum(),
+                    left: parts.iter().map(|p| p.left).sum(),
+                    for_games: parts.iter().map(|p| p.for_game).sum(),
+                    for_encoders: parts.iter().map(|p| p.for_encoder).sum(),
+                })
+            });
+            match result {
+                Ok(summary) => {
+                    *work.state.lock().unwrap() = State::Done(summary);
+                    (work.wake)();
+                }
+                Err(why) => work.fail(why),
+            }
+        });
+        Ok(Job { shared, ports, _dir: dir })
+    }
+
+    /// Where each part's game sends to (`PODRACE_VIDEO`).
+    pub fn ports(&self) -> &[u16] {
+        &self.ports
+    }
+
+    /// What a game needs to be told: where to send, and at which size.
+    pub fn env(&self, part: usize) -> String {
+        format!("{}:{}x{}", self.ports[part], self.shared.wish.width, self.shared.wish.height)
+    }
+
+    pub fn state(&self) -> State {
+        match &*self.shared.state.lock().unwrap() {
+            State::Playing(_) => State::Playing(self.shared.frames.load(Ordering::Relaxed)),
+            other => other.clone(),
+        }
+    }
+
+    /// A game closed before its part was over.
+    pub fn game_failed(&self, why: &str) {
+        self.shared.fail(why.to_owned());
+    }
+}
+
+impl Drop for Job {
+    fn drop(&mut self) {
+        self.shared.halt();
+        for child in self.shared.children.lock().unwrap().iter_mut() {
+            let _ = child.wait();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A game: `frames` pictures at 60 a second from `begins_ns`, each of one colour, and a tone.
+    fn play(port: u16, wish: &Wish, begins_ns: u64, frames: u64) {
+        let mut to = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
+        let mut bytes = b"PODV".to_vec();
+        for n in [stream::VERSION, 60, 1] {
+            bytes.extend_from_slice(&n.to_le_bytes());
+        }
+        bytes.extend_from_slice(&begins_ns.to_le_bytes());
+        let record = |kind: u8, tag: u8, ns: u64, lead: [u32; 2], rest: &[u8]| {
+            let mut bytes = vec![kind, tag, 0, 0];
+            let size = if kind == 3 { 0 } else { 8 + rest.len() as u32 };
+            bytes.extend_from_slice(&size.to_le_bytes());
+            bytes.extend_from_slice(&ns.to_le_bytes());
+            if kind != 3 {
+                bytes.extend_from_slice(&lead[0].to_le_bytes());
+                bytes.extend_from_slice(&lead[1].to_le_bytes());
+                bytes.extend_from_slice(rest);
+            }
+            bytes
+        };
+        let first = stream::frame_at(begins_ns, (60, 1));
+        for n in 0..frames {
+            let ns = begins_ns + n * 1_000_000_000 / 60;
+            let shade = ((first + n) % 200) as u8 + 20;
+            let picture = [shade, shade, shade, 0].repeat((wish.width * wish.height) as usize);
+            bytes.extend(record(1, 1, ns, [wish.width, wish.height], &picture));
+            let tone: Vec<u8> = (0..800u64)
+                .flat_map(|i| {
+                    let at = (stream::sample_at(ns) + i) as f64 / 48_000.0;
+                    let v = (6000.0 * (at * 440.0 * std::f64::consts::TAU).sin()) as i16;
+                    [v.to_le_bytes(), v.to_le_bytes()].concat()
+                })
+                .collect();
+            bytes.extend(record(2, 0, ns, [48_000, 1], &tone));
+        }
+        bytes.extend(record(3, 0, begins_ns + frames * 1_000_000_000 / 60, [0; 2], &[]));
+        to.write_all(&bytes).unwrap();
+    }
+
+    fn wait(job: &Job) -> State {
+        let began = Instant::now();
+        loop {
+            match job.state() {
+                State::Playing(_) | State::Joining if began.elapsed() < Duration::from_secs(120) => {
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                state => return state,
+            }
+        }
+    }
+
+    /// The software encoder, which every build of the program has.
+    fn software() -> Encoder {
+        encoders().pop().unwrap()
+    }
+
+    fn probe(ffmpeg: &Path, out: &Path, entries: &str) -> String {
+        let probe = ffmpeg.with_file_name(if cfg!(windows) { "ffprobe.exe" } else { "ffprobe" });
+        let output = Command::new(probe)
+            .args(["-v", "error", "-count_frames", "-show_entries", entries, "-of", "csv=p=0"])
+            .arg(out)
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&output.stdout).trim().replace('\n', " ")
+    }
+
+    /// Two parts of a run, sent by two games at once, become one file with every frame and all the sound.
+    /// Needs the encoder program, so it is skipped where there is none.
+    #[test]
+    fn two_parts_become_one_file() {
+        let Some(ffmpeg) = find_ffmpeg() else {
+            eprintln!("no ffmpeg: skipped");
+            return;
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let wish = Wish {
+            out: dir.path().join("run.mp4"),
+            width: 64,
+            height: 48,
+        };
+        let job = Job::start(ffmpeg.clone(), software(), wish.clone(), 2, || {}).unwrap();
+        let cut = 90 * 1_000_000_000 / 60;
+        let games: Vec<_> = [(0, 0, 90), (1, cut, 150)]
+            .into_iter()
+            .map(|(part, begins, frames)| {
+                let (port, wish) = (job.ports()[part], wish.clone());
+                std::thread::spawn(move || play(port, &wish, begins, frames))
+            })
+            .collect();
+        for game in games {
+            game.join().unwrap();
+        }
+        let State::Done(summary) = wait(&job) else {
+            panic!("{:?}", job.state());
+        };
+        assert_eq!((summary.frames, summary.held, summary.left), (240, 0, 0));
+        assert_eq!(summary.seconds, 4.0);
+        assert_eq!(probe(&ffmpeg, &wish.out, "stream=codec_name,nb_read_frames"), "h264,240 aac,188");
+        // Every frame is the game's, in order, across the join.
+        let decoded = |args: &[&str]| {
+            let mut command = quiet(&ffmpeg);
+            command.arg("-i").arg(&wish.out).args(args).arg("-");
+            command.stdin(Stdio::null()).output().unwrap().stdout
+        };
+        let shades = decoded(&["-map", "0:v", "-vf", "scale=1:1", "-pix_fmt", "gray", "-f", "rawvideo"]);
+        assert_eq!(shades.len(), 240);
+        let off = shades.iter().enumerate().map(|(n, s)| (i32::from(*s) - (n as i32 % 200 + 20)).abs()).max();
+        assert!(off <= Some(2), "pictures off by {off:?}");
+        // And the tone goes through the join unbroken.
+        let sound = decoded(&["-map", "0:a", "-f", "s16le"]);
+        let heard: Vec<f64> = sound.chunks_exact(4).map(|s| f64::from(i16::from_le_bytes([s[0], s[1]]))).collect();
+        assert!(heard.len() >= 191_000, "{} samples", heard.len());
+        let worst = (70_000..74_000)
+            .map(|i| (heard[i] - 6000.0 * (i as f64 / 48_000.0 * 440.0 * std::f64::consts::TAU).sin()).abs())
+            .fold(0.0, f64::max);
+        assert!(worst < 300.0, "sound off by {worst} at the join");
+        // Nothing is left beside the file.
+        drop(job);
+        let left: Vec<_> = std::fs::read_dir(dir.path()).unwrap().map(|e| e.unwrap().file_name()).collect();
+        assert_eq!(left, ["run.mp4"]);
+    }
+
+    #[test]
+    fn parts_that_dont_meet_are_refused() {
+        let Some(ffmpeg) = find_ffmpeg() else {
+            eprintln!("no ffmpeg: skipped");
+            return;
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let wish = Wish {
+            out: dir.path().join("run.mp4"),
+            width: 64,
+            height: 48,
+        };
+        let job = Job::start(ffmpeg, software(), wish.clone(), 2, || {}).unwrap();
+        play(job.ports()[0], &wish, 0, 30);
+        play(job.ports()[1], &wish, 600_000_000, 30);
+        assert!(matches!(wait(&job), State::Failed(why) if why.contains("don't meet")));
+        assert!(!wish.out.exists());
+    }
+
+    #[test]
+    fn a_game_that_closes_early_fails_the_video() {
+        let Some(ffmpeg) = find_ffmpeg() else {
+            eprintln!("no ffmpeg: skipped");
+            return;
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let wish = Wish {
+            out: dir.path().join("run.mp4"),
+            width: 64,
+            height: 48,
+        };
+        let job = Job::start(ffmpeg, software(), wish.clone(), 1, || {}).unwrap();
+        drop(TcpStream::connect((Ipv4Addr::LOCALHOST, job.ports()[0])).unwrap());
+        assert!(matches!(wait(&job), State::Failed(why) if why.contains("stopped sending")));
+        assert!(!wish.out.exists());
+    }
+
+    #[test]
+    fn the_software_encoder_is_always_offered_last() {
+        let all = encoders();
+        assert!(!all.last().unwrap().hardware);
+        assert!(all[..all.len() - 1].iter().all(|e| e.hardware));
+    }
+}
