@@ -753,8 +753,6 @@ struct App {
     to_check: std::collections::VecDeque<std::path::PathBuf>,
     /// The ones among them nobody asked for: they play unseen so that jumps are quick from the start.
     unasked: std::collections::HashSet<std::path::PathBuf>,
-    /// Show the recordings on the SD card that are copied already or have no run in them.
-    show_all_console: bool,
     /// The recordings whose list of attempts is open.
     open_attempts: std::collections::HashSet<std::path::PathBuf>,
     /// Folded runs of resets the player opened, by their newest replay's path.
@@ -922,7 +920,6 @@ impl App {
             check: None,
             to_check: Default::default(),
             unasked: Default::default(),
-            show_all_console: false,
             open_attempts: Default::default(),
             replay_filters: Default::default(),
             open_resets: Default::default(),

@@ -3,7 +3,7 @@
 use super::*;
 use crate::checks::Outcome;
 use crate::replays::{format_ms, RoomSplit};
-use crate::runs::{self, Best, Category, Run, Segment, Verdict};
+use crate::runs::{self, Best, Category, Run, Verdict};
 
 /// What a card needs to show of a run.
 #[derive(Clone, Copy)]
