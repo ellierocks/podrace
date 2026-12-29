@@ -586,6 +586,8 @@ pub enum Shown {
         /// As they were before a jump that needed another game.
         speed: Option<u32>,
         paused: bool,
+        /// The viewer put the controls away.
+        hidden: bool,
     },
     /// Unseen and as fast as it can, to keep its moments in this file for others to go to.
     Unseen(PathBuf),
@@ -693,6 +695,7 @@ const LINK_VARS: [&str; 22] = [
     "PODRACE_PC_REPLAY_FROM",
     "PODRACE_PC_REPLAY_SPEED",
     "PODRACE_PC_REPLAY_PAUSED",
+    "PODRACE_PC_REPLAY_HIDDEN",
     "PODRACE_PC_REPLAY_SEEKED",
     "PODRACE_PC_DXVK_PASSED",
 ];
@@ -970,12 +973,15 @@ fn configure_env(
             command.env("PODRACE_PC_REPLAY_STATES", "1");
         }
         match &plan.shown {
-            Shown::Run { timeline, part, from, speed, paused } => {
+            Shown::Run { timeline, part, from, speed, paused, hidden } => {
                 command
                     .env("PODRACE_PC_REPLAY_TIMELINE", env_path(timeline, wine))
                     .env("PODRACE_PC_REPLAY_PART", part.to_string());
                 if *paused {
                     command.env("PODRACE_PC_REPLAY_PAUSED", "1");
+                }
+                if *hidden {
+                    command.env("PODRACE_PC_REPLAY_HIDDEN", "1");
                 }
                 if let Some(speed) = speed {
                     command.env("PODRACE_PC_REPLAY_SPEED", speed.to_string());
@@ -1722,7 +1728,7 @@ mod tests {
         assert_eq!(env(&command, "PODRACE_PC_REPLAY_PREPARE"), Some(Some("1".into())));
         assert_eq!(env(&command, "PODRACE_PC_REPLAY_CACHE"), Some(Some("Z:\\tmp\\a.seek".into())));
         plan.states = true;
-        let run = |from| Shown::Run { timeline: "/tmp/timeline.txt".into(), part: 1, from, speed: Some(3), paused: true };
+        let run = |from| Shown::Run { timeline: "/tmp/timeline.txt".into(), part: 1, from, speed: Some(3), paused: true, hidden: true };
         plan.shown = run(1800);
         configure(&mut command, &plan);
         assert_eq!(env(&command, "PODRACE_PC_REPLAY_STATES"), Some(Some("1".into())));
@@ -1736,6 +1742,7 @@ mod tests {
         assert_eq!(env(&command, "PODRACE_PC_REPLAY_PART"), Some(Some("1".into())));
         assert_eq!(env(&command, "PODRACE_PC_REPLAY_SPEED"), Some(Some("3".into())));
         assert_eq!(env(&command, "PODRACE_PC_REPLAY_PAUSED"), Some(Some("1".into())));
+        assert_eq!(env(&command, "PODRACE_PC_REPLAY_HIDDEN"), Some(Some("1".into())));
     }
 
     #[cfg(unix)]

@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <mutex>
@@ -23,6 +24,7 @@
 #include "Core/Host.h"
 #include "Core/Orca/GpuDiagnostics.h"
 #include "Core/Orca/Perf.h"
+#include "Core/Rollback/LinkReplay.h"
 #include "Core/Rollback/Rollback.h"
 #include "Core/System.h"
 
@@ -1235,6 +1237,7 @@ void Presenter::Present(PresentInfo* present_info, bool window_requested)
   if (m_test_target)
     ApplyTestPresentSize();
   UpdateDrawRectangle();
+  Rollback::LinkReplay::UpdateControls(m_backbuffer_width, m_backbuffer_height);
 
   g_gfx->BeginUtilityDrawing();
   if (m_test_framebuffer)
@@ -1258,6 +1261,17 @@ void Presenter::Present(PresentInfo* present_info, bool window_requested)
     MathUtil::Rectangle<int> render_source_rc = AdjustForCustomCrop(m_xfb_rect);
     AdjustRectanglesToFitBounds(&render_target_rc, &render_source_rc, m_backbuffer_width,
                                 m_backbuffer_height);
+    // The replay controls take their room from the bottom of the window.
+    if (const float share = Rollback::LinkReplay::PictureShare(); share < 1.0f)
+    {
+      const float middle = m_backbuffer_width / 2.0f;
+      const auto across = [&](int x) {
+        return static_cast<int>(std::lround(middle + (x - middle) * share));
+      };
+      const auto down = [&](int y) { return static_cast<int>(std::lround(y * share)); };
+      render_target_rc = {across(render_target_rc.left), down(render_target_rc.top),
+                          across(render_target_rc.right), down(render_target_rc.bottom)};
+    }
     RenderXFBToScreen(render_target_rc, m_xfb_entry->texture.get(), render_source_rc);
   }
 

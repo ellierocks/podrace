@@ -39,6 +39,7 @@ class System;
 //   ORCA_LINK_REPLAY_HELPER=<k>   one of those, from 1. It plays parts until none are left
 //   ORCA_LINK_REPLAY_FOLLOW=1     another process prepares this replay; use its states as they come
 //   ORCA_LINK_REPLAY_CACHE=<dir>  where the states are (default: ReplaySeek in the user's cache)
+//   ORCA_LINK_REPLAY_ART=<disc>   the player's copy of the game, for the controls' pictures
 //   ORCA_LINK_WATCH, ORCA_LINK_WATCH_OUT  as in a link run (RamWatch.h): logs the replay's RAM, to
 //                                 split a recording made without it
 // and reads its status on stdout as LinkMatch's "lk" lines: "seeking" (detail
@@ -65,6 +66,7 @@ enum class ReplayKey
   PageDown,
   Home,
   End,
+  H,
   Q,
   Escape,
 };
@@ -75,12 +77,22 @@ bool Enabled();
 // Starting Slot A memory card state carried by a console replay (read before hardware init), if any.
 const std::optional<ConsoleReplay::StartingSave>& StartingConsoleSave();
 
-// Controls drawn over the replay picture.
+// The controls of a replay. The PC game's (Launcher/pc/replay-ui.c) look, show and hide by the same
+// rules. Change both together.
+
+// Before each picture, on the video thread: decides whether the controls show, with the window's
+// size.
+void UpdateControls(int width, int height);
+// How much of the window's height the picture keeps, so that the controls never cover the run.
+float PictureShare();
 void DrawControls();
+// The mouse pointer comes and goes with the controls.
+bool HidesPointer();
 
 // Pointer events with coordinates as fractions [0, 1] of the window size.
 // Returns true if the replay bar consumed the event.
 bool PointerMove(float x, float y);
+void PointerLeave();
 bool PointerButton(float x, float y, bool down);
 // Convenience wrapper for a single left-click press+release.
 bool ClickControls(float x, float y);

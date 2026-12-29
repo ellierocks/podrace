@@ -690,12 +690,24 @@ Leave your room before watching, and use the same game disc revision (GameCube) 
 install as the recording. **Watch** turns on the same mods (and Gecko codes on GameCube) that the run
 used, and opens the replay in a window with the same controls in both games.
 
-A floating bar appears at the bottom when you move the mouse, pause, seek or reach the end, and hides
-itself after 2.5 seconds of playing. It has buttons for previous/next level, `-5s` / `+5s`, `-1f` / `+1f`
-frame stepping, Play/Pause (or Watch again at the end on GameCube), playback speed (`0.25x`, `0.5x`, `1x`,
-`2x`, `4x`, `8x`) and Stop/Close, plus a timeline you can click or drag. Hovering or dragging shows the
-time, room name and split time (or level), and markers along the bar for levels, room splits, loads,
-pauses, desyncs and (in combined PC runs) restarts.
+The controls appear along the bottom when you move the mouse, pause, seek or reach the end. While they show,
+the picture is a little smaller, so they never cover the run. After 2.5 seconds of playing without the mouse
+on them they leave again, and the pointer goes with them.
+
+**To record a clean picture,** press `H`, click **Hide** or press `B` on a controller. The controls and the
+pointer then stay away, also when you pause, seek or move the mouse, until you press `H` or `B` again. Every
+other key keeps working.
+
+- **The timeline** is split into chapters, each with the portrait of a character from it. Click a portrait to go
+  to the start of its chapter. Point at the timeline, or drag it, to see the time, chapter, room and split time.
+  Under it are loads (gold) and pauses (purple). A tall green line is New Game, gold the end of the run, white a
+  restart and red a desync.
+- **The buttons** go to the previous or next room, 5 seconds or one frame either way, play and pause (or watch
+  again at the end on GameCube), change the speed from `0.25x` to `8x`, hide the controls and close the replay.
+  Click the speed itself for normal speed. Point at a button to see what it does and its key.
+- **While paused** the frame number shows beside the time.
+
+The portraits and lettering come from your own copy of the game.
 
 Click anywhere on the timeline to go there, or drag it to see the run go by under the pointer. A jump lands in
 about a tenth of a second, in both directions and across the resets of a PC run, wherever the
@@ -719,15 +731,16 @@ timeline is filled in.
 | Back / forward 5 seconds | `Left` / `Right` | D-pad `Left` / `Right` | D-pad `Left` / `Right` |
 | Back / forward 10 seconds | `J` / `L` | | |
 | Back / forward one frame (pauses) | `,` / `.` | `X` / `Y` | `X` / `Y` |
-| Previous / next level | `P` or `Page Up` / `N` or `Page Down` | `L` / `R` | `LB` / `RB` |
+| Previous / next room | `P` or `Page Up` / `N` or `Page Down` | `L` / `R` | `LB` / `RB` |
 | Slower / faster (`0.25x` to `8x`) | `-` or `[` / `+` or `]` | `Z` cycles speed | `Back` cycles speed |
 | Normal speed (`1x`) | `0` | | |
 | Start / end of replay | `Home` / `End` | | |
-| Show controls | Move mouse | `B` | `B` |
+| Hide the controls until you bring them back | `H` | `B` | `B` |
+| Full screen (GameCube) | `F` | | |
 | Close / stop replay | `Esc` or `Q` | | |
 
 On GameCube, controller shortcuts are ignored when Port 1 is mapped to the keyboard so your keys don't
-trigger twice. Pressing previous level within 1.5 seconds of a level's start jumps to the level before it.
+trigger twice. Pressing previous room within 1.5 seconds of a room's start goes to the room before it.
 
 ### Splits
 

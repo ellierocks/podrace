@@ -571,6 +571,11 @@ void PictureRect(ImVec2* pic, ImVec2* pic_size)
     {
       *pic = ImVec2(static_cast<float>(r.left), static_cast<float>(r.top));
       *pic_size = ImVec2(static_cast<float>(r.GetWidth()), static_cast<float>(r.GetHeight()));
+      // Present() draws it smaller while the replay controls show.
+      const float share = Rollback::LinkReplay::PictureShare();
+      const float middle = ImGui::GetIO().DisplaySize.x / 2;
+      *pic = ImVec2(middle + (pic->x - middle) * share, pic->y * share);
+      *pic_size = ImVec2(pic_size->x * share, pic_size->y * share);
     }
   }
 }
