@@ -22,6 +22,7 @@ pub(crate) fn app(dir: &std::path::Path, ready: bool) -> App {
     let mut disc_id = None;
     if ready {
         settings.name = "Runner".into();
+        (settings.setup_gc, settings.setup_pc) = (true, true);
         settings.disc = Some("/games/LEGO Star Wars (USA).rvz".into());
         settings.pc_game = Some("/games/LEGO Star Wars".into());
         disc_id = Some(disc::DiscId { game: disc::LSW1.into(), revision: 1 });
@@ -35,6 +36,7 @@ pub(crate) fn app(dir: &std::path::Path, ready: bool) -> App {
         std::sync::mpsc::channel(),
         egui::Context::default(),
     );
+    app.pc_runner = || Ok("podrace-pc".into());
     app.adapter = Some(adapter::Status::Windows(adapter::Windows::default()));
     app.adapter_read_at = Some(std::time::Instant::now() + std::time::Duration::from_secs(3600));
     app.pc_linux = Some(pc_linux::Monitor::fixed(pc_linux::SetupReport {
@@ -380,7 +382,31 @@ fn render_page_previews() {
     let dir = std::env::temp_dir().join(format!("podrace-ui-pages-{}", std::process::id()));
     let shots: &[(&str, fn(&mut App, RoomMode))] = &[
         ("play", |a, _| a.settings.emulator = std::env::current_exe().ok()),
-        ("first-run", |_, _| {}),
+        ("first-run", |a, _| {
+            a.pc_linux = Some(pc_linux::Monitor::fixed(pc_linux::SetupReport {
+                ready: true,
+                installs: vec!["/games/LEGO Star Wars".into()],
+                ..Default::default()
+            }));
+        }),
+        ("setup-name", |a, _| {
+            (a.settings.setup_gc, a.settings.setup_pc) = (false, false);
+            a.settings.name.clear();
+            a.settings.emulator = std::env::current_exe().ok();
+        }),
+        ("setup-controls", |a, _| {
+            (a.settings.setup_gc, a.settings.setup_pc) = (false, false);
+            a.settings.emulator = std::env::current_exe().ok();
+        }),
+        ("setup-try", |a, _| {
+            (a.settings.setup_gc, a.settings.setup_pc) = (false, false);
+            a.settings.emulator = std::env::current_exe().ok();
+            a.setup.iter_mut().for_each(|s| s.finish_controls());
+        }),
+        ("setup-change", |a, _| {
+            a.settings.emulator = std::env::current_exe().ok();
+            a.setup.iter_mut().for_each(|s| s.editing = true);
+        }),
         ("codes-edit", |a, _| {
             a.page = Page::Mods;
             add_codes(a);

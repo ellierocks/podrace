@@ -355,7 +355,7 @@ impl App {
         }
     }
 
-    fn now_playing(&mut self, ui: &mut egui::Ui) {
+    pub(super) fn now_playing(&mut self, ui: &mut egui::Ui) {
         let (title, status) = if let Some(p) = &self.playback {
             (&p.title, playback_status(p))
         } else if let Some(p) = &self.pc_playback {
@@ -404,6 +404,78 @@ impl App {
             } else {
                 self.stop_pc_replay();
             }
+        }
+    }
+
+    /// The newest run, to watch from Play. What's being watched takes its place.
+    pub(super) fn last_run(&mut self, ui: &mut egui::Ui) {
+        if self.playback.is_some() || self.pc_playback.is_some() {
+            self.now_playing(ui);
+            return;
+        }
+        let pc = self.settings.play_pc;
+        if !self.busy() {
+            if pc {
+                self.load_pc_replays();
+            } else {
+                self.load_replays();
+            }
+        }
+        // Not a reset, or the logos before one.
+        const SHORT: u32 = 60 * 60;
+        let newest = |frames: u32, run: Option<&crate::runs::Run>| frames > SHORT || run.is_some_and(|r| r.cleared() > 0);
+        let found = if pc {
+            let list = self.pc_replays.iter().flatten().enumerate();
+            list.filter(|(_, r)| newest(r.frames, r.run.as_ref())).map(|(i, r)| (i, RunCard::pc(r, None))).next()
+        } else {
+            let list = self.replays.iter().flatten().enumerate();
+            list.filter(|(_, r)| newest(r.frames, r.run())).map(|(i, r)| (i, RunCard::gc(r, None))).next()
+        };
+        let Some((index, run)) = found else { return };
+        let blocked = self.watch_blocked(true);
+        let complete = run.run.and_then(|s| s.run.complete().first().copied());
+        let (time, color) = match complete {
+            Some((_, ms)) => (replays::format_ms(ms), GOOD),
+            None => (run.length(), TEXT),
+        };
+        let mut title = match complete {
+            Some((category, _)) => format!("Your last run, {}", category.name()),
+            None => "Your last run".to_string(),
+        };
+        match run.partner {
+            Some("") => title.push_str(" with your partner"),
+            Some(partner) => title.push_str(&format!(" with {partner}")),
+            None => title.push_str(" solo"),
+        }
+        let mut about = run.date();
+        if let (None, Some(level)) = (complete, run.level) {
+            about.push_str(&format!("  ·  Reached {level}"));
+        }
+        let mut action = None;
+        card(ui, |ui| {
+            ui.set_width(ui.available_width());
+            let size = Vec2::new(ui.available_width(), 38.0);
+            ui.allocate_ui_with_layout(size, Layout::right_to_left(Align::Center), |ui| {
+                let watch = egui::Button::new("Watch").min_size(Vec2::new(88.0, 34.0));
+                let can = blocked.is_none() && run.playable;
+                let why = run.unplayable().or(blocked).unwrap_or_default();
+                if ui.add_enabled(can, watch).on_disabled_hover_text(why).clicked() {
+                    action = Some(ReplayAction::Watch(index, run.title(), false, 0, run.shown.cloned()));
+                }
+                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                    ui.label(RichText::new(time).font(display(26.0)).color(color));
+                    ui.vertical(|ui| {
+                        ui.add_space(1.0);
+                        ui.spacing_mut().item_spacing.y = 0.0;
+                        ui.spacing_mut().interact_size.y = 18.0;
+                        ui.add(egui::Label::new(title).truncate());
+                        ui.add(egui::Label::new(RichText::new(about).small().color(WEAK)).truncate());
+                    });
+                });
+            });
+        });
+        if let Some(action) = action {
+            self.replay_action(action);
         }
     }
 
@@ -1648,6 +1720,25 @@ impl RunCard<'_> {
         self.length.map_or_else(|| replays::duration(self.frames), |ms| replays::duration(ms / 1000 * replays::FPS))
     }
 
+    fn date(&self) -> String {
+        let date = replays::date(self.started);
+        if self.console { date.trim_end_matches(" UTC").into() } else { date }
+    }
+
+    /// What to call it while it plays.
+    fn title(&self) -> String {
+        let partner = self.partner.map(|name| if name.is_empty() { "your partner" } else { name });
+        match (self.pc, self.by, partner) {
+            (false, _, None) => "your GameCube solo run".into(),
+            (false, _, Some(p)) => format!("the GameCube run with {p}"),
+            (true, by, partner) => {
+                let whose = by.map_or("your".into(), |me| format!("{me}'s"));
+                let run_with = partner.map_or("solo run".into(), |p| format!("run with {p}"));
+                format!("{whose} PC {run_with} ({})", replays::date(self.started))
+            }
+        }
+    }
+
     /// Why it can't be played, if so.
     fn unplayable(&self) -> Option<&str> {
         (!self.playable).then(|| self.warning.as_deref().unwrap_or("This replay cannot be played."))
@@ -1671,15 +1762,7 @@ pub(super) fn replay_card(
         (Some(me), None) => format!("Solo by {me}"),
         (Some(me), Some(p)) => format!("{me} with {p}"),
     };
-    let title = || match (run.pc, run.by, partner) {
-        (false, _, None) => "your GameCube solo run".into(),
-        (false, _, Some(p)) => format!("the GameCube run with {p}"),
-        (true, by, partner) => {
-            let whose = by.map_or("your".into(), |me| format!("{me}'s"));
-            let run_with = partner.map_or("solo run".into(), |p| format!("run with {p}"));
-            format!("{whose} PC {run_with} ({})", replays::date(run.started))
-        }
-    };
+    let title = || run.title();
     section(ui, |ui| {
         ui.spacing_mut().item_spacing.y = 3.0;
         ui.horizontal(|ui| {
@@ -1704,10 +1787,7 @@ pub(super) fn replay_card(
                 });
             });
         });
-        let mut about = replays::date(run.started);
-        if run.console {
-            about.truncate(about.len() - " UTC".len());
-        }
+        let mut about = run.date();
         if partner.is_some() && !run.room.is_empty() {
             about.push_str(&format!("   ·   Room {}", run.room));
         }

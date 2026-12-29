@@ -36,6 +36,10 @@ impl App {
         }
 
         let on = self.mods_on();
+        // Play has half a page for them, so what each does is under the pointer.
+        let notes = room.is_some();
+        let option = if notes { option } else { short_option };
+        let picked = if notes { picked_row } else { short_picked };
         if pc {
             if room.is_none() {
                 option(
@@ -59,7 +63,7 @@ impl App {
                     "Skips the Nvidia intro and the title screen movie. Leaves chapter cutscenes, loading and timing alone.",
                 );
             }
-            if picked_row(ui, "Mods", &on, true) {
+            if picked(ui, &on, true) {
                 self.page = Page::Mods;
             }
             return;
@@ -95,7 +99,7 @@ impl App {
                 "Port 2 uses the controller in adapter port 2, or your port 2 bindings. The guest watches a few frames behind, without rollback.");
             watching = host_spectator.unwrap_or(lobby.spectator);
         }
-        if picked_row(ui, "Mods", &on, !guest) {
+        if picked(ui, &on, !guest) {
             self.page = Page::Mods;
         }
         egui::CollapsingHeader::new("Advanced")
@@ -122,12 +126,12 @@ impl App {
 const COLUMN: f32 = 206.0;
 
 /// The names of what's on, and a link to the page where they are picked. True when it was clicked.
-fn picked_row(ui: &mut egui::Ui, label: &str, names: &[String], manage: bool) -> bool {
+fn picked_row(ui: &mut egui::Ui, names: &[String], manage: bool) -> bool {
     ui.horizontal(|ui| {
         ui.scope(|ui| {
             ui.set_width(COLUMN);
             ui.add_space(ui.spacing().icon_width + ui.spacing().icon_spacing);
-            ui.label(label);
+            ui.label("Mods");
         });
         let summary = if names.is_empty() { "None on".into() } else { names.join(", ") };
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -141,6 +145,34 @@ fn picked_row(ui: &mut egui::Ui, label: &str, names: &[String], manage: bool) ->
         .inner
     })
     .inner
+}
+
+fn short_picked(ui: &mut egui::Ui, names: &[String], _: bool) -> bool {
+    ui.horizontal(|ui| {
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            let clicked = ui.link(if names.is_empty() { "Add mods" } else { "Change" }).clicked();
+            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                let summary = if names.is_empty() { "No mods".into() } else { names.join(", ") };
+                ui.add(egui::Label::new(RichText::new(&summary).color(WEAK)).truncate()).on_hover_text(summary);
+            });
+            clicked
+        })
+        .inner
+    })
+    .inner
+}
+
+fn short_option(ui: &mut egui::Ui, label: &str, local: &mut bool, fixed: Option<bool>, note: &str, tip: &str) {
+    let mut value = fixed.unwrap_or(*local);
+    ui.scope(|ui| {
+        ui.visuals_mut().disabled_alpha = 0.7;
+        let check = ui.add_enabled(fixed.is_none(), egui::Checkbox::new(&mut value, label));
+        if check.changed() {
+            *local = value;
+        }
+        let tip = format!("{note}\n{tip}");
+        check.on_hover_text(&tip).on_disabled_hover_text(tip);
+    });
 }
 
 /// A host value is read-only and must never overwrite the guest's own preferences.
@@ -249,43 +281,54 @@ mod tests {
     }
 
     #[test]
-    fn setup_is_first_until_ready_and_solo_does_not_need_a_name() {
+    fn a_new_player_is_set_up_first_and_then_both_ways_to_play_are_side_by_side() {
         let dir = tempfile::tempdir().unwrap();
         for pc in [false, true] {
             let mut app = previews::app(dir.path(), false);
             app.settings.play_pc = pc;
-            let empty = render(&mut app, 820.0, false);
-            assert!(rect(&empty, "Your setup").bottom() < rect(&empty, "Host a room").top());
-            assert_eq!(
-                empty
-                    .iter()
-                    .filter(|(s, _)| s == "Set up your name and game first.")
-                    .count(),
-                2
-            );
-            rect(
-                &empty,
-                if pc {
-                    "Choose a game folder first."
-                } else {
-                    "Choose a disc image first."
-                },
-            );
+            let new = render(&mut app, 820.0, false);
+            for step in ["Find your game", "Your name", "Your controls", "Try it"] {
+                rect(&new, step);
+            }
+            rect(&new, if pc { "Choose folder…" } else { "Choose file…" });
+            assert!(!new.iter().any(|(s, _)| s == "Open a room" || s == "Next" || s == "Change"));
+
+            let mut app = previews::app(dir.path(), true);
+            app.settings.play_pc = pc;
+            app.settings.emulator = std::env::current_exe().ok();
+            let ready = render(&mut app, 820.0, false);
+            let (room, solo) = (rect(&ready, "Open a room"), rect(&ready, "Start a run"));
+            assert!(room.right() < solo.left() && (room.top() - solo.top()).abs() < 30.0);
+            rect(&ready, "Change setup");
+            assert!(!ready.iter().any(|(s, _)| s.contains("Room server") || s == "Find your game"));
+
+            // Solo needs no name, and co-op asks for it where it's missing.
+            app.settings.name.clear();
+            let nameless = render(&mut app, 820.0, false);
+            rect(&nameless, "Enter your name, then open a room.");
+            rect(&nameless, "What your partner sees");
+
+            // A setup that isn't finished goes on where it was.
+            *app.settings.set_up_mut(pc) = false;
+            let unnamed = render(&mut app, 820.0, false);
+            rect(&unnamed, "Next");
+            rect(&unnamed, "Skip");
+            app.setup = Default::default();
+            app.settings.name = "Runner".into();
+            *app.settings.set_up_mut(pc) = false;
+            let halfway = render(&mut app, 820.0, false);
+            assert!(rect(&halfway, "Your controls").top() > rect(&halfway, "Your name").bottom());
+            assert_eq!(halfway.iter().filter(|(s, _)| s == "Change").count(), 2);
+
+            // A game that has gone brings the first step back.
+            *app.settings.set_up_mut(pc) = true;
+            app.settings.disc = None;
+            app.disc_id = None;
+            app.settings.pc_game = None;
+            let gone = render(&mut app, 820.0, false);
+            rect(&gone, "Your setup");
+            rect(&gone, if pc { "Choose folder…" } else { "Choose file…" });
         }
-        let mut app = previews::app(dir.path(), true);
-        app.settings.emulator = std::env::current_exe().ok();
-        app.settings.name.clear();
-        let nameless = render(&mut app, 820.0, false);
-        rect(&nameless, "Enter your name first.");
-        rect(
-            &nameless,
-            "No added input delay. A second player can join on port 2.",
-        );
-        app.settings.name = "Runner".into();
-        let ready = render(&mut app, 820.0, false);
-        assert!(rect(&ready, "Your setup").top() > rect(&ready, "Start").bottom());
-        assert!(!ready.iter().any(|(s, _)| s.contains("Room server")));
-        rect(&ready, "Change");
     }
 
     #[test]
@@ -295,9 +338,9 @@ mod tests {
         app.settings.emulator = std::env::current_exe().ok();
         for width in [820.0, 1000.0] {
             let solo = render(&mut app, width, false);
-            assert!(rect(&solo, "Start").bottom() < rect(&solo, "Fast loads").top());
+            assert!(rect(&solo, "Start a run").bottom() < rect(&solo, "Fast loads").top());
             rect(&solo, "Player names");
-            rect(&solo, "Manage");
+            rect(&solo, "Add mods");
             assert!(!solo
                 .iter()
                 .any(|(s, _)| s == "Dual core" || s == "Spectator mode" || s == "Skip intro"));
@@ -381,13 +424,11 @@ mod tests {
 
         let recorded = render(&mut app, 820.0, false);
         rect(&recorded, "Save a replay");
-        rect(&recorded, "Background loads finish at once, and Skip intro is off.");
 
         // Unrecorded solo: checkbox is interactive and toggles pc_skip_intro.
         app.settings.pc_record_solo = false;
         let unrecorded = render(&mut app, 820.0, false);
         rect(&unrecorded, "Skip intro");
-        rect(&unrecorded, "Skip the opening movies.");
 
         let ctx = egui::Context::default();
         style(&ctx);
@@ -426,7 +467,6 @@ mod tests {
         app.settings.pc_record_solo = true;
         let recorded = render(&mut app, 820.0, false);
         rect(&recorded, "Skip intro");
-        rect(&recorded, "Off while recording, as a run's time has it.");
         let pos = rect(&frame(&mut app, vec![]), "Skip intro").center();
         for pressed in [true, false] {
             frame(

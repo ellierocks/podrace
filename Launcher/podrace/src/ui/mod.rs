@@ -26,6 +26,7 @@ mod replays_page;
 mod room;
 mod run_options;
 mod settings_page;
+mod setup;
 mod shell;
 mod splits;
 mod theme;
@@ -46,6 +47,7 @@ use widgets::*;
 pub use controls_page::PcBinding;
 pub use theme::style;
 pub(crate) use replays_page::ReplayFilter;
+pub(crate) use setup::Setup;
 
 impl eframe::App for App {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {

@@ -59,7 +59,7 @@ way on both.
 - Multi-segment save-and-reset runs can be bundled into a single `.podrace-run` archive with continuity
   checks and Any% timing (automatic on PC when continuing from a matching save, or with **Combine…**). On
   GameCube, starting a New Game splits into a fresh replay file so mid-run resets stay in one run.
-- **Play solo** runs on one machine with no added input delay, with separate **Save co-op runs** and
+- **Solo** runs on one machine with no added input delay, with separate **Save co-op runs** and
   **Save solo runs** switches on **Replays**. On GameCube a second player can join on the adapter's port 2,
   or with the keys or gamepad set for Port 2.
 
@@ -86,8 +86,8 @@ way on both.
 
 1. On **Windows**, run the `.msi` installer (no administrator needed), or extract the full ZIP
    and start `podrace.exe`. On **Linux**, extract the full ZIP and start `podrace`.
-2. Enter your name, choose **GameCube** or **PC** at the top of the sidebar, then your disc image or the
-   PC game's folder.
+2. Choose **GameCube** or **PC** at the top of the sidebar and follow the four steps on **Play**: find your
+   game, enter your name, pick your controls and try it.
 3. One player clicks **Open a room** and sends the four-letter code. The other enters it and clicks
    **Join**.
 4. Both click **I'm ready**. The host clicks **Start the run**.
@@ -96,7 +96,7 @@ Only join people you trust: your partner's computer can see your IP address, and
 game can change yours.
 
 The GameCube game's first start compiles its shaders, which takes about a minute. To run alone, click
-**Start** under **Play solo** instead.
+**Start a run** under **Solo** instead.
 
 [Launcher/README.md](Launcher/README.md) is the full guide: input delay, saving, room servers,
 mods, Gecko codes, replays and settings.

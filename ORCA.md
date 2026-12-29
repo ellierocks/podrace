@@ -570,7 +570,7 @@ files (`dspdump`, the effects at 32 kHz; `dtkdump`, the streamed music at 48 kHz
 
 ### Solo runs
 
-`ORCA_SOLO=1` (with `ORCA_SESSION=1` and no `ORCA_LINK`) is the launcher's **Play solo**: a session
+`ORCA_SOLO=1` (with `ORCA_SESSION=1` and no `ORCA_LINK`) is the launcher's **Solo**: a session
 with no link and no rollback (`Rollback/SoloRun.h`). Each frame boundary reads the pads once, before
 the SI relatch, so the game sees them on the frame they were read. Port 1 is the player's own
 controller (`ReadLocalPad`); port 2 is the GameCube adapter's port 2 when port 1 plays on the

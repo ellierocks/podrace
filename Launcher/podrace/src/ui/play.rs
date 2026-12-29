@@ -36,30 +36,20 @@ impl App {
         };
         let game = self.check_game(report.as_ref());
         let named = !self.settings.name.trim().is_empty();
-        let complete = named && game.ready;
-        let edit_id = ui.make_persistent_id(("change_setup", pc));
-        let editing = ui.data(|d| d.get_temp::<bool>(edit_id).unwrap_or(false));
-        let setup_first = !complete || editing;
-        let room = busy.or(match (named, game.ready) {
-            (false, false) => Some("Set up your name and game first."),
-            (false, true) => Some("Enter your name first."),
-            (true, false) => Some(game.hint),
-            (true, true) => None,
-        });
+        let setting_up = !*self.settings.set_up(pc) || !game.ready || self.setup[usize::from(pc)].editing;
         let solo = busy.or_else(|| {
-            if !game.ready {
-                Some(game.hint)
-            } else if !pc && self.dolphin_open(ui.ctx()) {
-                Some("Close Podrace Dolphin first.")
-            } else {
-                None
-            }
+            (!pc && self.dolphin_open(ui.ctx())).then_some("Close Podrace Dolphin first.")
         });
 
         egui::ScrollArea::vertical()
+            .id_salt(("play", setting_up))
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 page_body(ui, |ui| {
+                    if setting_up {
+                        self.setup_page(ui, &game, report.as_ref());
+                        return;
+                    }
                     let copy = if pc { "PC, Japanese 1.0" } else { "GameCube, USA" };
                     // The logo already names the game.
                     let subtitle = if crate::game_art::get(ui.ctx()).is_some() {
@@ -74,37 +64,12 @@ impl App {
                             self.pc_linux = None;
                         }
                     }
-                    if setup_first {
-                        self.setup_card(ui, &game, report.as_ref(), complete, edit_id);
-                    }
-                    panel_columns(ui, |cols| {
-                        self.host_card(&mut cols[0], mode, room);
-                        self.join_card(&mut cols[1], mode, room);
-                    });
-                    self.solo_card(ui, mode, solo);
-                    if !setup_first {
-                        ui.horizontal(|ui| {
-                            ui.label(RichText::new("Your setup").strong());
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                if ui.link("Change").clicked() {
-                                    ui.data_mut(|d| d.insert_temp(edit_id, true));
-                                }
-                                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                                    let summary = format!(
-                                        "{}  ·  {}  ·  {}",
-                                        self.settings.name.trim(),
-                                        game.file,
-                                        game.status
-                                    );
-                                    ui.add(
-                                        egui::Label::new(RichText::new(summary).color(WEAK))
-                                            .truncate(),
-                                    )
-                                    .on_hover_text(&game.path);
-                                });
-                            });
-                        });
-                    }
+                    even_cards(ui, egui::Id::unique(("play cards", pc)), [
+                        &mut |app: &mut Self, ui: &mut egui::Ui| app.co_op_card(ui, mode, named, busy),
+                        &mut |app: &mut Self, ui: &mut egui::Ui| app.solo_card(ui, mode, solo),
+                    ], self);
+                    self.last_run(ui);
+                    self.setup_line(ui, &game);
                     if self.settings.server() != DEFAULT_SERVER {
                         ui.horizontal_wrapped(|ui| {
                             ui.label(
@@ -116,184 +81,135 @@ impl App {
                             }
                         });
                     }
-                    if pc && pc::WINE && !pc::prefix_ready(&pc::prefix(&self.dirs.data)) {
-                        ui.label(
-                            RichText::new("Podrace sets up its own Wine prefix on the first launch.")
-                                .small()
-                                .color(WEAK),
-                        );
-                    }
                 });
             });
     }
 
-    fn host_card(&mut self, ui: &mut egui::Ui, mode: RoomMode, blocked: Option<&str>) {
-        card(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.spacing_mut().item_spacing.y = 8.0;
-            ui.horizontal(|ui| {
-                heading(ui, "Host a room");
-                if !self.host_here {
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        let more = egui::Button::new(RichText::new("More…").color(WEAK)).frame(false);
-                        egui::containers::menu::MenuButton::from_button(more).ui(ui, |ui| {
-                            host_here(ui, &mut self.host_here, self.settings.host_port);
-                        });
-                    });
+    /// What this player plays with, and the way back to the setup.
+    fn setup_line(&mut self, ui: &mut egui::Ui, game: &GameCheck) {
+        ui.horizontal(|ui| {
+            dot(ui, GOOD);
+            ui.label("Ready");
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if ui.link("Change setup").clicked() {
+                    self.setup[usize::from(self.settings.play_pc)].editing = true;
                 }
+                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                    let device = self.device_name();
+                    let parts = [self.settings.name.trim(), &game.file, &game.status, device.as_deref().unwrap_or("")];
+                    let parts: Vec<_> = parts.into_iter().filter(|part| !part.is_empty()).collect();
+                    ui.add(egui::Label::new(RichText::new(parts.join("  ·  ")).color(WEAK)).truncate())
+                        .on_hover_text(&game.path);
+                });
             });
-            ui.label(
-                RichText::new(blocked.unwrap_or("Share a code with your partner.")).color(WEAK),
-            );
-            if ui
-                .add_enabled_ui(blocked.is_none(), |ui| {
-                    ui.add_sized(
-                        [ui.available_width(), 44.0],
-                        big_button("Open a room", blocked.is_none()),
-                    )
-                })
-                .inner
-                .clicked()
-            {
-                self.connect(mode, None);
-            }
-            if self.host_here {
-                host_here(ui, &mut self.host_here, self.settings.host_port);
-            }
         });
     }
 
-    fn join_card(&mut self, ui: &mut egui::Ui, mode: RoomMode, blocked: Option<&str>) {
-        card(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.spacing_mut().item_spacing.y = 8.0;
-            ui.horizontal(|ui| {
-                heading(ui, "Join a room");
-            });
-            ui.label(
-                RichText::new(blocked.unwrap_or("Enter your partner's room code.")).color(WEAK),
-            );
-            ui.horizontal(|ui| {
-                let width = ui.available_width() - 90.0;
-                let edit = ui.add(
-                    egui::TextEdit::singleline(&mut self.join_code)
-                        .hint_text("ABCD")
-                        .char_limit(9)
-                        .font(display(26.0))
-                        .align(Align2::CENTER_CENTER)
-                        .margin(Margin::symmetric(8, 6))
-                        .desired_width(width),
-                );
-                if edit.changed() {
-                    self.join_code.make_ascii_uppercase();
-                }
-                let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                let join = ui.add_enabled(
-                    blocked.is_none(),
-                    big_button("Join", false).min_size(Vec2::new(80.0, 44.0)),
-                );
-                if blocked.is_none() && (join.clicked() || enter) {
-                    match normalize_code(&self.join_code) {
-                        Some(code) => self.connect(mode, Some(code)),
-                        None => self.error = Some("A room code is four letters.".into()),
-                    }
-                }
-            });
-            ui.add(
-                egui::Label::new(
-                    RichText::new(
-                        "Only join people you trust. Your computers connect directly, so your partner \
-                         can see your IP address, and the host's game can change yours.",
-                    )
-                    .small()
-                    .color(WEAK),
-                )
-                .wrap(),
-            );
+    fn co_op_card(&mut self, ui: &mut egui::Ui, mode: RoomMode, named: bool, busy: Option<&str>) {
+        let can = named && busy.is_none();
+        ui.horizontal(|ui| {
+            card_title(ui, "Co-op", &[Face::QuiGon, Face::ObiWan]);
+            if !self.host_here {
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let more = egui::Button::new(RichText::new("More…").color(WEAK)).frame(false);
+                    egui::containers::menu::MenuButton::from_button(more).ui(ui, |ui| {
+                        host_here(ui, &mut self.host_here, self.settings.host_port);
+                    });
+                });
+            }
         });
+        let text = busy.unwrap_or(if named {
+            "Share a code with your partner."
+        } else {
+            "Enter your name, then open a room."
+        });
+        ui.add(egui::Label::new(RichText::new(text).color(WEAK)).wrap());
+        // Stays while it's typed in.
+        let typing = ui.memory(|m| m.has_focus(setup::player_name_id()));
+        if !named || typing {
+            let width = ui.available_width();
+            setup::name_field(ui, &mut self.settings.name, width - 20.0);
+        }
+        if wide_button(ui, "Open a room", true, can) {
+            self.connect(mode, None);
+        }
+        if self.host_here {
+            host_here(ui, &mut self.host_here, self.settings.host_port);
+        }
+        ui.horizontal(|ui| {
+            let width = ui.available_width() - 90.0;
+            let edit = ui.add(
+                egui::TextEdit::singleline(&mut self.join_code)
+                    .hint_text("Partner's code")
+                    .char_limit(9)
+                    .font(display(22.0))
+                    .align(Align2::CENTER_CENTER)
+                    .margin(Margin::symmetric(8, 8))
+                    .desired_width(width),
+            );
+            if edit.changed() {
+                self.join_code.make_ascii_uppercase();
+            }
+            let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            let join = ui.add_enabled(can, big_button("Join", false).min_size(Vec2::new(80.0, 44.0)));
+            if can && (join.clicked() || enter) {
+                match normalize_code(&self.join_code) {
+                    Some(code) => self.connect(mode, Some(code)),
+                    None => self.error = Some("A room code is four letters.".into()),
+                }
+            }
+        });
+        small(ui, "Only join people you trust. They can see your IP address, and the host's game can change yours.");
     }
 
     fn solo_card(&mut self, ui: &mut egui::Ui, mode: RoomMode, blocked: Option<&str>) {
         let pc = mode == RoomMode::Pc;
-        card(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.spacing_mut().item_spacing.y = 5.0;
-            ui.horizontal(|ui| {
-                let width = ui.available_width() - 146.0;
-                ui.vertical(|ui| {
-                    ui.set_width(width);
-                    heading(ui, "Play solo");
-                    let description = if let Some(solo) = self.solo.as_ref().filter(|_| !pc) {
-                        match solo.status.as_str() {
-                            "preparing" => format!("Preparing shaders {}", solo.detail),
-                            _ => "Close the game or press Stop to end the run.".into(),
-                        }
-                    } else if pc && self.pc_starting {
-                        "Starting the PC game…".into()
-                    } else if pc && self.pc_game.is_some() {
-                        "Close the game to end the run.".into()
-                    } else if let Some(why) = blocked {
-                        why.into()
-                    } else if pc {
-                        "Play locally with your own saves.".into()
-                    } else {
-                        "No added input delay. A second player can join on port 2.".into()
-                    };
-                    ui.add(egui::Label::new(RichText::new(description).color(WEAK)).wrap());
-                });
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if let Some(run) = self.solo.as_ref().filter(|_| !pc) {
-                        if ui
-                            .add_enabled(
-                                !run.stopping,
-                                big_button("Stop", false).min_size(Vec2::new(110.0, 44.0)),
-                            )
-                            .clicked()
-                        {
-                            self.stop_solo();
-                        }
-                    } else {
-                        let label = if pc && self.pc_starting {
-                            "Starting…"
-                        } else if pc && self.pc_game.is_some() {
-                            "Playing"
-                        } else {
-                            "Start"
-                        };
-                        if ui
-                            .add_enabled(
-                                blocked.is_none(),
-                                big_button(label, false).min_size(Vec2::new(110.0, 44.0)),
-                            )
-                            .clicked()
-                        {
-                            if pc {
-                                self.start_pc(false, false)
-                            } else {
-                                self.start_solo()
-                            }
-                        }
-                        if pc && self.pc_starting {
-                            ui.spinner();
-                        }
-                    }
-                });
-            });
-            ui.separator();
-            ui.add_enabled_ui(
-                self.solo.is_none()
-                    && !self.pc_starting
-                    && self.pc_game.is_none()
-                    && self.playback.is_none()
-                    && self.pc_playback.is_none(),
-                |ui| {
-                    self.run_options(ui);
-                },
-            );
-            if pc {
-                restart_tip(ui, false);
+        ui.horizontal(|ui| card_title(ui, "Solo", &[Face::QuiGon]));
+        let text = if let Some(solo) = self.solo.as_ref().filter(|_| !pc) {
+            match solo.status.as_str() {
+                "preparing" => format!("Preparing shaders {}", solo.detail),
+                _ => "Close the game or press Stop to end the run.".into(),
             }
-        });
+        } else if pc && self.pc_starting {
+            "Starting the PC game…".into()
+        } else if pc && self.pc_game.is_some() {
+            "Close the game to end the run.".into()
+        } else if let Some(why) = blocked {
+            why.into()
+        } else if pc {
+            "Play on your own saves.".into()
+        } else {
+            "No added input delay.".into()
+        };
+        ui.add(egui::Label::new(RichText::new(text).color(WEAK)).wrap());
+        if let Some(run) = self.solo.as_ref().filter(|_| !pc) {
+            let stopping = run.stopping;
+            if wide_button(ui, "Stop", false, !stopping) {
+                self.stop_solo();
+            }
+        } else {
+            let label = if pc && self.pc_starting {
+                "Starting…"
+            } else if pc && self.pc_game.is_some() {
+                "Playing"
+            } else {
+                "Start a run"
+            };
+            if wide_button(ui, label, true, blocked.is_none()) {
+                if pc {
+                    self.start_pc(false, false)
+                } else {
+                    self.start_solo()
+                }
+            }
+        }
+        let idle = self.solo.is_none()
+            && !self.pc_starting
+            && self.pc_game.is_none()
+            && self.playback.is_none()
+            && self.pc_playback.is_none();
+        ui.add_enabled_ui(idle, |ui| self.run_options(ui));
+        small(ui, if pc { "Ctrl+Shift+R restarts the game." } else { "A second player can join on port 2." });
     }
 
     fn check_game(&mut self, report: Option<&pc_linux::SetupReport>) -> GameCheck {
@@ -315,16 +231,12 @@ impl App {
                 .unwrap_or_default(),
             file_ok: false,
             ready: false,
-            hint: if pc {
-                "Choose a game folder first."
-            } else {
-                "Choose a disc image first."
-            },
             status: String::new(),
             error: None,
         };
         if pc {
             let prefix = pc::prefix(&self.dirs.data);
+            let find_runner = self.pc_runner;
             match self.pc_install() {
                 None => return game,
                 Some(Err(why)) => {
@@ -334,18 +246,16 @@ impl App {
                         "Can't use this folder".into()
                     };
                     game.error = Some(why.to_string());
-                    game.hint = "Check your game folder.";
                     return game;
                 }
                 Some(Ok(install)) => {
                     game.file_ok = true;
                     game.status = "Japanese 1.0".into();
                     // launch_blocker also runs Wine and rotates logs. Keep those for launch.
-                    let runner = match pc::find_runner() {
+                    let runner = match find_runner() {
                         Ok(path) => path,
                         Err(why) => {
                             game.error = Some(why);
-                            game.hint = "Podrace PC files are missing.";
                             return game;
                         }
                     };
@@ -356,7 +266,6 @@ impl App {
                         && (report.is_some_and(|r| r.blocker.is_some())
                             || pc_linux::prefix_holds_install(&prefix, &install.root))
                     {
-                        game.hint = "Check your Wine setup.";
                         if report.is_none_or(|r| r.blocker.is_none()) {
                             game.error = Some("The game is inside Podrace's Wine prefix. Choose a separate folder or set PODRACE_WINEPREFIX.".into());
                         }
@@ -369,164 +278,73 @@ impl App {
                 None if self.settings.disc.is_none() => return game,
                 None => {
                     game.status = "Can't read this disc".into();
-                    game.hint = "Choose a readable disc image.";
                     return game;
                 }
                 Some(id) if id.game != disc::LSW1 => {
                     game.status = format!("{} isn't LSW1 (USA)", id.game);
-                    game.hint = "Choose the USA disc image.";
                     return game;
                 }
-                Some(id) => game.status = format!("{} · rev {}", id.game, id.revision),
+                Some(id) => game.status = format!("USA, revision {}", id.revision),
             }
             game.file_ok = true;
             if let Err(why) = self.ready_to_play() {
                 game.error = Some(why);
-                game.hint = "Set the emulator in Settings.";
                 return game;
             }
         }
         game.ready = true;
         game
     }
+}
 
-    fn setup_card(
-        &mut self,
-        ui: &mut egui::Ui,
-        game: &GameCheck,
-        report: Option<&pc_linux::SetupReport>,
-        complete: bool,
-        edit_id: egui::Id,
-    ) {
-        let pc = self.settings.play_pc;
-        card(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.spacing_mut().item_spacing.y = 8.0;
-            ui.horizontal_wrapped(|ui| {
-                heading(ui, "Your setup");
-                if complete {
-                    if ui.button("Done").clicked() {
-                        ui.data_mut(|d| d.remove::<bool>(edit_id));
-                    }
-                } else {
-                    ui.label(
-                        RichText::new("A name is optional for solo runs.").color(WEAK),
-                    );
+pub(super) struct GameCheck {
+    pub(super) file: String,
+    pub(super) path: String,
+    /// The game itself is right, whatever else is missing.
+    pub(super) file_ok: bool,
+    pub(super) ready: bool,
+    pub(super) status: String,
+    pub(super) error: Option<String>,
+}
+
+type CardPart<'a> = &'a mut dyn FnMut(&mut App, &mut egui::Ui);
+
+/// Two cards side by side, the shorter one as tall as the other.
+fn even_cards(ui: &mut egui::Ui, id: egui::Id, parts: [CardPart<'_>; 2], app: &mut App) {
+    let heights = ui.data(|d| d.get_temp::<[f32; 2]>(id)).unwrap_or_default();
+    let mut now = [0.0; 2];
+    panel_columns(ui, |cols| {
+        for ((part, ui), height) in parts.into_iter().zip(cols).zip(&mut now) {
+            card(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.spacing_mut().item_spacing.y = 8.0;
+                part(app, ui);
+                *height = ui.min_rect().height();
+                // The heights without this, or they would never shrink again.
+                let short = heights[0].max(heights[1]) - *height;
+                if short > ui.spacing().item_spacing.y {
+                    ui.allocate_space(Vec2::new(1.0, short - ui.spacing().item_spacing.y));
                 }
             });
-            ui.horizontal(|ui| {
-                setup_label(ui, "Your name");
-                let name = ui.add(
-                    egui::TextEdit::singleline(&mut self.settings.name)
-                        .hint_text("What your partner sees")
-                        .id(edit_id.with("name"))
-                        .desired_width(ui.available_width().min(260.0))
-                        .char_limit(24),
-                );
-                // Don't fold the form away after typing the first letter.
-                if !game.ready || name.has_focus() {
-                    ui.data_mut(|d| d.insert_temp(edit_id, game.ready));
-                }
-            });
-            let found = report.map(|r| r.installs.as_slice()).unwrap_or(&[]);
-            ui.horizontal(|ui| {
-                let label = if pc { "Game folder" } else { "Disc image" };
-                setup_label(ui, label);
-                let browse = egui::Button::new(RichText::new("Browse…").color(if game.file_ok {
-                    TEXT
-                } else {
-                    INK
-                }));
-                let browse = if game.file_ok {
-                    browse
-                } else {
-                    browse.fill(ACCENT)
-                };
-                if ui.add(browse).clicked() {
-                    if pc {
-                        let mut dialog = rfd::FileDialog::new()
-                            .set_title(format!("The folder with {}", pc::EXE_NAME));
-                        if pc::WINE {
-                            if let Some(dir) =
-                                pc_linux::browse_start_dir(self.settings.pc_game.as_deref(), found)
-                            {
-                                dialog = dialog.set_directory(dir);
-                            }
-                        }
-                        if let Some(dir) = dialog.pick_folder() {
-                            self.settings.pc_game = Some(dir);
-                            self.pc_check = None;
-                            crate::game_art::reload(ui.ctx());
-                        }
-                    } else if let Some(path) = rfd::FileDialog::new()
-                        .add_filter("GameCube disc", &["iso", "gcm", "rvz", "wia", "ciso"])
-                        .pick_file()
-                    {
-                        self.disc_id = disc::read_id(&path);
-                        self.settings.disc = Some(path);
-                        crate::game_art::reload(ui.ctx());
-                    }
-                }
-                let text = if game.path.is_empty() {
-                    if pc {
-                        "Japanese 1.0 without SecuROM"
-                    } else {
-                        "USA · ISO, RVZ, GCM, WIA or CISO"
-                    }
-                } else {
-                    &game.path
-                };
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if !game.status.is_empty() {
-                        status_text(ui, &game.status, if game.file_ok { GOOD } else { BAD });
-                    }
-                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                        ui.add(egui::Label::new(RichText::new(text).color(WEAK)).truncate())
-                            .on_hover_text(text);
-                    });
-                });
-            });
-            if let Some(why) = &game.error {
-                ui.add(egui::Label::new(RichText::new(why).color(BAD)).wrap());
-            }
-            if pc && self.settings.pc_game.is_none() {
-                for path in found {
-                    ui.horizontal(|ui| {
-                        if ui
-                            .button(if found.len() == 1 {
-                                "Use found install"
-                            } else {
-                                "Use"
-                            })
-                            .clicked()
-                        {
-                            self.settings.pc_game = Some(path.clone());
-                            self.pc_check = None;
-                        }
-                        ui.add(egui::Label::new(pc_linux::shorten_home(path)).truncate())
-                            .on_hover_text(path.display().to_string());
-                    });
-                }
-            }
-        });
+        }
+    });
+    if now != heights {
+        ui.data_mut(|d| d.insert_temp(id, now));
+        ui.ctx().request_repaint();
     }
 }
 
-struct GameCheck {
-    file: String,
-    path: String,
-    file_ok: bool,
-    ready: bool,
-    hint: &'static str,
-    status: String,
-    error: Option<String>,
-}
-
-fn setup_label(ui: &mut egui::Ui, text: &str) {
-    ui.scope(|ui| {
-        ui.set_width(94.0);
-        ui.label(RichText::new(text).color(WEAK));
-    });
+/// A card's title in the big heading font, after portraits from the player's own game.
+fn card_title(ui: &mut egui::Ui, text: &str, players: &[Face]) {
+    const SIZE: f32 = 44.0;
+    ui.set_min_height(SIZE);
+    if crate::game_art::get(ui.ctx()).is_some() {
+        for (seat, player) in players.iter().enumerate() {
+            let (rect, _) = ui.allocate_exact_size(Vec2::splat(SIZE), Sense::hover());
+            face(ui, rect.center(), SIZE, *player, SEAT[seat]);
+        }
+    }
+    ui.label(RichText::new(text).font(display(28.0)).color(TEXT));
 }
 
 fn host_here(ui: &mut egui::Ui, enabled: &mut bool, port: u16) {
@@ -538,16 +356,7 @@ fn host_here(ui: &mut egui::Ui, enabled: &mut bool, port: u16) {
     }
 }
 
-pub(super) fn restart_tip(ui: &mut egui::Ui, room: bool) {
-    let tip = if room {
-        "Ctrl+Shift+R restarts the game for both of you, from the host's saves."
-    } else {
-        "Ctrl+Shift+R restarts the game."
-    };
-    ui.add(
-        egui::Label::new(
-            RichText::new(tip).color(WEAK),
-        )
-        .wrap(),
-    );
+pub(super) fn restart_tip(ui: &mut egui::Ui) {
+    let tip = "Ctrl+Shift+R restarts the game for both of you, from the host's saves.";
+    ui.add(egui::Label::new(RichText::new(tip).color(WEAK)).wrap());
 }
