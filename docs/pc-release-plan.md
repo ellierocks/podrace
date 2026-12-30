@@ -541,7 +541,7 @@ installed (#430), and crafted JSON could crash the launcher (#431). These are re
 
 - **Two launchers open at once** each save all settings and Gecko codes when they close, so the one closed last undoes
   what the other changed, and each clears the other's downloaded update at start. Take a lock per profile.
-- **A report held the room's chat and its code**, and the home folder in its paths: fixed in this change, except in the games'
+- **A report held the room's chat and its code**, and the home folder in its paths: fixed in #440, except in the games'
   logs and crash dumps, which go in as they are.
 - **Room codes can be guessed:** four letters are 331,776 codes, and nothing slows down someone trying them. A stranger
   in the second seat can no longer start anything (#429), but can still turn up in a room. Slow repeated tries from one
