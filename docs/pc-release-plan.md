@@ -28,7 +28,7 @@ and Ellie ruled on what was left:
 |---|---|---|
 | 1 | **Done.** The 1.0.0 commit is merged and its beta published (`podrace-v1.0.0`, built from `0aa27218d6`): that build is the candidate. It has the fixes merged since 0.9.26 (#429 to #443), none of which changed what the games run in co-op. Nothing that does is merged from here on | An agent, 30 December 2026 |
 | 2 | **Done.** The [final co-op pass](#the-final-co-op-pass) on the candidate's Linux package: no differences anywhere | An agent, 30 December 2026 |
-| 3 | Test the 1.0.0 beta, with an update of an installed 0.9.0 on Windows from inside Podrace. A blocker gets a fix and a 1.0.1 beta | Ellie or a tester |
+| 3 | Test the 1.0.0 beta, with an update of an installed 0.9.0 on Windows from inside Podrace. On Linux that update was watched on 30 December 2026 and works. A blocker gets a fix and a 1.0.1 beta | Ellie or a tester |
 | 4 | Promote it and announce | Ellie |
 
 [Release day](#release-day) has the commands.
@@ -359,7 +359,12 @@ files. If it needs a fix, the next beta is 1.0.1 and that one becomes the first 
      mods and codes are as they were. The release build does the installer's part of this by itself since #434: it
      installs 0.9.0's `.msi`, swaps its files as the launcher's own updates do, installs the new `.msi` over it and
      compares every file. A person still has to see it happen from inside Podrace once.
-   - **Windows, unzipped,** and **Linux:** the same from 0.9.0's zip.
+   - **Windows, unzipped,** and **Linux:** the same from 0.9.0's zip. **Linux is done** (an agent, 30 December 2026):
+     0.9.0's zip with **Beta releases** on took the 1.0.0 beta both ways, opened as 1.0.0 and kept its settings.
+     Each folder then matched a new 1.0.0 unzip, except for three files 1.0.0 no longer has and nothing reads:
+     `LICENSES/barlow-fonts.txt`, `Sys/Orca/features.json` and an empty `Sys/Orca/Textures`. All seven files of the
+     release match `SHA256SUMS`. Under Wine, 0.9.0's `.msi` installs, but the Windows launcher gets no OpenGL
+     window there, so the Windows update is still for a person.
    - A new install from the release page, on both.
    - Play one linked level.
 5. **The final co-op pass** on that build. Done for the 1.0.0 beta on 30 December 2026.
