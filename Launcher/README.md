@@ -53,8 +53,9 @@ Pull requests to `main` run `.github/workflows/podrace-checks.yml` before they c
 - both room servers' tests, when either changed;
 - a Linux build of the emulator and its unit tests, when its sources changed.
 
-One that changes the emulator or the release build also builds both platforms' packages, without publishing them. One that only
-changes docs runs just the `LINK_COMPAT` check. The sync tests need the game, so they run locally.
+One that changes the emulator or the release build also builds both platforms' packages, without publishing them, and merging
+waits for that too. An emulator that a run already built and tested isn't built again, so bringing a pull request up to date
+with `main` takes a few minutes. One that only changes docs runs just the `LINK_COMPAT` check. The sync tests need the game, so they run locally.
 
 ### LINK_COMPAT
 

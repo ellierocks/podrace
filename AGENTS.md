@@ -4,8 +4,10 @@ A Dolphin fork (`Source/`) with its own launcher and room server (`Launcher/`), 
 [docs/README.md](docs/README.md) lists every guide. A change that players see updates theirs in the same PR.
 Mods: [docs/pc-modding.md](docs/pc-modding.md) and [docs/gc-modding.md](docs/gc-modding.md).
 
-- Squash-merge finished work into `main` as soon as its PR checks pass. Don't hold it for in-game or on-screen
-  checks: Ellie tests it herself in a beta. Tell her what to try.
+- Turn on auto-merge (squash) when you open the PR of finished work, and it merges once its checks pass. Don't hold it
+  for in-game or on-screen checks: Ellie tests it herself in a beta. Tell her what to try.
+- Open PRs for separate work at the same time, each from `main`. Work that builds on an unmerged PR goes in that PR as
+  another commit: a squash makes a PR on top of it conflict, so stacked ones have to go through one after another.
 - Betas go out only when Ellie asks for one: `Tools/podrace/publish-beta.sh`. The release workflow owns versions
   and tags.
 - Players read `feat`, `fix` and `perf` PR titles under What's new. Title work they can't notice `build`, `test`,

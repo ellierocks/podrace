@@ -6,7 +6,7 @@
 # started finishes, and of the pushes waiting behind it only the newest builds.
 #
 # A pull request that changes the emulator or the release build builds both packages too, and publishes
-# nothing.
+# nothing. Merging waits for them. An emulator that was built before is taken from that build.
 #
 # Ellie decides when a beta goes out: Tools/podrace/publish-beta.sh, or Run workflow on GitHub with
 # "Publish as a beta" ticked. It publishes everything merged since the last podrace-v* tag as a
@@ -32,31 +32,10 @@ on:
     # cache saved on the default branch).
     branches: [main]
   # What only a release build shows: that the emulator compiles on Windows, and that these jobs work.
-  # Before this, main found out.
+  # Before this, main found out. It runs for each one, as merging waits for its jobs, and skips them if
+  # nothing they build from changed.
   pull_request:
     branches: [main]
-    paths:
-      - Source/**
-      - "!Source/UnitTests/**"
-      - Externals/**
-      - CMake/**
-      - CMakeLists.txt
-      - CMakePresets.json
-      - .github/windows-runtime/**
-      - .github/workflows/podrace-release.yml
-      - Launcher/Cargo.toml
-      - Launcher/Cargo.lock
-      - Tools/podrace-package-linux.sh
-      - Tools/podrace/podrace.wxs
-      - Tools/podrace/build-ffmpeg.sh
-      - Tools/podrace/ci-packages.sh
-      - Tools/podrace/cmake-key.sh
-      - Tools/podrace/emulator-unchanged.py
-      - Tools/podrace/fetch-*.sh
-      - Tools/podrace/release-version.sh
-      - Tools/podrace/wait-artifact.sh
-      - Tools/podrace/dol/**
-      - Tools/podrace/disc-timer/console.h
   workflow_dispatch:
     inputs:
       beta:
@@ -80,6 +59,7 @@ jobs:
     timeout-minutes: 90 # a beta may wait for main's build
     outputs:
       build: ${{ steps.build.outputs.build }}
+      emulator_key: ${{ steps.emulator.outputs.key }}
       decision: ${{ steps.gate.outputs.decision }}
       version: ${{ steps.version.outputs.version }}
       emulator_from: ${{ steps.emulator.outputs.from }}
@@ -141,6 +121,21 @@ jobs:
           MAIN_PUSH: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
           BEFORE: ${{ github.event.before }}
         run: |
+          # What a pull request has to change for its packages to be worth building. The rest is in its other checks.
+          packaged=(Source ':!Source/UnitTests' Externals CMake CMakeLists.txt CMakePresets.json
+            .github/windows-runtime .github/workflows/podrace-release.yml Launcher/Cargo.toml Launcher/Cargo.lock
+            Tools/podrace-package-linux.sh Tools/podrace/podrace.wxs Tools/podrace/build-ffmpeg.sh
+            Tools/podrace/ci-packages.sh Tools/podrace/cmake-key.sh Tools/podrace/emulator-unchanged.py
+            ':(glob)Tools/podrace/fetch-*.sh' Tools/podrace/release-version.sh Tools/podrace/wait-artifact.sh
+            Tools/podrace/dol Tools/podrace/disc-timer/console.h)
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            changed=$(git diff --name-only HEAD^1 HEAD -- "${packaged[@]}")
+            if [ -z "$changed" ]; then
+              echo "build=" >> "$GITHUB_OUTPUT"
+              echo "Nothing the packages' builds need to show changed." | tee -a "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+          fi
           if [ "$MAIN_PUSH" = true ] && [ -n "$(Tools/podrace/docs-only.sh "$BEFORE")" ]; then
             echo "build=" >> "$GITHUB_OUTPUT"
             echo "Only docs changed: no packages to build." | tee -a "$GITHUB_STEP_SUMMARY"
@@ -161,6 +156,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          key=$(Tools/podrace/emulator-unchanged.py --key)
+          echo "key=$key" >> "$GITHUB_OUTPUT"
           found() {
             echo "from=$1" >> "$GITHUB_OUTPUT"
             echo "The emulator is the same as in $1: both builds reuse its emulator part."
@@ -190,6 +187,18 @@ jobs:
               --jq '[.artifacts[] | select(.expired | not) | select(.name == "podrace-linux-x64" or .name == "podrace-windows-x64")] | length') || continue
             [ "$packages" != 2 ] || found "run-$id"
           done <<<"$runs"
+          # A pull request that was brought up to date with main, or is on top of another one, was often built
+          # already. Not for main: what it builds is published, and a pull request's code isn't main's yet.
+          # Nor from a fork, whose changes to this file could upload anything under that name.
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            runs=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=podrace-emulator-$key&per_page=20" \
+              --jq '.artifacts[] | select(.expired | not) | .workflow_run | select(.head_repository_id == .repository_id) | .id') || runs=
+            for id in $runs; do
+              packages=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$id/artifacts" \
+                --jq '[.artifacts[] | select(.expired | not) | select(.name == "podrace-linux-x64" or .name == "podrace-windows-x64")] | length') || continue
+              [ "$packages" != 2 ] || found "run-$id"
+            done
+          fi
           echo "The emulator builds from source."
 
       - name: LINK_COMPAT bumped if co-op changed
@@ -291,6 +300,11 @@ jobs:
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: podrace-version-${{ needs.prepare.outputs.version }}
+          path: ${{ runner.temp }}/version
+      # And this one's, which emulator is in them.
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: podrace-emulator-${{ needs.prepare.outputs.emulator_key }}
           path: ${{ runner.temp }}/version
 
   # The emulator part of each package, on a machine of its own beside the one that builds the launcher.
