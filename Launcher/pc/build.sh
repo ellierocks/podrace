@@ -88,7 +88,7 @@ mapfile -t exe_objects < <(built exe "${exe[@]}")
 mapfile -t before < <(built dll "${shared[@]}")
 mapfile -t after < <(built dll "${shared_after_stats[@]}")
 "$cc" -municode "${exe_objects[@]}" \
-  -Wl,--large-address-aware -lbcrypt -lshell32 -lxinput9_1_0 -lhid -lsetupapi -lole32 -o "$out/podrace-pc.exe"
+  -Wl,--large-address-aware -lbcrypt -lshell32 -lws2_32 -lxinput9_1_0 -lhid -lsetupapi -lole32 -o "$out/podrace-pc.exe"
 # At an address of its own, so that what replay-cache.c keeps of one game fits the next.
 "$cc" -shared "$objects/dll/hooks.o" "${before[@]}" "$objects/dll/stats.o" "${after[@]}" \
   "$objects/dll/catalogue.o" "$objects"/*.o \

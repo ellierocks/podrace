@@ -44,6 +44,8 @@ pub enum Adapter {
     NoDriver,
     /// Another program has it.
     Busy,
+    /// On Linux: this user may not open it.
+    Denied,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -61,6 +63,11 @@ pub struct Seen {
 }
 
 impl Seen {
+    /// Another program has the adapter, and it isn't gc2sdl, whose controllers work here too.
+    pub fn adapter_taken(&self) -> bool {
+        self.adapter == Adapter::Busy && !self.pads.iter().flatten().any(|pad| pad.gamecube)
+    }
+
     /// Returns a stick's move, with its device.
     fn read(&mut self, line: &str) -> Option<(u8, Place)> {
         let line = line.trim_end();
@@ -86,6 +93,7 @@ impl Seen {
                     "ready" => Adapter::Ready,
                     "driver" => Adapter::NoDriver,
                     "busy" => Adapter::Busy,
+                    "denied" => Adapter::Denied,
                     _ => Adapter::None,
                 }
             }
@@ -247,7 +255,9 @@ mod tests {
         assert_eq!(seen.adapter, Adapter::Busy);
         assert_eq!(seen.others, ["DualSense"]);
         assert_eq!(seen.sticks[2], Some([-32768, 12]));
+        assert!(seen.adapter_taken());
         seen.read("pad 2 057e 0337 00001000");
+        assert!(!seen.adapter_taken());
         assert_eq!(seen.pads[1].unwrap().maker(), "GameCube controller");
         seen.read("gone 2");
         assert_eq!(seen.read("stick 1 5 6"), Some((1, [5, 6])));

@@ -17,6 +17,7 @@ mod ending;
 mod export;
 mod game;
 mod game_art;
+mod gc_adapter;
 mod gc_mods;
 mod mod_files;
 mod mod_options;
@@ -4811,6 +4812,10 @@ fn open_path(path: &std::path::Path) {
 fn main() -> eframe::Result<()> {
     // `podrace --hidusbf ...`: Podrace, elevated, changing the adapter's rate.
     if let Some(code) = adapter::helper_main() {
+        std::process::exit(code);
+    }
+    // `podrace --gc-adapter`: only reads the GameCube adapter for the PC game on Linux.
+    if let Some(code) = gc_adapter::main() {
         std::process::exit(code);
     }
     // rustls needs one crypto backend for the whole process: the room server's wss:// connection and

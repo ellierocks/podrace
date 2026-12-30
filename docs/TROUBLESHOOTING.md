@@ -295,8 +295,16 @@ Vulkan packages for pure WoW64 Wine such as Arch's `wine`). If a Vulkan driver c
   permission (install `steam-devices` or matching udev rules), and otherwise relies on SDL2 XInput
   mapping. If Steam Input is also active, one pad can appear once as an Xbox controller and once as
   a PlayStation controller: pick either.
-- For a **GameCube adapter** in Wii U mode, Wine's `wineusb.sys` is disabled by default. Run
-  `gc2sdl`, and **Controls** lists its controllers as GameCube ones. With a real Xbox 360 controller
+- Podrace reads a **GameCube adapter** in Wii U mode itself, while the game or **Controls** is open. Only one
+  program can use it, so close Dolphin and gc2sdl. If Podrace says Linux doesn't let it open the adapter, run
+  this once and plug the adapter in again:
+
+  ```sh
+  echo 'SUBSYSTEM=="usb", ATTR{idVendor}=="057e", ATTR{idProduct}=="0337", MODE="0660", TAG+="uaccess"' |
+    sudo tee /etc/udev/rules.d/70-gamecube-adapter.rules
+  sudo udevadm control --reload-rules
+  ```
+- `gc2sdl` also works, and **Controls** lists its controllers as GameCube ones. With a real Xbox 360 controller
   plugged in too, Podrace can't tell them apart, so they all get an Xbox controller's names and buttons.
 
 **Saving a report on Linux**

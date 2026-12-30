@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+#include <winsock2.h>
 #include "devices.h"
 #include "stock.h"
 
@@ -504,6 +505,58 @@ static HANDLE open_adapter(void) {
     return file;
 }
 
+static void publish_adapter(const BYTE *report, DWORD size, AdapterOrigin origin[SLOTS]) {
+    adapter = ADAPTER_READY;
+    for (int port = 0; port < SLOTS; ++port) {
+        Pad pad;
+        BOOL here = decode_adapter_origin(report, size, port, &origin[port], &pad);
+        publish(SLOTS + port, here, &pad);
+    }
+}
+
+static void lose_adapter(AdapterState why) {
+    adapter = why;
+    for (int port = 0; port < SLOTS; ++port)
+        publish(SLOTS + port, FALSE, NULL);
+}
+
+// On Linux, Podrace reads the adapter in a process of its own (Launcher/podrace/src/gc_adapter.rs) and sends its
+// reports here while it's asked for them, or a letter for why there are none.
+static void follow_podrace(int port) {
+    static const char hello[] = "podrace-gc";
+    WSADATA data;
+    if (WSAStartup(MAKEWORD(2, 2), &data))
+        return;
+    SOCKET s = socket(AF_INET, SOCK_DGRAM, 0);
+    struct sockaddr_in to = {.sin_family = AF_INET, .sin_port = htons((u_short)port)};
+    to.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    DWORD timeout = 200;
+    if (s == INVALID_SOCKET || connect(s, (struct sockaddr *)&to, sizeof(to)) ||
+        setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, (const char *)&timeout, sizeof(timeout)))
+        return;
+    AdapterOrigin origin[SLOTS] = {0};
+    BOOL asked = FALSE;
+    for (DWORD said = 0, heard = GetTickCount();;) {
+        if (!asked || GetTickCount() - said >= 500) {
+            asked = TRUE;
+            said = GetTickCount();
+            send(s, hello, sizeof(hello) - 1, 0);
+        }
+        BYTE words[64];
+        int size = recv(s, (char *)words, sizeof(words), 0);
+        if (size == ADAPTER_REPORT) {
+            heard = GetTickCount();
+            publish_adapter(words, (DWORD)size, origin);
+        } else if (size == 1 || (adapter == ADAPTER_READY && GetTickCount() - heard > 1000)) {
+            memset(origin, 0, sizeof(origin));
+            lose_adapter(size != 1 ? ADAPTER_NONE : words[0] == 'b' ? ADAPTER_BUSY : words[0] == 'p' ? ADAPTER_DENIED
+                                                                                                   : ADAPTER_NONE);
+        } else if (size < 0 && WSAGetLastError() != WSAETIMEDOUT) {
+            Sleep(100);
+        }
+    }
+}
+
 static void read_adapter(HANDLE file) {
     WINUSB_INTERFACE_HANDLE device;
     if (!usb.initialize(file, &device)) {
@@ -528,28 +581,24 @@ static void read_adapter(HANDLE file) {
         usb.write(device, out, &start, 1, &size, NULL)) {
         AdapterOrigin origin[SLOTS] = {0};
         // Exactly one report at a time: a bigger read can take two and overflow.
-        while (usb.read(device, in, report, sizeof(report), &size, NULL)) {
-            adapter = ADAPTER_READY;
-            for (int port = 0; port < SLOTS; ++port) {
-                Pad pad;
-                BOOL here = decode_adapter_origin(report, size, port, &origin[port], &pad);
-                publish(SLOTS + port, here, &pad);
-            }
-        }
+        while (usb.read(device, in, report, sizeof(report), &size, NULL))
+            publish_adapter(report, size, origin);
     }
     usb.free(device);
-    adapter = ADAPTER_NONE;
-    for (int port = 0; port < SLOTS; ++port)
-        publish(SLOTS + port, FALSE, NULL);
+    lose_adapter(ADAPTER_NONE);
 }
 
 static DWORD WINAPI adapter_thread(void *unused) {
     (void)unused;
-    // Direct WinUSB access is Windows-only; under Wine wineusb.sys is disabled and Linux players
-    // use gc2sdl, which presents XInput controllers.
-    if (on_wine())
-        return 0;
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
+    // WinUSB is for Windows only: Wine's wineusb.sys is disabled.
+    if (on_wine()) {
+        char port[8];
+        DWORD size = GetEnvironmentVariableA("PODRACE_PC_ADAPTER", port, sizeof(port));
+        if (size && size < sizeof(port))
+            follow_podrace(atoi(port));
+        return 0;
+    }
     if (!load_winusb())
         return 0;
     for (;; Sleep(1000)) {

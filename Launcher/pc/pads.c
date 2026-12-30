@@ -6,7 +6,7 @@
 //                              (057e 0337 for a GameCube controller from gc2sdl)
 //   stick 1 -32768 0          where its left stick is, each time it moves
 //   gone 1
-//   adapter ready              or none, driver (it needs WinUSB) or busy
+//   adapter ready              or none, driver (it needs WinUSB), busy or denied
 //   others<TAB>name<TAB>name   controllers Windows sees but the game can't read
 //   ready                      every device has been looked for once
 #include "devices.h"
@@ -114,7 +114,7 @@ int watch_pads(void) {
             held[device] = bits;
         }
         if (adapter != adapter_state()) {
-            static const char *const names[] = {"none", "ready", "driver", "busy"};
+            static const char *const names[] = {"none", "ready", "driver", "busy", "denied"};
             adapter = adapter_state();
             printf("adapter %s\n", names[adapter]);
         }

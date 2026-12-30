@@ -99,13 +99,14 @@ The list comes from the game's own runner, so it shows what the game can read:
 - **Xbox-style (XInput) controllers.**
 - **DualSense and DualShock 4**, over USB or Bluetooth, on Windows. If Steam Input or DS4Windows
   also presents one as an Xbox controller, it's listed twice: pick either.
-- **A GameCube adapter in Wii U mode**, on Windows, with the WinUSB driver Dolphin uses (the
+- **A GameCube adapter in Wii U mode**. On Windows it needs the WinUSB driver Dolphin uses (the
   **Controls** page sets it up). Only one program can use the adapter, so close Dolphin and pause
   gc2sdl. Each port's stick center is captured when the controller connects (if near neutral), so an
   off-center stick keeps symmetric reach and heading.
 
-On Linux the list is what Wine gives the game, and the first look sets up Wine. A GameCube adapter
-works there through gc2sdl, which presents Xbox 360 controllers. The runner knows them by their names in
+On Linux the list is what Wine gives the game, and the first look sets up Wine. Wine can't open a
+GameCube adapter, so `podrace --gc-adapter` reads it beside the runner and sends it the reports over
+UDP on this computer (`src/gc_adapter.rs`). The adapter also works through gc2sdl, which presents Xbox 360 controllers. The runner knows them by their names in
 `/proc/bus/input/devices`, so they get a GameCube controller's names and buttons. All three controller types are read on
 high-priority background threads that latch brief button taps between frames, so a tap shorter than
 a frame is caught without stretching held inputs or stalling the game when a pad is unplugged.
@@ -204,8 +205,8 @@ On Linux, **Controls** shows whatever Wine exposes to the game: Xbox-style pads 
 and DualSense or DualShock 4 either through Wine's `hidraw` (when `/dev/hidraw*` is readable by
 your user, such as with `steam-devices` udev rules) or through Wine's SDL XInput mapping. If Steam
 Input is also running, a PlayStation controller can appear twice (as an Xbox controller and a
-PlayStation controller); pick either. Because `wineusb.sys` is disabled, use `gc2sdl` for a
-GameCube adapter in Wii U mode. When binding keyboard keys on Linux, right-click an action to pick
+PlayStation controller); pick either. Podrace reads a GameCube adapter in Wii U mode
+itself, if your user may open it. When binding keyboard keys on Linux, right-click an action to pick
 Numpad keys (`Num 0`–`Num 9`) or Caps Lock explicitly.
 
 For missing Wine, DXVK fallback, prefix resets or controller issues, see
