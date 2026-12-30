@@ -153,6 +153,8 @@ The build checks each folder and explains what is wrong:
   `stdint.h`, `stddef.h`, `stdarg.h`).
 - `name` has up to 40 characters, `author` 60 and `about` 200, without quotes, backslashes or line breaks.
   `version` is like `1.0` or `1.0.2`. `mod.json` must be under 64 KiB.
+  The kit refuses a field that it doesn't know. A launcher takes the mod without that field, and tells the player that it
+  was made for a newer Podrace, so a mod can use a new field and still work in an older one.
 - `mod.c` is compiled as freestanding C11 with `-Wall -Wextra -Werror`. No inline assembly, no headers
   outside the folder and the kit's headers, and no `__DATE__`, `__TIME__` or `__TIMESTAMP__`.
 - Available C routines (declared in [`Launcher/gc/include`](../Launcher/gc/include) and linked in from

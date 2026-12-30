@@ -63,6 +63,13 @@ pub struct Choice {
     pub name: String,
 }
 
+/// What the types of option, an entry and a choice are called in `mod.json`.
+pub const TYPES: [&str; 6] = ["switch", "choice", "number", "colour", "buttons", "text"];
+pub const FIELDS: [&str; 13] = [
+    "section", "id", "name", "type", "about", "when", "default", "choices", "min", "max", "step", "unit", "from",
+];
+pub const CHOICE_FIELDS: [&str; 2] = ["id", "name"];
+
 /// One entry as `mod.json` has it.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]

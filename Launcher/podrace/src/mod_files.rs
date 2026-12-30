@@ -13,10 +13,11 @@ use std::path::{Path, PathBuf};
 
 use image::codecs::png::{CompressionType, FilterType, PngEncoder};
 use serde::Deserialize;
+use serde_json::Value as Json;
 use sha2::{Digest, Sha256};
 use zip::ZipArchive;
 
-use crate::mod_options::Options;
+use crate::mod_options::{self, Options};
 use crate::mods::Mod;
 use crate::{gc_mods, RoomMode};
 
@@ -57,7 +58,8 @@ pub struct Broken {
     pub why: String,
 }
 
-/// `mod.json`. `mods.py` checks it the same way.
+/// `mod.json`, without what `known_fields` left out. `mods.py` checks it the same way, but refuses a field that
+/// it doesn't know, as whoever makes a mod wants to hear of a mistake.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Manifest {
@@ -102,9 +104,38 @@ fn printable(text: &str, longest: usize) -> String {
     text.chars().filter(|c| !hidden(*c)).take(longest).collect()
 }
 
-fn check_manifest(text: &[u8]) -> Result<Manifest, String> {
-    let manifest: Manifest = serde_json::from_slice(text)
-        .map_err(|e| format!("Its mod.json isn't right ({}).", printable(&e.to_string(), 150)))?;
+const FIELDS: [&str; 6] = ["name", "author", "version", "about", "changes_game", "options"];
+
+/// Takes out the fields that this Podrace doesn't know, so that a mod made for a newer one still works here.
+/// Says whether there were any. A new type of option can't work: the mod's code expects its value.
+fn known_fields(json: &mut Json) -> Result<bool, String> {
+    let mut newer = false;
+    let mut keep = |json: &mut Json, known: &[&str]| {
+        if let Some(fields) = json.as_object_mut() {
+            let all = fields.len();
+            fields.retain(|name, _| known.contains(&name.as_str()));
+            newer |= fields.len() != all;
+        }
+    };
+    keep(json, &FIELDS);
+    for option in json.get_mut("options").and_then(Json::as_array_mut).into_iter().flatten() {
+        if option.get("type").and_then(Json::as_str).is_some_and(|kind| !mod_options::TYPES.contains(&kind)) {
+            return Err("It has a type of option that needs a newer Podrace. Update Podrace to use it.".into());
+        }
+        keep(option, &mod_options::FIELDS);
+        for choice in option.get_mut("choices").and_then(Json::as_array_mut).into_iter().flatten() {
+            keep(choice, &mod_options::CHOICE_FIELDS);
+        }
+    }
+    Ok(newer)
+}
+
+/// The mod's `mod.json`, and whether it also has something that only a newer Podrace knows.
+fn check_manifest(text: &[u8]) -> Result<(Manifest, bool), String> {
+    let wrong = |e: serde_json::Error| format!("Its mod.json isn't right ({}).", printable(&e.to_string(), 150));
+    let mut json: Json = serde_json::from_slice(text).map_err(wrong)?;
+    let newer = known_fields(&mut json)?;
+    let manifest: Manifest = serde_json::from_value(json).map_err(wrong)?;
     for (field, value, longest) in [
         ("name", &manifest.name, 40),
         ("author", &manifest.author, 60),
@@ -125,7 +156,7 @@ fn check_manifest(text: &[u8]) -> Result<Manifest, String> {
     {
         return Err("The \"version\" in its mod.json isn't like 1.0 or 1.0.2.".into());
     }
-    Ok(manifest)
+    Ok((manifest, newer))
 }
 
 /// Whether this is a DLL that the game, a 32-bit program, can load.
@@ -298,7 +329,7 @@ fn read(game: RoomMode, zip: Vec<u8>) -> Result<Package, String> {
             _ => {}
         }
     }
-    let manifest = manifest.ok_or(NOT_A_MOD)?;
+    let (manifest, newer) = manifest.ok_or(NOT_A_MOD)?;
     match &code {
         None if for_other_game && textures.is_empty() => {
             let other = match game {
@@ -340,6 +371,7 @@ fn read(game: RoomMode, zip: Vec<u8>) -> Result<Package, String> {
         file: Some(PathBuf::new()),
         ships: false,
         code: code.is_some(),
+        newer,
         options: manifest.options,
         set: Default::default(),
     };
@@ -706,13 +738,14 @@ pub(crate) mod tests {
             ("Ada", " Ada", "\"author\""),
             ("Text.", "a\\nb", "\"about\""),
             ("Text.", &"a".repeat(201), "\"about\""),
-            ("\"name\"", "\"id\":1,\"name\"", "mod.json isn't right"),
+            ("\"Ada\"", "7", "mod.json isn't right"),
+            ("\"name\"", "\"options\":[{\"id\":\"a\",\"name\":\"A\",\"type\":\"slider\",\"default\":1}],\"name\"", "newer Podrace"),
         ] {
             let made = zip(&[("a/mod.json", json.replace(from, to).as_bytes()), (texture, &png(4))]);
             let error = added(dir.path(), "x.zip", &made).unwrap_err();
             assert!(error.contains(why), "{error} instead of {why}");
         }
-        let odd = json.replace("\"name\"", &format!("\"x\\n\\u202e{}\":1,\"name\"", "y".repeat(9000)));
+        let odd = json.replace("false", &format!("\"x\\n\\u202e{}\"", "y".repeat(9000)));
         let error = added(dir.path(), "x.zip", &zip(&[("a/mod.json", odd.as_bytes())])).unwrap_err();
         assert!(error.len() < 250 && !error.contains(hidden), "{error}");
         let error = added(dir.path(), "x.zip", b"not a zip").unwrap_err();
@@ -722,6 +755,29 @@ pub(crate) mod tests {
         cut[middle..middle + 40].fill(0xaa);
         assert!(added(dir.path(), "x.zip", &cut).is_err());
         assert_eq!(list(PC, dir.path()), (vec![], vec![]));
+    }
+
+    #[test]
+    fn takes_a_mod_that_has_more_in_its_mod_json_than_this_podrace_knows() {
+        let plain = manifest(true);
+        assert!(!check_manifest(plain.as_bytes()).unwrap().1);
+        let options = r#""options":[{"id":"on","name":"On","type":"switch","default":true},
+            {"id":"size","name":"Size","type":"choice","default":"a",
+             "choices":[{"id":"a","name":"A"},{"id":"b","name":"B"}]}],"name""#;
+        let with = plain.replace("\"name\"", options);
+        let (known, newer) = check_manifest(with.as_bytes()).unwrap();
+        assert!(!newer);
+        for (from, to) in [
+            ("\"author\"", "\"x\\n\\u202e\":{\"a\":[1]},\"author\""),
+            ("\"id\":\"on\"", "\"id\":\"on\",\"icon\":\"star\""),
+            ("\"name\":\"B\"", "\"name\":\"B\",\"about\":\"Text.\""),
+        ] {
+            let more = with.replacen(from, to, 1);
+            assert_ne!(more, with);
+            let (manifest, newer) = check_manifest(more.as_bytes()).unwrap();
+            assert!(newer, "{more}");
+            assert_eq!(manifest.options, known.options);
+        }
     }
 
     #[test]
