@@ -22,6 +22,7 @@ mod mod_files;
 mod mod_options;
 mod mods;
 mod net;
+mod pad_art;
 mod pc;
 mod pc_input;
 mod pc_linux;
@@ -30,6 +31,7 @@ mod pc_replays;
 mod pc_saves;
 mod pc_watch;
 mod index;
+mod input_window;
 mod live;
 mod live_net;
 mod live_watch;
@@ -944,6 +946,10 @@ struct App {
     pc_game: Option<pc::SoloGame>,
     /// Reads the controllers while the PC page shows its controls.
     pc_pads: Option<pc_pads::Watcher>,
+    /// What the games say each player holds, and the window that shows it.
+    inputs: Option<input_window::Inputs>,
+    /// The Controls page's drawings of it, made when first shown, and how they move.
+    input_preview: Option<(pad_art::Art, input_window::Moving)>,
     /// The PC action waiting for a key or button.
     pc_binding: Option<ui::PcBinding>,
     /// The PC controls were drawn this frame.
@@ -1119,6 +1125,8 @@ impl App {
             pc_starting: false,
             pc_game: None,
             pc_pads: None,
+            inputs: input_window::Inputs::listen(),
+            input_preview: Default::default(),
             pc_binding: None,
             pc_controls_shown: false,
             pc_linux: None,
@@ -4805,6 +4813,10 @@ fn main() -> eframe::Result<()> {
     #[cfg(windows)]
     if let Some(code) = adapter::installer_main() {
         std::process::exit(code);
+    }
+    // `podrace --input-window`: only what each player holds, for OBS.
+    if let Some(done) = input_window::main() {
+        return done;
     }
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()

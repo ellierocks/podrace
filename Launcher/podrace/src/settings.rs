@@ -125,6 +125,8 @@ pub struct Settings {
     /// such choice while it saved this as true, so there it has its own name.
     #[cfg_attr(not(windows), serde(rename = "pc_vsync_linux"))]
     pub pc_vsync: bool,
+    /// The window that shows what each player holds (input_window.rs).
+    pub input_window: crate::input_window::Options,
     /// How many lines a run saved as a video has (video.rs).
     pub video_height: u16,
 }
@@ -190,6 +192,7 @@ impl Default for Settings {
             pc_resolution: None,
             pc_refresh: None,
             pc_vsync: !crate::pc::WINE,
+            input_window: Default::default(),
             video_height: 1080,
         }
     }
