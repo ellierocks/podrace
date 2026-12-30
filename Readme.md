@@ -50,6 +50,9 @@ report…** under *Settings → Updates and help* and attach the zip to an
 [issue](https://github.com/ellierocks/podrace/issues). It holds your settings, logs and the room's chat, so look through
 it before you post it in public.
 
+The game's leaderboards and rules are on [speedrun.com](https://www.speedrun.com/lsw). **Leaderboards** and **Rules and
+guides** in Podrace's sidebar open them. **Donate on Ko-fi** there is for supporting Podrace.
+
 [All the guides](docs/README.md) are in one list, for players, mod makers and developers.
 
 ## How it works

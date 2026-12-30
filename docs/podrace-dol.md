@@ -17,8 +17,8 @@ moderators.
 ## Put it on the card
 
 Open **GameCube → Replays → Record on a Wii** in Podrace and put the SD card in your computer. **Copy podrace.dol to the card**
-does the rest, and says when a card can't be used or has an older version. It's also on the
-[release page](https://github.com/ellierocks/podrace/releases/latest).
+does the rest, and Podrace says when a card can't be used. The button is **Update podrace.dol** if the card has an older version.
+The file is also on the [release page](https://github.com/ellierocks/podrace/releases/latest).
 
 ## Record
 
@@ -39,6 +39,10 @@ If you turn the Wii off without stopping, you only lose the last moments, and th
 Put the card back in your computer and open **Replays**. Podrace copies what is new and never changes the card by itself. If you turn
 off **Copy runs from a Wii** under **More**, the runs say **Only on the SD card**, and you can watch them from there. If the card isn't
 found, use **Import…** on the files in its `podrace/replays` folder.
+
+A run that is **Only on the SD card** has two more things under **…**. **Copy to this computer** keeps it with your replays and
+leaves the one on the card. **Delete from the SD card…** makes room on the card, and asks first, because that is the only copy.
+Podrace doesn't copy a run again by itself after you delete its copy here, so **Copy to this computer** also brings one back.
 
 A recording holds every attempt since the Wii was turned on. An attempt starts at the reset before a **New Game**. The page shows the
 best one: a complete run before any other, and then the one with the most chapters. The others are under **…** beside it. **Watch**

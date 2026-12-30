@@ -23,7 +23,8 @@ the [GameCube](GC-GUIDE.md) or [PC](PC-GUIDE.md) guide.
 **Windows protected your PC**
 
 Podrace isn't signed, so Windows doesn't know it. If you got it from the [releases
-page](https://github.com/ellierocks/podrace/releases), click **More info**, then **Run anyway**.
+page](https://github.com/ellierocks/podrace/releases), click **More info**, then **Run anyway**. Before that, Edge or Chrome may
+say that the file isn't commonly downloaded: choose **Keep**.
 
 **How updates work**
 
@@ -44,6 +45,17 @@ Podrace can't write to its own folder. Move it to a folder that's yours, or down
 Every change comes out as a beta first. **Beta releases** under *Settings → Updates and help* gets you each one. Both players need
 the same co-op version, so your partner may need betas on too. If you turn it off, you keep your beta until a newer stable
 version is out.
+
+### The files on the release page
+
+| File | What it's for |
+|---|---|
+| `podrace-…-windows-x64.msi` | The Windows installer. Take this one on Windows |
+| `podrace-…-windows-x64.zip` | Podrace for Windows without an installer: unzip it into a folder of yours and start `podrace.exe` |
+| `podrace-…-linux-x64.zip` | Podrace for Linux: unzip it and start `podrace` |
+| `podrace-…-windows-x64-update.zip`, `podrace-…-linux-x64-update.zip` | Only for Podrace's own updates. They don't work by themselves, as they have no emulator |
+| `podrace.dol` | The [recorder for a Wii](podrace-dol.md). Podrace comes with it and can put it on your SD card |
+| `SHA256SUMS` | Checksums of the other files, to check a download with |
 
 ## Reporting a bad run
 
