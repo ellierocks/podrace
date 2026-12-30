@@ -1,5 +1,6 @@
 //! Calibrating a PC controller's stick, on the Controls page.
 
+use super::controls_page::GAP;
 use super::*;
 use crate::pc_input::{device, Kind};
 use crate::pc_stick::{Place, Rolling, Shape, Step};
