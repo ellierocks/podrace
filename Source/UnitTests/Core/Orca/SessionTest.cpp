@@ -3944,6 +3944,7 @@ struct ParkLinkHarness
     std::mt19937 rng{42};
     int drop_percent = 0;
     int latency_ticks = 2;
+    int jitter_ticks = 0;  // up to this many more, so packets overtake each other
     int freeze_ticks = 0;
   };
 
@@ -3997,7 +3998,10 @@ struct ParkLinkHarness
     {
       if (p[from].drop_percent > 0 && static_cast<int>(p[from].rng() % 100) < p[from].drop_percent)
         continue;
-      p[to].wire.push_back({tick + p[from].latency_ticks, std::move(pkt)});
+      const int late = p[from].jitter_ticks > 0 ?
+                           static_cast<int>(p[from].rng() % (p[from].jitter_ticks + 1)) :
+                           0;
+      p[to].wire.push_back({tick + p[from].latency_ticks + late, std::move(pkt)});
     }
     p[from].transport.sent.clear();
   }
@@ -4210,6 +4214,44 @@ void StartRaceAndSeatSwap(bool early)
 TEST(OrcaSessionPark, HandlesInFlightStartRaceAndSeatSwapUnderPacketLoss)
 {
   StartRaceAndSeatSwap(false);
+}
+
+// Packets that overtake each other bring older copies of a park plan after its end was chosen, and
+// the players' eligibility changes at different moments, so checksum frames run on wrong guesses.
+// Neither may end the match.
+TEST(OrcaSessionPark, StaysInSyncWhenPacketsOvertakeEachOther)
+{
+  for (unsigned seed = 0; seed < 40; ++seed)
+  {
+    SCOPED_TRACE(seed);
+    ParkLinkHarness h(/*latency=*/2 + static_cast<int>(seed % 5), /*drop_pct=*/(seed % 3) * 4);
+    for (int s = 0; s < 2; ++s)
+    {
+      h.p[s].jitter_ticks = 1 + static_cast<int>(seed % 4);
+      h.p[s].rng.seed(1000 * seed + s);
+    }
+    std::mt19937 rng(seed);
+    Pad pads[2]{};
+    for (; h.tick < 1200; ++h.tick)
+    {
+      for (int s = 0; s < 2; ++s)
+      {
+        if (rng() % 5 == 0)
+          pads[s] = Pad{0, static_cast<u8>(rng() & 0x1F), static_cast<u8>(rng() & 0xFF)};
+        // Seat 1 drops out for two thirds of each spell, noticed at its own time on each machine.
+        const int phase = (h.tick + s * static_cast<int>(seed % 7)) % 240;
+        const bool out = phase < 160;
+        const bool wake = out && phase > 140;
+        h.p[s].session->SetParkPolicy(out && s == 1, out && s == 0, wake && s == 1);
+        h.StepOne(s, pads[s]);
+        if (HasFatalFailure())
+          return;
+      }
+    }
+    EXPECT_GE(h.p[0].session->GetStats().park_episodes, 2);
+    h.ExpectIdenticalHistory(
+        std::min(h.p[0].session->FinalFrame(), h.p[1].session->FinalFrame()) - 1);
+  }
 }
 
 TEST(OrcaSessionPark, EarlyCorrectionsStayInSyncThroughParks)

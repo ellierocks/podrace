@@ -138,6 +138,12 @@ bool RingPort::Load(int frame)
   if (!m_resimulating && !m_reference_before_load)
     m_reference_before_load = m_system.GetCoreTiming().GetThrottleReference();
   m_saved_since_run = -1;
+  // Checksums of later frames belong to the history being replaced: the re-run takes them again.
+  for (auto& entry : m_direct_checksums)
+  {
+    if (entry && entry->first > frame)
+      entry.reset();
+  }
   const auto start = std::chrono::steady_clock::now();
   const bool loaded = m_ring->Load(m_system, frame);
   if (Diag::SnapTime())
