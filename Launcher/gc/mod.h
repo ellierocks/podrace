@@ -129,6 +129,7 @@ typedef struct {
     float (*text_width)(float size, const char *text);
     const char *(*player_name)(int player);
     void (*log)(const char *text);
+    void (*stat)(unsigned stat, float x, float y, float size, uint32_t colour, ModAlign align);
 } ModApi;
 __attribute__((weak, section(".modptr"))) const ModApi *mod_api;
 
@@ -149,6 +150,16 @@ static inline void mod_text(float x, float y, float size, uint32_t colour, ModAl
 static inline void mod_box(float x, float y, float width, float height, uint32_t colour, float opacity)
 {
     mod_api->box(x, y, width, height, colour, opacity);
+}
+// This player's own numbers: MOD_FPS, how many frames the game showed in the last second, and MOD_PING, the
+// round trip to the other player in ms.
+typedef enum { MOD_FPS, MOD_PING } ModStat;
+// Draws one as the game's text, such as "60 fps" or "32 ms", with mod_text's arguments. Draws nothing without a
+// value: MOD_PING outside a room, and both in a replay. The players see different numbers, so a mod can only
+// show them, never read them. Podrace draws them over the game's picture, up to eight at once.
+static inline void mod_stat(ModStat stat, float x, float y, float size, uint32_t colour, ModAlign align)
+{
+    mod_api->stat(stat, x, y, size, colour, align);
 }
 // Does nothing here: the GameCube game always draws things where it has them. For mods made for both.
 static inline void mod_drawn_at(const void *object, float place[3])

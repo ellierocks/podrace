@@ -17,6 +17,7 @@
 
 #include "Core/Orca/Session/Events.h"
 #include "Core/Orca/UX/GamePatches.h"
+#include "Core/Orca/UX/ModStats.h"
 #include "Core/Orca/UX/Overlay.h"
 #include "VideoCommon/OnScreenDisplay.h"
 
@@ -50,6 +51,60 @@ TEST(OrcaUXOverlay, ANoticeFadesOutAtTheEndOfItsTime)
   ASSERT_EQ(one.size(), 1u);
   EXPECT_EQ(one[0].text, "second");
   EXPECT_TRUE(m.View(OverlayModel::NOTICE_MS + 1001, 0).notices.empty());
+}
+
+TEST(OrcaUXModStats, FrameRateIsOfTheLastSecond)
+{
+  StatValues v;
+  double now = 0;
+  const auto play = [&](int frames, double every) {
+    for (int i = 0; i < frames; ++i)
+      v.FrameShown(now += every);
+  };
+  play(59, 1000 / 60.0);
+  EXPECT_EQ(v.Text(ModStat::FPS), "");
+  play(120, 1000 / 60.0);
+  EXPECT_EQ(v.Text(ModStat::FPS), "60 fps");
+  play(60, 1000 / 30.0);
+  EXPECT_EQ(v.Text(ModStat::FPS), "30 fps");
+  // Nothing was shown for ten seconds.
+  play(1, 10000);
+  EXPECT_LE(std::stoi(v.Text(ModStat::FPS)), 4);
+}
+
+TEST(OrcaUXModStats, PingIsTheLowestOfHalfASecond)
+{
+  StatValues v;
+  for (int i = 0; i < 29; ++i)
+    v.Ping(i * 16.7, i == 7 ? 31 : 40);
+  EXPECT_EQ(v.Text(ModStat::PING), "");
+  v.Ping(501, 90);
+  EXPECT_EQ(v.Text(ModStat::PING), "31 ms");
+  // Gone with the link, and measured anew after it.
+  v.Ping(520, -1);
+  EXPECT_EQ(v.Text(ModStat::PING), "");
+  v.Ping(540, 50);
+  EXPECT_EQ(v.Text(ModStat::PING), "");
+  v.Ping(1100, 60);
+  EXPECT_EQ(v.Text(ModStat::PING), "50 ms");
+}
+
+TEST(OrcaUXModStats, OnlyWhatFitsAScreenIsDrawn)
+{
+  const ModStat good{ModStat::FPS, 48, 0, 0.35f, 0xffffff, ModStat::LEFT};
+  EXPECT_TRUE(Drawable(good));
+  const auto with = [&](auto change) {
+    ModStat stat = good;
+    change(stat);
+    return Drawable(stat);
+  };
+  EXPECT_FALSE(with([](ModStat& s) { s.kind = 2; }));
+  EXPECT_FALSE(with([](ModStat& s) { s.align = 3; }));
+  EXPECT_FALSE(with([](ModStat& s) { s.x = std::nanf(""); }));
+  EXPECT_FALSE(with([](ModStat& s) { s.y = 1e9f; }));
+  EXPECT_FALSE(with([](ModStat& s) { s.size = std::nanf(""); }));
+  EXPECT_FALSE(with([](ModStat& s) { s.size = 0; }));
+  EXPECT_FALSE(with([](ModStat& s) { s.size = 1e9f; }));
 }
 
 TEST(OrcaUXOverlay, OnlyThePartOfThePictureInTheWindowIsUsed)

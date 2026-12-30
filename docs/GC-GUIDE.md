@@ -94,6 +94,7 @@ What you tick on the **Mods** page runs in every game. In a room the host picks 
 | **Nametags** | Shows each player's name over their character. On at first, and the only one that is |
 | **Room timer** | Times the level on the left, and the room and the one before it on the right |
 | **Input display** | Shows what each player holds, in the bottom corners |
+| **Frame rate and ping** | Shows your game's frame rate and, in a room, the ping to your partner. Each of you sees your own |
 | **Room retry** | Hold Y and press Start to start the room again, from the door you came in by |
 | **Hide scenes** | Leaves cutscenes and status screens out of the debug menu's Go To Scene list |
 

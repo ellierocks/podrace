@@ -87,7 +87,6 @@ def run(args):
         "ORCA_LINK_STUN": "127.0.0.1:9",
         "ORCA_NO_LOCAL_INPUT": "1",
         "ORCA_LINK_DELAY": str(args.input_delay),
-        "ORCA_LINK_PERF": "detailed",
         "ORCA_TEST_NET_DELAY_MS": str(args.hold_ms),
         "ORCA_TEST_NET_JITTER_MS": str(args.jitter_ms),
         "ORCA_DIRECT_LOSS": str(args.loss),

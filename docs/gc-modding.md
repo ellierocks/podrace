@@ -194,6 +194,9 @@ The build checks each folder and explains what is wrong:
   game draws them.
 - To draw at a character, or under the HUD instead of over it, see how [nametags](../Launcher/gc/mods/nametags)
   projects its place and hooks the HUD pass.
+- **`mod_stat`** draws this player's own frame rate (`MOD_FPS`) or ping (`MOD_PING`) as text, or nothing where there is
+  none, such as in a replay. Podrace draws it over the game's picture, because the players' numbers differ and
+  nothing in the game's memory may. A mod can't read them.
 - **`mod_player_name`** returns the players' room names (0 for Player 1, 1 for Player 2), or `"P1"` and
   `"P2"` without names.
 - **`mod_log`** writes a line to Podrace's rollback log (`GameCube mod: ...`). Lines written during a

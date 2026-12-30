@@ -569,6 +569,8 @@ add_library(core
   Orca/Games/Lsw1/Nameplates.h
   Orca/Games/Lsw1/PadClamp.cpp
   Orca/Games/Lsw1/PadClamp.h
+  Orca/UX/ModStats.cpp
+  Orca/UX/ModStats.h
   Orca/UX/Overlay.cpp
   Orca/UX/Overlay.h
   Orca/UX/UX.cpp

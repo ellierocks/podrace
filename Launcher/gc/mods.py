@@ -122,7 +122,7 @@ def check_calls(ir):
                 api.add(load[1])
             elif load[2] in slots or load[2] in api:
                 allowed.add(load[1])
-        field = re.match(r"  (%\w+) = getelementptr .*ptr (%\w+), i32 (4|8|12|16|20)\b", line)
+        field = re.match(r"  (%\w+) = getelementptr .*ptr (%\w+), i32 (4|8|12|16|20|24)\b", line)
         if field and field[2] in api:
             api.add(field[1])
         if " call " not in line:
