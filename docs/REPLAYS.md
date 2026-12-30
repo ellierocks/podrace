@@ -77,12 +77,17 @@ needs nothing installed.
 2. Pick what to save: **All of it**, one chapter, or **From a time** to another.
 3. Click **Save video…** and choose where.
 
+For **From a time**, enter times from the start of the selected attempt as `m:ss` or `h:mm:ss`. On PC, count
+loads and resets in that time. A cut during a wait goes to the next game step. If both cuts land on the same
+step, choose a longer stretch.
+
 Podrace plays the run again out of sight, faster than it was played, and saves what you would see and hear at 60 pictures a
-second. Loads and resets are in it at the speed they happened. A long run is shared between up to three hidden games, so it
+second on PC and about 59.94 on GameCube. Loads and resets are in it at the speed they happened. A long run is shared between up to three hidden games, so it
 takes most of the processor while it lasts. The run's card shows how far it is, and **Stop** gives it up.
 
 A chapter's video starts two seconds before it and ends three seconds after. When a PC run was made of several recordings, the
-time that the game was closed between them is black. A combined run has **Video…** in its row, which saves all of it at the
+time that the game was closed between them is black. Resets within a sitting keep the whole wait. Between separate
+sittings the video keeps up to 15 seconds of the break. This doesn't change the run's recorded time. A combined run has **Video…** in its row, which saves all of it at the
 sharpness you chose last.
 
 It uses the encoder of an NVIDIA or AMD graphics card if there is one, and the processor otherwise.

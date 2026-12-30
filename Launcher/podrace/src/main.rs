@@ -150,7 +150,7 @@ pub enum Event {
     /// What the video with this number needs before its games start, or why there is none: the encoder that
     /// works here, its program, and a PC run's recordings.
     /// The encoder, how many of it work at once, FFmpeg, and a PC run.
-    VideoReady(u64, Result<(video::Encoder, usize, std::path::PathBuf, Option<Box<pc_watch::Run>>), String>),
+    VideoReady(u64, Result<(video::Encoder, usize, std::path::PathBuf, Option<pc_watch::Video>), String>),
     /// The PC game that plays this recording of a run for the video with this number started, or why not.
     PcVideoStarted(u64, usize, Result<pc::ReplayGame, String>),
     PcVideoStatus(u64, usize, String, String),
@@ -1978,21 +1978,13 @@ mod tests {
                 Some(run) => super::pc_watch::Source::Archive(run.path),
                 None => super::pc_watch::Source::Files(paths),
             };
-            app.save_pc_video(source, range, out);
+            app.save_pc_video(source, super::pc_replays::Clip::Frames(range), out);
         } else {
             app.settings.disc = std::env::var_os("PODRACE_TEST_DISC").map(Into::into);
             match combined {
                 Some(run) => app.save_gc_run_video(run.path, out),
                 None => app.save_video(paths[0].clone(), None, range, out),
             }
-        }
-        // A test may have fewer cores to itself than the computer has, and a short recording to share out.
-        let number = |name| std::env::var(name).ok().and_then(|n| n.parse::<u32>().ok());
-        if let (Some(video), Some(parts)) = (app.video.as_mut(), number("PODRACE_TEST_VIDEO_PARTS")) {
-            video.parts = parts as usize;
-        }
-        if let (Some(video), Some(frames)) = (app.video.as_mut(), number("PODRACE_TEST_VIDEO_SHORTEST")) {
-            video.shortest = frames;
         }
         assert_eq!(app.error, None);
         let ctx = super::egui::Context::default();

@@ -163,14 +163,24 @@ pub fn choose_encoder(ffmpeg: &Path, wish: &Wish) -> Result<Encoder, String> {
 /// The most games that play for one video at once.
 pub const MOST_AT_ONCE: usize = 3;
 
+/// Start the longest jobs first so a long last recording doesn't leave other workers idle.
+/// Only reorder the work queue. Parts are still named and joined in timeline order.
+pub fn work_order(costs: impl Iterator<Item = u32>) -> std::collections::VecDeque<usize> {
+    let mut jobs: Vec<_> = costs.enumerate().collect();
+    jobs.sort_by_key(|&(_, cost)| std::cmp::Reverse(cost));
+    jobs.into_iter().map(|(index, _)| index).collect()
+}
+
 /// How many videos this encoder makes at the same time here, up to `MOST_AT_ONCE`. A graphics card's driver
 /// may allow two or three, and something else may be using them.
-pub fn at_once(ffmpeg: &Path, encoder: &Encoder, wish: &Wish) -> usize {
-    if !encoder.hardware {
-        return MOST_AT_ONCE;
+pub fn at_once(ffmpeg: &Path, encoder: &Encoder, wish: &Wish, wanted: usize) -> usize {
+    // choose_encoder already proved that one session works.
+    let wanted = wanted.clamp(1, MOST_AT_ONCE);
+    if wanted == 1 || !encoder.hardware {
+        return wanted;
     }
     let black = stream::black(wish.width, wish.height);
-    let started = (0..MOST_AT_ONCE).filter_map(|_| {
+    let started = (0..wanted).filter_map(|_| {
         let mut command = quiet(ffmpeg);
         picture_input(&mut command, wish, (60, 1));
         command.args(&encoder.args).args(["-f", "null", "-"]);
@@ -846,10 +856,15 @@ mod tests {
     }
 
     #[test]
+    fn work_starts_with_the_longest_recording_and_keeps_ties_in_order() {
+        assert_eq!(work_order([100, 500, 200, 500].into_iter()), [1, 3, 2, 0]);
+    }
+
+    #[test]
     fn the_processor_encodes_as_many_videos_at_once_as_asked() {
         let Some(ffmpeg) = find_ffmpeg() else { return };
         let wish = Wish { out: PathBuf::new(), width: 64, height: 48 };
-        assert_eq!(at_once(&ffmpeg, &encoders().pop().unwrap(), &wish), MOST_AT_ONCE);
+        assert_eq!(at_once(&ffmpeg, &encoders().pop().unwrap(), &wish, 2), 2);
     }
 
     /// A combined run's recordings each count from their own start. The video has one after the other.

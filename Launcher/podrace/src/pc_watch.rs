@@ -99,6 +99,12 @@ impl Part {
     }
 }
 
+/// A clip resolved against the same clock that the hidden games will read.
+pub struct Video {
+    pub run: Box<Run>,
+    pub range: Option<(u32, u32)>,
+}
+
 /// A run being watched.
 pub struct Run {
     parts: Vec<Part>,
@@ -126,8 +132,10 @@ impl Run {
     }
 
     /// The run on a video's timeline (`RunTimeline::open_for_video`), from its beginning.
-    pub fn open_for_video(setup: &Setup, source: &Source) -> Result<Self, String> {
-        Self::open_as(setup, source, false, Place::Run(0), true)
+    pub fn open_for_video(setup: &Setup, source: &Source, clip: pc_replays::Clip) -> Result<Video, String> {
+        let run = Box::new(Self::open_as(setup, source, false, Place::Run(0), true)?);
+        let range = run.timeline.clip(clip)?;
+        Ok(Video { run, range })
     }
 
     fn open_as(setup: &Setup, source: &Source, trusted: bool, from: Place, video: bool) -> Result<Self, String> {
@@ -217,8 +225,22 @@ impl Run {
     }
 
     /// How long a video of it is, in milliseconds.
-    pub fn length_ms(&self) -> u32 {
-        self.timeline.length_ms
+    pub fn length_ms(&self, range: Option<(u32, u32)>) -> u32 {
+        range.map_or(self.timeline.length_ms, |(first, last)| {
+            self.timeline.video_ms(last).saturating_sub(self.timeline.video_ms(first.max(1))).saturating_add(17)
+        })
+    }
+
+    pub fn work_order(&self, pieces: &[Piece]) -> VecDeque<usize> {
+        crate::video::work_order(pieces.iter().map(|piece| {
+            if let Some((first, end)) = piece.frames {
+                // The game plays up to its piece without rendering, roughly ten times faster.
+                end - first + first / 10
+            } else {
+                let starts = &self.timeline.starts;
+                starts.get(piece.recording + 1).copied().unwrap_or(self.timeline.total) - starts[piece.recording]
+            }
+        }))
     }
 
     /// Starts the game that plays one piece of it unseen for a video, and sends its pictures and sound `to`

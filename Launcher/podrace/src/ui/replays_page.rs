@@ -969,7 +969,7 @@ impl App {
             self.ask(move || dialog.save_file(), move |app, out| {
                 let out = out.with_extension("mp4");
                 if pc {
-                    app.save_pc_video(Source::Archive(run), None, out);
+                    app.save_pc_video(Source::Archive(run), pc_replays::Clip::Frames(None), out);
                 } else {
                     app.save_gc_run_video(run, out);
                 }
@@ -1171,15 +1171,15 @@ impl App {
             }
             ReplayAction::VideoHeight(height) => self.settings.video_height = height,
             ReplayAction::VideoPart(part) => self.video_part = part,
-            ReplayAction::SaveVideo(path, attempt, range, part) => {
+            ReplayAction::SaveVideo(path, attempt, clip, part) => {
                 let name = path.file_stem().unwrap_or_default().to_string_lossy();
                 let name = if part.is_empty() { name.into_owned() } else { format!("{name} - {part}") };
                 let dialog = video_dialog(&name);
                 self.ask(move || dialog.save_file(), move |app, out| {
                     let out = out.with_extension("mp4");
                     if pc {
-                        app.save_pc_video(Source::Files(app.pc_run_files(&path)), range, out);
-                    } else {
+                        app.save_pc_video(Source::Files(app.pc_run_files(&path)), clip, out);
+                    } else if let pc_replays::Clip::Frames(range) = clip {
                         app.save_video(path, attempt, range, out);
                     }
                 });
@@ -1363,7 +1363,7 @@ pub(super) enum ReplayAction {
     VideoPart(crate::VideoPart),
     /// Asks where to save it, and saves it: the run, or the only attempt of its recording. With frames, only
     /// from the first of them to the last, which the name says in words to put in the file's name.
-    SaveVideo(PathBuf, Option<Attempt>, Option<(u32, u32)>, String),
+    SaveVideo(PathBuf, Option<Attempt>, pc_replays::Clip, String),
     StopVideo,
     /// The note about the saved video has been read.
     VideoShown,
@@ -1655,26 +1655,42 @@ pub(super) struct RunCard<'a> {
 const VIDEO_BEFORE: u32 = 2 * 60;
 const VIDEO_AFTER: u32 = 3 * 60;
 
-/// The first and the last frame that a video of the chosen part of the run has. Ok(None) for all of the
-/// recording, and Err when what is chosen or typed isn't a part of the run.
-fn video_frames(run: &RunCard<'_>) -> Result<Option<(u32, u32)>, ()> {
+/// A GameCube frame lasts 1001/60000 seconds. Round each boundary once, even hours into a run.
+fn gc_video_frame(seconds: u32) -> u32 {
+    crate::video_stream::frame_at(u64::from(seconds) * 1_000_000_000, (60000, 1001)) as u32
+}
+
+/// PC loads and resets change the clock. Resolve those cuts off the UI thread when the files open.
+fn video_clip(run: &RunCard<'_>) -> Result<pc_replays::Clip, ()> {
     use crate::VideoPart::{All, Chapter, Times};
+    use pc_replays::Clip;
     let first = run.shown.map_or(0, |attempt| attempt.start);
-    let last = first + run.frames.saturating_sub(1);
+    let last = first.saturating_add(run.frames.saturating_sub(1));
+    // PC steps are numbered from one. A restart boundary counts the steps before the new recording.
+    let bounds = (first.saturating_add(1), first.saturating_add(run.frames));
     match &run.video_part {
-        // A GameCube attempt is cut out by what plays it. A PC one is a part of its run like any other.
-        All => Ok(run.shown.filter(|_| run.pc).map(|attempt| (attempt.start, attempt.end.saturating_sub(1)))),
+        All => Ok(Clip::Frames(run.shown.filter(|_| run.pc).map(|_| bounds))),
         Chapter(row) => {
             let segment = run.run.and_then(|shown| shown.run.segments().get(*row).copied()).ok_or(())?;
-            let end = segment.end.ok_or(())?;
-            Ok(Some((segment.entered.frame.saturating_sub(VIDEO_BEFORE).max(first), (end.frame + VIDEO_AFTER).min(last))))
+            let end = segment.end.ok_or(())?.frame;
+            let entered = segment.entered.frame;
+            if run.pc {
+                return Ok(Clip::Chapter { bounds, entered, end });
+            }
+            Ok(Clip::Frames(Some((entered.saturating_sub(VIDEO_BEFORE).max(first), end.saturating_add(VIDEO_AFTER).min(last)))))
         }
         Times(from, to) => {
-            let (from, to) = (replays::parse_time(from).ok_or(())?, replays::parse_time(to).ok_or(())?);
-            if to <= from || first + from > last {
+            let seconds = |text| replays::parse_time(text).map(|frames| frames / replays::FPS).ok_or(());
+            let (from, to) = (seconds(from)?, seconds(to)?);
+            if to <= from {
                 return Err(());
             }
-            Ok(Some((first + from, (first + to - 1).min(last))))
+            if run.pc {
+                return Ok(Clip::Times { bounds, from: from.checked_mul(1000).ok_or(())?, to: to.saturating_mul(1000) });
+            }
+            let start = first.saturating_add(gc_video_frame(from));
+            let end = first.saturating_add(gc_video_frame(to) - 1).min(last);
+            (start <= end).then_some(Clip::Frames(Some((start, end)))).ok_or(())
         }
     }
 }
@@ -2175,6 +2191,11 @@ pub(super) fn replay_card(
                         }
                     }
                 });
+                if run.pc && run.files > 1 {
+                    ui.add(egui::Label::new(RichText::new(
+                        "Resets keep their full wait. Between separate sittings the video shows up to 15 seconds of black."
+                    ).color(WEAK)).wrap());
+                }
                 let rows = run.run.map(|shown| shown.run.segments()).unwrap_or_default();
                 ui.horizontal(|ui| {
                     use crate::VideoPart::{All, Chapter, Times};
@@ -2210,16 +2231,15 @@ pub(super) fn replay_card(
                         action = Some(ReplayAction::VideoPart(pick));
                     }
                 });
-                let frames = video_frames(&run);
+                let clip = video_clip(&run);
                 ui.horizontal(|ui| {
-                    if ui.add_enabled(frames.is_ok(), big_button("Save video…", frames.is_ok()).min_size(Vec2::new(0.0, 34.0))).clicked() {
+                    if ui.add_enabled(clip.is_ok(), big_button("Save video…", clip.is_ok()).min_size(Vec2::new(0.0, 34.0))).clicked() {
                         let part = match &run.video_part {
                             crate::VideoPart::All => String::new(),
                             crate::VideoPart::Chapter(row) => rows.get(*row).map_or(String::new(), |segment| segment.name().to_owned()),
                             crate::VideoPart::Times(from, to) => format!("{from} to {to}").replace(':', "."),
                         };
-                        let frames = frames.unwrap_or(None);
-                        action = Some(ReplayAction::SaveVideo(run.path.to_owned(), run.shown.cloned(), frames, part));
+                        action = Some(ReplayAction::SaveVideo(run.path.to_owned(), run.shown.cloned(), clip.unwrap(), part));
                     }
                     if ui.button("Cancel").clicked() {
                         action = Some(ReplayAction::Video(None));
@@ -2329,6 +2349,12 @@ pub(super) fn replay_card(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_hour_into_a_gamecube_video_is_not_216000_frames() {
+        assert_eq!(gc_video_frame(3600), 215_784);
+        assert_eq!(gc_video_frame(3610), 216_384);
+    }
     use crate::ui::tests::rendered_text;
     #[test]
     #[ignore = "manual replay list layout measurement"]
