@@ -427,7 +427,12 @@ impl eframe::App for Window {
         }
         if options != self.options {
             if options.window() != self.options.window() {
-                ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(options.window()));
+                // A window of one size takes another only between those of the limits.
+                let size = options.window();
+                ctx.send_viewport_cmd(egui::ViewportCommand::MinInnerSize(size));
+                ctx.send_viewport_cmd(egui::ViewportCommand::MaxInnerSize(size));
+                ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(size));
+                ctx.request_repaint();
             }
             if options.on_top != self.options.on_top {
                 ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(level(&options)));
