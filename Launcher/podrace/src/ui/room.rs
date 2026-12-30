@@ -277,7 +277,7 @@ impl App {
                             if self.log.is_empty() {
                                 ui.label(RichText::new("Nothing yet.").color(FAINT));
                             }
-                            for line in &self.log {
+                            for line in self.log.iter() {
                                 ui.add(egui::Label::new(line).wrap());
                             }
                         });
@@ -285,7 +285,7 @@ impl App {
             });
         });
         if let Some(text) = sent {
-            self.log.push(format!("{}: {text}", self.settings.name.trim()));
+            self.log.push_chat(self.settings.name.trim(), &text);
             lobby.room.send(ClientMsg::Chat { text });
         }
     }

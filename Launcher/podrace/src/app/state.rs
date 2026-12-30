@@ -85,7 +85,7 @@ pub(crate) struct App {
     pub(crate) run_generation: u64,
     pub(crate) run: Option<Run>,
     pub(crate) pending_signals: Vec<serde_json::Value>,
-    pub(crate) log: Vec<String>,
+    pub(crate) log: room_log::Log,
     pub(crate) error: Option<String>,
     pub(crate) notice: Option<String>,
     /// How the last run ended, until the next one starts.
@@ -286,7 +286,7 @@ impl App {
             run_generation: 0,
             run: None,
             pending_signals: Vec::new(),
-            log: Vec::new(),
+            log: Default::default(),
             error: None,
             notice: None,
             ended: None,

@@ -336,11 +336,15 @@ impl App {
                     return;
                 }
                 lobby.resume = resume;
-                self.log.push(if seat == 0 {
-                    format!("Room {room} is open. Send your partner the code.")
+                // Whoever reads the report could join with the code.
+                if seat == 0 {
+                    self.log.push_private(
+                        format!("Room {room} is open. Send your partner the code."),
+                        "The room is open.".into(),
+                    );
                 } else {
-                    format!("Joined room {room}.")
-                });
+                    self.log.push_private(format!("Joined room {room}."), "Joined the room.".into());
+                }
                 lobby.code = Some(room);
                 lobby.seat = seat;
                 lobby.id = id;
@@ -466,6 +470,7 @@ impl App {
                 if let Some(peer) = &mut lobby.peer {
                     peer.ready = false;
                 }
+                self.log.note_run(replays::now(), run.clone());
                 self.start_run(delay, run, swapped, fast_loads);
             }
             ServerMsg::PeerEnded { reason } => {
@@ -535,7 +540,7 @@ impl App {
                     .as_ref()
                     .map(|p| p.player.name.clone())
                     .unwrap_or_default();
-                self.log.push(format!("{name}: {text}"));
+                self.log.push_chat(&name, &text);
             }
             ServerMsg::Error { message } => {
                 lobby.starting = false;

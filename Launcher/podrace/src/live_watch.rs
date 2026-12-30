@@ -226,7 +226,7 @@ impl App {
             Some(_) => return,
         };
         sharing.told = Some(if sharing.told.is_none() { Told::On } else { Told::Who });
-        self.log.push(format!("{}: {text}", self.settings.name.trim()));
+        self.log.push_chat(self.settings.name.trim(), &text);
         lobby.room.send(podrace_proto::ClientMsg::Chat { text });
     }
 
@@ -234,7 +234,7 @@ impl App {
         let told = self.sharing.take().is_some_and(|s| s.told.is_some());
         if let Some(lobby) = self.lobby.as_ref().filter(|l| told && l.peer.is_some()) {
             let text = "Nobody can watch our runs any more.".to_string();
-            self.log.push(format!("{}: {text}", self.settings.name.trim()));
+            self.log.push_chat(self.settings.name.trim(), &text);
             lobby.room.send(podrace_proto::ClientMsg::Chat { text });
         }
     }
@@ -675,6 +675,6 @@ mod tests {
         while turn(&mut apps, &mut repaired) < parts || apps[2].watching.as_ref().unwrap().part > 0 {}
         assert_eq!((turn(&mut apps, &mut repaired), repaired), (parts, [repairs, repairs, 0]));
         assert!(!apps[0].sharing.as_ref().unwrap().running);
-        assert!(apps[1].log.iter().any(|l| l == "host: Watching this run live: watcher."), "{:?}", apps[1].log);
+        assert!(apps[1].log.iter().any(|l| l == "host: Watching this run live: watcher."), "{:?}", &apps[1].log[..]);
     }
 }

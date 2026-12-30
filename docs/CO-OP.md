@@ -8,12 +8,16 @@ stranger's room is like running a program they gave you.
 
 ## Start a run
 
-1. One player clicks **Open a room** on **Play** and sends the four-letter code. The other enters it and clicks
-   **Join**.
+1. One player clicks **Open a room** on **Play** and sends the four-letter code, which **Copy code** beside it copies.
+   The other enters it and clicks **Join**.
 2. The panel at the top of the room always says what to do next, or what's in the way.
 3. **This run** lists what the next run has on. **Change** beside it opens the options. When the host changes one that
-   counts for both of you, you both ready up again.
+   counts for both of you, you both ready up again. **Save a replay** there is your own choice, and stays that way for later
+   co-op runs in both games.
 4. You both click **I'm ready**, and the host clicks **Start the run**.
+
+**Chat** on the right is for the two of you: type and press Enter. It also lists what happens in the room, such as a lost
+connection.
 
 You both need the same version of the game, and a Podrace that runs the same co-op. The room says which of you has to
 update, and has a message to copy for your partner if it's them. A Windows and a Linux PC can play together. A GameCube
