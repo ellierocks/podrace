@@ -74,6 +74,9 @@ impl Lobby {
 /// and the game closing can arrive in either order.
 pub(crate) const RESET_WINDOW: std::time::Duration = std::time::Duration::from_secs(30);
 
+/// Signals kept for a game that hasn't started yet. The room server holds at most 64 for a player who is away.
+pub(crate) const MAX_PENDING_SIGNALS: usize = 256;
+
 pub(crate) struct Reconnect {
     pub(crate) attempt: u32,
     pub(crate) at: std::time::Instant,

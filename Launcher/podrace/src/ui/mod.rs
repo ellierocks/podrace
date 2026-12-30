@@ -83,8 +83,7 @@ impl eframe::App for App {
         let options = |s: &settings::Settings| (s.gc_mod_options.clone(), s.pc_mod_options.clone());
         let busy = ui.input(|i| i.pointer.any_down()) || ui.ctx().text_edit_focused();
         if self.settings != self.saved && !(busy && options(&self.settings) != options(&self.saved)) {
-            self.settings.save(&self.dirs);
-            self.saved = self.settings.clone();
+            self.save_settings();
             self.sync_host_room_settings();
             self.tell_mods();
         }
@@ -94,8 +93,9 @@ impl eframe::App for App {
         self.check = None;
         self.video = None;
         self.shader_prep = None;
-        self.settings.save(&self.dirs);
-        self.codes.save(&self.dirs);
+        // Only what changed here since it was last saved.
+        self.save_settings();
+        self.save_codes();
         if let Some(run) = &mut self.run {
             run.stop("the other player closed Podrace");
         }

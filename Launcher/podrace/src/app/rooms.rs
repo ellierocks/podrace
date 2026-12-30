@@ -167,7 +167,7 @@ impl App {
             self.sharing = None; // Only a room's host can.
         }
         self.load_mods(mode);
-        self.settings.save(&self.dirs);
+        self.save_settings();
         let url = if self.host_here && room.is_none() {
             if let Err(e) = self.start_hosting() {
                 self.error = Some(e);
@@ -532,7 +532,11 @@ impl App {
                 }
                 match self.run.as_ref().and_then(|r| r.game.as_ref()) {
                     Some(game) => game.signal(&data),
-                    None => self.pending_signals.push(data),
+                    // The PC game offers its addresses again every few seconds, and once is enough here.
+                    None if self.pending_signals.contains(&data) => {}
+                    // A link's setup is a few dozen signals. More than that before a game is up isn't one.
+                    None if self.pending_signals.len() < MAX_PENDING_SIGNALS => self.pending_signals.push(data),
+                    None => {}
                 }
             }
             ServerMsg::Chat { text } => {
