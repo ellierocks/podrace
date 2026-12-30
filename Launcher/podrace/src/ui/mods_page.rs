@@ -8,6 +8,8 @@ use crate::mod_options::{Options, Values};
 use crate::mods::Mod;
 use std::path::{Path, PathBuf};
 
+const NEWER: &str = "It was made for a newer Podrace. If something in it doesn't work, update Podrace.";
+
 /// One mod's line on the page.
 struct Row {
     id: String,
@@ -405,6 +407,9 @@ impl App {
             let state = if host { "The host has it on." } else { "It's off until you turn it on." };
             self.notice = Some(format!("Added {name}. {state}"));
         }
+        if let Some(notice) = self.notice.as_mut().filter(|_| new.newer) {
+            *notice = format!("{notice} {NEWER}");
+        }
         self.mod_files_changed();
     }
 
@@ -466,6 +471,9 @@ impl App {
             ui.add(egui::Label::new(RichText::new(title).strong().color(TEXT)).wrap());
             ui.add(egui::Label::new(RichText::new(format!("by {} · {}", new.author, new.about)).color(WEAK)).wrap());
             ui.add(egui::Label::new(RichText::new(risk).color(ACCENT)).wrap());
+            if new.newer {
+                ui.add(egui::Label::new(RichText::new(NEWER).color(ACCENT)).wrap());
+            }
             ui.add_space(4.0);
             ui.horizontal(|ui| {
                 let add = egui::Button::new(RichText::new("I trust it, add it").color(INK))
@@ -877,6 +885,19 @@ mod tests {
         app.open_mod_file(&file);
         assert!(app.pc_mods.adding.is_none());
         assert!(app.error.unwrap().contains("a mod for the GameCube version"));
+    }
+
+    #[test]
+    fn says_when_a_mod_was_made_for_a_newer_podrace() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = app(dir.path(), RoomMode::Pc);
+        let file = dir.path().join("moon.zip");
+        std::fs::write(&file, mod_files::tests::code_mod("moon", true)).unwrap();
+        app.open_mod_file(&file);
+        let mut package = app.pc_mods.adding.take().unwrap();
+        package.info.newer = true;
+        app.add_mod(&package);
+        assert!(app.notice.unwrap().ends_with(NEWER));
     }
 
     #[derive(Debug)]

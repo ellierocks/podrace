@@ -125,6 +125,8 @@ The build checks each folder, and says what is wrong:
   textures somewhere else.
 - `name` has up to 40 characters, `author` 60 and `about` 200, without quotes, backslashes or line breaks. `version` is
   like 1.0 or 1.0.2.
+  The kit refuses a field that it doesn't know. A launcher takes the mod without that field, and tells the player that it
+  was made for a newer Podrace, so a mod can use a new field and still work in an older one.
 - `mod.c` calls only what is in `mod.h`, and the C functions for memory and text that `CALLS` in
   [`mods.py`](../Launcher/pc/mods.py) lists. For maths use what the compiler has built in, such as `__builtin_sqrtf`
   and `__builtin_fabsf`.

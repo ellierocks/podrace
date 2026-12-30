@@ -42,6 +42,9 @@ pub struct Mod {
     /// It has code. Not known for one that is part of Podrace.
     #[serde(skip)]
     pub code: bool,
+    /// Its `mod.json` has something that only a newer Podrace knows.
+    #[serde(skip)]
+    pub newer: bool,
     #[serde(default)]
     pub options: Options,
     /// What `options` are set to in a run, without those at their defaults. Empty in a list of mods.
