@@ -552,7 +552,7 @@ only counts from the partner the run was played with (#441). These are real and 
 - **A report held the room's chat and its code**, and the home folder in its paths: fixed in #440, except in the games'
   logs and crash dumps, which go in as they are.
 - **Room codes could be guessed:** four letters are 331,776 codes, and nothing slowed down someone trying them. Both
-  servers now refuse an address's joins for a minute after 10 different wrong codes in a minute (#PRNUM), so trying
+  servers now refuse an address's joins for a minute after 10 different wrong codes in a minute (#442), so trying
   them all takes 23 days from one address instead of minutes. What remains: someone with many addresses, such as an
   IPv6 block larger than a /64, gets 10 a minute from each; the Worker keeps the counts in memory and forgets them
   when it sleeps; `podrace-server` behind a proxy on its own machine sees one address for everyone and limits nobody,
@@ -560,7 +560,7 @@ only counts from the partner the run was played with (#441). These are real and 
   codes, or the host letting the second player in, would end it, and both change what launchers and servers say.
 - **The room server has no limit on how often a client may send,** and shader lists accept any format number. One
   client could use up the Workers free plan's daily allowance, which stops rooms for everyone until midnight UTC (it
-  never costs money). A host's settings are no longer written when they haven't changed (#PRNUM). Limit rates, accept
+  never costs money). A host's settings are no longer written when they haven't changed (#442). Limit rates, accept
   only the shader formats the launcher reads, and add a switch that turns shader uploads off.
 - **Watching live counts a whole hour of its 150 a day for every run that begins,** however short. A few people who
   restart the game often can use it up, and then nobody new can share until midnight UTC. Count in smaller steps.
