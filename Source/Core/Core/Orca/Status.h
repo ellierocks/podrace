@@ -33,7 +33,6 @@ void SetOutput(std::FILE* out);
 // The run was asked to stop. A game stopped before its first frame was not a boot that failed:
 // Finish() then reports no boot error.
 void Stopping();
-bool IsStopping();
 // At exit: reports a boot error if the game never reached a frame, no reason was given and nothing
 // stopped it, then "ended". Returns ExitCode().
 int Finish();

@@ -279,7 +279,6 @@ public:
   void Distrust();
 
   size_t Count() const;
-  int LastFrame() const;
   std::optional<int> CompleteTo() const;
   // States that were stored while the run was recorded, with their GameHash.
   std::vector<std::pair<int, u64>> Starts() const { return m_files[0].Starts(); }

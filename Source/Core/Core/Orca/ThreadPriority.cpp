@@ -9,9 +9,6 @@
 #if defined(_WIN32)
 #include <windows.h>
 #include <processthreadsapi.h>
-#elif defined(__APPLE__)
-#include <pthread.h>
-#include <pthread/qos.h>
 #elif defined(__linux__)
 #include <cerrno>
 #include <sys/resource.h>
@@ -71,10 +68,6 @@ void PrioritizeThread(LatencyThread thread)
   throttling.StateMask = 0;
   SetThreadInformation(GetCurrentThread(), ThreadPowerThrottling, &throttling, sizeof(throttling));
   NOTICE_LOG_FMT(CORE, "Orca: {} thread at raised priority{}", Name(thread),
-                 ok ? "" : " (refused)");
-#elif defined(__APPLE__)
-  const bool ok = pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0) == 0;
-  NOTICE_LOG_FMT(CORE, "Orca: {} thread at interactive QoS{}", Name(thread),
                  ok ? "" : " (refused)");
 #elif defined(__linux__)
   // Opportunistically raise priority when RLIMIT_NICE permits (e.g. under gamemoderun or

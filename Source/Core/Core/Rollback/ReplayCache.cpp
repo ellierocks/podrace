@@ -1398,12 +1398,6 @@ size_t ReplayCache::Count() const
   return Frames().size();
 }
 
-int ReplayCache::LastFrame() const
-{
-  const std::vector<int> frames = Frames();
-  return frames.empty() ? -1 : frames.back();
-}
-
 std::optional<int> ReplayCache::CompleteTo() const
 {
   return std::max(m_files[0].CompleteTo(), m_memory.CompleteTo());

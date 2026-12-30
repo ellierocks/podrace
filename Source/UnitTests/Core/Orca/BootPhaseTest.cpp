@@ -128,10 +128,10 @@ TEST(OrcaBootPhase, SubmarksUseFixedNamesOnceInAnyArrivalOrder)
   ASSERT_NE(output, nullptr);
   Clock clock(output);
   const std::array phases = {Phase::FirstPresent, Phase::VideoSwapchain, Phase::Sysconf,
-                            Phase::GuestHook, Phase::WindowCreated, Phase::VideoDevice,
+                            Phase::GuestHook, Phase::VideoDevice,
                             Phase::WiiRoot, Phase::VideoInfo, Phase::CoreInit, Phase::SystemInit};
   const std::array names = {"first-present", "video-swapchain", "sysconf", "guest-hook",
-                           "window-created", "video-device", "wii-root", "video-info",
+                           "video-device", "wii-root", "video-info",
                            "core-init", "system-init"};
   for (const Phase phase : phases)
     clock.Mark(phase);
@@ -169,7 +169,7 @@ TEST(OrcaBootPhase, ConcurrentSubmarksStayOnceAndMonotonic)
   ASSERT_NE(output, nullptr);
   Clock clock(output);
   const std::array phases = {Phase::SystemInit, Phase::WiiRoot, Phase::Sysconf, Phase::CoreInit,
-                            Phase::VideoInfo, Phase::WindowCreated, Phase::VideoDevice,
+                            Phase::VideoInfo, Phase::VideoDevice,
                             Phase::VideoSwapchain, Phase::GuestHook, Phase::FirstPresent};
   std::thread first([&] {
     for (const Phase phase : phases)

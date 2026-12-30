@@ -74,17 +74,6 @@ bool UndoLog::Record(std::size_t page, const u8* contents)
   return true;
 }
 
-std::vector<u32> UndoLog::NewestPages() const
-{
-  std::vector<u32> pages;
-  if (m_logs.empty())
-    return pages;
-  pages.reserve(m_logs.back().entries.size());
-  for (const Entry& entry : m_logs.back().entries)
-    pages.push_back(entry.page);
-  return pages;
-}
-
 bool UndoLog::RewindTo(u64 id, std::span<const u32> keep_pages)
 {
   const auto target = FindLog(id);

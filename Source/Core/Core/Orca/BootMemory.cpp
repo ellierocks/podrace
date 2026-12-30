@@ -9,9 +9,6 @@
 
 #ifdef _WIN32
 #include <windows.h>
-#elif defined(__APPLE__)
-#include <mach/mach.h>
-#include <sys/sysctl.h>
 #endif
 
 #include "Common/CommonTypes.h"
@@ -58,23 +55,6 @@ void LogMemory()
                 static_cast<unsigned long long>(memory.ullTotalPageFile / MB));
 #else
   u64 total = 0, available = 0;
-#if defined(__APPLE__)
-  size_t size = sizeof(total);
-  if (sysctlbyname("hw.memsize", &total, &size, nullptr, 0) != 0)
-    return;
-  const mach_port_t host = mach_host_self();
-  vm_size_t page_size = 0;
-  vm_statistics64_data_t statistics{};
-  mach_msg_type_number_t count = HOST_VM_INFO64_COUNT;
-  const bool ok = host_page_size(host, &page_size) == KERN_SUCCESS &&
-                  host_statistics64(host, HOST_VM_INFO64,
-                                    reinterpret_cast<host_info64_t>(&statistics), &count) ==
-                      KERN_SUCCESS;
-  mach_port_deallocate(mach_task_self(), host);
-  if (!ok)
-    return;
-  available = (static_cast<u64>(statistics.free_count) + statistics.inactive_count) * page_size;
-#elif defined(__linux__)
   std::FILE* const file = std::fopen("/proc/meminfo", "r");
   if (!file)
     return;
@@ -88,9 +68,6 @@ void LogMemory()
       available = kb * 1024;
   }
   std::fclose(file);
-#else
-  return;
-#endif
   std::snprintf(line, sizeof(line), "memory: total %llu MB, available %llu MB",
                 static_cast<unsigned long long>(total / MB),
                 static_cast<unsigned long long>(available / MB));

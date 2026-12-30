@@ -532,8 +532,6 @@ add_library(core
   Orca/RunProfile.h
   Orca/Profile.cpp
   Orca/Profile.h
-  Orca/SafeJson.cpp
-  Orca/SafeJson.h
   Orca/Status.cpp
   Orca/Status.h
   Orca/ThreadPriority.cpp

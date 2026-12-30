@@ -114,7 +114,7 @@ size_t FormatFaultStack(char* out, size_t size, std::span<const StackFrame> fram
 // those, then hands them to the filter before it. At most 8 different lines per run, each once.
 // Each reported fault is followed by FormatFaultStack's module/offset line, unwound from its
 // CONTEXT (up to 24 native frames; stops at missing/damaged unwind data, including JIT code).
-// Elsewhere it does nothing (macOS writes its own crash report).
+// Elsewhere it does nothing.
 void InstallFaultReporter();
 
 // Windows: from here on, each C++ exception Orca's own code throws prints one line on stderr as it

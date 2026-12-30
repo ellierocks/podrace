@@ -67,7 +67,7 @@ bool SoloRun();
 std::string LinkCodesFile();
 
 // Gives the calling thread, which is on the input path, interactive scheduling so a busy machine
-// neither delays it nor moves it to an efficiency core: QOS_CLASS_USER_INTERACTIVE on macOS, raised
+// neither delays it nor moves it to an efficiency core: raised
 // priority and no EcoQoS on Windows. Sessions only. See ORCA.md, "Input latency". ORCA_THREAD_QOS=0
 // disables it; =1 also raises the CPU thread in a scripted harness run. Scheduling never changes
 // what a thread computes, so this is host-side only.

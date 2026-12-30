@@ -759,11 +759,6 @@ void Prestart()
     BringUp(TheMatch());
 }
 
-int LocalSeat()
-{
-  return Enabled() ? TheSettings()->seat : 0;
-}
-
 picojson::object ModsSignal(const std::string& room, std::string_view mods)
 {
   return {{"k", picojson::value("mods")},

@@ -300,7 +300,6 @@ public:
   // second), joins the worker thread, and closes the file.
   bool Close();
 
-  int RecordedFrames() const { return m_recorded; }
   const std::string& CurrentPath() const { return m_current_path; }
   // The current file's metadata, as it is in the file.
   const std::string& CurrentMeta() const { return m_current_meta; }

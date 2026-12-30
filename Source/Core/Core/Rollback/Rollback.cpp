@@ -934,11 +934,6 @@ bool UsesLocalGameCubeAdapter()
   return uses_adapter;
 }
 
-u64 HostFloatControlForTests()
-{
-  return HostFloatControl();
-}
-
 double LastFrameHeldMs()
 {
   return s_frame_held_ms;
