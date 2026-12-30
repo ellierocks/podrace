@@ -300,7 +300,8 @@ Ship 1.0 when all of these hold. Record the build and the result as each passes.
 - [ ] The [final co-op pass](#the-final-co-op-pass) passed on the candidate. Repeat affected checks after any blocker fix.
 - [ ] No open blocker: a desync, crash, freeze, lost save, or failed connection on normal networks.
 - [ ] It installs and updates cleanly on Windows, from the installer and from the zip, coming from 0.9.0 and from the
-  last beta. Linux was checked on 29 December 2026 with 0.9.22: a clean install set up both games, and 0.9.0 updated
+  last beta. The release build updates an installed 0.9.0 with each new installer and checks every
+  file (#434); from inside Podrace it is still for a person. Linux was checked on 29 December 2026 with 0.9.22: a clean install set up both games, and 0.9.0 updated
   to it in one click with its replays, saves, mods and codes unchanged. Windows is for Ellie and the testers.
 - [x] The guides match the candidate. An audit on 30 December 2026 checked every guide against the code (#432).
 - [x] Priority 3's lists have no unexplained row.
@@ -340,8 +341,10 @@ files. If it needs a fix, the next beta is 1.0.1 and that one becomes the first 
    `gh release view podrace-v1.0.0 --json isPrerelease,assets` should show a prerelease with seven files.
 4. **Try that build as a player would,** with **Beta releases** on:
    - **Windows, installed:** a Podrace installed from 0.9.0's `.msi` updates to it from inside Podrace, once with
-     **Restart to update** and once by closing it. Nothing in CI or on a tester's PC has shown this yet. Afterwards
-     every program starts, and settings, saves, replays, mods and codes are as they were.
+     **Restart to update** and once by closing it. Afterwards every program starts, and settings, saves, replays,
+     mods and codes are as they were. The release build does the installer's part of this by itself since #434: it
+     installs 0.9.0's `.msi`, swaps its files as the launcher's own updates do, installs the new `.msi` over it and
+     compares every file. A person still has to see it happen from inside Podrace once.
    - **Windows, unzipped,** and **Linux:** the same from 0.9.0's zip.
    - A new install from the release page, on both.
    - Play one linked level.
