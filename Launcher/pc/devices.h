@@ -69,7 +69,7 @@ BOOL is_playstation(DWORD vendor, DWORD product);
 BOOL is_playstation_report_length(DWORD length);
 BOOL is_playstation_hid(HANDLE file);
 
-typedef enum { ADAPTER_NONE, ADAPTER_READY, ADAPTER_NO_DRIVER, ADAPTER_BUSY } AdapterState;
+typedef enum { ADAPTER_NONE, ADAPTER_READY, ADAPTER_NO_DRIVER, ADAPTER_BUSY, ADAPTER_DENIED } AdapterState;
 AdapterState adapter_state(void);
 
 // Report decoding, separate for its tests. `length` is the size the device declares for reports.

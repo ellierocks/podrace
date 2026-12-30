@@ -293,6 +293,14 @@ pub fn version_info(image: &[u8]) -> Option<DriverFile> {
     })
 }
 
+/// The file to open the first adapter with.
+#[cfg(target_os = "linux")]
+pub fn linux_device(devices: &std::path::Path) -> Option<std::path::PathBuf> {
+    let adapter = linux::adapters(devices).into_iter().next()?;
+    let number = |name| std::fs::read_to_string(devices.join(&adapter.port).join(name)).ok()?.trim().parse::<u32>().ok();
+    Some(format!("/dev/bus/usb/{:03}/{:03}", number("busnum")?, number("devnum")?).into())
+}
+
 #[cfg(target_os = "linux")]
 mod linux {
     use super::{Installed, Linux, LinuxAdapter};
@@ -1028,6 +1036,9 @@ mod tests {
         let other = dir.path().join("1-1");
         std::fs::create_dir_all(&other).unwrap();
         std::fs::write(other.join("idVendor"), "046d\n").unwrap();
+        std::fs::write(dev.join("busnum"), "3\n").unwrap();
+        std::fs::write(dev.join("devnum"), "16\n").unwrap();
+        assert_eq!(super::linux_device(dir.path()), Some("/dev/bus/usb/003/016".into()));
         let found = linux::adapters(dir.path());
         assert_eq!(
             found,

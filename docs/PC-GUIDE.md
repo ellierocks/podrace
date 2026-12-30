@@ -71,7 +71,7 @@ controls. A guest who only set up Player 1 plays with those. The room shows whic
 |---|---|---|
 | Xbox and other XInput | Works | Works |
 | DualSense, DualShock 4 | Works by USB or Bluetooth | Works, through Wine |
-| GameCube adapter (Wii U mode) | Needs the WinUSB driver, which **Controls** can install. Close Dolphin first. | Through gc2sdl |
+| GameCube adapter (Wii U mode) | Needs the WinUSB driver, which **Controls** can install. Close Dolphin first. | Works, once Linux lets you open it ([how](TROUBLESHOOTING.md#pc-version-on-linux)). Close Dolphin first. gc2sdl works too. |
 
 If Steam Input or DS4Windows is running, a PlayStation controller can be listed twice. Pick either.
 

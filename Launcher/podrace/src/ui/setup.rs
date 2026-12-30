@@ -334,6 +334,9 @@ impl App {
             (Some(seen), _) if seen.adapter == crate::pc_pads::Adapter::Busy => {
                 well(ui, ACCENT, "Another program has your GameCube adapter", "Close Dolphin to use it here.");
             }
+            (Some(seen), _) if seen.adapter == crate::pc_pads::Adapter::Denied => {
+                well(ui, ACCENT, "Linux doesn't let Podrace open your GameCube adapter", "Troubleshooting says how to allow it.");
+            }
             (Some(seen), _) if !seen.others.is_empty() => {
                 well(ui, ACCENT, &seen.others.join(", "), "The PC game can't read this one.");
             }

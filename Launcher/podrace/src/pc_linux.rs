@@ -75,8 +75,6 @@ pub struct SetupReport {
     pub warnings: Vec<String>,
     /// Valid Japanese 1.0 installs found in common Linux prefixes.
     pub installs: Vec<PathBuf>,
-    /// A GameCube USB adapter (`057e:0337`) is plugged in on Linux.
-    pub gamecube_adapter: bool,
 }
 
 /// Runs the Linux setup check and install discovery once off the UI thread.
@@ -685,26 +683,8 @@ pub fn check_vulkan_in(
     }
 }
 
-/// Fast, non-root check for a plugged-in GameCube USB adapter (`057e:0337`) via Linux sysfs.
-pub fn has_gamecube_adapter() -> bool {
-    let Ok(entries) = std::fs::read_dir("/sys/bus/usb/devices") else {
-        return false;
-    };
-    for entry in entries.flatten() {
-        let dir = entry.path();
-        let vendor = std::fs::read_to_string(dir.join("idVendor")).unwrap_or_default();
-        let product = std::fs::read_to_string(dir.join("idProduct")).unwrap_or_default();
-        if vendor.trim().eq_ignore_ascii_case("057e")
-            && product.trim().eq_ignore_ascii_case("0337")
-        {
-            return true;
-        }
-    }
-    false
-}
-
 /// Runs all Linux PC setup checks (Wine, version, 32-bit support, Vulkan for DXVK, optional
-/// install discovery and GameCube adapter check).
+/// install discovery).
 pub fn check_system(data_dir: &Path, scan_installs: bool) -> SetupReport {
     let distro = detect_distro();
     let custom = std::env::var_os("PODRACE_WINE").is_some_and(|v| !v.is_empty());
@@ -714,7 +694,6 @@ pub fn check_system(data_dir: &Path, scan_installs: bool) -> SetupReport {
 
     let mut report = SetupReport {
         ready: true,
-        gamecube_adapter: has_gamecube_adapter(),
         ..SetupReport::default()
     };
 

@@ -1080,7 +1080,9 @@ pub fn pads_command(prefix: &Path, log: &Path) -> Result<Command, String> {
     let mut command = if needs_wine(&runner) {
         // Looking for pads must not overwrite a previous game log.
         ensure_prefix(prefix, &log.with_file_name("pc-wineboot.log"))?;
-        wine_command(&runner, prefix)
+        let mut command = wine_command(&runner, prefix);
+        crate::gc_adapter::attach(&mut command);
+        command
     } else {
         Command::new(&runner)
     };
@@ -1196,6 +1198,9 @@ pub fn launch(
     if dxvk_passed {
         command.env("PODRACE_PC_DXVK_PASSED", "1");
     }
+    if WINE {
+        crate::gc_adapter::attach(&mut command);
+    }
     let mut game = spawn_solo(command, log)?;
     game.replay = record;
     Ok(game)
@@ -1270,7 +1275,7 @@ pub fn launch_link(
 ) -> Result<LinkedGame, String> {
     crate::pc_saves::prepare(run_dir, install, saves)?;
     let log = &rotate_log(log);
-    let command = prepare_command(
+    let mut command = prepare_command(
         install,
         run_dir,
         prefix,
@@ -1284,6 +1289,9 @@ pub fn launch_link(
     if plan.seat == 0 {
         crate::pc_saves::mark_host(run_dir)
             .map_err(|e| format!("Couldn't mark your co-op saves for recovery: {e}"))?;
+    }
+    if WINE {
+        crate::gc_adapter::attach(&mut command);
     }
     spawn_link(command, log, generation, events, wake)
 }

@@ -9,7 +9,6 @@ impl App {
         ui: &mut egui::Ui,
         busy: bool,
         linux_blocker: bool,
-        linux_gc_adapter: bool,
     ) {
         use crate::pc_input::{defaults, keys_held, ACTIONS, START};
         const ESC: u8 = 27;
@@ -36,7 +35,6 @@ impl App {
             keys: keys_held(ui.ctx()),
             waiting: self.pc_binding.map(|b| (b.player, b.action)),
             linux_blocker,
-            linux_gc_adapter,
         };
         if let Some(mut waiting) = self.pc_binding {
             // Keep Tab, Enter and Space from working the page.
@@ -129,7 +127,6 @@ impl App {
             || self.run.as_ref().is_some_and(|r| r.mode == RoomMode::Pc);
         let report = self.linux_report().filter(|_| pc::WINE);
         let blocker = report.as_ref().is_some_and(|r| r.blocker.is_some());
-        let gc_adapter = report.as_ref().is_some_and(|r| r.gamecube_adapter);
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
             .show(ui, |ui| {
@@ -146,7 +143,7 @@ impl App {
                     }
                     let main = |app: &mut Self, ui: &mut egui::Ui| {
                         ui.add_enabled_ui(!busy, |ui| {
-                            app.pc_controls(ui, busy, blocker, gc_adapter);
+                            app.pc_controls(ui, busy, blocker);
                             app.stick_calibration(ui);
                         });
                     };
@@ -885,8 +882,6 @@ pub(super) struct PcControls<'a> {
     pub(super) waiting: Option<(usize, usize)>,
     /// True on Linux when Wine is missing, so looking for controllers would fail.
     pub(super) linux_blocker: bool,
-    /// True on Linux when a GameCube USB adapter is plugged in.
-    pub(super) linux_gc_adapter: bool,
 }
 
 impl PcControls<'_> {
@@ -934,21 +929,19 @@ pub(super) fn pc_controls_card(ui: &mut egui::Ui, view: &PcControls) -> Option<P
                     "Found a GameCube adapter without its WinUSB driver. Install it under GameCube adapter below.",
                     BAD,
                 ),
-                Adapter::Busy => small(
+                Adapter::Busy if seen.adapter_taken() => small(
                     ui,
                     "Found a GameCube adapter that another program is using. Close Dolphin or \
                      pause gc2sdl to play with it here.",
                     BAD,
                 ),
-                Adapter::None | Adapter::Ready => {}
-            }
-            if pc::WINE && view.linux_gc_adapter && seen.ready && seen.pads.iter().all(Option::is_none) {
-                small(
+                Adapter::Denied => small(
                     ui,
-                    "GameCube adapter detected. On Linux, start gc2sdl so the PC game can \
-                     read it.",
-                    WEAK,
-                );
+                    "Found a GameCube adapter that Linux doesn't let Podrace open. Troubleshooting, under PC \
+                     version on Linux, says how to allow it.",
+                    BAD,
+                ),
+                Adapter::None | Adapter::Ready | Adapter::Busy => {}
             }
             if !seen.others.is_empty() {
                 small(

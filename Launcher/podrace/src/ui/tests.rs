@@ -435,7 +435,6 @@ fn render_ui_previews() {
                     keys: Default::default(),
                     waiting,
                     linux_blocker: false,
-                    linux_gc_adapter: false,
                 };
                 pc_controls_card(ui, &view);
             });
@@ -458,7 +457,6 @@ fn render_ui_previews() {
                 keys: Default::default(),
                 waiting: None,
                 linux_blocker: false,
-                linux_gc_adapter: true,
             };
             pc_controls_card(ui, &view);
         });
@@ -835,7 +833,6 @@ fn linux_setup_banners_wrap_and_fit_width() {
                 .into(),
         ],
         installs: Vec::new(),
-        gamecube_adapter: false,
     };
     let raw = egui::RawInput {
         screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(760.0, 400.0))),
