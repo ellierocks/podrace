@@ -1116,7 +1116,7 @@ mod tests {
             &out_zip,
             &dirs,
             &crate::settings::Settings::default(),
-            &["PC run ready".into()],
+            &Default::default(),
         )
         .unwrap();
         assert!(count >= 5, "expected about, settings, launcher + 2 PC logs, got {count}");
