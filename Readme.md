@@ -47,8 +47,8 @@ can change yours.
 
 [Troubleshooting](docs/TROUBLESHOOTING.md) explains the launcher's messages. If something went wrong, click **Save a
 report…** under *Settings → Updates and help* and attach the zip to an
-[issue](https://github.com/ellierocks/podrace/issues). It holds your settings, logs and the room's chat, so look through
-it before you post it in public.
+[issue](https://github.com/ellierocks/podrace/issues). It holds your settings, logs and player name, but not the
+room's chat or code. The games' logs can show your home folder's name, so look through them before you post it in public.
 
 [All the guides](docs/README.md) are in one list, for players, mod makers and developers.
 

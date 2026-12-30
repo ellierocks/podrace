@@ -57,14 +57,18 @@ The zip contains:
 
 | File | What it holds |
 |---|---|
-| `about.txt` | The Podrace version, your OS, the emulator's path and the emulator's data folder. |
+| `about.txt` | The Podrace version, your OS, the emulator's path and the emulator's data folder. After a co-op run, also when each run since you opened Podrace started and its id. Your partner's report has the same ids, so the two can be matched. |
 | `settings.json` | Your launcher settings. A TURN user and password are replaced by `(set, not exported)`. |
-| `launcher.txt` | The launcher's own messages from this session, as shown in the room's chat. What you and your partner typed there and the room's code are in it, so look through it before you post the zip in public. |
+| `launcher.txt` | The launcher's own messages from this session, as shown in the room's chat. What you and your partner typed there is left out, and so is the room's code. |
 | `Logs/` | The emulator's logs (`podrace-run.log`, `podrace-solo.log`, `podrace-replay.log`) and, if present, the PC game's logs (`pc-game.log`, `pc-run.log`, `pc-replay.log`), up to ten earlier runs of each (`podrace-run.N.log`, `pc-game.N.log`, and so on) and any small minidumps from a PC crash or freeze (`.dmp`). A log over 8 MB keeps its last 8 MB, since the end of a run explains how it ended. |
 | `Config/Dolphin.ini`, `Config/GFX.ini` | The emulator options the run used. No other config files are included, because some hold logins. |
 
 The zip does not include your disc image, your replays, your Gecko codes, the files of mods you added or your memory cards.
-Your player name is in `settings.json` and in the logs.
+Your player name is in `settings.json` and in the logs, and your partner's is in the logs.
+
+Your home folder, which often has your real name in it, is written as `~` or, on Windows, `%USERPROFILE%`. The files in
+`Logs/` are the exception: Podrace adds them as the games wrote them, so they and the minidumps can still show it. Look
+through them before you post the zip in public if that matters to you.
 
 ### Reading a run log
 

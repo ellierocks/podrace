@@ -61,4 +61,4 @@ body:
       label: The report
       description: |
         Click **Save a report…** where Podrace offers it after a bad run, or under *Settings → Updates and help*, and drag the zip in here. After a co-op run, ask your partner to add theirs: each side's log only has its own half.
-        The zip holds your settings, logs, your player name and what was typed in the room's chat. Look through it first if any of that is private. A replay of the run helps too, if you have one (**Export…** on the Replays page).
+        The zip holds your settings, logs and player name, but not the room's chat or code. The games' logs in it can show your home folder's name, so look through them first if that is private. A replay of the run helps too, if you have one (**Export…** on the Replays page).

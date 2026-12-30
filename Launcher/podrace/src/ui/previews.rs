@@ -435,7 +435,9 @@ pub(crate) fn enter_room(app: &mut App, mode: RoomMode, seat: u8, partner: bool)
         starting: false,
         told_mods: None,
     });
-    app.log = vec!["Partner joined the room.".into(), "Partner: gl hf".into()];
+    app.log.clear();
+    app.log.push("Partner joined the room.".into());
+    app.log.push_chat("Partner", "gl hf");
 }
 
 /// The room's last run ended like this, and is the `nth` replay in the list. An empty `why` is a game
