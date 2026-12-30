@@ -225,6 +225,8 @@ impl App {
                 ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                     if any {
                         self.replay_filters[usize::from(pc)].controls(ui);
+                    } else {
+                        ui.label("No replays yet");
                     }
                 });
             });
@@ -1270,7 +1272,6 @@ fn empty_replays(ui: &mut egui::Ui, s: &settings::Settings) {
     };
     card(ui, |ui| {
         ui.set_width(ui.available_width());
-        heading(ui, "No replays yet");
         ui.label(RichText::new(note).color(WEAK));
         ui.label(RichText::new(import).color(WEAK));
     });
@@ -1864,6 +1865,21 @@ impl RunCard<'_> {
     }
 }
 
+/// What is being done, over a bar once it's known how much of it there is.
+fn progress_line(ui: &mut egui::Ui, text: String, done: Option<f32>) {
+    ui.with_layout(Layout::top_down(Align::LEFT), |ui| {
+        ui.spacing_mut().item_spacing.y = 4.0;
+        ui.add(egui::Label::new(RichText::new(text).small().color(TEXT)).truncate());
+        let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 6.0), Sense::hover());
+        ui.painter().rect_filled(rect, 3.0, WELL);
+        if let Some(done) = done.filter(|done| *done > 0.0) {
+            // Never narrower than its round ends.
+            let width = (rect.width() * done.min(1.0)).max(rect.height());
+            ui.painter().rect_filled(Rect::from_min_size(rect.min, Vec2::new(width, rect.height())), 3.0, GOOD);
+        }
+    });
+}
+
 /// How far a run's video is, with **Stop** beside it, and where it is once it has been saved.
 fn video_lines(ui: &mut egui::Ui, filming: Option<crate::VideoStage>, video: Option<&(PathBuf, String)>) -> Option<ReplayAction> {
     let mut action = None;
@@ -1881,9 +1897,7 @@ fn video_lines(ui: &mut egui::Ui, filming: Option<crate::VideoStage>, video: Opt
                         format!("Saving as a video: {:.0}%, {speed:.1} times as fast as it was played", done * 100.0)
                     }
                 };
-                let done = if let Playing(done, _) = progress { done } else { 0.0 };
-                let bar = egui::ProgressBar::new(done).fill(EDGE_CTRL).desired_height(18.0);
-                ui.add(bar.text(RichText::new(text).small().color(TEXT)));
+                progress_line(ui, text, if let Playing(done, _) = progress { Some(done) } else { None });
             });
         });
     }
@@ -2141,8 +2155,7 @@ pub(super) fn replay_card(
                         Some(done) => format!("Playing it unseen to check it: {:.0}%", done * 100.0),
                         None => "Waiting to check it.".into(),
                     };
-                    let bar = egui::ProgressBar::new(fraction.unwrap_or(0.0)).fill(EDGE_CTRL).desired_height(18.0);
-                    ui.add(bar.text(RichText::new(text).small().color(TEXT)));
+                    progress_line(ui, text, fraction);
                 });
             });
         }
@@ -2199,7 +2212,7 @@ pub(super) fn replay_card(
                 });
                 let frames = video_frames(&run);
                 ui.horizontal(|ui| {
-                    if ui.add_enabled(frames.is_ok(), egui::Button::new("Save video…")).clicked() {
+                    if ui.add_enabled(frames.is_ok(), big_button("Save video…", frames.is_ok()).min_size(Vec2::new(0.0, 34.0))).clicked() {
                         let part = match &run.video_part {
                             crate::VideoPart::All => String::new(),
                             crate::VideoPart::Chapter(row) => rows.get(*row).map_or(String::new(), |segment| segment.name().to_owned()),

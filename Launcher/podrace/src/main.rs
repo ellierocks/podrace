@@ -383,7 +383,7 @@ fn reason_for_partner(detail: &str) -> &str {
         // The rest is about a file on this PC.
         "the emulator couldn't start the mods"
     } else {
-        detail
+        ending::for_chat(detail)
     }
 }
 
@@ -1616,7 +1616,7 @@ impl App {
                     } else if detail == "stopped" {
                         "You stopped the run.".to_string()
                     } else {
-                        format!("Run over: {detail}.")
+                        format!("Run over: {}.", ending::for_chat(&detail))
                     });
                 }
                 if let Some(run) = &mut self.run {

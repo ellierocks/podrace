@@ -195,7 +195,8 @@ impl App {
                         text(ui, format!("Your game stopped matching theirs ({at}). What you see can be wrong until {}.", if pc { "they reset" } else { "their next run" }), BAD);
                     }
                     if let Some(about) = state.about.as_ref().filter(|about| about.delay > 0) {
-                        small(ui, &format!("You're {} them.", delay_name(about.delay)));
+                        let are = if state.phase == Phase::Started { "You're" } else { "You'll be" };
+                        small(ui, &format!("{are} {} them.", delay_name(about.delay)));
                     }
                 });
             });

@@ -505,7 +505,12 @@ pub(super) fn segments(
             (true, false) | (false, true) => WEAK,
             (false, false) => FAINT,
         };
-        p.text(inner.center(), Align2::CENTER_CENTER, label, FontId::proportional(15.0), color);
+        let sized = |size| p.layout_no_wrap(label.clone(), FontId::proportional(size), color);
+        let mut text = sized(15.0);
+        if text.size().x > inner.width() - 12.0 {
+            text = sized(13.5);
+        }
+        p.galley(inner.center() - text.size() * 0.5, text, color);
         if response.clicked() {
             clicked = Some(i);
         }
