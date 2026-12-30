@@ -3,6 +3,7 @@
 // and what is held on them, through the same code (and on Linux the same Wine) as the game.
 //
 //   pad 1 045e 0b13 00001000   a device (devices.h), its vendor, product and held codes
+//                              (057e 0337 for a GameCube controller from gc2sdl)
 //   stick 1 -32768 0          where its left stick is, each time it moves
 //   gone 1
 //   adapter ready              or none, driver (it needs WinUSB) or busy
@@ -95,6 +96,12 @@ int watch_pads(void) {
             DWORD bits = pad_bits(&pad);
             if (here && !connected[device])
                 device_identify(device, &vendor[device], &product[device]);
+            // For the launcher it's the GameCube adapter's, without the LB it also has for L.
+            if (here && device_is_gc2sdl(device)) {
+                vendor[device] = 0x057e;
+                product[device] = 0x0337;
+                bits &= ~(DWORD)XINPUT_GAMEPAD_LEFT_SHOULDER;
+            }
             if (here && (!connected[device] || bits != held[device]))
                 printf("pad %u %04x %04x %08lx\n", device, vendor[device], product[device], bits);
             else if (!here && connected[device])

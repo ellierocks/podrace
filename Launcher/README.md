@@ -105,7 +105,8 @@ The list comes from the game's own runner, so it shows what the game can read:
   off-center stick keeps symmetric reach and heading.
 
 On Linux the list is what Wine gives the game, and the first look sets up Wine. A GameCube adapter
-works there through gc2sdl, which presents Xbox controllers. All three controller types are read on
+works there through gc2sdl, which presents Xbox 360 controllers. The runner knows them by their names in
+`/proc/bus/input/devices`, so they get a GameCube controller's names and buttons. All three controller types are read on
 high-priority background threads that latch brief button taps between frames, so a tap shorter than
 a frame is caught without stretching held inputs or stalling the game when a pad is unplugged.
 

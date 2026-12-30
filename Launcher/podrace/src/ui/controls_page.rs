@@ -25,6 +25,9 @@ impl App {
             self.look_for_pads();
         }
         let seen = self.pc_pads.as_ref().map(|w| w.seen());
+        if let Some(seen) = &seen {
+            self.settings.pc_players.iter_mut().for_each(|p| p.found(&seen.pads));
+        }
         let players = self.settings.pc_players;
         let view = PcControls {
             port: usize::from(self.controls_port.clamp(1, 2) - 1),
@@ -92,6 +95,7 @@ impl App {
                 let mut default = defaults(player);
                 let player = &mut self.settings.pc_players[player];
                 default.controller = player.controller;
+                default.gamecube = player.gamecube;
                 default.buttons = crate::pc_input::default_buttons(player.kind());
                 *player.codes_mut() = *default.codes();
                 self.pc_binding = None;
@@ -942,7 +946,7 @@ pub(super) fn pc_controls_card(ui: &mut egui::Ui, view: &PcControls) -> Option<P
                 small(
                     ui,
                     "GameCube adapter detected. On Linux, start gc2sdl so the PC game can \
-                     read it as an Xbox controller.",
+                     read it.",
                     WEAK,
                 );
             }

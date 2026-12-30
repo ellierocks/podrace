@@ -414,6 +414,7 @@ fn render_ui_previews() {
     seen.pads[0] = Some(crate::pc_pads::Pad {
         vendor: 0x045e,
         held: 1 << 14,
+        ..Default::default()
     });
     for (file, waiting) in [
         ("pc_controls.png", None),
@@ -441,6 +442,28 @@ fn render_ui_previews() {
         });
         img.save(dir.join(file)).unwrap();
     }
+
+    // GameCube controllers through gc2sdl.
+    seen = crate::pc_pads::Seen { ready: true, ..Default::default() };
+    for pad in &mut seen.pads[..2] {
+        *pad = Some(crate::pc_pads::Pad { vendor: 0x057e, gamecube: true, held: 1 << 13 });
+    }
+    players[0].found(&seen.pads);
+    let img = rasterize_egui(900, 640, |ui| {
+        page_body(ui, |ui| {
+            let view = PcControls {
+                port: 0,
+                players: &players,
+                seen: Some(&seen),
+                keys: Default::default(),
+                waiting: None,
+                linux_blocker: false,
+                linux_gc_adapter: true,
+            };
+            pc_controls_card(ui, &view);
+        });
+    });
+    img.save(dir.join("pc_controls_gc2sdl.png")).unwrap();
 
     // A GameCube stick, halfway through its calibration and then with one.
     let mut rolling = crate::pc_stick::Rolling::new(5, true);

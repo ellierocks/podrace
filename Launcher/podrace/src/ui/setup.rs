@@ -302,11 +302,14 @@ impl App {
         note(ui, "Press a button on the controller you want to use. You can also press one in the game later, or play with the keyboard.");
         let error = seen.as_ref().and_then(|s| s.error.as_deref());
         let connected: Vec<String> = seen.iter().flat_map(|s| {
-            (1..).zip(&s.pads).filter(|(_, pad)| pad.is_some()).map(|(n, _)| device_name(Some(n)))
+            (1..).zip(&s.pads).filter(|(_, pad)| pad.is_some()).map(|(n, pad)| device_name(Some(n), is_gamecube(pad)))
         }).collect();
         let mut look = false;
         match (&seen, pad) {
-            (_, Some((device, button))) => well(ui, GOOD, &device_name(Some(device)), &pressed_text(device, button)),
+            (_, Some((device, button))) => {
+                let gamecube = seen.as_ref().is_some_and(|s| is_gamecube(&s.pads[usize::from(device) - 1]));
+                well(ui, GOOD, &device_name(Some(device), gamecube), &pressed_text(device, gamecube, button));
+            }
             (None, _) if !busy && !blocked => {
                 ui.horizontal_wrapped(|ui| {
                     look = ui.button("Look for controllers").clicked();
@@ -345,10 +348,13 @@ impl App {
             if let Some((device, _)) = pad {
                 if ui.add(step_button("Use this controller", true)).clicked() {
                     player.choose(Some(device));
+                    if let Some(seen) = &seen {
+                        player.found(&seen.pads);
+                    }
                     done = true;
                 }
             } else if player.controller.is_some() {
-                let keep = format!("Keep {}", device_name(player.controller));
+                let keep = format!("Keep {}", device_name(player.controller, player.gamecube));
                 done |= ui.add(step_button(&keep, true)).clicked();
             }
             let keyboard = pad.is_none() && player.controller.is_none();
@@ -446,14 +452,19 @@ fn pressed_pad(seen: &crate::pc_pads::Seen) -> Option<(u8, u8)> {
 
 /// What a player has chosen to play on.
 pub(super) fn played_on(player: &pc_input::Player) -> String {
-    if player.automatic() { "Controller or keyboard".into() } else { device_name(player.controller) }
+    if player.automatic() { "Controller or keyboard".into() } else { device_name(player.controller, player.gamecube) }
 }
 
-/// "Xbox controller", and which one past the first.
-pub(super) fn device_name(controller: Option<u8>) -> String {
+fn is_gamecube(pad: &Option<crate::pc_pads::Pad>) -> bool {
+    pad.is_some_and(|p| p.gamecube)
+}
+
+/// "Xbox controller", and which one past the first. `gamecube` if gc2sdl presents a GameCube one that way.
+pub(super) fn device_name(controller: Option<u8>, gamecube: bool) -> String {
     let (kind, n) = pc_input::device(controller);
     let name = match kind {
         Kind::Keyboard => return "Keyboard".into(),
+        Kind::Xbox if gamecube => "GameCube controller",
         Kind::Xbox => "Xbox controller",
         Kind::GameCube => return format!("GameCube port {n}"),
         Kind::PlayStation => "PlayStation controller",
@@ -461,8 +472,8 @@ pub(super) fn device_name(controller: Option<u8>) -> String {
     if n > 1 { format!("{name} {n}") } else { name.into() }
 }
 
-fn pressed_text(device: u8, button: u8) -> String {
-    let (kind, _) = pc_input::device(Some(device));
+fn pressed_text(device: u8, gamecube: bool, button: u8) -> String {
+    let kind = if gamecube { Kind::GameCube } else { pc_input::device(Some(device)).0 };
     let name = pc_input::name(kind, button);
     let action = pc_input::default_buttons(kind).iter().position(|code| *code == button);
     match action {
@@ -618,13 +629,15 @@ mod tests {
     #[test]
     fn the_controller_is_the_one_with_a_button_down() {
         let mut seen = crate::pc_pads::Seen::default();
-        let pad = |held| Some(crate::pc_pads::Pad { vendor: 0, held });
+        let pad = |held| Some(crate::pc_pads::Pad { held, ..Default::default() });
         // A stick that rests off centre isn't a press.
         seen.pads[0] = pad(1 << 16);
         assert_eq!(pressed_pad(&seen), None);
         seen.pads[4] = pad(1 << 12);
         assert_eq!(pressed_pad(&seen), Some((5, 12)));
-        assert_eq!(device_name(Some(5)), "GameCube port 1");
-        assert!(pressed_text(5, 12).ends_with(": Jump / Confirm."));
+        assert_eq!(device_name(Some(5), false), "GameCube port 1");
+        assert_eq!(device_name(Some(2), true), "GameCube controller 2");
+        assert_eq!(pressed_text(1, true, 13), "You pressed B: Attack.");
+        assert!(pressed_text(5, false, 12).ends_with(": Jump / Confirm."));
     }
 }

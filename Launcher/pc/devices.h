@@ -59,6 +59,12 @@ void pad_latch_clear(PadLatch *slot);
 
 // What the controller is, where XInput can say.
 void device_identify(BYTE device, WORD *vendor, WORD *product);
+// Whether an XInput device is really a GameCube controller, from gc2sdl on Linux.
+BOOL device_is_gc2sdl(BYTE device);
+// The two halves of that, for tests: whether every Xbox 360 controller in Linux's list of input devices is
+// gc2sdl's, and what such a controller's buttons mean.
+BOOL all_gc2sdl(const char *devices);
+DWORD gc2sdl_buttons(DWORD buttons, BYTE right_trigger);
 BOOL is_playstation(DWORD vendor, DWORD product);
 BOOL is_playstation_report_length(DWORD length);
 BOOL is_playstation_hid(HANDLE file);

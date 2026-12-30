@@ -13,6 +13,8 @@ use crate::pc_stick::Place;
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Pad {
     pub vendor: u16,
+    /// A GameCube controller that gc2sdl presents as an Xbox one.
+    pub gamecube: bool,
     /// The button codes held now, a bit each (Launcher/pc/pads.h).
     pub held: u32,
 }
@@ -21,6 +23,7 @@ impl Pad {
     /// What to call an XInput controller.
     pub fn maker(&self) -> &'static str {
         match self.vendor {
+            _ if self.gamecube => "GameCube controller",
             0x045e => "Xbox controller",
             0x054c => "PlayStation controller",
             0x057e => "Nintendo controller",
@@ -92,13 +95,13 @@ impl Seen {
                     self.sticks[slot] = None;
                 }
             }
-            ["pad", n, vendor, _, held] => {
+            ["pad", n, vendor, product, held] => {
                 if let (Some(slot), Ok(vendor), Ok(held)) = (
                     slot(n),
                     u16::from_str_radix(vendor, 16),
                     u32::from_str_radix(held, 16),
                 ) {
-                    self.pads[slot] = Some(Pad { vendor, held });
+                    self.pads[slot] = Some(Pad { vendor, gamecube: vendor == 0x057e && product == "0337", held });
                 }
             }
             ["stick", n, x, y] => {
@@ -244,6 +247,9 @@ mod tests {
         assert_eq!(seen.adapter, Adapter::Busy);
         assert_eq!(seen.others, ["DualSense"]);
         assert_eq!(seen.sticks[2], Some([-32768, 12]));
+        seen.read("pad 2 057e 0337 00001000");
+        assert_eq!(seen.pads[1].unwrap().maker(), "GameCube controller");
+        seen.read("gone 2");
         assert_eq!(seen.read("stick 1 5 6"), Some((1, [5, 6])));
         for line in ["gone 1", "others", "gone 12", "pad 13 0 0 0", "adapter none", "gone 0", "pad 2 x y z", ""] {
             seen.read(line);

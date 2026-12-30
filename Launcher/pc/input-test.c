@@ -317,6 +317,22 @@ static void test_automatic(void) {
     assert(both(right, 1 << TAG) == (right | 1 << TAG) && both(right, some) == some && !both(0, 0));
 }
 
+static void test_gc2sdl(void) {
+#define PAD_360(name) "I: Bus=0003 Vendor=045e Product=028e Version=0114\nN: Name=\"" name "\"\nP: Phys=\n\n"
+#define MOUSE "I: Bus=0003 Vendor=1532 Product=0098 Version=0111\nN: Name=\"Razer\"\n\n"
+    assert(all_gc2sdl(MOUSE PAD_360("gc2sdl GameCube Port 1") PAD_360("gc2sdl GameCube Port 2") MOUSE));
+    // With a real one too, there's no telling which is in which slot.
+    assert(!all_gc2sdl(PAD_360("gc2sdl GameCube Port 1") PAD_360("Microsoft X-Box 360 pad")));
+    assert(!all_gc2sdl(MOUSE) && !all_gc2sdl("") && !all_gc2sdl("Vendor=045e Product=028e"));
+
+    const DWORD left = 1u << CODE_LEFT_TRIGGER, right = 1u << CODE_RIGHT_TRIGGER;
+    // Triggers that rest far from 0 aren't held.
+    assert(gc2sdl_buttons(XINPUT_GAMEPAD_B | left | right, 199) == XINPUT_GAMEPAD_B);
+    assert(gc2sdl_buttons(XINPUT_GAMEPAD_LEFT_SHOULDER | left, 0) == (XINPUT_GAMEPAD_LEFT_SHOULDER | left));
+    assert(gc2sdl_buttons(right, 255) == right);
+    assert(!device_is_gc2sdl(0) && !device_is_gc2sdl(DEV_GAMECUBE));
+}
+
 static void test_playstation(void) {
     const DWORD expected = XINPUT_GAMEPAD_A | XINPUT_GAMEPAD_DPAD_RIGHT | XINPUT_GAMEPAD_START |
                            XINPUT_GAMEPAD_LEFT_SHOULDER | 1u << CODE_LEFT_TRIGGER;
@@ -816,6 +832,7 @@ int main(void) {
     test_adapter();
     test_calibration();
     test_automatic();
+    test_gc2sdl();
     test_playstation();
     test_asset_cache();
     test_present_recovery();

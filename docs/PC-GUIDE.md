@@ -56,6 +56,14 @@ then roll it around its edge twice.
 | Pause | Esc | |
 | Join | | F2, or Start on the second controller |
 
+| | Xbox | PlayStation | GameCube |
+|---|---|---|---|
+| Jump, confirm | A | Cross | A |
+| Attack | X | Square | B |
+| Force | B | Circle | X |
+| Tag | Y | Triangle | Y |
+| Switch character in Free Play | LB, RB | L1, R1 | L, R |
+
 These are the defaults. Online, the host uses their Player 1 controls and the guest uses their Player 2
 controls. A guest who only set up Player 1 plays with those. The room shows which controls you'll play with.
 

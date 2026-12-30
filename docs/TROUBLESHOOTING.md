@@ -296,7 +296,8 @@ Vulkan packages for pure WoW64 Wine such as Arch's `wine`). If a Vulkan driver c
   mapping. If Steam Input is also active, one pad can appear once as an Xbox controller and once as
   a PlayStation controller: pick either.
 - For a **GameCube adapter** in Wii U mode, Wine's `wineusb.sys` is disabled by default. Run
-  `gc2sdl` so it appears as an Xbox controller.
+  `gc2sdl`, and **Controls** lists its controllers as GameCube ones. With a real Xbox 360 controller
+  plugged in too, Podrace can't tell them apart, so they all get an Xbox controller's names and buttons.
 
 **Saving a report on Linux**
 
