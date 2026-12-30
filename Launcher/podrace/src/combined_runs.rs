@@ -15,7 +15,6 @@ use std::collections::{BTreeMap, HashSet};
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -23,7 +22,7 @@ use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
 use crate::runs::{self, Category, Point, What};
-use crate::{pc_replays, replays};
+use crate::{pc, pc_replays, replays};
 
 pub const EXTENSION: &str = "podrace-run";
 pub const FORMAT_VERSION: u32 = 1;
@@ -345,20 +344,6 @@ pub fn unified_rooms(segments: &[SegmentInfo]) -> Vec<CombinedRoom> {
         seg_base = seg_base.saturating_add(contrib);
     }
     out
-}
-
-fn sha256_file(path: &Path) -> io::Result<String> {
-    let mut file = File::open(path)?;
-    let mut hasher = Sha256::new();
-    let mut buf = [0u8; 65536];
-    loop {
-        let n = file.read(&mut buf)?;
-        if n == 0 {
-            break;
-        }
-        hasher.update(&buf[..n]);
-    }
-    Ok(format!("{:x}", hasher.finalize()))
 }
 
 fn sanitize_name(path: &Path, fallback: &str) -> String {
@@ -844,54 +829,7 @@ pub fn detect_chains(
     replay_paths: &[PathBuf],
     existing: &[CombinedRun],
 ) -> Vec<SuggestedChain> {
-    let candidates: Vec<ChainCandidate> = if replay_paths.len() >= 8 {
-        let workers = std::thread::available_parallelism()
-            .map(|n| n.get())
-            .unwrap_or(1)
-            .min(8)
-            .min(replay_paths.len() / 4)
-            .max(1);
-        if workers <= 1 {
-            replay_paths
-                .iter()
-                .filter_map(|p| load_candidate(platform, p))
-                .collect()
-        } else {
-            let next = AtomicUsize::new(0);
-            let mut indexed: Vec<(usize, ChainCandidate)> = std::thread::scope(|s| {
-                let handles: Vec<_> = (0..workers)
-                    .map(|_| {
-                        s.spawn(|| {
-                            let mut local = Vec::new();
-                            loop {
-                                let idx = next.fetch_add(1, Ordering::Relaxed);
-                                if idx >= replay_paths.len() {
-                                    break;
-                                }
-                                if let Some(cand) = load_candidate(platform, &replay_paths[idx]) {
-                                    local.push((idx, cand));
-                                }
-                            }
-                            local
-                        })
-                    })
-                    .collect();
-                let mut all = Vec::with_capacity(replay_paths.len());
-                for h in handles {
-                    all.extend(h.join().unwrap_or_default());
-                }
-                all
-            });
-            // Preserve caller order before the stable sort by `started`.
-            indexed.sort_by_key(|(idx, _)| *idx);
-            indexed.into_iter().map(|(_, c)| c).collect()
-        }
-    } else {
-        replay_paths
-            .iter()
-            .filter_map(|p| load_candidate(platform, p))
-            .collect()
-    };
+    let candidates = replay_paths.iter().filter_map(|p| load_candidate(platform, p)).collect();
     detect_chains_from_candidates(platform, candidates, existing)
 }
 
@@ -939,62 +877,13 @@ fn detect_chains_from_candidates(
     }
 
     // Only read rooms and save hashes for replays that have a time-adjacent compatible neighbor.
-    let details_list: Vec<(usize, Vec<replays::RoomSplit>, BTreeMap<String, String>, BTreeMap<String, String>)> =
-        if inspect_indices.len() >= 4 {
-            let workers = std::thread::available_parallelism()
-                .map(|n| n.get())
-                .unwrap_or(1)
-                .min(8)
-                .min(inspect_indices.len() / 2)
-                .max(1);
-            if workers <= 1 {
-                inspect_indices
-                    .iter()
-                    .map(|&idx| {
-                        let (r, s, e) = inspect_candidate_details(platform, &candidates[idx].path);
-                        (idx, r, s, e)
-                    })
-                    .collect()
-            } else {
-                let next = AtomicUsize::new(0);
-                std::thread::scope(|scope| {
-                    let handles: Vec<_> = (0..workers)
-                        .map(|_| {
-                            scope.spawn(|| {
-                                let mut local = Vec::new();
-                                loop {
-                                    let pos = next.fetch_add(1, Ordering::Relaxed);
-                                    if pos >= inspect_indices.len() {
-                                        break;
-                                    }
-                                    let idx = inspect_indices[pos];
-                                    let (r, s, e) = inspect_candidate_details(platform, &candidates[idx].path);
-                                    local.push((idx, r, s, e));
-                                }
-                                local
-                            })
-                        })
-                        .collect();
-                    let mut all = Vec::with_capacity(inspect_indices.len());
-                    for h in handles {
-                        all.extend(h.join().unwrap_or_default());
-                    }
-                    all
-                })
-            }
-        } else {
-            inspect_indices
-                .iter()
-                .map(|&idx| {
-                    let (r, s, e) = inspect_candidate_details(platform, &candidates[idx].path);
-                    (idx, r, s, e)
-                })
-                .collect()
-        };
+    let details = crate::index::in_parallel(&inspect_indices, |&idx| {
+        inspect_candidate_details(platform, &candidates[idx].path)
+    });
 
     let mut inspected: Vec<Option<(PathBuf, SegmentInfo)>> = vec![None; n];
     let mut cand_slots: Vec<Option<ChainCandidate>> = candidates.into_iter().map(Some).collect();
-    for (idx, rooms, start_saves, end_saves) in details_list {
+    for (idx, (rooms, start_saves, end_saves)) in inspect_indices.into_iter().zip(details) {
         if let Some(cand) = cand_slots[idx].take() {
             let path = cand.path.clone();
             inspected[idx] = Some((path, cand.into_segment(rooms, start_saves, end_saves)));
@@ -1005,59 +894,18 @@ fn detect_chains_from_candidates(
         existing.iter().map(CombinedRun::segment_hashes).collect();
     let mut sha_cache: Vec<Option<String>> = vec![None; n];
 
-    let hash_indices_parallel = |indices: &[usize],
-                                 inspected: &[Option<(PathBuf, SegmentInfo)>],
-                                 sha_cache: &mut [Option<String>]| {
+    let hash_indices = |indices: &[usize],
+                        inspected: &[Option<(PathBuf, SegmentInfo)>],
+                        sha_cache: &mut [Option<String>]| {
         let missing: Vec<usize> = indices
             .iter()
             .copied()
             .filter(|&idx| sha_cache[idx].is_none())
             .collect();
-        if missing.is_empty() {
-            return;
-        }
-        let workers = std::thread::available_parallelism()
-            .map(|n| n.get())
-            .unwrap_or(1)
-            .min(8)
-            .min(missing.len())
-            .max(1);
-        if workers <= 1 {
-            for idx in missing {
-                if let Some((path, _)) = &inspected[idx] {
-                    sha_cache[idx] = sha256_file(path).ok();
-                }
-            }
-            return;
-        }
-        let next = AtomicUsize::new(0);
-        let results: Vec<(usize, Option<String>)> = std::thread::scope(|scope| {
-            let handles: Vec<_> = (0..workers)
-                .map(|_| {
-                    scope.spawn(|| {
-                        let mut local = Vec::new();
-                        loop {
-                            let pos = next.fetch_add(1, Ordering::Relaxed);
-                            if pos >= missing.len() {
-                                break;
-                            }
-                            let idx = missing[pos];
-                            let hash = inspected[idx]
-                                .as_ref()
-                                .and_then(|(path, _)| sha256_file(path).ok());
-                            local.push((idx, hash));
-                        }
-                        local
-                    })
-                })
-                .collect();
-            let mut all = Vec::with_capacity(missing.len());
-            for h in handles {
-                all.extend(h.join().unwrap_or_default());
-            }
-            all
+        let hashes = crate::index::in_parallel(&missing, |&idx| {
+            inspected[idx].as_ref().and_then(|(path, _)| pc::sha256_file(path).ok())
         });
-        for (idx, hash) in results {
+        for (idx, hash) in missing.into_iter().zip(hashes) {
             sha_cache[idx] = hash;
         }
     };
@@ -1175,7 +1023,7 @@ fn detect_chains_from_candidates(
                     i = j;
                     continue;
                 }
-                hash_indices_parallel(&chain_indices, &inspected, &mut sha_cache);
+                hash_indices(&chain_indices, &inspected, &mut sha_cache);
                 let mut hashes = Vec::with_capacity(chain_indices.len());
                 let mut hash_ok = true;
                 for &seg_idx in &chain_indices {
@@ -1204,7 +1052,7 @@ fn detect_chains_from_candidates(
             .collect();
         all_indices.sort_unstable();
         all_indices.dedup();
-        hash_indices_parallel(&all_indices, &inspected, &mut sha_cache);
+        hash_indices(&all_indices, &inspected, &mut sha_cache);
         for (chain_indices, chain_paths, chain_segs) in deferred {
             let mut hashes = Vec::with_capacity(chain_indices.len());
             let mut hash_ok = true;
@@ -1623,7 +1471,7 @@ mod tests {
         fs::write(&gc_trailing, &raw_gc).unwrap();
         assert_eq!(
             inspect_segment(Platform::Gc, &gc_trailing, 0).unwrap().sha256,
-            sha256_file(&gc_trailing).unwrap()
+            pc::sha256_file(&gc_trailing).unwrap()
         );
 
         let corrupt_gc = dir.path().join("corrupt.podrace");
@@ -1687,7 +1535,7 @@ mod tests {
         fs::write(&pc_trailing, &raw_pc).unwrap();
         assert_eq!(
             inspect_segment(Platform::Pc, &pc_trailing, 0).unwrap().sha256,
-            sha256_file(&pc_trailing).unwrap()
+            pc::sha256_file(&pc_trailing).unwrap()
         );
 
         let pc_loaded: Vec<_> = [&pc_3, &pc_solo, &pc_1, &pc_2]

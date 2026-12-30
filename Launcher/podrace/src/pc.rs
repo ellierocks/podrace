@@ -1380,6 +1380,7 @@ fn replay_command(
     )
 }
 
+#[cfg(test)]
 pub(crate) fn spawn_replay(
     command: Command,
     log: &Path,

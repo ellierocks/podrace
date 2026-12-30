@@ -436,7 +436,7 @@ pub(super) fn network_settings(ui: &mut egui::Ui, s: &mut Settings) {
             });
         });
     });
-    if !s.play_pc && crate::shaders::SHARED {
+    if !s.play_pc {
         section(ui, |ui| {
             heading(ui, "Sharing");
             let mut on = s.share_shaders == Some(true);
@@ -621,7 +621,7 @@ mod tests {
             }
             only("Room server", Some(Online));
             only("Hosting port", Some(Online));
-            only("Share shaders", (!pc && crate::shaders::SHARED).then_some(Online));
+            only("Share shaders", (!pc).then_some(Online));
             only("Check for updates", Some(Podrace));
             only("Save a report…", Some(Podrace));
             for label in ["TURN relay", "Debug logs", "Shader mode"] {

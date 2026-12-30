@@ -912,11 +912,7 @@ pub(crate) fn finalize(
 }
 
 pub fn delete(path: &Path) -> io::Result<()> {
-    if path.is_dir() {
-        fs::remove_dir_all(path)
-    } else {
-        fs::remove_file(path)
-    }
+    fs::remove_file(path)
 }
 
 /// What a file says happened, by its clock.
@@ -1289,24 +1285,15 @@ pub(crate) struct PcChainDetails {
     pub rooms: Vec<replays::RoomSplit>,
     pub start_saves: BTreeMap<String, String>,
     pub end_saves: BTreeMap<String, String>,
-    /// When each frame was, from the recording's beginning. For a combined run's time across its files.
-    #[allow(dead_code)]
-    pub clock: Clock,
-    /// Milliseconds since 1970 when that was. Files from before 0.9.0 only have the second the launcher started
-    /// the game (`PcMeta::started`), some seconds before.
-    #[allow(dead_code)]
-    pub began: Option<u64>,
 }
 
 impl Contents {
-    /// Its rooms (from the levels in older files), clock and saves.
+    /// Its rooms (from the levels in older files) and saves.
     fn chain_details(&mut self) -> PcChainDetails {
         PcChainDetails {
             rooms: std::mem::take(&mut self.rooms),
             start_saves: std::mem::take(&mut self.start_saves),
             end_saves: std::mem::take(&mut self.end_saves),
-            clock: std::mem::take(&mut self.clock),
-            began: self.began,
         }
     }
 }
@@ -1710,11 +1697,12 @@ pub(crate) mod tests {
             assert_eq!(run.ends[0].shown.map(|at| at.frame), knows.then_some(220));
             assert_eq!(run.table.map(|t| t[0].bits), knows.then_some(0x0a0f));
             assert_eq!(run.evidence().iter().any(|l| l == runs::NOT_IN_IT), !knows);
-            // A combined run gets the real times and the moment they count from.
+            // A combined run gets the real times and the moment they count from (`RunTimeline`).
             let (replay, details, _) = inspect_for_combine(path).unwrap();
             assert_eq!((replay.frames, details.rooms.len()), (600, 2));
-            assert_eq!(details.began, knows.then_some(1_796_481_848_250));
-            assert_eq!(details.clock.ms(120), 2000);
+            let found = open_contents(path).unwrap();
+            assert_eq!(found.began, knows.then_some(1_796_481_848_250));
+            assert_eq!(found.clock.ms(120), 2000);
             assert!(!details.start_saves.is_empty());
         }
     }
