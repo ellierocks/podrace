@@ -29,6 +29,10 @@ typedef struct {
 } ModCall;
 extern const ModCall mod_calls[];
 
+// Why this Podrace can't run a mod that was made for another one, to go after its name, or NULL if it can.
+// The mod is NULL if its code asked for a function that isn't in mod_calls.
+const char *mod_wrong_version(const Mod *mod);
+
 // Last of all the changes to the game. FALSE if it must not run, once the launcher has been told why.
 BOOL mods_install(void);
 enum { MODS_REFUSED = 5 }; // The game's exit code then, so that runner.c adds no reason of its own.
