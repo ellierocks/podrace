@@ -24,7 +24,6 @@ void replay_ended(void); // The game is closing. Gives the result if that was th
 // Fast-forward, seeking, speed and pause hooks (used by link.c, hooks.c, replayed.c, present.c).
 BOOL replay_skip_render(void);
 void replay_pump_seek(void);
-BOOL replay_paused(void);
 void replay_pause_loop(void);
 
 // Timeline markers & UI state snapshot for replay-ui.c.

@@ -68,8 +68,6 @@ static BOOL cfg_use_window;
 static BOOL cfg_trace;
 static BOOL fast_pair;
 static BOOL cfg_shots; // pair.py --shots
-static BOOL cfg_cap_latency = TRUE;
-static BOOL cfg_gpu_timing;
 static BOOL cfg_fullscreen_vsync;
 static UINT cfg_width;
 static UINT cfg_height;
@@ -282,11 +280,6 @@ static void init_frame_queries(IDirect3DDevice9 *device) {
     display_device = device;
     cap_rest = 0;
     cap_probing = FALSE;
-    if (!cfg_cap_latency) {
-        if (cfg_trace)
-            fprintf(stderr, "Podrace PC: display: frame latency cap off (PODRACE_PC_MAX_FRAME_LATENCY=0)\n");
-        return;
-    }
     // Keep Direct3DCreate9; some implementations also expose IDirect3DDevice9Ex.
     IDirect3DDevice9Ex *ex = NULL;
     if (SUCCEEDED(device->lpVtbl->QueryInterface(device, &kIID_IDirect3DDevice9Ex, (void **)&ex)) && ex) {
@@ -1090,12 +1083,12 @@ static HRESULT reset_to(IDirect3DDevice9 *device, D3DPRESENT_PARAMETERS *real) {
     UINT refresh = real->FullScreen_RefreshRateInHz;
     set_refresh(real);
     UINT buffers = real->BackBufferCount;
-    if (cfg_cap_latency && buffers > 1)
+    if (buffers > 1)
         real->BackBufferCount = 1;
     HRESULT result = reset_device(device, real);
     if (refused_refresh(result, real, refresh))
         result = reset_device(device, real);
-    if (FAILED(result) && cfg_cap_latency && buffers > 1 && real->BackBufferCount == 1) {
+    if (FAILED(result) && buffers > 1 && real->BackBufferCount == 1) {
         real->BackBufferCount = buffers;
         result = reset_device(device, real);
     }
@@ -1150,7 +1143,7 @@ static HRESULT WINAPI hooked_reset(IDirect3DDevice9 *device, D3DPRESENT_PARAMETE
     if (SUCCEEDED(result)) {
         log_display(device, display, "Reset");
         init_frame_queries(device);
-        if (cfg_gpu_timing)
+        if (!wine_runtime)
             gpu_open(device);
         watch_vblanks(device, display_window, display);
     }
@@ -1164,10 +1157,10 @@ typedef HRESULT(WINAPI *CreateDevice)(IDirect3D9 *, UINT, D3DDEVTYPE, HWND, DWOR
 static HRESULT create_with(CreateDevice create, IDirect3D9 *api, UINT adapter, D3DDEVTYPE type, HWND focus,
                            DWORD flags, D3DPRESENT_PARAMETERS *display, IDirect3DDevice9 **out) {
     UINT orig_buffers = display->BackBufferCount;
-    if (cfg_cap_latency && orig_buffers > 1)
+    if (orig_buffers > 1)
         display->BackBufferCount = 1;
     HRESULT result = create(api, adapter, type, focus, flags, display, out);
-    if (FAILED(result) && cfg_cap_latency && orig_buffers > 1 && display->BackBufferCount == 1) {
+    if (FAILED(result) && orig_buffers > 1 && display->BackBufferCount == 1) {
         display->BackBufferCount = orig_buffers;
         result = create(api, adapter, type, focus, flags, display, out);
     }
@@ -1278,7 +1271,7 @@ static HRESULT WINAPI hooked_create(IDirect3D9 *api, UINT adapter, D3DDEVTYPE ty
     if (SUCCEEDED(result) && *out) {
         log_display(*out, display, "CreateDevice");
         init_frame_queries(*out);
-        if (cfg_gpu_timing)
+        if (!wine_runtime)
             gpu_open(*out);
         vrr = display_vrr(api->lpVtbl->GetAdapterMonitor(api, adapter));
         watch_vblanks(*out, display_window, &real);
@@ -1370,7 +1363,7 @@ static IDirect3D9 *open_dxvk(UINT version) {
     const WCHAR *sync = cfg_fullscreen_vsync && !cfg_use_window
                             ? L"d3d9.presentInterval=1;dxvk.tearFree=Auto"
                             : L"d3d9.presentInterval=0;dxvk.tearFree=False";
-    const WCHAR *cap = cfg_cap_latency ? L"d3d9.maxFrameLatency=1;" : L"";
+    const WCHAR *cap = L"d3d9.maxFrameLatency=1;";
     DWORD size = GetEnvironmentVariableW(L"DXVK_CONFIG", NULL, 0);
     WCHAR *config = calloc(size + wcslen(sync) + wcslen(cap) + 1, sizeof(WCHAR));
     if (config) {
@@ -1501,14 +1494,6 @@ BOOL present_hook_display(BOOL use_window, UINT width, UINT height, BOOL trace) 
     if (!stock_mode && !use_window && GetEnvironmentVariableA("PODRACE_PC_BORDERLESS", env, sizeof(env)) == 1 &&
         env[0] == '1')
         cfg_borderless = cfg_fit_window = TRUE;
-    // An opt-out for measuring the cost of driver timestamp queries on the same presentation path.
-    cfg_gpu_timing = !wine_runtime &&
-                     !(GetEnvironmentVariableA("PODRACE_PC_GPU_TIMING", env, sizeof(env)) == 1 && env[0] == '0');
-    if (GetEnvironmentVariableA("PODRACE_PC_MAX_FRAME_LATENCY", env, sizeof(env)) && env[0] == '0' &&
-        env[1] == '\0')
-        cfg_cap_latency = FALSE;
-    else
-        cfg_cap_latency = TRUE;
 
     // 0 lets the game change the display's resolution, as it did.
     cfg_output = !(GetEnvironmentVariableA("PODRACE_PC_DESKTOP_MODE", env, sizeof(env)) && env[0] == '0' &&

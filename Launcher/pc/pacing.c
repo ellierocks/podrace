@@ -49,17 +49,6 @@ static void ensure_clock(void) {
     qpc_origin = origin.QuadPart;
 }
 
-LONGLONG pacing_ticks_per_sec(void) {
-    ensure_clock();
-    return qpc_freq;
-}
-
-LONGLONG pacing_now_ticks(void) {
-    LARGE_INTEGER t;
-    QueryPerformanceCounter(&t);
-    return t.QuadPart;
-}
-
 double pacing_now_ms(void) {
     ensure_clock();
     LARGE_INTEGER t;
@@ -71,7 +60,6 @@ double pacing_now_ms(void) {
 
 static HANDLE pace_timer;
 static BOOL pace_timer_init;
-static BOOL pace_period_set;
 static volatile LONG timer_status_ready;
 static DWORD power_error, timer_error;
 static MMRESULT period_result;
@@ -99,7 +87,6 @@ static void init_pace_timer(void) {
     // default resolution each can take 15.6 ms, a whole frame. Wine always sleeps 1 ms.
     power_error = keep_timer_resolution();
     period_result = timeBeginPeriod(1);
-    pace_period_set = period_result == TIMERR_NOERROR;
     enum {
         MANUAL_RESET_FLAG = 0x00000001u,
         HIGH_RES_FLAG = 0x00000002u, // CREATE_WAITABLE_TIMER_HIGH_RESOLUTION (Win10 1803+)
@@ -190,7 +177,7 @@ static _Atomic(HWND) watched_window;
 static _Atomic(HMONITOR) watched_monitor_handle;
 static _Atomic(BOOL) watched_windowed;
 static HANDLE vblank_thread;
-static int latent_sync_enabled = -1; // -1 until read from PODRACE_PC_LATENT_SYNC
+static BOOL watching; // Once vsync_watch has been called.
 
 // Main thread only.
 static struct {
@@ -505,7 +492,7 @@ void pacing_gpu_finish(double finish_ms) {
 
 static double vsync_steer(double start_ms, double step_period_ms, BOOL starting_over) {
     sync_state.aimed = FALSE;
-    if (latent_sync_enabled != 1)
+    if (!watching)
         return 0.0;
     AcquireSRWLockShared(&vblank_lock);
     double anchor = vblank_clock.anchor;
@@ -550,7 +537,7 @@ static double vsync_steer(double start_ms, double step_period_ms, BOOL starting_
 }
 
 static void vsync_step_start(double now_ms) {
-    if (latent_sync_enabled != 1 && !timer_release)
+    if (!watching && !timer_release)
         return;
     sync_state.step_start = now_ms;
     sync_state.measuring = TRUE;
@@ -619,29 +606,8 @@ void pacing_reanchor(void) {
     sync_state.skip_next = FALSE;
 }
 
-void pacing_shutdown(void) {
-    InterlockedExchange(&timer_status_ready, 0);
-    if (pace_timer) {
-        CloseHandle(pace_timer);
-        pace_timer = NULL;
-    }
-    if (pace_period_set) {
-        timeEndPeriod(1);
-        pace_period_set = FALSE;
-    }
-    pace_timer_init = FALSE;
-}
-
 void vsync_watch(HWND window, HMONITOR monitor, BOOL windowed, BOOL vsync, BOOL hold) {
-    if (latent_sync_enabled < 0) {
-        char value[8] = {0};
-        GetEnvironmentVariableA("PODRACE_PC_LATENT_SYNC", value, sizeof(value));
-        latent_sync_enabled = (value[0] == '0') ? 0 : 1;
-        if (latent_sync_enabled == 0 && trace_enabled)
-            fprintf(stderr, "Podrace PC: latent sync: off (PODRACE_PC_LATENT_SYNC=0)\n");
-    }
-    if (latent_sync_enabled == 0)
-        return;
+    watching = TRUE;
     atomic_store_explicit(&watched_window, window, memory_order_relaxed);
     atomic_store_explicit(&watched_monitor_handle, monitor, memory_order_relaxed);
     atomic_store_explicit(&watched_windowed, windowed, memory_order_relaxed);
@@ -658,7 +624,7 @@ void vsync_watch(HWND window, HMONITOR monitor, BOOL windowed, BOOL vsync, BOOL 
 }
 
 BOOL pacing_vblank_enabled(HMONITOR monitor, UINT refresh_hz) {
-    if (latent_sync_enabled != 1)
+    if (!watching)
         return FALSE;
     if (test_vblank_hz() > 0.0)
         return TRUE;
@@ -860,7 +826,7 @@ void vsync_after_present(double presented_ms, double done_ms, BOOL missed) {
 }
 
 void vsync_report(void) {
-    if (latent_sync_enabled != 1 || sync_state.steered == 0)
+    if (!watching || sync_state.steered == 0)
         return;
     fprintf(stderr,
             "Podrace PC: latent sync: %u frames on %.4f Hz vblanks (x%d), lead mean %.2f ms "
