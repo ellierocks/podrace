@@ -5,7 +5,7 @@ or co-op. It holds everything needed to play the run again, the game's state at 
 the way, and a summary that any program can read without the game.
 
 This page is the specification. The code is
-[pc_replays.rs](../Launcher/podrace/src/pc_replays.rs) in the launcher, and
+[pc_replays](../Launcher/podrace/src/pc_replays/format.rs) in the launcher, and
 [replay-format.h](../Launcher/pc/replay-format.h),
 [replay-write.c](../Launcher/pc/replay-write.c) and [replay.c](../Launcher/pc/replay.c) in the game.
 
