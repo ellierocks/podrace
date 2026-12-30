@@ -70,7 +70,7 @@ If Steam Input or DS4Windows is running, a PlayStation controller can be listed 
    reach you.
 4. When the game reaches the diner, the guest presses Start to join.
 
-Resolution, VSync and Windowed are under *Settings → Game → Display*, and **Show ping** is in the room under
+Resolution, VSync and Display mode are under *Settings → Game → Display*, and **Show ping** is in the room under
 **This run → Change**. They're each player's own and don't have to match your partner's.
 
 The run uses the **host's** saves and game options, and the host keeps the progress. Your solo saves

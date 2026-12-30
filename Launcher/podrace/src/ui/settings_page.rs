@@ -593,7 +593,7 @@ mod tests {
                 }
             };
             only("Display", Some(Game));
-            only("Windowed", pc.then_some(Game));
+            only("Display mode", pc.then_some(Game));
             for label in ["On-screen messages", "Background input"] {
                 only(label, (!pc).then_some(Game));
             }

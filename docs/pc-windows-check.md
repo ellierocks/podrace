@@ -6,7 +6,7 @@
    on **Play** with **PC** chosen. Set **Refresh rate** to Automatic, **VSync** on and **Resolution** to
    640 × 480, which has looked smoothest in motion so far. 1600 × 1200 is sharper. Note the monitor, GPU,
    Windows refresh setting and whether variable refresh is enabled.
-2. **Solo → Start a run** with **Windowed** off, then on. From the first logo on, circles must be
+2. **Solo → Start a run** with **Display mode** at Fullscreen, Borderless window, then Window. From the first logo on, circles must be
    round with black bars at the sides, never stretched. Check the picture and controls.
    Then play the same room once per change, putting each back before the next: **VSync** off, then
    variable refresh switched the other way in the driver, if the display has it. Say which feels

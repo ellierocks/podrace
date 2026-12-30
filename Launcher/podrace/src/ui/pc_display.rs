@@ -5,7 +5,7 @@ use super::*;
 
 /// How this player's PC game is shown. `saved` names the size from the game's own options.
 pub(super) fn pc_display_options(ui: &mut egui::Ui, s: &mut settings::Settings, saved: &str) {
-    let rates = !pc::WINE && !s.pc_windowed;
+    let rates = !pc::WINE && !s.pc_windowed && !s.pc_borderless;
     ui.columns(2, |cols| {
         let mut modes = vec![(None, saved.to_owned())];
         modes.extend(
@@ -41,13 +41,24 @@ pub(super) fn pc_display_options(ui: &mut egui::Ui, s: &mut settings::Settings, 
         }
     });
     ui.columns(2, |cols| {
-        setting_switch(
+        let mut shown = (s.pc_windowed, s.pc_borderless && !pc::WINE && !s.pc_windowed);
+        let modes = [((false, false), "Fullscreen"), ((false, true), "Borderless window"), ((true, false), "Window")];
+        let modes = modes.into_iter().filter(|((_, borderless), _)| !(pc::WINE && *borderless));
+        choice(
             &mut cols[0],
-            "Windowed",
-            &mut s.pc_windowed,
-            "Plays in a window instead of filling the screen.",
+            "Display mode",
+            &mut shown,
+            modes.map(|(mode, name)| (mode, name.to_owned())),
+            if pc::WINE {
+                "Fill the screen, or play in a window."
+            } else {
+                "Fullscreen responds the fastest and can match your monitor's rate to the game. A borderless window \
+                 fills the screen too, switches to other programs at once and keeps the desktop's rate."
+            },
         );
+        (s.pc_windowed, s.pc_borderless) = shown;
         if !s.pc_windowed {
+            cols[1].add_space(CHOICE_LABEL);
             setting_switch(
                 &mut cols[1],
                 "VSync",

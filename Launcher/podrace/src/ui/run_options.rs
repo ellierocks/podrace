@@ -333,7 +333,7 @@ mod tests {
         }
         assert!(!pc
             .iter()
-            .any(|(s, _)| s == "Player names" || s == "Windowed" || s == "Skip intro"));
+            .any(|(s, _)| s == "Player names" || s == "Display mode" || s == "Skip intro"));
     }
 
     #[test]
