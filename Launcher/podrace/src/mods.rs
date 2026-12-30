@@ -354,8 +354,11 @@ pub fn for_playback(
 }
 
 /// Hashes of the versions of nocuts-noships that replays were recorded with, and what the DLL calls them.
-const NOCUTS_BEFORE: [(&str, &str); 2] =
-    [("7e1a0061d3f4bf40", "nocuts-noships:1.1"), ("5f4c4866ff73173d", "nocuts-noships:1.2")];
+const NOCUTS_BEFORE: [(&str, &str); 3] = [
+    ("7e1a0061d3f4bf40", "nocuts-noships:1.1"),
+    ("5f4c4866ff73173d", "nocuts-noships:1.2"),
+    ("897819e251c3cf02", "nocuts-noships:1.3"),
+];
 
 fn match_up(game: RoomMode, all: &[Mod], used: &[&Used]) -> Result<(Vec<Mod>, Option<String>), String> {
     let mut mods = Vec::new();
@@ -584,11 +587,11 @@ mod tests {
     fn older_nocuts_recordings_use_the_version_they_were_made_with() {
         let mut current = list()[0].clone();
         current.id = "nocuts-noships".into();
-        current.version = "1.3".into();
+        current.version = "2.1".into();
         let all = [current];
         let mut used = Used::new(PC, &all[0], &[0]);
         assert_eq!(match_up(PC, &all, &[&used]).unwrap().0, all);
-        for (version, hash) in [("1.1", "7e1a0061d3f4bf40"), ("1.2", "5f4c4866ff73173d")] {
+        for (version, hash) in [("1.1", "7e1a0061d3f4bf40"), ("1.2", "5f4c4866ff73173d"), ("1.3", "897819e251c3cf02")] {
             used.hash = hash.into();
             used.version = version.into();
             let (mods, note) = match_up(PC, &all, &[&used]).unwrap();

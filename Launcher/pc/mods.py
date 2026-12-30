@@ -155,7 +155,7 @@ def symbol_of(folder):
 
 
 # Versions of nocuts-noships that replays were recorded with, and what mod.c calls each.
-NOCUTS_BEFORE = {"1.1": 11, "1.2": 12}
+NOCUTS_BEFORE = {"1.1": 11, "1.2": 12, "1.3": 13}
 
 
 def compile_mod(folder, out, options=(), *, before=None):

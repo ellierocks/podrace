@@ -5,7 +5,15 @@
 
 // Replays need the mod as it was when they were recorded, so mods.py also builds the versions before this one.
 #ifndef NOCUTS_VERSION
-#define NOCUTS_VERSION 13
+#define NOCUTS_VERSION 21
+#endif
+
+// Up to 1.3 there were no options, and Story's status screens never showed.
+#if NOCUTS_VERSION >= 21
+#include "options.h"
+#define SKIP_STATUS mod_options->skip_status
+#else
+#define SKIP_STATUS 1
 #endif
 
 typedef struct {
@@ -166,7 +174,10 @@ static void before_switch(void *level) {
                                         {0x34, 0x36}, {0x3e, 0x41}, {0x48, 0x49}, {0x4f, 0x50}, {0x69, 0x6b},
                                         {0x6f, 0x70}, {0x77, 0x78}, {0x17, 0x1f}, {0x4c, 0x4d}};
     MOD_GAME(void, 0x450bc0, (void *))(level);
-    if (!FREE_PLAY) // Set by now, whether a chapter was picked in the diner or the last one led here.
+    // Set by now, whether a chapter was picked in the diner or the last one led here. Without the option an outro
+    // and one room of a vehicle chapter load, and end at once. Sending an outro to its status screen here doesn't
+    // work: the game has already loaded the outro behind the last room, and shows that.
+    if (!FREE_PLAY && SKIP_STATUS)
         skip_to_next_chapter();
     for (unsigned i = 0; i < sizeof(intros) / sizeof(*intros); i++)
         if (TARGET == intros[i][0]) {
@@ -197,6 +208,9 @@ static void status_exit(int to_diner) {
 #endif
     } else if (next != -1 && MOD_VALUE(uint8_t, 0x7728ea + 0x68 * next) & 4) {
         TARGET = DINER;
+#if NOCUTS_VERSION >= 21
+        state->to_counter |= !to_diner; // Nor at the last chapter's, as after the ending.
+#endif
     }
 }
 
@@ -238,8 +252,7 @@ static void step(const ModStep *now) {
     if ((now->pads[0].buttons & to_title) == to_title)
         TARGET = TITLE;
 
-    // Only if skip_to_next_chapter() found one player and left the vehicle chapter to load: it ends at once.
-    // These chapters have no Free Play.
+    // A vehicle chapter that skip_to_next_chapter() didn't go past ends at once. These have no Free Play.
     if (AREA == DOGFIGHT_A)
         TARGET = DOGFIGHT_STATUS;
     if (TARGET == PODRACE_STATUS)
@@ -248,6 +261,13 @@ static void step(const ModStep *now) {
         complete_vehicle(GUNSHIP);
     else if (TARGET == DOGFIGHT_STATUS)
         complete_vehicle(DOGFIGHT);
+
+#if NOCUTS_VERSION >= 21
+    // The game doesn't let Jump skip through the first status screen of a new game, Negotiations'. With no studs
+    // to count it can. Up to 1.3 it always could.
+    if (MOD_VALUE(uint8_t, 0x79b075) || MOD_VALUE(float, 0x79b0c4) == 0)
+        MOD_VALUE(uint8_t, 0x79b0d8) = 0;
+#endif
 
     // The game's own "Loading" text, in the rooms that load the next one as you walk.
     MOD_VALUE(int, 0x799624) = AREA == 0x04 || AREA == 0x0a || AREA == 0x2f || AREA == 0x5c || AREA == 0x6c ||
@@ -290,7 +310,11 @@ static const ModChange changes[] = {
 #endif
     MOD_WRAP(0x492ba0, status_exit, &status_exit_original, 0x0f, 0xbf, 0x05, 0x7e, 0xb0, 0x79, 0x00),
     // Status screens that still show go by as if Jump was held: a jump over the checks for it.
+#if NOCUTS_VERSION >= 21
+    MOD_BYTES(0x492e0a, (0x74, 0x08), (0x74, 0x34)), // Only if step() cleared the flag that turns it off.
+#else
     MOD_BYTES(0x492e0a, (0x74, 0x08), (0xeb, 0x34)),
+#endif
     // The save menu after one opens at once: a wait of 0 seconds, not 1.
     MOD_BYTES(0x493c37, (0xc7, 0x05, 0xb8, 0xb0, 0x79, 0x00, 0x00, 0x00, 0x80, 0x3f),
               (0xc7, 0x05, 0xb8, 0xb0, 0x79, 0x00, 0x00, 0x00, 0x00, 0x00)),

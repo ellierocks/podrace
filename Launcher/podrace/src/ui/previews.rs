@@ -188,7 +188,7 @@ fn replay_list() -> Vec<replays::Replay> {
             length: None,
             size: 3_400_000,
             progress: Some(replays::Progress { new_game: true, furthest: [114, 44, 2, 39][i as usize] }),
-            code_names: if i == 0 { vec!["Nocuts Noships 3.9".into()] } else { Vec::new() },
+            code_names: if i == 0 { vec!["Nocuts Noships 4.0".into()] } else { Vec::new() },
             attempts: Vec::new(),
             check: None,
             run: None,
@@ -818,7 +818,7 @@ fn render_page_previews() {
                 hash: "ffff".into(),
                 ..Default::default()
             }];
-            settings.code_names = vec!["Nocuts Noships 3.9".into()];
+            settings.code_names = vec!["Nocuts Noships 4.0".into()];
         }),
         ("room-ready", |a, mode| {
             enter_room(a, mode, 0, true);
