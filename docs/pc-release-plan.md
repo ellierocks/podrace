@@ -21,7 +21,7 @@ Updated 28 December 2026, after 0.9.9. Measurements are in [pc-measurements.md](
 | **0.9.x** | The launcher overhaul and fixes, then the freeze: one beta is named the release candidate |
 | **1.0.0** | The release candidate once priority 10 holds, with any blockers fixed |
 
-0.9.0 was meant to be the candidate, but co-op changed after it: `LINK_COMPAT` went from 152 to 164 by
+0.9.0 was meant to be the candidate, but co-op changed after it: `LINK_COMPAT` went from 152 to 165 by
 29 December 2026. What was tested on 0.9.0 has to hold again on the candidate.
 
 There is no date for 1.0. Most of what is left needs real players, and 0.8.0 already gives everyone a
@@ -58,6 +58,40 @@ Ellie reports that testing the current build on Windows is mostly done. What isn
 | No Intel machine against an AMD one | Every sync result comes from one AMD CPU |
 | No full run has been played on the PC version. Each room has had about 25 automated seconds, bosses included | The later parts of rooms and later saves could desync or crash |
 | No hour-long replay has been played on another machine | Playback is only proven on runs of about a minute, on the PC that made them |
+
+### The final co-op pass
+
+One full pass of the automated co-op tests, on the exact build that becomes the candidate. Ellie put it on hold on
+29 December 2026, until everything she wants in 1.0 is merged. Nothing else is merged while it runs.
+
+**What to run**, with the packages players would get, in one `heavy` slot (about 1.5 to 2 hours):
+
+- `checks.py`: `quick`, `saves`, `rooms1` to `rooms3`, `ends1` to `ends3` and `repairs1`.
+- `pair.py` at normal speed with `--latency 60 --loss 1`: the tour with and without `--synctest 8`, rooms 27, 28, 35
+  and 45, and a random run (`--soak`) with the sync test, which needs `--timeout 900`.
+- **GameCube:** `YG_SYNCTEST=7` with `Tools/orca/inputs/lsw1-story.txt` and `lsw1-episode-save-reset.txt`.
+- **Watching live:** the launcher's ignored test `a_rooms_runs_are_watched_through_resets`, once for each game, and once
+  more on GameCube with a forced desync.
+
+The scripts for it on Star, with a guide, are in `~/.local/share/podrace-final-pass`.
+
+**Where it stood on 29 December 2026**
+
+| Part | `6b35696a3f`, just before 0.9.24 | 0.9.24 (`d685dd9828`) |
+|---|---|---|
+| Quick checks, saves, Episode I's rooms and endings | Passed | Not run |
+| Forced repairs in every room of Episode I | Passed | Not run |
+| Episodes II and III | Spoiled by the test's sound outputs (#395) | No differences, but two games hung while closing |
+| Normal speed, tour and rooms | Passed | Passed |
+| Normal speed, random run with the sync test | No differences in 16,500 frames, then out of time | Not run |
+| GameCube sync test | Passed | Not run |
+| Watching live | Passed | Not run |
+
+**Open: a game sometimes hangs while closing.** On 0.9.24 it happened in 2 of the 35 checks of Episodes II and III, once
+in each seat, both ending in room 97. It also happened once before 0.9.24. Play had ended, the games matched, and the
+summary was written, so it hangs in or just before `TerminateProcess` in `finish()` (`link.c`). Room 97 then closed
+normally 8 times on each build. It may be Wine or the graphics driver, but that isn't shown. The launcher closes such a
+game 5 seconds after a stop.
 
 The old plan finished performance first and made everything else wait. That order is gone: what
 remains of performance can't be settled under Wine, and it was holding up the unknowns that could
