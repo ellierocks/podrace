@@ -102,7 +102,9 @@ The launcher headings use [Podrace Menu](../assets/fonts/README.md), a
 scalable version of the game's menu lettering. The original letterforms belong to LEGO and
 Lucasfilm and are outside the GPL. Podrace Dolphin's window uses [Qt](https://www.qt.io) under the
 LGPL v3 (`LICENSES/LGPL-3.0-only.txt`). The zips ship its unmodified libraries. The Nunito font is
-under the SIL Open Font License (`LICENSES/nunito-font.txt`).
+under the SIL Open Font License (`LICENSES/nunito-font.txt`). The input display's GameCube style is
+redrawn from [M'Overlay](https://github.com/bkacjios/m-overlay)'s default skin, under the MIT License
+(`LICENSES/m-overlay.txt`).
 
 The packages' `LICENSES` folder also has the licences of the Rust crates, the emulator's libraries and
 the MinGW-w64 runtime (`Launcher/licenses` in the source). After changing `Launcher/Cargo.lock` or a
