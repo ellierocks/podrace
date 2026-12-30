@@ -325,6 +325,8 @@ class Progress:
         states = {"play", "pause", "cutscene", "fade", "save"}
         if "nocuts-noships" in (args.mods or "").split(","):
             states.remove("cutscene")  # It ends each one before the test can see it.
+        if args.soak is not None:
+            states.remove("save")  # A soak never asks for one.
         if args.tour and args.synctest and not states <= self.states:
             raise RuntimeError(f"Missing sync test coverage in {states}, got {self.states}")
         # A soak shares the tour's checks but never asks for a save.
