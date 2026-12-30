@@ -59,7 +59,7 @@ The zip contains:
 |---|---|
 | `about.txt` | The Podrace version, your OS, the emulator's path and the emulator's data folder. |
 | `settings.json` | Your launcher settings. A TURN user and password are replaced by `(set, not exported)`. |
-| `launcher.txt` | The launcher's own messages from this session, as shown in the room's chat. |
+| `launcher.txt` | The launcher's own messages from this session, as shown in the room's chat. What you and your partner typed there and the room's code are in it, so look through it before you post the zip in public. |
 | `Logs/` | The emulator's logs (`podrace-run.log`, `podrace-solo.log`, `podrace-replay.log`) and, if present, the PC game's logs (`pc-game.log`, `pc-run.log`, `pc-replay.log`), up to ten earlier runs of each (`podrace-run.N.log`, `pc-game.N.log`, and so on) and any small minidumps from a PC crash or freeze (`.dmp`). A log over 8 MB keeps its last 8 MB, since the end of a run explains how it ended. |
 | `Config/Dolphin.ini`, `Config/GFX.ini` | The emulator options the run used. No other config files are included, because some hold logins. |
 

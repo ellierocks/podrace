@@ -1,0 +1,64 @@
+name: Something went wrong
+description: A crash, a freeze, a desync, a failed connection, or anything that didn't do what it should.
+labels: []
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for telling us. [Troubleshooting](https://github.com/ellierocks/podrace/blob/main/docs/TROUBLESHOOTING.md) explains most of the launcher's messages, so look there first. Versions before 1.0 aren't supported any more: restart Podrace to update, and try again.
+  - type: dropdown
+    id: game
+    attributes:
+      label: Which game?
+      options:
+        - GameCube
+        - PC
+        - Recording on a Wii (podrace.dol)
+        - Neither, it's the launcher
+    validations:
+      required: true
+  - type: dropdown
+    id: where
+    attributes:
+      label: Where did it happen?
+      options:
+        - A solo run
+        - A co-op run or a room
+        - A replay
+        - Saving a video
+        - Watching live
+        - Installing or updating
+        - Mods or Gecko codes
+        - Somewhere else
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Podrace version
+      description: It is in the sidebar, and under Settings → Updates and help. In co-op, your partner's too.
+      placeholder: "1.0.0"
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: Your computer
+      description: Windows 10 or 11, or your Linux distribution. For a problem with the picture or speed, your graphics card and processor too.
+      placeholder: "Windows 11, Ryzen 5 5600, RTX 3060"
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: What you did, what you saw, and what you expected. Say roughly when in the run it was. If the room or the game showed a message, copy it word for word.
+    validations:
+      required: true
+  - type: textarea
+    id: report
+    attributes:
+      label: The report
+      description: |
+        Click **Save a report…** where Podrace offers it after a bad run, or under *Settings → Updates and help*, and drag the zip in here. After a co-op run, ask your partner to add theirs: each side's log only has its own half.
+        The zip holds your settings, logs, your player name and what was typed in the room's chat. Look through it first if any of that is private. A replay of the run helps too, if you have one (**Export…** on the Replays page).

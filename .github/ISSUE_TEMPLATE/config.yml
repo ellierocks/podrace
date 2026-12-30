@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Troubleshooting
+    url: https://github.com/ellierocks/podrace/blob/main/docs/TROUBLESHOOTING.md
+    about: What each of the launcher's messages means, and what to try.
+  - name: The guides
+    url: https://github.com/ellierocks/podrace/blob/main/docs/README.md
+    about: Setup, co-op, replays, streaming, the Wii recorder and making mods.
