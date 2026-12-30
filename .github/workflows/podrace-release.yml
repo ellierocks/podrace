@@ -11,8 +11,9 @@
 # podrace-vX.Y.Z, and stops if release-gate.py finds nothing players would notice. Launchers with
 # Beta releases on take it; Tools/podrace/promote-release.sh makes a beta the stable (Latest) release
 # everyone else updates to. A pushed podrace-vX.Y.Z tag does the same with its own version, as a
-# stable release. Both platforms are published together once both are built. Without the tick, a
-# manual run only builds the packages as workflow artifacts.
+# stable release. A beta publishes the packages main's build made of the same commit when they're
+# ready, and builds them otherwise. Both platforms are published together once both are built. Without
+# the tick, a manual run only builds the packages as workflow artifacts.
 #
 # Launchers update themselves from the Latest release's packages and SHA256SUMS, or with Beta
 # releases on from the newest prerelease's (update.rs), so package names and the SHA256SUMS format
@@ -53,8 +54,10 @@ jobs:
       decision: ${{ steps.gate.outputs.decision }}
       version: ${{ steps.version.outputs.version }}
       emulator_from: ${{ steps.emulator.outputs.from }}
-      windows_vm: ${{ steps.runner.outputs.vm }}
-      windows_runs_on: ${{ steps.runner.outputs.runs_on }}
+      packages_run: ${{ steps.built.outputs.run }}
+    permissions:
+      contents: read
+      actions: read # Finds an earlier build to take the emulator from.
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -78,19 +81,6 @@ jobs:
           fi
           echo "decision=$decision" >> "$GITHUB_OUTPUT"
 
-      - name: Anything to build
-        id: build
-        env:
-          MAIN_PUSH: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
-          BEFORE: ${{ github.event.before }}
-        run: |
-          if [ "$MAIN_PUSH" = true ] && [ -n "$(Tools/podrace/docs-only.sh "$BEFORE")" ]; then
-            echo "build=" >> "$GITHUB_OUTPUT"
-            echo "Only docs changed: no packages to build." | tee -a "$GITHUB_STEP_SUMMARY"
-          else
-            echo "build=1" >> "$GITHUB_OUTPUT"
-          fi
-
       - name: Version
         id: version
         run: |
@@ -101,31 +91,51 @@ jobs:
           echo "version=$v" >> "$GITHUB_OUTPUT"
           echo "Version $v"
 
-      # Windows builds on star's Windows VM when it's there (Tools/podrace/windows-vm): it keeps its
-      # build folder, so only what changed compiles. podrace-vm-runner on star starts the VM for the
-      # job and stamps WINDOWS_VM_SEEN every minute while it can; otherwise GitHub's runner builds.
-      - name: Windows runner
-        id: runner
+      # Merging to main already built these packages, unless that build is still running or the version
+      # went up since: publish those.
+      - name: Packages main already built
+        id: built
+        if: steps.gate.outputs.decision == 'release'
         env:
-          SEEN: ${{ vars.WINDOWS_VM_SEEN }}
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.version }}
         run: |
-          if [[ "$SEEN" =~ ^[0-9]+$ ]] && [ $(($(date +%s) - SEEN)) -lt 180 ]; then
-            echo "vm=1" >> "$GITHUB_OUTPUT"
-            echo 'runs_on=["self-hosted","podrace-vm"]' >> "$GITHUB_OUTPUT"
-            echo "Windows builds on star's VM."
+          run=$(Tools/podrace/find-packages.sh "$VERSION")
+          echo "run=$run" >> "$GITHUB_OUTPUT"
+          echo "${run:+Publishing the packages from https://github.com/$GITHUB_REPOSITORY/actions/runs/$run}" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Anything to build
+        id: build
+        env:
+          PACKAGES_RUN: ${{ steps.built.outputs.run }}
+          MAIN_PUSH: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+          BEFORE: ${{ github.event.before }}
+        run: |
+          if [ "$MAIN_PUSH" = true ] && [ -n "$(Tools/podrace/docs-only.sh "$BEFORE")" ]; then
+            echo "build=" >> "$GITHUB_OUTPUT"
+            echo "Only docs changed: no packages to build." | tee -a "$GITHUB_STEP_SUMMARY"
+          elif [ -n "$PACKAGES_RUN" ]; then
+            echo "build=" >> "$GITHUB_OUTPUT"
           else
-            echo 'runs_on="windows-2025"' >> "$GITHUB_OUTPUT"
-            echo "Windows builds on GitHub's runner."
+            echo "build=1" >> "$GITHUB_OUTPUT"
           fi
 
       # A build that leaves the emulator's sources alone (launcher, PC version, docs, CI) takes the emulator
-      # part from the last release instead of compiling it again, which takes most of each job. The
-      # files stay byte for byte the same, so launchers update from the small update zip.
-      - name: Emulator changed since the last release
+      # part from an earlier build instead of compiling it again, which takes most of each job. The last
+      # release comes first: the files stay byte for byte the same, so launchers update from the small
+      # update zip. If the emulator changed since, a build of main that already has the change does, so
+      # a beta doesn't compile what its merge just did.
+      - name: Earlier build with the same emulator
         id: emulator
+        if: steps.build.outputs.build != ''
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          found() {
+            echo "from=$1" >> "$GITHUB_OUTPUT"
+            echo "The emulator is the same as in $1: both builds reuse its emulator part."
+            exit 0
+          }
           last=$(git tag -l 'podrace-v*' --sort=-v:refname | head -n 1)
           # Only from a release that has both zips: one whose Windows build failed or is still
           # running has no Windows zip.
@@ -138,11 +148,19 @@ jobs:
           if [[ "$GITHUB_REF" != refs/tags/* ]] && [ -n "$last" ] &&
             Tools/podrace/emulator-unchanged.py "$last" &&
             has_zips "$last"; then
-            echo "from=$last" >> "$GITHUB_OUTPUT"
-            echo "The emulator is unchanged since $last: both builds reuse its emulator part."
-          else
-            echo "The emulator builds from source."
+            found "$last"
           fi
+          runs=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/podrace-release.yml/runs?branch=main&status=success&per_page=20" \
+            --jq '.workflow_runs[] | select(.event == "push" or .event == "workflow_dispatch") | "\(.id) \(.head_sha)"') || runs=
+          while read -r id sha; do
+            [ -n "$id" ] && git cat-file -e "$sha^{commit}" 2>/dev/null || continue
+            Tools/podrace/emulator-unchanged.py "$sha" >/dev/null || continue
+            # A run that only saw docs change has no packages.
+            packages=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$id/artifacts" \
+              --jq '[.artifacts[] | select(.expired | not) | select(.name == "podrace-linux-x64" or .name == "podrace-windows-x64")] | length') || continue
+            [ "$packages" != 2 ] || found "run-$id"
+          done <<<"$runs"
+          echo "The emulator builds from source."
 
       - name: LINK_COMPAT bumped if co-op changed
         if: github.event_name == 'push' || inputs.beta
@@ -162,7 +180,7 @@ jobs:
           key: podrace-pc-tools-${{ hashFiles('Tools/podrace/fetch-llvm-mingw.sh', 'Tools/podrace/fetch-dxvk.sh') }}
 
       # Building the tiny 32-bit PC runner here avoids a separate job hop so linux and windows
-      # (and star's Windows VM wake) start immediately once prepare finishes.
+      # start immediately once prepare finishes.
       - name: Build the 32-bit game runner and hooks for both packages
         if: steps.build.outputs.build != ''
         env:
@@ -208,8 +226,17 @@ jobs:
             ~/.cache/podrace-ffmpeg-windows/ffmpeg-LICENSE.txt
           if-no-files-found: error
 
-      - name: Build the console recorder
+      # The same sources always make the same file: its compiler image is pinned.
+      - name: Cache the console recorder
+        id: dol_cache
         if: steps.build.outputs.build != ''
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ${{ runner.temp }}/dol
+          key: podrace-dol-${{ hashFiles('Tools/podrace/dol/**', 'Tools/podrace/disc-timer/console.h') }}
+
+      - name: Build the console recorder
+        if: steps.build.outputs.build != '' && steps.dol_cache.outputs.cache-hit != 'true'
         env:
           CONTAINER_ENGINE: docker
         run: Tools/podrace/dol/build.sh "$RUNNER_TEMP/dol"
@@ -221,6 +248,16 @@ jobs:
           path: ${{ runner.temp }}/dol/podrace.dol
           if-no-files-found: error
 
+      # Its name tells find-packages.sh which version this run's packages are.
+      - name: Note the version
+        if: steps.build.outputs.build != ''
+        run: echo "${{ steps.version.outputs.version }}" > "$RUNNER_TEMP/version"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: steps.build.outputs.build != ''
+        with:
+          name: podrace-version-${{ steps.version.outputs.version }}
+          path: ${{ runner.temp }}/version
+
   linux:
     needs: [prepare]
     if: needs.prepare.outputs.build != ''
@@ -228,6 +265,9 @@ jobs:
     # on ubuntu-latest keeps the limit after that.
     runs-on: ubuntu-22.04
     timeout-minutes: 150
+    permissions:
+      contents: read
+      actions: read # Downloads the emulator from an earlier run.
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -343,8 +383,10 @@ jobs:
           shared-key: podrace-linux-release
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
-      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+      - name: Restore ccache
+        id: ccache
         if: needs.prepare.outputs.emulator_from == ''
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ~/.cache/ccache
           key: podrace-linux-ccache-${{ github.sha }}
@@ -352,7 +394,7 @@ jobs:
             podrace-linux-ccache-
             podrace-linux-
 
-      # The last release's emulator part, which the package script copies instead of building.
+      # An earlier build's emulator part, which the package script copies instead of building.
       - name: Emulator from ${{ needs.prepare.outputs.emulator_from }}
         if: needs.prepare.outputs.emulator_from != ''
         env:
@@ -360,7 +402,7 @@ jobs:
           FROM: ${{ needs.prepare.outputs.emulator_from }}
         run: |
           dl="$RUNNER_TEMP/previous"
-          gh release download "$FROM" -R "$GITHUB_REPOSITORY" -p '*-linux-x64.zip' -D "$dl"
+          Tools/podrace/fetch-emulator.sh "$FROM" linux-x64 "$dl"
           unzip -q "$dl"/*.zip -d "$dl"
           echo "PODRACE_EMULATOR_FROM=$dl/podrace" >> "$GITHUB_ENV"
 
@@ -383,6 +425,14 @@ jobs:
           if command -v ccache >/dev/null; then ccache --show-stats; fi
           cd "$RUNNER_TEMP/out" && sha256sum podrace-*-linux-x64.zip podrace-*-linux-x64-update.zip > SHA256SUMS-linux
 
+      # Only main's: other branches can't share theirs, and each takes its part of the 10 GB.
+      - name: Save ccache
+        if: github.ref == 'refs/heads/main' && needs.prepare.outputs.emulator_from == '' && steps.ccache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ~/.cache/ccache
+          key: ${{ steps.ccache.outputs.cache-primary-key }}
+
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: podrace-linux-x64
@@ -396,8 +446,11 @@ jobs:
     needs: [prepare]
     if: needs.prepare.outputs.build != ''
     # windows-2025 has Visual Studio 2026, which pch.h requires.
-    runs-on: ${{ fromJSON(needs.prepare.outputs.windows_runs_on) }}
+    runs-on: windows-2025
     timeout-minutes: 180
+    permissions:
+      contents: read
+      actions: read # Downloads the emulator from an earlier run.
     defaults:
       run:
         shell: pwsh
@@ -410,11 +463,8 @@ jobs:
           fetch-depth: 1
           submodules: false
           persist-credentials: false
-          # The VM keeps its submodules and build folder between runs.
-          clean: ${{ needs.prepare.outputs.windows_vm != '1' }}
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-        if: needs.prepare.outputs.windows_vm != '1'
         with:
           workspaces: Launcher
           shared-key: podrace-windows-release
@@ -444,40 +494,78 @@ jobs:
 
       - name: Rust
         run: |
-          # The VM's runner has its own Rust (CARGO_HOME in its .env).
-          if ($env:CARGO_HOME) { $env:PATH = "$env:CARGO_HOME\bin;$env:PATH"; "$env:CARGO_HOME\bin" >> $env:GITHUB_PATH }
           rustup toolchain install stable --profile minimal
           rustup default stable
 
-      # The emulator builds with Ninja and sccache (Visual Studio's generator can't use a compiler
-      # cache), its objects cached in GitHub's cache.
       - uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1.13.0
         with:
           arch: x64
 
-      - uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
+      - name: Submodule cache key
+        id: submod_key
         if: needs.prepare.outputs.emulator_from == ''
+        shell: bash
+        run: echo "hash=$(git ls-tree -r HEAD Externals | sha256sum | cut -c1-16)" >> "$GITHUB_OUTPUT"
 
-      # The launcher and room server build in the background while the submodules download and the
-      # emulator configures (or while the previous release's emulator downloads and unpacks on a
-      # launcher-only build), which leave the CPU mostly idle. It all has to be one step: Windows
-      # runners end a step's processes when the step does.
-      - name: Submodules, emulator configure and the launcher
+      - name: Cache submodule git objects
+        if: needs.prepare.outputs.emulator_from == ''
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: .git/modules
+          key: podrace-submodules-windows-${{ steps.submod_key.outputs.hash }}
+          restore-keys: podrace-submodules-windows-
+
+      # The emulator builds with Ninja and ccache (Visual Studio's generator can't use a compiler
+      # cache). ccache finds unchanged files without running the compiler, in one archive downloaded
+      # at the start. sccache preprocessed each file and fetched its object from GitHub separately,
+      # which took five minutes with nothing to compile.
+      - name: ccache
+        if: needs.prepare.outputs.emulator_from == ''
+        env:
+          CCACHE_VERSION: 4.14.4
+          CCACHE_SHA256: e3084bd3660319dd27d561edb95e33a926b11ca1617985ea50ed8a2ec24fe80e
+        run: |
+          $zip = "$env:RUNNER_TEMP\ccache.zip"
+          curl.exe -fsSL --retry 3 -o $zip "https://github.com/ccache/ccache/releases/download/v$env:CCACHE_VERSION/ccache-$env:CCACHE_VERSION-windows-x86_64.zip"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if ((Get-FileHash -Algorithm SHA256 $zip).Hash.ToLower() -ne $env:CCACHE_SHA256) { throw 'ccache checksum mismatch' }
+          Expand-Archive $zip "$env:RUNNER_TEMP\ccache"
+          (Get-ChildItem -Recurse "$env:RUNNER_TEMP\ccache" -Filter ccache.exe).DirectoryName >> $env:GITHUB_PATH
+
+      - name: Restore ccache
+        id: ccache
+        if: needs.prepare.outputs.emulator_from == ''
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ~/.cache/ccache
+          key: podrace-windows-ccache-${{ github.sha }}
+          restore-keys: podrace-windows-ccache-
+
+      # The launcher and room server build in the background while the emulator builds, or while an
+      # earlier build's emulator downloads and unpacks. It all has to be one step: Windows runners end
+      # a step's processes when the step does.
+      - name: Build the launcher and the emulator
         env:
           GH_TOKEN: ${{ github.token }}
-          SCCACHE_GHA_ENABLED: "true"
           BUILD_EMULATOR: ${{ needs.prepare.outputs.emulator_from == '' }}
           FROM: ${{ needs.prepare.outputs.emulator_from }}
-          WINDOWS_VM: ${{ needs.prepare.outputs.windows_vm }}
+          CCACHE_MAXSIZE: 2G
+          CCACHE_COMPRESS: "true"
+          CCACHE_DEPEND: "true"
+          # Each runner has its own file times.
+          CCACHE_COMPILERCHECK: content
         run: |
           $log = "$env:RUNNER_TEMP\launcher.log"
           $launcher = Start-Process cargo -NoNewWindow -PassThru -RedirectStandardError $log `
             -ArgumentList 'build', '--release', '--locked', '--manifest-path', 'Launcher/Cargo.toml', '-p', 'podrace', '-p', 'podrace-server'
           $handle = $launcher.Handle # keeps the exit code readable after it exits
+          $bash = "$env:ProgramFiles\Git\bin\bash.exe"
 
           if ($env:BUILD_EMULATOR -eq 'true') {
+            $env:CCACHE_DIR = "$env:USERPROFILE\.cache\ccache"
+            ccache --zero-stats
             # Submodules, all but FFmpeg-bin.
-            & "$env:ProgramFiles\Git\bin\bash.exe" Tools/podrace/fetch-submodules.sh Externals/FFmpeg-bin
+            & $bash Tools/podrace/fetch-submodules.sh Externals/FFmpeg-bin
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
             $switches = [ordered]@{
@@ -488,53 +576,36 @@ jobs:
               ORCA_BUNDLE_TRUST_TEST_KEY = 'OFF'
             }
             $cmakeArgs = @($switches.GetEnumerator() | ForEach-Object { "-D$($_.Key)=$($_.Value)" }) + "-DORCA_VERSION=$env:VERSION"
-            $cmakeArgs += '-DCMAKE_C_COMPILER_LAUNCHER=sccache', '-DCMAKE_CXX_COMPILER_LAUNCHER=sccache'
-            # sccache can't cache a compile that uses a precompiled header (SDL, SFML and glslang make
-            # their own), so they build without: about 240 more compiles cached.
+            $cmakeArgs += '-DCMAKE_C_COMPILER_LAUNCHER=ccache', '-DCMAKE_CXX_COMPILER_LAUNCHER=ccache'
+            # ccache can't cache an MSVC compile that uses a precompiled header (SDL, SFML and glslang
+            # make their own), so they build without.
             $cmakeArgs += '-DCMAKE_DISABLE_PRECOMPILE_HEADERS=ON'
             cmake --preset ninja-release-x64 @cmakeArgs
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            cmake --build --preset ninja-build-release-x64 --target dolphin-nogui dolphin-emu
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            ccache --show-stats -v
           } else {
-            # The last release's emulator part, copied as it shipped (its version resource keeps
-            # that release's number). On star's VM, keep the unpacked directory cached by tag so
-            # back-to-back launcher hotfixes skip the download and unzip.
-            if ($env:WINDOWS_VM -eq '1') {
-              $cacheRoot = "$env:USERPROFILE\podrace-emulator-cache"
-              $dl = "$cacheRoot\$env:FROM"
-              if (-not (Test-Path "$dl\podrace\podrace-emu.exe")) {
-                if (Test-Path $cacheRoot) { Remove-Item -Recurse -Force $cacheRoot }
-                $tmp = "$dl.tmp"
-                New-Item -ItemType Directory -Force $tmp | Out-Null
-                gh release download $env:FROM -R $env:GITHUB_REPOSITORY -p '*-windows-x64.zip' -D $tmp
-                if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-                Expand-Archive -Path (Get-ChildItem "$tmp\*.zip").FullName -DestinationPath $tmp
-                Remove-Item -Force "$tmp\*.zip"
-                Move-Item $tmp $dl
-              } else {
-                Write-Host "Reusing cached emulator from $dl"
-              }
-            } else {
-              $dl = "$env:RUNNER_TEMP\previous"
-              if (Test-Path $dl) { Remove-Item -Recurse -Force $dl }
-              gh release download $env:FROM -R $env:GITHUB_REPOSITORY -p '*-windows-x64.zip' -D $dl
-              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-              Expand-Archive -Path (Get-ChildItem "$dl\*.zip").FullName -DestinationPath $dl
-            }
-            "EMULATOR_FROM=$dl\podrace" >> $env:GITHUB_ENV
+            # An earlier build's emulator part, copied as it was built (its version resource keeps
+            # that build's number).
+            & $bash Tools/podrace/fetch-emulator.sh $env:FROM windows-x64 previous
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            tar.exe -x -f (Get-ChildItem 'previous\*.zip').FullName -C previous
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            "EMULATOR_FROM=$PWD\previous\podrace" >> $env:GITHUB_ENV
           }
 
           $launcher.WaitForExit()
           Get-Content $log
           if ($launcher.ExitCode -ne 0) { throw "the launcher build failed (exit $($launcher.ExitCode))" }
 
-      - name: Build the emulator
-        if: needs.prepare.outputs.emulator_from == ''
-        env:
-          SCCACHE_GHA_ENABLED: "true"
-        run: |
-          cmake --build --preset ninja-build-release-x64 --target dolphin-nogui dolphin-emu
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          sccache --show-stats
+      # Only main's: other branches can't share theirs, and each takes its part of the 10 GB.
+      - name: Save ccache
+        if: github.ref == 'refs/heads/main' && needs.prepare.outputs.emulator_from == '' && steps.ccache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ~/.cache/ccache
+          key: ${{ steps.ccache.outputs.cache-primary-key }}
 
       - name: WiX
         run: |
@@ -660,29 +731,56 @@ jobs:
             ${{ runner.temp }}/out/SHA256SUMS-windows
           if-no-files-found: error
 
+  # Keeps the newest of each cache these builds save.
+  prune:
+    needs: [prepare, linux, windows]
+    if: ${{ !cancelled() && github.ref == 'refs/heads/main' && needs.prepare.outputs.build != '' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 1
+          submodules: false
+          persist-credentials: false
+      - name: Delete replaced caches
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          Tools/podrace/prune-caches.sh podrace-linux-ccache- podrace-windows-ccache- \
+            v0-rust-podrace-linux-release- v0-rust-podrace-windows-release-
+
   # Both platforms go out in one release, or none does. always() keeps this job from being cancelled
   # partway, and the results it checks keep it from running unless both builds succeeded.
   release:
     if: >-
-      always() &&
-      needs.linux.result == 'success' && needs.windows.result == 'success' &&
+      always() && needs.prepare.result == 'success' &&
+      (needs.prepare.outputs.packages_run != '' || (needs.linux.result == 'success' && needs.windows.result == 'success')) &&
       ((github.event_name == 'push' && github.ref_type == 'tag') || needs.prepare.outputs.decision == 'release')
     needs: [prepare, linux, windows]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
       contents: write
+      actions: read # Packages from main's run.
     steps:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           pattern: podrace-*-x64
           merge-multiple: true
           path: dist
+          run-id: ${{ needs.prepare.outputs.packages_run || github.run_id }}
+          github-token: ${{ github.token }}
 
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: podrace-dol
           path: dist
+          run-id: ${{ needs.prepare.outputs.packages_run || github.run_id }}
+          github-token: ${{ github.token }}
 
       - name: Publish the release
         env:
