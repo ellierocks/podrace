@@ -445,7 +445,7 @@ impl eframe::App for Window {
         if self.moving.draw(ui, rect, &self.options, &self.art, Instant::now()) {
             ctx.request_repaint();
         }
-        let drag = ui.interact(rect, ui.id().with("window"), egui::Sense::click_and_drag());
+        let drag = ui.interact(rect, ui.scope_id().with("window"), egui::Sense::click_and_drag());
         if drag.drag_started_by(egui::PointerButton::Primary) {
             ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
         }
