@@ -81,10 +81,6 @@ if(HAVE_ELF_AUX_INFO)
 endif()
 
 add_subdirectory(Core)
-if (ANDROID)
-  add_subdirectory(Android/jni)
-endif()
-
 if (ENABLE_TESTS)
   add_subdirectory(UnitTests)
 endif()
