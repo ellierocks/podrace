@@ -4,7 +4,8 @@
 #   Tools/podrace/find-packages.sh VERSION
 #
 # It has to have built HEAD, or a commit that only docs have changed since. A build that is still going is
-# waited for until its packages are there. A build made before the last release has an older version. Needs
+# waited for until its packages are there. One that hasn't started, because an older merge's build is still
+# going, isn't: building now is sooner. A build made before the last release has an older version. Needs
 # GH_TOKEN and GITHUB_REPOSITORY.
 set -euo pipefail
 version=$1
@@ -34,7 +35,7 @@ while read -r id sha; do
         echo "$id"
         exit 0
         ;;
-      queued | in_progress | waiting | pending | requested)
+      queued | in_progress)
         [ -n "$waiting" ] || echo "Waiting for https://github.com/$GITHUB_REPOSITORY/actions/runs/$id" >&2
         waiting=1
         sleep 15

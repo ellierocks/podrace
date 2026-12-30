@@ -92,7 +92,8 @@ jobs:
           echo "Version $v"
 
       # Merging to main already built these packages, unless the version went up since: publish those.
-      # If that build is still going, wait for it: it's ahead of one that starts now.
+      # If that build is still going, wait for it: it's ahead of one that starts now. If it's still behind an
+      # older merge's build, build here instead.
       - name: Packages main already built
         id: built
         if: steps.gate.outputs.decision == 'release'
