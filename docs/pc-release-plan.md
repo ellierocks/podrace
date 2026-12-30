@@ -560,13 +560,17 @@ only counts from the partner the run was played with (#441). These are real and 
   downloaded update at start: take a lock per profile.
 - **A report held the room's chat and its code**, and the home folder in its paths: fixed in #440, except in the games'
   logs and crash dumps, which go in as they are.
-- **Room codes can be guessed:** four letters are 331,776 codes, and nothing slows down someone trying them. A stranger
-  in the second seat can no longer start anything (#429), but can still turn up in a room. Slow repeated tries from one
-  address, in both servers.
-- **The room server has no limit on how often a client may send.** A host's settings are written to storage even when
-  they haven't changed, and shader lists accept any format number. One client could use up the Workers free plan's
-  daily allowance, which stops rooms for everyone until midnight UTC (it never costs money). Skip unchanged writes,
-  limit rates, accept only the shader formats the launcher reads, and add a switch that turns shader uploads off.
+- **Room codes could be guessed:** four letters are 331,776 codes, and nothing slowed down someone trying them. Both
+  servers now refuse an address's joins for a minute after 10 different wrong codes in a minute (#442), so trying
+  them all takes about 23 days from one address at that rate, instead of minutes. What remains: someone with many addresses, such as an
+  IPv6 block larger than a /64, gets 10 a minute from each; the Worker keeps the counts in memory and forgets them
+  when it sleeps; `podrace-server` behind a proxy on its own machine sees one address for everyone and limits nobody,
+  until it can be told to read the proxy's header; and the codes for watching live have no such limit at all. Longer
+  codes, or the host letting the second player in, would end it, and both change what launchers and servers say.
+- **The room server has no limit on how often a client may send,** and shader lists accept any format number. One
+  client could use up the Workers free plan's daily allowance, which stops rooms for everyone until midnight UTC (it
+  never costs money). A host's settings are no longer written when they haven't changed (#442). Limit rates, accept
+  only the shader formats the launcher reads, and add a switch that turns shader uploads off.
 - **Watching live counts a whole hour of its 150 a day for every run that begins,** however short. A few people who
   restart the game often can use it up, and then nobody new can share until midnight UTC. Count in smaller steps.
 - **Queues without a limit:** the chat log, and `podrace-server`'s outgoing messages per player. Bound them, and time

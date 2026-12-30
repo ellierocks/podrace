@@ -3,7 +3,11 @@
 #
 #   Tools/podrace/test-room-servers.sh
 #
-# Needs npm, Node 22 or newer and cargo. Leaves nothing running, and uses no real room server.
+# Needs npm, Node 22.18 or newer and cargo. Leaves nothing running, and uses no real room server.
+#
+# The limit on wrong room codes goes by the client's address, and here every client is this machine,
+# which neither server limits. `wrangler dev` takes the address a test sends (--dev), so the Worker
+# is tried through test/protocol.mjs; podrace-server has the same tests in its own (cargo test).
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 root=$PWD
@@ -37,11 +41,13 @@ start() {
   "$@" >"$work/$name.txt" 2>&1 &
   tests+=("$name:$!")
 }
-start worker-protocol node test/protocol.mjs "ws://$worker"
+start worker-guesses node test/guesses.mjs
+start worker-protocol node test/protocol.mjs --dev "ws://$worker"
 start worker-live node test/live.mjs "ws://$worker"
 start worker-shaders node test/shaders.mjs "http://$worker"
 start server-protocol node test/protocol.mjs "ws://$server"
 start server-live node test/live.mjs "ws://$server"
+start server-tests cargo test --locked --manifest-path "$root/Launcher/Cargo.toml" -p podrace-server
 for test in "${tests[@]}"; do
   if wait "${test#*:}"; then result=passed; else result=FAILED failed=1; fi
   echo "== ${test%:*} $result"

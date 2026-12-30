@@ -6,6 +6,10 @@ keeping a machine running. It speaks the same protocol as `podrace-server`
 `podrace-server`, it only pairs players and passes lobby and signalling messages between them. Game
 traffic goes directly between the two players and never touches it.
 
+Guessing room codes is slowed down (`src/guesses.ts`): after 10 different wrong codes in a minute, an address can't
+join by code for a minute. The address is the one Cloudflare reports (`CF-Connecting-IP`), an IPv6 /64 counts as one,
+and the counts are kept only in memory: they cost no storage writes, and no address is stored or logged.
+
 It fits the [Workers free plan](https://developers.cloudflare.com/workers/platform/pricing/). One
 SQLite-backed Durable Object holds every room. Its sockets hibernate between messages, so an open
 lobby costs almost nothing. A run uses a few dozen requests: hello, ready, start, the link's
@@ -34,7 +38,7 @@ stop the rooms too.
 
 ## Deploy
 
-Needs Node.js 20 or newer and a Cloudflare account (free).
+Needs Node.js 22.18 or newer and a Cloudflare account (free).
 
 ```sh
 cd Launcher/cloudflare
@@ -60,9 +64,13 @@ npm run dev                                   # ws://127.0.0.1:8787
 npm test                                      # the protocol test against it
 node test/shaders.mjs http://127.0.0.1:8787   # the shared shader lists
 node test/protocol.mjs ws://127.0.0.1:47800   # the same test against podrace-server
+node test/guesses.mjs                         # the limit on wrong room codes, by itself
 node test/live.mjs ws://127.0.0.1:47800       # and live watching
 npm run check                                 # TypeScript
 ```
+
+`npm test` passes `--dev` to the protocol test: `wrangler dev` takes a client's address from the `CF-Connecting-IP`
+it sends, so the test can try the limit on wrong room codes from many addresses. Leave it out against any other server.
 
 A socket that never sends its hello gets the error after 10 seconds. On Cloudflare the close that
 follows reaches the client about 10 seconds later; under `wrangler dev` it never does, so the last
