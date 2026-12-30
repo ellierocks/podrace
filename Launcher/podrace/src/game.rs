@@ -534,10 +534,9 @@ pub fn find_dolphin(emulator: &Path) -> Option<PathBuf> {
 
 /// The debugging logs Settings → Debug logs turns on (Settings::debug_logs), off by default:
 /// warnings and info lines (the log otherwise keeps notices and errors) from the JIT, the CPU,
-/// the core and the boot, the guest's own prints until its first frame (Orca/BootLogs.h), the
-/// JIT code log (Rollback/Diag.h) in a file beside the run's log, the JIT warm-up's per-frame
-/// lines with what it found in RAM (Orca/JitWarm.cpp), and every ICE line of the link
-/// (Orca/Session/DirectLink.cpp). Off, the variables are cleared so a shell's own can't leak in.
+/// the core and the boot, the JIT code log (Rollback/Diag.h) in a file beside the run's log, the
+/// JIT warm-up's per-frame lines with what it found in RAM (Orca/JitWarm.cpp), and every ICE line
+/// of the link (Orca/Session/DirectLink.cpp). Off, the variables are cleared so a shell's own can't leak in.
 fn debug_logs(command: &mut Command, settings: &Settings, log: &Path) {
     const VARS: [&str; 3] = ["YG_JITCODE_LOG", "ORCA_JITWARM_LOG", "ORCA_DIRECT_ICE_LOG"];
     if !settings.debug_logs {

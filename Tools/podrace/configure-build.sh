@@ -19,7 +19,6 @@ if ! command -v ninja >/dev/null; then
 fi
 cmake -S . -B build -G Ninja \
   -DCMAKE_BUILD_TYPE=Release \
-  -DORCA_FAST_TEST_BUILD=ON \
   -DENABLE_QT=OFF \
   -DUSE_MGBA=OFF \
   -DCMAKE_C_COMPILER_LAUNCHER="$PWD/Tools/podrace/ccache-launch.sh" \

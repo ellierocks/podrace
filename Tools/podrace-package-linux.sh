@@ -89,19 +89,16 @@ if [ -z "$FROM" ]; then
   pkg-config --exists 'wayland-client >= 1.20' wayland-egl xkbcommon ||
     fail "needs Wayland client, Wayland EGL and xkbcommon development libraries"
   command -v wayland-scanner >/dev/null || fail "needs wayland-scanner"
-  # The emulator: the YouGame engine's release switches (no frame dumps or frontend extras, and
-  # only libraries every desktop Linux has, with speexdsp and zlib-ng bundled even when the build
-  # machine has them), without its bundle keys: Podrace loads no mod bundles.
+  # The emulator: no frame dumps or frontend extras, and only libraries every desktop Linux has, with
+  # speexdsp and zlib-ng bundled even when the build machine has them.
   cmake -S "$ROOT" -B "$BUILD_DIR" -G Ninja \
     -DCMAKE_BUILD_TYPE=Release \
     -DENABLE_QT=ON -DENABLE_NOGUI=ON -DORCA_VERSION="$VERSION" \
     -DENABLE_WAYLAND=ON \
-    -DORCA_BUILD_DISC_TOOLS=OFF \
     -DUSE_SYSTEM_LIBS=OFF -DENCODE_FRAMEDUMPS=OFF -DENABLE_LLVM=OFF \
     -DENABLE_ANALYTICS=OFF -DENABLE_AUTOUPDATE=OFF -DUSE_DISCORD_PRESENCE=OFF \
     -DUSE_RETRO_ACHIEVEMENTS=OFF -DUSE_MGBA=OFF -DUSE_UPNP=OFF -DENABLE_VULKAN=ON \
     -DENABLE_CLI_TOOL=OFF -DENABLE_TESTS=OFF -DUSE_SANITIZERS=OFF \
-    -DORCA_BUNDLE_TRUST_TEST_KEY=OFF -DORCA_BUNDLE_PUBLIC_KEY= \
     -DENABLE_ALSA=OFF -DENABLE_PULSEAUDIO=OFF -DENABLE_BLUEZ=OFF -DENABLE_EVDEV=OFF \
     -DENABLE_HWDB=OFF -DCMAKE_DISABLE_FIND_PACKAGE_LIBUDEV=ON -DUSE_SYSTEM_ICONV=ON \
     -DBUNDLE_SPEEX=ON -DCMAKE_DISABLE_FIND_PACKAGE_ZLIBNG=ON \
@@ -159,10 +156,7 @@ if [ -z "$ONLY_EMULATOR" ]; then
   # Source Sys, as on Windows: no build output, and the same whether the emulator built or not.
   cp -R "$ROOT/Data/Sys" "$PKG/Sys"
   [ -s "$PKG/Sys/Orca/GL5E4F.ini" ] || fail "no Sys/Orca/GL5E4F.ini: the game's profile is missing"
-  # Podrace only runs LSW1 (GL5): leave out Brawl's and Project+'s Orca data and other games'
-  # GameSettings, as on Windows. The unit tests read them from Data/Sys, not from the package.
-  rm -rf "$PKG"/Sys/Orca/{RSBE01,PPLUS32,PPLUS321}.* "$PKG/Sys/Orca/Textures/RSBE01" \
-    "$PKG/Sys/Orca/disc-layouts"
+  # Podrace only runs LSW1 (GL5): leave out other games' GameSettings, as on Windows.
   find "$PKG/Sys/GameSettings" -maxdepth 1 -type f ! -name 'GL5*' -delete
   cp "$ROOT/Launcher/package-readme.md" "$PKG/README.md"
   cp "$ROOT/COPYING" "$PKG/COPYING"
