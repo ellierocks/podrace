@@ -255,6 +255,57 @@ static volatile LONG xinput_wanted;
 static HANDLE xinput_wake;
 static INIT_ONCE xinput_thread_once = INIT_ONCE_STATIC_INIT;
 
+// gc2sdl presents a GameCube controller as this Xbox controller, so only its name in Linux's list tells them apart.
+static const WORD GC2SDL_VENDOR = 0x045e, GC2SDL_PRODUCT = 0x028e;
+static volatile LONG xinput_gc2sdl[SLOTS]; // Set when a controller connects.
+
+BOOL all_gc2sdl(const char *devices) {
+    static const char id[] = "Vendor=045e Product=028e", name[] = "\nN: Name=\"gc2sdl ";
+    BOOL found = FALSE;
+    while ((devices = strstr(devices, id))) {
+        devices = strchr(devices, '\n');
+        if (!devices || strncmp(devices, name, sizeof(name) - 1))
+            return FALSE;
+        found = TRUE;
+    }
+    return found;
+}
+
+// It says L's click with LB, and R's by pulling RT all the way. How far they're pulled is left out: some
+// controllers' triggers rest far from 0. LB stays too, for bindings from before Podrace knew these controllers.
+DWORD gc2sdl_buttons(DWORD buttons, BYTE right_trigger) {
+    buttons &= ~(DWORD)(LEFT_TRIGGER | RIGHT_TRIGGER);
+    return buttons | (buttons & XINPUT_GAMEPAD_LEFT_SHOULDER ? LEFT_TRIGGER : 0) |
+           (right_trigger == 255 ? RIGHT_TRIGGER : 0);
+}
+
+static BOOL find_gc2sdl(DWORD slot) {
+    CapabilitiesEx found;
+    memset(&found, 0, sizeof(found));
+    if (!on_wine() || !xinput_get_caps_ex || xinput_get_caps_ex(1, slot, 0, &found) != ERROR_SUCCESS ||
+        found.vendor != GC2SDL_VENDOR || found.product != GC2SDL_PRODUCT)
+        return FALSE;
+    HANDLE file = CreateFileW(L"\\\\?\\unix\\proc\\bus\\input\\devices", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                              NULL, OPEN_EXISTING, 0, NULL);
+    if (file == INVALID_HANDLE_VALUE)
+        return FALSE;
+    enum { MOST = 1 << 17 };
+    char *text = malloc(MOST);
+    DWORD size = 0, read;
+    while (text && size < MOST - 1 && ReadFile(file, text + size, MOST - 1 - size, &read, NULL) && read)
+        size += read;
+    CloseHandle(file);
+    if (text)
+        text[size] = 0;
+    BOOL ours = text && all_gc2sdl(text);
+    free(text);
+    return ours;
+}
+
+BOOL device_is_gc2sdl(BYTE device) {
+    return device >= DEV_XINPUT && device < DEV_GAMECUBE && xinput_gc2sdl[device - DEV_XINPUT];
+}
+
 static void decode_xinput(const XINPUT_STATE *state, Pad *pad) {
     const XINPUT_GAMEPAD *g = &state->Gamepad;
     pad->buttons = g->wButtons | (g->bLeftTrigger > XINPUT_GAMEPAD_TRIGGER_THRESHOLD ? LEFT_TRIGGER : 0) |
@@ -276,6 +327,10 @@ static BOOL poll_xinput_slot(int slot, BOOL try_only) {
     if (connected) {
         Pad pad = {0};
         decode_xinput(&state, &pad);
+        if (!slot_connected(slot))
+            xinput_gc2sdl[slot] = find_gc2sdl((DWORD)slot);
+        if (xinput_gc2sdl[slot])
+            pad.buttons = gc2sdl_buttons(pad.buttons, state.Gamepad.bRightTrigger);
         publish(slot, TRUE, &pad);
     } else {
         publish(slot, FALSE, NULL);

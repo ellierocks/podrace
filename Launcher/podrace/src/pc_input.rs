@@ -31,6 +31,8 @@ pub struct Player {
     pub buttons: Codes,
     /// Without a controller chosen, the game also takes the one they press a button on, unless this is set.
     pub keyboard_only: bool,
+    /// Their Xbox controller is a GameCube one that gc2sdl presents that way (`Player::found`).
+    pub gamecube: bool,
 }
 
 /// Bindings as the settings file has them. Before the two switches there were nine of each.
@@ -41,6 +43,8 @@ struct Saved {
     buttons: Vec<u8>,
     #[serde(default)]
     keyboard_only: bool,
+    #[serde(default)]
+    gamecube: bool,
 }
 
 /// What the game gets: the players, and each calibrated stick by its device number.
@@ -61,6 +65,7 @@ impl TryFrom<Saved> for Player {
             keys: with_switches(&saved.keys, &keys)?,
             buttons: with_switches(&saved.buttons, &buttons)?,
             keyboard_only: saved.keyboard_only,
+            gamecube: saved.gamecube,
         })
     }
 }
@@ -87,6 +92,7 @@ pub fn defaults(port: usize) -> Player {
         },
         buttons: default_buttons(Kind::Xbox),
         keyboard_only: false,
+        gamecube: false,
     }
 }
 
@@ -359,7 +365,28 @@ fn key_code(key: eframe::egui::Key) -> Option<u8> {
 
 impl Player {
     pub fn kind(&self) -> Kind {
-        device(self.controller).0
+        match device(self.controller).0 {
+            Kind::Xbox if self.gamecube => Kind::GameCube,
+            kind => kind,
+        }
+    }
+
+    /// What their controller turned out to be, now that it's connected.
+    pub fn found(&mut self, pads: &[Option<crate::pc_pads::Pad>]) {
+        let pad = self.controller.and_then(|n| *pads.get(usize::from(n).checked_sub(1)?)?);
+        let Some(gamecube) = pad.map(|p| p.gamecube).filter(|g| *g != self.gamecube) else { return };
+        self.gamecube = gamecube;
+        self.buttons = self.buttons_on(self.kind());
+        // LB was the click of L, which is a GameCube controller's own button now.
+        let [l, r] = [20, 21];
+        if gamecube && !self.buttons.contains(&l) {
+            let xbox = default_buttons(Kind::Xbox);
+            if self.buttons[START + 1..] == xbox[START + 1..] && !self.buttons.contains(&r) {
+                self.buttons[START + 1..].copy_from_slice(&[l, r]);
+            } else if let Some(lb) = self.buttons.iter_mut().find(|code| **code == 8) {
+                *lb = l;
+            }
+        }
     }
 
     /// Changes device. Buttons left as they came become the new controller's own defaults.
@@ -370,6 +397,7 @@ impl Player {
         }
         self.controller = controller;
         self.keyboard_only = false;
+        self.gamecube = false;
     }
 
     /// Their buttons on this kind of controller.
@@ -500,6 +528,34 @@ mod tests {
         assert_eq!(player.buttons, mine);
         assert_eq!(player.encode(), "05101112130" .to_owned() + "90e0d0f04080c");
         assert_eq!(device(Some(DEVICES)), (Kind::PlayStation, 4));
+    }
+
+    #[test]
+    fn a_gamecube_controller_from_gc2sdl_gets_its_own_buttons() {
+        let pad = |gamecube| [Some(crate::pc_pads::Pad { gamecube, ..Default::default() })];
+        let mut player = defaults(0);
+        player.found(&pad(true));
+        assert_eq!(player, defaults(0), "they haven't chosen it");
+        player.choose(Some(1));
+        player.found(&[None]);
+        assert_eq!(player.kind(), Kind::Xbox);
+        player.found(&pad(true));
+        assert_eq!((player.kind(), player.buttons), (Kind::GameCube, default_buttons(Kind::GameCube)));
+        assert_eq!(player.encode(), "01101112130c0d0e0f041415");
+        let saved = serde_json::to_string(&player).unwrap();
+        assert_eq!(serde_json::from_str::<Player>(&saved).unwrap(), player);
+        // An Xbox controller in its place.
+        player.found(&pad(false));
+        assert_eq!((player.kind(), player.buttons), (Kind::Xbox, default_buttons(Kind::Xbox)));
+
+        // Buttons set by hand stay, but for LB, which no GameCube controller has.
+        player.bind(5, 13);
+        player.found(&pad(true));
+        assert_eq!(player.buttons, default_buttons(Kind::GameCube));
+        player.found(&pad(false));
+        player.bind(4, 8);
+        player.found(&pad(true));
+        assert_eq!((player.buttons[4], player.buttons[10]), (20, 9));
     }
 
     #[test]

@@ -242,7 +242,7 @@ static PadWord sample_automatic(int p, BOOL focused, int stick[2]) {
     }
     if (!now)
         return 0;
-    const Bindings *b = &automatic[p].pad[now >= DEV_GAMECUBE && now < DEV_PLAYSTATION];
+    const Bindings *b = &automatic[p].pad[(now >= DEV_GAMECUBE && now < DEV_PLAYSTATION) || device_is_gc2sdl(now)];
     DWORD bits = pad_bits(&pads[now]);
     Bindings bound = *b;
     bound.device = now;
