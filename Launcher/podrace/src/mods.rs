@@ -353,6 +353,10 @@ pub fn for_playback(
     match_up(game, all?, &used)
 }
 
+/// Hashes of the versions of nocuts-noships that replays were recorded with, and what the DLL calls them.
+const NOCUTS_BEFORE: [(&str, &str); 2] =
+    [("7e1a0061d3f4bf40", "nocuts-noships:1.1"), ("5f4c4866ff73173d", "nocuts-noships:1.2")];
+
 fn match_up(game: RoomMode, all: &[Mod], used: &[&Used]) -> Result<(Vec<Mod>, Option<String>), String> {
     let mut mods = Vec::new();
     let mut notes = Vec::new();
@@ -361,13 +365,14 @@ fn match_up(game: RoomMode, all: &[Mod], used: &[&Used]) -> Result<(Vec<Mod>, Op
         let label = used.label();
         let added = if used.added { format!(", which a player added from a file ({})", used.hash) } else { String::new() };
         let here = all.iter().find(|m| m.id == used.id);
-        // The 1.1 Diner party affects subsequent inputs and verification hashes.
-        if game == RoomMode::Pc && used.id == "nocuts-noships" && !used.added
-            && used.hash == "7e1a0061d3f4bf40"
-        {
-            if let Some(current) = here.filter(|m| !m.added() && m.version == "1.2") {
+        // What Nocuts did before affects subsequent inputs and verification hashes, so the DLL still has it.
+        let before = NOCUTS_BEFORE.iter().find(|(hash, _)| *hash == used.hash);
+        if let Some((_, id)) = before.filter(|_| {
+            game == RoomMode::Pc && used.id == "nocuts-noships" && !used.added
+        }) {
+            if let Some(current) = here.filter(|m| !m.added() && m.hash != used.hash) {
                 let mut legacy = Mod { set: current.options.changed(&used.options), ..current.clone() };
-                legacy.id = "nocuts-noships:1.1".into();
+                legacy.id = (*id).into();
                 legacy.version = used.version.clone();
                 legacy.hash = used.hash.clone();
                 mods.push(legacy);
@@ -576,18 +581,21 @@ mod tests {
     }
 
     #[test]
-    fn only_original_nocuts_recordings_use_the_legacy_party() {
+    fn older_nocuts_recordings_use_the_version_they_were_made_with() {
         let mut current = list()[0].clone();
         current.id = "nocuts-noships".into();
-        current.version = "1.2".into();
+        current.version = "1.3".into();
         let all = [current];
         let mut used = Used::new(PC, &all[0], &[0]);
         assert_eq!(match_up(PC, &all, &[&used]).unwrap().0, all);
-        used.hash = "7e1a0061d3f4bf40".into();
-        used.version = "1.1".into();
-        let (mods, note) = match_up(PC, &all, &[&used]).unwrap();
-        assert_eq!(mods[0].id, "nocuts-noships:1.1");
-        assert!(note.is_none());
+        for (version, hash) in [("1.1", "7e1a0061d3f4bf40"), ("1.2", "5f4c4866ff73173d")] {
+            used.hash = hash.into();
+            used.version = version.into();
+            let (mods, note) = match_up(PC, &all, &[&used]).unwrap();
+            assert_eq!(mods[0].id, format!("nocuts-noships:{version}"));
+            assert_eq!(mods[0].version, version);
+            assert!(note.is_none());
+        }
         used.added = true;
         assert!(match_up(PC, &all, &[&used]).unwrap().1.is_some());
     }
