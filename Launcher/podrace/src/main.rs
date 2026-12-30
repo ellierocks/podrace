@@ -975,7 +975,6 @@ impl App {
         let settings = Settings::load(&dirs);
         let codes = Codes::load(&dirs);
         let _ = controls::ensure_defaults(&dirs.user);
-        replays::migrate(&replays::root(&dirs.data));
         let (events_tx, events_rx) = std::sync::mpsc::channel();
         let ctx = cc.egui_ctx.clone();
         let disc_id = settings.disc.as_deref().and_then(disc::read_id);
