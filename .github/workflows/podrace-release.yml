@@ -5,6 +5,9 @@
 # nothing. A push that only changed docs (Tools/podrace/docs-only.sh) builds nothing. A build that has
 # started finishes, and of the pushes waiting behind it only the newest builds.
 #
+# A pull request that changes the emulator or the release build builds both packages too, and publishes
+# nothing.
+#
 # Ellie decides when a beta goes out: Tools/podrace/publish-beta.sh, or Run workflow on GitHub with
 # "Publish as a beta" ticked. It publishes everything merged since the last podrace-v* tag as a
 # prerelease with the next version (Tools/podrace/release-version.sh), tagging the commit
@@ -28,6 +31,33 @@ on:
     # Main's builds also keep the compiler caches that tags and branches use (GitHub shares only a
     # cache saved on the default branch).
     branches: [main]
+  # What only a release build shows: that the emulator compiles on Windows, and that these jobs work.
+  # Before this, main found out.
+  pull_request:
+    branches: [main]
+    paths:
+      - Source/**
+      - "!Source/UnitTests/**"
+      - "!Source/Android/**"
+      - Externals/**
+      - CMake/**
+      - CMakeLists.txt
+      - CMakePresets.json
+      - .github/windows-runtime/**
+      - .github/workflows/podrace-release.yml
+      - Launcher/Cargo.toml
+      - Launcher/Cargo.lock
+      - Tools/podrace-package-linux.sh
+      - Tools/podrace/podrace.wxs
+      - Tools/podrace/build-ffmpeg.sh
+      - Tools/podrace/ci-packages.sh
+      - Tools/podrace/cmake-key.sh
+      - Tools/podrace/emulator-unchanged.py
+      - Tools/podrace/fetch-*.sh
+      - Tools/podrace/release-version.sh
+      - Tools/podrace/wait-artifact.sh
+      - Tools/podrace/dol/**
+      - Tools/podrace/disc-timer/console.h
   workflow_dispatch:
     inputs:
       beta:
@@ -41,7 +71,7 @@ permissions:
 # Merges, manual runs and tags each get their own group, so a merge can't cancel or hold up a beta.
 concurrency:
   group: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'podrace-release-refs/heads/main' || format('podrace-release-{0}-{1}-{2}', github.event_name, github.ref, inputs.beta) }}
-  cancel-in-progress: false
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   # The build's version, and the LINK_COMPAT check: launchers with the same LINK_COMPAT run together
@@ -778,6 +808,32 @@ jobs:
             "$((Get-FileHash -Algorithm SHA256 $file).Hash.ToLower())  $(Split-Path -Leaf $file)"
           }
           $sums | Set-Content "$out\SHA256SUMS-windows" -Encoding ascii
+
+      # Launchers update themselves to these, so a package that doesn't install or start has to stop here.
+      - name: Install, start and remove it
+        run: |
+          function Invoke-Msi($verb) {
+            $log = "$env:RUNNER_TEMP\msi.log"
+            $msi = "$env:RUNNER_TEMP\out\podrace-$env:VERSION-windows-x64.msi"
+            $process = Start-Process msiexec.exe -Wait -PassThru -ArgumentList $verb, "`"$msi`"", '/qn', '/norestart', '/l*v', "`"$log`""
+            if ($process.ExitCode -ne 0) { Get-Content $log -Tail 40; throw "msiexec $verb failed (exit $($process.ExitCode))" }
+          }
+          $installed = "$env:LOCALAPPDATA\Programs\Podrace"
+          Invoke-Msi '/i'
+          foreach ($name in 'podrace.exe', 'podrace-server.exe', 'podrace-pc.exe', 'podrace-pc.dll', 'installer.txt', 'Sys\Orca\GL5E4F.ini') {
+            if (-not (Test-Path "$installed\$name")) { throw "the installer left out $name" }
+          }
+          # They print their version and end, once Windows has found every DLL they load.
+          foreach ($name in 'podrace-emu.exe', 'podrace-dolphin.exe') {
+            $process = Start-Process "$installed\$name" -PassThru -ArgumentList '--version'
+            $handle = $process.Handle # keeps the exit code readable after it exits
+            if (-not $process.WaitForExit(30000)) { $process.Kill(); throw "$name --version didn't end" }
+            if ($process.ExitCode -ne 0) { throw "$name didn't start (exit $($process.ExitCode))" }
+          }
+          & "$installed\ffmpeg.exe" -hide_banner -version | Select-Object -First 1
+          if ($LASTEXITCODE -ne 0) { throw "ffmpeg.exe didn't start (exit $LASTEXITCODE)" }
+          Invoke-Msi '/x'
+          if (Test-Path "$installed\podrace.exe") { throw 'podrace.exe is still there after removing Podrace' }
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:

@@ -988,9 +988,11 @@ bumps `LINK_COMPAT` in `Launcher/proto/src/lib.rs` in the same pull request; the
 otherwise (`Tools/podrace/check-link-compat.sh`, which you can run before merging).
 
 Pull requests to `main` run `.github/workflows/podrace-checks.yml` before they can merge: the
-`LINK_COMPAT` check, the launcher's tests, and, when the emulator's sources changed, a Linux build of
-the emulator and its unit tests with the release's switches. The sync tests need the game's disc, so
-they run locally (`LSW1.md`). A pull request that only changes docs runs just the `LINK_COMPAT` check.
+`LINK_COMPAT` check, the launcher's tests on Linux and Windows, the tests of both room servers when either
+changed, and, when the emulator's sources changed, a Linux build of the emulator and its unit tests with the
+release's switches. One that changes the emulator or the release build also builds both platforms' packages,
+without publishing them. The sync tests need the game's disc, so they run locally (`LSW1.md`). A pull request
+that only changes docs runs just the `LINK_COMPAT` check.
 
 ## License
 

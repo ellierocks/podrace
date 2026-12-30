@@ -3,6 +3,8 @@
 # - compat: LINK_COMPAT went up if co-op changed since the last release (check-link-compat.sh).
 # - launcher: the launcher, room server and protocol tests.
 # - app: the launcher and room server build without the tests' features.
+# - launcher-windows: the launcher's tests on Windows.
+# - room-server: the Cloudflare Worker and podrace-server against the same tests, when either changed.
 # - gc: the GameCube mod kit, examples and shipped mod files.
 # - pc: the PC runner and DLL, and their unit tests. pc-windows runs the one that needs Windows.
 # - emulator: the Linux emulator and the unit tests, built with the release's switches (Qt off,
@@ -13,6 +15,9 @@
 # checks (only docs: Tools/podrace/docs-only.sh), and passes without doing more if not. Waiting for one
 # job to decide that for the others cost each of them 15 seconds. A pull request's checkout is its merge
 # with main, so HEAD^ is main without it.
+#
+# A pull request that changes the emulator or how releases are built also runs podrace-release.yml, which
+# builds both packages and publishes nothing.
 #
 # The sync tests need the game's disc, so they stay local (LSW1.md).
 name: podrace checks
@@ -127,6 +132,78 @@ jobs:
         working-directory: Launcher
         run: cargo check --workspace --locked
 
+  # Most players are on Windows, and the launcher has code of its own there.
+  launcher-windows:
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - name: Keep LF line endings
+        run: git config --global core.autocrlf false
+
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 2
+          submodules: false
+          sparse-checkout: |
+            /*
+            !/Source/
+            !/Externals/
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
+      - name: Only docs changed
+        id: docs
+        if: github.event_name == 'pull_request'
+        shell: bash
+        run: echo "docs_only=$(Tools/podrace/docs-only.sh HEAD^)" | tee -a "$GITHUB_OUTPUT"
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        if: steps.docs.outputs.docs_only == ''
+        with:
+          workspaces: Launcher
+          shared-key: podrace-checks-windows
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Tests
+        if: steps.docs.outputs.docs_only == ''
+        working-directory: Launcher
+        run: cargo test --workspace --locked
+
+  # Both room servers, with the same tests. After a merge, also that the Worker was deployed: a beta
+  # needs that, and hearing of it only then is late.
+  room-server:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 2
+          submodules: false
+          persist-credentials: false
+
+      - name: Room servers changed
+        id: changes
+        run: |
+          changed=$(git diff --name-only HEAD^ HEAD -- Launcher/cloudflare Launcher/server Launcher/proto \
+            Launcher/Cargo.lock Tools/podrace/test-room-servers.sh .github/workflows/podrace-checks.yml)
+          echo "${changed:-Neither room server changed.}"
+          echo "changed=${changed:+1}" >> "$GITHUB_OUTPUT"
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        if: steps.changes.outputs.changed != ''
+        with:
+          workspaces: Launcher
+          shared-key: podrace-checks
+          save-if: false
+
+      - name: Test both room servers
+        if: steps.changes.outputs.changed != ''
+        run: Tools/podrace/test-room-servers.sh
+
+      - name: Room server deployed
+        if: github.event_name == 'push'
+        run: Tools/podrace/check-room-server.sh
+
   gc:
     if: github.event_name != 'push'
     runs-on: ubuntu-latest
@@ -151,6 +228,8 @@ jobs:
           python3 mods-test.py
           python3 modkit.py check
           python3 runtime/build.py --check
+          cd ../../Tools/podrace
+          python3 -m unittest test_console_loads
 
   pc:
     if: github.event_name != 'push'
@@ -190,6 +269,7 @@ jobs:
             Launcher/pc/build.sh "$RUNNER_TEMP/pc-test" &
           examples_pid=$!
           python3 Launcher/pc/mods-test.py
+          python3 Launcher/pc/pair-test.py
           wait "$release_pid"
           wait "$examples_pid"
           # The tests below are for this machine, so they use its own compiler.

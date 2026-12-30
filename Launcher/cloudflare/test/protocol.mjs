@@ -226,6 +226,13 @@ const tests = {
   },
 
   async "host room settings sync to guest and reset ready"() {
+    // Only launchers before 0.9.0 read room_timer. The Worker passes it on for them, and podrace-server
+    // doesn't.
+    const settingsAre = (reply, settings) => {
+      const { room_timer, ...rest } = settings;
+      const passedOn = "room_timer" in reply.settings;
+      assert.deepEqual(reply, { t: "room_settings", settings: passedOn ? settings : rest });
+    };
     const host = await client({ room: null, player: player("Host", true, true) });
     const { room } = await host.next();
     const initial = {
@@ -249,13 +256,13 @@ const tests = {
     sent.mods[0].options = bad;
     Object.assign(sent.mods[1].options, bad);
     host.send({ t: "set_room_settings", settings: sent });
-    assert.deepEqual(await host.next(), { t: "room_settings", settings: initial });
+    settingsAre(await host.next(), initial);
 
     // A joining guest receives the host's current settings automatically.
     const guest = await client({ room, player: player("Guest", true, true) });
     assert.equal((await guest.next()).seat, 1);
     assert.equal((await guest.next()).t, "peer");
-    assert.deepEqual(await guest.next(), { t: "room_settings", settings: initial });
+    settingsAre(await guest.next(), initial);
     assert.equal((await host.next()).t, "peer");
 
     // Guest cannot change room settings.
@@ -281,8 +288,8 @@ const tests = {
     };
     host.send({ t: "set_room_settings", settings: updated });
     const echoed = { ...updated, spectator: false, fast_loads: false, nametags: true, baby_menu: false, mods: [] };
-    assert.deepEqual(await host.next(), { t: "room_settings", settings: echoed });
-    assert.deepEqual(await guest.next(), { t: "room_settings", settings: echoed });
+    settingsAre(await host.next(), echoed);
+    settingsAre(await guest.next(), echoed);
     host.send({ t: "start", delay: 0 });
     assert.equal((await host.next()).t, "error");
 
@@ -292,8 +299,8 @@ const tests = {
     assert.equal((await host.next()).t, "peer_ready");
     const fast = { ...echoed, fast_loads: true };
     host.send({ t: "set_room_settings", settings: fast });
-    assert.deepEqual(await host.next(), { t: "room_settings", settings: fast });
-    assert.deepEqual(await guest.next(), { t: "room_settings", settings: fast });
+    settingsAre(await host.next(), fast);
+    settingsAre(await guest.next(), fast);
     host.send({ t: "start", delay: 0 });
     assert.equal((await host.next()).t, "error");
     host.send({ t: "ready", ready: true });
