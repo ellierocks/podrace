@@ -19,17 +19,35 @@ impl App {
     pub(crate) fn begin_video(
         &mut self,
         filming: Filming,
-        ready: impl FnOnce() -> Result<Option<Box<pc_watch::Run>>, String> + Send + 'static,
+        ready: impl FnOnce() -> Result<Option<pc_watch::Video>, String> + Send + 'static,
     ) {
+        #[cfg(test)]
+        let filming = {
+            // The real-export test can request different worker limits before probing the encoder.
+            let mut filming = filming;
+            if let Ok(value) = std::env::var("PODRACE_TEST_VIDEO_PARTS") {
+                filming.parts = value.parse::<usize>().unwrap().clamp(1, video::MOST_AT_ONCE);
+            }
+            if let Ok(value) = std::env::var("PODRACE_TEST_VIDEO_SHORTEST") {
+                filming.shortest = value.parse().unwrap();
+            }
+            filming
+        };
         self.video_number += 1;
         let (events, wake, number, wanted) = (self.events_tx.clone(), self.wake.clone(), self.video_number, filming.wish.clone());
+        let (parts, shortest) = (filming.parts, filming.shortest);
         std::thread::spawn(move || {
             let found = video::find_ffmpeg()
                 .ok_or_else(|| video::NO_FFMPEG.to_owned())
                 .and_then(|ffmpeg| {
+                    let run = ready()?;
+                    let jobs = run.as_ref().map_or(parts, |pc| pc.run.pieces(parts, shortest, pc.range).len());
+                    if jobs == 0 {
+                        return Err("That part isn't in the run.".into());
+                    }
                     let encoder = video::choose_encoder(&ffmpeg, &wanted)?;
-                    let at_once = video::at_once(&ffmpeg, &encoder, &wanted);
-                    Ok((encoder, at_once, ffmpeg, ready()?))
+                    let at_once = video::at_once(&ffmpeg, &encoder, &wanted, jobs.min(parts));
+                    Ok((encoder, at_once, ffmpeg, run))
                 });
             let _ = events.send(Event::VideoReady(number, found));
             wake();
@@ -140,7 +158,7 @@ impl App {
             began: std::time::Instant::now(),
             frames,
             // Each takes two or three cores with its encoder.
-            parts: std::thread::available_parallelism().map_or(1, |cores| cores.get() / 4).clamp(1, video::MOST_AT_ONCE),
+            parts: std::thread::available_parallelism().map_or(1, |cores| cores.get() / 4).clamp(1, video::MOST_AT_ONCE).min(plans.len()),
             range: None,
             shortest: pc_watch::SHORTEST_PIECE,
             plan: Some(FilmPlan::GcRun(plans, files)),
@@ -150,7 +168,7 @@ impl App {
     }
 
     /// Saves a PC run as a video file: its recordings, one after the other.
-    pub(crate) fn save_pc_video(&mut self, source: pc_watch::Source, range: Option<(u32, u32)>, out: std::path::PathBuf) {
+    pub(crate) fn save_pc_video(&mut self, source: pc_watch::Source, clip: pc_replays::Clip, out: std::path::PathBuf) {
         self.error = None;
         self.confirm_video = None;
         self.video_saved = None;
@@ -192,17 +210,17 @@ impl App {
             frames: 0,
             // Each takes a core or two and an encoder.
             parts: std::thread::available_parallelism().map_or(1, |cores| cores.get() / 4).clamp(1, video::MOST_AT_ONCE),
-            range,
+            range: None,
             shortest: pc_watch::SHORTEST_PIECE,
             plan: Some(FilmPlan::Pc(setup.clone())),
             made: None,
         };
-        self.begin_video(filming, move || pc_watch::Run::open_for_video(&setup, &source).map(|run| Some(Box::new(run))));
+        self.begin_video(filming, move || pc_watch::Run::open_for_video(&setup, &source, clip).map(Some));
     }
 
     /// Starts the video's games, now that there is an encoder for their pictures. `at_once`: how many videos
     /// it makes at the same time.
-    pub(crate) fn film(&mut self, encoder: video::Encoder, at_once: usize, ffmpeg: std::path::PathBuf, run: Option<Box<pc_watch::Run>>) {
+    pub(crate) fn film(&mut self, encoder: video::Encoder, at_once: usize, ffmpeg: std::path::PathBuf, run: Option<pc_watch::Video>) {
         let Some(filming) = self.video.as_mut() else { return };
         let by = if encoder.hardware { "the graphics card" } else { "the processor" };
         self.log.push(format!("Video: {} by {}, encoded by {by} ({}).", filming.wish.width, filming.wish.height, encoder.name));
@@ -233,7 +251,7 @@ impl App {
                 video::Job::start_apart(ffmpeg, encoder, wish, plans.len(), move || wake()).map(|job| {
                     let film = GcRunFilm {
                         to: (0..plans.len()).map(|part| job.env(part)).collect(),
-                        waiting: (0..plans.len()).collect(),
+                        waiting: video::work_order(plans.iter().map(|(_, frames)| *frames)),
                         plans,
                         games: job.games(),
                         height: filming.wish.height,
@@ -245,27 +263,21 @@ impl App {
                     (job, FilmGames::GcRun(film))
                 })
             }
-            (Some(FilmPlan::Pc(_)), Some(run)) if run.pieces(parts, filming.shortest, filming.range).is_empty() => {
-                Err("That part isn't in the run.".into())
-            }
-            (Some(FilmPlan::Pc(setup)), Some(run)) => {
-                let pieces = run.pieces(parts, filming.shortest, filming.range);
+            (Some(FilmPlan::Pc(setup)), Some(pc_watch::Video { run, range })) => {
+                let pieces = run.pieces(parts, filming.shortest, range);
                 if pieces.len() > run.recordings() {
                     self.log.push(format!("Video: {} games film it, {parts} at once.", pieces.len()));
                 }
                 // A part's length isn't known to the millisecond before it is played, and this is only for how far it is.
-                filming.seconds = match filming.range {
-                    Some((first, last)) => f64::from(last.saturating_sub(first) + 1) / 60.0,
-                    None => f64::from(run.length_ms()) / 1000.0,
-                };
+                filming.seconds = f64::from(run.length_ms(range)) / 1000.0;
                 video::Job::start(ffmpeg, encoder, wish, pieces.len(), move || wake()).map(|job| {
                     let to = (0..pieces.len()).map(|part| job.env(part)).collect();
                     let size = (filming.wish.width as u16, filming.wish.height as u16);
                     let games = PcFilm {
+                        waiting: run.work_order(&pieces),
                         run: Arc::from(run),
                         setup,
                         games: job.games(),
-                        waiting: (0..pieces.len()).collect(),
                         pieces,
                         to,
                         size,
@@ -401,6 +413,12 @@ impl App {
                     summary.for_games.as_secs_f64(),
                     summary.for_encoders.as_secs_f64(),
                 ));
+                self.log.push(format!(
+                    "Video: setup {:.2} s, rendering {:.2} s, joining {:.2} s.",
+                    (took - summary.took.as_secs_f64()).max(0.0),
+                    summary.took.saturating_sub(summary.joining).as_secs_f64(),
+                    summary.joining.as_secs_f64(),
+                ));
                 self.video_saved = Some(SavedVideo { path: filming.path, out: summary.out, seconds: summary.seconds, took });
             }
             video::State::Failed(why) => self.video_failed(&why),
@@ -412,15 +430,23 @@ impl App {
     /// How far the video of this run is, if one is being made.
     pub(crate) fn video_progress(&self, path: &std::path::Path) -> Option<VideoStage> {
         let filming = self.video.as_ref().filter(|filming| filming.path == path)?;
-        let seconds = match filming.made.as_ref().map(|(job, _)| job.state()) {
-            Some(video::State::Playing(frames)) => frames as f64 / filming.rate,
-            Some(video::State::Joining) => filming.seconds,
-            _ => 0.0,
-        };
-        if seconds <= 0.0 {
-            return Some(VideoStage::Starting);
+        let Some((job, _)) = &filming.made else { return Some(VideoStage::Starting) };
+        match job.state() {
+            video::State::Joining | video::State::Done(_) => Some(VideoStage::Joining),
+            video::State::Playing(frames) if frames > 0 => {
+                let seconds = frames as f64 / filming.rate;
+                let elapsed = filming.began.elapsed().as_secs_f64().max(0.001);
+                let speed = seconds / elapsed;
+                // The game frame count excludes black frames added in the join. Only the job knows when rendering ends.
+                let left = (filming.seconds - seconds) / speed;
+                Some(VideoStage::Playing {
+                    fraction: (seconds / filming.seconds.max(0.001)).min(0.99) as f32,
+                    speed: speed as f32,
+                    remaining: (elapsed >= 5.0 && left >= 1.0).then_some(left),
+                    encoder: job.encoder_name(),
+                })
+            }
+            _ => Some(VideoStage::Starting),
         }
-        let fraction = (seconds / filming.seconds.max(0.001)).min(1.0);
-        Some(VideoStage::Playing(fraction as f32, (seconds / filming.began.elapsed().as_secs_f64().max(0.001)) as f32))
     }
 }

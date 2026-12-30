@@ -30,6 +30,8 @@ pub struct RunTimeline {
     /// How long it took from the first recording's start to the last one's end, in milliseconds.
     pub length_ms: u32,
     marks: Vec<u8>,
+    // The same sparse clock sent to replay_time in replay-run.h, only needed for video cuts.
+    video_ticks: Vec<(u32, u32)>,
 }
 
 impl RunTimeline {
@@ -84,6 +86,9 @@ impl RunTimeline {
                 let next = told.map(|(from, start)| replays::frames_ms(frame - from, false).saturating_add(start));
                 if next.is_none_or(|next| next.abs_diff(ms) > 8) {
                     add(format!("clock {} {ms}", base + frame));
+                    if most_closed.is_some() {
+                        run.video_ticks.push((base + frame, ms));
+                    }
                     told = Some((frame, ms));
                 }
             }
@@ -115,6 +120,48 @@ impl RunTimeline {
         Ok((run, recordings))
     }
 
+    /// Match replay_time, including its rounding and the cap at the next clock entry.
+    pub fn video_ms(&self, frame: u32) -> u32 {
+        let next = self.video_ticks.partition_point(|&(at, _)| at <= frame);
+        let (at, ms) = self.video_ticks[..next].last().copied().unwrap_or_default();
+        let time = ms.saturating_add(replays::frames_ms(frame - at, false));
+        self.video_ticks.get(next).map_or(time, |&(_, limit)| time.min(limit))
+    }
+
+    /// First game step at or after the cut. A load or a closed game may span many video frames
+    /// without a single game step. Never cut into the previous recording to fill that gap.
+    fn video_frame(&self, ms: u32, mut lo: u32, mut hi: u32) -> u32 {
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2;
+            if self.video_ms(mid) < ms {
+                lo = mid + 1;
+            } else {
+                hi = mid;
+            }
+        }
+        lo
+    }
+
+    pub fn clip(&self, clip: Clip) -> Result<Option<(u32, u32)>, String> {
+        let (first, last, from, to) = match clip {
+            Clip::Frames(range) => return Ok(range),
+            Clip::Times { bounds: (first, last), from, to } => {
+                let origin = self.video_ms(first);
+                (first, last, origin.saturating_add(from), origin.saturating_add(to))
+            }
+            Clip::Chapter { bounds: (first, last), entered, end } => (
+                first, last, self.video_ms(entered).saturating_sub(2000), self.video_ms(end).saturating_add(3000),
+            ),
+        };
+        let limit = last.min(self.total) + 1;
+        let start = self.video_frame(from, first, limit);
+        let end = self.video_frame(to, start, limit);
+        if start >= end {
+            return Err("There are no game frames between those times. Choose a longer stretch of the run.".into());
+        }
+        Ok(Some((start, end - 1)))
+    }
+
     /// Writes what the game reads (Launcher/pc/replay.c). `parts`: each recording, and the file its moments are
     /// kept in, both as the game has to name them.
     pub fn write(&self, file: &Path, parts: &[(String, String)]) -> io::Result<()> {
@@ -136,5 +183,35 @@ impl RunTimeline {
         }
         let index = self.starts.partition_point(|&base| base < frame).checked_sub(1)?;
         Some((index, frame - self.starts[index]))
+    }
+}
+
+
+/// Times in milliseconds from the selected attempt. Frame bounds are inclusive and one-based.
+#[derive(Clone, Copy, Debug)]
+pub enum Clip {
+    Frames(Option<(u32, u32)>),
+    Times { bounds: (u32, u32), from: u32, to: u32 },
+    Chapter { bounds: (u32, u32), entered: u32, end: u32 },
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn video_cuts_follow_loads_and_restarts_and_stay_in_the_attempt() {
+        let run = RunTimeline {
+            total: 600,
+            video_ticks: vec![(1, 800), (61, 5800), (301, 20000)],
+            ..Default::default()
+        };
+        let times = |bounds, from, to| run.clip(Clip::Times { bounds, from, to });
+        assert_eq!(times((1, 600), 5000, 6000).unwrap(), Some((61, 120)));
+        assert_eq!(times((301, 400), 1000, 5000).unwrap(), Some((361, 400)));
+        assert!(times((1, 600), 2000, 3000).is_err());
+        assert!(times((1, 600), 30000, 31000).is_err());
+        let chapter = Clip::Chapter { bounds: (301, 600), entered: 361, end: 401 };
+        assert_eq!(run.clip(chapter).unwrap(), Some((301, 580)));
     }
 }
