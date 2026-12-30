@@ -45,24 +45,16 @@ impl App {
         let mods: Vec<_> = mods.iter().map(mods::Mod::room_mod).collect();
         if game == RoomMode::Pc {
             // A PC room only carries the PC game's own options.
-            return RoomSettings {
-                baby_menu: mods.iter().any(|m| m.id == mods::BABY_MENU),
-                mods,
-                ..RoomSettings::default()
-            };
+            return RoomSettings { mods, ..RoomSettings::default() };
         }
         RoomSettings {
             pause_rollback_on_dropout: self.settings.pause_rollback_on_dropout,
             dual_core: self.settings.dual_core,
-            fast_loads: self.lobby.as_ref().is_some_and(|lobby| {
-                lobby.seat == 0 && lobby.fast_loads_supported && lobby.fast_loads
-            }),
-            nametags: mods.iter().any(|m| m.id == mods::NAMETAGS),
+            fast_loads: self.lobby.as_ref().is_some_and(|lobby| lobby.seat == 0 && lobby.fast_loads),
             codes_ini: self.codes.active_ini(),
             code_names: self.codes.active_names(),
-            spectator: false,
-            baby_menu: false,
             mods,
+            ..RoomSettings::default()
         }
     }
 
@@ -73,7 +65,7 @@ impl App {
         }
         let next = self.local_room_settings(game);
         if let Some(lobby) = &mut self.lobby {
-            if lobby.seat == 0 && lobby.room_settings_sync && lobby.room_settings != next {
+            if lobby.seat == 0 && lobby.room_settings != next {
                 lobby.ready = false;
                 if let Some(peer) = &mut lobby.peer {
                     peer.ready = false;
@@ -84,15 +76,9 @@ impl App {
         }
     }
 
-    pub(crate) fn uses_synced_room_settings(&self) -> bool {
-        self.lobby.as_ref().is_some_and(|lobby| {
-            lobby.mode == RoomMode::GameCube
-                && lobby.room_settings_sync
-                && lobby
-                    .peer
-                    .as_ref()
-                    .map_or(true, |peer| peer.player.room_settings)
-        })
+    /// In a room of the GameCube version, where the host's settings are the ones that count.
+    pub(crate) fn gamecube_room(&self) -> Option<&Lobby> {
+        self.lobby.as_ref().filter(|l| l.mode == RoomMode::GameCube)
     }
 
     pub(crate) fn ready_to_connect(&mut self, mode: RoomMode) -> Result<(), String> {
@@ -212,11 +198,7 @@ impl App {
             id: String::new(),
             peer: None,
             ready: false,
-            player_ports: false,
             swapped: false,
-            room_settings_sync: false,
-            fast_loads_supported: false,
-            mod_options_supported: false,
             room_settings: initial_settings,
             fast_loads: false,
             chat: String::new(),
@@ -316,8 +298,7 @@ impl App {
     pub(crate) fn compatible(&self, peer: &PlayerInfo) -> Result<(), String> {
         let mode = self.lobby.as_ref().map_or(RoomMode::GameCube, |l| l.mode);
         let mine = self.player_for(mode);
-        let sync = self.lobby.as_ref().is_some_and(|l| l.room_settings_sync);
-        compatible_players(&mine, peer, sync)?;
+        compatible_players(&mine, peer)?;
         self.room_mods(peer).map(|_| ())
     }
 
@@ -346,6 +327,13 @@ impl App {
                     self.log.push("Back in the room.".into());
                     return;
                 }
+                if !(player_ports && room_settings && fast_loads_supported && mod_options && resume.is_some()) {
+                    self.leave();
+                    self.error = Some(
+                        "This room server is too old for this Podrace. Whoever runs it has to update it.".into(),
+                    );
+                    return;
+                }
                 lobby.resume = resume;
                 self.log.push(if seat == 0 {
                     format!("Room {room} is open. Send your partner the code.")
@@ -355,11 +343,7 @@ impl App {
                 lobby.code = Some(room);
                 lobby.seat = seat;
                 lobby.id = id;
-                lobby.player_ports = player_ports;
-                lobby.room_settings_sync = room_settings;
-                lobby.fast_loads_supported = fast_loads_supported;
-                lobby.mod_options_supported = mod_options;
-                if seat == 0 && room_settings {
+                if seat == 0 {
                     lobby.room_settings = local_settings.clone();
                     lobby.room.send(ClientMsg::SetRoomSettings {
                         settings: local_settings,
@@ -380,7 +364,7 @@ impl App {
                     looks: Vec::new(),
                 });
                 lobby.told_mods = None;
-                if lobby.seat == 0 && lobby.room_settings_sync {
+                if lobby.seat == 0 {
                     lobby.room_settings = local_settings.clone();
                     lobby.room.send(ClientMsg::SetRoomSettings {
                         settings: local_settings,
@@ -455,12 +439,7 @@ impl App {
                     peer.ready = false;
                 }
             }
-            ServerMsg::RoomSettings { mut settings } => {
-                // A room server from before 0.9.0 leaves the mods out of what it sends back. Keep the
-                // host's, so the room still says that it can't run them.
-                if lobby.seat == 0 && settings.mods.is_empty() {
-                    settings.mods = std::mem::take(&mut lobby.room_settings.mods);
-                }
+            ServerMsg::RoomSettings { settings } => {
                 lobby.room_settings = settings;
                 lobby.starting = false;
                 lobby.ready = false;
@@ -589,7 +568,7 @@ impl App {
                 .as_deref()
                 .is_some_and(|r| r.contains("no longer holds"));
             lobby.reconnect = match &lobby.reconnect {
-                _ if lobby.resume.is_none() || refused => None,
+                _ if refused => None,
                 None => Some(Reconnect::first()),
                 Some(r) => r.next(),
             };

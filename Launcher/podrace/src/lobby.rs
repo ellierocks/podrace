@@ -19,12 +19,7 @@ pub(crate) struct Lobby {
     pub(crate) id: String,
     pub(crate) peer: Option<Peer>,
     pub(crate) ready: bool,
-    pub(crate) player_ports: bool,
     pub(crate) swapped: bool,
-    pub(crate) room_settings_sync: bool,
-    pub(crate) fast_loads_supported: bool,
-    /// The server passes on what the host set in its mods' options.
-    pub(crate) mod_options_supported: bool,
     pub(crate) room_settings: RoomSettings,
     pub(crate) fast_loads: bool,
     pub(crate) chat: String,
@@ -32,7 +27,7 @@ pub(crate) struct Lobby {
     pub(crate) offline: bool,
     /// The room server's addresses, to come back to.
     pub(crate) urls: Vec<String>,
-    /// The server's token for this seat (`Hello::resume`); None from servers before 0.7.
+    /// The server's token for this seat (`Hello::resume`), once it has let us in.
     pub(crate) resume: Option<String>,
     /// Offline mid-run: when to try the room server again, and until when it holds the seat.
     pub(crate) reconnect: Option<Reconnect>,
@@ -92,11 +87,7 @@ impl Reconnect {
     }
 }
 
-pub(crate) fn compatible_players(
-    mine: &PlayerInfo,
-    peer: &PlayerInfo,
-    room_settings_sync: bool,
-) -> Result<(), String> {
+pub(crate) fn compatible_players(mine: &PlayerInfo, peer: &PlayerInfo) -> Result<(), String> {
     if !peer.same_co_op(mine) {
         return Err(format!(
             "{} runs Podrace {}, you run {}: the two can't run together. Update to the newest release.",
@@ -136,25 +127,6 @@ pub(crate) fn compatible_players(
             peer.name,
             peer.revision.unwrap_or(0),
             mine.revision.unwrap_or(0)
-        ));
-    }
-    // When the room server and both launchers support host-authoritative room settings, the
-    // host's Gecko codes apply automatically for the guest.
-    if !(room_settings_sync && peer.room_settings) && peer.codes != mine.codes {
-        let count = |c: &Option<String>| match c {
-            None => "no codes".to_string(),
-            Some(c) => match c.split(':').next() {
-                Some("1") => "1 code".to_string(),
-                Some(n) => format!("{n} codes"),
-                None => "codes".to_string(),
-            },
-        };
-        return Err(format!(
-            "Your Gecko codes differ: {} has {} on, you have {}. Turn on the same codes \
-             on the Mods page, or the games would play differently.",
-            peer.name,
-            count(&peer.codes),
-            count(&mine.codes)
         ));
     }
     Ok(())

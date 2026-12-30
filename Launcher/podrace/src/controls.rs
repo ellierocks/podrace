@@ -9,31 +9,22 @@ pub use dolphin::*;
 use std::path::{Path, PathBuf};
 
 fn keyboard_device() -> &'static str {
-    if cfg!(target_os = "macos") {
-        "Quartz/0/Keyboard & Mouse"
-    } else if cfg!(windows) {
+    if cfg!(windows) {
         "DInput/0/Keyboard Mouse"
     } else {
         "XInput2/0/Virtual core pointer"
     }
 }
 
-/// The bundled mapping names keys the way macOS's Quartz backend does. Dolphin matches key names
-/// exactly, so the other platforms get their own backend's names.
+/// The bundled mapping has Linux's names for the keys (XKeysymToString). Dolphin matches them exactly, so
+/// Windows gets DirectInput's.
 fn platform_keys(text: &str) -> String {
-    if cfg!(target_os = "linux") {
-        // XInput2 uses XKeysymToString, which names the arrows Up, Down, Left and Right.
-        text.replace(" Arrow`", "`")
-    } else if cfg!(windows) {
-        // DirectInput's names: RETURN, UP, DOWN, LEFT and RIGHT.
-        text.replace("`Return`", "`RETURN`")
-            .replace("`Up Arrow`", "`UP`")
-            .replace("`Down Arrow`", "`DOWN`")
-            .replace("`Left Arrow`", "`LEFT`")
-            .replace("`Right Arrow`", "`RIGHT`")
-    } else {
-        text.to_string()
+    if !cfg!(windows) {
+        return text.to_string();
     }
+    ["Return", "Up", "Down", "Left", "Right"]
+        .iter()
+        .fold(text.to_string(), |text, key| text.replace(&format!("`{key}`"), &format!("`{}`", key.to_uppercase())))
 }
 
 /// Podrace's gamepad buttons, on a gamepad (0 is the first), without the keyboard.
@@ -233,88 +224,86 @@ pub const PAD_INPUTS: &[PadInput] = &[
 use eframe::egui::Key;
 
 /// A key as the launcher shows it, and as each emulator backend names it: DirectInput on
-/// Windows, XInput2 or Wayland keysyms on Linux (letters upper case), Quartz on macOS.
-const KEYS: &[(Key, &str, &str, &str, &str)] = &[
-    (Key::ArrowUp, "Up", "UP", "Up", "Up Arrow"),
-    (Key::ArrowDown, "Down", "DOWN", "Down", "Down Arrow"),
-    (Key::ArrowLeft, "Left", "LEFT", "Left", "Left Arrow"),
-    (Key::ArrowRight, "Right", "RIGHT", "Right", "Right Arrow"),
-    (Key::Enter, "Enter", "RETURN", "Return", "Return"),
-    (Key::Space, "Space", "SPACE", "space", "Space"),
-    (Key::Tab, "Tab", "TAB", "Tab", "Tab"),
-    (Key::Backspace, "Backspace", "BACK", "BackSpace", "Backspace"),
-    (Key::Insert, "Insert", "INSERT", "Insert", "Insert"),
-    (Key::Delete, "Delete", "DELETE", "Delete", "Delete"),
-    (Key::Home, "Home", "HOME", "Home", "Home"),
-    (Key::End, "End", "END", "End", "End"),
-    (Key::PageUp, "Page Up", "PRIOR", "Prior", "Page Up"),
-    (Key::PageDown, "Page Down", "NEXT", "Next", "Page Down"),
-    (Key::Minus, "-", "MINUS", "minus", "-"),
-    (Key::Equals, "=", "EQUALS", "equal", "="),
-    (Key::Comma, ",", "COMMA", "comma", ","),
-    (Key::Period, ".", "PERIOD", "period", "."),
-    (Key::Semicolon, ";", "SEMICOLON", "semicolon", ";"),
-    (Key::Quote, "'", "APOSTROPHE", "apostrophe", "'"),
-    (Key::Slash, "/", "SLASH", "slash", "/"),
-    (Key::Backslash, "\\", "BACKSLASH", "backslash", "\\"),
-    (Key::OpenBracket, "[", "LBRACKET", "bracketleft", "["),
-    (Key::CloseBracket, "]", "RBRACKET", "bracketright", "]"),
-    (Key::Backtick, "`", "GRAVE", "grave", "Tilde"),
-    (Key::Num0, "0", "0", "0", "0"),
-    (Key::Num1, "1", "1", "1", "1"),
-    (Key::Num2, "2", "2", "2", "2"),
-    (Key::Num3, "3", "3", "3", "3"),
-    (Key::Num4, "4", "4", "4", "4"),
-    (Key::Num5, "5", "5", "5", "5"),
-    (Key::Num6, "6", "6", "6", "6"),
-    (Key::Num7, "7", "7", "7", "7"),
-    (Key::Num8, "8", "8", "8", "8"),
-    (Key::Num9, "9", "9", "9", "9"),
-    (Key::A, "A", "A", "A", "A"),
-    (Key::B, "B", "B", "B", "B"),
-    (Key::C, "C", "C", "C", "C"),
-    (Key::D, "D", "D", "D", "D"),
-    (Key::E, "E", "E", "E", "E"),
-    (Key::F, "F", "F", "F", "F"),
-    (Key::G, "G", "G", "G", "G"),
-    (Key::H, "H", "H", "H", "H"),
-    (Key::I, "I", "I", "I", "I"),
-    (Key::J, "J", "J", "J", "J"),
-    (Key::K, "K", "K", "K", "K"),
-    (Key::L, "L", "L", "L", "L"),
-    (Key::M, "M", "M", "M", "M"),
-    (Key::N, "N", "N", "N", "N"),
-    (Key::O, "O", "O", "O", "O"),
-    (Key::P, "P", "P", "P", "P"),
-    (Key::Q, "Q", "Q", "Q", "Q"),
-    (Key::R, "R", "R", "R", "R"),
-    (Key::S, "S", "S", "S", "S"),
-    (Key::T, "T", "T", "T", "T"),
-    (Key::U, "U", "U", "U", "U"),
-    (Key::V, "V", "V", "V", "V"),
-    (Key::W, "W", "W", "W", "W"),
-    (Key::X, "X", "X", "X", "X"),
-    (Key::Y, "Y", "Y", "Y", "Y"),
-    (Key::Z, "Z", "Z", "Z", "Z"),
-    (Key::F1, "F1", "F1", "F1", "F1"),
-    (Key::F2, "F2", "F2", "F2", "F2"),
-    (Key::F3, "F3", "F3", "F3", "F3"),
-    (Key::F4, "F4", "F4", "F4", "F4"),
-    (Key::F5, "F5", "F5", "F5", "F5"),
-    (Key::F6, "F6", "F6", "F6", "F6"),
-    (Key::F7, "F7", "F7", "F7", "F7"),
-    (Key::F8, "F8", "F8", "F8", "F8"),
-    (Key::F9, "F9", "F9", "F9", "F9"),
-    (Key::F10, "F10", "F10", "F10", "F10"),
-    (Key::F11, "F11", "F11", "F11", "F11"),
-    (Key::F12, "F12", "F12", "F12", "F12"),
+/// Windows, XInput2 or Wayland keysyms on Linux (letters upper case).
+const KEYS: &[(Key, &str, &str, &str)] = &[
+    (Key::ArrowUp, "Up", "UP", "Up"),
+    (Key::ArrowDown, "Down", "DOWN", "Down"),
+    (Key::ArrowLeft, "Left", "LEFT", "Left"),
+    (Key::ArrowRight, "Right", "RIGHT", "Right"),
+    (Key::Enter, "Enter", "RETURN", "Return"),
+    (Key::Space, "Space", "SPACE", "space"),
+    (Key::Tab, "Tab", "TAB", "Tab"),
+    (Key::Backspace, "Backspace", "BACK", "BackSpace"),
+    (Key::Insert, "Insert", "INSERT", "Insert"),
+    (Key::Delete, "Delete", "DELETE", "Delete"),
+    (Key::Home, "Home", "HOME", "Home"),
+    (Key::End, "End", "END", "End"),
+    (Key::PageUp, "Page Up", "PRIOR", "Prior"),
+    (Key::PageDown, "Page Down", "NEXT", "Next"),
+    (Key::Minus, "-", "MINUS", "minus"),
+    (Key::Equals, "=", "EQUALS", "equal"),
+    (Key::Comma, ",", "COMMA", "comma"),
+    (Key::Period, ".", "PERIOD", "period"),
+    (Key::Semicolon, ";", "SEMICOLON", "semicolon"),
+    (Key::Quote, "'", "APOSTROPHE", "apostrophe"),
+    (Key::Slash, "/", "SLASH", "slash"),
+    (Key::Backslash, "\\", "BACKSLASH", "backslash"),
+    (Key::OpenBracket, "[", "LBRACKET", "bracketleft"),
+    (Key::CloseBracket, "]", "RBRACKET", "bracketright"),
+    (Key::Backtick, "`", "GRAVE", "grave"),
+    (Key::Num0, "0", "0", "0"),
+    (Key::Num1, "1", "1", "1"),
+    (Key::Num2, "2", "2", "2"),
+    (Key::Num3, "3", "3", "3"),
+    (Key::Num4, "4", "4", "4"),
+    (Key::Num5, "5", "5", "5"),
+    (Key::Num6, "6", "6", "6"),
+    (Key::Num7, "7", "7", "7"),
+    (Key::Num8, "8", "8", "8"),
+    (Key::Num9, "9", "9", "9"),
+    (Key::A, "A", "A", "A"),
+    (Key::B, "B", "B", "B"),
+    (Key::C, "C", "C", "C"),
+    (Key::D, "D", "D", "D"),
+    (Key::E, "E", "E", "E"),
+    (Key::F, "F", "F", "F"),
+    (Key::G, "G", "G", "G"),
+    (Key::H, "H", "H", "H"),
+    (Key::I, "I", "I", "I"),
+    (Key::J, "J", "J", "J"),
+    (Key::K, "K", "K", "K"),
+    (Key::L, "L", "L", "L"),
+    (Key::M, "M", "M", "M"),
+    (Key::N, "N", "N", "N"),
+    (Key::O, "O", "O", "O"),
+    (Key::P, "P", "P", "P"),
+    (Key::Q, "Q", "Q", "Q"),
+    (Key::R, "R", "R", "R"),
+    (Key::S, "S", "S", "S"),
+    (Key::T, "T", "T", "T"),
+    (Key::U, "U", "U", "U"),
+    (Key::V, "V", "V", "V"),
+    (Key::W, "W", "W", "W"),
+    (Key::X, "X", "X", "X"),
+    (Key::Y, "Y", "Y", "Y"),
+    (Key::Z, "Z", "Z", "Z"),
+    (Key::F1, "F1", "F1", "F1"),
+    (Key::F2, "F2", "F2", "F2"),
+    (Key::F3, "F3", "F3", "F3"),
+    (Key::F4, "F4", "F4", "F4"),
+    (Key::F5, "F5", "F5", "F5"),
+    (Key::F6, "F6", "F6", "F6"),
+    (Key::F7, "F7", "F7", "F7"),
+    (Key::F8, "F8", "F8", "F8"),
+    (Key::F9, "F9", "F9", "F9"),
+    (Key::F10, "F10", "F10", "F10"),
+    (Key::F11, "F11", "F11", "F11"),
+    (Key::F12, "F12", "F12", "F12"),
 ];
 
-fn platform_name(row: &(Key, &'static str, &'static str, &'static str, &'static str)) -> &'static str {
+fn platform_name(row: &(Key, &'static str, &'static str, &'static str)) -> &'static str {
     if cfg!(windows) {
         row.2
-    } else if cfg!(target_os = "macos") {
-        row.4
     } else {
         row.3
     }
@@ -328,16 +317,16 @@ pub fn key_name(key: Key) -> Option<&'static str> {
 /// A binding's key for people: "RETURN" or "Return" reads as Enter.
 pub fn key_label(name: &str) -> String {
     KEYS.iter()
-        .find(|row| row.2 == name || row.3 == name || row.4 == name)
+        .find(|row| row.2 == name || row.3 == name)
         .map(|row| row.1.to_string())
         .unwrap_or_else(|| name.to_string())
 }
 
 /// True for the keyboard and mouse device of any backend: `DInput/0/Keyboard Mouse`,
-/// `XInput2/0/Virtual core pointer`, `Wayland/0/Keyboard Mouse`, `Quartz/0/Keyboard & Mouse`.
+/// `XInput2/0/Virtual core pointer`, `Wayland/0/Keyboard Mouse`.
 fn is_keyboard_device(device: &str) -> bool {
     let device = device.trim();
-    ["DInput/", "XInput2/", "Wayland/", "Quartz/"]
+    ["DInput/", "XInput2/", "Wayland/"]
         .iter()
         .any(|source| device.starts_with(source))
         && (device.contains("Keyboard") || device.ends_with("Virtual core pointer"))

@@ -6,25 +6,12 @@ impl App {
     pub(super) fn run_options(&mut self, ui: &mut egui::Ui) {
         let pc = self.settings.play_pc;
         let room = self.lobby.as_ref();
-        let synced = if pc {
-            room.is_some_and(|l| {
-                l.room_settings_sync && l.peer.as_ref().is_none_or(|p| p.player.room_settings)
-            })
-        } else {
-            self.uses_synced_room_settings()
-        };
-        let guest = synced && room.is_some_and(|l| l.seat != 0);
+        let guest = room.is_some_and(|l| l.seat != 0);
         let shared = room.filter(|_| guest).map(|l| &l.room_settings);
         ui.spacing_mut().item_spacing.y = 4.0;
         ui.spacing_mut().interact_size.y = 24.0;
         if room.is_some() {
-            let note = if !synced {
-                if pc {
-                    "Mods need a newer version of Podrace."
-                } else {
-                    "Match these settings with your partner."
-                }
-            } else if guest {
+            let note = if guest {
                 "The host picks these for both players."
             } else {
                 "You pick these for both players."
@@ -311,21 +298,6 @@ mod tests {
             rect(&guest, label);
         }
         assert!(!guest.iter().any(|(s, _)| s == "Change" || s == "Add mods"));
-        app.lobby
-            .as_mut()
-            .unwrap()
-            .peer
-            .as_mut()
-            .unwrap()
-            .player
-            .room_settings = false;
-        let legacy = render(&mut app, 820.0, true);
-        rect(&legacy, "Match these settings with your partner.");
-        assert!(legacy.iter().any(|(s, _)| s == "Change" || s == "Add mods"));
-        assert!(!legacy
-            .iter()
-            .any(|(s, _)| s == "Fast loads"));
-
         previews::enter_room(&mut app, RoomMode::Pc, 1, true);
         let pc = render(&mut app, 820.0, false);
         for label in ["No mods", "Add mods", "Settings", "Save a replay"] {

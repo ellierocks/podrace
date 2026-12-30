@@ -287,24 +287,24 @@ fn lobby_compatibility_refuses_gamecube_vs_pc_and_ignores_gc_settings_on_pc() {
         mods: None,
     };
 
-    assert!(super::compatible_players(&pc("Host"), &pc("Guest"), false).is_ok());
-    assert!(super::compatible_players(&gc("Host", Some(0), None), &gc("Guest", Some(0), None), true).is_ok());
+    assert!(super::compatible_players(&pc("Host"), &pc("Guest")).is_ok());
+    assert!(super::compatible_players(&gc("Host", Some(0), None), &gc("Guest", Some(0), None)).is_ok());
 
     let gc_sees_pc =
-        super::compatible_players(&gc("Host", Some(0), None), &pc("Guest"), true).unwrap_err();
+        super::compatible_players(&gc("Host", Some(0), None), &pc("Guest")).unwrap_err();
     assert!(gc_sees_pc.contains("PC version"), "got: {gc_sees_pc}");
 
     let pc_sees_gc =
-        super::compatible_players(&pc("Host"), &gc("Guest", Some(0), Some("1:abc")), false)
+        super::compatible_players(&pc("Host"), &gc("Guest", Some(0), Some("1:abc")))
             .unwrap_err();
     assert!(pc_sees_gc.contains("GameCube version"), "got: {pc_sees_gc}");
 
-    let pc_sees_old = super::compatible_players(&pc("Host"), &old_gc, false).unwrap_err();
+    let pc_sees_old = super::compatible_players(&pc("Host"), &old_gc).unwrap_err();
     assert!(pc_sees_old.contains("GameCube version"), "got: {pc_sees_old}");
 
     let mut old_pc = pc("OldPC");
     old_pc.link = Some(LINK_COMPAT - 1);
-    assert!(super::compatible_players(&pc("Host"), &old_pc, false).is_err());
+    assert!(super::compatible_players(&pc("Host"), &old_pc).is_err());
 }
 
 pub(crate) fn pc_run() -> super::Run {
@@ -442,18 +442,6 @@ fn a_gamecube_room_runs_what_the_host_has_on() {
     assert!(run(&app, &peer).unwrap_err().contains("Partner doesn't have the mod"));
     peer.mods = Some(vec!["moon:ffff".into()]);
     assert!(run(&app, &peer).unwrap_err().contains("Partner has another build"));
-    peer.mods = None;
-    assert!(run(&app, &peer).unwrap_err().contains("needs a newer Podrace"));
-
-    // So it is with a server that leaves the mods out when it sends the settings back.
-    app.on_server(super::ServerMsg::RoomSettings {
-        settings: super::RoomSettings { mods: Vec::new(), ..picked.clone() },
-    });
-    assert!(run(&app, &peer).unwrap_err().contains("newer room server"));
-
-    // A server from before the room's settings can't tell the guest.
-    app.lobby.as_mut().unwrap().room_settings_sync = false;
-    assert!(run(&app, &peer).unwrap_err().contains("room server is too old for mods"));
 
     // The guest runs the host's mods, whatever their own page says.
     peer.mods = Some(vec![key]);
@@ -600,8 +588,6 @@ fn both_players_run_a_mod_with_the_options_that_the_host_set() {
     app.lobby.as_mut().unwrap().room_settings = picked.clone();
     let peer = app.lobby.as_ref().unwrap().peer.as_ref().unwrap().player.clone();
     assert_eq!(app.room_mods(&peer).unwrap().0[0].set, set);
-    app.lobby.as_mut().unwrap().mod_options_supported = false;
-    assert!(app.room_mods(&peer).unwrap_err().contains("too old to pass on a mod's options"));
 
     // A guest gets the host's, whatever their own are.
     super::ui::previews::enter_room(&mut app, GameCube, 1, true);
@@ -625,7 +611,6 @@ fn rooms_for_the_two_games_keep_their_mods_apart() {
         super::ui::previews::enter_room(&mut app, game, 0, true);
         let settings = app.local_room_settings(game);
         assert_eq!(settings.mods.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), [id]);
-        assert_eq!(settings.baby_menu, game == Pc);
         assert!(app.player_for(game).mods.unwrap()[0].starts_with(&format!("{id}:")));
         app.tell_mods();
         let told = app.lobby.as_ref().unwrap().told_mods.as_ref().unwrap();

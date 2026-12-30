@@ -96,21 +96,12 @@ impl App {
 
     /// Both players in controller port order, with what each is at.
     fn seats(&mut self, ui: &mut egui::Ui, is_pc: bool) {
-        let synced = self.uses_synced_room_settings();
-        let my_codes = self.codes.hash();
         let Some(lobby) = &self.lobby else { return };
         let run = self.run.as_ref();
         let swapped = !is_pc && run.map_or(lobby.swapped, |run| run.swapped);
         let no_link = run.is_some_and(|r| r.playing && matches!(r.status.as_str(), "connecting" | "linking"));
-        // Without shared settings, each runs their own codes.
-        let own_codes = |codes: &Option<String>| {
-            (!is_pc && !synced).then(|| {
-                let codes = codes.as_ref().and_then(|c| c.split(':').next()?.parse().ok());
-                count(codes.unwrap_or(0), "Gecko code")
-            })
-        };
         let mut seats: [Option<Seat>; 2] = [None, None];
-        let mut take = |seat: u8, name: &str, ready: bool, codes: &Option<String>, you: bool| {
+        let mut take = |seat: u8, name: &str, ready: bool, you: bool| {
             let i = usize::from(seat.min(1) ^ u8::from(swapped));
             let status = match run {
                 Some(_) if no_link && !you => ("No link", BAD),
@@ -122,14 +113,11 @@ impl App {
             if you {
                 about.push_str(", you");
             }
-            if let Some(codes) = own_codes(codes) {
-                about.push_str(&format!("  ·  {codes}"));
-            }
             seats[i] = Some(Seat { name: name.to_owned(), about, status });
         };
-        take(lobby.seat, self.settings.name.trim(), lobby.ready, &my_codes, true);
+        take(lobby.seat, self.settings.name.trim(), lobby.ready, true);
         if let Some(peer) = &lobby.peer {
-            take(peer.seat, &peer.player.name, peer.ready, &peer.player.codes, false);
+            take(peer.seat, &peer.player.name, peer.ready, false);
         }
         let mut swap = None;
         card(ui, |ui| {
@@ -310,18 +298,13 @@ fn facts(parts: &[&str]) -> String {
 }
 
 fn swap_available(lobby: &crate::Lobby, in_run: bool) -> bool {
-    !in_run && lobby.mode == RoomMode::GameCube && lobby.player_ports && lobby.seat == 0
+    !in_run && lobby.mode == RoomMode::GameCube && lobby.seat == 0
 }
 
 fn swap_ports(ui: &mut egui::Ui, lobby: &crate::Lobby) -> Option<ClientMsg> {
-    let peer_supports_ports = lobby.peer.as_ref().is_some_and(|p| p.player.player_ports);
-    ui.add_enabled(peer_supports_ports, egui::Button::new(RichText::new("Swap ports").size(13.0)).min_size(Vec2::new(0.0, 28.0)))
+    ui.add_enabled(lobby.peer.is_some(), egui::Button::new(RichText::new("Swap ports").size(13.0)).min_size(Vec2::new(0.0, 28.0)))
         .on_hover_text("Swap Player 1 and Player 2. Both players will need to ready up again.")
-        .on_disabled_hover_text(if lobby.peer.is_none() {
-            "Available once your partner joins."
-        } else {
-            "Your partner needs a newer version of Podrace."
-        })
+        .on_disabled_hover_text("Available once your partner joins.")
         .clicked()
         .then_some(ClientMsg::SetPlayerPorts { swapped: !lobby.swapped })
 }

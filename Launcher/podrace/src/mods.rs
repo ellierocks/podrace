@@ -203,13 +203,9 @@ pub fn for_room(
     settings: &RoomSettings,
     peer: &PlayerInfo,
 ) -> Result<Vec<Mod>, String> {
-    let mut wanted = settings.mods.clone();
-    if game == RoomMode::Pc && wanted.is_empty() && settings.baby_menu {
-        // All that a Podrace or room server from before 0.9.0 passes on.
-        wanted = pick(all, &[BABY_MENU.into()])?.iter().map(Mod::room_mod).collect();
-    }
+    let theirs = peer.mods.as_deref().unwrap_or_default();
     let mut mods = Vec::new();
-    for wanted in wanted {
+    for wanted in &settings.mods {
         let label = format!("{} {}", wanted.name, wanted.version);
         let Some(here) = all.iter().find(|m| m.id == wanted.id) else {
             return Err(format!(
@@ -229,29 +225,19 @@ pub fn for_room(
             return Err(other_build("You have"));
         }
         let start = format!("{}:", wanted.id);
-        match &peer.mods {
-            Some(theirs) if theirs.contains(&wanted.key()) => {}
-            Some(theirs) if theirs.iter().any(|m| m.starts_with(&start)) => {
+        if theirs.iter().all(|m| *m != wanted.key()) {
+            if theirs.iter().any(|m| m.starts_with(&start)) {
                 return Err(other_build(&format!("{} has", peer.name)));
             }
-            Some(_) => {
-                let fix = if here.added() {
-                    "Send them its file to add on their Mods page"
-                } else {
-                    "They need to update Podrace"
-                };
-                return Err(format!(
-                    "{} doesn't have the mod {label}. {fix}, or the host turns it off.",
-                    peer.name
-                ));
-            }
-            None if game == RoomMode::Pc && wanted.id == BABY_MENU => {}
-            None => {
-                return Err(format!(
-                    "The mod {label} needs a newer Podrace for {} or a newer room server. Turn it off to play here.",
-                    peer.name
-                ));
-            }
+            let fix = if here.added() {
+                "Send them its file to add on their Mods page"
+            } else {
+                "They need to update Podrace"
+            };
+            return Err(format!(
+                "{} doesn't have the mod {label}. {fix}, or the host turns it off.",
+                peer.name
+            ));
         }
         // The same build has the same options, so only a host whose Podrace was changed sends others.
         if !here.options.accept(&wanted.options) {
@@ -520,17 +506,6 @@ mod tests {
     }
 
     #[test]
-    fn only_the_baby_menu_works_with_a_podrace_or_server_from_before_the_list() {
-        let mut all = list();
-        let old = RoomSettings { baby_menu: true, ..Default::default() };
-        assert_eq!(for_room(PC, &all, &old, &partner(None)), Ok(vec![all[0].clone()]));
-        all[1].changes_game = true;
-        let room = RoomSettings { mods: vec![all[1].room_mod()], ..Default::default() };
-        let error = for_room(PC, &all, &room, &partner(None)).unwrap_err();
-        assert!(error.starts_with("The mod Café 1.2 needs a newer Podrace for Bea"), "{error}");
-    }
-
-    #[test]
     fn a_room_replay_lists_the_mods_of_both_players() {
         let all = list();
         let told = from_message(&to_message(PC, &all[1..], &all)).unwrap();
@@ -669,11 +644,6 @@ mod tests {
         assert!(for_room(PC, &all, &looks, &both).is_err());
         let error = for_room(GC, &all, &looks, &partner(Some(&[]))).unwrap_err();
         assert!(error.starts_with("Bea doesn't have the mod Caf\u{e9} 1.2."), "{error}");
-        // The Baby menu is a mod for the PC game, so nothing older knew it here.
-        let old = RoomSettings { baby_menu: true, ..Default::default() };
-        assert_eq!(for_room(GC, &all, &old, &partner(None)), Ok(vec![]));
-        let room = RoomSettings { mods: vec![all[0].room_mod()], ..Default::default() };
-        assert!(for_room(GC, &all, &room, &partner(None)).unwrap_err().contains("newer room server"));
 
         let told = from_message(&to_message(GC, &[], &all)).unwrap();
         assert_eq!((told.looks, told.have), (vec![], Some(game_keys(GC, &all))));
