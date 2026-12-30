@@ -532,20 +532,29 @@ add_library(core
   Orca/RunProfile.h
   Orca/Profile.cpp
   Orca/Profile.h
-  Orca/SafeJson.cpp
-  Orca/SafeJson.h
   Orca/Status.cpp
   Orca/Status.h
   Orca/ThreadPriority.cpp
+  Orca/Session/DirectCrypto.cpp
+  Orca/Session/DirectCrypto.h
   Orca/Session/DirectLink.cpp
   Orca/Session/DirectLink.h
   Orca/Session/DirectPacket.cpp
   Orca/Session/DirectPacket.h
+  Orca/Session/DirectPath.cpp
+  Orca/Session/DirectPath.h
   Orca/Session/Events.cpp
   Orca/Session/Events.h
+  Orca/Session/IceCandidates.cpp
+  Orca/Session/IceCandidates.h
+  Orca/Session/IceHost.cpp
+  Orca/Session/IceHost.h
   Orca/Session/PadCodec.h
   Orca/Session/Session.cpp
   Orca/Session/Session.h
+  Orca/Session/SessionDelay.cpp
+  Orca/Session/SessionPark.cpp
+  Orca/Session/SessionSync.cpp
   Orca/UX/GamePatches.cpp
   Orca/UX/GamePatches.h
   Orca/UX/Kit.cpp
@@ -639,6 +648,9 @@ add_library(core
   Rollback/LinkRepair.h
   Rollback/LinkReplay.cpp
   Rollback/LinkReplay.h
+  Rollback/LinkReplayControls.cpp
+  Rollback/LinkReplayState.cpp
+  Rollback/LinkReplayState.h
   Rollback/ReplayArt.cpp
   Rollback/ReplayArt.h
   Rollback/ReplayCache.cpp
@@ -650,14 +662,18 @@ add_library(core
   Rollback/ConsoleReplay.h
   Rollback/PodraceReplay.cpp
   Rollback/PodraceReplay.h
+  Rollback/PodraceReplayFormat.h
+  Rollback/PodraceReplayWriter.cpp
   Rollback/ShowInput.cpp
   Rollback/ShowInput.h
   Rollback/SoloRun.cpp
   Rollback/SoloRun.h
+  Rollback/StateStore.cpp
   Rollback/RamWatch.cpp
   Rollback/RamWatch.h
   Rollback/Loopback.cpp
   Rollback/Loopback.h
+  Rollback/Lsw1Progress.cpp
   Rollback/Rollback.cpp
   Rollback/Rollback.h
   Rollback/SeekCapture.cpp

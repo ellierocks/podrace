@@ -75,8 +75,6 @@ public:
   // Records `contents` (PageSize() bytes) as `page`'s pre-image in the newest log, unless already
   // there or there is no snapshot. Returns whether it recorded.
   bool Record(std::size_t page, const u8* contents);
-  // Pages in the newest log, in first-write order.
-  std::vector<u32> NewestPages() const;
 
   // Calls f(page, pre_image) once per page changed since snapshot `id`, with the page's contents at
   // `id`. Does nothing if `id` is not held.

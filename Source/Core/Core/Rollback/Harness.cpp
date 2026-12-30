@@ -87,9 +87,7 @@ const int s_lb_jitter = std::max(0, EnvInt("YG_LOOPBACK_JITTER", 3));
 const int s_lb_delay = std::max(0, EnvInt("YG_LOOPBACK_DELAY", 2));
 const int s_lb_max_rollback = std::max(1, EnvInt("YG_LOOPBACK_MAX_ROLLBACK", 7));
 const int s_lb_checksum_every = std::max(1, EnvInt("YG_LOOPBACK_CHECKSUM_EVERY", 10));
-// 2 or 4 seats; seat 1 is local (4 needs ORCA_TEST_PADS=4).
-const int s_lb_seats = EnvInt("YG_LOOPBACK_SEATS", 2) == 4 ? 4 : 2;
-// Remotes go silent from this frame; the session must give up after _GIVE_UP_MS of stalling
+// The remote goes silent from this frame; the session must give up after _GIVE_UP_MS of stalling
 // (default 10 s, as online; 0 is never).
 const int s_lb_silent_from = EnvInt("YG_LOOPBACK_SILENT_FROM", -1);
 const int s_lb_give_up_ms = std::max(0, EnvInt("YG_LOOPBACK_GIVE_UP_MS", 10'000));
@@ -752,27 +750,18 @@ void LoopbackBoundary(Core::System& system, int frame_here, bool first_pass)
       ERROR_LOG_FMT(ROLLBACK, "Loopback: {}", run.error);
       return;
     }
-    if (s_lb_seats == 4 && Orca::TestPads() != 4)
-    {
-      run.error = "YG_LOOPBACK_SEATS=4 needs ORCA_TEST_PADS=4";
-      ERROR_LOG_FMT(ROLLBACK, "Loopback: {}", run.error);
-      run.recording.clear();
-      return;
-    }
-    // With two seats, ports 3 and 4 would replay as neutral and cause a false desync.
+    // Ports 3 and 4 would replay as neutral and cause a false desync.
     for (const Loopback::RecordedFrame& recorded : run.recording)
     {
-      if (s_lb_seats == 2 &&
-          (recorded.pads[2] != Orca::Net::Pad{} || recorded.pads[3] != Orca::Net::Pad{}))
+      if (recorded.pads[2] != Orca::Net::Pad{} || recorded.pads[3] != Orca::Net::Pad{})
       {
-        run.error = "the recording has input on ports 3-4: set YG_LOOPBACK_SEATS=4";
+        run.error = "the recording has input on ports 3-4";
         ERROR_LOG_FMT(ROLLBACK, "Loopback: {}", run.error);
         run.recording.clear();
         return;
       }
     }
     Orca::Net::Config config;
-    config.seats = s_lb_seats;
     config.local_seat = 0;
     config.input_delay = s_lb_delay;
     // The recording fixes which frame each local input lands on, so the delay cannot adapt. Time
@@ -781,21 +770,17 @@ void LoopbackBoundary(Core::System& system, int frame_here, bool first_pass)
     config.max_rollback = s_lb_max_rollback;
     config.checksum_every = s_lb_checksum_every;
     config.snapshot_every = Orca::TestSnapshotEvery();
-    std::vector<int> remote_seats;
-    for (int seat = 1; seat < s_lb_seats; ++seat)
-      remote_seats.push_back(seat);
-    run.remote = std::make_unique<Loopback::VirtualRemote>(run.recording, std::move(remote_seats),
-                                                           0, s_lb_lag, s_lb_jitter, s_lb_delay,
-                                                           s_lb_checksum_every);
+    run.remote = std::make_unique<Loopback::VirtualRemote>(run.recording, s_lb_lag, s_lb_jitter,
+                                                           s_lb_delay, s_lb_checksum_every);
     run.remote->SilenceFrom(s_lb_silent_from);
     // YG_THROTTLE=1 runs the session in real time, as in a match, to show what re-runs cost.
     run.port = std::make_unique<RingPort>(system, config.max_rollback, !Diag::KeepThrottle());
     run.session = std::make_unique<Orca::Net::Session>(config, *run.port, *run.remote);
     NOTICE_LOG_FMT(ROLLBACK,
-                   "Loopback{}: {} recorded frames, {} seats, remote lag {}+0..{}, input delay {}, "
+                   "Loopback{}: {} recorded frames, remote lag {}+0..{}, input delay {}, "
                    "max rollback {}, checksum every {}, snapshot every {}",
                    Diag::KeepThrottle() ? " (real time)" : "",
-                   run.recording.size(), s_lb_seats, s_lb_lag, s_lb_jitter, s_lb_delay,
+                   run.recording.size(), s_lb_lag, s_lb_jitter, s_lb_delay,
                    s_lb_max_rollback, s_lb_checksum_every,
                    config.snapshot_every > 0 ? fmt::to_string(config.snapshot_every) : "auto");
   }

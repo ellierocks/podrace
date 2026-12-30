@@ -57,9 +57,6 @@ void Prestart();
 std::optional<int> OnBoundary(Core::System& system,
                               const std::function<Orca::Net::Pad(int local_seat)>& local_pad);
 
-// This player's seat (valid when Enabled()).
-int LocalSeat();
-
 // The signal that tells the peer's Orca which mods this one runs (GameMods::Key(), empty for none),
 // sent once as the link starts, and whether one from the peer names other mods. A signal from
 // another room (an earlier run) never differs.
@@ -68,8 +65,8 @@ bool ModsDiffer(const picojson::object& signal, const std::string& room, std::st
 
 // Throttles duplicate direct-link sends while a session is stalled (polling every ms), so a stall
 // stays well under DirectLink's flood limiter (FLOOD_RATE / FLOOD_BURST) even when packets burst
-// after a network spike. New inputs, older unacked retransmits, fresh peer acks, checksums and
-// leave notices still go out immediately.
+// after a network spike. New inputs, older unacked retransmits, fresh peer acks and checksums
+// still go out immediately.
 struct StallSendGate
 {
   static constexpr std::chrono::milliseconds GAP{8};

@@ -11,11 +11,10 @@ namespace Orca::BootPhase
 const char* Name(Phase phase)
 {
   static constexpr std::array names = {
-      "main",          "config",          "disc",        "hash-cached", "hash-full",
-      "video",         "shaders",         "audio",       "window",      "emu-thread",
-      "ios-reload",    "launcher",        "first-frame", "system-init", "wii-root",
-      "sysconf",       "core-init",       "video-info",  "window-created",
-      "video-device",  "video-swapchain", "guest-hook",  "first-present"};
+      "main",         "config",          "disc",       "video",        "shaders",
+      "audio",        "emu-thread",      "ios-reload", "launcher",     "first-frame",
+      "system-init",  "wii-root",        "sysconf",    "core-init",    "video-info",
+      "video-device", "video-swapchain", "guest-hook", "first-present"};
   static_assert(names.size() == static_cast<std::size_t>(Phase::Count));
   const auto index = static_cast<std::size_t>(phase);
   return index < names.size() ? names[index] : nullptr;
@@ -55,7 +54,7 @@ void Clock::Mark(Phase phase, const GuestStats* guest)
   const auto elapsed =
       std::chrono::duration_cast<std::chrono::milliseconds>(Time::now() - m_start).count();
   const Record record{phase, static_cast<long long>(elapsed),
-                       static_cast<long long>(elapsed) - m_previous};
+                      static_cast<long long>(elapsed) - m_previous};
   m_records[m_count++] = record;
   m_previous = record.elapsed;
   if (m_output)

@@ -100,8 +100,6 @@ bool HidesPointer();
 bool PointerMove(float x, float y);
 void PointerLeave();
 bool PointerButton(float x, float y, bool down);
-// Convenience wrapper for a single left-click press+release.
-bool ClickControls(float x, float y);
 
 // Keyboard shortcut event in replay mode. Returns true if consumed.
 bool KeyEvent(ReplayKey key, bool repeat = false);

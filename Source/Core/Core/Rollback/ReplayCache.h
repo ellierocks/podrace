@@ -98,6 +98,10 @@ public:
   // False if it can't be written, or another process is writing it.
   bool OpenWriter(const std::string& path, const Identity& identity, size_t budget);
   static bool IsBeingWritten(const std::string& path);
+  // This file exists while the states in the one at `path` are known to be wrong. Whoever writes
+  // that next drops them; until then nobody reads it. A file of its own, as only one process may
+  // write `path`.
+  static std::string DistrustPath(const std::string& path);
   // Reads `path` as another process writes it. It doesn't have to exist yet: see Poll.
   void OpenReader(const std::string& path, const Identity& identity);
   void Close();
@@ -279,7 +283,6 @@ public:
   void Distrust();
 
   size_t Count() const;
-  int LastFrame() const;
   std::optional<int> CompleteTo() const;
   // States that were stored while the run was recorded, with their GameHash.
   std::vector<std::pair<int, u64>> Starts() const { return m_files[0].Starts(); }

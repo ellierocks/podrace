@@ -4,7 +4,6 @@
 #pragma once
 
 #include <algorithm>
-
 #include <array>
 #include <chrono>
 #include <climits>
@@ -19,17 +18,19 @@
 
 #include "Common/CommonTypes.h"
 
-// Orca's rollback session: the input exchange and the decision of which frame the emulator runs
-// next. It knows nothing about Dolphin; the emulator implements Game and the network side
-// Transport. The emulator calls OnBoundary after every frame and does what the returned Step says.
+// The rollback session between two players: the input exchange and the decision of which frame the
+// emulator runs next. It knows nothing about Dolphin; the emulator implements Game and the network
+// side Transport. The emulator calls OnBoundary after every frame and does what the returned Step
+// says.
 namespace Orca::Net
 {
 // One player's controller for one frame, as the SI device reports it (opaque to the session).
 using Pad = std::array<u8, 8>;
+// The console's controller ports. A session's players have the first two; the others stay
+// unplugged.
 constexpr int MAX_SEATS = 4;
 // Marks a port with no controller: the top bit of the first byte, outside PAD_WIRE_BUTTONS so a
-// real pad never has it. Ports without a player stay unplugged; a joining friend plugs in at a
-// frame every machine agrees on.
+// real pad never has it.
 constexpr u8 PAD_WIRE_UNPLUGGED = 0x80;
 constexpr u8 PAD_WIRE_START_HIGH = 0x10;
 constexpr Pad UNPLUGGED_PAD{PAD_WIRE_UNPLUGGED, 0, 0, 0, 0, 0, 0, 0};
@@ -45,18 +46,17 @@ constexpr int NEVER = 0x3fffffff;
 // delay plus the rollback window, generously).
 constexpr int MAX_PADS_IN_PACKET = 64;
 constexpr int MAX_FRAMES_AHEAD = 240;
-// Drop-in history frames per packet (senders send half, so two coalesced packets still fit).
-constexpr int MAX_HISTORY_IN_PACKET = 512;
 // Most predicted frames between two snapshots (Config::snapshot_every). A rollback may load a
 // snapshot up to MAX_SNAPSHOT_EVERY - 1 frames before the first wrong frame and re-run from there.
 constexpr int MAX_SNAPSHOT_EVERY = 4;
-// Relay round trips whose median the adaptive delay covers (one per second, so the last 15 s). A
-// new session can take this many at once (Session::OnRoundTrip).
+// Round trips whose median the adaptive delay covers (one per second, so the last 15 s).
 constexpr int RTT_SAMPLES = 15;
+// No working link takes ten seconds.
+constexpr int MAX_RTT_MS = 10000;
 // Delay-change notes kept for the log until taken (Session::TakeDelayNotes).
 constexpr size_t MAX_DELAY_NOTES = 16;
-// How many extra frames of the others' delay a stall's length is judged against (Packet::spared).
-// A longer stall couldn't be spared by any raise within max_delay anyway.
+// How many extra frames of the other player's delay a stall's length is judged against
+// (Packet::spared). A longer stall couldn't be spared by any raise within max_delay anyway.
 constexpr int SPARED_FRAMES = 4;
 // The delays a late correction is judged at (Packet::overruns): a frame less than now, now, and one
 // and two frames more.
@@ -107,18 +107,7 @@ public:
   virtual double NowMs() const;
 };
 
-// Drop-in: a seat's controller is plugged in for frames [plug_from, unplug_from), and it exchanges
-// live inputs from live_from on (before that, its player replays the host's history). NEVER for an
-// undecided frame.
-struct SeatPlan
-{
-  int plug_from = NEVER;
-  int unplug_from = NEVER;
-  int live_from = NEVER;
-  bool operator==(const SeatPlan&) const = default;
-};
-
-// Two-player parked seat (e.g. LSW1 drop-out co-op): while `seat` is parked on frames
+// A parked seat (LSW1's drop-out co-op): while `seat` is parked on frames
 // [from, until), its pad is deterministically Pad{} (connected neutral) on both machines. The
 // active seat (1 - seat) is the sole authority for that interval, runs without rollback snapshots
 // or stalls, and streams its finalized pads one-way to the parked peer.
@@ -133,33 +122,22 @@ struct ParkPlan
   // extra round-trip or rollback on the active machine.
   int wake_frames = 0;
   Pad wake_pad{};
+  // The first frame past the park and its wake frames (NEVER while no end is chosen).
+  int End() const { return until == NEVER ? NEVER : until + wake_frames; }
   bool operator==(const ParkPlan&) const = default;
-};
-
-// Host-owned inputs through completed stays, including unplugged gaps between rebuilds.
-struct DepartedInputs
-{
-  int from = NEVER;
-  int until = NEVER;
-  int first_frame = 0;
-  std::vector<Pad> pads;
 };
 
 // One message from one player: its recent inputs, what it has received, and a checksum.
 struct Packet
 {
   int seat = 0;
-  // The sender's packet count, from 1 (0: unsequenced). A packet can arrive twice (direct link and
-  // relay) and out of order; only one newer than all before it from that seat says where the sender
-  // is now (Session::ReceivePackets).
+  // The sender's packet count, from 1 (0: unsequenced). A packet can arrive twice and out of order;
+  // only one newer than all before it says where the sender is now (Session::ReceiveOne).
   int sequence = 0;
   // pads[i] is the input for frame first_frame + i.
   int first_frame = 0;
   std::vector<Pad> pads;
-  // Other seats on this connection, with exactly the same frame range as pads.
-  std::vector<std::pair<int, std::vector<Pad>>> co;
-  // Highest contiguous input received for each seat (-1: none). The sender's own seat stays -1,
-  // except for completed-seat history during a doubles rebuild.
+  // Highest contiguous input received for each seat (-1: none, and for the sender's own).
   std::array<int, MAX_SEATS> ack{-1, -1, -1, -1};
   // The frame this sender is at, for time sync.
   int current_frame = 0;
@@ -167,61 +145,40 @@ struct Packet
   // wrong frame (-1: no window yet). Telemetry only; the delay adapts to `overruns` instead.
   int resimulated = -1;
   // The sender's stalls that count for the delay, over the whole match (-1: not reported): only
-  // once every peer's inputs were arriving, not while catching up, and not coinciding with a hitch
-  // on either machine. The others raise their own delay on this count. A running total can't be
-  // missed or double counted.
+  // once the other player's inputs were arriving, and not coinciding with a hitch on either
+  // machine. The receiver raises its own delay on this count. A running total can't be missed or
+  // double counted.
   int stalls = -1;
   // The sender's hitches (Session::OnLocalHitch) over the whole match (-1: not reported).
   int hitches = -1;
   // Of those counted stalls, how many ended within k + 1 frames, for k = 0 .. SPARED_FRAMES - 1: k
-  // + 1 more frames of the others' delay would have prevented them. A running total per k, like
+  // + 1 more frames of the receiver's delay would have prevented them. A running total per k, like
   // `stalls` (nullopt: not reported).
   std::optional<std::array<int, SPARED_FRAMES>> spared;
   // The sender's corrections that ran on so long that a picture was missed (Session::OnCorrected),
-  // had the others' delay been k - 1 frames more, for k = 0 .. OVERRUN_DELAYS - 1. A running total
-  // per k (nullopt: not reported).
+  // had the receiver's delay been k - 1 frames more, for k = 0 .. OVERRUN_DELAYS - 1. A running
+  // total per k (nullopt: not reported).
   std::optional<std::array<int, OVERRUN_DELAYS>> overruns;
   // Corrections that ended over half a frame late (> 25 ms between pictures, before a full missed
-  // frame), had the others' delay been k - 1 frames more, for k = 0 .. TIGHT_DELAYS - 1.
+  // frame), had the receiver's delay been k - 1 frames more, for k = 0 .. TIGHT_DELAYS - 1.
   std::optional<std::array<int, TIGHT_DELAYS>> tight_overruns;
-  // The sender's smoothed lead over the slowest other player, in tenths of a frame (nullopt:
+  // The sender's smoothed lead over the receiver, in tenths of a frame (nullopt:
   // nothing received yet). Both leads include the same transit time, so time sync halves their
   // difference and transit cancels out.
   std::optional<int> advantage;
-  // The sender's typical round trip to the relay: the median of its latest ones, in ms (nullopt:
-  // too few measured). The one-way time between two players is half of each one's round trip.
+  // The sender's typical round trip: the median of its latest ones, in ms (nullopt: too few
+  // measured).
   std::optional<int> rtt;
   std::optional<int> checksum_frame;
   u64 checksum = 0;
-
-  // Drop-in (see SeatPlan): which seats are plugged in when. Only the host's roster counts.
-  std::optional<std::array<SeatPlan, MAX_SEATS>> roster;
-  // Host-owned machine groups beside the roster: each seat's lead, or -1 for no seat.
-  std::optional<std::array<int, MAX_SEATS>> groups;
-  // Multi-peer pre-match batch: suppress Start during [first, second).
-  std::optional<std::pair<int, int>> start_gate;
-  // The host's final seat history through completed stays (opted-in friends rooms only).
-  std::map<int, DepartedInputs> departed;
-  // The highest frame of shared history this sender holds contiguously from frame 0 (-1: none). The
-  // host sends a joining player the history it lacks.
-  int history_ack = -1;
-  // History for `history_seat` (-1: none): every seat's pads from history_first on, from the host's
-  // log of confirmed frames.
-  int history_seat = -1;
-  int history_first = 0;
-  std::vector<Pads> history;
-  // This player asks to unplug (leave); the host picks the frame.
-  bool leaving = false;
-  // The newest version of the host's port values (Session::RequireValues) this sender holds (-1:
-  // none or unknown).
-  int values_ack = -1;
-  // Two-player seat parking (Config::allow_park): active seat's current plan, peer's request to
+  // Seat parking (Config::allow_park): the active seat's current plan, the peer's request to
   // park in epoch `park_want`, and parked seat's request to end epoch `park_wake` (optionally
   // carrying the wake button pad to apply immediately at `until`).
   std::optional<ParkPlan> park;
   int park_want = 0;
   int park_wake = 0;
   std::optional<Pad> park_wake_pad;
+  bool operator==(const Packet&) const = default;
 };
 
 class Transport
@@ -229,24 +186,24 @@ class Transport
 public:
   virtual ~Transport() = default;
   virtual void Send(const Packet& packet) = 0;
-  // Opted-in multi-peer rooms: one input range per receiving seat, one relay envelope.
-  virtual void SendToSeats(const std::map<int, Packet>& packets)
-  {
-    for (const auto& [seat, packet] : packets)
-      Send(packet);
-  }
   // Packets received since the last call, in arrival order.
   virtual std::vector<Packet> Receive() = 0;
   virtual bool Connected() const = 0;
 };
 
-// Optional for fixed two-player links. While pending, keep exchanging inputs and correcting
-// predictions. Only Advance may run toward the agreed frame. Hold must not speculate past it,
-// replace queued pads, or count time spent repairing as network lag for adaptive delay.
+// Optional. While pending, keep exchanging inputs and correcting predictions. Only Advance may run
+// toward the agreed frame. Hold must not speculate past it, replace queued pads, or count time
+// spent repairing as network lag for adaptive delay.
 class ChecksumRepair
 {
 public:
-  enum class Action { Advance, Hold, Restored, Failed };
+  enum class Action
+  {
+    Advance,
+    Hold,
+    Restored,
+    Failed
+  };
   virtual ~ChecksumRepair() = default;
   virtual void Mismatch(int frame, u64 local, u64 remote) = 0;
   virtual Action Poll(int frame, int final, const std::map<int, u64>& checksums) = 0;
@@ -256,12 +213,9 @@ public:
 
 struct Config
 {
-  int seats = 2;
-  bool per_peer_inputs = false;
-  bool skip_save_before_rollback = false;
+  // This player's seat, 0 or 1. The other player has the other one.
   int local_seat = 0;
-  // Fixed local group, dormant unless explicitly configured.
-  std::vector<int> co_seats;
+  bool skip_save_before_rollback = false;
   // Frames between sampling a local input and the frame it applies to: the default starting delay
   // (and the adaptive floor unless min_delay is set lower). Two, like Slippi: rollback hides the
   // rest of a normal link.
@@ -276,25 +230,22 @@ struct Config
   // of starting at input_delay and shifting early in the run. Ignored when fixed_delay is set.
   std::optional<int> initial_rtt_ms;
   // Ceiling of the adaptive or chosen delay (100 ms at 60 Hz). At or below input_delay the adaptive
-  // delay never changes. Each player's delay is its own: every input travels explicitly, so peers
-  // with different delays still agree on every frame.
+  // delay never changes. Each player's delay is its own: every input travels explicitly, so two
+  // different delays still agree on every frame.
   int max_delay = 6;
   // How far above input_delay late corrections may raise the adaptive delay (0: they never do).
   int correction_delay = 0;
   // The delay this player chose (the app's "delay N"), used exactly from the first frame (clamped
-  // to 1..max_delay). nullopt: adaptive. SetFixedDelay changes it.
+  // to 1..max_delay). nullopt: adaptive.
   std::optional<int> fixed_delay;
   // Game frames per second. Frames are the session's only clock: "a second" for delay and time-sync
   // windows is this many frames, so sessions fed the same packets decide alike. Also converts round
   // trips from ms to frames.
   int frame_rate = 60;
-  // Slow down when this player runs ahead of the others. Above this many frames of lead, give
+  // Slow down when this player runs ahead of the other. Above this many frames of lead, give
   // back a whole frame (StepKind::Wait). A clock that only supports whole frames can set this to 1.
   bool time_sync = true;
   int time_sync_wait_lead = 3;
-  // True when OnRoundTrip() receives direct peer-to-peer RTTs (DirectLink) rather than each
-  // player's RTT to a relay: one-way transit is half the direct RTT, not half the sum of both.
-  bool direct_rtt = false;
   // Deepest rollback allowed; beyond it the session stalls until inputs arrive.
   int max_rollback = 7;
   // Rollback depth LatencyDelay targets in steady state (0: max_rollback). Setting this below
@@ -311,23 +262,7 @@ struct Config
   // always saved. A rollback loads the newest snapshot at or before the first wrong frame, trading
   // up to k - 1 extra re-run frames for k times fewer snapshots.
   int snapshot_every = 0;
-
-  // Drop-in play. Defaults: every seat below `seats` plugged in and live from frame 0 (a match both
-  // players start together), with nothing logged.
-  //
-  // The frame the session starts at: the host's next frame when a friend arrives, or 0 for a friend
-  // who replays the host's game from boot.
-  int start_frame = 0;
-  // The local pad the host held when the session started; it fills the frames the input delay
-  // skips, so a held button stays held.
-  Pad start_pad{};
-  // Held pads for co-seats; the lead continues to use start_pad.
-  std::array<Pad, MAX_SEATS> start_pads{};
-  // Each seat's plan at the start (default: seats below `seats` plugged in from frame 0).
-  std::optional<std::array<SeatPlan, MAX_SEATS>> plan;
-  // The seat whose roster decides who plugs in and when (the host), or -1 for a fixed roster.
-  int authority_seat = -1;
-  // Allow two-player drop-out parking (ParkPlan): while one seat is parked, rollback snapshots and
+  // Allow drop-out parking (ParkPlan): while one seat is parked, rollback snapshots and
   // stalls pause on the active seat and the parked peer replays inputs live without speculating.
   bool allow_park = false;
   ChecksumRepair* repair = nullptr;
@@ -371,7 +306,7 @@ struct Stats
   int checksums_matched = 0;
   int confirmed_frame = -1;
   // The current input delay, whether the player chose it (Config::fixed_delay), and how the
-  // adaptive one got there: raises (for the link or the others' stalls), lowers, and raises that
+  // adaptive one got there: raises (for the link or the other's stalls), lowers, and raises that
   // undid a lower.
   int delay = 0;
   bool delay_fixed = false;
@@ -381,26 +316,24 @@ struct Stats
   // Time-sync waits, and the last averaged (our lead - their lead) / 2, in frames.
   int waits = 0;
   double frame_advantage = 0;
-  // Slow frames this machine reported (OnLocalHitch), and the most any other player reported.
+  // Slow frames this machine reported (OnLocalHitch), and those the other player's did.
   int hitches = 0;
   int peer_hitches = 0;
   // Slow frames a game load explained (OnLoadHitch), not in `hitches`.
   int load_hitches = 0;
-  // Stalls that count toward the others' delay (no hitch nearby on either machine, not caused by
-  // the other side's own stall, not while catching up or settling), as reported (Packet::stalls),
-  // and how many a frame more of the others' delay would have spared (Packet::spared).
+  // Stalls that count toward the other player's delay (no hitch nearby on either machine, not
+  // caused by the other side's own stall, not while settling), as reported (Packet::stalls), and
+  // how many a frame more of that delay would have spared (Packet::spared).
   int counted_stalls = 0;
   int spared_stalls = 0;
-  // Corrections that missed a picture (Packet::overruns), at the others' delay as it was.
+  // Corrections that missed a picture (Packet::overruns), at the other's delay as it was.
   int overruns = 0;
-  // Typical relay round trip in ms: this player's median, and the slowest other player's as
-  // reported (-1: not known yet). The link part of the delay follows these; single samples are too
-  // noisy.
+  // The typical round trip in ms (-1: not known yet). The link part of the delay follows it; single
+  // samples are too noisy.
   int rtt_median = -1;
-  int peer_rtt_median = -1;
-  // Players whose inputs kept coming late against their own frame (Session::LateSeat), counted
-  // each time one was found so.
-  int late_seats = 0;
+  // Times the other player's inputs were found to keep coming late against its own frame
+  // (Session::UpdateLateness).
+  int late_spells = 0;
   // Drop-out parking telemetry: whether either seat is currently parked, how many park intervals
   // have engaged, and how many frames ran with rollback paused.
   bool parked = false;
@@ -417,7 +350,6 @@ public:
   // first boundary). `local_pad` is the local controller now; it applies to frame (next frame +
   // Delay()). Re-run boundaries also call this; the pad is ignored there.
   Step OnBoundary(int completed_frame, const Pad& local_pad);
-  Step OnBoundary(int completed_frame, const Pad& local_pad, const Pads* co_pads);
   // True at a boundary whose OnBoundary call will sample the local pad for a new frame: neither a
   // re-run still under way nor the end of one that a sample had already gone into.
   bool AwaitsSample(int completed_frame) const
@@ -436,7 +368,7 @@ public:
   // where AwaitsSample is false, during a stall or a time-sync wait, or while a seat is parked.
   std::optional<Step> CorrectEarly(int completed_frame);
   // At a boundary inside a re-run CorrectEarly started: samples the local pad for the new frame and
-  // sends it now, because the wait it was started in is over. The other players then get this
+  // sends it now, because the wait it was started in is over. The other player then gets this
   // player's input on time however long the re-run takes. Does nothing if it was already sampled.
   void SampleInRerun(const Pad& local_pad);
   bool SampleOwed() const { return m_sample_owed; }
@@ -445,104 +377,30 @@ public:
   // the boundary after it, while the depth limit allows, so re-runs don't follow one another with
   // no frame shown between them.
   void ShowFrameFirst() { m_show_frame_first = true; }
-  // A measured relay round trip, from the transport's pings. Call on the OnBoundary thread once per
-  // new measurement (YouGameRoom::RoundTripMs gives a sequence number; feed only when it changes,
-  // or one ping counts many times). A new session may take the room's recent ones at once, oldest
-  // first, so it covers the link from its first frame.
+  // A measured round trip to the other player. Call on the OnBoundary thread, once per measurement.
   void OnRoundTrip(int rtt_ms);
-  // This player's chosen delay (Config::fixed_delay), or nullopt for adaptive, from the next sample
-  // on. Call on the OnBoundary thread. A mid-match change moves where the next local sample lands:
-  // frames a longer delay skips repeat the held input, and samples a shorter one maps onto taken
-  // frames are dropped. Every input still travels explicitly, so peers need nothing new. Returning
-  // to adaptive starts over from what the link needs.
-  void SetFixedDelay(std::optional<int> frames);
-  std::optional<int> FixedDelay() const { return m_fixed_delay; }
   // This machine just had a slow frame (a disc read, a shader compile: over two frame periods
   // outside the session's own stalls and waits). Only the emulator can tell, since the session has
-  // no wall clock; peers hear of it and exclude the stalls it caused from the delay.
+  // no wall clock; the other player hears of it and excludes the stalls it caused from its delay.
   void OnLocalHitch();
   // A frame that was slow only because the game itself held it (a load, the same on every machine).
-  // Counted apart and not reported to peers; stalls around it still don't count.
+  // Counted apart and not reported; stalls around it still don't count.
   void OnLoadHitch();
   // A re-run just caught up: it ended `late_ms` after its new frame was due (negative: in time), at
-  // `frame_ms` for each frame re-run. Peers hear of the ones that missed a picture.
+  // `frame_ms` for each frame re-run. The other player hears of the ones that missed a picture.
   void OnCorrected(double late_ms, double frame_ms);
 
-  // ---- Drop-in ---- The confirmed history: every seat's pads for frames [base, base + size). The
-  // host starts with the log of its solo frames since its keyframe and sends a joiner what it
-  // lacks; TakeLog returns it, with every frame run so far, when the session ends.
-  void SetLog(int base, std::vector<Pads> log);
-  std::vector<Pads> TakeLog(int* base);
-  int LogEnd() const { return m_log_base + static_cast<int>(m_log.size()); }
-  // Every seat's confirmed pads for `frame`, or nullptr if it isn't in the log.
+  // Both players' confirmed pads for `frame`, or nullptr if it isn't confirmed yet.
   const Pads* LoggedPads(int frame) const
   {
-    return frame >= m_log_base && frame < LogEnd() ? &m_log[frame - m_log_base] : nullptr;
+    return frame >= 0 && frame < LogEnd() ? &m_log[frame] : nullptr;
   }
-  // Host: a player at `seat` arrived and loads the keyframe of frame `history_from`; it replays the
-  // log up to live_from - 1 and exchanges live inputs from live_from on. Its controller plugs in
-  // once it has caught up.
-  void AddPeer(int seat, int live_from, int history_from);
-  // Host: all members plug in together after every member catches up.
-  void AddPeerBatch(const std::vector<int>& seats, int live_from, int history_from);
-  // Host: declare a fixed machine group before admitting it with AddPeerBatch.
-  void SetGroup(int lead, const std::vector<int>& co_seats);
-  bool IsLocal(int seat) const;
-  int LocalSeat() const { return m_config.local_seat; }
-  int LeadOf(int seat) const;
-  bool SameMachine(int a, int b) const;
-  int PeersInPlay() const;
-  // Host: the player at `seat` is gone (left or stopped answering); its controller unplugs after
-  // its last received input.
-  void DropSeat(int seat);
-  // Host: schedule a co-seat's unplug ahead of the rollback window; a lead takes its group.
-  // Retire a scheduled co-seat while preserving its agreed input prefix and unplug frame.
-  void PrepareAdmission(int seat);
-  void UnplugSeat(int seat);
-  // A joining player: ask the host to unplug this controller. LeftDone() once it has.
-  void RequestLeave();
-  bool LeftDone() const;
-  // Host: no other player is plugged in or joining, so the session can end and the host play solo.
-  bool Idle() const;
-  // This player and every other one in play.
-  int PlayersInPlay() const;
-  // ---- Port values (who plays a port, and with which controls) ---- The host sets each port's
-  // values from the frame its controller plugs in, and every machine must hold them before running
-  // that frame. So `seat` plugs in only once every player (newcomer included) acknowledges holding
-  // version `version` or newer. On a player, this records the newest version it holds, which its
-  // packets acknowledge. Versions only grow.
-  void RequireValues(int seat, int version);
-  void SetValuesHeld(int version);
-  // Local inputs already sampled for frames from CurrentFrame() on (the host keeps them when it
-  // goes back to solo play).
-  std::vector<Pad> PendingLocal() const;
-  std::vector<Pad> PendingLocal(int seat) const;
-  // Whether this seat's controller is plugged in at `frame`, including completed stays.
-  bool Plugged(int seat, int frame) const;
-  // The newest frame the host reported (a joining player catches up to it).
-  int AuthorityFrame() const;
-  int AuthoritySeat() const { return m_config.authority_seat; }
-  // This player is still replaying the host's game; its own controller isn't plugged in yet.
-  bool CatchingUp() const;
-  // Something besides inputs that frames from `frame` on depend on changed (a port's name arrived
-  // late): re-run them as for a wrong guess. Only within the rollback window and from a snapshot
-  // still held; otherwise returns false and nothing happens.
-  bool RerunFrom(int frame);
-  // Host: drop every other player (they stopped answering, or the session failed on them).
-  void DropAllPeers();
-  // Host: a keyframe of the state at the start of CurrentFrame() would be final: every earlier
-  // frame is confirmed and nothing is being re-run.
-  bool Settled() const;
-  const std::array<SeatPlan, MAX_SEATS>& Plan() const { return m_plan; }
-  // Drop-in bookkeeping in one line, for logs: per seat its plan, received, acknowledged and
-  // reported frames and history acknowledgement; the log and local input ranges.
-  std::string Describe() const;
 
   // Each change of this player's delay since the last call, one line each: frame, from, to, and
   // why, with the numbers the rule used. For the log; only the newest MAX_DELAY_NOTES are kept.
   std::vector<std::string> TakeDelayNotes() { return std::exchange(m_delay_notes, {}); }
 
-  // ---- Two-player seat parking (Config::allow_park) ----
+  // ---- Seat parking (Config::allow_park) ----
   // Called before OnBoundary with this machine's game-level eligibility:
   //   local_can_park: local seat is dropped out and idle (ready to park as spectator)
   //   peer_can_park:  peer seat is dropped out and gameplay allows parking it
@@ -558,33 +416,20 @@ public:
   int ParkBufferedFrames() const;
   // True when the local parked seat is pacing on the active seat's stream (not a rollback stall).
   bool ParkWaiting() const { return m_park_waiting; }
-  // Frames the local parked seat trails behind the active seat's reported frame (0 when not parked).
-  int ParkLag() const;
   // First frame where the current park ends (NEVER if still open or no park is active).
   int ParkUntilFrame() const { return m_park.epoch > 0 ? m_park.until : NEVER; }
   int ParkEpoch() const { return m_park.epoch; }
 
   const std::string& Error() const { return m_error; }
-  // The error was another player's doing (a packet or a host roster no honest Orca sends), not
-  // this machine's: this player can play on, and the match it was in doesn't count.
-  bool ErrorFromPeer() const { return m_error_from_peer; }
-  // Whether `seat`'s inputs keep coming late against its own frame (a player holding them back):
-  // this machine then runs fewer frames on guesses for it.
-  bool LateSeat(int seat) const;
-  // Ends the session for something another player sent that this machine caught outside it (a
-  // host's values for this player's own port): the next step ends, ErrorFromPeer.
-  void EndForPeer(std::string error) { FailPeer(std::move(error)); }
   const Stats& GetStats() const { return m_stats; }
   int CurrentFrame() const { return m_frame; }
   bool Resimulating() const { return m_resim_until >= 0; }
   // Rollback can return from a boundary while its original input stall is still ongoing.
-  bool InputStalled() const { return m_stalling && m_stall_ended_ms < 0; }
-  std::vector<int> MissingInputSeats() const;
   int Delay() const { return m_delay; }
-  // The newest frame whose inputs are known for every seat (every frame through it ran, or will
+  // The newest frame whose inputs are known for both players (every frame through it ran, or will
   // re-run, with real inputs).
   int ConfirmedFrame() const;
-  // Frames before this one are final: confirmed for every seat, run with those inputs, and not
+  // Frames before this one are final: confirmed for both players, run with those inputs, and not
   // waiting to re-run (as CheckChecksums takes its checksums). A replay stream records only these.
   int FinalFrame() const { return std::min({m_frame, ConfirmedFrame() + 1, m_dirty}); }
   // This machine's RAM checksums of final frames (every Config::checksum_every), the newest 600
@@ -592,75 +437,77 @@ public:
   const std::map<int, u64>& LocalChecksums() const { return m_local_checksums; }
 
 private:
-  void AdmitSeat(int seat, int live_from, int history_from);
-  void RetireSeat(int seat, bool preserve_unplug = false);
-  void CloseEmptyBatch();
-  void ReceiveCoPrefixReplies(const Packet& packet);
-  void PrepareCoPrefixReplies(const Packet& packet);
-  void ReceivePackets();
-  void ReceiveOne(const Packet& packet, bool input_only = false);
-  bool ApplyGroups(const Packet& packet);
-  void AddCoPads(Packet* packet) const;
-  void AddPeerChecksum(int seat, const Packet& packet);
-  void SendPacket();
-  Pads PadsFor(int frame);
-  bool NeedsSnapshot(int frame) const;
-  void ChooseSnapshotEvery();
-  void CheckChecksums();
-  void UpdateLateness();
-  void ResetLateness(int seat);
+  int LogEnd() const { return static_cast<int>(m_log.size()); }
   Step Fail(std::string error);
-  // Fail, for what another player sent (ErrorFromPeer).
-  Step FailPeer(std::string error);
+
+  // Lets a repair under way decide this boundary (nullopt: run on).
+  std::optional<Step> PollRepair();
+
+  // Snapshots and re-runs.
   bool SaveOnce(int frame);
   bool SaveForBoundary(int frame);
-  void SampleLocal(const Pad& local_pad, const Pads* co_pads);
-  void EnsureUnparkedLocalInputs(const Pad& local_pad);
-  bool IsParkedAt(int seat, int frame) const;
-  std::optional<Pad> ParkedPadAt(int seat, int frame) const;
-  void ApplyPark(int from_seat, const ParkPlan& incoming);
-  void UpdatePark();
-  void MaybeReleaseSnapshots();
-  void ResetSyncWindow();
-  void ClearTimeSync();
-  int HighestRemoteFrame(int seat) const;
+  bool NeedsSnapshot(int frame) const;
+  void ChooseSnapshotEvery();
+  // Loads the newest snapshot at or before the first wrong frame and starts the re-run.
+  Step StartRollback();
+
+  // Inputs and packets.
+  void SampleLocal(const Pad& local_pad);
+  Pads PadsFor(int frame);
+  void AppendConfirmedToLog();
+  void AdvanceReceived();
+  void ReceivePackets();
+  void ReceiveOne(const Packet& packet);
+  void SendPacket();
+  void AddPeerChecksum(const Packet& packet);
+  void CheckChecksums();
+
+  // The adaptive delay (SessionDelay.cpp).
+  void StartDelay();
+  int SettleFrom() const;
+  int EffectiveMinDelay() const;
+  double FramesFromMs(double ms) const;
+  int RoundTripFrames() const;
+  std::optional<int> LatencyDelay(double margin_ms) const;
+  void RaiseToLink();
   void AdaptDelay();
   void TakeOverruns();
   void ResetCorrectionHistory();
   int OverrunWindows(int from, int to) const;
   int TightOverrunWindows(int from, int to) const;
-  int EffectiveMinDelay() const;
-  void RaiseToLink();
-  void NoteDelay(int from, std::string why);
   int DelayOfInput(int frame) const;
-  std::optional<int> LatencyDelay(double margin_ms) const;
-  int RoundTripFrames(int seat) const;
-  double FramesFromMs(double ms) const;
+  void NoteDelay(int from, std::string why);
+  // Counts the stall that just ended, if a longer delay could have helped.
+  void JudgeStall();
+  // Whether either machine hitched shortly before `frame`, or since.
+  bool HitchNear(int frame) const;
+
+  // Time sync (SessionSync.cpp).
   void TrackAdvantage();
-  int KnownThrough(int seat) const;
-  int DepartedThrough(int seat) const;
-  const Pad* DepartedPad(int seat, int frame) const;
-  void AddDeparted(Packet* packet, int recipient) const;
-  bool InPlay(int seat) const;
-  int SettleFrom() const;
+  void ResetSyncWindow();
+  void ClearTimeSync();
+  // How far past the other player's inputs this one may run, and whether they keep coming late
+  // against that player's own frame (it holds them back): then it is fewer frames.
   int StallLimit() const;
-  // Loads the newest snapshot at or before the first wrong frame and starts the re-run.
-  Step StartRollback();
-  void AdvanceReceived(int seat);
-  void ApplyRoster(const std::array<SeatPlan, MAX_SEATS>& roster);
-  void ReceiveHistory(const Packet& packet);
-  void AppendConfirmedToLog();
-  void PlugCaughtUpPeers();
-  void AddHistory(Packet* packet);
-  std::set<int> m_plug_batch;
-  int m_history_next = 0;
-  std::optional<std::pair<int, int>> m_start_gate;
-  std::vector<std::pair<int, int>> m_previous_start_gates;
-  std::array<int, MAX_SEATS> m_authority_ack{-1, -1, -1, -1};
-  std::array<std::array<int, MAX_SEATS>, MAX_SEATS> m_peer_ack{};
-  std::map<int, DepartedInputs> m_departed;
+  void UpdateLateness();
+  void ResetLateness();
+
+  // Seat parking (SessionPark.cpp).
+  bool IsParkedAt(int seat, int frame) const;
+  std::optional<Pad> ParkedPadAt(int seat, int frame) const;
+  void ApplyPark(const ParkPlan& incoming);
+  void UpdatePark();
+  void EnsureUnparkedLocalInputs(const Pad& local_pad);
+  void MaybeReleaseSnapshots();
+  // Whether the parked player waits for the active one's next input.
+  bool MustWaitForActiveSeat();
+  // Whether the active player is as far ahead of a silent parked one as it may get.
+  bool ParkLeadCapped() const;
+  void RebalanceAfterPark();
 
   Config m_config;
+  // The other player's seat.
+  int m_peer;
   Game& m_game;
   Transport& m_transport;
 
@@ -672,35 +519,28 @@ private:
   bool m_sample_owed = false;
   bool m_show_frame_first = false;
   // Earliest frame that ran with a wrong guess (INT_MAX: none).
-  int m_dirty;
+  int m_dirty = INT_MAX;
 
+  // This player's inputs, and the other's as received.
   std::map<int, Pad> m_local;
-  std::array<std::map<int, Pad>, MAX_SEATS> m_co_local;
-  std::array<int, MAX_SEATS> m_lead{0, 1, 2, 3};
-  std::array<bool, MAX_SEATS> m_group_known{};
-  // A removed initial local co-seat may subsequently belong to another machine.
-  std::array<bool, MAX_SEATS> m_local_retired{};
-  // Former co-seat leads can still have aligned copies in flight, only during that lead's stay.
-  std::array<unsigned, MAX_SEATS> m_retired_co_leads{};
-  // A scheduled co-seat stay can outlive room ownership while its slot is being replaced.
-  std::array<int, MAX_SEATS> m_departed_owner{-1, -1, -1, -1};
-  std::array<int, MAX_SEATS> m_local_co_until{NEVER, NEVER, NEVER, NEVER};
-  std::map<int, DepartedInputs> m_co_prefix_replies;
-  std::array<std::map<int, Pad>, MAX_SEATS> m_remote;
-  // Highest frame of each seat's input received contiguously.
-  std::array<int, MAX_SEATS> m_received{-1, -1, -1, -1};
-  // The remote pads each frame actually ran with.
+  std::map<int, Pad> m_remote;
+  // Highest frame of the other player's input received contiguously, and highest of this one's it
+  // acknowledged.
+  int m_received = -1;
+  int m_acked = -1;
+  // The pads each frame actually ran with.
   std::map<int, Pads> m_used;
-  // Highest of our own frames each seat has acknowledged.
-  std::array<int, MAX_SEATS> m_acked{-1, -1, -1, -1};
-  std::array<int, MAX_SEATS> m_remote_frame{0, 0, 0, 0};
+  // Both players' pads for every confirmed frame, from frame 0.
+  std::vector<Pads> m_log;
+  // The other player's frame, as it last reported it.
+  int m_remote_frame = 0;
 
+  // Checksums by frame, the last one this machine took, and one still to send.
   std::map<int, u64> m_local_checksums;
-  std::map<std::pair<int, int>, u64> m_peer_checksums;
+  std::map<int, u64> m_peer_checksums;
   int m_last_checksum_frame = 0;
   std::optional<int> m_pending_checksum;
-  int m_last_sent_newest = -1;
-  int m_last_sent_pad = -1;
+
   bool m_stalling = false;
   // The frame last saved since the last load (-1: none), so a repeated boundary on a stalled or
   // waiting frame doesn't snapshot it again.
@@ -722,45 +562,46 @@ private:
   int m_last_resimulated = -1;
   // Stalls that count for the delay (sent), and how many ended within k + 1 frames (sent as
   // Packet::spared). The current stall's start and end times (Game::NowMs; -1 until judged, when
-  // the frame after it runs). Each peer's reported counts, whether it reports lengths, and how much
-  // the last window already took; the least delay carried by inputs its newest stalls waited on
-  // (INT_MAX: none this window).
+  // the frame after it runs).
   int m_link_stalls = 0;
   std::array<int, SPARED_FRAMES> m_spared{};
   double m_stall_began_ms = 0;
   double m_stall_ended_ms = -1;
-  std::array<int, MAX_SEATS> m_peer_stalls{0, 0, 0, 0};
-  std::array<int, MAX_SEATS> m_peer_stalls_seen{0, 0, 0, 0};
-  std::array<std::array<int, SPARED_FRAMES>, MAX_SEATS> m_peer_spared{};
-  std::array<std::array<int, SPARED_FRAMES>, MAX_SEATS> m_peer_spared_seen{};
-  std::array<bool, MAX_SEATS> m_peer_reports_spared{};
-  std::array<int, MAX_SEATS> m_peer_stall_delay{INT_MAX, INT_MAX, INT_MAX, INT_MAX};
-  // Late corrections, as sent (Packet::overruns), each peer's reported counts and how much the last
-  // window already took. Then the last OVERRUN_WINDOWS windows' counts, how many of the newest were
-  // played at the current delay, and that delay.
+  // The other player's reported counts, whether it reports lengths, and how much the last window
+  // already took; the least delay carried by inputs its newest stalls waited on (INT_MAX: none this
+  // window).
+  int m_peer_stalls = 0;
+  int m_peer_stalls_seen = 0;
+  std::array<int, SPARED_FRAMES> m_peer_spared{};
+  std::array<int, SPARED_FRAMES> m_peer_spared_seen{};
+  bool m_peer_reports_spared = false;
+  int m_peer_stall_delay = INT_MAX;
+  // Late corrections, as sent (Packet::overruns), the other player's reported counts and how much
+  // the last window already took. Then the last OVERRUN_WINDOWS windows' counts, how many of the
+  // newest were played at the current delay, and that delay.
   std::array<int, OVERRUN_DELAYS> m_overruns{};
-  std::array<std::array<int, OVERRUN_DELAYS>, MAX_SEATS> m_peer_overruns{};
-  std::array<std::array<int, OVERRUN_DELAYS>, MAX_SEATS> m_peer_overruns_seen{};
+  std::array<int, OVERRUN_DELAYS> m_peer_overruns{};
+  std::array<int, OVERRUN_DELAYS> m_peer_overruns_seen{};
   std::array<std::array<int, OVERRUN_DELAYS>, OVERRUN_WINDOWS> m_overrun_history{};
   std::array<int, TIGHT_DELAYS> m_tight_overruns{};
-  std::array<std::array<int, TIGHT_DELAYS>, MAX_SEATS> m_peer_tight_overruns{};
-  std::array<std::array<int, TIGHT_DELAYS>, MAX_SEATS> m_peer_tight_overruns_seen{};
+  std::array<int, TIGHT_DELAYS> m_peer_tight_overruns{};
+  std::array<int, TIGHT_DELAYS> m_peer_tight_overruns_seen{};
   std::array<std::array<int, TIGHT_DELAYS>, OVERRUN_WINDOWS> m_tight_history{};
   int m_overrun_windows = 0;
   int m_overrun_delay = -1;
   // The delay this player's inputs carry from each frame on, as (first frame, delay), oldest first.
   std::deque<std::pair<int, int>> m_delay_marks;
-  // The furthest the others ran ahead of this player's sampling this window (their lag on its
+  // The furthest the other player ran ahead of this one's sampling this window (its lag on these
   // inputs plus the delay those carried). Then, for each of the last NEED_WINDOWS windows, the
-  // least delay at which the others wouldn't have stalled on this player's inputs, and how many of
-  // the newest count toward a raise (none from before the last step down).
+  // least delay at which it wouldn't have stalled on this player's inputs, and how many of the
+  // newest count toward a raise (none from before the last step down).
   int m_window_peer_reach = 0;
   std::array<int, NEED_WINDOWS> m_need_history{};
   int m_evidence_windows = 0;
-  // Per player, the frame at which its lag on our inputs last reached max_rollback (it was waiting
-  // on them): only then are its stalls ours to answer.
-  std::array<int, MAX_SEATS> m_edge_frame{INT_MIN / 2, INT_MIN / 2, INT_MIN / 2, INT_MIN / 2};
-  // The frame at which another player's counted stall was last heard of: a stall here around then
+  // The frame at which the other player's lag on our inputs last reached max_rollback (it was
+  // waiting on them): only then are its stalls ours to answer.
+  int m_edge_frame = INT_MIN / 2;
+  // The frame at which the other player's counted stall was last heard of: a stall here around then
   // was caused by theirs (they stopped sending new inputs while stalled).
   int m_last_peer_stall_frame = INT_MIN / 2;
   // Whether the link raised the delay to its current value (so it may follow the link back down),
@@ -770,38 +611,30 @@ private:
   // Consecutive quiet windows (none where a frame less would have left under two frames of room),
   // how many a step down needs (doubled by each one undone), and windows since the last step down.
   int m_quiet_windows = 0;
-  int m_hold_windows;
+  int m_hold_windows = 0;
   int m_windows_since_lower = INT_MAX / 2;
-  // The frame the current stall began at, and whether it may count: every peer's inputs had started
-  // arriving, this player's controller is plugged in, and the newest plug-in has settled
-  // (SettleFrom). Judged again when it ends.
+  // The frame the current stall began at, and whether it may count: the other player's inputs had
+  // started arriving, and the match had settled (SettleFrom).
   int m_stall_frame = 0;
   bool m_stall_after_input = false;
-  // This machine's hitches (sent), each peer's, and the frame the latest was heard of.
+  // This machine's hitches (sent), the other's, and the frame the latest was heard of.
   int m_hitches = 0;
-  std::array<int, MAX_SEATS> m_peer_hitches{0, 0, 0, 0};
+  int m_peer_hitches = 0;
   int m_last_hitch_frame = INT_MIN / 2;
+  std::vector<std::string> m_delay_notes;
 
-  // This player's latest relay round trips (oldest first) and their median in ms (nullopt: too
-  // few), and each peer's reported median.
+  // The latest round trips (oldest first), their median in ms (nullopt: too few), and the median
+  // the other player reported.
   std::deque<int> m_rtts;
   std::optional<int> m_typical_rtt;
-  std::array<std::optional<int>, MAX_SEATS> m_peer_rtt;
+  std::optional<int> m_peer_rtt;
 
-  // Time sync per peer, in frames: our latest lead over it, that lead smoothed, and its own
-  // smoothed lead over its slowest peer as reported. The balance (ours - theirs) / 2 is averaged
-  // over a window.
-  std::array<std::optional<double>, MAX_SEATS> m_advantage;
-  // Input lateness per seat (UpdateLateness): this window's sum and samples, late and on-time
-  // windows in a row, and whether the seat counts as late.
-  std::array<int, MAX_SEATS> m_late_sum{};
-  std::array<int, MAX_SEATS> m_late_samples{};
-  std::array<int, MAX_SEATS> m_late_windows{};
-  std::array<int, MAX_SEATS> m_clean_windows{};
-  std::array<bool, MAX_SEATS> m_late{};
-  int m_late_window_start = 0;
-  std::array<std::optional<double>, MAX_SEATS> m_smoothed_advantage;
-  std::array<std::optional<double>, MAX_SEATS> m_remote_advantage;
+  // Time sync, in frames: our latest lead over the other player, that lead smoothed, and its own
+  // smoothed lead over us as reported. The balance (ours - theirs) / 2 is averaged over a window,
+  // and a small one is given back over the next frames.
+  std::optional<double> m_advantage;
+  std::optional<double> m_smoothed_advantage;
+  std::optional<double> m_remote_advantage;
   double m_balance_sum = 0;
   int m_balance_samples = 0;
   int m_sync_start = 0;
@@ -810,34 +643,25 @@ private:
   bool m_wait_pending = false;
   bool m_waiting = false;
 
-  // Packets: the last sequence number sent, and per seat the newest received and the newest
-  // checksum frame taken (a duplicate packet carries the same one).
+  // Input lateness (UpdateLateness): this window's start, sum and samples, late and on-time windows
+  // in a row, and whether the other player counts as late.
+  int m_late_window_start = 0;
+  int m_late_sum = 0;
+  int m_late_samples = 0;
+  int m_late_windows = 0;
+  int m_clean_windows = 0;
+  bool m_late = false;
+
+  // Packets: the last sequence number sent, the newest received and the newest checksum frame taken
+  // (a duplicate packet carries the same one), and the newest inputs sent.
   int m_send_sequence = 0;
-  std::array<int, MAX_SEATS> m_peer_sequence{0, 0, 0, 0};
-  std::array<int, MAX_SEATS> m_peer_checksum_frame{-1, -1, -1, -1};
+  int m_peer_sequence = 0;
+  int m_peer_checksum_frame = -1;
+  int m_last_sent_newest = -1;
+  int m_last_sent_pad = -1;
 
-  // Drop-in.
-  std::array<SeatPlan, MAX_SEATS> m_plan{};
-  int m_log_base = 0;
-  std::vector<Pads> m_log;
-  // Host: per seat, the history frames sent (and when the peer's acknowledgement last moved), and
-  // the newest history frame the peer acknowledged.
-  std::array<int, MAX_SEATS> m_history_sent{-1, -1, -1, -1};
-  std::array<int, MAX_SEATS> m_history_acked{-1, -1, -1, -1};
-  std::array<int, MAX_SEATS> m_history_stuck{0, 0, 0, 0};
-  // A joining player: its own live frame as the host first named it (NEVER: not yet). History is
-  // accepted only for frames before it.
-  std::array<int, MAX_SEATS> m_own_live_from{NEVER, NEVER, NEVER, NEVER};
-  bool m_leaving = false;
-  // Port values: per seat, the version every player must hold before it plugs in (host), and the
-  // newest each player acknowledged (host); then the newest this machine holds.
-  std::array<int, MAX_SEATS> m_values_required{-1, -1, -1, -1};
-  std::array<int, MAX_SEATS> m_values_acked{-1, -1, -1, -1};
-  int m_values_held = -1;
-
-  std::vector<std::string> m_delay_notes;
-
-  // Two-player seat parking (Config::allow_park).
+  // Seat parking (Config::allow_park): the newest plan, the older ones a rollback may still reach,
+  // what each player's game allows or asks for, and what the last packet said about it.
   ParkPlan m_park;
   std::vector<ParkPlan> m_prev_parks;
   bool m_local_can_park = false;
@@ -849,7 +673,6 @@ private:
   std::optional<Pad> m_peer_wake_pad;
   int m_wake_wait_frames = 0;
   int m_last_unpark_frame = INT_MIN / 2;
-  int m_last_sent_park_ack = -1;
   int m_last_sent_park_want = 0;
   int m_last_sent_park_wake = 0;
   std::optional<Pad> m_last_sent_park_wake_pad;
@@ -863,6 +686,5 @@ private:
 
   Stats m_stats;
   std::string m_error;
-  bool m_error_from_peer = false;
 };
 }  // namespace Orca::Net
