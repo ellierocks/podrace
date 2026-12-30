@@ -626,9 +626,6 @@ endif()
 # Setup include directories (and make sure they are preferred over the Externals)
 #
 include_directories(Source/Core)
-if(ANDROID)
-  include_directories(Source/Android)
-endif()
 
 ########################################
 # Process externals and setup their include directories
@@ -722,10 +719,11 @@ dolphin_find_optional_system_library_pkgconfig(SPNG spng spng::spng Externals/li
 message(STATUS "Using static FreeSurround from Externals")
 add_subdirectory(Externals/FreeSurround)
 
-# The updater's (macOS and Windows), and Orca's flat bundle signatures (Core/Orca/Bundle.cpp).
-message(STATUS "Using ed25519 from Externals")
-add_subdirectory(Externals/ed25519)
-include_directories(Externals/ed25519)
+if (APPLE OR WIN32)
+  message(STATUS "Using ed25519 from Externals")
+  add_subdirectory(Externals/ed25519)
+  include_directories(Externals/ed25519)
+endif()
 
 if(ENABLE_CUBEB)
   dolphin_find_optional_system_library(CUBEB Externals/cubeb)
@@ -751,10 +749,9 @@ endif()
 
 dolphin_find_optional_system_library(MBEDTLS Externals/mbedtls 2.28)
 
-# Orca: the netcode needs libcurl's WebSocket support (7.86+), which macOS's system libcurl and some
-# distro builds lack, so default to the bundled curl on every platform.
+# Orca: the bundled curl everywhere, so the release needs no curl on the player's machine.
 if(NOT DEFINED USE_SYSTEM_CURL)
-  set(USE_SYSTEM_CURL OFF CACHE STRING "Use the system libcurl (Orca needs WebSocket support)")
+  set(USE_SYSTEM_CURL OFF CACHE STRING "Use the system libcurl")
 endif()
 dolphin_find_optional_system_library(CURL Externals/curl)
 
@@ -826,13 +823,6 @@ if(APPLE)
   endif()
 endif()
 
-if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
-  file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/Flatpak)
-  if (NOT EXISTS ${CMAKE_CURRENT_BINARY_DIR}/Flatpak/org.DolphinEmu.dolphin-emu.metainfo.xml)
-    file(TOUCH ${CMAKE_CURRENT_BINARY_DIR}/Flatpak/org.DolphinEmu.dolphin-emu.metainfo.xml)
-  endif()
-endif()
-
 find_package(Git)
 if(NOT GIT_FOUND)
   set(GIT_EXECUTABLE "")
@@ -840,7 +830,7 @@ endif()
 add_custom_target(
   dolphin_scmrev
   ${CMAKE_COMMAND} -DPROJECT_SOURCE_DIR=${PROJECT_SOURCE_DIR} -DPROJECT_BINARY_DIR=${PROJECT_BINARY_DIR} -DDISTRIBUTOR=${DISTRIBUTOR} -DDOLPHIN_DEFAULT_UPDATE_TRACK=${DOLPHIN_DEFAULT_UPDATE_TRACK} -DGIT_FOUND=${GIT_FOUND} -DGIT_EXECUTABLE=${GIT_EXECUTABLE} -DDOLPHIN_WC_REVISION=${DOLPHIN_WC_REVISION} -DDOLPHIN_WC_DESCRIBE=${DOLPHIN_WC_DESCRIBE} -DDOLPHIN_WC_BRANCH=${DOLPHIN_WC_BRANCH} -DCMAKE_OSX_DEPLOYMENT_TARGET=${CMAKE_OSX_DEPLOYMENT_TARGET} -P ${CMAKE_CURRENT_SOURCE_DIR}/CMake/ScmRevGen.cmake
-  BYPRODUCTS "${CMAKE_CURRENT_BINARY_DIR}/Source/Core/Common/scmrev.h" "${CMAKE_CURRENT_BINARY_DIR}/Source/Core/DolphinQt/Info.plist" "${CMAKE_CURRENT_BINARY_DIR}/Source/Core/MacUpdater/Info.plist" "${CMAKE_CURRENT_BINARY_DIR}/Flatpak/org.DolphinEmu.dolphin-emu.metainfo.xml"
+  BYPRODUCTS "${CMAKE_CURRENT_BINARY_DIR}/Source/Core/Common/scmrev.h" "${CMAKE_CURRENT_BINARY_DIR}/Source/Core/DolphinQt/Info.plist" "${CMAKE_CURRENT_BINARY_DIR}/Source/Core/MacUpdater/Info.plist"
   VERBATIM
 )
 

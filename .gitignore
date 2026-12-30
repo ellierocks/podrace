@@ -11,9 +11,6 @@ Source/Core/Common/scmrev.h
 /[Bb]uild*/
 /[Bb]inary*/
 /obj/
-# Ignore files output by Android cmake build
-/Source/Android/app/.cxx/
-/libs/
 # Ignore various files created by visual studio/msbuild
 *.ipch
 *.opensdf
@@ -41,8 +38,6 @@ CMakeLists.txt.user
 .idea/
 # Ignore Visual Studio Code's working dir
 /.vscode/
-# Ignore flatpak-builder's cache dir
-.flatpak-builder
 
 # clangd cache for Neovim
 .cache/clangd
