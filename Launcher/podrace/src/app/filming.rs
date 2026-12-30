@@ -413,6 +413,12 @@ impl App {
                     summary.for_games.as_secs_f64(),
                     summary.for_encoders.as_secs_f64(),
                 ));
+                self.log.push(format!(
+                    "Video: setup {:.2} s, rendering {:.2} s, joining {:.2} s.",
+                    (took - summary.took.as_secs_f64()).max(0.0),
+                    summary.took.saturating_sub(summary.joining).as_secs_f64(),
+                    summary.joining.as_secs_f64(),
+                ));
                 self.video_saved = Some(SavedVideo { path: filming.path, out: summary.out, seconds: summary.seconds, took });
             }
             video::State::Failed(why) => self.video_failed(&why),
@@ -424,15 +430,23 @@ impl App {
     /// How far the video of this run is, if one is being made.
     pub(crate) fn video_progress(&self, path: &std::path::Path) -> Option<VideoStage> {
         let filming = self.video.as_ref().filter(|filming| filming.path == path)?;
-        let seconds = match filming.made.as_ref().map(|(job, _)| job.state()) {
-            Some(video::State::Playing(frames)) => frames as f64 / filming.rate,
-            Some(video::State::Joining) => filming.seconds,
-            _ => 0.0,
-        };
-        if seconds <= 0.0 {
-            return Some(VideoStage::Starting);
+        let Some((job, _)) = &filming.made else { return Some(VideoStage::Starting) };
+        match job.state() {
+            video::State::Joining | video::State::Done(_) => Some(VideoStage::Joining),
+            video::State::Playing(frames) if frames > 0 => {
+                let seconds = frames as f64 / filming.rate;
+                let elapsed = filming.began.elapsed().as_secs_f64().max(0.001);
+                let speed = seconds / elapsed;
+                // The game frame count excludes black frames added in the join. Only the job knows when rendering ends.
+                let left = (filming.seconds - seconds) / speed;
+                Some(VideoStage::Playing {
+                    fraction: (seconds / filming.seconds.max(0.001)).min(0.99) as f32,
+                    speed: speed as f32,
+                    remaining: (elapsed >= 5.0 && left >= 1.0).then_some(left),
+                    encoder: job.encoder_name(),
+                })
+            }
+            _ => Some(VideoStage::Starting),
         }
-        let fraction = (seconds / filming.seconds.max(0.001)).min(1.0);
-        Some(VideoStage::Playing(fraction as f32, (seconds / filming.began.elapsed().as_secs_f64().max(0.001)) as f32))
     }
 }

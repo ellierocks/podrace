@@ -1905,21 +1905,25 @@ fn video_lines(ui: &mut egui::Ui, filming: Option<crate::VideoStage>, video: Opt
                 if ui.add(quiet("Stop")).clicked() {
                     action = Some(ReplayAction::StopVideo);
                 }
-                use crate::VideoStage::{Playing, Starting};
-                let text = match progress {
-                    Starting => "Saving as a video: starting the game out of sight.".into(),
-                    Playing(done, _) if done >= 1.0 => "Saving as a video: finishing the file.".into(),
-                    Playing(done, speed) => {
-                        format!("Saving as a video: {:.0}%, {speed:.1} times as fast as it was played", done * 100.0)
+                use crate::VideoStage::{Joining, Playing, Starting};
+                let (text, done) = match progress {
+                    Starting => ("Preparing the video…".into(), None),
+                    Joining => ("Joining the video and sound…".into(), Some(1.0)),
+                    Playing { fraction, speed, remaining, encoder } => {
+                        let eta = remaining.map_or_else(String::new, |s| format!(" · about {} left", took(s)));
+                        (format!("Saving video · {:.0}%{eta} · {speed:.1}× · {encoder}", fraction * 100.0), Some(fraction))
                     }
                 };
-                progress_line(ui, text, if let Playing(done, _) = progress { Some(done) } else { None });
+                progress_line(ui, text, done);
             });
         });
     }
     if let Some((out, how)) = video {
         ui.horizontal_wrapped(|ui| {
             ui.label(RichText::new(how).color(GOOD));
+            if ui.button("Play video").clicked() {
+                crate::open_in_system(out);
+            }
             if ui.button("Show in folder").clicked() {
                 open_path(out.parent().unwrap_or(out.as_path()));
             }

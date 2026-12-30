@@ -215,6 +215,7 @@ pub struct Summary {
     pub seconds: f64,
     /// How long it took.
     pub took: Duration,
+    pub joining: Duration,
     /// A picture stayed for these frames because the game had no new one, and these pictures had no frame.
     pub held: u64,
     pub left: u64,
@@ -605,12 +606,14 @@ impl Job {
                 *work.state.lock().unwrap() = State::Joining;
                 (work.wake)();
                 let rate = parts[0].header.rate;
+                let joining = Instant::now();
                 let frames = parts.iter().map(|p| p.frames).sum::<u64>() + join(&work, &parts)?;
                 Ok(Summary {
                     out: work.wish.out.clone(),
                     frames,
                     seconds: frames as f64 * f64::from(rate.1) / f64::from(rate.0),
                     took: began.elapsed(),
+                    joining: joining.elapsed(),
                     held: parts.iter().map(|p| p.held).sum(),
                     left: parts.iter().map(|p| p.left).sum(),
                     for_games: parts.iter().map(|p| p.for_game).sum(),
@@ -637,6 +640,10 @@ impl Job {
     /// What a game needs to be told: where to send, and at which size.
     pub fn env(&self, part: usize) -> String {
         format!("{}:{}x{}", self.ports[part], self.shared.wish.width, self.shared.wish.height)
+    }
+
+    pub fn encoder_name(&self) -> &'static str {
+        self.shared.encoder.name
     }
 
     pub fn state(&self) -> State {

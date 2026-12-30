@@ -656,7 +656,8 @@ pub enum VideoStage {
     /// No game has shown a picture yet.
     Starting,
     /// How much of it is made, from 0 to 1, and how many times as fast as the run was played.
-    Playing(f32, f32),
+    Playing { fraction: f32, speed: f32, remaining: Option<f64>, encoder: &'static str },
+    Joining,
 }
 
 enum FilmPlan {
@@ -1890,6 +1891,10 @@ fn open_url(url: &str) {
 
 fn open_path(path: &std::path::Path) {
     let _ = std::fs::create_dir_all(path);
+    open_in_system(path);
+}
+
+fn open_in_system(path: &std::path::Path) {
     let program = if cfg!(windows) {
         "explorer"
     } else if cfg!(target_os = "macos") {

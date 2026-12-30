@@ -83,7 +83,9 @@ step, choose a longer stretch.
 
 Podrace plays the run again out of sight, faster than it was played, and saves what you would see and hear at 60 pictures a
 second on PC and about 59.94 on GameCube. Loads and resets are in it at the speed they happened. A long run is shared between up to three hidden games, so it
-takes most of the processor while it lasts. The run's card shows how far it is, and **Stop** gives it up.
+takes most of the processor while it lasts. The run's card shows the encoder, speed and estimated time left to
+render. Podrace then joins the video and sound. **Stop** cancels the export. When it's ready, click **Play video**
+or **Show in folder**.
 
 A chapter's video starts two seconds before it and ends three seconds after. When a PC run was made of several recordings, the
 time that the game was closed between them is black. Resets within a sitting keep the whole wait. Between separate
