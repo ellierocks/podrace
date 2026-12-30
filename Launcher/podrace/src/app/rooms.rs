@@ -524,7 +524,9 @@ impl App {
                 }
                 match self.run.as_ref().and_then(|r| r.game.as_ref()) {
                     Some(game) => game.signal(&data),
-                    None => self.pending_signals.push(data),
+                    // A link's setup is a few dozen signals. More than that before a game is up isn't one.
+                    None if self.pending_signals.len() < MAX_PENDING_SIGNALS => self.pending_signals.push(data),
+                    None => {}
                 }
             }
             ServerMsg::Chat { text } => {

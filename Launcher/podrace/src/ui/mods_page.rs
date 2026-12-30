@@ -326,6 +326,7 @@ impl App {
         }
         if codes_before.is_some_and(|before| before != self.codes.list) {
             self.codes.save(&self.dirs);
+            self.codes_saved = self.codes.clone();
             self.sync_host_room_settings();
         }
         match action {

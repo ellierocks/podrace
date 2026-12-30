@@ -60,6 +60,8 @@ pub(crate) struct App {
     /// The settings as last saved, to save again when they change.
     pub(crate) saved: Settings,
     pub(crate) codes: Codes,
+    /// The codes as they were last saved, as `saved` is for the settings.
+    pub(crate) codes_saved: Codes,
     pub(crate) page: Page,
     /// The guided setup of the GameCube version and the PC version.
     pub(crate) setup: [ui::Setup; 2],
@@ -263,6 +265,7 @@ impl App {
             dirs,
             saved: settings.clone(),
             settings,
+            codes_saved: codes.clone(),
             codes,
             page: Page::Play,
             setup: Default::default(),

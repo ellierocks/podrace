@@ -71,7 +71,7 @@ impl Code {
 /// Codes bundled with Podrace, in Dolphin's GameSettings format.
 const BUNDLED: &str = include_str!("../assets/codes.ini");
 
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Codes {
     pub list: Vec<Code>,

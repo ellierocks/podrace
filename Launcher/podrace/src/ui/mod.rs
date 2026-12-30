@@ -94,8 +94,14 @@ impl eframe::App for App {
         self.check = None;
         self.video = None;
         self.shader_prep = None;
-        self.settings.save(&self.dirs);
-        self.codes.save(&self.dirs);
+        // Only what changed here since it was last saved. Another Podrace window may have saved since, and
+        // writing everything again would undo that.
+        if self.settings != self.saved {
+            self.settings.save(&self.dirs);
+        }
+        if self.codes != self.codes_saved {
+            self.codes.save(&self.dirs);
+        }
         if let Some(run) = &mut self.run {
             run.stop("the other player closed Podrace");
         }
