@@ -546,6 +546,9 @@ add_library(core
   Orca/Session/PadCodec.h
   Orca/Session/Session.cpp
   Orca/Session/Session.h
+  Orca/Session/SessionDelay.cpp
+  Orca/Session/SessionPark.cpp
+  Orca/Session/SessionSync.cpp
   Orca/UX/GamePatches.cpp
   Orca/UX/GamePatches.h
   Orca/UX/Kit.cpp

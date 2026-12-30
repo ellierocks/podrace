@@ -71,8 +71,10 @@ public:
   {
     for (int i = 0; i < count; ++i)
     {
-      Node node{std::string(1, static_cast<char>('a' + i)) + "-connection", i,
-                std::make_unique<DirectLink>(), {}};
+      Node node{std::string(1, static_cast<char>('a' + i)) + "-connection",
+                i,
+                std::make_unique<DirectLink>(),
+                {}};
       DirectOptions options;
       options.me = node.id;
       options.room = "testroom";
@@ -223,10 +225,9 @@ TEST(OrcaDirectLink, OneLanNeedsASharedPublicAddress)
   // One public address, but no subnet in common (a guest network behind the same NAT).
   EXPECT_FALSE(OneLan({"192.168.1.20"}, {"192.168.2.35"}, {"203.0.113.7"}, {"203.0.113.7"}));
   // IPv6: the same /64 counts as a subnet.
-  EXPECT_TRUE(OneLan({"2001:db8:1:2::10"}, {"2001:db8:1:2::20"}, {"203.0.113.7"},
-                     {"203.0.113.7"}));
-  EXPECT_FALSE(OneLan({"2001:db8:1:2::10"}, {"2001:db8:1:3::20"}, {"203.0.113.7"},
-                      {"203.0.113.7"}));
+  EXPECT_TRUE(OneLan({"2001:db8:1:2::10"}, {"2001:db8:1:2::20"}, {"203.0.113.7"}, {"203.0.113.7"}));
+  EXPECT_FALSE(
+      OneLan({"2001:db8:1:2::10"}, {"2001:db8:1:3::20"}, {"203.0.113.7"}, {"203.0.113.7"}));
 }
 
 // VPN and tunnel adapters' host addresses are never offered: their paths can pass ICE's checks and
@@ -301,7 +302,8 @@ TEST(OrcaDirectLink, DatagramsAuthenticateAndRefuseReplays)
   header.counter = 0;
   EXPECT_TRUE(DirectCrypto::Seal(key, header, "x").empty());
   header.counter = 10;
-  EXPECT_TRUE(DirectCrypto::Seal(key, header, std::string(DirectLink::MAX_PAYLOAD + 1, 'x')).empty());
+  EXPECT_TRUE(
+      DirectCrypto::Seal(key, header, std::string(DirectLink::MAX_PAYLOAD + 1, 'x')).empty());
   EXPECT_EQ(DirectCrypto::Seal(key, header, std::string(DirectLink::MAX_PAYLOAD, 'x')).size(),
             DirectLink::MAX_DATAGRAM);
 
@@ -338,8 +340,8 @@ TEST(OrcaDirectLink, DirectPacketsOnlyForTheSendersSeat)
   // A friend's link speaks for its own seat only.
   EXPECT_FALSE(DecodeDirectPacket(EncodeDirectPacket(packet), 2, &got));
   EXPECT_FALSE(DecodeDirectPacket(EncodeDirectPacket(packet) + "junk", 1, &got));
-  EXPECT_FALSE(DecodeDirectPacket(EncodeDirectPacket(packet) + std::string(DirectLink::MAX_PAYLOAD, ' '),
-                                  1, &got));
+  EXPECT_FALSE(DecodeDirectPacket(
+      EncodeDirectPacket(packet) + std::string(DirectLink::MAX_PAYLOAD, ' '), 1, &got));
   EXPECT_FALSE(DecodeDirectPacket("{not a packet", 1, &got));
 }
 
@@ -385,14 +387,12 @@ TEST(OrcaDirectLink, BinaryPacketWireAndAckOnly)
   EXPECT_EQ(got.rtt, 0);
 }
 
-TEST(OrcaDirectLink, HeldPadsCostOneBytePerFrameAcrossPorts)
+TEST(OrcaDirectLink, HeldPadsCostOneBytePerFrame)
 {
   Packet sent;
   sent.pads.assign(MAX_PADS_IN_PACKET, Pad{0, 255, 128, 127, 3, 4, 5, 6});
-  sent.co = {{3, std::vector<Pad>(MAX_PADS_IN_PACKET, UNPLUGGED_PAD)}};
   const size_t held = EncodeDirectPacket(sent).size();
-  EXPECT_EQ(held, 12u + MAX_PADS_IN_PACKET + 2 * sizeof(Pad));
-  // One changing port doesn't force a resend of the other port.
+  EXPECT_EQ(held, 11u + MAX_PADS_IN_PACKET + sizeof(Pad));
   for (size_t i = 0; i < sent.pads.size(); ++i)
     sent.pads[i][0] = static_cast<u8>(i / 2);
   const std::string wire = EncodeDirectPacket(sent);
@@ -400,44 +400,46 @@ TEST(OrcaDirectLink, HeldPadsCostOneBytePerFrameAcrossPorts)
   Packet got;
   ASSERT_TRUE(DecodeDirectPacket(wire, 0, &got));
   EXPECT_EQ(got.pads, sent.pads);
-  EXPECT_EQ(got.co, sent.co);
 }
 
-TEST(OrcaDirectLink, BinaryPacketFitsExactlyOneDatagram)
+TEST(OrcaDirectLink, TheLargestPacketFitsOneDatagram)
 {
-  // 14 bytes of metadata, 64 masks and 34 changes on each of four ports.
+  constexpr int MOST = 1 << 30;
   Packet sent;
+  sent.sequence = MOST - 1;
+  sent.first_frame = sent.current_frame = MOST;
+  sent.ack.fill(MOST);
+  sent.resimulated = sent.stalls = sent.hitches = INT_MAX;
+  sent.spared.emplace().fill(INT_MAX);
+  sent.overruns.emplace().fill(INT_MAX);
+  sent.tight_overruns.emplace().fill(INT_MAX);
+  sent.advantage = INT_MIN;
+  sent.rtt = INT_MAX;
+  sent.checksum_frame = MOST;
+  sent.checksum = ~u64{0};
+  sent.park = ParkPlan{MOST, 1, MOST, MOST, 4, Pad{1}};
+  sent.park_want = sent.park_wake = MOST;
+  sent.park_wake_pad = Pad{1};
   for (int i = 0; i < MAX_PADS_IN_PACKET; ++i)
-    sent.pads.push_back(Pad{static_cast<u8>(std::min(i, 33))});
-  for (int seat = 1; seat < MAX_SEATS; ++seat)
-    sent.co.emplace_back(seat, sent.pads);
-  std::string wire = EncodeDirectPacket(sent);
-  ASSERT_EQ(wire.size(), DirectLink::MAX_PAYLOAD);
+    sent.pads.push_back(Pad{static_cast<u8>(i)});
+  const std::string wire = EncodeDirectPacket(sent);
+  EXPECT_LE(wire.size(), DirectLink::MAX_PAYLOAD);
   Packet got;
   ASSERT_TRUE(DecodeDirectPacket(wire, 0, &got));
   EXPECT_EQ(got.pads, sent.pads);
-  EXPECT_EQ(got.co, sent.co);
-
-  // A two-byte sequence would exceed the limit even though the entire body is valid.
-  wire.replace(5, 1, "\x80\x01");
-  EXPECT_FALSE(DecodeDirectPacket(wire, 0, &got));
-  sent.sequence = 128;
-  const std::string trimmed = EncodeDirectPacket(sent);
-  ASSERT_EQ(trimmed.size(), DirectLink::MAX_PAYLOAD);
-  ASSERT_TRUE(DecodeDirectPacket(trimmed, 0, &got));
-  EXPECT_EQ(got.sequence, sent.sequence);
-  EXPECT_EQ(got.pads.size(), MAX_PADS_IN_PACKET - 1);
-  for (const auto& [seat, pads] : got.co)
-    EXPECT_EQ(pads, got.pads);
+  EXPECT_EQ(got.ack, sent.ack);
+  EXPECT_EQ(got.park, sent.park);
+  // More inputs than a packet takes: the oldest go, and the next one carries the rest.
+  sent.pads.push_back(Pad{200});
+  EXPECT_EQ(EncodeDirectPacket(sent), wire);
 }
 
-TEST(OrcaDirectLink, BinaryPacketRejectsInvalidMetadataAndPadMasks)
+TEST(OrcaDirectLink, BinaryPacketRejectsInvalidFields)
 {
   Packet sent;
   sent.pads = {Pad{}, Pad{}};
-  sent.co = {{2, sent.pads}};
   const std::string wire = EncodeDirectPacket(sent);
-  ASSERT_EQ(wire.size(), 30u);
+  ASSERT_EQ(wire.size(), 21u);
   Packet got;
   got.sequence = 42;
   const auto reject = [&](const std::string& bad) {
@@ -450,30 +452,18 @@ TEST(OrcaDirectLink, BinaryPacketRejectsInvalidMetadataAndPadMasks)
     reject(bad);
   };
   corrupt(0, 2);     // Unknown version.
-  corrupt(3, 0x80);  // Reserved flag.
+  corrupt(3, 0x80);  // A field that isn't there.
+  corrupt(2, 0x20);  // Reserved flag.
   corrupt(4, MAX_SEATS);
-  corrupt(8, 255);  // Live count.
-  corrupt(9, 255);  // Co-seat count.
-  corrupt(10, 0);   // Duplicate lead.
-  corrupt(10, MAX_SEATS);
-  corrupt(11, 255);  // Departed count.
-  corrupt(12, 2);    // First frame repeats a missing pad.
-  corrupt(29, 4);    // Missing stream.
+  corrupt(8, 255);  // More inputs than a packet takes.
+  corrupt(9, 1);    // Reserved bytes.
+  corrupt(10, 1);
+  corrupt(11, 0);  // The first input repeats a missing one.
+  corrupt(20, 2);  // Neither a new input nor a repeat.
   reject(wire + "x");
   reject(wire.substr(0, 5) + std::string(5, '\xff') + wire.substr(6));
   reject(wire.substr(0, 5) + std::string("\x80\0", 2) + wire.substr(6));
   reject(wire + std::string(DirectLink::MAX_PAYLOAD + 1 - wire.size(), '\0'));
-  sent.co[0].second.clear();
-  EXPECT_TRUE(EncodeDirectPacket(sent).empty());
-
-  Packet request;
-  request.departed[3] = {2, 4, 3, {Pad{}}};
-  std::string stay = EncodeDirectPacket(request);
-  ASSERT_EQ(stay.size(), 25u);
-  stay[15] = 2;  // Two frames run past the end of the stay.
-  reject(stay);
-  stay[15] = static_cast<char>(255);
-  reject(stay);
 }
 
 // Two Orcas link over this machine: the lower id offers, the link comes up on host candidates,
@@ -521,7 +511,8 @@ TEST(OrcaDirectLink, TwoOrcasLinkAndRebuild)
     ASSERT_TRUE(mesh.WaitFor([&] {
       return mesh.Stats(0, 1).generation > before && mesh.Stats(1, 0).generation > before &&
              mesh.AllUp();
-    })) << "rebuild " << i;
+    })) << "rebuild "
+        << i;
     const std::string payload = "after rebuild " + std::to_string(i);
     mesh.At(0).link->Send(payload);
     ASSERT_TRUE(mesh.WaitFor([&] { return Count(mesh.At(1).received, payload) == 1; }));
@@ -643,8 +634,7 @@ TEST(OrcaDirectLink, AnOversizedDatagramLeavesTheLinkUp)
     return Count(mesh.At(1).received, "before from a") == 1 &&
            Count(mesh.At(0).received, "before from b") == 1;
   }));
-  const std::array<int, 2> generations{mesh.Stats(0, 1).generation,
-                                      mesh.Stats(1, 0).generation};
+  const std::array<int, 2> generations{mesh.Stats(0, 1).generation, mesh.Stats(1, 0).generation};
   const std::string local = mesh.Stats(1, 0).test_local_address;
   const auto colon = local.rfind(':');
   ASSERT_NE(colon, std::string::npos) << local;
@@ -687,8 +677,8 @@ TEST(OrcaDirectLink, AnOversizedDatagramLeavesTheLinkUp)
   const std::array<char, 9000> junk{};
   for (const int size : {5000, 5000, 5000, 9000})
   {
-    ASSERT_EQ(sendto(udp.fd, junk.data(), size, 0,
-                     reinterpret_cast<const sockaddr*>(&destination), sizeof(destination)),
+    ASSERT_EQ(sendto(udp.fd, junk.data(), size, 0, reinterpret_cast<const sockaddr*>(&destination),
+                     sizeof(destination)),
               size);
   }
 
@@ -843,10 +833,7 @@ TEST(OrcaDirectLink, AFloodingPeerIsHeldToTheRate)
   for (int i = 0; i < SENT; ++i)
     mesh.At(0).link->Send("flood");
   mesh.WaitFor(
-      [&] {
-        return mesh.Stats(1, 0).floods > 0 && Count(mesh.At(1).received, "flood") >= 64;
-      },
-      2s);
+      [&] { return mesh.Stats(1, 0).floods > 0 && Count(mesh.At(1).received, "flood") >= 64; }, 2s);
   // Everything that made it through the sockets is in by now.
   std::this_thread::sleep_for(300ms);
   mesh.Pump();
@@ -866,14 +853,16 @@ TEST(OrcaDirectLink, AFloodingPeerIsHeldToTheRate)
     mesh.At(0).link->Send("steady " + std::to_string(i));
     std::this_thread::sleep_for(16ms);
   }
-  ASSERT_TRUE(mesh.WaitFor([&] {
-    for (int i = 0; i < 30; ++i)
-    {
-      if (Count(mesh.At(1).received, "steady " + std::to_string(i)) != 1)
-        return false;
-    }
-    return true;
-  }, 3s));
+  ASSERT_TRUE(mesh.WaitFor(
+      [&] {
+        for (int i = 0; i < 30; ++i)
+        {
+          if (Count(mesh.At(1).received, "steady " + std::to_string(i)) != 1)
+            return false;
+        }
+        return true;
+      },
+      3s));
   EXPECT_EQ(mesh.Stats(1, 0).floods, dropped);
 }
 
@@ -891,8 +880,7 @@ TEST(OrcaDirectLink, OneSideStartingOverCatchesUp)
     std::this_thread::sleep_for(600ms);
     const int before = mesh.Stats(1, 0).generation;
     mesh.At(0).link->Test("rebuild");
-    ASSERT_TRUE(mesh.WaitFor(
-        [&] { return mesh.Stats(1, 0).generation > before && mesh.AllUp(); }));
+    ASSERT_TRUE(mesh.WaitFor([&] { return mesh.Stats(1, 0).generation > before && mesh.AllUp(); }));
   }
   const int held = mesh.Stats(1, 0).generation;
   ASSERT_EQ(held, 4);
@@ -902,10 +890,12 @@ TEST(OrcaDirectLink, OneSideStartingOverCatchesUp)
   auto start = std::chrono::steady_clock::now();
   mesh.At(0).link->RemovePeer(mesh.At(1).id);
   mesh.At(0).link->AddPeer(mesh.At(1).id, 1);
-  ASSERT_TRUE(mesh.WaitFor([&] {
-    return mesh.Stats(0, 1).generation > held && mesh.Stats(1, 0).generation > held &&
-           mesh.AllUp();
-  }, 4s))
+  ASSERT_TRUE(mesh.WaitFor(
+      [&] {
+        return mesh.Stats(0, 1).generation > held && mesh.Stats(1, 0).generation > held &&
+               mesh.AllUp();
+      },
+      4s))
       << mesh.Stats(0, 1).generation << " / " << mesh.Stats(1, 0).generation;
   std::printf("[ restart ] offering side: up again at link %d after %.1f s\n",
               mesh.Stats(0, 1).generation,
@@ -918,8 +908,8 @@ TEST(OrcaDirectLink, OneSideStartingOverCatchesUp)
   start = std::chrono::steady_clock::now();
   mesh.At(1).link->RemovePeer(mesh.At(0).id);
   mesh.At(1).link->AddPeer(mesh.At(0).id, 0);
-  ASSERT_TRUE(mesh.WaitFor([&] { return mesh.Stats(0, 1).generation > before && mesh.AllUp(); },
-                           9s))
+  ASSERT_TRUE(
+      mesh.WaitFor([&] { return mesh.Stats(0, 1).generation > before && mesh.AllUp(); }, 9s))
       << mesh.Stats(0, 1).generation << " / " << mesh.Stats(1, 0).generation;
   std::printf("[ restart ] answering side: up again at link %d after %.1f s\n",
               mesh.Stats(0, 1).generation,
@@ -1104,10 +1094,6 @@ TEST(OrcaDirectLink, StallSendGateThrottlesDuplicatesAndAllowsFresh)
 
   // Duplicate after checksum is throttled again.
   EXPECT_FALSE(gate.Allow(p, 1, t0 + 17ms));
-  // Leave notice goes out immediately.
-  p.leaving = true;
-  EXPECT_TRUE(gate.Allow(p, 1, t0 + 18ms));
-  p.leaving = false;
 
   // Park plan / want / wake transitions go out immediately.
   p.park_want = 1;
@@ -1153,9 +1139,9 @@ TEST(OrcaDirectLink, StalledPollThroughGateNeverTripsFloodDropOrRttWrap)
   mesh.At(0).link->Send("recovery-pad", 1);
 
   ASSERT_TRUE(mesh.WaitFor([&] { return Count(mesh.At(1).received, "recovery-pad") == 1; }, 3s));
-  const auto elapsed =
-      std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start)
-          .count();
+  const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
+                           std::chrono::steady_clock::now() - start)
+                           .count();
   std::printf("[ stall-gate ] sent %d stall packets over %lld ms; peer floods=%llu, rtt=%d ms\n",
               sent_count, static_cast<long long>(elapsed),
               static_cast<unsigned long long>(mesh.Stats(1, 0).floods), mesh.Stats(0, 1).rtt_ms);

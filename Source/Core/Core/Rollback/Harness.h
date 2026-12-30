@@ -39,13 +39,12 @@
 //                         YG_DUMP_AUDIO=1 dumps the audio over the same frames, so the two line up.
 //   YG_PADREC=<file>      record every port's pad and the RAM checksum per frame
 //   YG_LOOPBACK=<file>    replay a YG_PADREC recording through a real Orca session (Loopback.h).
-//                         Seat 1 is local; the others are virtual remotes whose inputs arrive late
-//                         and who send the recorded checksums, so any divergence is a desync.
+//                         Player 1 is local; player 2 is a virtual remote whose inputs arrive late
+//                         and who sends the recorded checksums, so any divergence is a desync.
 //                         Tuning: _LAG (6) + _JITTER (3) frames late, _DELAY input delay (2),
-//                         _MAX_ROLLBACK (7), _CHECKSUM_EVERY (10), _SEATS (2, or 4 with
-//                         ORCA_TEST_PADS=4). A lag above max rollback plus input delay stalls the
-//                         session. Exit well before the recording ends.
-//                         _SILENT_FROM=<frame>: remotes go silent; PASS means the session gave up
+//                         _MAX_ROLLBACK (7), _CHECKSUM_EVERY (10). A lag above max rollback plus
+//                         input delay stalls the session. Exit well before the recording ends.
+//                         _SILENT_FROM=<frame>: the remote goes silent; PASS means the session gave up
 //                         after _GIVE_UP_MS (10000; 0 is never). Any stall that long ends the run.
 //                         _SPIKE=<period ms>,<length ms>[,<from frame>]: hold remote packets for
 //                         length ms of every period, then deliver them at once. Use with

@@ -79,7 +79,6 @@ enum class LatencyThread
 void PrioritizeThread(LatencyThread thread);
 
 // Test-only overrides for harness runs, honoured only inside a session.
-//   ORCA_TEST_PADS=4         ports 3 and 4 connected too (4-player desync coverage)
 //   ORCA_TEST_SKIP_RENDER=1  skip host rendering for the whole run
 //   ORCA_TEST_NET_DELAY_MS=N the link holds every message N ms (0-1000) each way, plus
 //   ORCA_TEST_NET_JITTER_MS=J a deterministic 0..J ms more per message, order kept.
@@ -97,7 +96,6 @@ void PrioritizeThread(LatencyThread thread);
 //   ORCA_TEST_SHADER_WAIT_MS=N  the boot's shader wait (WaitForBootCompile) gives up after N ms.
 // Scripted pads, including the stdio test driver before its first snapshot arrives.
 bool HarnessInputActive();
-int TestPads();
 bool TestSkipRender();
 std::optional<int> TestNetDelayMs();
 int TestNetJitterMs();

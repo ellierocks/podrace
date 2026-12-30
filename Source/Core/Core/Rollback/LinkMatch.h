@@ -68,8 +68,8 @@ bool ModsDiffer(const picojson::object& signal, const std::string& room, std::st
 
 // Throttles duplicate direct-link sends while a session is stalled (polling every ms), so a stall
 // stays well under DirectLink's flood limiter (FLOOD_RATE / FLOOD_BURST) even when packets burst
-// after a network spike. New inputs, older unacked retransmits, fresh peer acks, checksums and
-// leave notices still go out immediately.
+// after a network spike. New inputs, older unacked retransmits, fresh peer acks and checksums
+// still go out immediately.
 struct StallSendGate
 {
   static constexpr std::chrono::milliseconds GAP{8};

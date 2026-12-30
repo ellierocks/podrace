@@ -11,9 +11,8 @@
 // co-op with other versions: bump LINK_COMPAT (Launcher/proto).
 namespace Orca::Net
 {
-// Keeps the oldest frames that fit in one datagram, for every local seat. Empty for malformed input
-// streams.
+// Empty for a packet no session makes. Only the first MAX_PADS_IN_PACKET inputs go in.
 std::string EncodeDirectPacket(const Packet& packet);
-// Accepts a packet only for the link's own seat.
+// Accepts a packet only from the link's own seat.
 bool DecodeDirectPacket(const std::string& payload, int slot, Packet* packet);
 }  // namespace Orca::Net

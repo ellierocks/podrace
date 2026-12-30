@@ -4,13 +4,8 @@
 #include "Core/Orca/Session/DirectPacket.h"
 
 #include <algorithm>
-#include <array>
-#include <bit>
-#include <map>
-#include <span>
 #include <string_view>
 #include <utility>
-#include <vector>
 
 #include "Core/Orca/Session/DirectLink.h"
 
@@ -30,6 +25,8 @@ namespace DirectWire
 // V1: tag, 24 little-endian flag bits (low four select acks), sender, sequence, first and
 // current frame, then the selected fields in bit order. Integers use unsigned LEB128 except
 // fixed-width flags, checksum (LE64), seat IDs and counts (bytes). Pads are opaque SI bytes.
+// The inputs come last: their count, two zero bytes, then for each frame a 1 and its pad, or a 0
+// when it repeats the one before. The zero bytes and bits 13 to 18 are reserved.
 constexpr char VERSION = 1;
 enum Flag : u32
 {
@@ -42,20 +39,16 @@ enum Flag : u32
   Rtt = 1 << 10,
   ChecksumFrame = 1 << 11,
   Checksum = 1 << 12,
-  Roster = 1 << 13,
-  Groups = 1 << 14,
-  StartGate = 1 << 15,
-  HistoryAck = 1 << 16,
-  ValuesAck = 1 << 17,
-  Leaving = 1 << 18,
+  Reserved = 0x3f << 13,
   Park = 1 << 19,
   ParkWant = 1 << 20,
   ParkWake = 1 << 21,
   ParkWakePad = 1 << 22,
   TightOverruns = 1 << 23,
 };
-constexpr size_t MAX_STREAMS = MAX_SEATS + (MAX_SEATS - 1);
-static_assert(MAX_SEATS == 4 && MAX_STREAMS <= 8 && MAX_PADS_IN_PACKET <= 127);
+static_assert(MAX_SEATS == 4 && MAX_PADS_IN_PACKET <= 127);
+// Every field at its longest is under 200 bytes, so a packet always fits in one datagram.
+static_assert(200 + MAX_PADS_IN_PACKET * (1 + sizeof(Pad)) <= DirectLink::MAX_PAYLOAD);
 
 class Reader
 {
@@ -128,7 +121,7 @@ bool Read(std::string_view bytes, Packet* packet, int slot)
   for (int shift = 0; shift < 24; shift += 8)
     flags |= static_cast<u32>(in.Byte()) << shift;
   p.seat = in.Byte();
-  if (flags >= (1u << 24) || p.seat >= MAX_SEATS || p.seat != slot)
+  if ((flags & Reserved) || p.seat >= MAX_SEATS || p.seat != slot)
     return false;
   p.sequence = in.Number(MAX_FRAME - 1);
   p.first_frame = in.Number();
@@ -163,30 +156,6 @@ bool Read(std::string_view bytes, Packet* packet, int slot)
   if (flags & Checksum)
     for (int shift = 0; shift < 64; shift += 8)
       p.checksum |= static_cast<u64>(in.Byte()) << shift;
-  if (flags & Roster)
-    for (SeatPlan& plan : p.roster.emplace())
-      plan = {in.Number(), in.Number(), in.Number()};
-  if (flags & Groups)
-  {
-    if (!p.roster)
-      return false;
-    for (int& lead : p.groups.emplace())
-    {
-      lead = in.Byte() - 1;
-      if (lead >= MAX_SEATS)
-        return false;
-    }
-  }
-  if (flags & StartGate)
-  {
-    const int from = in.Number(NEVER);
-    p.start_gate = {from, in.Number(NEVER, from)};
-  }
-  if (flags & HistoryAck)
-    p.history_ack = in.Number();
-  if (flags & ValuesAck)
-    p.values_ack = in.Number();
-  p.leaving = (flags & Leaving) != 0;
   if (flags & Park)
   {
     ParkPlan& park = p.park.emplace();
@@ -206,66 +175,17 @@ bool Read(std::string_view bytes, Packet* packet, int slot)
   if (flags & ParkWakePad)
     p.park_wake_pad = in.Input();
 
-  // One shared live count, ordered co-seat IDs, then independent departed ranges. Each mask
-  // bit addresses a stream by position (lead, co-seats, departed), not by seat number.
   const size_t count = in.Byte();
-  const size_t co_count = in.Byte();
-  if (!in.Valid() || count > MAX_PADS_IN_PACKET || co_count >= MAX_SEATS)
+  if (in.Byte() != 0 || in.Byte() != 0 || !in.Valid() || count > MAX_PADS_IN_PACKET)
     return false;
-  std::array<std::span<Pad>, MAX_STREAMS> streams;
-  size_t stream_count = 0;
   p.pads.resize(count);
-  streams[stream_count++] = p.pads;
-  p.co.reserve(co_count);
-  std::array<bool, MAX_SEATS> seen{};
-  seen[p.seat] = true;
-  for (size_t i = 0; i < co_count; ++i)
+  for (size_t i = 0; i < count; ++i)
   {
-    const int seat = in.Byte();
-    if (!in.Valid() || seat >= MAX_SEATS || seen[seat])
+    const u8 changed = in.Byte();
+    if (changed > 1 || (changed == 0 && i == 0))
       return false;
-    seen[seat] = true;
-    streams[stream_count++] = p.co.emplace_back(seat, std::vector<Pad>(count)).second;
-  }
-  const size_t departed = in.Byte();
-  if (!in.Valid() || departed >= MAX_SEATS)
-    return false;
-  size_t rows = count;
-  for (size_t i = 0; i < departed; ++i)
-  {
-    const int seat = in.Byte();
-    const int from = in.Number();
-    const int until = in.Number(MAX_FRAME, from);
-    const int first = in.Number(until, from);
-    const int size = in.Byte();
-    if (!in.Valid() || seat >= MAX_SEATS || p.departed.contains(seat) ||
-        size > MAX_PADS_IN_PACKET || size > until - first)
-      return false;
-    auto& stay = p.departed[seat];
-    stay = {from, until, first, std::vector<Pad>(size)};
-    streams[stream_count++] = stay.pads;
-    rows = std::max(rows, stay.pads.size());
-  }
-
-  for (size_t row = 0; row < rows; ++row)
-  {
-    unsigned changed = in.Byte();
-    for (size_t i = 0; i < stream_count; ++i)
-    {
-      const auto stream = streams[i];
-      if (row >= stream.size())
-        continue;
-      if (changed & (1u << i))
-      {
-        stream[row] = in.Input();
-        changed &= ~(1u << i);
-      }
-      else if (row != 0)
-        stream[row] = stream[row - 1];
-      else
-        return false;
-    }
-    if (!in.Valid() || changed != 0)
+    p.pads[i] = changed ? in.Input() : p.pads[i - 1];
+    if (!in.Valid())
       return false;
   }
   if (!in.Done())
@@ -279,8 +199,7 @@ bool Read(std::string_view bytes, Packet* packet, int slot)
 std::string EncodeDirectPacket(const Packet& p)
 {
   using namespace DirectWire;
-  if (p.seat < 0 || p.seat >= MAX_SEATS || p.co.size() >= MAX_SEATS ||
-      p.departed.size() >= MAX_SEATS || (p.groups && !p.roster))
+  if (p.seat < 0 || p.seat >= MAX_SEATS)
     return {};
 
   std::string out;
@@ -350,37 +269,6 @@ std::string EncodeDirectPacket(const Packet& p)
     for (int shift = 0; shift < 64; shift += 8)
       byte(static_cast<u8>(p.checksum >> shift));
   }
-  if (p.roster)
-  {
-    flags |= Roster;
-    for (const SeatPlan& plan : *p.roster)
-    {
-      number(plan.plug_from);
-      number(plan.unplug_from);
-      number(plan.live_from);
-    }
-  }
-  if (p.groups)
-  {
-    flags |= Groups;
-    for (int lead : *p.groups)
-    {
-      if (lead < -1 || lead >= MAX_SEATS)
-        return {};
-      byte(static_cast<u8>(lead + 1));
-    }
-  }
-  if (p.start_gate)
-  {
-    field(StartGate, p.start_gate->first);
-    number(p.start_gate->second);
-  }
-  if (p.history_ack >= 0)
-    field(HistoryAck, p.history_ack);
-  if (p.values_ack >= 0)
-    field(ValuesAck, p.values_ack);
-  if (p.leaving)
-    flags |= Leaving;
   if (p.park)
   {
     const ParkPlan& park = *p.park;
@@ -405,65 +293,17 @@ std::string EncodeDirectPacket(const Packet& p)
   for (int i = 0; i < 3; ++i)
     out[1 + i] = static_cast<char>(flags >> (8 * i));
 
-  // A row contains one frame from each stream that still has data. Reserve the counts now,
-  // then fill in the actual prefix lengths once we know how many complete rows fit.
-  struct Stream
-  {
-    std::span<const Pad> pads;
-    size_t count_offset;
-  };
-  std::array<Stream, MAX_STREAMS> streams;
-  size_t stream_count = 0;
-  const size_t live_count = out.size();
-  streams[stream_count++] = {p.pads, live_count};
+  const size_t count = std::min<size_t>(p.pads.size(), MAX_PADS_IN_PACKET);
+  byte(static_cast<u8>(count));
   byte(0);
-  byte(static_cast<u8>(p.co.size()));
-  std::array<bool, MAX_SEATS> seen{};
-  seen[p.seat] = true;
-  for (const auto& [seat, pads] : p.co)
+  byte(0);
+  for (size_t i = 0; i < count; ++i)
   {
-    if (seat < 0 || seat >= MAX_SEATS || seen[seat] || pads.size() != p.pads.size())
-      return {};
-    seen[seat] = true;
-    byte(static_cast<u8>(seat));
-    streams[stream_count++] = {pads, live_count};
+    const bool changed = i == 0 || p.pads[i] != p.pads[i - 1];
+    byte(changed ? 1 : 0);
+    if (changed)
+      input(p.pads[i]);
   }
-  byte(static_cast<u8>(p.departed.size()));
-  size_t rows = p.pads.size();
-  for (const auto& [seat, stay] : p.departed)
-  {
-    if (seat < 0 || seat >= MAX_SEATS)
-      return {};
-    byte(static_cast<u8>(seat));
-    number(stay.from);
-    number(stay.until);
-    number(stay.first_frame);
-    streams[stream_count++] = {stay.pads, out.size()};
-    byte(0);
-    rows = std::max(rows, stay.pads.size());
-  }
-
-  if (out.size() > DirectLink::MAX_PAYLOAD)
-    return {};
-  size_t row = 0;
-  for (; row < std::min<size_t>(rows, MAX_PADS_IN_PACKET); ++row)
-  {
-    unsigned changed = 0;
-    for (size_t i = 0; i < stream_count; ++i)
-    {
-      const auto pads = streams[i].pads;
-      if (row < pads.size() && (row == 0 || pads[row] != pads[row - 1]))
-        changed |= 1u << i;
-    }
-    if (out.size() + 1 + std::popcount(changed) * sizeof(Pad) > DirectLink::MAX_PAYLOAD)
-      break;
-    byte(static_cast<u8>(changed));
-    for (size_t i = 0; i < stream_count; ++i)
-      if (changed & (1u << i))
-        input(streams[i].pads[row]);
-  }
-  for (size_t i = 0; i < stream_count; ++i)
-    out[streams[i].count_offset] = static_cast<char>(std::min(row, streams[i].pads.size()));
   return out;
 }
 

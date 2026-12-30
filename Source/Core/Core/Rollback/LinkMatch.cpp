@@ -553,9 +553,7 @@ void Start(Core::System& system, Match& match)
   }
 
   Orca::Net::Config config;
-  config.seats = 2;
   config.local_seat = s.seat;
-  config.direct_rtt = true;
   config.max_rollback = LINK_MAX_ROLLBACK;
   config.target_rollback = LINK_TARGET_ROLLBACK;
   config.input_delay = s.delay > 0 ? s.delay : 2;
@@ -813,7 +811,7 @@ bool StallSendGate::Allow(const Orca::Net::Packet& packet, int peer_seat,
     last_ack = -1;
   }
   const bool fresh = !last_sent || newest > last_newest || first < last_first || ack > last_ack ||
-                     packet.checksum_frame.has_value() || packet.leaving ||
+                     packet.checksum_frame.has_value() ||
                      packet.park != last_park || packet.park_want != last_park_want ||
                      packet.park_wake != last_park_wake ||
                      packet.park_wake_pad != last_park_wake_pad;

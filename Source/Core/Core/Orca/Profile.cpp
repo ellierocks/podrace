@@ -144,13 +144,10 @@ void ForEachUniversalSetting(F&& f, bool fast_loads = false)
   f(Config::SYSCONF_SOUND_MODE, 1u);
 
   // Controllers: GameCube pads only, in the two ports co-op uses.
-  const bool four = TestPads() == 4;
   f(Config::GetInfoForSIDevice(0), SerialInterface::SIDEVICE_GC_CONTROLLER);
   f(Config::GetInfoForSIDevice(1), SerialInterface::SIDEVICE_GC_CONTROLLER);
-  f(Config::GetInfoForSIDevice(2),
-    four ? SerialInterface::SIDEVICE_GC_CONTROLLER : SerialInterface::SIDEVICE_NONE);
-  f(Config::GetInfoForSIDevice(3),
-    four ? SerialInterface::SIDEVICE_GC_CONTROLLER : SerialInterface::SIDEVICE_NONE);
+  f(Config::GetInfoForSIDevice(2), SerialInterface::SIDEVICE_NONE);
+  f(Config::GetInfoForSIDevice(3), SerialInterface::SIDEVICE_NONE);
   for (int i = 0; i < 5; ++i)
     f(Config::GetInfoForWiimoteSource(i), WiimoteSource::None);
 
@@ -394,11 +391,6 @@ bool HarnessInputActive()
   return !GetEnv("YG_INPUT").empty() || EnvIs("ORCA_TEST_COMMANDS", "1");
 }
 
-int TestPads()
-{
-  return SessionActive() && EnvIs("ORCA_TEST_PADS", "4") ? 4 : 0;
-}
-
 bool TestSkipRender()
 {
   return SessionActive() && HasSessionEnvFlag(TEST_SKIP_RENDER);
@@ -569,7 +561,7 @@ std::optional<u32> TestFxcFlags()
 
 bool TestOverridesActive()
 {
-  return TestPads() != 0 || TestSkipRender() || TestNetDelayMs().has_value() ||
+  return TestSkipRender() || TestNetDelayMs().has_value() ||
          TestSnapshotEvery() != 0 || TestFullSnapshots() || TestNoAfp() ||
          TestCpuCore().has_value() || TestDualCore() != 0;
 }

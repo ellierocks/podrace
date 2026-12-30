@@ -31,16 +31,15 @@ std::string FormatRecordedFrame(int frame, const Orca::Net::Pads& pads, u64 chec
 std::vector<RecordedFrame> LoadRecording(const std::string& path,
                                          std::vector<u32>* repairs = nullptr);
 
-// Remote seats replaying a recording. Their clock advances on first-pass frames and stall retries,
-// never on rollback re-runs. At tick t a seat has sent inputs up to frame t - lag + input_delay,
-// where lag is `lag` plus a deterministic per-seat jitter in 0..`jitter`. Every `checksum_every`
-// frames each seat also sends the recorded checksum.
+// Player 2 replaying a recording. Its clock advances on first-pass frames and stall retries, never
+// on rollback re-runs. At tick t it has sent inputs up to frame t - lag + input_delay, where lag is
+// `lag` plus a deterministic jitter in 0..`jitter`. Every `checksum_every` frames it also sends the
+// recorded checksum.
 class VirtualRemote final : public Orca::Net::Transport
 {
 public:
-  VirtualRemote(const std::vector<RecordedFrame>& recording, std::vector<int> seats, int local_seat,
-                int lag, int jitter, int input_delay, int checksum_every,
-                std::vector<int> local_co_seats = {});
+  VirtualRemote(const std::vector<RecordedFrame>& recording, int lag, int jitter, int input_delay,
+                int checksum_every);
 
   // Call on each first-pass local frame. After a spike, first pays back any lead the remote took,
   // as time sync would.
@@ -48,7 +47,7 @@ public:
   // Call on each retry while the local player stalls. Without spikes, one tick per retry; with
   // them, one tick per frame of wall time, at most max_lead ticks ahead.
   void TickWhileWaiting();
-  // From this frame on, remote seats send nothing (a frozen game with its connection still open).
+  // From this frame on, it sends nothing (a frozen game with its connection still open).
   // Negative means never.
   void SilenceFrom(int frame) { m_silent_from = frame; }
   // Every `period` of wall time, hold all incoming packets for `length`, then deliver them in one
@@ -64,23 +63,16 @@ public:
   bool Connected() const override { return true; }
 
 private:
-  struct Seat
-  {
-    int seat = 0;
-    int delivered = -1;  // newest frame whose input was sent
-    int last_checksum = 0;
-  };
-  int Lag(int seat) const;
+  int Lag() const;
 
   const std::vector<RecordedFrame>& m_recording;
-  std::vector<Seat> m_seats;
-  int m_local_seat;
-  std::vector<int> m_local_co_seats;
   int m_lag;
   int m_jitter;
   int m_input_delay;
   int m_checksum_every;
   int m_ticks = 0;
+  int m_delivered = -1;  // newest frame whose input was sent
+  int m_last_checksum = 0;
   int m_silent_from = -1;
   int m_local_newest = -1;  // newest local frame received, echoed back as the ack
   // Zero period means no spikes.
