@@ -77,26 +77,6 @@ static void signal_handler(int)
   s_platform->RequestShutdown();
 }
 
-// An alert's text on stderr, with Orca branding. Never throws: alerts come from the CPU thread
-// inside JIT code (an invalid access), where a C++ exception can't unwind, and fmt::print throws
-// when stderr takes fewer bytes than it was given (Orca/CrashNote.h). Only Windows builds have
-// exceptions; elsewhere fmt's failure would abort.
-static void PrintAlert(const char* text) noexcept
-{
-#if defined(__cpp_exceptions) || defined(_CPPUNWIND)
-  try
-  {
-    Orca::CrashNote::WriteLine(stderr, Orca::BrandText(text));
-  }
-  catch (...)
-  {
-    Orca::CrashNote::WriteLine(stderr, text);
-  }
-#else
-  Orca::CrashNote::WriteLine(stderr, Orca::BrandText(text));
-#endif
-}
-
 static void PrintPanicLine(const char* text) noexcept
 {
   Orca::CrashNote::WriteLine(stdout, text);
@@ -131,6 +111,21 @@ static bool MsgAlertHandler(const char* caption, const char* text, bool yes_no,
                              window_style | (yes_no ? MB_YESNO : MB_OK));
 }
 #else
+// An alert's text on stderr, with Orca branding. Never throws: alerts come from the CPU thread
+// inside JIT code (an invalid access), where a C++ exception can't unwind, and fmt::print throws
+// when stderr takes fewer bytes than it was given (Orca/CrashNote.h).
+static void PrintAlert(const char* text) noexcept
+{
+  try
+  {
+    Orca::CrashNote::WriteLine(stderr, Orca::BrandText(text));
+  }
+  catch (...)
+  {
+    Orca::CrashNote::WriteLine(stderr, text);
+  }
+}
+
 // Like the default handler (print to stderr), but with Orca branding.
 static bool MsgAlertHandler(const char*, const char* text, bool, Common::MsgType style)
 {
