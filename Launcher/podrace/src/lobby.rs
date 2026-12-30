@@ -45,11 +45,18 @@ pub(crate) struct Lobby {
     /// PC: when the last run began, and whether the next one goes on from its reset.
     pub(crate) session: u64,
     pub(crate) same_session: bool,
+    /// When the last run with the partner who is here closed. A reset only counts for a run that is
+    /// open or has just closed: a room that isn't playing never starts because the other launcher said so.
+    pub(crate) run_over: Option<std::time::Instant>,
     /// The host has asked the server to start and it hasn't answered yet.
     pub(crate) starting: bool,
     /// PC: what the partner was last told about our mods (`tell_mods`).
     pub(crate) told_mods: Option<serde_json::Value>,
 }
+
+/// How long after a run's game closed the other player's reset still starts the next one: their message
+/// and the game closing can arrive in either order.
+pub(crate) const RESET_WINDOW: std::time::Duration = std::time::Duration::from_secs(30);
 
 pub(crate) struct Reconnect {
     pub(crate) attempt: u32,

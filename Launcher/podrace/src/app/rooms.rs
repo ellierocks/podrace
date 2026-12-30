@@ -213,6 +213,7 @@ impl App {
             restart: false,
             session: 0,
             same_session: false,
+            run_over: None,
             starting: false,
             told_mods: None,
         });
@@ -356,6 +357,7 @@ impl App {
                     return;
                 }
                 self.log.push(format!("{} is here.", player.name));
+                lobby.run_over = None;
                 lobby.peer = Some(Peer {
                     seat,
                     id,
@@ -401,6 +403,7 @@ impl App {
                 } else {
                     // The seat is free for the next to join once the run ends.
                     lobby.peer = None;
+                    lobby.run_over = None;
                     lobby.ready = false;
                     lobby.swapped = false;
                 }
@@ -419,6 +422,7 @@ impl App {
                 lobby.swapped = false;
                 // They left after a reset, so the next run is a new one, with whoever comes next.
                 (lobby.restart, lobby.same_session) = (false, false);
+                lobby.run_over = None;
                 self.share_over();
             }
             ServerMsg::PeerReady { ready } => {
@@ -470,12 +474,16 @@ impl App {
                     .as_ref()
                     .map(|p| p.player.name.clone())
                     .unwrap_or_default();
-                let reset = reason == "reset" && lobby.mode == RoomMode::Pc;
+                let was_reset = reason == "reset" && lobby.mode == RoomMode::Pc;
+                // Readying up and starting again by itself is for a run both were in. Without one, whoever
+                // has the other seat could start the host's game and be sent its saves.
+                let reset = was_reset
+                    && (self.run.is_some() || lobby.run_over.is_some_and(|at| at.elapsed() < RESET_WINDOW));
                 if reset {
                     lobby.restart = true;
                     lobby.same_session = true;
                 }
-                let why = if reset {
+                let why = if was_reset {
                     format!("{name} reset the run")
                 } else if reason == "stopped" {
                     format!("{name} stopped the run")
@@ -650,6 +658,9 @@ impl App {
             self.keep_host_saves();
         }
         if let Some(run) = self.run.take() {
+            if let Some(lobby) = &mut self.lobby {
+                lobby.run_over = Some(std::time::Instant::now());
+            }
             let log = run.game.as_ref().map(|game| game.log().to_path_buf());
             let ending = Ending::of_room(&run, code, log.unwrap_or_else(|| {
                 self.dirs.data.join(if pc_run { "pc-run.log" } else { "podrace-run.log" })

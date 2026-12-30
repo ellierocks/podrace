@@ -387,7 +387,7 @@ fn pc_replay_list() -> Vec<pc_replays::PcReplay> {
         .collect()
 }
 
-fn player(name: &str) -> PlayerInfo {
+pub(crate) fn player(name: &str) -> PlayerInfo {
     PlayerInfo {
         name: name.into(),
         version: VERSION.into(),
@@ -431,6 +431,7 @@ pub(crate) fn enter_room(app: &mut App, mode: RoomMode, seat: u8, partner: bool)
         session: 0,
         same_session: false,
         restart: false,
+        run_over: None,
         starting: false,
         told_mods: None,
     });

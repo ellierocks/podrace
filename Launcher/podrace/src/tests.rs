@@ -196,6 +196,41 @@ fn link_events_carry_their_run_generation() {
     assert_eq!(link_generation(&Event::GameExited(Kind::Replay, None)), None);
 }
 
+#[test]
+fn a_room_that_is_not_playing_does_not_start_from_a_reset() {
+    use podrace_proto::ServerMsg;
+
+    use super::ui::previews;
+
+    let dir = tempfile::tempdir().unwrap();
+    let reset = || ServerMsg::PeerEnded { reason: "reset".into() };
+    // Whoever has the other seat says a run was reset when there was none: nothing readies up or starts.
+    for seat in [0, 1] {
+        let mut app = previews::app(dir.path(), true);
+        previews::enter_room(&mut app, super::RoomMode::Pc, seat, true);
+        app.on_server(reset());
+        let lobby = app.lobby.as_ref().unwrap();
+        assert!(!lobby.restart && !lobby.same_session && !lobby.ready && !lobby.starting, "seat {seat}");
+        assert!(lobby.host_saves.is_none() && app.run.is_none(), "seat {seat}");
+    }
+    // Nor for a run that closed a while ago, or one played with somebody who has left since.
+    let mut app = previews::app(dir.path(), true);
+    previews::enter_room(&mut app, super::RoomMode::Pc, 1, true);
+    let long_ago = Instant::now().checked_sub(super::RESET_WINDOW + Duration::from_secs(1));
+    app.lobby.as_mut().unwrap().run_over = Some(long_ago.unwrap());
+    app.on_server(reset());
+    assert!(!app.lobby.as_ref().unwrap().restart && !app.lobby.as_ref().unwrap().ready);
+    app.lobby.as_mut().unwrap().run_over = Some(Instant::now());
+    app.on_server(ServerMsg::Peer { seat: 0, id: "someone else".into(), player: previews::player("Stranger") });
+    app.on_server(reset());
+    assert!(!app.lobby.as_ref().unwrap().restart && !app.lobby.as_ref().unwrap().ready);
+    // The reset of a run whose game has just closed here still readies up for the next one.
+    app.lobby.as_mut().unwrap().run_over = Some(Instant::now());
+    app.on_server(reset());
+    let lobby = app.lobby.as_ref().unwrap();
+    assert!(lobby.restart && lobby.same_session && lobby.ready);
+}
+
 // The fake emulator is a shell script.
 #[cfg(unix)]
 #[test]
