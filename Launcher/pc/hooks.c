@@ -748,6 +748,10 @@ static BOOL install(void) {
     }
     if (n && (n >= sizeof(input) || !parse_input(input)))
         return FALSE;
+    char pads[2 * 4 * ACTIONS + 2];
+    DWORD both_pads = GetEnvironmentVariableA("PODRACE_PC_PADS", pads, sizeof(pads));
+    if (n && both_pads && (both_pads >= sizeof(pads) || !parse_automatic(pads)))
+        return FALSE;
     // Fixed 1/60 s simulation step solo and linked: a slow frame never moves
     // things further in one step; hitch catch-up makes up the missed steps instead.
     if (!redirect((BYTE *)0x453be6, 0x51f430, fixed_step) ||

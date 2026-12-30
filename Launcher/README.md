@@ -90,6 +90,10 @@ or button for it, or use **Set all in order** to go through every action. Esc ca
 right-clicking an action picks from a list instead. A key or button another action had swaps with
 this one's. Keyboard and controller bindings are saved separately.
 
+Until a player picks something, they're on **Automatic**: the keyboard works, and so does the first controller they
+press a button on in the game, with its default buttons. In solo, Player 2 then takes a second controller of the
+same kind. **Keyboard only** leaves controllers out.
+
 The list comes from the game's own runner, so it shows what the game can read:
 
 - **Xbox-style (XInput) controllers.**

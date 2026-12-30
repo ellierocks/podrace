@@ -165,7 +165,7 @@ impl App {
         shared.push(if self.settings.save_replays || self.shares(mode) { "saving a replay" } else { "no replay" });
         let port = self.my_pc_controls();
         let mine = is_pc.then(|| {
-            let device = setup::device_name(self.settings.pc_players[port].controller);
+            let device = setup::played_on(&self.settings.pc_players[port]);
             format!("You: {device}, {}", self.settings.pc_display().mode())
         });
         let open = self.room_options;
@@ -232,7 +232,7 @@ impl App {
             None => "host's default".into(),
         };
         let mode = s.pc_display().mode();
-        let device = setup::device_name(s.pc_players[port].controller);
+        let device = setup::played_on(&s.pc_players[port]);
         let row = |ui: &mut egui::Ui, text: String, link: &str, tip: &str| {
             ui.horizontal(|ui| {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {

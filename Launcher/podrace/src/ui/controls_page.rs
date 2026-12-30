@@ -70,6 +70,11 @@ impl App {
                 self.settings.pc_players[player].choose(device);
                 self.pc_binding = None;
             }
+            Some(PcControl::KeyboardOnly(player)) => {
+                self.settings.pc_players[player].choose(None);
+                self.settings.pc_players[player].keyboard_only = true;
+                self.pc_binding = None;
+            }
             Some(PcControl::Wait(player, action, all)) => {
                 self.pc_binding = Some(PcBinding {
                     player,
@@ -855,6 +860,7 @@ pub(super) enum PcControl {
     /// Show this player.
     Player(usize),
     Device(usize, Option<u8>),
+    KeyboardOnly(usize),
     /// Wait for this action's key or button (and then the rest).
     Wait(usize, usize, bool),
     Stop,
@@ -972,8 +978,8 @@ fn pc_device(ui: &mut egui::Ui, view: &PcControls, action: &mut Option<PcControl
     let port = view.port;
     let player = &view.players[port];
     ui.horizontal_wrapped(|ui| {
-        let mut device = |value: Option<u8>, text: String, lit: bool, color| {
-            let chosen = player.controller == value;
+        let mut device = |value: Option<u8>, keyboard_only: bool, text: String, lit: bool, color| {
+            let chosen = player.controller == value && player.keyboard_only == keyboard_only;
             let text = RichText::new(text).color(if chosen { TEXT } else { color });
             let mut button = egui::Button::new(text).min_size(Vec2::new(0.0, 32.0));
             if chosen {
@@ -982,11 +988,16 @@ fn pc_device(ui: &mut egui::Ui, view: &PcControls, action: &mut Option<PcControl
             if lit {
                 button = button.stroke(Stroke::new(2.0, GOOD));
             }
-            if ui.add(button).clicked() && !chosen {
-                *action = Some(PcControl::Device(port, value));
+            let button = ui.add(button);
+            if button.clicked() && !chosen {
+                *action =
+                    Some(if keyboard_only { PcControl::KeyboardOnly(port) } else { PcControl::Device(port, value) });
             }
+            button
         };
-        device(None, "Keyboard".into(), false, TEXT);
+        device(None, false, "Automatic".into(), false, TEXT)
+            .on_hover_text("The keyboard, and the first controller you press a button on in the game.");
+        device(None, true, "Keyboard only".into(), false, TEXT);
         for n in 1..=DEVICES {
             let (kind, number) = kind_of(Some(n));
             let label = |pad: Option<crate::pc_pads::Pad>| match kind {
@@ -995,11 +1006,11 @@ fn pc_device(ui: &mut egui::Ui, view: &PcControls, action: &mut Option<PcControl
                 _ => format!("{} {number}", pad.map_or("Controller", |p| p.maker())),
             };
             if let Some(pad) = view.pad(n) {
-                device(Some(n), label(Some(pad)), pad.held != 0, TEXT);
+                device(Some(n), false, label(Some(pad)), pad.held != 0, TEXT);
             } else if player.controller == Some(n) {
                 let gone = view.seen.is_some_and(|s| s.ready);
                 let state = if gone { " (not connected)" } else { "" };
-                device(Some(n), label(None) + state, false, WEAK);
+                device(Some(n), false, label(None) + state, false, WEAK);
             }
         }
         match view.seen {
@@ -1098,6 +1109,13 @@ fn pc_bindings(ui: &mut egui::Ui, view: &PcControls, action: &mut Option<PcContr
     });
     ui.add_space(4.0);
     ui.label(RichText::new("Switch left and right change characters in Free Play.").small().color(WEAK));
+    if player.automatic() {
+        small(
+            ui,
+            "These are your keys. A controller works too: press a button on it in the game. Pick it above to see or \
+             change its buttons.",
+        );
+    }
     ui.add_space(4.0);
     ui.horizontal_wrapped(|ui| {
         let waiting = view.waiting.is_some_and(|(p, _)| p == port);

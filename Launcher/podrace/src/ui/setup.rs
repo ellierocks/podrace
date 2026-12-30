@@ -129,7 +129,7 @@ impl App {
 
     /// What Player 1 plays the PC game with. The GameCube game takes whatever is plugged in.
     pub(super) fn device_name(&self) -> Option<String> {
-        self.settings.play_pc.then(|| device_name(self.settings.pc_players[0].controller))
+        self.settings.play_pc.then(|| played_on(&self.settings.pc_players[0]))
     }
 
     fn find_game(&mut self, ui: &mut egui::Ui, game: &GameCheck, report: Option<&pc_linux::SetupReport>) {
@@ -299,7 +299,7 @@ impl App {
         // Unplugged since.
         let there = |device: u8| seen.as_ref().is_some_and(|s| s.pads[usize::from(device) - 1].is_some());
         let pad = self.setup[1].pad.filter(|(device, _)| there(*device));
-        note(ui, "Press a button on the controller you want to use, or keep the keyboard.");
+        note(ui, "Press a button on the controller you want to use. You can also press one in the game later, or play with the keyboard.");
         let error = seen.as_ref().and_then(|s| s.error.as_deref());
         let connected: Vec<String> = seen.iter().flat_map(|s| {
             (1..).zip(&s.pads).filter(|(_, pad)| pad.is_some()).map(|(n, _)| device_name(Some(n)))
@@ -352,7 +352,7 @@ impl App {
                 done |= ui.add(step_button(&keep, true)).clicked();
             }
             let keyboard = pad.is_none() && player.controller.is_none();
-            if ui.add(step_button("Use the keyboard", keyboard)).clicked() {
+            if ui.add(step_button("Use the keyboard for now", keyboard)).clicked() {
                 player.choose(None);
                 done = true;
             }
@@ -442,6 +442,11 @@ fn pressed_pad(seen: &crate::pc_pads::Seen) -> Option<(u8, u8)> {
         let held = pad.as_ref()?.held & 0xffff;
         (held != 0).then(|| (device, held.trailing_zeros() as u8))
     })
+}
+
+/// What a player has chosen to play on.
+pub(super) fn played_on(player: &pc_input::Player) -> String {
+    if player.automatic() { "Controller or keyboard".into() } else { device_name(player.controller) }
 }
 
 /// "Xbox controller", and which one past the first.
