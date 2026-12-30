@@ -1,0 +1,581 @@
+//! Rooms: joining and leaving one, its settings, and what its server says.
+
+use crate::*;
+
+impl App {
+    pub(crate) fn player_for(&self, mode: RoomMode) -> PlayerInfo {
+        match mode {
+            RoomMode::GameCube => PlayerInfo {
+                name: self.settings.name.trim().to_string(),
+                version: VERSION.to_string(),
+                game: self.disc_id.as_ref().map(|d| d.game.clone()),
+                revision: self.disc_id.as_ref().map(|d| d.revision),
+                codes: self.codes.hash(),
+                link: Some(podrace_proto::LINK_COMPAT),
+                player_ports: true,
+                room_settings: true,
+                mods: Some(mods::game_keys(mode, self.mod_list(mode))),
+            },
+            RoomMode::Pc => PlayerInfo {
+                name: self.settings.name.trim().to_string(),
+                version: VERSION.to_string(),
+                game: Some(podrace_proto::PC_JP_1_0.to_string()),
+                revision: None,
+                codes: None,
+                link: Some(podrace_proto::LINK_COMPAT),
+                player_ports: false,
+                room_settings: true,
+                mods: Some(mods::game_keys(mode, self.mod_list(mode))),
+            },
+        }
+    }
+
+    pub(crate) fn local_room_settings(&self, game: RoomMode) -> RoomSettings {
+        // A mod this Podrace doesn't have stops the run before it starts (room_mods).
+        let mut mods: Vec<_> = self
+            .mod_list(game)
+            .iter()
+            .filter(|m| m.shared(game) && self.settings.mods(game).contains(&m.id))
+            .map(|m| self.with_options(game, m))
+            .collect();
+        if mods::options_fit(game, &mods).is_err() {
+            // More than a message to the server holds, which stops the run too.
+            mods.iter_mut().for_each(|m| m.set.clear());
+        }
+        let mods: Vec<_> = mods.iter().map(mods::Mod::room_mod).collect();
+        if game == RoomMode::Pc {
+            // A PC room only carries the PC game's own options.
+            return RoomSettings {
+                baby_menu: mods.iter().any(|m| m.id == mods::BABY_MENU),
+                mods,
+                ..RoomSettings::default()
+            };
+        }
+        RoomSettings {
+            pause_rollback_on_dropout: self.settings.pause_rollback_on_dropout,
+            dual_core: self.settings.dual_core,
+            fast_loads: self.lobby.as_ref().is_some_and(|lobby| {
+                lobby.seat == 0 && lobby.fast_loads_supported && lobby.fast_loads
+            }),
+            nametags: mods.iter().any(|m| m.id == mods::NAMETAGS),
+            codes_ini: self.codes.active_ini(),
+            code_names: self.codes.active_names(),
+            spectator: false,
+            baby_menu: false,
+            mods,
+        }
+    }
+
+    pub(crate) fn sync_host_room_settings(&mut self) {
+        let Some(game) = self.lobby.as_ref().map(|l| l.mode) else { return };
+        if self.run.is_some() {
+            return;
+        }
+        let next = self.local_room_settings(game);
+        if let Some(lobby) = &mut self.lobby {
+            if lobby.seat == 0 && lobby.room_settings_sync && lobby.room_settings != next {
+                lobby.ready = false;
+                if let Some(peer) = &mut lobby.peer {
+                    peer.ready = false;
+                }
+                lobby.room_settings = next.clone();
+                lobby.room.send(ClientMsg::SetRoomSettings { settings: next });
+            }
+        }
+    }
+
+    pub(crate) fn uses_synced_room_settings(&self) -> bool {
+        self.lobby.as_ref().is_some_and(|lobby| {
+            lobby.mode == RoomMode::GameCube
+                && lobby.room_settings_sync
+                && lobby
+                    .peer
+                    .as_ref()
+                    .map_or(true, |peer| peer.player.room_settings)
+        })
+    }
+
+    pub(crate) fn ready_to_connect(&mut self, mode: RoomMode) -> Result<(), String> {
+        if self.settings.name.trim().is_empty() {
+            return Err("Enter your name.".into());
+        }
+        match mode {
+            RoomMode::GameCube => self.ready_to_play(),
+            RoomMode::Pc => {
+                let install = match self.pc_install().cloned() {
+                    Some(Ok(install)) => install,
+                    Some(Err(why)) => return Err(why.to_string()),
+                    None => return Err("Choose your PC game folder first.".into()),
+                };
+                if !pc::WINE {
+                    pc::find_runner()?;
+                }
+                let prefix = pc::prefix(&self.dirs.data);
+                if let Some(why) = pc::launch_blocker(&prefix, &install, &self.dirs.data.join("pc-run.log")) {
+                    return Err(why);
+                }
+                Ok(())
+            }
+        }
+    }
+
+    /// The disc and the emulator are there to start the game.
+    pub(crate) fn ready_to_play(&self) -> Result<(), String> {
+        match &self.disc_id {
+            None => return Err("Choose your LEGO Star Wars disc image.".into()),
+            Some(id) if id.game != disc::LSW1 => {
+                return Err(format!(
+                    "That disc is {}, not LEGO Star Wars: The Video Game (USA, {}).",
+                    id.game,
+                    disc::LSW1
+                ))
+            }
+            _ => {}
+        }
+        if game::find_emulator(&self.settings).is_none() {
+            return Err(
+                "The emulator (podrace-emu) isn't beside Podrace. Set it in Settings.".into(),
+            );
+        }
+        Ok(())
+    }
+
+    pub(crate) fn connect(&mut self, mode: RoomMode, room: Option<String>) {
+        (self.error, self.ended) = (None, None);
+        if self.lobby.is_some() {
+            self.error = Some("Leave your current room first.".into());
+            return;
+        }
+        if self.playback.is_some() || self.pc_playback.is_some() {
+            self.error = Some("Close the replay first.".into());
+            return;
+        }
+        if self.watching.is_some() {
+            self.error = Some("Stop watching first.".into());
+            return;
+        }
+        if self.solo.is_some() {
+            self.error = Some("Close your solo run first.".into());
+            return;
+        }
+        if self.pc_starting || self.pc_game.is_some() {
+            self.error = Some("Close the PC game first.".into());
+            return;
+        }
+        if let Err(e) = self.ready_to_connect(mode) {
+            self.error = Some(e);
+            return;
+        }
+        let pc_lock = if mode == RoomMode::Pc {
+            match pc_saves::open_room(&self.dirs.data) {
+                Ok(lock) => Some(lock),
+                Err(e) => {
+                    self.error = Some(format!("Couldn't open the PC co-op folder: {e}"));
+                    return;
+                }
+            }
+        } else {
+            None
+        };
+        if room.is_some() || self.sharing.as_ref().is_some_and(|s| s.mode != mode) {
+            self.sharing = None; // Only a room's host can.
+        }
+        self.load_mods(mode);
+        self.settings.save(&self.dirs);
+        let url = if self.host_here && room.is_none() {
+            if let Err(e) = self.start_hosting() {
+                self.error = Some(e);
+                return;
+            }
+            vec![format!("ws://127.0.0.1:{}", self.settings.host_port)]
+        } else {
+            net::server_urls(self.settings.server())
+        };
+        let wake = self.wake.clone();
+        self.room_generation += 1;
+        let room_conn = net::connect(
+            url.clone(),
+            room,
+            self.player_for(mode),
+            None,
+            self.room_generation,
+            self.events_tx.clone(),
+            move || wake(),
+        );
+        self.log.clear();
+        let initial_settings = self.local_room_settings(mode);
+        self.lobby = Some(Lobby {
+            mode,
+            room: room_conn,
+            code: None,
+            seat: 0,
+            id: String::new(),
+            peer: None,
+            ready: false,
+            player_ports: false,
+            swapped: false,
+            room_settings_sync: false,
+            fast_loads_supported: false,
+            mod_options_supported: false,
+            room_settings: initial_settings,
+            fast_loads: false,
+            chat: String::new(),
+            offline: false,
+            urls: url,
+            resume: None,
+            reconnect: None,
+            held_signals: Vec::new(),
+            host_gone: false,
+            host_saves: None,
+            _pc_lock: pc_lock,
+            restart: false,
+            session: 0,
+            same_session: false,
+            starting: false,
+            told_mods: None,
+        });
+    }
+
+    /// Offline mid-run with a seat the server holds: try to take it back when it's time.
+    pub(crate) fn reconnect_room(&mut self, ctx: &egui::Context) {
+        let mode = self.lobby.as_ref().map_or(RoomMode::GameCube, |l| l.mode);
+        let player = self.player_for(mode);
+        let Some(lobby) = &mut self.lobby else { return };
+        let Some(reconnect) = &lobby.reconnect else {
+            return;
+        };
+        let now = std::time::Instant::now();
+        if now < reconnect.at {
+            ctx.request_repaint_after(reconnect.at - now);
+            return;
+        }
+        let (Some(code), Some(token)) = (lobby.code.clone(), lobby.resume.clone()) else {
+            lobby.reconnect = None;
+            return;
+        };
+        // Due again only once this attempt fails (Event::Disconnected).
+        lobby.reconnect.as_mut().unwrap().at = reconnect.until;
+        let wake = self.wake.clone();
+        self.room_generation += 1;
+        lobby.room = net::connect(
+            lobby.urls.clone(),
+            Some(code),
+            player,
+            Some(token),
+            self.room_generation,
+            self.events_tx.clone(),
+            move || wake(),
+        );
+    }
+
+    pub(crate) fn start_hosting(&mut self) -> Result<(), String> {
+        if self.hosted.is_some() {
+            return Ok(());
+        }
+        let addr = SocketAddr::from(([0, 0, 0, 0], self.settings.host_port));
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .map_err(|e| e.to_string())?;
+        let listener = runtime
+            .block_on(tokio::net::TcpListener::bind(addr))
+            .map_err(|e| format!("Couldn't open port {}: {e}", self.settings.host_port))?;
+        runtime.spawn(podrace_server::serve(listener));
+        self.hosted = Some(runtime);
+        Ok(())
+    }
+
+    pub(crate) fn leave(&mut self) {
+        if let Some(run) = &mut self.run {
+            run.stop("the other player left the room");
+        }
+        self.lobby = None;
+        self.share_over();
+        self.pending_signals.clear();
+        if let Some(runtime) = self.hosted.take() {
+            runtime.shutdown_background();
+        }
+    }
+
+    /// Leaves a room that went away during the run. True if it had.
+    pub(crate) fn leave_gone_room(&mut self) -> bool {
+        let Some(lobby) = &self.lobby else { return false };
+        if lobby.offline {
+            self.leave();
+            self.error = Some("Lost the room server.".into());
+        } else if lobby.host_gone {
+            self.leave();
+            self.notice = Some("The host closed the room.".into());
+        } else {
+            return false;
+        }
+        true
+    }
+
+    pub(crate) fn compatible(&self, peer: &PlayerInfo) -> Result<(), String> {
+        let mode = self.lobby.as_ref().map_or(RoomMode::GameCube, |l| l.mode);
+        let mine = self.player_for(mode);
+        let sync = self.lobby.as_ref().is_some_and(|l| l.room_settings_sync);
+        compatible_players(&mine, peer, sync)?;
+        self.room_mods(peer).map(|_| ())
+    }
+
+    pub(crate) fn on_server(&mut self, msg: ServerMsg) {
+        let Some(game) = self.lobby.as_ref().map(|l| l.mode) else { return };
+        let local_settings = self.local_room_settings(game);
+        let Some(lobby) = &mut self.lobby else { return };
+        match msg {
+            ServerMsg::Joined {
+                room,
+                seat,
+                id,
+                player_ports,
+                room_settings,
+                fast_loads_supported,
+                mod_options,
+                resume,
+            } => {
+                if lobby.offline && lobby.code.as_deref() == Some(room.as_str()) {
+                    // Back in the room mid-run.
+                    lobby.offline = false;
+                    lobby.reconnect = None;
+                    for data in lobby.held_signals.drain(..) {
+                        lobby.room.send(ClientMsg::Signal { data });
+                    }
+                    self.log.push("Back in the room.".into());
+                    return;
+                }
+                lobby.resume = resume;
+                self.log.push(if seat == 0 {
+                    format!("Room {room} is open. Send your partner the code.")
+                } else {
+                    format!("Joined room {room}.")
+                });
+                lobby.code = Some(room);
+                lobby.seat = seat;
+                lobby.id = id;
+                lobby.player_ports = player_ports;
+                lobby.room_settings_sync = room_settings;
+                lobby.fast_loads_supported = fast_loads_supported;
+                lobby.mod_options_supported = mod_options;
+                if seat == 0 && room_settings {
+                    lobby.room_settings = local_settings.clone();
+                    lobby.room.send(ClientMsg::SetRoomSettings {
+                        settings: local_settings,
+                    });
+                }
+            }
+            ServerMsg::Peer { seat, id, player } => {
+                // Coming back into the room repeats who's there.
+                if lobby.peer.as_ref().is_some_and(|p| p.id == id) {
+                    return;
+                }
+                self.log.push(format!("{} is here.", player.name));
+                lobby.peer = Some(Peer {
+                    seat,
+                    id,
+                    player,
+                    ready: false,
+                    looks: Vec::new(),
+                });
+                lobby.told_mods = None;
+                if lobby.seat == 0 && lobby.room_settings_sync {
+                    lobby.room_settings = local_settings.clone();
+                    lobby.room.send(ClientMsg::SetRoomSettings {
+                        settings: local_settings,
+                    });
+                }
+                self.tell_mods();
+            }
+            ServerMsg::PeerAway => {
+                if let Some(peer) = &lobby.peer {
+                    self.log.push(format!(
+                        "{} lost the room server; the run carries on over the link.",
+                        peer.player.name
+                    ));
+                }
+            }
+            ServerMsg::PeerBack => {
+                if let Some(peer) = &lobby.peer {
+                    self.log
+                        .push(format!("{} is back in the room.", peer.player.name));
+                }
+            }
+            ServerMsg::PeerLeft if self.run.is_some() => {
+                // Mid-run the game's own link decides: it ends the run if the other game is gone.
+                let name = lobby
+                    .peer
+                    .as_ref()
+                    .map(|p| p.player.name.clone())
+                    .unwrap_or_default();
+                self.log.push(format!(
+                    "{name} left the room; the run carries on over the link."
+                ));
+                if lobby.seat != 0 {
+                    lobby.host_gone = true;
+                } else {
+                    // The seat is free for the next to join once the run ends.
+                    lobby.peer = None;
+                    lobby.ready = false;
+                    lobby.swapped = false;
+                }
+            }
+            ServerMsg::PeerLeft => {
+                lobby.starting = false;
+                if lobby.seat != 0 {
+                    self.leave();
+                    self.notice = Some("The host closed the room.".into());
+                    return;
+                }
+                if let Some(peer) = lobby.peer.take() {
+                    self.log.push(format!("{} left.", peer.player.name));
+                }
+                lobby.ready = false;
+                lobby.swapped = false;
+                // They left after a reset, so the next run is a new one, with whoever comes next.
+                (lobby.restart, lobby.same_session) = (false, false);
+                self.share_over();
+            }
+            ServerMsg::PeerReady { ready } => {
+                lobby.starting = false;
+                if let Some(peer) = &mut lobby.peer {
+                    peer.ready = ready;
+                }
+                self.restart_if_ready();
+            }
+            ServerMsg::PlayerPorts { swapped } => {
+                if lobby.mode != RoomMode::GameCube {
+                    return;
+                }
+                lobby.swapped = swapped;
+                lobby.starting = false;
+                lobby.ready = false;
+                if let Some(peer) = &mut lobby.peer {
+                    peer.ready = false;
+                }
+            }
+            ServerMsg::RoomSettings { mut settings } => {
+                // A room server from before 0.9.0 leaves the mods out of what it sends back. Keep the
+                // host's, so the room still says that it can't run them.
+                if lobby.seat == 0 && settings.mods.is_empty() {
+                    settings.mods = std::mem::take(&mut lobby.room_settings.mods);
+                }
+                lobby.room_settings = settings;
+                lobby.starting = false;
+                lobby.ready = false;
+                if let Some(peer) = &mut lobby.peer {
+                    peer.ready = false;
+                }
+            }
+            ServerMsg::Start {
+                delay,
+                run,
+                swapped,
+                fast_loads,
+            } => {
+                // Any here are left from the last run: the server sends Start before this run's. An old
+                // offer would keep the new link from opening for 10 seconds or more.
+                self.pending_signals.clear();
+                lobby.ready = false;
+                lobby.restart = false;
+                lobby.starting = false;
+                if let Some(peer) = &mut lobby.peer {
+                    peer.ready = false;
+                }
+                self.start_run(delay, run, swapped, fast_loads);
+            }
+            ServerMsg::PeerEnded { reason } => {
+                let name = lobby
+                    .peer
+                    .as_ref()
+                    .map(|p| p.player.name.clone())
+                    .unwrap_or_default();
+                let reset = reason == "reset" && lobby.mode == RoomMode::Pc;
+                if reset {
+                    lobby.restart = true;
+                    lobby.same_session = true;
+                }
+                let why = if reset {
+                    format!("{name} reset the run")
+                } else if reason == "stopped" {
+                    format!("{name} stopped the run")
+                } else {
+                    format!("{name}'s game ended: {reason}")
+                };
+                match &mut self.run {
+                    // Ours ends too, saying why: the games can't go on apart.
+                    Some(run) if run.status != "ended" && !run.stopping => {
+                        run.peer_ended = true;
+                        let why = run.never_linked().unwrap_or(why);
+                        run.stop(&why);
+                    }
+                    Some(_) => {}
+                    None => {
+                        self.log.push(format!("{why}."));
+                        if reset {
+                            self.ready_to_restart();
+                        }
+                    }
+                }
+            }
+            ServerMsg::Signal { data } => {
+                if let Some(told) = mods::from_message(&data) {
+                    if let Some(peer) = &mut lobby.peer {
+                        peer.looks = told.looks;
+                        // They can add one while in the room.
+                        peer.player.mods = told.have.or(peer.player.mods.take());
+                    }
+                    return;
+                }
+                if let Some(saves) = pc_saves::from_message(&data) {
+                    if lobby.seat != 0 {
+                        // Without them the games would start apart; the run refuses to start.
+                        lobby.host_saves = saves.inspect_err(|why| self.log.push(why.clone())).ok();
+                    }
+                    return;
+                }
+                match self.run.as_ref().and_then(|r| r.game.as_ref()) {
+                    Some(game) => game.signal(&data),
+                    None => self.pending_signals.push(data),
+                }
+            }
+            ServerMsg::Chat { text } => {
+                let name = lobby
+                    .peer
+                    .as_ref()
+                    .map(|p| p.player.name.clone())
+                    .unwrap_or_default();
+                self.log.push(format!("{name}: {text}"));
+            }
+            ServerMsg::Error { message } => {
+                lobby.starting = false;
+                self.error = Some(message);
+            }
+        }
+    }
+
+    /// A reset's game has closed: ready up again, and the host starts once both are.
+    pub(crate) fn ready_to_restart(&mut self) {
+        let Some(lobby) = &mut self.lobby else { return };
+        if lobby.peer.is_none() {
+            (lobby.restart, lobby.same_session) = (false, false);
+            return self.share_over();
+        }
+        lobby.ready = true;
+        lobby.room.send(ClientMsg::Ready {
+            ready: true,
+            swapped: false,
+        });
+        self.restart_if_ready();
+    }
+
+    pub(crate) fn restart_if_ready(&mut self) {
+        let Some(lobby) = &mut self.lobby else { return };
+        let both = lobby.ready && lobby.peer.as_ref().is_some_and(|p| p.ready);
+        if lobby.restart && lobby.seat == 0 && both && self.run.is_none() {
+            lobby.restart = false;
+            self.start_room_run();
+        }
+    }
+}

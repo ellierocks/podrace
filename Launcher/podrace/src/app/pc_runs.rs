@@ -1,0 +1,381 @@
+//! Starting, following and ending runs of the PC version.
+
+use crate::*;
+
+impl App {
+    // on_exit already requested Stop for linked games and replays. Keep
+    // their pipes and the host's room lock alive until the game is done,
+    // then keep the host's saves and finish the replay. A solo game plays
+    // on without Podrace.
+    pub(crate) fn finish_pc_games(&mut self) {
+        if let Some(RunningGame::Pc(game)) = self.run.as_ref().and_then(|r| r.game.as_ref()) {
+            if !game.wait_for_exit() {
+                return; // Leave the host recovery marker for the next room.
+            }
+            if self.lobby.as_ref().is_some_and(|l| l.seat == 0) {
+                self.keep_host_saves();
+            }
+            if let Some(path) = self.run.as_mut().and_then(|r| r.replay.take()) {
+                self.finish_pc_replay(path, false, false);
+            }
+        }
+        self.pc_preparer.close(&self.dirs.data);
+        if self.watching.take().is_some_and(|watching| watching.playing() && watching.wait_for_exit()) {
+            pc_saves::cleanup(&pc_saves::playback_dir(&self.dirs.data));
+        }
+        if let Some(game) = self.pc_playback.as_ref().and_then(|p| p.game.as_ref()) {
+            if game.wait_for_exit() {
+                pc_saves::cleanup(&pc_saves::playback_dir(&self.dirs.data));
+            }
+        }
+    }
+
+    /// The PC install as checked at the chosen path, checking it again when the path changed.
+    pub(crate) fn pc_install(&mut self) -> Option<&Result<pc::Install, pc::InstallError>> {
+        let path = self.settings.pc_game.clone()?;
+        if self.pc_check.as_ref().is_none_or(|(at, _)| *at != path) {
+            let checked = pc::check(&path);
+            self.pc_check = Some((path, checked));
+        }
+        self.pc_check.as_ref().map(|(_, checked)| checked)
+    }
+
+    /// Forgets a failed check, so a folder that has been fixed or plugged back in is looked at again.
+    pub(crate) fn recheck_pc_install(&mut self) {
+        if matches!(self.pc_check, Some((_, Err(_)))) {
+            self.pc_check = None;
+        }
+    }
+
+    /// Whether the PC game is still running.
+    pub(crate) fn pc_running(&mut self, ctx: &egui::Context) -> bool {
+        if pc::WINE || self.pc_game.is_none() {
+            return self.pc_game.is_some();
+        }
+        let running = self.poll_pc_game();
+        if running {
+            ctx.request_repaint_after(std::time::Duration::from_secs(1));
+        } else if self.pc_starting || self.error.is_some() {
+            ctx.request_repaint();
+        }
+        running
+    }
+
+    pub(crate) fn poll_pc_game(&mut self) -> bool {
+        let Some(game) = self.pc_game.as_mut() else {
+            return false;
+        };
+        match game.try_wait() {
+            Ok(None) => return true,
+            Ok(Some(status)) => {
+                let log = game.log.clone();
+                let code = status.code();
+                let replay = game.replay.take();
+                let recording = replay.clone();
+                let ended = game.ended().filter(|_| code != Some(pc::CRASH_CODE));
+                self.pc_game = None;
+                if let Some(path) = replay {
+                    self.finish_pc_replay(path, matches!(code, Some(0 | pc::RESET_CODE)), true);
+                }
+                // The game's fast reset (Ctrl+Shift+R) closes it with code 4.
+                if code == Some(pc::RESET_CODE) {
+                    self.start_pc(true, pc::dxvk_passed(&log));
+                    return false;
+                }
+                self.share_over();
+                self.ended = Some(Ending::of_solo(code, ended.as_deref(), false, recording, log, true));
+            }
+            Err(_) => {
+                let replay = game.replay.take();
+                self.ended = Some(Ending::of_solo(None, None, false, replay.clone(), game.log.clone(), true));
+                self.pc_game = None;
+                self.share_over();
+                if let Some(path) = replay {
+                    self.finish_pc_replay(path, false, true);
+                }
+            }
+        }
+        false
+    }
+
+    /// Starts the PC game solo, off the UI thread: Wine's first run sets up its prefix. `again`: it was just
+    /// reset, so this goes on with the same run.
+    pub(crate) fn start_pc(&mut self, again: bool, dxvk_passed: bool) {
+        (self.error, self.ended) = (None, None);
+        if self.lobby.is_some() || self.run.is_some() {
+            self.error = Some("Leave the room first.".into());
+            return;
+        }
+        if self.solo.is_some() {
+            self.error = Some("Close your solo run first.".into());
+            return;
+        }
+        if self.playback.is_some() || self.pc_playback.is_some() {
+            self.error = Some("Close the replay first.".into());
+            return;
+        }
+        if self.watching.is_some() {
+            self.error = Some("Stop watching first.".into());
+            return;
+        }
+        let Some(Ok(install)) = self.pc_install().cloned() else {
+            return;
+        };
+        let prefix = pc::prefix(&self.dirs.data);
+        if let Some(why) = pc::launch_blocker(&prefix, &install, &self.dirs.data.join("pc-game.log")) {
+            self.error = Some(why);
+            return;
+        }
+        self.load_mods(RoomMode::Pc);
+        let mods = match self.picked_mods(RoomMode::Pc) {
+            Ok(mods) => mods,
+            Err(why) => {
+                self.error = Some(why);
+                return;
+            }
+        };
+        let used: Vec<_> = mods.iter().map(|m| mods::Used::new(RoomMode::Pc, m, &[0])).collect();
+        self.pc_starting = true;
+        self.settings.save(&self.dirs);
+        let display = self.settings.pc_display();
+        let controls = self.settings.pc_controls(self.settings.pc_players);
+        let skip_intro = self.settings.pc_skip_intro;
+        let started = replays::now();
+        if !again {
+            self.pc_session = started;
+        }
+        let record = (self.settings.pc_record_solo || self.shares(RoomMode::Pc)).then(|| {
+            let meta = pc_replays::PcMeta {
+                game: podrace_proto::PC_JP_1_0.to_string(),
+                version: VERSION.to_string(),
+                link_compat: Some(podrace_proto::LINK_COMPAT),
+                started,
+                session: self.pc_session,
+                room: String::new(),
+                seat: 0,
+                me: self.settings.name.trim().to_string(),
+                partner: String::new(),
+                solo: true,
+                baby_menu: false,
+                all_effects: true,
+                delay: 0,
+                exe_sha256: pc::JP_SHA256.to_string(),
+                commit: pc_replays::commit(),
+            };
+            (pc_replays::root(&self.dirs.data), meta)
+        });
+        let log = self.dirs.data.join("pc-game.log");
+        let tx = self.events_tx.clone();
+        let wake = self.wake.clone();
+        std::thread::spawn(move || {
+            let _ = std::fs::create_dir_all(log.parent().unwrap_or(&log));
+            let start = || {
+                // Asked to record, so it doesn't start a run that wouldn't be.
+                let replay = match record {
+                    Some((root, meta)) => Some(
+                        pc_saves::solo(&install.root)
+                            .and_then(|saves| pc_replays::create(&root, &meta, &used, &saves))
+                            .map_err(|e| format!("Couldn't start recording: {e}. To play without a replay, turn off Save a replay on Play."))?,
+                    ),
+                    None => None,
+                };
+                pc::launch(
+                    &install, &prefix, &log, display, &controls, &mods, replay.clone(), skip_intro, dxvk_passed,
+                )
+                .inspect_err(|_| {
+                    if let Some(path) = &replay {
+                        let _ = pc_replays::delete(path);
+                    }
+                })
+            };
+            let _ = tx.send(Event::PcStarted(start()));
+            wake();
+        });
+    }
+
+    /// After the host's PC run, its saves go back where its next run starts from.
+    pub(crate) fn keep_host_saves(&mut self) {
+        let Some(Ok(install)) = self.pc_install().cloned() else { return };
+        let run_dir = pc_saves::run_dir(&self.dirs.data);
+        if let Err(e) = pc_saves::keep(&run_dir, &self.dirs.data, &install.root) {
+            self.log.push(format!("Couldn't keep your co-op saves: {e}"));
+        }
+    }
+
+    pub(crate) fn start_pc_run(&mut self, delay: u8, run: String) {
+        // The game needs the adapter, and a minimised window doesn't draw the page that frees it.
+        self.pc_pads = None;
+        self.pc_binding = None;
+        self.pc_rolling = None;
+        let install = match self.pc_install().cloned() {
+            Some(Ok(install)) => install,
+            Some(Err(why)) => {
+                if let Some(lobby) = &self.lobby {
+                    lobby.room.send(ClientMsg::Ended {
+                        reason: "PC game install isn't ready".into(),
+                    });
+                }
+                self.error = Some(why.to_string());
+                return;
+            }
+            None => {
+                if let Some(lobby) = &self.lobby {
+                    lobby.room.send(ClientMsg::Ended {
+                        reason: "PC game folder isn't chosen".into(),
+                    });
+                }
+                self.error = Some("Choose your PC game folder first.".into());
+                return;
+            }
+        };
+        let prefix = pc::prefix(&self.dirs.data);
+        if let Some(why) = pc::launch_blocker(&prefix, &install, &self.dirs.data.join("pc-run.log")) {
+            if let Some(lobby) = &self.lobby {
+                lobby.room.send(ClientMsg::Ended {
+                    reason: "couldn't start the PC game".into(),
+                });
+            }
+            self.error = Some(why);
+            return;
+        }
+        let saves = self.lobby.as_mut().and_then(|l| l.host_saves.take());
+        let Some(saves) = saves else {
+            if let Some(lobby) = &self.lobby {
+                lobby.room.send(ClientMsg::Ended {
+                    reason: "the host's saves didn't arrive".into(),
+                });
+            }
+            self.error = Some("The host's saves didn't arrive. Try starting again.".into());
+            return;
+        };
+        let Some(lobby) = &mut self.lobby else { return };
+        let started = replays::now();
+        let again = std::mem::take(&mut lobby.same_session);
+        if !again {
+            self.share_over();
+        }
+        let Some(lobby) = &mut self.lobby else { return };
+        let session = if again { lobby.session } else { started };
+        lobby.session = session;
+        let dxvk_passed = again && pc::dxvk_passed(&self.dirs.data.join("pc-run.log"));
+        let Some(lobby) = &self.lobby else { return };
+        let Some(peer) = &lobby.peer else { return };
+        let (mods, used) = match self.room_mods(&peer.player) {
+            Ok((shared, looks)) => (
+                shared.iter().chain(&looks).cloned().collect(),
+                mods::used_in_room(RoomMode::Pc, &shared, &looks, lobby.seat, &peer.looks),
+            ),
+            Err(why) => {
+                lobby.room.send(ClientMsg::Ended {
+                    reason: "couldn't turn on the mods".into(),
+                });
+                self.error = Some(why);
+                return;
+            }
+        };
+        let record = if self.settings.save_replays || self.shares(RoomMode::Pc) {
+            let meta = pc_replays::PcMeta {
+                game: podrace_proto::PC_JP_1_0.to_string(),
+                version: VERSION.to_string(),
+                link_compat: Some(podrace_proto::LINK_COMPAT),
+                started,
+                session,
+                room: lobby.code.clone().unwrap_or_default(),
+                seat: lobby.seat,
+                me: self.settings.name.trim().to_string(),
+                partner: peer.player.name.clone(),
+                solo: false,
+                baby_menu: false,
+                all_effects: true,
+                delay,
+                exe_sha256: pc::JP_SHA256.to_string(),
+                commit: pc_replays::commit(),
+            };
+            match pc_replays::create(&pc_replays::root(&self.dirs.data), &meta, &used, &saves) {
+                Ok(path) => Some(path),
+                Err(e) => {
+                    self.log
+                        .push(format!("Couldn't save a replay of this run: {e}"));
+                    None
+                }
+            }
+        } else {
+            None
+        };
+        let plan = pc::LinkPlan {
+            seat: lobby.seat,
+            run,
+            me: lobby.id.clone(),
+            peer: peer.id.clone(),
+            delay,
+            names: game::seat_names(lobby.seat, &self.settings.name, &peer.player.name),
+            mods,
+            show_ping: self.settings.pc_show_ping,
+            record: record.clone(),
+            dxvk_passed,
+        };
+        self.settings.save(&self.dirs);
+        self.run_generation += 1;
+        let generation = self.run_generation;
+        self.log.push(if delay == 0 {
+            "Run started with automatic input delay.".to_string()
+        } else {
+            format!("Run started with input delay {delay}.")
+        });
+        self.run = Some(Run {
+            generation,
+            mode: RoomMode::Pc,
+            game: None,
+            swapped: false,
+            status: "starting".into(),
+            detail: String::new(),
+            stopping: false,
+            stop_reason: None,
+            playing: false,
+            desync: None,
+            repairs: Vec::new(),
+            peer_ended: false,
+            path: String::new(),
+            replay: record,
+        });
+        let recording = self.run.as_ref().and_then(|run| run.replay.clone());
+        self.share_run(RoomMode::Pc, recording.as_deref(), again);
+        let display = self.settings.pc_display();
+        let controls = self.settings.pc_controls(self.settings.pc_link_players());
+        let log = self.dirs.data.join("pc-run.log");
+        let run_dir = pc_saves::run_dir(&self.dirs.data);
+        let events = self.events_tx.clone();
+        let wake = self.wake.clone();
+        std::thread::spawn(move || {
+            let started = pc::launch_link(
+                &install,
+                &run_dir,
+                &saves,
+                &prefix,
+                &log,
+                display,
+                &controls,
+                &plan,
+                generation,
+                events.clone(),
+                wake.clone(),
+            );
+            let _ = events.send(Event::PcLinkStarted(generation, started));
+            wake();
+        });
+    }
+
+    /// None without a game folder.
+    pub(crate) fn pc_setup(&mut self) -> Option<Result<pc_watch::Setup, String>> {
+        let install = match self.pc_install().cloned()? {
+            Ok(install) => install,
+            Err(why) => return Some(Err(why.to_string())),
+        };
+        let mods = match &self.pc_mods.found {
+            Some(Err(why)) => Err(why.clone()),
+            _ => Ok(self.mod_list(RoomMode::Pc).to_vec()),
+        };
+        let display = self.settings.pc_display();
+        Some(Ok(pc_watch::Setup { data: self.dirs.data.clone(), install, display, mods }))
+    }
+}
