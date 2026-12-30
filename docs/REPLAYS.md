@@ -13,8 +13,8 @@ Below are all your runs, the newest first. **Watch** plays one. Click a run for 
 the rest: other attempts, **Check**, **Save as video…**, **Export…**, **Open folder** and **Delete…**.
 
 - **Find a run** by chapter, player, date or filename. **Finished only** hides the ones that no category counts as complete.
-- **What's saved:** **More** has **Save co-op runs** and **Save solo runs**, for both games. Turn off the one you don't want
-  before a practice run. **Save a replay** under **Solo** is the same switch as the second.
+- **What's saved:** **More** has **Save co-op runs**, which counts for both games, and **Save solo runs**, which GameCube and
+  PC each have their own: switch games to set the other. Turn off the one you don't want before a practice run. **Save a replay** under **Solo** is the same switch as the second.
 - **Share a run:** **Export…** saves its file, and another player adds it with **Import…**.
 
 A recording that was cut short, by a crash for example, still plays up to that point.
@@ -124,6 +124,7 @@ When a replay reaches the end, Podrace says how it went.
 | Result | What it means |
 |---|---|
 | **Verified** | It played from start to end without a jump, and matched the recording all the way. On PC the unseen playback counts too, so you can jump around and still get it |
+| **Matched all console samples from start to end** (Wii) | Every check in a recording from a real Wii matched |
 | **Not verified** or **Played (seeked, not verified)** | It reached the end, but you jumped, started from a chapter, or the recording has a part that can't be checked. Watch from the start without jumping |
 | **Played with 1 correction**, or more (PC) | It differed somewhere, and a state saved in the file put it right. The places are listed. Fine for watching, but not verified |
 | **Played, but the file has nothing to check it with** (PC) | The recording is too short, or has no checks in it |

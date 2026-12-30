@@ -6,7 +6,7 @@ PC release there's [another guide](PC-GUIDE.md).
 ## You need
 
 - **Your own copy of the USA disc**, `GL5E4F`, as an ISO, GCM, RVZ, WIA or CISO file. Podrace never downloads or shares
-  the game.
+  the game. For co-op, both of you need the same revision of the disc; the room says when they differ.
 - **Windows 10 or later**, or **Linux** on x86-64 with glibc 2.35 or newer (Ubuntu 22.04, Debian 12, SteamOS 3 and later).
 - **A controller or the keyboard.** A GameCube controller on an adapter works best.
 
@@ -18,7 +18,7 @@ You don't need Dolphin. Podrace has its own emulator, and doesn't touch a Dolphi
    - **Windows:** run the `.msi`. It needs no administrator, and offers to set up a GameCube adapter at the end. Podrace
      isn't signed, so Windows may say it protected your PC: if the file came from that page, click **More info**, then
      **Run anyway**.
-   - **Linux:** unzip the `linux-x64` zip and start `podrace`.
+   - **Linux:** unzip the `linux-x64` zip (not the one ending in `-update`) and start `podrace`.
 2. Choose **GameCube** at the top of the sidebar. **Play** takes you through four steps, and goes on where you were if you
    close Podrace halfway:
    1. **Find your game.** Click **Choose file…** and pick your disc image.

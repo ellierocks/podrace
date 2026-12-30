@@ -109,7 +109,12 @@ for two minutes so that player can get back in. See [Mid-run drops](#mid-run-dro
 The launcher and the room server are different generations. Restart Podrace to update it. If
 you run your own room server, update it too: see [Self-hosting](SELF-HOSTING.md#updating).
 
-**(name) needs a newer Podrace** or **You need a newer Podrace**
+**This room server is too old for this Podrace. Whoever runs it has to update it.**
+
+You're on a room server that somebody hosts themselves, and it is older than Podrace 0.9.22. Ask whoever runs it to
+[update it](SELF-HOSTING.md#updating), or empty *Settings → Online → Room server* to use Podrace's own.
+
+**(name) needs a newer Podrace**, **You need a newer Podrace** or **You need the same Podrace**
 
 The two copies run different co-op versions. Whoever has the older one restarts Podrace to update and joins
 again. **Copy a message for them** has what to tell your partner. With betas on for only one player, the beta
@@ -117,7 +122,8 @@ player turns **Beta releases** off and waits for the next stable release, or the
 
 **You can't play together yet** or **Check the mods**
 
-The panel says what differs: the game or disc revision, Gecko codes, or a mod that one of you doesn't have.
+The panel says what differs: the version of the game (GameCube or PC), the disc or its revision, or a mod that one of
+you doesn't have or has another build of. Gecko codes are the host's, so they never differ.
 
 **Finding a path to (name)…** stays up
 
@@ -167,11 +173,11 @@ new room after the run.
 
 The same thing from your side, for your partner.
 
-**Lost the link, reconnecting…** in the launcher, or **Reconnecting to (name)…** in the game
+**Lost the link, reconnecting…** in the launcher, or **Reconnecting to your friend…** in the game
 
 The link between the two games dropped and is rebuilding. The game waits for your partner
 rather than running ahead. Most drops recover within a few seconds. The game shows
-**Waiting for (name)…** first and switches to **Reconnecting to (name)…** after five seconds.
+**Waiting for your friend…** first and switches to **Reconnecting to your friend…** after five seconds.
 
 ### How a GameCube run ended
 
@@ -188,10 +194,16 @@ connection went down for longer than a short drop. Start a new run.
 The other game sent no input within a minute of the start. It may have failed to start or is still
 compiling shaders after an update. Check that both players can start a solo run.
 
+**The games stopped matching and Podrace repaired it once** (or more often)
+
+The two games differed, the guest's game took over the host's state after a short pause, and the run went on. It still
+counts. Its log and replay show the repair, and such a replay never plays back as **Verified**. Please save a report on
+both sides and open an issue: a repair is a bug to find, even when the run survives it.
+
 **The games stopped matching**
 
-*Desync at frame N* says where. The two games stopped matching, so the run ends rather than carrying on as two different
-games. Desyncs haven't been seen in normal play. The usual cause is a Gecko code that rewrites
+*Desync at frame N* says where. A repair couldn't put the two games right, or they kept differing, so the run ends rather
+than carrying on as two different games. Desyncs haven't been seen in normal play. The usual cause is a Gecko code that rewrites
 the game's code while it runs, or a mod you added. Try the run with custom Gecko codes and added mods
 off. If it still happens, save a report on both sides and open an issue.
 
@@ -273,7 +285,7 @@ to check the whole run.
 **Failed** after watching someone else's PC replay, or one Podrace has no record of making
 
 **Watch** doesn't use the game states in a file Podrace doesn't know is yours, so it can't put a
-difference right. That includes your own runs from an older beta, and solo runs you finished after closing
+difference right. That includes your own runs from an older Podrace, and solo runs you finished after closing
 Podrace.
 **Watch with corrections…**, under **…** beside the run, does. Only use it if you trust whoever made the file, because a file made to
 do harm could take over your PC that way.
@@ -294,7 +306,7 @@ Podrace runs the 32-bit PC game through Wine on Linux. Install Wine for your dis
 SteamOS and Fedora Atomic). Click **Check
 again** on **Play** once installed.
 
-**Podrace's Wine prefix holds the game**
+**Podrace's Wine prefix (folder) holds the game** or **The game is inside Podrace's Wine prefix**
 
 Podrace manages `~/.local/share/podrace/pc-wine` itself and refuses to use a prefix that contains
 the game install. Unset `PODRACE_WINEPREFIX`, or point it at an empty directory outside your game

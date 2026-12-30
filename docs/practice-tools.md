@@ -6,7 +6,7 @@ the same id, and both keep to what's here. This page is for whoever changes one.
 
 The PC ones are in `Launcher/pc/mods/` and the GameCube ones in `Launcher/gc/mods/`: `room-timer`, `room-retry`, `input-display` and
 `hide-scenes`. All are off by default, and a replay lists the ones that were on. On GameCube they're mods and not Gecko codes because all codes share
-3,264 bytes, of which the ones that come with Podrace use 3,248.
+3,264 bytes, and Nocuts Noships alone takes about half of them.
 
 ## Room timer
 

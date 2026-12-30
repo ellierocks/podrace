@@ -132,17 +132,9 @@ seats in its storage across restarts.
 
 ## Updating
 
-Update your room server when you update Podrace. Podrace 0.6.4 added seat holding for mid-run
-drops. An older server can't hold a seat: launchers on it still play, but leave the room if they
-lose it mid-run.
-
-Servers older than 0.8.0 don't know the **Player names** and **Baby menu** settings and drop them, without
-a message. The host then plays with their own choice and the guest with the default, and the two games
-can desync. Update the server before playing 0.8.0 on it.
-
-Servers older than 0.9.0 don't know **Mods**. On one, a GameCube room can't have any on, so the host
-has to turn off **Nametags** too, and a PC room can have only the
-baby menu as a mod that changes the game. The launcher says so before a run.
+Update your room server when you update Podrace, before your players do. Podrace 1.0 doesn't use a server
+older than 0.9.22: the launcher leaves the room and says **This room server is too old for this Podrace.
+Whoever runs it has to update it.** Watching a run live needs one from 0.9.23 or later, so update to 1.0 to have everything.
 
 If the protocol itself changes, launchers say **This room server speaks protocol N, your launcher
 M: update Podrace.** until the server matches. For `podrace-server`, replace the program with
