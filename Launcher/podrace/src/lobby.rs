@@ -48,10 +48,26 @@ pub(crate) struct Lobby {
     /// When the last run with the partner who is here closed. A reset only counts for a run that is
     /// open or has just closed: a room that isn't playing never starts because the other launcher said so.
     pub(crate) run_over: Option<std::time::Instant>,
+    /// The server's id of the partner in the run that is open or was the last, until they leave. Only the two
+    /// who were in a run go on from its reset: someone who takes the seat while the game closes doesn't.
+    pub(crate) run_with: Option<String>,
     /// The host has asked the server to start and it hasn't answered yet.
     pub(crate) starting: bool,
     /// PC: what the partner was last told about our mods (`tell_mods`).
     pub(crate) told_mods: Option<serde_json::Value>,
+}
+
+impl Lobby {
+    /// The partner here is the one from the run that is open or was the last.
+    pub(crate) fn has_run_partner(&self) -> bool {
+        self.peer.as_ref().is_some_and(|peer| self.run_with.as_deref() == Some(peer.id.as_str()))
+    }
+
+    /// The partner of the last run is gone, and with them what a reset of it had set going.
+    pub(crate) fn run_partner_left(&mut self) {
+        (self.restart, self.same_session) = (false, false);
+        (self.run_over, self.run_with) = (None, None);
+    }
 }
 
 /// How long after a run's game closed the other player's reset still starts the next one: their message

@@ -432,6 +432,7 @@ pub(crate) fn enter_room(app: &mut App, mode: RoomMode, seat: u8, partner: bool)
         same_session: false,
         restart: false,
         run_over: None,
+        run_with: None,
         starting: false,
         told_mods: None,
     });
