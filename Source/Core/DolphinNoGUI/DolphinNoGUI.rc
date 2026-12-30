@@ -6,8 +6,7 @@
 IDI_ICON1               ICON                    "..\\..\\..\\Installer\\Orca.ico"
 "dolphin"               ICON                    "..\\..\\..\\Installer\\Orca.ico"
 
-// What Windows, Task Manager and antivirus show for the program (yg-dolphin.exe from 0.3.42,
-// yg-baiji.exe in 0.3.40 and 0.3.41, Orca.exe before).
+// What Windows, Task Manager and antivirus show for the program.
 VS_VERSION_INFO VERSIONINFO
  FILEVERSION ORCA_VERSION_NUM
  PRODUCTVERSION ORCA_VERSION_NUM

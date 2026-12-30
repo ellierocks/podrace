@@ -21,7 +21,6 @@
 #include "Core/ConfigManager.h"
 #include "Core/Core.h"
 #include "Core/Orca/GpuDiagnostics.h"
-#include "Core/Orca/Perf.h"
 #include "Core/Orca/RunProfile.h"
 #include "Core/Orca/Profile.h"
 #include "Core/Orca/Status.h"
@@ -49,8 +48,7 @@ namespace VideoCommon
 namespace
 {
 // Orca: default limit on how long a session's boot waits for shaders before the first frame.
-// Older desktop apps kill a boot that hasn't drawn within 120 s; newer ones set
-// ORCA_SHADER_WAIT_S instead. Anything left compiles in the background, with draws falling back
+// The launcher sets its own with ORCA_SHADER_WAIT_S. Anything left compiles in the background, with draws falling back
 // to ubershaders or being skipped. See ORCA.md, "Match start".
 constexpr std::chrono::seconds BOOT_WAIT{60};
 
@@ -197,7 +195,6 @@ const AbstractPipeline* ShaderCache::GetPipelineForUid(const GXPipelineUid& uid)
     return it->second.first.get();
 
   const bool exists_in_cache = it != m_gx_pipeline_cache.end();
-  const Orca::Perf::CompileScope perf_compile;
   const auto profile_start = std::chrono::steady_clock::now();
   std::unique_ptr<AbstractPipeline> pipeline;
   std::optional<AbstractPipelineConfig> pipeline_config = GetGXPipelineConfig(uid);
@@ -235,7 +232,6 @@ const AbstractPipeline* ShaderCache::GetUberPipelineForUid(const GXUberPipelineU
   if (it != m_gx_uber_pipeline_cache.end() && !it->second.second)
     return it->second.first.get();
 
-  const Orca::Perf::CompileScope perf_compile;
   std::unique_ptr<AbstractPipeline> pipeline;
   std::optional<AbstractPipelineConfig> pipeline_config = GetGXPipelineConfig(uid);
   if (pipeline_config)
@@ -2064,7 +2060,6 @@ ShaderCache::GetEFBCopyToVRAMPipeline(const TextureConversionShaderGen::TCShader
   if (iter != m_efb_copy_to_vram_pipelines.end())
     return iter->second.get();
 
-  const Orca::Perf::CompileScope perf_compile;
   auto shader_code = TextureConversionShaderGen::GeneratePixelShader(m_api_type, uid.GetUidData());
   auto shader = g_gfx->CreateShaderFromSource(
       ShaderStage::Pixel, shader_code.GetBuffer(), nullptr,
@@ -2101,7 +2096,6 @@ const AbstractPipeline* ShaderCache::GetEFBCopyToRAMPipeline(const EFBCopyParams
   if (iter != m_efb_copy_to_ram_pipelines.end())
     return iter->second.get();
 
-  const Orca::Perf::CompileScope perf_compile;
   const std::string shader_code =
       TextureConversionShaderTiled::GenerateEncodingShader(uid, m_api_type);
   const auto shader =
@@ -2222,7 +2216,6 @@ const AbstractPipeline* ShaderCache::GetTextureReinterpretPipeline(TextureFormat
   if (!inserted)
     return iter->second.get();
 
-  const Orca::Perf::CompileScope perf_compile;
   std::string shader_source =
       FramebufferShaderGen::GenerateTextureReinterpretShader(from_format, to_format);
   if (shader_source.empty())

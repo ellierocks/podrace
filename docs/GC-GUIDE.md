@@ -114,8 +114,8 @@ A replay lists the mods and codes that were on, and **Watch** turns on the same 
 
 ## Performance
 
-Start with a solo run, with *Settings → Game → On screen → Frame meter* on **FPS, frame time and graph**. Compare settings in
-the same part of a level.
+Start with a solo run, with the **Frame rate and ping** mod on, which shows how many of the 60 frames a second you get. Compare
+settings in the same part of a level.
 
 **If solo stutters too,** it's this computer:
 
@@ -127,8 +127,7 @@ the same part of a level.
   choose **High performance**.
 - **Background recording and overlays:** try without them.
 
-**If only co-op stutters,** turn on *Connection stats → Ping, delay and rollbacks* and see whether the hitches line up with
-rollbacks or ping:
+**If only co-op stutters,** see whether the hitches line up with a jump in the ping that the same mod shows:
 
 - Use a cable instead of Wi-Fi, and pause big downloads.
 - The host can try a higher fixed input delay.
@@ -144,7 +143,7 @@ rollbacks or ping:
 | Where | What |
 |---|---|
 | *Game → Display* | Graphics backend, resolution, aspect ratio, texture filtering, fullscreen |
-| *Game → On screen* | Connection stats, frame meter, messages |
+| *Game → On screen* | The emulator's messages |
 | *Game → Sound and input* | Volume, and **Background input**, which keeps the controller working while another window is in front |
 | *Online* | Room server, hosting port, and **Share shaders**, which sends the list of shaders your game compiled so that others stutter less |
 | *Advanced* | Shader options, STUN and TURN servers, a custom emulator, logs, and **Open Podrace Dolphin** for the emulator's own options. Close it before a run |

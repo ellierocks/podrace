@@ -15,7 +15,6 @@
 #include <utility>
 
 #include "Common/ChunkFile.h"
-#include "Core/BroadcastSink.h"
 #include "Core/Config/GraphicsSettings.h"
 #include "Core/Config/MainSettings.h"
 #include "Core/Core.h"
@@ -23,7 +22,6 @@
 #include "Core/HW/VideoInterface.h"
 #include "Core/Host.h"
 #include "Core/Orca/GpuDiagnostics.h"
-#include "Core/Orca/Perf.h"
 #include "Core/Rollback/LinkReplay.h"
 #include "Core/Rollback/Rollback.h"
 #include "Core/Rollback/VideoExport.h"
@@ -33,7 +31,6 @@
 
 #include "Present.h"
 #include "VideoCommon/AbstractGfx.h"
-#include "VideoCommon/BroadcastPresentation.h"
 #include "VideoCommon/FrameDumper.h"
 #include "VideoCommon/FramebufferManager.h"
 #include "VideoCommon/OnScreenUI.h"
@@ -152,34 +149,6 @@ bool Presenter::Initialize()
     g_gfx->BindBackbuffer({{0.0f, 0.0f, 0.0f, 1.0f}});
     g_gfx->PresentBackbuffer();
   }
-  else if (const char* size = std::getenv("ORCA_TEST_PRESENT");
-           size && g_gfx->SupportsUtilityDrawing())
-  {
-    // Orca tests: a headless run presents into its own image, OSD included, so screenshots show
-    // what a window would. Sizes down to 1x1 are allowed to test very thin windows.
-    int width = 0, height = 0;
-    if (std::sscanf(size, "%dx%d", &width, &height) != 2 || width < 1 || height < 1 ||
-        width > 7680 || height > 4320)
-    {
-      PanicAlertFmt("ORCA_TEST_PRESENT must be WxH");
-      return false;
-    }
-    SetBackbuffer({static_cast<u32>(width), static_cast<u32>(height), 1.0f,
-                   AbstractTextureFormat::RGBA8});
-    m_test_target = g_gfx->CreateTexture(
-        TextureConfig(width, height, 1, 1, 1, AbstractTextureFormat::RGBA8,
-                      AbstractTextureFlag_RenderTarget, AbstractTextureType::Texture_2DArray),
-        "Orca test present");
-    m_test_framebuffer =
-        m_test_target ? g_gfx->CreateFramebuffer(m_test_target.get(), nullptr) : nullptr;
-    m_post_processor = std::make_unique<VideoCommon::PostProcessing>();
-    m_onscreen_ui = std::make_unique<OnScreenUI>();
-    if (!m_test_framebuffer || !m_post_processor->Initialize(m_backbuffer_format) ||
-        !m_onscreen_ui->Initialize(m_backbuffer_width, m_backbuffer_height, m_backbuffer_scale))
-    {
-      return false;
-    }
-  }
 
   return true;
 }
@@ -261,10 +230,9 @@ void Presenter::ViSwap(u32 xfb_addr, u32 fb_width, u32 fb_stride, u32 fb_height,
 
   video_events.before_present_event.Trigger(present_info);
 
-  const bool window_requested = !is_duplicate || !g_ActiveConfig.bSkipPresentingDuplicateXFBs;
-  Present(&present_info, window_requested);
-  if (window_requested)
+  if (!is_duplicate || !g_ActiveConfig.bSkipPresentingDuplicateXFBs)
   {
+    Present(&present_info);
     ProcessFrameDumping(ticks);
 
     video_events.after_present_event.Trigger(present_info);
@@ -408,12 +376,6 @@ void Presenter::SetNextSwapEstimatedTime(u64 ticks, TimePoint host_time)
 
 void Presenter::ProcessFrameDumping(u64 ticks) const
 {
-  if (g_frame_dumper->IsFrameDumping() && m_xfb_entry && m_test_target)
-  {
-    g_frame_dumper->DumpCurrentFrame(m_test_target.get(), m_test_target->GetRect(),
-                                     m_test_target->GetRect(), ticks, m_frame_count);
-    return;
-  }
   if (g_frame_dumper->IsFrameDumping() && m_xfb_entry && Rollback::VideoExport::Active())
   {
     const auto [width, height] = Rollback::VideoExport::PictureSize();
@@ -651,11 +613,8 @@ float Presenter::CalculateDrawAspectRatio(bool allow_stretch) const
   // If stretch is enabled, we prefer the aspect ratio of the window.
   if (aspect_mode == AspectMode::Stretch)
   {
-    // Orca: use the layout box (the window, unless an embed `view` sets another box).
     resulting_aspect_ratio =
-        m_layout_box.w > 0 && m_layout_box.h > 0 ?
-            m_layout_box.w / m_layout_box.h :
-            (static_cast<float>(m_backbuffer_width) / static_cast<float>(m_backbuffer_height));
+        (static_cast<float>(m_backbuffer_width) / static_cast<float>(m_backbuffer_height));
   }
   else
   {
@@ -782,49 +741,6 @@ int Presenter::SurfaceRefreshRate()
   return s_surface_refresh_rate.load(std::memory_order_relaxed);
 }
 
-// Orca: the newest embed layout hint. The backbuffer catches up with a window resize a present or
-// two later; until then the presenter keeps using the previous hint (see ChooseLayout).
-static std::mutex s_layout_lock;
-static std::optional<LayoutHint> s_layout_latest;
-
-void Presenter::SetLayoutHint(std::optional<LayoutHint> hint)
-{
-  std::lock_guard lock(s_layout_lock);
-  s_layout_latest = hint;
-}
-
-// Orca tests: requested size as width << 32 | height, or 0 when none is pending.
-static std::atomic<u64> s_test_present_size{0};
-
-void Presenter::RequestTestPresentSize(int width, int height)
-{
-  width = std::clamp(width, 1, 7680);
-  height = std::clamp(height, 1, 4320);
-  s_test_present_size.store(static_cast<u64>(width) << 32 | static_cast<u32>(height),
-                            std::memory_order_relaxed);
-}
-
-void Presenter::ApplyTestPresentSize()
-{
-  const u64 size = s_test_present_size.exchange(0, std::memory_order_relaxed);
-  if (!size || !m_test_target)
-    return;
-  const u32 width = static_cast<u32>(size >> 32), height = static_cast<u32>(size);
-  if (width == m_test_target->GetWidth() && height == m_test_target->GetHeight())
-    return;
-  // Safe to replace: presents end with the EFB framebuffer bound, not this one.
-  auto target = g_gfx->CreateTexture(
-      TextureConfig(width, height, 1, 1, 1, AbstractTextureFormat::RGBA8,
-                    AbstractTextureFlag_RenderTarget, AbstractTextureType::Texture_2DArray),
-      "Orca test present");
-  auto framebuffer = target ? g_gfx->CreateFramebuffer(target.get(), nullptr) : nullptr;
-  if (!framebuffer)
-    return;
-  m_test_framebuffer = std::move(framebuffer);
-  m_test_target = std::move(target);
-  SetBackbuffer(static_cast<int>(width), static_cast<int>(height));
-}
-
 void Presenter::ResizeSurface(int width, int height)
 {
   std::lock_guard<std::mutex> lock(m_swap_mutex);
@@ -946,19 +862,6 @@ std::tuple<float, float> Presenter::ApplyStandardAspectCrop(float width, float h
 
 void Presenter::UpdateDrawRectangle()
 {
-  // Orca: pick the box to lay the picture out in (the window, unless an embed `view` sets one; see
-  // PresentLayout.h). The code below fits the picture to this box as Dolphin fits it to the window.
-  {
-    std::optional<LayoutHint> latest;
-    {
-      std::lock_guard lock(s_layout_lock);
-      latest = s_layout_latest;
-    }
-    LayoutChoice layout =
-        ChooseLayout(latest, m_layout_applied, m_backbuffer_width, m_backbuffer_height);
-    m_layout_box = layout.box;
-    m_layout_applied = std::move(layout.hint);
-  }
   const float draw_aspect_ratio = CalculateDrawAspectRatio();
 
   // Update aspect ratio hack values
@@ -994,9 +897,9 @@ void Presenter::UpdateDrawRectangle()
     g_Config.fAspectRatioHackH = 1;
   }
 
-  // The rendering window size (Orca: the layout box)
-  const float win_width = m_layout_box.w;
-  const float win_height = m_layout_box.h;
+  // The rendering window size
+  const float win_width = static_cast<float>(m_backbuffer_width);
+  const float win_height = static_cast<float>(m_backbuffer_height);
   const float win_aspect_ratio = win_width / win_height;
 
   // FIXME: this breaks at very low widget sizes
@@ -1061,8 +964,10 @@ void Presenter::UpdateDrawRectangle()
     int_draw_height = rect.GetHeight();
   }
 
-  // Orca: centre in the box; it may run past the backbuffer, and Present() crops it.
-  m_target_rectangle = PlaceInBox(m_layout_box, int_draw_width, int_draw_height);
+  m_target_rectangle.left = static_cast<int>(std::round(win_width / 2.0 - int_draw_width / 2.0));
+  m_target_rectangle.top = static_cast<int>(std::round(win_height / 2.0 - int_draw_height / 2.0));
+  m_target_rectangle.right = m_target_rectangle.left + int_draw_width;
+  m_target_rectangle.bottom = m_target_rectangle.top + int_draw_height;
 }
 
 std::tuple<float, float> Presenter::ScaleToDisplayAspectRatio(const int width, const int height,
@@ -1158,67 +1063,18 @@ void Presenter::RepresentLast()
   // Present() flushes any pending vertex batch, so only redraw when nothing is pending. Otherwise
   // this host-timed redraw would change when emulated GPU work is submitted.
   if (m_xfb_entry && g_vertex_manager->IsFlushed())
-  {
     Present();
-    // Orca tests: a screenshot requested during a stall captures this redraw, overlay included.
-    // Never adds an extra frame to a real frame dump.
-    if (m_test_target && !Config::Get(Config::MAIN_MOVIE_DUMP_FRAMES) &&
-        g_frame_dumper->IsFrameDumping())
-    {
-      ProcessFrameDumping(m_last_xfb_ticks);
-    }
-  }
 }
 
-void Presenter::RepresentWaiting()
+void Presenter::Present(PresentInfo* present_info)
 {
-  if (!m_onscreen_ui || !g_vertex_manager->IsFlushed())
-    return;
-  // Never the last frame: a launch joiner's own boot runs unseen.
-  RcTcacheEntry last = std::exchange(m_xfb_entry, nullptr);
-  Present();
-  m_xfb_entry = std::move(last);
-}
-
-void Presenter::Present(PresentInfo* present_info, bool window_requested)
-{
-  // One atomic check when disabled, before any crop/aspect math or surface queries.
-  if (Broadcast::Active())
-  {
-    // Query the live surface size: a surface created at 0x0 must recover when it grows,
-    // even though BindBackbuffer has not yet updated the presenter's cached dimensions.
-    const auto surface = g_gfx->GetSurfaceInfo();
-    const auto output = ChooseBroadcastPresentation(true, m_xfb_entry != nullptr,
-                                                    IsSurfaceVisible(), surface.width,
-                                                    surface.height, window_requested);
-    if (output.capture)
-    {
-      // Capture and submit before acquiring a window image. A hidden/minimized window or a
-      // failed swapchain must never prevent offscreen readbacks from reaching their fences.
-      g_vertex_manager->Flush();
-      g_frame_dumper->BroadcastCurrentFrame(m_xfb_entry->texture.get(),
-                                           AdjustForCustomCrop(m_xfb_rect),
-                                           CalculateDrawAspectRatio(false));
-      g_gfx->Flush();
-    }
-    if (output.skip_window)
-      return;
-  }
-  else if (!window_requested)
-  {
-    return;
-  }
 #ifdef _WIN32
   Orca::GpuDiagnostics::LogMemory();
 #endif
   m_present_count++;
 
-  if ((g_gfx->IsHeadless() && !m_test_framebuffer) || (!m_onscreen_ui && !m_xfb_entry))
-  {
-    if (g_gfx->IsHeadless() && m_xfb_entry && present_info)
-      Orca::Perf::Presented(true);
+  if (g_gfx->IsHeadless() || (!m_onscreen_ui && !m_xfb_entry))
     return;
-  }
 
   if (!g_gfx->SupportsUtilityDrawing())
   {
@@ -1228,8 +1084,6 @@ void Presenter::Present(PresentInfo* present_info, bool window_requested)
     {
       const MathUtil::Rectangle<int> rect = AdjustForCustomCrop(m_xfb_rect);
       g_gfx->ShowImage(m_xfb_entry->texture.get(), rect);
-      if (present_info)
-        Orca::Perf::Presented();
 
       // Update the window size based on the frame that was just rendered.
       // Due to depending on guest state, we need to call this every frame.
@@ -1243,27 +1097,14 @@ void Presenter::Present(PresentInfo* present_info, bool window_requested)
   // with the loader, and it has not been unmapped yet. Force a pipeline flush to avoid this.
   g_vertex_manager->Flush();
 
-  if (m_test_target)
-    ApplyTestPresentSize();
   UpdateDrawRectangle();
   Rollback::LinkReplay::UpdateControls(m_backbuffer_width, m_backbuffer_height);
 
   g_gfx->BeginUtilityDrawing();
-  if (m_test_framebuffer)
-    g_gfx->SetAndClearFramebuffer(m_test_framebuffer.get(), {{0.0f, 0.0f, 0.0f, 1.0f}});
-  // Orca: time spent blocked on the graphics card (waiting for a back buffer, presenting) counts
-  // toward this machine's speed as its GPU share (Orca/Perf.h). In a session this is the CPU
-  // thread.
-  const bool time_gpu = Core::IsCPUThread();
-  auto gpu_start = Clock::now();
-  const bool backbuffer_bound =
-      m_test_framebuffer || g_gfx->BindBackbuffer({{0.0f, 0.0f, 0.0f, 1.0f}});
-  if (time_gpu)
-    Orca::Perf::AddPresent(Clock::now() - gpu_start);
+  const bool backbuffer_bound = g_gfx->BindBackbuffer({{0.0f, 0.0f, 0.0f, 1.0f}});
 
-  // Render the XFB to the screen (Orca: only if some of the picture is on it).
-  if (backbuffer_bound && m_xfb_entry &&
-      PictureInBackbuffer(GetTargetRectangle(), m_backbuffer_width, m_backbuffer_height))
+  // Render the XFB to the screen.
+  if (backbuffer_bound && m_xfb_entry)
   {
     // Adjust the source rectangle instead of using an oversized viewport to render the XFB.
     MathUtil::Rectangle<int> render_target_rc = GetTargetRectangle();
@@ -1314,22 +1155,7 @@ void Presenter::Present(PresentInfo* present_info, bool window_requested)
       present_info->present_time_accuracy = PresentInfo::PresentTimeAccuracy::PresentInProgress;
     }
 
-    if (!m_test_framebuffer)
-    {
-      gpu_start = Clock::now();
-      g_gfx->PresentBackbuffer();
-      if (time_gpu)
-        Orca::Perf::AddPresent(Clock::now() - gpu_start);
-      if (backbuffer_bound && m_xfb_entry && present_info)
-        Orca::Perf::Presented();
-    }
-    else
-    {
-      // Orca tests (ORCA_TEST_PRESENT): nothing is presented, so the frame's GPU work is submitted
-      // here instead. Metal otherwise keeps every frame's command buffers open and runs out of GPU
-      // memory after a few thousand frames ("Failed to allocate IOGPUDeviceShmem").
-      g_gfx->Flush();
-    }
+    g_gfx->PresentBackbuffer();
   }
 
   if (m_xfb_entry)

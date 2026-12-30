@@ -14,7 +14,6 @@
 #include "Core/Config/GraphicsSettings.h"
 #include "Core/Config/MainSettings.h"
 #include "Core/HW/HSP/HSP_Device.h"
-#include "Core/Orca/Perf.h"
 #include "Core/Orca/Profile.h"
 #include "VideoCommon/ShaderGenCommon.h"
 #include "VideoCommon/VideoConfig.h"
@@ -43,8 +42,7 @@ protected:
     {
       Config::AddLayer(std::make_unique<MemoryLayer>(layer));
     }
-    m_profile.game_id = "RSBE01";
-    m_profile.revision = 2;
+    m_profile.game_id = "GL5E4F";
   }
   void TearDown() override { Config::Shutdown(); }
   // The app's -C.
@@ -272,120 +270,6 @@ TEST_F(OrcaGraphicsSettings, AnythingAboveTheSessionFailsTheBoot)
   Config::SetCurrent(Config::GFX_SHADER_COMPILER_THREADS, 0);
   ASSERT_TRUE(Verify().has_value());
   EXPECT_NE(Verify()->find("shader compiler threads"), std::string::npos);
-}
-
-TEST_F(OrcaGraphicsSettings, LiveChangesTouchOnlyDrawingSettings)
-{
-  // The `gfx` command writes the layer above the session's, so none of its keys may be forced...
-  const std::vector<Config::Location> forced = Orca::UniversalForcedLocations();
-  for (const Config::Location& location : Orca::Perf::GfxLocations())
-    EXPECT_FALSE(Has(forced, location)) << location.section << "." << location.key;
-  // ...and every change it can make leaves the session's settings standing.
-  Boot();
-  for (const char* line : {"gfx res 4", "gfx aniso 4", "gfx filter 1", "gfx resample 6",
-                           "gfx efb 0", "gfx gpudecode 1", "gfx cpucull 1"})
-  {
-    const std::optional<Orca::Perf::GfxChange> change = Orca::Perf::ParseGfx(line);
-    ASSERT_TRUE(change) << line;
-    Orca::Perf::ApplyGfx(*change);
-  }
-  EXPECT_EQ(Verify(), std::nullopt);
-  EXPECT_EQ(Config::Get(Config::GFX_EFB_SCALE), 4);
-  EXPECT_EQ(Config::Get(Config::GFX_ENHANCE_MAX_ANISOTROPY), AnisotropicFilteringMode::Force16x);
-  EXPECT_EQ(Config::Get(Config::GFX_ENHANCE_FORCE_TEXTURE_FILTERING),
-            TextureFilteringMode::Nearest);
-  EXPECT_EQ(Config::Get(Config::GFX_ENHANCE_OUTPUT_RESAMPLING), OutputResamplingMode::AreaSampling);
-  EXPECT_FALSE(Config::Get(Config::GFX_HACK_COPY_EFB_SCALED));
-  EXPECT_TRUE(Config::Get(Config::GFX_ENABLE_GPU_TEXTURE_DECODING));
-  EXPECT_TRUE(Config::Get(Config::GFX_CPU_CULL));
-}
-
-TEST_F(OrcaGraphicsSettings, ResolutionChangesNeverReloadTheShaders)
-{
-  // VertexRounding is a shader host-config bit only away from native resolution: with it on, the
-  // switch to Performance (res 1) or a live `gfx res` would reload every shader mid-match. Forced
-  // off, no `gfx` change moves the host config.
-  Ini(Config::GFX_HACK_VERTEX_ROUNDING, true);
-  CommandLine(Config::GFX_EFB_SCALE, 4);
-  Boot();
-  EXPECT_FALSE(Config::Get(Config::GFX_HACK_VERTEX_ROUNDING));
-  const auto host_bits = [] {
-    g_Config.Refresh();
-    UpdateActiveConfig();
-    return ShaderHostConfig::GetCurrent().bits;
-  };
-  const u32 before = host_bits();
-  for (const char* line :
-       {"gfx res 1", "gfx res 0", "gfx res 4", "gfx aniso 4", "gfx aniso -1", "gfx filter 1",
-        "gfx filter 2", "gfx resample 6", "gfx efb 0", "gfx efb 1", "gfx gpudecode 1",
-        "gfx cpucull 1", "gfx res 1"})
-  {
-    const std::optional<Orca::Perf::GfxChange> change = Orca::Perf::ParseGfx(line);
-    ASSERT_TRUE(change) << line;
-    Orca::Perf::ApplyGfx(*change);
-    EXPECT_EQ(host_bits(), before) << line;
-  }
-  // The switch to Performance is the same changes.
-  for (const Orca::Perf::GfxChange& change : Orca::Perf::PerformancePreset())
-    Orca::Perf::ApplyGfx(change);
-  EXPECT_EQ(host_bits(), before);
-}
-
-TEST_F(OrcaGraphicsSettings, QueuedChangesKeepTheLastValuePerKey)
-{
-  Boot();
-  // A burst of lines (a page while the game is paused): one change per key when they apply.
-  for (int i = 0; i < 1000; ++i)
-    Orca::Perf::QueueGfx({Orca::Perf::GfxKey::Res, i % 2 ? 2 : 3});
-  Orca::Perf::QueueGfx({Orca::Perf::GfxKey::Efb, 0});
-  Orca::Perf::QueueGfx({Orca::Perf::GfxKey::Res, 4});
-  // The next forward boundary applies them (measuring hasn't started: nothing else happens).
-  Orca::Perf::Boundary boundary;
-  boundary.first_run = true;
-  Orca::Perf::OnBoundary(boundary);
-  EXPECT_EQ(Config::Get(Config::GFX_EFB_SCALE), 4);
-  EXPECT_FALSE(Config::Get(Config::GFX_HACK_COPY_EFB_SCALED));
-  EXPECT_EQ(Verify(), std::nullopt);
-}
-
-TEST_F(OrcaGraphicsSettings, TheShippedProfilesForceNoLiveKey)
-{
-  // The `gfx` map writes above every forced setting, the profiles' own included.
-  const std::string sys =
-      (std::filesystem::path(__FILE__).parent_path() / "../../../../Data/Sys/").string();
-  for (const auto& [id, revision] : {std::pair<const char*, std::optional<u16>>{"RSBE01", 2},
-                                     {"PPLUS32", std::nullopt}})
-  {
-    std::string error;
-    const std::optional<Orca::Profile> profile = Orca::LoadProfileFrom(sys, id, revision, &error);
-    ASSERT_TRUE(profile) << id << ": " << error;
-    for (const auto& [location, value] : profile->forced)
-    {
-      for (const Config::Location& live : Orca::Perf::GfxLocations())
-      {
-        EXPECT_FALSE(location == live)
-            << id << " forces " << location.section << "." << location.key;
-      }
-    }
-  }
-}
-
-TEST_F(OrcaGraphicsSettings, ThePerformancePresetIsRecognized)
-{
-  CommandLine(Config::GFX_EFB_SCALE, 3);
-  CommandLine(Config::GFX_ENHANCE_MAX_ANISOTROPY, AnisotropicFilteringMode::Force8x);
-  Boot();
-  EXPECT_FALSE(Orca::Perf::PerformanceNow());
-  for (const Orca::Perf::GfxChange& change : Orca::Perf::PerformancePreset())
-    Orca::Perf::ApplyGfx(change);
-  EXPECT_TRUE(Orca::Perf::PerformanceNow());
-  // Anti-aliasing is a next-start setting, but it still isn't Performance: the picture is.
-  CommandLine(Config::GFX_MSAA, 4u);
-  EXPECT_FALSE(Orca::Perf::PerformanceNow());
-  EXPECT_TRUE(Orca::Perf::PerformancePicture());
-  // A player who raised the resolution again is on their own settings.
-  Orca::Perf::ApplyGfx({Orca::Perf::GfxKey::Res, 3});
-  EXPECT_FALSE(Orca::Perf::PerformancePicture());
 }
 
 TEST_F(OrcaGraphicsSettings, TheForcedListHoldsTheNewKeys)

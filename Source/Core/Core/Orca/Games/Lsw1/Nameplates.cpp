@@ -8,7 +8,7 @@
 #include <cstring>
 #include <string_view>
 
-#include "Core/Orca/Engine/GuestMemory.h"
+#include "Core/Orca/GuestMemory.h"
 #include "Core/Orca/Profile.h"
 
 namespace Orca::UX::Lsw1
@@ -25,7 +25,7 @@ bool Word(GuestMemory& memory, u32 address)
 bool Lsw1()
 {
   const Orca::Profile* profile = Orca::ActiveProfile();
-  return profile && (profile->game_id == GAME_ID || profile->disc == GAME_ID);
+  return profile && profile->game_id == GAME_ID;
 }
 
 // The launcher's names, read once.

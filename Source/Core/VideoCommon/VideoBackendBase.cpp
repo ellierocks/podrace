@@ -412,19 +412,11 @@ bool VideoBackendBase::InitializeShared(std::unique_ptr<AbstractGfx> gfx,
   Orca::BootPhase::Mark(Orca::BootPhase::Phase::Shaders);
   system.GetCustomResourceManager().Initialize();
 
-  ScreenshotRequests().SetRenderer(g_frame_dumper.get());
   return true;
 }
 
 void VideoBackendBase::ShutdownShared()
 {
-  // Wait out host screenshot requests before destroying any renderer components.
-  ScreenshotRequests().SetRenderer(nullptr);
-  // Orca: the overlay's own textures go first, while their device is alive. A texture kept past
-  // the backend keeps its device, and the driver's threads, alive after the backend has unloaded
-  // the graphics library they call back into.
-  OSD::ReleaseHostOverlay();
-
   auto& system = Core::System::GetInstance();
   system.GetCustomResourceManager().Shutdown();
 

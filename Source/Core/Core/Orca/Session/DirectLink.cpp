@@ -37,11 +37,9 @@
 #include <mbedtls/md.h>
 
 #include "Common/Logging/Log.h"
-#include "Common/Network.h"
 #include "Common/Random.h"
 #include "Common/SocketContext.h"
 #include "Core/Orca/Profile.h"
-#include "Core/Orca/Sandbox.h"
 
 namespace Orca::Net
 {
@@ -418,11 +416,11 @@ bool Usable(const Candidate& c, const std::string& force, bool v4_only)
 }
 
 // A description as libjuice writes it, keeping only ICE lines and the candidates `force`, `v4_only`
-// and the sandbox's network (`net`) allow (Usable). Host candidate addresses go to `hosts` and
+// allow (Usable). Host candidate addresses go to `hosts` and
 // server-reflexive ones to `srflx`, for the one-LAN check; never logged.
 std::string FilterDescription(std::string_view description, const std::string& force,
                               std::vector<std::string>* hosts, std::vector<std::string>* srflx,
-                              Orca::Sandbox::NetMode net, bool v4_only = false)
+                              bool v4_only = false)
 {
   std::string out;
   size_t start = 0;
@@ -438,8 +436,7 @@ std::string FilterDescription(std::string_view description, const std::string& f
     if (line.starts_with("a=candidate:"))
     {
       const auto c = ParseCandidate(line);
-      if (!c || line.size() > MAX_CANDIDATE_LENGTH ||
-          !Orca::Sandbox::AddressAllowed(net, c->address))
+      if (!c || line.size() > MAX_CANDIDATE_LENGTH)
         continue;
       if (c->type == "host" && hosts && c->address != "127.0.0.1" && c->address != "::1" &&
           !TunnelAddress(c->address))
@@ -604,9 +601,9 @@ void PrimeFirewall()
 }
 }  // namespace
 
-std::string DescriptionFor(std::string_view description, Orca::Sandbox::NetMode net)
+std::string DescriptionFor(std::string_view description)
 {
-  return FilterDescription(description, "", nullptr, nullptr, net);
+  return FilterDescription(description, "", nullptr, nullptr);
 }
 
 bool OneLan(const std::vector<std::string>& my_hosts, const std::vector<std::string>& their_hosts,
@@ -873,19 +870,13 @@ bool ParseIce(const picojson::value& ice, IceConfig* out)
 
 std::optional<DirectOptions> DirectOptionsFromEnv()
 {
-  if (Common::OfflineReplay())
-    return std::nullopt;
-
   if (GetEnv("ORCA_DIRECT") == "0")
     return std::nullopt;
   DirectOptions options;
   options.force = GetEnv("ORCA_DIRECT_FORCE");
   if (options.force != "turn" && options.force != "srflx")
     options.force.clear();
-  // In the app's sandbox, the network it gives Orca (Orca/Sandbox.h): never loopback there.
-  options.net = Orca::Sandbox::NetModeFromEnv();
-  options.loopback =
-      GetEnv("ORCA_DIRECT_LOOPBACK") == "1" && Orca::Sandbox::LoopbackAllowed(options.net);
+  options.loopback = GetEnv("ORCA_DIRECT_LOOPBACK") == "1";
   options.loss_percent = std::clamp(std::atoi(GetEnv("ORCA_DIRECT_LOSS").c_str()), 0, 100);
   options.blocked = GetEnv("ORCA_DIRECT_BLOCK") == "1";
   options.net_delay_ms = TestNetDelayMs();
@@ -1666,7 +1657,6 @@ struct DirectLink::Impl
         peer->my_srflx.push_back(c->address);
       // Host candidates already went out with the description.
       if (!c || c->type == "host" || !Usable(*c, options.force, peer->v4_only) ||
-          !Orca::Sandbox::AddressAllowed(options.net, c->address) ||
           event.candidate.size() > MAX_CANDIDATE_LENGTH)
       {
         break;
@@ -1834,7 +1824,7 @@ struct DirectLink::Impl
   void AddRemoteCandidate(Peer& peer, const std::string& line)
   {
     const auto c = ParseCandidate(line);
-    if (!c || !Orca::Sandbox::AddressAllowed(options.net, c->address))
+    if (!c)
       return;
     if (c->type == "host" && c->address != "127.0.0.1" && c->address != "::1" &&
         !TunnelAddress(c->address))
@@ -1872,7 +1862,7 @@ struct DirectLink::Impl
     peer.their_hosts.clear();
     peer.their_srflx.clear();
     const std::string remote = FilterDescription(description, options.force, &peer.their_hosts,
-                                                 &peer.their_srflx, options.net, peer.v4_only);
+                                                 &peer.their_srflx, peer.v4_only);
     if (juice_set_remote_description(peer.link->agent, remote.c_str()) != JUICE_ERR_SUCCESS)
     {
       WARN_LOG_FMT(NETPLAY, "Orca direct link: seat {} sent a description libjuice refused",
@@ -2072,7 +2062,7 @@ struct DirectLink::Impl
     peer.my_hosts.clear();
     peer.my_srflx.clear();
     std::string mine = FilterDescription(description, options.force, &peer.my_hosts, &peer.my_srflx,
-                                         options.net, peer.v4_only);
+                                         peer.v4_only);
     if (options.loopback && options.force.empty())
     {
       std::string loopback = LoopbackCandidates(description, options.loopback_v6_first);
@@ -2084,13 +2074,10 @@ struct DirectLink::Impl
       std::lock_guard lock(send_mutex);
       sending.push_back(link);
     }
-    NOTICE_LOG_FMT(NETPLAY, "Orca direct link: seat {}: {} link {} ({}{}{}{}{})", peer.slot + 1,
+    NOTICE_LOG_FMT(NETPLAY, "Orca direct link: seat {}: {} link {} ({}{}{}{})", peer.slot + 1,
                    peer.low ? "offering" : "answering", peer.generation, reason,
                    config.turn_servers_count > 0 ? ", TURN" : "", peer.v4_only ? ", IPv4 only" : "",
-                   options.force.empty() ? "" : ", forced " + options.force,
-                   options.net == Orca::Sandbox::NetMode::All ?
-                       std::string() :
-                       fmt::format(", sandbox {}", Orca::Sandbox::NetModeName(options.net)));
+                   options.force.empty() ? "" : ", forced " + options.force);
     picojson::object d;
     d["k"] = picojson::value("dl");
     if (config.turn_servers_count > 0)
@@ -2348,7 +2335,6 @@ struct DirectLink::Impl
       else if (connected && !peer.upgrade_tried && peer.connected_at &&
                now - *peer.connected_at > UPGRADE_AFTER &&
                (peer.turn || peer.pair.ends_with("/srflx")) && options.force.empty() &&
-               Orca::Sandbox::LanAllowed(options.net) &&
                OneLan(peer.my_hosts, peer.their_hosts, peer.my_srflx, peer.their_srflx))
       {
         reason = "upgrade";
@@ -2429,9 +2415,6 @@ DirectLink::~DirectLink() = default;
 
 bool DirectLink::Start(DirectOptions options)
 {
-  if (Common::OfflineReplay())
-    return false;
-
   if (m_impl->started.exchange(true))
     return false;
   m_impl->options = std::move(options);

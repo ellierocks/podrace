@@ -864,7 +864,7 @@ bool CaptureState(Core::System& system, Rollback::MachineImage* image,
 {
   if (system.IsDualCoreMode())
     system.GetFifo().SyncGPU(Fifo::SyncGPUReason::Other, true);
-  return Rollback::SnapshotRing::Capture(system, image, false, scratch);
+  return Rollback::SnapshotRing::Capture(system, image, scratch);
 }
 
 u64 NowUnix()

@@ -19,8 +19,6 @@
 #include "Core/Core.h"
 #include "Core/Debugger/OSThread.h"
 #include "Core/HW/Memmap.h"
-#include "Core/Orca/GpuDiagnostics.h"
-#include "Core/Orca/JitWarm.h"
 #include "Core/PowerPC/Gekko.h"
 #include "Core/PowerPC/JitCommon/JitCache.h"
 #include "Core/PowerPC/JitInterface.h"
@@ -336,33 +334,6 @@ std::vector<std::string> DescribeExceptions(std::span<const ExceptionNote> ring,
 
 namespace
 {
-// The scene the dump names; written and read on the CPU thread only.
-std::string s_scene;
-int s_scene_frame = 0;
-int s_scene_changes = 0;
-std::optional<JitWarm::Scene> s_scene_key;
-}  // namespace
-
-void NoteScene(const Core::CPUThreadGuard& guard, int frame)
-{
-#ifdef _WIN32
-  GpuDiagnostics::NoteFrame(frame);
-#endif
-  const std::optional<JitWarm::Scene> now = JitWarm::CurrentScene(guard);
-  if (!now || now == s_scene_key)
-    return;
-  s_scene_key = now;
-  s_scene = JitWarm::SceneName(guard, now->name);
-  s_scene_frame = frame;
-#ifdef _WIN32
-  GpuDiagnostics::NoteScene(s_scene.empty() ? "unknown" : s_scene, frame);
-#endif
-  ++s_scene_changes;
-  NOTICE_LOG_FMT(ROLLBACK, "orca scene {} at frame {}", s_scene.empty() ? "?" : s_scene, frame);
-}
-
-namespace
-{
 // The `orca diag code` line for one register: the RAM words from address-8 to address+4 (the
 // address's own in brackets), the module section holding it, and the JIT blocks compiled over it
 // ("ok" if their RAM is what was compiled, "changed" if not, "?" if it couldn't be hashed).
@@ -458,10 +429,6 @@ void DumpMore(Core::System& system, std::vector<std::string>& lines)
 
   for (std::string& line : DescribeExceptions(g_exceptions, g_exception_count))
     lines.push_back(std::move(line));
-  lines.push_back(s_scene_changes ?
-                      fmt::format("orca diag scene {} since frame {} ({} changes)",
-                                  s_scene.empty() ? "?" : s_scene, s_scene_frame, s_scene_changes) :
-                      std::string("orca diag scene unknown"));
 }
 }  // namespace
 

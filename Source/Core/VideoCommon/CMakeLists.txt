@@ -66,9 +66,6 @@ add_library(videocommon
   FramebufferShaderGen.cpp
   FramebufferShaderGen.h
   FrameDumper.cpp
-  BroadcastFrame.cpp
-  BroadcastFrame.h
-  BroadcastPresentation.h
   FrameDumper.h
   FrameDumpFFMpeg.h
   FreeLookCamera.cpp
@@ -148,8 +145,6 @@ add_library(videocommon
   PostProcessing.cpp
   PostProcessing.h
   Present.cpp
-  PresentLayout.cpp
-  PresentLayout.h
   PresentPacing.cpp
   PresentPacing.h
   Present.h

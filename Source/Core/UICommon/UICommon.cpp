@@ -6,7 +6,6 @@
 #include <algorithm>
 #include <clocale>
 #include <cmath>
-#include <cstdio>
 #include <locale>
 #include <memory>
 #ifdef _WIN32
@@ -24,7 +23,6 @@
 #include "Common/Logging/LogManager.h"
 #include "Common/MathUtil.h"
 #include "Common/MsgHandler.h"
-#include "Common/Network.h"
 
 #include "Core/Config/MainSettings.h"
 #include "Core/ConfigLoaders/BaseConfigLoader.h"
@@ -40,8 +38,6 @@
 #include "Core/IOS/IOS.h"
 #include "Core/IOS/STM/STM.h"
 #include "Core/Orca/Profile.h"
-#include "Core/Orca/Sandbox.h"
-#include "Core/Rollback/LinkMatch.h"
 #include "Core/System.h"
 #include "Core/WiiRoot.h"
 
@@ -129,18 +125,6 @@ static void RefreshConfig()
   Common::SetAbortOnPanicAlert(Config::Get(Config::MAIN_ABORT_ON_PANIC_ALERT));
 }
 
-void ReportInputMode()
-{
-  static bool reported = false;
-  if (InputCommon::VirtualPadOnly() && !reported)
-  {
-    reported = true;
-    std::fputs("orca input virtual-pad-only\n", stdout);
-    std::fflush(stdout);
-    NOTICE_LOG_FMT(COMMON, "orca input virtual-pad-only");
-  }
-}
-
 void Init()
 {
   Core::RestoreWiiSettings(Core::RestoreReason::CrashRecovery);
@@ -156,11 +140,8 @@ void Init()
   g_Config.Init();
   Discord::Init();
   Common::Log::LogManager::Init();
-  ReportInputMode();
-  if (InputCommon::LocalInputDisabled() && !InputCommon::VirtualPadOnly())
+  if (InputCommon::LocalInputDisabled())
     NOTICE_LOG_FMT(COMMON, "local input off (ORCA_NO_LOCAL_INPUT)");
-  if (Common::OfflineReplay())
-    NOTICE_LOG_FMT(COMMON, "replay offline (file source): network off");
   VideoBackendBase::ActivateBackend(Config::Get(Config::MAIN_GFX_BACKEND));
   Statistics::Init();
 
@@ -206,10 +187,7 @@ void InitControllers(const WindowSystemInfo& wsi)
                                       "mappings intended for the default device may not work.");
   }
 
-  // Orca: in an app session the app's helper owns the GameCube adapter (Orca/Sandbox.h).
-  if (Orca::Sandbox::AdapterAllowed(Orca::SessionActive(),
-                                    Rollback::LinkMatch::Enabled() || Orca::SoloRun()))
-    GCAdapter::Init();
+  GCAdapter::Init();
   Pad::Initialize();
   Pad::InitializeGBA();
   Keyboard::Initialize();

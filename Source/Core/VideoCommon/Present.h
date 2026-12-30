@@ -8,7 +8,6 @@
 #include "Common/MathUtil.h"
 
 #include "VideoCommon/OnScreenUIKeyMap.h"
-#include "VideoCommon/PresentLayout.h"
 #include "VideoCommon/PresentPacing.h"
 #include "VideoCommon/TextureCacheBase.h"
 #include "VideoCommon/TextureConfig.h"
@@ -69,13 +68,10 @@ public:
 
   void SetNextSwapEstimatedTime(u64 ticks, TimePoint host_time);
 
-  void Present(PresentInfo* present_info = nullptr, bool window_requested = true);
+  void Present(PresentInfo* present_info = nullptr);
   // Orca: presents the last frame again, so the online overlay keeps updating during a stall.
   // Doesn't fetch, dump frames or fire present events.
   void RepresentLast();
-  // Orca: presents a black picture with the on-screen messages, never a game frame, for a launch
-  // joiner that waits before its game shows. Doesn't fetch, dump frames or fire present events.
-  void RepresentWaiting();
   void ClearLastXfbId() { m_last_xfb_id = std::numeric_limits<u64>::max(); }
 
   bool Initialize();
@@ -156,14 +152,6 @@ public:
   // a 59.94 Hz game; frames without a drawable are just not shown. Host only.
   static void SetSurfaceRefreshRate(int hz);
   static int SurfaceRefreshRate();
-  // Orca: sets the box the picture is laid out in, relative to the window (nullopt: the whole
-  // window, as in Dolphin). See PresentLayout.h. Callable from any thread; applies at the next
-  // present. Host only: the emulated frame and internal resolution don't change.
-  static void SetLayoutHint(std::optional<LayoutHint> hint);
-  // Orca tests (ORCA_TEST_PRESENT): resizes the headless test image at the next present.
-  // Callable from any thread.
-  static void RequestTestPresentSize(int width, int height);
-
   void SetKeyMap(const DolphinKeyMap& key_map);
 
   void SetKey(u32 key, bool is_down, const char* chars);
@@ -182,9 +170,6 @@ private:
   bool FetchXFB(u32 xfb_addr, u32 fb_width, u32 fb_stride, u32 fb_height, u64 ticks);
 
   void ProcessFrameDumping(u64 ticks) const;
-  // Orca tests: applies a pending RequestTestPresentSize.
-  void ApplyTestPresentSize();
-
   void OnBackBufferSizeChanged();
 
   // Scales a raw XFB resolution to the target (display) aspect ratio,
@@ -219,12 +204,6 @@ private:
   // Width and height correspond to the final output resolution.
   // Offsets imply black borders (if the window aspect ratio doesn't match the game's one).
   MathUtil::Rectangle<int> m_target_rectangle = {};
-  // Orca: the box the picture is fitted and centred in, in backbuffer pixels. The whole
-  // backbuffer unless an embed `view` sets one (SetLayoutHint).
-  LayoutBox m_layout_box = {};
-  // The layout hint last used (nullopt: the window), kept until the backbuffer catches up with a
-  // newer one.
-  std::optional<LayoutHint> m_layout_applied;
 
   u32 m_auto_resolution_scale = 1;
 
@@ -241,10 +220,6 @@ private:
 
   std::unique_ptr<VideoCommon::PostProcessing> m_post_processor;
   std::unique_ptr<VideoCommon::OnScreenUI> m_onscreen_ui;
-  // Orca tests (ORCA_TEST_PRESENT=WxH, headless only): presents render here, OSD and overlay
-  // included, and screenshots and frame dumps use this image instead of the bare XFB.
-  std::unique_ptr<AbstractTexture> m_test_target;
-  std::unique_ptr<AbstractFramebuffer> m_test_framebuffer;
 
   u64 m_frame_count = 0;
   u64 m_present_count = 0;

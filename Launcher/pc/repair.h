@@ -61,8 +61,8 @@ void repair_touch(unsigned page, const BYTE *before);
 void repair_device_word(unsigned page, unsigned word, DWORD before, DWORD now);
 
 unsigned repair_count(void);
-// What the player sees in place of the ping, or NULL. Fits in 16 bytes.
-const char *repair_notice(int ping);
+// What the player sees at the bottom right, or NULL. Fits in 16 bytes.
+const char *repair_notice(void);
 
 // For a replay's states, which hold the game's memory as its changes since the room began.
 void repair_alone(void);    // Outside co-op, before the first snapshot.

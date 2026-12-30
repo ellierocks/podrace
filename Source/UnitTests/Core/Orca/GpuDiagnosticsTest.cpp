@@ -78,7 +78,7 @@ TEST(OrcaGpuDiagnostics, AdapterIdentityAndCapacity)
                      "shared-system 8192 MB");
 }
 
-TEST(OrcaGpuDiagnostics, LossContainsRenderAndSceneContext)
+TEST(OrcaGpuDiagnostics, LossContainsRenderContext)
 {
   char text[512];
   Diag::Render render;
@@ -92,21 +92,10 @@ TEST(OrcaGpuDiagnostics, LossContainsRenderAndSceneContext)
   render.uber_pixel = 16;
   render.uber_vertex = 8;
   render.presented = 4250;
-  render.scene = "scMelee";
-  render.scene_frame = 4000;
-  render.frame = 4249;
   Diag::FormatRender(text, sizeof(text), render);
   EXPECT_STREQ(text, "orca gpu loss backend D3D11 feature 0xB000 shaders asynchronous-uber scale 2 "
-                     "pixel 300 vertex 90 uber-pixel 16 uber-vertex 8 presented 4250 scene scMelee "
-                     "scene-at 4000 frame 4249 removed 0x887A0006");
-  render.scene = "unknown";
-  render.scene_frame.reset();
-  render.frame.reset();
-  render.removed_reason = 0;
-  Diag::FormatRender(text, sizeof(text), render);
-  EXPECT_NE(
-      std::string(text).find("scene unknown scene-at unknown frame unknown removed 0x00000000"),
-      std::string::npos);
+                     "pixel 300 vertex 90 uber-pixel 16 uber-vertex 8 presented 4250 "
+                     "removed 0x887A0006");
 }
 
 TEST(OrcaGpuDiagnostics, TdrDefaultsExplicitOverridesAndReadFailure)
@@ -202,18 +191,3 @@ TEST(OrcaGpuDiagnostics, ProcessMemoryLimitUsesProcessPeakAndLabel)
   EXPECT_EQ(std::string(text).find("job peak"), std::string::npos);
 }
 
-TEST(OrcaGpuDiagnostics, NegativeFramesAreUnknown)
-{
-  EXPECT_EQ(Diag::FrameNumber(-1), std::nullopt);
-  EXPECT_EQ(Diag::FrameNumber(std::numeric_limits<int>::min()), std::nullopt);
-  EXPECT_EQ(Diag::FrameNumber(0), 0u);
-  EXPECT_EQ(Diag::FrameNumber(std::numeric_limits<int>::max()),
-            static_cast<u64>(std::numeric_limits<int>::max()));
-  Diag::Render render;
-  render.scene = "scMelee";
-  render.scene_frame = Diag::FrameNumber(-1);
-  render.frame = Diag::FrameNumber(-2);
-  char text[512];
-  Diag::FormatRender(text, sizeof(text), render);
-  EXPECT_NE(std::string(text).find("scene scMelee scene-at unknown frame unknown"), std::string::npos);
-}

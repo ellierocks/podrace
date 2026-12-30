@@ -1400,23 +1400,13 @@ BOOL repair_step(void) {
 
 unsigned repair_count(void) { return repairs; }
 
-const char *repair_notice(int ping) {
+const char *repair_notice(void) {
     static char text[16];
-    static double until;
-    static unsigned shown;
     if (phase != IDLE && phase != OVER)
         return "REPAIRING";
     if (!repairs)
         return NULL;
-    double now = pacing_now_ms();
-    if (shown != repairs) {
-        shown = repairs;
-        until = now + 10000;
-    }
-    if (ping < 0 || now < until)
-        snprintf(text, sizeof(text), "REPAIRED %u", repairs);
-    else
-        snprintf(text, sizeof(text), "%u ms REPAIRED", ping > 999 ? 999u : (unsigned)ping);
+    snprintf(text, sizeof(text), "REPAIRED %u", repairs);
     return text;
 }
 

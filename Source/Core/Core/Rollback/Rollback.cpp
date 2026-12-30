@@ -34,34 +34,24 @@
 #include "Core/HW/SI/SI_Device.h"
 #include "Core/HW/SystemTimers.h"
 #include "Core/HW/VideoInterface.h"
-#include "Core/IOS/FS/HostBackend/FS.h"
-#include "Core/IOS/IOS.h"
-#include "Core/Orca/Activity.h"
 #include "Core/Orca/Games/Lsw1/ChapterLoad.h"
 #include "Core/Orca/Games/Lsw1/Nameplates.h"
 #include "Core/Orca/Games/Lsw1/PadClamp.h"
 #include "Core/Orca/JitWarm.h"
-#include "Core/Orca/Perf.h"
 #include "Core/Orca/Profile.h"
 #include "Core/Orca/RunProfile.h"
 #include "Core/Orca/Session/Events.h"
-#include "Core/Orca/Session/Online.h"
 #include "Core/Orca/Session/PadCodec.h"
 #include "Core/Orca/Status.h"
-#include "Core/Orca/UX/Controllers.h"
 #include "Core/Orca/UX/GamePatches.h"
-#include "Core/Orca/UX/OrbCombo.h"
-#include "Core/Orca/UX/OverlayKey.h"
 #include "Core/PowerPC/JitCommon/JitBase.h"
 #include "Core/PowerPC/JitInterface.h"
 #include "Core/PowerPC/PowerPC.h"
 #include "Core/Rollback/Cow.h"
 #include "Core/Rollback/Diag.h"
 #include "Core/Rollback/Harness.h"
-#include "Core/Rollback/InputGate.h"
 #include "Core/Rollback/LinkMatch.h"
 #include "Core/Rollback/LinkReplay.h"
-#include "Core/Rollback/OnlineMatch.h"
 #include "Core/Rollback/SessionPort.h"
 #include "Core/Rollback/ShowInput.h"
 #include "Core/Rollback/SoloRun.h"
@@ -86,11 +76,11 @@ std::atomic<bool> s_ring_aram_undo{false};
 std::atomic<bool> s_resimulating{false};
 std::atomic<u64> s_resimulation_count{0};
 std::atomic<bool> s_link_held{false};
-// Whether the frame now running is rendered, for the overlay's frame meter. CPU thread only.
+// Whether the frame now running is rendered. CPU thread only.
 bool s_frame_shown = true;
 // Emulated ticks and host time when the frame now running began (after any load at its boundary),
-// ticks 0 if unknown; how long the game held the shown frame that just ended (Events::GameHeldMs),
-// and the fraction of a frame held over to the next hold. CPU thread only.
+// ticks 0 if unknown; how long the game held the shown frame that just ended (Events::GameHeldMs).
+// CPU thread only.
 u64 s_frame_start_ticks = 0;
 std::chrono::steady_clock::time_point s_frame_start_wall{};
 // Fast loads in solo and linked runs: the emulated tick past which no boundary means a load
@@ -99,8 +89,6 @@ std::chrono::steady_clock::time_point s_frame_start_wall{};
 std::atomic<u64> s_fast_load_after{~u64{0}};
 std::atomic<bool> s_in_fast_load{false};
 double s_frame_held_ms = 0;
-int s_frame_held_frames = 0;
-double s_frame_held_carry = 0;
 
 // Until when this player's sampled pads carry PAD_SYNCED_RESET (host time; set from any thread,
 // read on the CPU thread). Host time is fine: whatever is sampled is sent and replayed as input.
@@ -138,7 +126,6 @@ void ApplySyncedReset(Core::System& system)
 void TimeEndedFrame(Core::System& system)
 {
   s_frame_held_ms = 0;
-  s_frame_held_frames = 0;
   const u64 ticks = system.GetCoreTiming().GetTicks();
   if (!s_frame_shown || s_frame_start_ticks == 0 || ticks <= s_frame_start_ticks)
     return;
@@ -150,7 +137,6 @@ void TimeEndedFrame(Core::System& system)
                              std::chrono::steady_clock::now() - s_frame_start_wall)
                              .count();
   s_frame_held_ms = Orca::Events::GameHeldMs(emulated_ms, wall_ms, frame_ms);
-  s_frame_held_frames = Orca::Events::GameHeldFrames(s_frame_held_ms, frame_ms, s_frame_held_carry);
 }
 
 constexpr std::size_t RESTORE_PAGE = 4096;
@@ -230,13 +216,6 @@ void ForgetLearnedJitAddresses(Core::System& system, std::vector<u32>& changed_c
   std::erase_if(jit->js.fifoWriteAddresses, in_changed_line);
   std::erase_if(jit->js.pairedQuantizeAddresses, in_changed_line);
   std::erase_if(jit->js.noSpeculativeConstantsAddresses, in_changed_line);
-}
-
-// The NAND file system, which is always the host backend. Its journal undoes NAND writes.
-IOS::HLE::FS::HostFileSystem* HostNand(Core::System& system)
-{
-  IOS::HLE::EmulationKernel* ios = system.GetIOS();
-  return ios ? static_cast<IOS::HLE::FS::HostFileSystem*>(ios->GetFS().get()) : nullptr;
 }
 }  // namespace
 
@@ -511,8 +490,6 @@ void SnapshotRing::Reset(Core::System& system)
   // the same number must not take its result.
   m_checksum_cow_id = 0;
   m_checksum_frame = -1;
-  if (IOS::HLE::FS::HostFileSystem* nand = HostNand(system))
-    nand->JournalStop();
 }
 
 void SnapshotRing::Pause(Core::System& system)
@@ -535,8 +512,6 @@ void SnapshotRing::Pause(Core::System& system)
   m_next = 0;
   m_checksum_cow_id = 0;
   m_checksum_frame = -1;
-  if (IOS::HLE::FS::HostFileSystem* nand = HostNand(system))
-    nand->JournalStop();
 }
 
 bool SnapshotRing::Save(Core::System& system, s64 frame)
@@ -618,29 +593,11 @@ bool SnapshotRing::Save(Core::System& system, s64 frame)
   }
   slot->l1_cache.assign(memory.GetL1Cache(), memory.GetL1Cache() + memory.GetL1CacheSize());
   slot->frame = frame;
-
-  // NAND changes older than the oldest snapshot can never be undone, so trim them.
-  if (IOS::HLE::FS::HostFileSystem* nand = HostNand(system))
-  {
-    slot->nand_journal_mark = nand->LastJournalMark();
-    u64 oldest = slot->nand_journal_mark;
-    for (const Slot& other : m_slots)
-    {
-      if (other.frame >= 0)
-        oldest = std::min(oldest, other.nand_journal_mark);
-    }
-    nand->JournalTrim(oldest);
-  }
   // Arming write-protects all of RAM once; that one-off cost counts as an allocation.
   return armed_now || buffers() != buffers_before;
 }
 
 bool SnapshotRing::Load(Core::System& system, s64 frame)
-{
-  return LoadSlot(system, frame, false);
-}
-
-bool SnapshotRing::LoadSlot(Core::System& system, s64 frame, bool redisplay)
 {
   Slot* slot = Find(frame);
   if (!slot || slot->state_size == 0)
@@ -656,9 +613,8 @@ bool SnapshotRing::LoadSlot(Core::System& system, s64 frame, bool redisplay)
   }
   if (system.IsDualCoreMode() && !system.GetFifo().DualCoreNG())
     system.GetFifo().SyncGPU(Fifo::SyncGPUReason::Other, true);
-  // Restore RAM before device state: some devices (emulated Bluetooth) re-parse pending IOS
-  // requests from RAM while loading, and live RAM may already hold a newer reply. The device-state
-  // load writes no RAM in a session, since EFB copies stay on the GPU.
+  // Restore RAM before device state, so a device that reads RAM while loading sees the snapshot's.
+  // The device-state load writes no RAM in a session, since EFB copies stay on the GPU.
   const auto start = std::chrono::steady_clock::now();
   auto& memory = system.GetMemory();
   std::vector<u32> changed_code_lines;
@@ -721,26 +677,16 @@ bool SnapshotRing::LoadSlot(Core::System& system, s64 frame, bool redisplay)
   bool ok;
   {
     SnapshotScope scope(slot->ring_state, slot->cow_fake_vmem, slot->aram_undo, slot->tmem_id);
-    VideoCommon_SetSnapshotRedisplays(redisplay);
-    // A keyframe or machine image is a full state even in next-gen dual core.
     VideoCommon_SetStreamSnapshotSlot(slot->stream ? slot : nullptr);
     ok = State::LoadFromBufferForRollback(
         system, std::span<u8>(slot->state.data(), slot->state_size));
     VideoCommon_SetStreamSnapshotSlot(nullptr);
-    VideoCommon_SetSnapshotRedisplays(false);
   }
   if (!ok)
   {
     ERROR_LOG_FMT(CORE, "Rollback: snapshot for frame {} did not load", frame);
     return false;
   }
-  // The NAND journal must have undone every change since this snapshot.
-  if (IOS::HLE::FS::HostFileSystem* nand = HostNand(system); nand && nand->TakeJournalError())
-  {
-    ERROR_LOG_FMT(CORE, "Rollback: the NAND could not be restored to frame {}", frame);
-    return false;
-  }
-
   // Later frames are about to be re-run and re-saved, so drop their snapshots.
   for (Slot& other : m_slots)
   {
@@ -757,7 +703,7 @@ bool SnapshotRing::LoadSlot(Core::System& system, s64 frame, bool redisplay)
   return true;
 }
 
-bool SnapshotRing::Capture(Core::System& system, MachineImage* image, bool stop_journal,
+bool SnapshotRing::Capture(Core::System& system, MachineImage* image,
                            Common::UniqueBuffer<u8>* scratch)
 {
   Common::UniqueBuffer<u8> own;
@@ -777,44 +723,7 @@ bool SnapshotRing::Capture(Core::System& system, MachineImage* image, bool stop_
   else
     image->mem2.clear();
   image->l1_cache.assign(memory.GetL1Cache(), memory.GetL1Cache() + memory.GetL1CacheSize());
-  if (stop_journal)
-  {
-    if (IOS::HLE::FS::HostFileSystem* nand = HostNand(system))
-      nand->JournalStop();
-  }
   return true;
-}
-
-bool SnapshotRing::LoadMachineImage(Core::System& system, MachineImage image, s64 frame)
-{
-  auto& memory = system.GetMemory();
-  if (image.state.empty() || image.mem1.size() != memory.GetRamSize() ||
-      image.mem2.size() != (memory.GetEXRAM() ? memory.GetExRamSize() : 0) ||
-      image.l1_cache.size() != memory.GetL1CacheSize())
-  {
-    ERROR_LOG_FMT(CORE, "Rollback: a keyframe for frame {} doesn't fit this machine", frame);
-    return false;
-  }
-  Slot* slot = Find(frame);
-  if (!slot)
-  {
-    slot = &m_slots[m_next];
-    m_next = (m_next + 1) % m_slots.size();
-  }
-  // Store as a full-copy slot (cow_id 0), so LoadSlot restores mem1/mem2 directly.
-  Forget(slot, &system);
-  slot->state.reset(image.state.size());
-  std::memcpy(slot->state.data(), image.state.data(), image.state.size());
-  slot->state_size = image.state.size();
-  slot->mem1 = std::move(image.mem1);
-  slot->mem2 = std::move(image.mem2);
-  slot->l1_cache = std::move(image.l1_cache);
-  slot->frame = frame;
-  slot->nand_journal_mark = 0;
-  // Capture writes a full state.
-  slot->stream = false;
-  // A joining machine has nothing on screen yet, so show the keyframe's frame.
-  return LoadSlot(system, frame, true);
 }
 
 bool SnapshotRing::RestoreImage(Core::System& system, const MachineImage& image)
@@ -830,7 +739,7 @@ bool SnapshotRing::RestoreImage(Core::System& system, const MachineImage& image)
   Reset(system);
   if (system.IsDualCoreMode())
     system.GetFifo().SyncGPU(Fifo::SyncGPUReason::Other, true);
-  // In LoadSlot's order, for the reasons it gives.
+  // In Load's order, for the reasons it gives.
   std::vector<u32> changed_code_lines;
   RestoreRam(system, memory.GetRAM(), image.mem1, MEM1_VIRTUAL, changed_code_lines);
   if (memory.GetEXRAM())
@@ -893,21 +802,18 @@ std::span<const u8> SnapshotRing::LastState() const
 
 std::optional<GCPadStatus> InputOverride(int port)
 {
-  if (const auto pad = RawInputOverride(port))
-  {
-    // The reset bit drives the reset line (ApplySyncedReset), never a button the game reads.
-    GCPadStatus gated = InputGate::GatePad(port, *pad);
-    gated.button &= ~Orca::Net::PAD_SYNCED_RESET;
-    return gated;
-  }
-  return std::nullopt;
+  auto pad = RawInputOverride(port);
+  // The reset bit drives the reset line (ApplySyncedReset), never a button the game reads.
+  if (pad)
+    pad->button &= ~Orca::Net::PAD_SYNCED_RESET;
+  return pad;
 }
 
 void RequestSyncedReset()
 {
-  if (!Orca::Online::Enabled() && !LinkMatch::Enabled() && !Orca::SoloRun())
+  if (!LinkMatch::Enabled() && !Orca::SoloRun())
   {
-    WARN_LOG_FMT(ROLLBACK, "Reset ignored: only an online match or a solo run can press it");
+    WARN_LOG_FMT(ROLLBACK, "Reset ignored: only a link match or a solo run can press it");
     return;
   }
   const auto until = std::chrono::steady_clock::now() + SYNCED_RESET_HOLD;
@@ -1038,11 +944,6 @@ double LastFrameHeldMs()
   return s_frame_held_ms;
 }
 
-int LastFrameHeldFrames()
-{
-  return s_frame_held_frames;
-}
-
 // The pad this player sends: in LSW1, each analog value at the one value the game's PADClamp
 // reads it as (Orca/Games/Lsw1/PadClamp.h), so a partner predicts it right whenever the game
 // would see no change.
@@ -1057,33 +958,8 @@ static Orca::Net::Pad SentPad(const Orca::Net::Pad& pad)
 void OnFrameBoundary(const Core::CPUThreadGuard& guard)
 {
   HostFloatScope host_float(guard.GetSystem().GetPPCState());
-  // A launcher profile's hook is installed before its loader puts the game in RAM; until then,
-  // whatever runs at that address is not the game's frame loop.
-  if (const Orca::Profile* profile = Orca::ActiveProfile();
-      profile && !Orca::FrameHookLive(guard, *profile))
-  {
-    InputGate::Clear();
-    s_frame_start_ticks = 0;
-    s_frame_held_carry = 0;
-    s_fast_load_after.store(~u64{0}, std::memory_order_release);
-    s_in_fast_load.store(false, std::memory_order_release);
-    return;
-  }
   Orca::Status::GameStarted();
-  // A loader's codes rewrite game code without invalidating the JIT, so clear it once at the
-  // profile's jit_clear_frame. Count only first runs (a joiner's catch-up counts; a rollback's
-  // re-run does not) so every machine clears at the same frame.
-  const RingPort* const port = RingPort::Active();
-  if (!(port ? port->Resimulating() : IsResimulating()) && Orca::JitClearDue())
-  {
-    if (Diag::g_jit_code_log)
-      Diag::JitCodeNote("the profile's JitClearFrame");
-    guard.GetSystem().GetJitInterface().ClearSafe();
-    NOTICE_LOG_FMT(ROLLBACK, "JIT cleared once: the loader's codes have landed");
-  }
-  // Report the frame that just ended to the overlay's frame meter. Host time only.
   TimeEndedFrame(guard.GetSystem());
-  Orca::Events::NotifyBoundary(s_frame_shown, s_frame_held_ms, s_frame_held_frames);
   // Inside a JIT block pc and npc are stale, and a snapshot would record and later resume at a
   // wrong address. Pin both to the hook address so every snapshot resumes here; the rest of the
   // block runs normally and updates them on exit.
@@ -1094,98 +970,17 @@ void OnFrameBoundary(const Core::CPUThreadGuard& guard)
     ppc_state.npc = *profile->frame_hook;
   }
 
-  // Podrace's runs (link, solo, replay): the profile's forced game patches (UX/GamePatches.h),
-  // which an online match applies in the UX frame hook (Orca::Events::NotifyFrame) and these modes
-  // never call. On every pass, re-runs too, before the session saves state here: what they write is
-  // a pure function of memory, so both games patch the same frame.
+  // The profile's forced game patches (UX/GamePatches.h). On every pass, re-runs too, before the
+  // session saves state here: what they write is a pure function of memory, so both games patch the
+  // same frame.
   if (LinkMatch::Enabled() || Orca::SoloRun() || LinkReplay::Enabled())
-  {
     Orca::UX::ApplyGamePatches(guard);
-    Orca::UX::Lsw1::WriteNametags(guard);
-    Orca::UX::ApplyToggledGamePatches(guard);
-  }
 
   Harness::ApplyScriptWrites(guard);
 
-  // An online match runs its session here.
-  if (Orca::Online::Enabled())
+  if (LinkMatch::Enabled())
   {
-    const auto local_pad_read = [](int local_seat) {
-      const bool lead = local_seat == OnlineMatch::LocalSeat();
-      int ordinal = lead ? 0 : Orca::Online::LocalIndex(local_seat);
-      if (!lead && ordinal < 0 && !Orca::Online::InRoom())
-        ordinal = OnlineMatch::LocalOrdinal(local_seat);
-      if (ordinal < 0)
-        return Orca::Net::EncodePad(Orca::UX::NeutralPad());
-      static std::array<Orca::UX::OrbCombo, Orca::UX::MAX_LOCAL> co_combos{};
-      const auto filter = [&](GCPadStatus pad, bool first, bool live) {
-        return lead ? Orca::UX::FilterLocalPad(pad, first, live) :
-            Orca::UX::FilterCoSeatPad(pad, co_combos[std::min(ordinal, Orca::UX::MAX_LOCAL - 1)],
-                                    first, live);
-      };
-      // The local pad comes from a test script, the app's input stream, or the host's first
-      // controller, and the YouGame shortcut (Up + Start) is filtered out before it is sent.
-      // `first_run` uses the session's flag, which counts a joiner's catch-up as a first run; the
-      // app stream times its input only on frames that are neither re-runs nor catch-up.
-      const RingPort* const ring = RingPort::Active();
-      const bool first_run = ring ? !ring->Resimulating() : !IsResimulating();
-      // The activity lines (Orca/Activity.h) also see a script's or Dolphin's own pad; the
-      // app's controllers they read from its stream themselves.
-      if (const auto scripted = Harness::InputOverride(local_seat))
-      {
-        if (!IsResimulating())
-          Orca::Activity::NoteLocalPad(
-              Orca::Activity::PAD_SCRIPT | static_cast<u32>(local_seat), *scripted);
-        return Orca::Net::EncodePad(filter(*scripted, first_run, true));
-      }
-      const bool live = ControlReference::GetInputGate();
-      if (const auto from_app = Orca::Events::LocalPad(ordinal, !IsResimulating()))
-        return Orca::Net::EncodePad(filter(
-            *from_app, first_run, live || InputCommon::VirtualPadOnly()));
-      if (!lead)
-        return Orca::Net::EncodePad(Orca::UX::NeutralPad());
-      const GCPadStatus pad = ReadLocalPad();
-      if (!IsResimulating())
-        Orca::Activity::NoteLocalPad(Orca::Activity::PAD_DOLPHIN, pad);
-      return Orca::Net::EncodePad(filter(pad, first_run, live));
-    };
-    // The lead seat's pad also carries this player's reset press (RequestSyncedReset).
-    const auto local_pad = [&local_pad_read](int local_seat) {
-      Orca::Net::Pad pad = SentPad(local_pad_read(local_seat));
-      if (local_seat == OnlineMatch::LocalSeat() && LocalResetHeld() && !Orca::Net::IsUnplugged(pad))
-        pad[0] |= static_cast<u8>(Orca::Net::PAD_SYNCED_RESET >> 8);
-      return pad;
-    };
-    // While the session holds this frame on a friend's input, the same pad read again, only so a
-    // talk press ends when Start is let go (UX/OrbCombo.h LocalPadWaiting). Host only: nothing
-    // read here is recorded, sent, timed or noted, and it runs only while a talk press is down.
-    const auto local_pad_waiting = [](int local_seat) {
-      if (!Orca::UX::OverlayKey::Pad().IsDown())
-        return;
-      // A test script's pad changes only with frames.
-      if (Harness::InputOverride(local_seat))
-        return;
-      // No focus check: the input gate is this thread's and moves only at the SI poll, so it is
-      // the last frame's here. Focus lost mid-stall is handled when frames resume.
-      if (const auto from_app = Orca::Events::LocalPad(false))
-      {
-        Orca::UX::LocalPadWaiting(from_app->button);
-        return;
-      }
-      Orca::UX::LocalPadWaiting(ReadLocalPad().button);
-    };
-    const auto on_frame = [&guard](int frame, bool resimulating,
-                                   const std::vector<Orca::Events::PortInfo>& ports, bool alone) {
-      Orca::Events::NotifyFrame(guard, frame, resimulating, ports, alone);
-    };
-    if (const auto rewound_to =
-            OnlineMatch::OnBoundary(guard.GetSystem(), local_pad, on_frame, local_pad_waiting))
-      Harness::RewindTo(*rewound_to);
-  }
-
-  else if (LinkMatch::Enabled())
-  {
-    // A launcher's two-player match: a test script's pad, else the player's own controller
+    // A two-player match: a test script's pad, else the player's own controller
     // (ReadLocalPad), plus this player's reset press.
     const auto local_pad = [](int local_seat) {
       Orca::Net::Pad pad;
@@ -1222,35 +1017,22 @@ void OnFrameBoundary(const Core::CPUThreadGuard& guard)
 
   Harness::OnFrameBoundary(guard);
 
-  // Compute the input gate's masks for the next frame from current RAM, after any snapshot load,
-  // on every pass. Must precede the relatch below. See ORCA.md, "Input gate".
-  InputGate::OnBoundary(guard);
   if (!IsResimulating())
     ShowInput::OnBoundary();
 
   // The SI's last poll ran just before this hook, so relatch now or the game reads the previous
   // frame's pads (a full frame of added latency). Done on every pass, after any snapshot save or
-  // load, so every machine relatches the same pads. See ORCA.md, "Input latency".
+  // load, so every machine relatches the same pads.
   if (Orca::SessionActive())
     guard.GetSystem().GetSerialInterface().RelatchInputs();
   ApplySyncedReset(guard.GetSystem());
 
-  // Presentation diagnostics include menus, loads and transitions without match warm-up.
-  if (Orca::SessionActive() && Orca::Perf::Measuring() && !IsResimulating())
-    Orca::Perf::NotePaceScene(guard);
-
   // JIT warm-up: precompile blocks earlier runs needed and record this run's for next time.
   // Only on first runs, and not while catching up, whose frames run back to back.
-  if (Orca::SessionActive() && (Orca::JitWarm::ScenesReadable() || Orca::ActiveProfile()) &&
-      !IsResimulating() && !(RingPort::Active() && RingPort::Active()->CatchingUp()))
+  if (Orca::SessionActive() && Orca::ActiveProfile() && !IsResimulating() &&
+      !(RingPort::Active() && RingPort::Active()->CatchingUp()))
   {
     Orca::JitWarm::OnBoundary(guard);
-    // This machine's speed counts frames once a match (or non-Brawl session) is under way.
-    if (Orca::Perf::Measuring())
-    {
-      Orca::Perf::NoteScene(Orca::JitWarm::ScenesReadable() ? Orca::JitWarm::SceneIsMatch(guard) :
-                                                              std::optional<bool>(true));
-    }
   }
 
   // ORCA_PROFILE_OUT: a run's per-frame cost, for tuning the seeds above.
@@ -1261,10 +1043,6 @@ void OnFrameBoundary(const Core::CPUThreadGuard& guard)
   VideoCommon_SetSkipRender((IsResimulating() && !LinkReplay::ShowSeekPreview()) ||
                             LinkReplay::SkipRenderFrame() || Orca::TestSkipRender());
   s_frame_shown = !IsResimulating();
-  // The app's activity lines read this machine's controllers before a frame that runs for the
-  // first time in real time. Host-only: nothing it does reaches emulation.
-  if (Orca::SessionActive())
-    Orca::Activity::OnBoundary(!IsResimulating());
   s_frame_start_ticks = guard.GetSystem().GetCoreTiming().GetTicks();
   s_frame_start_wall = std::chrono::steady_clock::now();
   // Fast loads: LSW1's loader draws its non-crawl screens by calling the flip itself, so no
@@ -1280,8 +1058,8 @@ void OnFrameBoundary(const Core::CPUThreadGuard& guard)
       (Orca::SoloRun() || LinkMatch::Enabled()) && !IsResimulating() && fast_disc_speed;
   const bool chapter_fast_load =
       Orca::Lsw1::AllowSoloChapterFastLoad(Orca::SoloRun(), LinkMatch::Enabled(),
-                                           LinkReplay::Enabled(), Orca::Online::Enabled(),
-                                           IsResimulating(), fast_disc_speed) &&
+                                           LinkReplay::Enabled(), IsResimulating(),
+                                           fast_disc_speed) &&
       Orca::Lsw1::InChapterLoad(guard);
   const u64 next_fast_load_after =
       chapter_fast_load ?

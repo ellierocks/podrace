@@ -13,7 +13,7 @@ namespace Orca
 // The name players see.
 inline constexpr std::string_view PRODUCT_NAME = "Podrace";
 
-// The window title in a session: "Podrace — <game> — <room status>".
+// The window title in a session: "Podrace — <game>".
 std::string WindowTitle();
 
 // Replaces the whole words "YG Dolphin", "YG Baiji" and "Orca" with PRODUCT_NAME; "Dolphin" stays

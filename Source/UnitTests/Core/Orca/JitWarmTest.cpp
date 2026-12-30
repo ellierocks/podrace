@@ -226,7 +226,7 @@ TEST(OrcaJitWarm, PacedTargetMeetsEveryDeadline)
   // Nothing left, or nothing listed: no work.
   EXPECT_EQ(PacedTarget(due, 18'800, 5, LEAD), 18'800u);
   EXPECT_EQ(PacedTarget({}, 0, 5, LEAD), 0u);
-  // Brawl's shape (30,000 by frame 165) asks little of each boundary: the budget does the rest.
+  // A long list (30,000 by frame 165) asks little of each boundary: the budget does the rest.
   EXPECT_EQ(PacedTarget(std::vector<std::pair<int, std::size_t>>{{165, 30'000}}, 0, 0, LEAD), 185u);
 }
 
@@ -236,14 +236,14 @@ TEST(OrcaJitWarm, ShippedSeedListsRead)
 {
   // The source tree's Data/Sys/Orca, found from this file (tests run from the build directory).
   const auto dir = std::filesystem::path(__FILE__).parent_path() / "../../../../Data/Sys/Orca";
-  for (const char* name : {"RSBE01.jitwarm", "PPLUS32.jitwarm"})
+  for (const char* name : {"GL5E4F.jitwarm"})
   {
     std::string bytes;
     ASSERT_TRUE(File::ReadFileToString((dir / name).string(), bytes)) << name;
     const auto blocks =
         Orca::JitWarm::Decode(std::span(reinterpret_cast<const u8*>(bytes.data()), bytes.size()));
     ASSERT_TRUE(blocks.has_value()) << name;
-    EXPECT_GT(blocks->size(), 20'000u) << name;
+    EXPECT_GT(blocks->size(), 10'000u) << name;
     EXPECT_LE(blocks->size(), Orca::JitWarm::MAX_BLOCKS) << name;
     bool early = false;
     for (const Block& b : *blocks)
