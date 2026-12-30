@@ -328,7 +328,7 @@ mod tests {
 
         previews::enter_room(&mut app, RoomMode::Pc, 1, true);
         let pc = render(&mut app, 820.0, false);
-        for label in ["No mods", "Add mods", "Show ping", "Settings", "Save a replay"] {
+        for label in ["No mods", "Add mods", "Settings", "Save a replay"] {
             rect(&pc, label);
         }
         assert!(!pc

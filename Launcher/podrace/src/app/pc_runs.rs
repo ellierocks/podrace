@@ -310,7 +310,6 @@ impl App {
             delay,
             names: game::seat_names(lobby.seat, &self.settings.name, &peer.player.name),
             mods,
-            show_ping: self.settings.pc_show_ping,
             record: record.clone(),
             dxvk_passed,
         };

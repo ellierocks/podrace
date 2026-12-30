@@ -787,8 +787,6 @@ fn render_page_previews() {
             a.settings.host_port += 1;
             a.settings.turn = "relay.example.org:3478".into();
             a.settings.emulator = Some("/games/Podrace Dolphin/emulator".into());
-            a.settings.perf = "detailed".into();
-            a.settings.link_stats = "full".into();
         }),
         ("controls", |a, _| a.page = Page::Controls),
         ("controls-pads", |a, _| {

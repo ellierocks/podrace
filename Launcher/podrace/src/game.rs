@@ -63,15 +63,6 @@ pub struct ReplayPlan {
     pub live: bool,
 }
 
-/// Maps the launcher's `link_stats` setting to Orca's `ORCA_UX_STATS` value (Overlay.cpp).
-fn ux_stats_env(mode: &str) -> Option<&'static str> {
-    match mode {
-        "ping" => Some("1"),
-        "full" => Some("2"),
-        _ => None,
-    }
-}
-
 /// The most characters of a name the game shows, as the room servers cut them.
 const NAME_CHARS: usize = 24;
 
@@ -728,7 +719,6 @@ impl Game {
             .env("ORCA_NAME_P2", names[1].trim())
             .env_remove("ORCA_NAMEPLATES")
             .env_remove("PODRACE_OLD_NAMETAGS")
-            .env_remove("ORCA_UX_STATS")
             .env_remove("ORCA_LINK_PARK")
             .env_remove("YG_DUAL_CORE")
             .env_remove("PODRACE_FAST_LOADS")
@@ -768,11 +758,7 @@ impl Game {
                     .env("ORCA_LINK_ME", &plan.me)
                     .env("ORCA_LINK_PEER", &plan.peer)
                     .env("ORCA_LINK_ROOM", &plan.run)
-                    .env("ORCA_LINK_DELAY", plan.delay.to_string())
-                    .env("ORCA_LINK_PERF", &settings.perf);
-                if let Some(stats) = ux_stats_env(&settings.link_stats) {
-                    command.env("ORCA_UX_STATS", stats);
-                }
+                    .env("ORCA_LINK_DELAY", plan.delay.to_string());
                 if plan.pause_rollback_on_dropout {
                     command.env("ORCA_LINK_PARK", "1");
                 }
@@ -804,9 +790,7 @@ impl Game {
                 fast_loads,
                 ..
             } => {
-                command
-                    .env("ORCA_SOLO", "1")
-                    .env("ORCA_LINK_PERF", &settings.perf);
+                command.env("ORCA_SOLO", "1");
                 if fast_loads {
                     command.env("PODRACE_FAST_LOADS", "3");
                 }
@@ -1016,7 +1000,7 @@ mod tests {
         assert!(super::video_parts(u32::MAX) <= crate::video::MOST_AT_ONCE);
     }
 
-    use super::{seat_names, spectate_names, ux_stats_env};
+    use super::{seat_names, spectate_names};
     use std::path::Path;
 
     #[test]
@@ -1095,14 +1079,6 @@ mod tests {
                 }
             }
         }
-    }
-
-    #[test]
-    fn ux_stats_env_maps_modes() {
-        assert_eq!(ux_stats_env("off"), None);
-        assert_eq!(ux_stats_env("ping"), Some("1"));
-        assert_eq!(ux_stats_env("full"), Some("2"));
-        assert_eq!(ux_stats_env("unknown"), None);
     }
 
     #[cfg(unix)]
@@ -1227,7 +1203,7 @@ mod tests {
         let fake_emu = root.join("fake-emu.sh");
         std::fs::write(
             &fake_emu,
-            "#!/bin/sh\nprintf '%s\\n' \"$PODRACE_LAUNCHER_CONFIG\" \"$@\" > \"$2/args\"\nprintf 'STATS=%s\\nPERF=%s\\nPARK=%s\\nDUAL=%s\\nFAST=%s\\nOLDDISC=%s\\nTAGS=%s-%s\\nMODS=%s\\nPART=%s-%s from %s\\n' \"${ORCA_UX_STATS-unset}\" \"${ORCA_LINK_PERF-unset}\" \"${ORCA_LINK_PARK-unset}\" \"${YG_DUAL_CORE-unset}\" \"${PODRACE_FAST_LOADS-unset}\" \"${PODRACE_OLD_DISC_TIMING-unset}\" \"${PODRACE_OLD_NAMETAGS-unset}\" \"${ORCA_NAMEPLATES-unset}\" \"${ORCA_GAME_MODS-unset}\" \"${ORCA_LINK_REPLAY_START-unset}\" \"${ORCA_LINK_REPLAY_TO-unset}\" \"${ORCA_LINK_REPLAY_FROM-unset}\"\nif [ \"$ORCA_LINK\" = 1 ]; then\nprintf '%s\\n' 'lk {\"signal\":{\"key\":\"test-key\"}}' 'lk {\"status\":\"playing\"}'\nfi\n",
+            "#!/bin/sh\nprintf '%s\\n' \"$PODRACE_LAUNCHER_CONFIG\" \"$@\" > \"$2/args\"\nprintf 'PARK=%s\\nDUAL=%s\\nFAST=%s\\nOLDDISC=%s\\nTAGS=%s-%s\\nMODS=%s\\nPART=%s-%s from %s\\n' \"${ORCA_LINK_PARK-unset}\" \"${YG_DUAL_CORE-unset}\" \"${PODRACE_FAST_LOADS-unset}\" \"${PODRACE_OLD_DISC_TIMING-unset}\" \"${PODRACE_OLD_NAMETAGS-unset}\" \"${ORCA_NAMEPLATES-unset}\" \"${ORCA_GAME_MODS-unset}\" \"${ORCA_LINK_REPLAY_START-unset}\" \"${ORCA_LINK_REPLAY_TO-unset}\" \"${ORCA_LINK_REPLAY_FROM-unset}\"\nif [ \"$ORCA_LINK\" = 1 ]; then\nprintf '%s\\n' 'lk {\"signal\":{\"key\":\"test-key\"}}' 'lk {\"status\":\"playing\"}'\nfi\n",
         )
         .unwrap();
         std::fs::set_permissions(&fake_emu, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -1282,12 +1258,10 @@ mod tests {
         let list = user.join("run mods.txt");
         let with_mods = format!("MODS={}\n", list.display());
 
-        // Default: ping on ("1"), frame meter off ("off"), dropout parking on ("1").
+        // Default: dropout parking on ("1").
         let mut settings = Settings::default();
         settings.disc = Some(fake_disc.clone());
         let out = run(&settings, Launch::Link(&plan));
-        assert!(out.contains("STATS=1\n"), "got:\n{out}");
-        assert!(out.contains("PERF=off\n"), "got:\n{out}");
         assert!(out.contains("PARK=1\n"), "got:\n{out}");
         assert!(out.contains("FAST=unset\n"), "got:\n{out}");
         assert!(out.contains("DUAL=unset\n"), "got:\n{out}");
@@ -1299,36 +1273,29 @@ mod tests {
         plan.mods = None;
 
         // LinkPlan's room settings win over local Settings (e.g. guest running host's room settings).
-        settings.link_stats = "full".into();
-        settings.perf = "fps".into();
         settings.pause_rollback_on_dropout = false;
         settings.dual_core = false;
         plan.pause_rollback_on_dropout = true;
         plan.dual_core = true;
         plan.fast_loads = true;
         let out = run(&settings, Launch::Link(&plan));
-        assert!(out.contains("STATS=2\n"), "got:\n{out}");
-        assert!(out.contains("PERF=fps\n"), "got:\n{out}");
         assert!(out.contains("PARK=1\n"), "got:\n{out}");
         assert!(out.contains("FAST=3\n"), "got:\n{out}");
         assert!(out.contains("DUAL=1\n"), "got:\n{out}");
 
-        // Off removes ORCA_UX_STATS; LinkPlan off removes PARK and DUAL even if local Settings are on.
-        settings.link_stats = "off".into();
+        // LinkPlan off removes PARK and DUAL even if local Settings are on.
         settings.pause_rollback_on_dropout = true;
         settings.dual_core = true;
         plan.pause_rollback_on_dropout = false;
         plan.dual_core = false;
         plan.fast_loads = false;
         let out = run(&settings, Launch::Link(&plan));
-        assert!(out.contains("STATS=unset\n"), "got:\n{out}");
         assert!(out.contains("PARK=unset\n"), "got:\n{out}");
         assert!(out.contains("FAST=unset\n"), "got:\n{out}");
         assert!(out.contains("DUAL=unset\n"), "got:\n{out}");
 
-        // Solo never sets ORCA_UX_STATS or ORCA_LINK_PARK even when both are enabled,
-        // and follows settings.dual_core and the solo fast_loads toggle.
-        settings.link_stats = "ping".into();
+        // Solo never sets ORCA_LINK_PARK even when it is enabled, and follows settings.dual_core and the solo
+        // fast_loads toggle.
         settings.pause_rollback_on_dropout = true;
         settings.dual_core = true;
         let out = run(
@@ -1340,8 +1307,6 @@ mod tests {
                 fast_loads: false,
             },
         );
-        assert!(out.contains("STATS=unset\n"), "got:\n{out}");
-        assert!(out.contains("PERF=fps\n"), "got:\n{out}");
         assert!(out.contains("PARK=unset\n"), "got:\n{out}");
         assert!(out.contains("FAST=unset\n"), "got:\n{out}");
         assert!(out.contains("DUAL=1\n"), "got:\n{out}");
@@ -1356,8 +1321,6 @@ mod tests {
                 fast_loads: true,
             },
         );
-        assert!(out.contains("STATS=unset\n"), "got:\n{out}");
-        assert!(out.contains("PERF=fps\n"), "got:\n{out}");
         assert!(out.contains("PARK=unset\n"), "got:\n{out}");
         assert!(out.contains("FAST=3\n"), "got:\n{out}");
         assert!(out.contains("DUAL=1\n"), "got:\n{out}");

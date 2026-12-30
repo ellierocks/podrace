@@ -4,6 +4,7 @@
 #include <assert.h>
 #include <math.h>
 #include <stdio.h>
+#include "frame-rate.h"
 #include "pacing.h"
 #ifdef _WIN32
 #include "picture.h"
@@ -419,7 +420,28 @@ static void test_variable_choice(void) {
     assert(pick_variable(NULL, 0, -1) == 0);
 }
 
+static void test_frame_rate(void) {
+    FrameRate r = {0};
+    double now = 1000;
+    for (int i = 0; i < 55; ++i, now += 1000 / 60.0)
+        frame_rate_shown(&r, now);
+    assert(r.fps == -1); // The first second isn't over.
+    for (int i = 0; i < 600; ++i, now += 1000 / 60.0 + (i % 2 ? 2 : -2)) {
+        frame_rate_shown(&r, now);
+        assert(i < 10 || r.fps == 60);
+    }
+    for (int i = 0; i < 45; ++i, now += 1000 / 30.0)
+        frame_rate_shown(&r, now);
+    assert(r.fps == 30);
+    frame_rate_shown(&r, now += 3000); // A freeze counts, then is over a second later.
+    assert(r.fps < 10);
+    for (int i = 0; i < 70; ++i)
+        frame_rate_shown(&r, now += 1000 / 60.0);
+    assert(r.fps == 60);
+}
+
 int main(void) {
+    test_frame_rate();
     test_variable_release();
     test_fixed_release();
     test_release_offset();
