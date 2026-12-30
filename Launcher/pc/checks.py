@@ -24,7 +24,7 @@ import threading
 import time
 from pathlib import Path
 
-from pair import room_list
+from pair_inputs import room_list
 
 HERE = Path(__file__).resolve().parent
 KEEP = Path(os.getenv("PODRACE_CHECKS_DIR") or Path.home() / ".cache/podrace-checks")
