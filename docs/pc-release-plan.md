@@ -11,21 +11,28 @@ Agents bring her facts and a recommendation when something is borderline, and bu
 
 Updated 29 December 2026, after 0.9.25. Measurements are in [pc-measurements.md](pc-measurements.md).
 
-## The way to 1.0
+## What goes into 1.0
 
-| Release | What it's for |
-|---|---|
-| **0.8.0** | The first stable release with PC support |
-| **0.8.x** | Fixes for what players report, a first PC session between two homes, and full PC runs |
-| **0.9.0** | Much better replays (priority 5), and a mod framework and manager for the PC version (priority 6) |
-| **0.9.x** | The launcher overhaul and fixes, then the freeze: one beta is named the release candidate |
-| **1.0.0** | The release candidate once priority 10 holds, with any blockers fixed |
+Start with the wait between finishing a run and getting a video worth sharing. Then make it easy to check the
+recording, compare it with a PB and keep it safe. A runner should be able to leave the room, queue a video and
+start another run without losing either one.
 
-0.9.0 was meant to be the candidate, but co-op changed after it: `LINK_COMPAT` went from 152 to 166 by
-29 December 2026. What was tested on 0.9.0 has to hold again on the candidate.
+| Order | Work through release | Where to track it |
+|---|---|---|
+| 1 | Accurate clips, faster exports and a queue that survives interruptions | [Video](#12-video-export) |
+| 2 | Check a run on either platform and share the result with a moderator | [Verification](#13-verification-and-submission) |
+| 3 | Compare two runs, keep favourites and undo a deletion | [Run library](#14-run-library) |
+| 4 | Make a failed session easy to report from both ends | [Co-op](#15-after-a-co-op-run) |
+| 5 | Finish the guides, freeze the build and repeat the final tests | [Final pass](#the-final-co-op-pass) and [release decision](#10-decide-and-release-ellie) |
 
-There is no date for 1.0. Everything that was planned for it is built. Most of what is left needs real players, and
-0.9.0 gives everyone a stable version until then.
+The unchecked items in 12–15 define the remaining feature work. The experiments and speed targets in 12
+guide engineering decisions. They don't decide whether to ship. Keep recruiting pairs and collecting
+reference recordings while this work goes on. The [release checklist](#10-decide-and-release-ellie)
+still needs evidence from the candidate itself.
+
+There is no release date. 0.9.0 stays stable while 0.9.x betas go to testers at Ellie's request.
+Co-op changed after 0.9.0 (`LINK_COMPAT` went from 152 to 166 by 29 December 2026), so earlier runs
+can't clear the candidate.
 
 ## Where we are
 
@@ -33,9 +40,7 @@ Runners played full runs on the GameCube version before 0.8.0, with great feedba
 input delay, desync recovery and loads have changed since, so it needs a full co-op run again. The PC version has seemed
 good so far, but nobody has tested it in full runs yet.
 
-The features are built: rooms, direct link with reconnect, rollback up to 8 steps, live desync
-repair, saves for both players, restart, replays, controllers, steady display, and logs that explain
-a failure. On one AMD machine, long simulated runs show no differences between the two games.
+Both games already have rooms, reconnects, rollback, replays and failure logs. On one AMD machine, long simulated runs show no differences between the two games.
 
 On 29 December 2026 the automated co-op tests went through the PC version again, two games on one PC under Wine:
 
@@ -100,8 +105,9 @@ stop 1.0.
 
 ## Rules until 1.0
 
-- **Feature freeze.** Only fixes for problems found in testing. A new idea goes under *After 1.0*. The launcher
-  overhaul was the last big change, and priorities 11 and 12 came in when Ellie asked for them on 29 December 2026.
+- **Scope until the candidate.** Finish the work above and fix problems found in testing. Put other ideas
+  under [After 1.0](#after-10). Update each player guide with the change it describes. Once the final pass
+  starts, hold merges. After naming the candidate, only blocker fixes go in.
 - **Co-op freeze.** Once the candidate is named, only a blocker may change what the games run in co-op.
 - **Few co-op breaks.** A `LINK_COMPAT` bump makes both testers update. Batch them, and never merge
   one while a test session is planned or running.
@@ -113,7 +119,8 @@ stop 1.0.
 
 ## Priorities
 
-5, 6, 11 and 12 are built. What is open in the others is needed for 1.0 only where priority 10 says so.
+The numbers are stable references. Follow the order above. Priorities 1–9 and 11 keep the earlier decisions,
+results and open testing questions. Priority 10 is the final decision.
 
 ### 1. Prove the current build (agent)
 
@@ -202,8 +209,8 @@ written down in [pc-replay-format.md](pc-replay-format.md).
 - [x] If the game's behaviour has changed since the recording, offer the Podrace release that made the
   file. Releases stay on GitHub, so exact playback stays possible. A recording that says it won't play
   here as it was played has **Get Podrace** with its version under that, which opens the release's page.
-- [ ] Keep a set of reference replays, played before every release. One that stops verifying blocks
-  the release unless the change was meant to do that.
+
+Track the reference recordings and their expected results in [priority 13](#13-verification-and-submission).
 
 **Done when:** an hour-long co-op replay verifies on Windows and on Wine, on a machine that didn't
 record it, and a damaged or altered file is caught.
@@ -278,8 +285,11 @@ players can enter a TURN server of their own.
 
 ### 10. Decide and release (Ellie)
 
-Ship 1.0 only if all of these hold:
+Record the build, machines, results and links to any issues as each check passes. Ship 1.0 only if all of these hold:
 
+- [ ] Priorities 12–15 are complete and their guides match the build.
+- [ ] The [final co-op pass](#the-final-co-op-pass) passed on the candidate and the reference recordings
+  gave their expected results. Repeat affected checks after any blocker fix.
 - [ ] The full Episode I run on PC finished with no repair, crash or freeze.
 - [ ] A full GameCube co-op run finished with no desync, crash or freeze.
 - [ ] At least three pairs connected and played for an hour with nothing unexplained.
@@ -289,7 +299,8 @@ Ship 1.0 only if all of these hold:
 - [ ] The full run's replay verifies on a third machine, and the file format is final.
 - [ ] No open blocker: a desync, crash, freeze, lost save, or failed connection on normal networks.
 - [ ] Someone has watched a whole run live, on GameCube and on PC (priority 11).
-- [ ] A whole run has been saved as a video, on GameCube and on PC (priority 12).
+- [ ] Export a whole run from each game with the packaged build. Record elapsed time, encoder and output size.
+  Check the start, loads, resets, joins, sound sync near the finish and final frame against the replay.
 - [ ] The guides match the candidate, and it installs and updates cleanly on Windows and Linux. Linux was
   checked on 29 December 2026 with 0.9.22: a clean install set up both games, and 0.9.0 updated to it in one
   click with its replays, saves, mods and codes unchanged. Windows is for the testers.
@@ -298,7 +309,7 @@ Then merge a `chore(release):` commit for 1.0.0, publish it as a beta, install t
 linked level, and run `Tools/podrace/promote-release.sh`. If the build is bad after promotion,
 promote a fixed 1.0.1; players already on 1.0 won't go back to an older release by themselves.
 
-**If a box is empty,** the release candidate stays the stable release and 1.0 waits.
+**If a box is empty,** keep the existing stable release and hold 1.0.
 
 ### 11. Watch a run live with a code (built for 1.0)
 
@@ -315,20 +326,91 @@ Someone who isn't playing enters a code, and their own copy of the game plays th
   code could take the partner's place.
 - No splits, timers or comparisons for watchers, and no in-between frames.
 
-### 12. Save a run as a video (built for 1.0)
+### 12. Video export
 
-A player picks a replay, one chapter or a stretch of it, and gets an MP4 ([guide](REPLAYS.md#save-it-as-a-video)). Priority 10 still needs
-a whole run saved on each game.
+Today [Save as video](REPLAYS.md#save-it-as-a-video) renders out of sight, splits long recordings across
+up to three games and joins the encoded pictures without encoding them again. Keep bundled FFmpeg, H.264,
+AAC, automatic hardware selection and the x264 fallback. Keep the game's own pictures at 60 fps on PC
+and 60000/1001 on GameCube. No interpolation, timer or split overlays.
 
-- The game plays the replay out of sight, as fast as it can, and hands every picture and its sound to the launcher. Nothing is
-  captured from the screen.
-- The video is the run in real time, with loads, resets, movies and the PC game's start. Nothing is cut or shortened.
-- 60 frames a second from the game's own frames. No in-between frames, even as an option, and no splits or timers: that's what LiveSplit
-  is for.
-- FFmpeg comes with Podrace (`Tools/podrace/build-ffmpeg.sh`), which Ellie chose on 29 December 2026: x264 under the GPL, or an NVIDIA or
-  AMD card's encoder.
-- Speed is a goal of its own, as a multiple of real time. [The measurements](pc-measurements.md#saving-a-run-as-a-video) have it, and what a
-  PC with its cores free still has to show.
+#### Get the timeline right first
+
+- [ ] Map typed times, clip boundaries and chapter labels to the exported clock. Test a late GameCube clip,
+  a PC load, a reset and an attempt that starts partway through a recording. Include the existing chapter
+  padding and clamp it to the attempt. Show the resulting duration before saving.
+- [ ] Keep boot, movies, loads, waits and resets in real time. PC currently shows at most 15 seconds of a
+  break between separate sittings. Disclose that before saving and in the guide. Keep the original elapsed
+  time for judging the run. Check that the next chapter lands at its actual position in the MP4.
+- [ ] Offer **Copy YouTube chapters** with names and times relative to the saved video, including for
+  combined recordings and clips. Start at zero and leave out chapters outside the selection.
+
+#### Make it faster
+
+- [ ] Establish a baseline with the existing `saves_a_real_run_as_a_video` test. Compare the same files,
+  settings and hardware before and after. Include a short clip, a long single recording and an uneven
+  set of recordings. Record startup, time waiting for pictures and encoders, joining and total elapsed
+  time in [measurements](pc-measurements.md#saving-a-run-as-a-video). Include the worker count, cache
+  state and whether the machine was shared.
+- [ ] Ship the changes that measurably reduce end-to-end time. Compare against one worker on both games.
+  Check frame order, duration, colour, sound across joins and sync at the end. Keep the existing failure
+  on divergent playback. Exercise software encoding as well as hardware.
+
+The earlier shared Linux measurements reached about 3× on GameCube and 3.4× on PC at 1080p.
+Try for 5–8× on an otherwise idle Star. Those short runs don't predict a full run or Windows performance.
+
+Try these in order, measuring each change separately.
+
+1. Skip unnecessary encoder probes for short clips. Balance workers by predicted finish time, including
+   the time a PC game spends getting to its piece. Schedule expensive independent parts early and join
+   in recording order. Compare CPU and encoder limits before raising the three-game cap.
+2. On PC, measure GPU readback, conversion and blocked writes separately. Try a bounded queue for sending
+   NV12 frames, then shared memory if copies still dominate. Preserve audio order and cancellation.
+3. On GameCube, measure emulation and the cost of reaching each part with and without local cached states.
+   PC seek states don't reproduce everything a video needs. Keep playing up to the cut there.
+
+#### Make the wait manageable
+
+- [ ] Queue multiple videos, remember the destination and resolution, and show the chosen encoder,
+  progress, estimated time left and a separate finishing stage. Offer **Play video** and **Show in folder**.
+- [ ] Save the queue across launcher restarts. Let a new game take priority. Keep finished parts for retry
+  only when the source, build and export settings still match. Restart an incomplete part. Test interruption
+  during rendering and joining, cancellation, a missing source and a failed encoder.
+- [ ] Estimate peak space for parts, temporary audio and the final file on the destination drive. Warn
+  before starting, handle a full disk and clean up cancelled work. Keep any previous output intact on failure.
+
+[slp2mp4](https://github.com/davisdude/slp2mp4) is a useful reference for resource scheduling, queued
+work and timestamps. Podrace can use its own chapter markers and knows which recordings belong together.
+
+### 13. Verification and submission
+
+- [ ] Give both games an explicit **Check** action for the whole recording, including every part of a
+  combined run. Show completion, continuity between saves and exact playback as separate results.
+  Never load untrusted saved states during a check. A jump, correction or damaged file can't earn Verified.
+- [ ] Keep the local result across restarts, tied to the recording contents, game and playback build.
+  Invalidate stale results. Importing somebody else's summary never counts as a local check.
+- [ ] **Copy submission details** includes category evidence, players, platform, timing, version, mods,
+  codes, fast loads, practice tools, repairs and playback result where known. Mark unknowns. Moderators
+  decide eligibility. Leave out local paths, network addresses and room codes.
+- [ ] Keep reference recordings for both games with expected outcomes. Cover solo and co-op, saves and
+  resets, combined runs, mods, repairs, an older build, truncation and a known mismatch. Play them before
+  every release. Investigate any changed result before shipping and document intentional changes.
+
+### 14. Run library
+
+- [ ] Compare a run with a PB or another compatible run. Show chapter and cumulative differences,
+  expand to rooms and jump to the relevant recording. Keep the existing best individual chapters separate.
+  Test repeated chapters, different orders and unfinished runs. Leave unmatched splits blank.
+- [ ] Star, name and filter local favourites without modifying the recording or invalidating a check.
+- [ ] Make local deletion reversible. Restore a multi-file PC run as a unit, handle name collisions and
+  prove that a failed move loses no parts. Keep an explicit warning for an only copy on a Wii SD card.
+
+### 15. After a co-op run
+
+- [ ] Make the result easy to act on from the room. Show whether the replay was saved and offer to queue
+  its video for when the game and room are closed. Keep **Play again** available.
+- [ ] Put the same run identifier in both players' reports and show the failure frame or time where known.
+  Check that a pair can match reports across a restart without sharing a room code or credentials.
+  Reuse the existing run identifier. Keep the link protocol unchanged.
 
 ## Cut from 1.0
 
@@ -394,6 +476,17 @@ The PC runner uses the same contract as the emulator, so rooms treat both alike.
   `PlayerInfo.game = "pc-jp-1.0"`, and the lobby refuses a GameCube player and a PC player together.
 
 ## After 1.0
+
+Keep these out of the candidate so the new queue, timing and verification paths get tested first.
+
+- **Video** — automatic exports for PBs or completed runs, quality presets, in-player clip marks,
+  embedded chapters, Intel Quick Sync packaging, direct GPU encoding and exact PC export checkpoints.
+- **Library** — notes, bookmarks, side-by-side playback, LiveSplit export and session statistics.
+- **Co-op** — a connection test using the real game transport, a readiness checklist and more watcher
+  diagnostics. Investigate failed connections on ordinary networks immediately under priority 8.
+- **Maintenance** — storage management and user-facing save backups. Any actual loss of saves blocks 1.0.
+
+Earlier decisions still stand.
 
 - Signed Windows builds. SignPath signs open source projects for free, but each signing needs a manual
   approval, and a project has to be accepted first.
