@@ -142,6 +142,8 @@ The build checks each folder, and says what is wrong:
   some characters: é shows as `?`, and a `~` before a digit is a colour code. The screen is always 640 by 480.
   To draw at a character, project its place in the world as [nametags](../Launcher/pc/mods/nametags) does, after
   `mod_drawn_at`, so it doesn't shake in a room.
+- **`mod_stat`** draws this player's own frame rate (`MOD_FPS`) or ping (`MOD_PING`) as text, or nothing where there is
+  none, such as in a replay. A mod can't read them, as the two players' differ.
 - **`mod_player_name`** gives the players' names in a room or a replay, and P1 and P2 without one. To see names in a
   test, set `PODRACE_PC_NAME_P1` and `PODRACE_PC_NAME_P2`.
 - **Memory** is one struct, named with `MOD_KEEP`. It starts out zeroed.

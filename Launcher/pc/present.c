@@ -5,6 +5,7 @@
 #include "crash.h"
 #include "game-start.h"
 #include "effects.h"
+#include "frame-rate.h"
 #include "movie.h"
 #include "pacing.h"
 #include "replay-graphics.h"
@@ -63,6 +64,9 @@ static void measure_scene(IDirect3DDevice9 *device) {
         !link_undrawn())
         gpu_begin();
 }
+
+static FrameRate frame_rate;
+int present_fps(void) { return frame_rate.looks ? frame_rate.fps : -1; }
 
 static BOOL cfg_use_window;
 static BOOL cfg_trace;
@@ -483,6 +487,7 @@ static HRESULT WINAPI hooked_present(IDirect3DDevice9 *device, const RECT *sourc
 
     BOOL count_frame = FALSE;
     if (is_main) {
+        frame_rate_shown(&frame_rate, presented);
         if (!stats.has_window_start) {
             stats.has_window_start = TRUE;
             stats_reset_window(presented);

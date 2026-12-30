@@ -383,16 +383,9 @@ fn gamecube_settings(ui: &mut egui::Ui, s: &mut Settings) {
     });
     section(ui, |ui| {
         heading(ui, "On screen");
-        ui.columns(2, |cols| {
-            choice(&mut cols[0], "Connection stats", &mut s.link_stats,
-                [("off".into(), "Off".into()), ("ping".into(), "Ping".into()), ("full".into(), "Ping, delay and rollbacks".into())],
-                "Top left in co-op. Show round-trip ping alone or add the direct or TURN route, input delay and rollbacks per second.");
-            choice(&mut cols[1], "Frame meter", &mut s.perf,
-                [("off".into(), "Off".into()), ("fps".into(), "FPS and frame time".into()), ("detailed".into(), "FPS, frame time and graph".into())],
-                "Top left. Show FPS and the longest frame time in milliseconds, optionally with a two-second graph.");
-            setting_switch(&mut cols[0], "On-screen messages", &mut s.osd,
-                "Show emulator messages over the game, including connection status.");
-        });
+        setting_switch(ui, "On-screen messages", &mut s.osd,
+            "Show emulator messages over the game, including connection status.");
+        small(ui, "To see your frame rate and ping, turn on Frame rate and ping on the Mods page.");
     });
     section(ui, |ui| {
         heading(ui, "Sound and input");

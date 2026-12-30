@@ -38,7 +38,7 @@ CALLS = {
     "strcat", "strchr", "strrchr", "strstr", "snprintf", "__mingw_vsnprintf", "__mingw_snprintf",
     "_vsnprintf", "vsnprintf", "__chkstk_ms", "_alloca", "__divdi3", "__moddi3", "__udivdi3", "__umoddi3",
 }
-PODRACE = {"mod_text", "mod_text_width", "mod_box", "mod_drawn_at", "mod_player_name", "mod_log"}
+PODRACE = {"mod_text", "mod_text_width", "mod_box", "mod_stat", "mod_drawn_at", "mod_player_name", "mod_log"}
 # A replaced texture: the size and hash of the game's own, which "modkit.py textures" names.
 TEXTURE = re.compile(r"[1-9]\d*x[1-9]\d*-[0-9a-f]{16}")
 TEXTURES_MAX = 16 << 20

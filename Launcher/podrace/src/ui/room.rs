@@ -223,9 +223,6 @@ impl App {
     fn room_display(&mut self, ui: &mut egui::Ui, port: usize) {
         let host = self.lobby.as_ref().is_some_and(|l| l.seat == 0);
         let s = &mut self.settings;
-        checkbox(ui, &mut s.pc_show_ping, "Show ping").on_hover_text(
-            "Show the round trip to your partner in place of the frame counter at the bottom right of your game.",
-        );
         let size = match s.pc_resolution {
             Some((w, h)) => format!("{w} × {h}"),
             None if host => "game default".into(),
