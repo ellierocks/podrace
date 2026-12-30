@@ -845,8 +845,8 @@ jobs:
           Invoke-Msi '/x'
           if (Test-Path "$installed\podrace.exe") { throw 'podrace.exe is still there after removing Podrace' }
 
-      # DIAGNOSTIC (first commit): does an installer update after an in-app update leave files out, and does
-      # REINSTALLMODE=amus put that right?
+      # How every player on Windows who installed Podrace gets a release: the last stable installer's Podrace,
+      # changed the way the launcher's own updates change it, then this installer over it.
       - name: Update an older Podrace with it
         run: |
           $installed = "$env:LOCALAPPDATA\Programs\Podrace"
@@ -854,42 +854,49 @@ jobs:
           $old = "$env:RUNNER_TEMP\podrace-0.9.0-windows-x64.msi"
           Invoke-WebRequest 'https://github.com/ellierocks/podrace/releases/download/podrace-v0.9.0/podrace-0.9.0-windows-x64.msi' -OutFile $old
           if ((Get-FileHash -Algorithm SHA256 $old).Hash -ne '5438ec38b55d90f770ee72b64c2438118dd76fe7a9cc0c9faccf81132b36e8ad') { throw "0.9.0's installer isn't the one that was released" }
-          function Invoke-Msi($arguments, $log) {
-            $process = Start-Process msiexec.exe -Wait -PassThru -ArgumentList ($arguments + @('/qn', '/norestart', '/l*v', "`"$log`""))
-            if ($process.ExitCode -ne 0) { Get-Content $log -Tail 40; throw "msiexec $arguments failed (exit $($process.ExitCode))" }
+          function Invoke-Msi($verb, $msi) {
+            $log = "$env:RUNNER_TEMP\msi-update.log"
+            $process = Start-Process msiexec.exe -Wait -PassThru -ArgumentList $verb, "`"$msi`"", '/qn', '/norestart', '/l*v', "`"$log`""
+            if ($process.ExitCode -ne 0) { Get-Content $log -Tail 40; throw "msiexec $verb failed (exit $($process.ExitCode))" }
           }
-          $stage = "$env:RUNNER_TEMP\stage-installer\podrace"
+          Invoke-Msi '/i' $old
+          # swap_in in update.rs moves a file aside and copies the new one in. Windows gives the copy the old
+          # file's creation time, so it is a file written after it was installed, which an installer may
+          # decide to leave alone and then remove with the old version.
           $launcher = "$env:RUNNER_TEMP\stage-update\podrace"
-          foreach ($mode in '', 'REINSTALLMODE=amus') {
-            Invoke-Msi @('/i', "`"$old`"") "$env:RUNNER_TEMP\msi-old.log"
-            # What the launcher's own update does to its files (swap_in in update.rs): the old one aside, a new one in.
-            $swapped = 0
-            Get-ChildItem -Recurse -File $launcher | ForEach-Object {
-              $target = Join-Path $installed $_.FullName.Substring($launcher.Length + 1)
-              if (Test-Path $target) {
-                $fresh = "$env:RUNNER_TEMP\fresh.tmp"
-                Copy-Item $target $fresh -Force
-                (Get-Item $fresh).LastWriteTime = Get-Date
-                Rename-Item $target "$target.old-test"
-                Copy-Item $fresh $target
-                Remove-Item "$target.old-test"
-                $swapped++
-              }
+          $swapped = 0
+          Get-ChildItem -Recurse -File $launcher | ForEach-Object {
+            $target = Join-Path $installed $_.FullName.Substring($launcher.Length + 1)
+            if (Test-Path $target) {
+              $fresh = "$env:RUNNER_TEMP\fresh.tmp"
+              Copy-Item $target $fresh -Force
+              (Get-Item $fresh).LastWriteTime = Get-Date
+              Rename-Item $target "$target.old-test"
+              Copy-Item $fresh $target
+              Remove-Item "$target.old-test"
+              $swapped++
             }
-            $sample = Get-Item "$installed\podrace-pc.dll"
-            "[$mode] swapped $swapped files; podrace-pc.dll created $($sample.CreationTime.ToString('o')), written $($sample.LastWriteTime.ToString('o'))"
-            $log = "$env:RUNNER_TEMP\msi-upgrade.log"
-            $arguments = @('/i', "`"$new`""); if ($mode) { $arguments += $mode }
-            Invoke-Msi $arguments $log
-            $missing = Get-ChildItem -Recurse -File $stage | ForEach-Object { $_.FullName.Substring($stage.Length + 1) } |
-              Where-Object { -not (Test-Path (Join-Path $installed $_)) }
-            "[$mode] missing after the update: $(@($missing).Count)"
-            $missing | Select-Object -First 30
-            "[$mode] log lines about files it wouldn't overwrite: $(@(Select-String -Path $log -Pattern "Won't Overwrite").Count)"
-            Select-String -Path $log -Pattern "Won't Overwrite" | Select-Object -First 5 | ForEach-Object { $_.Line }
-            Invoke-Msi @('/x', "`"$new`"") "$env:RUNNER_TEMP\msi-remove.log"
-            if (Test-Path "$installed\podrace.exe") { throw 'podrace.exe is still there after removing Podrace' }
           }
+          if ($swapped -eq 0) { throw "nothing of 0.9.0's was swapped, so this tests nothing" }
+          Invoke-Msi '/i' $new
+          # Everything the installer holds is there, and is this version's.
+          $stage = "$env:RUNNER_TEMP\stage-installer\podrace"
+          $wrong = Get-ChildItem -Recurse -File $stage | ForEach-Object {
+            $name = $_.FullName.Substring($stage.Length + 1)
+            $there = Join-Path $installed $name
+            if (-not (Test-Path $there)) { "$name is missing" }
+            elseif ((Get-FileHash -Algorithm SHA256 $there).Hash -ne (Get-FileHash -Algorithm SHA256 $_.FullName).Hash) { "$name is still the old one" }
+          }
+          if ($wrong) { $wrong | Select-Object -First 40; throw "updating 0.9.0 left $(@($wrong).Count) files wrong ($swapped had been swapped)" }
+          foreach ($name in 'podrace-emu.exe', 'podrace-dolphin.exe') {
+            $process = Start-Process "$installed\$name" -PassThru -ArgumentList '--version'
+            $handle = $process.Handle # keeps the exit code readable after it exits
+            if (-not $process.WaitForExit(30000)) { $process.Kill(); throw "$name --version didn't end" }
+            if ($process.ExitCode -ne 0) { throw "$name didn't start after the update (exit $($process.ExitCode))" }
+          }
+          "Updated 0.9.0 with $swapped of its files swapped: every file is this version's."
+          Invoke-Msi '/x' $new
+          if (Test-Path "$installed\podrace.exe") { throw 'podrace.exe is still there after removing Podrace' }
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
