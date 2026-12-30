@@ -2,6 +2,62 @@
 
 use crate::*;
 
+pub(crate) fn update_downloads(dirs: &Dirs) -> std::path::PathBuf {
+    dirs.data.join("Updates")
+}
+
+/// The waits between the tries of the check at startup. They end soon, so that a download never
+/// starts in the middle of a run.
+pub(crate) const UPDATE_RETRIES: &[std::time::Duration] =
+    &[std::time::Duration::from_secs(5), std::time::Duration::from_secs(20)];
+
+/// Asks GitHub for a newer release on a thread of its own, and downloads it if this install can
+/// take it. Reports each step as an Event::Update.
+pub(crate) fn check_for_update(
+    install: &update::Install,
+    dirs: &Dirs,
+    beta: bool,
+    waits: &'static [std::time::Duration],
+    events: Sender<Event>,
+    ctx: egui::Context,
+) {
+    let install = install.clone();
+    let downloads = update_downloads(dirs);
+    std::thread::spawn(move || {
+        let send = |status| {
+            let _ = events.send(Event::Update(status));
+            ctx.request_repaint();
+        };
+        // PODRACE_UPDATE_TEST_FROM=0.1.0: check as that version, to test an update.
+        let current = std::env::var("PODRACE_UPDATE_TEST_FROM").unwrap_or_else(|_| VERSION.into());
+        let release = match update::retry(waits, std::thread::sleep, || update::check(&install, &current, beta)) {
+            Ok(Some(release)) => release,
+            Ok(None) => return send(update::Status::UpToDate),
+            Err(e) => {
+                eprintln!("Podrace: {e}");
+                return send(update::Status::CheckFailed(e));
+            }
+        };
+        if let update::Install::Manual(why) = &install {
+            eprintln!(
+                "Podrace {} is out; this copy can't update itself: {why}",
+                release.version
+            );
+            send(update::Status::Manual(release));
+            return;
+        }
+        match update::download(&install, &release, &downloads, || {
+            send(update::Status::Downloading(release.version.clone()));
+        }) {
+            Ok(ready) => send(update::Status::Ready(ready)),
+            Err(e) => {
+                eprintln!("Podrace: {e}");
+                send(update::Status::Manual(release));
+            }
+        }
+    });
+}
+
 impl App {
     /// Whether asking GitHub again makes sense: no check, download or finished download would be lost.
     pub(crate) fn can_check_for_update(&self) -> bool {
@@ -102,6 +158,20 @@ impl App {
             if matches!(event, Event::Disconnected(g, _) if g == self.room_generation) {
                 break;
             }
+        }
+    }
+
+    pub(crate) fn news_read(&mut self, answer: Result<serde_json::Value, String>) {
+        self.news.loading = false;
+        let beta = self.settings.beta_updates;
+        match answer {
+            Ok(json) => {
+                self.news.read_at = Some(std::time::Instant::now());
+                self.news.found = Some(Ok(news::releases(&json, VERSION, beta)));
+            }
+            // What was read before is still true.
+            Err(e) if !matches!(self.news.found, Some(Ok(_))) => self.news.found = Some(Err(e)),
+            Err(_) => {}
         }
     }
 }

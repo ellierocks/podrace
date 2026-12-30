@@ -273,4 +273,77 @@ impl App {
             }
         }
     }
+
+    pub(crate) fn pc_replay_started(&mut self, started: Result<(Box<pc_watch::Run>, pc::ReplayGame), String>) {
+        match started {
+            Ok((run, game)) => {
+                if let Some(playback) = &mut self.pc_playback {
+                    if playback.stopping {
+                        game.stop("stopped");
+                    } else {
+                        self.pc_preparer.now(run.jobs());
+                    }
+                    self.notice = self.notice.take().or_else(|| run.note.clone());
+                    playback.trusted = run.trusted();
+                    playback.run = Some(run);
+                    playback.game = Some(game);
+                } else {
+                    game.stop("stopped");
+                }
+            }
+            Err(why) => {
+                self.pc_playback = None;
+                self.error = Some(why);
+            }
+        }
+    }
+
+    pub(crate) fn pc_replay_status(&mut self, status: String, detail: String) {
+        if let Some(playback) = &mut self.pc_playback {
+            let run = playback.run.as_mut();
+            match status.as_str() {
+                "transport" => _ = run.map(|run| run.set_speed(detail.parse().ok())),
+                "controls" => _ = run.map(|run| run.set_hidden(detail == "hidden")),
+                "part" => _ = run.map(|run| run.entered(detail.parse().unwrap_or(0))),
+                "mismatch" => _ = playback.mismatch.get_or_insert(detail),
+                "corrected" => playback.corrections.push(detail),
+                _ => (playback.status, playback.detail) = (status, detail),
+            }
+        }
+    }
+
+    pub(crate) fn pc_prepare_status(&mut self, id: u64, status: String, detail: String) {
+        if let Some(path) = self.pc_preparer.status(id, &status, detail.clone()) {
+            let watched = |p: &&mut PcPlayback| p.run.as_ref().is_some_and(|run| run.has(&path));
+            if let Some(playback) = self.pc_playback.as_mut().filter(watched) {
+                playback.mismatch.get_or_insert(detail);
+            }
+        }
+    }
+
+    pub(crate) fn replay_exited(&mut self, code: Option<i32>) {
+        if let Some(playback) = self.playback.take() {
+            let finished = playback.watched.verified && playback.watched.status != "ended";
+            if playback.stopping {
+                self.combined_playback = None;
+                if finished {
+                    self.notice = Some(verified_replay(&playback.title));
+                }
+                return;
+            }
+            let reason = playback.watched.reason(code);
+            let damaged = !ended_well(&reason);
+            if self.advance_combined_gc_playback(&reason, damaged, &playback.game.log) {
+                return;
+            }
+            if damaged {
+                self.error = Some(format!(
+                    "The replay stopped: {reason}. Log: {}",
+                    playback.game.log.display()
+                ));
+            } else if playback.watched.verified {
+                self.notice = Some(verified_replay(&playback.title));
+            }
+        }
+    }
 }

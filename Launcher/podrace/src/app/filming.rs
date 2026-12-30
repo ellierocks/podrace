@@ -2,6 +2,122 @@
 
 use crate::*;
 
+/// A run being saved as a video (video.rs).
+pub(crate) struct Filming {
+    /// The run's recording.
+    pub(crate) path: std::path::PathBuf,
+    pub(crate) wish: video::Wish,
+    /// How many pictures a second it has, and how long it will be, in seconds.
+    pub(crate) rate: f64,
+    pub(crate) seconds: f64,
+    pub(crate) began: std::time::Instant,
+    /// How many frames a GameCube run has, and how many emulators film it at once.
+    pub(crate) frames: u32,
+    pub(crate) parts: usize,
+    /// The first and the last of the run's frames that the video has, if not all.
+    pub(crate) range: Option<(u32, u32)>,
+    /// The fewest frames of a PC recording that get a game of their own.
+    pub(crate) shortest: u32,
+    /// How to play the run, until the games start.
+    pub(crate) plan: Option<FilmPlan>,
+    /// The video, and the games that play the run for it, once the encoder is chosen. Dropping them stops it.
+    pub(crate) made: Option<(video::Job, FilmGames)>,
+}
+
+/// How far a video is.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum VideoStage {
+    /// No game has shown a picture yet.
+    Starting,
+    /// How much of it is made, from 0 to 1, and how many times as fast as the run was played.
+    Playing { fraction: f32, speed: f32, remaining: Option<f64>, encoder: &'static str },
+    Joining,
+}
+
+pub(crate) enum FilmPlan {
+    Gc(game::ReplayPlan),
+    /// A combined GameCube run: each of its recordings with how many frames it has, and the folder they were
+    /// taken out to.
+    GcRun(Vec<(game::ReplayPlan, u32)>, tempfile::TempDir),
+    Pc(pc_watch::Setup),
+}
+
+pub(crate) enum FilmGames {
+    /// Kept only to be dropped, which stops them.
+    Gc(#[allow(dead_code)] game::Filming),
+    GcRun(GcRunFilm),
+    Pc(PcFilm),
+}
+
+/// The emulators that play a combined GameCube run for a video: one for each of its recordings, a few at a time.
+pub(crate) struct GcRunFilm {
+    pub(crate) plans: Vec<(game::ReplayPlan, u32)>,
+    pub(crate) games: video::Games,
+    /// Where each recording's emulator sends to.
+    pub(crate) to: Vec<String>,
+    pub(crate) height: u32,
+    /// The video's number.
+    pub(crate) number: u64,
+    pub(crate) most: usize,
+    pub(crate) waiting: std::collections::VecDeque<usize>,
+    /// The recordings whose emulators run. Dropping one stops it.
+    pub(crate) running: Vec<(usize, game::Filming)>,
+    pub(crate) _files: tempfile::TempDir,
+}
+
+/// The PC games that play a run for a video: one for each of its recordings, or several for a long one, a
+/// few at a time.
+pub(crate) struct PcFilm {
+    pub(crate) run: Arc<pc_watch::Run>,
+    pub(crate) setup: pc_watch::Setup,
+    pub(crate) games: video::Games,
+    /// What each game plays.
+    pub(crate) pieces: Vec<pc_watch::Piece>,
+    /// Where each game sends to, and the size of its pictures.
+    pub(crate) to: Vec<String>,
+    pub(crate) size: (u16, u16),
+    /// The video's number.
+    pub(crate) number: u64,
+    /// The most games at once that the computer and the encoder have room for.
+    pub(crate) most: usize,
+    pub(crate) waiting: std::collections::VecDeque<usize>,
+    /// The pieces whose games run, each with its game once that has started.
+    pub(crate) running: Vec<(usize, Option<pc::ReplayGame>)>,
+    /// How each piece ended, in its game's words.
+    pub(crate) said: std::collections::HashMap<usize, String>,
+}
+
+impl Drop for PcFilm {
+    fn drop(&mut self) {
+        for (_, game) in &self.running {
+            if let Some(game) = game {
+                game.stop("stopped");
+            }
+        }
+    }
+}
+
+/// What of a run its video is to have.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub enum VideoPart {
+    #[default]
+    All,
+    /// One row of its splits.
+    Chapter(usize),
+    /// From one time to another, as they are typed.
+    Times(String, String),
+}
+
+/// A video that was saved.
+pub(crate) struct SavedVideo {
+    /// The run's recording.
+    pub(crate) path: std::path::PathBuf,
+    pub(crate) out: std::path::PathBuf,
+    /// How long the video is and how long it took, in seconds.
+    pub(crate) seconds: f64,
+    pub(crate) took: f64,
+}
+
 impl App {
     /// Whether a video can start now, and why not if so.
     pub(crate) fn video_blocked(&mut self) -> Option<&'static str> {
@@ -448,5 +564,27 @@ impl App {
             }
             _ => Some(VideoStage::Starting),
         }
+    }
+
+    pub(crate) fn pc_video_status(&mut self, number: u64, part: usize, status: String, detail: String) {
+        let Some(film) = self.pc_film(number) else { return };
+        match status.as_str() {
+            "ended" => _ = film.said.insert(part, detail),
+            // The rest would be filmed for nothing: a video shows a run as it was played.
+            "mismatch" => {
+                let start = film.run.run_frame(film.pieces[part].recording, 0);
+                self.video_failed(&video::stopped_matching(&detail, start));
+            }
+            _ => {}
+        }
+    }
+
+    pub(crate) fn gc_video_gone(&mut self, number: u64, part: usize) {
+        if let Some((_, FilmGames::GcRun(film))) = self.video.as_mut().and_then(|filming| filming.made.as_mut()) {
+            if film.number == number {
+                film.running.retain(|(of, _)| *of != part);
+            }
+        }
+        self.film_more();
     }
 }

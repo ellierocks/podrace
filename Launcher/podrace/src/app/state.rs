@@ -1,0 +1,389 @@
+//! `App`: everything the window shows and does, and how it starts.
+
+use crate::*;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Page {
+    Play,
+    Mods,
+    Replays,
+    Settings,
+    Controls,
+    /// The release notes. Not in the menu: the version in the sidebar opens it.
+    News,
+}
+
+/// The replay whose splits are open.
+pub(crate) struct StartFrom {
+    pub(crate) path: std::path::PathBuf,
+    /// The chapter whose rooms are open.
+    pub(crate) chapter: Option<usize>,
+    pub(crate) rooms: Vec<replays::RoomSplit>,
+    /// How long each room took, in milliseconds.
+    pub(crate) room_times: Vec<u32>,
+    pub(crate) time_text: String,
+}
+
+/// A replay being played unseen (checks.rs).
+pub(crate) struct RunningCheck {
+    pub(crate) path: std::path::PathBuf,
+    pub(crate) fraction: f32,
+    /// Stops when it's dropped.
+    pub(crate) _checker: game::Checker,
+}
+
+pub(crate) struct CombinePicker {
+    pub(crate) platform: combined_runs::Platform,
+    pub(crate) selected: Vec<std::path::PathBuf>,
+    pub(crate) title: String,
+    pub(crate) preview: Option<Result<combined_runs::Manifest, String>>,
+}
+
+/// The mods for one version of the game, and what the player is doing with them on the Mods page.
+#[derive(Default)]
+pub(crate) struct ModList {
+    /// Those in this Podrace and those the player added. None until something needs them (`load_mods`).
+    pub(crate) found: Option<Result<Vec<mods::Mod>, String>>,
+    /// Files among them that can't be used.
+    pub(crate) broken: Vec<mod_files::Broken>,
+    /// A mod's file that the player picked, until they say whether to add it.
+    pub(crate) adding: Option<mod_files::Package>,
+    /// The added mod whose Remove button was clicked, until they say whether to.
+    pub(crate) removing: Option<std::path::PathBuf>,
+    /// The ids of those whose options are open.
+    pub(crate) open: std::collections::BTreeSet<String>,
+}
+
+pub(crate) struct App {
+    pub(crate) dirs: Dirs,
+    pub(crate) settings: Settings,
+    /// The settings as last saved, to save again when they change.
+    pub(crate) saved: Settings,
+    pub(crate) codes: Codes,
+    pub(crate) page: Page,
+    /// The guided setup of the GameCube version and the PC version.
+    pub(crate) setup: [ui::Setup; 2],
+    pub(crate) gc_mods: ModList,
+    pub(crate) pc_mods: ModList,
+    /// The code open in the editor.
+    pub(crate) code_open: Option<usize>,
+    /// Codes being pasted in, while that box is open.
+    pub(crate) paste: Option<String>,
+    pub(crate) events_tx: Sender<Event>,
+    pub(crate) events_rx: Receiver<Event>,
+    pub(crate) wake: Arc<dyn Fn() + Send + Sync>,
+    /// The file dialog that's open, on Linux.
+    pub(crate) asked: Option<ui::Asked>,
+    pub(crate) disc_id: Option<DiscId>,
+    pub(crate) join_code: String,
+    pub(crate) host_here: bool,
+    pub(crate) hosted: Option<tokio::runtime::Runtime>,
+    pub(crate) lobby: Option<Lobby>,
+    pub(crate) room_generation: u64,
+    pub(crate) run_generation: u64,
+    pub(crate) run: Option<Run>,
+    pub(crate) pending_signals: Vec<serde_json::Value>,
+    pub(crate) log: Vec<String>,
+    pub(crate) error: Option<String>,
+    pub(crate) notice: Option<String>,
+    /// How the last run ended, until the next one starts.
+    pub(crate) ended: Option<Ending>,
+    /// The options of a room's run are open.
+    pub(crate) room_options: bool,
+    /// Podrace Dolphin, while its window is open.
+    pub(crate) dolphin: Option<std::process::Child>,
+    /// The saved replays, newest first, once the Replays page has read them.
+    pub(crate) replays: Option<Vec<replays::Replay>>,
+    /// The recordings that are only on an SD card. They're in `replays` too.
+    pub(crate) only_on_cards: Vec<console_replays::Run>,
+    pub(crate) cards: Vec<sd_cards::Card>,
+    /// The guide to recording on a Wii is open, and the card picked in it.
+    pub(crate) wii_guide: bool,
+    pub(crate) card_picked: Option<std::path::PathBuf>,
+    /// The recordings that Podrace has tried to copy by itself since it opened, by id.
+    pub(crate) copy_tried: std::collections::HashSet<String>,
+    pub(crate) installing_recorder: bool,
+    pub(crate) gc_combined: Vec<combined_runs::CombinedRun>,
+    pub(crate) gc_suggestions: Vec<combined_runs::SuggestedChain>,
+    pub(crate) replays_loading: bool,
+    pub(crate) replays_generation: u64,
+    /// The SD cards as `cards` was read from them, to notice a card put in or taken out.
+    pub(crate) last_sd_signature: Option<u64>,
+    pub(crate) sd_checked_at: Option<std::time::Instant>,
+    pub(crate) sd_checking: bool,
+    pub(crate) console_copy: Option<std::thread::JoinHandle<()>>,
+    pub(crate) playback: Option<Playback>,
+    /// Saved PC replays, newest first, once the PC Replays tab has read them.
+    pub(crate) pc_replays: Option<Vec<pc_replays::PcReplay>>,
+    pub(crate) pc_combined: Vec<combined_runs::CombinedRun>,
+    pub(crate) pc_suggestions: Vec<combined_runs::SuggestedChain>,
+    pub(crate) pc_replays_loading: bool,
+    pub(crate) pc_replays_generation: u64,
+    /// Stopped games whose recordings are still being validated and registered.
+    pub(crate) pc_replay_finalizers: std::collections::HashMap<std::path::PathBuf, std::thread::JoinHandle<()>>,
+    pub(crate) pc_playback: Option<PcPlayback>,
+    /// Active multi-segment `.podrace-run` playback sequence.
+    pub(crate) combined_playback: Option<CombinedPlayback>,
+    /// Plays PC recordings unseen, for jumps.
+    pub(crate) pc_preparer: pc_watch::Preparer,
+    /// When the solo PC run being played was started, across its resets.
+    pub(crate) pc_session: u64,
+    /// Auto-detected save-and-reset chains dismissed by the player this session.
+    pub(crate) dismissed_suggestions: std::collections::HashSet<Vec<String>>,
+    /// Inline combiner panel for manually assembling a `.podrace-run`.
+    pub(crate) combine_picker: Option<CombinePicker>,
+    /// Combined run whose unified Rooms list is expanded.
+    pub(crate) open_combined_rooms: Option<std::path::PathBuf>,
+    /// The runs played here are for others to watch live.
+    pub(crate) sharing: Option<live_watch::Sharing>,
+    /// Someone else's run, being watched live.
+    pub(crate) watching: Option<live_watch::Watching>,
+    /// The code typed to watch one, and how many seconds behind others are kept here.
+    pub(crate) watch_code: String,
+    pub(crate) watch_delay: u32,
+    pub(crate) solo: Option<Solo>,
+    /// Skip disc timing for solo runs (off by default, not saved).
+    pub(crate) solo_fast_loads: bool,
+    /// The replay path waiting on a second click of Delete.
+    pub(crate) confirm_delete: Option<std::path::PathBuf>,
+    /// The PC replay whose own game states the player is asked to trust.
+    pub(crate) confirm_states: Option<std::path::PathBuf>,
+    pub(crate) start_from: Option<StartFrom>,
+    /// The run to go to on the Replays page.
+    pub(crate) show_replay: Option<std::path::PathBuf>,
+    /// The best time of each chapter in the saved replays.
+    pub(crate) best: std::collections::HashMap<BestOf, runs::Best>,
+    pub(crate) check: Option<RunningCheck>,
+    /// The replays to check once nothing else runs, next one first.
+    pub(crate) to_check: std::collections::VecDeque<std::path::PathBuf>,
+    /// The ones among them nobody asked for: they play unseen so that jumps are quick from the start.
+    pub(crate) unasked: std::collections::HashSet<std::path::PathBuf>,
+    /// The run whose card asks how sharp its video should be.
+    pub(crate) confirm_video: Option<std::path::PathBuf>,
+    /// What of that run the video is to have.
+    pub(crate) video_part: VideoPart,
+    pub(crate) video: Option<Filming>,
+    /// Counts the videos, so that an answer for one that was stopped isn't taken for the next.
+    pub(crate) video_number: u64,
+    pub(crate) video_saved: Option<SavedVideo>,
+    /// The recordings whose list of attempts is open.
+    pub(crate) open_attempts: std::collections::HashSet<std::path::PathBuf>,
+    /// Folded runs of resets the player opened, by their newest replay's path.
+    pub(crate) replay_filters: [ui::ReplayFilter; 2],
+    pub(crate) open_resets: std::collections::HashSet<std::path::PathBuf>,
+    /// How this copy was installed, so how it updates.
+    pub(crate) install: update::Install,
+    /// This program, as it was started (an update moves the running file aside).
+    pub(crate) exe: Option<std::path::PathBuf>,
+    /// A newer release: downloading, ready, or to download by hand.
+    pub(crate) update: Option<update::Status>,
+    pub(crate) news: ui::News,
+    pub(crate) settings_tab: ui::SettingsTab,
+    /// The GameCube adapter, as last read (the Controls page reads it every few seconds).
+    pub(crate) adapter: Option<adapter::Status>,
+    pub(crate) adapter_read_at: Option<std::time::Instant>,
+    pub(crate) adapter_reading: bool,
+    /// A rate change is waiting on Windows.
+    pub(crate) adapter_applying: bool,
+    /// The rate picked on the Controls page, until it's applied.
+    pub(crate) adapter_choice: Option<u32>,
+    /// Ask whether to share shaders: set after a run while the setting has never been chosen.
+    pub(crate) ask_share_shaders: bool,
+    /// The GameCube input waiting for a key press on the Controls page (its GCPadNew.ini key).
+    pub(crate) binding: Option<&'static str>,
+    /// The port the Controls page shows.
+    pub(crate) controls_port: u8,
+    /// The PC install as last checked, and the path it was checked at.
+    pub(crate) pc_check: Option<(std::path::PathBuf, Result<pc::Install, pc::InstallError>)>,
+    /// Finds what runs the PC game. Previews have one that isn't there.
+    pub(crate) pc_runner: fn() -> Result<std::path::PathBuf, String>,
+    /// Setting up Wine and starting the PC game.
+    pub(crate) pc_starting: bool,
+    /// The PC game, while it runs.
+    pub(crate) pc_game: Option<pc::SoloGame>,
+    /// Reads the controllers while the PC page shows its controls.
+    pub(crate) pc_pads: Option<pc_pads::Watcher>,
+    /// What the games say each player holds, and the window that shows it.
+    pub(crate) inputs: Option<input_window::Inputs>,
+    /// The Controls page's drawings of it, made when first shown, and how they move.
+    pub(crate) input_preview: Option<(pad_art::Art, input_window::Moving)>,
+    /// The PC action waiting for a key or button.
+    pub(crate) pc_binding: Option<ui::PcBinding>,
+    /// The stick calibration under way.
+    pub(crate) pc_rolling: Option<pc_stick::Rolling>,
+    /// The PC controls were drawn this frame.
+    pub(crate) pc_controls_shown: bool,
+    /// Linux setup checks and common-prefix game folder discovery for the PC tab.
+    pub(crate) pc_linux: Option<pc_linux::Monitor>,
+    /// Builds the GameCube game's shaders ahead of the first run.
+    pub(crate) shader_prep: Option<shader_prep::Prep>,
+    /// What they were last built for since Podrace opened.
+    pub(crate) shaders_built: Option<shader_prep::Key>,
+    pub(crate) opened: std::time::Instant,
+}
+
+impl App {
+    pub(crate) fn new(cc: &eframe::CreationContext<'_>) -> Self {
+        ui::style(&cc.egui_ctx);
+        let dirs = settings::dirs();
+        let settings = Settings::load(&dirs);
+        let codes = Codes::load(&dirs);
+        let _ = controls::ensure_defaults(&dirs.user);
+        let (events_tx, events_rx) = std::sync::mpsc::channel();
+        let ctx = cc.egui_ctx.clone();
+        let disc_id = settings.disc.as_deref().and_then(disc::read_id);
+        let install = update::install();
+        update::clean_up(&install, &update_downloads(&dirs));
+        let (data, events, wake) = (dirs.data.clone(), events_tx.clone(), ctx.clone());
+        std::thread::spawn(move || {
+            if shaders::fetch(&data) {
+                let _ = events.send(Event::ShadersFetched);
+                wake.request_repaint();
+            }
+        });
+        let mut app =
+            Self::assemble(dirs, settings, codes, disc_id, install, (events_tx, events_rx), ctx);
+        if app.settings.check_updates {
+            app.check_for_update(&cc.egui_ctx, UPDATE_RETRIES);
+        }
+        app
+    }
+
+    /// The app at rest on the Play page, with nothing started: `new` and the page previews.
+    pub(crate) fn assemble(
+        dirs: Dirs,
+        settings: Settings,
+        codes: Codes,
+        disc_id: Option<DiscId>,
+        install: update::Install,
+        (events_tx, events_rx): (Sender<Event>, Receiver<Event>),
+        ctx: egui::Context,
+    ) -> Self {
+        Self {
+            dirs,
+            saved: settings.clone(),
+            settings,
+            codes,
+            page: Page::Play,
+            setup: Default::default(),
+            gc_mods: ModList::default(),
+            pc_mods: ModList::default(),
+            code_open: None,
+            paste: None,
+            events_tx,
+            events_rx,
+            wake: Arc::new(move || ctx.request_repaint()),
+            asked: None,
+            disc_id,
+            join_code: String::new(),
+            host_here: false,
+            hosted: None,
+            lobby: None,
+            room_generation: 0,
+            run_generation: 0,
+            run: None,
+            pending_signals: Vec::new(),
+            log: Vec::new(),
+            error: None,
+            notice: None,
+            ended: None,
+            room_options: false,
+            dolphin: None,
+            replays: None,
+            only_on_cards: Vec::new(),
+            cards: Vec::new(),
+            wii_guide: false,
+            card_picked: None,
+            copy_tried: Default::default(),
+            installing_recorder: false,
+            gc_combined: Vec::new(),
+            gc_suggestions: Vec::new(),
+            replays_loading: false,
+            replays_generation: 0,
+            last_sd_signature: None,
+            sd_checked_at: None,
+            sd_checking: false,
+            console_copy: None,
+            playback: None,
+            pc_replays: None,
+            pc_combined: Vec::new(),
+            pc_suggestions: Vec::new(),
+            pc_replays_loading: false,
+            pc_replays_generation: 0,
+            pc_replay_finalizers: Default::default(),
+            pc_playback: None,
+            combined_playback: None,
+            pc_preparer: Default::default(),
+            pc_session: 0,
+            dismissed_suggestions: Default::default(),
+            combine_picker: None,
+            open_combined_rooms: None,
+            sharing: None,
+            watching: None,
+            watch_code: String::new(),
+            watch_delay: 0,
+            solo: None,
+            solo_fast_loads: false,
+            confirm_delete: None,
+            confirm_states: None,
+            start_from: None,
+            show_replay: None,
+            best: Default::default(),
+            check: None,
+            to_check: Default::default(),
+            unasked: Default::default(),
+            confirm_video: None,
+            video_part: VideoPart::All,
+            video: None,
+            video_number: 0,
+            video_saved: None,
+            open_attempts: Default::default(),
+            replay_filters: Default::default(),
+            open_resets: Default::default(),
+            install,
+            exe: std::env::current_exe().ok(),
+            update: None,
+            news: Default::default(),
+            settings_tab: Default::default(),
+            adapter: None,
+            adapter_read_at: None,
+            adapter_reading: false,
+            adapter_applying: false,
+            adapter_choice: None,
+            ask_share_shaders: false,
+            binding: None,
+            controls_port: 1,
+            pc_check: None,
+            pc_runner: pc::find_runner,
+            pc_starting: false,
+            pc_game: None,
+            pc_pads: None,
+            inputs: input_window::Inputs::listen(),
+            input_preview: Default::default(),
+            pc_binding: None,
+            pc_rolling: None,
+            pc_controls_shown: false,
+            pc_linux: None,
+            shader_prep: None,
+            shaders_built: None,
+            opened: std::time::Instant::now(),
+        }
+    }
+
+    /// Whether anything runs that a check would slow down.
+    pub(crate) fn busy(&mut self) -> bool {
+        self.lobby.is_some() || self.video.is_some() || self.in_game()
+    }
+
+    pub(crate) fn in_game(&mut self) -> bool {
+        let dolphin = self.dolphin.as_mut().is_some_and(|child| matches!(child.try_wait(), Ok(None)));
+        dolphin
+            || self.run.is_some()
+            || self.solo.is_some()
+            || self.playback.is_some()
+            || self.pc_playback.is_some()
+            || self.watching.is_some()
+            || self.pc_game.is_some()
+            || self.pc_starting
+    }
+}
