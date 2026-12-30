@@ -360,11 +360,12 @@ def launch_seat(args, root, seat, run, me, peer, base_env, extra_env=None):
 def silence(env):
     """Send the games' sound to an output of their own that nobody hears.
 
-    It keeps time like a real one, so the games run as they would with speakers.
+    It keeps time like a real one, so the games run as they would with speakers. A prefix always gets the same
+    name: Wine remembers every output it has seen, and with hundreds of them a game takes minutes to start.
     """
     if subprocess.run(["pactl", "info"], capture_output=True).returncode:
         return  # no sound server to play through
-    sink = f"podrace_test_{os.getpid()}"
+    sink = f"podrace_test_{hashlib.sha256(env['WINEPREFIX'].encode()).hexdigest()[:12]}"
     module = subprocess.run(
         ["pactl", "load-module", "module-null-sink", f"sink_name={sink}"],
         check=True,
