@@ -6,11 +6,13 @@
 # - gc: the GameCube mod kit, examples and shipped mod files.
 # - pc: the PC runner and DLL, and their unit tests. pc-windows runs the one that needs Windows.
 # - emulator: the Linux emulator and the unit tests, built with the release's switches (Qt off,
-#   tests on). Skipped when the emulator's sources are unchanged. On pushes to main, builds
+#   tests on). Does nothing when the emulator's sources are unchanged. On pushes to main, builds
 #   without running the unit tests to keep main's ccache warm for pull requests.
 #
-# After compat, a pull request that only changes docs (Tools/podrace/docs-only.sh) skips the rest;
-# a skipped required check counts as passed.
+# The jobs start together. Each one looks for itself whether the pull request changed anything it
+# checks (only docs: Tools/podrace/docs-only.sh), and passes without doing more if not. Waiting for one
+# job to decide that for the others cost each of them 15 seconds. A pull request's checkout is its merge
+# with main, so HEAD^ is main without it.
 #
 # The sync tests need the game's disc, so they stay local (LSW1.md).
 name: podrace checks
@@ -37,12 +39,6 @@ jobs:
   compat:
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    permissions:
-      contents: read
-      actions: read
-    outputs:
-      emulator: ${{ steps.changes.outputs.emulator }}
-      docs_only: ${{ steps.docs.outputs.docs_only }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -54,137 +50,101 @@ jobs:
       - name: LINK_COMPAT bumped if co-op changed
         run: Tools/podrace/check-link-compat.sh
 
-      # The release's rule, plus this file's own emulator job. On pushes to main, compare against
-      # the commit of main's latest podrace-checks-ccache so cancelled pushes or cache evictions
-      # still trigger a cache refresh.
-      - name: Emulator changed
-        id: changes
-        env:
-          GH_TOKEN: ${{ github.token }}
-          EVENT_NAME: ${{ github.event_name }}
-          BASE: ${{ github.event.pull_request.base.sha || github.event.before || 'HEAD^' }}
-        run: |
-          if [ "$EVENT_NAME" = push ] && [ "$GITHUB_REF" = refs/heads/main ]; then
-            if cached_key=$(gh api \
-              "repos/$GITHUB_REPOSITORY/actions/caches?ref=refs/heads/main&key=podrace-checks-ccache-&sort=created_at&direction=desc&per_page=1" \
-              --jq '.actions_caches[0].key // ""'); then
-              if [ -z "$cached_key" ]; then
-                echo "emulator=1" >> "$GITHUB_OUTPUT"
-                echo "No podrace-checks-ccache on main: building emulator cache."
-                exit 0
-              fi
-              cached_sha="${cached_key#podrace-checks-ccache-}"
-              if git cat-file -e "$cached_sha^{commit}" 2>/dev/null; then
-                BASE="$cached_sha"
-              else
-                echo "emulator=1" >> "$GITHUB_OUTPUT"
-                echo "Cached main commit $cached_sha is not in history: rebuilding emulator cache."
-                exit 0
-              fi
-            fi
-          fi
-          if [ -z "$BASE" ] || ! git cat-file -e "$BASE^{commit}" 2>/dev/null; then
-            BASE=HEAD^
-          fi
-          if Tools/podrace/emulator-unchanged.py "$BASE" --tests; then
-            echo "emulator=" >> "$GITHUB_OUTPUT"
-            echo "The emulator's sources are unchanged: no emulator build."
-          else
-            echo "emulator=1" >> "$GITHUB_OUTPUT"
-          fi
-
-      - name: Only docs changed
-        id: docs
-        env:
-          BASE: ${{ github.event.pull_request.base.sha }}
-        run: echo "docs_only=$(Tools/podrace/docs-only.sh "$BASE")" | tee -a "$GITHUB_OUTPUT"
-
   launcher:
-    needs: [compat]
-    if: ${{ !cancelled() && needs.compat.outputs.docs_only == '' }}
     runs-on: ubuntu-22.04
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          fetch-depth: 1
+          fetch-depth: 2
           submodules: false
           persist-credentials: false
 
-      - name: Week
-        id: week
-        run: echo "week=$(date +%G-%V)" >> "$GITHUB_OUTPUT"
+      - name: Only docs changed
+        id: docs
+        if: github.event_name == 'pull_request'
+        run: echo "docs_only=$(Tools/podrace/docs-only.sh HEAD^)" | tee -a "$GITHUB_OUTPUT"
 
-      # Downloaded again each week. Pull requests start from main's, so this job uses the
-      # release's Ubuntu and package list.
-      - name: Cache Ubuntu packages
+      # The tests of saving a run as a video encode with it (video.rs), and skip themselves without it.
+      - name: Cache FFmpeg for the tests
+        if: steps.docs.outputs.docs_only == ''
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
-          path: ~/.cache/podrace-apt
-          key: podrace-apt-launcher-2204-ffmpeg-${{ steps.week.outputs.week }}
+          path: ~/.cache/podrace-test-ffmpeg
+          key: podrace-test-ffmpeg-2204-${{ hashFiles('Tools/podrace/test-ffmpeg.sh') }}
 
-      - name: Packages
+      - name: FFmpeg for the tests
+        if: steps.docs.outputs.docs_only == ''
         run: |
-          # ffmpeg: the tests of saving a run as a video encode with it (video.rs).
-          Tools/podrace/ci-packages.sh pkg-config zip binutils ffmpeg \
-            libx11-dev libxkbcommon-dev libwayland-dev libegl-dev libgl-dev &
-          apt_pid=$!
-          (
-            rustup toolchain install stable --profile minimal
-            rustup default stable
-          ) &
-          rust_pid=$!
-          wait "$apt_pid"
-          wait "$rust_pid"
+          dir="$HOME/.cache/podrace-test-ffmpeg"
+          Tools/podrace/test-ffmpeg.sh "$dir"
+          "$dir/ffmpeg" -hide_banner -version | head -n 1
+          "$dir/ffprobe" -hide_banner -version | head -n 1
+          echo "$dir" >> "$GITHUB_PATH"
 
+      # The runner's own Rust: getting a newer one took ten seconds, and its cache is per version.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        if: steps.docs.outputs.docs_only == ''
         with:
           workspaces: Launcher
           shared-key: podrace-checks
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Tests
+        if: steps.docs.outputs.docs_only == ''
         working-directory: Launcher
         run: cargo test --workspace --locked
 
       # The packages' licence texts cover every crate.
       - name: Licences
+        if: steps.docs.outputs.docs_only == ''
         run: Tools/podrace/third-party-licenses.py --check
 
   # The tests can see things that the app itself can't. Beside the tests, not after them.
   app:
-    needs: [compat]
-    if: ${{ !cancelled() && needs.compat.outputs.docs_only == '' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          fetch-depth: 1
+          fetch-depth: 2
           submodules: false
           persist-credentials: false
+
+      - name: Only docs changed
+        id: docs
+        if: github.event_name == 'pull_request'
+        run: echo "docs_only=$(Tools/podrace/docs-only.sh HEAD^)" | tee -a "$GITHUB_OUTPUT"
+
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        if: steps.docs.outputs.docs_only == ''
         with:
           workspaces: Launcher
           shared-key: podrace-app
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: The app builds
+        if: steps.docs.outputs.docs_only == ''
         working-directory: Launcher
         run: cargo check --workspace --locked
 
   gc:
-    needs: [compat]
-    if: ${{ !cancelled() && github.event_name != 'push' && needs.compat.outputs.docs_only == '' }}
+    if: github.event_name != 'push'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          fetch-depth: 1
+          fetch-depth: 2
           submodules: false
           persist-credentials: false
 
+      - name: Only docs changed
+        id: docs
+        if: github.event_name == 'pull_request'
+        run: echo "docs_only=$(Tools/podrace/docs-only.sh HEAD^)" | tee -a "$GITHUB_OUTPUT"
+
       - name: Test GameCube mod kit and check shipped mods
+        if: steps.docs.outputs.docs_only == ''
         working-directory: Launcher/gc
         run: |
           python3 ../mod-options-test.py
@@ -193,18 +153,25 @@ jobs:
           python3 runtime/build.py --check
 
   pc:
-    needs: [compat]
-    if: ${{ !cancelled() && github.event_name != 'push' && needs.compat.outputs.docs_only == '' }}
+    if: github.event_name != 'push'
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    outputs:
+      docs_only: ${{ steps.docs.outputs.docs_only }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          fetch-depth: 1
+          fetch-depth: 2
           submodules: false
           persist-credentials: false
 
+      - name: Only docs changed
+        id: docs
+        if: github.event_name == 'pull_request'
+        run: echo "docs_only=$(Tools/podrace/docs-only.sh HEAD^)" | tee -a "$GITHUB_OUTPUT"
+
       - name: Cache llvm-mingw and DXVK
+        if: steps.docs.outputs.docs_only == ''
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: |
@@ -213,13 +180,18 @@ jobs:
           key: podrace-pc-tools-${{ hashFiles('Tools/podrace/fetch-llvm-mingw.sh', 'Tools/podrace/fetch-dxvk.sh') }}
 
       - name: Cross-build PC runner and DLL and run unit tests
+        if: steps.docs.outputs.docs_only == ''
         run: |
           export PATH="$(Tools/podrace/fetch-llvm-mingw.sh "$HOME/.cache/podrace-llvm-mingw"):$PATH"
-          Launcher/pc/build.sh "$RUNNER_TEMP/pc"
-          python3 Launcher/pc/mods-test.py
+          Launcher/pc/build.sh "$RUNNER_TEMP/pc" &
+          release_pid=$!
           # The examples and the mods for tests aren't in a release, but have to build.
           PODRACE_PC_MOD_FOLDERS="$PWD/Launcher/pc/test-mods:$PWD/Launcher/pc/examples" \
-            Launcher/pc/build.sh "$RUNNER_TEMP/pc-test"
+            Launcher/pc/build.sh "$RUNNER_TEMP/pc-test" &
+          examples_pid=$!
+          python3 Launcher/pc/mods-test.py
+          wait "$release_pid"
+          wait "$examples_pid"
           # The tests below are for this machine, so they use its own compiler.
           export PATH="${PATH#*:}"
           test -s "$RUNNER_TEMP/pc/podrace-pc.exe"
@@ -242,6 +214,7 @@ jobs:
           for pid in "${pids[@]}"; do wait "$pid"; done
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: steps.docs.outputs.docs_only == ''
         with:
           name: podrace-pc-tests
           path: ${{ runner.temp }}/pc-test/*-test.exe
@@ -252,7 +225,7 @@ jobs:
   # what the runner logs.
   pc-windows:
     needs: [pc]
-    if: ${{ !cancelled() && needs.pc.result == 'success' }}
+    if: ${{ !cancelled() && needs.pc.result == 'success' && needs.pc.outputs.docs_only == '' }}
     runs-on: windows-2025
     timeout-minutes: 10
     steps:
@@ -268,8 +241,6 @@ jobs:
           }
 
   emulator:
-    needs: [compat]
-    if: needs.compat.outputs.emulator != ''
     runs-on: ubuntu-22.04 # the release's OS and compiler
     timeout-minutes: 120
     permissions:
@@ -278,15 +249,43 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          fetch-depth: 1
+          fetch-depth: 2
           submodules: false
           persist-credentials: false
 
+      # The release's rule, plus this job itself. On main, compare with the commit of its latest
+      # podrace-checks-ccache, so cancelled pushes or an evicted cache still trigger a refresh.
+      - name: Emulator changed
+        id: changes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MAIN_PUSH: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+        run: |
+          base=HEAD^
+          if [ "$MAIN_PUSH" = true ]; then
+            key=$(gh api \
+              "repos/$GITHUB_REPOSITORY/actions/caches?ref=refs/heads/main&key=podrace-checks-ccache-&sort=created_at&direction=desc&per_page=1" \
+              --jq '.actions_caches[0].key // ""') || key=
+            base=${key#podrace-checks-ccache-}
+            if [ -z "$base" ] || ! git fetch -q --depth 1 origin "$base"; then
+              echo "No commit to compare with: building the emulator for its cache."
+              echo "emulator=1" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          fi
+          if Tools/podrace/emulator-unchanged.py "$base" --tests; then
+            echo "emulator=" >> "$GITHUB_OUTPUT"
+          else
+            echo "emulator=1" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Submodule cache key
+        if: steps.changes.outputs.emulator != ''
         id: submod_key
         run: echo "hash=$(git ls-tree -r HEAD Externals | sha256sum | cut -c1-16)" >> "$GITHUB_OUTPUT"
 
       - name: Cache submodule git objects
+        if: steps.changes.outputs.emulator != ''
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: .git/modules
@@ -294,32 +293,48 @@ jobs:
           restore-keys: podrace-submodules-
 
       - name: Submodules (all but Qt and FFmpeg-bin)
+        if: steps.changes.outputs.emulator != ''
         run: Tools/podrace/fetch-submodules.sh Externals/Qt Externals/FFmpeg-bin
 
       - name: Week
+        if: steps.changes.outputs.emulator != ''
         id: week
         run: echo "week=$(date +%G-%V)" >> "$GITHUB_OUTPUT"
 
-      # Downloaded again each week. Pull requests start from main's, so this job uses the
-      # release's Ubuntu and package list.
+      # Downloaded again each week. The release's list, without what only Qt needs.
       - name: Cache Ubuntu packages
+        if: steps.changes.outputs.emulator != ''
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ~/.cache/podrace-apt
-          key: podrace-apt-full-2204-${{ steps.week.outputs.week }}
+          key: podrace-apt-checks-2204-${{ steps.week.outputs.week }}
 
       - name: Packages
+        if: steps.changes.outputs.emulator != ''
         run: |
-          Tools/podrace/ci-packages.sh ninja-build pkg-config zip binutils ccache \
+          Tools/podrace/ci-packages.sh pkg-config binutils ccache \
             gcc-12 g++-12 libx11-dev libxi-dev libxext-dev libxrandr-dev libegl-dev libgl-dev \
-            libpulse-dev libasound2-dev libudev-dev libvulkan-dev libxkbcommon-dev libwayland-dev \
-            patchelf libfontconfig1 libfreetype6 libdbus-1-3 libxkbcommon-x11-0 libxcb-cursor0 \
-            libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-render-util0 libxcb-shape0 \
-            libxcb-xinerama0 libxcb-xinput0 libxcb-xkb1
+            libpulse-dev libasound2-dev libudev-dev libvulkan-dev libxkbcommon-dev libwayland-dev
+
+      - name: CMake cache key
+        if: steps.changes.outputs.emulator != ''
+        id: cmake
+        run: echo "key=$(Tools/podrace/cmake-key.sh checks)" >> "$GITHUB_OUTPUT"
+
+      # What configuring found out about the runner. Each pull request can save its own: it's 50 KB.
+      - name: Cache CMake's checks
+        if: steps.changes.outputs.emulator != ''
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            build/CMakeCache.txt
+            build/CMakeFiles/[0-9]*
+          key: ${{ steps.cmake.outputs.key }}
 
       # Restored from main's check builds (falling back to main's release cache); saved only on
       # main so pull requests start warm without filling the 10 GB cache quota with per-PR entries.
       - name: Restore ccache
+        if: steps.changes.outputs.emulator != ''
         id: ccache
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
@@ -331,6 +346,7 @@ jobs:
 
       # The release's switches (Tools/podrace-package-linux.sh), with Qt off and the tests on.
       - name: Build
+        if: steps.changes.outputs.emulator != ''
         env:
           CC: gcc-12
           CXX: g++-12
@@ -360,18 +376,18 @@ jobs:
           ccache --show-stats
 
       - name: Unit tests
-        if: github.event_name != 'push'
+        if: steps.changes.outputs.emulator != '' && github.event_name != 'push'
         run: Tools/podrace/run-tests.py --workdir . --jobs "$(nproc)"
 
       - name: Save ccache
-        if: github.ref == 'refs/heads/main' && steps.ccache.outputs.cache-hit != 'true'
+        if: steps.changes.outputs.emulator != '' && github.ref == 'refs/heads/main' && steps.ccache.outputs.cache-hit != 'true'
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ~/.cache/ccache
           key: ${{ steps.ccache.outputs.cache-primary-key }}
 
       - name: Prune superseded ccache entries
-        if: github.ref == 'refs/heads/main' && steps.ccache.outputs.cache-hit != 'true'
+        if: steps.changes.outputs.emulator != '' && github.ref == 'refs/heads/main' && steps.ccache.outputs.cache-hit != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           KEEP_KEY: ${{ steps.ccache.outputs.cache-primary-key }}
