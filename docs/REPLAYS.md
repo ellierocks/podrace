@@ -1,0 +1,156 @@
+# Replays
+
+Podrace saves every run as one small file with the inputs of both players. It plays the run again in the game itself, so you
+can watch it from anywhere, see your splits, save it as a video, or have somebody else check it. The GameCube and PC
+versions share all of this, and the few differences are named.
+
+## The Replays page
+
+Your best finished run is at the top. It's the fastest Any%, or the first other category you've finished. Runs with fast
+loads, or with codes or mods that the rules may not allow, don't count for it.
+
+Below are all your runs, the newest first. **Watch** plays one. Click a run for its splits and details. **…** beside it has
+the rest: other attempts, **Check**, **Save as video…**, **Export…**, **Open folder** and **Delete…**.
+
+- **Find a run** by chapter, player, date or filename. **Finished only** hides the ones that no category counts as complete.
+- **What's saved:** **More** has **Save co-op runs** and **Save solo runs**, for both games. Turn off the one you don't want
+  before a practice run. **Save a replay** under **Solo** is the same switch as the second.
+- **Share a run:** **Export…** saves its file, and another player adds it with **Import…**.
+
+A recording that was cut short, by a crash for example, still plays up to that point.
+
+### What counts as one run
+
+- **GameCube:** a new file starts at **New Game**. Resets and loaded saves before the next one stay in it.
+- **PC:** the game starts again on a reset, so each reset makes a new file. The page shows them as one run, from starting the
+  game to closing it, with the time and splits of the attempt that got furthest. **Watch** plays that attempt and **Watch it
+  all** the whole sitting, resets and loads included, in real time. A run you come back to later goes on if it starts from the
+  save that the last one ended with.
+- **Wii:** a recording has every attempt since the Wii was turned on. The page shows the best one. See
+  [Recording on a Wii](podrace-dol.md).
+
+## Watch a replay
+
+Leave your room first. You need the same game as the recording: on GameCube also the same disc revision. **Watch** turns on
+the mods and codes that the run used.
+
+The controls appear along the bottom when you move the mouse, pause or jump, and leave after 2.5 seconds. They never cover
+the picture. To keep them away, for a clean recording, press `H` or click **Hide**. `H` brings them back.
+
+| | Keys | GameCube controller | Xbox controller |
+|---|---|---|---|
+| Play, pause, or watch again at the end (GameCube) | `Space` or `K` | A or Start | A or Start |
+| 5 seconds back, forward | `Left`, `Right` | D-pad | D-pad |
+| 10 seconds back, forward | `J`, `L` | | |
+| One frame back, forward | `,`, `.` | X, Y | X, Y |
+| Previous, next room | `P`, `N` or `Page Up`, `Page Down` | L, R | LB, RB |
+| Slower, faster, from `0.25x` to `8x` | `-`, `+` or `[`, `]` | Z goes through them | Back goes through them |
+| Normal speed | `0` | | |
+| Start, end | `Home`, `End` | | |
+| Hide the controls, or bring them back | `H` | B | B |
+| Full screen (GameCube) | `F` | | |
+| Close | `Esc` or `Q` | | |
+
+**The timeline** has a part for each chapter, with a character's portrait. Click a portrait for the start of its chapter.
+Point at it to see the time, room and split, or drag it to see the run go by. Loads are gold and pauses purple. A tall green
+line is New Game, gold the end of the run, white a restart and red a desync.
+
+**Jumping** takes about a tenth of a second wherever the timeline is filled in. Podrace fills it in once for each recording, by
+playing it unseen after a run, after an import or while you watch. An hour of a PC run takes a minute or two and an hour of a
+GameCube run six to eight. Before that, a jump ahead can take a while. This uses up to 2 GB of disk for GameCube and 6 GB for
+PC, and makes room by itself.
+
+## Splits
+
+Click a run for each chapter's time, the difference to your best and the time in the run. **Watch** beside a chapter plays
+from there. Click a chapter for its rooms, or type a time (`m:ss` or `h:mm:ss`) and click **Watch from time**.
+
+Your best chapters come from the replays you have, and only from runs of the same kind: GameCube, Wii or PC, solo or co-op,
+with or without fast loads.
+
+## Save it as a video
+
+**Save as video…** under **…** makes an MP4 of a run, so nobody has to record while they play. It works for both games and
+needs nothing installed.
+
+1. Pick how sharp it should be, from 480p to 4K.
+2. Pick what to save: **All of it**, one chapter, or **From a time** to another.
+3. Click **Save video…** and choose where.
+
+Podrace plays the run again out of sight, faster than it was played, and saves what you would see and hear at 60 pictures a
+second. Loads and resets are in it at the speed they happened. A long run is shared between up to three hidden games, so it
+takes most of the processor while it lasts. The run's card shows how far it is, and **Stop** gives it up.
+
+A chapter's video starts two seconds before it and ends three seconds after. When a PC run was made of several recordings, the
+time that the game was closed between them is black. A combined run has **Video…** in its row, which saves all of it at the
+sharpness you chose last.
+
+It uses the encoder of an NVIDIA or AMD graphics card if there is one, and the processor otherwise.
+
+## Whether a run is complete
+
+A run you click says **Complete**, **Not complete** with what's missing, or **Can't tell** with the reason. It follows the
+categories on [speedrun.com](https://www.speedrun.com/lsw).
+
+| Category | Complete when |
+|---|---|
+| Any% | All 17 chapters of Episodes I, II and III ended after its New Game, in any order |
+| All Levels | A New Hope ended too |
+| All Minikits | The game's save has all 17 minikits |
+| 100% NSR | Every level, minikit and True Jedi. A recording doesn't show what was bought, so it can't tell whether a run is 100% Normal too |
+| Free Play | The category's 14 levels ended in Free Play. The time starts when the picture wipes from the first one's intro text to the level |
+
+A complete run's time is green. It goes from **New Game** to losing control in the last chapter, in real time, through resets,
+movies and loads. Other runs show how long the recording is.
+
+**Can't tell** means that the recording doesn't begin with its New Game, loads a save that it didn't make, or is from an older
+Podrace that didn't keep what's needed. For GameCube and Wii recordings, **Check** plays it unseen and finds out more. Podrace
+does that by itself for the runs you copy from a Wii.
+
+**Moderators still verify runs.** A replay can't show glitches or codes from the diner, so Podrace never says whether a run fits
+No OoB or Glitchless. It does say when fast loads, Gecko codes or a mod that changes the game were on.
+
+## What each result means
+
+When a replay reaches the end, Podrace says how it went.
+
+| Result | What it means |
+|---|---|
+| **Verified** | It played from start to end without a jump, and matched the recording all the way. On PC the unseen playback counts too, so you can jump around and still get it |
+| **Not verified** or **Played (seeked, not verified)** | It reached the end, but you jumped, started from a chapter, or the recording has a part that can't be checked. Watch from the start without jumping |
+| **Played with 1 correction**, or more (PC) | It differed somewhere, and a state saved in the file put it right. The places are listed. Fine for watching, but not verified |
+| **Played, but the file has nothing to check it with** (PC) | The recording is too short, or has no checks in it |
+| **Stopped**, with a desync (GameCube) | From that frame on it no longer matched. You can still jump back and watch everything before |
+| **Failed** (PC) | It differed and couldn't go on |
+
+A file that is cut short or damaged plays up to there, and the result says so. That is not a clean **Verified**.
+
+**Watch with corrections…**, under **…** on PC, also uses the states in a file that isn't yours, or that an older Podrace made.
+**A file made to do harm could take over your PC that way,** so only use it if you trust whoever made it. Plain **Watch** never
+loads them.
+
+If a replay is from an older Podrace that played differently, **Get Podrace** under it opens the version that recorded it.
+
+## Join a run made of several files
+
+On GameCube, a run that you saved, quit and came back to is several files. Podrace offers **Combine into run** when it sees one,
+or pick them yourself under **More → Combine…**. On PC you don't need to: one run already shows as one, and **Export…** saves it
+as one file.
+
+A combined run is one `.podrace-run` file, with the splits and time of the whole run. **Rooms…** jumps to any room in it, and
+**Video…** saves it as one video.
+
+Each step from one recording to the next is checked:
+
+| | |
+|---|---|
+| **Save verified** | The save that one ended with is the one the next started from (PC) |
+| **Sequence checked** | The order, players, mods and codes fit. There's no save to compare |
+| **Check transition** | It plays, but something changed in between, such as the mods or a long gap |
+| **Mismatch** | The save is different, the times go backwards, or it's another game or mode |
+
+## The files
+
+GameCube runs are `.podrace` files and PC runs `.podrace-pc` files, in `Replays` and `Replays/PC` in
+[Podrace's data folder](TROUBLESHOOTING.md#where-podrace-keeps-things). An update never deletes them. Every later Podrace opens
+the PC files, whose [format](pc-replay-format.md) is written down.

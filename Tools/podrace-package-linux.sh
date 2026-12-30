@@ -164,7 +164,7 @@ if [ -z "$ONLY_EMULATOR" ]; then
   rm -rf "$PKG"/Sys/Orca/{RSBE01,PPLUS32,PPLUS321}.* "$PKG/Sys/Orca/Textures/RSBE01" \
     "$PKG/Sys/Orca/disc-layouts"
   find "$PKG/Sys/GameSettings" -maxdepth 1 -type f ! -name 'GL5*' -delete
-  cp "$ROOT/Launcher/README.md" "$PKG/README.md"
+  cp "$ROOT/Launcher/package-readme.md" "$PKG/README.md"
   cp "$ROOT/COPYING" "$PKG/COPYING"
   cp -R "$ROOT/LICENSES" "$PKG/LICENSES"
   cp "$ROOT"/Launcher/licenses/*.txt "$PKG/LICENSES/"

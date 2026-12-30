@@ -99,7 +99,7 @@ The rest are left out for these reasons:
 
 ## When they differ anyway
 
-[Repairing a desync](../Launcher/README.md#repairing-a-desync) covers how. In short: a difference in a room
+[Repairing a desync](../Launcher/pc/README.md#repairing-a-desync) covers how. In short: a difference in a room
 is repaired in that room. Before a load or a save, both games first compare every step up to it. One
 in a cutscene or the opening crawl, where there is nothing to repair from, is repaired as the next room
 begins.

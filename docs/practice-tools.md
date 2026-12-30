@@ -1,13 +1,12 @@
 # Practice tools
 
-The room timer, room retry, input display and hide scenes are mods in both versions of the game, with the
-same ids: `room-timer`, `room-retry`, `input-display` and `hide-scenes`. The PC ones are in
-`Launcher/pc/mods/` and the GameCube ones in `Launcher/gc/mods/`. Both follow the rules here. All are off
-by default, and a replay lists the ones that were on.
+The exact rules of four mods: Room timer, Room retry, Input display and Hide scenes. Each one is in both versions of the game, with
+the same id, and both keep to what's here. This page is for whoever changes one. For players, the [GameCube](GC-GUIDE.md) and
+[PC](PC-GUIDE.md) guides say what each does.
 
-They were going to be Gecko codes on GameCube. But all codes share 3,264 bytes, and the ones Podrace
-comes with use 3,248 of them, so the GameCube game has mods of its own now.
-[gc-modding.md](gc-modding.md) and [pc-modding.md](pc-modding.md) say how to make one.
+The PC ones are in `Launcher/pc/mods/` and the GameCube ones in `Launcher/gc/mods/`: `room-timer`, `room-retry`, `input-display` and
+`hide-scenes`. All are off by default, and a replay lists the ones that were on. On GameCube they're mods and not Gecko codes because all codes share
+3,264 bytes, of which the ones that come with Podrace use 3,248.
 
 ## Room timer
 

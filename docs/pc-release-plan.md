@@ -1,4 +1,4 @@
-# PC release plan
+# Release plan for 1.0
 
 **Goal:** Podrace 1.0, when the list under priority 10 is done, for the GameCube and PC versions. On PC, two players with the Japanese 1.0 PC
 release of *LEGO Star Wars* open a room, link over ordinary home connections, and play Episode I in
@@ -9,7 +9,7 @@ the replay file is enough to verify the run, now and years from now.
 belongs in Podrace, what is right for the game and what counts on the leaderboard are her calls.
 Agents bring her facts and a recommendation when something is borderline, and build what she rules.
 
-Updated 28 December 2026, after 0.9.9. Measurements are in [pc-measurements.md](pc-measurements.md).
+Updated 29 December 2026, after 0.9.25. Measurements are in [pc-measurements.md](pc-measurements.md).
 
 ## The way to 1.0
 
@@ -24,9 +24,8 @@ Updated 28 December 2026, after 0.9.9. Measurements are in [pc-measurements.md](
 0.9.0 was meant to be the candidate, but co-op changed after it: `LINK_COMPAT` went from 152 to 166 by
 29 December 2026. What was tested on 0.9.0 has to hold again on the candidate.
 
-There is no date for 1.0. Most of what is left needs real players, and 0.8.0 already gives everyone a
-stable version. Ellie asked for replays and PC mods before 1.0 on 24 December, and for both in 0.9.0 on
-25 December: mods are useful for practice. The two are built at the same time, by different agents.
+There is no date for 1.0. Everything that was planned for it is built. Most of what is left needs real players, and
+0.9.0 gives everyone a stable version until then.
 
 ## Where we are
 
@@ -99,9 +98,8 @@ stop 1.0.
 
 ## Rules until 1.0
 
-- **Feature freeze.** The launcher overhaul is the last big change. Apart from it, only fixes for
-  problems found in testing. A new idea goes under *After 1.0*. Ellie asked for priorities 11 and 12 in
-  1.0 on 29 December 2026.
+- **Feature freeze.** Only fixes for problems found in testing. A new idea goes under *After 1.0*. The launcher
+  overhaul was the last big change, and priorities 11 and 12 came in when Ellie asked for them on 29 December 2026.
 - **Co-op freeze.** Once the candidate is named, only a blocker may change what the games run in co-op.
 - **Few co-op breaks.** A `LINK_COMPAT` bump makes both testers update. Batch them, and never merge
   one while a test session is planned or running.
@@ -113,7 +111,7 @@ stop 1.0.
 
 ## Priorities
 
-5 and 6 shipped in 0.9.0. What is open in the others is needed for 1.0 only where priority 10 says so.
+5, 6, 11 and 12 are built. What is open in the others is needed for 1.0 only where priority 10 says so.
 
 ### 1. Prove the current build (agent)
 
@@ -205,114 +203,36 @@ written down in [pc-replay-format.md](pc-replay-format.md).
 - [ ] Keep a set of reference replays, played before every release. One that stops verifying blocks
   the release unless the change was meant to do that.
 
-The file's contents have to be final in 0.9.0. If seeking needs anything new in the file, add it
-before then, along with the list of mods that priority 6 needs. The mods work adds that list. Both kinds of
-work touch the file, so agree on one format change in the pull requests instead of making two.
-
 **Done when:** an hour-long co-op replay verifies on Windows and on Wine, on a machine that didn't
 record it, and a damaged or altered file is caught.
 
-### 5. Replays that are good to watch (agent, for 0.9.0)
+### 5. Replays that are good to watch (done in 0.9.0)
 
-Finding a moment in a run should be quick, and both versions should have the same controls. Before 0.9.0:
+Both games have the same controls, a timeline that answers at once, and jumps of about a tenth of a second wherever a hidden game
+has filled it in. [The guide](REPLAYS.md) has what players see, and [the measurements](pc-measurements.md) what limits it. What stays
+true:
 
-- **PC:** playback only has **Stop**. There is no pause, seeking or speed.
-- **GameCube:** the bar has **Pause**, **Stop** and a timeline you click. Seeking forward plays
-  everything in between, even past a point already saved. Seeking back starts from one of about 12
-  points spread over the run, up to 10 minutes apart in a two-hour run. Those points are made while
-  watching and lost when the window closes. There are no keys, and the bar always covers the bottom of
-  the picture.
+- **Verified** needs playback from the beginning with every hash matching. A viewing that jumped says that it wasn't verified.
+- **Watch** never loads the states in somebody else's file. States made on this PC while watching are fine for any file.
+- [ ] **PC, outside the cache:** a jump in a replay that the hidden game hasn't finished can still need a restart, and an unseen
+  room has to load. The measurements say why that can't be made several times faster.
 
-**Controls, the same in both versions**
+### 6. Mods for the PC version (done in 0.9.0)
 
-- [x] Play and pause, back and forward by a few seconds, one frame at a time, and slow and fast speeds.
-- [x] Keys for all of these, and a controller if it's cheap.
-- [x] A timeline to drag, with the time under the pointer and marks for levels, loads, pauses and
-  desyncs. Jump to the next or previous level.
-- [x] Every control answers at once: the bar, the picture and the time react in the same frame, even while a
-  seek is still working.
-- [x] The controls hide by themselves, and never cover the picture while a run plays.
-- [x] Start from a chosen level or time on the Replays page.
+Anyone can point an agent at this repository, describe a mod, and get one that works and holds up in co-op.
+[The guide](pc-modding.md) covers making one, and [the PC guide](PC-GUIDE.md#mods) playing with them. On 25 December 2026 a new agent
+with only this repository made a code mod and a texture mod that both played in a room. Someone from outside trying the guide is still
+worth having.
 
-**Seeking**
+The rules:
 
-- [x] **GameCube:** use the nearest saved point in both directions, and keep many more of them
-  within a memory limit. Measure first what one costs. Then see whether they can be made ahead of
-  the viewer, or kept on disk for the next time.
-- [x] **PC, inside and between rooms** — keep local checkpoints with their graphics across loads.
-  Restore in either direction, then play the last inputs unseen. Hold the last picture and show
-  progress on a first visit. See [PC measurements](pc-measurements.md) for timings and the
-  difference from loading a file state into a new room.
-- [ ] **PC, outside the cache** — the opening sequence and evicted rooms can still require a
-  restart. An unseen room still has to load. A hidden game now stores moments of the whole run on disk,
-  after a run, on import and while watching, so this is only about a replay it hasn't finished. See
-  [PC measurements](pc-measurements.md) for why that can't be made several times faster.
-- [x] **Verified** still requires uninterrupted playback from the beginning with every hash
-  matching. A viewing that jumped reports that it was not verified.
-- [x] The rule about whose states may be loaded still holds. States made on this PC while watching are
-  fine for any file.
-
-**Done when:** in a two-hour GameCube run and an hour-long PC run, a jump to anywhere shows the right
-picture, dragging the timeline feels smooth, and Ellie is happy with the controls. Seeking should feel
-instant if that's possible: aim for a tenth of a second near a saved state and never more than two seconds.
-These are targets until the first measurements. If one can't be met, say what limits it.
-
-### 6. A mod framework and manager for the PC version (agent, for 0.9.0)
-
-The GameCube version has Gecko codes and Dolphin's texture packs, which anyone can make. The PC version
-has nothing like them. Anyone should be able to point an agent at this repository, describe a mod for the
-Japanese 1.0 PC release, and get one that works, holds up in co-op and can be contributed.
-
-[Making a mod for the PC version](pc-modding.md) is the guide. Two things turned out differently from the plan:
-
-- **Textures are replaced by content**, as Dolphin does. Nearly all the art sits inside packed scenes, so replacing
-  files as the game opens them would have meant shipping the game's own files with changes in them.
-- **Every mod that ships is built into `podrace-pc.dll`**, not into a DLL of its own. Nothing extra has to be
-  installed or found, and both players have the same mods when they have the same Podrace.
-
-**Making a mod**
-
-- [x] One folder per mod, `Launcher/pc/mods/<name>/`: a manifest (name, author, version, what it does, and
-  whether it changes the game or only how it looks), its source, and its evidence.
-- [x] **Real code patches come first:** C that replaces or wraps a game function, not a list of bytes to
-  poke. Each one names the function in [lsw1-decomp](https://github.com/ellierocks/lsw1-decomp), its
-  PC address and how sure the match is (`confirmed`, `strong`, `partial` or `unverified`, from
-  `tools/pc_jp_symbols.py`). Anything below `strong` is read in the PC game first, and the finding goes
-  back to lsw1-decomp through the pull request.
-- [x] Changed bytes only where one instruction or value is really all there is to it, and replaced files
-  or textures where the change is only art. Try both ways of replacing textures before choosing: the
-  game's own files as it opens them, or by content, as Dolphin does.
-- [x] A small, versioned interface: start, one call per game step, both players' inputs, drawing, and the
-  memory the mod keeps. Podrace saves that memory with every rollback state, repair and replay state.
-- [x] A template, one small example of each kind, and `docs/pc-modding.md`, linked from `AGENTS.md`. The
-  guide takes an agent from finding the function to a pull request, with one command to build and one to
-  test.
-- [x] Move the baby menu onto it first. If that needs a special case, the interface is wrong.
-
-**Playing with mods**
-
-- [x] A **Mods** page for the PC version: a switch for each mod, who made it, and what it does.
-- [x] In a room the host picks the mods that change the game, and both games run the same version of each.
-  A guest who lacks one is told which. Mods that only change the look are each player's own choice.
-- [x] A mod that doesn't fit the game, or two that change the same place, stop the run before it starts
-  and are named. Nothing is skipped silently.
-- [x] The replay lists every mod that was on, with its version, for both players. The Replays page shows the
-  list, and it can be read without the game. Playback turns on the same ones, or says which is missing.
-- [x] Players can add a mod from a file, one they made or got from another player, without waiting for it to be
-  merged. Ellie asked for this on 25 December 2026.
-- [x] A mod can have options of its own, with a menu on the Mods page, for both versions. The host's count in a room
-  and replays keep them. Ellie asked for this before 1.0 on 29 December 2026, during the feature freeze.
-
-**Rules for mods**
-
-- [x] **Off means stock.** With no mods on, the game runs exactly as it does without the framework.
-- [x] **Safe in co-op.** No clocks, no randomness from outside the game, no files read during a step. CI
-  builds every mod, and each one that changes the game passes the sync test before it's merged. CI has no copy
-  of the game, so whoever makes the mod runs `modkit.py test` and puts the result in the pull request.
-- [x] **Safe to install.** A code mod can do anything on a player's PC, so Podrace ships only mods whose
-  source was reviewed and merged here. The launcher never downloads a mod or passes one on. The only others it
-  runs are files that the player picked, after a warning if the file has code.
-- [x] **No game files in the repository.** Art mods hold only what their author made.
+- **Off means stock.** With no mods on, the game runs exactly as it does without the framework.
+- **Safe in co-op.** No clocks, no randomness from outside the game, no files read during a step. CI builds every mod but has no copy
+  of the game, so whoever makes one runs `modkit.py test` and puts the result in the pull request.
+- **Safe to install.** Podrace ships only mods whose source was reviewed and merged here, built into `podrace-pc.dll`. The launcher
+  never downloads a mod or passes one on. It adds a file only when the player picks it, after a warning if it has code.
+- **Nothing is skipped silently.** A mod that doesn't fit, or two that change the same place, stop the run and are named.
+- **No game files in the repository.** Textures are replaced by content, as Dolphin does, so a mod holds only what its author made.
 - **Podrace shows evidence, and moderators judge.** Ellie ruled on 25 December 2026 that no mod is blocked or
   marked as not counting. On 27 December she asked for replays to check whether a run is complete and for which
   category. So a replay says what the recording shows, what that rests on, or that it can't tell. It names
@@ -320,13 +240,6 @@ Japanese 1.0 PC release, and get one that works, holds up in co-op and can be co
   She agreed the same day that a run which loads a save it didn't make stays "Can't tell", that Free Play is
   timed from entering the first level as an estimate, and that 100% doesn't separate Normal from No Shop
   Requirement, as recordings don't show purchases.
-
-**Done when:** someone who hasn't worked on Podrace gives an agent only this repository, and gets a new code
-mod that passes the sync test and plays in a room. Then the same for a texture mod.
-
-**Done on 25 December 2026.** A new agent with only this repository made a stud magnet and new pillars for the
-diner. Both passed `modkit.py test`, and both played in a room between two launchers, added as files, without a
-desync. An agent from the same setup started it, so someone from outside trying the guide is still worth having.
 
 ### 7. Cover all of Episode I (agent and players)
 
@@ -351,7 +264,7 @@ players can enter a TURN server of their own.
 ### 9. Release candidate (everyone, 0.9.x)
 
 - [x] Promote 0.9.0 to stable.
-- [ ] Finish the launcher overhaul: guided setup, a room that says the next step, and simpler Replays.
+- [x] Finish the launcher overhaul: guided setup, a room that says the next step, and simpler Replays.
 - [ ] Name one beta as the candidate and freeze `main` except for fixes to blockers. The replay format is
   final from then on.
 - [ ] Two or three more pairs from the Discord play it, on different PCs and networks.
@@ -359,8 +272,7 @@ players can enter a TURN server of their own.
 - [x] Full GameCube runs by runners, before 0.8.0.
 - [ ] One full GameCube co-op run on the candidate, between two networks.
 - [x] [#165](https://github.com/ellierocks/podrace/issues/165) was the test, not a link fault (#223).
-- [x] [A guide](PC-GUIDE.md) for setup, the firewall prompt, controllers, what differs from stock, and
-  how to send logs.
+- [x] [Guides](README.md) for both games, co-op, replays, watching live, the Wii recorder and problems.
 
 ### 10. Decide and release (Ellie)
 
@@ -386,78 +298,35 @@ promote a fixed 1.0.1; players already on 1.0 won't go back to an older release 
 
 **If a box is empty,** the release candidate stays the stable release and 1.0 waits.
 
-### 11. Watch a run live with a code (agent, for 1.0)
+### 11. Watch a run live with a code (built for 1.0)
 
-Someone who isn't playing enters a code, and their own copy of the game plays the run as it happens. Solo and
-co-op, GameCube and PC. Only the inputs are sent, never video, so a watcher needs the game and Podrace.
+Someone who isn't playing enters a code, and their own copy of the game plays the run as it happens
+([guide](STREAMING.md)). Priority 10 still needs somebody to watch a whole run on each game.
 
-Ellie ruled on 29 December 2026 that watchers join and ready up before the first start. Joining a run that has
-started is out of scope, and watching carries on through every reset.
-
-**How it should work**
-
-- The launcher reads the replay file while the game writes it, and sends what is new to the room server once a
-  second. The game doesn't know about it, so a watcher can't slow it down or change it.
-- The room server passes it on to everyone watching and doesn't store it. Watchers and players never connect to
-  each other, so neither sees the other's IP address.
+- The launcher reads the replay file while the game writes it, and sends what is new to the room server once a second. The game doesn't
+  know about it, so a watcher can't slow it down or change it.
+- The room server passes it on without storing it. Watchers and players never connect to each other.
 - The game's saved states are left out: they're most of the file, and a watcher shouldn't load a stranger's.
-- A reset needs nothing from a watcher. On GameCube the game goes on in one stream, memory card included. On PC
-  the player's game starts again, and so does the watcher's, from the saves that the new recording begins with.
-- After the first start nobody new can join, and they're told so. A watcher whose connection drops gets what
-  they missed for as long as the run goes on. The players never wait.
-- Watching is off until a player turns it on. In a room only the host can, and their partner reads it in the chat
-  before they ready up, whatever version they have. It has a code of its own: with the room's code a watcher could
-  take the partner's place.
-- A player can add a delay, for races. The launcher holds the run back, so nobody can get around it.
+- Ellie ruled on 29 December 2026 that watchers join and ready up before the first start, and that watching goes on through every reset.
+  Joining a run that has started is out of scope.
+- Watching is off until a player turns it on, and only the host can in a room. It has a code of its own, as somebody with the room's
+  code could take the partner's place.
 - No splits, timers or comparisons for watchers, and no in-between frames.
 
-**Steps**
+### 12. Save a run as a video (built for 1.0)
 
-- [x] A stream of a run in progress from the launcher, with a test that a dead or slow server changes nothing for
-  the game.
-- [x] Watching through a save, a reset and Continue, tested on GameCube (at the end of an episode) and PC (in the
-  Diner).
-- [x] The room server's side, on Cloudflare and in `podrace-server`, with a daily limit so that watching can never
-  use up what rooms need.
-- [x] Playing a run that is still growing on PC.
-- [x] Playing a run that is still growing on GameCube.
-- [x] Turning it on, the code, the delay and the list of watchers in the launcher.
-- [x] Remove GameCube spectator mode once this covers it. Rooms with players on 0.9.0 keep working, and
-  replays made with it still play.
+A player picks a replay, one chapter or a stretch of it, and gets an MP4 ([guide](REPLAYS.md#save-it-as-a-video)). Priority 10 still needs
+a whole run saved on each game.
 
-### 12. Save a run as a video (agent, for 1.0)
-
-A player picks a replay, or one chapter or moment of it, and gets a video file at the resolution they choose.
-Nobody has to record while they play. GameCube and PC, and runs made of several recordings.
-
-Ellie agreed to this on 29 December 2026, and asked that it be good and extremely fast.
-
-**How it should work**
-
-- The game plays the replay out of sight, as fast as it can, and hands every picture and its sound to the
-  launcher, which writes the file. Nothing is captured from the screen, so the video doesn't depend on the
-  player's monitor, their settings or what else is running.
-- The video is the run in real time. Loads, resets, movies and the PC game's start are all in it, and nothing is
-  cut or shortened.
-- 60 frames a second, from the game's own frames. No in-between frames, even as an option.
-- No splits, timers or comparisons: that's what LiveSplit is for.
-- Speed is a goal of its own. It's measured as a multiple of real time and kept in
-  [pc-measurements.md](pc-measurements.md).
-
-**Steps**
-
-- [x] A proof on each game: half a minute with picture and sound, checked for sync and for dropped frames.
-- [x] Ellie's choice of encoder, with its licence and whether anything has to be downloaded: FFmpeg comes with
-      Podrace (29 December 2026), built by `Tools/podrace/build-ffmpeg.sh` with x264 under the GPL, as H.264
-      and AAC in an MP4. Nothing is downloaded. It uses an NVIDIA or AMD card's encoder, and the processor
-      otherwise, Intel's graphics included.
-- [x] Saving a whole replay from the Replays page, at a chosen resolution, on GameCube and PC.
-- [x] Saving one chapter or one moment: a chapter by name, or from one time to another.
-- [x] Runs made of several recordings, with the PC game's start between them: a PC run's recordings, and a
-      combined run of either game from **Video…** in its row.
-- [x] The speed measured, and whatever limits it removed: pictures go to the encoder as it takes them, and a
-      long run is shared between up to three games on both. What is left is in
-      [pc-measurements.md](pc-measurements.md), with what a PC with its cores free still has to show.
+- The game plays the replay out of sight, as fast as it can, and hands every picture and its sound to the launcher. Nothing is
+  captured from the screen.
+- The video is the run in real time, with loads, resets, movies and the PC game's start. Nothing is cut or shortened.
+- 60 frames a second from the game's own frames. No in-between frames, even as an option, and no splits or timers: that's what LiveSplit
+  is for.
+- FFmpeg comes with Podrace (`Tools/podrace/build-ffmpeg.sh`), which Ellie chose on 29 December 2026: x264 under the GPL, or an NVIDIA or
+  AMD card's encoder.
+- Speed is a goal of its own, as a multiple of real time. [The measurements](pc-measurements.md#saving-a-run-as-a-video) have it, and what a
+  PC with its cores free still has to show.
 
 ## Cut from 1.0
 
@@ -475,11 +344,8 @@ Ellie agreed to this on 29 December 2026, and asked that it be good and extremel
 
 | Risk | Sign | Answer |
 |---|---|---|
-| A PC room can't be loaded from a replay | The first try in priority 5 fails | Seek inside a room, and play fast and unseen to reach another. Tell Ellie what that costs before going on |
-| Replay work breaks verification | A reference replay stops verifying | Fix it before merging. Proof comes before comfort |
-| Mods hold up 1.0 | The play tests are done and priority 6 isn't | Ask Ellie whether to ship 1.0 without mods, and mods as 1.1 |
 | Mods break co-op | A sync test differs only with a mod on | The mod isn't merged. If the interface let it happen, fix that |
-| No partner for PC sessions | No session between two homes by the time priority 5 is done | Post in the Discord; hold 1.0 rather than skip the test |
+| No partner for PC sessions | No session between two homes by the time everything else is done | Post in the Discord; hold 1.0 rather than skip the test |
 | Intel and AMD differ | Repairs or audit differences in session 1 | Drop other work and find the first part that differs |
 | Home networks don't connect | One normal pair fails | Find the bug. A hosted relay isn't an option |
 | Late fixes break sync | A co-op change after 0.9.0 | Repeat priority 1 before 1.0 |
@@ -544,4 +410,4 @@ The PC runner uses the same contract as the emulator, so rooms treat both alike.
   into Podrace. Each PR names what it ported, and third-party code keeps its own notice.
 - The PC symbol map comes from lsw1-decomp (`tools/pc_jp_symbols.py`).
 - A change to what the PC game runs in co-op bumps `LINK_COMPAT` once in the same PR.
-- Tests and how to run them: [Launcher/README.md](../Launcher/README.md).
+- Tests and how to run them: [the launcher](../Launcher/README.md#testing) and [the PC runner](../Launcher/pc/README.md#build-and-test).
