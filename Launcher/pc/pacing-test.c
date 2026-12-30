@@ -483,7 +483,6 @@ int main(void) {
     assert(vsync_hold_until() == 0.0);
     assert(pacing_ready(pacing_now_ms()));
     pacing_timer_release(FALSE, 0, FALSE);
-    pacing_shutdown();
     printf("120 intervals with 65 ms hitch in %.6f s (%d catch-up steps; post-150ms-stall %.3f ms)\n",
            elapsed_ms / 1000.0, caught, post_stall_gap);
     if (caught < 2 || elapsed_ms < 1995.0 || elapsed_ms > 2040.0 || post_stall_gap < 14.0 || !wakes)

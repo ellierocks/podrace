@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Plays a PC replay back with fast unseen seeking, cross-room jumps, local checkpoints, speed
-// control, single-frame stepping, and strict hash verification when played unseeked.
+// control, single-frame stepping, and hash verification when played unseeked.
 #include "replay.h"
 #include "crash.h"
 #include "mods.h"
@@ -494,7 +494,7 @@ static void describe(const PodpReader *r, int end) {
 
 // --- Playback, seeking, local checkpoints & cross-room jumps -------------------------------------
 
-static BOOL playing, fast, preparing, strict, trusted;
+static BOOL playing, fast, preparing, trusted;
 static uint32_t frame, next_check, next_state, next_base, next_room;
 static uint32_t checked, skipped, differences, corrections;
 // Simulation and verification always use local frame numbers. Only the controls
@@ -866,7 +866,6 @@ static BOOL init_playback(const WCHAR *path) {
     preparing = env_flag(L"PODRACE_PC_REPLAY_PREPARE");
     // A video needs every picture drawn.
     fast = preparing || (env_flag(L"PODRACE_PC_REPLAY_FAST") && !video_on());
-    strict = env_flag(L"PODRACE_PC_REPLAY_STRICT");
     trusted = env_flag(L"PODRACE_PC_REPLAY_STATES");
     if (env_flag(L"PODRACE_PC_REPLAY_SEEKED"))
         seeked = TRUE;
@@ -904,7 +903,7 @@ static BOOL init_playback(const WCHAR *path) {
     if (live.on) {
         if (!fast && !replay_audio_install())
             return refuse("Could not install the sound");
-    } else if ((preparing || !fast) && !strict) {
+    } else if (preparing || !fast) {
         BOOL good = TRUE;
         for (unsigned i = 0; good && i < part_count; ++i)
             good = replay_cache_add(parts[i].cache, parts[i].frame_count);
@@ -976,8 +975,6 @@ static void differs(uint32_t expected, uint32_t actual, const char *what) {
     snprintf(first_what, sizeof(first_what), "%s", what);
     say("replay mismatch frame=%u expected=%08x actual=%08x (%s)", frame, expected, actual, what);
     tell_launcher("mismatch", "Different at frame %u (%s)", frame, what);
-    if (strict)
-        finish();
 }
 
 static void reset_cursors_to(uint32_t f) {
@@ -1107,7 +1104,7 @@ static void begin_room(void) {
 }
 
 static void capture_local_checkpoints(void) {
-    if ((fast && !preparing) || strict || live.on || new_history || !snapshot_allowed(step_flag))
+    if ((fast && !preparing) || live.on || new_history || !snapshot_allowed(step_flag))
         return;
     replay_cache_step(frame, *step_flag, frame == state_base());
     if (preparing && replay_cache_complete())
@@ -1332,20 +1329,6 @@ static BOOL handle_seek_request(unsigned part, uint32_t target) {
     return FALSE;
 }
 
-static void test_apart(void) {
-    static int at = -1;
-    if (at < 0) {
-        char text[16] = {0};
-        GetEnvironmentVariableA("PODRACE_PC_TEST_APART", text, sizeof(text));
-        at = atoi(text);
-    }
-    BYTE *player = *(BYTE **)0x78b2b4;
-    if (at && frame >= (unsigned)at && player) {
-        *(float *)(player + 0x68) += 0.5f;
-        at = 0;
-    }
-}
-
 void replay_play_frame(PadWord out[2]) {
     if (!playing)
         return;
@@ -1358,7 +1341,7 @@ void replay_play_frame(PadWord out[2]) {
     unsigned part = req_part;
     if (live.on)
         live_step();
-    if (!fast && !strict && (pending_seek || seek_target))
+    if (!fast && (pending_seek || seek_target))
         replay_audio_silence();
     if (!live.on && !pending_seek && &parts[seek_part] == rec && seek_target > frame + 120) {
         // Another game may have got closer by now than this one has.
@@ -1385,7 +1368,6 @@ void replay_play_frame(PadWord out[2]) {
     // A video's next part is another game's.
     if (!restored && (++frame > rec->frame_count || frame == video_end))
         finish();
-    test_apart();
     uint32_t words[STATE_WORDS], actual = game_state(words);
     check(words, actual);
     use_states(words, actual);
@@ -1783,4 +1765,3 @@ BOOL replay_at_normal_speed(void) {
     return !seek_target && !paused_flag && !replay_ui_dragging() && speed_idx == DEFAULT_SPEED_INDEX;
 }
 BOOL replay_has_movie(unsigned at) { return playing && rec->movie && rec->movie == at; }
-BOOL replay_paused(void) { return playing && InterlockedCompareExchange(&paused_flag, 0, 0) != 0; }

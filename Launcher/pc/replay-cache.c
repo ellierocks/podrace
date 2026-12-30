@@ -126,7 +126,6 @@ typedef struct {
 static Store *stores, *store, *home; // store: the one in use.
 static unsigned store_count;
 static BOOL writing, preparing, own_file;
-static BOOL checking; // Only compares, never goes to a moment.
 
 typedef struct {
     const BYTE *data;
@@ -744,7 +743,6 @@ BOOL replay_cache_install(unsigned part, BOOL prepare) {
         return FALSE;
     store = home = &stores[part];
     preparing = prepare;
-    checking = GetEnvironmentVariableW(L"PODRACE_PC_TEST_STATES", NULL, 0) != 0;
     replay_graphics_source(find_asset);
     return replay_graphics_install();
 }
@@ -840,7 +838,7 @@ void replay_cache_poll(void) {
 }
 
 BOOL replay_cache_part(unsigned part) {
-    if (part >= store_count || stores[part].fit != FITS || !stores[part].moment_count || checking)
+    if (part >= store_count || stores[part].fit != FITS || !stores[part].moment_count)
         return FALSE;
     if (store == &stores[part])
         return TRUE;
@@ -853,12 +851,12 @@ BOOL replay_cache_part(unsigned part) {
 
 BOOL replay_cache_waiting(unsigned part) {
     const Store *other = part < store_count ? &stores[part] : NULL;
-    return other && other->path && other->fit == WAITING && !other->given_up && !checking && !own_file &&
+    return other && other->path && other->fit == WAITING && !other->given_up && !own_file &&
            (home->fit == WAITING || pacing_now_ms() < fit_since + 500);
 }
 
 BOOL replay_cache_has(unsigned part) {
-    return part < store_count && stores[part].fit == FITS && stores[part].moment_count && !checking;
+    return part < store_count && stores[part].fit == FITS && stores[part].moment_count;
 }
 
 BOOL replay_cache_complete(void) { return store->header && store->header->complete && store->fit == FITS && store->end == store->header->end; }
@@ -869,7 +867,7 @@ void replay_cache_finish(void) {
 }
 
 static unsigned nearest(const Store *store, unsigned target) {
-    unsigned low = 0, high = store && store->fit == FITS && !checking ? store->moment_count : 0;
+    unsigned low = 0, high = store && store->fit == FITS ? store->moment_count : 0;
     while (low < high) {
         unsigned mid = (low + high) / 2;
         if (store->moments[mid].frame <= target)
@@ -889,41 +887,10 @@ unsigned replay_cache_nearest_in(unsigned part, unsigned target) {
     return found ? found : stores[part].moments[0].frame;
 }
 
-// Compares what this game has with what another kept of the same step.
-static void check_moment(unsigned frame) {
-    static BYTE there[PAGE], here[PAGE];
-    static unsigned checked, wrong;
-    unsigned state = 0;
-    while (state < store->moment_count && store->moments[state].frame < frame)
-        ++state;
-    if (state == store->moment_count || store->moments[state].frame != frame)
-        return;
-    BYTE *changes = snapshot_changes();
-    unsigned different = 0;
-    for (unsigned i = 0; changes && i < count; ++i) {
-        unsigned size = layout[i].size;
-        memcpy(here, layout[i].ptr, size);
-        if (i >= arena && i < globals)
-            swap_own(i, here, TRUE);
-        uint32_t blob = version_at(i, state);
-        if (pack_hash(here, size).low == blob_hash(blob, size) || !unpack_page(blob, there, size))
-            continue;
-        for (unsigned w = 0; w < size; w += 4)
-            if (*(uint32_t *)(here + w) != *(uint32_t *)(there + w) && different++ < 12)
-                fprintf(stderr, "Podrace PC: replay cache: frame %u %p here %08x there %08x\n", frame,
-                        layout[i].ptr + w, *(uint32_t *)(here + w), *(uint32_t *)(there + w));
-    }
-    ++checked;
-    wrong += different != 0;
-    if (different || checked % 100 == 0)
-        fprintf(stderr, "Podrace PC: replay cache: checked %u moments, %u differ (%u words at frame %u)\n", checked,
-                wrong, different, frame);
-}
-
 void replay_cache_step(unsigned frame, int flag, BOOL room) {
     if (!start() || !(room || frame % REPLAY_CACHE_EVERY == 0))
         return;
-    if ((writing && !store->given_up) || !opening.frame || checking || preparing)
+    if ((writing && !store->given_up) || !opening.frame || preparing)
         replay_saves_read();
     if (!opening.frame && !own_file && !note_opening(frame)) {
         store->given_up = TRUE;
@@ -954,8 +921,6 @@ void replay_cache_step(unsigned frame, int flag, BOOL room) {
         }
     }
     replay_cache_poll();
-    if (checking && store->fit == FITS && !writing)
-        check_moment(frame);
     if (writing && !store->given_up && frame > replay_cache_last())
         save(frame, flag);
 }

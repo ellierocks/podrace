@@ -50,7 +50,7 @@ static HANDLE file = INVALID_HANDLE_VALUE;
 #endif
 static HANDLE wake, thread, encoded;
 static double began;
-static unsigned last, hash_every = HASH_EVERY;
+static unsigned last;
 static Step steps[RING];
 static Blob blobs[BLOBS];
 static _Atomic uint32_t step_head, step_tail, blob_head, blob_tail;
@@ -335,7 +335,7 @@ static void push(uint32_t frame, const PadWord pad[2], uint32_t hash, const uint
     // The level, a cutscene, the menu and pause, wherever they change.
     BOOL turned = memcmp(before, state, WORD_FIRST_SEED * sizeof(*before)) != 0;
     *s = (Step){.frame = frame, .hash = hash, .ms = elapsed(at), .pad = {pad[0], pad[1]}, .progress = *progress};
-    s->has_hash = frame == 1 || frame % hash_every == 0 || turned;
+    s->has_hash = frame == 1 || frame % HASH_EVERY == 0 || turned;
     memcpy(s->state, state, sizeof(s->state));
     memcpy(before, state, sizeof(before));
     atomic_store(&step_head, head + 1);
@@ -688,14 +688,9 @@ static BOOL write_began(void) {
 BOOL replay_record(const WCHAR *path, BOOL by_itself) {
     trace = GetEnvironmentVariableW(L"PODRACE_PC_TRACE", NULL, 0) != 0;
     alone = by_itself;
-    char every[16] = {0};
-    if (GetEnvironmentVariableA("PODRACE_PC_HASH_EVERY", every, sizeof(every))) {
-        unsigned parsed = (unsigned)strtoul(every, NULL, 10);
-        if (parsed >= 1 && parsed <= 600)
-            hash_every = parsed;
-    }
-    if (GetEnvironmentVariableA("PODRACE_PC_TEST_QUIT", every, sizeof(every)))
-        quit_at = (unsigned)strtoul(every, NULL, 10);
+    char quit[16] = {0};
+    if (GetEnvironmentVariableA("PODRACE_PC_TEST_QUIT", quit, sizeof(quit)))
+        quit_at = (unsigned)strtoul(quit, NULL, 10);
     began = pacing_now_ms();
     if (!open_file(path) || !write_began() || !(wake = CreateEventW(NULL, FALSE, FALSE, NULL)) ||
         !(encoded = CreateEventW(NULL, FALSE, FALSE, NULL)) ||
@@ -717,7 +712,7 @@ BOOL replay_record(const WCHAR *path, BOOL by_itself) {
     if (alone)
         tour_init();
     if (trace)
-        fprintf(stderr, "Podrace PC: recording replay (hash every %u frames)\n", hash_every);
+        fprintf(stderr, "Podrace PC: recording replay (hash every %u frames)\n", HASH_EVERY);
     fflush(stderr);
     return TRUE;
 }

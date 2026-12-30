@@ -19,7 +19,6 @@ Needs clang and ld.lld (LLVM 17 or later) and the retail main.dol for the origin
 """
 
 import os
-import re
 import struct
 import subprocess
 import sys

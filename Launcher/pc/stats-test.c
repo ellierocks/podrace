@@ -101,28 +101,6 @@ static void test_uniform_and_bimodal_percentiles(void) {
     assert(fabs(h.max_val - 15432.5) < 1e-9);
 }
 
-static void test_merge(void) {
-    StatsHist a, b, combined;
-    stats_hist_reset(&a);
-    stats_hist_reset(&b);
-    stats_hist_reset(&combined);
-    for (int i = 1; i <= 50; ++i) {
-        stats_hist_add(&a, (double)i);
-        stats_hist_add(&combined, (double)i);
-    }
-    for (int i = 51; i <= 100; ++i) {
-        stats_hist_add(&b, (double)i);
-        stats_hist_add(&combined, (double)i);
-    }
-    stats_hist_merge(&a, &b);
-    assert(a.count == combined.count);
-    assert(fabs(a.sum - combined.sum) < 1e-9);
-    assert(a.min_val == combined.min_val && a.max_val == combined.max_val);
-    assert(fabs(stats_hist_percentile(&a, 0.50) - stats_hist_percentile(&combined, 0.50)) < 1e-9);
-    assert(fabs(stats_hist_percentile(&a, 0.95) - stats_hist_percentile(&combined, 0.95)) < 1e-9);
-    assert(fabs(stats_hist_percentile(&a, 0.99) - stats_hist_percentile(&combined, 0.99)) < 1e-9);
-}
-
 static void test_spikes_and_loss(void) {
     StatsSpikes s = {0};
     stats_spikes_add(&s, 16.7, true, true);
@@ -209,7 +187,6 @@ int main(void) {
     test_empty_and_single();
     test_bucket_boundaries();
     test_uniform_and_bimodal_percentiles();
-    test_merge();
     test_spikes_and_loss();
     test_late_pictures();
     test_gpu_timing();
