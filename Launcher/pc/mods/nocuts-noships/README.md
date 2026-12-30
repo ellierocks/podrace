@@ -9,7 +9,8 @@ this does what version 4.0 of that code does, apart from what is listed below.
 - *Mos Espa Podrace*, *Gunship Cavalry* and *Battle over Coruscant* are skipped. They're completed when you would start them:
   one of their rooms loads for a moment, and then the status screen. You get 75,000 studs for the first
   and 70,000 for each of the others, once. The game has no Free Play for them.
-- After *Darth Maul*, *Count Dooku* and *Darth Vader* the status screen leads to the diner, without the ending.
+- After *Darth Maul*, *Count Dooku* and *Darth Vader* the status screen leads to the diner, without the ending. After *Darth
+  Maul* you always start between the Episode II and III doors, even if you had been in the diner since *Negotiations*.
 - Status screens count up at once. The one exception is the game's: the first status screen of a new game, *Negotiations*',
   can't be skipped through if you collected studs there. With 0 studs it goes by like the others.
 - *Jedi Battle*'s arena picks the same droids each time, in both of its phases, however you came in.
@@ -89,6 +90,7 @@ match there, so the code was read in the PC version.
 | Chapter table | `0x7728b8` | read | `0x68` bytes for each. The flags are at `+0x32`, so `0x7728ea` for the first, and 4 marks the endings of the episodes. |
 | Status update, `fn_800DA478` | `0x492c40` | read | At `0x492e0a` it starts to check for the first screen of the game, where Jump can't skip, and for Jump held. If the flag below is 0, the change goes from there to `0x492e40`, where a held Jump goes. At `0x493c37` it sets the wait after the menu, a float at `0x79b0b8`, to 1 second. |
 | Progress, `lbl_803E0298` | `0x329c120` | read | The save. `0x329c122`, a byte, is in how many chapters you are a True Jedi. |
+| Which diner start | `0x329c123` | read | In the save, a byte. The diner's init (`0x452fb0`) starts you between the Episode II and III doors and sets it to 1 if it's 0 and *Negotiations* is completed. The mod clears it after *Darth Maul*. |
 | Chapter records | `0x329c230` | read | 8 bytes for each of 19: open, completed, True Jedi (`0x329c232` for the first) and all minikits, each 0 or 1, then how many minikits at `+4`. The byte at `+8` is the next chapter's first. |
 | `gTotalStudsBalance` | `0x329c324` | read | The studs in the save, 32 bits. |
 | `lbl_80409118` | `0x79a050` | confirmed | 1 while the picture wipes after leaving a chapter from the pause menu. The players can't move until it's 0. |
