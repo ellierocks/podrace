@@ -41,7 +41,7 @@ enum {
     DINER = 0x7b,
     TITLE = 0x7c,
 };
-enum { PODRACE = 3, GUNSHIP = 10, DOGFIGHT = 13, CHAPTERS = 19, BONUS = 20 };
+enum { PODRACE = 3, MAUL = 5, GUNSHIP = 10, DOGFIGHT = 13, CHAPTERS = 19, BONUS = 20 };
 
 #define AREA MOD_VALUE(int, 0x772434)     // The room the game is in.
 #define TARGET MOD_VALUE(int, 0x772438)   // The room to load next, or -1.
@@ -53,6 +53,9 @@ enum { PODRACE = 3, GUNSHIP = 10, DOGFIGHT = 13, CHAPTERS = 19, BONUS = 20 };
 #define FREE_PLAY MOD_VALUE(int, 0x7992f8)
 #define STUDS MOD_VALUE(int, 0x329c324)
 #define TRUE_JEDI MOD_VALUE(uint8_t, 0x329c122) // In how many chapters.
+// 1 once the diner has started you between the Episode II and III doors, which it does the first time you return
+// with Negotiations completed.
+#define DOORS_SEEN MOD_VALUE(uint8_t, 0x329c123)
 #define MINIKITS_FOUND(ROOM) MOD_VALUE(uint16_t, 0x329c130 + 2 * (ROOM)) // A bit for each.
 
 static int among(int value, const uint8_t *list, unsigned count) {
@@ -185,8 +188,14 @@ static void before_switch(void *level) {
             break;
         }
 #if NOCUTS_VERSION >= 13
-    if (TARGET == DINER && state->to_counter)
+    if (TARGET == DINER && state->to_counter) {
+#if NOCUTS_VERSION >= 21
+        // After Episode I always start between those doors, even if an earlier return already did.
+        if (CHAPTER == MAUL && !FREE_PLAY)
+            DOORS_SEEN = 0;
+#endif
         CHAPTER = -1;
+    }
     state->to_counter = 0;
 #else
     state->dooku_restart = TARGET == DOOKU_C;

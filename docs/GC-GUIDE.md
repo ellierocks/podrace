@@ -108,7 +108,8 @@ while you play can make the two games drift apart and end the run.
 
 **Nocuts Noships** shows the status screen after each chapter. To go straight to the next chapter in Story, turn on **Skip
 Status Screens** as well. You still get what the screens give. Count Dooku's fight has all its phases, and he only ever
-throws the barrel, so you don't need **Only Barrel** for it.
+throws the barrel, so you don't need **Only Barrel** for it. After Episode I you always start between the Episode II and III
+doors in the diner.
 
 **Mods from a file.** **Add**, then **Full mod from a file…** takes a `.zip` that you [made](gc-modding.md) or got from
 another player. Nobody at Podrace has checked its code. It runs inside the emulated console, but can still crash the game or

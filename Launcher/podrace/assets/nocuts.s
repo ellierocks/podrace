@@ -212,7 +212,8 @@ _start:
 #   that chapter's level. The game came from the credits, after the ending, which leave -1. The
 #   Diner then uses its default spawn, by the Episode I door. Before any of that, the first
 #   return after Negotiations is completed starts you between the Episode II and III doors, once
-#   in each save (0x803E029B), as in the game. Other chapters keep theirs, as after a status screen.
+#   in each save (0x803E029B), as in the game. After Maul the hook clears that byte, so that
+#   Episode I always ends there, even if you had returned to the Diner before. Other chapters keep theirs, as after a status screen.
 # A vehicle chapter (Podrace, Gunship Cavalry, Battle over Coruscant), which the C0
 # completes with its studs when its status screen is the target, is done here too when its
 # first level is the target: the hook writes the same completion and studs, then runs that
@@ -263,8 +264,7 @@ _start:
   bne .Lstatus_end
 1:
   li 0, -1
-  stw 0, -0x6678(13)         # u32[0x804093C8] chapter = -1
-  b .Lstatus_end
+  b .Lepisode_over
 .Lskip_status:
   addi 9, 12, -2
   li 11, 3
@@ -393,7 +393,13 @@ _start:
   lwz 3, -0x6690(13)
   cmpwi 3, 0x7B              # going to the Diner?
   bne .Lagain                # no: a vehicle chapter next is completed in turn
+.Lepisode_over:
   stw 0, -0x6678(13)         # u32[0x804093C8] chapter = -1, as after loading a save
+  cmpwi 28, 5                # after Darth Maul: start between the Episode II and III doors
+  bne .Lstatus_end
+  li 0, 0
+  lis 9, 0x803E
+  stb 0, 0x029B(9)
 .Lstatus_end:
   lmw 28, 0x10(1)
   addi 1, 1, 0x20
