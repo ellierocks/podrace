@@ -335,12 +335,32 @@ jobs:
 
       # The release's rule, plus this job itself. On main, compare with the commit of its latest
       # podrace-checks-ccache, so cancelled pushes or an evicted cache still trigger a refresh.
+      # A pull request that was only brought up to date with main has the emulator that its last run tested.
+      - name: What the emulator is built from
+        id: key
+        if: github.event_name == 'pull_request'
+        run: echo "key=podrace-emulator-tested-$(Tools/podrace/emulator-unchanged.py --key --tests)" >> "$GITHUB_OUTPUT"
+
+      - name: Tested before
+        id: tested
+        if: github.event_name == 'pull_request'
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: emulator-tested
+          key: ${{ steps.key.outputs.key }}
+
       - name: Emulator changed
         id: changes
         env:
           GH_TOKEN: ${{ github.token }}
           MAIN_PUSH: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+          TESTED: ${{ steps.tested.outputs.cache-hit }}
         run: |
+          if [ "$TESTED" = true ]; then
+            echo "This pull request's last run built and tested the same emulator."
+            echo "emulator=" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           base=HEAD^
           if [ "$MAIN_PUSH" = true ]; then
             key=$(gh api \
@@ -455,7 +475,16 @@ jobs:
 
       - name: Unit tests
         if: steps.changes.outputs.emulator != '' && github.event_name != 'push'
-        run: Tools/podrace/run-tests.py --workdir . --jobs "$(nproc)"
+        run: |
+          Tools/podrace/run-tests.py --workdir . --jobs "$(nproc)"
+          touch emulator-tested
+
+      - name: Note that it passed
+        if: steps.changes.outputs.emulator != '' && github.event_name == 'pull_request'
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: emulator-tested
+          key: ${{ steps.key.outputs.key }}
 
       - name: Save ccache
         if: steps.changes.outputs.emulator != '' && github.ref == 'refs/heads/main' && steps.ccache.outputs.cache-hit != 'true'

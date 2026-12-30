@@ -1,11 +1,16 @@
 #!/usr/bin/env python3
 """Exit 0 when nothing the emulator is built from changed: PREVIOUS [REF] [--tests].
 
+With --key instead of PREVIOUS, print a name for what the emulator is built from: two commits with the same
+name build the same one, so a pull request brought up to date with main needn't build it again.
+
 A change to the launcher, the PC version, docs or CI must not compile the emulator again. The
 release workflow and the Linux package script do both jobs, so only their emulator parts count.
 REF defaults to HEAD. --tests also counts the pull request checks' own emulator job.
 """
 
+import fnmatch
+import hashlib
 import re
 import subprocess
 import sys
@@ -47,6 +52,21 @@ def emulator_package(script):
     ]
 
 
+def key(ref, tests):
+    """The same rules as reason(), for one commit. The tests also read Data/Sys."""
+    skip = [p for p in NOT_EMULATOR if not (tests and p == "Data/Sys")]
+    keep = []
+    for entry in git("ls-tree", "-r", "-z", ref).split("\0"):
+        path = entry.partition("\t")[2]
+        if path and (path == FFMPEG and not tests or not any(
+                path == p or path.startswith(p + "/") or fnmatch.fnmatchcase(path, p) for p in skip)):
+            keep.append(entry)
+    parts = [emulator_jobs(git("show", f"{ref}:{RELEASE}")), emulator_package(git("show", f"{ref}:{LINUX_PACKAGE}"))]
+    if tests:
+        parts.append(emulator_tests(git("show", f"{ref}:{CHECKS}")))
+    return hashlib.sha256(repr((keep, parts)).encode()).hexdigest()[:20]
+
+
 def reason(previous, ref, tests):
     """Why the emulator has to build, or None."""
     changed = git("diff", "--name-only", previous, ref, "--", ".", *(f":!{p}" for p in NOT_EMULATOR)).split("\n")
@@ -67,7 +87,10 @@ def reason(previous, ref, tests):
 
 
 if __name__ == "__main__":
-    refs = [arg for arg in sys.argv[1:] if arg != "--tests"]
+    refs = [arg for arg in sys.argv[1:] if arg not in ("--tests", "--key")]
+    if "--key" in sys.argv:
+        print(key(refs[0] if refs else "HEAD", "--tests" in sys.argv))
+        sys.exit()
     why = reason(refs[0], refs[1] if len(refs) > 1 else "HEAD", "--tests" in sys.argv)
     print(f"Emulator changed: {why}" if why else "Emulator unchanged.")
     sys.exit(1 if why else 0)
