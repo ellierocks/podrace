@@ -537,12 +537,20 @@ add_library(core
   Orca/Status.cpp
   Orca/Status.h
   Orca/ThreadPriority.cpp
+  Orca/Session/DirectCrypto.cpp
+  Orca/Session/DirectCrypto.h
   Orca/Session/DirectLink.cpp
   Orca/Session/DirectLink.h
   Orca/Session/DirectPacket.cpp
   Orca/Session/DirectPacket.h
+  Orca/Session/DirectPath.cpp
+  Orca/Session/DirectPath.h
   Orca/Session/Events.cpp
   Orca/Session/Events.h
+  Orca/Session/IceCandidates.cpp
+  Orca/Session/IceCandidates.h
+  Orca/Session/IceHost.cpp
+  Orca/Session/IceHost.h
   Orca/Session/PadCodec.h
   Orca/Session/Session.cpp
   Orca/Session/Session.h

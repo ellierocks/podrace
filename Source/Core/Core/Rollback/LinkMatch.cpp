@@ -288,25 +288,24 @@ public:
       return;
     const std::string payload = Orca::Net::EncodeDirectPacket(packet);
     if (!payload.empty())
-      m_link.Send(payload, PeerSeat());
+      m_link.Send(payload);
   }
 
   std::vector<Orca::Net::Packet> Receive() override
   {
     std::vector<Orca::Net::Packet> packets;
-    for (const DirectLink::Received& received : m_link.Receive())
+    for (const std::string& received : m_link.Receive())
     {
       Orca::Net::Packet packet;
       // Only the other player's own inputs: a packet must carry the seat its link was made for.
-      if (received.slot == PeerSeat() &&
-          Orca::Net::DecodeDirectPacket(received.payload, received.slot, &packet))
+      if (Orca::Net::DecodeDirectPacket(received, PeerSeat(), &packet))
       {
         m_last_received = Clock::now();
         packets.push_back(std::move(packet));
       }
-      else if (m_repair && received.slot == PeerSeat())
+      else if (m_repair)
       {
-        m_repair->Receive(received.payload);
+        m_repair->Receive(received);
       }
     }
     return packets;
@@ -359,14 +358,10 @@ struct Match
   // ORCA_LINK_WATCH=<ranges> with ORCA_LINK_WATCH_OUT=<file>: RAM the launcher splits replays by.
   RamWatch watch;
   Clock::time_point linked_logged{};
-  Orca::Net::LinkKind last_kind = Orca::Net::LinkKind::Relay;
-  // Local hitch detection, direct-RTT sampling, and overlay telemetry.
+  Orca::Net::LinkKind last_kind = Orca::Net::LinkKind::None;
+  // Local hitch detection, and direct-RTT sampling.
   std::optional<Clock::time_point> last_return;
   Clock::time_point last_rtt_sample{};
-  Clock::time_point stats_time{};
-  int stats_rollbacks = 0;
-  int stats_rbmax = 0;
-  bool stats_init = false;
   // When the link's counters were last written to the log during the match.
   std::optional<Clock::time_point> counters_logged;
   // Drop-out solo parking state (LSW1).
@@ -414,25 +409,23 @@ void Pump(Match& match)
     {
       if (ModsDiffer(signal, s.room, mods))
         RequestStop("your mods don't match the other player's");
-      match.link.OnSignal(s.peer, signal);
+      match.link.OnSignal(signal);
     }
-    for (auto& [to, message] : match.link.TakeSignals())
+    for (picojson::object& message : match.link.TakeSignals())
     {
-      if (to != s.peer)
-        continue;
       picojson::object line;
-      line["signal"] = picojson::value(message);
+      line["signal"] = picojson::value(std::move(message));
       Out(line);
     }
-    if (const auto stats = match.link.Stats(s.peer); stats && stats->kind != match.last_kind)
+    if (const auto stats = match.link.Stats(); stats.kind != match.last_kind)
     {
-      match.last_kind = stats->kind;
-      if (stats->kind != Orca::Net::LinkKind::Relay)
+      match.last_kind = stats.kind;
+      if (stats.kind != Orca::Net::LinkKind::None)
       {
         const std::string detail =
-            fmt::format("{} {}{}{}", stats->kind == Orca::Net::LinkKind::Turn ? "relay" : "direct",
-                        stats->pair, stats->family.empty() ? "" : " " + stats->family,
-                        stats->rtt_ms >= 0 ? fmt::format(" {} ms", stats->rtt_ms) : "");
+            fmt::format("{} {}{}{}", stats.kind == Orca::Net::LinkKind::Turn ? "relay" : "direct",
+                        stats.pair, stats.family.empty() ? "" : " " + stats.family,
+                        stats.rtt_ms >= 0 ? fmt::format(" {} ms", stats.rtt_ms) : "");
         NOTICE_LOG_FMT(ROLLBACK, "Link: up, {}", detail);
         Status("linked", detail);
       }
@@ -457,22 +450,19 @@ void BringUp(Match& match)
   const Settings& s = *TheSettings();
   std::thread(ReadStdin).detach();
 
-  Orca::Net::DirectOptions options =
-      Orca::Net::DirectOptionsFromEnv().value_or(Orca::Net::DirectOptions{});
+  Orca::Net::DirectOptions options = Orca::Net::DirectOptionsFromEnv();
   options.me = s.me;
+  options.peer = s.peer;
   // Bind the direct link to the same verified guest code as the lobby.
   options.room = s.room;
   options.room += Orca::Lsw1::GameMods::Key();
   options.ice = s.ice;
-  // Inputs go only over the link: no room relay behind it.
-  options.relay = false;
   if (!match.link.Start(std::move(options)))
   {
     match.ended = true;
     Status("ended", "could not open the link");
     return;
   }
-  match.link.AddPeer(s.peer, PeerSeat());
   // Different mods give different link keys, so the link would never open. Say why instead.
   Out({{"signal", picojson::value(ModsSignal(s.room, Orca::Lsw1::GameMods::Key()))}});
   match.pump = std::thread([&match] { Pump(match); });
@@ -537,11 +527,11 @@ void Start(Core::System& system, Match& match)
     const auto wait_start = Clock::now();
     while (!s_stop_requested && Core::GetState(system) != Core::State::Stopping)
     {
-      if (const auto st = match.link.Stats(s.peer); st && st->kind != Orca::Net::LinkKind::Relay)
+      if (const auto st = match.link.Stats(); st.kind != Orca::Net::LinkKind::None)
       {
-        if (st->rtt_ms >= 0)
-          initial_rtt = st->rtt_ms;
-        if (st->rtt_samples >= 3)
+        if (st.rtt_ms >= 0)
+          initial_rtt = st.rtt_ms;
+        if (st.rtt_samples >= 3)
           break;
       }
       if (Clock::now() - wait_start >= INITIAL_RTT_MAX_WAIT)
@@ -577,7 +567,7 @@ void Start(Core::System& system, Match& match)
   if (!system.IsWii() && profile && profile->game_id == Orca::UX::Lsw1::GAME_ID)
   {
     match.repair = std::make_unique<LinkRepair>(
-        s.seat == 0, [&match](const std::string& data) { match.link.Send(data, PeerSeat()); },
+        s.seat == 0, [&match](const std::string& data) { match.link.Send(data); },
         [&system, &match] { return RepairMemory(system, match); },
         [&system, &match](int frame, int ms) {
           if (TheSettings()->seat != 0)
@@ -695,9 +685,7 @@ void Record(Match& match, bool flush_all = false)
 constexpr auto LINK_LOG_EVERY = std::chrono::seconds(30);
 void LogLinkCounters(const Match& match, std::string_view when)
 {
-  const auto link = match.link.Stats(TheSettings()->peer);
-  if (!link)
-    return;
+  const auto link = match.link.Stats();
   const auto pct = [](int permille) {
     return permille < 0 ? std::string("?") : fmt::format("{:.1f}%", permille / 10.0);
   };
@@ -706,14 +694,14 @@ void LogLinkCounters(const Match& match, std::string_view when)
       "Link {}: {} links built (last: {}), {} {}{}{}; this link's packets: {} sent, the "
       "peer got {}; the peer sent {}, {} arrived; recent loss {} out, {} in; {} refused, {} over "
       "the rate; input delay {}, {} corrections missed a picture",
-      when, link->builds, link->reason.empty() ? "-" : link->reason,
-      link->kind == Orca::Net::LinkKind::Relay ? "down" :
-      link->kind == Orca::Net::LinkKind::Turn  ? "relay" :
-                                                 "direct",
-      link->pair.empty() ? "?" : link->pair, link->family.empty() ? "" : " " + link->family,
-      link->v4_only ? ", IPv4 only" : "", link->packets_sent, link->peer_received, link->peer_sent,
-      link->packets_received, pct(link->loss_out_permille), pct(link->loss_in_permille),
-      link->auth_drops + link->replays, link->floods, match.session ? match.session->Delay() : 0,
+      when, link.builds, link.reason.empty() ? "-" : link.reason,
+      link.kind == Orca::Net::LinkKind::None ? "down" :
+      link.kind == Orca::Net::LinkKind::Turn ? "relay" :
+                                               "direct",
+      link.pair.empty() ? "?" : link.pair, link.family.empty() ? "" : " " + link.family,
+      link.v4_only ? ", IPv4 only" : "", link.packets_sent, link.peer_received, link.peer_sent,
+      link.packets_received, pct(link.loss_out_permille), pct(link.loss_in_permille),
+      link.auth_drops + link.replays, link.floods, match.session ? match.session->Delay() : 0,
       match.session ? match.session->GetStats().overruns : 0);
 }
 
@@ -845,44 +833,17 @@ void PublishLinkStats(Match& match, int stalled_ms = 0)
 {
   if (!match.session)
     return;
-  const Orca::Net::Stats stats = match.session->GetStats();
-  const auto link_stats = match.link.Stats(TheSettings()->peer);
   Orca::Events::LinkStats out;
   out.online = match.heard_peer;
-  out.delay = stats.delay;
-  out.deepest_rollback = match.stats_rbmax;
-  out.stalls = stats.stalls;
   out.stalled_ms = stalled_ms;
-  if (link_stats)
-  {
-    out.transport = static_cast<int>(link_stats->kind);
-    out.link_rtt_ms = link_stats->rtt_ms;
-    out.round_trip_ms = link_stats->rtt_ms;
-    out.loss_in_permille = link_stats->loss_in_permille;
-    out.loss_out_permille = link_stats->loss_out_permille;
-  }
+  out.round_trip_ms = match.link.Stats().rtt_ms;
   const auto now = Clock::now();
   if (!match.counters_logged)
     match.counters_logged = now;
   else if (now - *match.counters_logged >= LINK_LOG_EVERY)
   {
     match.counters_logged = now;
-    LogLinkCounters(match, fmt::format("at frame {}", stats.confirmed_frame));
-  }
-  if (!match.stats_init)
-  {
-    match.stats_init = true;
-    match.stats_time = now;
-    match.stats_rollbacks = stats.rollbacks;
-  }
-  const double seconds = std::chrono::duration<double>(now - match.stats_time).count();
-  if (seconds > 0)
-    out.rollbacks_per_second = (stats.rollbacks - match.stats_rollbacks) / seconds;
-  if (seconds >= 1.0)
-  {
-    match.stats_time = now;
-    match.stats_rollbacks = stats.rollbacks;
-    match.stats_rbmax = 0;
+    LogLinkCounters(match, fmt::format("at frame {}", match.session->GetStats().confirmed_frame));
   }
   Orca::Events::PublishLinkStats(out);
 }
@@ -997,10 +958,10 @@ std::optional<int> OnBoundary(Core::System& system,
   if (now - match.last_rtt_sample >= RTT_SAMPLE_PERIOD)
   {
     match.last_rtt_sample = now;
-    if (const auto link_stats = match.link.Stats(TheSettings()->peer);
-        link_stats && link_stats->kind != Orca::Net::LinkKind::Relay && link_stats->rtt_ms >= 0)
+    if (const auto link_stats = match.link.Stats();
+        link_stats.kind != Orca::Net::LinkKind::None && link_stats.rtt_ms >= 0)
     {
-      match.session->OnRoundTrip(link_stats->rtt_ms);
+      match.session->OnRoundTrip(link_stats.rtt_ms);
     }
   }
   const bool fast_load = Rollback::IsFastLoad();
@@ -1178,7 +1139,6 @@ std::optional<int> OnBoundary(Core::System& system,
       const int depth = running_before - step.frame + 1;
       match.correction_start = Clock::now();
       match.correction_frames = depth;
-      match.stats_rbmax = std::max(match.stats_rbmax, depth);
     }
     match.running = step.frame;
     if (match.park_enabled)

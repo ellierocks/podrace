@@ -29,8 +29,10 @@
 #include <picojson.h>
 
 #include "Common/Timer.h"
+#include "Core/Orca/Session/DirectCrypto.h"
 #include "Core/Orca/Session/DirectLink.h"
 #include "Core/Orca/Session/DirectPacket.h"
+#include "Core/Orca/Session/IceCandidates.h"
 #include "Core/Rollback/LinkMatch.h"
 #include "Core/Rollback/LinkRepair.h"
 
@@ -53,66 +55,56 @@ picojson::value Json(const char* text)
   return value;
 }
 
-// Orcas in this process, each with its DirectLink, signalling through the test as the room carries
-// it (peer messages, in order). No STUN, no TURN: nothing leaves this machine. Loopback candidates
-// too, in case the host's LAN addresses refuse a send to themselves.
-class Mesh
+// Two games in this process, each with its DirectLink, signalling through the test as the launchers
+// carry it (in order). No STUN, no TURN: nothing leaves this machine. Loopback candidates too, in
+// case the host's LAN addresses refuse a send to themselves.
+class Pair
 {
 public:
   struct Node
   {
     std::string id;
-    int slot;
     std::unique_ptr<DirectLink> link;
-    std::vector<DirectLink::Received> received;
+    std::vector<std::string> received;
   };
 
-  explicit Mesh(int count, const std::function<void(DirectOptions&, int)>& tweak = {})
+  explicit Pair(std::function<void(DirectOptions&, int)> tweak = {}) : m_tweak(std::move(tweak))
   {
-    for (int i = 0; i < count; ++i)
-    {
-      Node node{std::string(1, static_cast<char>('a' + i)) + "-connection",
-                i,
-                std::make_unique<DirectLink>(),
-                {}};
-      DirectOptions options;
-      options.me = node.id;
-      options.room = "testroom";
-      options.ice.stun_host.clear();
-      options.loopback = true;
-      if (tweak)
-        tweak(options, i);
-      node.link->Start(std::move(options));
-      m_nodes.push_back(std::move(node));
-    }
-    for (const Node& a : m_nodes)
-    {
-      for (const Node& b : m_nodes)
-      {
-        if (a.id != b.id)
-          a.link->AddPeer(b.id, b.slot);
-      }
-    }
+    m_nodes[0].id = "a-connection";
+    m_nodes[1].id = "b-connection";
+    Restart(0);
+    Restart(1);
+  }
+
+  // Starts node `i`'s link from nothing, dropping the one it had.
+  void Restart(int i)
+  {
+    DirectOptions options;
+    options.me = At(i).id;
+    options.peer = At(1 - i).id;
+    options.room = "testroom";
+    options.ice.stun_host.clear();
+    options.loopback = true;
+    if (m_tweak)
+      m_tweak(options, i);
+    At(i).link = std::make_unique<DirectLink>();
+    At(i).link->Start(std::move(options));
   }
 
   Node& At(int i) { return m_nodes[static_cast<size_t>(i)]; }
 
-  // Signalling from each node to the others, and what each received.
+  // Signalling from each node to the other, and what each received.
   void Pump()
   {
-    for (Node& from : m_nodes)
+    for (int i = 0; i < 2; ++i)
     {
-      for (auto& [to, message] : from.link->TakeSignals())
+      for (picojson::object& message : At(i).link->TakeSignals())
       {
         m_signals.push_back(message);
-        for (Node& node : m_nodes)
-        {
-          if (node.id == to)
-            node.link->OnSignal(from.id, message);
-        }
+        At(1 - i).link->OnSignal(message);
       }
-      for (DirectLink::Received& r : from.link->Receive())
-        from.received.push_back(std::move(r));
+      for (std::string& payload : At(i).link->Receive())
+        At(i).received.push_back(std::move(payload));
     }
   }
 
@@ -130,73 +122,24 @@ public:
     return done();
   }
 
-  // How node `i` sees node `j`'s link.
-  DirectStats Stats(int i, int j) { return At(i).link->Stats(At(j).id).value_or(DirectStats{}); }
-  bool Up(int i, int j) { return Stats(i, j).kind != LinkKind::Relay; }
-  bool AllUp()
-  {
-    for (size_t i = 0; i < m_nodes.size(); ++i)
-    {
-      for (size_t j = 0; j < m_nodes.size(); ++j)
-      {
-        if (i != j && !Up(static_cast<int>(i), static_cast<int>(j)))
-          return false;
-      }
-    }
-    return true;
-  }
+  // How node `i` sees the link.
+  DirectStats Stats(int i) { return At(i).link->Stats(); }
+  bool Up(int i) { return Stats(i).kind != LinkKind::None; }
+  bool BothUp() { return Up(0) && Up(1); }
 
   const std::vector<picojson::object>& Signals() const { return m_signals; }
 
 private:
-  std::vector<Node> m_nodes;
+  std::function<void(DirectOptions&, int)> m_tweak;
+  std::array<Node, 2> m_nodes;
   std::vector<picojson::object> m_signals;
 };
 
-int Count(const std::vector<DirectLink::Received>& received, const std::string& payload)
+int Count(const std::vector<std::string>& received, const std::string& payload)
 {
-  return static_cast<int>(std::count_if(received.begin(), received.end(),
-                                        [&](const auto& r) { return r.payload == payload; }));
+  return static_cast<int>(std::count(received.begin(), received.end(), payload));
 }
 }  // namespace
-
-TEST(OrcaDirectLink, ParsesTheTicketsIceServers)
-{
-  // As Cloudflare hands them out.
-  IceConfig c;
-  ASSERT_TRUE(ParseIce(Json(R"([{"urls":["stun:stun.cloudflare.com:3478",
-      "turn:turn.cloudflare.com:3478?transport=udp","turn:turn.cloudflare.com:3478?transport=tcp",
-      "turns:turn.cloudflare.com:5349?transport=tcp"],"username":"u1","credential":"p1"}])"),
-                       &c));
-  EXPECT_EQ(c.stun_host, "stun.cloudflare.com");
-  EXPECT_EQ(c.stun_port, 3478);
-  EXPECT_EQ(c.turn_host, "turn.cloudflare.com");
-  EXPECT_EQ(c.turn_port, 3478);
-  EXPECT_EQ(c.turn_user, "u1");
-  EXPECT_EQ(c.turn_pass, "p1");
-
-  // `urls` as one string; TURN on 53 when that is all there is.
-  IceConfig d;
-  ASSERT_TRUE(ParseIce(Json(R"([{"urls":"stun:s.example:19302"},
-      {"urls":"turn:t.example:53?transport=udp","username":"x","credential":"y"}])"),
-                       &d));
-  EXPECT_EQ(d.stun_host, "s.example");
-  EXPECT_EQ(d.stun_port, 19302);
-  EXPECT_EQ(d.turn_host, "t.example");
-  EXPECT_EQ(d.turn_port, 53);
-
-  // TURN over TCP or TLS only, or without credentials: no TURN (the room's relay covers that).
-  IceConfig e;
-  ASSERT_TRUE(ParseIce(Json(R"([{"urls":["turn:t.example:3478?transport=tcp",
-      "turns:t.example:5349"],"username":"x","credential":"y"},{"urls":"turn:t.example"}])"),
-                       &e));
-  EXPECT_TRUE(e.turn_host.empty());
-  EXPECT_EQ(e.stun_host, "stun.cloudflare.com");
-
-  IceConfig f;
-  EXPECT_FALSE(ParseIce(picojson::value(1.0), &f));
-  EXPECT_FALSE(ParseIce(picojson::value(), &f));
-}
 
 TEST(OrcaDirectLink, KeysDifferPerDirectionGenerationRoomAndPair)
 {
@@ -249,7 +192,7 @@ TEST(OrcaDirectLink, VpnAndTunnelHostsAreNeverOffered)
       "a=candidate:10 1 UDP 2114976767 100.128.0.1 50000 typ host\r\n"
       "a=candidate:11 1 UDP 1678768383 100.64.1.2 61000 typ srflx raddr 0.0.0.0 rport 0\r\n"
       "a=end-of-candidates\r\n";
-  const std::string out = DescriptionFor(description);
+  const std::string out = FilterDescription(description, "", nullptr, nullptr);
   const auto has = [&](const char* address) {
     return out.find(std::string(" ") + address + " ") != std::string::npos;
   };
@@ -471,56 +414,52 @@ TEST(OrcaDirectLink, BinaryPacketRejectsInvalidFields)
 // bring a new generation back up with nothing refused.
 TEST(OrcaDirectLink, TwoOrcasLinkAndRebuild)
 {
-  Mesh mesh(2);
-  ASSERT_TRUE(mesh.WaitFor([&] { return mesh.AllUp(); })) << mesh.Stats(0, 1).reason;
-  EXPECT_EQ(mesh.Stats(0, 1).kind, LinkKind::Direct);
+  Pair pair;
+  ASSERT_TRUE(pair.WaitFor([&] { return pair.BothUp(); })) << pair.Stats(0).reason;
+  EXPECT_EQ(pair.Stats(0).kind, LinkKind::Direct);
   // A host or loopback path (libjuice may name it peer-reflexive), never a relayed one.
-  EXPECT_EQ(mesh.Stats(0, 1).pair.find("relay"), std::string::npos) << mesh.Stats(0, 1).pair;
-  std::printf("[ pair ] %s / %s\n", mesh.Stats(0, 1).pair.c_str(), mesh.Stats(1, 0).pair.c_str());
-  EXPECT_EQ(mesh.Stats(0, 1).generation, 1);
-  EXPECT_EQ(mesh.Stats(1, 0).generation, 1);
+  EXPECT_EQ(pair.Stats(0).pair.find("relay"), std::string::npos) << pair.Stats(0).pair;
+  std::printf("[ pair ] %s / %s\n", pair.Stats(0).pair.c_str(), pair.Stats(1).pair.c_str());
+  EXPECT_EQ(pair.Stats(0).generation, 1);
+  EXPECT_EQ(pair.Stats(1).generation, 1);
   // The offer came from the lower id, and carried no ICE server credentials.
-  ASSERT_FALSE(mesh.Signals().empty());
-  EXPECT_EQ(mesh.Signals().front().at("k").get<std::string>(), "dl");
+  ASSERT_FALSE(pair.Signals().empty());
+  EXPECT_EQ(pair.Signals().front().at("k").get<std::string>(), "dl");
 
   Packet sent;
   sent.pads = {Pad{0, 255, 128, 127, 0, 1, 2, 3}, Pad{}, Pad{}};
   const std::string inputs = EncodeDirectPacket(sent);
-  mesh.At(0).link->Send(inputs);
-  mesh.At(1).link->Send("from b");
-  ASSERT_TRUE(mesh.WaitFor([&] {
-    return Count(mesh.At(1).received, inputs) == 1 && Count(mesh.At(0).received, "from b") == 1;
+  pair.At(0).link->Send(inputs);
+  pair.At(1).link->Send("from b");
+  ASSERT_TRUE(pair.WaitFor([&] {
+    return Count(pair.At(1).received, inputs) == 1 && Count(pair.At(0).received, "from b") == 1;
   }));
-  const auto& received = mesh.At(1).received.front();
   Packet got;
-  ASSERT_TRUE(DecodeDirectPacket(received.payload, received.slot, &got));
+  ASSERT_TRUE(DecodeDirectPacket(pair.At(1).received.front(), 0, &got));
   EXPECT_EQ(got.pads, sent.pads);
-  EXPECT_EQ(mesh.At(1).received.front().from, mesh.At(0).id);
-  EXPECT_EQ(mesh.At(1).received.front().slot, 0);
-  EXPECT_EQ(mesh.At(0).received.front().slot, 1);
   // Keepalives echo: a round trip of about nothing on one machine.
-  ASSERT_TRUE(mesh.WaitFor([&] { return mesh.Stats(0, 1).rtt_ms >= 0; }, 3s));
-  EXPECT_LE(mesh.Stats(0, 1).rtt_ms, 20);
+  ASSERT_TRUE(pair.WaitFor([&] { return pair.Stats(0).rtt_ms >= 0; }, 3s));
+  EXPECT_LE(pair.Stats(0).rtt_ms, 20);
 
   for (int i = 0; i < 3; ++i)
   {
     // A request from the answering side waits out the offering side's second between builds.
     std::this_thread::sleep_for(1100ms);
-    const int before = mesh.Stats(0, 1).generation;
-    mesh.At(i % 2).link->Test("rebuild");
-    ASSERT_TRUE(mesh.WaitFor([&] {
-      return mesh.Stats(0, 1).generation > before && mesh.Stats(1, 0).generation > before &&
-             mesh.AllUp();
+    const int before = pair.Stats(0).generation;
+    pair.At(i % 2).link->Test("rebuild");
+    ASSERT_TRUE(pair.WaitFor([&] {
+      return pair.Stats(0).generation > before && pair.Stats(1).generation > before &&
+             pair.BothUp();
     })) << "rebuild "
         << i;
     const std::string payload = "after rebuild " + std::to_string(i);
-    mesh.At(0).link->Send(payload);
-    ASSERT_TRUE(mesh.WaitFor([&] { return Count(mesh.At(1).received, payload) == 1; }));
+    pair.At(0).link->Send(payload);
+    ASSERT_TRUE(pair.WaitFor([&] { return Count(pair.At(1).received, payload) == 1; }));
   }
   for (int i = 0; i < 2; ++i)
   {
-    EXPECT_EQ(mesh.Stats(i, 1 - i).auth_drops, 0u);
-    EXPECT_EQ(mesh.Stats(i, 1 - i).replays, 0u);
+    EXPECT_EQ(pair.Stats(i).auth_drops, 0u);
+    EXPECT_EQ(pair.Stats(i).replays, 0u);
   }
 }
 
@@ -529,46 +468,45 @@ TEST(OrcaDirectLink, TwoOrcasLinkAndRebuild)
 // rebuild, over IPv4 only since it ran over IPv6, and the packets flow again.
 TEST(OrcaDirectLink, AnUpLinkLosingPacketsFallsBackToIpv4)
 {
-  Mesh mesh(2, [](DirectOptions& options, int) { options.loopback_v6_first = true; });
-  ASSERT_TRUE(mesh.WaitFor([&] { return mesh.AllUp(); })) << mesh.Stats(0, 1).reason;
-  std::printf("[ pair ] %s %s / %s %s\n", mesh.Stats(0, 1).pair.c_str(),
-              mesh.Stats(0, 1).family.c_str(), mesh.Stats(1, 0).pair.c_str(),
-              mesh.Stats(1, 0).family.c_str());
-  ASSERT_EQ(mesh.Stats(1, 0).family, "IPv6");
-  const int first = mesh.Stats(0, 1).generation;
+  Pair pair([](DirectOptions& options, int) { options.loopback_v6_first = true; });
+  ASSERT_TRUE(pair.WaitFor([&] { return pair.BothUp(); })) << pair.Stats(0).reason;
+  std::printf("[ pair ] %s %s / %s %s\n", pair.Stats(0).pair.c_str(), pair.Stats(0).family.c_str(),
+              pair.Stats(1).pair.c_str(), pair.Stats(1).family.c_str());
+  ASSERT_EQ(pair.Stats(1).family, "IPv6");
+  const int first = pair.Stats(0).generation;
 
   int sent = 0;
   const auto send_both = [&] {
-    mesh.At(0).link->Send("a " + std::to_string(++sent));
-    mesh.At(1).link->Send("b " + std::to_string(sent));
+    pair.At(0).link->Send("a " + std::to_string(++sent));
+    pair.At(1).link->Send("b " + std::to_string(sent));
   };
-  mesh.At(0).link->Test("blackhole");
-  ASSERT_TRUE(mesh.WaitFor(
+  pair.At(0).link->Test("blackhole");
+  ASSERT_TRUE(pair.WaitFor(
       [&] {
         send_both();
-        return mesh.Stats(0, 1).generation > first && mesh.Stats(1, 0).generation > first &&
-               mesh.AllUp();
+        return pair.Stats(0).generation > first && pair.Stats(1).generation > first &&
+               pair.BothUp();
       },
       20s))
-      << mesh.Stats(1, 0).reason;
+      << pair.Stats(1).reason;
   // The offering side built it because the other asked (its rule saw no data).
-  EXPECT_EQ(mesh.Stats(0, 1).reason, "asked");
-  EXPECT_TRUE(mesh.Stats(0, 1).v4_only);
-  EXPECT_TRUE(mesh.Stats(1, 0).v4_only);
-  ASSERT_TRUE(mesh.WaitFor(
-      [&] { return mesh.Stats(0, 1).family == "IPv4" && mesh.Stats(1, 0).family == "IPv4"; }));
+  EXPECT_EQ(pair.Stats(0).reason, "asked");
+  EXPECT_TRUE(pair.Stats(0).v4_only);
+  EXPECT_TRUE(pair.Stats(1).v4_only);
+  ASSERT_TRUE(pair.WaitFor(
+      [&] { return pair.Stats(0).family == "IPv4" && pair.Stats(1).family == "IPv4"; }));
 
   // The new link carries a's packets again.
-  mesh.At(1).received.clear();
-  ASSERT_TRUE(mesh.WaitFor([&] {
+  pair.At(1).received.clear();
+  ASSERT_TRUE(pair.WaitFor([&] {
     send_both();
-    return mesh.At(1).received.size() >= 20;
+    return pair.At(1).received.size() >= 20;
   }));
   // And reports both ways: each side knows what the other sent.
-  ASSERT_TRUE(mesh.WaitFor([&] {
+  ASSERT_TRUE(pair.WaitFor([&] {
     send_both();
-    return mesh.Stats(0, 1).peer_sent > 0 && mesh.Stats(1, 0).peer_sent > 0 &&
-           mesh.Stats(1, 0).peer_received > 0;
+    return pair.Stats(0).peer_sent > 0 && pair.Stats(1).peer_sent > 0 &&
+           pair.Stats(1).peer_received > 0;
   }));
 }
 
@@ -576,66 +514,66 @@ TEST(OrcaDirectLink, AnUpLinkLosingPacketsFallsBackToIpv4)
 // the other's loss out.
 TEST(OrcaDirectLink, LossIsMeasuredEachWay)
 {
-  Mesh mesh(2);
-  ASSERT_TRUE(mesh.WaitFor([&] { return mesh.AllUp(); })) << mesh.Stats(0, 1).reason;
-  EXPECT_EQ(mesh.Stats(0, 1).loss_in_permille, -1);
+  Pair pair;
+  ASSERT_TRUE(pair.WaitFor([&] { return pair.BothUp(); })) << pair.Stats(0).reason;
+  EXPECT_EQ(pair.Stats(0).loss_in_permille, -1);
   int sent = 0;
   const auto send_both = [&] {
-    mesh.At(0).link->Send("a " + std::to_string(++sent));
-    mesh.At(1).link->Send("b " + std::to_string(sent));
+    pair.At(0).link->Send("a " + std::to_string(++sent));
+    pair.At(1).link->Send("b " + std::to_string(sent));
   };
   // A clean link measures no loss either way.
-  ASSERT_TRUE(mesh.WaitFor(
+  ASSERT_TRUE(pair.WaitFor(
       [&] {
         send_both();
-        return mesh.Stats(0, 1).loss_in_permille == 0 && mesh.Stats(0, 1).loss_out_permille == 0;
+        return pair.Stats(0).loss_in_permille == 0 && pair.Stats(0).loss_out_permille == 0;
       },
       10s));
 
   // a drops what b sends for a moment (short of the no-data rebuild).
-  mesh.At(0).link->Test("in");
+  pair.At(0).link->Test("in");
   const auto unblock = std::chrono::steady_clock::now() + 800ms;
-  ASSERT_TRUE(mesh.WaitFor(
+  ASSERT_TRUE(pair.WaitFor(
       [&] {
         send_both();
         if (std::chrono::steady_clock::now() >= unblock)
-          mesh.At(0).link->Test("on");
-        return mesh.Stats(0, 1).loss_in_permille > 0 && mesh.Stats(1, 0).loss_out_permille > 0;
+          pair.At(0).link->Test("on");
+        return pair.Stats(0).loss_in_permille > 0 && pair.Stats(1).loss_out_permille > 0;
       },
       10s))
-      << mesh.Stats(0, 1).loss_in_permille << " " << mesh.Stats(1, 0).loss_out_permille;
-  mesh.At(0).link->Test("on");
+      << pair.Stats(0).loss_in_permille << " " << pair.Stats(1).loss_out_permille;
+  pair.At(0).link->Test("on");
   // Nothing went missing the other way.
-  EXPECT_EQ(mesh.Stats(1, 0).loss_in_permille, 0);
+  EXPECT_EQ(pair.Stats(1).loss_in_permille, 0);
 }
 
-// Without a room relay behind the link (Podrace's Link), one that goes quiet rebuilds on its own.
-TEST(OrcaDirectLink, AQuietLinkRebuildsWithoutARelay)
+// A link that goes quiet rebuilds on its own.
+TEST(OrcaDirectLink, AQuietLinkRebuilds)
 {
-  Mesh mesh(2, [](DirectOptions& options, int) { options.relay = false; });
-  ASSERT_TRUE(mesh.WaitFor([&] { return mesh.AllUp(); })) << mesh.Stats(0, 1).reason;
-  const int first = mesh.Stats(0, 1).generation;
-  mesh.At(0).link->Test("in");
-  ASSERT_TRUE(mesh.WaitFor([&] { return mesh.Stats(0, 1).generation > first; }, 15s));
-  EXPECT_EQ(mesh.Stats(0, 1).reason, "silent");
-  mesh.At(0).link->Test("on");
-  ASSERT_TRUE(mesh.WaitFor([&] { return mesh.AllUp(); }, 20s)) << mesh.Stats(0, 1).reason;
+  Pair pair;
+  ASSERT_TRUE(pair.WaitFor([&] { return pair.BothUp(); })) << pair.Stats(0).reason;
+  const int first = pair.Stats(0).generation;
+  pair.At(0).link->Test("in");
+  ASSERT_TRUE(pair.WaitFor([&] { return pair.Stats(0).generation > first; }, 15s));
+  EXPECT_EQ(pair.Stats(0).reason, "silent");
+  pair.At(0).link->Test("on");
+  ASSERT_TRUE(pair.WaitFor([&] { return pair.BothUp(); }, 20s)) << pair.Stats(0).reason;
 }
 
 // A networking fix for Windows: an oversized datagram is dropped, the link stays up.
 // macOS/Linux silently truncate the datagram, so this passes there with upstream libjuice too.
 TEST(OrcaDirectLink, AnOversizedDatagramLeavesTheLinkUp)
 {
-  Mesh mesh(2);
-  ASSERT_TRUE(mesh.WaitFor([&] { return mesh.AllUp(); })) << mesh.Stats(1, 0).reason;
-  mesh.At(0).link->Send("before from a");
-  mesh.At(1).link->Send("before from b");
-  ASSERT_TRUE(mesh.WaitFor([&] {
-    return Count(mesh.At(1).received, "before from a") == 1 &&
-           Count(mesh.At(0).received, "before from b") == 1;
+  Pair pair;
+  ASSERT_TRUE(pair.WaitFor([&] { return pair.BothUp(); })) << pair.Stats(1).reason;
+  pair.At(0).link->Send("before from a");
+  pair.At(1).link->Send("before from b");
+  ASSERT_TRUE(pair.WaitFor([&] {
+    return Count(pair.At(1).received, "before from a") == 1 &&
+           Count(pair.At(0).received, "before from b") == 1;
   }));
-  const std::array<int, 2> generations{mesh.Stats(0, 1).generation, mesh.Stats(1, 0).generation};
-  const std::string local = mesh.Stats(1, 0).test_local_address;
+  const std::array<int, 2> generations{pair.Stats(0).generation, pair.Stats(1).generation};
+  const std::string local = pair.Stats(1).test_local_address;
   const auto colon = local.rfind(':');
   ASSERT_NE(colon, std::string::npos) << local;
   unsigned short port = 0;
@@ -685,113 +623,56 @@ TEST(OrcaDirectLink, AnOversizedDatagramLeavesTheLinkUp)
   const auto until = std::chrono::steady_clock::now() + 2s;
   do
   {
-    mesh.Pump();
-    ASSERT_EQ(mesh.Stats(0, 1).generation, generations[0]);
-    ASSERT_EQ(mesh.Stats(1, 0).generation, generations[1]);
-    ASSERT_EQ(mesh.Stats(1, 0).kind, LinkKind::Direct);
-    ASSERT_TRUE(mesh.AllUp());
+    pair.Pump();
+    ASSERT_EQ(pair.Stats(0).generation, generations[0]);
+    ASSERT_EQ(pair.Stats(1).generation, generations[1]);
+    ASSERT_EQ(pair.Stats(1).kind, LinkKind::Direct);
+    ASSERT_TRUE(pair.BothUp());
     std::this_thread::sleep_for(5ms);
   } while (std::chrono::steady_clock::now() < until);
 
-  mesh.At(0).link->Send("after from a");
-  mesh.At(1).link->Send("after from b");
-  ASSERT_TRUE(mesh.WaitFor([&] {
-    return Count(mesh.At(1).received, "after from a") == 1 &&
-           Count(mesh.At(0).received, "after from b") == 1;
+  pair.At(0).link->Send("after from a");
+  pair.At(1).link->Send("after from b");
+  ASSERT_TRUE(pair.WaitFor([&] {
+    return Count(pair.At(1).received, "after from a") == 1 &&
+           Count(pair.At(0).received, "after from b") == 1;
   }));
-  EXPECT_EQ(mesh.Stats(0, 1).generation, generations[0]);
-  EXPECT_EQ(mesh.Stats(1, 0).generation, generations[1]);
-  EXPECT_EQ(mesh.Stats(0, 1).kind, LinkKind::Direct);
-  EXPECT_EQ(mesh.Stats(1, 0).kind, LinkKind::Direct);
+  EXPECT_EQ(pair.Stats(0).generation, generations[0]);
+  EXPECT_EQ(pair.Stats(1).generation, generations[1]);
+  EXPECT_EQ(pair.Stats(0).kind, LinkKind::Direct);
+  EXPECT_EQ(pair.Stats(1).kind, LinkKind::Direct);
 }
 
-// Six loopback pairs, including recipient-specific input fan-out.
-TEST(OrcaDirectLink, FourFriendsSendOnlyToTheRequestedSeat)
-{
-  Mesh mesh(4);
-  ASSERT_TRUE(mesh.WaitFor([&] { return mesh.AllUp(); }));
-  for (int from = 0; from < 4; ++from)
-  {
-    for (int to = 0; to < 4; ++to)
-    {
-      if (from != to)
-        mesh.At(from).link->Send("pair " + std::to_string(from) + " " + std::to_string(to), to);
-    }
-  }
-  ASSERT_TRUE(mesh.WaitFor([&] {
-    for (int to = 0; to < 4; ++to)
-      if (mesh.At(to).received.size() != 3)
-        return false;
-    return true;
-  }));
-  for (int to = 0; to < 4; ++to)
-  {
-    for (int from = 0; from < 4; ++from)
-    {
-      for (int recipient = 0; recipient < 4; ++recipient)
-      {
-        if (from != recipient)
-          EXPECT_EQ(Count(mesh.At(to).received,
-                          "pair " + std::to_string(from) + " " + std::to_string(recipient)),
-                    recipient == to ? 1 : 0);
-      }
-    }
-  }
-  mesh.At(0).link->RemovePeer(mesh.At(3).id);
-  mesh.At(3).link->RemovePeer(mesh.At(0).id);
-  ASSERT_TRUE(mesh.WaitFor([&] { return !mesh.Up(0, 3) && !mesh.Up(3, 0); }));
-  EXPECT_TRUE(mesh.Up(0, 1));
-  EXPECT_TRUE(mesh.Up(0, 2));
-  EXPECT_TRUE(mesh.Up(1, 3));
-  EXPECT_TRUE(mesh.Up(2, 3));
-  mesh.At(0).link->Send("remaining pair", 1);
-  ASSERT_TRUE(mesh.WaitFor([&] { return Count(mesh.At(1).received, "remaining pair") == 1; }));
-  EXPECT_EQ(Count(mesh.At(2).received, "remaining pair"), 0);
-}
-
-// Three Orcas: a link per pair, each packet to both others.
-TEST(OrcaDirectLink, ThreeOrcasLinkEveryPair)
-{
-  Mesh mesh(3);
-  ASSERT_TRUE(mesh.WaitFor([&] { return mesh.AllUp(); }));
-  mesh.At(1).link->Send("from b");
-  ASSERT_TRUE(mesh.WaitFor([&] {
-    return Count(mesh.At(0).received, "from b") == 1 && Count(mesh.At(2).received, "from b") == 1;
-  }));
-  EXPECT_EQ(Count(mesh.At(1).received, "from b"), 0);
-  // The peer the link belongs to, never another.
-  for (const auto& r : mesh.At(2).received)
-    EXPECT_EQ(r.slot, r.from == mesh.At(0).id ? 0 : 1);
-}
-
-// Blocked datagrams (ORCA_DIRECT_BLOCK, `test-direct off`) leave the inputs on the relay until
-// they flow again; relayed candidates only (ORCA_DIRECT_FORCE=turn) offer no host address at all,
-// and with no TURN server here no link opens.
-TEST(OrcaDirectLink, BlockedOrTurnOnlyStaysOnTheRelay)
+// Blocked datagrams (ORCA_DIRECT_BLOCK, Test("off")) keep the link down until they flow again;
+// relayed candidates only (ORCA_DIRECT_FORCE=turn) offer no host address at all, and with no TURN
+// server here no link opens.
+TEST(OrcaDirectLink, BlockedOrTurnOnlyDoesNotLink)
 {
   {
-    Mesh mesh(2, [](DirectOptions& o, int i) { o.blocked = i == 0; });
-    EXPECT_FALSE(mesh.WaitFor([&] { return mesh.Up(0, 1) || mesh.Up(1, 0); }, 1500ms));
-    mesh.At(0).link->Test("on");
-    ASSERT_TRUE(mesh.WaitFor([&] { return mesh.AllUp(); }));
-    mesh.At(0).link->Test("in");
-    ASSERT_TRUE(mesh.WaitFor([&] { return !mesh.Up(0, 1) && mesh.Up(1, 0); }, 3s));
-    mesh.At(0).link->Test("on");
-    ASSERT_TRUE(mesh.WaitFor([&] { return mesh.AllUp(); }));
+    Pair pair([](DirectOptions& o, int i) { o.blocked = i == 0; });
+    EXPECT_FALSE(pair.WaitFor([&] { return pair.Up(0) || pair.Up(1); }, 1500ms));
+    pair.At(0).link->Test("on");
+    ASSERT_TRUE(pair.WaitFor([&] { return pair.BothUp(); }));
+    pair.At(0).link->Test("in");
+    ASSERT_TRUE(pair.WaitFor([&] { return !pair.Up(0) && pair.Up(1); }, 3s));
+    pair.At(0).link->Test("on");
+    ASSERT_TRUE(pair.WaitFor([&] { return pair.BothUp(); }));
   }
   {
-    Mesh mesh(2, [](DirectOptions& o, int) { o.force = "turn"; });
-    EXPECT_FALSE(mesh.WaitFor([&] { return mesh.Up(0, 1) || mesh.Up(1, 0); }, 1500ms));
-    for (const picojson::object& signal : mesh.Signals())
+    Pair pair([](DirectOptions& o, int) { o.force = "turn"; });
+    EXPECT_FALSE(pair.WaitFor([&] { return pair.Up(0) || pair.Up(1); }, 1500ms));
+    for (const picojson::object& signal : pair.Signals())
     {
       if (signal.count("desc"))
+      {
         EXPECT_EQ(signal.at("desc").get<std::string>().find("a=candidate"), std::string::npos);
+      }
     }
   }
 }
 
 // The test delay (ORCA_TEST_NET_DELAY_MS) holds each datagram on the way out and again on the way
-// in, as the room does for relayed messages: 30 ms on both machines is 60 ms each way, a round
+// in: 30 ms on both machines is 60 ms each way, a round
 // trip of 120 ms on the link.
 TEST(OrcaDirectLink, TestDelayCoversTheLinkBothWays)
 {
@@ -803,13 +684,12 @@ TEST(OrcaDirectLink, TestDelayCoversTheLinkBothWays)
   {
     ~Restore() { Common::Timer::RestoreResolution(); }
   } restore;
-  Mesh mesh(2, [](DirectOptions& o, int) { o.net_delay_ms = 30; });
-  ASSERT_TRUE(mesh.WaitFor([&] { return mesh.AllUp(); }));
+  Pair pair([](DirectOptions& o, int) { o.net_delay_ms = 30; });
+  ASSERT_TRUE(pair.WaitFor([&] { return pair.BothUp(); }));
   // The median of about ten keepalive round trips (one each 200 ms), not the first one alone: one
   // late wake-up on a busy machine is not the delay.
-  ASSERT_TRUE(mesh.WaitFor([&] { return mesh.Stats(0, 1).received >= 12; }))
-      << mesh.Stats(0, 1).received;
-  const int rtt = mesh.Stats(0, 1).rtt_ms;
+  ASSERT_TRUE(pair.WaitFor([&] { return pair.Stats(0).received >= 12; })) << pair.Stats(0).received;
+  const int rtt = pair.Stats(0).rtt_ms;
   // Under 110: the delay is missing on one way. Windows' ceiling leaves room for a test process
   // the PC runs at below-normal priority next to other work.
 #ifdef _WIN32
@@ -822,25 +702,25 @@ TEST(OrcaDirectLink, TestDelayCoversTheLinkBothWays)
 }
 
 // A peer sending far faster than an honest one (one a frame; while it stalls, one every 4 ms) gets
-// a burst of 64 and 300 a second through to Receive, the rest dropped and counted (its packets
-// still come through the relay); once it slows down, the link delivers everything again.
+// a burst of 64 and 300 a second through to Receive, the rest dropped and counted; once it slows
+// down, the link delivers everything again.
 TEST(OrcaDirectLink, AFloodingPeerIsHeldToTheRate)
 {
-  Mesh mesh(2);
-  ASSERT_TRUE(mesh.WaitFor([&] { return mesh.AllUp(); }));
+  Pair pair;
+  ASSERT_TRUE(pair.WaitFor([&] { return pair.BothUp(); }));
   const auto start = std::chrono::steady_clock::now();
   constexpr int SENT = 3000;
   for (int i = 0; i < SENT; ++i)
-    mesh.At(0).link->Send("flood");
-  mesh.WaitFor(
-      [&] { return mesh.Stats(1, 0).floods > 0 && Count(mesh.At(1).received, "flood") >= 64; }, 2s);
+    pair.At(0).link->Send("flood");
+  pair.WaitFor(
+      [&] { return pair.Stats(1).floods > 0 && Count(pair.At(1).received, "flood") >= 64; }, 2s);
   // Everything that made it through the sockets is in by now.
   std::this_thread::sleep_for(300ms);
-  mesh.Pump();
+  pair.Pump();
   const double seconds =
       std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
-  const int got = Count(mesh.At(1).received, "flood");
-  const u64 dropped = mesh.Stats(1, 0).floods;
+  const int got = Count(pair.At(1).received, "flood");
+  const u64 dropped = pair.Stats(1).floods;
   std::printf("[ flood ] %d sent, %d delivered, %llu dropped over the rate, in %.2f s\n", SENT, got,
               static_cast<unsigned long long>(dropped), seconds);
   EXPECT_GE(got, 64);
@@ -850,131 +730,73 @@ TEST(OrcaDirectLink, AFloodingPeerIsHeldToTheRate)
   std::this_thread::sleep_for(300ms);
   for (int i = 0; i < 30; ++i)
   {
-    mesh.At(0).link->Send("steady " + std::to_string(i));
+    pair.At(0).link->Send("steady " + std::to_string(i));
     std::this_thread::sleep_for(16ms);
   }
-  ASSERT_TRUE(mesh.WaitFor(
+  ASSERT_TRUE(pair.WaitFor(
       [&] {
         for (int i = 0; i < 30; ++i)
         {
-          if (Count(mesh.At(1).received, "steady " + std::to_string(i)) != 1)
+          if (Count(pair.At(1).received, "steady " + std::to_string(i)) != 1)
             return false;
         }
         return true;
       },
       3s));
-  EXPECT_EQ(mesh.Stats(1, 0).floods, dropped);
+  EXPECT_EQ(pair.Stats(1).floods, dropped);
 }
 
-// One side starts over while the other keeps its count (a seat change, or links turned off and on
-// on one side only): the offering side's new link must go past the generation the answering side
-// holds, and an answering side with none asks at once. Both come back up in a few seconds, not
-// after the backoff climbs past the old count or libjuice's 30 s consent timeout.
+// One side starts over while the other keeps its count (its game restarted): the offering side's
+// new link must go past the generation the answering side holds, and an answering side with none
+// asks at once. Both come back up in a few seconds, not after the backoff climbs past the old count
+// or libjuice's 30 s consent timeout.
 TEST(OrcaDirectLink, OneSideStartingOverCatchesUp)
 {
-  Mesh mesh(2);
-  ASSERT_TRUE(mesh.WaitFor([&] { return mesh.AllUp(); }));
+  Pair pair;
+  ASSERT_TRUE(pair.WaitFor([&] { return pair.BothUp(); }));
   // A few builds first: the answering side holds generation 4.
   for (int i = 0; i < 3; ++i)
   {
     std::this_thread::sleep_for(600ms);
-    const int before = mesh.Stats(1, 0).generation;
-    mesh.At(0).link->Test("rebuild");
-    ASSERT_TRUE(mesh.WaitFor([&] { return mesh.Stats(1, 0).generation > before && mesh.AllUp(); }));
+    const int before = pair.Stats(1).generation;
+    pair.At(0).link->Test("rebuild");
+    ASSERT_TRUE(pair.WaitFor([&] { return pair.Stats(1).generation > before && pair.BothUp(); }));
   }
-  const int held = mesh.Stats(1, 0).generation;
+  const int held = pair.Stats(1).generation;
   ASSERT_EQ(held, 4);
 
   // The offering side starts over: its first offer (generation 1) is refused with the answering
   // side's generation, and its next one goes past it.
   auto start = std::chrono::steady_clock::now();
-  mesh.At(0).link->RemovePeer(mesh.At(1).id);
-  mesh.At(0).link->AddPeer(mesh.At(1).id, 1);
-  ASSERT_TRUE(mesh.WaitFor(
+  pair.Restart(0);
+  ASSERT_TRUE(pair.WaitFor(
       [&] {
-        return mesh.Stats(0, 1).generation > held && mesh.Stats(1, 0).generation > held &&
-               mesh.AllUp();
+        return pair.Stats(0).generation > held && pair.Stats(1).generation > held && pair.BothUp();
       },
       4s))
-      << mesh.Stats(0, 1).generation << " / " << mesh.Stats(1, 0).generation;
+      << pair.Stats(0).generation << " / " << pair.Stats(1).generation;
   std::printf("[ restart ] offering side: up again at link %d after %.1f s\n",
-              mesh.Stats(0, 1).generation,
+              pair.Stats(0).generation,
               std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count());
 
   // The answering side starts over: it has no link and no generation, asks (`dlr` 0) once its
   // wait for an offer runs out, and the offering side builds at once.
   std::this_thread::sleep_for(1100ms);
-  const int before = mesh.Stats(0, 1).generation;
+  const int before = pair.Stats(0).generation;
   start = std::chrono::steady_clock::now();
-  mesh.At(1).link->RemovePeer(mesh.At(0).id);
-  mesh.At(1).link->AddPeer(mesh.At(0).id, 0);
-  ASSERT_TRUE(
-      mesh.WaitFor([&] { return mesh.Stats(0, 1).generation > before && mesh.AllUp(); }, 9s))
-      << mesh.Stats(0, 1).generation << " / " << mesh.Stats(1, 0).generation;
+  pair.Restart(1);
+  ASSERT_TRUE(pair.WaitFor([&] { return pair.Stats(0).generation > before && pair.BothUp(); }, 9s))
+      << pair.Stats(0).generation << " / " << pair.Stats(1).generation;
   std::printf("[ restart ] answering side: up again at link %d after %.1f s\n",
-              mesh.Stats(0, 1).generation,
+              pair.Stats(0).generation,
               std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count());
-  mesh.At(0).link->Send("after both restarts");
-  ASSERT_TRUE(mesh.WaitFor([&] { return Count(mesh.At(1).received, "after both restarts") == 1; }));
-}
-
-// Fresh ICE credentials that can't be minted (no ticket: the site is down) are not asked for again
-// on every build, each of which would hold the link thread up to 10 s: one try, then a wait. The
-// links meanwhile build with what they have.
-TEST(OrcaDirectLink, AFailedIceMintBacksOff)
-{
-  std::array<std::atomic<int>, 2> mints{};
-  Mesh mesh(2, [&mints](DirectOptions& o, int i) {
-    o.ice_minted = std::chrono::steady_clock::now() - 11min;
-    o.fresh_ice = [&mints, i]() -> std::optional<IceConfig> {
-      ++mints[static_cast<size_t>(i)];
-      return std::nullopt;
-    };
-  });
-  ASSERT_TRUE(mesh.WaitFor([&] { return mesh.AllUp(); }));
-  for (int i = 0; i < 3; ++i)
-  {
-    std::this_thread::sleep_for(1100ms);
-    const int before = mesh.Stats(0, 1).generation;
-    mesh.At(i % 2).link->Test("rebuild");
-    ASSERT_TRUE(mesh.WaitFor([&] { return mesh.Stats(1, 0).generation > before && mesh.AllUp(); }))
-        << "rebuild " << i;
-  }
-  // Four builds on each side, one mint each.
-  EXPECT_EQ(mesh.Stats(0, 1).builds, 4);
-  EXPECT_EQ(mints[0].load(), 1);
-  EXPECT_EQ(mints[1].load(), 1);
-}
-
-TEST(OrcaDirectLink, ScheduledBlackoutDropsBothWaysWithoutDeliveringLater)
-{
-  const auto from = std::chrono::steady_clock::now() + 2s;
-  const auto until = from + 2s;
-  Mesh mesh(2, [&](DirectOptions& options, int node) {
-    if (node == 0)
-      options.blackout = std::pair(from, until);
-  });
-  ASSERT_TRUE(mesh.WaitFor([&] { return mesh.AllUp(); }, 1500ms));
-  mesh.At(0).link->Send("before");
-  ASSERT_TRUE(mesh.WaitFor([&] { return Count(mesh.At(1).received, "before") == 1; }, 400ms));
-  ASSERT_TRUE(mesh.WaitFor([&] { return std::chrono::steady_clock::now() >= from + 50ms; }, 3s));
-  ASSERT_LT(std::chrono::steady_clock::now(), until);
-  mesh.At(0).link->Send("dark-out");
-  mesh.At(1).link->Send("dark-in");
-  ASSERT_TRUE(mesh.WaitFor([&] { return std::chrono::steady_clock::now() >= until + 100ms; }, 3s));
-  mesh.At(0).link->Send("after-out");
-  mesh.At(1).link->Send("after-in");
-  ASSERT_TRUE(mesh.WaitFor([&] {
-    return Count(mesh.At(0).received, "after-in") == 1 &&
-           Count(mesh.At(1).received, "after-out") == 1;
-  }));
-  EXPECT_EQ(Count(mesh.At(0).received, "dark-in"), 0);
-  EXPECT_EQ(Count(mesh.At(1).received, "dark-out"), 0);
+  pair.At(0).link->Send("after both restarts");
+  ASSERT_TRUE(pair.WaitFor([&] { return Count(pair.At(1).received, "after both restarts") == 1; }));
 }
 
 extern "C" int OrcaTestTurnStart(const char* address);
 extern "C" void OrcaTestTurnStop();
-TEST(OrcaDirectLink, FourFriendsExerciseAllSixTurnPairs)
+TEST(OrcaDirectLink, TwoPlayersLinkThroughTurn)
 {
   const int port = OrcaTestTurnStart("127.0.0.1");
   ASSERT_GT(port, 0);
@@ -982,53 +804,47 @@ TEST(OrcaDirectLink, FourFriendsExerciseAllSixTurnPairs)
   {
     ~Cleanup() { OrcaTestTurnStop(); }
   } cleanup;
-  Mesh mesh(4, [&](DirectOptions& options, int) {
+  Pair pair([&](DirectOptions& options, int) {
     options.force = "turn";
     options.ice.turn_host = "127.0.0.1";
     options.ice.turn_port = static_cast<u16>(port);
     options.ice.turn_user = "orca-fixture";
     options.ice.turn_pass = "orca-fixture-only";
   });
-  ASSERT_TRUE(mesh.WaitFor([&] { return mesh.AllUp(); }, 20s));
-  for (int from = 0; from < 4; ++from)
-    for (int to = 0; to < 4; ++to)
-      if (from != to)
-      {
-        // Only relay candidates are signalled, so each pair starts through TURN. A check sent from
-        // the other's socket to a relay address then shows its host address, and on loopback that
-        // peer-reflexive path is a direct one that may win.
-        const DirectStats stats = mesh.Stats(from, to);
-        EXPECT_TRUE(stats.kind == LinkKind::Turn || stats.pair.ends_with("/prflx"))
-            << from << " to " << to << ": " << stats.pair;
-        mesh.At(from).link->Send("turn " + std::to_string(from), to);
-      }
-  EXPECT_TRUE(mesh.WaitFor([&] {
-    for (int seat = 0; seat < 4; ++seat)
-      if (mesh.At(seat).received.size() != 3)
-        return false;
-    return true;
+  ASSERT_TRUE(pair.WaitFor([&] { return pair.BothUp(); }, 20s));
+  for (int i = 0; i < 2; ++i)
+  {
+    // Only relay candidates are signalled, so the pair starts through TURN. A check sent from the
+    // other's socket to a relay address then shows its host address, and on loopback that
+    // peer-reflexive path is a direct one that may win.
+    const DirectStats stats = pair.Stats(i);
+    EXPECT_TRUE(stats.kind == LinkKind::Turn || stats.pair.ends_with("/prflx")) << stats.pair;
+    pair.At(i).link->Send("turn " + std::to_string(i));
+  }
+  EXPECT_TRUE(pair.WaitFor([&] {
+    return Count(pair.At(0).received, "turn 1") == 1 && Count(pair.At(1).received, "turn 0") == 1;
   }));
 }
 
 TEST(OrcaDirectLink, WaitForPacketWakesImmediatelyOnArrival)
 {
-  Mesh mesh(2);
-  ASSERT_TRUE(mesh.WaitFor([&] { return mesh.AllUp(); }, 2s));
+  Pair pair;
+  ASSERT_TRUE(pair.WaitFor([&] { return pair.BothUp(); }, 2s));
   // Drain any prior packets, then block with a long timeout while the peer sends after 10 ms.
-  (void)mesh.At(1).link->Receive();
+  (void)pair.At(1).link->Receive();
   const auto start = std::chrono::steady_clock::now();
   std::thread sender([&] {
     std::this_thread::sleep_for(10ms);
-    mesh.At(0).link->Send("wake-now");
+    pair.At(0).link->Send("wake-now");
   });
-  const bool arrived = mesh.At(1).link->WaitForPacket(500ms);
+  const bool arrived = pair.At(1).link->WaitForPacket(500ms);
   const auto elapsed = std::chrono::steady_clock::now() - start;
   sender.join();
   EXPECT_TRUE(arrived);
   EXPECT_LT(elapsed, 200ms);
-  const auto got = mesh.At(1).link->Receive();
+  const auto got = pair.At(1).link->Receive();
   ASSERT_EQ(got.size(), 1u);
-  EXPECT_EQ(got[0].payload, "wake-now");
+  EXPECT_EQ(got[0], "wake-now");
 }
 
 TEST(OrcaDirectLink, TellsThePeerWhenTheModsDiffer)
@@ -1109,8 +925,8 @@ TEST(OrcaDirectLink, StallSendGateThrottlesDuplicatesAndAllowsFresh)
 
 TEST(OrcaDirectLink, StalledPollThroughGateNeverTripsFloodDropOrRttWrap)
 {
-  Mesh mesh(2, [](DirectOptions& options, int) { options.net_delay_ms = 120; });
-  ASSERT_TRUE(mesh.WaitFor([&] { return mesh.AllUp(); }, 5s));
+  Pair pair([](DirectOptions& options, int) { options.net_delay_ms = 120; });
+  ASSERT_TRUE(pair.WaitFor([&] { return pair.BothUp(); }, 5s));
 
   Rollback::LinkMatch::StallSendGate gate;
   Orca::Net::Packet stalled;
@@ -1126,27 +942,27 @@ TEST(OrcaDirectLink, StalledPollThroughGateNeverTripsFloodDropOrRttWrap)
     const auto now = std::chrono::steady_clock::now();
     if (gate.Allow(stalled, 1, now))
     {
-      mesh.At(0).link->Send("stall-pad", 1);
+      pair.At(0).link->Send("stall-pad");
       ++sent_count;
     }
     if (ms % 16 == 0)
-      mesh.At(1).link->Send("peer-pad", 0);
+      pair.At(1).link->Send("peer-pad");
     std::this_thread::sleep_for(1ms);
   }
   // Recovery packet right after the stall must not be flood-dropped.
   stalled.pads.resize(13);
   ASSERT_TRUE(gate.Allow(stalled, 1, std::chrono::steady_clock::now()));
-  mesh.At(0).link->Send("recovery-pad", 1);
+  pair.At(0).link->Send("recovery-pad");
 
-  ASSERT_TRUE(mesh.WaitFor([&] { return Count(mesh.At(1).received, "recovery-pad") == 1; }, 3s));
+  ASSERT_TRUE(pair.WaitFor([&] { return Count(pair.At(1).received, "recovery-pad") == 1; }, 3s));
   const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
                            std::chrono::steady_clock::now() - start)
                            .count();
   std::printf("[ stall-gate ] sent %d stall packets over %lld ms; peer floods=%llu, rtt=%d ms\n",
               sent_count, static_cast<long long>(elapsed),
-              static_cast<unsigned long long>(mesh.Stats(1, 0).floods), mesh.Stats(0, 1).rtt_ms);
-  EXPECT_EQ(mesh.Stats(1, 0).floods, 0u);
-  EXPECT_GT(mesh.Stats(0, 1).rtt_ms, 0);
+              static_cast<unsigned long long>(pair.Stats(1).floods), pair.Stats(0).rtt_ms);
+  EXPECT_EQ(pair.Stats(1).floods, 0u);
+  EXPECT_GT(pair.Stats(0).rtt_ms, 0);
 }
 
 TEST(LinkRepair, OneSidedDetectionWaitsForFinalInputsAndSurvivesLoss)
