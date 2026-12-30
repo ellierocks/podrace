@@ -40,6 +40,74 @@ static BOOL parse_input(const char *text) {
     return TRUE;
 }
 
+// Players who haven't chosen what they play on have the keyboard and the controller they press a button on.
+static struct {
+    BOOL on;
+    Bindings pad[2]; // An Xbox or PlayStation controller's, then a GameCube one's.
+    BYTE device;     // The controller they pressed a button on, or 0.
+} automatic[2];
+
+// For each player, both sets of button codes or "-", with a comma between the players.
+static BOOL parse_automatic(const char *text) {
+    memset(automatic, 0, sizeof(automatic));
+    for (int p = 0; p < 2; ++p) {
+        if (*text == '-') {
+            ++text;
+        } else {
+            if (strspn(text, "0123456789abcdef") != 4 * ACTIONS)
+                goto bad;
+            for (int kind = 0; kind < 2; ++kind)
+                for (int i = 0; i < ACTIONS; ++i, text += 2)
+                    if ((automatic[p].pad[kind].code[i] = decode_byte(text)) >= PAD_CODES)
+                        goto bad;
+            automatic[p].on = TRUE;
+        }
+        if (*text++ != (p ? 0 : ','))
+            goto bad;
+    }
+    return TRUE;
+bad:
+    memset(automatic, 0, sizeof(automatic));
+    return FALSE;
+}
+
+static int device_family(BYTE device) {
+    return (device - DEV_XINPUT) / (DEV_GAMECUBE - DEV_XINPUT);
+}
+
+// The controller an automatic player takes now, or 0. `other` is what the other player at this computer has.
+// Player 2 waits until Player 1 has something, with `wait`, and then takes one of the same family: a tool that
+// presents a PlayStation controller as an Xbox one would otherwise give both players the same controller.
+static BYTE claim_pad(BYTE mine, BYTE other, BOOL wait, const BOOL here[DEV_LAST + 1], const Pad pads[DEV_LAST + 1],
+                      BOOL second) {
+    if (mine && here[mine] && mine != other)
+        return mine;
+    if (wait)
+        return 0;
+    for (BYTE device = DEV_XINPUT; device <= DEV_LAST; ++device)
+        // Sticks and triggers can rest off centre.
+        if (device != other && here[device] && (pads[device].buttons & 0xffff) &&
+            (!second || !other || device_family(device) == device_family(other)))
+            return device;
+    return 0;
+}
+
+// Looking for controllers makes Windows list its devices, on another thread. So look often at first and after
+// one is lost, and only now and then for the rest of a run on the keyboard.
+static BOOL search_now(BOOL lost) {
+    static DWORD began, last;
+    static BOOL started;
+    DWORD now = GetTickCount();
+    if (!started || lost) {
+        started = TRUE;
+        began = now;
+    } else if (now - last < (now - began < 60000 ? 2000u : 30000u)) {
+        return FALSE;
+    }
+    last = now;
+    return TRUE;
+}
+
 static PadWord actions(const Bindings *b, DWORD bits, const BYTE keys[256]) {
     PadWord mask = 0;
     for (int i = 0; i < ACTIONS; ++i) {
@@ -139,6 +207,54 @@ static LRESULT CALLBACK key_event(int code, WPARAM removed, LPARAM data) {
     return CallNextHookEx(NULL, code, removed, data);
 }
 
+// What an automatic player does with their controller.
+static PadWord sample_automatic(int p, BOOL focused, int stick[2]) {
+    static BOOL lost;
+    static const BYTE none[256];
+    BOOL here[DEV_LAST + 1] = {0};
+    Pad pads[DEV_LAST + 1];
+    BYTE mine = automatic[p].device;
+    if (!focused) {
+        for (BYTE device = DEV_XINPUT; device <= DEV_LAST; ++device)
+            device_clear_latch(device);
+        return 0;
+    }
+    BYTE other = linked ? 0 : automatic[1 - p].on ? automatic[1 - p].device : players[1 - p].device;
+    if (mine) {
+        here[mine] = device_peek(mine, &pads[mine], FALSE);
+    }
+    if (!mine || !here[mine]) {
+        BOOL search = search_now(lost);
+        lost = FALSE;
+        for (BYTE device = DEV_XINPUT; device <= DEV_LAST; ++device)
+            if (device != other)
+                here[device] = device_peek(device, &pads[device], search);
+    }
+    BYTE now = claim_pad(mine, other, p && !linked && automatic[0].on && !automatic[0].device, here, pads, p && !linked);
+    if (now != mine) {
+        lost = mine != 0;
+        automatic[p].device = now;
+        if (now)
+            fprintf(stderr, "Podrace PC: P%d plays on controller %d\n", p + 1, now);
+        else
+            fprintf(stderr, "Podrace PC: P%d's controller %d is gone\n", p + 1, mine);
+        fflush(stderr);
+    }
+    if (!now)
+        return 0;
+    const Bindings *b = &automatic[p].pad[now >= DEV_GAMECUBE && now < DEV_PLAYSTATION];
+    DWORD bits = pad_bits(&pads[now]);
+    Bindings bound = *b;
+    bound.device = now;
+    return (actions(&bound, bits, none) & PAD_BUTTONS) | stick_direction(&bound, &pads[now], bits, stick);
+}
+
+// The controller's direction, or the keys' while its stick is let go.
+static PadWord both(PadWord keys, PadWord pad) {
+    PadWord direction = pad & ~PAD_BUTTONS ? pad : keys;
+    return ((keys | pad) & PAD_BUTTONS) | (direction & ~PAD_BUTTONS);
+}
+
 static void sample(void) {
     present_note_sample();
     static HHOOK events;
@@ -202,6 +318,8 @@ static void sample(void) {
         PadWord mask = actions(b, bits, keys);
         if (b->device)
             mask = (mask & PAD_BUTTONS) | stick_direction(b, &pad, bits, stick[p]);
+        if (automatic[p].on)
+            mask = both(mask, sample_automatic(p, focused, stick[p]));
         if (trace && mask != frame_input[p])
             fprintf(stderr, "Podrace PC: P%d actions %08x\n", p + 1, mask);
         frame_input[p] = mask;

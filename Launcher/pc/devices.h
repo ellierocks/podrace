@@ -27,6 +27,8 @@ DWORD pad_bits(const Pad *pad);
 // FALSE while it isn't connected. The first read of each controller family starts its background
 // watcher thread so disconnected controllers never stall the game thread.
 BOOL device_read(BYTE device, Pad *pad);
+// The same, but only looks for new adapters and PlayStation controllers with `search`.
+BOOL device_peek(BYTE device, Pad *pad, BOOL search);
 
 // How a controller's left stick was measured (Launcher/podrace/src/pc_stick.rs), as Pad's `raw`.
 typedef struct {

@@ -375,12 +375,9 @@ impl Settings {
         [first, if self.guest_plays_player_1() { first } else { second }]
     }
 
-    /// The players as the game gets them, with their controllers' calibrations.
-    pub fn with_sticks(&self, players: [crate::pc_input::Player; 2]) -> [crate::pc_input::Player; 2] {
-        players.map(|player| crate::pc_input::Player {
-            stick: player.controller.and_then(|n| self.pc_sticks.get(&n).copied()),
-            ..player
-        })
+    /// What the game gets of these players' controls.
+    pub fn pc_controls(&self, players: [crate::pc_input::Player; 2]) -> crate::pc_input::Controls {
+        crate::pc_input::Controls { players, sticks: self.pc_sticks.clone() }
     }
 
     pub fn pc_display(&self) -> crate::pc::Display {

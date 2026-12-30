@@ -283,6 +283,40 @@ static void test_calibration(void) {
     assert(!stick_shape_valid(&shape));
 }
 
+static void test_automatic(void) {
+#define XBOX "101112130c0e0d0f040809"
+#define GAMECUBE "101112130c0d0e0f041415"
+    assert(parse_automatic(XBOX GAMECUBE ",-") && automatic[0].on && !automatic[1].on);
+    assert(automatic[0].pad[0].code[ATTACK] == 14 && automatic[0].pad[1].code[ATTACK] == 13);
+    assert(parse_automatic("-," XBOX GAMECUBE) && !automatic[0].on && automatic[1].on);
+    assert(!parse_automatic(XBOX GAMECUBE) && !parse_automatic(XBOX ",-") && !parse_automatic("-,-,") && !automatic[1].on);
+    assert(parse_automatic("-,-"));
+
+    BOOL here[DEV_LAST + 1] = {0};
+    Pad pads[DEV_LAST + 1] = {0};
+    here[2] = here[5] = here[6] = here[7] = TRUE;
+    // Neither a stick nor a trigger off its rest takes a controller.
+    pads[2].axis[0] = 32767;
+    pads[2].buttons = 1u << CODE_LEFT_TRIGGER;
+    assert(!claim_pad(0, 0, FALSE, here, pads, FALSE));
+    pads[6].buttons = XINPUT_GAMEPAD_A;
+    assert(claim_pad(0, 0, FALSE, here, pads, FALSE) == 6);
+    // It stays theirs, whatever others press, until it's gone.
+    pads[2].buttons = pads[7].buttons = XINPUT_GAMEPAD_A;
+    assert(claim_pad(6, 0, FALSE, here, pads, FALSE) == 6);
+    // Player 2 waits for Player 1, then takes another one of its kind.
+    assert(!claim_pad(0, 0, TRUE, here, pads, TRUE));
+    assert(claim_pad(0, 6, FALSE, here, pads, TRUE) == 7);
+    here[7] = FALSE;
+    assert(!claim_pad(7, 6, FALSE, here, pads, TRUE));
+    here[6] = FALSE;
+    assert(claim_pad(6, 0, FALSE, here, pads, FALSE) == 2);
+
+    PadWord right = pad_direction(STICK_STEPS, 0), up = pad_direction(0, -STICK_STEPS), some = pad_fine(40, 50);
+    assert(both(right | 1 << JUMP, up | 1 << TAG) == (up | 1 << JUMP | 1 << TAG));
+    assert(both(right, 1 << TAG) == (right | 1 << TAG) && both(right, some) == some && !both(0, 0));
+}
+
 static void test_playstation(void) {
     const DWORD expected = XINPUT_GAMEPAD_A | XINPUT_GAMEPAD_DPAD_RIGHT | XINPUT_GAMEPAD_START |
                            XINPUT_GAMEPAD_LEFT_SHOULDER | 1u << CODE_LEFT_TRIGGER;
@@ -781,6 +815,7 @@ int main(void) {
     test_game_bytes();
     test_adapter();
     test_calibration();
+    test_automatic();
     test_playstation();
     test_asset_cache();
     test_present_recovery();

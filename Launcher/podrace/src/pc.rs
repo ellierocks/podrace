@@ -928,7 +928,7 @@ fn configure_env(
     command: &mut Command,
     wine: bool,
     display: Display,
-    players: Option<[crate::pc_input::Player; 2]>,
+    controls: Option<&crate::pc_input::Controls>,
     mods: &[Mod],
     // What mod_files::stage made for those that the player added.
     mod_files: Option<&Path>,
@@ -950,21 +950,16 @@ fn configure_env(
         None => command.env_remove("PODRACE_PC_VOLUME"),
     };
     command.env_remove("PODRACE_PC_RESOLUTION");
-    if let Some(players) = players {
-        command.env(
-            "PODRACE_PC_INPUT",
-            players.map(crate::pc_input::Player::encode).concat(),
-        );
-    } else {
-        command.env_remove("PODRACE_PC_INPUT");
+    for var in ["PODRACE_PC_INPUT", "PODRACE_PC_PADS", "PODRACE_PC_STICKS"] {
+        command.env_remove(var);
     }
-    let mut sticks: Vec<_> =
-        players.iter().flatten().filter_map(|p| Some(p.stick?.encode(p.controller?))).collect();
-    sticks.dedup();
-    if sticks.is_empty() {
-        command.env_remove("PODRACE_PC_STICKS");
-    } else {
-        command.env("PODRACE_PC_STICKS", sticks.join(";"));
+    if let Some(controls) = controls {
+        command.env("PODRACE_PC_INPUT", controls.players.map(crate::pc_input::Player::encode).concat());
+        command.env("PODRACE_PC_PADS", controls.players.map(crate::pc_input::Player::encode_automatic).join(","));
+        if !controls.sticks.is_empty() {
+            let sticks: Vec<_> = controls.sticks.iter().map(|(device, shape)| shape.encode(*device)).collect();
+            command.env("PODRACE_PC_STICKS", sticks.join(";"));
+        }
     }
     if !WINE {
         // Left alone otherwise, so either variable still works from a command prompt.
@@ -1100,7 +1095,7 @@ fn prepare_command(
     prefix: &Path,
     log: &Path,
     display: Display,
-    players: Option<[crate::pc_input::Player; 2]>,
+    controls: Option<&crate::pc_input::Controls>,
     mods: &[Mod],
     link: Option<&LinkPlan>,
     replay: Option<&ReplayPlan>,
@@ -1120,7 +1115,7 @@ fn prepare_command(
         &mut command,
         wine,
         display,
-        players,
+        controls,
         mods,
         mod_files.as_deref(),
         link,
@@ -1174,7 +1169,7 @@ pub fn launch(
     prefix: &Path,
     log: &Path,
     display: Display,
-    players: [crate::pc_input::Player; 2],
+    controls: &crate::pc_input::Controls,
     mods: &[Mod],
     record: Option<PathBuf>,
     skip_intro: bool,
@@ -1187,7 +1182,7 @@ pub fn launch(
         prefix,
         log,
         display,
-        Some(players),
+        Some(controls),
         mods,
         None,
         None,
@@ -1267,7 +1262,7 @@ pub fn launch_link(
     prefix: &Path,
     log: &Path,
     display: Display,
-    players: [crate::pc_input::Player; 2],
+    controls: &crate::pc_input::Controls,
     plan: &LinkPlan,
     generation: u64,
     events: Sender<Event>,
@@ -1281,7 +1276,7 @@ pub fn launch_link(
         prefix,
         log,
         display,
-        Some(players),
+        Some(controls),
         &plan.mods,
         Some(plan),
         None,
@@ -1584,6 +1579,7 @@ mod tests {
     #[test]
     fn solo_env_clears_link_vars_and_keeps_display_and_input() {
         let players = std::array::from_fn(crate::pc_input::defaults);
+        let controls = crate::pc_input::Controls { players, sticks: Default::default() };
         let mut command = Command::new("podrace-pc.exe");
         let mut mods = [shipped("baby-menu"), shipped("moon")];
         mods[1].file = Some("moon.zip".into());
@@ -1593,7 +1589,7 @@ mod tests {
             module.options = serde_json::from_str(options).unwrap();
             module.set = [("n".to_string(), crate::mod_options::Value::Number(n))].into();
         }
-        configure_env(&mut command, false, WINDOWED_768P, Some(players), &mods, Some(Path::new("staged")), None, None);
+        configure_env(&mut command, false, WINDOWED_768P, Some(&controls), &mods, Some(Path::new("staged")), None, None);
         let env = |command: &Command, key: &str| {
             command
                 .get_envs()
@@ -1622,7 +1618,7 @@ mod tests {
         }
         assert!(test_only("PODRACE_PC_TEST_DESYNC") && test_only("PODRACE_PC_SCRIPT"));
         assert!(!test_only("PODRACE_PC_STOCK") && !test_only("PODRACE_PC_REFRESH"));
-        configure_env(&mut command, false, Display::default(), Some(players), &[], None, None, None);
+        configure_env(&mut command, false, Display::default(), Some(&controls), &[], None, None, None);
         assert_eq!(env(&command, "PODRACE_PC_MODS"), Some(None));
         assert_eq!(env(&command, "PODRACE_PC_MOD_OPTIONS"), Some(None));
         assert_eq!(env(&command, "PODRACE_PC_MOD_FILES"), Some(None));
@@ -1675,6 +1671,7 @@ mod tests {
         .unwrap();
 
         let players = std::array::from_fn(crate::pc_input::defaults);
+        let controls = crate::pc_input::Controls { players, sticks: Default::default() };
         let plan = LinkPlan {
             seat: 1,
             run: "run-42".into(),
@@ -1693,7 +1690,7 @@ mod tests {
             &mut command,
             false,
             WINDOWED_768P,
-            Some(players),
+            Some(&controls),
             &plan.mods,
             None,
             Some(&plan),
@@ -2160,22 +2157,21 @@ mod tests {
     }
 
     #[test]
-    fn the_game_gets_the_calibration_of_the_controllers_in_use() {
+    fn the_game_gets_every_calibration() {
         let mut settings = crate::settings::Settings::default();
         let shape = crate::pc_stick::Shape { rest: [3, 4], ways: [[5, 6]; 8] };
-        settings.pc_sticks.insert(5, shape);
         let env = |settings: &crate::settings::Settings| {
             let mut command = Command::new("podrace-pc.exe");
-            let players = settings.with_sticks(settings.pc_players);
-            configure_env(&mut command, false, settings.pc_display(), Some(players), &[], None, None, None);
+            let controls = settings.pc_controls(settings.pc_players);
+            configure_env(&mut command, false, settings.pc_display(), Some(&controls), &[], None, None, None);
             let value = command.get_envs().find(|(k, _)| *k == "PODRACE_PC_STICKS").and_then(|(_, v)| v);
             value.map(|v| v.to_string_lossy().into_owned())
         };
         assert_eq!(env(&settings), None);
-        settings.pc_players[0].choose(Some(5));
-        assert_eq!(env(&settings), Some(shape.encode(5)));
-        settings.pc_players[1].choose(Some(5));
-        assert_eq!(env(&settings), Some(shape.encode(5)));
+        // Whichever controller an automatic player picks up.
+        settings.pc_sticks.insert(5, shape);
+        settings.pc_sticks.insert(6, shape);
+        assert_eq!(env(&settings), Some([shape.encode(5), shape.encode(6)].join(";")));
         let text = serde_json::to_string(&settings).unwrap();
         assert_eq!(serde_json::from_str::<crate::settings::Settings>(&text).unwrap().pc_sticks, settings.pc_sticks);
     }

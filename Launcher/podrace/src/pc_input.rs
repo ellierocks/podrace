@@ -29,9 +29,8 @@ pub struct Player {
     pub controller: Option<u8>,
     pub keys: Codes,
     pub buttons: Codes,
-    /// The controller's stick calibration, only on the way to the game (Settings::with_sticks).
-    #[serde(skip)]
-    pub stick: Option<crate::pc_stick::Shape>,
+    /// Without a controller chosen, the game also takes the one they press a button on, unless this is set.
+    pub keyboard_only: bool,
 }
 
 /// Bindings as the settings file has them. Before the two switches there were nine of each.
@@ -40,6 +39,15 @@ struct Saved {
     controller: Option<u8>,
     keys: Vec<u8>,
     buttons: Vec<u8>,
+    #[serde(default)]
+    keyboard_only: bool,
+}
+
+/// What the game gets: the players, and each calibrated stick by its device number.
+#[derive(Clone, Debug)]
+pub struct Controls {
+    pub players: [Player; 2],
+    pub sticks: std::collections::BTreeMap<u8, crate::pc_stick::Shape>,
 }
 
 impl TryFrom<Saved> for Player {
@@ -52,7 +60,7 @@ impl TryFrom<Saved> for Player {
             controller: saved.controller,
             keys: with_switches(&saved.keys, &keys)?,
             buttons: with_switches(&saved.buttons, &buttons)?,
-            stick: None,
+            keyboard_only: saved.keyboard_only,
         })
     }
 }
@@ -78,7 +86,7 @@ pub fn defaults(port: usize) -> Player {
             [37, 39, 38, 40, 97, 98, 99, 101, 113, 100, 102]
         },
         buttons: default_buttons(Kind::Xbox),
-        stick: None,
+        keyboard_only: false,
     }
 }
 
@@ -357,13 +365,31 @@ impl Player {
     /// Changes device. Buttons left as they came become the new controller's own defaults.
     pub fn choose(&mut self, controller: Option<u8>) {
         let new = device(controller).0;
-        let untouched = [Kind::Xbox, Kind::GameCube]
-            .iter()
-            .any(|kind| self.buttons == default_buttons(*kind));
-        if new != Kind::Keyboard && untouched {
-            self.buttons = default_buttons(new);
+        if new != Kind::Keyboard {
+            self.buttons = self.buttons_on(new);
         }
         self.controller = controller;
+        self.keyboard_only = false;
+    }
+
+    /// Their buttons on this kind of controller.
+    fn buttons_on(&self, kind: Kind) -> Codes {
+        let untouched = [Kind::Xbox, Kind::GameCube].iter().any(|kind| self.buttons == default_buttons(*kind));
+        if untouched { default_buttons(kind) } else { self.buttons }
+    }
+
+    /// They haven't said what they play on, so it's the keyboard and the controller they press a button on.
+    pub fn automatic(&self) -> bool {
+        self.controller.is_none() && !self.keyboard_only
+    }
+
+    /// For PODRACE_PC_PADS: the buttons of the controller an automatic player takes.
+    pub fn encode_automatic(self) -> String {
+        if !self.automatic() {
+            return "-".into();
+        }
+        let codes = [Kind::Xbox, Kind::GameCube].map(|kind| self.buttons_on(kind));
+        codes.iter().flatten().map(|code| format!("{code:02x}")).collect()
     }
 
     /// The bindings for the device in use.
@@ -474,6 +500,24 @@ mod tests {
         assert_eq!(player.buttons, mine);
         assert_eq!(player.encode(), "05101112130" .to_owned() + "90e0d0f04080c");
         assert_eq!(device(Some(DEVICES)), (Kind::PlayStation, 4));
+    }
+
+    #[test]
+    fn a_player_who_chose_nothing_can_pick_up_a_controller() {
+        let old = serde_json::json!({"controller": null, "keys": defaults(0).keys, "buttons": defaults(0).buttons});
+        let mut player: Player = serde_json::from_value(old).unwrap();
+        assert!(player.automatic());
+        assert_eq!(player.encode_automatic(), "101112130c0e0d0f040809101112130c0d0e0f041415");
+        player.buttons.swap(4, 5);
+        assert_eq!(player.encode_automatic(), "101112130e0c0d0f040809".repeat(2));
+        player.keyboard_only = true;
+        assert_eq!(player.encode_automatic(), "-");
+        let saved = serde_json::to_string(&player).unwrap();
+        assert_eq!(serde_json::from_str::<Player>(&saved).unwrap(), player);
+        player.choose(None);
+        assert!(player.automatic());
+        player.choose(Some(5));
+        assert_eq!(player.encode_automatic(), "-");
     }
 
     #[test]

@@ -30,13 +30,16 @@ your PC. Joining a stranger's room is like running a program they gave you.
    1. **Find your game.** On Linux, Podrace offers the copy it finds. Otherwise click **Choose folder…** and
       pick the folder with `LegoStarwars.exe`.
    2. **Your name**, as your partner sees it. Solo runs don't need one.
-   3. **Your controls.** Press a button on the controller you want, or keep the keyboard. On Linux, click
+   3. **Your controls.** Press a button on the controller you want. If you skip this, the keyboard works, and so does the first
+      controller you press a button on in the game. On Linux, click
       **Look for controllers** first.
    4. **Try it.** Start the game, check the picture, sound and controls, then close it. On Linux the first
       start takes longer, while Podrace sets up its own Wine folder.
 3. **Play** shows a green dot at the bottom right when you're set up. **Change setup** there brings the steps back.
 
-To change single buttons, open **Controls**. **Set all in order** goes through every action.
+To change single buttons, open **Controls** and pick your controller.
+**Automatic** there is the keyboard and the first controller you press a button on. In solo, Player 2 can press a button on
+a second controller of the same kind. **Set all in order** goes through every action.
 
 If your stick drifts, or no longer goes all the way on one side, use **Stick calibration** there: let go of the stick,
 then roll it around its edge twice.

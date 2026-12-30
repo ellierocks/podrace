@@ -1368,7 +1368,7 @@ impl App {
         self.pc_starting = true;
         self.settings.save(&self.dirs);
         let display = self.settings.pc_display();
-        let players = self.settings.with_sticks(self.settings.pc_players);
+        let controls = self.settings.pc_controls(self.settings.pc_players);
         let skip_intro = self.settings.pc_skip_intro;
         let started = replays::now();
         if !again {
@@ -1410,7 +1410,7 @@ impl App {
                     None => None,
                 };
                 pc::launch(
-                    &install, &prefix, &log, display, players, &mods, replay.clone(), skip_intro, dxvk_passed,
+                    &install, &prefix, &log, display, &controls, &mods, replay.clone(), skip_intro, dxvk_passed,
                 )
                 .inspect_err(|_| {
                     if let Some(path) = &replay {
@@ -3796,7 +3796,7 @@ impl App {
         let recording = self.run.as_ref().and_then(|run| run.replay.clone());
         self.share_run(RoomMode::Pc, recording.as_deref(), again);
         let display = self.settings.pc_display();
-        let players = self.settings.with_sticks(self.settings.pc_link_players());
+        let controls = self.settings.pc_controls(self.settings.pc_link_players());
         let log = self.dirs.data.join("pc-run.log");
         let run_dir = pc_saves::run_dir(&self.dirs.data);
         let events = self.events_tx.clone();
@@ -3809,7 +3809,7 @@ impl App {
                 &prefix,
                 &log,
                 display,
-                players,
+                &controls,
                 &plan,
                 generation,
                 events.clone(),

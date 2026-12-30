@@ -739,7 +739,7 @@ void device_clear_latch(BYTE device) {
     ReleaseSRWLockExclusive(&latest_lock);
 }
 
-static BOOL read_slot(BYTE device, int slot, Pad *pad) {
+static BOOL read_slot(BYTE device, int slot, Pad *pad, BOOL search) {
     if (device < DEV_GAMECUBE) {
         InitOnceExecuteOnce(&xinput_thread_once, start_xinput_thread, NULL, NULL);
         LONG bit = 1L << slot;
@@ -753,7 +753,7 @@ static BOOL read_slot(BYTE device, int slot, Pad *pad) {
         return consume(slot, pad);
     }
     BOOL connected = consume(slot, pad);
-    if (!connected) {
+    if (!connected && search) {
         int family = (slot - SLOTS) / SLOTS;
         static LONG started[2];
         InterlockedExchange(&wanted[family], TRUE);
@@ -766,15 +766,19 @@ static BOOL read_slot(BYTE device, int slot, Pad *pad) {
     return connected;
 }
 
-BOOL device_read(BYTE device, Pad *pad) {
+BOOL device_peek(BYTE device, Pad *pad, BOOL search) {
     memset(pad, 0, sizeof(*pad));
     if (device < DEV_XINPUT || device > DEV_LAST)
         return FALSE;
     int slot = device - DEV_XINPUT;
-    BOOL connected = read_slot(device, slot, pad);
+    BOOL connected = read_slot(device, slot, pad, search);
     if (connected && shaped[slot])
         stick_calibrate(&shapes[slot], pad->raw, pad->axis);
     return connected;
+}
+
+BOOL device_read(BYTE device, Pad *pad) {
+    return device_peek(device, pad, TRUE);
 }
 
 AdapterState adapter_state(void) {
