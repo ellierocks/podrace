@@ -407,15 +407,18 @@ void watch_open(HANDLE process, DWORD process_id, DWORD thread_id) {
         watch_log("freeze and crash reports unavailable (%lu)", GetLastError());
 }
 
-DWORD watch_run(void) {
+static BOOL reported_crash;
+
+// Until the game ends: its freezes and crashes, and where its modules are.
+static DWORD WINAPI look(void *unused) {
+    (void)unused;
     ULONGLONG begin = GetTickCount64(), last = begin, modules = begin;
-    DWORD poll = max(watch_freeze_ms / 10, 10ul), result = 2;
+    DWORD poll = max(watch_freeze_ms / 10, 10ul);
     LONG resumed = 0, seen = 0;
     DWORD main = 0;
-    BOOL reported_crash = FALSE;
     HANDLE waits[] = {game, crashed};
     frozen.since = begin;
-    while (watch) {
+    for (;;) {
         DWORD woke = WaitForMultipleObjects(2, waits, FALSE, poll);
         if (woke != WAIT_OBJECT_0 + 1 && woke != WAIT_TIMEOUT)
             break;
@@ -450,7 +453,27 @@ DWORD watch_run(void) {
         if (!reported_crash)
             check_freeze(now);
     }
+    return 0;
+}
+
+DWORD watch_run(void) {
+    ULONGLONG begin = GetTickCount64();
+    DWORD result = 2;
+    reported_crash = FALSE;
+    // On a thread of its own, because Wine has the game itself answer a VirtualQueryEx. If the game ends
+    // halfway through an answer, the question waits forever, and this process would with it.
+    HANDLE looking = watch ? CreateThread(NULL, 0, look, NULL, 0, NULL) : NULL;
+    if (watch && !looking)
+        watch_log("freeze and crash reports unavailable (%lu)", GetLastError());
     WaitForSingleObject(game, INFINITE);
+    if (looking) {
+        // It ends with the game. Windows answers by itself, and may still be writing a dump.
+        if (WaitForSingleObject(looking, on_wine() ? 1000 : INFINITE) == WAIT_TIMEOUT) {
+            watch_log("the game ended while Wine was asking it about its memory");
+            TerminateThread(looking, 0);
+        }
+        CloseHandle(looking);
+    }
     double seconds = (GetTickCount64() - begin) / 1000.0;
     GetExitCodeProcess(game, &result);
     if (watch && !reported_crash) {

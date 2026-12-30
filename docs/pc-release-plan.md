@@ -86,11 +86,13 @@ The scripts for it on Star, with a guide, are in `~/.local/share/podrace-final-p
 | GameCube sync test | Passed | Not run |
 | Watching live | Passed | Not run |
 
-**Open: a game sometimes hangs while closing.** On 0.9.24 it happened in 2 of the 35 checks of Episodes II and III, once
-in each seat, both ending in room 97. It also happened once before 0.9.24. Play had ended, the games matched, and the
-summary was written, so it hangs in or just before `TerminateProcess` in `finish()` (`link.c`). Room 97 then closed
-normally 8 times on each build. It may be Wine or the graphics driver, but that isn't shown. The launcher closes such a
-game 5 seconds after a stop.
+**Fixed: a game sometimes hung while closing.** The game had closed. `podrace-pc.exe`, which watches it, was what hung.
+It looks up the game's modules with `VirtualQueryEx`, and Wine 11.23 has the game itself answer that. If the game ends
+halfway through an answer, Wine never wakes the caller. A hung one's stack showed exactly that wait, and it happens
+without the game or a graphics driver too. The watching now has its own thread, which the runner drops a second after
+the game is gone (`watch_run()` in `watch.c`). Closing rooms 96 and 97 hung in 4 of 304 closes before, and in 0 of 240
+after. With a test runner that asks constantly, the old code hung in 8 of 48, and the new one in 0 of 48, after 6 lost
+answers. `watch-test.exe` recreates it under Wine. Real Windows answers without the game, so it isn't affected.
 
 The old plan finished performance first and made everything else wait. That order is gone: what
 remains of performance can't be settled under Wine, and it was holding up the unknowns that could
