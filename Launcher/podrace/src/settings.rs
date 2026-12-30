@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
 
 use crate::mod_options::Values;
 use crate::RoomMode;
@@ -135,6 +136,9 @@ pub struct Settings {
     pub input_window: crate::input_window::Options,
     /// How many lines a run saved as a video has (video.rs).
     pub video_height: u16,
+    /// What a newer Podrace saved that this one doesn't know, for `save` to leave in the file.
+    #[serde(skip)]
+    pub unknown: Map<String, Value>,
 }
 
 /// The room server Podrace uses when none is set: a free Cloudflare Worker (Launcher/cloudflare).
@@ -203,6 +207,7 @@ impl Default for Settings {
             pc_volume: None,
             input_window: Default::default(),
             video_height: 1080,
+            unknown: Map::new(),
         }
     }
 }
@@ -267,15 +272,30 @@ impl Settings {
     }
 
     pub fn load(dirs: &Dirs) -> Self {
-        std::fs::read_to_string(dirs.config.join("settings.json"))
+        Self::saved(dirs)
             .map(|text| {
-                let copy = std::fs::read_to_string(dirs.config.join(COPY)).unwrap_or_default();
-                Self::parse(&with_finished_setup(&with_solo_recording(&with_dropped(&text, &copy))))
+                let mut settings = Self::parse(&with_finished_setup(&with_solo_recording(&text)));
+                settings.unknown = unknown(&text);
+                settings
             })
             .unwrap_or_default()
             .with_offered_resolution()
             .with_baby_menu_as_a_mod()
             .with_nametags_as_a_mod()
+    }
+
+    /// The text of settings.json, or of its copy if that is damaged. None if the player has no
+    /// settings.json, or both are damaged.
+    fn saved(dirs: &Dirs) -> Option<String> {
+        let text = match std::fs::read_to_string(dirs.config.join("settings.json")) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None,
+            read => read.ok().filter(|text| object(text).is_some()),
+        };
+        let copy = std::fs::read_to_string(dirs.config.join(COPY)).ok().filter(|text| object(text).is_some());
+        match (text, copy) {
+            (Some(text), Some(copy)) => Some(with_dropped(&text, &copy)),
+            (text, copy) => text.or(copy),
+        }
     }
 
     /// The saved settings. One this version can't read goes back to its default and leaves the
@@ -395,7 +415,11 @@ impl Settings {
 
     pub fn save(&self, dirs: &Dirs) {
         let _ = std::fs::create_dir_all(&dirs.config);
-        if let Ok(text) = serde_json::to_string_pretty(self) {
+        let Ok(Value::Object(mut all)) = serde_json::to_value(self) else { return };
+        for (key, value) in &self.unknown {
+            all.entry(key).or_insert_with(|| value.clone());
+        }
+        if let Ok(text) = serde_json::to_string_pretty(&all) {
             let _ = write_whole(&dirs.config.join("settings.json"), text.as_bytes());
             let _ = write_whole(&dirs.config.join(COPY), text.as_bytes());
         }
@@ -406,10 +430,23 @@ impl Settings {
 /// doesn't know. They come back from this copy.
 const COPY: &str = "settings.copy.json";
 
+fn object(text: &str) -> Option<Map<String, Value>> {
+    serde_json::from_str(text).ok()
+}
+
+/// The settings in `text` that this version has no field for.
+fn unknown(text: &str) -> Map<String, Value> {
+    /// Fields that are only read, to move them to where they are now.
+    const MOVED: [&str; 2] = ["nametags", "pc_baby_menu"];
+    let mut saved = object(text).unwrap_or_default();
+    if let Ok(Value::Object(known)) = serde_json::to_value(Settings::default()) {
+        saved.retain(|key, _| !known.contains_key(key) && !MOVED.contains(&key.as_str()));
+    }
+    saved
+}
+
 /// `text` with the settings that only `copy` has.
 fn with_dropped(text: &str, copy: &str) -> String {
-    use serde_json::{Map, Value};
-    let object = |text| serde_json::from_str::<Map<String, Value>>(text).ok();
     let (Some(mut saved), Some(copy)) = (object(text), object(copy)) else {
         return text.to_string();
     };
@@ -423,7 +460,6 @@ fn with_dropped(text: &str, copy: &str) -> String {
 /// from then says nothing, as everyone had it. It stays off for a player who skips the intro, which
 /// recording would stop, or who doesn't save co-op runs either.
 fn with_solo_recording(text: &str) -> String {
-    use serde_json::{Map, Value};
     let Ok(mut saved) = serde_json::from_str::<Map<String, Value>>(text) else {
         return text.to_string();
     };
@@ -438,7 +474,6 @@ fn with_solo_recording(text: &str) -> String {
 
 /// Whoever has chosen a game already isn't sent through its setup.
 fn with_finished_setup(text: &str) -> String {
-    use serde_json::{Map, Value};
     let Ok(mut saved) = serde_json::from_str::<Map<String, Value>>(text) else {
         return text.to_string();
     };
@@ -482,6 +517,44 @@ mod tests {
         // Deleting the settings still resets them.
         std::fs::remove_file(dir.path().join("settings.json")).unwrap();
         assert_eq!(Settings::load(&dirs).pc_game, None);
+    }
+
+    #[test]
+    fn a_damaged_settings_file_gives_way_to_its_copy() {
+        for damaged in [&b""[..], b"{\"name\":", b"\0\0\0\0", b"\xff\xfe"] {
+            let dir = tempfile::tempdir().unwrap();
+            let dirs = Dirs {
+                config: dir.path().to_path_buf(),
+                data: dir.path().to_path_buf(),
+                user: dir.path().to_path_buf(),
+            };
+            let mine = Settings { name: "Ada".into(), pc_game: Some("/games/lsw".into()), setup_pc: true, ..Default::default() };
+            mine.save(&dirs);
+            std::fs::write(dir.path().join("settings.json"), damaged).unwrap();
+            assert_eq!(Settings::load(&dirs), mine);
+        }
+    }
+
+    #[test]
+    fn settings_of_a_newer_podrace_stay_in_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let dirs = Dirs {
+            config: dir.path().to_path_buf(),
+            data: dir.path().to_path_buf(),
+            user: dir.path().to_path_buf(),
+        };
+        let newer = r#"{"name":"Ada","nametags":false,"from_1_1":{"on":true}}"#;
+        std::fs::write(dir.path().join("settings.json"), newer).unwrap();
+        let mut settings = Settings::load(&dirs);
+        settings.name = "Bea".into();
+        settings.save(&dirs);
+        for file in ["settings.json", "settings.copy.json"] {
+            let saved: serde_json::Value = serde_json::from_slice(&std::fs::read(dir.path().join(file)).unwrap()).unwrap();
+            assert_eq!(saved["name"], "Bea");
+            assert_eq!(saved["from_1_1"]["on"], true);
+            assert!(saved.get("nametags").is_none());
+        }
+        assert_eq!(Settings::load(&dirs), settings);
     }
 
     #[test]

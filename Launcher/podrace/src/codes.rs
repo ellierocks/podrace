@@ -83,17 +83,28 @@ pub struct Codes {
 /// Bundled codes that came after players already had a saved list. Each is added once, turned off.
 const ADDED_LATER: [&str; 1] = ["No Title Movie"];
 
+/// Where a codes.json that can't be read goes.
+const DAMAGED: &str = "codes.damaged.json";
+
 impl Codes {
-    /// The saved codes, or on first launch (no codes.json yet) the bundled ones, all off.
+    /// The saved codes, or on first launch (no codes.json yet) the bundled ones, all off. A file that
+    /// can't be read is set aside, so that the next `save` doesn't replace codes the player added.
     pub fn load(dirs: &Dirs) -> Self {
-        match std::fs::read_to_string(dirs.config.join("codes.json")) {
-            Ok(text) => {
-                let mut saved: Self = serde_json::from_str(&text).unwrap_or_default();
+        let path = dirs.config.join("codes.json");
+        let read = std::fs::read_to_string(&path).and_then(|text| Ok(serde_json::from_str::<Self>(&text)?));
+        match read {
+            Ok(mut saved) => {
                 saved.upgrade_nocuts();
                 saved.add_new_bundled();
                 saved
             }
-            Err(_) => Self::bundled(),
+            Err(e) => {
+                if e.kind() != std::io::ErrorKind::NotFound {
+                    eprintln!("Podrace: couldn't read {}, so it's now {DAMAGED}: {e}", path.display());
+                    let _ = std::fs::rename(&path, dirs.config.join(DAMAGED));
+                }
+                Self::bundled()
+            }
         }
     }
 
@@ -415,6 +426,19 @@ mod tests {
         assert_eq!(codes[0].lines, "04001234 05F5E0FF");
         assert!(codes[0].enabled);
         assert!(!codes[1].enabled);
+    }
+
+    #[test]
+    fn damaged_codes_are_set_aside() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().to_path_buf();
+        let dirs = Dirs { config: folder.clone(), data: folder.clone(), user: folder.clone() };
+        let damaged = br#"{"list":[{"name":"Mine","lines":"0400"#;
+        std::fs::write(folder.join("codes.json"), damaged).unwrap();
+        let codes = Codes::load(&dirs);
+        assert_eq!(codes.list, Codes::bundled().list);
+        codes.save(&dirs);
+        assert_eq!(std::fs::read(folder.join(DAMAGED)).unwrap(), damaged);
     }
 
     #[test]

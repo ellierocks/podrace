@@ -285,7 +285,13 @@ mod linux {
             let mut words = [0; 64];
             let mut next = || {
                 runner.send(HELLO).unwrap();
-                let size = runner.recv(&mut words).unwrap();
+                // Another test's program that ends can interrupt it.
+                let size = loop {
+                    match runner.recv(&mut words) {
+                        Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                        got => break got.unwrap(),
+                    }
+                };
                 words[..size].to_vec()
             };
             runner.send(b"something else").unwrap();
