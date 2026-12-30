@@ -101,10 +101,14 @@ What you tick on the **Mods** page runs in every game. In a room the host picks 
 **Options** on a mod has settings such as its size and color, or which buttons to hold. They count from the next start of the
 game.
 
-**Gecko codes.** Podrace comes with Baby Menu, Cutscene Pausing, No Title Movie, Nocuts Noships 3.9 and Only Barrel. **Add**
-takes your own: write or paste them, pick a file, or take the ones your Dolphin has for the game. In a room the host's codes
-apply to both of you, and the guest doesn't need to have them. A code that rewrites the game's own code while you play can
-make the two games drift apart and end the run.
+**Gecko codes.** Podrace comes with Baby Menu, Cutscene Pausing, No Title Movie, Nocuts Noships 4.0, Only Barrel and Skip
+Status Screens. **Add** takes your own: write or paste them, pick a file, or take the ones your Dolphin has for the game. In a
+room the host's codes apply to both of you, and the guest doesn't need to have them. A code that rewrites the game's own code
+while you play can make the two games drift apart and end the run.
+
+**Nocuts Noships** shows the status screen after each chapter. To go straight to the next chapter in Story, turn on **Skip
+Status Screens** as well. You still get what the screens give. Count Dooku's fight has all its phases, and he only ever
+throws the barrel, so you don't need **Only Barrel** for it.
 
 **Mods from a file.** **Add**, then **Full mod from a file…** takes a `.zip` that you [made](gc-modding.md) or got from
 another player. Nobody at Podrace has checked its code. It runs inside the emulated console, but can still crash the game or

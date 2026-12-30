@@ -136,7 +136,7 @@ What you tick on the **Mods** page runs in every game. All are off at first.
 | Mod | What it does | In a room |
 |---|---|---|
 | **Baby menu** | The developers' debug menu, in the pause menu, and pausing in cutscenes | The host picks |
-| **Nocuts Noships** | Skips cutscenes, intros and the three vehicle chapters. You still get what you'd earn there | The host picks |
+| **Nocuts Noships** | Skips cutscenes, intros and the three vehicle chapters. You still get what you'd earn there. **Options** can skip Story's status screens too | The host picks |
 | **Room retry** | Hold Tag and press Pause to start the room again, from the door you came in by | The host picks |
 | **Hide scenes** | Leaves cutscenes and status screens out of the debug menu's Go To Scene list | The host picks |
 | **Nametags** | Shows each player's name over their character | Your own choice |

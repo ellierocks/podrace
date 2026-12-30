@@ -788,7 +788,7 @@ mod tests {
             {"name": "My studs", "creator": "Ada", "notes": "Mine.", "lines": "04001234 05F5E0FF", "enabled": true},
             {"name": "My other", "creator": "", "notes": "", "lines": "04001238 00000001", "enabled": false},
             {"name": "Only Barrel", "creator": "ellie", "notes": "", "lines": "0400123C 00000002", "enabled": true}
-        ], "offered": ["No Title Movie"]}"#;
+        ], "offered": ["No Title Movie", "Skip Status Screens"]}"#;
         std::fs::write(dirs.config.join("codes.json"), saved).unwrap();
         std::fs::write(dirs.config.join("settings.json"), r#"{"name": "Runner"}"#).unwrap();
         let codes = codes::Codes::load(&dirs);

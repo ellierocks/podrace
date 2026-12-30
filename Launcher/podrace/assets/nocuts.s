@@ -1,6 +1,6 @@
-# Nocuts Noships 3.9: coolestto's Nocuts Noships rebuilt around the game's own cutscene skip.
+# Nocuts Noships 4.0: coolestto's Nocuts Noships rebuilt around the game's own cutscene skip.
 #
-# Four parts, all in the one Gecko code:
+# Five parts, all in the one Gecko code:
 #
 # 1. A C2 hook in the cutscene update (`.Lskip`). Retail LEGO Star Wars carries a working
 #    "skip cutscene" path in fn_8011D78C (cut.c) that is never reachable: its gate
@@ -24,25 +24,32 @@
 #    3.9 drops 2.2's Kamino_F reload (t3a/s7b), which loaded Kamino_F a second time on
 #    the way in from Kamino_E; the game's skip covers Kamino_F's entry scene.
 #
-#    Dooku_C (area 0x51) is left out on purpose: 2.2 skips its entry scene with a room
-#    reload, which leaves Dooku without his fight phases (he dies after ten hits), and runs
-#    want that over the RNG-dependent fight. Rules a51 and f8 below keep that reload.
+#    Up to 3.9 Dooku_C (area 0x51) was left out: 2.2 skips its entry scene with a room
+#    reload, which leaves Dooku without the phases of his fight (he dies after ten hits).
+#    4.0 drops that reload (a51 and f8), and part 5 makes the real fight the same each time.
 #
 # 2. A C0 routine every frame for everything that is not a cut-system cutscene: the
 #    opening crawl and intro levels (Table 1), outro levels to status (Table 2), the
-#    vehicle levels (auto-complete with their studs), level redirects, Dooku_C's reload,
-#    the Jedi_B seed, and the debug "Loading" text in the streaming rooms.
+#    vehicle levels (auto-complete with their studs), level redirects, the
+#    Jedi_B seed, and the debug "Loading" text in the streaming rooms.
 #
-# 3. A second C2 hook in the level switch (`.Lstatus`, built with HOOK2): in Story, a level
+# 3. A second C2 hook in the level switch (`.Lstatus`, built with HOOK2). Since 4.0 it does
+#    one of two things in Story.
+#
+#    By default the status screen shows, as up to 3.4. An outro level still loads, and leads
+#    there as its scene is skipped. A vehicle chapter loads one level (Table 1, or
+#    Dogfight_A), which the C0 completes at once, and then shows its status screen. The hook
+#    only makes the Diner after an episode's last status screen start you in front of the doors.
+#
+#    With the code "Skip Status Screens" on as well, it's as 3.7 to 3.9 were: a level
 #    end that would load a status screen (every one but Bonus_Status), or the outro level
 #    before one, gets the screen's progress and rewards there and then, and goes on to the
 #    next chapter's first room, or the Diner after an episode's last chapter (Maul, Dooku,
 #    Vader). A vehicle chapter is completed the moment it would load. See the hook for how.
-#    Saving moves to the Diner: its shop asks on the way out when progress is unsaved.
+#    Saving then moves to the Diner: its shop asks on the way out when progress is unsaved.
 #
 # 4. Plain writes (04) to the status screen code, for less time between levels. Since 3.5
-#    they matter for the screens Story still shows: Bonus_Status and every Free Play one,
-#    and a Story screen the hook passes on (fewer than two players).
+#    they matter for every screen that shows.
 #
 #    An episode's last chapter (Maul, Dooku, Vader) goes straight to the Diner, from its
 #    status screen or from the hook, instead of loading the ending levels (Episode1Ending_A,
@@ -61,22 +68,29 @@
 #       This replaces 2.2's credits -> Diner redirect (a7d).
 #
 #    Every status screen is sped up with the game's own A skip:
-#    040DA618 48000050: `b 0x800DA668` in the status update (fn_800DA478), so each
-#       frame takes the path a held A takes. Each skippable step (studs, bars, unlocks,
-#       true Jedi and minikit counts) then ends on its first frame with its full reward,
-#       as a skip by A would. The branch also passes the one check that turns the A skip
-#       off: Negotiations' first Story status screen. The Continue Story / Diner menu, the
+#    040DA620 41820048, 040DA62C 4082003C, 040DA630 801F0054, 040DA638 41820030,
+#    040DA63C 4800032C: in the status update (fn_800DA478), each frame takes the path a held
+#       A takes (0x800DA668). Each skippable step (studs, bars, unlocks, true Jedi and
+#       minikit counts) then ends on its first frame with its full reward, as a skip by A
+#       would. The game turns the A skip off for one screen, the first of Negotiations:
+#       x68, the chapter was completed for the first time, and x5, the chapter, is 0. It
+#       stays off there only if studs were collected (x54, the level's studs as a float,
+#       isn't 0). Up to 3.9 this was `b 0x800DA668` at 0x800DA618, for that screen too.
+#       These replace the game's own two checks for a held A. The Continue Story / Diner menu, the
 #       save menu and the Diner fade are not skippable steps and stay as they are,
 #       including the menu's half-second guard before it takes a press.
 #    040DBBD8 60000000: drops the `stfs` that gives the step after the menu (type 0xB)
 #       its 1 s wait, so it ends on the next frame and the save menu opens right away.
 #
-# Build each part (add -Wa,-defsym,HOOK=1 or -Wa,-defsym,HOOK2=1 to the clang line for the
+# 5. A third C2 hook, in the script action UseForce (`.Lbarrel`, built with HOOK3), so that
+#    Count Dooku only ever throws the barrel. See the hook.
+#
+# Build each part (add -Wa,-defsym,HOOK=1, HOOK2=1 or HOOK3=1 to the clang line for the
 # hooks):
 #   clang --target=powerpc-none-eabi -c nocuts.s -o nocuts.o
 #   ld.lld -m elf32ppc --oformat=binary --image-base=0 -Ttext=0 nocuts.o -o nocuts.bin
 # The C0 part is `C0000000 <N>` and N big-endian 8-byte records (padded with 0x00000000).
-# Each hook is `C2xxxxxx <N>` (C211DE34, then C20A170C) and its words, padded to N records
+# Each hook is `C2xxxxxx <N>` (C211DE34, C20A170C, then C2134684) and its words, padded to N records
 # with a final 00000000.
 #
 # Live codehandler.bin registers that MUST be preserved by the C0 part:
@@ -87,12 +101,17 @@
 # Scratch registers used (all saved/restored by codehandler.bin):
 #   r31 = saved LR
 #   r30 = 0x8040A000 (base g: covers 0x80408FDF..0x8040B260)
-#   r29 = 0x807D0F94 (base s: state bytes s[0..9])
+#   r29 = 0x807D0F94 (base s: state bytes s[0..9]; s[4..7] are SKIP_FLAG)
 #   r27 = 0x803E0000 (base e: save/level progress)
 #   r26 = 0x80230000 (base pad: 802292C0 at -0x6D40, 802292C6 at -0x6D3A)
 #   r25 = 0, r24 = 1
 #   r19 = &.Ldata (PIC pointer to inline tables & rule bytecode)
 #   r0, r3, r5, r9, r10, r11, r12, r14, r21 = temporaries
+
+# "Skip Status Screens" is a code of its own, `047D0F98 534B4950`: it holds "SKIP" at
+# 0x807D0F98, where only that code writes, and .Lstatus looks for it. The bytes are the state
+# bytes s[4..7] of 2.2, which nothing has used since 3.0.
+.set SKIP_FLAG, 0x807D0F98
 
 # Rule-interpreter slot IDs:
 #   0..5:   u32 in r30 offset table
@@ -102,12 +121,12 @@
 .set V_TGT,   1   # u32 [0x804093B0] level to load next (-1: none)
 .set V_PREV,  2   # u32 [0x804093B4] previous level
 .set V_NEXT,  3   # u32 [0x804093B8] level the current one leads to
-.set V_91F8,  4   # u32 [0x804091F8] 0 in Story, 1 in Free Play
-.set V_913C,  5   # u32 [0x8040913C] door to enter by (0: restart the room)
-.set V_912F,  6   # u8  [0x8040912F]
+.set V_91F8,  4   # u32 [0x804091F8] 0 in Story, 1 in Free Play (no rule uses it since 4.0)
+.set V_913C,  5   # u32 [0x8040913C] door to enter by (no rule uses it since 4.0)
+.set V_912F,  6   # u8  [0x8040912F] (no rule uses it since 4.0)
 .set V_91FB,  7   # u8  [0x804091FB] (no rule uses it since 3.2)
 .set V_FLAG,  8   # u8  [0x80408FDF] gDebugStreamingDisplayEnabled ("Loading <level>" text)
-.set V_S0,    9   # u8  [0x807D0F94] Dooku_C reload state (5 idle, 4 armed)
+.set V_S0,    9   # u8  [0x807D0F94] (no rule uses it since 4.0)
 .set V_S2,   11   # u8  [0x807D0F96] Jedi_B seed done
 
 .macro RULE name
@@ -148,10 +167,6 @@ _start:
   lwz 0, 0x88(3)
   rlwinm. 0, 0, 0, 12, 12    # 0x80000: already at its end
   bne 1f
-  lis 12, 0x8041
-  lwz 0, -0x6C54(12)         # u32[0x804093AC] current level
-  cmpwi 0, 0x51              # Dooku_C keeps 2.2's reload (see above)
-  beq 1f
   lis 12, 0x8003
   ori 12, 12, 0xB118         # NuAnimDataFixPtrs: jump the scene to its end
   mtctr 12
@@ -194,9 +209,10 @@ _start:
 #   hook would complete the new chapter as well (3.5 went Invasion -> Retake Theed Palace).
 #   For the Diner only, the chapter (u32[0x804093C8]) to -1. The switch keeps it as the
 #   previous chapter (lbl_8040AF98), and the Diner (0x800C8FF8) starts you at the door of
-#   that chapter's level. The game came from an ending level, whose chapter (6, 12 or 19)
-#   has no door there, so it used its default spawn in front of the episode doors; -1, as
-#   after loading a save, does the same. Other chapters keep theirs, as after a status screen.
+#   that chapter's level. The game came from the credits, after the ending, which leave -1. The
+#   Diner then uses its default spawn, by the Episode I door. Before any of that, the first
+#   return after Negotiations is completed starts you between the Episode II and III doors, once
+#   in each save (0x803E029B), as in the game. Other chapters keep theirs, as after a status screen.
 # A vehicle chapter (Podrace, Gunship Cavalry, Battle over Coruscant), which the C0
 # completes with its studs when its status screen is the target, is done here too when its
 # first level is the target: the hook writes the same completion and studs, then runs that
@@ -207,6 +223,12 @@ _start:
 # The switch then loads that level, and since it is no status level the init does not run
 # again. If the init finds fewer than two players it writes nothing and clears x0, and the
 # hook leaves the target alone, so the outro or status screen loads as before.
+#
+# All of that is only with SKIP_FLAG. Without it, the target stays, and from the status screen
+# of Maul, Dooku or Vader to the Diner the chapter is set to -1 as above. Don't send an outro
+# to its status screen here: the game has loaded the outro behind the last room by now, and
+# within a chapter the switch shows what it has loaded (0x800A1AEC, 0x800A0DC4), whatever the
+# target. Nor a vehicle chapter: the switch gives the status init the chapter it leaves.
 .Lstatus:
   lwz 0, -0x6848(13)         # u32[0x804091F8]: 0 in Story
   cmpwi 0, 0
@@ -225,6 +247,25 @@ _start:
   .balign 4
 1:
   mflr 12
+  lis 9, SKIP_FLAG@ha
+  lwz 9, SKIP_FLAG@l(9)
+  xoris 9, 9, 0x534B         # "SKIP"
+  cmplwi 9, 0x4950
+  beq .Lskip_status
+  cmpwi 3, 0x7B              # to the Diner
+  bne .Lstatus_end
+  lwz 11, -0x6694(13)        # u32[0x804093AC] current level
+  cmpwi 11, 0x32             # Maul_Status
+  beq 1f
+  cmpwi 11, 0x53             # Dooku_Status
+  beq 1f
+  cmpwi 11, 0x73             # Vader_Status
+  bne .Lstatus_end
+1:
+  li 0, -1
+  stw 0, -0x6678(13)         # u32[0x804093C8] chapter = -1
+  b .Lstatus_end
+.Lskip_status:
   addi 9, 12, -2
   li 11, 3
   mtctr 11
@@ -359,6 +400,26 @@ _start:
 .Ltarget:
   lwz 10, -0x6690(13)        # replaced: the target
 .else
+.ifdef HOOK3
+# C2 at 0x80134684, which replaces `bl NuRandInt` (0x8000C0C0) in Action_UseForce. A level
+# script gives that action the names of force objects; it looks each up, whatever state it is
+# in, and takes number NuRandInt() % count. Dooku's script (Dooku_C) names projectile_02, 03
+# and 04, and 04 is the barrel: 2 always picks it. If it can't be thrown yet, the action ends
+# and the script comes back to it, so he never throws anything else. No other script in that
+# level names objects, and in every other level the pick stays random. The code Only Barrel
+# makes it 2 in all of them.
+.Lbarrel:
+  lis 12, 0x8041
+  lwz 0, -0x6C54(12)         # u32[0x804093AC] current level
+  li 3, 2
+  cmpwi 0, 0x51              # Dooku_C
+  beq 1f
+  lis 12, 0x8001
+  addi 12, 12, -0x3F40       # NuRandInt
+  mtctr 12
+  bctrl
+1:
+.else
 # ---------------------------------------------------------------------------------------
   mflr 31
 
@@ -410,17 +471,6 @@ _start:
 
   # Jedi_B: fixed RNG seed once per visit to the Diner.
   RULE a49a; IF_EQ V_AREA, 0x49; IF_EQ V_S2, 0; EXEC 1; SET V_S2, 1; ENDR a49a
-
-  # Dooku_C: restart the room once on entry (Story), which skips its entry scene and
-  # leaves Dooku without fight phases.
-  RULE a51a; IF_EQ V_AREA, 0x51; IF_EQ V_S0, 4; SET V_912F, 1; SET V_NEXT, 0x53; SET V_913C, 0; SET V_S0, 5; ENDR a51a
-  RULE a51b; IF_EQ V_AREA, 0x51; IF_NE V_PREV, 0xFF; IF_EQ V_S0, 5; IF_EQ V_NEXT, 0x52; SET V_S0, 4; SET V_PREV, 0xFF; ENDR a51b
-
-  # Dooku_C in Free Play: the same restart, armed when the level is picked.
-  RULE f8a;  IF_EQ V_91F8, 1; IF_EQ V_S0, 2; SET V_913C, 0; SET V_S0, 5; ENDR f8a
-  RULE f8b;  IF_EQ V_91F8, 1; IF_EQ V_S0, 3; SET V_S0, 2; ENDR f8b
-  RULE f8c;  IF_EQ V_91F8, 1; IF_EQ V_S0, 4; IF_EQ_M1 V_TGT; SET V_S0, 3; ENDR f8c
-  RULE f8d;  IF_EQ V_91F8, 1; IF_EQ V_TGT, 0x51; SET V_S0, 4; ENDR f8d
 
   # Dooku_Outro -> Dooku_Status
   RULE a52;  IF_EQ V_AREA, 0x52; SET V_TGT, 0x53; ENDR a52
@@ -605,10 +655,9 @@ _start:
 .Lvm_exec:
   cmpwi 12, 1
   beq .Lx_a49
-  # EXEC 2: the Diner: s[0] = 5, s[1..11] = 0
+  # EXEC 2: the Diner: s[0] = 5, s[1..3] and s[8..11] = 0
   lis 3, 0x0500
   stw 3, 0(29)
-  stw 25, 4(29)
   stw 25, 8(29)
   b .Lvm_op
 
@@ -622,5 +671,6 @@ _start:
 .Lexit:
   mtlr 31
   blr
+.endif
 .endif
 .endif

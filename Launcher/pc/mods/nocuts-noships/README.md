@@ -2,23 +2,27 @@
 
 coolestto's Nocuts Noships for the PC game: LEGO Star Wars without its cutscenes and without its three vehicle
 chapters. **It skips parts of the game on purpose.** Podrace has had it for the GameCube version for a while, and
-this does what version 3.9 of that code does, apart from what is listed below.
+this does what version 4.0 of that code does, apart from what is listed below.
 
 - Cutscenes end at once. The game puts everyone where the scene would have left them and carries on.
 - The opening crawl and the intros of the chapters are never loaded.
-- *Mos Espa Podrace*, *Gunship Cavalry* and *Battle over Coruscant* are skipped entirely: none of their rooms loads. They're
-  completed when you would start them, and you go straight on to the next chapter. You get 75,000 studs for the first
+- *Mos Espa Podrace*, *Gunship Cavalry* and *Battle over Coruscant* are skipped. They're completed when you would start them:
+  one of their rooms loads for a moment, and then the status screen. You get 75,000 studs for the first
   and 70,000 for each of the others, once. The game has no Free Play for them.
-- In Story, the end of a chapter goes straight to the next one, without the outro and the status screen. Studs, minikits,
-  characters and progress count as usual. After *Darth Maul*, *Count Dooku* and *Darth Vader* you're in the diner.
-- **Nothing asks you to save in between.** The diner's shop asks on the way out, as it always has.
-- Status screens in Free Play and after the bonus level count up at once.
+- After *Darth Maul*, *Count Dooku* and *Darth Vader* the status screen leads to the diner, without the ending.
+- Status screens count up at once. The one exception is the game's: the first status screen of a new game, *Negotiations*',
+  can't be skipped through if you collected studs there. With 0 studs it goes by like the others.
 - *Jedi Battle*'s arena picks the same droids each time, in both of its phases, however you came in.
 - The camera can't drop Player 2 while a room is about to load.
 - Rooms that load the next one as you walk show the game's own "Loading" text.
 - Player 1 goes to the title screen by holding Pause, Jump, Attack and Special together.
 
 In a room, both players need it.
+
+**Skip status screens** in its options is off at first. With it on, the end of a chapter in Story goes straight to the next
+one, or to the diner after an episode's last, and no room of the vehicle chapters loads. Studs, minikits, characters and
+progress count as usual. Nothing asks you to save in between: the diner's shop asks on the way out, as it always has. Up to
+1.3 the mod always did this. Free Play and the bonus level always show theirs.
 
 Ported from [`nocuts.s`](../../../podrace/assets/nocuts.s), which explains each rule and where it comes from.
 
@@ -29,16 +33,20 @@ Ported from [`nocuts.s`](../../../podrace/assets/nocuts.s), which explains each 
 - The random numbers of *Jedi Battle* start from the same value for its first pick, but the two versions don't use them in the same
   order. Don't expect the same fight as on GameCube.
 - The PC game goes to the credits after the bonus level each time, not only the first. This always goes to the diner.
-- Count Dooku's fight is the normal one, and only its scenes are skipped. That one restarts his room, which leaves him
-  without phases and falling after ten hits. This did too up to 1.2.
+- Count Dooku throws whichever object he picks, as he always does. On GameCube he only ever throws the barrel. The fight is
+  otherwise the normal one in both, and only its scenes are skipped. Up to 1.2 this restarted his room, which left him
+  without phases and falling after ten hits, and the GameCube code did up to 3.9.
 - After the bonus level you start in front of the diner's doors, not at the level's own.
 
 The seeding of the pick, the guard for Player 2 and the minikits of skipped chapters come from Joeyfordayz and
 Sonic7's NoCut for the western PC game.
 
-## Older versions
+## Versions
 
-Replays are played with the version they were recorded with. `mods.py` builds 1.1 and 1.2 from the same `mod.c`,
+The version is that of [Joeyfordayz's NoCut](https://github.com/Joeyfordayz/Joeys-LSW1-Mod-Launcher), so that the same
+number skips the same things in the western and the Japanese game. Change both together. That's why 2.1 follows 1.3 here.
+
+Replays are played with the version they were recorded with. `mods.py` builds 1.1 to 1.3 from the same `mod.c`,
 with `NOCUTS_VERSION`, for that alone.
 
 ## Evidence
@@ -71,13 +79,15 @@ match there, so the code was read in the PC version.
 | Diner party update | `0x4186b0` | read | Status exit calls this with 1 and the two character IDs. It rejects locked characters and duplicates, checking Player 1 first. Repeat on a skipped Story return to the diner so Player 1 can take the character Player 2 just vacated. |
 | Its studs | `0x79b088`, `0x79b08c` | read | What each player collected in the chapter, to be added to the total. |
 | Its steps | `0x79b0a0` | read | Bytes, ending with -1. 3 adds the studs, 4 the minikit bonus, 5 the characters, 10 is the menu, and 11 to 13 come after it. |
+| Its level studs | `0x79b0c4` | read | What both players collected, a float that status init sets. The screen only reads it. |
+| Its first-time flag | `0x79b0d8` | read | A byte, 1 when the chapter was completed for the first time. With chapter 0, the status update then ignores Jump. Nothing else reads it after status init. |
 | Its minikit bonus | `0x79b0c3` | read | A byte, 1 when the last minikit was found just now: 50,000 studs. |
 | New characters, `lbl_8040A6CC` | `0x79ad78` | read | Their ids, ending with 0xff. |
 | `fn_800AAE44` | `0x418270` | read | Unlocks the character it's given. |
 | Status exit, `fn_800DF0D0` | `0x492ba0` | read | Its argument is 0 for Continue Story and 1 for the diner. Sets the target to the next chapter's first room, to the diner (`0x7b`), or after the bonus level to the credits (`0x7d`). |
 | Credits flags | `0x799590`, `0x799594` | read | Set by the exit only on the way to the credits, and read by the switch and the title. |
 | Chapter table | `0x7728b8` | read | `0x68` bytes for each. The flags are at `+0x32`, so `0x7728ea` for the first, and 4 marks the endings of the episodes. |
-| Status update, `fn_800DA478` | `0x492c40` | read | At `0x492e0a` it starts to check for the first screen of the game, where Jump can't skip, and for Jump held. The change goes from there to `0x492e40`, where a held Jump goes. At `0x493c37` it sets the wait after the menu, a float at `0x79b0b8`, to 1 second. |
+| Status update, `fn_800DA478` | `0x492c40` | read | At `0x492e0a` it starts to check for the first screen of the game, where Jump can't skip, and for Jump held. If the flag below is 0, the change goes from there to `0x492e40`, where a held Jump goes. At `0x493c37` it sets the wait after the menu, a float at `0x79b0b8`, to 1 second. |
 | Progress, `lbl_803E0298` | `0x329c120` | read | The save. `0x329c122`, a byte, is in how many chapters you are a True Jedi. |
 | Chapter records | `0x329c230` | read | 8 bytes for each of 19: open, completed, True Jedi (`0x329c232` for the first) and all minikits, each 0 or 1, then how many minikits at `+4`. The byte at `+8` is the next chapter's first. |
 | `gTotalStudsBalance` | `0x329c324` | read | The studs in the save, 32 bits. |

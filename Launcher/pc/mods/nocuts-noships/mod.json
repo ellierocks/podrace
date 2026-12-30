@@ -1,7 +1,11 @@
 {
   "name": "Nocuts Noships",
   "author": "coolestto, ellierocks",
-  "version": "1.3",
-  "about": "Skips cutscenes, intros and the three vehicle chapters, and in Story the status screens. You still get their studs, unlocks and progress.",
-  "changes_game": true
+  "version": "2.1",
+  "about": "Skips cutscenes, intros and the three vehicle chapters. You still get their studs, unlocks and progress.",
+  "changes_game": true,
+  "options": [
+    {"id": "skip-status", "name": "Skip status screens", "type": "switch", "default": false,
+     "about": "In Story, goes straight to the next chapter. You still get what the status screen gives."}
+  ]
 }
