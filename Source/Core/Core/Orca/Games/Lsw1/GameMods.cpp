@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cstring>
 #include <optional>
 #include <string>
@@ -28,9 +29,11 @@
 #include "Core/Orca/Profile.h"
 #include "Core/Orca/Status.h"
 #include "Core/Orca/UX/GamePatches.h"
+#include "Core/Orca/UX/ModStats.h"
 #include "Core/PowerPC/Gekko.h"
 #include "Core/PowerPC/MMU.h"
 #include "Core/PowerPC/PowerPC.h"
+#include "Core/Rollback/LinkReplay.h"
 #include "Core/System.h"
 #include "DiscIO/DiscUtils.h"
 #include "DiscIO/VolumeDisc.h"
@@ -47,8 +50,12 @@ constexpr u32 MAX_OPTIONS_SIZE = 1024;
 // Runtime header and scratch space (Launcher/gc/runtime/runtime.c).
 constexpr u32 COUNT = 16;
 constexpr u32 TABLE = 20;
+constexpr u32 STATS = 316;  // How many, then six words of each.
+constexpr u32 MAX_STATS = 8;
 constexpr u32 LOG = 512;
 constexpr u32 LOG_SIZE = 512;
+// ModApi in Launcher/gc/mod.h: the interface and then a pointer to each function.
+constexpr u32 API_SIZE = 28;
 constexpr u32 STEP = 0x800a137c;
 constexpr u32 DRAW = 0x800a1464;
 Plan s_plan;
@@ -438,10 +445,10 @@ std::string Prepare(const DiscIO::VolumeDisc* disc)
     return !(at & 3) && at - BASE >= LOG + LOG_SIZE && at - BASE <= plan.image.size() - size;
   };
   const u32 api = Read(plan.image, 4);
-  if (!valid(api, 24) || Read(plan.image, api - BASE) != API || !valid(Read(plan.image, 8), 4) ||
-      !valid(Read(plan.image, 12), 4))
+  if (!valid(api, API_SIZE) || Read(plan.image, api - BASE) != API ||
+      !valid(Read(plan.image, 8), 4) || !valid(Read(plan.image, 12), 4))
     return "Incompatible GameCube mod runtime. Reinstall Podrace.";
-  for (u32 i = 4; i < 24; i += 4)
+  for (u32 i = 4; i < API_SIZE; i += 4)
   {
     if (!valid(Read(plan.image, api - BASE + i), 4))
       return "Damaged GameCube mod runtime. Reinstall Podrace.";
@@ -546,7 +553,25 @@ void OnBoundary(const Core::CPUThreadGuard& guard, bool resimulating)
 {
   if (s_plan.image.empty())
     return;
-  auto* log = reinterpret_cast<char*>(guard.GetSystem().GetMemory().GetRAM() + 0x01800000 + LOG);
+  u8* const runtime = guard.GetSystem().GetMemory().GetRAM() + 0x01800000;
+  if (!resimulating)
+  {
+    // Drawn over this frame, unless it's from a replay: its numbers would be of the watching.
+    std::vector<UX::ModStat> stats;
+    const u32 count = Rollback::LinkReplay::Enabled() ? 0 : Common::swap32(runtime + STATS);
+    for (u32 i = 0; i < std::min(count, MAX_STATS); ++i)
+    {
+      std::array<u32, 6> words;
+      for (u32 j = 0; j < words.size(); ++j)
+        words[j] = Common::swap32(runtime + STATS + 4 + 4 * (words.size() * i + j));
+      stats.push_back(std::bit_cast<UX::ModStat>(words));
+    }
+    UX::SetModStats(std::move(stats));
+  }
+  // On a step that is run again too: this is in the memory that the players' games compare.
+  std::memset(runtime + STATS, 0, 4);
+
+  auto* log = reinterpret_cast<char*>(runtime + LOG);
   if (!*log)
     return;
   if (!resimulating)

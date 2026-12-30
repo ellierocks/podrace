@@ -12,10 +12,16 @@ typedef struct {
     const Mod *mods[64];
     ModStep input;
     unsigned started;
-    char reserved[196];
+    unsigned stat_count; // Podrace takes them, and clears this, after each step.
+    struct {
+        unsigned stat;
+        float x, y, size;
+        uint32_t colour, align;
+    } stats[8];
     char log[512];
 } Runtime;
 _Static_assert(offsetof(Runtime, log) == 512, "runtime header");
+_Static_assert(offsetof(Runtime, stat_count) == 316, "runtime header");
 static Runtime runtime;
 
 // fn_80034BB8 indexes PADStatus by the seat-to-port map. PADClamp has already
@@ -70,6 +76,7 @@ static void step(void *info)
 
 static void draw(void)
 {
+    runtime.stat_count = 0;
     MOD_GAME(void, 0x800d8038, (void))();
     for (unsigned i = 0; i < runtime.count; ++i)
         if (runtime.mods[i]->draw)
@@ -147,6 +154,20 @@ static void log_message(const char *s)
     runtime.log[i] = 0;
 }
 
-static const ModApi api = {MOD_INTERFACE, text, box, width, player_name, log_message};
+static void stat(unsigned stat, float x, float y, float size, uint32_t colour, ModAlign align)
+{
+    unsigned i = runtime.stat_count;
+    if (i >= sizeof(runtime.stats) / sizeof(*runtime.stats))
+        return;
+    runtime.stats[i].stat = stat;
+    runtime.stats[i].x = x;
+    runtime.stats[i].y = y;
+    runtime.stats[i].size = size;
+    runtime.stats[i].colour = colour;
+    runtime.stats[i].align = align;
+    runtime.stat_count = i + 1;
+}
+
+static const ModApi api = {MOD_INTERFACE, text, box, width, player_name, log_message, stat};
 __attribute__((section(".header"), used))
 static Runtime runtime = {0x50475254, &api, step, draw};

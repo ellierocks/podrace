@@ -8,10 +8,10 @@
 #include <string>
 #include <vector>
 
-// The in-game overlay: only what the game has nothing native for: "Waiting for your friend..." and
-// notices. It is drawn with ImGui over the presented image, never into the emulated framebuffer, and
-// reads no game state, so nothing in it can change emulation or desync. The ping and frame rate are
-// mods, drawn by the game itself.
+// The in-game overlay: only what the game has nothing native for: "Waiting for your friend...",
+// notices, and the frame rate and ping of a mod that shows them (ModStats.h). It is drawn with
+// ImGui over the presented image, never into the emulated framebuffer, and writes no game state, so
+// nothing in it can change emulation or desync.
 namespace Orca::UX
 {
 // What one frame of the overlay shows. A pure state machine, so tests can drive it with a clock.

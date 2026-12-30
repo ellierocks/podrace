@@ -13,6 +13,7 @@
 
 #include "Core/Orca/Session/Events.h"
 #include "Core/Orca/UX/Kit.h"
+#include "Core/Orca/UX/ModStats.h"
 #include "Core/Rollback/LinkReplay.h"
 #include "VideoCommon/AsyncRequests.h"
 #include "VideoCommon/OnScreenDisplay.h"
@@ -100,6 +101,7 @@ void DrawScene()
   const PictureArea vis = VisiblePicture({pic.x, pic.y, pic_size.x, pic_size.y},
                                          ImGui::GetIO().DisplaySize.x, ImGui::GetIO().DisplaySize.y);
   ImDrawList* dl = ImGui::GetForegroundDrawList();
+  DrawModStats(dl, {pic.x, pic.y, pic_size.x, pic_size.y});
   const float margin = 2.5f * unit;
   const float left = vis.x + margin;
   if (!f.waiting.empty())
@@ -156,6 +158,7 @@ void ShowNotice(std::string text)
 void ShutdownOverlay()
 {
   OSD::SetHostOverlay({});
+  ShutdownModStats();
 }
 
 void RepresentDuringStall(int stalled_ms)
@@ -192,6 +195,7 @@ void RepresentDuringStall(int stalled_ms)
 
 void InitOverlay()
 {
+  InitModStats();
   OSD::SetHostOverlay(&Draw);
 }
 }  // namespace Orca::UX
