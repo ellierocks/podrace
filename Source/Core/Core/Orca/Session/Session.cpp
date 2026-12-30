@@ -1586,6 +1586,8 @@ Step Session::StartRollback()
   if (from < 0 || depth > m_config.max_rollback + MAX_SNAPSHOT_EVERY - 1)
     return Fail(fmt::format("No snapshot to roll back to frame {} from", dirty));
   m_last_saved = -1;
+  // A checksum taken after the wrong guess, too: the re-run takes it again.
+  m_last_checksum_saved = -1;
   if (!m_game.Load(from))
     return Fail(fmt::format("Loading frame {} failed", from));
   // Snapshots after the loaded frame belong to the history being replaced.
@@ -1864,6 +1866,9 @@ void Session::ApplyPark(int from_seat, const ParkPlan& incoming)
     }
     if (incoming.until == m_park.until && incoming.wake_frames == m_park.wake_frames &&
         incoming.wake_pad == m_park.wake_pad)
+      return;
+    // An older copy of the plan, from before its end was chosen, came late.
+    if (incoming.until == NEVER)
       return;
     if (m_park.until != NEVER)
     {
