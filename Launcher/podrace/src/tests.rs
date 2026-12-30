@@ -197,6 +197,80 @@ fn link_events_carry_their_run_generation() {
 }
 
 #[test]
+fn closing_only_saves_what_changed_here() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = super::ui::previews::app(dir.path(), true);
+    (app.saved, app.codes_saved) = (app.settings.clone(), app.codes.clone());
+    let config = dir.path().join("config");
+    std::fs::create_dir_all(&config).unwrap();
+    let (settings, codes) = (config.join("settings.json"), config.join("codes.json"));
+    // Another Podrace window saved these after this one had read its own.
+    let theirs = (r#"{"name":"The other window"}"#, r#"{"list":[],"offered":["theirs"]}"#);
+    std::fs::write(&settings, theirs.0).unwrap();
+    std::fs::write(&codes, theirs.1).unwrap();
+    eframe::App::on_exit(&mut app, None);
+    assert_eq!(std::fs::read_to_string(&settings).unwrap(), theirs.0);
+    assert_eq!(std::fs::read_to_string(&codes).unwrap(), theirs.1);
+    // What was changed here and not saved yet still is.
+    app.settings.name = "Changed here".into();
+    app.codes.offered.push("mine".into());
+    eframe::App::on_exit(&mut app, None);
+    assert!(std::fs::read_to_string(&settings).unwrap().contains("Changed here"));
+    assert!(std::fs::read_to_string(&codes).unwrap().contains("mine"));
+
+    // Nor does starting a game or opening a room from a window where nothing changed.
+    std::fs::write(&settings, theirs.0).unwrap();
+    app.save_settings();
+    assert_eq!(std::fs::read_to_string(&settings).unwrap(), theirs.0);
+    // A save that couldn't be written is tried again the next time, also with nothing new to save.
+    std::fs::remove_file(&settings).unwrap();
+    std::fs::create_dir(&settings).unwrap();
+    app.settings.name = "Kept for later".into();
+    app.save_settings();
+    assert!(app.unsaved[0]);
+    std::fs::remove_dir(&settings).unwrap();
+    eframe::App::on_exit(&mut app, None);
+    assert!(!app.unsaved[0] && std::fs::read_to_string(&settings).unwrap().contains("Kept for later"));
+}
+
+#[test]
+fn deleting_a_pc_run_removes_every_file_it_can() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = super::ui::previews::app(dir.path(), true);
+    let part = |name: &str| dir.path().join(name);
+    let (stuck, second, third) = (part("1.podrace-pc"), part("2.podrace-pc"), part("3.podrace-pc"));
+    // A folder can't be removed as a file, which stands in for one that is open elsewhere.
+    std::fs::create_dir(&stuck).unwrap();
+    std::fs::write(&second, b"x").unwrap();
+    std::fs::write(&third, b"x").unwrap();
+    assert!(app.delete_pc_run(&[stuck.clone(), second.clone(), third.clone()]).is_err());
+    assert!(stuck.exists() && !second.exists() && !third.exists());
+    // One that is already gone isn't a failure.
+    std::fs::write(&third, b"x").unwrap();
+    assert!(app.delete_pc_run(&[second, third.clone()]).is_ok());
+    assert!(!third.exists());
+}
+
+#[test]
+fn a_room_only_keeps_so_many_signals_for_a_game_that_is_not_up() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = super::ui::previews::app(dir.path(), true);
+    super::ui::previews::enter_room(&mut app, super::RoomMode::Pc, 1, true);
+    for n in 0..super::MAX_PENDING_SIGNALS + 50 {
+        app.on_server(podrace_proto::ServerMsg::Signal { data: serde_json::json!({ "n": n }) });
+    }
+    assert_eq!(app.pending_signals.len(), super::MAX_PENDING_SIGNALS);
+    assert_eq!(app.pending_signals[0]["n"], 0);
+    // The same offer again and again takes one place, so a new address still fits after many rounds.
+    app.pending_signals.truncate(1);
+    for _ in 0..super::MAX_PENDING_SIGNALS {
+        app.on_server(podrace_proto::ServerMsg::Signal { data: serde_json::json!({ "n": 0 }) });
+    }
+    app.on_server(podrace_proto::ServerMsg::Signal { data: serde_json::json!({ "n": "new" }) });
+    assert_eq!(app.pending_signals.len(), 2);
+}
+
+#[test]
 fn a_room_that_is_not_playing_does_not_start_from_a_reset() {
     use podrace_proto::ServerMsg;
 

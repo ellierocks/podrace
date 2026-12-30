@@ -395,16 +395,17 @@ impl Settings {
         }
     }
 
-    pub fn save(&self, dirs: &Dirs) {
+    /// Whether settings.json was written.
+    pub fn save(&self, dirs: &Dirs) -> bool {
         let _ = std::fs::create_dir_all(&dirs.config);
-        let Ok(Value::Object(mut all)) = serde_json::to_value(self) else { return };
+        let Ok(Value::Object(mut all)) = serde_json::to_value(self) else { return false };
         for (key, value) in &self.unknown {
             all.entry(key).or_insert_with(|| value.clone());
         }
-        if let Ok(text) = serde_json::to_string_pretty(&all) {
-            let _ = write_whole(&dirs.config.join("settings.json"), text.as_bytes());
-            let _ = write_whole(&dirs.config.join(COPY), text.as_bytes());
-        }
+        let Ok(text) = serde_json::to_string_pretty(&all) else { return false };
+        let written = write_whole(&dirs.config.join("settings.json"), text.as_bytes()).is_ok();
+        let _ = write_whole(&dirs.config.join(COPY), text.as_bytes());
+        written
     }
 }
 

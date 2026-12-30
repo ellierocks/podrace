@@ -136,7 +136,7 @@ impl App {
         };
         let used: Vec<_> = mods.iter().map(|m| mods::Used::new(RoomMode::Pc, m, &[0])).collect();
         self.pc_starting = true;
-        self.settings.save(&self.dirs);
+        self.save_settings();
         let display = self.settings.pc_display();
         let controls = self.settings.pc_controls(self.settings.pc_players);
         let skip_intro = self.settings.pc_skip_intro;
@@ -313,7 +313,7 @@ impl App {
             record: record.clone(),
             dxvk_passed,
         };
-        self.settings.save(&self.dirs);
+        self.save_settings();
         self.run_generation += 1;
         let generation = self.run_generation;
         self.log.push(if delay == 0 {
