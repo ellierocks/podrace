@@ -32,7 +32,7 @@ const V3_VERSION: u16 = 3;
 const HEADER_SIZE: u64 = 8;
 const CHUNK_HEADER_SIZE: u64 = 5;
 const FOOTER_MAGIC: &[u8; 4] = b"ENDR";
-const MIGRATION_MARKER: &str = ".format-v2";
+
 /// What `list` has read (index.rs).
 pub const INDEX: &str = ".index.json";
 
@@ -323,7 +323,7 @@ pub struct Replay {
     pub frames: u32,
     /// How long it is by the console's clock, in milliseconds, if it says.
     pub length: Option<u32>,
-    /// File size on disk in bytes (0 for legacy folders).
+    /// File size on disk in bytes.
     pub size: u64,
     /// How far the run got, if the emulator recorded it (Podrace 0.5.9 and later).
     pub progress: Option<Progress>,
@@ -404,11 +404,7 @@ impl Replay {
     }
 
     pub fn folder(&self) -> &Path {
-        if self.path.is_dir() {
-            &self.path
-        } else {
-            self.path.parent().unwrap_or(&self.path)
-        }
+        self.path.parent().unwrap_or(&self.path)
     }
 }
 
@@ -478,36 +474,6 @@ impl PlaybackFiles {
             _temp: temp,
         })
     }
-}
-
-/// One-time cleanup on upgrading to the v2 single-file `.podrace` format: removes the v1 archives,
-/// run folders and `.removed-golds`, and nothing it doesn't know.
-pub fn migrate(root: &Path) {
-    let marker = root.join(MIGRATION_MARKER);
-    if marker.exists() || fs::create_dir_all(root).is_err() {
-        return;
-    }
-    if let Ok(entries) = fs::read_dir(root) {
-        for entry in entries.filter_map(Result::ok) {
-            let path = entry.path();
-            if is_v1(&path) {
-                let _ = delete(&path);
-            }
-        }
-    }
-    let _ = File::create(marker);
-}
-
-/// A v1 replay (a zip, or a folder with the run's pads) or the old list of removed golds.
-fn is_v1(path: &Path) -> bool {
-    if path.is_dir() {
-        return path.join("run.pads").is_file()
-            || path.file_name().is_some_and(|name| name == ".removed-golds");
-    }
-    let mut magic = [0u8; 4];
-    path.extension().is_some_and(|e| e == EXTENSION)
-        && File::open(path).and_then(|mut file| file.read_exact(&mut magic)).is_ok()
-        && magic == *b"PK\x03\x04"
 }
 
 pub fn root(data: &Path) -> PathBuf {
@@ -925,52 +891,6 @@ fn parse_markers_chunk(body: &[u8], markers: &mut Vec<Marker>) {
     }
 }
 
-/// Reads optional timeline markers (`TAG_MARKERS`) from a `.podrace` replay without decoding
-/// frame chunks. Older replays without marker chunks return an empty list.
-pub fn timeline(path: &Path) -> io::Result<Vec<Marker>> {
-    let file = File::open(path)?;
-    let file_len = file.metadata()?.len();
-    if file_len < HEADER_SIZE {
-        return Ok(Vec::new());
-    }
-    let mut reader = BufReader::with_capacity(BUF_CAPACITY, file);
-    let mut header = [0u8; 8];
-    reader.read_exact(&mut header)?;
-    if !known_version(&header) {
-        return Ok(Vec::new());
-    }
-    let mut pos = HEADER_SIZE;
-    let mut markers = Vec::new();
-    let mut scratch = Vec::new();
-    while pos + CHUNK_HEADER_SIZE <= file_len {
-        let mut ch = [0u8; 5];
-        if reader.read_exact(&mut ch).is_err() {
-            break;
-        }
-        let tag = ch[0];
-        let len = u32::from_le_bytes([ch[1], ch[2], ch[3], ch[4]]) as u64;
-        pos += CHUNK_HEADER_SIZE;
-        if len > file_len - pos {
-            break;
-        }
-        if tag == TAG_MARKERS {
-            scratch.resize(len as usize, 0);
-            if reader.read_exact(&mut scratch).is_err() {
-                break;
-            }
-            parse_markers_chunk(&scratch, &mut markers);
-            pos += len;
-        } else {
-            pos += len;
-            if seek_skip(&mut reader, len).is_err() {
-                break;
-            }
-        }
-    }
-    markers.sort_by_key(|m| (m.frame, m.kind));
-    Ok(markers)
-}
-
 /// Reads both timeline markers (`TAG_MARKERS`) and per-room splits (`TAG_ROOMS`, falling back to
 /// spans derived from `TAG_MARKERS` on older files) in a single buffered pass.
 #[cfg(test)]
@@ -1276,7 +1196,7 @@ pub fn create(root: &Path, meta: &Meta, codes: Option<&Path>) -> io::Result<Path
     let base = format!("{y:04}-{mo:02}-{d:02}_{h:02}{mi:02}{s:02}");
     let mut path = root.join(format!("{base}.{EXTENSION}"));
     let mut n = 2;
-    while path.exists() || path.with_extension("").exists() {
+    while path.exists() {
         path = root.join(format!("{base}-{n}.{EXTENSION}"));
         n += 1;
     }
@@ -1338,12 +1258,8 @@ pub fn export(src: &Path, dst: &Path) -> io::Result<()> {
 }
 
 pub fn delete(path: &Path) -> io::Result<()> {
-    if path.is_dir() {
-        fs::remove_dir_all(path)
-    } else {
-        let _ = fs::remove_file(crate::checks::path(path));
-        fs::remove_file(path)
-    }
+    let _ = fs::remove_file(crate::checks::path(path));
+    fs::remove_file(path)
 }
 
 pub fn now() -> u64 {
@@ -1687,7 +1603,7 @@ mod tests {
         let path = create(root.path(), &Meta { started: 1, ..Default::default() }, None).unwrap();
         append_fake_frames_chunk(&path, 0, 120);
         append_footer(&path, 120);
-        assert!(timeline(&path).unwrap().is_empty());
+        assert!(timeline_and_rooms(&path).unwrap().0.is_empty());
 
         let mut file = fs::OpenOptions::new().append(true).open(&path).unwrap();
         let mut payload = Vec::new();
@@ -1705,7 +1621,7 @@ mod tests {
         push(260, 3, 0, 0); // unpause: not a marker start
         write_chunk(&mut file, TAG_MARKERS, &payload).unwrap();
 
-        let markers = timeline(&path).unwrap();
+        let (markers, _) = timeline_and_rooms(&path).unwrap();
         assert_eq!(markers.len(), 4);
         assert_eq!((markers[0].frame, markers[0].kind, markers[0].level, markers[0].label.as_str()), (60, MarkerKind::Level, 123, "Dexter's Diner"));
         assert_eq!((markers[1].frame, markers[1].kind), (120, MarkerKind::Load));
@@ -1792,64 +1708,7 @@ mod tests {
     }
 
     #[test]
-    fn migrate_wipes_legacy_replays_and_golds_but_keeps_v2_files() {
-        let root = tempfile::tempdir().unwrap();
-
-        // Legacy folder, legacy v1 ZIP, and old .removed-golds cache.
-        let folder = root.path().join("2026-12-05_120000");
-        fs::create_dir_all(&folder).unwrap();
-        fs::write(folder.join("run.pads"), "0 0 0 0 0 0\n").unwrap();
-
-        let legacy_zip = root.path().join("2026-12-05_130000.podrace");
-        fs::write(&legacy_zip, b"PK\x03\x04legacy-zip-bytes").unwrap();
-
-        let removed_golds = root.path().join(".removed-golds");
-        fs::create_dir_all(&removed_golds).unwrap();
-        fs::write(removed_golds.join("deadbeef"), b"").unwrap();
-
-        // A valid v2 replay already present must be preserved.
-        let v2 = create(
-            root.path(),
-            &Meta {
-                started: 1_796_606_400,
-                solo: true,
-                ..Default::default()
-            },
-            None,
-        )
-        .unwrap();
-        append_fake_frames_chunk(&v2, 0, 120);
-        append_footer(&v2, 120);
-
-        // Things the player put there themselves.
-        let friend = root.path().join("from a friend");
-        fs::create_dir_all(&friend).unwrap();
-        fs::write(friend.join("run.podrace"), MAGIC).unwrap();
-        let zip = root.path().join("runs.zip");
-        fs::write(&zip, b"PK\x03\x04").unwrap();
-
-        migrate(root.path());
-
-        assert!(friend.is_dir() && zip.is_file());
-
-        assert!(!folder.exists());
-        assert!(!legacy_zip.exists());
-        assert!(!removed_golds.exists());
-        assert!(v2.is_file());
-        assert!(root.path().join(MIGRATION_MARKER).is_file());
-
-        let listed = list(root.path());
-        assert_eq!(listed.len(), 1);
-        assert_eq!(listed[0].path, v2);
-
-        // A new install is marked at once, so it never runs the cleanup later.
-        let fresh = root.path().join("fresh");
-        migrate(&fresh);
-        assert!(fresh.join(MIGRATION_MARKER).is_file());
-    }
-
-    #[test]
-    fn single_pass_timeline_and_rooms_matches_separate_calls_including_fallback() {
+    fn timeline_and_rooms_match_rooms_with_and_without_their_own_chunk() {
         let root = tempfile::tempdir().unwrap();
         // 1. Replay with TAG_MARKERS and NO TAG_ROOMS (and NO footer: truncated fallback).
         let fallback_path = create(root.path(), &Meta { started: 10, solo: true, ..Default::default() }, None).unwrap();
@@ -1868,7 +1727,7 @@ mod tests {
         drop(file);
 
         let (m1, r1) = timeline_and_rooms(&fallback_path).unwrap();
-        assert_eq!(m1, timeline(&fallback_path).unwrap());
+        assert_eq!(m1.iter().map(|m| m.frame).collect::<Vec<_>>(), [60, 180, 240]);
         assert_eq!(r1, rooms(&fallback_path).unwrap());
         assert_eq!(r1.len(), 2);
         assert_eq!((r1[0].start_frame, r1[0].end_frame), (60, 180));
@@ -1900,7 +1759,7 @@ mod tests {
         let loaded = load(&tagged_path).unwrap();
         assert_eq!(loaded.code_names, ["Fast"]);
         let (m2, r2) = timeline_and_rooms(&tagged_path).unwrap();
-        assert_eq!(m2, timeline(&tagged_path).unwrap());
+        assert_eq!(m2, m1);
         assert_eq!(r2, rooms(&tagged_path).unwrap());
         assert_eq!(r2.len(), 1);
         assert_eq!(r2[0].name, "Negotiations");

@@ -12,7 +12,7 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use crate::settings::DEFAULT_SERVER;
+use crate::settings::{write_whole, DEFAULT_SERVER};
 
 const GAME: &str = "GL5E4F";
 
@@ -43,9 +43,6 @@ const EFB_COPIES: Kind = Kind {
     format: "1:5",
     valid_record: |_| true,
 };
-/// Whether this platform has shaders to share, so whether to ask about it (see `KINDS`).
-pub const SHARED: bool = true;
-
 /// The caches shared on all platforms. The emulator serializes both caches in one canonical
 /// compiler-independent layout (566-byte pipelines and 5-byte EFB copies).
 const KINDS: &[&Kind] = &[&PIPELINES, &EFB_COPIES];
@@ -123,12 +120,6 @@ fn fingerprint(record: &[u8]) -> u64 {
     })
 }
 
-fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    let tmp = path.with_extension("tmp");
-    std::fs::write(&tmp, bytes)?;
-    std::fs::rename(&tmp, path)
-}
-
 /// Fetches the shared lists into `data`/Shaders. Off the UI thread; a failure keeps the last copy.
 /// Gives whether there was anything new.
 pub fn fetch(data: &Path) -> bool {
@@ -168,10 +159,10 @@ pub fn fetch(data: &Path) -> bool {
         else {
             continue;
         };
-        if kind.records(&bytes).is_none() || write_atomic(&path, &bytes).is_err() {
+        if kind.records(&bytes).is_none() || write_whole(&path, &bytes).is_err() {
             continue;
         }
-        let _ = write_atomic(&etag_path, new_etag.as_bytes());
+        let _ = write_whole(&etag_path, new_etag.as_bytes());
         new = true;
     }
     new
@@ -223,7 +214,7 @@ fn merge_into(kind: &Kind, path: &Path, records: &[&[u8]]) -> std::io::Result<us
     for record in local.into_iter().chain(new.iter().copied()) {
         out.extend_from_slice(record);
     }
-    write_atomic(path, &out)?;
+    write_whole(path, &out)?;
     Ok(new.len())
 }
 
@@ -286,14 +277,14 @@ pub fn share(data: &Path, user: &Path, sys: Option<&Path>) {
             }
             sent.extend(batch.iter().map(|r| fingerprint(r)));
             let lines: String = sent.iter().map(|f| format!("{f:016x}\n")).collect();
-            let _ = write_atomic(&sent_path, lines.as_bytes());
+            let _ = write_whole(&sent_path, lines.as_bytes());
         }
     }
 }
 
 /// Whether this player has a shader cache worth asking to share.
 pub fn has_cache(user: &Path) -> bool {
-    SHARED && user.join("Cache").join(PIPELINES.file()).is_file()
+    user.join("Cache").join(PIPELINES.file()).is_file()
 }
 
 /// The emulator's Sys folder, where the shipped seed is.

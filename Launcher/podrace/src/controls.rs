@@ -14,15 +14,6 @@ fn keyboard_device() -> &'static str {
     }
 }
 
-/// The old stock mapping: port 1 only, with macOS's key names everywhere.
-fn bundled_pad() -> String {
-    format!(
-        "[GCPad1]\nDevice = {}\n{}",
-        keyboard_device(),
-        include_str!("../assets/GCPad1.ini")
-    )
-}
-
 /// The bundled mapping names keys the way macOS's Quartz backend does. Dolphin matches key names
 /// exactly, so the other platforms get their own backend's names.
 fn platform_keys(text: &str) -> String {
@@ -97,19 +88,14 @@ pub fn config_dir(user: &Path) -> PathBuf {
     user.join("Config")
 }
 
-/// Writes missing defaults, adds port 2 to a mapping without it, and repairs the old stock key
-/// names and the old stock Reset.
+/// Writes missing defaults, adds port 2 to a mapping without it, and repairs the old stock
+/// Reset.
 pub fn ensure_defaults(user: &Path) -> std::io::Result<()> {
     let config = config_dir(user);
     std::fs::create_dir_all(&config)?;
     let pad = config.join("GCPadNew.ini");
     match std::fs::read(&pad) {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            std::fs::write(&pad, default_pad())?;
-        }
-        // The stock mapping used macOS's key names everywhere, which left Start and the arrows
-        // unbound on Linux and Windows, and had no port 2.
-        Ok(existing) if existing == bundled_pad().as_bytes() => {
             std::fs::write(&pad, default_pad())?;
         }
         // Before port 2 could be set up, a mapping had port 1 only.
@@ -1041,18 +1027,6 @@ mod tests {
         assert_eq!(one.device, PortDevice::Keyboard);
         assert_eq!(one.gamepad, 0);
         assert_eq!(one.buttons["Buttons/A"], ["Button S"]);
-        std::fs::remove_dir_all(&user).unwrap();
-    }
-
-    #[test]
-    fn the_old_stock_mapping_moves_to_this_platforms_names() {
-        let user = temp_user("stock-pad");
-        std::fs::write(config_dir(&user).join("GCPadNew.ini"), bundled_pad()).unwrap();
-        ensure_defaults(&user).unwrap();
-        assert_eq!(keys(&user, 1, "Buttons/Start"), ["Enter"]);
-        assert_eq!(keys(&user, 1, "Main Stick/Up"), ["Up"]);
-        assert_eq!(keys(&user, 1, "Main Stick/Modifier"), ["Shift"]);
-        assert_eq!(port_bindings(&user, 2).device, PortDevice::Gamepad(1));
         std::fs::remove_dir_all(&user).unwrap();
     }
 
