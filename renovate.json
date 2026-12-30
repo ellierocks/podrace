@@ -1,0 +1,18 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "description": "A fix(deps) commit on main would publish to players, so every update is chore(deps), and none merges itself",
+  "extends": ["config:recommended", ":semanticCommitTypeAll(chore)"],
+  "semanticCommits": "enabled",
+  "automerge": false,
+  "platformAutomerge": false,
+  "minimumReleaseAge": "3 days",
+  "enabledManagers": ["cargo", "npm", "github-actions"],
+  "packageRules": [
+    {
+      "description": "CI is slow here: one pull request for everything compatible in each package manager",
+      "matchUpdateTypes": ["minor", "patch", "pin", "digest"],
+      "matchCurrentVersion": "!/^[^0-9]*0\\./",
+      "groupName": "compatible {{manager}} updates"
+    }
+  ]
+}
