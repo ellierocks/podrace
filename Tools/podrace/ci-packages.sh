@@ -4,6 +4,8 @@
 # Updating apt and downloading takes far longer than installing, so the workflows
 # cache the downloaded packages in ~/.cache/podrace-apt. When those don't install as they are (the
 # runner's image moved on, or nothing is cached), this downloads the current ones and leaves them there.
+#
+# What the image already has stays as it is. Asking apt for it upgraded all of GCC in every run.
 set -euo pipefail
 
 cache="$HOME/.cache/podrace-apt"
@@ -12,6 +14,14 @@ export DEBIAN_FRONTEND=noninteractive
 installed() {
   [ "$(dpkg-query -W -f '${db:Status-Status}\n' "$@" 2>/dev/null | grep -cx installed)" -ge $# ]
 }
+
+missing=()
+for package in "$@"; do
+  installed "$package" || missing+=("$package")
+done
+[ "${#missing[@]}" -gt 0 ] || exit 0
+set -- "${missing[@]}"
+echo "Installing $*"
 
 if compgen -G "$cache/*.deb" >/dev/null; then
   if sudo --preserve-env=DEBIAN_FRONTEND apt-get install -y -qq "$cache"/*.deb && installed "$@"; then
