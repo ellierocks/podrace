@@ -40,6 +40,15 @@ fn told(kind: Kind, what: impl Into<String>, why: impl Into<String>) -> Told {
     Told { kind, what: what.into(), why: why.into(), midway: false }
 }
 
+/// What a PC game's crash is called in the chat and to the other player.
+pub const CRASHED: &str = "the game crashed";
+
+/// The reason that a game gave, for the chat. The PC runner's own words name a log file, which the
+/// panel above the chat already offers to open.
+pub fn for_chat(reason: &str) -> &str {
+    if reason.starts_with("PC game failed") { CRASHED } else { reason }
+}
+
 /// "the game was closed" as "The game was closed."
 pub fn sentence(text: &str) -> String {
     let text = text.trim();
@@ -68,6 +77,10 @@ fn from_reason(reason: &str) -> Told {
         return match theirs {
             "the game was closed" | "Game closed" | "closed" => {
                 told(Kind::Closed, "Run over", format!("{name} closed the game."))
+            }
+            // Up to 0.9.25 a PC player's Podrace sent its own words, which name a log on that PC.
+            _ if theirs.starts_with("PC game failed") || matches!(theirs, CRASHED | "the emulator crashed") => {
+                told(Kind::Lost, format!("{name}'s game crashed"), "")
             }
             "couldn't connect" => told(Kind::NoLink, "Couldn't connect", format!("{name}'s game gave up first.")),
             _ => told(Kind::Lost, format!("{name}'s game ended"), sentence(theirs)),
@@ -195,7 +208,10 @@ mod tests {
             ("stopped", Kind::Closed, "You stopped the run."),
             ("Partner stopped the run", Kind::Closed, "Partner stopped the run."),
             ("Partner's game ended: Game closed", Kind::Closed, "Partner closed the game."),
-            ("Partner's game ended: the emulator crashed", Kind::Lost, "The emulator crashed."),
+            ("Partner's game ended: the emulator crashed", Kind::Lost, ""),
+            ("Partner's game ended: the game crashed", Kind::Lost, ""),
+            ("Partner's game ended: PC game failed. See pc-run.log", Kind::Lost, ""),
+            ("Partner's game ended: the emulator stopped (code 3)", Kind::Lost, "The emulator stopped (code 3)."),
             ("couldn't connect. Your partner's game didn't start.", Kind::NoLink, "Your partner's game didn't start."),
             ("PC game failed. See pc-run.log", Kind::Failed, ""),
         ] {
@@ -203,6 +219,8 @@ mod tests {
             let ending = Ending::of_room(&run, Some(0), "/run.log".into());
             assert_eq!((ending.kind, ending.why.as_str()), (kind, why), "{detail}");
         }
+        run.detail = "Partner's game ended: PC game failed. See pc-run.log".into();
+        assert_eq!(Ending::of_room(&run, Some(0), "/l".into()).what, "Partner's game crashed");
         run.detail = "Game closed".into();
         assert_eq!(Ending::of_room(&run, Some(pc::CRASH_CODE), "/l".into()).what, "The game crashed");
         run.status = "playing".into();

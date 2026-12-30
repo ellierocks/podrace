@@ -383,7 +383,7 @@ fn reason_for_partner(detail: &str) -> &str {
         // The rest is about a file on this PC.
         "the emulator couldn't start the mods"
     } else {
-        detail
+        ending::for_chat(detail)
     }
 }
 
@@ -1533,8 +1533,9 @@ impl App {
             }
             Event::GameStatus(game::Kind::Solo, status, detail) => {
                 if let Some(solo) = &mut self.solo {
-                    solo.status = status;
-                    solo.detail = detail;
+                    // A solo game says nothing after its last shader, so that one ends the wait.
+                    (solo.status, solo.detail) =
+                        if shaders_done(&status, &detail) { ("starting".into(), String::new()) } else { (status, detail) };
                 }
             }
             Event::GameExited(game::Kind::Solo, code) => {
@@ -1615,7 +1616,7 @@ impl App {
                     } else if detail == "stopped" {
                         "You stopped the run.".to_string()
                     } else {
-                        format!("Run over: {detail}.")
+                        format!("Run over: {}.", ending::for_chat(&detail))
                     });
                 }
                 if let Some(run) = &mut self.run {
@@ -1695,6 +1696,11 @@ impl App {
             }
         }
     }
+}
+
+/// Whether a game's status says that its last shader is ready ("599/599").
+fn shaders_done(status: &str, detail: &str) -> bool {
+    status == "preparing" && detail.split_once('/').is_some_and(|(done, total)| done == total)
 }
 
 /// The run generation a room run's game event belongs to, if it is one.
@@ -2112,6 +2118,13 @@ mod tests {
         );
         assert_eq!(result("playing", "60/6000", &[], Some(0)), Closed);
         assert!(matches!(result("playing", "60/6000", &[], None), Failed(_)));
+    }
+
+    #[test]
+    fn the_last_shader_ends_the_wait() {
+        assert!(super::shaders_done("preparing", "599/599"));
+        assert!(!super::shaders_done("preparing", "437/599"));
+        assert!(!super::shaders_done("connecting", ""));
     }
 
     #[test]
