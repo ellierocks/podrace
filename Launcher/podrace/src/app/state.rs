@@ -62,6 +62,8 @@ pub(crate) struct App {
     pub(crate) codes: Codes,
     /// The codes as they were last saved, as `saved` is for the settings.
     pub(crate) codes_saved: Codes,
+    /// The last save of the settings, and of the codes, couldn't be written: the next one tries again.
+    pub(crate) unsaved: [bool; 2],
     pub(crate) page: Page,
     /// The guided setup of the GameCube version and the PC version.
     pub(crate) setup: [ui::Setup; 2],
@@ -225,6 +227,23 @@ pub(crate) struct App {
 }
 
 impl App {
+    /// Saves the settings if they changed here since they were last saved. Another Podrace window may have
+    /// saved since, and writing everything again would undo that.
+    pub(crate) fn save_settings(&mut self) {
+        if self.settings != self.saved || self.unsaved[0] {
+            self.unsaved[0] = !self.settings.save(&self.dirs);
+            self.saved = self.settings.clone();
+        }
+    }
+
+    /// As `save_settings`, for the Gecko codes.
+    pub(crate) fn save_codes(&mut self) {
+        if self.codes != self.codes_saved || self.unsaved[1] {
+            self.unsaved[1] = !self.codes.save(&self.dirs);
+            self.codes_saved = self.codes.clone();
+        }
+    }
+
     pub(crate) fn new(cc: &eframe::CreationContext<'_>) -> Self {
         ui::style(&cc.egui_ctx);
         let dirs = settings::dirs();
@@ -266,6 +285,7 @@ impl App {
             saved: settings.clone(),
             settings,
             codes_saved: codes.clone(),
+            unsaved: [false; 2],
             codes,
             page: Page::Play,
             setup: Default::default(),

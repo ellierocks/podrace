@@ -320,13 +320,12 @@ impl App {
             }
         }
         if !clicked.is_empty() {
-            self.settings.save(&self.dirs);
+            self.save_settings();
             self.sync_host_room_settings();
             self.tell_mods();
         }
         if codes_before.is_some_and(|before| before != self.codes.list) {
-            self.codes.save(&self.dirs);
-            self.codes_saved = self.codes.clone();
+            self.save_codes();
             self.sync_host_room_settings();
         }
         match action {
@@ -426,7 +425,7 @@ impl App {
 
     fn mod_files_changed(&mut self) {
         self.load_mods(self.shown_game());
-        self.settings.save(&self.dirs);
+        self.save_settings();
         self.sync_host_room_settings();
         self.tell_mods();
     }

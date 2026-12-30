@@ -211,11 +211,11 @@ impl Codes {
         }
     }
 
-    pub fn save(&self, dirs: &Dirs) {
+    /// Whether codes.json was written.
+    pub fn save(&self, dirs: &Dirs) -> bool {
         let _ = std::fs::create_dir_all(&dirs.config);
-        if let Ok(text) = serde_json::to_string_pretty(self) {
-            let _ = write_whole(&dirs.config.join("codes.json"), text.as_bytes());
-        }
+        serde_json::to_string_pretty(self)
+            .is_ok_and(|text| write_whole(&dirs.config.join("codes.json"), text.as_bytes()).is_ok())
     }
 
     /// The enabled codes that can run. An enabled code with a problem is left out (and shown as

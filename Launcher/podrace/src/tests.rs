@@ -217,6 +217,20 @@ fn closing_only_saves_what_changed_here() {
     eframe::App::on_exit(&mut app, None);
     assert!(std::fs::read_to_string(&settings).unwrap().contains("Changed here"));
     assert!(std::fs::read_to_string(&codes).unwrap().contains("mine"));
+
+    // Nor does starting a game or opening a room from a window where nothing changed.
+    std::fs::write(&settings, theirs.0).unwrap();
+    app.save_settings();
+    assert_eq!(std::fs::read_to_string(&settings).unwrap(), theirs.0);
+    // A save that couldn't be written is tried again the next time, also with nothing new to save.
+    std::fs::remove_file(&settings).unwrap();
+    std::fs::create_dir(&settings).unwrap();
+    app.settings.name = "Kept for later".into();
+    app.save_settings();
+    assert!(app.unsaved[0]);
+    std::fs::remove_dir(&settings).unwrap();
+    eframe::App::on_exit(&mut app, None);
+    assert!(!app.unsaved[0] && std::fs::read_to_string(&settings).unwrap().contains("Kept for later"));
 }
 
 #[test]
@@ -247,6 +261,13 @@ fn a_room_only_keeps_so_many_signals_for_a_game_that_is_not_up() {
     }
     assert_eq!(app.pending_signals.len(), super::MAX_PENDING_SIGNALS);
     assert_eq!(app.pending_signals[0]["n"], 0);
+    // The same offer again and again takes one place, so a new address still fits after many rounds.
+    app.pending_signals.truncate(1);
+    for _ in 0..super::MAX_PENDING_SIGNALS {
+        app.on_server(podrace_proto::ServerMsg::Signal { data: serde_json::json!({ "n": 0 }) });
+    }
+    app.on_server(podrace_proto::ServerMsg::Signal { data: serde_json::json!({ "n": "new" }) });
+    assert_eq!(app.pending_signals.len(), 2);
 }
 
 #[test]

@@ -540,7 +540,7 @@ at once: an idle PC room could be started from the other seat (#429), a Windows 
 installed (#430), and crafted JSON could crash the launcher (#431). These are real and can follow the release:
 
 - **Two launchers open at once** each saved all settings and Gecko codes when they closed, so the one closed last undid
-  what the other changed. Since #438 a launcher saves on closing only what was changed in it. Each still clears the
+  what the other changed. Since #438 a launcher saves only what was changed in it. Each still clears the
   other's downloaded update at start: take a lock per profile.
 - **A report held the room's chat and its code**, and the home folder in its paths: fixed in #440, except in the games'
   logs and crash dumps, which go in as they are.
