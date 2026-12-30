@@ -7,65 +7,34 @@
 //! starts, `podrace-pc.dll` appends the rest while it runs, and either can read the whole file. The magic
 //! differs from GameCube's `PODR` (`replays.rs`), so neither kind can be opened as the other.
 
+mod format;
+mod recorded;
+mod timeline;
+
+pub use format::*;
+pub use recorded::*;
+pub use timeline::*;
+
 use std::collections::{BTreeMap, HashSet};
-use std::fmt;
 use std::fs::{self, File};
-use std::io::{self, BufReader, Read, Write};
+use std::io::{self, BufReader, Read};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 
 use crate::mods::{self, Used};
 use crate::runs::{self, Point, Run, What};
 use crate::console_replays::{self, Attempt};
-use crate::replays::{RoomKind, RoomSplit};
+use crate::replays::RoomKind;
 use crate::{chapters, pc, pc_saves, replays};
 
 pub const EXTENSION: &str = "podrace-pc";
 pub const FPS: u32 = replays::FPS;
 
-pub const MAGIC: &[u8; 4] = b"PODP";
-const GAMECUBE_MAGIC: &[u8; 4] = b"PODR";
-/// What this Podrace records: every chunk ends in a checksum, and the game's own state is in the
-/// file. Versions 1 to 3 still play. Rises only when the framing changes, never for a new chunk.
-pub const FORMAT_VERSION: u16 = 4;
-/// Version 2 of a run whose games desynced. From version 4 the DESYNC chunks alone say so.
-const FORMAT_DESYNCED: u16 = 3;
-const FORMAT_CHECKSUMS: u16 = 4;
-const HEADER_SIZE: u64 = 8;
-const CHUNK_HEADER_SIZE: u64 = 5;
-const CHECKSUM_SIZE: u64 = 4;
-const FOOTER_MAGIC: &[u8; 4] = b"ENDP";
-
-pub const TAG_META: u8 = 0x01;
-pub const TAG_SAVES: u8 = 0x02;
-pub const TAG_FRAMES: u8 = 0x03;
-pub const TAG_FOOTER: u8 = 0x04;
-pub const TAG_DESYNC: u8 = 0x05;
-pub const TAG_SUMMARY: u8 = 0x08;
-pub const TAG_EVENT: u8 = 0x09;
-pub const TAG_MODS: u8 = 0x0a;
-pub const TAG_ROOMS: u8 = 0x0b;
-pub const TAG_END_SAVES: u8 = 0x0c;
-const TAG_PROGRESS: u8 = 0x0e;
-const TAG_BEGAN: u8 = 0x0f;
-const DESYNC_FOUND: u32 = 1;
-const DESYNC_REPAIRED: u32 = 2;
-const DESYNC_GAVE_UP: u32 = 3;
-const EVENT_LOAD: u32 = 1;
-const EVENT_MOVIE: u32 = 6;
-const EVENT_MOVIE_ENDED: u32 = 7;
-const SUMMARY_BYTES: usize = 80;
-
 /// The first `LINK_COMPAT` whose PC replays play the same in this version. Raising `LINK_COMPAT`
 /// for a GameCube-only change does not invalidate PC recordings; raise this only when PC
 /// simulation changes.
 pub const FIRST_PLAYABLE_COMPAT: u32 = 94;
-
-fn readable(format_version: u16) -> bool {
-    (1..=FORMAT_VERSION).contains(&format_version)
-}
 
 fn yes() -> bool {
     true
@@ -313,48 +282,6 @@ impl PcReplay {
     }
 }
 
-#[derive(Debug)]
-pub enum OpenError {
-    Io(io::Error),
-    GameCubeReplay,
-    InvalidFormat,
-    UnsupportedFormat(u16),
-    InvalidSaves,
-    NoFrames,
-}
-
-impl std::error::Error for OpenError {}
-
-impl From<io::Error> for OpenError {
-    fn from(err: io::Error) -> Self {
-        Self::Io(err)
-    }
-}
-
-impl fmt::Display for OpenError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Io(e) => write!(f, "{e}"),
-            Self::GameCubeReplay => {
-                write!(f, "That's a GameCube replay (.podrace), not a PC replay.")
-            }
-            Self::InvalidFormat => write!(f, "That isn't a valid Podrace PC replay file."),
-            Self::UnsupportedFormat(v) => write!(
-                f,
-                "This PC replay uses format v{v}, which this version of Podrace can't open. \
-                 Update Podrace to watch it."
-            ),
-            Self::InvalidSaves => {
-                write!(
-                    f,
-                    "The starting saves inside this replay are damaged or invalid."
-                )
-            }
-            Self::NoFrames => write!(f, "This replay has no recorded frames."),
-        }
-    }
-}
-
 #[derive(Clone, Debug)]
 pub struct PcPlaybackData {
     pub meta: PcMeta,
@@ -364,293 +291,6 @@ pub struct PcPlaybackData {
 
 pub fn root(data: &Path) -> PathBuf {
     replays::root(data).join("PC")
-}
-
-/// Writes chunks in the current format, each with a checksum of it and everything before it.
-pub(crate) struct Writer {
-    file: File,
-    sum: crc32fast::Hasher,
-}
-
-impl Writer {
-    pub(crate) fn new(mut file: File) -> io::Result<Self> {
-        let mut header = [0u8; HEADER_SIZE as usize];
-        header[0..4].copy_from_slice(MAGIC);
-        header[4..6].copy_from_slice(&FORMAT_VERSION.to_le_bytes());
-        file.write_all(&header)?;
-        let mut sum = crc32fast::Hasher::new();
-        sum.update(&header);
-        Ok(Self { file, sum })
-    }
-
-    pub(crate) fn chunk(&mut self, tag: u8, payload: &[u8]) -> io::Result<()> {
-        let len = u32::try_from(payload.len())
-            .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "replay chunk too large"))?;
-        let mut header = [0u8; CHUNK_HEADER_SIZE as usize];
-        header[0] = tag;
-        header[1..5].copy_from_slice(&len.to_le_bytes());
-        self.sum.update(&header);
-        self.sum.update(payload);
-        let sum = self.sum.clone().finalize();
-        self.file.write_all(&header)?;
-        self.file.write_all(payload)?;
-        self.file.write_all(&sum.to_le_bytes())?;
-        self.sum = crc32fast::Hasher::new_with_initial(sum);
-        Ok(())
-    }
-}
-
-fn word(bytes: &[u8], at: usize) -> u32 {
-    u32::from_le_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]])
-}
-
-#[derive(Serialize, Deserialize)]
-struct ModList {
-    mods: Vec<Used>,
-}
-
-/// Everything in a file up to its footer, or to where it was cut short or damaged.
-#[derive(Default)]
-struct Contents {
-    meta: Option<PcMeta>,
-    /// None in a file from before replays listed them.
-    mods: Option<Vec<Used>>,
-    /// None when the file has none, an error when they can't be used.
-    saves: Option<Result<pc_saves::Saves, OpenError>>,
-    frames: u32,
-    hashes: u32,
-    desynced: bool,
-    repairs: u32,
-    rooms: Vec<replays::RoomSplit>,
-    /// The rooms are only from the levels.
-    derived: bool,
-    markers: Vec<replays::Marker>,
-    menus: Menus,
-    /// The frame that the Nvidia movie started at, and the one after it.
-    movie: Option<(u32, Option<u32>)>,
-    /// The save table and Free Play. Empty in a file from before 0.9.0.
-    table: Vec<(u32, What)>,
-    clock: Clock,
-    /// Milliseconds since 1970 as the clock began. None in a file from before 0.9.0.
-    began: Option<u64>,
-    /// SHA-256 of each save file, as the run began and as it closed.
-    start_saves: BTreeMap<String, String>,
-    end_saves: BTreeMap<String, String>,
-    /// The file has its footer, so it holds the whole run.
-    complete: bool,
-}
-
-struct Reader {
-    file: BufReader<File>,
-    version: u16,
-    len: u64,
-    /// Bytes not read yet.
-    left: u64,
-    sum: u32,
-}
-
-impl Reader {
-    fn open(path: &Path) -> Result<Self, OpenError> {
-        let file = File::open(path)?;
-        let len = file.metadata()?.len();
-        if len < HEADER_SIZE {
-            return Err(OpenError::InvalidFormat);
-        }
-        let mut file = BufReader::with_capacity(64 << 10, file);
-        let mut header = [0u8; HEADER_SIZE as usize];
-        file.read_exact(&mut header)?;
-        if &header[0..4] == GAMECUBE_MAGIC {
-            return Err(OpenError::GameCubeReplay);
-        }
-        if &header[0..4] != MAGIC {
-            return Err(OpenError::InvalidFormat);
-        }
-        Ok(Self {
-            file,
-            version: u16::from_le_bytes([header[4], header[5]]),
-            len,
-            left: len - HEADER_SIZE,
-            sum: crc32fast::hash(&header),
-        })
-    }
-
-    /// Reads the next chunk header without allocating or reading the payload.
-    /// Returns `(tag, payload_len, checksum_len)` or `None` at EOF or truncation.
-    fn next_header(&mut self) -> io::Result<Option<(u8, u64, u64)>> {
-        if self.left < CHUNK_HEADER_SIZE {
-            return Ok(None);
-        }
-        let mut header = [0u8; CHUNK_HEADER_SIZE as usize];
-        self.file.read_exact(&mut header)?;
-        self.left -= CHUNK_HEADER_SIZE;
-        let tag = header[0];
-        let len = u64::from(word(&header, 1));
-        let sum_size = if self.version >= FORMAT_CHECKSUMS { CHECKSUM_SIZE } else { 0 };
-        if len + sum_size > self.left {
-            return Ok(None);
-        }
-        self.left -= len + sum_size;
-        Ok(Some((tag, len, sum_size)))
-    }
-
-    /// Reads the next chunk in full while verifying its running CRC-32 checksum.
-    fn next_checked(&mut self, payload: &mut Vec<u8>) -> io::Result<Option<u8>> {
-        if self.left < CHUNK_HEADER_SIZE {
-            return Ok(None);
-        }
-        let mut header = [0u8; CHUNK_HEADER_SIZE as usize];
-        self.file.read_exact(&mut header)?;
-        self.left -= CHUNK_HEADER_SIZE;
-        let tag = header[0];
-        let len = u64::from(word(&header, 1));
-        let sum_size = if self.version >= FORMAT_CHECKSUMS { CHECKSUM_SIZE } else { 0 };
-        if len + sum_size > self.left {
-            return Ok(None);
-        }
-        self.left -= len + sum_size;
-        payload.resize(len as usize, 0);
-        self.file.read_exact(payload)?;
-        if sum_size != 0 {
-            let mut stored = [0u8; CHECKSUM_SIZE as usize];
-            self.file.read_exact(&mut stored)?;
-            let mut sum = crc32fast::Hasher::new_with_initial(self.sum);
-            sum.update(&header);
-            sum.update(payload);
-            self.sum = sum.finalize();
-            if self.sum != u32::from_le_bytes(stored) {
-                return Ok(None);
-            }
-        }
-        Ok(Some(tag))
-    }
-
-    /// Reads the file through, up to its end or the first damage.
-    fn contents(&mut self) -> io::Result<Contents> {
-        let mut found = Contents { desynced: self.version == FORMAT_DESYNCED, ..Default::default() };
-        let (mut last_level, mut last_paused) = (None, false);
-        let mut payload = Vec::new();
-        while let Some(tag) = self.next_checked(&mut payload)? {
-            let len = payload.len();
-            match tag {
-                TAG_META => found.meta = serde_json::from_slice(&payload).ok(),
-                TAG_MODS => {
-                    // One that can't be read must not look like a run without mods.
-                    found.mods = Some(serde_json::from_slice::<ModList>(&payload).map_or_else(
-                        |_| vec![Used { name: "unknown".into(), changes_game: true, ..Used::default() }],
-                        |list| list.mods,
-                    ));
-                }
-                TAG_SAVES => {
-                    let saves = decode_saves(&payload);
-                    found.start_saves = saves.as_ref().map(hash_saves).unwrap_or_default();
-                    found.saves = Some(saves.ok_or(OpenError::InvalidSaves));
-                }
-                TAG_FRAMES => {
-                    if len < 8 {
-                        break;
-                    }
-                    let frames = usize::from(u16::from_le_bytes([payload[4], payload[5]]));
-                    let hashes = usize::from(u16::from_le_bytes([payload[6], payload[7]]));
-                    if len != 8 + frames * 4 + hashes * 8
-                        || u64::from(word(&payload, 0)) != u64::from(found.frames) + 1
-                    {
-                        break;
-                    }
-                    found.frames = found.frames.saturating_add(frames as u32);
-                    found.hashes = found.hashes.saturating_add(hashes as u32);
-                }
-                TAG_DESYNC if len >= 4 => {
-                    parse_desync_marker(&payload, &mut found.markers);
-                    found.desynced = true;
-                    found.repairs += u32::from(word(&payload, 0) == DESYNC_REPAIRED);
-                }
-                TAG_ROOMS => found.rooms.extend(replays::decode_rooms(&payload)),
-                TAG_SUMMARY => {
-                    parse_summary_markers(&payload, &mut last_level, &mut last_paused, &mut found.markers);
-                    found.menus.summary(&payload);
-                    found.clock.summary(&payload);
-                }
-                TAG_EVENT => {
-                    parse_event_marker(&payload, &mut found.markers);
-                    if payload.len() >= 12 {
-                        match (word(&payload, 0), &mut found.movie) {
-                            (EVENT_MOVIE, movie) => *movie = Some((word(&payload, 4), None)),
-                            (EVENT_MOVIE_ENDED, Some((_, end))) => *end = Some(word(&payload, 4)),
-                            _ => {}
-                        }
-                    }
-                    found.clock.event(&payload);
-                }
-                TAG_PROGRESS => found.table.extend(payload.chunks_exact(8).filter_map(read_progress)),
-                TAG_BEGAN if len >= 8 => {
-                    found.began = Some(u64::from(word(&payload, 0)) | u64::from(word(&payload, 4)) << 32);
-                }
-                TAG_END_SAVES => {
-                    if let Ok(parsed) = serde_json::from_slice::<EndSavesChunk>(&payload) {
-                        found.end_saves = parsed.slots;
-                    }
-                }
-                TAG_FOOTER => {
-                    found.complete = len == 12
-                        && &payload[8..12] == FOOTER_MAGIC
-                        && word(&payload, 0) == found.frames;
-                    break;
-                }
-                _ => {}
-            }
-        }
-        if found.began.is_none() {
-            found.menus.fix_loads(&mut found.rooms);
-        }
-        found.markers.sort_by_key(|m| (m.frame, m.kind));
-        if found.rooms.is_empty() {
-            let levels: Vec<_> = found.markers.iter().filter(|m| m.kind == replays::MarkerKind::Level).cloned().collect();
-            found.rooms = replays::derive_rooms_from_markers(&levels, found.frames);
-            found.derived = true;
-        }
-        Ok(found)
-    }
-}
-
-/// When the title screen came back to its first menu. Before 0.9.0 the recorder took loading a save for a New
-/// Game, but there the game goes back to that menu by itself, right before it leaves the title screen.
-#[derive(Default)]
-struct Menus {
-    last: u32,
-    back: HashSet<u32>,
-}
-
-impl Menus {
-    fn summary(&mut self, payload: &[u8]) {
-        for entry in payload.chunks_exact(SUMMARY_BYTES) {
-            let menu = word(entry, 16);
-            if menu == 1 && self.last > 1 {
-                self.back.insert(word(entry, 0));
-            }
-            self.last = menu;
-        }
-    }
-
-    fn fix_loads(&self, rooms: &mut [replays::RoomSplit]) {
-        for room in rooms.iter_mut().filter(|r| r.kind == replays::RoomKind::NewGame) {
-            if (0..3).any(|before| self.back.contains(&room.start_frame.saturating_sub(before))) {
-                room.kind = replays::RoomKind::Continue;
-                room.name = "Continue".into();
-            }
-        }
-    }
-}
-
-/// An entry of PROGRESS: the save table, Free Play or the wipe to a level.
-fn read_progress(entry: &[u8]) -> Option<(u32, What)> {
-    let value = u16::from_le_bytes([entry[6], entry[7]]);
-    let what = match entry[4] {
-        1 => What::Table(entry[5], value),
-        2 => What::FreePlay(value != 0),
-        3 if value < 123 => What::Shown(i32::from(value)),
-        _ => return None,
-    };
-    Some((word(entry, 0), what))
 }
 
 /// When each frame was, in milliseconds since the recording began. Frames don't count while the PC game
@@ -734,67 +374,6 @@ fn playback_clock_matches_random_access_at_every_frame() {
     }
 }
 
-impl Contents {
-    fn mods(&mut self) -> Vec<Used> {
-        self.mods.take().unwrap_or_else(|| match &self.meta {
-            Some(meta) if meta.baby_menu => vec![Used::old_baby_menu(meta.solo)],
-            _ => Vec::new(),
-        })
-    }
-}
-
-fn encode_saves(saves: &pc_saves::Saves) -> io::Result<Vec<u8>> {
-    let count = u16::try_from(saves.len())
-        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "too many save files"))?;
-    let mut out = Vec::new();
-    out.extend_from_slice(&count.to_le_bytes());
-    for (name, bytes) in saves {
-        let name_bytes = name.as_bytes();
-        let name_len = u16::try_from(name_bytes.len())
-            .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "save name too long"))?;
-        let data_len = u32::try_from(bytes.len())
-            .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "save file too large"))?;
-        out.extend_from_slice(&name_len.to_le_bytes());
-        out.extend_from_slice(name_bytes);
-        out.extend_from_slice(&data_len.to_le_bytes());
-        out.extend_from_slice(bytes);
-    }
-    Ok(out)
-}
-
-fn decode_saves(mut data: &[u8]) -> Option<pc_saves::Saves> {
-    if data.len() < 2 {
-        return None;
-    }
-    let count = u16::from_le_bytes([data[0], data[1]]) as usize;
-    data = &data[2..];
-    let mut saves = pc_saves::Saves::new();
-    for _ in 0..count {
-        if data.len() < 2 {
-            return None;
-        }
-        let name_len = u16::from_le_bytes([data[0], data[1]]) as usize;
-        data = &data[2..];
-        if data.len() < name_len + 4 {
-            return None;
-        }
-        let name = std::str::from_utf8(&data[..name_len]).ok()?.to_string();
-        data = &data[name_len..];
-        let data_len = u32::from_le_bytes([data[0], data[1], data[2], data[3]]) as usize;
-        data = &data[4..];
-        if data.len() < data_len {
-            return None;
-        }
-        let bytes = data[..data_len].to_vec();
-        data = &data[data_len..];
-        saves.insert(name, bytes);
-    }
-    if !data.is_empty() || !pc_saves::valid(&saves) {
-        return None;
-    }
-    Some(saves)
-}
-
 /// Creates a new single-file `.podrace-pc` replay with its header, metadata, starting saves and mods
 /// already synced on disk so `podrace-pc.dll` can append frames asynchronously.
 pub fn create(
@@ -822,59 +401,6 @@ pub fn create(
     writer.chunk(TAG_MODS, &serde_json::to_vec(&ModList { mods: mods.to_vec() })?)?;
     writer.file.sync_all()?;
     Ok(path)
-}
-
-/// The recordings this PC made: a SHA-256 and a size on each line. It is kept outside the replays, so
-/// a file can't claim to be one. Playback may load the game states saved in these without asking.
-fn recorded_list(data: &Path) -> PathBuf {
-    data.join("pc-recorded.txt")
-}
-
-fn recorded(data: &Path) -> Vec<(String, u64)> {
-    let list = fs::read_to_string(recorded_list(data)).unwrap_or_default();
-    list.lines()
-        .filter_map(|line| line.split_once(' '))
-        .filter_map(|(sum, size)| Some((sum.to_string(), size.parse().ok()?)))
-        .collect()
-}
-
-/// Notes a finished recording as made on this PC.
-pub fn remember(data: &Path, path: &Path) -> io::Result<()> {
-    let line = format!("{} {}\n", pc::sha256_file(path)?, fs::metadata(path)?.len());
-    let mut list = File::options().create(true).append(true).open(recorded_list(data))?;
-    list.write_all(line.as_bytes())
-}
-
-fn saves_after(data: &Path) -> PathBuf {
-    data.join("pc-recorded-saves.txt")
-}
-
-/// Notes the saves that a run left behind when its game stopped without writing the end of its recording,
-/// so that the next one can still be seen to carry on from it.
-pub fn remember_saves(data: &Path, path: &Path, saves: &pc_saves::Saves) -> io::Result<()> {
-    let slots = serde_json::to_string(&hash_saves(saves))?;
-    let line = format!("{} {slots}\n", pc::sha256_file(path)?);
-    File::options().create(true).append(true).open(saves_after(data))?.write_all(line.as_bytes())
-}
-
-/// The saves as a recording's game closed or stopped, by the file itself or by what this PC noted.
-fn noted_saves(data: &Path, path: &Path, end_saves: &mut BTreeMap<String, String>) {
-    if !end_saves.is_empty() {
-        return;
-    }
-    let (Ok(noted), Ok(sum)) = (fs::read_to_string(saves_after(data)), pc::sha256_file(path)) else { return };
-    let found = noted.lines().rev().find_map(|line| line.strip_prefix(&sum));
-    *end_saves = found.and_then(|slots| serde_json::from_str(slots).ok()).unwrap_or_default();
-}
-
-/// Whether this PC recorded this file and it hasn't changed since.
-pub fn recorded_here(data: &Path, path: &Path) -> bool {
-    let Ok(size) = fs::metadata(path).map(|m| m.len()) else {
-        return false;
-    };
-    let mut sums = recorded(data).into_iter().filter(|(_, s)| *s == size).peekable();
-    sums.peek().is_some()
-        && pc::sha256_file(path).is_ok_and(|found| sums.any(|(sum, _)| sum == found))
 }
 
 /// Drop clean immediate closes. Preserve every readable frame after a crash.
@@ -994,16 +520,6 @@ pub fn together(list: Vec<PcReplay>) -> Vec<PcReplay> {
         }
     }
     groups.into_iter().rev().map(merge).collect()
-}
-
-/// The most of the time between two sittings that a video of a run shows.
-const MOST_CLOSED_MS: u32 = 15_000;
-
-/// When in a run a recording of it began, by when the first of them and this one did, after `length` so far. The time
-/// between them counts, if both say when they began.
-fn goes_on_at(first: Option<u64>, this: Option<u64>, length: u32) -> u32 {
-    let since = first.zip(this).and_then(|(first, this)| u32::try_from(this.checked_sub(first)?).ok());
-    since.filter(|&ms| ms >= length).unwrap_or(length)
 }
 
 fn merge(group: Vec<PcReplay>) -> PcReplay {
@@ -1135,129 +651,10 @@ fn list(root: &Path) -> Vec<PcReplay> {
     replays
 }
 
-fn parse_summary_markers(
-    payload: &[u8],
-    last_level: &mut Option<u32>,
-    last_paused: &mut bool,
-    markers: &mut Vec<replays::Marker>,
-) {
-    for entry in payload.chunks_exact(SUMMARY_BYTES) {
-        let frame = word(entry, 0);
-        let level = word(entry, 8);
-        if level != u32::MAX && *last_level != Some(level) {
-            *last_level = Some(level);
-            markers.push(replays::Marker {
-                frame,
-                kind: replays::MarkerKind::Level,
-                level: level as i32,
-                label: replays::format_level(level as i32),
-            });
-        }
-        let paused = word(entry, 20) != 0;
-        if paused && !*last_paused {
-            markers.push(replays::Marker {
-                frame,
-                kind: replays::MarkerKind::Pause,
-                level: -1,
-                label: "Paused".into(),
-            });
-        }
-        *last_paused = paused;
-    }
-}
-
-fn parse_event_marker(payload: &[u8], markers: &mut Vec<replays::Marker>) {
-    if payload.len() >= 12 {
-        let kind = word(payload, 0);
-        let frame = word(payload, 4);
-        if kind == EVENT_LOAD {
-            markers.push(replays::Marker {
-                frame,
-                kind: replays::MarkerKind::Load,
-                level: -1,
-                label: "Load".into(),
-            });
-        }
-    }
-}
-
-fn parse_desync_marker(payload: &[u8], markers: &mut Vec<replays::Marker>) {
-    if payload.len() < 24 {
-        return;
-    }
-    let kind = word(payload, 0);
-    let first = word(payload, 8);
-    match kind {
-        DESYNC_FOUND => {
-            if !markers
-                .iter()
-                .any(|m| m.kind == replays::MarkerKind::Desync && m.frame == first)
-            {
-                markers.push(replays::Marker {
-                    frame: first,
-                    kind: replays::MarkerKind::Desync,
-                    level: -1,
-                    label: "Desync".into(),
-                });
-            }
-        }
-        DESYNC_REPAIRED => {
-            if let Some(existing) = markers
-                .iter_mut()
-                .find(|m| m.kind == replays::MarkerKind::Desync && m.frame == first)
-            {
-                existing.label = "Desync (repaired)".into();
-            } else {
-                markers.push(replays::Marker {
-                    frame: first,
-                    kind: replays::MarkerKind::Desync,
-                    level: -1,
-                    label: "Desync (repaired)".into(),
-                });
-            }
-        }
-        DESYNC_GAVE_UP => {
-            if let Some(existing) = markers
-                .iter_mut()
-                .find(|m| m.kind == replays::MarkerKind::Desync && m.frame == first)
-            {
-                existing.label = "Desync (gave up)".into();
-            } else {
-                markers.push(replays::Marker {
-                    frame: first,
-                    kind: replays::MarkerKind::Desync,
-                    level: -1,
-                    label: "Desync (gave up)".into(),
-                });
-            }
-        }
-        _ => {}
-    }
-}
-
-/// SHA-256 of each file of the save slots.
-fn hash_saves(saves: &pc_saves::Saves) -> BTreeMap<String, String> {
-    let slots = saves.iter().filter(|(name, _)| name.starts_with("lsw_"));
-    slots.map(|(name, bytes)| (name.clone(), format!("{:x}", Sha256::digest(bytes)))).collect()
-}
-
-fn open_contents(path: &Path) -> Result<Contents, OpenError> {
-    let mut reader = Reader::open(path)?;
-    if !readable(reader.version) {
-        return Err(OpenError::UnsupportedFormat(reader.version));
-    }
-    Ok(reader.contents()?)
-}
-
 /// The timeline's markers (levels, loads, pauses and desyncs), up to the first damage.
 #[cfg(test)]
 pub fn timeline(path: &Path) -> Result<Vec<replays::Marker>, OpenError> {
     Ok(open_contents(path)?.markers)
-}
-
-#[derive(Deserialize)]
-struct EndSavesChunk {
-    slots: BTreeMap<String, String>,
 }
 
 /// The timeline's markers and the rooms, which older files only have the levels for.
@@ -1285,17 +682,6 @@ pub(crate) struct PcChainDetails {
     pub rooms: Vec<replays::RoomSplit>,
     pub start_saves: BTreeMap<String, String>,
     pub end_saves: BTreeMap<String, String>,
-}
-
-impl Contents {
-    /// Its rooms (from the levels in older files) and saves.
-    fn chain_details(&mut self) -> PcChainDetails {
-        PcChainDetails {
-            rooms: std::mem::take(&mut self.rooms),
-            start_saves: std::mem::take(&mut self.start_saves),
-            end_saves: std::mem::take(&mut self.end_saves),
-        }
-    }
 }
 
 /// What tells whether a recording carries on from another. Reads up to the first damage.
@@ -1331,126 +717,6 @@ fn playback_data(found: &mut Contents) -> Result<PcPlaybackData, OpenError> {
         meta: found.meta.take().unwrap_or_default(),
         saves: saves.unwrap_or_default(),
     })
-}
-
-/// A run to watch: its recordings one after the other, on one timeline. It counts every input, including title
-/// screens before New Game, while the times of a run have another origin.
-#[derive(Debug, Default)]
-pub struct RunTimeline {
-    pub starts: Vec<u32>,
-    pub total: u32,
-    /// The game was restarted before it had shown more than its logos in these.
-    pub empty: Vec<bool>,
-    /// How long it took from the first recording's start to the last one's end, in milliseconds.
-    pub length_ms: u32,
-    marks: Vec<u8>,
-}
-
-impl RunTimeline {
-    /// Reads each part once for both the shared timeline and the data needed to launch it.
-    pub fn open(paths: &[PathBuf]) -> Result<(Self, Vec<PcPlaybackData>), String> {
-        Self::open_with(paths, None)
-    }
-
-    /// The same for a video, which has the time the game was closed in it. Between two games of one sitting
-    /// (Ctrl+Shift+R) that is all of it. A run that was saved and carried on later has `MOST_CLOSED_MS` of it,
-    /// as it has when it's watched (Launcher/pc/replay.c).
-    pub fn open_for_video(paths: &[PathBuf]) -> Result<(Self, Vec<PcPlaybackData>), String> {
-        Self::open_with(paths, Some(MOST_CLOSED_MS))
-    }
-
-    fn open_with(paths: &[PathBuf], most_closed: Option<u32>) -> Result<(Self, Vec<PcPlaybackData>), String> {
-        let mut run = Self::default();
-        let mut recordings = Vec::with_capacity(paths.len());
-        let (mut began, mut length) = (None, 0);
-        // The sitting of the part before, and how much time between parts was left out so far.
-        let (mut sitting, mut cut) = (0, 0u64);
-        for (part, path) in paths.iter().enumerate() {
-            let mut found = open_contents(path).map_err(|e| e.to_string())?;
-            let (session, started) = found.meta.as_ref().map_or((0, 0), |meta| (meta.session, meta.started));
-            recordings.push(playback_data(&mut found).map_err(|e| e.to_string())?);
-            let base = run.total;
-            if part == 0 {
-                began = found.began;
-            }
-            let mut at = goes_on_at(began, found.began.map(|at| at.saturating_sub(cut)), length);
-            let latest = most_closed.filter(|_| part > 0 && (session == 0 || session != sitting));
-            if let Some(latest) = latest.map(|most| length.saturating_add(most)).filter(|&latest| at > latest) {
-                cut += u64::from(at - latest);
-                at = latest;
-            }
-            sitting = if session != 0 { session } else { started };
-            // Never rely on the lengths that an archive gives.
-            run.total = base.checked_add(found.frames).filter(|&n| n <= i32::MAX as u32).ok_or("The run is too long.")?;
-            run.starts.push(base);
-            let shown = |m: &replays::Marker| m.kind == replays::MarkerKind::Level && m.frame + 2 <= found.frames;
-            run.empty.push(found.frames < 1000 && !found.markers.iter().any(shown));
-            let mut add = |line: String| run.marks.extend(line.bytes().chain([b'\n']));
-            // Where its frames stop following each other at 60 a second, such as over a load.
-            let mut told = None;
-            let clock_frames = if found.clock.frames.is_empty() && u64::from(found.frames) * 1000 / 60 <= u64::from(u32::MAX) {
-                1
-            } else {
-                found.frames
-            };
-            for (frame, ms) in (1..).zip(found.clock.times(clock_frames)) {
-                let ms = at.saturating_add(ms);
-                let next = told.map(|(from, start)| replays::frames_ms(frame - from, false).saturating_add(start));
-                if next.is_none_or(|next| next.abs_diff(ms) > 8) {
-                    add(format!("clock {} {ms}", base + frame));
-                    told = Some((frame, ms));
-                }
-            }
-            length = at.saturating_add(found.clock.ms(found.frames));
-            run.length_ms = length;
-            if let Some((start, end)) = found.movie.filter(|&(start, _)| (1..=found.frames).contains(&start)) {
-                // The game was closed during it if it has no end.
-                let end = end.unwrap_or(found.frames + 1).clamp(start, found.frames + 1);
-                add(format!("movie {} {}", base + start, base + end));
-            }
-            if paths.len() > 1 {
-                add(format!("{} 5 -1", base + 1));
-            }
-            for marker in found.markers.iter().filter(|m| (1..=found.frames).contains(&m.frame)) {
-                let kind = match marker.kind {
-                    replays::MarkerKind::Level => 1,
-                    replays::MarkerKind::Load => 2,
-                    replays::MarkerKind::Pause => 3,
-                    replays::MarkerKind::Desync => 4,
-                };
-                add(format!("{} {kind} {}", base + marker.frame, marker.level));
-            }
-            for room in found.rooms.iter().filter(|_| !found.derived) {
-                let RoomSplit { start_frame: start, end_frame: end, level, kind, flags, ref name, .. } = room.clone().later(base);
-                let name: String = name.chars().filter(|c| !c.is_control()).collect();
-                add(format!("room {start} {end} {level} {} {flags} {name}", kind as u8));
-            }
-        }
-        Ok((run, recordings))
-    }
-
-    /// Writes what the game reads (Launcher/pc/replay.c). `parts`: each recording, and the file its moments are
-    /// kept in, both as the game has to name them.
-    pub fn write(&self, file: &Path, parts: &[(String, String)]) -> io::Result<()> {
-        let mut out = String::new();
-        for (i, (recording, moments)) in parts.iter().enumerate() {
-            if [recording, moments].iter().any(|name| name.contains(['\t', '\n', '\r'])) {
-                return Err(io::Error::other("the game can't open a file with that name"));
-            }
-            let base = self.starts[i];
-            let end = self.starts.get(i + 1).unwrap_or(&self.total);
-            out.push_str(&format!("part {base} {}\t{recording}\t{moments}\n", end - base));
-        }
-        fs::write(file, [out.as_bytes(), &self.marks].concat())
-    }
-
-    pub fn locate(&self, frame: u32) -> Option<(usize, u32)> {
-        if frame == 0 || frame > self.total {
-            return None;
-        }
-        let index = self.starts.partition_point(|&base| base < frame).checked_sub(1)?;
-        Some((index, frame - self.starts[index]))
-    }
 }
 
 /// Validates and copies an external `.podrace-pc` file into Podrace's PC replays folder.
@@ -1502,7 +768,7 @@ pub(crate) fn copy_whole(src: &Path, dst: &Path) -> io::Result<()> {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use std::io::{Seek, SeekFrom};
+    use std::io::{Seek, SeekFrom, Write};
 
     fn sample_meta() -> PcMeta {
         PcMeta {
