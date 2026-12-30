@@ -38,6 +38,9 @@ your PC. Joining a stranger's room is like running a program they gave you.
 
 To change single buttons, open **Controls**. **Set all in order** goes through every action.
 
+If your stick drifts, or no longer goes all the way on one side, use **Stick calibration** there: let go of the stick,
+then roll it around its edge twice.
+
 ### Controls
 
 | | Player 1 | Player 2 |

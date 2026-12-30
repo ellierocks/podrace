@@ -8,6 +8,7 @@ use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
 
 use crate::pc_input::DEVICES;
+use crate::pc_stick::Place;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Pad {
@@ -48,6 +49,8 @@ pub struct Seen {
     pub ready: bool,
     /// By device number, less one (crate::pc_input::device).
     pub pads: [Option<Pad>; DEVICES as usize],
+    /// Where each one's left stick is, before any calibration.
+    pub sticks: [Option<Place>; DEVICES as usize],
     pub adapter: Adapter,
     /// Controllers the system has that the game can't read.
     pub others: Vec<String>,
@@ -55,7 +58,8 @@ pub struct Seen {
 }
 
 impl Seen {
-    fn read(&mut self, line: &str) {
+    /// Returns a stick's move, with its device.
+    fn read(&mut self, line: &str) -> Option<(u8, Place)> {
         let line = line.trim_end();
         if let Some(names) = line.strip_prefix("others") {
             self.others = names
@@ -63,7 +67,7 @@ impl Seen {
                 .filter(|n| !n.is_empty())
                 .map(str::to_owned)
                 .collect();
-            return;
+            return None;
         }
         let words: Vec<&str> = line.split(' ').collect();
         let slot = |n: &str| {
@@ -85,6 +89,7 @@ impl Seen {
             ["gone", n] => {
                 if let Some(slot) = slot(n) {
                     self.pads[slot] = None;
+                    self.sticks[slot] = None;
                 }
             }
             ["pad", n, vendor, _, held] => {
@@ -96,14 +101,25 @@ impl Seen {
                     self.pads[slot] = Some(Pad { vendor, held });
                 }
             }
+            ["stick", n, x, y] => {
+                if let (Some(slot), Ok(x), Ok(y)) = (slot(n), x.parse(), y.parse()) {
+                    self.sticks[slot] = Some([x, y]);
+                    return Some((slot as u8 + 1, [x, y]));
+                }
+            }
             _ => {}
         }
+        None
     }
 }
+
+/// More moves than this without anyone taking them aren't wanted.
+const MOVES: usize = 1000;
 
 #[derive(Default)]
 struct Shared {
     seen: Seen,
+    moves: Vec<(u8, Place)>,
     child: Option<Child>,
     stopped: bool,
 }
@@ -133,6 +149,11 @@ impl Watcher {
 
     pub fn seen(&self) -> Seen {
         self.0.lock().unwrap().seen.clone()
+    }
+
+    /// Every place the sticks have been since this was last asked, so that none is missed between two frames.
+    pub fn moves(&self) -> Vec<(u8, Place)> {
+        std::mem::take(&mut self.0.lock().unwrap().moves)
     }
 }
 
@@ -177,7 +198,16 @@ fn watch(
     };
     for line in output.into_iter().flat_map(|o| BufReader::new(o).lines()) {
         let Ok(line) = line else { break };
-        shared.lock().unwrap().seen.read(&line);
+        let mut shared = shared.lock().unwrap();
+        if let Some(moved) = shared.seen.read(&line) {
+            // Many of these come each second, so whoever wants them looks for them.
+            if shared.moves.len() >= MOVES {
+                shared.moves.clear();
+            }
+            shared.moves.push(moved);
+            continue;
+        }
+        drop(shared);
         wake();
     }
     // Taken first, so a drop never waits on this thread's wait.
@@ -202,6 +232,7 @@ mod tests {
             "pad 12 0000 0000 00000010",
             "adapter busy",
             "others\tDualSense",
+            "stick 3 -32768 12\r",
             "ready",
         ] {
             seen.read(line);
@@ -212,6 +243,8 @@ mod tests {
         assert_eq!(seen.pads[11].unwrap().held, 1 << 4);
         assert_eq!(seen.adapter, Adapter::Busy);
         assert_eq!(seen.others, ["DualSense"]);
+        assert_eq!(seen.sticks[2], Some([-32768, 12]));
+        assert_eq!(seen.read("stick 1 5 6"), Some((1, [5, 6])));
         for line in ["gone 1", "others", "gone 12", "pad 13 0 0 0", "adapter none", "gone 0", "pad 2 x y z", ""] {
             seen.read(line);
         }

@@ -17,6 +17,7 @@ enum { CODE_LEFT_STICK = 16, CODE_LEFT_TRIGGER = 20, CODE_RIGHT_TRIGGER, CODE_RI
 typedef struct {
     DWORD buttons; // Codes 0 to 15, 20 and 21.
     SHORT axis[4]; // Left x and y, right x and y. Right and up are positive.
+    SHORT raw[2];  // The left stick as the controller says it, for calibration.
 } Pad;
 
 // Every code held, sticks included.
@@ -26,6 +27,19 @@ DWORD pad_bits(const Pad *pad);
 // FALSE while it isn't connected. The first read of each controller family starts its background
 // watcher thread so disconnected controllers never stall the game thread.
 BOOL device_read(BYTE device, Pad *pad);
+
+// How a controller's left stick was measured (Launcher/podrace/src/pc_stick.rs), as Pad's `raw`.
+typedef struct {
+    SHORT rest[2];
+    SHORT way[8][2]; // The furthest it goes to the right, then on every 45 degrees counterclockwise.
+} StickShape;
+
+// Uses the calibrations in PODRACE_PC_STICKS, as in "5:0,0,...;6:...": a device, then 18 numbers. FALSE, and
+// none of them, if it can't be read.
+BOOL device_sticks(const char *text);
+BOOL stick_shape_valid(const StickShape *shape);
+// Where a stick without wear would be, which rests at 0 and goes 32767 each way.
+void stick_calibrate(const StickShape *shape, const SHORT raw[2], SHORT axis[2]);
 
 // Discards any latched button presses for a device (used while the game window is unfocused).
 void device_clear_latch(BYTE device);

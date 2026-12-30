@@ -231,6 +231,58 @@ static void test_adapter(void) {
     assert(origin.ready && origin.center[0] == 128 && pad.axis[0] > 30000);
 }
 
+static void test_calibration(void) {
+    // A GameCube stick that rests off the middle, turned a little, and worn to the left.
+    StickShape shape = {.rest = {1000, -700}};
+    for (int i = 0; i < 8; ++i) {
+        double angle = (i * 45 + 4) * 3.14159265358979 / 180, reach = 22800 - (i > 2 && i < 6 ? 4000 : 0);
+        shape.way[i][0] = (SHORT)(1000 + cos(angle) * reach);
+        shape.way[i][1] = (SHORT)(-700 + sin(angle) * reach);
+    }
+    assert(stick_shape_valid(&shape));
+    SHORT axis[2];
+    stick_calibrate(&shape, shape.rest, axis);
+    assert(!axis[0] && !axis[1]);
+    for (int i = 0; i < 8; ++i) {
+        double angle = i * 45 * 3.14159265358979 / 180;
+        // Each notch is all the way, exactly that way, and half way there is half of it.
+        for (int part = 1; part <= 2; ++part) {
+            SHORT raw[2] = {(SHORT)(1000 + (shape.way[i][0] - 1000) / part), (SHORT)(-700 + (shape.way[i][1] + 700) / part)};
+            stick_calibrate(&shape, raw, axis);
+            assert(fabs(axis[0] - cos(angle) * 32767 / part) < 8 && fabs(axis[1] - sin(angle) * 32767 / part) < 8);
+        }
+    }
+    // Nothing goes further than a good stick, and there is no jump from one way to the next.
+    SHORT before[2] = {32767, 0};
+    for (int tenth = 0; tenth <= 3600; ++tenth) {
+        double angle = (tenth / 10.0 + 4) * 3.14159265358979 / 180;
+        SHORT raw[2] = {(SHORT)(1000 + cos(angle) * 30000), (SHORT)(-700 + sin(angle) * 30000)};
+        stick_calibrate(&shape, raw, axis);
+        assert(hypot(axis[0], axis[1]) < 32770 && hypot(axis[0], axis[1]) > 32760);
+        assert(hypot(axis[0] - before[0], axis[1] - before[1]) < 120);
+        memcpy(before, axis, sizeof(before));
+    }
+
+    char text[512];
+    int n = sprintf(text, "5:%d,%d", shape.rest[0], shape.rest[1]);
+    for (int i = 0; i < 8; ++i)
+        n += sprintf(text + n, ",%d,%d", shape.way[i][0], shape.way[i][1]);
+    assert(device_sticks(text));
+    text[0] = '6';
+    strcpy(text + n, ";");
+    assert(device_sticks(text));
+    strcpy(text + n, ",1");
+    assert(!device_sticks(text));
+    assert(!device_sticks("5:1,2") && !device_sticks("13:0") && !device_sticks("x") && device_sticks(""));
+    // Flat, or the wrong way around.
+    SHORT kept[2] = {shape.way[0][0], shape.way[0][1]};
+    memcpy(shape.way[0], shape.rest, sizeof(kept));
+    assert(!stick_shape_valid(&shape));
+    memcpy(shape.way[0], shape.way[1], sizeof(kept));
+    memcpy(shape.way[1], kept, sizeof(kept));
+    assert(!stick_shape_valid(&shape));
+}
+
 static void test_playstation(void) {
     const DWORD expected = XINPUT_GAMEPAD_A | XINPUT_GAMEPAD_DPAD_RIGHT | XINPUT_GAMEPAD_START |
                            XINPUT_GAMEPAD_LEFT_SHOULDER | 1u << CODE_LEFT_TRIGGER;
@@ -728,6 +780,7 @@ int main(void) {
     test_sticks();
     test_game_bytes();
     test_adapter();
+    test_calibration();
     test_playstation();
     test_asset_cache();
     test_present_recovery();

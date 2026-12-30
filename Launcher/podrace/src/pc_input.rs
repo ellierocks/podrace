@@ -29,6 +29,9 @@ pub struct Player {
     pub controller: Option<u8>,
     pub keys: Codes,
     pub buttons: Codes,
+    /// The controller's stick calibration, only on the way to the game (Settings::with_sticks).
+    #[serde(skip)]
+    pub stick: Option<crate::pc_stick::Shape>,
 }
 
 /// Bindings as the settings file has them. Before the two switches there were nine of each.
@@ -49,6 +52,7 @@ impl TryFrom<Saved> for Player {
             controller: saved.controller,
             keys: with_switches(&saved.keys, &keys)?,
             buttons: with_switches(&saved.buttons, &buttons)?,
+            stick: None,
         })
     }
 }
@@ -74,6 +78,7 @@ pub fn defaults(port: usize) -> Player {
             [37, 39, 38, 40, 97, 98, 99, 101, 113, 100, 102]
         },
         buttons: default_buttons(Kind::Xbox),
+        stick: None,
     }
 }
 

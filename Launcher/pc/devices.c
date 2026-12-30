@@ -3,6 +3,7 @@
 #include "stock.h"
 
 #include <hidsdi.h>
+#include <math.h>
 #include <setupapi.h>
 #include <stdlib.h>
 #include <string.h>
@@ -74,6 +75,8 @@ BOOL decode_adapter_origin(const BYTE *report, DWORD size, int port, AdapterOrig
                     (p[2] & 2 ? XINPUT_GAMEPAD_RIGHT_SHOULDER : 0) |
                     (p[2] & 4 || p[8] > 120 ? RIGHT_TRIGGER : 0) |
                     (p[2] & 8 || p[7] > 120 ? LEFT_TRIGGER : 0);
+    pad->raw[0] = axis(p[3], 128, FALSE);
+    pad->raw[1] = axis(p[4], 128, FALSE);
     // The stick's gate stops it well short of the full byte, the C-stick's a little shorter.
     pad->axis[0] = axis_from(p[3], center[0], 89, FALSE);
     pad->axis[1] = axis_from(p[4], center[1], 89, FALSE);
@@ -163,6 +166,7 @@ BOOL decode_playstation(WORD product, DWORD length, const BYTE *report, DWORD si
                     (trigger[1] > XINPUT_GAMEPAD_TRIGGER_THRESHOLD ? RIGHT_TRIGGER : 0);
     for (int i = 0; i < 4; ++i)
         pad->axis[i] = axis(stick[i], 127, i & 1);
+    memcpy(pad->raw, pad->axis, sizeof(pad->raw));
     return TRUE;
 }
 
@@ -257,6 +261,7 @@ static void decode_xinput(const XINPUT_STATE *state, Pad *pad) {
                    (g->bRightTrigger > XINPUT_GAMEPAD_TRIGGER_THRESHOLD ? RIGHT_TRIGGER : 0);
     const SHORT axes[4] = {g->sThumbLX, g->sThumbLY, g->sThumbRX, g->sThumbRY};
     memcpy(pad->axis, axes, sizeof(axes));
+    memcpy(pad->raw, axes, sizeof(pad->raw));
 }
 
 static BOOL poll_xinput_slot(int slot, BOOL try_only) {
@@ -645,6 +650,84 @@ static DWORD WINAPI sony_thread(void *unused) {
             find_sony();
 }
 
+// --- Calibration ---------------------------------------------------------------------------------
+
+static StickShape shapes[3 * SLOTS];
+static BOOL shaped[3 * SLOTS];
+
+static float cross(const float a[2], const float b[2]) {
+    return a[0] * b[1] - a[1] * b[0];
+}
+
+static void from_rest(const StickShape *shape, const SHORT place[2], float out[2]) {
+    for (int i = 0; i < 2; ++i)
+        out[i] = (float)place[i] - shape->rest[i];
+}
+
+BOOL stick_shape_valid(const StickShape *shape) {
+    for (int i = 0; i < 8; ++i) {
+        float a[2], b[2];
+        from_rest(shape, shape->way[i], a);
+        from_rest(shape, shape->way[(i + 1) % 8], b);
+        // In order around the middle, with no two in line, and none so near that a touch would be full tilt.
+        if (hypotf(a[0], a[1]) < 0.25f * 32767 || cross(a, b) < 0.25f * hypotf(a[0], a[1]) * hypotf(b[0], b[1]) ||
+            a[0] * b[0] + a[1] * b[1] <= 0)
+            return FALSE;
+    }
+    return TRUE;
+}
+
+void stick_calibrate(const StickShape *shape, const SHORT raw[2], SHORT axis[2]) {
+    static const float half = 0.70710678f;
+    const float to[8][2] = {{1, 0}, {half, half}, {0, 1}, {-half, half}, {-1, 0}, {-half, -half}, {0, -1}, {half, -half}};
+    float at[2];
+    from_rest(shape, raw, at);
+    axis[0] = axis[1] = 0;
+    for (int i = 0; i < 8; ++i) {
+        int next = (i + 1) % 8;
+        float a[2], b[2];
+        from_rest(shape, shape->way[i], a);
+        from_rest(shape, shape->way[next], b);
+        // As so much of the one way and so much of the next.
+        float whole = cross(a, b), one = cross(at, b) / whole, two = cross(a, at) / whole;
+        if (one < 0 || two < 0)
+            continue;
+        float x = one * to[i][0] + two * to[next][0], y = one * to[i][1] + two * to[next][1];
+        float tilt = hypotf(x, y), most = tilt > 1 ? 32767 / tilt : 32767;
+        axis[0] = (SHORT)lroundf(x * most);
+        axis[1] = (SHORT)lroundf(y * most);
+        return;
+    }
+}
+
+BOOL device_sticks(const char *text) {
+    memset(shaped, 0, sizeof(shaped));
+    while (*text) {
+        char *end;
+        long device = strtol(text, &end, 10);
+        if (device < DEV_XINPUT || device > DEV_LAST || *end != ':')
+            goto bad;
+        SHORT numbers[18];
+        for (int i = 0; i < 18; ++i) {
+            text = end + 1;
+            long value = strtol(text, &end, 10);
+            if (end == text || value < -32768 || value > 32767 || (i < 17 && *end != ','))
+                goto bad;
+            numbers[i] = (SHORT)value;
+        }
+        StickShape *shape = &shapes[device - DEV_XINPUT];
+        memcpy(shape, numbers, sizeof(*shape));
+        if ((*end && *end != ';') || !stick_shape_valid(shape))
+            goto bad;
+        shaped[device - DEV_XINPUT] = TRUE;
+        text = *end ? end + 1 : end;
+    }
+    return TRUE;
+bad:
+    memset(shaped, 0, sizeof(shaped));
+    return FALSE;
+}
+
 // --- Reading -------------------------------------------------------------------------------------
 
 void device_clear_latch(BYTE device) {
@@ -656,11 +739,7 @@ void device_clear_latch(BYTE device) {
     ReleaseSRWLockExclusive(&latest_lock);
 }
 
-BOOL device_read(BYTE device, Pad *pad) {
-    memset(pad, 0, sizeof(*pad));
-    if (device < DEV_XINPUT || device > DEV_LAST)
-        return FALSE;
-    int slot = device - DEV_XINPUT;
+static BOOL read_slot(BYTE device, int slot, Pad *pad) {
     if (device < DEV_GAMECUBE) {
         InitOnceExecuteOnce(&xinput_thread_once, start_xinput_thread, NULL, NULL);
         LONG bit = 1L << slot;
@@ -684,6 +763,17 @@ BOOL device_read(BYTE device, Pad *pad) {
                 CloseHandle(thread);
         }
     }
+    return connected;
+}
+
+BOOL device_read(BYTE device, Pad *pad) {
+    memset(pad, 0, sizeof(*pad));
+    if (device < DEV_XINPUT || device > DEV_LAST)
+        return FALSE;
+    int slot = device - DEV_XINPUT;
+    BOOL connected = read_slot(device, slot, pad);
+    if (connected && shaped[slot])
+        stick_calibrate(&shapes[slot], pad->raw, pad->axis);
     return connected;
 }
 

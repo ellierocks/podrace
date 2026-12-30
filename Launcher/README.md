@@ -110,6 +110,9 @@ larger of the stick's two axes for how far it's pushed and runs from 80%. A roun
 71% of each axis on a diagonal, so a full push there walks. Podrace stretches the circle to the
 square the game expects and keeps the angle, so the same push gives the same speed in every
 direction, no faster than the keyboard's. No Steam Input or DS4Windows gate setting is needed.
+**Stick calibration** on the **Controls** page measures where a controller's stick rests and how far it goes in
+eight directions, notches included. The game then has it rest in the middle and scales each direction to full
+tilt, never past what a stick without wear gives. It's saved for that controller's number or adapter port.
 By default Player 1 moves with WASD, jumps and confirms with J, attacks with K, uses the
 Force with L, tags with I and pauses with Esc. Player 2 uses the arrow keys and numpad
 1, 2, 3 and 5. In Free Play, **Switch left** and **Switch right** change characters: Q and E for

@@ -27,6 +27,7 @@ mod pc;
 mod pc_input;
 mod pc_linux;
 mod pc_pads;
+mod pc_stick;
 mod pc_replays;
 mod pc_saves;
 mod pc_watch;
@@ -952,6 +953,8 @@ struct App {
     input_preview: Option<(pad_art::Art, input_window::Moving)>,
     /// The PC action waiting for a key or button.
     pc_binding: Option<ui::PcBinding>,
+    /// The stick calibration under way.
+    pc_rolling: Option<pc_stick::Rolling>,
     /// The PC controls were drawn this frame.
     pc_controls_shown: bool,
     /// Linux setup checks and common-prefix game folder discovery for the PC tab.
@@ -1128,6 +1131,7 @@ impl App {
             inputs: input_window::Inputs::listen(),
             input_preview: Default::default(),
             pc_binding: None,
+            pc_rolling: None,
             pc_controls_shown: false,
             pc_linux: None,
             shader_prep: None,
@@ -1364,7 +1368,7 @@ impl App {
         self.pc_starting = true;
         self.settings.save(&self.dirs);
         let display = self.settings.pc_display();
-        let players = self.settings.pc_players;
+        let players = self.settings.with_sticks(self.settings.pc_players);
         let skip_intro = self.settings.pc_skip_intro;
         let started = replays::now();
         if !again {
@@ -2601,6 +2605,7 @@ impl App {
         // The controllers' watcher holds the adapter open.
         self.pc_pads = None;
         self.pc_binding = None;
+        self.pc_rolling = None;
         let tx = self.events_tx.clone();
         let wake = self.wake.clone();
         std::thread::spawn(move || {
@@ -3656,6 +3661,7 @@ impl App {
         // The game needs the adapter, and a minimised window doesn't draw the page that frees it.
         self.pc_pads = None;
         self.pc_binding = None;
+        self.pc_rolling = None;
         let install = match self.pc_install().cloned() {
             Some(Ok(install)) => install,
             Some(Err(why)) => {
@@ -3790,7 +3796,7 @@ impl App {
         let recording = self.run.as_ref().and_then(|run| run.replay.clone());
         self.share_run(RoomMode::Pc, recording.as_deref(), again);
         let display = self.settings.pc_display();
-        let players = self.settings.pc_link_players();
+        let players = self.settings.with_sticks(self.settings.pc_link_players());
         let log = self.dirs.data.join("pc-run.log");
         let run_dir = pc_saves::run_dir(&self.dirs.data);
         let events = self.events_tx.clone();

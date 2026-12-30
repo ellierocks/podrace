@@ -136,7 +136,10 @@ impl App {
                         banner_fixed(ui, "Close the game to change its controls.", ACCENT);
                     }
                     let main = |app: &mut Self, ui: &mut egui::Ui| {
-                        ui.add_enabled_ui(!busy, |ui| app.pc_controls(ui, busy, blocker, gc_adapter));
+                        ui.add_enabled_ui(!busy, |ui| {
+                            app.pc_controls(ui, busy, blocker, gc_adapter);
+                            app.stick_calibration(ui);
+                        });
                     };
                     let hotkeys = |app: &mut Self, ui: &mut egui::Ui| {
                         hotkeys_card(
@@ -544,7 +547,7 @@ fn state_line(ui: &mut egui::Ui, color: Color32, text: &str) -> egui::Response {
 
 /// The most a group of bindings takes, and the space between two.
 const GROUP: f32 = 360.0;
-const GAP: f32 = 28.0;
+pub(super) const GAP: f32 = 28.0;
 
 /// Text at the left of a cell `width` wide.
 fn cell(ui: &mut egui::Ui, text: &str, width: f32, height: f32, size: f32, color: Color32) {

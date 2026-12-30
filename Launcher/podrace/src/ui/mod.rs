@@ -35,6 +35,7 @@ mod settings_page;
 mod setup;
 mod shell;
 mod splits;
+mod stick_card;
 mod theme;
 mod widgets;
 mod wii_guide;
@@ -179,6 +180,7 @@ impl App {
         if !self.pc_controls_shown {
             self.pc_pads = None;
             self.pc_binding = None;
+            self.pc_rolling = None;
         }
     }
 }

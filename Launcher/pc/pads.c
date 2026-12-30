@@ -3,6 +3,7 @@
 // and what is held on them, through the same code (and on Linux the same Wine) as the game.
 //
 //   pad 1 045e 0b13 00001000   a device (devices.h), its vendor, product and held codes
+//   stick 1 -32768 0          where its left stick is, each time it moves
 //   gone 1
 //   adapter ready              or none, driver (it needs WinUSB) or busy
 //   others<TAB>name<TAB>name   controllers Windows sees but the game can't read
@@ -85,6 +86,7 @@ int watch_pads(void) {
     BOOL connected[DEV_LAST + 1] = {0};
     DWORD held[DEV_LAST + 1] = {0};
     WORD vendor[DEV_LAST + 1] = {0}, product[DEV_LAST + 1] = {0};
+    SHORT stick[DEV_LAST + 1][2] = {0};
     AdapterState adapter = ADAPTER_NONE;
     for (DWORD tick = 0;; ++tick) {
         for (BYTE device = DEV_XINPUT; device <= DEV_LAST; ++device) {
@@ -97,6 +99,10 @@ int watch_pads(void) {
                 printf("pad %u %04x %04x %08lx\n", device, vendor[device], product[device], bits);
             else if (!here && connected[device])
                 printf("gone %u\n", device);
+            if (here && (!connected[device] || memcmp(stick[device], pad.raw, sizeof(pad.raw)))) {
+                printf("stick %u %d %d\n", device, pad.raw[0], pad.raw[1]);
+                memcpy(stick[device], pad.raw, sizeof(pad.raw));
+            }
             connected[device] = here;
             held[device] = bits;
         }

@@ -958,6 +958,14 @@ fn configure_env(
     } else {
         command.env_remove("PODRACE_PC_INPUT");
     }
+    let mut sticks: Vec<_> =
+        players.iter().flatten().filter_map(|p| Some(p.stick?.encode(p.controller?))).collect();
+    sticks.dedup();
+    if sticks.is_empty() {
+        command.env_remove("PODRACE_PC_STICKS");
+    } else {
+        command.env("PODRACE_PC_STICKS", sticks.join(";"));
+    }
     if !WINE {
         // Left alone otherwise, so either variable still works from a command prompt.
         if let Some(hz) = display.refresh {
@@ -2149,6 +2157,27 @@ mod tests {
         assert!(borderless(fullscreen, None));
         assert!(!borderless(fullscreen, Some(&plan)));
         assert!(!borderless(Display { windowed: true, ..fullscreen }, None));
+    }
+
+    #[test]
+    fn the_game_gets_the_calibration_of_the_controllers_in_use() {
+        let mut settings = crate::settings::Settings::default();
+        let shape = crate::pc_stick::Shape { rest: [3, 4], ways: [[5, 6]; 8] };
+        settings.pc_sticks.insert(5, shape);
+        let env = |settings: &crate::settings::Settings| {
+            let mut command = Command::new("podrace-pc.exe");
+            let players = settings.with_sticks(settings.pc_players);
+            configure_env(&mut command, false, settings.pc_display(), Some(players), &[], None, None, None);
+            let value = command.get_envs().find(|(k, _)| *k == "PODRACE_PC_STICKS").and_then(|(_, v)| v);
+            value.map(|v| v.to_string_lossy().into_owned())
+        };
+        assert_eq!(env(&settings), None);
+        settings.pc_players[0].choose(Some(5));
+        assert_eq!(env(&settings), Some(shape.encode(5)));
+        settings.pc_players[1].choose(Some(5));
+        assert_eq!(env(&settings), Some(shape.encode(5)));
+        let text = serde_json::to_string(&settings).unwrap();
+        assert_eq!(serde_json::from_str::<crate::settings::Settings>(&text).unwrap().pc_sticks, settings.pc_sticks);
     }
 
     #[cfg(unix)]
