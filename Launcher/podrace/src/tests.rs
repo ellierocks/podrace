@@ -294,15 +294,63 @@ fn a_room_that_is_not_playing_does_not_start_from_a_reset() {
     app.lobby.as_mut().unwrap().run_over = Some(long_ago.unwrap());
     app.on_server(reset());
     assert!(!app.lobby.as_ref().unwrap().restart && !app.lobby.as_ref().unwrap().ready);
-    app.lobby.as_mut().unwrap().run_over = Some(Instant::now());
+    let lobby = app.lobby.as_mut().unwrap();
+    (lobby.run_over, lobby.run_with) = (Some(Instant::now()), Some("them".into()));
     app.on_server(ServerMsg::Peer { seat: 0, id: "someone else".into(), player: previews::player("Stranger") });
     app.on_server(reset());
     assert!(!app.lobby.as_ref().unwrap().restart && !app.lobby.as_ref().unwrap().ready);
     // The reset of a run whose game has just closed here still readies up for the next one.
-    app.lobby.as_mut().unwrap().run_over = Some(Instant::now());
+    let lobby = app.lobby.as_mut().unwrap();
+    (lobby.run_over, lobby.run_with) = (Some(Instant::now()), Some("someone else".into()));
     app.on_server(reset());
     let lobby = app.lobby.as_ref().unwrap();
     assert!(lobby.restart && lobby.same_session && lobby.ready);
+}
+
+#[test]
+fn someone_who_takes_the_seat_while_the_game_closes_does_not_restart_the_run() {
+    use podrace_proto::ServerMsg;
+
+    use super::ui::previews;
+
+    let dir = tempfile::tempdir().unwrap();
+    let reset = || ServerMsg::PeerEnded { reason: "reset".into() };
+    let start = || ServerMsg::Start { delay: 0, run: "run".into(), swapped: false, fast_loads: false };
+    let stranger = || ServerMsg::Peer { seat: 1, id: "someone else".into(), player: previews::player("Stranger") };
+    let untouched = |app: &super::App, when: &str| {
+        let lobby = app.lobby.as_ref().unwrap();
+        assert!(!lobby.restart && !lobby.same_session && !lobby.ready && !lobby.starting, "{when}");
+    };
+    // `reset_first`: the partner reset the run before leaving, so the host was about to go on with them.
+    for reset_first in [false, true] {
+        let mut app = previews::app(dir.path(), true);
+        previews::enter_room(&mut app, super::RoomMode::Pc, 0, true);
+        // No game starts without an install, and the room still knows who the run is with.
+        app.settings.pc_game = None;
+        app.on_server(start());
+        assert_eq!(app.lobby.as_ref().unwrap().run_with.as_deref(), Some("them"));
+        app.run = Some(previews::running(super::RoomMode::Pc));
+        if reset_first {
+            app.on_server(reset());
+            assert!(app.lobby.as_ref().unwrap().restart);
+        }
+        // The partner leaves while the host's game is still open, and someone else takes the seat.
+        app.on_server(ServerMsg::PeerLeft);
+        untouched(&app, "after the partner left");
+        app.on_server(stranger());
+        app.on_server(reset());
+        untouched(&app, "a reset while the game closes");
+        // The game has closed. Neither their reset nor the host's own goes on with them.
+        app.run = None;
+        app.lobby.as_mut().unwrap().run_over = Some(Instant::now());
+        app.on_server(reset());
+        untouched(&app, "a reset after the game closed");
+        (app.lobby.as_mut().unwrap().restart, app.lobby.as_mut().unwrap().same_session) = (true, true);
+        app.ready_to_restart();
+        untouched(&app, "the host's own reset");
+        app.on_server(ServerMsg::PeerReady { ready: true });
+        assert!(app.run.is_none() && !app.lobby.as_ref().unwrap().starting);
+    }
 }
 
 // The fake emulator is a shell script.

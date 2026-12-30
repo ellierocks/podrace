@@ -537,7 +537,14 @@ The PC runner uses the same contract as the emulator, so rooms treat both alike.
 
 A second model reviewed the build on 30 December 2026 for what could hurt on release day. Three findings were fixed
 at once: an idle PC room could be started from the other seat (#429), a Windows update that failed left no Podrace
-installed (#430), and crafted JSON could crash the launcher (#431). These are real and can follow the release:
+installed (#430), and crafted JSON could crash the launcher (#431). The same model then reviewed those fixes, and
+found that #429 still let someone who took the seat while the host's game was closing restart the run: a reset now
+only counts from the partner the run was played with (#441). These are real and can follow the release:
+
+- **A reset that was accepted waits for the partner without a limit.** The host stays on "Restarting the run…" until
+  the partner's launcher readies up, and can only leave the room to get out. Give it a deadline and a way to cancel.
+- **A reset in the same moment as the partner's crash is lost:** if the partner's game ends just before this game says
+  it was reset, neither launcher starts the next run. Both players ready up by hand.
 
 - **Two launchers open at once** each saved all settings and Gecko codes when they closed, so the one closed last undid
   what the other changed. Since #438 a launcher saves only what was changed in it. Each still clears the

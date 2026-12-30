@@ -214,6 +214,7 @@ impl App {
             session: 0,
             same_session: false,
             run_over: None,
+            run_with: None,
             starting: false,
             told_mods: None,
         });
@@ -361,7 +362,8 @@ impl App {
                     return;
                 }
                 self.log.push(format!("{} is here.", player.name));
-                lobby.run_over = None;
+                // Someone new: a reset of the last run isn't theirs to go on from.
+                lobby.run_partner_left();
                 lobby.peer = Some(Peer {
                     seat,
                     id,
@@ -407,7 +409,7 @@ impl App {
                 } else {
                     // The seat is free for the next to join once the run ends.
                     lobby.peer = None;
-                    lobby.run_over = None;
+                    lobby.run_partner_left();
                     lobby.ready = false;
                     lobby.swapped = false;
                 }
@@ -425,8 +427,7 @@ impl App {
                 lobby.ready = false;
                 lobby.swapped = false;
                 // They left after a reset, so the next run is a new one, with whoever comes next.
-                (lobby.restart, lobby.same_session) = (false, false);
-                lobby.run_over = None;
+                lobby.run_partner_left();
                 self.share_over();
             }
             ServerMsg::PeerReady { ready } => {
@@ -470,6 +471,7 @@ impl App {
                 if let Some(peer) = &mut lobby.peer {
                     peer.ready = false;
                 }
+                lobby.run_with = lobby.peer.as_ref().map(|peer| peer.id.clone());
                 self.log.note_run(replays::now(), run.clone());
                 self.start_run(delay, run, swapped, fast_loads);
             }
@@ -483,6 +485,7 @@ impl App {
                 // Readying up and starting again by itself is for a run both were in. Without one, whoever
                 // has the other seat could start the host's game and be sent its saves.
                 let reset = was_reset
+                    && lobby.has_run_partner()
                     && (self.run.is_some() || lobby.run_over.is_some_and(|at| at.elapsed() < RESET_WINDOW));
                 if reset {
                     lobby.restart = true;
@@ -554,7 +557,7 @@ impl App {
     /// A reset's game has closed: ready up again, and the host starts once both are.
     pub(crate) fn ready_to_restart(&mut self) {
         let Some(lobby) = &mut self.lobby else { return };
-        if lobby.peer.is_none() {
+        if !lobby.has_run_partner() {
             (lobby.restart, lobby.same_session) = (false, false);
             return self.share_over();
         }
@@ -569,7 +572,7 @@ impl App {
     pub(crate) fn restart_if_ready(&mut self) {
         let Some(lobby) = &mut self.lobby else { return };
         let both = lobby.ready && lobby.peer.as_ref().is_some_and(|p| p.ready);
-        if lobby.restart && lobby.seat == 0 && both && self.run.is_none() {
+        if lobby.restart && lobby.has_run_partner() && lobby.seat == 0 && both && self.run.is_none() {
             lobby.restart = false;
             self.start_room_run();
         }
