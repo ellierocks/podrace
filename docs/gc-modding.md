@@ -27,7 +27,8 @@ commands.
 
 ## What you need
 
-- Python 3 on 64-bit Linux, Windows or macOS (x86-64 or ARM64). No devkitPPC or system clang is needed.
+- Python 3 on 64-bit Linux or Windows (x86-64 or ARM64). The kit also builds on macOS, but Podrace itself doesn't run
+  there, so a mod can't be tested on one. No devkitPPC or system clang is needed.
   The first build downloads a pinned `ziglang` 0.14.1 compiler wheel into `Launcher/target` and checks its
   SHA-256. The same source produces the exact same bytes on every platform and in any folder.
 - Your own copy of the stock US GameCube game (`GL5E4F`), as a disc image (`.iso` or `.rvz`) or an

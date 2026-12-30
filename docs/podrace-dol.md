@@ -3,14 +3,14 @@
 `podrace.dol` records what you play on a real Wii with the real disc, onto an SD card. Podrace then shows the run with your
 other [replays](REPLAYS.md): with its splits and times, to watch, check or save as a video.
 
-A recording that plays back as **Verified** from start to end matched every check in it. What a leaderboard accepts is up to its
+A recording that plays back with **Matched all console samples from start to end** matched every check in it. What a leaderboard accepts is up to its
 moderators.
 
 ## You need
 
 - The **USA disc** (`GL5E4F`, revision 0), and a Wii that reads GameCube discs.
 - **[Swiss](https://github.com/emukidid/swiss-gc)**, the GameCube homebrew loader.
-- A **FAT32 SD card** in an SD adapter that goes in memory card slot B, with at least 17 MiB free, or 3 MiB for an hour. Use a
+- A **FAT32 SDHC card** (4 GB or more) in an SD adapter that goes in memory card slot B, with at least 17 MiB free, or 3 MiB for an hour. Use a
   spare card, or copy what's on it first.
 - Your usual memory card in slot A, a blank one, or none.
 

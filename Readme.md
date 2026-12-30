@@ -32,7 +32,9 @@ A GameCube controller on an adapter, a gamepad and the keyboard all work. Podrac
 
 ## Quick start
 
-1. **Windows:** run the `.msi`, which needs no administrator. **Linux:** unzip the `linux-x64` zip and start `podrace`.
+1. **Windows:** run the `.msi`, which needs no administrator, then open Podrace from the Start menu. Podrace isn't signed,
+   so your browser and Windows may warn about it: if the file came from the release page, keep it, then click **More info**
+   and **Run anyway**. **Linux:** unzip the `linux-x64` zip (not the one ending in `-update`) and start `podrace`.
 2. Choose **GameCube** or **PC** at the top of the sidebar and follow the four steps on **Play**.
 3. To play alone, click **Start a run** under **Solo**.
 4. To play together, one of you clicks **Open a room** and sends the code. The other enters it and clicks **Join**. You
@@ -44,7 +46,9 @@ can change yours.
 ## Help
 
 [Troubleshooting](docs/TROUBLESHOOTING.md) explains the launcher's messages. If something went wrong, click **Save a
-report…** and attach the zip to an [issue](https://github.com/ellierocks/podrace/issues).
+report…** under *Settings → Updates and help* and attach the zip to an
+[issue](https://github.com/ellierocks/podrace/issues). It holds your settings, logs and the room's chat, so look through
+it before you post it in public.
 
 [All the guides](docs/README.md) are in one list, for players, mod makers and developers.
 

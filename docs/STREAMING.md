@@ -5,7 +5,8 @@
 People who aren't playing can watch a run as you play it, in their own copy of the game. They get your inputs and not a
 video, so they need the game and the same version of Podrace. It works for solo and co-op, on GameCube and PC.
 
-1. Click **Get a watch code** under **Let people watch** on **Play**, or in the room if you're its host. It has five
+1. Enter your name, and before you start the game click **Get a watch code** under **Let people watch** on **Play**, or
+   in the room if you're its host. It has five
    letters and isn't the room's code, so nobody can take your partner's place with it. Your partner reads in the chat
    that people can watch.
 2. Whoever wants to watch enters it under **Watch a run live**, clicks **Watch**, and then **I'm ready**. You see who they
@@ -31,8 +32,8 @@ The **Input display** mod draws them in the game instead.
 
 ## Capture the game
 
-- **On GameCube,** turn on **Background input** under *Settings → Game* if you want the controller to work while your
-  stream or chat has the focus.
+- **On GameCube,** **Background input** under *Settings → Game* keeps the controller working while your stream or chat
+  has the focus. It's on at first.
 - **OBS on Linux:** **OBS game capture** under *Settings → Game → Streaming* starts either game so that a **Game Capture**
   source can record it. Install [obs-vkcapture](https://github.com/nowrep/obs-vkcapture) first, with its 32-bit library
   (`lib32-obs-vkcapture` on Arch) if your Wine runs the PC game as 32-bit.

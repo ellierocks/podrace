@@ -8,14 +8,14 @@ GameCube version there's [another guide](GC-GUIDE.md).
 - **The Japanese 1.0 PC release**, installed or just its files: a copied game folder works anywhere, as long
   as `LegoStarwars.exe`, `binkw32.dll` and `lego_data` are in it. Podrace only accepts that
   `LegoStarwars.exe`, because the other PC releases have SecuROM copy protection. It never downloads or
-  shares the game.
+  shares the game. Podrace checks the file for you: **Play** says **Japanese 1.0**, or **Not the Japanese release**.
 - **Windows 10 or later**, or **Linux** with Wine: [the packages for each distribution](PC-LINUX.md).
 - **A controller or the keyboard.**
 
 ## Set up
 
 1. Get Podrace from the [releases page](https://github.com/ellierocks/podrace/releases/latest). On Windows
-   run the `.msi`; on Linux unzip the `linux-x64` zip and start `podrace`. Podrace isn't signed, so Windows
+   run the `.msi`; on Linux unzip the `linux-x64` zip (not the one ending in `-update`) and start `podrace`. Podrace isn't signed, so Windows
    may say it protected your PC: if the file came from that page, click **More info**, then **Run anyway**.
 2. Choose **PC** at the top of the sidebar. **Play** takes you through four steps, and goes on where you
    were if you close Podrace halfway:
@@ -46,6 +46,7 @@ then roll it around its edge twice.
 | Force | L | Numpad 3 |
 | Tag | I | Numpad 5 |
 | Pause | Esc | |
+| Switch character in Free Play | Q, E | Numpad 4, Numpad 6 |
 | Join | | F2, or Start on the second controller |
 
 | | Xbox | PlayStation | GameCube |
@@ -100,7 +101,7 @@ These are under *Settings → Game → Display*, and count from the next start. 
   switches to other programs at once. **Window** is a normal window. None of them changes your desktop's resolution.
 - **Refresh rate**, in fullscreen on Windows: leave it on **Automatic**. The game runs at 60 fps, which divides evenly into
   60, 120 or 240 Hz, and Automatic picks one of those. With G-Sync or FreeSync it may keep your screen's highest rate.
-- **VSync**, in fullscreen: on, the picture never tears. Off, it can feel a little quicker. It's on at first on Windows and
+- **VSync**, except in a window: on, the picture never tears. Off, it can feel a little quicker. It's on at first on Windows and
   off on Linux.
 - **Volume:** the whole game, movies too, also while you play.
 

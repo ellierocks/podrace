@@ -60,7 +60,7 @@ core** draws on a separate thread, which can help when long corrections stutter.
 
 A short drop doesn't end the run. The game waits for your partner and goes on once the link is back.
 
-- **The link between the games:** GameCube shows **Waiting for** and then **Reconnecting to** with their name. On PC both
+- **The link between the games:** GameCube shows **Waiting for your friend…** and then **Reconnecting to your friend…**. On PC both
   games stand still, and the room says **Lost the link, reconnecting…**.
 - **The room server:** the run goes on, as it doesn't need the server. Your seat is held for two minutes while the
   launcher gets back in.
