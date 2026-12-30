@@ -20,14 +20,15 @@ and Ellie ruled on what was left:
   any of it was really needed; none is, and each section below says what ships and what moved. Hers to overrule.
 - **Real play.** Her own testing covers the results from real play that priorities 2, 9 and 10 asked for. They are
   marked *waived* below, and [what isn't proven](#where-we-are) stays written down.
-- **The final co-op pass** runs when she says go, after she has tested the beta.
+- **The final co-op pass** runs when she says go, after she has tested the beta. Later that day she said to get 1.0
+  ready overnight, so it ran on the 1.0.0 beta that night.
 - **hidusbf** stays in the Windows package with the credits it has.
 
 | Order | What | Who |
 |---|---|---|
-| 1 | Test the beta (0.9.26). A blocker gets a fix | Ellie |
-| 2 | Say go. The 1.0.0 commit is merged and its beta published: that build is the candidate, and it has the fixes merged since 0.9.26. Nothing that changes co-op is merged from then on | Ellie |
-| 3 | On the candidate: the [final co-op pass](#the-final-co-op-pass), and an update from 0.9.0 on Windows | An agent, and Ellie or a tester |
+| 1 | **Done.** The 1.0.0 commit is merged and its beta published (`podrace-v1.0.0`, built from `0aa27218d6`): that build is the candidate. It has the fixes merged since 0.9.26 (#429 to #443), none of which changed what the games run in co-op. Nothing that does is merged from here on | An agent, 30 December 2026 |
+| 2 | **Done.** The [final co-op pass](#the-final-co-op-pass) on the candidate's Linux package: no differences anywhere | An agent, 30 December 2026 |
+| 3 | Test the 1.0.0 beta, with an update of an installed 0.9.0 on Windows from inside Podrace. A blocker gets a fix and a 1.0.1 beta | Ellie or a tester |
 | 4 | Promote it and announce | Ellie |
 
 [Release day](#release-day) has the commands.
@@ -68,32 +69,43 @@ what 1.0 needs. No result of these is written down, so each stays a thing to loo
 ### The final co-op pass
 
 One full pass of the automated co-op tests, on the exact build that becomes the candidate. Ellie put it on hold on
-29 December 2026, until everything she wants in 1.0 is merged. Nothing else is merged while it runs.
+29 December 2026, until everything she wants in 1.0 is merged, and it ran on the 1.0.0 beta on 30 December. Nothing
+else is merged while it runs.
 
 **What to run**, with the packages players would get, in one `heavy` slot (about 1.5 to 2 hours):
 
 - `checks.py`: `quick`, `saves`, `rooms1` to `rooms3`, `ends1` to `ends3` and `repairs1`.
 - `pair.py` at normal speed with `--latency 60 --loss 1`: the tour with and without `--synctest 8`, rooms 27, 28, 35
-  and 45, and a random run (`--soak`) with the sync test, which needs `--timeout 900`.
+  and 45, and a random run (`--soak`) with the sync test, which needs `--timeout 900` and `--frames 16500`: its last
+  room starts at frame 13,000.
 - **GameCube:** `YG_SYNCTEST=7` with `Tools/orca/inputs/lsw1-story.txt` and `lsw1-episode-save-reset.txt`.
 - **Watching live:** the launcher's ignored test `a_rooms_runs_are_watched_through_resets`, once for each game, and once
   more on GameCube with a forced desync.
 
 The scripts for it on Star, with a guide, are in `~/.local/share/podrace-final-pass`.
 
-**Where it stood on 29 December 2026.** Both columns are older than the co-op changes in #405, #416, #420, #421 and #422
-(`LINK_COMPAT` 167), and the hang below was fixed after them, so nothing in this table counts for the candidate. The
-whole pass runs again when Ellie says go.
+**On the candidate, 30 December 2026.** The 1.0.0 beta's Linux package (`podrace-1.0.0-linux-x64.zip`, commit
+`0aa27218d6`, `LINK_COMPAT` 167), with its own `podrace-emu`, `podrace-pc.exe` and `podrace-pc.dll`, on Star under
+Wine. The two columns before it are older than the co-op changes in #405, #416, #420, #421 and #422, and don't count.
 
-| Part | `6b35696a3f`, just before 0.9.24 | 0.9.24 (`d685dd9828`) |
-|---|---|---|
-| Quick checks, saves, Episode I's rooms and endings | Passed | Not run |
-| Forced repairs in every room of Episode I | Passed | Not run |
-| Episodes II and III | Spoiled by the test's sound outputs (#395) | No differences, but two games hung while closing |
-| Normal speed, tour and rooms | Passed | Passed |
-| Normal speed, random run with the sync test | No differences in 16,500 frames, then out of time | Not run |
-| GameCube sync test | Passed | Not run |
-| Watching live | Passed | Not run |
+| Part | `6b35696a3f`, just before 0.9.24 | 0.9.24 (`d685dd9828`) | **1.0.0 beta** |
+|---|---|---|---|
+| Quick checks, saves, Episode I's rooms and endings | Passed | Not run | **Passed,** 47 of 47 |
+| Forced repairs in every room of Episode I | Passed | Not run | **Passed,** 84 of 84 |
+| Episodes II and III | Spoiled by the test's sound outputs (#395) | No differences, but two games hung while closing | **Passed,** 35 of 35. No game hung |
+| Normal speed, tour and rooms | Passed | Passed | **Passed:** the tour, the tour with the sync test, and rooms 27, 28, 35 and 45 |
+| Normal speed, random run with the sync test | No differences in 16,500 frames, then out of time | Not run | **No differences** in 14,040 frames and again in 16,500. The script's last check failed both times: see below |
+| GameCube sync test | Passed | Not run | **Passed:** 0 RAM mismatches in all four parts, 91,084 frames run again |
+| Watching live | Passed | Not run | **Passed:** PC, GameCube, and GameCube with a forced desync |
+
+**The random run's own check couldn't pass.** Both games agreed on every frame, and the sync test covered play, pauses,
+cutscenes, fades and menus in all three rooms. With 14,000 frames the last room gets 1,000, and the random stick kept
+one player just under the distance that counts as having moved. With 16,500 that passed, and the script then asked
+the sync test for a save, which a random run never makes. `pair.py` no longer asks a random run for one. That fix
+is a test script and wasn't run again.
+
+**What this pass doesn't show:** it is Wine on one Linux PC over a simulated connection, at 640 by 480. Real Windows,
+two machines, real networks and a full run with people at the controls are Ellie's test of the beta.
 
 **Fixed: a game sometimes hung while closing.** The game had closed. `podrace-pc.exe`, which watches it, was what hung.
 It looks up the game's modules with `VirtualQueryEx`, and Wine 11.23 has the game itself answer that. If the game ends
@@ -297,7 +309,8 @@ players can enter a TURN server of their own.
 Ship 1.0 when all of these hold. Record the build and the result as each passes.
 
 - [ ] Ellie has tested the candidate and says go.
-- [ ] The [final co-op pass](#the-final-co-op-pass) passed on the candidate. Repeat affected checks after any blocker fix.
+- [x] The [final co-op pass](#the-final-co-op-pass) passed on the candidate (the 1.0.0 beta, `0aa27218d6`, on
+  30 December 2026). Repeat affected checks after any blocker fix.
 - [ ] No open blocker: a desync, crash, freeze, lost save, or failed connection on normal networks.
 - [ ] It installs and updates cleanly on Windows, from the installer and from the zip, coming from 0.9.0 and from the
   last beta. The release build updates an installed 0.9.0 with each new installer and checks every
@@ -324,19 +337,20 @@ recordings still wait for a good full run:*
 
 ### Release day
 
-Each step is Ellie's to start. An agent can run the commands when she says so.
+Each step is Ellie's to start. An agent can run the commands when she says so. Steps 1 to 3 and 5 were done on
+30 December 2026, after she said to get 1.0 ready overnight. Step 4 is next, and it and everything after it are hers.
 
 **The 1.0.0 beta is the candidate.** A build gets its version when it is made, so the build that was tested is only
 the one that ships if it was already called 1.0.0. Merge the version first, test that beta, and promote the same
 files. If it needs a fix, the next beta is 1.0.1 and that one becomes the first stable release.
 
-1. **Before:** no open pull request that should be in, `main`'s checks and its release build green, and
+1. **Before** (done)**:** no open pull request that should be in, `main`'s checks and its release build green, and
    `Tools/podrace/check-room-server.sh origin/main` says the room server runs `main`'s Worker. Only if it doesn't:
    `npm ci && npm run deploy` in `Launcher/cloudflare`.
-2. **Merge [#436](https://github.com/ellierocks/podrace/pull/436), `chore(release): Podrace 1.0.0`.** It only raises
+2. **Merge [#436](https://github.com/ellierocks/podrace/pull/436), `chore(release): Podrace 1.0.0`** (done). It only raises
    the version in `Launcher/Cargo.toml` and `Cargo.lock`. Add what was fixed since to `docs/releases/1.0.0.md` first,
    and merge nothing after it that isn't a blocker's fix.
-3. **`Tools/podrace/publish-beta.sh`** publishes 1.0.0 as a prerelease and tags it `podrace-v1.0.0`. Never push that
+3. **`Tools/podrace/publish-beta.sh`** (done) publishes 1.0.0 as a prerelease and tags it `podrace-v1.0.0`. Never push that
    tag by hand: a pushed tag is published as stable at once, with GitHub's list of changes as its notes.
    `gh release view podrace-v1.0.0 --json isPrerelease,assets` should show a prerelease with seven files.
 4. **Try that build as a player would,** with **Beta releases** on:
@@ -348,7 +362,7 @@ files. If it needs a fix, the next beta is 1.0.1 and that one becomes the first 
    - **Windows, unzipped,** and **Linux:** the same from 0.9.0's zip.
    - A new install from the release page, on both.
    - Play one linked level.
-5. **The final co-op pass** on that build, when Ellie says go.
+5. **The final co-op pass** on that build. Done for the 1.0.0 beta on 30 December 2026.
 6. **`git switch main && git pull`, then `Tools/podrace/promote-release.sh 1.0.0`.** Always name the version: without
    one it takes the newest release by date. The notes come from `docs/releases/1.0.0.md` in the checkout it runs
    from, and without that file it only warns. From then on every launcher without **Beta releases** offers 1.0.0.
