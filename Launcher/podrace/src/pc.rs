@@ -130,8 +130,6 @@ pub struct LinkPlan {
     pub names: [String; 2],
     /// The mods to turn on.
     pub mods: Vec<Mod>,
-    /// Settings::pc_show_ping: this player's own choice.
-    pub show_ping: bool,
     /// The `.podrace-pc` file to record this run in, when saving that kind of run is on.
     pub record: Option<PathBuf>,
     /// See `dxvk_passed`.
@@ -269,7 +267,7 @@ fn wait_for_stop(child: &Mutex<Child>, sleep: impl Fn(Duration)) {
     let _ = child.wait();
 }
 
-const LINK_VARS: [&str; 27] = [
+const LINK_VARS: [&str; 26] = [
     "PODRACE_PC_LINK",
     "PODRACE_PC_SEAT",
     "PODRACE_PC_RUN",
@@ -278,7 +276,6 @@ const LINK_VARS: [&str; 27] = [
     "PODRACE_PC_DELAY",
     "PODRACE_PC_NAME_P1",
     "PODRACE_PC_NAME_P2",
-    "PODRACE_PC_SHOW_PING",
     "PODRACE_PC_RECORD",
     "PODRACE_PC_SKIP_INTRO",
     "PODRACE_PC_REPLAY",
@@ -452,9 +449,6 @@ fn configure_env(
             .env("PODRACE_PC_ME", &plan.me)
             .env("PODRACE_PC_PEER", &plan.peer)
             .env("PODRACE_PC_DELAY", plan.delay.to_string());
-        if plan.show_ping {
-            command.env("PODRACE_PC_SHOW_PING", "1");
-        }
         if let Some(record) = &plan.record {
             command.env("PODRACE_PC_RECORD", env_path(record, wine));
         }
@@ -1096,11 +1090,11 @@ mod tests {
             &fake_runner,
             format!(
                 "#!/bin/sh\n\
-                 printf 'LINK=%s SEAT=%s RUN=%s ME=%s PEER=%s DELAY=%s WIN=%s RES=%s IN=%s MODS=%s PING=%s NAMES=%s,%s\\n' \\\n\
+                 printf 'LINK=%s SEAT=%s RUN=%s ME=%s PEER=%s DELAY=%s WIN=%s RES=%s IN=%s MODS=%s NAMES=%s,%s\\n' \\\n\
                    \"$PODRACE_PC_LINK\" \"$PODRACE_PC_SEAT\" \"$PODRACE_PC_RUN\" \\\n\
                    \"$PODRACE_PC_ME\" \"$PODRACE_PC_PEER\" \"$PODRACE_PC_DELAY\" \\\n\
                    \"$PODRACE_WINDOWED\" \"$PODRACE_PC_RESOLUTION\" \"$PODRACE_PC_INPUT\" \\\n\
-                   \"$PODRACE_PC_MODS\" \"$PODRACE_PC_SHOW_PING\" \"$PODRACE_PC_NAME_P1\" \"$PODRACE_PC_NAME_P2\"\n\
+                   \"$PODRACE_PC_MODS\" \"$PODRACE_PC_NAME_P1\" \"$PODRACE_PC_NAME_P2\"\n\
                  printf 'lk {{\"status\":\"connecting\",\"detail\":\"udp\"}}\\n'\n\
                  printf 'lk {{\"signal\":{{\"addr\":\"198.51.100.1:5000\",\"secret\":\"top-secret\"}}}}\\n'\n\
                  printf 'lk {{\"status\":\"playing\"}}\\n'\n\
@@ -1125,7 +1119,6 @@ mod tests {
             delay: 3,
             names: ["Ada".into(), "Bo".into()],
             mods: vec![shipped("baby-menu"), shipped("other")],
-            show_ping: true,
             dxvk_passed: false,
             record: None,
         };
@@ -1185,7 +1178,7 @@ mod tests {
         let expected_in = players.map(crate::pc_input::Player::encode).concat();
         assert!(
             log_text.contains(&format!(
-                "LINK=1 SEAT=1 RUN=run-42 ME=me-1111 PEER=peer-2222 DELAY=3 WIN=1 RES=1024x768 IN={expected_in} MODS=baby-menu,other PING=1 NAMES=Ada,Bo\n"
+                "LINK=1 SEAT=1 RUN=run-42 ME=me-1111 PEER=peer-2222 DELAY=3 WIN=1 RES=1024x768 IN={expected_in} MODS=baby-menu,other NAMES=Ada,Bo\n"
             )),
             "unexpected log:\n{log_text}"
         );

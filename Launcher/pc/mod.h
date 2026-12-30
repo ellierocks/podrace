@@ -116,6 +116,13 @@ typedef enum { MOD_ALIGN_LEFT, MOD_ALIGN_CENTRE, MOD_ALIGN_RIGHT } ModAlign;
 void mod_text(float x, float y, float size, uint32_t colour, ModAlign align, const char *text);
 // A flat box. `opacity` is 0 to 1.
 void mod_box(float x, float y, float width, float height, uint32_t colour, float opacity);
+// This player's own numbers: MOD_FPS, how many frames the game showed in the last second, and MOD_PING, the
+// round trip to the other player in ms.
+typedef enum { MOD_FPS, MOD_PING } ModStat;
+// Draws one as the game's text, such as "60 fps" or "32 ms", with mod_text's arguments. Draws nothing without a
+// value: MOD_PING outside a room, and both in a replay. The players see different numbers, so a mod can only
+// show them, never read them.
+void mod_stat(ModStat stat, float x, float y, float size, uint32_t colour, ModAlign align);
 // Moves PLACE, a point in the game's world, to where the player sees it. For a moment after a correction in
 // a room, Podrace draws the characters and the camera away from where the game has them. OBJECT is the
 // character that the point goes with, or NULL.

@@ -1,0 +1,19 @@
+{
+  "name": "Frame rate and ping",
+  "author": "ellierocks",
+  "version": "1.0",
+  "about": "Shows how many frames a second your game shows and, in a room, the ping to the other player, in the game's own letters.",
+  "changes_game": false,
+  "options": [
+    {"id": "fps", "name": "Frame rate", "type": "switch", "default": true},
+    {"id": "ping", "name": "Ping", "type": "switch", "default": true},
+    {"id": "place", "name": "Place", "type": "choice",
+     "choices": [{"id": "top-left", "name": "Top left"}, {"id": "top", "name": "Top"},
+                 {"id": "top-right", "name": "Top right"}, {"id": "bottom-left", "name": "Bottom left"},
+                 {"id": "bottom", "name": "Bottom"}, {"id": "bottom-right", "name": "Bottom right"}],
+     "default": "top-left"},
+    {"id": "size", "name": "Size", "type": "number", "min": 60, "max": 160, "step": 10, "unit": "%",
+     "default": 100},
+    {"id": "colour", "name": "Colour", "type": "colour", "default": "#ffffff"}
+  ]
+}

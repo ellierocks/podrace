@@ -4,6 +4,7 @@
 #include "code.h"
 #include "link.h"
 #include "pad-word.h"
+#include "present.h"
 #include "replay.h"
 #include "smooth.h"
 #include "stock.h"
@@ -410,6 +411,15 @@ void mod_text(float x, float y, float size, uint32_t colour, ModAlign align, con
     ((void (*)(const char *, float, float, float, float, float, float, int, int, int, int, int))0x4f29d0)(
         out, x / 320 - 1, 1 - y / 240, 1, size, size, size, across[align] | 1, colour >> 16 & 255, colour >> 8 & 255,
         colour & 255, (int)((255 - (colour >> 24)) * 128 / 255));
+}
+
+void mod_stat(ModStat stat, float x, float y, float size, uint32_t colour, ModAlign align) {
+    char text[16];
+    int value = replay_playing() ? -1 : stat == MOD_FPS ? present_fps() : stat == MOD_PING ? link_ping_ms() : -1;
+    if (value < 0)
+        return;
+    snprintf(text, sizeof(text), "%d %s", value > 9999 ? 9999 : value, stat == MOD_FPS ? "fps" : "ms");
+    mod_text(x, y, size, colour, align, text);
 }
 
 #define FONT (*(const BYTE *const *)0x2ee6304)

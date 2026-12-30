@@ -104,7 +104,7 @@ These are under *Settings → Game → Display*, and count from the next start. 
   off on Linux.
 - **Volume:** the whole game, movies too, also while you play.
 
-**Show ping** is in the room, under **This run → Change**. The game's special effects are in its own video options, and work
+To see your frame rate and ping, turn on the **Frame rate and ping** mod. The game's special effects are in its own video options, and work
 on any graphics card.
 
 You don't need to patch the game for more memory or set which processor cores it uses. Podrace does both on a private copy of
@@ -142,6 +142,7 @@ What you tick on the **Mods** page runs in every game. All are off at first.
 | **Nametags** | Shows each player's name over their character | Your own choice |
 | **Room timer** | Times the level on the left, and the room and the one before it on the right | Your own choice |
 | **Input display** | Shows what each player holds, in the bottom corners | Your own choice |
+| **Frame rate and ping** | Shows your game's frame rate and, in a room, the ping to your partner | Your own choice |
 | **English menus** | Menus, prompts, names and the shop in English. Story text and hints stay Japanese | Your own choice |
 
 **Options** on a mod has settings such as its size and color, or which buttons to hold. They count from the next start of the

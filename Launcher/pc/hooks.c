@@ -495,11 +495,6 @@ static BOOL keep_active(void) {
                  (const BYTE[]){0xb0, 0x01, 0x90, 0xa3, 0xa0, 0x5a, 0x77, 0x00}, 8); // setnz al -> mov al, 1
 }
 
-// Stands in for the panel's sprintf of "fps: %d" (0x480acd, format 0x650818),
-// so the game draws the round trip to the partner where its FPS readout goes,
-// at the bottom right. Empty until the first half second of samples, or with the
-// ping setting off. A desync always shows: playing on would waste the run.
-static BOOL ping_shown;
 // The opening text waits a little in each step, on top of the pacing. Seeking and unpaced playback don't.
 static void WINAPI text_sleep(DWORD ms) {
     if (!replay_fast() && !present_fast_pair())
@@ -514,26 +509,23 @@ static BOOL text_waits(void) {
     return patch(0x453bca, stock, call, sizeof(call));
 }
 
-static int __cdecl ping_text(char *out, const char *format, int fps) {
-    (void)format;
-    (void)fps;
-    if (link_desynced())
-        return snprintf(out, 16, "DESYNC");
-    int ping = ping_shown ? link_ping_ms() : -1;
-    const char *notice = repair_notice(ping);
+// Stands in for the panel's sprintf of "fps: %d" (0x480acd, format 0x650818), whose text goes at the bottom
+// right. The game's own readout stays as it is, except that a room's games coming apart or being repaired
+// shows there instead, on or off: playing on after a desync would waste the run.
+static int __cdecl readout_text(char *out, const char *format, int fps) {
+    const char *notice = link_desynced() ? "DESYNC" : repair_notice();
     if (notice)
         return snprintf(out, 16, "%s", notice);
-    if (ping < 0) {
-        out[0] = '\0';
-        return 0;
-    }
-    return snprintf(out, 16, "ping %d ms", ping > 9999 ? 9999 : ping);
+    if (*(const int *)0x79961c) // FPSDISPLAY
+        return snprintf(out, 16, format, fps);
+    out[0] = '\0';
+    return 0;
 }
 
-// FPSDISPLAY at 0x79961c stays 0: the jump past the readout becomes two NOPs.
-// The text draw touches no game RNG or simulated state, so seats may differ.
-static BOOL show_ping(void) {
-    return redirect((BYTE *)0x480acd, 0x632291, ping_text) &&
+// The jump past the readout becomes two NOPs. The text draw touches no game RNG or simulated state, so
+// seats may differ.
+static BOOL show_notices(void) {
+    return redirect((BYTE *)0x480acd, 0x632291, readout_text) &&
            patch(0x480aaf, (const BYTE[]){0x74, 0x5d}, (const BYTE[]){0x90, 0x90}, 2);
 }
 
@@ -815,9 +807,8 @@ static BOOL install(void) {
          !redirect((BYTE *)0x45382d, 0x401010, load_now)))
         return FALSE;
     // Only a readout: an unexpected exe still runs, without it.
-    ping_shown = GetEnvironmentVariableW(L"PODRACE_PC_SHOW_PING", NULL, 0) != 0;
-    if (linked && !show_ping() && trace) {
-        fprintf(stderr, "PC ping readout unavailable\n");
+    if (linked && !show_notices() && trace) {
+        fprintf(stderr, "PC co-op notices unavailable\n");
         fflush(stderr);
     }
     if ((n || replay_playing()) && (!redirect((BYTE *)0x45665a, 0x4faaa0, read_pad) ||

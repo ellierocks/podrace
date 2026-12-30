@@ -30,10 +30,6 @@ pub struct Settings {
     /// Dolphin's BackgroundInput: the game reads the controller while its window is behind another,
     /// such as a stream or a chat. On, as runners asked.
     pub background_input: bool,
-    /// The in-game connection overlay (ORCA_UX_STATS): "off", "ping" or "full".
-    pub link_stats: String,
-    /// The in-game frame meter: "off", "fps" or "detailed".
-    pub perf: String,
     /// The emulator, when not beside the launcher.
     pub emulator: Option<PathBuf>,
     pub stun: String,
@@ -50,7 +46,7 @@ pub struct Settings {
     pub anisotropy: i8,
     /// 0..=100.
     pub volume: u8,
-    /// Dolphin's on-screen messages (the link's status, the frame meter's notes).
+    /// Dolphin's on-screen messages (the link's status).
     pub osd: bool,
     /// The players' names over their characters, from before they were a mod: `load` moves the choice to
     /// `gc_mods`.
@@ -111,9 +107,6 @@ pub struct Settings {
     pub pc_record_solo: bool,
     /// Skip only the opening movies in unrecorded solo play.
     pub pc_skip_intro: bool,
-    /// In a linked PC run, the game's FPS readout shows the round trip to the partner instead
-    /// (PODRACE_PC_SHOW_PING). Each player's own choice.
-    pub pc_show_ping: bool,
     /// The guided setup is finished, for each version (ui/setup.rs). `with_finished_setup` decides
     /// for settings saved before there was one.
     pub setup_gc: bool,
@@ -157,8 +150,6 @@ impl Default for Settings {
             obs_capture: false,
             mangosplit: false,
             background_input: true,
-            link_stats: "ping".into(),
-            perf: "off".into(),
             emulator: None,
             stun: "stun.cloudflare.com:3478".into(),
             turn: String::new(),
@@ -195,7 +186,6 @@ impl Default for Settings {
             pc_baby_menu: false,
             pc_record_solo: true,
             pc_skip_intro: false,
-            pc_show_ping: true,
             setup_gc: false,
             setup_pc: false,
             play_pc: false,
@@ -739,17 +729,9 @@ mod tests {
     }
 
     #[test]
-    fn default_shows_ping_not_frame_meter() {
-        let s = Settings::default();
-        assert_eq!(s.link_stats, "ping");
-        assert_eq!(s.perf, "off");
-    }
-
-    #[test]
-    fn existing_settings_without_link_stats_default_to_ping() {
-        let s: Settings = serde_json::from_str(r#"{"name":"ellie","perf":"off"}"#).unwrap();
-        assert_eq!(s.link_stats, "ping");
-        assert_eq!(s.perf, "off");
+    fn settings_from_before_the_frame_rate_and_ping_mod_still_load() {
+        let old = r#"{"name":"ellie","perf":"detailed","link_stats":"full","pc_show_ping":false}"#;
+        assert_eq!(serde_json::from_str::<Settings>(old).unwrap().name, "ellie");
     }
 
     #[test]
