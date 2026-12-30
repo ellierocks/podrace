@@ -2,7 +2,7 @@
 
 coolestto's Nocuts Noships for the PC game: LEGO Star Wars without its cutscenes and without its three vehicle
 chapters. **It skips parts of the game on purpose.** Podrace has had it for the GameCube version for a while, and
-this does what version 3.9 of that code does.
+this does what version 3.9 of that code does, apart from what is listed below.
 
 - Cutscenes end at once. The game puts everyone where the scene would have left them and carries on.
 - The opening crawl and the intros of the chapters are never loaded.
@@ -13,11 +13,10 @@ this does what version 3.9 of that code does.
   characters and progress count as usual. After *Darth Maul*, *Count Dooku* and *Darth Vader* you're in the diner.
 - **Nothing asks you to save in between.** The diner's shop asks on the way out, as it always has.
 - Status screens in Free Play and after the bonus level count up at once.
-- Count Dooku's opening scene is skipped by restarting the room, as on GameCube. He then stands near the
-  doorway where you come in, has no phases to his fight and shows no hearts, and falls after ten hits.
-- *Jedi Battle*'s arena starts with the same random numbers each time you come from the diner.
+- *Jedi Battle*'s arena picks the same droids each time, in both of its phases, however you came in.
+- The camera can't drop Player 2 while a room is about to load.
 - Rooms that load the next one as you walk show the game's own "Loading" text.
-- Player 1 opens the map room by holding Pause, Jump, Attack and Special together.
+- Player 1 goes to the title screen by holding Pause, Jump, Attack and Special together.
 
 In a room, both players need it.
 
@@ -27,10 +26,20 @@ Ported from [`nocuts.s`](../../../podrace/assets/nocuts.s), which explains each 
 
 - That one hides the button press that would have skipped a scene from the game. Nothing was pressed here, so there is
   nothing to hide.
-- The random numbers of *Jedi Battle* start from the same value, but the two versions don't use them in the same
+- The random numbers of *Jedi Battle* start from the same value for its first pick, but the two versions don't use them in the same
   order. Don't expect the same fight as on GameCube.
 - The PC game goes to the credits after the bonus level each time, not only the first. This always goes to the diner.
-- That one marks Dooku's room as restarted in the number of the previous room. This keeps its own note.
+- Count Dooku's fight is the normal one, and only its scenes are skipped. That one restarts his room, which leaves him
+  without phases and falling after ten hits. This did too up to 1.2.
+- After the bonus level you start in front of the diner's doors, not at the level's own.
+
+The seeding of the pick, the guard for Player 2 and the minikits of skipped chapters come from Joeyfordayz and
+Sonic7's NoCut for the western PC game.
+
+## Older versions
+
+Replays are played with the version they were recorded with. `mods.py` builds 1.1 and 1.2 from the same `mod.c`,
+with `NOCUTS_VERSION`, for that alone.
 
 ## Evidence
 
@@ -74,6 +83,11 @@ match there, so the code was read in the PC version.
 | `gTotalStudsBalance` | `0x329c324` | read | The studs in the save, 32 bits. |
 | `lbl_80409118` | `0x79a050` | confirmed | 1 while the picture wipes after leaving a chapter from the pause menu. The players can't move until it's 0. |
 | `gDebugStreamingDisplayEnabled` | `0x799624` | read | The debug menu switches it at `0x45d247`. The panel (`0x480760`) then shows the name of the room that is loading. |
+| Which minikits | `0x329c130` | read | In the save, 16 bits for each room, a bit for each minikit found in it. From NoCut: a save with every minikit has `0x1f` for both rooms of *Gunship Cavalry*, `0x3ff` for *Battle over Coruscant* and 0 for *Podrace*. |
+| Camera drops a player | `0x431724` | read | Calls `0x42daa0` with the player and 0 when they are out of view. |
+| Drop a player | `0x42daa0` | read | Its arguments are the player and 0. Clears bit 0x80 of the character's `+0x204`. |
+| Arena pick | `0x44c048` | read | *Jedi Battle*'s only call to `NuRand` for its droids: six draws in one step, stored from `0x798e14`. |
+| Arena phase | `0x798d54` | read | 4 and 5 are the two picks, 16 bits. |
 | `lbl_80407B48` | `0x77a0ec` | read | The state of the game's random numbers: `NuRand` (`0x4c3ad0`) uses it when it's given no other. |
 
 The room numbers in the code are the same in both versions: the level table at `0x76d0d8` (`0xa8` bytes each) and the

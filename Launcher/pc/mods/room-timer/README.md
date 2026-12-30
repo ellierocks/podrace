@@ -55,7 +55,7 @@ Checked on the stock Japanese 1.0 PC game on Wine (`--no-sound`, hidden desktop)
   - Mos Espa Podrace (`27 -> 29 -> door_B -> 27` x2, then `door_B + TARGET = 30`): splits laps 1->2 and 2->3 and stops on `PodRace_Outro1` (`30`).
   - Gunship Cavalry (`76 -> GunshipA_mid` same-level restart, P1 vehicle death, `GunshipA_B -> 77`): splits on `GunshipA_mid` and `GunshipA_B`, waits through the 28-frame fade-out, keeps counting through vehicle death.
   - End scenes with music (`Maul_F` `49` `door_8` scene 37, `Vader_C` `114` `door_fight` scene 89, `Bonus_A` `120` `door_from_room2` scene 95): split at the exact same step count both without and with `nocuts-noships` (50, 50 and 149 steps).
-  - Nocuts Noships interactions: `Escape_E` (`20 -> 21`) skips Podrace to `Retake_A` (`36`) with `Escape_E`'s split preserved in `previous`; `Dooku_C` (`81`) cutscene-skip restart keeps counting and `TARGET = 83` splits to Diner; `Dogfight_A` (`86`) skips directly to `Cruiser_A` (`88`) at 0.
+  - Nocuts Noships 1.1 interactions (since 1.3 it no longer restarts `Dooku_C`): `Escape_E` (`20 -> 21`) skips Podrace to `Retake_A` (`36`) with `Escape_E`'s split preserved in `previous`; `Dooku_C` (`81`) cutscene-skip restart keeps counting and `TARGET = 83` splits to Diner; `Dogfight_A` (`86`) skips directly to `Cruiser_A` (`88`) at 0.
   - Vader (`112`) death whole-restart (`RESTART` + `WHOLE = 1` + `RESET_BITS |= 0x77`) keeps counting; `Cruiser_E` (`92`) 21-byte door `door_main_hanger_out1` clears `door_changed()` after one step and `Cruiser_F` (`93`) triggers its `LEVEL` split.
 - The level's time, in three solo runs of a probe that wraps `step()` and `leaving()`, asks for levels, and restarts with
   the functions that the pause menu's Restart calls:

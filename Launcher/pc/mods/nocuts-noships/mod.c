@@ -3,9 +3,19 @@
 // Launcher/podrace/assets/nocuts.s, which explains each rule at length.
 #include "mod.h"
 
+// Replays need the mod as it was when they were recorded, so mods.py also builds the versions before this one.
+#ifndef NOCUTS_VERSION
+#define NOCUTS_VERSION 13
+#endif
+
 typedef struct {
+#if NOCUTS_VERSION >= 13
+    uint8_t picked;     // Jedi_B has drawn its first random number in this step.
+    uint8_t to_counter; // The next time the diner loads, start in front of the doors.
+#else
     uint8_t seeded;        // Jedi_B's seed has been written since the Diner.
     uint8_t dooku_restart; // 1 when Dooku_C has been loaded, 2 once it runs, 0 after its restart.
+#endif
 } State;
 MOD_KEEP(State, state);
 
@@ -21,7 +31,7 @@ enum {
     DOGFIGHT_A = 0x56,
     DOGFIGHT_STATUS = 0x57,
     DINER = 0x7b,
-    MAP = 0x7c,
+    TITLE = 0x7c,
 };
 enum { PODRACE = 3, GUNSHIP = 10, DOGFIGHT = 13, CHAPTERS = 19, BONUS = 20 };
 
@@ -35,6 +45,7 @@ enum { PODRACE = 3, GUNSHIP = 10, DOGFIGHT = 13, CHAPTERS = 19, BONUS = 20 };
 #define FREE_PLAY MOD_VALUE(int, 0x7992f8)
 #define STUDS MOD_VALUE(int, 0x329c324)
 #define TRUE_JEDI MOD_VALUE(uint8_t, 0x329c122) // In how many chapters.
+#define MINIKITS_FOUND(ROOM) MOD_VALUE(uint16_t, 0x329c130 + 2 * (ROOM)) // A bit for each.
 
 static int among(int value, const uint8_t *list, unsigned count) {
     for (unsigned i = 0; i < count; i++)
@@ -48,8 +59,11 @@ static int among(int value, const uint8_t *list, unsigned count) {
 // The cutscene update asks whether the scene that holds up the game has finished. The game can seek a scene
 // to its end, with everyone where it leaves them, and then goes on as if it had been watched.
 static int cutscene_finished(uint8_t *scene) {
-    // Dooku_C's opening scene is skipped by restarting the room, in step().
+#if NOCUTS_VERSION >= 13
+    if (!(MOD_VALUE(uint32_t, scene + 0x84) & 0x1000)) {
+#else // Dooku_C's opening scene was skipped by restarting the room, in step().
     if (!(MOD_VALUE(uint32_t, scene + 0x84) & 0x1000) && AREA != DOOKU_C) {
+#endif
         MOD_GAME(void, 0x4b0350, (void *))(scene);
         // Set while a scene waits for its music, and otherwise left to block the pause menu.
         MOD_VALUE(int, 0x32a0314) = 0;
@@ -75,6 +89,13 @@ static void complete_vehicle(int chapter) {
     MOD_VALUE(uint32_t, record) = 0x01010101; // Open, completed, true Jedi and minikits.
     MOD_VALUE(uint8_t, record + 4) = 10;      // All its minikits.
     MOD_VALUE(uint8_t, record + 8) = 1;       // The next chapter is open.
+#if NOCUTS_VERSION >= 13
+    // Which ones, as a save that has them all says it. Podrace's stay 0 there.
+    if (chapter == GUNSHIP)
+        MINIKITS_FOUND(GUNSHIP_A) = MINIKITS_FOUND(GUNSHIP_A + 1) = 0x1f;
+    else if (chapter == DOGFIGHT)
+        MINIKITS_FOUND(DOGFIGHT_A) = 0x3ff;
+#endif
     STUDS += chapter == PODRACE ? 75000 : 70000;
     count_true_jedi();
 }
@@ -125,7 +146,7 @@ static void skip_to_next_chapter(void) {
         // It still names the screen that was skipped, and a room without its own would go back there.
         NEXT = -1;
         if (TARGET == DINER) {
-#ifndef NOCUTS_1_1
+#if NOCUTS_VERSION >= 12
             // Status exit updates P1 before P2 and refuses duplicates. After Vader, for example,
             // Obi-Wan can still be in P2's slot when P1 asks for him. Retry with the same pair
             // now that P2 has moved, keeping the game's own unlock and duplicate checks.
@@ -152,7 +173,13 @@ static void before_switch(void *level) {
             TARGET = intros[i][1];
             break;
         }
+#if NOCUTS_VERSION >= 13
+    if (TARGET == DINER && state->to_counter)
+        CHAPTER = -1;
+    state->to_counter = 0;
+#else
     state->dooku_restart = TARGET == DOOKU_C;
+#endif
 }
 
 // Leaving a status screen. The endings and the credits, which the stock game loads next, only have scenes.
@@ -165,24 +192,51 @@ static void status_exit(int to_diner) {
         TARGET = DINER;
         MOD_VALUE(int, 0x799590) = credits[0];
         MOD_VALUE(int, 0x799594) = credits[1];
+#if NOCUTS_VERSION >= 13
+        state->to_counter = 1; // Not at the bonus level's own door.
+#endif
     } else if (next != -1 && MOD_VALUE(uint8_t, 0x7728ea + 0x68 * next) & 4) {
         TARGET = DINER;
     }
 }
+
+#if NOCUTS_VERSION >= 13
+// --- Player 2 ---------------------------------------------------------------------------------------
+
+// The camera drops a player who is out of its view. While a room is about to load it can be anywhere, and
+// the status screen would then save that Player 2 had left. Found by Joeyfordayz and Sonic7.
+static void drop_player(int player, int how) {
+    if (TARGET == -1)
+        MOD_GAME(void, 0x42daa0, (int, int))(player, how);
+}
+
+// --- Jedi Battle ------------------------------------------------------------------------------------
+
+// In phases 4 and 5 the arena picks which droids play, all in one step, from random numbers that the whole game
+// shares. Seeding the pick itself, as Joeyfordayz and Sonic7's NoCut does, gives the same droids however the
+// room was entered. The first is coolestto's seed, the second what the game has in phase 5 after it.
+static int arena_random(void *numbers) {
+    int phase = MOD_VALUE(int16_t, 0x798d54);
+    if (!state->picked && (phase == 4 || phase == 5))
+        MOD_VALUE(uint32_t, 0x77a0ec) = phase == 4 ? 0x0bd22dc6 : 0x4a71d3aa;
+    state->picked = 1;
+    return MOD_GAME(int, 0x4c3ad0, (void *))(numbers);
+}
+#endif
 
 // --- Each step --------------------------------------------------------------------------------------
 
 static void step(const ModStep *now) {
     // Rooms that only lead to a status screen, and the screens themselves.
     static const uint8_t endings[] = {0x06, 0x0d, 0x16, 0x20, 0x2b, 0x3c, 0x3d, 0x4b, 0x4e, 0x60, 0x61};
-    const unsigned to_map = MOD_PAUSE | MOD_JUMP | MOD_ATTACK | MOD_SPECIAL;
+    const unsigned to_title = MOD_PAUSE | MOD_JUMP | MOD_ATTACK | MOD_SPECIAL;
 
     MOD_VALUE(int, 0x79a050) = 0; // The wipe after leaving a chapter for the Diner.
 
     if (!FREE_PLAY && among(NEXT, endings, sizeof(endings)))
         TARGET = NEXT;
-    if ((now->pads[0].buttons & to_map) == to_map)
-        TARGET = MAP;
+    if ((now->pads[0].buttons & to_title) == to_title)
+        TARGET = TITLE;
 
     // Only if skip_to_next_chapter() found one player and left the vehicle chapter to load: it ends at once.
     // These chapters have no Free Play.
@@ -199,6 +253,11 @@ static void step(const ModStep *now) {
     MOD_VALUE(int, 0x799624) = AREA == 0x04 || AREA == 0x0a || AREA == 0x2f || AREA == 0x5c || AREA == 0x6c ||
                                (AREA == 0x59 && NEXT != 0x5c) || (PREVIOUS == 0x59 && NEXT != 0x58);
 
+#if NOCUTS_VERSION >= 13
+    state->picked = 0;
+    if (AREA == DINER)
+        count_true_jedi();
+#else
     if (AREA == JEDI_B && !state->seeded) {
         MOD_VALUE(uint32_t, 0x77a0ec) = 0x0bd22dc6; // The game's random numbers.
         state->seeded = 1;
@@ -219,11 +278,16 @@ static void step(const ModStep *now) {
         count_true_jedi();
         state->seeded = 0;
     }
+#endif
 }
 
 static const ModChange changes[] = {
     MOD_CALL(0x41d35c, 0x4accc0, cutscene_finished),
     MOD_CALL(0x458c8b, 0x450bc0, before_switch),
+#if NOCUTS_VERSION >= 13
+    MOD_CALL(0x431724, 0x42daa0, drop_player),
+    MOD_CALL(0x44c048, 0x4c3ad0, arena_random),
+#endif
     MOD_WRAP(0x492ba0, status_exit, &status_exit_original, 0x0f, 0xbf, 0x05, 0x7e, 0xb0, 0x79, 0x00),
     // Status screens that still show go by as if Jump was held: a jump over the checks for it.
     MOD_BYTES(0x492e0a, (0x74, 0x08), (0xeb, 0x34)),
