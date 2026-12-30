@@ -224,11 +224,17 @@ impl App {
     }
 
     /// Everything that there is of a recorded run.
+    /// One file that can't be removed doesn't keep the others: half a run is worse than none of it.
     pub(crate) fn delete_pc_run(&mut self, paths: &[std::path::PathBuf]) -> std::io::Result<()> {
-        paths.iter().try_for_each(|path| {
+        let mut result = Ok(());
+        for path in paths {
             self.pc_preparer.forget(path);
-            pc_replays::delete(path)
-        })
+            match pc_replays::delete(path) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound && result.is_ok() => result = Err(e),
+                _ => {}
+            }
+        }
+        result
     }
 
     pub(crate) fn save_combined_run(

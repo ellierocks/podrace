@@ -462,11 +462,11 @@ she ruled that Podrace builds nothing runners would use LiveSplit for, and this 
 ### 15. After a co-op run
 
 **In 1.0:** the room says how the run ended and whether its replay was saved, with **Show replay** and **Play again**. A
-crash shows its time and a desync its frame.
+crash shows its time and a desync its frame. Both players' reports name the run: `about.txt` has the identifier that the
+room server gives both launchers, with the time the run started. The GameCube game's log has it too.
 
 **Moved after 1.0:** queueing the run's video from the room (it needs the queue from priority 12), and the run's
-identifier in both players' reports. The room server already gives both launchers one, and the GameCube game's log has
-it. The PC runner's log doesn't, and adding it there changes `Launcher/pc`, so it waits for the next co-op change.
+identifier in the PC runner's own log. Adding it there changes `Launcher/pc`, so it waits for the next co-op change.
 
 ## Cut from 1.0
 
@@ -537,12 +537,20 @@ The PC runner uses the same contract as the emulator, so rooms treat both alike.
 
 A second model reviewed the build on 30 December 2026 for what could hurt on release day. Three findings were fixed
 at once: an idle PC room could be started from the other seat (#429), a Windows update that failed left no Podrace
-installed (#430), and crafted JSON could crash the launcher (#431). These are real and can follow the release:
+installed (#430), and crafted JSON could crash the launcher (#431). The same model then reviewed those fixes, and
+found that #429 still let someone who took the seat while the host's game was closing restart the run: a reset now
+only counts from the partner the run was played with (#441). These are real and can follow the release:
 
-- **Two launchers open at once** each save all settings and Gecko codes when they close, so the one closed last undoes
-  what the other changed, and each clears the other's downloaded update at start. Take a lock per profile.
-- **A report holds the room's chat and its code**, the folder paths and, on Windows, crash dumps. The Readme now says to
-  look through it before posting it in public. Leave chat and codes out, and shorten the home folder.
+- **A reset that was accepted waits for the partner without a limit.** The host stays on "Restarting the run…" until
+  the partner's launcher readies up, and can only leave the room to get out. Give it a deadline and a way to cancel.
+- **A reset in the same moment as the partner's crash is lost:** if the partner's game ends just before this game says
+  it was reset, neither launcher starts the next run. Both players ready up by hand.
+
+- **Two launchers open at once** each saved all settings and Gecko codes when they closed, so the one closed last undid
+  what the other changed. Since #438 a launcher saves only what was changed in it. Each still clears the
+  other's downloaded update at start: take a lock per profile.
+- **A report held the room's chat and its code**, and the home folder in its paths: fixed in #440, except in the games'
+  logs and crash dumps, which go in as they are.
 - **Room codes could be guessed:** four letters are 331,776 codes, and nothing slowed down someone trying them. Both
   servers now refuse an address's joins for a minute after 10 different wrong codes in a minute (#PRNUM), so trying
   them all takes 23 days from one address instead of minutes. What remains: someone with many addresses, such as an
@@ -556,15 +564,16 @@ installed (#430), and crafted JSON could crash the launcher (#431). These are re
   only the shader formats the launcher reads, and add a switch that turns shader uploads off.
 - **Watching live counts a whole hour of its 150 a day for every run that begins,** however short. A few people who
   restart the game often can use it up, and then nobody new can share until midnight UTC. Count in smaller steps.
-- **Queues without a limit:** signals that arrive before the game is up, the chat log, and `podrace-server`'s outgoing
-  messages per player. Bound them, and time out `podrace-server`'s handshake.
+- **Queues without a limit:** the chat log, and `podrace-server`'s outgoing messages per player. Bound them, and time
+  out `podrace-server`'s handshake. The signals that arrive before the game is up are limited since #438.
 - **An update that is interrupted halfway** (a crash or power cut while files are swapped) has nothing to recover from,
   and a failed rollback isn't reported. Copy and check beside the destination first, swap last, and keep a journal.
 - **Source for what ships:** `SOURCE.txt` names the tag, but GitHub's source archive leaves out the submodules. Publish
   a list of the exact sources (Qt, the submodules at their commits, the build scripts) beside each release.
 - **hidusbf** is bundled with SweetLow's credits and no written permission. Ellie ruled on 30 December 2026 to leave it
   as it is.
-- **`CODE_OF_CONDUCT.md` and `Contributing.md` are Dolphin's.** The first sends reports to Dolphin's address.
+- **`CODE_OF_CONDUCT.md` and `Contributing.md` were Dolphin's,** and the first sent reports to Dolphin's address. #439
+  removed it and wrote a `Contributing.md` for Podrace.
 
 On release day, look at the Worker's numbers in the Cloudflare dashboard (requests, and rows read and written by the
 Durable Objects) once in the evening: the free plan's limits are per day and reset at midnight UTC.

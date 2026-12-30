@@ -197,6 +197,80 @@ fn link_events_carry_their_run_generation() {
 }
 
 #[test]
+fn closing_only_saves_what_changed_here() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = super::ui::previews::app(dir.path(), true);
+    (app.saved, app.codes_saved) = (app.settings.clone(), app.codes.clone());
+    let config = dir.path().join("config");
+    std::fs::create_dir_all(&config).unwrap();
+    let (settings, codes) = (config.join("settings.json"), config.join("codes.json"));
+    // Another Podrace window saved these after this one had read its own.
+    let theirs = (r#"{"name":"The other window"}"#, r#"{"list":[],"offered":["theirs"]}"#);
+    std::fs::write(&settings, theirs.0).unwrap();
+    std::fs::write(&codes, theirs.1).unwrap();
+    eframe::App::on_exit(&mut app, None);
+    assert_eq!(std::fs::read_to_string(&settings).unwrap(), theirs.0);
+    assert_eq!(std::fs::read_to_string(&codes).unwrap(), theirs.1);
+    // What was changed here and not saved yet still is.
+    app.settings.name = "Changed here".into();
+    app.codes.offered.push("mine".into());
+    eframe::App::on_exit(&mut app, None);
+    assert!(std::fs::read_to_string(&settings).unwrap().contains("Changed here"));
+    assert!(std::fs::read_to_string(&codes).unwrap().contains("mine"));
+
+    // Nor does starting a game or opening a room from a window where nothing changed.
+    std::fs::write(&settings, theirs.0).unwrap();
+    app.save_settings();
+    assert_eq!(std::fs::read_to_string(&settings).unwrap(), theirs.0);
+    // A save that couldn't be written is tried again the next time, also with nothing new to save.
+    std::fs::remove_file(&settings).unwrap();
+    std::fs::create_dir(&settings).unwrap();
+    app.settings.name = "Kept for later".into();
+    app.save_settings();
+    assert!(app.unsaved[0]);
+    std::fs::remove_dir(&settings).unwrap();
+    eframe::App::on_exit(&mut app, None);
+    assert!(!app.unsaved[0] && std::fs::read_to_string(&settings).unwrap().contains("Kept for later"));
+}
+
+#[test]
+fn deleting_a_pc_run_removes_every_file_it_can() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = super::ui::previews::app(dir.path(), true);
+    let part = |name: &str| dir.path().join(name);
+    let (stuck, second, third) = (part("1.podrace-pc"), part("2.podrace-pc"), part("3.podrace-pc"));
+    // A folder can't be removed as a file, which stands in for one that is open elsewhere.
+    std::fs::create_dir(&stuck).unwrap();
+    std::fs::write(&second, b"x").unwrap();
+    std::fs::write(&third, b"x").unwrap();
+    assert!(app.delete_pc_run(&[stuck.clone(), second.clone(), third.clone()]).is_err());
+    assert!(stuck.exists() && !second.exists() && !third.exists());
+    // One that is already gone isn't a failure.
+    std::fs::write(&third, b"x").unwrap();
+    assert!(app.delete_pc_run(&[second, third.clone()]).is_ok());
+    assert!(!third.exists());
+}
+
+#[test]
+fn a_room_only_keeps_so_many_signals_for_a_game_that_is_not_up() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = super::ui::previews::app(dir.path(), true);
+    super::ui::previews::enter_room(&mut app, super::RoomMode::Pc, 1, true);
+    for n in 0..super::MAX_PENDING_SIGNALS + 50 {
+        app.on_server(podrace_proto::ServerMsg::Signal { data: serde_json::json!({ "n": n }) });
+    }
+    assert_eq!(app.pending_signals.len(), super::MAX_PENDING_SIGNALS);
+    assert_eq!(app.pending_signals[0]["n"], 0);
+    // The same offer again and again takes one place, so a new address still fits after many rounds.
+    app.pending_signals.truncate(1);
+    for _ in 0..super::MAX_PENDING_SIGNALS {
+        app.on_server(podrace_proto::ServerMsg::Signal { data: serde_json::json!({ "n": 0 }) });
+    }
+    app.on_server(podrace_proto::ServerMsg::Signal { data: serde_json::json!({ "n": "new" }) });
+    assert_eq!(app.pending_signals.len(), 2);
+}
+
+#[test]
 fn a_room_that_is_not_playing_does_not_start_from_a_reset() {
     use podrace_proto::ServerMsg;
 
@@ -220,15 +294,63 @@ fn a_room_that_is_not_playing_does_not_start_from_a_reset() {
     app.lobby.as_mut().unwrap().run_over = Some(long_ago.unwrap());
     app.on_server(reset());
     assert!(!app.lobby.as_ref().unwrap().restart && !app.lobby.as_ref().unwrap().ready);
-    app.lobby.as_mut().unwrap().run_over = Some(Instant::now());
+    let lobby = app.lobby.as_mut().unwrap();
+    (lobby.run_over, lobby.run_with) = (Some(Instant::now()), Some("them".into()));
     app.on_server(ServerMsg::Peer { seat: 0, id: "someone else".into(), player: previews::player("Stranger") });
     app.on_server(reset());
     assert!(!app.lobby.as_ref().unwrap().restart && !app.lobby.as_ref().unwrap().ready);
     // The reset of a run whose game has just closed here still readies up for the next one.
-    app.lobby.as_mut().unwrap().run_over = Some(Instant::now());
+    let lobby = app.lobby.as_mut().unwrap();
+    (lobby.run_over, lobby.run_with) = (Some(Instant::now()), Some("someone else".into()));
     app.on_server(reset());
     let lobby = app.lobby.as_ref().unwrap();
     assert!(lobby.restart && lobby.same_session && lobby.ready);
+}
+
+#[test]
+fn someone_who_takes_the_seat_while_the_game_closes_does_not_restart_the_run() {
+    use podrace_proto::ServerMsg;
+
+    use super::ui::previews;
+
+    let dir = tempfile::tempdir().unwrap();
+    let reset = || ServerMsg::PeerEnded { reason: "reset".into() };
+    let start = || ServerMsg::Start { delay: 0, run: "run".into(), swapped: false, fast_loads: false };
+    let stranger = || ServerMsg::Peer { seat: 1, id: "someone else".into(), player: previews::player("Stranger") };
+    let untouched = |app: &super::App, when: &str| {
+        let lobby = app.lobby.as_ref().unwrap();
+        assert!(!lobby.restart && !lobby.same_session && !lobby.ready && !lobby.starting, "{when}");
+    };
+    // `reset_first`: the partner reset the run before leaving, so the host was about to go on with them.
+    for reset_first in [false, true] {
+        let mut app = previews::app(dir.path(), true);
+        previews::enter_room(&mut app, super::RoomMode::Pc, 0, true);
+        // No game starts without an install, and the room still knows who the run is with.
+        app.settings.pc_game = None;
+        app.on_server(start());
+        assert_eq!(app.lobby.as_ref().unwrap().run_with.as_deref(), Some("them"));
+        app.run = Some(previews::running(super::RoomMode::Pc));
+        if reset_first {
+            app.on_server(reset());
+            assert!(app.lobby.as_ref().unwrap().restart);
+        }
+        // The partner leaves while the host's game is still open, and someone else takes the seat.
+        app.on_server(ServerMsg::PeerLeft);
+        untouched(&app, "after the partner left");
+        app.on_server(stranger());
+        app.on_server(reset());
+        untouched(&app, "a reset while the game closes");
+        // The game has closed. Neither their reset nor the host's own goes on with them.
+        app.run = None;
+        app.lobby.as_mut().unwrap().run_over = Some(Instant::now());
+        app.on_server(reset());
+        untouched(&app, "a reset after the game closed");
+        (app.lobby.as_mut().unwrap().restart, app.lobby.as_mut().unwrap().same_session) = (true, true);
+        app.ready_to_restart();
+        untouched(&app, "the host's own reset");
+        app.on_server(ServerMsg::PeerReady { ready: true });
+        assert!(app.run.is_none() && !app.lobby.as_ref().unwrap().starting);
+    }
 }
 
 // The fake emulator is a shell script.

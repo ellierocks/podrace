@@ -60,6 +60,10 @@ pub(crate) struct App {
     /// The settings as last saved, to save again when they change.
     pub(crate) saved: Settings,
     pub(crate) codes: Codes,
+    /// The codes as they were last saved, as `saved` is for the settings.
+    pub(crate) codes_saved: Codes,
+    /// The last save of the settings, and of the codes, couldn't be written: the next one tries again.
+    pub(crate) unsaved: [bool; 2],
     pub(crate) page: Page,
     /// The guided setup of the GameCube version and the PC version.
     pub(crate) setup: [ui::Setup; 2],
@@ -83,7 +87,7 @@ pub(crate) struct App {
     pub(crate) run_generation: u64,
     pub(crate) run: Option<Run>,
     pub(crate) pending_signals: Vec<serde_json::Value>,
-    pub(crate) log: Vec<String>,
+    pub(crate) log: room_log::Log,
     pub(crate) error: Option<String>,
     pub(crate) notice: Option<String>,
     /// How the last run ended, until the next one starts.
@@ -223,6 +227,23 @@ pub(crate) struct App {
 }
 
 impl App {
+    /// Saves the settings if they changed here since they were last saved. Another Podrace window may have
+    /// saved since, and writing everything again would undo that.
+    pub(crate) fn save_settings(&mut self) {
+        if self.settings != self.saved || self.unsaved[0] {
+            self.unsaved[0] = !self.settings.save(&self.dirs);
+            self.saved = self.settings.clone();
+        }
+    }
+
+    /// As `save_settings`, for the Gecko codes.
+    pub(crate) fn save_codes(&mut self) {
+        if self.codes != self.codes_saved || self.unsaved[1] {
+            self.unsaved[1] = !self.codes.save(&self.dirs);
+            self.codes_saved = self.codes.clone();
+        }
+    }
+
     pub(crate) fn new(cc: &eframe::CreationContext<'_>) -> Self {
         ui::style(&cc.egui_ctx);
         let dirs = settings::dirs();
@@ -263,6 +284,8 @@ impl App {
             dirs,
             saved: settings.clone(),
             settings,
+            codes_saved: codes.clone(),
+            unsaved: [false; 2],
             codes,
             page: Page::Play,
             setup: Default::default(),
@@ -283,7 +306,7 @@ impl App {
             run_generation: 0,
             run: None,
             pending_signals: Vec::new(),
-            log: Vec::new(),
+            log: Default::default(),
             error: None,
             notice: None,
             ended: None,

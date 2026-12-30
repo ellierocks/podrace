@@ -6,7 +6,8 @@ PC release there's [another guide](PC-GUIDE.md).
 ## You need
 
 - **Your own copy of the USA disc**, `GL5E4F`, as an ISO, GCM, RVZ, WIA or CISO file. Podrace never downloads or shares
-  the game. For co-op, both of you need the same revision of the disc; the room says when they differ.
+  the game. To make a file from your disc, see [Dolphin's guide](https://dolphin-emu.org/docs/guides/ripping-games/): Podrace
+  can't do that. For co-op, both of you need the same revision of the disc; the room says when they differ.
 - **Windows 10 or later**, or **Linux** on x86-64 with glibc 2.35 or newer (Ubuntu 22.04, Debian 12, SteamOS 3 and later).
 - **A controller or the keyboard.** A GameCube controller on an adapter works best.
 
@@ -16,9 +17,12 @@ You don't need Dolphin. Podrace has its own emulator, and doesn't touch a Dolphi
 
 1. Get Podrace from the [releases page](https://github.com/ellierocks/podrace/releases/latest).
    - **Windows:** run the `.msi`. It needs no administrator, and offers to set up a GameCube adapter at the end. Podrace
-     isn't signed, so Windows may say it protected your PC: if the file came from that page, click **More info**, then
-     **Run anyway**.
+     isn't signed, so your browser may say the file isn't commonly downloaded, and Windows that it protected your PC. If the
+     file came from that page, choose **Keep** in the browser, then click **More info** and **Run anyway**. The installer
+     doesn't start Podrace: open it from the Start menu or the desktop shortcut.
    - **Linux:** unzip the `linux-x64` zip (not the one ending in `-update`) and start `podrace`.
+
+   [What each file there is](TROUBLESHOOTING.md#the-files-on-the-release-page).
 2. Choose **GameCube** at the top of the sidebar. **Play** takes you through four steps, and goes on where you were if you
    close Podrace halfway:
    1. **Find your game.** Click **Choose file…** and pick your disc image.
@@ -30,6 +34,10 @@ You don't need Dolphin. Podrace has its own emulator, and doesn't touch a Dolphi
 
 The first start compiles the game's shaders, which can take a minute. It happens again after you change the graphics
 settings or update the graphics driver. While no game runs, Podrace does it by itself in the background.
+
+**Share your shaders?** comes up after your first game. If you click **Share**, Podrace sends the list of shaders your game
+compiled after each run, so that other players' games can compile them before a run and stutter less. The list has no names,
+saves or inputs. You get what others shared either way. To change it later, use *Settings → Online → Share shaders*.
 
 ## Play
 
@@ -70,6 +78,16 @@ it. It turns itself off in each new room and when Podrace restarts, so you don't
 Change them on the **Controls** page. **Advanced** there has **Import my Dolphin controls**, which copies ports 1 and 2 from
 a Dolphin you use. In a room you always play with your own Port 1, whichever player you are.
 
+**Advanced** also has:
+
+- **Import from another Dolphin…** copies from a `GCPadNew.ini` that you pick, such as the one in a portable Dolphin's
+  `User/Config`.
+- **Reset all controls** puts both ports and the hotkeys back to Podrace's defaults.
+- **Open the config folder** opens the folder with the files that hold your controls.
+
+Analog triggers and dead zones are set in Podrace Dolphin: click *Settings → Advanced → Open Podrace Dolphin*, then
+**Controllers**, and **Configure** for port 1 or 2.
+
 ### GameCube adapter
 
 A Wii U or Mayflash adapter works, in Wii U mode. A controller in it overrides the keys and gamepad set for the same port.
@@ -99,7 +117,7 @@ What you tick on the **Mods** page runs in every game. In a room the host picks 
 | **Hide scenes** | Leaves cutscenes and status screens out of the debug menu's Go To Scene list |
 
 **Options** on a mod has settings such as its size and color, or which buttons to hold. They count from the next start of the
-game.
+game. **Reset to defaults** shows up there once you change one.
 
 **Gecko codes.** Podrace comes with Baby Menu, Cutscene Pausing, No Title Movie, Nocuts Noships 4.0, Only Barrel and Skip
 Status Screens. **Add** takes your own: write or paste them, pick a file, or take the ones your Dolphin has for the game. In a
@@ -115,6 +133,14 @@ doors in the diner.
 another player. Nobody at Podrace has checked its code. It runs inside the emulated console, but can still crash the game or
 damage a save, so only add files from people you trust. Podrace never downloads or sends any, so in a room you both need the
 same file.
+
+**An added mod** says **Added by you** under its name. **Folder** opens the folder with its file, to send it to someone.
+**Remove**, then **Remove it**, deletes Podrace's copy. Podrace may also tell you:
+
+- **It was made for a newer Podrace. If something in it doesn't work, update Podrace.** The mod was added, but has something
+  that your version doesn't know and leaves out.
+- **Files Podrace can't use**, under the list, has the files in that folder that don't work as a mod, each with the reason. If
+  it says to add the file with the button on the page, do that.
 
 A replay lists the mods and codes that were on, and **Watch** turns on the same ones.
 

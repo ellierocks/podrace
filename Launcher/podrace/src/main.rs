@@ -41,6 +41,7 @@ mod live_net;
 mod live_watch;
 mod lobby;
 mod replays;
+mod room_log;
 mod run;
 mod runs;
 mod sd_cards;

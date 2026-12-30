@@ -23,7 +23,8 @@ the [GameCube](GC-GUIDE.md) or [PC](PC-GUIDE.md) guide.
 **Windows protected your PC**
 
 Podrace isn't signed, so Windows doesn't know it. If you got it from the [releases
-page](https://github.com/ellierocks/podrace/releases), click **More info**, then **Run anyway**.
+page](https://github.com/ellierocks/podrace/releases), click **More info**, then **Run anyway**. Before that, Edge or Chrome may
+say that the file isn't commonly downloaded: choose **Keep**.
 
 **How updates work**
 
@@ -45,6 +46,17 @@ Every change comes out as a beta first. **Beta releases** under *Settings → Up
 the same co-op version, so your partner may need betas on too. If you turn it off, you keep your beta until a newer stable
 version is out.
 
+### The files on the release page
+
+| File | What it's for |
+|---|---|
+| `podrace-…-windows-x64.msi` | The Windows installer. Take this one on Windows |
+| `podrace-…-windows-x64.zip` | Podrace for Windows without an installer: unzip it into a folder of yours and start `podrace.exe` |
+| `podrace-…-linux-x64.zip` | Podrace for Linux: unzip it and start `podrace` |
+| `podrace-…-windows-x64-update.zip`, `podrace-…-linux-x64-update.zip` | Only for Podrace's own updates. They don't work by themselves, as they have no emulator |
+| `podrace.dol` | The [recorder for a Wii](podrace-dol.md). Podrace comes with it and can put it on your SD card |
+| `SHA256SUMS` | Checksums of the other files, to check a download with |
+
 ## Reporting a bad run
 
 After a run goes wrong, click **Save a report…** where Podrace says so, in the room or on **Play**.
@@ -57,14 +69,18 @@ The zip contains:
 
 | File | What it holds |
 |---|---|
-| `about.txt` | The Podrace version, your OS, the emulator's path and the emulator's data folder. |
+| `about.txt` | The Podrace version, your OS, the emulator's path and the emulator's data folder. After a co-op run, also when each run since you opened Podrace started and its id. Your partner's report has the same ids, so the two can be matched. |
 | `settings.json` | Your launcher settings. A TURN user and password are replaced by `(set, not exported)`. |
-| `launcher.txt` | The launcher's own messages from this session, as shown in the room's chat. What you and your partner typed there and the room's code are in it, so look through it before you post the zip in public. |
+| `launcher.txt` | The launcher's own messages from this session, as shown in the room's chat. What you and your partner typed there is left out, and so is the room's code. |
 | `Logs/` | The emulator's logs (`podrace-run.log`, `podrace-solo.log`, `podrace-replay.log`) and, if present, the PC game's logs (`pc-game.log`, `pc-run.log`, `pc-replay.log`), up to ten earlier runs of each (`podrace-run.N.log`, `pc-game.N.log`, and so on) and any small minidumps from a PC crash or freeze (`.dmp`). A log over 8 MB keeps its last 8 MB, since the end of a run explains how it ended. |
 | `Config/Dolphin.ini`, `Config/GFX.ini` | The emulator options the run used. No other config files are included, because some hold logins. |
 
 The zip does not include your disc image, your replays, your Gecko codes, the files of mods you added or your memory cards.
-Your player name is in `settings.json` and in the logs.
+Your player name is in `settings.json` and in the logs, and your partner's is in the logs.
+
+Your home folder, which often has your real name in it, is written as `~` or, on Windows, `%USERPROFILE%`. The files in
+`Logs/` are the exception: Podrace adds them as the games wrote them, so they and the minidumps can still show it. Look
+through them before you post the zip in public if that matters to you.
 
 ### Reading a run log
 

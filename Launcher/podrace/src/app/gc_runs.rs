@@ -383,7 +383,7 @@ impl App {
         let Some(emulator) = game::find_emulator(&self.settings) else {
             return;
         };
-        self.settings.save(&self.dirs);
+        self.save_settings();
         let codes = match self.codes.write_run_file(&self.dirs.user) {
             Ok(codes) => codes,
             Err(e) => {
