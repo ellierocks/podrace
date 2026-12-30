@@ -166,7 +166,7 @@ impl App {
         let port = self.my_pc_controls();
         let mine = is_pc.then(|| {
             let device = setup::device_name(self.settings.pc_players[port].controller);
-            format!("You: {device}, {}", if self.settings.pc_windowed { "windowed" } else { "fullscreen" })
+            format!("You: {device}, {}", self.settings.pc_display().mode())
         });
         let open = self.room_options;
         card(ui, |ui| {
@@ -231,7 +231,7 @@ impl App {
             None if host => "game default".into(),
             None => "host's default".into(),
         };
-        let mode = if s.pc_windowed { "windowed" } else { "fullscreen" };
+        let mode = s.pc_display().mode();
         let device = setup::device_name(s.pc_players[port].controller);
         let row = |ui: &mut egui::Ui, text: String, link: &str, tip: &str| {
             ui.horizontal(|ui| {

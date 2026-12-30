@@ -89,6 +89,8 @@ pub struct Settings {
     /// The PC version's install (pc.rs): its folder, or LegoStarwars.exe itself.
     pub pc_game: Option<PathBuf>,
     pub pc_windowed: bool,
+    /// On Windows, fullscreen is a window over the whole screen (pc::Display::borderless).
+    pub pc_borderless: bool,
     /// Ids of the PC game's mods that are on (mods.rs), also ones this Podrace doesn't have. In a
     /// room the host's decide what changes the game.
     pub pc_mods: Vec<String>,
@@ -177,6 +179,7 @@ impl Default for Settings {
             debug_logs: false,
             pc_game: None,
             pc_windowed: false,
+            pc_borderless: false,
             pc_mods: Vec::new(),
             gc_mods: vec![crate::mods::NAMETAGS.into()],
             pc_mod_options: BTreeMap::new(),
@@ -369,6 +372,7 @@ impl Settings {
     pub fn pc_display(&self) -> crate::pc::Display {
         crate::pc::Display {
             windowed: self.pc_windowed,
+            borderless: self.pc_borderless && !crate::pc::WINE,
             resolution: self.pc_resolution,
             refresh: self.pc_refresh,
             vsync: self.pc_vsync,

@@ -1497,6 +1497,10 @@ BOOL present_hook_display(BOOL use_window, UINT width, UINT height, BOOL trace) 
         dpi_aware = SetProcessDPIAware();
 
     char env[16] = {0};
+    // The desktop's mode and rate, so that switching to another window is instant.
+    if (!stock_mode && !use_window && GetEnvironmentVariableA("PODRACE_PC_BORDERLESS", env, sizeof(env)) == 1 &&
+        env[0] == '1')
+        cfg_borderless = cfg_fit_window = TRUE;
     // An opt-out for measuring the cost of driver timestamp queries on the same presentation path.
     cfg_gpu_timing = !wine_runtime &&
                      !(GetEnvironmentVariableA("PODRACE_PC_GPU_TIMING", env, sizeof(env)) == 1 && env[0] == '0');
