@@ -175,6 +175,8 @@ struct Lsw1Progress
   u64 clock_us = 0;
 };
 std::optional<Lsw1Progress> ReadLsw1Progress(Core::System& system);
+// Level indices from here up are the Diner and the title screen, not story progress.
+constexpr s32 kLsw1FirstHubLevel = 123;
 // Human-readable name for an LSW1 level index (story chapter, hub, title, ending, credits).
 const char* Lsw1LevelName(s32 level);
 

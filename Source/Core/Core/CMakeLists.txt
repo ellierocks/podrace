@@ -648,6 +648,9 @@ add_library(core
   Rollback/LinkRepair.h
   Rollback/LinkReplay.cpp
   Rollback/LinkReplay.h
+  Rollback/LinkReplayControls.cpp
+  Rollback/LinkReplayState.cpp
+  Rollback/LinkReplayState.h
   Rollback/ReplayArt.cpp
   Rollback/ReplayArt.h
   Rollback/ReplayCache.cpp
@@ -659,14 +662,18 @@ add_library(core
   Rollback/ConsoleReplay.h
   Rollback/PodraceReplay.cpp
   Rollback/PodraceReplay.h
+  Rollback/PodraceReplayFormat.h
+  Rollback/PodraceReplayWriter.cpp
   Rollback/ShowInput.cpp
   Rollback/ShowInput.h
   Rollback/SoloRun.cpp
   Rollback/SoloRun.h
+  Rollback/StateStore.cpp
   Rollback/RamWatch.cpp
   Rollback/RamWatch.h
   Rollback/Loopback.cpp
   Rollback/Loopback.h
+  Rollback/Lsw1Progress.cpp
   Rollback/Rollback.cpp
   Rollback/Rollback.h
   Rollback/SeekCapture.cpp
