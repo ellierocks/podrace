@@ -441,13 +441,6 @@ impl Drop for PlayAhead {
     }
 }
 
-/// What "<compiled> <total>" says of a game that is getting its shaders ready. Solo runs hear nothing
-/// after the last one, so that one has to say that the game goes on.
-fn shader_status(progress: &str) -> Option<(&'static str, String)> {
-    let (done, total) = progress.trim().split_once(' ')?;
-    Some(if done == total { ("starting", String::new()) } else { ("preparing", format!("{done}/{total}")) })
-}
-
 fn no_console(command: &mut Command) {
     #[cfg(windows)]
     {
@@ -915,8 +908,13 @@ impl Game {
                         let _ = writeln!(file, "{line}");
                     }
                     if let Some(progress) = line.strip_prefix("orca shaders ") {
-                        if let Some((status, detail)) = shader_status(progress) {
-                            let _ = events.send(Event::GameStatus(kind, status.into(), detail));
+                        let mut parts = progress.split_whitespace();
+                        if let (Some(done), Some(total)) = (parts.next(), parts.next()) {
+                            let _ = events.send(Event::GameStatus(
+                                kind,
+                                "preparing".into(),
+                                format!("{done}/{total}"),
+                            ));
                             wake();
                         }
                         continue;
@@ -1009,13 +1007,6 @@ impl Game {
 
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn the_last_shader_ends_the_wait() {
-        assert_eq!(super::shader_status("437 599"), Some(("preparing", "437/599".into())));
-        assert_eq!(super::shader_status("599 599"), Some(("starting", String::new())));
-        assert_eq!(super::shader_status("599"), None);
-    }
-
     #[test]
     fn the_parts_of_a_video_share_every_frame_once() {
         assert_eq!(super::split(0, 5909, 3), [(0, 1969), (1970, 3939), (3940, 5909)]);
