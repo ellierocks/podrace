@@ -2,6 +2,7 @@
 #
 # - compat: LINK_COMPAT went up if co-op changed since the last release (check-link-compat.sh).
 # - launcher: the launcher, room server and protocol tests.
+# - app: the launcher and room server build without the tests' features.
 # - gc: the GameCube mod kit, examples and shipped mod files.
 # - pc: the PC runner and DLL, and their unit tests. pc-windows runs the one that needs Windows.
 # - emulator: the Linux emulator and the unit tests, built with the release's switches (Qt off,
@@ -146,14 +147,30 @@ jobs:
         working-directory: Launcher
         run: cargo test --workspace --locked
 
-      # The tests can see things that the app itself can't.
-      - name: The app builds
-        working-directory: Launcher
-        run: cargo check --workspace --locked
-
       # The packages' licence texts cover every crate.
       - name: Licences
         run: Tools/podrace/third-party-licenses.py --check
+
+  # The tests can see things that the app itself can't. Beside the tests, not after them.
+  app:
+    needs: [compat]
+    if: ${{ !cancelled() && needs.compat.outputs.docs_only == '' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 1
+          submodules: false
+          persist-credentials: false
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          workspaces: Launcher
+          shared-key: podrace-app
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: The app builds
+        working-directory: Launcher
+        run: cargo check --workspace --locked
 
   gc:
     needs: [compat]

@@ -11,8 +11,9 @@
 # podrace-vX.Y.Z, and stops if release-gate.py finds nothing players would notice. Launchers with
 # Beta releases on take it; Tools/podrace/promote-release.sh makes a beta the stable (Latest) release
 # everyone else updates to. A pushed podrace-vX.Y.Z tag does the same with its own version, as a
-# stable release. Both platforms are published together once both are built. Without the tick, a
-# manual run only builds the packages as workflow artifacts.
+# stable release. A beta publishes the packages main's build made of the same commit when they're
+# ready, and builds them otherwise. Both platforms are published together once both are built. Without
+# the tick, a manual run only builds the packages as workflow artifacts.
 #
 # Launchers update themselves from the Latest release's packages and SHA256SUMS, or with Beta
 # releases on from the newest prerelease's (update.rs), so package names and the SHA256SUMS format
@@ -53,6 +54,7 @@ jobs:
       decision: ${{ steps.gate.outputs.decision }}
       version: ${{ steps.version.outputs.version }}
       emulator_from: ${{ steps.emulator.outputs.from }}
+      packages_run: ${{ steps.built.outputs.run }}
     permissions:
       contents: read
       actions: read # Finds an earlier build to take the emulator from.
@@ -79,19 +81,6 @@ jobs:
           fi
           echo "decision=$decision" >> "$GITHUB_OUTPUT"
 
-      - name: Anything to build
-        id: build
-        env:
-          MAIN_PUSH: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
-          BEFORE: ${{ github.event.before }}
-        run: |
-          if [ "$MAIN_PUSH" = true ] && [ -n "$(Tools/podrace/docs-only.sh "$BEFORE")" ]; then
-            echo "build=" >> "$GITHUB_OUTPUT"
-            echo "Only docs changed: no packages to build." | tee -a "$GITHUB_STEP_SUMMARY"
-          else
-            echo "build=1" >> "$GITHUB_OUTPUT"
-          fi
-
       - name: Version
         id: version
         run: |
@@ -102,6 +91,35 @@ jobs:
           echo "version=$v" >> "$GITHUB_OUTPUT"
           echo "Version $v"
 
+      # Merging to main already built these packages, unless that build is still running or the version
+      # went up since: publish those.
+      - name: Packages main already built
+        id: built
+        if: steps.gate.outputs.decision == 'release'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          run=$(Tools/podrace/find-packages.sh "$VERSION")
+          echo "run=$run" >> "$GITHUB_OUTPUT"
+          echo "${run:+Publishing the packages from https://github.com/$GITHUB_REPOSITORY/actions/runs/$run}" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Anything to build
+        id: build
+        env:
+          PACKAGES_RUN: ${{ steps.built.outputs.run }}
+          MAIN_PUSH: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+          BEFORE: ${{ github.event.before }}
+        run: |
+          if [ "$MAIN_PUSH" = true ] && [ -n "$(Tools/podrace/docs-only.sh "$BEFORE")" ]; then
+            echo "build=" >> "$GITHUB_OUTPUT"
+            echo "Only docs changed: no packages to build." | tee -a "$GITHUB_STEP_SUMMARY"
+          elif [ -n "$PACKAGES_RUN" ]; then
+            echo "build=" >> "$GITHUB_OUTPUT"
+          else
+            echo "build=1" >> "$GITHUB_OUTPUT"
+          fi
+
       # A build that leaves the emulator's sources alone (launcher, PC version, docs, CI) takes the emulator
       # part from an earlier build instead of compiling it again, which takes most of each job. The last
       # release comes first: the files stay byte for byte the same, so launchers update from the small
@@ -109,6 +127,7 @@ jobs:
       # a beta doesn't compile what its merge just did.
       - name: Earlier build with the same emulator
         id: emulator
+        if: steps.build.outputs.build != ''
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -228,6 +247,16 @@ jobs:
           name: podrace-dol
           path: ${{ runner.temp }}/dol/podrace.dol
           if-no-files-found: error
+
+      # Its name tells find-packages.sh which version this run's packages are.
+      - name: Note the version
+        if: steps.build.outputs.build != ''
+        run: echo "${{ steps.version.outputs.version }}" > "$RUNNER_TEMP/version"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: steps.build.outputs.build != ''
+        with:
+          name: podrace-version-${{ steps.version.outputs.version }}
+          path: ${{ runner.temp }}/version
 
   linux:
     needs: [prepare]
@@ -728,25 +757,30 @@ jobs:
   # partway, and the results it checks keep it from running unless both builds succeeded.
   release:
     if: >-
-      always() &&
-      needs.linux.result == 'success' && needs.windows.result == 'success' &&
+      always() && needs.prepare.result == 'success' &&
+      (needs.prepare.outputs.packages_run != '' || (needs.linux.result == 'success' && needs.windows.result == 'success')) &&
       ((github.event_name == 'push' && github.ref_type == 'tag') || needs.prepare.outputs.decision == 'release')
     needs: [prepare, linux, windows]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
       contents: write
+      actions: read # Packages from main's run.
     steps:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           pattern: podrace-*-x64
           merge-multiple: true
           path: dist
+          run-id: ${{ needs.prepare.outputs.packages_run || github.run_id }}
+          github-token: ${{ github.token }}
 
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: podrace-dol
           path: dist
+          run-id: ${{ needs.prepare.outputs.packages_run || github.run_id }}
+          github-token: ${{ github.token }}
 
       - name: Publish the release
         env:
