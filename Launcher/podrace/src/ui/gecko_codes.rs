@@ -5,7 +5,7 @@ use super::*;
 impl App {
     /// The names of the Gecko codes the next run has on: the host's in a room that shares its settings.
     pub(super) fn codes_on(&self) -> Vec<String> {
-        match self.lobby.as_ref().filter(|_| self.uses_synced_room_settings()) {
+        match self.gamecube_room() {
             Some(lobby) => lobby.room_settings.code_names.clone(),
             None => self.codes.active_names(),
         }
@@ -13,21 +13,16 @@ impl App {
 
     /// In someone else's room: the names of the codes its host has on.
     fn host_codes(&self) -> Option<Vec<String>> {
-        let guest = self.lobby.as_ref().is_some_and(|l| l.seat != 0) && self.uses_synced_room_settings();
-        guest.then(|| self.codes_on())
+        self.gamecube_room().filter(|l| l.seat != 0).map(|_| self.codes_on())
     }
 
     /// Why this player can't change their Gecko codes now.
     pub(super) fn codes_locked(&self) -> Option<&'static str> {
-        let lobby = self.lobby.as_ref().filter(|l| l.mode == RoomMode::GameCube)?;
+        let lobby = self.gamecube_room()?;
         if self.run.as_ref().is_some_and(|r| r.mode == RoomMode::GameCube) {
             Some("Stop the game first.")
-        } else if lobby.seat == 0 && lobby.room_settings_sync {
-            None
-        } else if self.host_codes().is_some() {
-            Some("You're a guest in a room: the host picks the mods and Gecko codes.")
         } else {
-            Some("You're in a room: leave it to change your Gecko codes.")
+            (lobby.seat != 0).then_some("You're a guest in a room: the host picks the mods and Gecko codes.")
         }
     }
 

@@ -300,7 +300,7 @@ pub fn video_scale(height: u32) -> u8 {
 
 /// What draws a video's pictures. OpenGL needs a window on some systems, and nothing is shown here.
 fn video_backend(chosen: &str) -> &str {
-    if chosen == "OGL" && !cfg!(target_os = "macos") { "Vulkan" } else { chosen }
+    if chosen == "OGL" { "Vulkan" } else { chosen }
 }
 
 /// How many emulators film a run of this many frames at once, each a part of it.

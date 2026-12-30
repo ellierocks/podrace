@@ -14,20 +14,7 @@ pub(crate) fn copy_to_card(src: &std::path::Path, dst: &std::path::Path) -> std:
 
 /// Opens a web page in the player's browser.
 pub(crate) fn open_url(url: &str) {
-    let mut command = if cfg!(windows) {
-        let mut c = std::process::Command::new("explorer");
-        c.arg(url);
-        c
-    } else {
-        let mut c = std::process::Command::new(if cfg!(target_os = "macos") {
-            "open"
-        } else {
-            "xdg-open"
-        });
-        c.arg(url);
-        c
-    };
-    let _ = command.spawn();
+    open_in_system(url.as_ref());
 }
 
 pub(crate) fn open_path(path: &std::path::Path) {
@@ -35,13 +22,8 @@ pub(crate) fn open_path(path: &std::path::Path) {
     open_in_system(path);
 }
 
-pub(crate) fn open_in_system(path: &std::path::Path) {
-    let program = if cfg!(windows) {
-        "explorer"
-    } else if cfg!(target_os = "macos") {
-        "open"
-    } else {
-        "xdg-open"
-    };
-    let _ = std::process::Command::new(program).arg(path).spawn();
+/// A file, a folder or a web page.
+pub(crate) fn open_in_system(what: &std::path::Path) {
+    let program = if cfg!(windows) { "explorer" } else { "xdg-open" };
+    let _ = std::process::Command::new(program).arg(what).spawn();
 }

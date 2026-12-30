@@ -63,9 +63,6 @@ impl App {
     fn mod_rows(&self) -> Vec<Row> {
         let game = self.shown_game();
         let host = self.host_mods();
-        let old_baby_menu = game == RoomMode::Pc
-            && host.is_some_and(|mods| mods.is_empty())
-            && self.lobby.as_ref().is_some_and(|l| l.room_settings.baby_menu);
         let row = |m: &Mod| {
             let theirs = host.filter(|_| m.shared(game));
             let picked = theirs.map(|mods| mods.iter().find(|h| h.id == m.id));
@@ -78,10 +75,7 @@ impl App {
                 shared: m.shared(game),
                 changes_game: m.changes_game,
                 on: match picked {
-                    Some(picked) => {
-                        picked.is_some()
-                            || old_baby_menu && m.id == crate::mods::BABY_MENU
-                    }
+                    Some(picked) => picked.is_some(),
                     None => self.settings.mods(game).contains(&m.id),
                 },
                 host: theirs.is_some(),
@@ -129,15 +123,12 @@ impl App {
     }
 
     /// Fast loads is off again in each new room and when Podrace restarts, so nobody records a run with it by
-    /// accident. None for the PC game, or in a room that can't pass it on.
+    /// accident. None for the PC game.
     fn fast_loads_row(&self) -> Option<Row> {
         if self.shown_game() != RoomMode::GameCube {
             return None;
         }
-        let lobby = self.lobby.as_ref().filter(|l| l.mode == RoomMode::GameCube);
-        if lobby.is_some_and(|l| !l.fast_loads_supported || !self.uses_synced_room_settings()) {
-            return None;
-        }
+        let lobby = self.gamecube_room();
         let host = lobby.is_some_and(|l| l.seat != 0);
         Some(Row {
             id: String::new(),
@@ -632,11 +623,6 @@ mod tests {
         }];
         assert_eq!(on(&app), [row(baby, false, false), row(hud, true, false), row("new", true, true)]);
         assert_eq!(app.mods_on(), ["Test HUD", "New"]);
-        // A host from before the list.
-        let room = &mut app.lobby.as_mut().unwrap().room_settings;
-        room.mods.clear();
-        room.baby_menu = true;
-        assert!(on(&app)[0].1);
     }
 
     #[test]
@@ -754,9 +740,7 @@ mod tests {
         assert!(!lobby.fast_loads && !lobby.room_settings.fast_loads);
         lobby.room_settings.fast_loads = true;
         assert_eq!(app.mods_on(), ["Fast loads"]);
-        // A room that can't pass it on doesn't offer it.
-        app.lobby.as_mut().unwrap().fast_loads_supported = false;
-        assert!(app.mods_on().is_empty());
+        app.lobby = None;
         app.settings.play_pc = true;
         assert!(!page(&mut app, None).contains("Fast loads"));
     }
@@ -856,9 +840,7 @@ mod tests {
         page(&mut app, Some(file));
         assert_eq!(app.codes.list.len(), 3);
         assert_eq!(app.lobby.as_ref().unwrap().room_settings.code_names, ["Mine", "New"]);
-        // A room server that doesn't pass them on.
-        app.lobby.as_mut().unwrap().room_settings_sync = false;
-        assert!(app.codes_locked().unwrap().contains("leave it to change your Gecko codes"));
+        assert_eq!(app.codes_locked(), None);
     }
 
     #[test]

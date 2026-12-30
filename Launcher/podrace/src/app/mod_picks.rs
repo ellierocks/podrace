@@ -74,24 +74,7 @@ impl App {
             RoomMode::GameCube if lobby.seat != 0 => Vec::new(),
             _ => self.picked_mods(game)?,
         };
-        let (mine, looks): (Vec<_>, Vec<_>) = picked.into_iter().partition(|m| m.shared(game));
-        if !lobby.room_settings_sync {
-            return match mine.first().filter(|_| lobby.seat == 0) {
-                Some(m) => Err(format!(
-                    "This room server is too old for mods. Turn off {} to play here.",
-                    m.name
-                )),
-                None => Ok((Vec::new(), looks)),
-            };
-        }
-        if lobby.seat == 0 && !lobby.mod_options_supported {
-            if let Some(m) = mine.iter().find(|m| !m.set.is_empty()) {
-                return Err(format!(
-                    "This room server is too old to pass on a mod's options. Reset those of {} to their defaults to play here.",
-                    m.name
-                ));
-            }
-        }
+        let looks = picked.into_iter().filter(|m| !m.shared(game)).collect();
         let shared = mods::for_room(game, self.mod_list(game), &lobby.room_settings, peer)?;
         Ok((shared, looks))
     }
@@ -108,10 +91,8 @@ impl App {
             .collect();
         let message = mods::to_message(game, &looks, self.mod_list(game));
         let Some(lobby) = &mut self.lobby else { return };
-        // An older Podrace would hand the message to its game.
-        let knows = lobby.peer.as_ref().is_some_and(|p| p.player.mods.is_some());
         let told = lobby.told_mods.as_ref() == Some(&message);
-        if self.run.is_some() || !knows || told {
+        if self.run.is_some() || lobby.peer.is_none() || told {
             return;
         }
         if lobby.ready {

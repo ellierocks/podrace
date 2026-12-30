@@ -28,7 +28,7 @@ impl App {
             self.error = Some("Podrace Dolphin isn't beside the emulator.".into());
             return;
         };
-        let room = self.lobby.as_ref().filter(|_| self.uses_synced_room_settings());
+        let room = self.gamecube_room();
         let dual_core = room.map_or(self.settings.dual_core, |lobby| lobby.room_settings.dual_core);
         let fast_loads = room.map_or(self.solo_fast_loads, |lobby| lobby.room_settings.fast_loads);
         // The graphics settings may change there, which changes what a game compiles.
@@ -162,7 +162,6 @@ impl App {
         }
         let Some(lobby) = &self.lobby else { return };
         let Some(peer) = &lobby.peer else { return };
-        let synced = self.uses_synced_room_settings();
         let port = lobby.seat ^ u8::from(swapped);
         let Some(emulator) = game::find_emulator(&self.settings) else {
             lobby.room.send(ClientMsg::Ended {
@@ -185,17 +184,9 @@ impl App {
                 return;
             }
         };
-        let pause_rollback_on_dropout = if synced {
-            lobby.room_settings.pause_rollback_on_dropout
-        } else {
-            self.settings.pause_rollback_on_dropout
-        };
-        let dual_core = if synced {
-            lobby.room_settings.dual_core
-        } else {
-            self.settings.dual_core
-        };
-        let codes_result = if synced && lobby.seat != 0 {
+        let pause_rollback_on_dropout = lobby.room_settings.pause_rollback_on_dropout;
+        let dual_core = lobby.room_settings.dual_core;
+        let codes_result = if lobby.seat != 0 {
             match lobby.room_settings.codes_ini.as_deref() {
                 Some(ini) => Codes::write_sanitized_ini(ini, &self.dirs.user),
                 None => Ok(None),

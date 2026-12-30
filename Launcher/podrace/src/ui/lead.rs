@@ -290,10 +290,8 @@ impl App {
             if !theirs.same_co_op(&mine) {
                 return Some(self.version_problem(&mine.version, &theirs.version, &theirs.name));
             }
-            if let Err(why) = crate::compatible_players(&mine, theirs, lobby.room_settings_sync) {
-                let lead = Lead::new(ACCENT, "You can't play together yet", why);
-                let codes = theirs.game == mine.game && theirs.revision == mine.revision;
-                return Some(if codes { lead.button("Open Mods", Do::Open(Page::Mods)) } else { lead });
+            if let Err(why) = crate::compatible_players(&mine, theirs) {
+                return Some(Lead::new(ACCENT, "You can't play together yet", why));
             }
             if let Err(why) = self.room_mods(theirs) {
                 return Some(Lead::new(ACCENT, "Check the mods", why).button("Open Mods", Do::Open(Page::Mods)));

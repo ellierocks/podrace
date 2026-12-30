@@ -394,8 +394,6 @@ pub fn dolphin_game_inis() -> Vec<PathBuf> {
                     dirs.push(docs.join("Dolphin Emulator"));
                 }
             }
-        } else if cfg!(target_os = "macos") {
-            dirs.push(base.config_dir().join("Dolphin"));
         } else {
             dirs.push(base.data_dir().join("dolphin-emu"));
             dirs.push(

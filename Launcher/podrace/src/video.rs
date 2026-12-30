@@ -86,20 +86,16 @@ pub fn encoders() -> Vec<Encoder> {
         hardware: true,
         args: words(&format!("{args} {COMMON} {COLOUR}")),
     };
-    let mut all = vec![
+    vec![
         hardware("NVIDIA", "-c:v h264_nvenc -preset p1 -rc constqp -qp 20"),
         hardware("AMD", "-c:v h264_amf -quality speed -rc cqp -qp_i 20 -qp_p 20 -qp_b 22"),
         hardware("Intel", "-c:v h264_qsv -preset veryfast -global_quality 20"),
-    ];
-    if cfg!(target_os = "macos") {
-        all.push(hardware("Apple", "-c:v h264_videotoolbox -q:v 65 -realtime 0"));
-    }
-    all.push(Encoder {
-        name: "the processor",
-        hardware: false,
-        args: words(&format!("-c:v libx264 -preset superfast -crf 18 {COMMON} {COLOUR}")),
-    });
-    all
+        Encoder {
+            name: "the processor",
+            hardware: false,
+            args: words(&format!("-c:v libx264 -preset superfast -crf 18 {COMMON} {COLOUR}")),
+        },
+    ]
 }
 
 /// The encoder program: beside Podrace, or the system's.

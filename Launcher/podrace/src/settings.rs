@@ -18,7 +18,7 @@ pub struct Settings {
     /// the fixed 2 saved by earlier releases doesn't hold over Auto.
     #[serde(rename = "input_delay")]
     pub delay: u8,
-    /// Dolphin's video backend name ("Vulkan", "OGL", "D3D11", "D3D12", "Metal").
+    /// Dolphin's video backend name ("Vulkan", "OGL", "D3D11", "D3D12").
     pub backend: String,
     /// Internal resolution multiplier (1 = native 640x480).
     pub resolution: u8,
@@ -203,9 +203,7 @@ impl Default for Settings {
 }
 
 pub fn default_backend() -> &'static str {
-    if cfg!(target_os = "macos") {
-        "Metal"
-    } else if cfg!(windows) {
+    if cfg!(windows) {
         "D3D11"
     } else {
         "Vulkan"
@@ -213,13 +211,7 @@ pub fn default_backend() -> &'static str {
 }
 
 pub fn backends() -> &'static [(&'static str, &'static str)] {
-    if cfg!(target_os = "macos") {
-        &[
-            ("Metal", "Metal"),
-            ("Vulkan", "Vulkan (MoltenVK)"),
-            ("OGL", "OpenGL"),
-        ]
-    } else if cfg!(windows) {
+    if cfg!(windows) {
         &[
             ("D3D11", "Direct3D 11"),
             ("D3D12", "Direct3D 12"),
