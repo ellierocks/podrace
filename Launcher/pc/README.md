@@ -19,7 +19,7 @@ launcher starts the runner with environment variables and talks to it in lines o
 | `replay*.c`, `replayed.c`, `video.c` | Recording, playback, its controls, and saving as a video |
 | `mods.c`, `mod.h`, `mods/` | Mods |
 | `stats.c`, `watch.c`, `crash.c` | The log: statistics, freezes and crashes |
-| `pair.py`, `checks.py`, `tour.c`, `*-test.c` | Tests |
+| `pair.py`, `pair_*.py`, `checks.py`, `tour.c`, `*-test.c` | Tests |
 
 [Why two PC games stay the same](../../docs/pc-determinism.md) lists what a step reads and writes.
 [The replay format](../../docs/pc-replay-format.md) describes the files.

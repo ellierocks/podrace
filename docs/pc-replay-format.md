@@ -7,7 +7,7 @@ the way, and a summary that any program can read without the game.
 This page is the specification. The code is
 [pc_replays](../Launcher/podrace/src/pc_replays/format.rs) in the launcher, and
 [replay-format.h](../Launcher/pc/replay-format.h),
-[replay-write.c](../Launcher/pc/replay-write.c) and [replay.c](../Launcher/pc/replay.c) in the game.
+[replay-write.c](../Launcher/pc/replay-write.c) and [replay-file.h](../Launcher/pc/replay-file.h) in the game.
 
 ## What won't change
 
