@@ -51,11 +51,11 @@ It's the same server the launcher hosts, as a program on its own for a machine t
 ```
 
 It keeps rooms in memory and writes nothing to disk. Joins and leaves are printed to standard
-error.
+error. To build it from source: `cargo build --release --manifest-path Launcher/Cargo.toml -p podrace-server`.
 
 Guessing room codes is slowed down: after 10 different wrong codes in a minute, an address can't join by code for a
 minute, and gets **Too many wrong room codes. Wait a minute and try again.** Connections from the server's own
-machine are never limited. To build it from source: `cargo build --release --manifest-path Launcher/Cargo.toml -p podrace-server`.
+machine are never limited.
 
 ### Put it behind TLS
 
@@ -77,7 +77,7 @@ nginx and other proxies work too, as long as they pass the WebSocket upgrade.
 
 Behind a proxy on the same machine, `podrace-server` sees the proxy's address for every player, so it can't tell who
 is guessing room codes and limits nobody. Each try is a new connection, so a limit on new connections per address
-in the proxy does the same job. The Worker doesn't have this gap.
+in the proxy can slow guessing instead. The Worker doesn't have this gap.
 
 ### Keep it running
 
