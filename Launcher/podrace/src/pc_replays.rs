@@ -1488,7 +1488,7 @@ pub fn export(src: &Path, dst: &Path) -> io::Result<()> {
 }
 
 /// Copies beside `dst` first, so a full disk doesn't leave half a replay or lose an older one.
-fn copy_whole(src: &Path, dst: &Path) -> io::Result<()> {
+pub(crate) fn copy_whole(src: &Path, dst: &Path) -> io::Result<()> {
     let mut part = dst.as_os_str().to_owned();
     part.push(".part");
     let part = PathBuf::from(part);

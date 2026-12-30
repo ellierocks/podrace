@@ -670,7 +670,7 @@ pub fn import(
         dst = root.join(format!("{stem}-{n}.{EXTENSION}"));
         n += 1;
     }
-    fs::copy(src, &dst)?;
+    pc_replays::copy_whole(src, &dst)?;
     let run = load(&dst).ok_or_else(|| {
         io::Error::new(io::ErrorKind::InvalidData, "Imported run archive could not be reopened.")
     })?;
@@ -684,8 +684,7 @@ pub fn export(src: &Path, dst: &Path) -> io::Result<()> {
             "That's the combined run itself. Choose another name or folder.",
         ));
     }
-    fs::copy(src, dst)?;
-    Ok(())
+    pc_replays::copy_whole(src, dst)
 }
 
 pub fn delete(path: &Path) -> io::Result<()> {

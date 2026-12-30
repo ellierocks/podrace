@@ -1218,7 +1218,13 @@ pub fn create(root: &Path, meta: &Meta, codes: Option<&Path>) -> io::Result<Path
 /// Cleans up after the recorder exits: drops recordings shorter than one second (e.g. a failed
 /// start or closing during shader compilation). Completed recordings are already valid on disk.
 pub fn finish(path: &Path) -> io::Result<()> {
-    let keep = load(path).is_some_and(|replay| replay.frames >= FPS);
+    let mut replay = load(path);
+    if replay.is_none() && path.exists() {
+        // A file that can't be read now, such as while an antivirus has it, may be a whole run.
+        io::copy(&mut File::open(path)?, &mut io::sink())?;
+        replay = load(path);
+    }
+    let keep = replay.is_some_and(|replay| replay.frames >= FPS);
     if !keep && path.exists() {
         delete(path)?;
     }
@@ -1695,6 +1701,16 @@ mod tests {
         assert_eq!(replay.length, Some(8_670 + frames_ms(280, true)));
         let (rooms, clock) = timed_rooms(&path).unwrap();
         assert_eq!(clock.between(rooms[1].start_frame, rooms[1].end_frame), 8_670 - frames_ms(40, true));
+    }
+
+    #[test]
+    fn finish_keeps_what_it_cannot_read() {
+        let root = tempfile::tempdir().unwrap();
+        // Reading a folder fails on every system, even for an administrator.
+        let path = root.path().join("run.podrace");
+        fs::create_dir(&path).unwrap();
+        assert!(finish(&path).is_err());
+        assert!(path.exists());
     }
 
     #[test]
