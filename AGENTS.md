@@ -1,6 +1,7 @@
 # Podrace
 
 A Dolphin fork (`Source/`) with its own launcher and room server (`Launcher/`), for LEGO Star Wars co-op.
+[docs/README.md](docs/README.md) lists every guide. A change that players see updates theirs in the same PR.
 Mods: [docs/pc-modding.md](docs/pc-modding.md) and [docs/gc-modding.md](docs/gc-modding.md).
 
 - Squash-merge finished work into `main` as soon as its PR checks pass. Don't hold it for in-game or on-screen

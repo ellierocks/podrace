@@ -1,7 +1,7 @@
 # Playing the PC version
 
-A short guide to playing the PC release of *LEGO Star Wars: The Video Game* with Podrace, alone or in
-online co-op. [The README](../Launcher/README.md#pc-version) has the details behind each setting.
+How to set up Podrace for the PC release of *LEGO Star Wars: The Video Game* and play it, alone or online. For the
+GameCube version there's [another guide](GC-GUIDE.md).
 
 ## You need
 
@@ -9,20 +9,12 @@ online co-op. [The README](../Launcher/README.md#pc-version) has the details beh
   as `LegoStarwars.exe`, `binkw32.dll` and `lego_data` are in it. Podrace only accepts that
   `LegoStarwars.exe`, because the other PC releases have SecuROM copy protection. It never downloads or
   shares the game.
-- **Windows 10 or later**, or **Linux** with Wine. Wine 10.1 or newer and a Vulkan driver work best.
-  [Packages for each distribution](../Launcher/README.md#requirements-by-distribution).
-- For co-op, a partner with the same game and a Podrace version that runs the same co-op. The room says
-  if yours don't match. Updating both fixes it.
-
-You can play a Windows and a Linux PC together, but not the PC and GameCube versions.
-
-**Only join people you trust.** The two PCs connect directly, so your partner can see your IP address. The
-host's game also corrects the guest's when the two differ, so a host with a changed game could take over
-your PC. Joining a stranger's room is like running a program they gave you.
+- **Windows 10 or later**, or **Linux** with Wine: [the packages for each distribution](PC-LINUX.md).
+- **A controller or the keyboard.**
 
 ## Set up
 
-1. Get Podrace from the [releases page](https://github.com/ellierocks/podrace/releases). On Windows
+1. Get Podrace from the [releases page](https://github.com/ellierocks/podrace/releases/latest). On Windows
    run the `.msi`; on Linux unzip the `linux-x64` zip and start `podrace`. Podrace isn't signed, so Windows
    may say it protected your PC: if the file came from that page, click **More info**, then **Run anyway**.
 2. Choose **PC** at the top of the sidebar. **Play** takes you through four steps, and goes on where you
@@ -75,20 +67,16 @@ controls. A guest who only set up Player 1 plays with those. The room shows whic
 
 If Steam Input or DS4Windows is running, a PlayStation controller can be listed twice. Pick either.
 
-## Play online
+## Play
 
-1. One player clicks **Open a room** on **Play** and sends the four-letter code. The other
-   enters it and clicks **Join**.
-2. Both click **I'm ready**, then the host clicks **Start the run**. Leave the input delay on **Auto**.
-3. **Windows asks about the firewall the first time.** Allow `LegoStarwars.exe`, or your partner can't
-   reach you.
-4. When the game reaches the diner, the guest presses Start to join.
+- **Alone:** click **Start a run** under **Solo**. It uses your own saves.
+- **Together:** open a room, or join one with a code. [Playing co-op](CO-OP.md) has the steps. In the diner, the guest
+  presses Start to join.
 
-Resolution, VSync and Display mode are under *Settings → Game → Display*, and **Show ping** is in the room under
-**This run → Change**. They're each player's own and don't have to match your partner's.
+**Windows asks about the firewall the first time you play online.** Allow `LegoStarwars.exe`, or your partner can't reach
+you.
 
-The run uses the **host's** saves and game options, and the host keeps the progress. Your solo saves
-stay separate.
+A co-op run uses the **host's** saves and game options, and the host keeps the progress. Your solo saves stay separate.
 
 **Ctrl+Shift+R** in the game restarts it. Online, both games restart together.
 
@@ -97,9 +85,31 @@ stay separate.
 The two PCs connect directly and there is no relay for the PC version, so a few networks can't reach
 each other. The room says **Couldn't connect** and what seems to be wrong. Try these in order:
 
-1. Allow `LegoStarwars.exe` through Windows Defender Firewall on both PCs, and turn off any VPN.
+1. Allow `LegoStarwars.exe` through Windows Defender Firewall on both PCs, and turn off any VPN. It's normally in
+   `%LOCALAPPDATA%\Podrace\pc-jp-laa`.
 2. Install [Tailscale](https://tailscale.com) on both PCs and share the connection.
 3. Try another network. Mobile hotspots, schools and workplaces are the usual problem.
+
+## Display
+
+These are under *Settings → Game → Display*, and count from the next start. Online you each pick your own.
+
+- **Resolution:** how sharply the game draws, from 640 × 480 to 1600 × 1200. The picture is always 4:3 with black bars and
+  never stretched. **Game default** is the one saved in the game's own options.
+- **Display mode:** **Fullscreen** responds the fastest. **Borderless window**, on Windows, fills the screen too and
+  switches to other programs at once. **Window** is a normal window. None of them changes your desktop's resolution.
+- **Refresh rate**, in fullscreen on Windows: leave it on **Automatic**. The game runs at 60 fps, which divides evenly into
+  60, 120 or 240 Hz, and Automatic picks one of those. With G-Sync or FreeSync it may keep your screen's highest rate.
+- **VSync**, in fullscreen: on, the picture never tears. Off, it can feel a little quicker. It's on at first on Windows and
+  off on Linux.
+- **Volume:** the whole game, movies too, also while you play.
+
+**Show ping** is in the room, under **This run → Change**. The game's special effects are in its own video options, and work
+on any graphics card.
+
+You don't need to patch the game for more memory or set which processor cores it uses. Podrace does both on a private copy of
+the `.exe`, and leaves your game folder alone. Only the game's options file, `SWLEGO.BIN`, is updated after a co-op run you
+host.
 
 ## What's different from the original
 
@@ -116,111 +126,42 @@ Levels, cutscenes and gameplay are the original game's. Podrace changes how it r
   title screen plays when nobody touches it is left out.
 - **Solo runs you don't record** can turn on **Skip intro** under **Solo** to skip the opening movies without
   changing loading, cutscenes or timing. It's off at first.
-- **Volume** under *Settings → Game → Display* turns the whole game up or down, movies too, also while you
-  play.
 - **Online only:** level music and ambience play on each PC from that player's own Music setting.
   Cutscenes and sound effects still play.
 
 ## Mods
 
-The **Mods** page lists the mods that come with Podrace, all off at first. Tick one to have it on in every
-game. **Baby menu**, the developers' debug menu, is there for practice. **Nametags** puts each player's name over
-their character, and you can have it on without the other player.
+What you tick on the **Mods** page runs in every game. All are off at first.
 
-Four are for practice. **Room timer** times each room, **Input display** shows what each player presses,
-**Room retry** starts the room again when you hold Tag, or what you choose, and press Pause, and **Hide scenes** leaves cutscenes and
-status screens out of Baby menu's Go To Scene list.
+| Mod | What it does | In a room |
+|---|---|---|
+| **Baby menu** | The developers' debug menu, in the pause menu, and pausing in cutscenes | The host picks |
+| **Nocuts Noships** | Skips cutscenes, intros and the three vehicle chapters. You still get what you'd earn there | The host picks |
+| **Room retry** | Hold Tag and press Pause to start the room again, from the door you came in by | The host picks |
+| **Hide scenes** | Leaves cutscenes and status screens out of the debug menu's Go To Scene list | The host picks |
+| **Nametags** | Shows each player's name over their character | Your own choice |
+| **Room timer** | Times the level on the left, and the room and the one before it on the right | Your own choice |
+| **Input display** | Shows what each player holds, in the bottom corners | Your own choice |
+| **English menus** | Menus, prompts, names and the shop in English. Story text and hints stay Japanese | Your own choice |
 
-**English menus** shows menus, prompts, names and the shop in English. Story text and hints stay Japanese.
-**Nocuts Noships** skips the cutscenes, intros and three vehicle chapters, but still gives you what you'd earn there.
+**Options** on a mod has settings such as its size and color, or which buttons to hold. They count from the next start of the
+game. The mods that the host picks run with the host's options, and you both need the same build of each.
 
-The **Options** button on a mod opens its settings, such as a size, a colour or which buttons to hold. They count from the next
-start of the game, and **Reset to defaults** puts them back.
+**Mods from a file.** **Add a mod** takes a `.zip` that you [made](pc-modding.md) or got from another player. Nobody at
+Podrace has checked it, and one with code can do anything on your PC, so only add files from people you trust. Podrace never
+downloads or sends any. In a room you both need the same file of a mod that changes the game.
 
-- **Changes the game:** in a room the host picks these, and their options, for both of you. You both need the same build of
-  each, and the room names one that doesn't match.
-- **Looks only:** each player picks their own.
-
-**Add a mod** takes a mod's `.zip` file that you [made](pc-modding.md) or got from another player. Mods that you add
-aren't checked by anyone at Podrace, and one with code could do harm to your PC, so only add files from people you
-trust. In a room you both need the same file of a mod that changes the game.
-
-A mod that doesn't fit your game stops it from starting, and the launcher names it. Replays list the mods
-that were on, for both players, and **Watch** turns on the same ones with the same options.
+A replay lists the mods that were on, for both players, and **Watch** turns on the same ones.
 
 ## Replays
 
-Co-op runs are saved to **Replays** as `.podrace-pc` files. Solo runs are too, unless you turn
-off **Save a replay** under **Solo** (the same switch as **Save solo runs** under **More** on **Replays**). Recording a solo
-run finishes background loads at once, so the file can be played back reliably, and **Skip intro** does nothing
-while it's on. If you had **Skip intro** on or saving co-op runs off before solo runs were saved by default, saving
-them stays off until you turn it on.
-
-Your best finished run is at the top. Click any run for its splits and details. **…** beside it has the
-rest, such as **Export…**, **Delete…** and its other attempts.
-
-**Watch** opens the replay in a window with a floating control bar at the bottom. It hides itself after
-2.5 seconds of playing and comes back when you move the mouse, pause, jump or reach the end. Hover or drag
-the timeline to see the time, room name and split time (or level), and markers for levels, room splits,
-loads, pauses, desyncs and (in combined runs) restarts.
-
-| Action | Keys | Controller (Xbox / XInput) |
-|---|---|---|
-| Play / Pause | `Space` or `K` | `A` or `Start` |
-| Back / forward 5 seconds | `Left` / `Right` | D-pad `Left` / `Right` |
-| Back / forward 10 seconds | `J` / `L` | |
-| Back / forward one frame (pauses) | `,` / `.` | `X` / `Y` |
-| Previous / next room | `P` or `Page Up` / `N` or `Page Down` | `LB` / `RB` |
-| Slower / faster (`0.25x` to `8x`) | `-` or `[` / `+` or `]` | `Back` cycles speed |
-| Normal speed (`1x`) | `0` | |
-| Start / end of replay | `Home` / `End` | |
-| Show the controls | Move mouse | |
-| Hide the controls until you bring them back | `H` | `B` |
-| Stop | `Esc` or `Q` | |
-
-A run you click says whether it's complete for Any%, All Levels, All Minikits, 100% or Free Play, or what's
-missing, and lists each chapter with its time and the difference to your best. **Watch** beside a chapter plays from there. Click
-a chapter to see its rooms, or type a time (`m:ss`). Recordings from before 0.9.0
-don't have minikits, True Jedi and Free Play, so they can't tell those categories. Moderators still verify runs.
-
-### Joining save-and-reset runs
-
-If a run spans multiple segments (save in Dexter's Diner, reset, continue into the next episode), Podrace
-can bundle them into one `.podrace-run` archive with unified room splits and Any% timing:
-
-- **Automatic on PC:** when a finished recording continues from your previous recording's save (same
-  players, mode, mods and matching save file), Podrace joins them automatically.
-- **Manual:** click **Combine into run** on the suggestion card, or **More → Combine…** on
-  **Replays**. Click **Rooms…** on a combined run to jump straight to any room in any segment, or
-  **Export…** / **Import…** to share it as one file.
-
-Each transition between segments is checked and labelled: **Save verified** (ending and starting save
-hashes matched), **Sequence checked** (order, players and mods matched, without ending save hashes),
-**Check transition** (playable, but something like mods or the gap changed), or **Mismatch** (save file
-changed or timestamps went backwards).
-
-### What each result means
-
-When a replay reaches the end, Podrace reports whether the inputs alone reproduced it:
-
-- **Verified:** the inputs alone reproduced the whole run from start to end with no corrections, desyncs
-  or file damage.
-- **Played (seeked, not verified):** you jumped or watched from a chapter. Watch from the start without
-  jumping to verify the whole run.
-- **Played with corrections:** it differed somewhere and a saved state in the file put it right (each
-  place is listed). Fine for watching, not verified.
-- **Played, but the file has nothing to check it with:** too short or no hashes in the file.
-- **Incomplete or damaged:** the recording stopped early or is damaged; it plays up to that point and
-  doesn't count as verified.
-- **Failed:** it differed and couldn't go on.
-
-**Watch with corrections…**, under **…**, also uses the game states saved in a file you got from someone else, or from
-an older Podrace. A file made to do harm could take over your PC that way, so only use it if you trust
-whoever made it.
+Every run is saved to **Replays**, which has [a guide of its own](REPLAYS.md). **Save a replay** under **Solo** turns that off
+for solo runs. While a solo run is recorded, loads that the game does in the background finish at once, so that the file plays
+back reliably, and **Skip intro** is off.
 
 ## If something goes wrong
 
-- **It feels slow to respond:** turn **VSync** off. The picture may tear.
+- **It feels slow to respond:** use **Fullscreen**, and turn **VSync** off. The picture may tear.
 - **It stutters on a 75, 144 or 165 Hz screen:** set **Refresh rate** to 60 Hz, or to 120 or 240 Hz if
   your screen has it. The game runs at 60 fps, which doesn't divide evenly into the others. With G-Sync or
   FreeSync, leave it on **Automatic**.
@@ -230,6 +171,8 @@ whoever made it.
 - **`REPAIRED` shows on screen:** the two games differed and the guest's was corrected. You can play on and
   the run still counts, but please report it.
 - **`DESYNC` shows on screen:** the games no longer match. Stop and restart the run.
+
+More is in [Troubleshooting](TROUBLESHOOTING.md).
 
 To report a problem, click **Save a report…** where Podrace says that the run went wrong, or use *Settings →
 Updates and help → Save a report…*, **before** starting many more runs, and have your partner do the same. Attach

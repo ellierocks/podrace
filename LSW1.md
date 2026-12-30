@@ -2,8 +2,8 @@
 
 Rollback netplay for co-op speedruns of **LEGO Star Wars: The Video Game** (GameCube, NTSC-U
 `GL5E4F`). Podrace is built on [YG Dolphin](https://github.com/yougame-co/yg-dolphin) (codename
-Orca), YouGame's rollback fork of Dolphin for Brawl and Project+. Players start from the launcher:
-see [Launcher/README.md](Launcher/README.md).
+Orca), YouGame's rollback fork of Dolphin for Brawl and Project+. Players have
+[guides](docs/README.md) of their own.
 
 The upstream engineering reference is [ORCA.md](ORCA.md), and the design is described in
 [ORCA_ARCHITECTURE.md](ORCA_ARCHITECTURE.md). This page covers only what differs for LSW1.
@@ -34,7 +34,7 @@ controller on port 2, and that is how LSW1 drop-in co-op already works.
 | Co-op runs with two players on different networks | done |
 | Room settings the host controls: input delay, Wii or fast loads, dual core, drop-out pause, mods, Gecko codes | done |
 | Mods for this game: code that Podrace puts in the game's memory, with room for more than Gecko codes have (see [docs/gc-modding.md](docs/gc-modding.md)) | done |
-| Live watching: people who aren't in the run watch it in their own game, from its replay (see [Launcher/README.md](Launcher/README.md)) | done |
+| Live watching: people who aren't in the run watch it in their own game, from its replay (see [Streaming and watching live](docs/STREAMING.md)) | done |
 | Replays: each run saved as one `.podrace` file, with seeking | done |
 | Player names over each player, drawn by the game, as the mod Nametags (see "Player names") | done |
 | Updates in the launcher: full and emulator-reusing partial updates, hotfixes applied on close | done |

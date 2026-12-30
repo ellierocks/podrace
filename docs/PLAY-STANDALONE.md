@@ -1,5 +1,7 @@
 # Play YG Dolphin without YouGame
 
+> This is about YG Dolphin, which Podrace is built on, and Super Smash Bros. Brawl. For Podrace, see [its guides](README.md).
+
 YG Dolphin can play Brawl and the official Project+ v3.2 files offline without a YouGame
 account or the YouGame app. You need your own Brawl disc image and a keyboard or a controller
 mapped as a GameCube pad. No game disc or Project+ files come with the engine.
