@@ -5,7 +5,8 @@ import os
 import unittest
 from unittest.mock import patch
 
-from pair import NatProxy, build_parser, needs_net_proxy, validate_args
+from pair import build_parser, validate_args
+from pair_net import NatProxy, needs_net_proxy
 
 
 class FastPairTests(unittest.TestCase):

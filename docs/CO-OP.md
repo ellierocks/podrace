@@ -1,0 +1,87 @@
+# Playing co-op
+
+This is for both versions of the game. Set yours up first, with the [GameCube](GC-GUIDE.md) or [PC](PC-GUIDE.md) guide.
+
+**Only play with people you trust.** Your partner's computer can see your IP address. In a PC room the host's game also
+corrects the guest's when the two differ, so a host with a changed game could take over the guest's PC. Joining a
+stranger's room is like running a program they gave you.
+
+## Start a run
+
+1. One player clicks **Open a room** on **Play** and sends the four-letter code. The other enters it and clicks
+   **Join**.
+2. The panel at the top of the room always says what to do next, or what's in the way.
+3. **This run** lists what the next run has on. **Change** beside it opens the options. When the host changes one that
+   counts for both of you, you both ready up again.
+4. You both click **I'm ready**, and the host clicks **Start the run**.
+
+You both need the same version of the game, and a Podrace that runs the same co-op. The room says which of you has to
+update, and has a message to copy for your partner if it's them. A Windows and a Linux PC can play together. A GameCube
+and a PC player can't.
+
+## Who decides what
+
+| | GameCube | PC |
+|---|---|---|
+| **Input delay** | The host | The host |
+| **Mods** | The host, all of them | The host picks those that change the game. Each player picks their own that only change how it looks |
+| **Gecko codes and Fast loads** | The host | Not in the PC version |
+| **Player 1** | The host, unless they click **Swap ports** | The host |
+| **Controls** | Each player's own | The host's Player 1 controls and the guest's Player 2 controls. A guest who only set up Player 1 plays with those |
+| **Display** | Each player's own | Each player's own |
+| **Saves** | A new, blank memory card that you share | The host's. The host keeps the progress |
+| **Options in the game's menus** | Shared, as you both see one game | The host's. Music plays by each player's own setting |
+
+For a mod that the host picks, you both need the same build of it. The room names one that doesn't match.
+
+## Input delay
+
+Leave it on **Auto**. On PC that is 1 frame. On GameCube it measures the link as the games connect and starts at 1 frame,
+or higher on a long link. Each game then changes its own delay as you play, up to 6 frames: up when corrections start to
+show, and back down once things are steady.
+
+A fixed number holds the delay for both of you. Lower feels more direct but corrects more often. Try a higher one if a
+long-distance run stutters.
+
+**On GameCube, for the host,** **Advanced** under **This run** has two more. **Pause rollback on drop-out** is for a player who drops
+out of the game for more than 3 seconds: they watch live, and pressing Start to come back adds about one round trip of delay. **Dual
+core** draws on a separate thread, which can help when long corrections stutter. It's experimental.
+
+## Reset, stop and play again
+
+- **Ctrl+Shift+R** in the game resets both. On GameCube both games reset on the same frame, as with the console's
+  button, which skips the endings of episodes. On PC both games close and open again, from the host's saves.
+- **Stop the game** in the launcher, or closing the game window, ends the run for both of you. You're both back in the
+  room, which says how it ended and how it compares with your best.
+- **Play again** readies you up for the next run. **Show replay** opens it in Replays, where you can watch it once you've
+  left the room.
+
+## If the connection drops
+
+A short drop doesn't end the run. The game waits for your partner and goes on once the link is back.
+
+- **The link between the games:** GameCube shows **Waiting for** and then **Reconnecting to** with their name. On PC both
+  games stand still, and the room says **Lost the link, reconnecting…**.
+- **The room server:** the run goes on, as it doesn't need the server. Your seat is held for two minutes while the
+  launcher gets back in.
+
+The run ends when nothing arrives from the other game for a minute on GameCube, or for 30 seconds on PC.
+
+## When the direct link won't connect
+
+The two games connect directly. Most homes can, but two players who both have a strict network can't: some mobile
+networks, schools, workplaces, and providers that share one address between customers. The room then stays on **Finding
+a path to** your partner, or says **Couldn't connect** and what seems to be in the way. Try these in order:
+
+1. **Firewall and VPN.** On PC, allow `LegoStarwars.exe` through Windows Defender Firewall on both computers. Turn off any
+   VPN.
+2. **[Tailscale](https://tailscale.com)** on both computers. The games then reach each other through it.
+3. **Another network.**
+4. **A TURN relay**, for the GameCube version only, if you have one. Enter it under *Settings → Advanced*. Podrace doesn't
+   run one.
+
+## Another room server
+
+Rooms go through Podrace's own server, so there's nothing to set up. You can also
+[host one](SELF-HOSTING.md), on your computer or for a group. Everyone in a room needs the same one, under *Settings →
+Online → Room server*.

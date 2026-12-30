@@ -766,6 +766,19 @@ static void test_present_recovery(void) {
     assert(!present_is_recovering());
 }
 
+// A released Podrace has to say this of mods made for later ones.
+static void test_mod_versions(void) {
+    Mod mod = {.made_for = MOD_INTERFACE, .memory_size = MOD_MEMORY_MAX};
+    assert(!mod_wrong_version(&mod));
+    mod.memory_size = MOD_MEMORY_MAX + 1;
+    assert(strstr(mod_wrong_version(&mod), "needs a newer Podrace"));
+    mod = (Mod){.made_for = MOD_INTERFACE + 1};
+    assert(strstr(mod_wrong_version(&mod), "needs a newer Podrace"));
+    mod.made_for = MOD_INTERFACE - 1;
+    assert(strstr(mod_wrong_version(&mod), "made for an older Podrace"));
+    assert(strstr(mod_wrong_version(NULL), "needs a newer Podrace"));
+}
+
 int main(void) {
     test_stock_timing();
     test_math();
@@ -827,6 +840,7 @@ int main(void) {
     assert(actions(&players[1], pad_bits(&pad), keys) == PAD_RIGHT);
 
     test_words();
+    test_mod_versions();
     test_sticks();
     test_game_bytes();
     test_adapter();

@@ -254,7 +254,7 @@ impl App {
                 let page = if ended.pc {
                     "docs/PC-GUIDE.md#if-you-cant-connect"
                 } else {
-                    "Launcher/README.md#when-the-direct-link-wont-connect"
+                    "docs/CO-OP.md#when-the-direct-link-wont-connect"
                 };
                 let help = Do::OpenUrl(format!("{GUIDE}{page}"));
                 let lead = if in_room {

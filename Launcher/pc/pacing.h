@@ -451,10 +451,7 @@ void pacing_gpu_finish(double finish_ms);
 BOOL pacing_ready(double ready_ms); // the frame is drawn and can be shown. False if it's late
 BOOL pacing_observed_fixed(void);
 void pacing_init(BOOL trace_enabled);
-void pacing_shutdown(void);
 double pacing_now_ms(void);
-LONGLONG pacing_now_ticks(void);
-LONGLONG pacing_ticks_per_sec(void);
 void pacing_wait(BOOL (*try_pre_correct)(double slack_ms));
 // Waits for the next step's time. Before the last millisecond, and each time `wake_event` is set,
 // asks try_pre_correct whether to replay something in the time that's left. If so this returns at once, and the

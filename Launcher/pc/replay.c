@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Plays a PC replay back with fast unseen seeking, cross-room jumps, local checkpoints, speed
-// control, single-frame stepping, and strict hash verification when played unseeked.
+// control, single-frame stepping, and hash verification when played unseeked.
 #include "replay.h"
 #include "crash.h"
 #include "mods.h"
@@ -150,351 +150,11 @@ uint32_t game_state(uint32_t words[STATE_WORDS]) {
     return mods_hash(hash);
 }
 
-// --- The file ------------------------------------------------------------------------------------
-
-typedef struct {
-    uint32_t frame, hash;
-    const uint8_t *words; // The state it's the hash of, or NULL.
-} Check;
-
-typedef struct {
-    StateHead head;
-    const uint8_t *data; // Points into file_data.
-} State;
-
-// A run is one recording for each time the game was started.
-typedef struct {
-    WCHAR *path, *cache;
-    uint32_t offset; // Of its frames in the whole run.
-    uint8_t *file_data;
-    PadWord (*pads)[2];
-    Check *checks;
-    State *states;
-    const uint8_t **rooms;
-    uint32_t frame_count, check_count, state_count, room_count;
-    uint32_t pads_room, checks_room, states_room, rooms_room;
-    uint32_t desyncs[MAX_DESYNCS][DESYNC_WORDS];
-    unsigned desync_count;
-    char note[200];
-    BOOL loaded, empty;
-    uint32_t movie, movie_end; // The frames that the Nvidia movie took, up to `movie_end`. 0 if it didn't play.
-    uint32_t summarized;       // The checks that have what they are the hash of.
-} Recording;
-static Recording *parts, *rec; // rec: the one that is played now.
-static unsigned part_count;
-
-// A run that someone else is still playing (PODRACE_PC_REPLAY_LIVE). Its launcher adds to the file as the
-// run comes in, and this game plays as close behind as it can without having to stop.
-enum {
-    LIVE_LATE = 30,        // What a recording says about a frame can come a little after its inputs.
-    LIVE_BEHIND = 90,      // Inputs to have before playing on, so that one late message doesn't stop it.
-    LIVE_TOO_FAR = 5 * 60, // This much more, and it skips ahead.
-};
-static struct {
-    BOOL on, over;        // over: nothing is added any more.
-    volatile LONG closed; // The launcher says so, as a run that was cut short has no FOOTER.
-    HANDLE file;
-    uint8_t *bytes; // What was read and not used yet.
-    size_t room;
-    PodpReader reader;
-    uint32_t batch; // The frames before the last FRAMES chunk, which the chunks after it can still change.
-    double next_look, waiting; // waiting: since when, or 0.
-} live;
-
-static ReplayMarker *markers;
-static ReplayRoom *room_splits;
-static uint32_t marker_count, room_split_count;
-// When some of the run's frames began, in ms. Those between follow at 60 a second.
-typedef struct {
-    uint32_t frame, ms;
-} Tick;
-static Tick *clock_ticks;
-static uint32_t tick_count, ticks_room;
-static uint32_t markers_room, room_splits_room;
-
-static BOOL grow(void *array, uint32_t *room, uint32_t need, size_t size) {
-    if (need <= *room)
-        return TRUE;
-    uint32_t next = *room ? *room : 256;
-    while (next < need)
-        next *= 2;
-    void *mem = realloc(*(void **)array, next * size);
-    if (!mem)
-        return FALSE;
-    *(void **)array = mem;
-    *room = next;
-    return TRUE;
-}
-
-static uint32_t *marker_index;
-static uint32_t marker_index_cap;
-
-static uint32_t marker_hash(uint32_t frame_at, uint8_t kind, int32_t value) {
-    uint32_t h = frame_at * 2654435761u ^ ((uint32_t)kind * 40503u) ^ ((uint32_t)value * 2246822519u);
-    return h ^ (h >> 16);
-}
-
-static BOOL marker_index_grow(uint32_t need) {
-    uint32_t cap = marker_index_cap ? marker_index_cap : 256;
-    while (cap < need)
-        cap *= 2;
-    uint32_t *next = calloc(cap, sizeof(*next));
-    if (!next)
-        return FALSE;
-    uint32_t mask = cap - 1;
-    for (uint32_t i = 0; i < marker_count; ++i) {
-        uint32_t slot = marker_hash(markers[i].frame, markers[i].kind, markers[i].value) & mask;
-        while (next[slot])
-            slot = (slot + 1) & mask;
-        next[slot] = i + 1;
-    }
-    free(marker_index);
-    marker_index = next;
-    marker_index_cap = cap;
-    return TRUE;
-}
-
-static void add_marker(uint32_t frame_at, uint8_t kind, int32_t value) {
-    if ((marker_count + 1) * 2 > marker_index_cap && !marker_index_grow((marker_count + 1) * 2))
-        return;
-    uint32_t mask = marker_index_cap - 1;
-    uint32_t slot = marker_hash(frame_at, kind, value) & mask;
-    while (marker_index[slot]) {
-        const ReplayMarker *m = &markers[marker_index[slot] - 1];
-        if (m->frame == frame_at && m->kind == kind && m->value == value)
-            return;
-        slot = (slot + 1) & mask;
-    }
-    if (!grow(&markers, &markers_room, marker_count + 1, sizeof(*markers)))
-        return;
-    markers[marker_count++] = (ReplayMarker){frame_at, kind, value};
-    marker_index[slot] = marker_count;
-}
-
-static int compare_markers(const void *a, const void *b) {
-    const ReplayMarker *ma = a, *mb = b;
-    if (ma->frame != mb->frame)
-        return ma->frame < mb->frame ? -1 : 1;
-    if (ma->kind != mb->kind)
-        return (int)ma->kind - (int)mb->kind;
-    return ma->value < mb->value ? -1 : ma->value > mb->value ? 1 : 0;
-}
-
-static BOOL load_frames(const PodpChunk *c) {
-    if (c->size < 8)
-        return FALSE;
-    uint32_t first = get_u32(c->data), frames = get_u16(c->data + 4), hashes = get_u16(c->data + 6);
-    if (c->size != 8 + frames * 4 + hashes * 8 || first != rec->frame_count + 1 ||
-        !grow(&rec->pads, &rec->pads_room, rec->frame_count + frames, sizeof(*rec->pads)) ||
-        !grow(&rec->checks, &rec->checks_room, rec->check_count + hashes, sizeof(*rec->checks)))
-        return FALSE;
-    const uint8_t *p = c->data + 8;
-    for (uint32_t i = 0; i < frames; ++i, p += 4) {
-        PadWord *pad = rec->pads[rec->frame_count + i];
-        pad[0] = get_u16(p);
-        pad[1] = get_u16(p + 2);
-        if (!pad_valid(pad[0]) || !pad_valid(pad[1]))
-            return FALSE;
-    }
-    rec->frame_count += frames;
-    for (uint32_t i = 0; i < hashes; ++i, p += 8) {
-        uint32_t f = get_u32(p);
-        if (f >= first && f <= rec->frame_count &&
-            (!rec->check_count || f > rec->checks[rec->check_count - 1].frame))
-            rec->checks[rec->check_count++] = (Check){f, get_u32(p + 4), NULL};
-    }
-    return TRUE;
-}
-
-static BOOL load_switches(const PodpChunk *c) {
-    for (uint32_t i = 0; i + 5 <= c->size; i += 5) {
-        uint32_t f = get_u32(c->data + i), held = c->data[i + 4];
-        if (!f || f > rec->frame_count || held > 15)
-            return FALSE;
-        rec->pads[f - 1][0] |= (held & 3) << 16;
-        rec->pads[f - 1][1] |= held >> 2 << 16;
-    }
-    return TRUE;
-}
-
-// The exact stick positions for frames of the FRAMES chunk before, which only has the nearest cell.
-static BOOL load_sticks(const PodpChunk *c) {
-    if (c->size % 8)
-        return FALSE;
-    for (uint32_t i = 0; i < c->size; i += 8) {
-        uint32_t f = get_u32(c->data + i);
-        if (!f || f > rec->frame_count)
-            return FALSE;
-        for (unsigned p = 0; p < 2; ++p) {
-            unsigned x = c->data[i + 4 + p * 2], y = c->data[i + 5 + p * 2];
-            if (x == 128 && y == 128)
-                continue;
-            PadWord word = pad_bytes(x, y);
-            if (!pad_valid(word))
-                return FALSE;
-            rec->pads[f - 1][p] = (rec->pads[f - 1][p] & PAD_BUTTONS) | word;
-        }
-    }
-    return TRUE;
-}
-
-static void load_summary(const PodpChunk *c) {
-    static uint32_t last_level = (uint32_t)-1;
-    static BOOL last_paused = FALSE;
-    uint32_t at = rec->summarized;
-    for (uint32_t i = 0; i + SUMMARY_BYTES <= c->size; i += SUMMARY_BYTES) {
-        uint32_t f = get_u32(c->data + i);
-        uint32_t lvl = get_u32(c->data + i + 8);
-        BOOL paused = get_u32(c->data + i + 20) != 0;
-        if (lvl != (uint32_t)-1 && lvl != last_level) {
-            last_level = lvl;
-            add_marker(f, REPLAY_MARKER_LEVEL, (int32_t)lvl);
-        }
-        if (paused && !last_paused)
-            add_marker(f, REPLAY_MARKER_PAUSE, 0);
-        last_paused = paused;
-        while (at < rec->check_count && rec->checks[at].frame < f)
-            ++at;
-        if (at < rec->check_count && rec->checks[at].frame == f)
-            rec->checks[at].words = c->data + i + 8;
-    }
-    rec->summarized = at;
-}
-
-enum { WHOLE, STOPS_EARLY, DAMAGED };
-
-static int load_chunks(PodpReader *r) {
-    PodpChunk c;
-    while (podp_next(r, &c)) {
-        StateHead head;
-        if (live.on && c.tag == PODP_STATE)
-            continue; // Watchers don't get these.
-        if (live.on && (c.tag == PODP_SUMMARY || c.tag == PODP_ROOM)) {
-            // These are looked at later, and what was read makes room for more.
-            uint8_t *kept = malloc(max(c.size, 1));
-            if (!kept)
-                return DAMAGED;
-            c.data = memcpy(kept, c.data, c.size);
-        }
-        if (c.tag == PODP_FOOTER)
-            return c.size >= 4 && get_u32(c.data) == rec->frame_count ? WHOLE : DAMAGED;
-        if (c.tag == PODP_FRAMES) {
-            live.batch = rec->frame_count;
-            if (!load_frames(&c))
-                return DAMAGED;
-        } else if (c.tag == PODP_SWITCHES) {
-            if (!load_switches(&c))
-                return DAMAGED;
-        } else if (c.tag == PODP_STICKS) {
-            if (!load_sticks(&c))
-                return DAMAGED;
-        } else if (c.tag == PODP_SUMMARY) {
-            load_summary(&c);
-        } else if (c.tag == PODP_EVENT && c.size >= EVENT_WORDS * 4) {
-            uint32_t kind = get_u32(c.data);
-            uint32_t f = get_u32(c.data + 4);
-            if (kind == EVENT_LOAD)
-                add_marker(f, REPLAY_MARKER_LOAD, 0);
-            else if (kind == EVENT_MOVIE)
-                rec->movie = f, rec->movie_end = UINT32_MAX;
-            else if (kind == EVENT_MOVIE_ENDED)
-                rec->movie_end = f;
-        } else if (c.tag == PODP_DESYNC && c.size >= DESYNC_WORDS * 4 && rec->desync_count < MAX_DESYNCS) {
-            for (unsigned i = 0; i < DESYNC_WORDS; ++i)
-                rec->desyncs[rec->desync_count][i] = get_u32(c.data + i * 4);
-            if (rec->desyncs[rec->desync_count][0] == REPLAY_DESYNC || rec->desyncs[rec->desync_count][0] == REPLAY_GAVE_UP)
-                add_marker(rec->desyncs[rec->desync_count][2], REPLAY_MARKER_DESYNC, 0);
-            ++rec->desync_count;
-        } else if (c.tag == PODP_ROOM && c.size >= ROOM_WORDS * 4) {
-            if (!grow(&rec->rooms, &rec->rooms_room, rec->room_count + 1, sizeof(*rec->rooms)))
-                return STOPS_EARLY;
-            rec->rooms[rec->room_count++] = c.data;
-        } else if (c.tag == PODP_ROOMS) {
-            for (uint32_t off = 0; off + 16 <= c.size;) {
-                uint8_t nlen = c.data[off + 14];
-                if (off + 16 + nlen > c.size)
-                    break;
-                if (!grow(&room_splits, &room_splits_room, room_split_count + 1, sizeof(*room_splits)))
-                    break;
-                ReplayRoom *rr = &room_splits[room_split_count++];
-                memset(rr, 0, sizeof(*rr));
-                rr->start_frame = get_u32(c.data + off);
-                rr->end_frame = get_u32(c.data + off + 4);
-                rr->level = (int32_t)get_u32(c.data + off + 8);
-                rr->kind = c.data[off + 12];
-                rr->flags = c.data[off + 13];
-                uint8_t copy = nlen < 63 ? nlen : 63;
-                if (copy)
-                    memcpy(rr->name, c.data + off + 16, copy);
-                rr->name[copy] = '\0';
-                off += 16 + nlen;
-            }
-        } else if (podp_state(&c, &head)) {
-            if (!grow(&rec->states, &rec->states_room, rec->state_count + 1, sizeof(*rec->states)))
-                return STOPS_EARLY;
-            rec->states[rec->state_count++] = (State){head, c.data};
-        }
-    }
-    return r->damaged ? DAMAGED : STOPS_EARLY;
-}
-
-static void settle_repairs(void) {
-    for (unsigned i = 0; i < rec->desync_count; ++i) {
-        uint32_t *d = rec->desyncs[i];
-        for (uint32_t s = 0; d[0] == REPLAY_REPAIRED && s < rec->state_count; ++s)
-            if (rec->states[s].head.reason == STATE_REPAIR && rec->states[s].head.frame > d[4]) {
-                if (rec->states[s].head.frame - d[4] < 60)
-                    d[4] = rec->states[s].head.frame - 1;
-                break;
-            }
-    }
-}
-
-static BOOL repaired_at(uint32_t f) {
-    for (unsigned i = 0; i < rec->desync_count; ++i) {
-        const uint32_t *d = rec->desyncs[i];
-        if (d[0] == REPLAY_REPAIRED && d[1] == 1 && f >= d[3] && f <= d[4] + 1)
-            return TRUE;
-    }
-    return FALSE;
-}
-
-static BOOL replaced(uint32_t f) {
-    for (unsigned i = 0; i < rec->desync_count; ++i) {
-        const uint32_t *d = rec->desyncs[i];
-        if (d[0] == REPLAY_REPAIRED && d[1] == 1 && f >= d[2] && f <= d[4])
-            return TRUE;
-    }
-    return FALSE;
-}
-
-static void describe(const PodpReader *r, int end) {
-    unsigned found = 0, repaired = 0;
-    for (unsigned i = 0; i < rec->desync_count; ++i) {
-        const uint32_t *d = rec->desyncs[i];
-        found += d[0] == REPLAY_DESYNC;
-        repaired += d[0] == REPLAY_REPAIRED;
-        say("replay %s frame=%u at=%u through=%u cause=%08x",
-            d[0] == REPLAY_DESYNC     ? "desync found"
-            : d[0] == REPLAY_REPAIRED ? "desync repaired"
-                                      : "desync not repaired",
-            d[2], d[3], d[4], d[5]);
-    }
-    if (rec->desync_count || r->version == 3)
-        snprintf(rec->note, sizeof(rec->note), "; NOT A CLEAN RUN: the games desynced %u time%s, %u repaired",
-                 found, found == 1 ? "" : "s", repaired);
-    size_t used = strlen(rec->note);
-    if (end == STOPS_EARLY)
-        snprintf(rec->note + used, sizeof(rec->note) - used, "; the recording stops early");
-    if (end == DAMAGED)
-        snprintf(rec->note + used, sizeof(rec->note) - used,
-                 "; the file is damaged, so nothing after %u:%02u could be checked",
-                 rec->frame_count / 3600, rec->frame_count / 60 % 60);
-}
+#include "replay-file.h"
 
 // --- Playback, seeking, local checkpoints & cross-room jumps -------------------------------------
 
-static BOOL playing, fast, preparing, strict, trusted;
+static BOOL playing, fast, preparing, trusted;
 static uint32_t frame, next_check, next_state, next_base, next_room;
 static uint32_t checked, skipped, differences, corrections;
 // Simulation and verification always use local frame numbers. Only the controls
@@ -575,255 +235,7 @@ static BOOL refuse(const char *why) {
     return FALSE;
 }
 
-static WCHAR *copy_path(const char *utf8) {
-    WCHAR wide[4096];
-    // The launcher gives paths as the game's system has them.
-    return MultiByteToWideChar(CP_UTF8, 0, utf8, -1, wide, ARRAYSIZE(wide)) ? _wcsdup(wide) : NULL;
-}
-
-static BOOL add_part(WCHAR *path, WCHAR *cache, uint32_t offset, uint32_t frames) {
-    Recording *grown = path ? realloc(parts, (part_count + 1) * sizeof(*parts)) : NULL;
-    if (!grown)
-        return FALSE;
-    parts = grown;
-    parts[part_count++] = (Recording){.path = path, .cache = cache, .offset = offset, .frame_count = frames};
-    return TRUE;
-}
-
-static unsigned part_at(uint32_t at) {
-    unsigned part = 0;
-    while (part + 1 < part_count && at > parts[part + 1].offset)
-        ++part;
-    return part;
-}
-
-// All of the run, from the launcher: each part's place, length and files, then the markers and rooms. These are
-// only positions and labels, never the game's state.
-static BOOL load_timeline(FILE *file) {
-    static char line[9000];
-    marker_count = room_split_count = tick_count = 0;
-    while (fgets(line, sizeof(line), file)) {
-        unsigned at, kind, end, flags;
-        int level, name = 0;
-        line[strcspn(line, "\r\n")] = 0;
-        if (!strncmp(line, "part ", 5)) {
-            char *path = strchr(line, '\t'), *cache = path ? strchr(path + 1, '\t') : NULL;
-            if (!cache || sscanf(line, "part %u %u", &at, &end) != 2 || at != run_total || !end || end > INT32_MAX - at)
-                return FALSE;
-            *cache++ = 0;
-            if (!add_part(copy_path(path + 1), *cache ? copy_path(cache) : NULL, at, end))
-                return FALSE;
-            run_total = at + end;
-        } else if (sscanf(line, "movie %u %u", &at, &end) == 2) {
-            if (!part_count || !at || at > run_total || end < at)
-                return FALSE;
-            Recording *part = &parts[part_at(at)];
-            part->movie = at - part->offset;
-            part->movie_end = end - part->offset;
-        } else if (sscanf(line, "clock %u %u", &at, &end) == 2) {
-            if (at > run_total || (tick_count && (at <= clock_ticks[tick_count - 1].frame || end < clock_ticks[tick_count - 1].ms)) ||
-                !grow(&clock_ticks, &ticks_room, tick_count + 1, sizeof(*clock_ticks)))
-                return FALSE;
-            clock_ticks[tick_count++] = (Tick){at, end};
-        } else if (sscanf(line, "room %u %u %d %u %u %n", &at, &end, &level, &kind, &flags, &name) == 5 && name) {
-            if (!grow(&room_splits, &room_splits_room, room_split_count + 1, sizeof(*room_splits)))
-                return FALSE;
-            ReplayRoom *r = &room_splits[room_split_count++];
-            *r = (ReplayRoom){.start_frame = at, .end_frame = end, .level = level, .kind = kind, .flags = flags};
-            snprintf(r->name, sizeof(r->name), "%s", line + name);
-        } else if (sscanf(line, "%u %u %d", &at, &kind, &level) == 3) {
-            if (at && at <= run_total && kind >= REPLAY_MARKER_LEVEL && kind <= REPLAY_MARKER_RESTART)
-                add_marker(at, (uint8_t)kind, level);
-        } else {
-            return FALSE;
-        }
-    }
-    return part_count && !ferror(file);
-}
-
-static const char *read_recording(PodpReader *r) {
-    HANDLE file = CreateFileW(rec->path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
-    if (file == INVALID_HANDLE_VALUE)
-        return "Could not open the replay file";
-    LARGE_INTEGER size;
-    DWORD got = 0;
-    BOOL good = GetFileSizeEx(file, &size) && size.QuadPart >= PODP_HEADER_SIZE && size.QuadPart <= 1 << 30 &&
-                (rec->file_data = malloc((size_t)size.QuadPart)) &&
-                ReadFile(file, rec->file_data, (DWORD)size.QuadPart, &got, NULL) && got == size.QuadPart;
-    CloseHandle(file);
-    if (!good)
-        return "Replay file is invalid or empty";
-    if (!memcmp(rec->file_data, "PODR", 4))
-        return "This is a GameCube replay, not a PC replay";
-    if (!podp_open(r, rec->file_data, got))
-        return r->version > PODP_VERSION ? "This replay needs a newer Podrace" : "Unsupported PC replay format";
-    return NULL;
-}
-
-// --- A run that goes on ---------------------------------------------------------------------------
-
-// Takes in what was added to the file.
-static void live_read(void) {
-    if (live.over)
-        return;
-    BOOL closed = InterlockedCompareExchange(&live.closed, 0, 0) != 0; // Before looking, to get all of it.
-    PodpReader *r = &live.reader;
-    size_t used = r->size - r->at;
-    memmove(live.bytes, live.bytes + r->at, used);
-    const DWORD piece = 64 << 10;
-    for (DWORD got = 1; got; used += got) {
-        if (live.room - used < piece) {
-            uint8_t *grown = realloc(live.bytes, live.room + max(live.room, piece));
-            if (!grown)
-                break;
-            live.bytes = grown;
-            live.room += max(live.room, piece);
-        }
-        got = 0;
-        if (!ReadFile(live.file, live.bytes + used, piece, &got, NULL))
-            break;
-    }
-    r->data = live.bytes;
-    r->at = 0;
-    r->size = used;
-    if (!r->version) {
-        if (used < PODP_HEADER_SIZE) {
-            live.over = closed;
-            return;
-        }
-        if (!podp_open(r, live.bytes, used)) {
-            live.over = TRUE;
-            return;
-        }
-    }
-    r->cut = 0; // The rest of that chunk may be here by now.
-    int end = load_chunks(r);
-    run_total = rec->frame_count;
-    if (end != STOPS_EARLY || closed) {
-        live.over = TRUE;
-        describe(r, end);
-    }
-}
-
-// The last frame that is safe to play.
-static uint32_t live_end(void) {
-    if (live.over)
-        return rec->frame_count;
-    return min(live.batch, rec->frame_count > LIVE_LATE ? rec->frame_count - LIVE_LATE : 0);
-}
-
-static const char *live_open(void) {
-    live.file = CreateFileW(rec->path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING,
-                            FILE_ATTRIBUTE_NORMAL, NULL);
-    if (live.file == INVALID_HANDLE_VALUE)
-        return "Could not open the run";
-    while (live_read(), !live.over && live_end() < LIVE_BEHIND)
-        Sleep(50);
-    return rec->frame_count ? NULL : "The run ended before its first frame";
-}
-
-// Before each step: takes in what's new, waits if there is nothing to play, and skips ahead if it has fallen
-// behind, such as after its connection dropped. Skipping plays every step unseen, so it stays exact.
-static void live_step(void) {
-    double now = pacing_now_ms();
-    if (now >= live.next_look) {
-        live.next_look = now + 50;
-        live_read();
-    }
-    if (!live.over && frame >= live_end()) {
-        live.waiting = now;
-        double last_draw = 0;
-        movie_quiet();
-        while (!live.over && live_end() < frame + LIVE_BEHIND) {
-            replay_pump_seek();
-            live_read();
-            now = pacing_now_ms();
-            if (!fast && now - last_draw >= 100) {
-                last_draw = now;
-                present_replay_redraw();
-                crash_other_picture();
-            }
-            MsgWaitForMultipleObjects(0, NULL, FALSE, 10, QS_ALLINPUT);
-        }
-        live.waiting = 0;
-        pacing_reanchor();
-    }
-    if (!seek_target && !fast && live_end() > frame + LIVE_BEHIND + LIVE_TOO_FAR) {
-        seek_part = 0;
-        seek_target = live_end() - LIVE_BEHIND;
-        seek_started = now;
-    }
-}
-
-// The recording of `rec`. In a run of several, its markers and rooms came with the timeline.
-static const char *load_recording(void) {
-    uint32_t expected = rec->frame_count, had_markers = marker_count, had_rooms = room_split_count;
-    PodpReader r;
-    if (rec->loaded)
-        return NULL;
-    rec->frame_count = 0;
-    const char *why = read_recording(&r);
-    if (why)
-        return why;
-    int end = load_chunks(&r);
-    if (part_count > 1 || expected) {
-        marker_count = had_markers;
-        room_split_count = had_rooms;
-    }
-    if (!rec->frame_count)
-        return "The recording ended before the first playable frame";
-    if (expected && rec->frame_count != expected)
-        return "The recording changed since the run was opened";
-    settle_repairs();
-    describe(&r, end);
-    rec->loaded = TRUE;
-    return NULL;
-}
-
-static void index_markers(void) {
-    free(marker_index);
-    marker_index = NULL;
-    marker_index_cap = 0;
-    if (marker_count > 1)
-        qsort(markers, marker_count, sizeof(*markers), compare_markers);
-}
-
-// The game was restarted before it had shown more than its logos, so there is nothing to go to.
-static void find_empty_parts(void) {
-    for (unsigned i = 0; i < part_count; ++i) {
-        Recording *part = &parts[i];
-        part->empty = part->frame_count < 1000;
-        for (unsigned m = 0; m < marker_count; ++m)
-            if (markers[m].kind == REPLAY_MARKER_LEVEL && markers[m].frame > part->offset &&
-                markers[m].frame + 2 <= part->offset + part->frame_count)
-                part->empty = FALSE;
-    }
-}
-
-// Nothing of it can be shown: it's only the game's start, and this game's own isn't at hand.
-static BOOL hidden(unsigned part) { return parts[part].empty && !present_has_start(); }
-
-// The next part that has something, or part_count.
-static unsigned next_part(unsigned part) {
-    do
-        ++part;
-    while (part < part_count && hidden(part));
-    return part;
-}
-
-uint32_t replay_time(uint32_t at) {
-    uint32_t low = 0, high = tick_count;
-    while (low < high) {
-        uint32_t middle = (low + high) / 2;
-        if (clock_ticks[middle].frame <= at)
-            low = middle + 1;
-        else
-            high = middle;
-    }
-    Tick from = low ? clock_ticks[low - 1] : (Tick){0};
-    uint32_t ms = from.ms + (uint32_t)((uint64_t)(at - from.frame) * 1000 / 60);
-    return low < tick_count ? min(ms, clock_ticks[low].ms) : ms;
-}
+#include "replay-run.h"
 
 static BOOL init_playback(const WCHAR *path) {
     if (!video_init())
@@ -866,7 +278,6 @@ static BOOL init_playback(const WCHAR *path) {
     preparing = env_flag(L"PODRACE_PC_REPLAY_PREPARE");
     // A video needs every picture drawn.
     fast = preparing || (env_flag(L"PODRACE_PC_REPLAY_FAST") && !video_on());
-    strict = env_flag(L"PODRACE_PC_REPLAY_STRICT");
     trusted = env_flag(L"PODRACE_PC_REPLAY_STATES");
     if (env_flag(L"PODRACE_PC_REPLAY_SEEKED"))
         seeked = TRUE;
@@ -904,7 +315,7 @@ static BOOL init_playback(const WCHAR *path) {
     if (live.on) {
         if (!fast && !replay_audio_install())
             return refuse("Could not install the sound");
-    } else if ((preparing || !fast) && !strict) {
+    } else if (preparing || !fast) {
         BOOL good = TRUE;
         for (unsigned i = 0; good && i < part_count; ++i)
             good = replay_cache_add(parts[i].cache, parts[i].frame_count);
@@ -976,8 +387,6 @@ static void differs(uint32_t expected, uint32_t actual, const char *what) {
     snprintf(first_what, sizeof(first_what), "%s", what);
     say("replay mismatch frame=%u expected=%08x actual=%08x (%s)", frame, expected, actual, what);
     tell_launcher("mismatch", "Different at frame %u (%s)", frame, what);
-    if (strict)
-        finish();
 }
 
 static void reset_cursors_to(uint32_t f) {
@@ -1107,7 +516,7 @@ static void begin_room(void) {
 }
 
 static void capture_local_checkpoints(void) {
-    if ((fast && !preparing) || strict || live.on || new_history || !snapshot_allowed(step_flag))
+    if ((fast && !preparing) || live.on || new_history || !snapshot_allowed(step_flag))
         return;
     replay_cache_step(frame, *step_flag, frame == state_base());
     if (preparing && replay_cache_complete())
@@ -1332,20 +741,6 @@ static BOOL handle_seek_request(unsigned part, uint32_t target) {
     return FALSE;
 }
 
-static void test_apart(void) {
-    static int at = -1;
-    if (at < 0) {
-        char text[16] = {0};
-        GetEnvironmentVariableA("PODRACE_PC_TEST_APART", text, sizeof(text));
-        at = atoi(text);
-    }
-    BYTE *player = *(BYTE **)0x78b2b4;
-    if (at && frame >= (unsigned)at && player) {
-        *(float *)(player + 0x68) += 0.5f;
-        at = 0;
-    }
-}
-
 void replay_play_frame(PadWord out[2]) {
     if (!playing)
         return;
@@ -1358,7 +753,7 @@ void replay_play_frame(PadWord out[2]) {
     unsigned part = req_part;
     if (live.on)
         live_step();
-    if (!fast && !strict && (pending_seek || seek_target))
+    if (!fast && (pending_seek || seek_target))
         replay_audio_silence();
     if (!live.on && !pending_seek && &parts[seek_part] == rec && seek_target > frame + 120) {
         // Another game may have got closer by now than this one has.
@@ -1385,7 +780,6 @@ void replay_play_frame(PadWord out[2]) {
     // A video's next part is another game's.
     if (!restored && (++frame > rec->frame_count || frame == video_end))
         finish();
-    test_apart();
     uint32_t words[STATE_WORDS], actual = game_state(words);
     check(words, actual);
     use_states(words, actual);
@@ -1561,175 +955,7 @@ void replay_pause_loop(void) {
         InterlockedDecrement(&req_step_fwd);
 }
 
-// --- UI state & interactive controls -------------------------------------------------------------
-
-const char *replay_live(void) {
-    if (!live.on)
-        return NULL;
-    return live.waiting && pacing_now_ms() - live.waiting > 1500 ? "Waiting for the run" : seek_target ? "Catching up" : "Live";
-}
-
-void replay_ui_snapshot(ReplayUiState *out) {
-    out->frame = opening.on ? parts[opening.part].offset + opening.frame : rec->offset + frame;
-    out->ms = opening.on ? (uint32_t)opening.ms : replay_time(out->frame);
-    out->total = run_total;
-    out->target = seek_target ? parts[seek_part].offset + seek_target : 0;
-    replay_cache_poll();
-    out->ready_count = 0;
-    for (unsigned i = 0; i < part_count && out->ready_count < ARRAYSIZE(out->ready); ++i) {
-        unsigned last = replay_cache_nearest_in(i, UINT_MAX);
-        // One bar for those that follow each other.
-        uint32_t *before = out->ready_count ? out->ready[out->ready_count - 1] : NULL;
-        if (last && before && before[1] + REPLAY_CACHE_EVERY * 2 >= parts[i].offset)
-            before[1] = parts[i].offset + last;
-        else if (last)
-            memcpy(out->ready[out->ready_count++], (uint32_t[2]){parts[i].offset + 1, parts[i].offset + last}, 8);
-    }
-    out->paused = InterlockedCompareExchange(&paused_flag, 0, 0) != 0;
-    out->seeking = seek_target != 0;
-    out->seeked = seeked;
-    out->speed_index = (int)InterlockedCompareExchange(&speed_idx, 0, 0);
-    out->markers = markers;
-    out->marker_count = marker_count;
-    out->rooms = room_splits;
-    out->room_count = room_split_count;
-}
-
-void replay_toggle_pause(void) {
-    if (live.on)
-        return;
-    LONG cur = InterlockedCompareExchange(&paused_flag, 0, 0);
-    InterlockedExchange(&paused_flag, cur ? 0 : 1);
-    replay_ui_touch();
-}
-
-// Out of a part with nothing in it, to the start of what comes after or the end of what came before.
-static uint32_t leave_empty(uint32_t at, BOOL back) {
-    unsigned part = part_at(at);
-    if (!hidden(part))
-        return at;
-    unsigned next = next_part(part);
-    while (part && hidden(part))
-        --part;
-    if (hidden(part) || (!back && next < part_count))
-        return next < part_count ? parts[next].offset + 1 : at;
-    return parts[part].offset + parts[part].frame_count;
-}
-
-// Where going to this place in the run ends up, as the game's start can only be shown from pictures.
-static uint32_t landing(uint32_t at) {
-    unsigned part = part_at(at);
-    if (in_opening(part, at - parts[part].offset))
-        return at;
-    return max(at, parts[part].offset + replay_cache_nearest_in(part, 1));
-}
-
-static uint32_t heading_for(void) {
-    LONG pending = InterlockedCompareExchange(&req_seek, 0, 0);
-    return pending > 0   ? parts[req_part].offset + pending
-           : seek_target ? parts[seek_part].offset + seek_target
-           : opening.on  ? parts[opening.part].offset + opening.frame
-                         : rec->offset + frame;
-}
-
-static void request_seek(uint32_t target, BOOL exact) {
-    if (live.on || !rec || !rec->frame_count)
-        return;
-    target = leave_empty(min(max(target, 1), run_total), FALSE);
-    unsigned part = part_at(target);
-    uint32_t local = target - parts[part].offset;
-    BOOL here = &parts[part] == rec;
-    if (replay_ui_dragging() && !exact && !in_opening(part, local)) {
-        // While the pointer moves, the closest kept picture is there at once. The exact one follows as it rests.
-        uint32_t kept = replay_cache_nearest_in(part, local);
-        if (here && local >= frame && kept <= frame)
-            kept = min(local, frame + DRAG_STEPS); // Playing on from here is closer.
-        if (!kept)
-            return;
-        local = kept;
-    }
-    if (parts[part].offset + local == heading_for())
-        return;
-    InterlockedExchange(&req_step_fwd, 0);
-    req_part = part;
-    InterlockedExchange(&req_seek, (LONG)local);
-    advancing = FALSE;
-    replay_ui_touch();
-}
-
-void replay_request_seek(uint32_t target) { request_seek(target, TRUE); }
-void replay_request_drag(uint32_t target) { request_seek(target, FALSE); }
-
-void replay_request_relative(int delta_frames) {
-    int64_t next = (int64_t)heading_for() + delta_frames;
-    next = leave_empty((uint32_t)min(max(next, 1), (int64_t)run_total), delta_frames < 0);
-    uint32_t to = landing((uint32_t)next);
-    unsigned part = part_at((uint32_t)next);
-    // Back past a restart, the part before it goes on from its end.
-    if (delta_frames < 0 && to > next && part)
-        to = leave_empty(max(1, parts[part].offset - min(to - (uint32_t)next, parts[part].offset - 1)), TRUE);
-    replay_request_seek(to);
-}
-
-void replay_step_frame(int delta) {
-    if (live.on)
-        return;
-    InterlockedExchange(&paused_flag, 1);
-    if (req_seek || seek_target || delta < 0) {
-        replay_request_relative(delta);
-        replay_ui_touch();
-    } else if (delta > 0 && at_the_end()) {
-        replay_ui_touch();
-    } else if (delta > 0 && !opening.on && frame == rec->frame_count) {
-        replay_request_seek(parts[next_part(rec - parts)].offset + 1);
-    } else if (delta > 0) {
-        InterlockedIncrement(&req_step_fwd);
-        replay_ui_touch();
-    }
-}
-
-void replay_adjust_speed(int delta) {
-    if (live.on)
-        return;
-    int cur = (int)InterlockedCompareExchange(&speed_idx, 0, 0);
-    int next = cur + delta;
-    if (next < 0) next = 0;
-    if (next >= SPEED_COUNT) next = SPEED_COUNT - 1;
-    InterlockedExchange(&speed_idx, next);
-    replay_ui_touch();
-}
-
-void replay_cycle_speed(void) {
-    if (live.on)
-        return;
-    int cur = (int)InterlockedCompareExchange(&speed_idx, 0, 0);
-    InterlockedExchange(&speed_idx, (cur + 1) % SPEED_COUNT);
-    replay_ui_touch();
-}
-
-void replay_reset_speed(void) {
-    InterlockedExchange(&speed_idx, DEFAULT_SPEED_INDEX);
-    replay_ui_touch();
-}
-
-void replay_jump_level(int direction) {
-    uint32_t at = heading_for(), target = direction < 0 ? landing(1) : run_total;
-    for (uint32_t i = 0; i < marker_count; ++i) {
-        if (markers[i].kind != REPLAY_MARKER_LEVEL && markers[i].kind != REPLAY_MARKER_RESTART)
-            continue;
-        uint32_t to = landing(markers[i].frame);
-        if (direction < 0 && to + 90 < at)
-            target = max(target, to);
-        else if (direction > 0 && to > at)
-            target = min(target, to);
-    }
-    replay_request_seek(target);
-}
-
-void replay_stop_now(void) {
-    tell_launcher("ended", "stopped");
-    TerminateProcess(GetCurrentProcess(), 0);
-}
+#include "replay-controls.h"
 
 // --- Public entry points -------------------------------------------------------------------------
 
@@ -1783,4 +1009,3 @@ BOOL replay_at_normal_speed(void) {
     return !seek_target && !paused_flag && !replay_ui_dragging() && speed_idx == DEFAULT_SPEED_INDEX;
 }
 BOOL replay_has_movie(unsigned at) { return playing && rec->movie && rec->movie == at; }
-BOOL replay_paused(void) { return playing && InterlockedCompareExchange(&paused_flag, 0, 0) != 0; }

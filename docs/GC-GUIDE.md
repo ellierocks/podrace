@@ -1,0 +1,152 @@
+# Playing the GameCube version
+
+How to set up Podrace for the GameCube version of *LEGO Star Wars: The Video Game* and play it, alone or online. For the
+PC release there's [another guide](PC-GUIDE.md).
+
+## You need
+
+- **Your own copy of the USA disc**, `GL5E4F`, as an ISO, GCM, RVZ, WIA or CISO file. Podrace never downloads or shares
+  the game.
+- **Windows 10 or later**, or **Linux** on x86-64 with glibc 2.35 or newer (Ubuntu 22.04, Debian 12, SteamOS 3 and later).
+- **A controller or the keyboard.** A GameCube controller on an adapter works best.
+
+You don't need Dolphin. Podrace has its own emulator, and doesn't touch a Dolphin you already have.
+
+## Set up
+
+1. Get Podrace from the [releases page](https://github.com/ellierocks/podrace/releases/latest).
+   - **Windows:** run the `.msi`. It needs no administrator, and offers to set up a GameCube adapter at the end. Podrace
+     isn't signed, so Windows may say it protected your PC: if the file came from that page, click **More info**, then
+     **Run anyway**.
+   - **Linux:** unzip the `linux-x64` zip and start `podrace`.
+2. Choose **GameCube** at the top of the sidebar. **Play** takes you through four steps, and goes on where you were if you
+   close Podrace halfway:
+   1. **Find your game.** Click **Choose file…** and pick your disc image.
+   2. **Your name**, as your partner sees it. Solo runs don't need one.
+   3. **Your controls.** A GameCube controller, a gamepad and the keyboard all work already.
+   4. **Try it.** Start the game, check the picture, sound and controls, then close it.
+
+**Change setup** at the bottom of **Play** brings the steps back.
+
+The first start compiles the game's shaders, which can take a minute. It happens again after you change the graphics
+settings or update the graphics driver. While no game runs, Podrace does it by itself in the background.
+
+## Play
+
+- **Alone:** click **Start a run** under **Solo**. The game reads your controller on the frame it runs, with no added input
+  delay. A second player can join on the adapter's port 2, or with the keys or gamepad set for port 2.
+- **Together:** open a room, or join one with a code. [Playing co-op](CO-OP.md) has the steps.
+
+**Ctrl+Shift+R** is the console's reset button. Hold it briefly.
+
+To end a run, click **Stop** or close the game window. It's saved to [Replays](REPLAYS.md).
+
+### Saving
+
+Every run starts on a blank memory card in slot A, solo and in a room. Your own Dolphin's cards are never touched. To save
+quickly, buy something in the Diner: the game opens its save menu after a purchase.
+
+### Loads
+
+The game loads as it does on a Wii with the disc, so your times can be compared with a console's.
+
+**Fast loads** on the **Mods** page leaves the disc's delays out, for NoCuts runs that allow it. In a room the host picks
+it. It turns itself off in each new room and when Podrace restarts, so you don't record a run with it by accident.
+
+## Controls
+
+| | GameCube controller | Gamepad (Xbox names) | Keyboard |
+|---|---|---|---|
+| Move | Stick | Left stick | Arrow keys, Shift to walk |
+| Jump, confirm | A | A | X |
+| Attack | B | X | Z |
+| Force, special | X | B | C |
+| Tag | Y | Y | S |
+| Switch character in Free Play | L, R | LT, RT | Q, W |
+| Pause, join | Start | Start | Enter |
+| Reset | | | Ctrl+Shift+R |
+| Full screen | | | Alt+Enter |
+
+Change them on the **Controls** page. **Advanced** there has **Import my Dolphin controls**, which copies ports 1 and 2 from
+a Dolphin you use. In a room you always play with your own Port 1, whichever player you are.
+
+### GameCube adapter
+
+A Wii U or Mayflash adapter works, in Wii U mode. A controller in it overrides the keys and gamepad set for the same port.
+
+- **Windows** needs the WinUSB driver once. **Install WinUSB** on the **Controls** page downloads Slippi's installer and
+  runs it. **Reinstall WinUSB** repairs it.
+- **Linux** has to let you open the adapter: [one command](TROUBLESHOOTING.md#controller-doesnt-show-up-or-shows-up-twice).
+- Close other programs that use the adapter, such as Dolphin.
+
+**A faster polling rate.** The adapter reports 125 times a second out of the box. On Windows, pick 250, 500 or 1000 Hz in the
+same card and click **Apply**. Windows asks for permission, and Podrace installs
+[hidusbf](https://github.com/LordOfMice/hidusbf), SweetLow's signed filter, and restarts the adapter. 125 Hz takes it off
+again. On Linux, use the [gcadapter-oc-kmod](https://github.com/HannesMann/gcadapter-oc-kmod) kernel module. The card
+shows the rate and whether the module is loaded.
+
+## Mods and Gecko codes
+
+What you tick on the **Mods** page runs in every game. In a room the host picks everything on it for both of you.
+
+| Mod | What it does |
+|---|---|
+| **Nametags** | Shows each player's name over their character. On at first, and the only one that is |
+| **Room timer** | Times the level on the left, and the room and the one before it on the right |
+| **Input display** | Shows what each player holds, in the bottom corners |
+| **Room retry** | Hold Y and press Start to start the room again, from the door you came in by |
+| **Hide scenes** | Leaves cutscenes and status screens out of the debug menu's Go To Scene list |
+
+**Options** on a mod has settings such as its size and color, or which buttons to hold. They count from the next start of the
+game.
+
+**Gecko codes.** Podrace comes with Baby Menu, Cutscene Pausing, No Title Movie, Nocuts Noships 3.9 and Only Barrel. **Add**
+takes your own: write or paste them, pick a file, or take the ones your Dolphin has for the game. In a room the host's codes
+apply to both of you, and the guest doesn't need to have them. A code that rewrites the game's own code while you play can
+make the two games drift apart and end the run.
+
+**Mods from a file.** **Add**, then **Full mod from a file…** takes a `.zip` that you [made](gc-modding.md) or got from
+another player. Nobody at Podrace has checked its code. It runs inside the emulated console, but can still crash the game or
+damage a save, so only add files from people you trust. Podrace never downloads or sends any, so in a room you both need the
+same file.
+
+A replay lists the mods and codes that were on, and **Watch** turns on the same ones.
+
+## Performance
+
+Start with a solo run, with *Settings → Game → On screen → Frame meter* on **FPS, frame time and graph**. Compare settings in
+the same part of a level.
+
+**If solo stutters too,** it's this computer:
+
+- **Graphics backend:** start with Direct3D 11 on Windows and Vulkan on Linux. If Direct3D 11 hitches, try Vulkan.
+- **Internal resolution:** 1× is the original and the lightest. Leave **Anti-aliasing** off.
+- **Shader mode** under *Advanced*: leave it on **Hybrid ubershaders**.
+- **Laptops:** plug it in, and pick the fastest power mode.
+- **Two graphics cards, on Windows:** add `podrace-emu.exe` under *System → Display → Graphics* in Windows' settings and
+  choose **High performance**.
+- **Background recording and overlays:** try without them.
+
+**If only co-op stutters,** turn on *Connection stats → Ping, delay and rollbacks* and see whether the hitches line up with
+rollbacks or ping:
+
+- Use a cable instead of Wi-Fi, and pause big downloads.
+- The host can try a higher fixed input delay.
+
+**For the least input delay:**
+
+- Run your screen at its highest rate, and don't force VSync in the driver. It stops tearing but adds delay.
+- On NVIDIA with Direct3D 11, try **Low Latency Mode** on **On** for `podrace-emu.exe` in the NVIDIA Control Panel.
+- Use a [faster adapter rate](#gamecube-adapter).
+
+## Settings worth knowing
+
+| Where | What |
+|---|---|
+| *Game → Display* | Graphics backend, resolution, aspect ratio, texture filtering, fullscreen |
+| *Game → On screen* | Connection stats, frame meter, messages |
+| *Game → Sound and input* | Volume, and **Background input**, which keeps the controller working while another window is in front |
+| *Online* | Room server, hosting port, and **Share shaders**, which sends the list of shaders your game compiled so that others stutter less |
+| *Advanced* | Shader options, STUN and TURN servers, a custom emulator, logs, and **Open Podrace Dolphin** for the emulator's own options. Close it before a run |
+
+Changes count from the next run.

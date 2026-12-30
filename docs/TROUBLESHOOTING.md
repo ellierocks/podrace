@@ -1,21 +1,49 @@
-# Troubleshooting Podrace
+# Troubleshooting
 
-This page covers what the launcher's messages mean, what to try for each, and what to send when
-you report a bad run. For first steps with Podrace, see the [player guide](../Launcher/README.md).
+What the launcher's messages mean, what to try for each, and what to send when something went wrong. To set Podrace up, see
+the [GameCube](GC-GUIDE.md) or [PC](PC-GUIDE.md) guide.
 
-## Before anything else
+**First, two things that solve most of it:**
 
-- **Both players should be on the latest release.** Restart Podrace and it updates itself. If you
-turned on **Beta releases** under *Settings → Updates and help*, your partner may need betas on too.
-- **Try a solo run.** If **Solo** stutters too, the cause is this computer's settings rather
-than the link. See the [performance guide](../Readme.md#performance-and-input-latency).
-- **Turn on connection stats.** *Settings → Game → On screen → Connection stats → Ping, delay and rollbacks*
-shows the round trip, the path (direct or TURN), input delay and rollbacks per second in the
-top left of the game.
+- **Restart Podrace.** It updates itself, and both players should have the latest version.
+- **Try a solo run.** If that goes wrong too, the cause is on this computer and not the connection.
 
-- **Windows says it protected your PC** when you open the installer or Podrace. Podrace isn't signed, so
-Windows doesn't know it. If you got it from the [releases
+| What's wrong | Go to |
+|---|---|
+| Windows says it protected your PC | [Installing and updating](#installing-and-updating) |
+| You can't get into a room, or the games don't connect | [Connecting and rooms](#connecting-and-rooms) |
+| Something dropped during a run | [Mid-run drops](#mid-run-drops) |
+| A run ended by itself | [GameCube](#how-a-gamecube-run-ended) or [PC](#how-a-pc-run-ended) |
+| A replay stops, or isn't verified | [Solo runs and replays](#solo-runs-and-replays) |
+| Wine, DXVK, or a controller on Linux | [PC version on Linux](#pc-version-on-linux) |
+| The game stutters | [GameCube performance](GC-GUIDE.md#performance), or [the PC guide](PC-GUIDE.md#if-something-goes-wrong) |
+
+## Installing and updating
+
+**Windows protected your PC**
+
+Podrace isn't signed, so Windows doesn't know it. If you got it from the [releases
 page](https://github.com/ellierocks/podrace/releases), click **More info**, then **Run anyway**.
+
+**How updates work**
+
+Podrace looks for one when it starts, downloads it and checks it. Small ones install when you close Podrace. For the others,
+**Restart for** the new version in the sidebar installs it right away. Your settings, codes, mods and replays stay. **What's
+new** beside the version lists the changes. You can turn updates off under *Settings → Updates and help*.
+
+**Couldn't check for updates**
+
+GitHub didn't answer. Click **Try again**, or **Check now** under *Settings → Updates and help*.
+
+**This copy only links new releases**
+
+Podrace can't write to its own folder. Move it to a folder that's yours, or download the new version from the release page.
+
+**Beta releases**
+
+Every change comes out as a beta first. **Beta releases** under *Settings → Updates and help* gets you each one. Both players need
+the same co-op version, so your partner may need betas on too. If you turn it off, you keep your beta until a newer stable
+version is out.
 
 ## Reporting a bad run
 
@@ -97,7 +125,7 @@ The room works, but the two games can't reach each other directly. This happens 
 players are behind strict NAT (CGNAT, some mobile, campus and office networks). Connect through
 [Tailscale](https://tailscale.com) or another VPN. For the GameCube version you can also set a TURN
 relay under *Settings → Advanced*; the PC version has no relay. See
-[connecting](../Launcher/README.md#when-the-direct-link-wont-connect).
+[what to try](CO-OP.md#when-the-direct-link-wont-connect).
 
 **Connecting to (name)…** stays up in a PC room
 
@@ -178,7 +206,7 @@ update or reinstall Podrace.
 The game's emulator closed unexpectedly on this computer. The replay is saved up to there. Click **Save a
 report…** and open an issue.
 
-**(name)'s game ended**
+**(name)'s game crashed** or **(name)'s game ended**
 
 The same on your partner's computer. Their Podrace has the report that says why.
 
@@ -256,8 +284,7 @@ Replays can't play while you're in a room. Leave the room first.
 
 ## PC version on Linux
 
-For distribution package lists and first-time setup, see
-[Playing the PC version on Linux](../Launcher/README.md#playing-the-pc-version-on-linux).
+[The PC version on Linux](PC-LINUX.md) has the packages for each distribution.
 
 **Wine isn't installed** or **`PODRACE_WINE` couldn't be run**
 
@@ -288,7 +315,7 @@ Vulkan loader and hardware GPU driver (32-bit Vulkan packages for classic multi-
 Vulkan packages for pure WoW64 Wine such as Arch's `wine`). If a Vulkan driver causes crashes, set
 `PODRACE_PC_DXVK=0` to force Wine's built-in Direct3D.
 
-**Controller doesn't show up, or shows up twice**
+### Controller doesn't show up, or shows up twice
 
 - Click **Look for controllers** on **Controls** if Podrace hasn't set up its Wine prefix yet.
 - For **DualSense / DualShock 4**, Wine uses raw `/dev/hidraw*` access when your user has
@@ -307,7 +334,22 @@ Vulkan packages for pure WoW64 Wine such as Arch's `wine`). If a Vulkan driver c
 - `gc2sdl` also works, and **Controls** lists its controllers as GameCube ones. With a real Xbox 360 controller
   plugged in too, Podrace can't tell them apart, so they all get an Xbox controller's names and buttons.
 
-**Saving a report on Linux**
+## Where Podrace keeps things
 
-Click *Settings → Updates and help → Save a report…*. The zip includes `pc-game.log`,
-`pc-run.log`, `pc-replay.log` and up to ten earlier runs of each from `~/.local/share/podrace`.
+| | Windows | Linux |
+|---|---|---|
+| **Settings and Gecko codes** | `%APPDATA%\Podrace\config` | `~/.config/podrace` |
+| **Everything else** | `%APPDATA%\Podrace\data` | `~/.local/share/podrace` |
+
+In the second one:
+
+| Folder or file | What it is |
+|---|---|
+| `Replays` | Your replays. The PC version's are in `Replays/PC` |
+| `gc-mods`, `pc-mods` | Mods that you added from a file |
+| `pc-host-saves` | The saves for PC rooms that you host, apart from your solo saves |
+| `pc-game.log`, `pc-run.log`, `pc-replay.log` | The PC game's logs: solo, co-op and replays. Older ones have a number, and the highest is the newest |
+| `User` | The emulator's folder: controller setup, shader cache and logs |
+| `pc-wine` | Linux: the PC game's Wine folder. Podrace makes it again if you delete it |
+
+*Settings → Advanced* opens the emulator's folders, and **Open folder** on **Replays** opens the replays.

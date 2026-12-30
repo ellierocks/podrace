@@ -49,6 +49,13 @@ static DWORD WINAPI worker(void *unused) {
     return 0;
 }
 
+static DWORD WINAPI end_soon(void *unused) {
+    (void)unused;
+    Sleep(60 + GetCurrentProcessId() / 4 % 16);
+    TerminateProcess(GetCurrentProcess(), 7);
+    return 0;
+}
+
 static int game(const char *what) {
     SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
     crash_install();
@@ -101,6 +108,16 @@ static int game(const char *what) {
         }
     } else if (!strcmp(what, "killed")) {
         TerminateProcess(GetCurrentProcess(), 1);
+    } else if (!strcmp(what, "asked")) {
+        // Each exception makes the runner look for the modules again, and another thread ends the game
+        // while this one answers, as a Stop from the launcher does.
+        AddVectoredExceptionHandler(0, fix);
+        CreateThread(NULL, 0, end_soon, NULL, 0, NULL);
+        for (;;) {
+            RaiseException(0xc0001234, 0, 0, NULL);
+            crash_frame(TRUE);
+            Sleep(5);
+        }
     }
     return 0;
 }
@@ -200,6 +217,10 @@ static int check(const char *what) {
         CHECK(play(what, 300) == 0 && has("the game still runs"));
     } else if (!strcmp(what, "movie")) {
         CHECK(play(what, 300) == 0 && !has("freeze"));
+    } else if (!strcmp(what, "asked")) {
+        // Wine loses an answer in some of these, and the runner used to wait for it forever.
+        for (int i = 0; i < 40; ++i)
+            CHECK(play(what, 100) == 7 && has("game exited with code 7 after "));
     } else {
         CHECK(play("killed", 5000) == 1 && has("game exited with code 1 after ") && !has("exception") &&
               has("PC: second line") && has("PC: newest") && !has("oldest"));
@@ -215,7 +236,8 @@ int main(int argc, char **argv) {
     if (argc == 3)
         return check(argv[2]);
     static const char *cases[] = {"crash",   "thread",  "filter",  "overflow",   "handled", "swallowed",
-                                  "goes-on", "freeze",  "partner", "no-picture", "movie",   "killed"};
+                                  "goes-on", "freeze",  "partner", "no-picture", "movie",   "killed",
+                                  "asked"};
     char self[MAX_PATH], command[MAX_PATH + 32];
     CHECK(GetModuleFileNameA(NULL, self, MAX_PATH));
     for (unsigned i = 0; i < ARRAYSIZE(cases); ++i) {

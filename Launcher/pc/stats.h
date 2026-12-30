@@ -167,26 +167,6 @@ static inline double stats_hist_percentile(const StatsHist *h, double q) {
     return h->max_val;
 }
 
-static inline void stats_hist_merge(StatsHist *dst, const StatsHist *src) {
-    if (src->count == 0)
-        return;
-    for (unsigned i = 0; i < STATS_HIST_BUCKETS; ++i) {
-        uint64_t sum = (uint64_t)dst->buckets[i] + (uint64_t)src->buckets[i];
-        dst->buckets[i] = sum > UINT32_MAX ? UINT32_MAX : (uint32_t)sum;
-    }
-    if (dst->count == 0) {
-        dst->min_val = src->min_val;
-        dst->max_val = src->max_val;
-    } else {
-        if (src->min_val < dst->min_val)
-            dst->min_val = src->min_val;
-        if (src->max_val > dst->max_val)
-            dst->max_val = src->max_val;
-    }
-    dst->count += src->count;
-    dst->sum += src->sum;
-}
-
 // Present interval spike counters split into pure gameplay vs menu/cutscene/load.
 typedef struct {
     uint64_t play_gt25;
