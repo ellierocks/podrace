@@ -545,10 +545,19 @@ only counts from the partner the run was played with (#441). These are real and 
   the partner's launcher readies up, and can only leave the room to get out. Give it a deadline and a way to cancel.
 - **A reset in the same moment as the partner's crash is lost:** if the partner's game ends just before this game says
   it was reset, neither launcher starts the next run. Both players ready up by hand.
+- **A reset while one launcher has lost the room server is lost too.** The servers keep signals for a player who is
+  away, but not that the run ended or that the partner is ready, so the partner waits. Keep both for a held seat and
+  send them on the way back in.
+- **The servers don't check who a restart is for.** The launcher does since #441, but only once it has heard that the
+  partner left. If the partner resets, leaves and someone else joins in the moment before the host hears of it, and the
+  host's game closes in that same moment, the host's saves go to the new player. It takes a known room code and a few
+  hundredths of a second, and gives away a save of the game. Send the partner's id with the saves, the ready and the
+  start, have both servers check it, and only restart by itself on a server that does.
 
 - **Two launchers open at once** each saved all settings and Gecko codes when they closed, so the one closed last undid
-  what the other changed. Since #438 a launcher saves only what was changed in it. Each still clears the
-  other's downloaded update at start: take a lock per profile.
+  what the other changed. Since #438 a launcher saves only when something was changed in it. It then still writes
+  all of its settings, so two windows that both change something undo each other, and each clears the other's
+  downloaded update at start: take a lock per profile.
 - **A report held the room's chat and its code**, and the home folder in its paths: fixed in #440, except in the games'
   logs and crash dumps, which go in as they are.
 - **Room codes can be guessed:** four letters are 331,776 codes, and nothing slows down someone trying them. A stranger

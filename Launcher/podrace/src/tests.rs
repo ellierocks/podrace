@@ -291,7 +291,8 @@ fn a_room_that_is_not_playing_does_not_start_from_a_reset() {
     let mut app = previews::app(dir.path(), true);
     previews::enter_room(&mut app, super::RoomMode::Pc, 1, true);
     let long_ago = Instant::now().checked_sub(super::RESET_WINDOW + Duration::from_secs(1));
-    app.lobby.as_mut().unwrap().run_over = Some(long_ago.unwrap());
+    let lobby = app.lobby.as_mut().unwrap();
+    (lobby.run_over, lobby.run_with) = (Some(long_ago.unwrap()), Some("them".into()));
     app.on_server(reset());
     assert!(!app.lobby.as_ref().unwrap().restart && !app.lobby.as_ref().unwrap().ready);
     let lobby = app.lobby.as_mut().unwrap();
