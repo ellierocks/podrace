@@ -7,6 +7,7 @@
 // attachment, from which the rooms are rebuilt on waking.
 
 import { DurableObject } from "cloudflare:workers";
+import { addressKey, Guesses, TOO_MANY } from "./guesses";
 import { handleLive, type LiveEnv } from "./live";
 import { handleShaders, type ShadersEnv } from "./shaders";
 
@@ -92,6 +93,9 @@ interface RoomSettings {
 /** A socket's state, kept in its attachment through hibernation. */
 interface Member {
   opened: number;
+  /** What the client's address is counted under (guesses.ts), until its hello is answered. Left
+   * out for a client that is never limited. */
+  from?: string;
   /** Set once the hello has seated the socket in a room. */
   code?: string;
   seat?: 0 | 1;
@@ -104,7 +108,7 @@ interface Member {
   running?: boolean;
 }
 
-type Seated = Required<Omit<Member, "swapped" | "running">> & Pick<Member, "swapped" | "running">;
+type Seated = Required<Omit<Member, "from" | "swapped" | "running">> & Pick<Member, "swapped" | "running">;
 
 /** A seat whose connection dropped mid-run, held for SEAT_HOLD_MS; kept in storage. */
 interface Away {
@@ -168,6 +172,8 @@ export class Rooms extends DurableObject<Env> {
   private rooms = new Map<string, [WebSocket | null, WebSocket | null]>();
   /** Held seats by awayKey; loaded from storage whenever the object wakes. */
   private away = new Map<string, Away>();
+  /** Wrong room codes by address. Only in memory, so forgotten whenever the object sleeps. */
+  private guesses = new Guesses();
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -192,14 +198,17 @@ export class Rooms extends DurableObject<Env> {
     if (set === null || set > at) await this.ctx.storage.setAlarm(at);
   }
 
-  async fetch(_request: Request): Promise<Response> {
+  async fetch(request: Request): Promise<Response> {
     if (this.ctx.getWebSockets().length >= MAX_CONNECTIONS) {
       return new Response("The room server is full.", { status: 503 });
     }
     const pair = new WebSocketPair();
     const ws = pair[1];
     this.ctx.acceptWebSocket(ws);
-    ws.serializeAttachment({ opened: Date.now() } satisfies Member);
+    // The hello comes in a later event, perhaps after a sleep, so the address waits in the
+    // attachment. A seated socket's attachment is written without it.
+    const from = addressKey(request.headers.get("CF-Connecting-IP"));
+    ws.serializeAttachment({ opened: Date.now(), ...(from === null ? {} : { from }) } satisfies Member);
     await this.alarmBy(Date.now() + HELLO_TIMEOUT_MS);
     return new Response(null, { status: 101, webSocket: pair[0] });
   }
@@ -278,10 +287,15 @@ export class Rooms extends DurableObject<Env> {
       while (this.rooms.has(code));
       this.rooms.set(code, [null, null]);
     } else {
+      // Guessing codes is slowed down: guesses.ts says what counts.
+      const { from } = member(ws);
+      const now = Date.now();
+      if (from !== undefined && this.guesses.refused(from, now)) return refuse(ws, TOO_MANY);
       const normal = normalizeCode(hello.room);
       if (normal === null) return refuse(ws, "That isn't a room code.");
       code = normal;
       if (!this.rooms.has(code)) {
+        if (from !== undefined) this.guesses.wrong(from, code, now);
         return refuse(ws, `There is no room ${code}. Check the code with the host.`);
       }
     }
@@ -377,14 +391,13 @@ export class Rooms extends DurableObject<Env> {
         if (me.seat !== 0 || me.running) return;
         const settings = sanitizeRoomSettings(msg.settings);
         const prev = await this.ctx.storage.get<RoomSettings>(settingsKey(me.code));
-        const changed = prev === undefined || JSON.stringify(prev) !== JSON.stringify(settings);
+        // The same settings again are neither written nor sent: writes are limited per day.
+        if (prev !== undefined && JSON.stringify(prev) === JSON.stringify(settings)) return;
         await this.ctx.storage.put(settingsKey(me.code), settings);
-        if (changed) {
-          for (const ws of seats) {
-            if (!ws) continue;
-            ws.serializeAttachment({ ...member(ws), ready: false });
-            send(ws, { t: "room_settings", settings });
-          }
+        for (const ws of seats) {
+          if (!ws) continue;
+          ws.serializeAttachment({ ...member(ws), ready: false });
+          send(ws, { t: "room_settings", settings });
         }
         return;
       }

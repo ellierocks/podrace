@@ -51,7 +51,11 @@ It's the same server the launcher hosts, as a program on its own for a machine t
 ```
 
 It keeps rooms in memory and writes nothing to disk. Joins and leaves are printed to standard
-error. To build it from source: `cargo build --release --manifest-path Launcher/Cargo.toml -p podrace-server`.
+error.
+
+Guessing room codes is slowed down: after 10 different wrong codes in a minute, an address can't join by code for a
+minute, and gets **Too many wrong room codes. Wait a minute and try again.** Connections from the server's own
+machine are never limited. To build it from source: `cargo build --release --manifest-path Launcher/Cargo.toml -p podrace-server`.
 
 ### Put it behind TLS
 
@@ -70,6 +74,10 @@ rooms.example.org {
 
 Run `podrace-server 127.0.0.1:47800` beside it, and players enter `rooms.example.org`.
 nginx and other proxies work too, as long as they pass the WebSocket upgrade.
+
+Behind a proxy on the same machine, `podrace-server` sees the proxy's address for every player, so it can't tell who
+is guessing room codes and limits nobody. Each try is a new connection, so a limit on new connections per address
+in the proxy does the same job. The Worker doesn't have this gap.
 
 ### Keep it running
 
@@ -98,7 +106,8 @@ watch joins and leaves.
 
 The Worker is the room server as a [Cloudflare Worker](https://developers.cloudflare.com/workers/),
 the same way Podrace's own server runs. It fits Cloudflare's free plan, needs no machine of your
-own, and is always on `wss://`. [Launcher/cloudflare](../Launcher/cloudflare/README.md) has the
+own, and is always on `wss://`. It slows down guessing room codes in the same way as `podrace-server`, by the
+address Cloudflare reports for each player. [Launcher/cloudflare](../Launcher/cloudflare/README.md) has the
 steps: install Node.js 20 or newer, then `npm ci`, `npx wrangler login` and `npm run deploy`
 in `Launcher/cloudflare`. Players enter the `podrace.<your-subdomain>.workers.dev` address it
 prints.

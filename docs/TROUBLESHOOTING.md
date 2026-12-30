@@ -104,6 +104,13 @@ server.
 A room holds two players. If a player dropped out of a run, the room server holds their seat
 for two minutes so that player can get back in. See [Mid-run drops](#mid-run-drops).
 
+**Too many wrong room codes. Wait a minute and try again.**
+
+Ten different codes that are no room's came from your internet connection within a minute, so the room server
+refuses joins from it for a minute. This is what stops someone from trying every code to get into other people's
+rooms. Wait a minute, ask the host for the code again, and join. Opening a room of your own works meanwhile. Others
+on your network count with you: on a shared one, such as a university's, somebody else's tries can be the cause.
+
 **This room server speaks protocol N, your launcher M: update Podrace.**
 
 The launcher and the room server are different generations. Restart Podrace to update it. If

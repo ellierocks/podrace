@@ -1,10 +1,22 @@
 // Drives a room server through the Podrace protocol and checks every reply. Runs against either
 // server, so the Worker can be checked against podrace-server:
-//   node test/protocol.mjs ws://127.0.0.1:8787    (npm run dev)
-//   node test/protocol.mjs ws://127.0.0.1:47800   (podrace-server)
+//   node test/protocol.mjs --dev ws://127.0.0.1:8787    (npm run dev)
+//   node test/protocol.mjs ws://127.0.0.1:47800         (podrace-server)
+//
+// `--dev` says the server is `wrangler dev`, which takes a client's address from the
+// CF-Connecting-IP header it sends (Cloudflare sets that itself). Only so can one machine be many
+// addresses, which the limit on wrong room codes needs. podrace-server has those tests of its own,
+// with the same names (Launcher/server/src/lib.rs).
 import assert from "node:assert/strict";
 
-const URL = process.argv[2] ?? "ws://127.0.0.1:8787";
+const args = process.argv.slice(2);
+const DEV = args.includes("--dev");
+const URL = args.find((arg) => !arg.startsWith("--")) ?? "ws://127.0.0.1:8787";
+/** A server on this machine never limits this machine's wrong room codes. Another one would. */
+const LOCAL = /^wss?:\/\/(127\.\d+\.\d+\.\d+|localhost|\[::1\])(:|\/|$)/.test(URL);
+/** MAX_WRONG_CODES and TOO_MANY in src/guesses.ts and Launcher/server/src/guesses.rs. */
+const MAX_WRONG_CODES = 10;
+const TOO_MANY = { t: "error", message: "Too many wrong room codes. Wait a minute and try again." };
 const player = (name, player_ports = false, room_settings = false) => ({
   name,
   player_ports,
@@ -18,11 +30,12 @@ const player = (name, player_ports = false, room_settings = false) => ({
 });
 
 class Client {
-  constructor() {
+  /** `from` is the address to come from, for a server that takes it from the header. */
+  constructor(from) {
     this.inbox = [];
     this.waiters = [];
     this.closed = new Promise((resolve) => (this.onClosed = resolve));
-    this.ws = new WebSocket(URL);
+    this.ws = from ? new WebSocket(URL, { headers: { "CF-Connecting-IP": from } }) : new WebSocket(URL);
     this.ws.onmessage = (e) => {
       this.inbox.push(JSON.parse(e.data));
       this.waiters.splice(0).forEach((w) => w());
@@ -66,12 +79,34 @@ class Client {
   }
 }
 
-async function client(hello) {
-  const c = new Client();
+async function client(hello, from) {
+  const c = new Client(from);
   await c.open();
   if (hello) c.send({ t: "hello", protocol: 1, ...hello });
   return c;
 }
+
+/** What a join of `room` from `from` is refused with. */
+async function refusal(room, from) {
+  const c = await client({ room, player: player("Guesser") }, from);
+  const reply = await c.next();
+  await c.closes();
+  return reply;
+}
+
+const noRoom = (code) => ({ t: "error", message: `There is no room ${code}. Check the code with the host.` });
+
+/** `n` codes that are no room's, given the `rooms` these tests have open. */
+function wrongCodes(n, ...rooms) {
+  const letters = [..."ABCDEFGHJKLMNPQRSTUVWXYZ"];
+  const all = letters.flatMap((a) => letters.map((b) => `ZZ${a}${b}`));
+  return all.filter((code) => !rooms.includes(code)).slice(0, n);
+}
+
+// Addresses nobody has, new in every run: the server remembers the last run's for a minute.
+const random = (n) => Math.floor(Math.random() * n);
+const address = () => `198.${18 + random(2)}.${random(256)}.${1 + random(254)}`;
+const network = () => `2001:db8:${random(65536).toString(16)}`;
 
 const tests = {
   async "host, join, ready, start, run messages, leave"() {
@@ -307,6 +342,9 @@ const tests = {
     assert.equal((await guest.next()).t, "peer_ready");
     guest.send({ t: "ready", ready: true });
     assert.equal((await host.next()).t, "peer_ready");
+    // The same settings again change nothing: nobody hears of them, and both stay ready.
+    host.send({ t: "set_room_settings", settings: fast });
+    await Promise.all([host.quiet(), guest.quiet()]);
     host.send({ t: "start", delay: 0 });
     const start = await host.next();
     assert.equal(start.t, "start");
@@ -465,6 +503,88 @@ const tests = {
     await big.closes();
   },
 
+  async "wrong room codes from this machine are never limited"() {
+    if (!LOCAL) return "the server isn't on this machine";
+    for (const code of wrongCodes(MAX_WRONG_CODES * 3)) assert.deepEqual(await refusal(code), noRoom(code));
+  },
+
+  // How the limit ends after a minute is in test/guesses.mjs, where the clock can be moved.
+  async "too many wrong room codes are refused for a while"() {
+    if (!DEV) return "needs --dev";
+    const [home, other] = [address(), address()];
+    // Two players behind one address: one opens a room, the other mistypes and then gets in.
+    const host = await client({ room: null, player: player("Host") }, home);
+    const hj = await host.next();
+    const wrong = wrongCodes(MAX_WRONG_CODES + 1, hj.room);
+    for (const code of wrong.slice(0, 3)) assert.deepEqual(await refusal(code, home), noRoom(code));
+    const guest = await client({ room: hj.room, player: player("Guest") }, home);
+    assert.equal((await guest.next()).seat, 1);
+    assert.equal((await host.next()).t, "peer");
+    guest.close();
+    assert.deepEqual(await host.next(), { t: "peer_left" });
+
+    // The tenth different wrong code is still answered. After it every join by code is refused,
+    // whatever it names.
+    for (const code of wrong.slice(3, MAX_WRONG_CODES)) assert.deepEqual(await refusal(code, home), noRoom(code));
+    for (const code of [hj.room, wrong[MAX_WRONG_CODES], wrong[0], "AB1D"]) {
+      assert.deepEqual(await refusal(code, home), TOO_MANY);
+    }
+    // A seat is taken back with its token all the same, a wrong token gets its usual answer, and a
+    // room can be opened.
+    const badToken = await client({ room: hj.room, resume: "0".repeat(32), player: player("Host") }, home);
+    assert.deepEqual(await badToken.next(), { t: "error", message: "The room server no longer holds your seat." });
+    const back = await client({ room: hj.room, resume: hj.resume, player: player("Host") }, home);
+    assert.deepEqual(await back.next(), { ...hj });
+    await host.closes();
+    const second = await client({ room: null, player: player("Host") }, home);
+    assert.notEqual((await second.next()).room, hj.room);
+    second.close();
+    // Everyone else gets in.
+    const next = await client({ room: hj.room, player: player("Guest") }, other);
+    assert.equal((await next.next()).seat, 1);
+    assert.equal((await back.next()).t, "peer");
+    next.close();
+    assert.deepEqual(await back.next(), { t: "peer_left" });
+    back.close();
+    await back.closes();
+  },
+
+  async "only different wrong codes count"() {
+    if (!DEV) return "needs --dev";
+    const net = network();
+    const [home, other] = [`${net}:2::5`, address()];
+    const a = await client({ room: null, player: player("A") }, other);
+    const full = (await a.next()).room;
+    const b = await client({ room: full, player: player("B") }, other);
+    assert.equal((await b.next()).seat, 1);
+    const c = await client({ room: null, player: player("C") }, other);
+    const open = (await c.next()).room;
+    const wrong = wrongCodes(MAX_WRONG_CODES, full, open);
+
+    for (const code of wrong.slice(0, MAX_WRONG_CODES - 1)) assert.deepEqual(await refusal(code, home), noRoom(code));
+    // None of these is another wrong code: the same one again, a full room, text that can't be a
+    // code, and getting in. Getting in doesn't clear the count either.
+    for (let i = 0; i < MAX_WRONG_CODES; i++) {
+      assert.deepEqual(await refusal(wrong[0], home), noRoom(wrong[0]));
+      assert.deepEqual(await refusal(full, home), { t: "error", message: `Room ${full} is full.` });
+      assert.deepEqual(await refusal("AB1D", home), { t: "error", message: "That isn't a room code." });
+    }
+    const guest = await client({ room: open, player: player("Guest") }, home);
+    assert.equal((await guest.next()).seat, 1);
+    assert.equal((await c.next()).t, "peer");
+    guest.close();
+    assert.deepEqual(await c.next(), { t: "peer_left" });
+    const last = wrong[MAX_WRONG_CODES - 1];
+    assert.deepEqual(await refusal(last, home), noRoom(last));
+    assert.deepEqual(await refusal(open, home), TOO_MANY);
+    // The rest of its /64 is the same address, and the next /64 isn't.
+    assert.deepEqual(await refusal(open, `${net}:2:9::1`), TOO_MANY);
+    const neighbour = await client({ room: open, player: player("Guest") }, `${net}:3:9::1`);
+    assert.equal((await neighbour.next()).seat, 1);
+    for (const each of [a, b, c, neighbour]) each.close();
+    await c.closes();
+  },
+
   async "no hello in 10 seconds closes"() {
     // podrace-server just closes; the Worker says why first. A close from the Worker's alarm takes
     // about 10 s more to reach the client on Cloudflare (and never arrives under `wrangler dev`).
@@ -477,8 +597,8 @@ const tests = {
 let failed = 0;
 for (const [name, test] of Object.entries(tests)) {
   try {
-    await test();
-    console.log(`ok   ${name}`);
+    const skipped = await test();
+    console.log(`${skipped ? "skip" : "ok  "} ${name}${skipped ? ` (${skipped})` : ""}`);
   } catch (e) {
     failed++;
     console.log(`FAIL ${name}\n     ${e.stack.split("\n").slice(0, 3).join("\n     ")}`);

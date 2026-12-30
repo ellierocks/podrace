@@ -1,12 +1,13 @@
 //! The Podrace room server: pairs two launchers by room code and passes their messages along.
 //! It holds no state beyond open connections and never sees game inputs.
 
+mod guesses;
 mod live;
 
 use std::collections::HashMap;
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use futures_util::{SinkExt, StreamExt};
 use podrace_proto::{
@@ -109,6 +110,8 @@ struct State {
     next_conn: u64,
     /// Runs being watched, by code.
     live: HashMap<String, live::Run>,
+    /// Wrong room codes by address.
+    guesses: guesses::Guesses,
 }
 
 type Shared = Arc<Mutex<State>>;
@@ -207,7 +210,10 @@ async fn connection(stream: TcpStream, addr: SocketAddr, state: &Shared) {
         let conn = s.next_conn;
         match (room, resume) {
             (Some(room), Some(token)) => rejoin(&mut s, &room, &token, player, tx, conn),
-            (room, _) => join(&mut s, room, player, tx, conn),
+            (room, _) => {
+                let from = guesses::key(addr.ip());
+                join(&mut s, room, player, tx, conn, from, Instant::now())
+            }
         }
         .map(|(code, seat, id)| (code, seat, id, conn))
     };
@@ -273,12 +279,16 @@ async fn refuse<S: SinkExt<Message> + Unpin>(sink: &mut S, message: String) {
     let _ = sink.close().await;
 }
 
+/// Opens a room, or joins the one named. `from` is what the client's address is counted under
+/// (guesses.rs), or None for one that is never limited.
 fn join(
     s: &mut State,
     room: Option<String>,
     player: PlayerInfo,
     tx: mpsc::UnboundedSender<ServerMsg>,
     conn: u64,
+    from: Option<IpAddr>,
+    now: Instant,
 ) -> Result<(String, u8, String), String> {
     let id = random_string(b"0123456789abcdef", 16);
     let token = random_string(b"0123456789abcdef", 32);
@@ -291,8 +301,15 @@ fn join(
             }
         },
         Some(text) => {
+            // Guessing codes is slowed down: guesses.rs says what counts.
+            if from.is_some_and(|from| s.guesses.refused(from, now)) {
+                return Err(guesses::TOO_MANY.into());
+            }
             let code = normalize_code(&text).ok_or("That isn't a room code.")?;
             if !s.rooms.contains_key(&code) {
+                if let Some(from) = from {
+                    s.guesses.wrong(from, &code, now);
+                }
                 return Err(format!(
                     "There is no room {code}. Check the code with the host."
                 ));
@@ -617,13 +634,16 @@ mod tests {
         let mut s = State::default();
         let (htx, mut hrx) = mpsc::unbounded_channel();
         let (gtx, mut grx) = mpsc::unbounded_channel();
-        let (code, _, _) = join(&mut s, None, player("Host", host_game), htx, 1).unwrap();
+        let now = Instant::now();
+        let (code, _, _) = join(&mut s, None, player("Host", host_game), htx, 1, None, now).unwrap();
         let _ = join(
             &mut s,
             Some(code.clone()),
             player("Guest", guest_game),
             gtx,
             2,
+            None,
+            now,
         )
         .unwrap();
         on_message(
@@ -717,6 +737,187 @@ mod tests {
                 ServerMsg::Start { delay: 3, .. }
             ));
             assert!(s.rooms[&code].running);
+        }
+    }
+
+    fn from(address: &str) -> Option<IpAddr> {
+        guesses::key(address.parse().unwrap())
+    }
+
+    /// A join without anyone to hear the answer: the room and seat, or why not.
+    fn try_join(s: &mut State, room: Option<&str>, from: Option<IpAddr>, now: Instant) -> Result<(String, u8), String> {
+        let (tx, _) = mpsc::unbounded_channel();
+        s.next_conn += 1;
+        let conn = s.next_conn;
+        join(s, room.map(str::to_string), player("Ada", None), tx, conn, from, now).map(|(code, seat, _)| (code, seat))
+    }
+
+    /// Codes that are no room's: no room is opened while they are in use.
+    fn wrong_codes(s: &State, n: usize) -> Vec<String> {
+        let letters = || CODE_ALPHABET.iter().map(|&b| b as char);
+        let all = letters().flat_map(|a| letters().map(move |b| format!("ZZ{a}{b}")));
+        all.filter(|code| !s.rooms.contains_key(code)).take(n).collect()
+    }
+
+    fn no_room(code: &str) -> Result<(String, u8), String> {
+        Err(format!("There is no room {code}. Check the code with the host."))
+    }
+
+    fn too_many() -> Result<(String, u8), String> {
+        Err(guesses::TOO_MANY.to_string())
+    }
+
+    /// As "too many wrong room codes are refused for a while" in the Worker's test/protocol.mjs.
+    #[test]
+    fn too_many_wrong_room_codes_are_refused_for_a_while() {
+        let mut s = State::default();
+        let (home, other) = (from("203.0.113.5"), from("203.0.113.6"));
+        let start = Instant::now();
+        let secs = |n: u64| start + Duration::from_secs(n);
+
+        // Two players behind one address: one opens a room, the other mistypes and then gets in.
+        let (room, _) = try_join(&mut s, None, home, secs(0)).unwrap();
+        let wrong = wrong_codes(&s, guesses::MAX_WRONG_CODES + 1);
+        for code in &wrong[..3] {
+            assert_eq!(try_join(&mut s, Some(code), home, secs(1)), no_room(code));
+        }
+        assert_eq!(try_join(&mut s, Some(&room), home, secs(2)), Ok((room.clone(), 1)));
+        let guest = s.next_conn;
+        leave(&mut s, &room, 1, guest);
+
+        // The tenth different wrong code is still answered. After it every join by code is refused,
+        // whatever it names.
+        for code in &wrong[3..guesses::MAX_WRONG_CODES] {
+            assert_eq!(try_join(&mut s, Some(code), home, secs(3)), no_room(code));
+        }
+        for code in [room.as_str(), wrong[10].as_str(), wrong[0].as_str(), "AB1D"] {
+            assert_eq!(try_join(&mut s, Some(code), home, secs(4)), too_many());
+        }
+        assert_eq!(try_join(&mut s, Some(&room), home, secs(62)), too_many());
+        // Opening a room still works, and so does everyone else.
+        let (second, _) = try_join(&mut s, None, home, secs(5)).unwrap();
+        assert_ne!(second, room);
+        assert_eq!(try_join(&mut s, Some(&room), other, secs(5)), Ok((room.clone(), 1)));
+        let guest = s.next_conn;
+        leave(&mut s, &room, 1, guest);
+
+        // A minute after the tenth, it is over.
+        assert_eq!(try_join(&mut s, Some(&room), home, secs(63)), Ok((room.clone(), 1)));
+        assert_eq!(try_join(&mut s, Some(&wrong[0]), home, secs(64)), no_room(&wrong[0]));
+    }
+
+    /// As "only different wrong codes count" in the Worker's test/protocol.mjs.
+    #[test]
+    fn only_different_wrong_codes_count() {
+        let mut s = State::default();
+        let (home, other) = (from("2001:db8:1:2::5"), from("2001:db8:1:3::5"));
+        let now = Instant::now();
+        let (full, _) = try_join(&mut s, None, other, now).unwrap();
+        try_join(&mut s, Some(&full), other, now).unwrap();
+        let (open, _) = try_join(&mut s, None, other, now).unwrap();
+        let wrong = wrong_codes(&s, guesses::MAX_WRONG_CODES);
+
+        for code in &wrong[..guesses::MAX_WRONG_CODES - 1] {
+            assert_eq!(try_join(&mut s, Some(code), home, now), no_room(code));
+        }
+        // None of these is another wrong code: the same one again, a full room, text that can't be
+        // a code, and getting in. Getting in doesn't clear the count either.
+        for _ in 0..guesses::MAX_WRONG_CODES {
+            assert_eq!(try_join(&mut s, Some(&wrong[0]), home, now), no_room(&wrong[0]));
+            assert_eq!(try_join(&mut s, Some(&full), home, now), Err(format!("Room {full} is full.")));
+            assert_eq!(try_join(&mut s, Some("AB1D"), home, now), Err("That isn't a room code.".into()));
+        }
+        assert_eq!(try_join(&mut s, Some(&open), home, now), Ok((open.clone(), 1)));
+        let guest = s.next_conn;
+        leave(&mut s, &open, 1, guest);
+        let last = &wrong[guesses::MAX_WRONG_CODES - 1];
+        assert_eq!(try_join(&mut s, Some(last), home, now), no_room(last));
+        assert_eq!(try_join(&mut s, Some(&open), home, now), too_many());
+        // The rest of its /64 is the same address, and the next /64 isn't.
+        assert_eq!(try_join(&mut s, Some(&open), from("2001:db8:1:2:9::1"), now), too_many());
+        assert_eq!(try_join(&mut s, Some(&open), from("2001:db8:1:3:9::1"), now), Ok((open.clone(), 1)));
+    }
+
+    /// As "wrong room codes from this machine are never limited" in the Worker's test/protocol.mjs.
+    #[test]
+    fn this_machine_is_never_limited() {
+        let mut s = State::default();
+        let now = Instant::now();
+        assert_eq!(from("127.0.0.1"), None);
+        for code in wrong_codes(&s, guesses::MAX_WRONG_CODES * 3) {
+            assert_eq!(try_join(&mut s, Some(&code), None, now), no_room(&code));
+        }
+    }
+
+    type Client = tokio_tungstenite::WebSocketStream<TcpStream>;
+
+    /// Connects as if from `from` and says `hello`.
+    async fn client(listener: &TcpListener, state: &Shared, from: &str, hello: serde_json::Value) -> Client {
+        let address = listener.local_addr().unwrap();
+        let tcp = TcpStream::connect(address).await.unwrap();
+        let (stream, _) = listener.accept().await.unwrap();
+        let (state, from) = (state.clone(), SocketAddr::new(from.parse().unwrap(), 4000));
+        tokio::spawn(async move { connection(stream, from, &state).await });
+        let (mut ws, _) = tokio_tungstenite::client_async(format!("ws://{address}"), tcp).await.unwrap();
+        let mut hello = hello;
+        hello["t"] = "hello".into();
+        hello["protocol"] = PROTOCOL.into();
+        hello["player"] = serde_json::json!({ "name": "Ada", "version": "test" });
+        ws.send(Message::text(hello.to_string())).await.unwrap();
+        ws
+    }
+
+    async fn next(ws: &mut Client) -> serde_json::Value {
+        loop {
+            match tokio::time::timeout(Duration::from_secs(5), ws.next()).await {
+                Ok(Some(Ok(Message::Text(text)))) => return serde_json::from_str(&text).unwrap(),
+                Ok(Some(Ok(Message::Ping(_)))) => {}
+                other => panic!("no message: {other:?}"),
+            }
+        }
+    }
+
+    /// The first answer to a hello from `from`: the room joined, or the error.
+    async fn answer(listener: &TcpListener, state: &Shared, from: &str, hello: serde_json::Value) -> String {
+        let reply = next(&mut client(listener, state, from, hello).await).await;
+        reply["message"].as_str().or(reply["room"].as_str()).unwrap().to_string()
+    }
+
+    /// The limit goes by the connection's address, and taking a seat back is never limited.
+    #[tokio::test]
+    async fn connections_are_limited_by_their_address() {
+        use serde_json::json;
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let state = Shared::default();
+        let mut host = client(&listener, &state, "203.0.113.5", json!({ "room": null })).await;
+        let joined = next(&mut host).await;
+        let (room, token) = (joined["room"].as_str().unwrap(), joined["resume"].as_str().unwrap());
+        let wrong = wrong_codes(&state.lock().unwrap(), guesses::MAX_WRONG_CODES);
+
+        // Ten addresses of one IPv6 /64 are one address, and this machine's own is none.
+        for (i, code) in wrong.iter().enumerate() {
+            for from in [format!("2001:db8:1:2::{i:x}"), "203.0.113.5".into(), "127.0.0.1".into(), "::1".into()] {
+                let reply = answer(&listener, &state, &from, json!({ "room": code })).await;
+                assert_eq!(reply, format!("There is no room {code}. Check the code with the host."));
+            }
+        }
+        for from in ["2001:db8:1:2:ffff::1", "203.0.113.5", "::ffff:203.0.113.5"] {
+            assert_eq!(answer(&listener, &state, from, json!({ "room": room })).await, guesses::TOO_MANY);
+        }
+        // A seat is taken back with its token all the same, a wrong token gets its usual answer,
+        // and a room can be opened.
+        let gone = answer(&listener, &state, "203.0.113.5", json!({ "room": room, "resume": "0".repeat(32) })).await;
+        assert_eq!(gone, "The room server no longer holds your seat.");
+        let mut back = client(&listener, &state, "203.0.113.5", json!({ "room": room, "resume": token })).await;
+        assert_eq!(next(&mut back).await["seat"], 0);
+        assert_eq!(answer(&listener, &state, "203.0.113.5", json!({ "room": null })).await.len(), CODE_LEN);
+        // Everyone else gets in.
+        for from in ["2001:db8:1:3::1", "127.0.0.1"] {
+            let mut guest = client(&listener, &state, from, json!({ "room": room })).await;
+            assert_eq!(next(&mut guest).await["seat"], 1, "{from}");
+            guest.close(None).await.unwrap();
+            assert_eq!(next(&mut back).await["t"], "peer");
+            assert_eq!(next(&mut back).await["t"], "peer_left");
         }
     }
 }

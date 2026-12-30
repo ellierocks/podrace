@@ -543,13 +543,17 @@ installed (#430), and crafted JSON could crash the launcher (#431). These are re
   what the other changed, and each clears the other's downloaded update at start. Take a lock per profile.
 - **A report holds the room's chat and its code**, the folder paths and, on Windows, crash dumps. The Readme now says to
   look through it before posting it in public. Leave chat and codes out, and shorten the home folder.
-- **Room codes can be guessed:** four letters are 331,776 codes, and nothing slows down someone trying them. A stranger
-  in the second seat can no longer start anything (#429), but can still turn up in a room. Slow repeated tries from one
-  address, in both servers.
-- **The room server has no limit on how often a client may send.** A host's settings are written to storage even when
-  they haven't changed, and shader lists accept any format number. One client could use up the Workers free plan's
-  daily allowance, which stops rooms for everyone until midnight UTC (it never costs money). Skip unchanged writes,
-  limit rates, accept only the shader formats the launcher reads, and add a switch that turns shader uploads off.
+- **Room codes could be guessed:** four letters are 331,776 codes, and nothing slowed down someone trying them. Both
+  servers now refuse an address's joins for a minute after 10 different wrong codes in a minute (#PRNUM), so trying
+  them all takes 23 days from one address instead of minutes. What remains: someone with many addresses, such as an
+  IPv6 block larger than a /64, gets 10 a minute from each; the Worker keeps the counts in memory and forgets them
+  when it sleeps; `podrace-server` behind a proxy on its own machine sees one address for everyone and limits nobody,
+  until it can be told to read the proxy's header; and the codes for watching live have no such limit at all. Longer
+  codes, or the host letting the second player in, would end it, and both change what launchers and servers say.
+- **The room server has no limit on how often a client may send,** and shader lists accept any format number. One
+  client could use up the Workers free plan's daily allowance, which stops rooms for everyone until midnight UTC (it
+  never costs money). A host's settings are no longer written when they haven't changed (#PRNUM). Limit rates, accept
+  only the shader formats the launcher reads, and add a switch that turns shader uploads off.
 - **Watching live counts a whole hour of its 150 a day for every run that begins,** however short. A few people who
   restart the game often can use it up, and then nobody new can share until midnight UTC. Count in smaller steps.
 - **Queues without a limit:** signals that arrive before the game is up, the chat log, and `podrace-server`'s outgoing
