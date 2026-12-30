@@ -32,6 +32,7 @@ What changed in each version is on the [releases page](https://github.com/ellier
 | [The launcher and releases](../Launcher/README.md) | Building, the parts, pull request checks, betas and releases |
 | [The PC runner](../Launcher/pc/README.md) | Settings, logs, tests, how a desync is repaired |
 | [The GameCube game](../LSW1.md) | The frame boundary, loads against a real Wii, input latency, reset, the link |
+| [The emulator](../ORCA.md) | How rollback works, determinism, direct links, graphics, the test harness |
 | [`podrace.dol`](../Tools/podrace/dol/README.md) | How the Wii recorder works, its file and its tests |
 | [Why two PC games stay the same](pc-determinism.md) | Everything a step reads and writes |
 | [The PC replay format](pc-replay-format.md) | The `.podrace-pc` file, chunk by chunk |
@@ -40,12 +41,8 @@ What changed in each version is on the [releases page](https://github.com/ellier
 | [Release plan](pc-release-plan.md) | What 1.0 still needs, and what was ruled |
 | [Windows check](pc-windows-check.md) | A tester's checklist for the PC version |
 
-## From Dolphin and YG Dolphin
+## From Dolphin
 
-These came with the code Podrace is built on. They aren't about Podrace, and some don't apply to it.
-
-- **YG Dolphin:** [ORCA.md](../ORCA.md), the rollback core's reference, [its architecture](../ORCA_ARCHITECTURE.md),
-  and [playing Brawl without YouGame](PLAY-STANDALONE.md).
-- **Dolphin:** [WIA and RVZ](WiaAndRvz.md), [resource packs](ResourcePacks.md),
-  [dynamic input textures](DynamicInputTextures.md), [graphics mods](CustomPipelineGraphicsMod.md),
-  [IOCTLs](DolphinDeviceIOCTLs.md) and [Dolphin's own updater](autoupdate_overview.md).
+These came with the emulator Podrace is built on. They aren't about Podrace, and some don't apply to it:
+[WIA and RVZ](WiaAndRvz.md), [resource packs](ResourcePacks.md), [dynamic input textures](DynamicInputTextures.md),
+[graphics mods](CustomPipelineGraphicsMod.md), [IOCTLs](DolphinDeviceIOCTLs.md) and [Dolphin's own updater](autoupdate_overview.md).

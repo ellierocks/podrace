@@ -2,11 +2,10 @@
 
 Rollback netplay for co-op speedruns of **LEGO Star Wars: The Video Game** (GameCube, NTSC-U
 `GL5E4F`). Podrace is built on [YG Dolphin](https://github.com/yougame-co/yg-dolphin) (codename
-Orca), YouGame's rollback fork of Dolphin for Brawl and Project+. Players have
-[guides](docs/README.md) of their own.
+Orca), YouGame's rollback fork of Dolphin. Players have [guides](docs/README.md) of their own.
 
-The upstream engineering reference is [ORCA.md](ORCA.md), and the design is described in
-[ORCA_ARCHITECTURE.md](ORCA_ARCHITECTURE.md). This page covers only what differs for LSW1.
+[ORCA.md](ORCA.md) says how the emulator works and how to test it. This page covers what is particular to
+LSW1.
 
 ## Why Orca
 
@@ -44,7 +43,6 @@ controller on port 2, and that is how LSW1 drop-in co-op already works.
 | Reconnecting through room and link drops: a dropped seat is held for 120 s and the run resumes | done |
 | Desync recovery | the guest takes the host’s game state at a confirmed boundary, and both recordings mark the repair |
 | Per-direction link loss and an "Export logs" bundle | done |
-| macOS | not planned |
 
 ## The frame boundary
 
@@ -280,7 +278,7 @@ from 32.3 ms to 4.6 ms (median, emulated time, the Diner; the input delay comes 
 
 - **The hook on the pad read** (above): the game acts on a press one frame sooner, 32.3 to 15.6 ms.
   A RAM diff of a jump confirms it: game state now changes on the press's own frame.
-- **V-sync move** (`Data/Sys/Orca/GL5E4F.patches`), as Brawl's: the flip (`fn_80036D50`) waited
+- **V-sync move** (`Data/Sys/Orca/GL5E4F.patches`): the flip (`fn_80036D50`) waited
   for a retrace before its `GXCopyDisp`. It now waits at its end instead, so each frame is copied as
   soon as it is drawn: 15.6 to 4.6 ms (4.2-15.6). The game still times its steps by the retraces
   counted between flips (`0x8040A3F0`), and the intro movie's own 30 Hz wait (`0x80036F98`) is
@@ -489,11 +487,11 @@ memory card. Ring snapshots keep all four out of full per-frame copies:
 - **Rollback JIT invalidation:** uses `ValidBlockBitSet::AnyIn4KPage` to skip pure data pages and
   invalidates only changed 32-byte code lines on mixed code+data pages.
 
-## Constraints from the upstream session
+## What a session forces
 
 These are forced in every session (`Source/Core/Core/Orca/Profile.cpp`). Each may matter for LSW1:
 
-- **Memory card.** Upstream turns the EXI slots off. The LSW1 profile sets `MemoryCard = A`:
+- **Memory card.** The card slots are off by default. The LSW1 profile sets `MemoryCard = A`:
   slot A gets a blank 59-block card that is built in memory the same way on both machines
   (formatted with the session's pinned RTC), never touches the player's own cards, and is saved
   in every rollback snapshot. Runs start from New Game on it.
@@ -511,7 +509,7 @@ cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DENABLE_QT=OFF -DENABLE
 ninja -C build dolphin-emu-nogui
 
 # Headless sync test from boot to fuzzed co-op in the Diner (bring your own disc).
-ORCA_SESSION=1 ORCA_MUSIC=off YG_INPUT=Tools/orca/inputs/lsw1-diner-coop.txt \
+ORCA_SESSION=1 YG_INPUT=Tools/orca/inputs/lsw1-diner-coop.txt \
   YG_SYNCTEST=7 YG_SYNCTEST_FROM=60 YG_EXIT_AFTER=7200 \
   build/Binaries/dolphin-emu-nogui -p headless -u /tmp/lsw1-user -v Null \
   -C "Dolphin.DSP.Backend=No Audio Output" -C Logger.Logs.ROLLBACK=True \
@@ -548,7 +546,7 @@ Harness script lines added for this: `poke <frame> <address> <value>` writes a R
 
 ## Synced reset
 
-In a session, pressing reset (Dolphin's Reset hotkey or menu item, or the embed `reset` command)
+In a session, pressing reset (Dolphin's Reset hotkey or menu item)
 does not touch the console directly. For the next half second this player's pad carries
 `PAD_SYNCED_RESET` (`0x4000`, `PadCodec.h`), a bit outside every game button. At each frame
 boundary, first runs and re-runs alike, `ApplySyncedReset` (`Rollback.cpp`) holds the PI reset line
@@ -562,7 +560,7 @@ Harness scripts press it with the `RESET` button, e.g. `4100 4130 1 RESET`
 
 ## Transport
 
-YouGame's room servers are not ours to use, so Podrace brings its own (`Launcher/`):
+Podrace brings its own servers and launcher (`Launcher/`):
 
 - **`podrace-server`**, a small WebSocket room server. It hands out four-letter room codes,
   relays lobby messages (names, versions, the disc check, ready, chat) and the link's ICE

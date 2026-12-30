@@ -674,7 +674,7 @@ co-op and console recordings it is about 45 s per hour of play.
 **Also cheaper:** storing a state at a level change during a solo run, 9 to 11 ms before and 6 to 7 ms after.
 
 **The same states.** In the second file, 73 states that the shared parts and one process alone both stored had the same
-game memory, L1 cache, ARAM and memory cards. The savestates differed only in the parts listed in [ORCA.md](../ORCA.md).
+game memory, L1 cache, ARAM and memory cards. The savestates differed only in the parts listed in [ORCA.md](../ORCA.md#replays).
 A solo run recorded with the released 0.9.13 opens and ends verified.
 
 **Not measured:** Windows, a PC with fewer cores, and a real solo run of an hour.
