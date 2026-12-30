@@ -21,6 +21,7 @@ static BOOL trace;
 #include "replay-graphics.h"
 #include "replayed.h"
 #include "show-input.h"
+#include "volume.h"
 #include "smooth.h"
 #include "stats.h"
 #include "tour.h"
@@ -763,6 +764,7 @@ static BOOL install(void) {
         return FALSE;
     stats_init(linked, replay_playing());
     show_input_init();
+    volume_init();
     stats_hook_exit();
     // What makes a run the same every time it's played.
     BOOL steady = linked || replay_playing() || replay_recording();

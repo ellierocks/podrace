@@ -10,6 +10,7 @@
 use std::io::{BufRead, BufReader, Write};
 use std::net::UdpSocket;
 use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -228,7 +229,11 @@ pub struct Inputs {
     #[cfg(test)]
     port: u16,
     shared: Arc<Mutex<Shared>>,
+    volume: Arc<AtomicU8>,
 }
+
+/// No volume chosen, so the games keep the one they have.
+const NO_VOLUME: u8 = u8::MAX;
 
 static PORT: std::sync::OnceLock<u16> = std::sync::OnceLock::new();
 
@@ -251,15 +256,21 @@ impl Inputs {
         let _ = PORT.set(port);
         socket.set_read_timeout(Some(SILENCE)).ok()?;
         let shared = Arc::new(Mutex::new(Shared::default()));
-        let weak = Arc::downgrade(&shared);
+        let volume = Arc::new(AtomicU8::new(NO_VOLUME));
+        let (weak, level) = (Arc::downgrade(&shared), volume.clone());
         std::thread::spawn(move || {
             let mut data = [0; 64];
             loop {
-                let heard = socket.recv(&mut data);
+                let heard = socket.recv_from(&mut data);
                 let Some(shared) = weak.upgrade() else { return };
                 match heard {
-                    Ok(size) => {
+                    Ok((size, game)) => {
                         if let Some(held) = read(&data[..size]) {
+                            let level = level.load(Ordering::Relaxed);
+                            if level != NO_VOLUME {
+                                // Launcher/pc/show-input.c reads it. Dolphin doesn't listen.
+                                let _ = socket.send_to(&[b'P', b'V', b'O', b'L', level], game);
+                            }
                             shared.lock().unwrap().hold(held);
                         }
                     }
@@ -275,7 +286,13 @@ impl Inputs {
             #[cfg(test)]
             port,
             shared,
+            volume,
         })
+    }
+
+    /// How loud a PC game that is open plays, from 0 to 100.
+    pub fn set_volume(&self, volume: Option<u8>) {
+        self.volume.store(volume.map_or(NO_VOLUME, |v| v.min(100)), Ordering::Relaxed);
     }
 
     pub fn held(&self) -> [Held; 2] {
@@ -479,6 +496,16 @@ mod tests {
             assert!(began.elapsed() < Duration::from_secs(5), "heard {:?}", inputs.held());
             std::thread::sleep(Duration::from_millis(2));
         }
+        // It answers with the volume, once there is one.
+        let mut answer = [0; 8];
+        game.set_nonblocking(true).unwrap();
+        assert!(game.recv(&mut answer).is_err());
+        game.set_nonblocking(false).unwrap();
+        inputs.set_volume(Some(35));
+        game.send_to(b"PIN1\x41\x00\xff\x02\x80\x07", ("127.0.0.1", inputs.port)).unwrap();
+        game.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let size = game.recv(&mut answer).unwrap();
+        assert_eq!(&answer[..size], b"PVOL\x23");
         // A game that closed holds nothing.
         while inputs.held() != <[Held; 2]>::default() {
             assert!(began.elapsed() < Duration::from_secs(10));

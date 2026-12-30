@@ -2,6 +2,7 @@
 #include <winsock2.h>
 #include <windows.h>
 #include "show-input.h"
+#include "volume.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -42,12 +43,22 @@ static void put(uint8_t *at, PadWord pad) {
     at[2] = (uint8_t)y;
 }
 
+// The launcher answers with the volume its player has chosen, so that moving its slider is heard at once.
+static void hear(void) {
+    uint8_t told[8];
+    int size;
+    while ((size = recv(out, (char *)told, sizeof(told), 0)) >= 0)
+        if (size == 5 && !memcmp(told, "PVOL", 4))
+            volume_set(told[4]);
+}
+
 void show_input(const PadWord pads[2]) {
     static uint8_t last[10];
     static unsigned since;
     uint8_t now[10] = {'P', 'I', 'N', '1'};
     if (out == INVALID_SOCKET)
         return;
+    hear();
     put(now + 4, pads[0]);
     put(now + 7, pads[1]);
     // Again now and then, for a window opened since and one that missed a change.

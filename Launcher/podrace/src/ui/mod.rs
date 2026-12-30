@@ -173,6 +173,9 @@ impl App {
                     Page::News => self.news_page(ui),
                 }
             });
+        if let Some(inputs) = &self.inputs {
+            inputs.set_volume(self.settings.pc_volume.filter(|_| self.settings.play_pc));
+        }
         if !self.pc_controls_shown {
             self.pc_pads = None;
             self.pc_binding = None;

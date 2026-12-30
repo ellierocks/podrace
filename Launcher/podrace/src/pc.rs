@@ -121,7 +121,7 @@ pub fn nearest_resolution((_, height): (u16, u16)) -> (u16, u16) {
     *RESOLUTIONS.iter().min_by_key(|(_, h)| h.abs_diff(height)).unwrap()
 }
 
-/// How the game shows itself.
+/// How the game shows itself, and how loud it is.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Display {
     pub windowed: bool,
@@ -132,6 +132,8 @@ pub struct Display {
     pub refresh: Option<u16>,
     /// Never tear in fullscreen. Off, a frame goes to the screen as soon as it's drawn.
     pub vsync: bool,
+    /// The level in the system's mixer, from 0 to 100. None leaves it as it is there.
+    pub volume: Option<u8>,
     /// Start through obs-gamecapture (crate::capture).
     pub obs_capture: bool,
     /// Show OBS's timer in the game, through mangosplit-run (crate::capture).
@@ -943,6 +945,10 @@ fn configure_env(
     } else {
         command.env_remove("PODRACE_PC_BORDERLESS");
     }
+    match display.volume {
+        Some(volume) => command.env("PODRACE_PC_VOLUME", volume.min(100).to_string()),
+        None => command.env_remove("PODRACE_PC_VOLUME"),
+    };
     command.env_remove("PODRACE_PC_RESOLUTION");
     if let Some(players) = players {
         command.env(
@@ -1050,6 +1056,7 @@ fn configure_env(
                     .env("PODRACE_PC_REPLAY_TIMELINE", env_path(timeline, wine))
                     .env("PODRACE_PC_REPLAY_PART", part.to_string())
                     .env("PODRACE_VIDEO", to)
+                    .env_remove("PODRACE_PC_VOLUME")
                     .env_remove(crate::input_window::PORT_VAR);
                 if let Some((first, end)) = frames {
                     command.env("PODRACE_PC_VIDEO_FROM", first.to_string()).env("PODRACE_PC_VIDEO_TO", end.to_string());
@@ -1502,6 +1509,7 @@ mod tests {
     use super::*;
 
     const WINDOWED_768P: Display = Display {
+        volume: None,
         borderless: false,
         windowed: true,
         resolution: Some((1024, 768)),
@@ -2116,6 +2124,7 @@ mod tests {
             resolution: Some((1280, 720)),
             refresh: None,
             vsync: true,
+            volume: None,
         };
         let plan = ReplayPlan {
             path: PathBuf::from("run.podrace-pc"),
