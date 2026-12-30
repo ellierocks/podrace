@@ -830,8 +830,9 @@ jobs:
             if (-not $process.WaitForExit(30000)) { $process.Kill(); throw "$name --version didn't end" }
             if ($process.ExitCode -ne 0) { throw "$name didn't start (exit $($process.ExitCode))" }
           }
-          & "$installed\ffmpeg.exe" -hide_banner -version | Select-Object -First 1
+          $version = & "$installed\ffmpeg.exe" -hide_banner -version # piped to Select-Object -First, it would be stopped
           if ($LASTEXITCODE -ne 0) { throw "ffmpeg.exe didn't start (exit $LASTEXITCODE)" }
+          $version[0]
           Invoke-Msi '/x'
           if (Test-Path "$installed\podrace.exe") { throw 'podrace.exe is still there after removing Podrace' }
 
