@@ -416,9 +416,11 @@ impl<'a> Flat<'a> {
     fn disc(&self, at: Vec2, radius: f32, colour: Color32, held: bool) {
         let (at, radius) = (self.view.place(at.x, at.y), radius * self.view.scale);
         if held {
-            self.painter.circle_filled(at, radius, colour);
+            // In one, as a seam would show between the inside and the outline.
+            self.painter.circle_filled(at, radius + LINE / 2.0 * self.view.scale, colour);
+        } else {
+            self.painter.circle_stroke(at, radius, self.stroke(colour));
         }
-        self.painter.circle_stroke(at, radius, self.stroke(colour));
     }
 
     fn pill(&self, middle: Vec2, size: Vec2, round: f32, colour: Color32, held: bool, text: &str) {

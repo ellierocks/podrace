@@ -355,8 +355,9 @@ fn render_input_window() {
     let later = now + std::time::Duration::from_secs(1);
     let held = [Held { buttons: 0x55, stick: [230, 60] }, Held { buttons: 0x2a, stick: [128, 255] }];
     for (name, held, back) in [("rest", Default::default(), [0; 3]), ("held", held, [0; 3]), ("light", held, [240; 3])] {
+        let mut art = None;
         let img = rasterize_egui(960, 1220, |ui| {
-            let art = crate::pad_art::Art::new(ui.ctx());
+            let art = art.get_or_insert_with(|| crate::pad_art::Art::new(ui.ctx()));
             let mut moving = Moving::default();
             moving.set(held, now);
             for (i, (look, _)) in LOOKS.into_iter().enumerate() {
@@ -366,7 +367,7 @@ fn render_input_window() {
                     let rect = Rect::from_min_size(at, Vec2::new(476.0, 240.0));
                     let [r, g, b] = back;
                     ui.painter().rect_filled(rect, 0.0, Color32::from_rgb(r, g, b));
-                    moving.draw(ui, rect, &options, &art, later);
+                    moving.draw(ui, rect, &options, art, later);
                 }
             }
         });
