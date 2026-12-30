@@ -63,6 +63,7 @@
 #include "Core/Rollback/LinkReplay.h"
 #include "Core/Rollback/OnlineMatch.h"
 #include "Core/Rollback/SessionPort.h"
+#include "Core/Rollback/ShowInput.h"
 #include "Core/Rollback/SoloRun.h"
 #include "Core/State.h"
 #include "Core/System.h"
@@ -1224,6 +1225,8 @@ void OnFrameBoundary(const Core::CPUThreadGuard& guard)
   // Compute the input gate's masks for the next frame from current RAM, after any snapshot load,
   // on every pass. Must precede the relatch below. See ORCA.md, "Input gate".
   InputGate::OnBoundary(guard);
+  if (!IsResimulating())
+    ShowInput::OnBoundary();
 
   // The SI's last poll ran just before this hook, so relatch now or the game reads the previous
   // frame's pads (a full frame of added latency). Done on every pass, after any snapshot save or

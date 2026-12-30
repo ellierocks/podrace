@@ -138,7 +138,7 @@ impl App {
                     let main = |app: &mut Self, ui: &mut egui::Ui| {
                         ui.add_enabled_ui(!busy, |ui| app.pc_controls(ui, busy, blocker, gc_adapter));
                     };
-                    let hotkeys = |_: &mut Self, ui: &mut egui::Ui| {
+                    let hotkeys = |app: &mut Self, ui: &mut egui::Ui| {
                         hotkeys_card(
                             ui,
                             &[(
@@ -147,6 +147,7 @@ impl App {
                                 "Closes the game and starts it again. In a room, it does that for both players.",
                             )],
                         );
+                        app.input_window_card(ui);
                     };
                     let under = |app: &mut Self, ui: &mut egui::Ui| app.adapter_section(ui);
                     if has_side(ui) {
@@ -204,6 +205,7 @@ impl App {
                                 ("Fullscreen", fullscreen, "Switches between a window and the whole screen."),
                             ],
                         );
+                        app.input_window_card(ui);
                     };
                     let under = |app: &mut Self, ui: &mut egui::Ui| {
                         app.adapter_section(ui);

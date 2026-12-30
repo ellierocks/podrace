@@ -342,6 +342,38 @@ fn a_waiting_binding_takes_the_key_and_the_rest_of_the_window_does_not() {
 
 /// Renders headless PNG previews of key launcher views (Network settings, Room host, Room
 /// guest) for quick local and agent visual checks via `Tools/podrace/preview-launcher-ui.sh`.
+/// Every look of the input window, at rest and with things held.
+#[test]
+#[ignore]
+fn render_input_window() {
+    use crate::input_window::{Held, Moving, Options, Players, LOOKS};
+    let dir = std::env::var("PODRACE_UI_SNAPSHOT_DIR")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|_| std::env::temp_dir().join("podrace-ui-preview"));
+    std::fs::create_dir_all(&dir).unwrap();
+    let now = std::time::Instant::now();
+    let later = now + std::time::Duration::from_secs(1);
+    let held = [Held { buttons: 0x55, stick: [230, 60] }, Held { buttons: 0x2a, stick: [128, 255] }];
+    for (name, held, back) in [("rest", Default::default(), [0; 3]), ("held", held, [0; 3]), ("light", held, [240; 3])] {
+        let img = rasterize_egui(960, 1220, |ui| {
+            let art = crate::pad_art::Art::new(ui.ctx());
+            let mut moving = Moving::default();
+            moving.set(held, now);
+            for (i, (look, _)) in LOOKS.into_iter().enumerate() {
+                for (j, shoulders) in [false, true].into_iter().enumerate() {
+                    let options = Options { look, players: Players::Both, shoulders, back, ..Default::default() };
+                    let at = Pos2::new(480.0 * j as f32, 244.0 * i as f32);
+                    let rect = Rect::from_min_size(at, Vec2::new(476.0, 240.0));
+                    let [r, g, b] = back;
+                    ui.painter().rect_filled(rect, 0.0, Color32::from_rgb(r, g, b));
+                    moving.draw(ui, rect, &options, &art, later);
+                }
+            }
+        });
+        img.save(dir.join(format!("input_window_{name}.png"))).unwrap();
+    }
+}
+
 #[test]
 #[ignore]
 fn render_ui_previews() {

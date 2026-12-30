@@ -20,6 +20,7 @@ static BOOL trace;
 #include "replay-cache.h"
 #include "replay-graphics.h"
 #include "replayed.h"
+#include "show-input.h"
 #include "smooth.h"
 #include "stats.h"
 #include "tour.h"
@@ -440,6 +441,7 @@ static int present(int a, int b) {
     int result = ((int (*)(int, int))0x51f160)(a, b);
     sampled = FALSE;
     if (live_step) {
+        show_input(frame_input);
         present_end_render();
         stats_step_end(pacing_now_ms());
     } else {
@@ -760,6 +762,7 @@ static BOOL install(void) {
     if (!replay_init(linked))
         return FALSE;
     stats_init(linked, replay_playing());
+    show_input_init();
     stats_hook_exit();
     // What makes a run the same every time it's played.
     BOOL steady = linked || replay_playing() || replay_recording();

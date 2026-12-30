@@ -780,6 +780,8 @@ add_library(core
   Rollback/ConsoleReplay.h
   Rollback/PodraceReplay.cpp
   Rollback/PodraceReplay.h
+  Rollback/ShowInput.cpp
+  Rollback/ShowInput.h
   Rollback/SoloRun.cpp
   Rollback/SoloRun.h
   Rollback/RamWatch.cpp

@@ -974,6 +974,7 @@ fn configure_env(
             command.env_remove(var);
         }
     }
+    crate::input_window::ask(command);
     if let Some(names) = link.map(|p| &p.names).or(replay.map(|p| &p.names)) {
         command
             .env("PODRACE_PC_NAME_P1", &names[0])
@@ -1031,7 +1032,8 @@ fn configure_env(
                 command
                     .env("PODRACE_PC_REPLAY_TIMELINE", env_path(timeline, wine))
                     .env("PODRACE_PC_REPLAY_PART", part.to_string())
-                    .env("PODRACE_VIDEO", to);
+                    .env("PODRACE_VIDEO", to)
+                    .env_remove(crate::input_window::PORT_VAR);
                 if let Some((first, end)) = frames {
                     command.env("PODRACE_PC_VIDEO_FROM", first.to_string()).env("PODRACE_PC_VIDEO_TO", end.to_string());
                 }

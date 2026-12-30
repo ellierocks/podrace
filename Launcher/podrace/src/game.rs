@@ -712,6 +712,7 @@ impl Game {
             settings.obs_capture,
             timer.filter(|_| settings.mangosplit),
         );
+        crate::input_window::ask(&mut command);
         command
             .arg("-C")
             .arg("Logger.Logs.ROLLBACK=True")
