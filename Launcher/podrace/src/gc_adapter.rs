@@ -13,7 +13,10 @@ pub const PORT: &str = "PODRACE_PC_ADAPTER";
 pub fn attach(command: &mut std::process::Command) {
     command.env_remove(PORT);
     // A test's own program isn't Podrace.
-    #[cfg(all(target_os = "linux", not(test)))]
+    if cfg!(test) {
+        return;
+    }
+    #[cfg(target_os = "linux")]
     match linux::start() {
         Ok(port) => _ = command.env(PORT, port.to_string()),
         Err(why) => eprintln!("Couldn't start the GameCube adapter's reader: {why}"),
