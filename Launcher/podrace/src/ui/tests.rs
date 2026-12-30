@@ -442,6 +442,38 @@ fn render_ui_previews() {
         img.save(dir.join(file)).unwrap();
     }
 
+    // A GameCube stick, halfway through its calibration and then with one.
+    let mut rolling = crate::pc_stick::Rolling::new(5, true);
+    let began = std::time::Instant::now();
+    for ms in (0..700).step_by(16) {
+        rolling.feed([900, -600], began + std::time::Duration::from_millis(ms));
+    }
+    for degrees in 0..380 {
+        let (y, x) = (degrees as f32).to_radians().sin_cos();
+        let off = (degrees as f32).rem_euclid(45.0) - 22.5;
+        let far = 21_000.0 / off.to_radians().cos() * if degrees > 120 && degrees < 240 { 0.85 } else { 1.0 };
+        rolling.feed([900 + (x * far) as i16, -600 + (y * far) as i16], began);
+    }
+    let shape = crate::pc_stick::Shape { rest: rolling.rest.unwrap(), ways: rolling.ways().map(Option::unwrap) };
+    let img = rasterize_egui(900, 560, |ui| {
+        page_body(ui, |ui| {
+            use super::stick_card::{stick_card, StickView};
+            stick_card(ui, &StickView { saved: None, rolling: None, now: Some([900, -600]) });
+            stick_card(ui, &StickView { saved: None, rolling: Some(&rolling), now: Some([21_000, 6_000]) });
+            stick_card(ui, &StickView { saved: Some(&shape), rolling: None, now: Some([900, -600]) });
+        });
+    });
+    img.save(dir.join("pc_stick.png")).unwrap();
+    let img = rasterize_egui(900, 460, |ui| {
+        page_body(ui, |ui| {
+            section(ui, |ui| {
+                super::pc_display::pc_display_options(ui, &mut settings::Settings::default(), "Game default");
+                pc_volume(ui, &mut settings::Settings { pc_volume: Some(60), ..Default::default() });
+            });
+        });
+    });
+    img.save(dir.join("pc_volume.png")).unwrap();
+
     let user = std::env::temp_dir().join(format!("podrace-ui-keys-{}", std::process::id()));
     controls::reset_defaults(&user).unwrap();
     controls::set_key(&user, 1, "D-Pad/Up", None).unwrap();

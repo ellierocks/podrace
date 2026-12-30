@@ -740,6 +740,12 @@ static BOOL install(void) {
         return FALSE;
     char input[4 * (1 + ACTIONS) + 1];
     DWORD n = GetEnvironmentVariableA("PODRACE_PC_INPUT", input, sizeof(input));
+    static char sticks[2048];
+    DWORD given = GetEnvironmentVariableA("PODRACE_PC_STICKS", sticks, sizeof(sticks));
+    if (given && (given >= sizeof(sticks) || !device_sticks(sticks))) {
+        fprintf(stderr, "PC stick calibration can't be read, so it's left out\n");
+        fflush(stderr);
+    }
     if (n && (n >= sizeof(input) || !parse_input(input)))
         return FALSE;
     // Fixed 1/60 s simulation step solo and linked: a slow frame never moves

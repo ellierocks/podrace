@@ -120,6 +120,8 @@ pub struct Settings {
     /// The game every page is about: the PC version, not the GameCube one.
     pub play_pc: bool,
     pub pc_players: [crate::pc_input::Player; 2],
+    /// Each calibrated controller's stick, by its device number (pc_input::device).
+    pub pc_sticks: std::collections::BTreeMap<u8, crate::pc_stick::Shape>,
     pub pc_resolution: Option<(u16, u16)>,
     /// The PC game's refresh rate in fullscreen on Windows (pc::Display::refresh).
     pub pc_refresh: Option<u16>,
@@ -194,6 +196,7 @@ impl Default for Settings {
             setup_pc: false,
             play_pc: false,
             pc_players: std::array::from_fn(crate::pc_input::defaults),
+            pc_sticks: Default::default(),
             pc_resolution: None,
             pc_refresh: None,
             pc_vsync: !crate::pc::WINE,
@@ -370,6 +373,14 @@ impl Settings {
     pub fn pc_link_players(&self) -> [crate::pc_input::Player; 2] {
         let [first, second] = self.pc_players;
         [first, if self.guest_plays_player_1() { first } else { second }]
+    }
+
+    /// The players as the game gets them, with their controllers' calibrations.
+    pub fn with_sticks(&self, players: [crate::pc_input::Player; 2]) -> [crate::pc_input::Player; 2] {
+        players.map(|player| crate::pc_input::Player {
+            stick: player.controller.and_then(|n| self.pc_sticks.get(&n).copied()),
+            ..player
+        })
     }
 
     pub fn pc_display(&self) -> crate::pc::Display {
