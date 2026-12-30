@@ -1,0 +1,513 @@
+//! The Replays page's lists: loading, checking, importing, exporting and deleting.
+
+use crate::*;
+
+impl App {
+    pub(crate) fn load_pc_replays(&mut self) {
+        if self.pc_replays.is_some() || self.pc_replays_loading || !self.pc_replay_finalizers.is_empty() {
+            return;
+        }
+        self.pc_replays_loading = true;
+        let generation = self.pc_replays_generation;
+        let data = self.dirs.data.clone();
+        let events = self.events_tx.clone();
+        let wake = self.wake.clone();
+        std::thread::spawn(move || {
+            let recordings = pc_replays::recordings(&data);
+            let combined = combined_runs::list(&pc_replays::root(&data), combined_runs::Platform::Pc);
+            let mut suggestions = combined_runs::detect_chains_from_pc(&recordings, &combined);
+            let list = pc_replays::together(recordings);
+            // Those that are one run already need nothing.
+            suggestions.retain(|chain| {
+                let whole = |run: &pc_replays::PcReplay| {
+                    let paths = run.paths();
+                    chain.paths.iter().all(|path| paths.contains(path))
+                };
+                !list.iter().any(whole)
+            });
+            if events
+                .send(Event::PcReplaysListed(generation, list, combined, suggestions))
+                .is_ok()
+            {
+                wake();
+            }
+        });
+    }
+
+    pub(crate) fn invalidate_pc_replays(&mut self) {
+        self.pc_replays = None;
+        self.pc_replays_generation += 1;
+    }
+
+    /// `closed`: the game ended by itself, so its replay should be whole.
+    pub(crate) fn finish_pc_replay(&mut self, path: std::path::PathBuf, closed: bool, solo: bool) {
+        if self.pc_replay_finalizers.contains_key(&path) {
+            return;
+        }
+        // A crashed recording may need these for reset continuity. Read them before
+        // another game can change them, while the worker validates the recording itself.
+        let saves = if solo {
+            self.pc_install().and_then(|install| install.as_ref().ok())
+                .map(|install| pc_saves::solo(&install.root))
+        } else {
+            Some(pc_saves::read(&pc_saves::run_dir(&self.dirs.data)))
+        };
+        self.invalidate_pc_replays();
+        let (data, events, wake) = (self.dirs.data.clone(), self.events_tx.clone(), self.wake.clone());
+        let recording = path.clone();
+        let worker = std::thread::spawn(move || {
+            let result = pc_replays::finalize(&data, &recording, saves);
+            if events.send(Event::PcReplayFinalized(recording, closed, result)).is_ok() {
+                wake();
+            }
+        });
+        self.pc_replay_finalizers.insert(path, worker);
+    }
+
+    pub(crate) fn load_replays(&mut self) {
+        if self.replays.is_some() || self.replays_loading {
+            return;
+        }
+        self.replays_loading = true;
+        let generation = self.replays_generation;
+        let root = replays::root(&self.dirs.data);
+        let events = self.events_tx.clone();
+        let wake = self.wake.clone();
+        std::thread::spawn(move || {
+            // First, so a card that changes while it's read is read again.
+            let signature = console_replays::sd_signature();
+            let mounts = sd_cards::mounts();
+            let mut replays = replays::list(&root);
+            let roots: Vec<_> = mounts.iter().map(|m| m.root.clone()).collect();
+            let mut only_on_cards = console_replays::list(&roots, &root, &replays);
+            only_on_cards.retain(|run| !run.copied);
+            let combined = combined_runs::list(&root, combined_runs::Platform::Gc);
+            let suggestions = combined_runs::detect_chains_from_gc(&replays, &combined);
+            replays.extend(only_on_cards.iter().map(console_replays::Run::replay));
+            replays::sort(&mut replays);
+            let cards = sd_cards::cards(&mounts);
+            let list = ReplayList { replays, cards, only_on_cards, combined, suggestions, signature };
+            if events.send(Event::ReplaysListed(generation, list)).is_ok() {
+                wake();
+            }
+        });
+    }
+
+    /// Finds the best chapters, after a list was read.
+    pub(crate) fn replays_changed(&mut self) {
+        self.find_best();
+        let gone = |s: &StartFrom| !s.path.is_file();
+        if self.start_from.as_ref().is_some_and(gone) {
+            self.start_from = None;
+        }
+    }
+
+    /// Starts the next check when nothing else runs, and stops one when something does. It goes on from
+    /// there later.
+    pub(crate) fn run_checks(&mut self) {
+        if self.busy() {
+            if let Some(check) = self.check.take() {
+                self.to_check.push_front(check.path);
+            }
+            return;
+        }
+        if self.check.is_some() || self.to_check.is_empty() || self.settings.disc.is_none() {
+            return;
+        }
+        let path = self.to_check.pop_front().unwrap();
+        let Some(replay) = replays::load(&path) else { return };
+        let attempt = replay.attempt().cloned();
+        let started = self.replay_plan(&replay, attempt, 0, false).and_then(|(plan, _)| {
+            let (events, wake, of) = (self.events_tx.clone(), self.wake.clone(), path.clone());
+            let progress = move |fraction| {
+                let _ = events.send(Event::CheckProgress(of.clone(), fraction));
+                wake();
+            };
+            let (events, wake, of) = (self.events_tx.clone(), self.wake.clone(), path.clone());
+            let done = move |result| {
+                let _ = events.send(Event::Checked(of, result));
+                wake();
+            };
+            game::Checker::start(&self.settings, &self.dirs.user, &plan, progress, done)
+        });
+        match started {
+            Ok(checker) => self.check = Some(RunningCheck { path, fraction: 0.0, _checker: checker }),
+            Err(why) if self.unasked.remove(&path) => self.log.push(format!("Couldn't prepare that replay: {why}")),
+            Err(why) => self.error = Some(format!("Couldn't check that replay: {why}")),
+        }
+    }
+
+    pub(crate) fn check_replay(&mut self, path: std::path::PathBuf) {
+        self.unasked.remove(&path);
+        let checking = self.check.as_ref().is_some_and(|c| c.path == path);
+        if !checking && !self.to_check.contains(&path) {
+            self.to_check.push_back(path);
+        }
+    }
+
+    /// Stores the moments of a new recording to jump to, once nothing else runs.
+    pub(crate) fn prepare_replay(&mut self, path: std::path::PathBuf) {
+        let worth = replays::load(&path).is_some_and(|r| r.frames > 600);
+        if worth && !self.to_check.contains(&path) {
+            self.unasked.insert(path.clone());
+            self.to_check.push_back(path);
+        }
+    }
+
+    pub(crate) fn cancel_check(&mut self, path: &std::path::Path) {
+        self.unasked.remove(path);
+        self.to_check.retain(|p| p != path);
+        if self.check.as_ref().is_some_and(|c| c.path == path) {
+            self.check = None;
+        }
+    }
+
+    /// Whether the open page lists the replays on SD cards.
+    pub(crate) fn shows_sd_replays(&self) -> bool {
+        self.page == Page::Replays && !self.settings.play_pc
+    }
+
+    /// Looks for a changed SD card in the background, at most every two seconds, while the GameCube
+    /// Replays page is open and its list has been read.
+    pub(crate) fn poll_sd_cards(&mut self, ctx: &egui::Context) {
+        const EVERY: std::time::Duration = std::time::Duration::from_secs(2);
+        if !self.shows_sd_replays() || self.last_sd_signature.is_none() {
+            return;
+        }
+        // Wakes an idle window for the next look.
+        ctx.request_repaint_after(EVERY);
+        let fresh = self.sd_checked_at.is_some_and(|at| at.elapsed() < EVERY);
+        if self.sd_checking || self.replays_loading || fresh {
+            return;
+        }
+        self.sd_checking = true;
+        let generation = self.replays_generation;
+        let events = self.events_tx.clone();
+        let wake = self.wake.clone();
+        std::thread::spawn(move || {
+            let signature = console_replays::sd_signature();
+            if events.send(Event::SdSignature(generation, signature)).is_ok() {
+                wake();
+            }
+        });
+    }
+
+    pub(crate) fn invalidate_replays(&mut self) {
+        self.replays = None;
+        self.replays_generation += 1;
+    }
+
+    pub(crate) fn finish_replay(&mut self, path: std::path::PathBuf) {
+        if let Err(error) = replays::finish(&path) {
+            self.log
+                .push(format!("Couldn't finalize the replay: {error}"));
+        }
+        self.invalidate_replays();
+        self.prepare_replay(path);
+    }
+
+    /// Plays recordings unseen while nothing else runs, or alongside the one being watched.
+    pub(crate) fn prepare_pc_replays(&mut self) {
+        if self.pc_playback.is_none() && self.busy() {
+            self.pc_preparer.pause();
+            return;
+        }
+        if !self.pc_preparer.has_room() {
+            return;
+        }
+        if self.pc_mods.found.is_none() {
+            self.load_mods(RoomMode::Pc);
+        }
+        if let Some(Ok(setup)) = self.pc_setup() {
+            self.pc_preparer.start(&setup, &self.events_tx, &self.wake);
+        }
+    }
+
+    /// Everything that there is of a recorded run.
+    pub(crate) fn delete_pc_run(&mut self, paths: &[std::path::PathBuf]) -> std::io::Result<()> {
+        paths.iter().try_for_each(|path| {
+            self.pc_preparer.forget(path);
+            pc_replays::delete(path)
+        })
+    }
+
+    pub(crate) fn save_combined_run(
+        &mut self,
+        platform: combined_runs::Platform,
+        paths: &[std::path::PathBuf],
+        title: Option<&str>,
+    ) {
+        self.error = None;
+        let root = match platform {
+            combined_runs::Platform::Gc => replays::root(&self.dirs.data),
+            combined_runs::Platform::Pc => pc_replays::root(&self.dirs.data),
+        };
+        match combined_runs::create(&root, platform, paths, title) {
+            Ok(run) => {
+                let extra = run
+                    .manifest
+                    .any_percent
+                    .as_ref()
+                    .map(|ap| format!(" · Any% {}", replays::format_split_time(ap.gameplay_frames, platform == combined_runs::Platform::Gc)))
+                    .unwrap_or_default();
+                self.notice = Some(format!(
+                    "Saved combined run \"{}\" ({} segments{extra}).",
+                    run.manifest.title,
+                    run.manifest.segments.len()
+                ));
+                self.combine_picker = None;
+                self.open_combined_rooms = Some(run.path);
+                match platform {
+                    combined_runs::Platform::Gc => {
+                        self.invalidate_replays();
+                        self.load_replays();
+                    }
+                    combined_runs::Platform::Pc => {
+                        self.invalidate_pc_replays();
+                        self.load_pc_replays();
+                    }
+                }
+            }
+            Err(e) => self.error = Some(format!("Couldn't combine replays: {e}")),
+        }
+    }
+
+    /// Adds the picked files, and says what didn't work of them.
+    pub(crate) fn import_replays(&mut self, files: &[std::path::PathBuf]) {
+        let (journals, others): (Vec<_>, Vec<_>) = files.iter().partition(|file| console_replays::journal(file));
+        let mut failed = Vec::new();
+        let name = |file: &std::path::Path| file.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        for file in others {
+            self.import_any_replay(file);
+            failed.extend(self.error.take().map(|why| (name(file), why)));
+        }
+        let mut runs = Vec::new();
+        for file in journals {
+            match console_replays::read(file) {
+                Ok(run) => runs.push(run),
+                Err(e) => failed.push((name(file), format!("Couldn't read that recording: {e}"))),
+            }
+        }
+        self.copy_recordings(runs);
+        self.error = match failed.as_slice() {
+            [] => self.error.take(),
+            [(_, why)] if files.len() == 1 => Some(why.clone()),
+            [(file, why)] => Some(format!("{file}: {why}")),
+            [(file, why), more @ ..] => Some(format!("{} files weren't added. {file}: {why}", more.len() + 1)),
+        };
+        if files.len() > failed.len() + 1 && self.notice.is_some() {
+            self.notice = Some(format!("Added {} files.", files.len() - failed.len()));
+        }
+    }
+
+    pub(crate) fn import_any_replay(&mut self, src: &std::path::Path) {
+        self.error = None;
+        if src.extension().and_then(|e| e.to_str()) == Some(combined_runs::EXTENSION) {
+            match combined_runs::import(
+                src,
+                &replays::root(&self.dirs.data),
+                &pc_replays::root(&self.dirs.data),
+            ) {
+                Ok((run, temp, paths)) => {
+                    self.notice = Some(format!(
+                        "Imported combined run \"{}\" ({} segments).",
+                        run.manifest.title,
+                        run.manifest.segments.len()
+                    ));
+                    match run.manifest.platform {
+                        combined_runs::Platform::Gc => {
+                            self.invalidate_replays();
+                            self.load_replays();
+                        }
+                        combined_runs::Platform::Pc => {
+                            self.pc_preparer.imported_run(&self.dirs.data, temp, paths);
+                            self.invalidate_pc_replays();
+                            self.load_pc_replays();
+                        }
+                    }
+                }
+                Err(e) => self.error = Some(format!("Couldn't import combined run: {e}")),
+            }
+            return;
+        }
+        if console_replays::journal(src) {
+            match console_replays::read(src) {
+                Ok(run) => self.copy_recordings(vec![run]),
+                Err(e) => self.error = Some(format!("Couldn't read that recording: {e}")),
+            }
+            return;
+        }
+        if replays::is_replay(src) {
+            match replays::import(src, &replays::root(&self.dirs.data)) {
+                Ok(path) => {
+                    self.prepare_replay(path);
+                    self.notice = Some("Added the replay to GameCube Replays.".into());
+                    self.invalidate_replays();
+                    self.load_replays();
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                    self.error = Some("There's already a replay with that name in GameCube Replays.".into())
+                }
+                Err(e) => self.error = Some(format!("Couldn't import the replay: {e}")),
+            }
+            return;
+        }
+        self.import_pc_replay(src);
+    }
+
+    /// Copies console recordings to this computer in the background.
+    pub(crate) fn copy_recordings(&mut self, runs: Vec<console_replays::Run>) {
+        if runs.is_empty() {
+            return;
+        }
+        if self.console_copy.is_some() {
+            self.error = Some("Podrace is still copying recordings. Try again when it's done.".into());
+            return;
+        }
+        let root = replays::root(&self.dirs.data);
+        let events = self.events_tx.clone();
+        let wake = self.wake.clone();
+        self.console_copy = Some(std::thread::spawn(move || {
+            let mut copied = Copied::default();
+            for run in &runs {
+                match console_replays::import(run, &root) {
+                    Ok(path) => copied.paths.push(path),
+                    // The card may be gone, which goes for all of them.
+                    Err(e) => copied.error = Some(format!("Couldn't copy recording {}: {e}", run.number)),
+                }
+            }
+            if events.send(Event::ConsoleCopied(copied)).is_ok() {
+                wake();
+            }
+        }));
+    }
+
+    /// Copies what is new on a card. A copy that was deleted stays deleted, and one that failed isn't
+    /// tried again and again.
+    pub(crate) fn copy_new_from_cards(&mut self) {
+        if self.console_copy.is_some() {
+            return;
+        }
+        let new = |run: &&console_replays::Run| !run.copied_before && !self.copy_tried.contains(&run.id);
+        let runs: Vec<_> = self.only_on_cards.iter().filter(new).cloned().collect();
+        self.copy_tried.extend(runs.iter().map(|run| run.id.clone()));
+        self.copy_recordings(runs);
+    }
+
+    /// Puts the recorder on this card in the background.
+    pub(crate) fn install_recorder(&mut self, card: std::path::PathBuf) {
+        let Some(src) = sd_cards::bundled() else {
+            self.save_console_dol();
+            return;
+        };
+        if std::mem::replace(&mut self.installing_recorder, true) {
+            return;
+        }
+        self.error = None;
+        let (events, wake) = (self.events_tx.clone(), self.wake.clone());
+        std::thread::spawn(move || {
+            let result = sd_cards::install(&src, &card)
+                .map_err(|e| format!("Couldn't copy podrace.dol. {}", sd_cards::why(&e)));
+            if events.send(Event::RecorderInstalled(result)).is_ok() {
+                wake();
+            }
+        });
+    }
+
+    /// Saves a GameCube replay as a file to share.
+    pub(crate) fn export_gc_replay(&mut self, src: &std::path::Path, dst: &std::path::Path) {
+        self.error = None;
+        let result = if console_replays::journal(src) {
+            console_replays::read(src).and_then(|run| console_replays::save(&run, dst))
+        } else {
+            replays::export(src, dst)
+        };
+        match result {
+            Ok(()) => self.notice = Some(format!("Exported the replay to {}.", dst.display())),
+            Err(e) => self.error = Some(format!("Couldn't export the replay: {e}")),
+        }
+    }
+
+    /// Saves one attempt of a console recording as a file to share.
+    pub(crate) fn export_attempt(
+        &mut self,
+        replay: &replays::Replay,
+        attempt: &console_replays::Attempt,
+        dst: &std::path::Path,
+    ) {
+        self.error = None;
+        match console_replays::save_attempt(replay, attempt, dst) {
+            Ok(()) => {
+                self.notice = Some(format!("Exported attempt {} to {}.", attempt.number, dst.display()));
+                // It may have been saved among them.
+                self.invalidate_replays();
+                self.load_replays();
+            }
+            Err(e) => self.error = Some(format!("Couldn't export attempt {}: {e}", attempt.number)),
+        }
+    }
+
+    pub(crate) fn import_pc_replay(&mut self, src: &std::path::Path) {
+        self.error = None;
+        match pc_replays::import(src, &pc_replays::root(&self.dirs.data)) {
+            Ok(dst) => {
+                let name = dst
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("the replay");
+                self.notice = Some(format!("Imported {name}."));
+                self.pc_preparer.imported(&self.dirs.data, dst);
+                self.invalidate_pc_replays();
+                self.load_pc_replays();
+            }
+            Err(why) => self.error = Some(format!("Couldn't import replay: {why}")),
+        }
+    }
+
+    /// One recording is a file of its own, and several make an archive.
+    pub(crate) fn export_pc_replay(&mut self, paths: &[std::path::PathBuf], dst: &std::path::Path) {
+        self.error = None;
+        let result = match paths {
+            [one] => pc_replays::export(one, dst),
+            _ => combined_runs::export_paths(combined_runs::Platform::Pc, paths, dst),
+        };
+        match result {
+            Ok(()) => self.notice = Some(format!("Exported replay to {}.", dst.display())),
+            Err(e) => self.error = Some(format!("Couldn't export replay: {e}")),
+        }
+    }
+
+    /// Saves the console recorder where the player picks, or opens the download page if this copy of
+    /// Podrace came without it.
+    pub(crate) fn save_console_dol(&mut self) {
+        self.error = None;
+        let Some(src) = sd_cards::bundled() else {
+            open_url(&format!("https://github.com/{}/releases", update::REPO));
+            self.notice = Some("Get podrace.dol from the releases page that opened.".into());
+            return;
+        };
+        let dialog = rfd::FileDialog::new()
+            .set_title("Save podrace.dol to your SD card")
+            .set_file_name("podrace.dol")
+            .add_filter("GameCube DOL", &["dol"]);
+        self.ask(move || dialog.save_file(), move |app, dst| match copy_to_card(&src, &dst) {
+            Ok(()) => {
+                app.notice = Some(format!(
+                    "Saved podrace.dol to {}. Eject the card before you take it out.",
+                    dst.display()
+                ))
+            }
+            Err(e) => app.error = Some(format!("Couldn't save podrace.dol: {e}")),
+        });
+    }
+
+    pub(crate) fn export_combined_run(&mut self, src: &std::path::Path, dst: &std::path::Path) {
+        self.error = None;
+        match combined_runs::export(src, dst) {
+            Ok(()) => {
+                self.notice = Some(format!("Exported combined run to {}.", dst.display()));
+            }
+            Err(e) => self.error = Some(format!("Couldn't export combined run: {e}")),
+        }
+    }
+}
