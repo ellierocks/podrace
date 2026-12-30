@@ -31,7 +31,7 @@ void BeginBoot()
   s_first_frame.store(false, std::memory_order_relaxed);
   LogMemory();
 #ifdef _WIN32
-  GpuDiagnostics::ResetScene();
+  GpuDiagnostics::ResetShaderCounts();
 #endif
 }
 

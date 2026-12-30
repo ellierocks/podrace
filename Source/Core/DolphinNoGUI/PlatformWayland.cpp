@@ -19,12 +19,10 @@
 #include "Common/Wayland/ContentType.h"
 #include "Core/Config/MainSettings.h"
 #include "Core/Core.h"
-#include "Core/Orca/Status.h"
 #include "Core/Rollback/LinkReplay.h"
 #include "Core/State.h"
 #include "Core/System.h"
 #include "InputCommon/ControllerInterface/ControllerInterface.h"
-#include "InputCommon/Shortcuts.h"
 #include "UICommon/UICommon.h"
 #include "VideoCommon/Present.h"
 
@@ -236,8 +234,6 @@ bool PlatformWayland::Init()
   Common::Wayland::SetSurfaceContentTypeGame(m_display, m_surface);
   if (Config::Get(Config::MAIN_DISABLE_SCREENSAVER))
     UICommon::InhibitScreenSaver(true);
-  InputCommon::Shortcuts::Get().SetPolling(true);
-  Orca::Status::SetShortcutsAvailable(true);
   return true;
 }
 
@@ -254,7 +250,6 @@ void PlatformWayland::Configure(int width, int height, wl_array* states)
     fullscreen |= values[i] == XDG_TOPLEVEL_STATE_FULLSCREEN;
   }
   if (m_window_focus.exchange(focused) != focused)
-    InputCommon::Shortcuts::Get().SetFocus(focused);
   m_window_fullscreen = fullscreen;
 }
 

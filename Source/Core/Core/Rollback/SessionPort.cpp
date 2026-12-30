@@ -13,9 +13,7 @@
 #include "Core/HW/Memmap.h"
 #include "Core/Orca/Profile.h"
 #include "Core/Orca/Session/PadCodec.h"
-#include "Core/Orca/Session/Replay.h"
 #include "Core/Rollback/Diag.h"
-#include "Core/Rollback/OnlineMatch.h"
 #include "Core/System.h"
 #include "VideoCommon/Fifo.h"
 #include "VideoCommon/Present.h"
@@ -150,9 +148,8 @@ bool RingPort::Load(int frame)
   return loaded;
 }
 
-void RingPort::SetPads(int frame, const Orca::Net::Pads& pads)
+void RingPort::SetPads(int, const Orca::Net::Pads& pads)
 {
-  Orca::Net::ReplayRecordingScope::RecordPads(frame, pads);
   // Called once for every frame about to run.
   for (std::size_t port = 0; port < pads.size(); ++port)
     m_pads[port] = Orca::Net::DecodePad(pads[port]);
@@ -170,12 +167,6 @@ void RingPort::SetCatchingUp(bool catching_up)
     m_reference_before_load.reset();
     ResetPacing();
   }
-}
-
-bool RingPort::LoadImage(MachineImage image, int frame)
-{
-  m_saved_since_run = -1;
-  return m_ring && m_ring->LoadMachineImage(m_system, std::move(image), frame);
 }
 
 void RingPort::SetResimulating(bool resimulating)
@@ -227,24 +218,12 @@ namespace
 {
 Orca::Net::Step StepSessionImpl(
     Orca::Net::Session& session, Orca::Net::Game& game, int completed_frame,
-    const std::function<Orca::Net::Pad(int)>& sample_local, const std::function<bool()>& stopping,
+    const std::function<Orca::Net::Pad()>& sample_local, const std::function<bool()>& stopping,
     std::chrono::microseconds stall_wait, std::chrono::milliseconds give_up_after, bool* gave_up,
     std::chrono::nanoseconds* waited_time,
-    const std::function<bool(std::chrono::steady_clock::time_point)>& hold_silence,
-    OnlineMatch::StallBudget* stall_budget,
-    const std::function<bool(std::chrono::steady_clock::time_point)>& room_recovering,
     const std::function<void(std::chrono::microseconds)>& stall_sleep)
 {
-  const auto step_start = std::chrono::steady_clock::now();
-  Orca::Net::Pads local_pads{};
-  const auto sample = [&] {
-    const int lead = session.LocalSeat();
-    local_pads[lead] = sample_local(lead);
-    for (int seat = 0; seat < Orca::Net::MAX_SEATS; ++seat)
-      if (seat != lead && session.IsLocal(seat))
-        local_pads[seat] = sample_local(seat);
-  };
-  sample();
+  Orca::Net::Pad local_pad = sample_local();
   bool waited = false;
   // From the end of the first call that said wait or stall to the start of the last call.
   std::optional<std::chrono::steady_clock::time_point> wait_from;
@@ -253,12 +232,8 @@ Orca::Net::Step StepSessionImpl(
       *waited_time += until - *wait_from;
   };
   std::optional<std::chrono::steady_clock::time_point> held_since;
-  std::optional<std::chrono::steady_clock::time_point> stall_start;
   const auto finish = [&](Orca::Net::Step result) {
     Rollback::SetLinkHeld(false);
-    if (stall_budget)
-      stall_budget->FinishStep(stall_start, std::chrono::steady_clock::now(), session.InputStalled(),
-                               result.kind != Orca::Net::StepKind::Ended);
     return result;
   };
   std::chrono::steady_clock::time_point last_poll;
@@ -272,25 +247,6 @@ Orca::Net::Step StepSessionImpl(
     last_poll = now;
     if (give_up_after.count() <= 0 || now - *held_since <= give_up_after)
       return false;
-    if (hold_silence && hold_silence(now))
-    {
-      if (stall_budget)
-        stall_budget->ObserveRecovery(true);
-      return false;
-    }
-    if (gave_up)
-      *gave_up = true;
-    return true;
-  };
-  const auto budget_too_long = [&](std::chrono::steady_clock::time_point now,
-                                   std::chrono::steady_clock::time_point since) {
-    if (!stall_budget || !stall_budget->Poll(now, since, room_recovering && room_recovering(now)))
-      return false;
-    WARN_LOG_FMT(ROLLBACK,
-                 "Online: held on the other players for {} s of the last {} s: they count "
-                 "as silent",
-                 OnlineMatch::StallBudget::STALL_BUDGET.count(),
-                 OnlineMatch::StallBudget::STALL_WINDOW.count());
     if (gave_up)
       *gave_up = true;
     return true;
@@ -298,7 +254,7 @@ Orca::Net::Step StepSessionImpl(
   while (true)
   {
     const auto call_start = std::chrono::steady_clock::now();
-    const Orca::Net::Step step = session.OnBoundary(completed_frame, local_pads[session.LocalSeat()], &local_pads);
+    const Orca::Net::Step step = session.OnBoundary(completed_frame, local_pad);
     if (step.kind == Orca::Net::StepKind::Wait || step.kind == Orca::Net::StepKind::Stall)
     {
       if (!wait_from)
@@ -308,8 +264,7 @@ Orca::Net::Step StepSessionImpl(
     {
       // Time sync: this machine is ahead. Hold one frame, then pace from now so the throttle
       // doesn't race to make up the held frame.
-      if (stopping() || budget_too_long(std::chrono::steady_clock::now(), step_start) ||
-          held_too_long())
+      if (stopping() || held_too_long())
       {
         end_wait(std::chrono::steady_clock::now());
         return finish({Orca::Net::StepKind::Ended, step.frame});
@@ -317,7 +272,7 @@ Orca::Net::Step StepSessionImpl(
       std::this_thread::sleep_for(FRAME_PERIOD);
       waited = true;
       // The session decides a wait before sampling, so the frame uses the pad read now.
-      sample();
+      local_pad = sample_local();
       continue;
     }
     if (step.kind != Orca::Net::StepKind::Stall)
@@ -327,11 +282,8 @@ Orca::Net::Step StepSessionImpl(
         game.ResetPacing();
       return finish(step);
     }
-    const auto poll_time = std::chrono::steady_clock::now();
-    if (!stall_start)
-      stall_start = step_start;
     Rollback::SetLinkHeld(true);
-    if (stopping() || budget_too_long(poll_time, *stall_start) || held_too_long())
+    if (stopping() || held_too_long())
     {
       end_wait(std::chrono::steady_clock::now());
       return finish({Orca::Net::StepKind::Ended, step.frame});
@@ -352,18 +304,10 @@ Orca::Net::Step StepSession(Orca::Net::Session& session, Orca::Net::Game& game, 
                             const std::function<bool()>& stopping,
                             std::chrono::microseconds stall_wait,
                             std::chrono::milliseconds give_up_after, bool* gave_up,
-                            std::chrono::nanoseconds* waited_time,
-                            const std::function<bool(std::chrono::steady_clock::time_point)>&
-                                hold_silence,
-                            OnlineMatch::StallBudget* stall_budget,
-                            const std::function<bool(std::chrono::steady_clock::time_point)>&
-                                room_recovering)
+                            std::chrono::nanoseconds* waited_time)
 {
-  return StepSessionImpl(
-      session, game, completed_frame,
-      [&](int seat) { return seat == session.LocalSeat() ? sample_local() : Orca::Net::Pad{}; },
-      stopping, stall_wait, give_up_after, gave_up, waited_time, hold_silence, stall_budget,
-      room_recovering, {});
+  return StepSessionImpl(session, game, completed_frame, sample_local, stopping, stall_wait,
+                         give_up_after, gave_up, waited_time, {});
 }
 
 Orca::Net::Step StepSessionWithWait(
@@ -373,26 +317,7 @@ Orca::Net::Step StepSessionWithWait(
     const std::function<void(std::chrono::microseconds)>& stall_sleep,
     std::chrono::milliseconds give_up_after, bool* gave_up, std::chrono::nanoseconds* waited_time)
 {
-  return StepSessionImpl(
-      session, game, completed_frame,
-      [&](int seat) { return seat == session.LocalSeat() ? sample_local() : Orca::Net::Pad{}; },
-      stopping, stall_wait, give_up_after, gave_up, waited_time, {}, nullptr, {}, stall_sleep);
-}
-
-Orca::Net::Step StepSession(Orca::Net::Session& session, Orca::Net::Game& game, int completed_frame,
-                            const std::function<Orca::Net::Pad(int)>& sample_local,
-                            const std::function<bool()>& stopping,
-                            std::chrono::microseconds stall_wait,
-                            std::chrono::milliseconds give_up_after, bool* gave_up,
-                            std::chrono::nanoseconds* waited_time,
-                            const std::function<bool(std::chrono::steady_clock::time_point)>&
-                                hold_silence,
-                            OnlineMatch::StallBudget* stall_budget,
-                            const std::function<bool(std::chrono::steady_clock::time_point)>&
-                                room_recovering)
-{
   return StepSessionImpl(session, game, completed_frame, sample_local, stopping, stall_wait,
-                         give_up_after, gave_up, waited_time, hold_silence, stall_budget,
-                         room_recovering, {});
+                         give_up_after, gave_up, waited_time, stall_sleep);
 }
 }  // namespace Rollback

@@ -9,7 +9,7 @@
 
 #include <gtest/gtest.h>
 
-#include "Core/Orca/Engine/GuestMemory.h"
+#include "Core/Orca/GuestMemory.h"
 #include "Core/Orca/Games/Lsw1/Nameplates.h"
 
 using namespace Orca::UX::Lsw1;

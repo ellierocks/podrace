@@ -30,7 +30,7 @@
 
 #include "Common/Timer.h"
 #include "Core/Orca/Session/DirectLink.h"
-#include "Core/Orca/Session/YouGameRoom.h"
+#include "Core/Orca/Session/DirectPacket.h"
 #include "Core/Rollback/LinkMatch.h"
 #include "Core/Rollback/LinkRepair.h"
 
@@ -160,7 +160,7 @@ int Count(const std::vector<DirectLink::Received>& received, const std::string& 
 
 TEST(OrcaDirectLink, ParsesTheTicketsIceServers)
 {
-  // As YouGame's ticket route hands out Cloudflare's (web/src/lib/turn.ts).
+  // As Cloudflare hands them out.
   IceConfig c;
   ASSERT_TRUE(ParseIce(Json(R"([{"urls":["stun:stun.cloudflare.com:3478",
       "turn:turn.cloudflare.com:3478?transport=udp","turn:turn.cloudflare.com:3478?transport=tcp",
@@ -248,7 +248,7 @@ TEST(OrcaDirectLink, VpnAndTunnelHostsAreNeverOffered)
       "a=candidate:10 1 UDP 2114976767 100.128.0.1 50000 typ host\r\n"
       "a=candidate:11 1 UDP 1678768383 100.64.1.2 61000 typ srflx raddr 0.0.0.0 rport 0\r\n"
       "a=end-of-candidates\r\n";
-  const std::string out = DescriptionFor(description, Orca::Sandbox::NetMode::All);
+  const std::string out = DescriptionFor(description);
   const auto has = [&](const char* address) {
     return out.find(std::string(" ") + address + " ") != std::string::npos;
   };
@@ -332,21 +332,15 @@ TEST(OrcaDirectLink, DirectPacketsOnlyForTheSendersSeat)
   packet.pads = {Pad{1, 2, 3, 4, 5, 6, 7, 8}};
   packet.current_frame = 11;
   Packet got;
-  ASSERT_TRUE(DecodeDirectPacket(EncodePacket(packet), 1, &got));
+  ASSERT_TRUE(DecodeDirectPacket(EncodeDirectPacket(packet), 1, &got));
   EXPECT_EQ(got.sequence, 4);
   EXPECT_EQ(got.pads, packet.pads);
   // A friend's link speaks for its own seat only.
-  EXPECT_FALSE(DecodeDirectPacket(EncodePacket(packet), 2, &got));
   EXPECT_FALSE(DecodeDirectPacket(EncodeDirectPacket(packet), 2, &got));
-  EXPECT_FALSE(DecodeDirectPacket(EncodePacket(packet) + "junk", 1, &got));
-  EXPECT_FALSE(DecodeDirectPacket(EncodePacket(packet) + std::string(DirectLink::MAX_PAYLOAD, ' '),
+  EXPECT_FALSE(DecodeDirectPacket(EncodeDirectPacket(packet) + "junk", 1, &got));
+  EXPECT_FALSE(DecodeDirectPacket(EncodeDirectPacket(packet) + std::string(DirectLink::MAX_PAYLOAD, ' '),
                                   1, &got));
-  // History travels through the relay alone.
-  packet.history_seat = 2;
-  packet.history_first = 0;
-  packet.history.resize(1);
-  EXPECT_FALSE(DecodeDirectPacket(EncodePacket(packet), 1, &got));
-  EXPECT_FALSE(DecodeDirectPacket("{not json", 1, &got));
+  EXPECT_FALSE(DecodeDirectPacket("{not a packet", 1, &got));
 }
 
 TEST(OrcaDirectLink, BinaryPacketWireAndAckOnly)
@@ -403,8 +397,6 @@ TEST(OrcaDirectLink, HeldPadsCostOneBytePerFrameAcrossPorts)
     sent.pads[i][0] = static_cast<u8>(i / 2);
   const std::string wire = EncodeDirectPacket(sent);
   EXPECT_EQ(wire.size(), held + (MAX_PADS_IN_PACKET / 2 - 1) * sizeof(Pad));
-  EXPECT_GT(EncodePacket(sent).size(), DirectLink::MAX_PAYLOAD);
-  EXPECT_LT(wire.size() * 5, EncodePacket(sent).size());
   Packet got;
   ASSERT_TRUE(DecodeDirectPacket(wire, 0, &got));
   EXPECT_EQ(got.pads, sent.pads);

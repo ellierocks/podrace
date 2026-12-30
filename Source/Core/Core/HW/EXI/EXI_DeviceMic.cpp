@@ -10,7 +10,6 @@
 #include <cubeb/cubeb.h>
 
 #include "AudioCommon/CubebUtils.h"
-#include "Common/BitUtils.h"
 #include "Common/CommonTypes.h"
 #include "Common/Logging/Log.h"
 
@@ -28,10 +27,8 @@ namespace ExpansionInterface
 {
 void CEXIMic::StreamInit()
 {
-  m_stream_buffer.clear();
-  m_samples_avail = 0;
-  m_stream_wpos = 0;
-  m_stream_rpos = 0;
+  stream_buffer = nullptr;
+  samples_avail = stream_wpos = stream_rpos = 0;
 
 #ifdef _WIN32
   if (!m_coinit_success)
@@ -71,20 +68,20 @@ long CEXIMic::DataCallback(cubeb_stream* stream, void* user_data, const void* in
 {
   CEXIMic* mic = static_cast<CEXIMic*>(user_data);
 
-  std::lock_guard lk(mic->m_ring_lock);
+  std::lock_guard lk(mic->ring_lock);
 
   const s16* buff_in = static_cast<const s16*>(input_buffer);
   for (long i = 0; i < nframes; i++)
   {
-    mic->m_stream_buffer[mic->m_stream_wpos] = buff_in[i];
-    mic->m_stream_wpos = (mic->m_stream_wpos + 1) % mic->m_stream_size;
+    mic->stream_buffer[mic->stream_wpos] = buff_in[i];
+    mic->stream_wpos = (mic->stream_wpos + 1) % mic->stream_size;
   }
 
-  mic->m_samples_avail += nframes;
-  if (mic->m_samples_avail > mic->m_stream_size)
+  mic->samples_avail += nframes;
+  if (mic->samples_avail > mic->stream_size)
   {
-    mic->m_samples_avail = 0;
-    mic->m_status.buff_ovrflw = 1;
+    mic->samples_avail = 0;
+    mic->status.buff_ovrflw = 1;
   }
 
   return nframes;
@@ -101,12 +98,12 @@ void CEXIMic::StreamStart()
   m_work_queue.PushBlocking([this] {
 #endif
     // Open stream with current parameters
-    m_stream_size = m_buff_size_samples * 500;
-    m_stream_buffer.reset(m_stream_size);
+    stream_size = buff_size_samples * 500;
+    stream_buffer = new s16[stream_size];
 
     cubeb_stream_params params{};
     params.format = CUBEB_SAMPLE_S16LE;
-    params.rate = m_sample_rate;
+    params.rate = sample_rate;
     params.channels = 1;
     params.layout = CUBEB_LAYOUT_MONO;
 
@@ -118,8 +115,8 @@ void CEXIMic::StreamStart()
 
     if (cubeb_stream_init(m_cubeb_ctx.get(), &m_cubeb_stream,
                           "Dolphin Emulated GameCube Microphone", nullptr, &params, nullptr,
-                          nullptr, std::max<u32>(m_buff_size_samples, minimum_latency),
-                          DataCallback, state_callback, this) != CUBEB_OK)
+                          nullptr, std::max<u32>(buff_size_samples, minimum_latency), DataCallback,
+                          state_callback, this) != CUBEB_OK)
     {
       ERROR_LOG_FMT(EXPANSIONINTERFACE, "Error initializing cubeb stream");
       return;
@@ -153,26 +150,25 @@ void CEXIMic::StreamStop()
 #endif
   }
 
-  m_samples_avail = 0;
-  m_stream_wpos = 0;
-  m_stream_rpos = 0;
+  samples_avail = stream_wpos = stream_rpos = 0;
 
-  m_stream_buffer.clear();
+  delete[] stream_buffer;
+  stream_buffer = nullptr;
 }
 
 void CEXIMic::StreamReadOne()
 {
-  std::lock_guard lk(m_ring_lock);
+  std::lock_guard lk(ring_lock);
 
-  if (m_samples_avail >= m_buff_size_samples)
+  if (samples_avail >= buff_size_samples)
   {
-    s16* last_buffer = &m_stream_buffer[m_stream_rpos];
-    std::memcpy(m_ring_buffer.data(), last_buffer, m_buff_size);
+    s16* last_buffer = &stream_buffer[stream_rpos];
+    std::memcpy(ring_buffer, last_buffer, buff_size);
 
-    m_samples_avail -= m_buff_size_samples;
+    samples_avail -= buff_size_samples;
 
-    m_stream_rpos += m_buff_size_samples;
-    m_stream_rpos %= m_stream_size;
+    stream_rpos += buff_size_samples;
+    stream_rpos %= stream_size;
   }
 }
 
@@ -182,13 +178,29 @@ void CEXIMic::StreamReadOne()
 // buffer size settings. When the console handles the interrupt, it will send
 // cmdGetBuffer, which is when we actually read data from a buffer filled
 // in the background.
+
+u8 const CEXIMic::exi_id[] = {0, 0x0a, 0, 0, 0};
+
 CEXIMic::CEXIMic(Core::System& system, int index)
-    : IEXIDevice(system), m_slot(index)
+    : IEXIDevice(system), slot(index)
 #ifdef _WIN32
       ,
       m_work_queue("Mic Worker")
 #endif
 {
+  m_position = 0;
+  command = 0;
+  status.U16 = 0;
+
+  sample_rate = rate_base;
+  buff_size = ring_base;
+  buff_size_samples = buff_size / sample_size;
+
+  ring_pos = 0;
+  std::memset(ring_buffer, 0, sizeof(ring_buffer));
+
+  next_int_ticks = 0;
+
 #ifdef _WIN32
   m_work_queue.PushBlocking([this] {
     auto result = ::CoInitializeEx(nullptr, COINIT_MULTITHREADED | COINIT_DISABLE_OLE1DDE);
@@ -231,85 +243,73 @@ void CEXIMic::SetCS(int cs)
 
 void CEXIMic::UpdateNextInterruptTicks()
 {
-  const int diff =
-      (m_system.GetSystemTimers().GetTicksPerSecond() / m_sample_rate) * m_buff_size_samples;
-  m_next_int_ticks = m_system.GetCoreTiming().GetTicks() + diff;
+  int diff = (m_system.GetSystemTimers().GetTicksPerSecond() / sample_rate) * buff_size_samples;
+  next_int_ticks = m_system.GetCoreTiming().GetTicks() + diff;
   m_system.GetExpansionInterface().ScheduleUpdateInterrupts(CoreTiming::FromThread::CPU, diff);
 }
 
 bool CEXIMic::IsInterruptSet()
 {
-  if (m_next_int_ticks == 0 || m_system.GetCoreTiming().GetTicks() < m_next_int_ticks)
-    return false;
+  if (next_int_ticks && m_system.GetCoreTiming().GetTicks() >= next_int_ticks)
+  {
+    if (status.is_active)
+      UpdateNextInterruptTicks();
+    else
+      next_int_ticks = 0;
 
-  if (m_status.is_active)
-    UpdateNextInterruptTicks();
+    return true;
+  }
   else
-    m_next_int_ticks = 0;
-
-  return true;
+  {
+    return false;
+  }
 }
 
 void CEXIMic::TransferByte(u8& byte)
 {
   if (m_position == 0)
   {
-    m_command = byte;  // first byte is command
-    byte = 0xFF;       // would be tristate, but we don't care.
+    command = byte;  // first byte is command
+    byte = 0xFF;     // would be tristate, but we don't care.
     m_position++;
     return;
   }
 
-  const u32 pos = m_position - 1;
+  int pos = m_position - 1;
 
-  switch (m_command)
+  switch (command)
   {
   case cmdID:
-    if (pos >= EXI_ID.size())
-    {
-      ERROR_LOG_FMT(EXPANSIONINTERFACE, "ID command will overflow, pos={}", pos);
-      break;
-    }
-    byte = EXI_ID[pos];
+    byte = exi_id[pos];
     break;
 
   case cmdGetStatus:
-    if (pos >= sizeof(m_status))
-    {
-      ERROR_LOG_FMT(EXPANSIONINTERFACE, "GetStatus command will overflow, pos={}", pos);
-      break;
-    }
     if (pos == 0)
-      m_status.button = Pad::GetMicButton(m_slot);
+      status.button = Pad::GetMicButton(slot);
 
-    byte = Common::BitCastPtr<u8>(&m_status)[pos ^ 1];
+    byte = status.U8[pos ^ 1];
 
     if (pos == 1)
-      m_status.buff_ovrflw = 0;
+      status.buff_ovrflw = 0;
     break;
 
   case cmdSetStatus:
   {
-    if (pos >= sizeof(m_status))
-    {
-      ERROR_LOG_FMT(EXPANSIONINTERFACE, "SetStatus command will overflow, pos={}", pos);
-      break;
-    }
-    const bool was_active = m_status.is_active;
-    Common::BitCastPtr<u8>(&m_status)[pos ^ 1] = byte;
+    bool wasactive = status.is_active;
+    status.U8[pos ^ 1] = byte;
 
     // safe to do since these can only be entered if both bytes of status have been written
-    if (!was_active && m_status.is_active)
+    if (!wasactive && status.is_active)
     {
-      m_sample_rate = RATE_BASE << m_status.sample_rate;
-      m_buff_size = RING_BASE << m_status.buff_size;
-      m_buff_size_samples = m_buff_size / SAMPLE_SIZE;
+      sample_rate = rate_base << status.sample_rate;
+      buff_size = ring_base << status.buff_size;
+      buff_size_samples = buff_size / sample_size;
 
       UpdateNextInterruptTicks();
 
       StreamStart();
     }
-    else if (was_active && !m_status.is_active)
+    else if (wasactive && !status.is_active)
     {
       StreamStop();
     }
@@ -318,16 +318,16 @@ void CEXIMic::TransferByte(u8& byte)
 
   case cmdGetBuffer:
   {
-    if (m_ring_pos == 0)
+    if (ring_pos == 0)
       StreamReadOne();
 
-    byte = m_ring_buffer[m_ring_pos ^ 1];
-    m_ring_pos = (m_ring_pos + 1) % m_buff_size;
+    byte = ring_buffer[ring_pos ^ 1];
+    ring_pos = (ring_pos + 1) % buff_size;
   }
   break;
 
   default:
-    ERROR_LOG_FMT(EXPANSIONINTERFACE, "EXI MIC: unknown command byte {:02x}", m_command);
+    ERROR_LOG_FMT(EXPANSIONINTERFACE, "EXI MIC: unknown command byte {:02x}", command);
     break;
   }
 

@@ -17,9 +17,7 @@ class CPUThreadGuard;
 }
 
 // Orca's own game patches from Data/Sys/Orca/<profile>.patches. They are always on in a session
-// (the player's own GameSettings codes are dropped) and are hashed into the lobby compatibility
-// key. A launcher profile's file (e.g. PPLUS32.patches) may only hold guarded groups, since the
-// launcher's own codes own most memory. One 32-bit word per line, all hex:
+// (the player's own GameSettings codes are dropped). One 32-bit word per line, all hex:
 //
 //   <address> <original> <value>   # guarded: written only if memory holds <original>
 //   <address> * <value>             # data: written every frame
@@ -50,7 +48,7 @@ class CPUThreadGuard;
 // every other frame-hook writer.
 namespace Orca::UX
 {
-class GuestMemory;  // Core/Orca/Engine/GuestMemory.h
+class GuestMemory;  // Core/Orca/GuestMemory.h
 
 // One `when` line: (word & mask) == value, or != when `equal` is false. Unmapped addresses
 // never hold.
@@ -76,7 +74,7 @@ struct GamePatch
 };
 
 // <game>.fastloads.patches in Data/Sys/Orca: patches added to <game>.patches while a run has Fast
-// loads (FastDiscSpeed forced on, Orca/Profile.cpp). Hashed into the lobby key like the other.
+// loads (FastDiscSpeed forced on, Orca/Profile.cpp).
 std::string FastLoadsPatchesPath(std::string_view game);
 // and what it adds since Orca::QuickLoads.
 std::string QuickLoadsPatchesPath(std::string_view game);
@@ -134,9 +132,9 @@ struct PatchPlan
 PatchPlan PlanGamePatches(std::span<const GamePatch> patches, const GuestMemory& memory,
                           bool toggled);
 
-// Apply the active profile's patches from the frame hook: ApplyGamePatches first,
-// ApplyToggledGamePatches after every other writer. A malformed file is reported as a session
+// Applies the active profile's patches at a frame boundary, then the players' names, then the
+// toggled groups, which follow the state the others left. What it writes is a pure function of
+// memory, so a re-run of the boundary writes the same. A malformed file is reported as a session
 // error and not applied.
 void ApplyGamePatches(const Core::CPUThreadGuard& guard);
-void ApplyToggledGamePatches(const Core::CPUThreadGuard& guard);
 }  // namespace Orca::UX

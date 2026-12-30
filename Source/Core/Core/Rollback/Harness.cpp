@@ -6,7 +6,6 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
-#include <cctype>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -15,7 +14,6 @@
 #include <map>
 #include <set>
 #include <memory>
-#include <mutex>
 #include <sstream>
 #include <string>
 #include <utility>
@@ -31,26 +29,19 @@
 #include "Common/Logging/Log.h"
 #include "Common/StringUtil.h"
 #include "Core/Config/MainSettings.h"
-#include "Core/ConfigManager.h"
 #include "Core/Core.h"
 #include "Core/CoreTiming.h"
 #include "Core/HW/Memmap.h"
-#include "Core/IOS/FS/HostBackend/FS.h"
-#include "Core/IOS/IOS.h"
+#include "Core/Orca/Games/Lsw1/GameMods.h"
 #include "Core/Orca/Profile.h"
-#include "Core/Orca/Session/Events.h"
-#include "Core/Orca/Session/Keyframe.h"
-#include "Core/Orca/Session/Online.h"
 #include "Core/Orca/Session/PadCodec.h"
-#include "Core/Orca/UX/OrbCombo.h"
-#include "Core/Orca/UX/Probe.h"
-#include "Core/Orca/UX/QueueApp.h"
-#include "Core/Orca/UX/UX.h"
+#include "Core/Orca/UX/GamePatches.h"
 #include "Core/PowerPC/JitInterface.h"
 #include "Core/PowerPC/MMU.h"
 #include "Core/Rollback/Diag.h"
+#include "Core/Rollback/LinkMatch.h"
+#include "Core/Rollback/LinkReplay.h"
 #include "Core/Rollback/Loopback.h"
-#include "Core/Rollback/OnlineMatch.h"
 #include "Core/Rollback/Rollback.h"
 #include "Core/Rollback/SessionPort.h"
 #include "Core/System.h"
@@ -65,18 +56,6 @@ int EnvInt(const char* name, int fallback)
   return v.empty() ? fallback : std::atoi(v.c_str());
 }
 
-const int s_scenes = EnvInt("YG_SCENES", 0);
-// ORCA_UX_TEST_RESEAT_AT=<frame> (harness runs, not online): the player plays port 2 until that
-// frame and port 1 from it, the other port reporting no controller, as a former joiner does when it
-// comes home (OnlineMatch.cpp ComeHome). Port 1's script rules drive whichever port the player is
-// on. Returns the player's port (0 or 1) for `frame`, or -1 without the knob.
-int ReseatLocalPort(int frame)
-{
-  static const int s_at = EnvInt("ORCA_UX_TEST_RESEAT_AT", -1);
-  if (s_at < 0 || Orca::Online::Enabled())
-    return -1;
-  return frame < s_at ? 1 : 0;
-}
 const int s_synctest_k = EnvInt("YG_SYNCTEST", 0);
 const int s_synctest_from = EnvInt("YG_SYNCTEST_FROM", 300);
 const int s_exit_after = EnvInt("YG_EXIT_AFTER", 0);
@@ -178,41 +157,10 @@ const std::vector<u32> s_jit_census_at = EnvList("YG_JITCODE_CENSUS", 10);
 // YG_WATCH=<hex address>[,...]: log each word's value once, then on every first-pass frame where
 // it changes.
 const std::vector<u32> s_watch = EnvList("YG_WATCH", 16);
-// Diagnosis: at these first-pass frames, log every NAND file's size and hash, to compare what
-// different inputs leave in the NAND.
-const std::vector<int> s_nand_hashes_at = [] {
-  std::vector<int> frames;
-  std::istringstream list(Orca::GetEnv("YG_NAND_HASHES_AT"));
-  for (std::string word; std::getline(list, word, ',');)
-  {
-    if (!word.empty())
-      frames.push_back(std::atoi(word.c_str()));
-  }
-  return frames;
-}();
-// Keyframe test: capture a keyframe at this frame, keep saving ring snapshots for
-// KEYFRAME_TEST_FRAMES more, then load the keyframe and re-run. RAM must match the capture, and
-// every re-run frame must hash the same as its first pass.
-const int s_keyframe_test = EnvInt("YG_KEYFRAME_TEST", -1);
-constexpr int KEYFRAME_TEST_FRAMES = 30;
 // Dolphin frame dump between these first-pass frames (see Harness.h).
 const int s_dump_frames_from = EnvInt("YG_DUMP_FRAMES_FROM", -1);
 const int s_dump_frames_to = EnvInt("YG_DUMP_FRAMES_TO", -1);
 const bool s_dump_audio = Orca::GetEnv("YG_DUMP_AUDIO") == "1";
-
-// ---- Scene names (scene-relative input and logs) ----
-
-// The game module's scene names (Brawl rev 2's, Games/Brawl/BrawlModule.cpp), where it can read
-// them: Dolphin runs Brawl rev 2, a mod declares a builtin, or a launcher profile boots it.
-using SceneReader = std::string (*)(const Core::CPUThreadGuard&);
-
-SceneReader SceneReaderForRunningGame()
-{
-  const SConfig& config = SConfig::GetInstance();
-  if (!Orca::UX::Game().ScenesReadable(config.GetGameID(), config.GetRevision()))
-    return nullptr;
-  return [](const Core::CPUThreadGuard& guard) { return Orca::UX::Game().SceneName(guard); };
-}
 
 // Opens the file named by an environment variable for writing; a null handle when unset.
 File::IOFile OpenEnvFile(const char* name)
@@ -223,11 +171,6 @@ File::IOFile OpenEnvFile(const char* name)
 File::IOFile s_hashlog_file = OpenEnvFile("YG_HASHLOG");
 FILE* const s_hashlog = s_hashlog_file.GetHandle();
 
-// Modes that save or load snapshots or run their own session (YG_SYNCTEST, YG_BENCH, YG_LOOPBACK,
-// YG_SAVE_ONLY_FROM) are off during an online match, which owns the ring and NAND journal.
-// Scripted input, recording, hashing and exit still work.
-bool SnapshotModesAllowed();
-
 File::IOFile s_padrec_file = OpenEnvFile("YG_PADREC");
 FILE* const s_padrec = s_padrec_file.GetHandle();
 
@@ -237,8 +180,6 @@ struct InputRule
 {
   int from = 0, to = 0, port = 0, period = 0;
   u32 fuzz_seed = 0;  // nonzero: pseudo-random input
-  std::string scene;  // nonempty: from/to count from entering this scene
-  int visit = 0;      // nonzero: only on that entry into the scene (1 is the first)
   u16 buttons = 0;
   int sx = -1, sy = -1, cx = -1, cy = -1;
   // poke: write poke_value to poke_address at the end of frame `from` (no pad input).
@@ -248,19 +189,13 @@ struct InputRule
   bool peek = false;
 };
 
-std::mutex s_stdin_rules_mutex;
-std::shared_ptr<const std::vector<InputRule>> s_stdin_rules;
-std::atomic<bool> s_stdin_active{false};
-
-std::vector<InputRule> LoadInputScript(const std::string& path, bool* loaded = nullptr)
+std::vector<InputRule> LoadInputScript(const std::string& path)
 {
   std::vector<InputRule> rules;
   if (path.empty())
     return rules;
   std::ifstream in;
   File::OpenFStream(in, path, std::ios_base::in);
-  if (loaded)
-    *loaded = in.is_open();
   std::string line;
   while (std::getline(in, line))
   {
@@ -271,17 +206,6 @@ std::vector<InputRule> LoadInputScript(const std::string& path, bool* loaded = n
     if (!(words >> first))
       continue;
     InputRule r;
-    if (first.size() > 1 && first[0] == '@')
-    {
-      r.scene = first.substr(1);
-      if (const auto colon = r.scene.find(':'); colon != std::string::npos)
-      {
-        r.visit = std::atoi(r.scene.c_str() + colon + 1);
-        r.scene.resize(colon);
-      }
-      if (!(words >> first))
-        continue;
-    }
     if (first == "poke")
     {
       std::string address, value;
@@ -349,43 +273,13 @@ const std::vector<InputRule>& Input()
   return s_rules;
 }
 
-// ---- Frame and scene bookkeeping ----
+// ---- Frame bookkeeping ----
 
 int s_frame = 0;       // the frame being run, or whose end we are at; rewinds on a load
 std::atomic<int> s_shown_frame{-1};  // for ShownFrame()
 int s_rewind_to = -1;  // set by RewindTo for this boundary
-bool s_restart = false;  // set by Restart for this boundary
-int s_online_stop_at = -1;  // online: the first-pass frame at which emulation stops
 int s_max_frame = -1;  // highest frame reached on a first pass
 bool s_stop_queued = false;
-std::string s_scene;
-// The scene YG_SCENES last logged. Only first passes log, so this can differ from s_scene after a
-// re-run.
-std::string s_logged_scene;
-int s_scene_start = 0;
-int s_scene_visit = 0;  // which entry into s_scene this is (1 for the first)
-// Every scene entry so far (frame -> scene), for visit numbers; a load drops later ones.
-std::map<int, std::string> s_scene_entries;
-struct SceneAt
-{
-  std::string scene;
-  int start = 0;
-  int visit = 0;
-};
-// Scene state at the end of each recent frame, so a load can restore it.
-std::map<int, SceneAt> s_scene_history;
-
-// After a load to the end of `frame`, restores the scene state from then.
-void RestoreScene(int frame)
-{
-  if (auto history = s_scene_history.find(frame); history != s_scene_history.end())
-  {
-    s_scene = history->second.scene;
-    s_scene_start = history->second.start;
-    s_scene_visit = history->second.visit;
-  }
-  s_scene_entries.erase(s_scene_entries.upper_bound(frame), s_scene_entries.end());
-}
 
 // ---- Hashing ----
 
@@ -506,78 +400,6 @@ SnapshotRing& Ring()
   static SnapshotRing ring(static_cast<std::size_t>(std::max(s_synctest_k, s_bench_k)) +
                            static_cast<std::size_t>(SyncTestLoadEvery()) + 1);
   return ring;
-}
-
-// ---- Keyframe test (YG_KEYFRAME_TEST) ----
-
-struct KeyframeTestState
-{
-  std::optional<MachineImage> image;
-  u64 ram = 0;
-  std::map<int, u64> hashes;
-  bool loaded = false;
-  int checked = 0;
-  int mismatches = 0;
-};
-KeyframeTestState s_keyframe;
-
-u64 LiveRamChecksum(Core::System& system)
-{
-  auto& memory = system.GetMemory();
-  return RamChecksum({memory.GetRAM(), memory.GetRamSize()},
-                     {memory.GetEXRAM(), memory.GetEXRAM() ? memory.GetExRamSize() : 0});
-}
-
-void KeyframeTest(Core::System& system, int f, bool first_pass)
-{
-  const int from = s_keyframe_test, to = s_keyframe_test + KEYFRAME_TEST_FRAMES;
-  if (!first_pass)
-  {
-    if (const auto it = s_keyframe.hashes.find(f); it != s_keyframe.hashes.end())
-    {
-      ++s_keyframe.checked;
-      if (it->second != LiveRamChecksum(system))
-        ++s_keyframe.mismatches;
-    }
-    if (f == to)
-    {
-      NOTICE_LOG_FMT(ROLLBACK, "Keyframe test re-run: {} frames checked, {} mismatches ({})",
-                     s_keyframe.checked, s_keyframe.mismatches,
-                     s_keyframe.checked == KEYFRAME_TEST_FRAMES && s_keyframe.mismatches == 0 ?
-                         "PASS" :
-                         "FAIL");
-    }
-    return;
-  }
-  if (f < from || f > to)
-    return;
-  if (f == from)
-  {
-    MachineImage image;
-    if (SnapshotRing::Capture(system, &image, false))
-    {
-      s_keyframe.image = std::move(image);
-      s_keyframe.ram = LiveRamChecksum(system);
-    }
-  }
-  if (f > from)
-    s_keyframe.hashes[f] = LiveRamChecksum(system);
-  Ring().Save(system, f);
-  if (f == to && s_keyframe.image && !s_keyframe.loaded)
-  {
-    s_keyframe.loaded = true;
-    const bool ok = Ring().LoadMachineImage(system, std::move(*s_keyframe.image), from);
-    const u64 ram = LiveRamChecksum(system);
-    NOTICE_LOG_FMT(ROLLBACK, "Keyframe test: loaded frame {} at frame {}: {}, RAM {:016x} (captured {:016x}) {}",
-                   from, f, ok ? "ok" : "failed", ram, s_keyframe.ram,
-                   ok && ram == s_keyframe.ram ? "PASS" : "FAIL");
-    if (ok)
-    {
-      s_frame = from;
-      // Restore the scene so scene-relative input does not shift across a scene change.
-      RestoreScene(from);
-    }
-  }
 }
 
 void LogByteDiffs(const FrameRecord& want, const FrameRecord& got)
@@ -754,9 +576,9 @@ void SyncTest(Core::System& system)
             diff += fmt::format(" {:08x}", RegionPhysical(i, mem1_regions));
         }
         NOTICE_LOG_FMT(ROLLBACK,
-                       "Synctest MISMATCH frame {} (scene {}): ram {} dev {}; ticks {:+}; {} "
+                       "Synctest MISMATCH frame {}: ram {} dev {}; ticks {:+}; {} "
                        "regions differ:{}",
-                       f, s_scene, ram_bad ? "DIFF" : "same", want.dev == rec.dev ? "same" : "DIFF",
+                       f, ram_bad ? "DIFF" : "same", want.dev == rec.dev ? "same" : "DIFF",
                        rec.ticks - want.ticks, total, diff);
         if (s_diag && !want.mem1.empty() &&
             ((ram_bad && s_ram_mismatches <= 3) || (!ram_bad && s_mismatches <= 3)))
@@ -784,16 +606,15 @@ void SyncTest(Core::System& system)
       }
       s_frame = target;
       s_frame_events.clear();
-      RestoreScene(s_frame);
     }
   }
 
   if (first_pass && f % 600 == 0)
   {
     NOTICE_LOG_FMT(ROLLBACK,
-                   "Synctest frame {} (scene {}): {} re-run frames checked, {} RAM mismatches, {} "
+                   "Synctest frame {}: {} re-run frames checked, {} RAM mismatches, {} "
                    "device-state-only mismatches, {} loads (rewind {}, to multiples of {})",
-                   f, s_scene, s_checked, s_ram_mismatches, s_mismatches - s_ram_mismatches,
+                   f, s_checked, s_ram_mismatches, s_mismatches - s_ram_mismatches,
                    s_loads, s_synctest_k, every);
     if (s_sections)
       NOTICE_LOG_FMT(ROLLBACK, "Synctest device-state sections differing (re-run frames): {}",
@@ -855,22 +676,6 @@ void Bench(Core::System& system, bool first_pass)
   s_last = clock::now();
 }
 
-bool SnapshotModesAllowed()
-{
-  static const bool allowed = [] {
-    if (!Orca::Online::Enabled())
-      return true;
-    if (s_synctest_k > 0 || s_bench_k > 0 || s_loopback || s_save_only_from >= 0)
-    {
-      ERROR_LOG_FMT(ROLLBACK, "Harness: YG_SYNCTEST, YG_BENCH, YG_LOOPBACK and YG_SAVE_ONLY_FROM are "
-                              "off in an online match (they save and load snapshots or play their "
-                              "own session)");
-    }
-    return false;
-  }();
-  return allowed;
-}
-
 // ---- Loopback session (YG_LOOPBACK) ----
 
 struct LoopbackRun
@@ -895,8 +700,7 @@ LoopbackRun& Lb()
   return run;
 }
 
-// Ends the session while emulation still runs, since RingPort's destructor resets the ring and
-// NAND journal.
+// Ends the session while emulation still runs, since RingPort's destructor resets the ring.
 void EndLoopback()
 {
   LoopbackRun& run = Lb();
@@ -1056,17 +860,12 @@ void RewindTo(int frame)
   s_rewind_to = frame;
 }
 
-void Restart()
-{
-  s_restart = true;
-}
-
 bool Active()
 {
-  return s_scenes || s_synctest_k > 0 || s_exit_after > 0 || !Input().empty() ||
+  return s_synctest_k > 0 || s_exit_after > 0 || !Input().empty() ||
          s_shot_every > 0 || !s_shot_at.empty() || s_hashlog != nullptr || s_bench_k > 0 ||
          s_padrec != nullptr || s_loopback != nullptr || s_save_only_from >= 0 ||
-         s_dump_ram_at >= 0 || s_dump_frames_from >= 0 || !s_nand_hashes_at.empty() ||
+         s_dump_ram_at >= 0 || s_dump_frames_from >= 0 ||
          !s_clear_jit_at.empty() ||
          s_clear_jit_every > 0 || !s_watch.empty() || !s_jit_invalidate.empty() ||
          !s_jit_census_at.empty();
@@ -1077,159 +876,23 @@ int ShownFrame()
   return s_shown_frame.load(std::memory_order_relaxed);
 }
 
-namespace
-{
-// The YouGame shortcut applied to port 1's script. Each frame's result is kept so re-runs get
-// exactly what the first run got.
-struct ComboFrame
-{
-  int frame = -1;
-  u16 buttons = 0;
-};
-std::array<ComboFrame, 256> s_combo_frames;
-int s_combo_last = -1;  // the last frame stepped
-Orca::UX::OrbCombo s_combo;
-
-u16 ComboButtons(int frame, u16 buttons)
-{
-  ComboFrame& slot = s_combo_frames[static_cast<std::size_t>(frame) % s_combo_frames.size()];
-  if (frame <= s_combo_last)
-    return slot.frame == frame ? slot.buttons : buttons;
-  const Orca::UX::OrbCombo::Step step = s_combo.Next(buttons);
-  slot = ComboFrame{frame, step.buttons};
-  s_combo_last = frame;
-  if (step.fired)
-    NOTICE_LOG_FMT(ROLLBACK, "Harness: the YouGame shortcut (Up + Start) at frame {}", frame);
-  return step.buttons;
-}
-
-// ORCA_UX_TEST_UNPLUG_AT=<frame>:<port> (port 2-4, harness runs only): that test port leaves at
-// that frame, as when a friend leaves: it drops out of the frame hook's ports and its pad reports
-// no controller (UNPLUGGED_PAD).
-struct TestUnplug
-{
-  int from = -1;
-  int port = -1;  // 0-based
-};
-
-const TestUnplug& TestUnplugSpec()
-{
-  static const TestUnplug s_unplug = [] {
-    TestUnplug out;
-    const std::string spec = Orca::GetEnv("ORCA_UX_TEST_UNPLUG_AT");
-    if (spec.empty())
-      return out;
-    int from = -1, port = -1;
-    if (std::sscanf(spec.c_str(), "%d:%d", &from, &port) == 2 && from >= 0 && port >= 2 &&
-        port <= 4)
-    {
-      out.from = from;
-      out.port = port - 1;
-      NOTICE_LOG_FMT(ROLLBACK, "ORCA_UX_TEST_UNPLUG_AT: port {} leaves at frame {}", port, from);
-    }
-    else
-    {
-      ERROR_LOG_FMT(ROLLBACK, "ORCA_UX_TEST_UNPLUG_AT={}: not <frame>:<port 2-4>", spec);
-    }
-    return out;
-  }();
-  return s_unplug;
-}
-
-bool TestUnplugged(int port, int frame)
-{
-  const TestUnplug& u = TestUnplugSpec();
-  return u.from >= 0 && port == u.port && frame >= u.from && SnapshotModesAllowed();
-}
-
-// Whether test port `port` (0-based) reports no controller for `frame`: one that left
-// (ORCA_UX_TEST_UNPLUG_AT), and with ORCA_UX_TEST_PADS_FOLLOW_PLUGS=1 any port outside the frame
-// hook's ports for that frame (beyond ORCA_UX_TEST_NAMES, or before ORCA_UX_TEST_PLUG_AT), as in a
-// session. Port 1 always has its pad. Not for ORCA_TEST_QUEUE_PICK.
-bool TestPortUnplugged(int port, int frame)
-{
-  if (TestUnplugged(port, frame))
-    return true;
-  static const bool s_follow = Orca::GetEnv("ORCA_UX_TEST_PADS_FOLLOW_PLUGS") == "1";
-  if (!s_follow || port <= 0 || !SnapshotModesAllowed())
-    return false;
-  static const int s_names = [] {
-    const std::string names = Orca::GetEnv("ORCA_UX_TEST_NAMES");
-    if (names.empty())
-      return 1;
-    return std::min<int>(4, 1 + static_cast<int>(std::count(names.begin(), names.end(), ',')));
-  }();
-  static const int s_plug_at = EnvInt("ORCA_UX_TEST_PLUG_AT", -1);
-  if (port >= s_names)
-    return true;
-  return s_plug_at >= 0 && frame < s_plug_at;
-}
-}  // namespace
-
-bool SetInputScriptForTest(const std::string& path)
-{
-  if (Orca::GetEnv("ORCA_TEST_COMMANDS") != "1" || !Orca::UX::TestKnobsAllowed())
-    return false;
-  if (path.empty())
-  {
-    s_stdin_active.store(false);
-    std::lock_guard lock(s_stdin_rules_mutex);
-    s_stdin_rules.reset();
-    return true;
-  }
-  bool loaded = false;
-  auto rules = LoadInputScript(path, &loaded);
-  if (!loaded)
-    return false;
-  {
-    std::lock_guard lock(s_stdin_rules_mutex);
-    s_stdin_rules = std::make_shared<const std::vector<InputRule>>(std::move(rules));
-  }
-  s_stdin_active.store(true);
-  return true;
-}
-
 std::optional<GCPadStatus> InputOverride(int port, bool live)
 {
   if (port < 0 || port >= Orca::Net::MAX_SEATS)
     return std::nullopt;
   const int f = live ? std::max(s_frame, ShownFrame()) : s_frame;
-  // A test port nobody plugged in reports no controller, scripted or not.
-  if (TestPortUnplugged(port, f))
-    return Orca::Net::DecodePad(Orca::Net::UNPLUGGED_PAD);
-  std::shared_ptr<const std::vector<InputRule>> stdin_rules;
-  if (s_stdin_active.load(std::memory_order_relaxed))
-  {
-    std::lock_guard lock(s_stdin_rules_mutex);
-    stdin_rules = s_stdin_rules;
-  }
-  const auto& rules = stdin_rules ? *stdin_rules : Input();
+  const auto& rules = Input();
   if (rules.empty())
     return std::nullopt;
-  // ORCA_UX_TEST_RESEAT_AT: port 1's rules play the player's port; the other reports no controller.
-  int rules_port = port;
-  if (const int local = ReseatLocalPort(f); local >= 0 && port < 2)
-  {
-    if (port != local)
-      return Orca::Net::DecodePad(Orca::Net::UNPLUGGED_PAD);
-    rules_port = 0;
-  }
   u16 buttons = 0;
   int sx = 128, sy = 128, cx = 128, cy = 128;
   for (const InputRule& r : rules)
   {
-    if (r.poke || r.peek || r.port != rules_port)
+    if (r.poke || r.peek || r.port != port)
       continue;
-    int rf = f;  // frame in the rule's from/to terms
-    if (!r.scene.empty())
-    {
-      if (r.scene != s_scene || (r.visit && r.visit != s_scene_visit))
-        continue;
-      rf = f - s_scene_start;
-    }
-    if (rf < r.from || rf > r.to)
+    if (f < r.from || f > r.to)
       continue;
-    if (r.period > 0 && (rf - r.from) % r.period >= 3)
+    if (r.period > 0 && (f - r.from) % r.period >= 3)
       continue;
     if (r.fuzz_seed)
     {
@@ -1275,12 +938,7 @@ std::optional<GCPadStatus> InputOverride(int port, bool live)
   pad.analogB = 0;
   pad.isConnected = true;
   // Round-trip through the wire form so a recording replays exactly what the ports reported.
-  GCPadStatus out = Orca::Net::DecodePad(Orca::Net::EncodePad(pad));
-  // Outside an online match, port 1's script is the local pad, so filter the YouGame shortcut
-  // (Up + Start) here. An online match filters it in its own read.
-  if (port == 0 && !Orca::Online::Enabled())
-    out.button = ComboButtons(f, out.button);
-  return out;
+  return Orca::Net::DecodePad(Orca::Net::EncodePad(pad));
 }
 
 void ApplyScriptWrites(const Core::CPUThreadGuard& guard)
@@ -1314,202 +972,26 @@ void OnFrameBoundary(const Core::CPUThreadGuard& guard)
     return;
   auto& system = guard.GetSystem();
   // Run unthrottled unless a session paces the run.
-  if (!Orca::Online::Enabled() && !RingPort::Active() && !Diag::KeepThrottle())
+  if (!RingPort::Active() && !Diag::KeepThrottle())
     Core::SetIsThrottlerTempDisabled(true);
   if (s_diag && s_synctest_k > 0 && s_frame >= s_synctest_from - 1)
     CoreTiming::g_rollback_event_trace = &s_frame_events;
-
-  static const SceneReader s_scene_reader = SceneReaderForRunningGame();
-  if (s_scene_reader && (s_scenes || s_synctest_k > 0 || !Input().empty()))
-  {
-    std::string scene = s_scene_reader(guard);
-    if (scene != s_scene)
-    {
-      s_scene = std::move(scene);
-      s_scene_start = s_frame;
-      s_scene_entries[s_frame] = s_scene;
-      s_scene_visit = static_cast<int>(
-          std::count_if(s_scene_entries.begin(), s_scene_entries.end(),
-                        [](const auto& entry) { return entry.second == s_scene; }));
-    }
-    s_scene_history[s_frame] = {s_scene, s_scene_start, s_scene_visit};
-    if (s_scene_history.size() > 128)
-      s_scene_history.erase(s_scene_history.begin());
-    // Log only on first passes, against the last logged scene, so a scene a re-run undid gets
-    // corrected at the next first pass. Skip boundaries where an online session just rolled back:
-    // memory there is already the rewound frame's start, not this frame's end.
-    if (s_scenes && s_frame > s_max_frame && s_rewind_to < 0 && s_scene != s_logged_scene)
-    {
-      NOTICE_LOG_FMT(ROLLBACK, "Scene frame {}: {} -> {}", s_scene_start, s_logged_scene, s_scene);
-      s_logged_scene = s_scene;
-    }
-  }
 
   const int frame_here = s_frame;
   const bool first_pass_here = frame_here > s_max_frame;  // false on re-runs
   if (first_pass_here)
     s_shown_frame.store(frame_here, std::memory_order_relaxed);
-  // Call the in-game UI's frame hook as an online match would, before any save and on re-runs too.
-  // Ports come from ORCA_UX_TEST_NAMES (comma-separated, else port 1 alone), with controls from
-  // ORCA_UX_TEST_CONTROLS (comma-separated hex profiles in UX/NameTags.h layout, "-" for none).
-  if (SnapshotModesAllowed())
-  {
-    static const std::vector<Orca::Events::PortInfo> s_test_ports = [] {
-      const auto split = [](const std::string& list) {
-        std::vector<std::string> items;
-        for (size_t start = 0; !list.empty() && start <= list.size() && items.size() < 4;)
-        {
-          const size_t comma = std::min(list.find(',', start), list.size());
-          items.push_back(list.substr(start, comma - start));
-          start = comma + 1;
-        }
-        return items;
-      };
-      const std::vector<std::string> names = split(Orca::GetEnv("ORCA_UX_TEST_NAMES"));
-      const std::vector<std::string> controls = split(Orca::GetEnv("ORCA_UX_TEST_CONTROLS"));
-      std::vector<Orca::Events::PortInfo> ports;
-      for (int port = 0; port < static_cast<int>(names.size()); ++port)
-      {
-        std::vector<u8> profile;
-        if (static_cast<size_t>(port) < controls.size() && controls[port] != "-")
-        {
-          const std::string& hex = controls[port];
-          if (hex.size() % 2 == 0 && std::all_of(hex.begin(), hex.end(), [](char c) {
-                return std::isxdigit(static_cast<unsigned char>(c)) != 0;
-              }))
-          {
-            for (size_t i = 0; i < hex.size(); i += 2)
-              profile.push_back(
-                  static_cast<u8>(std::strtoul(hex.substr(i, 2).c_str(), nullptr, 16)));
-          }
-          else
-          {
-            ERROR_LOG_FMT(ROLLBACK, "ORCA_UX_TEST_CONTROLS: port {}'s profile isn't hex: none",
-                          port + 1);
-          }
-        }
-        ports.push_back({port, names[port], port > 0, std::move(profile)});
-      }
-      if (ports.empty())
-        ports.push_back({0, "", false, {}});
-      return ports;
-    }();
-    // ORCA_UX_TEST_PLUG_AT=<frame>: ports after the first plug in at that frame, as when a friend
-    // drops in.
-    static const int s_plug_at = EnvInt("ORCA_UX_TEST_PLUG_AT", -1);
-    const bool early = s_plug_at >= 0 && frame_here + 1 < s_plug_at && s_test_ports.size() > 1;
-    std::vector<Orca::Events::PortInfo> base_ports =
-        early ? std::vector<Orca::Events::PortInfo>(s_test_ports.begin(), s_test_ports.begin() + 1) :
-                s_test_ports;
-    // ORCA_UX_TEST_RESEAT_AT: only the player's port, as in a former joiner's solo game.
-    if (const int local = ReseatLocalPort(frame_here + 1); local >= 0)
-    {
-      Orca::Events::PortInfo own = s_test_ports.front();
-      own.port = local;
-      own.remote = false;
-      base_ports = {own};
-    }
-    // ORCA_UX_TEST_UNPLUG_AT=<frame>:<port>: that port leaves from that frame (TestUnplugged).
-    std::erase_if(base_ports, [&](const Orca::Events::PortInfo& p) {
-      return TestUnplugged(p.port, frame_here + 1);
-    });
-    // ORCA_TEST_QUEUE_PICK=<frame>:<char>:<costume>:<x>:<y>[:<rating>]: port 2 plugs in at that
-    // frame with that queue identity, as a matched player does.
-    struct TestPick
-    {
-      int from = -1;
-      std::vector<u8> queue;
-    };
-    static const TestPick s_test_pick = [] {
-      TestPick out;
-      const std::string spec = Orca::TestQueuePickSpec();
-      if (spec.empty())
-        return out;
-      std::vector<std::string> f;
-      for (size_t start = 0;;)
-      {
-        const size_t colon = spec.find(':', start);
-        f.push_back(spec.substr(start, colon == std::string::npos ? colon : colon - start));
-        if (colon == std::string::npos)
-          break;
-        start = colon + 1;
-      }
-      if (f.size() < 5 || f.size() > 6)
-      {
-        ERROR_LOG_FMT(ROLLBACK, "ORCA_TEST_QUEUE_PICK={}: not <frame>:<char>:<costume>:<x>:<y>"
-                      "[:<rating>]",
-                      spec);
-        return out;
-      }
-      Orca::UX::QueueApp::Identity id;
-      id.character = std::atoi(f[1].c_str());
-      id.costume = std::atoi(f[2].c_str());
-      id.x = std::strtof(f[3].c_str(), nullptr);
-      id.y = std::strtof(f[4].c_str(), nullptr);
-      id.rating = f.size() == 6 ? std::atoi(f[5].c_str()) : -1;
-      out.from = std::atoi(f[0].c_str());
-      out.queue = Orca::UX::QueueApp::EncodeIdentity(id);
-      NOTICE_LOG_FMT(ROLLBACK, "ORCA_TEST_QUEUE_PICK: port 2 from frame {}: character {} costume "
-                     "{} at ({}, {})",
-                     out.from, id.character, id.costume, id.x, id.y);
-      return out;
-    }();
-    if (s_test_pick.from >= 0)
-    {
-      std::vector<Orca::Events::PortInfo> ports;
-      for (const Orca::Events::PortInfo& p : base_ports)
-      {
-        if (p.port != 1)
-          ports.push_back(p);
-        else if (frame_here + 1 >= s_test_pick.from)
-          ports.emplace_back(p).queue = s_test_pick.queue;
-      }
-      if (std::none_of(ports.begin(), ports.end(), [](const auto& p) { return p.port == 1; }) &&
-          frame_here + 1 >= s_test_pick.from)
-      {
-        ports.push_back({1, "bo", true, {}, s_test_pick.queue});
-      }
-      Orca::Events::NotifyFrame(guard, frame_here + 1, !first_pass_here, ports, first_pass_here);
-    }
-    else
-    {
-      Orca::Events::NotifyFrame(guard, frame_here + 1, !first_pass_here, base_ports,
-                                first_pass_here);
-    }
-    // The queue's casual ready timer for port 1; it logs when it runs out.
-    if (first_pass_here && !Orca::TestQueueSpec().empty())
-      Orca::UX::QueueApp::ConfirmTimeout(frame_here + 1, 0);
-    // YG_RESULTS=1: log the match results reader's output (the module's Verdicts,
-    // Engine/Module.h). Frames are final at their first pass here.
-    static const bool s_results = Orca::GetEnv("YG_RESULTS") == "1";
-    if (s_results && first_pass_here)
-    {
-      for (const Orca::Engine::GameResult& r :
-           Orca::UX::Game().Results().Confirm(frame_here + 1, -1))
-      {
-        NOTICE_LOG_FMT(ROLLBACK, "Results: frame {}: {}{}{}", r.frame,
-                       r.kind == Orca::Engine::GameResult::Kind::Win ?
-                           fmt::format("port {} won", r.winner_port + 1) :
-                       r.kind == Orca::Engine::GameResult::Kind::Draw ? std::string("a draw") :
-                                                                        "void " + r.why,
-                       r.kind == Orca::Engine::GameResult::Kind::Void ? "" : " ",
-                       r.kind == Orca::Engine::GameResult::Kind::Void ? "" : r.DetailJson());
-      }
-    }
-  }
+  // A plain session (no link, solo run or replay) gets the game's patches here, before any save and
+  // on re-runs too.
+  if (!LinkMatch::Enabled() && !Orca::SoloRun() && !LinkReplay::Enabled())
+    Orca::UX::ApplyGamePatches(guard);
+  Orca::Lsw1::GameMods::OnBoundary(guard, !first_pass_here);
   if (first_pass_here)
     Diag::OnFirstPassBoundary(system, frame_here);
   if (s_hashlog && first_pass_here && s_synctest_k <= 0)
   {
     const auto regions = HashRegions(system);
-    static int local_seats = 1;
-    const int count = OnlineMatch::LocalSeatCount();
-    if (count != local_seats)
-    {
-      std::fprintf(s_hashlog, "# localSeats %d\n", count);
-      local_seats = count;
-    }
-    std::fprintf(s_hashlog, "%d %s %016llx\n", frame_here, s_scene.c_str(),
+    std::fprintf(s_hashlog, "%d %016llx\n", frame_here,
                  static_cast<unsigned long long>(
                      XXH3_64bits(regions.data(), regions.size() * sizeof(u64))));
     if (frame_here % 60 == 0)
@@ -1582,8 +1064,7 @@ void OnFrameBoundary(const Core::CPUThreadGuard& guard)
       const u32 value = PowerPC::MMU::HostRead<u32>(guard, s_watch[i]);
       if (!s_watch_started || value != s_watched[i])
       {
-        NOTICE_LOG_FMT(ROLLBACK, "Watch frame {} ({}): {:08x} = {:08x}", frame_here, s_scene,
-                       s_watch[i], value);
+        NOTICE_LOG_FMT(ROLLBACK, "Watch frame {}: {:08x} = {:08x}", frame_here, s_watch[i], value);
       }
       s_watched[i] = value;
     }
@@ -1597,37 +1078,13 @@ void OnFrameBoundary(const Core::CPUThreadGuard& guard)
                            free.second);
     Diag::JitCodeNote("JIT" + stats);
   }
-  if (first_pass_here && std::find(s_nand_hashes_at.begin(), s_nand_hashes_at.end(), frame_here) !=
-                             s_nand_hashes_at.end())
-  {
-    IOS::HLE::EmulationKernel* ios = system.GetIOS();
-    const auto* nand = ios ? static_cast<IOS::HLE::FS::HostFileSystem*>(ios->GetFS().get()) : nullptr;
-    std::vector<Orca::Net::NandEntry> entries;
-    if (nand && Orca::Net::ReadNandTree(nand->HostRoot(), &entries))
-    {
-      u64 total = 0;
-      for (const Orca::Net::NandEntry& entry : entries)
-      {
-        if (entry.directory)
-          continue;
-        total += entry.data.size();
-        NOTICE_LOG_FMT(ROLLBACK, "NAND at frame {}: {} {} {:016x}", frame_here, entry.path,
-                       entry.data.size(), Orca::Net::NandHash(entry.data));
-      }
-      NOTICE_LOG_FMT(ROLLBACK, "NAND at frame {}: {} bytes in files", frame_here, total);
-    }
-  }
-  // Not alongside a session: both rings would share the same NAND journal.
+  // Not alongside a session, which has its own ring.
   if (s_save_only_from >= 0 && frame_here >= s_save_only_from && !s_loopback &&
-      !RingPort::Active() && SnapshotModesAllowed())
+      !RingPort::Active())
   {
     Ring().Save(system, frame_here);
   }
-  if (!SnapshotModesAllowed())
-  {
-    // An online match drives its own session.
-  }
-  else if (s_loopback)
+  if (s_loopback)
   {
     LoopbackBoundary(system, frame_here, first_pass_here);
   }
@@ -1635,34 +1092,21 @@ void OnFrameBoundary(const Core::CPUThreadGuard& guard)
   {
     SyncTest(system);
   }
-  else if (s_keyframe_test >= 0)
-  {
-    KeyframeTest(system, frame_here, first_pass_here);
-  }
   else if (s_bench_k > 0)
   {
     Bench(system, first_pass_here);
   }
 
   // A session rolled back here: the state is now the start of s_rewind_to.
-  const bool rewound = s_rewind_to >= 0;
-  if (rewound)
+  if (s_rewind_to >= 0)
   {
     s_frame = s_rewind_to;
-    RestoreScene(s_rewind_to);
     s_rewind_to = -1;
   }
   ++s_frame;
   if (Diag::g_jit_code_log)
     Diag::JitCodeSetFrame(s_frame);
   s_max_frame = std::max(s_max_frame, frame_here);
-  // A new timeline from the rewind on (Restart): its frames are first passes, so scenes, results
-  // and the first-pass hooks follow it rather than the frame numbers the old one reached.
-  if (std::exchange(s_restart, false) && rewound)
-  {
-    s_max_frame = s_frame - 1;
-    s_scene_history.clear();
-  }
   // The next frame is a re-run if it has run before. Sessions decide this themselves.
   if (!s_loopback && !RingPort::Active())
     SetResimulating(s_frame <= s_max_frame && !s_render_reruns);
@@ -1674,7 +1118,7 @@ void OnFrameBoundary(const Core::CPUThreadGuard& guard)
     Orca::Net::Pads pads{};
     for (int port = 0; port < Orca::Net::MAX_SEATS; ++port)
     {
-      // Record the raw pad for the next frame, before the input gate, as the session sends it.
+      // Record the raw pad for the next frame, reset bit included, as the session sends it.
       if (const auto pad = Rollback::RawInputOverride(port))
         pads[port] = Orca::Net::EncodePad(*pad);
     }
@@ -1684,18 +1128,8 @@ void OnFrameBoundary(const Core::CPUThreadGuard& guard)
       std::fflush(s_padrec);
   }
 
-  // Online: stats were logged at the exit frame. Stop a bit later so the other player reaches its
-  // own exit frame before this one leaves the room.
-  if (s_online_stop_at >= 0 && first_pass_here && frame_here >= s_online_stop_at &&
-      !s_stop_queued)
-  {
-    s_stop_queued = true;
-    Core::QueueHostJob([](Core::System& host_system) { Core::Stop(host_system); });
-  }
-
   // YG_EXIT_AFTER: stop at the end of this first-pass frame, in every mode.
-  if (s_exit_after > 0 && first_pass_here && frame_here >= s_exit_after && !s_stop_queued &&
-      s_online_stop_at < 0)
+  if (s_exit_after > 0 && first_pass_here && frame_here >= s_exit_after && !s_stop_queued)
   {
     s_stop_queued = true;
     Diag::LogSummary();
@@ -1710,27 +1144,13 @@ void OnFrameBoundary(const Core::CPUThreadGuard& guard)
       NOTICE_LOG_FMT(ROLLBACK, "Synctest device-state sections differing (re-run frames): {}",
                      DescribeSectionDiffs());
     }
-    // Matches across runs with and without rollback if NAND writes inside rollback windows are
-    // undone correctly.
-    if (Orca::SessionActive())
-    {
-      NOTICE_LOG_FMT(ROLLBACK, "Session save hash at exit: {:016x}",
-                     Orca::HashSessionSave(SConfig::GetInstance().GetTitleID()));
-    }
-    if (s_loopback && SnapshotModesAllowed())
+    if (s_loopback)
     {
       EndLoopback();
       LogLoopbackResult(frame_here);
     }
     if (s_padrec)
       std::fflush(s_padrec);
-    if (OnlineMatch::Active())
-    {
-      OnlineMatch::LogStats(fmt::format("at exit frame {}", frame_here).c_str());
-      s_stop_queued = false;
-      s_online_stop_at = frame_here + 180;
-      return;
-    }
     Core::QueueHostJob([](Core::System& host_system) { Core::Stop(host_system); });
   }
 }

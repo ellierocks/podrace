@@ -65,7 +65,6 @@
 #include "Core/Movie.h"
 #include "Core/NetPlayClient.h"
 #include "Core/NetPlayProto.h"
-#include "Core/Orca/BootAudit.h"
 #include "Core/Orca/BootMemory.h"
 #include "Core/Orca/BootPhase.h"
 #include "Core/Orca/Branding.h"
@@ -77,7 +76,6 @@
 #include "Core/PowerPC/PowerPC.h"
 #include "Core/Rollback/Cow.h"
 #include "Core/Rollback/LinkReplay.h"
-#include "Core/Rollback/OnlineMatch.h"
 #include "Core/State.h"
 #include "Core/System.h"
 #include "Core/WiiRoot.h"
@@ -283,8 +281,6 @@ void Stop(Core::System& system)  // - Hammertime!
     s_state.store(State::Stopping);
   }
 
-  // Release any CPU-side online start before Stop asks the CPU thread to finish.
-  Orca::BootAudit::CancelSession();
   NotifyStateChanged(State::Stopping);
 
   AchievementManager::GetInstance().CloseGame();
@@ -721,11 +717,6 @@ void SetState(Core::System& system, State state, bool report_state_change,
       if (!override_achievement_restrictions && !AchievementManager::GetInstance().CanPause())
         return;
 #endif  // USE_RETRO_ACHIEVEMENTS
-      // Orca: a session pauses only while this player is alone in it. With a friend, the other
-      // game keeps running and the CPU thread may be blocked waiting on the room.
-      if (Orca::SessionActive() && !Rollback::LinkReplay::Enabled() &&
-          !Rollback::OnlineMatch::BeginPause())
-        return;
       // NOTE: GetState() will return State::Paused immediately, even before anything has
       //   stopped (including the CPU).
       system.GetCPU().SetStepping(true);  // Break
@@ -737,7 +728,6 @@ void SetState(Core::System& system, State state, bool report_state_change,
       break;
     case State::Running:
     {
-      Rollback::OnlineMatch::EndPause();
       system.GetCPU().SetStepping(false);
       Wiimote::Resume();
       break;
