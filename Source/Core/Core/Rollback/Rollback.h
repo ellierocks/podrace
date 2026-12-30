@@ -8,7 +8,7 @@
 // ORCA_TEST_FULL_SNAPSHOTS=1, it is copied whole. Because saves and loads happen at the same
 // instruction, CPU, DSP, timing and device state all come back exactly. Subsystems check
 // InSnapshotDoState() to skip what a rollback must not touch: RAM inside DoState, JIT clears on
-// load, and NAND file contents.
+// load.
 
 #pragma once
 
@@ -33,7 +33,7 @@ namespace Rollback
 {
 // True while a rollback snapshot is being saved or loaded (CPU thread; single core only).
 bool InSnapshotDoState();
-// True only for local SnapshotRing saves/loads (not keyframes, which must be self-contained).
+// True only for SnapshotRing saves/loads (not a MachineImage, which must be self-contained).
 bool InRingSnapshotDoState();
 // True when the active ring snapshot tracks GameCube FakeVMEM via Cow / ARAM via UndoLog.
 bool InRingSnapshotWithCowFakeVMem();
@@ -68,8 +68,7 @@ public:
   SnapshotScope& operator=(const SnapshotScope&) = delete;
 };
 
-// A full machine image at a frame boundary: the keyframe a host sends to a player joining mid-game.
-// NAND contents are sent separately.
+// A full machine image at a frame boundary: a replay's states to seek to.
 struct MachineImage
 {
   // A part of `state` that isn't the game's: see HostOnlyScope.
@@ -149,12 +148,12 @@ public:
 
   // Returns true when the save had to allocate (a slot's first use, or a bigger state).
   bool Save(Core::System& system, s64 frame);
-  // Restores the snapshot taken at `frame`; false if missing or the state or NAND fails to restore.
+  // Restores the snapshot taken at `frame`; false if missing or the state fails to restore.
   // Only call from the frame-boundary hook: snapshots resume at the hook's pc, so loading elsewhere
   // would run the boundary twice.
   bool Load(Core::System& system, s64 frame);
   bool Has(s64 frame) const;
-  // Forgets every snapshot and stops the NAND journal. Call while emulation is still running.
+  // Forgets every snapshot. Call while emulation is still running.
   void Reset(Core::System& system);
   // Like Reset, but keeps copy-on-write page heat and undo-log buffers warm so resuming rollback
   // after a parked period avoids a cold page-fault storm.
@@ -170,21 +169,13 @@ public:
   // The non-RAM state from the most recent Save, for hashing and diagnostics.
   std::span<const u8> LastState() const;
 
-  // Keyframes for mid-game joins. Capture writes what Save would into `image`; call it from the
-  // frame-boundary hook. `stop_journal` stops the NAND journal the capture
-  // started, for callers with no ring to undo to. LoadMachineImage (not LoadImage: windows.h
-  // renames that) loads an image from another machine as `frame`; the NAND must already match it.
-  // `scratch`, kept between captures, saves making room for the state every time.
-  static bool Capture(Core::System& system, MachineImage* image, bool stop_journal,
+  // Writes what Save would into `image`; call it from the frame-boundary hook. `scratch`, kept between captures, saves making room for the state every time.
+  static bool Capture(Core::System& system, MachineImage* image,
                       Common::UniqueBuffer<u8>* scratch = nullptr);
-  bool LoadMachineImage(Core::System& system, MachineImage image, s64 frame);
   // Restores an image Capture made on this machine, without keeping it. Forgets every snapshot.
   bool RestoreImage(Core::System& system, const MachineImage& image);
 
 private:
-  // `redisplay` shows the snapshot's frame again: true for keyframes, false for rollbacks.
-  bool LoadSlot(Core::System& system, s64 frame, bool redisplay);
-
   struct Slot
   {
     s64 frame = -1;
@@ -193,13 +184,12 @@ private:
     std::vector<u8> l1_cache;
     Common::UniqueBuffer<u8> state;
     std::size_t state_size = 0;
-    u64 nand_journal_mark = 0;  // NAND journal position at save time
     // Copy-on-write snapshot id for MEM1/MEM2/FakeVMEM, or 0 when they are copied whole.
     u64 cow_id = 0;
     // Software UndoLog snapshot id for GameCube ARAM, or 0 when serialized in `state`.
     u64 aram_id = 0;
     u64 tmem_id = 0;
-    // How `state` was serialized (SnapshotScope flags), so LoadSlot decodes it identically.
+    // How `state` was serialized (SnapshotScope flags), so Load decodes it identically.
     bool ring_state = false;
     bool cow_fake_vmem = false;
     bool aram_undo = false;
@@ -228,11 +218,11 @@ private:
 // XXH3 of MEM1 then MEM2: the checksum players compare to detect a desync.
 u64 RamChecksum(std::span<const u8> mem1, std::span<const u8> mem2);
 
-// The pad a GameCube port (0-based) reports to the game this frame: RawInputOverride passed through
-// the input gate (InputGate.h). It fully replaces the host controller's status, so nothing local
+// The pad a GameCube port (0-based) reports to the game this frame: RawInputOverride without the
+// reset bit. It fully replaces the host controller's status, so nothing local
 // leaks into the emulated machine.
 std::optional<GCPadStatus> InputOverride(int port);
-// The pad before the input gate: the session's, the test harness's, or a neutral pad during boot
+// The session's pad, the test harness's, or a neutral pad during boot
 // in a session. This is what YG_PADREC records.
 std::optional<GCPadStatus> RawInputOverride(int port);
 // Whether the player's base configuration maps the first port to the GameCube adapter.
@@ -243,7 +233,8 @@ bool ReadsLocalGameCubeAdapter();
 
 // Any thread: this player pressed reset in a session. Their pad carries PAD_SYNCED_RESET for the
 // next half second of sampled frames, and every machine holds the reset button on exactly the
-// frames whose synced pads carry it. Online matches only; elsewhere it is logged and dropped.
+// frames whose synced pads carry it. Link matches and solo runs only; elsewhere it is logged and
+// dropped.
 void RequestSyncedReset();
 
 // Called by the game profile's frame-boundary hook once per frame. Runs in the host's
@@ -252,7 +243,6 @@ void OnFrameBoundary(const Core::CPUThreadGuard& guard);
 // This thread's FPCR (ARM64) or MXCSR (x86-64); for tests.
 u64 HostFloatControlForTests();
 // At a boundary, on the CPU thread: how long the game itself held the shown frame that just ended
-// past one video frame (Events::GameHeldMs; 0 for a re-run), in ms and in video frames.
+// past one video frame (Events::GameHeldMs; 0 for a re-run).
 double LastFrameHeldMs();
-int LastFrameHeldFrames();
 }  // namespace Rollback

@@ -13,12 +13,9 @@
 //                           poke <frame> <address> <value>  write a RAM word at the end of that
 //                                                 frame, on every pass (test setup, e.g. money)
 //                           peek <from> <to> <address>  log a RAM word whenever it changes
-//                         @<scene> before a rule counts from/to from entering that scene;
-//                         @<scene>:<n> applies only on the n-th entry (1 is the first).
 //                         Buttons A B X Y Z L R START UP DOWN LEFT RIGHT; axes SX= SY= CX= CY=
 //                         (0-255, 128 is centre). RESET holds the console's reset button
 //                         (PAD_SYNCED_RESET), sent with the pad like a button.
-//   YG_SCENES=1           log scene changes (needs a profile scene reader; Brawl only for now)
 //   YG_EXIT_AFTER=<n>     stop emulation at the end of first-pass frame n
 //   YG_HASHLOG=<file>     per-frame RAM hash; ignored under YG_SYNCTEST
 //   YG_SHOT_EVERY=<n>     screenshot every n first-pass frames, starting at YG_SHOT_FROM
@@ -53,12 +50,10 @@
 //                         _SPIKE=<period ms>,<length ms>[,<from frame>]: hold remote packets for
 //                         length ms of every period, then deliver them at once. Use with
 //                         YG_THROTTLE=1 to see stalls and the catch-up after them.
-// In a session, the harness also logs a hash of the game's session-NAND save at exit.
 
 #pragma once
 
 #include <optional>
-#include <string>
 
 #include "Core/Rollback/Rollback.h"
 
@@ -73,14 +68,8 @@ bool Active();
 // The script's pad for the frame at hand, which on a re-run is the pad its first run had. `live`
 // gives the newest frame's even inside a re-run, as a controller read there would.
 std::optional<GCPadStatus> InputOverride(int port, bool live = false);
-// Isolated command harness only: replace the per-port script from stdin; empty resets it.
-bool SetInputScriptForTest(const std::string& path);
 // Tells the harness a session rolled back to the start of `frame` at this boundary.
 void RewindTo(int frame);
-// Tells the harness this boundary's rewind (RewindTo) put back this game's own earlier state as a
-// new timeline (a fresh start, a join's restore of the origin, a way back to the player's own
-// game): the frames from it run for the first time, though their numbers ran before.
-void Restart();
 // Makes the input script's pokes for the frame that just ended, on every pass, and logs its peeks.
 // Call it before the session: a poke has to be in the state the session saves here, and mustn't land
 // in the earlier state it may put back. Either mistake changes RAM on one side only.

@@ -18,8 +18,7 @@ namespace Core
 class System;
 }
 
-// A two-player match over a direct link, set up by the Podrace launcher (Launcher/) rather than a
-// YouGame room. Both players boot the game together and the session runs from frame 0, so no
+// A two-player match over a direct link, set up by the Podrace launcher (Launcher/). Both players boot the game together and the session runs from frame 0, so no
 // keyframe travels at startup. A confirmed desync can trigger a repair (LinkRepair.h).
 //
 // The launcher starts Orca with:
@@ -30,7 +29,6 @@ class System;
 //   ORCA_LINK_DELAY=<n>      input delay in frames (default 2; 0 adapts from 2)
 //   ORCA_LINK_STUN=<host:port>  STUN server (default stun.cloudflare.com:3478)
 //   ORCA_LINK_TURN=<host:port>, ORCA_LINK_TURN_USER, ORCA_LINK_TURN_PASS  optional relay
-//   ORCA_LINK_PERF=<off|fps|detailed>  the overlay's frame meter (default off)
 //   ORCA_LINK_PARK=<1|on|true>         opt-in: pause rollback while one LSW1 player is dropped out
 //   ORCA_LINK_RECORD=<file>  the run's final pads and checksums, for a replay (LinkReplay.h)
 //   ORCA_LINK_WATCH=<hex address>:<size>,...  with ORCA_LINK_WATCH_OUT=<file>: RAM logged as each
@@ -54,7 +52,7 @@ bool Enabled();
 // still starts at the first frame boundary. No effect unless Enabled().
 void Prestart();
 
-// At each frame boundary, on the CPU thread, like OnlineMatch::OnBoundary. Returns the frame a
+// At each frame boundary, on the CPU thread. Returns the frame a
 // rollback landed on.
 std::optional<int> OnBoundary(Core::System& system,
                               const std::function<Orca::Net::Pad(int local_seat)>& local_pad);

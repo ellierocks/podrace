@@ -12,7 +12,6 @@
 #include <numeric>
 #include <optional>
 #include <string>
-#include <string_view>
 #include <thread>
 #include <unordered_map>
 
@@ -25,10 +24,8 @@
 #include "Common/IOFile.h"
 #include "Common/Logging/Log.h"
 #include "Core/Core.h"
-#include "Core/ConfigManager.h"
 #include "Core/HW/Memmap.h"
 #include "Core/Orca/Profile.h"
-#include "Core/Orca/UX/UX.h"
 #include "Core/PowerPC/JitCommon/JitBase.h"
 #include "Core/PowerPC/JitCommon/JitCache.h"
 #include "Core/PowerPC/JitInterface.h"
@@ -58,41 +55,27 @@ bool InRam(u32 start, u32 end)
   return start < end && (end <= MEM1_END || (start >= MEM2_PHYSICAL && end <= MEM2_END));
 }
 
-// Brawl (NTSC-U, rev 2), Project+ included: gfSceneManager* at 0x805A0060, its current scene at
-// +0x4, and the scene's name (char*) at +0x0. A match is the scMelee scene, starting after the load
-// that follows character and stage select.
-constexpr u32 SCENE_MANAGER = 0x805A0060;
-constexpr std::string_view MATCH_SCENE = "scMelee";
-
-// Warm-up runs for at most WARM_FRAMES from a match's first frame. The first sweep gets BUDGET_US
+// Warm-up runs for at most WARM_FRAMES from the game's first frame. The first sweep gets BUDGET_US
 // per frame boundary (loading frames are cheap to emulate). Blocks whose words weren't in RAM yet
 // are retried every SWEEP_EVERY frames with LATE_BUDGET_US, since that happens during play.
-constexpr int WARM_FRAMES = 600;
-constexpr int BOOT_WARM_FRAMES = 1200;
+constexpr int WARM_FRAMES = 1200;
 constexpr int SWEEP_EVERY = 30;
 constexpr int BUDGET_US = 8000;
 constexpr int LATE_BUDGET_US = 1000;
-// Each block is due LEAD frames before the frame it first ran in the recorded match, since a match
-// can load a little faster than the recorded one. The sweep may exceed BUDGET_US to meet deadlines,
-// spreading the work evenly over the frames left. This matters for Project+, which runs its match
-// code ~22 frames after scMelee starts: on a slow JIT, compiling it all at once would cost one very
-// long frame, while paced it lengthens loading frames that show a still image.
+// Each block is due LEAD frames before the frame it first ran in the recorded run, since a run can
+// load a little faster than the recorded one. The sweep may exceed BUDGET_US to meet deadlines,
+// spreading the work evenly over the frames left.
 constexpr int LEAD = 3;
 // Hard cap on one boundary's sweep: a sweep that fell behind catches up over several frames instead
 // of in one long frame during play. Leaves room for a host ~2.5x slower than a typical PC.
 constexpr int MAX_SWEEP_US = 100'000;
-// JIT space reserved at a match's first frame (JitBase::ReserveForBlocks): a process's first match
-// compiles its whole start (~30,000 blocks for Brawl, ~28,000 for Project+); later ones compile
-// little.
-constexpr std::size_t FIRST_MATCH_BLOCKS = 32'000;
-constexpr std::size_t LATER_MATCH_BLOCKS = 8'000;
-// Recording: blocks compiled in a match's first RECORD_FRAMES frames. A block counts only if its
+// JIT space reserved at the start (JitBase::ReserveForBlocks), at least this many blocks.
+constexpr std::size_t START_BLOCKS = 32'000;
+// Recording: blocks compiled in the game's first RECORD_FRAMES frames. A block counts only if its
 // words are unchanged STABLE_AFTER frames after compiling, so code rewritten without an
 // invalidation is never compiled ahead.
-constexpr int RECORD_FRAMES = 600;
-constexpr int BOOT_RECORD_FRAMES = 2400;
+constexpr int RECORD_FRAMES = 2400;
 static_assert(WARM_FRAMES <= RECORD_FRAMES);
-static_assert(BOOT_WARM_FRAMES <= BOOT_RECORD_FRAMES);
 constexpr int STABLE_AFTER = 60;
 
 template <typename T>
@@ -149,64 +132,29 @@ std::string FilePath()
   return File::GetUserPath(D_CACHE_IDX) + (profile ? profile->game_id : "unknown") + ".jitwarm";
 }
 
-// Orca's shipped list (Data/Sys/Orca/<profile>.jitwarm) for a player who has none yet, so their
-// first match doesn't compile its whole start live. Recorded from reference matches and
-// hash-checked like the player's own; the player's list takes over after the first match.
+// The shipped list (Data/Sys/Orca/<profile>.jitwarm) for a player who has none yet, so their first
+// run doesn't compile its whole start live. Recorded from reference runs and hash-checked like the
+// player's own; the player's list takes over after the first run.
 // ORCA_JITWARM_SEED=0 disables it.
 std::string SeedPath()
 {
   const Profile* profile = ActiveProfile();
   if (!profile || GetEnv("ORCA_JITWARM_SEED") == "0")
     return {};
-  // Mod mode: the bundle's JIT seed, when it has one (host-only: not in the tree hash).
-  if (profile->mod)
-    return profile->mod->JitWarmPath();
   return File::GetSysDirectory() + "Orca/" + profile->game_id + ".jitwarm";
 }
 
-// The pack format's cap on orca/jitwarm is the same as Decode's.
-static_assert(Mod::MAX_JITWARM_BYTES == JitWarm::MAX_FILE_BYTES);
-
-// Empty when missing, unreadable or over Mod::MAX_JITWARM_BYTES (a mod's orca/jitwarm may be up to
-// 4 GiB in its tree.json; Orca's seeds and a player's list are about 1 MB).
+// Empty when missing, unreadable or over MAX_FILE_BYTES (the lists are about 1 MB).
 std::vector<u8> ReadWhole(const std::string& path)
 {
   std::vector<u8> bytes;
-  if (File::IOFile in(path, "rb"); in && in.GetSize() <= Mod::MAX_JITWARM_BYTES)
+  if (File::IOFile in(path, "rb"); in && in.GetSize() <= MAX_FILE_BYTES)
   {
     bytes.resize(in.GetSize());
     if (!in.ReadBytes(bytes.data(), bytes.size()))
       bytes.clear();
   }
   return bytes;
-}
-
-// Whether the current scene is a match; nullopt while the scene can't be read (boot, transitions).
-std::optional<bool> InMatch(const Core::CPUThreadGuard& guard)
-{
-  const auto mapped = [&guard](u32 address) {
-    return PowerPC::MMU::HostIsRAMAddress(guard, address);
-  };
-  if (!mapped(SCENE_MANAGER))
-    return std::nullopt;
-  const u32 manager = PowerPC::MMU::HostRead<u32>(guard, SCENE_MANAGER);
-  if (!mapped(manager + 0x4))
-    return std::nullopt;
-  const u32 scene = PowerPC::MMU::HostRead<u32>(guard, manager + 0x4);
-  if (!mapped(scene))
-    return std::nullopt;
-  const u32 name = PowerPC::MMU::HostRead<u32>(guard, scene);
-  for (u32 i = 0; i <= MATCH_SCENE.size(); ++i)
-  {
-    if (!mapped(name + i))
-      return std::nullopt;
-    const char c = static_cast<char>(PowerPC::MMU::HostRead<u8>(guard, name + i));
-    if (i == MATCH_SCENE.size())
-      return c == '\0';
-    if (c != MATCH_SCENE[i])
-      return false;
-  }
-  return false;
 }
 
 enum class Status : u8
@@ -237,37 +185,29 @@ public:
 
 private:
   bool Enabled();
-  void StartMatch();
-  void EndMatch();
+  void Start();
   void StopWarm();
   void Warm(const Core::CPUThreadGuard& guard);
   void CheckStable(int up_to_frame);
   void FinishRecording();
   void LogWarm();
   void LogGame(int frame);
-  void LogPresence(const Core::CPUThreadGuard& guard);
   std::span<const u8> Mem1() const;
   std::span<const u8> Mem2() const;
 
   bool m_checked = false;
   bool m_enabled = false;
-  bool m_boot_mode = false;
   int m_budget_us = BUDGET_US;
   int m_test_slow_us = 0;     // ORCA_TEST_JITWARM_SLOW_US: adds this much to each compile
   bool m_log_frames = false;  // ORCA_JITWARM_LOG=1: a line per boundary that compiled
-  bool m_log_presence = false;  // ORCA_JITWARM_LOG=2: also which listed blocks are in RAM
   std::string m_path;
   std::string m_seed_path;  // Orca's shipped list, used when the player has none (SeedPath)
-  // A flat bundle's seed as it was verified (Mod.h ModInfo::flat_jitwarm): read from here, never
-  // from m_seed_path again.
-  std::optional<std::vector<u8>> m_seed_bytes;
 
-  bool m_seen_other_scene = false;  // a match starts only from another scene, not on a join
-  bool m_in_match = false;
-  int m_match_frame = 0;
-  int m_matches = 0;
+  bool m_active = false;
+  int m_frame = 0;
+  bool m_started = false;
 
-  // Blocks known before this match, and what this match did with them.
+  // Blocks known before this run, and what it did with them.
   std::vector<Block> m_known;
   std::vector<Status> m_status;
   // Blocks this sweep looks at, earliest `when` first, and those left for the next sweep.
@@ -279,7 +219,7 @@ private:
   bool m_warming = false;
   bool m_compiling = false;  // inside a warm-up compile, not the game's own
 
-  // This match's own compiles.
+  // The game's own compiles.
   bool m_recording = false;
   std::deque<Fresh> m_fresh;
   std::vector<Block> m_stable;
@@ -291,7 +231,6 @@ private:
   int m_game_total = 0, m_game_warmed = 0, m_game_unreached = 0, m_game_present = 0,
       m_game_unlisted = 0;
   std::vector<u32> m_game_gone;  // a few warmed blocks the game compiled again
-  int m_boundaries = 0;
   bool m_logged_frame = false;  // this boundary's warm-up line is logged
 
   // Warm-up counts for the log.
@@ -299,7 +238,7 @@ private:
   int m_first_frame = -1, m_last_frame = -1;
   double m_ms = 0, m_max_frame_ms = 0;
 
-  // The file is read and written on m_io; StartMatch picks up the result from m_ready.
+  // The file is read and written on m_io; Start picks up the result from m_ready.
   std::thread m_io;
   std::mutex m_mutex;
   std::optional<std::vector<Block>> m_ready;
@@ -317,23 +256,15 @@ bool State::Enabled()
   if (m_checked)
     return m_enabled;
   m_checked = true;
-  m_boot_mode = !ScenesReadable() && ActiveProfile() != nullptr;
-  m_enabled = SessionActive() && (ScenesReadable() || m_boot_mode) && GetEnv("ORCA_JITWARM") != "0";
+  m_enabled = SessionActive() && ActiveProfile() && GetEnv("ORCA_JITWARM") != "0";
   if (const std::string budget = GetEnv("ORCA_JITWARM_BUDGET_US"); !budget.empty())
     m_budget_us = std::clamp(std::atoi(budget.c_str()), 0, 100'000);
   if (const std::string slow = GetEnv("ORCA_TEST_JITWARM_SLOW_US"); !slow.empty())
     m_test_slow_us = std::clamp(std::atoi(slow.c_str()), 0, 10'000);
   const std::string log = GetEnv("ORCA_JITWARM_LOG");
-  m_log_frames = log == "1" || log == "2";
-  m_log_presence = log == "2";
+  m_log_frames = log == "1";
   m_path = FilePath();
   m_seed_path = SeedPath();
-  if (const Profile* profile = ActiveProfile();
-      profile && profile->mod && profile->mod->flat && !m_seed_path.empty())
-  {
-    const std::string& seed = profile->mod->flat_jitwarm;
-    m_seed_bytes.emplace(seed.begin(), seed.end());
-  }
   if (m_enabled)
     NOTICE_LOG_FMT(ROLLBACK, "JIT warm-up: on ({}, {} us per frame)", m_path, m_budget_us);
   return m_enabled;
@@ -353,7 +284,7 @@ std::span<const u8> State::Mem2() const
 
 void State::OnBlockFinalized(const JitBlock& jit_block)
 {
-  if (m_log_frames && m_in_match && !m_compiling)
+  if (m_log_frames && m_active && !m_compiling)
   {
     ++m_game_total;
     const auto it = m_index.find((u64{jit_block.effectiveAddress} << 32) | jit_block.feature_flags);
@@ -376,7 +307,7 @@ void State::OnBlockFinalized(const JitBlock& jit_block)
   b.effective = jit_block.effectiveAddress;
   b.physical = jit_block.physicalAddress;
   b.flags = jit_block.feature_flags;
-  b.when = static_cast<u16>(std::clamp(m_match_frame, 0, 0xFFFF));
+  b.when = static_cast<u16>(std::clamp(m_frame, 0, 0xFFFF));
   for (const auto& [start, end] : jit_block.physical_addresses)
   {
     if (b.ranges.size() == MAX_RANGES)
@@ -391,10 +322,10 @@ void State::OnBlockFinalized(const JitBlock& jit_block)
   if (!hash)
     return;
   b.hash = *hash;
-  m_fresh.push_back({std::move(b), m_match_frame});
+  m_fresh.push_back({std::move(b), m_frame});
 }
 
-void State::StartMatch()
+void State::Start()
 {
   if (m_io.joinable())
     m_io.join();
@@ -406,9 +337,9 @@ void State::StartMatch()
       m_ready.reset();
     }
   }
-  m_in_match = true;
-  m_match_frame = 0;
-  ++m_matches;
+  m_active = true;
+  m_frame = 0;
+  m_started = true;
   m_queue.resize(m_known.size());
   std::iota(m_queue.begin(), m_queue.end(), 0u);
   std::stable_sort(m_queue.begin(), m_queue.end(),
@@ -441,16 +372,7 @@ void State::StartMatch()
       m_index.emplace((u64{m_known[i].effective} << 32) | m_known[i].flags, i);
   }
   m_game_total = m_game_warmed = m_game_unreached = m_game_present = m_game_unlisted = 0;
-  NOTICE_LOG_FMT(ROLLBACK, "JIT warm-up: match {} starts, {} blocks known", m_matches,
-                 m_known.size());
-}
-
-void State::EndMatch()
-{
-  m_in_match = false;
-  StopWarm();
-  if (m_recording)
-    FinishRecording();
+  NOTICE_LOG_FMT(ROLLBACK, "JIT warm-up: starting, {} blocks known", m_known.size());
 }
 
 void State::StopWarm()
@@ -470,11 +392,11 @@ void State::LogWarm()
     given_up += status == Status::GivenUp;
   }
   NOTICE_LOG_FMT(ROLLBACK,
-                 "JIT warm-up: match {}: {} of {} blocks compiled ahead ({:.1f} ms, frames {} to "
+                 "JIT warm-up: {} of {} blocks compiled ahead ({:.1f} ms, frames {} to "
                  "{}, at most {:.1f} ms in one), {} already compiled, {} not in RAM, {} given up "
                  "({} discarded), {} sweeps, {} boundaries without room",
-                 m_matches, m_compiled, m_known.size(), m_ms, m_first_frame, m_last_frame,
-                 m_max_frame_ms, m_present, waiting, given_up, m_discarded, m_sweeps, m_no_room);
+                 m_compiled, m_known.size(), m_ms, m_first_frame, m_last_frame, m_max_frame_ms,
+                 m_present, waiting, given_up, m_discarded, m_sweeps, m_no_room);
 }
 
 void State::LogGame(int frame)
@@ -490,37 +412,6 @@ void State::LogGame(int frame)
   }
   m_game_gone.clear();
   m_game_total = m_game_warmed = m_game_unreached = m_game_present = m_game_unlisted = 0;
-}
-
-// ORCA_JITWARM_LOG=2, every 30 boundaries outside a match: how many listed blocks could be compiled
-// now and how many the JIT already has.
-void State::LogPresence(const Core::CPUThreadGuard& guard)
-{
-  std::lock_guard lock(m_mutex);
-  const std::vector<Block>* known = m_ready ? &*m_ready : nullptr;
-  if (!known || known->empty())
-    return;
-  auto& system = guard.GetSystem();
-  auto* jit = static_cast<JitBase*>(system.GetJitInterface().GetCore());
-  if (!jit)
-    return;
-  JitBaseBlockCache& cache = *jit->GetBlockCache();
-  auto& mmu = system.GetMMU();
-  const u32 flags = system.GetPPCState().feature_flags;
-  const auto mem1 = Mem1(), mem2 = Mem2();
-  int in_ram = 0, compiled = 0;
-  for (const Block& b : *known)
-  {
-    if (b.flags != flags || mmu.InstructionBATTranslate(b.effective) != b.physical)
-      continue;
-    if (cache.GetBlockFromStartAddress(b.effective, static_cast<CPUEmuFeatureFlags>(flags)))
-      ++compiled;
-    else if (HashRanges(mem1, mem2, b.ranges) == b.hash)
-      ++in_ram;
-  }
-  NOTICE_LOG_FMT(ROLLBACK,
-                 "JIT warm-up: boundary {} (no match): of {} listed, {} compiled, {} more in RAM",
-                 m_boundaries, known->size(), compiled, in_ram);
 }
 
 void State::CheckStable(int up_to_frame)
@@ -543,21 +434,21 @@ void State::FinishRecording()
   StopWarm();
   m_recording = false;
   // Check the youngest blocks now, while their code is still loaded.
-  CheckStable(m_match_frame);
+  CheckStable(m_frame);
   NOTICE_LOG_FMT(ROLLBACK,
-                 "JIT warm-up: match {} compiled {} blocks itself in its first {} frames ({} "
+                 "JIT warm-up: the game compiled {} blocks itself in its first {} frames ({} "
                  "rewritten since, not kept)",
-                 m_matches, m_stable.size(), m_match_frame, m_unstable);
+                 m_stable.size(), m_frame, m_unstable);
   if (m_io.joinable())
     m_io.join();
-  // Merged and written off the CPU thread; the next match takes the result.
-  // Blocks found or compiled this match have their age reset.
+  // Merged and written off the CPU thread, for the next run. Blocks found or compiled in this one
+  // have their age reset.
   std::vector<bool> seen(m_status.size());
   for (std::size_t i = 0; i < m_status.size(); ++i)
     seen[i] = m_status[i] == Status::Present || m_status[i] == Status::Compiled;
   m_io = std::thread([this, known = std::move(m_known), seen = std::move(seen),
                       learned = std::move(m_stable)]() mutable {
-    std::vector<Block> merged = Merge(std::move(known), seen, std::move(learned));
+    const std::vector<Block> merged = Merge(std::move(known), seen, std::move(learned));
     const std::vector<u8> bytes = Encode(merged);
     const std::string temp = m_path + ".tmp";
     bool written = false;
@@ -568,12 +459,7 @@ void State::FinishRecording()
     }
     if (!written || !File::Rename(temp, m_path))
       WARN_LOG_FMT(ROLLBACK, "JIT warm-up: could not write {}", m_path);
-    const std::size_t count = merged.size();
-    {
-      std::lock_guard lock(m_mutex);
-      m_ready = std::move(merged);
-    }
-    INFO_LOG_FMT(ROLLBACK, "JIT warm-up: {} blocks kept ({} bytes)", count, bytes.size());
+    INFO_LOG_FMT(ROLLBACK, "JIT warm-up: {} blocks kept ({} bytes)", merged.size(), bytes.size());
   });
   m_known.clear();
   m_stable.clear();
@@ -590,7 +476,7 @@ void State::Warm(const Core::CPUThreadGuard& guard)
   auto* jit = static_cast<JitBase*>(system.GetJitInterface().GetCore());
   if (!jit)
     return;
-  if (m_cursor == 0 && m_match_frame < m_next_sweep)
+  if (m_cursor == 0 && m_frame < m_next_sweep)
     return;
   auto& ppc_state = system.GetPPCState();
   auto& mmu = system.GetMMU();
@@ -605,7 +491,7 @@ void State::Warm(const Core::CPUThreadGuard& guard)
   // The first sweep gets at least this far, past the budget if it must (see LEAD), but never past
   // MAX_SWEEP_US.
   const std::size_t must_reach =
-      m_sweeps == 0 ? PacedTarget(m_due, m_cursor, m_match_frame, LEAD) : m_cursor;
+      m_sweeps == 0 ? PacedTarget(m_due, m_cursor, m_frame, LEAD) : m_cursor;
   const auto hard_deadline = start + std::chrono::microseconds(std::max(m_budget_us, MAX_SWEEP_US));
   bool compiled_here = false;
   const int compiled_before = m_compiled, discarded_before = m_discarded;
@@ -619,7 +505,7 @@ void State::Warm(const Core::CPUThreadGuard& guard)
       m_queue.swap(m_waiting);
       m_waiting.clear();
       m_cursor = 0;
-      m_next_sweep = m_match_frame + SWEEP_EVERY;
+      m_next_sweep = m_frame + SWEEP_EVERY;
       ++m_sweeps;
       break;
     }
@@ -646,7 +532,7 @@ void State::Warm(const Core::CPUThreadGuard& guard)
     }
     if (HashRanges(mem1, mem2, b.ranges) != b.hash)
     {
-      // Not loaded yet, or different code at that address this match.
+      // Not loaded yet, or different code at that address this time.
       ++not_in_ram;
       m_waiting.push_back(index);
       ++m_cursor;
@@ -668,7 +554,7 @@ void State::Warm(const Core::CPUThreadGuard& guard)
     if (!fit)
     {
       // Bigger than the free code space (no real game's block comes close): the JIT dropped it.
-      // Stop warming this match rather than try more of the list.
+      // Stop warming rather than try more of the list.
       WARN_LOG_FMT(ROLLBACK, "JIT warm-up: {:08x} did not fit in the free code space; stopping",
                    b.effective);
       status = Status::GivenUp;
@@ -687,7 +573,7 @@ void State::Warm(const Core::CPUThreadGuard& guard)
       {
         const JitBlock* slow = cache.GetBlockFromStartAddress(b.effective, flags);
         NOTICE_LOG_FMT(ROLLBACK, "JIT warm-up: frame {}: {:08x} took {:.2f} ms ({} instructions)",
-                       m_match_frame, b.effective, compile_ms, slow ? slow->originalSize : 0);
+                       m_frame, b.effective, compile_ms, slow ? slow->originalSize : 0);
       }
     }
     if (m_test_slow_us > 0)
@@ -735,8 +621,8 @@ void State::Warm(const Core::CPUThreadGuard& guard)
   if (compiled_here)
   {
     if (m_first_frame < 0)
-      m_first_frame = m_match_frame;
-    m_last_frame = m_match_frame;
+      m_first_frame = m_frame;
+    m_last_frame = m_frame;
   }
   if (m_log_frames)
   {
@@ -744,7 +630,7 @@ void State::Warm(const Core::CPUThreadGuard& guard)
     NOTICE_LOG_FMT(ROLLBACK,
                    "JIT warm-up: frame {}: {} compiled, {} discarded, {} not in RAM, {:.2f} ms ({} "
                    "due)",
-                   m_match_frame, m_compiled - compiled_before, m_discarded - discarded_before,
+                   m_frame, m_compiled - compiled_before, m_discarded - discarded_before,
                    not_in_ram, ms, must_reach - cursor_before);
   }
   if (m_queue.empty())
@@ -765,11 +651,11 @@ void State::OnBoundary(const Core::CPUThreadGuard& guard)
         WARN_LOG_FMT(ROLLBACK, "JIT warm-up: {} is not readable, starting over", m_path);
       if (!blocks && !m_seed_path.empty())
       {
-        blocks = Decode(m_seed_bytes ? *m_seed_bytes : ReadWhole(m_seed_path));
+        blocks = Decode(ReadWhole(m_seed_path));
         if (blocks)
         {
           NOTICE_LOG_FMT(ROLLBACK,
-                         "JIT warm-up: no list of this player's yet; Orca's {} ({} blocks)",
+                         "JIT warm-up: no list of this player's yet; the shipped {} ({} blocks)",
                          m_seed_path, blocks->size());
         }
       }
@@ -779,100 +665,48 @@ void State::OnBoundary(const Core::CPUThreadGuard& guard)
     });
   }
 
-  ++m_boundaries;
-  const int warm_frames = m_boot_mode ? BOOT_WARM_FRAMES : WARM_FRAMES;
-  const int record_frames = m_boot_mode ? BOOT_RECORD_FRAMES : RECORD_FRAMES;
-  if (m_log_frames && m_in_match && m_match_frame < record_frames)
-    LogGame(m_match_frame);
+  if (m_log_frames && m_active && m_frame < RECORD_FRAMES)
+    LogGame(m_frame);
 
-  if (m_boot_mode)
+  if (!m_active)
   {
-    if (!m_in_match)
+    if (m_started)
+      return;
+    bool ready = false;
     {
-      if (m_matches > 0)
-        return;
-      bool ready = false;
-      {
-        std::lock_guard lock(m_mutex);
-        ready = m_ready.has_value();
-      }
-      if (!ready)
-        return;
-      StartMatch();
-      if (auto* jit = static_cast<JitBase*>(guard.GetSystem().GetJitInterface().GetCore()))
-      {
-        jit->ReserveForBlocks(std::max(m_known.size(), FIRST_MATCH_BLOCKS));
-      }
+      std::lock_guard lock(m_mutex);
+      ready = m_ready.has_value();
     }
-    else
-    {
-      ++m_match_frame;
-    }
+    if (!ready)
+      return;
+    Start();
+    if (auto* jit = static_cast<JitBase*>(guard.GetSystem().GetJitInterface().GetCore()))
+      jit->ReserveForBlocks(std::max(m_known.size(), START_BLOCKS));
   }
   else
   {
-    const std::optional<bool> in_match = InMatch(guard);
-    if (!in_match)
-      return;
-    if (!m_in_match)
-    {
-      if (!*in_match)
-      {
-        m_seen_other_scene = true;
-        if (m_log_presence && m_boundaries % 30 == 0)
-          LogPresence(guard);
-        return;
-      }
-      if (!m_seen_other_scene)
-        return;  // joined a match already running: its code compiles as it runs
-      StartMatch();
-      // Grow the JIT's tables now, behind the loading image, not inside a compile during play.
-      if (auto* jit = static_cast<JitBase*>(guard.GetSystem().GetJitInterface().GetCore()))
-      {
-        const auto start = std::chrono::steady_clock::now();
-        jit->ReserveForBlocks(m_matches == 1 ? std::max(m_known.size(), FIRST_MATCH_BLOCKS) :
-                                               LATER_MATCH_BLOCKS);
-        if (m_log_frames)
-        {
-          NOTICE_LOG_FMT(
-              ROLLBACK, "JIT warm-up: frame 0: the JIT's tables made room in {:.2f} ms",
-              std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start)
-                  .count());
-        }
-      }
-    }
-    else if (!*in_match)
-    {
-      EndMatch();
-      m_seen_other_scene = true;
-      return;
-    }
-    else
-    {
-      ++m_match_frame;
-    }
+    ++m_frame;
   }
 
   if (m_recording)
   {
-    CheckStable(m_match_frame - STABLE_AFTER);
-    if (m_match_frame >= record_frames)
+    CheckStable(m_frame - STABLE_AFTER);
+    if (m_frame >= RECORD_FRAMES)
       FinishRecording();
   }
   m_logged_frame = false;
   if (m_warming)
   {
-    if (m_match_frame >= warm_frames)
+    if (m_frame >= WARM_FRAMES)
       StopWarm();
     else
       Warm(guard);
   }
-  if (m_boot_mode && !m_recording && !m_warming)
-    m_in_match = false;
-  // In this mode every boundary of a match's first frames gets a line, so each frame can be placed
-  // in time (Tools/orca/match-start.mjs --from-frame).
-  if (m_log_frames && m_in_match && m_match_frame < record_frames && !m_logged_frame)
-    NOTICE_LOG_FMT(ROLLBACK, "JIT warm-up: frame {}: nothing to warm", m_match_frame);
+  if (!m_recording && !m_warming)
+    m_active = false;
+  // With the log on, every boundary of the first frames gets a line, so each can be placed in time.
+  if (m_log_frames && m_active && m_frame < RECORD_FRAMES && !m_logged_frame)
+    NOTICE_LOG_FMT(ROLLBACK, "JIT warm-up: frame {}: nothing to warm", m_frame);
 }
 }  // namespace
 
@@ -1017,7 +851,7 @@ std::vector<Block> Merge(std::vector<Block> known, const std::vector<bool>& seen
   std::erase_if(known, [](const Block& b) { return b.age > MAX_AGE; });
   if (known.size() > MAX_BLOCKS)
   {
-    // Youngest first, and among them, what a match runs first.
+    // Youngest first, and among them, what the game runs first.
     std::stable_sort(known.begin(), known.end(), [](const Block& a, const Block& b) {
       return a.age != b.age ? a.age < b.age : a.when < b.when;
     });
@@ -1029,7 +863,7 @@ std::vector<Block> Merge(std::vector<Block> known, const std::vector<bool>& seen
 void OnBlockFinalized(const JitBlock& block)
 {
   // Recording can still be armed from a previous boot in this process.
-  if (ScenesReadable() || ActiveProfile() != nullptr)
+  if (ActiveProfile())
     GetState().OnBlockFinalized(block);
 }
 
@@ -1038,50 +872,4 @@ void OnBoundary(const Core::CPUThreadGuard& guard)
   GetState().OnBoundary(guard);
 }
 
-// Only modules that can read these scenes use Brawl's warm-up timing and diagnostics.
-bool ScenesReadable()
-{
-  const auto& running = SConfig::GetInstance();
-  return Orca::UX::Game().ScenesReadable(running.GetGameID(), running.GetRevision());
-}
-
-std::optional<bool> SceneIsMatch(const Core::CPUThreadGuard& guard)
-{
-  if (!ScenesReadable())
-    return std::nullopt;
-  return InMatch(guard);
-}
-
-std::optional<Scene> CurrentScene(const Core::CPUThreadGuard& guard)
-{
-  if (!ScenesReadable())
-    return std::nullopt;
-  const auto mapped = [&guard](u32 address) {
-    return PowerPC::MMU::HostIsRAMAddress(guard, address);
-  };
-  if (!mapped(SCENE_MANAGER))
-    return std::nullopt;
-  const u32 manager = PowerPC::MMU::HostRead<u32>(guard, SCENE_MANAGER);
-  if (!mapped(manager + 0x4))
-    return std::nullopt;
-  const u32 scene = PowerPC::MMU::HostRead<u32>(guard, manager + 0x4);
-  if (!mapped(scene))
-    return std::nullopt;
-  return Scene{scene, PowerPC::MMU::HostRead<u32>(guard, scene)};
-}
-
-std::string SceneName(const Core::CPUThreadGuard& guard, u32 name)
-{
-  if (!ScenesReadable())
-    return {};
-  std::string out;
-  for (u32 i = 0; i < 31 && PowerPC::MMU::HostIsRAMAddress(guard, name + i); ++i)
-  {
-    const char c = static_cast<char>(PowerPC::MMU::HostRead<u8>(guard, name + i));
-    if (c == '\0')
-      break;
-    out.push_back(c >= 0x20 && c < 0x7F ? c : '?');
-  }
-  return out;
-}
 }  // namespace Orca::JitWarm

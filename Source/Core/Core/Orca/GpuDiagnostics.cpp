@@ -44,13 +44,6 @@ bool SampleDue(Clock::time_point now, std::optional<Clock::time_point> last, boo
   return force || !last || (now >= *last && now - *last >= std::chrono::seconds(60));
 }
 
-std::optional<u64> FrameNumber(int frame)
-{
-  if (frame < 0)
-    return std::nullopt;
-  return static_cast<u64>(frame);
-}
-
 size_t FormatMemory(char* out, size_t size, const Memory& m)
 {
   Line line(out, size);
@@ -131,13 +124,7 @@ size_t FormatRender(char* out, size_t size, const Render& r)
   line.Dec(r.vertex) << " uber-pixel ";
   line.Dec(r.uber_pixel) << " uber-vertex ";
   line.Dec(r.uber_vertex) << " presented ";
-  line.Dec(r.presented) << " scene ";
-  OneLine(line, r.scene);
-  line << " scene-at ";
-  Number(line, r.scene_frame);
-  line << " frame ";
-  Number(line, r.frame);
-  line << " removed ";
+  line.Dec(r.presented) << " removed ";
   line.Hex(r.removed_reason, 8);
   return line.Length();
 }
@@ -155,10 +142,6 @@ namespace
 {
 std::mutex s_memory_mutex;
 std::optional<Clock::time_point> s_last_memory;
-std::mutex s_scene_mutex;
-std::array<char, 64> s_scene{'u', 'n', 'k', 'n', 'o', 'w', 'n'};
-std::optional<u64> s_scene_frame;
-std::atomic<int> s_frame{-1};
 std::array<std::atomic<u32>, 4> s_shaders{};
 }  // namespace
 
@@ -217,29 +200,10 @@ void LogMemory(bool force)
   s_last_memory = Clock::now();
 }
 
-void ResetScene()
+void ResetShaderCounts()
 {
-  std::lock_guard lock(s_scene_mutex);
-  s_scene.fill(0);
-  std::copy_n("unknown", 7, s_scene.begin());
-  s_scene_frame.reset();
-  s_frame.store(-1, std::memory_order_relaxed);
   for (auto& count : s_shaders)
     count.store(0, std::memory_order_relaxed);
-}
-
-void NoteFrame(int frame)
-{
-  s_frame.store(frame, std::memory_order_relaxed);
-}
-
-void NoteScene(std::string_view scene, int frame)
-{
-  std::lock_guard lock(s_scene_mutex);
-  const size_t size = std::min(scene.size(), s_scene.size() - 1);
-  std::copy_n(scene.data(), size, s_scene.begin());
-  s_scene[size] = '\0';
-  s_scene_frame = FrameNumber(frame);
 }
 
 void ShaderCreated(bool pixel, bool uber)
@@ -249,12 +213,6 @@ void ShaderCreated(bool pixel, bool uber)
 
 void LogRender(Render render)
 {
-  std::lock_guard lock(s_scene_mutex);
-  render.scene = s_scene.data();
-  render.scene_frame = s_scene_frame;
-  const int frame = s_frame.load(std::memory_order_relaxed);
-  if (frame >= 0)
-    render.frame = static_cast<u64>(frame);
   render.pixel = s_shaders[0].load(std::memory_order_relaxed);
   render.vertex = s_shaders[1].load(std::memory_order_relaxed);
   render.uber_pixel = s_shaders[2].load(std::memory_order_relaxed);

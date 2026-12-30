@@ -10,8 +10,7 @@ namespace Core
 class CPUThreadGuard;
 }
 
-// The emulated memory every game module reads and writes (engine side of the Orca split, S2).
-// Until S2 gives the module API its own namespace, it stays in Orca::UX, where the modules are.
+// The emulated memory that the game patches and the LSW1 code read and write.
 namespace Orca::UX
 {
 // Emulated memory access (tests substitute a map).

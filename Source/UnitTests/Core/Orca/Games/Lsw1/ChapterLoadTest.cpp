@@ -5,7 +5,7 @@
 
 #include <gtest/gtest.h>
 
-#include "Core/Orca/Engine/GuestMemory.h"
+#include "Core/Orca/GuestMemory.h"
 #include "Core/Orca/Games/Lsw1/ChapterLoad.h"
 
 namespace
@@ -133,18 +133,16 @@ TEST(Lsw1ChapterLoad, ModeGateRequiresLiveSoloFastLoadsOnly)
 {
   using Orca::Lsw1::AllowSoloChapterFastLoad;
   // Live solo + Fast loads -> allowed.
-  EXPECT_TRUE(AllowSoloChapterFastLoad(true, false, false, false, false, true));
+  EXPECT_TRUE(AllowSoloChapterFastLoad(true, false, false, false, true));
 
   // Normal solo (Fast loads off) -> disallowed.
-  EXPECT_FALSE(AllowSoloChapterFastLoad(true, false, false, false, false, false));
+  EXPECT_FALSE(AllowSoloChapterFastLoad(true, false, false, false, false));
   // Not solo -> disallowed.
-  EXPECT_FALSE(AllowSoloChapterFastLoad(false, false, false, false, false, true));
+  EXPECT_FALSE(AllowSoloChapterFastLoad(false, false, false, false, true));
   // Link / co-op -> disallowed.
-  EXPECT_FALSE(AllowSoloChapterFastLoad(true, true, false, false, false, true));
+  EXPECT_FALSE(AllowSoloChapterFastLoad(true, true, false, false, true));
   // Replay playback -> disallowed.
-  EXPECT_FALSE(AllowSoloChapterFastLoad(true, false, true, false, false, true));
-  // Online match -> disallowed.
-  EXPECT_FALSE(AllowSoloChapterFastLoad(true, false, false, true, false, true));
+  EXPECT_FALSE(AllowSoloChapterFastLoad(true, false, true, false, true));
   // Resimulation -> disallowed.
-  EXPECT_FALSE(AllowSoloChapterFastLoad(true, false, false, false, true, true));
+  EXPECT_FALSE(AllowSoloChapterFastLoad(true, false, false, true, true));
 }

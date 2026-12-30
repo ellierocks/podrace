@@ -37,7 +37,6 @@ add_library(common
   Config/Layer.h
   Contains.h
   CPUDetect.h
-  CurlTLS.h
   Crypto/AES.cpp
   Crypto/AES.h
   Crypto/bn.cpp
@@ -167,8 +166,6 @@ add_library(common
   Version.cpp
   Version.h
   WaitableFlag.h
-  WebSocket.cpp
-  WebSocket.h
   WindowSystemInfo.h
   WorkQueueThread.h
 )

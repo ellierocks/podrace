@@ -7,7 +7,6 @@
 
 #include "Core/ConfigManager.h"
 #include "Core/Orca/Profile.h"
-#include "Core/Orca/Session/Online.h"
 
 namespace Orca
 {
@@ -28,23 +27,8 @@ bool IsPathChar(char c)
 std::string WindowTitle()
 {
   std::string title(PRODUCT_NAME);
-  // A launcher profile's title is the mod it boots (Project+, not Brawl).
-  const Profile* profile = ActiveProfile();
-  if (profile && !profile->title.empty())
-    title += " — " + profile->title;
-  else if (const std::string& game = SConfig::GetInstance().GetTitleDescription(); !game.empty())
+  if (const std::string& game = SConfig::GetInstance().GetTitleDescription(); !game.empty())
     title += " — " + game;
-  if (std::string status = Online::StatusLine(); !status.empty())
-  {
-    // Drop the room code: screen-share and streaming pickers show window titles, and the code lets
-    // anyone join.
-    if (status.starts_with("Room "))
-    {
-      if (const auto colon = status.find(": "); colon != std::string::npos)
-        status.erase(0, colon + 2);
-    }
-    title += " — " + status;
-  }
   return title;
 }
 

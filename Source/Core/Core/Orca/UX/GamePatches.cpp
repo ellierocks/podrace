@@ -16,9 +16,10 @@
 #include "Core/Config/MainSettings.h"
 #include "Core/Core.h"
 #include "Core/Debugger/PPCDebugInterface.h"
+#include "Core/Orca/Games/Lsw1/Nameplates.h"
+#include "Core/Orca/GuestMemory.h"
 #include "Core/Orca/Profile.h"
 #include "Core/Orca/Status.h"
-#include "Core/Orca/Engine/GuestMemory.h"
 #include "Core/PowerPC/MMU.h"
 
 namespace Orca::UX
@@ -351,68 +352,7 @@ const std::vector<GamePatch>& ActivePatches()
 {
   static std::string s_for;
   static std::vector<GamePatch> s_patches;
-  // e.g. RSBE01.patches for a disc, PPLUS32.patches for a launcher.
   const Orca::Profile* profile = Orca::ActiveProfile();
-  // Mod mode: the bundle's orca/patches/*.patches, in name order (keyed by its tree).
-  if (profile && profile->mod)
-  {
-    // Compared in place: this runs every frame, re-runs too.
-    const std::string& tree = profile->mod->tree.hash;
-    if (s_for.size() == 4 + tree.size() && s_for.starts_with("mod:") &&
-        std::string_view(s_for).substr(4) == tree)
-    {
-      return s_patches;
-    }
-    s_for = "mod:" + tree;
-    s_patches.clear();
-    // A flat bundle: its patches files as they were verified (Core/Orca/Bundle.cpp), in mod.json's
-    // order.
-    if (profile->mod->flat)
-    {
-      for (const auto& [name, text] : profile->mod->flat_patches)
-      {
-        std::string error;
-        const std::optional<std::vector<GamePatch>> parsed = ParseGamePatches(text, &error);
-        if (!parsed)
-        {
-          ERROR_LOG_FMT(ROLLBACK, "Orca: {}{} refused, {}: no game patches", profile->mod->dir, name,
-                        error);
-          Orca::Status::Error("profile", "This mod's game patches are damaged.");
-          s_patches.clear();
-          break;
-        }
-        NOTICE_LOG_FMT(ROLLBACK, "Orca: {} game patches from {}{}", parsed->size(),
-                       profile->mod->dir, name);
-        s_patches.insert(s_patches.end(), parsed->begin(), parsed->end());
-      }
-      return s_patches;
-    }
-    for (const Orca::Mod::TreeFile* file : profile->mod->tree.Under("orca/patches/"))
-    {
-      if (!file->path.ends_with(".patches") ||
-          file->path.find('/', sizeof("orca/patches/") - 1) != std::string::npos)
-      {
-        continue;
-      }
-      const std::string path = profile->mod->dir + file->path;
-      std::string text, error;
-      std::optional<std::vector<GamePatch>> parsed;
-      if (File::ReadFileToString(path, text))
-        parsed = ParseGamePatches(text, &error);
-      else
-        error = "it can't be read";
-      if (!parsed)
-      {
-        ERROR_LOG_FMT(ROLLBACK, "Orca: {} refused, {}: no game patches", path, error);
-        Orca::Status::Error("profile", "This mod's game patches are damaged.");
-        s_patches.clear();
-        break;
-      }
-      NOTICE_LOG_FMT(ROLLBACK, "Orca: {} game patches from {}", parsed->size(), path);
-      s_patches.insert(s_patches.end(), parsed->begin(), parsed->end());
-    }
-    return s_patches;
-  }
   const std::string game = profile ? profile->game_id : std::string{};
   // Fast loads adds <game>.fastloads.patches, and .quickloads.patches but in an old replay (a run
   // forces FastDiscSpeed to its Fast loads choice, Orca/Profile.cpp). Quiet loads adds
@@ -465,7 +405,6 @@ void Apply(const Core::CPUThreadGuard& guard, bool toggled)
     return;
   GuardMemory memory(guard);
   const PatchPlan plan = PlanGamePatches(patches, memory, toggled);
-  // Tools/orca/online-menu.py parses "patch group <address> " lines; keep the format.
   for (const PatchPlan::Group& g : plan.landed)
     INFO_LOG_FMT(ROLLBACK, "Orca: patch group {:08x} ({} words) landed", g.address, g.words);
   for (const PatchPlan::Group& g : plan.on)
@@ -485,10 +424,8 @@ void Apply(const Core::CPUThreadGuard& guard, bool toggled)
 void ApplyGamePatches(const Core::CPUThreadGuard& guard)
 {
   Apply(guard, false);
-}
-
-void ApplyToggledGamePatches(const Core::CPUThreadGuard& guard)
-{
+  // LSW1's mods read the players' names from memory the patches free.
+  Lsw1::WriteNametags(guard);
   Apply(guard, true);
 }
 }  // namespace Orca::UX

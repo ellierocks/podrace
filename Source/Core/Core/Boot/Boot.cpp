@@ -48,9 +48,6 @@
 #include "Core/IOS/IOSC.h"
 #include "Core/IOS/Uids.h"
 #include "Core/NetPlayProto.h"
-#include "Core/Orca/Disc.h"
-#include "Core/Orca/Profile.h"
-#include "Core/Orca/Status.h"
 #include "Core/PatchEngine.h"
 #include "Core/PowerPC/PPCAnalyst.h"
 #include "Core/PowerPC/PPCSymbolDB.h"
@@ -250,14 +247,10 @@ std::unique_ptr<BootParameters> BootParameters::GenerateFromFile(std::vector<std
   if (disc_image_extensions.contains(extension))
   {
     std::unique_ptr<DiscIO::VolumeDisc> disc = DiscIO::CreateDiscForCore(path);
-    std::string alias_reason;
-    if (disc && Orca::SessionActive())
-      Orca::AliasRevision(*disc, &alias_reason);
     if (disc)
     {
-      return std::make_unique<BootParameters>(
-          Disc{std::move(path), std::move(disc), paths, std::move(alias_reason)},
-          std::move(boot_session_data_));
+      return std::make_unique<BootParameters>(Disc{std::move(path), std::move(disc), paths},
+                                              std::move(boot_session_data_));
     }
 
     if (extension == ".elf")
@@ -488,26 +481,11 @@ bool CBoot::Load_BS2(Core::System& system, const std::string& boot_rom_filename)
   return true;
 }
 
-static bool SetDefaultDisc(DVD::DVDInterface& dvd_interface)
+static void SetDefaultDisc(DVD::DVDInterface& dvd_interface)
 {
   const std::string default_iso = Config::Get(Config::MAIN_DEFAULT_ISO);
-  if (default_iso.empty())
-    return true;
-  std::unique_ptr<DiscIO::VolumeDisc> disc = DiscIO::CreateDiscForCore(default_iso);
-  if (disc && Orca::SessionActive())
-  {
-    std::string alias_reason;
-    Orca::AliasRevision(*disc, &alias_reason);
-    // The loader's profile check read its own volume of this disc.
-    if (!Orca::SessionDiscReady(*disc))
-    {
-      Orca::Status::Error("disc_revision", Orca::DiscRevisionRefusal(
-          "Podrace couldn't read that Brawl disc as Rev 2.", alias_reason));
-      return false;
-    }
-  }
-  SetDisc(dvd_interface, std::move(disc));
-  return true;
+  if (!default_iso.empty())
+    SetDisc(dvd_interface, DiscIO::CreateDiscForCore(default_iso));
 }
 
 static void CopyDefaultExceptionHandlers(Core::System& system)
@@ -572,8 +550,7 @@ bool CBoot::BootUp(Core::System& system, const Core::CPUThreadGuard& guard,
       if (!executable.reader->IsValid())
         return false;
 
-      if (!SetDefaultDisc(system.GetDVDInterface()))
-        return false;
+      SetDefaultDisc(system.GetDVDInterface());
 
       auto& ppc_state = system.GetPPCState();
 
@@ -636,8 +613,7 @@ bool CBoot::BootUp(Core::System& system, const Core::CPUThreadGuard& guard,
 
     bool operator()(const DiscIO::VolumeWAD& wad) const
     {
-      if (!SetDefaultDisc(system.GetDVDInterface()))
-        return false;
+      SetDefaultDisc(system.GetDVDInterface());
       if (!Boot_WiiWAD(system, wad))
         return false;
 
@@ -649,8 +625,7 @@ bool CBoot::BootUp(Core::System& system, const Core::CPUThreadGuard& guard,
 
     bool operator()(const BootParameters::NANDTitle& nand_title) const
     {
-      if (!SetDefaultDisc(system.GetDVDInterface()))
-        return false;
+      SetDefaultDisc(system.GetDVDInterface());
       if (!BootNANDTitle(system, nand_title.id))
         return false;
 

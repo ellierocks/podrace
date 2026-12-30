@@ -1,10 +1,3 @@
-# The YG Dolphin version, X.Y.Z (a release passes -DORCA_VERSION, Tools/orca-package-*.sh): the
-# macOS Info.plist and Windows version resource (DolphinNoGUI), and the version a mod.json's
-# engine.minOrca is checked against (Core/Orca/Mod.cpp). Here, before every target that reads it.
-set(ORCA_VERSION "0.3.110" CACHE STRING "The Orca version (Info.plist, version resource, mod.json minOrca)")
-if(NOT ORCA_VERSION MATCHES "^[0-9]+\\.[0-9]+\\.[0-9]+$")
-  message(FATAL_ERROR "ORCA_VERSION must be X.Y.Z, not ${ORCA_VERSION}")
-endif()
 
 add_subdirectory(AudioCommon)
 add_subdirectory(Common)
@@ -23,9 +16,6 @@ if(ENABLE_CLI_TOOL)
   add_subdirectory(DolphinTool)
 endif()
 
-if(ORCA_BUILD_DISC_TOOLS)
-  add_subdirectory(OrcaDiscTool)
-endif()
 
 if(ENABLE_QT)
   add_subdirectory(DolphinQt)

@@ -20,11 +20,8 @@ class System;
 }  // namespace Core
 
 // A one-time dump at the first invalid guest access without MMU emulation (the "Invalid write"
-// panic). The Mac boot crash of 2026-10-06 (M1/M2 on macOS 15: Brawl's OSSleepThread writes
-// through a NULL current thread, then the external-interrupt vector at 0x500 reads zero) needs
-// to know whether low MEM1 was never written or whether the host views of RAM disagree. The
-// lines go to stderr only, which the desktop app keeps in the run's log and sends with its crash
-// report. Nothing in emulation changes.
+// panic): whether low MEM1 was never written, or the host's views of RAM disagree. The lines go to
+// stderr only, which the launcher keeps in the run's log. Nothing in emulation changes.
 namespace Orca::PanicDiag
 {
 // One host mapping of guest RAM, as the dump reads it.
@@ -45,10 +42,10 @@ extern const std::vector<u32> WORDS;
 std::string DescribeWord(u32 physical_address, const std::vector<View>& views);
 
 // Once per process: registers, BATs, RAM views and WORDS, as `orca diag` lines on stderr. Then
-// what the P+ crash at 0x80558678 (a wild return with r1 inside main.dol) needs to be pinned: all
+// what a wild return needs to be pinned: all
 // GPRs, the words around r1 and its back-chain, the OS's current context and thread, the module
 // list, the words at pc, lr and srr0 with the JIT blocks compiled over them, which JIT blocks' RAM
-// changed since they were compiled, the last exceptions taken, and the scene. Reads only.
+// changed since they were compiled, and the last exceptions taken. Reads only.
 void DumpOnce(Core::System& system, u32 effective_address, bool write);
 
 // Guest RAM as plain host bytes, so the crash path reads it without the MMU (which could panic
@@ -93,7 +90,7 @@ std::vector<std::string> DescribeBackChain(const BackChain& chain, u32 sp);
 std::vector<std::string> DescribeWords(const GuestRam& ram, std::string_view label, u32 address,
                                        int count);
 
-// The OS's module list (OSModuleInfo chain at 0x800030C8, as Games/Brawl/RankedSet.cpp walks it): which
+// The OS's module list (OSModuleInfo chain at 0x800030C8): which
 // loaded module section holds `address`, as "m<id>s<section>+<offset>"; "-" in none.
 constexpr u32 OS_MODULE_LIST = 0x800030C8;
 std::string ModuleOf(const GuestRam& ram, u32 address);
@@ -134,9 +131,4 @@ inline void NoteException(u32 vector, u32 srr0, u32 r1, u32 lr)
 }
 // `orca diag exc` lines, four entries each as <vector>:<srr0>/<r1>/<lr>, oldest first.
 std::vector<std::string> DescribeExceptions(std::span<const ExceptionNote> ring, u32 count);
-
-// At a first-run frame boundary of a game whose scenes Orca reads (Orca/JitWarm.h): one
-// `orca scene <name> at frame <n>` log line when the scene changes, and the scene the dump names.
-// Reads only.
-void NoteScene(const Core::CPUThreadGuard& guard, int frame);
 }  // namespace Orca::PanicDiag

@@ -4,6 +4,7 @@
 #include "Core/Orca/Games/Lsw1/GameMods.h"
 
 #include <algorithm>
+#include <array>
 #include <cstring>
 #include <optional>
 #include <string>
@@ -11,6 +12,7 @@
 #include <vector>
 
 #include <fmt/format.h>
+#include <mbedtls/sha256.h>
 
 #include "Common/FileUtil.h"
 #include "Common/IOFile.h"
@@ -23,7 +25,6 @@
 #include "Core/GeckoCodeConfig.h"
 #include "Core/HW/Memmap.h"
 #include "Core/Orca/Games/Lsw1/Nameplates.h"
-#include "Core/Orca/Mod.h"
 #include "Core/Orca/Profile.h"
 #include "Core/Orca/Status.h"
 #include "Core/Orca/UX/GamePatches.h"
@@ -51,6 +52,16 @@ constexpr u32 LOG_SIZE = 512;
 constexpr u32 STEP = 0x800a137c;
 constexpr u32 DRAW = 0x800a1464;
 Plan s_plan;
+
+std::string Sha256Hex(std::string_view data)
+{
+  std::array<u8, 32> digest{};
+  mbedtls_sha256_ret(reinterpret_cast<const u8*>(data.data()), data.size(), digest.data(), 0);
+  std::string hex;
+  for (const u8 b : digest)
+    hex += fmt::format("{:02x}", b);
+  return hex;
+}
 
 u32 Read(std::string_view data, size_t at)
 {
@@ -435,7 +446,7 @@ std::string Prepare(const DiscIO::VolumeDisc* disc)
     if (!valid(Read(plan.image, api - BASE + i), 4))
       return "Damaged GameCube mod runtime. Reinstall Podrace.";
   }
-  plan.key = "|runtime=" + Mod::Sha256Hex(plan.image);
+  plan.key = "|runtime=" + Sha256Hex(plan.image);
   AddPatch(plan, "Podrace runtime", STEP, 0x4806a88d, Branch(STEP, Read(plan.image, 8), true));
   AddPatch(plan, "Podrace runtime", DRAW, 0x48036bd5, Branch(DRAW, Read(plan.image, 12), true));
 
@@ -473,14 +484,14 @@ std::string Prepare(const DiscIO::VolumeDisc* disc)
     if (!StringToPath(file).is_absolute() || !Load(file, HEADER + 5 * CAPACITY, data))
       return fmt::format("{}: cannot read mod.gcm.", id);
     const auto hash = line.substr(id.size() + 1, 64);
-    if (hash != Mod::Sha256Hex(data))
+    if (hash != Sha256Hex(data))
       return fmt::format("{}: mod.gcm has changed. Install it again.", id);
     if (const auto error = Append(plan, id, data, options); !error.empty())
       return fmt::format("{}: {}.", id, error);
     plan.key += fmt::format("|mod={}@{}", id, hash);
     // Both games of a room need the same ones: they are in the memory that the two compare.
     if (!options.empty())
-      plan.key += "+" + Mod::Sha256Hex(options);
+      plan.key += "+" + Sha256Hex(options);
   }
   if (auto error = CheckGame(plan, *disc); !error.empty())
     return error;

@@ -7,7 +7,6 @@
 
 #include "Core/Core.h"
 #include "Core/Orca/Profile.h"
-#include "Core/Orca/Session/Online.h"
 #include "Core/Rollback/Diag.h"
 #include "Core/Rollback/Harness.h"
 #include "Core/Rollback/SessionPort.h"
@@ -34,6 +33,6 @@ void Finish(bool pacing_owned_elsewhere)
 void FinishAtFirstFrame()
 {
   Finish(Rollback::RingPort::Active() ||
-         (Rollback::Harness::Active() && !Online::Enabled() && !Rollback::Diag::KeepThrottle()));
+         (Rollback::Harness::Active() && !Rollback::Diag::KeepThrottle()));
 }
 }  // namespace Orca::BootThrottle

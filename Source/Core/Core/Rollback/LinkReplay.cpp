@@ -829,7 +829,6 @@ void StartLive(Core::System& system, Player& player)
   player.ring.Reset(system);
   player.has_rooms = player.has_clock = true;
   player.port = std::make_unique<RingPort>(system, 0, false, CHECKSUM_EVERY);
-  Orca::UX::SetPerf(Orca::UX::Perf::Off);
   ReplayArt::Load(Orca::GetEnv("ORCA_LINK_REPLAY_ART"));
   player.live.emplace();
   if (player.live->Open(path))
@@ -954,8 +953,6 @@ void Start(Core::System& system, Player& player)
   if (s.view)
     ReplayArt::Load(Orca::GetEnv("ORCA_LINK_REPLAY_ART"));
 
-  // The frame meter is for playing. Here it would measure the pauses and seeks.
-  Orca::UX::SetPerf(Orca::UX::Perf::Off);
   if (s.prepare || VideoExport::Wanted())
   {
     // The launcher holds the other end, so this also closes when the launcher does.

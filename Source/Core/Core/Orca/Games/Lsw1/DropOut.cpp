@@ -5,7 +5,7 @@
 
 #include "Common/CommonTypes.h"
 #include "Core/Core.h"
-#include "Core/Orca/Engine/GuestMemory.h"
+#include "Core/Orca/GuestMemory.h"
 #include "Core/Orca/Games/Lsw1/Nameplates.h"
 #include "Core/Orca/Profile.h"
 #include "Core/System.h"
