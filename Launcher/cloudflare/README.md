@@ -38,7 +38,7 @@ stop the rooms too.
 
 ## Deploy
 
-Needs Node.js 20 or newer and a Cloudflare account (free).
+Needs Node.js 22.18 or newer and a Cloudflare account (free).
 
 ```sh
 cd Launcher/cloudflare

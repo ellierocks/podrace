@@ -553,7 +553,7 @@ only counts from the partner the run was played with (#441). These are real and 
   logs and crash dumps, which go in as they are.
 - **Room codes could be guessed:** four letters are 331,776 codes, and nothing slowed down someone trying them. Both
   servers now refuse an address's joins for a minute after 10 different wrong codes in a minute (#442), so trying
-  them all takes 23 days from one address instead of minutes. What remains: someone with many addresses, such as an
+  them all takes about 23 days from one address at that rate, instead of minutes. What remains: someone with many addresses, such as an
   IPv6 block larger than a /64, gets 10 a minute from each; the Worker keeps the counts in memory and forgets them
   when it sleeps; `podrace-server` behind a proxy on its own machine sees one address for everyone and limits nobody,
   until it can be told to read the proxy's header; and the codes for watching live have no such limit at all. Longer
