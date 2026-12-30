@@ -256,7 +256,7 @@ impl Settings {
     pub fn load(dirs: &Dirs) -> Self {
         Self::saved(dirs)
             .map(|text| {
-                let mut settings = Self::parse(&with_finished_setup(&with_solo_recording(&text)));
+                let mut settings = Self::parse(&with_unread_news(&with_finished_setup(&with_solo_recording(&text))));
                 settings.unknown = unknown(&text);
                 settings
             })
@@ -466,6 +466,16 @@ fn with_finished_setup(text: &str) -> String {
     Value::Object(saved).to_string()
 }
 
+/// What's new came in 0.9.21. Whoever has settings from before it hasn't read any notes since, so the page
+/// is marked for them. A new player has nothing to catch up on.
+fn with_unread_news(text: &str) -> String {
+    let Ok(mut saved) = serde_json::from_str::<Map<String, Value>>(text) else {
+        return text.to_string();
+    };
+    saved.entry("news_read").or_insert("0.9.20".into());
+    Value::Object(saved).to_string()
+}
+
 /// Replaces a settings file in one step, so a crash never leaves half of one. A link stays a link.
 /// It doesn't wait for the disk: settings are saved while a slider moves.
 pub fn write_whole(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
@@ -482,7 +492,7 @@ pub fn write_whole(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 mod tests {
     #[cfg(unix)]
     use super::write_whole;
-    use super::{with_finished_setup, with_solo_recording, Dirs, Settings};
+    use super::{with_finished_setup, with_solo_recording, with_unread_news, Dirs, Settings};
 
     #[test]
     fn settings_an_older_podrace_dropped_come_back() {
@@ -682,6 +692,17 @@ mod tests {
             assert_eq!(Settings::parse(&with_solo_recording(saved)).pc_record_solo, on, "{saved}");
         }
         assert_eq!(with_solo_recording("{\"name\":"), "{\"name\":");
+    }
+
+    #[test]
+    fn whats_new_is_unread_for_settings_from_before_it() {
+        let load = |text| Settings::parse(&with_unread_news(text));
+        let from_0_9_0 = load(r#"{"name":"Runner"}"#);
+        assert_eq!(from_0_9_0.news_read, "0.9.20");
+        assert_ne!(from_0_9_0.news_read, crate::VERSION);
+        assert_eq!(load(r#"{"name":"Runner","news_read":"0.9.25"}"#).news_read, "0.9.25");
+        assert_eq!(Settings::default().news_read, crate::VERSION, "a new player has nothing to catch up on");
+        assert_eq!(with_unread_news("{\"name\":"), "{\"name\":");
     }
 
     #[test]
