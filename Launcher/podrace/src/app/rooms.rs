@@ -578,4 +578,149 @@ impl App {
             self.start_room_run();
         }
     }
+
+    /// The connection to the room server is gone. A run carries on without it.
+    pub(crate) fn room_lost(&mut self, reason: Option<String>) {
+        if let (Some(lobby), Some(_)) = (&mut self.lobby, &self.run) {
+            let first = !lobby.offline;
+            lobby.offline = true;
+            // A refusal (the seat is no longer held) ends the tries.
+            let refused = reason
+                .as_deref()
+                .is_some_and(|r| r.contains("no longer holds"));
+            lobby.reconnect = match &lobby.reconnect {
+                _ if lobby.resume.is_none() || refused => None,
+                None => Some(Reconnect::first()),
+                Some(r) => r.next(),
+            };
+            if first {
+                self.log.push(if lobby.reconnect.is_some() {
+                    "Lost the room server; reconnecting. The run carries on over its own link."
+                        .into()
+                } else {
+                    "Lost the room server. The run carries on; you'll leave the room when it ends."
+                        .into()
+                });
+            } else if lobby.reconnect.is_none() {
+                self.log.push(
+                    "Couldn't get back into the room. The run carries on; you'll leave the room when it ends."
+                        .into(),
+                );
+            }
+            return;
+        }
+        if let Some(reason) = reason {
+            self.error = Some(reason);
+        }
+        self.leave();
+    }
+
+    /// What the game of a run in a room says.
+    pub(crate) fn link_status(&mut self, status: String, detail: String) {
+        let detail = match &self.run {
+            Some(run) if status == "ended" => run.ended_detail(detail),
+            _ => detail,
+        };
+        if status == "ended" {
+            let peer_ended = self.run.as_ref().is_some_and(|r| r.peer_ended);
+            if !peer_ended {
+                if let Some(lobby) = &self.lobby {
+                    lobby.room.send(ClientMsg::Ended {
+                        reason: reason_for_partner(&detail).to_string(),
+                    });
+                }
+            }
+            let reset = detail == "reset"
+                && self.run.as_ref().is_some_and(|r| r.mode == RoomMode::Pc && !r.peer_ended);
+            if reset {
+                if let Some(lobby) = &mut self.lobby {
+                    lobby.restart = true;
+                    lobby.same_session = true;
+                }
+            }
+            self.log.push(if reset {
+                "You reset the run.".to_string()
+            } else if detail == "stopped" {
+                "You stopped the run.".to_string()
+            } else {
+                format!("Run over: {}.", ending::for_chat(&detail))
+            });
+        }
+        if let Some(run) = &mut self.run {
+            let repairs = run.repairs.len();
+            if run.on_status(status, detail) {
+                self.log
+                    .push(desync_notice(run.desync.as_deref().unwrap_or("")));
+            } else if run.repairs.len() > repairs {
+                self.log.push(repair_notice(&run.repairs));
+            }
+        }
+    }
+
+    /// The game of a run in a room has closed.
+    pub(crate) fn link_exited(&mut self, code: Option<i32>) {
+        if self
+            .run
+            .as_ref()
+            .is_some_and(|run| run.mode == RoomMode::GameCube)
+        {
+            self.after_run();
+        }
+        let pc_run = self.run.as_ref().is_some_and(|run| run.mode == RoomMode::Pc);
+        if pc_run && self.lobby.as_ref().is_some_and(|l| l.seat == 0) {
+            self.keep_host_saves();
+        }
+        if let Some(run) = self.run.take() {
+            let log = run.game.as_ref().map(|game| game.log().to_path_buf());
+            let ending = Ending::of_room(&run, code, log.unwrap_or_else(|| {
+                self.dirs.data.join(if pc_run { "pc-run.log" } else { "podrace-run.log" })
+            }));
+            // After a reset it goes on by itself.
+            let restarting = pc_run && self.lobby.as_ref().is_some_and(|l| l.restart);
+            if !restarting {
+                self.share_over();
+            }
+            if ending.bad() || !restarting {
+                self.ended = Some(ending);
+            }
+            if let Some(path) = run.replay {
+                match run.mode {
+                    RoomMode::GameCube => self.finish_replay(path),
+                    RoomMode::Pc => self.finish_pc_replay(path, code == Some(0), false),
+                }
+            }
+            if run.status != "ended" {
+                let what = match run.mode {
+                    RoomMode::GameCube => "the emulator",
+                    RoomMode::Pc => "the game",
+                };
+                let reason = match code {
+                    _ if run.stopping => "stopped".to_string(),
+                    Some(0) => "the game was closed".to_string(),
+                    Some(code) => format!("{what} stopped (code {code})"),
+                    None => format!("{what} crashed"),
+                };
+                if !run.peer_ended {
+                    if let Some(lobby) = &self.lobby {
+                        lobby.room.send(ClientMsg::Ended {
+                            reason: reason.clone(),
+                        });
+                    }
+                }
+                self.log.push(format!("Run over: {reason}."));
+            }
+        }
+        if !self.leave_gone_room() {
+            // Player names can change on the Settings page during a GameCube run. The server
+            // takes it only now, after Ended.
+            if !pc_run {
+                self.sync_host_room_settings();
+            }
+            // Someone who joined while the game was closing hasn't heard it.
+            self.tell_mods();
+            if pc_run && self.lobby.as_ref().is_some_and(|l| l.restart) {
+                self.ready_to_restart();
+            }
+        }
+    }
 }

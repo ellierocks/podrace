@@ -300,7 +300,7 @@ impl PlaybackFiles {
             ));
         }
         // The emulator reads PODR v2 directly; only extract Gecko codes if present.
-        let codes_text = read_v2_codes(path)?;
+        let codes_text = read_codes(path)?;
         let (codes, temp) = match codes_text {
             Some(text) => {
                 let temp = tempfile::tempdir()?;
@@ -416,39 +416,166 @@ fn seek_skip(reader: &mut BufReader<File>, len: u64) -> io::Result<()> {
     reader.seek_relative(offset)
 }
 
-fn read_v2_codes(path: &Path) -> io::Result<Option<String>> {
+/// Goes through a replay's chunks in order. One cut off by a crash ends it, as if the file stopped before it.
+struct Chunks<R> {
+    reader: R,
+    /// The file's size, and how far into it the next chunk starts.
+    size: u64,
+    pos: u64,
+}
+
+/// A chunk's tag, and how long it is.
+#[derive(Clone, Copy)]
+struct Chunk {
+    tag: u8,
+    len: u64,
+}
+
+impl<R: BufRead> Chunks<R> {
+    /// None if this isn't a GameCube replay that this Podrace knows.
+    fn new(mut reader: R, size: u64) -> io::Result<Option<Self>> {
+        if size < HEADER_SIZE {
+            return Ok(None);
+        }
+        let mut header = [0; HEADER_SIZE as usize];
+        reader.read_exact(&mut header)?;
+        Ok(known_version(&header).then_some(Self { reader, size, pos: HEADER_SIZE }))
+    }
+
+    /// The next chunk. `read`, `start` or `skip` has to take what is in it before the one after.
+    fn next(&mut self) -> Option<Chunk> {
+        if self.pos + CHUNK_HEADER_SIZE > self.size {
+            return None;
+        }
+        let mut header = [0; CHUNK_HEADER_SIZE as usize];
+        self.reader.read_exact(&mut header).ok()?;
+        self.pos += CHUNK_HEADER_SIZE;
+        let len = u64::from(u32::from_le_bytes(header[1..5].try_into().unwrap()));
+        if len > self.size - self.pos {
+            return None;
+        }
+        self.pos += len;
+        Some(Chunk { tag: header[0], len })
+    }
+
+    fn read(&mut self, chunk: Chunk) -> Option<Vec<u8>> {
+        let mut data = vec![0; chunk.len as usize];
+        self.reader.read_exact(&mut data).ok()?;
+        Some(data)
+    }
+
+    /// The first `N` bytes of a chunk that has at least as many. `skip` passes over the rest.
+    fn start<const N: usize>(&mut self, chunk: Chunk, skip: Skip<R>) -> Option<[u8; N]> {
+        let mut data = [0; N];
+        self.reader.read_exact(&mut data).ok()?;
+        skip(&mut self.reader, chunk.len - N as u64).ok()?;
+        Some(data)
+    }
+}
+
+/// `seek_skip`, or `skip_buffered` to have the bytes read on the way.
+type Skip<R> = fn(&mut R, u64) -> io::Result<()>;
+
+fn open_chunks(path: &Path) -> io::Result<Option<Chunks<BufReader<File>>>> {
     let file = File::open(path)?;
-    let file_len = file.metadata()?.len();
-    if file_len < HEADER_SIZE {
-        return Ok(None);
+    let size = file.metadata()?.len();
+    Chunks::new(BufReader::with_capacity(BUF_CAPACITY, file), size)
+}
+
+/// What a GameCube replay holds, apart from its inputs and states.
+#[derive(Default)]
+struct Contents {
+    meta: Option<Meta>,
+    codes: Option<String>,
+    /// By the footer, or without one by the inputs that are there.
+    frames: u32,
+    progress: Option<Progress>,
+    /// Its MARKERS and ROOMS, whole.
+    timeline: Vec<(u8, Vec<u8>)>,
+    /// What the console's recorder wrote, block by block.
+    console: Vec<console_replays::Block>,
+}
+
+impl Contents {
+    fn read<R: BufRead>(chunks: &mut Chunks<R>, skip: Skip<R>) -> Self {
+        let mut all = Self::default();
+        let mut footer = None;
+        while let Some(chunk) = chunks.next() {
+            if all.add(chunks, chunk, skip, &mut footer).is_none() {
+                break;
+            }
+        }
+        all.frames = footer.unwrap_or(all.frames);
+        all
     }
-    let mut reader = BufReader::with_capacity(BUF_CAPACITY, file);
-    let mut header = [0u8; 8];
-    reader.read_exact(&mut header)?;
-    if !known_version(&header) {
-        return Ok(None);
+
+    /// None if the chunk couldn't be read.
+    fn add<R: BufRead>(
+        &mut self, chunks: &mut Chunks<R>, chunk: Chunk, skip: Skip<R>, footer: &mut Option<u32>,
+    ) -> Option<()> {
+        let int = |data: &[u8], at: usize| u32::from_le_bytes(data[at..at + 4].try_into().unwrap());
+        match chunk.tag {
+            TAG_META => self.meta = serde_json::from_slice(&chunks.read(chunk)?).ok(),
+            TAG_CODES if self.meta.as_ref().is_none_or(|m| m.codes) => {
+                self.codes = String::from_utf8(chunks.read(chunk)?).ok();
+            }
+            TAG_PROGRESS if chunk.len >= 5 => {
+                let data: [u8; 5] = chunks.start(chunk, skip)?;
+                self.progress = Some(Progress { new_game: data[0] & 1 != 0, furthest: int(&data, 1) as i32 });
+            }
+            TAG_FRAMES if chunk.len >= 6 => {
+                let data: [u8; 6] = chunks.start(chunk, skip)?;
+                if int(&data, 0) == self.frames {
+                    let count = u16::from_le_bytes([data[4], data[5]]);
+                    self.frames = self.frames.saturating_add(u32::from(count));
+                }
+            }
+            TAG_FOOTER if chunk.len == 8 => {
+                let data: [u8; 8] = chunks.start(chunk, skip)?;
+                if &data[4..] == FOOTER_MAGIC {
+                    *footer = Some(int(&data, 0));
+                }
+            }
+            console_replays::TAG_CONSOLE if chunk.len == 512 => self.console.push(chunks.start(chunk, skip)?),
+            TAG_ROOMS | TAG_MARKERS => self.timeline.push((chunk.tag, chunks.read(chunk)?)),
+            _ => skip(&mut chunks.reader, chunk.len).ok()?,
+        }
+        Some(())
     }
-    let mut pos = HEADER_SIZE;
-    while pos + CHUNK_HEADER_SIZE <= file_len {
-        let mut ch = [0u8; 5];
-        reader.read_exact(&mut ch)?;
-        let tag = ch[0];
-        let len = u32::from_le_bytes([ch[1], ch[2], ch[3], ch[4]]) as u64;
-        pos += CHUNK_HEADER_SIZE;
-        if len > file_len - pos {
-            break;
+
+    /// The names of the Gecko codes that were on.
+    fn code_names(&self) -> Vec<String> {
+        let on = self.meta.as_ref().is_some_and(|m| m.codes);
+        let text = self.codes.as_deref().filter(|_| on).unwrap_or_default();
+        crate::codes::parse(text).into_iter().filter(|c| c.enabled).map(|c| c.name).collect()
+    }
+
+    /// The markers, and the rooms. Older files have no rooms: the markers say which there were.
+    fn markers_and_rooms(&self) -> (Vec<Marker>, Vec<RoomSplit>) {
+        let (mut markers, mut rooms) = (Vec::new(), Vec::new());
+        for (tag, data) in &self.timeline {
+            match *tag {
+                TAG_ROOMS => rooms.extend(decode_rooms(data)),
+                _ => parse_markers_chunk(data, &mut markers),
+            }
         }
-        if tag == TAG_CODES {
-            let mut buf = vec![0u8; len as usize];
-            reader.read_exact(&mut buf)?;
-            return Ok(String::from_utf8(buf).ok());
+        markers.sort_by_key(|m| (m.frame, m.kind));
+        if rooms.is_empty() {
+            rooms = derive_rooms_from_markers(&markers, self.frames);
         }
-        if matches!(tag, TAG_FRAMES | TAG_STATE | TAG_DISC_STATE) {
-            // CODES is always written before STATE and FRAMES.
-            break;
+        (markers, rooms)
+    }
+}
+
+fn read_codes(path: &Path) -> io::Result<Option<String>> {
+    let Some(mut chunks) = open_chunks(path)? else { return Ok(None) };
+    while let Some(chunk) = chunks.next() {
+        match chunk.tag {
+            TAG_CODES => return Ok(chunks.read(chunk).and_then(|text| String::from_utf8(text).ok())),
+            // It is always before these.
+            TAG_FRAMES | TAG_STATE | TAG_DISC_STATE => break,
+            _ => seek_skip(&mut chunks.reader, chunk.len)?,
         }
-        pos += len;
-        seek_skip(&mut reader, len)?;
     }
     Ok(None)
 }
@@ -522,140 +649,26 @@ impl Timeline {
     }
 }
 
-struct LoadedV2 {
-    meta: Meta,
-    frames: u32,
-    length: Option<u32>,
-    size: u64,
-    progress: Option<Progress>,
-    codes: Option<String>,
-    attempts: Vec<console_replays::Attempt>,
-    run: Option<Run>,
-    check: Option<crate::checks::Outcome>,
-}
-
-fn load_v2(path: &Path) -> Option<LoadedV2> {
-    let file = File::open(path).ok()?;
-    let file_len = file.metadata().ok()?.len();
-    if file_len < HEADER_SIZE {
+pub fn load(path: &Path) -> Option<Replay> {
+    if !path.is_file() || path.extension()?.to_str()? != EXTENSION {
         return None;
     }
-    let mut reader = BufReader::with_capacity(BUF_CAPACITY, file);
-    let mut header = [0u8; 8];
-    reader.read_exact(&mut header).ok()?;
-    if !known_version(&header) {
+    if crate::console_replays::journal(path) {
+        return crate::console_replays::read(path).ok().map(|run| run.replay());
+    }
+    let mut chunks = open_chunks(path).ok()??;
+    let held = Contents::read(&mut chunks, seek_skip);
+    if held.frames == 0 {
         return None;
     }
-
-    let mut pos = HEADER_SIZE;
-    let mut meta: Option<Meta> = None;
-    let mut codes_text: Option<String> = None;
-    let mut footer_frames: Option<u32> = None;
-    let mut scanned_frames: u32 = 0;
-    let mut progress: Option<Progress> = None;
+    let code_names = held.code_names();
     let check = crate::checks::load(path);
     let mut splitter = console_replays::Splitter::with(check.as_ref().map(|c| c.table()).unwrap_or_default());
+    held.console.iter().for_each(|block| splitter.add(block));
     let mut timeline = Timeline::default();
+    held.timeline.iter().for_each(|(tag, data)| timeline.add(*tag, data));
 
-    while pos + CHUNK_HEADER_SIZE <= file_len {
-        let mut ch = [0u8; 5];
-        if reader.read_exact(&mut ch).is_err() {
-            break;
-        }
-        let tag = ch[0];
-        let len = u32::from_le_bytes([ch[1], ch[2], ch[3], ch[4]]) as u64;
-        pos += CHUNK_HEADER_SIZE;
-        if len > file_len - pos {
-            break;
-        }
-        match tag {
-            TAG_META => {
-                let mut buf = vec![0u8; len as usize];
-                if reader.read_exact(&mut buf).is_err() {
-                    break;
-                }
-                meta = serde_json::from_slice(&buf).ok();
-                // PROGRESS chunks sit between the frame chunks, so keep walking (headers only).
-                pos += len;
-            }
-            TAG_CODES if meta.as_ref().is_none_or(|m| m.codes) => {
-                let mut buf = vec![0u8; len as usize];
-                if reader.read_exact(&mut buf).is_err() {
-                    break;
-                }
-                codes_text = String::from_utf8(buf).ok();
-                pos += len;
-            }
-            TAG_PROGRESS if len >= 5 => {
-                let mut body = [0u8; 5];
-                if reader.read_exact(&mut body).is_err() {
-                    break;
-                }
-                progress = Some(Progress {
-                    new_game: body[0] & 1 != 0,
-                    furthest: i32::from_le_bytes([body[1], body[2], body[3], body[4]]),
-                });
-                if len > 5 && seek_skip(&mut reader, len - 5).is_err() {
-                    break;
-                }
-                pos += len;
-            }
-            TAG_FRAMES if len >= 6 => {
-                let mut prefix = [0u8; 6];
-                if reader.read_exact(&mut prefix).is_err() {
-                    break;
-                }
-                let first = u32::from_le_bytes([prefix[0], prefix[1], prefix[2], prefix[3]]);
-                let count = u16::from_le_bytes([prefix[4], prefix[5]]) as u32;
-                if first == scanned_frames {
-                    scanned_frames = scanned_frames.saturating_add(count);
-                }
-                if len > 6 && seek_skip(&mut reader, len - 6).is_err() {
-                    break;
-                }
-                pos += len;
-            }
-            TAG_FOOTER if len == 8 => {
-                let mut body = [0u8; 8];
-                if reader.read_exact(&mut body).is_err() {
-                    break;
-                }
-                if &body[4..8] == FOOTER_MAGIC {
-                    footer_frames = Some(u32::from_le_bytes([body[0], body[1], body[2], body[3]]));
-                }
-                pos += len;
-            }
-            console_replays::TAG_CONSOLE if len == 512 => {
-                let mut block: console_replays::Block = [0; 512];
-                if reader.read_exact(&mut block).is_err() {
-                    break;
-                }
-                splitter.add(&block);
-                pos += len;
-            }
-            TAG_ROOMS | TAG_MARKERS => {
-                let mut buf = vec![0u8; len as usize];
-                if reader.read_exact(&mut buf).is_err() {
-                    break;
-                }
-                timeline.add(tag, &buf);
-                pos += len;
-            }
-            _ => {
-                pos += len;
-                if seek_skip(&mut reader, len).is_err() {
-                    break;
-                }
-            }
-        }
-    }
-
-    let frames = footer_frames.unwrap_or(scanned_frames);
-    if frames == 0 {
-        return None;
-    }
-    let meta = meta.unwrap_or_default();
-    let codes = if meta.codes { codes_text } else { None };
+    let meta = held.meta.unwrap_or_default();
     let console_time = std::mem::take(&mut splitter.time);
     let mut attempts = splitter.finish();
     if let Some(copy) = meta.console.as_ref().and_then(|c| c.attempt.as_ref()) {
@@ -664,36 +677,22 @@ fn load_v2(path: &Path) -> Option<LoadedV2> {
             attempt.number = copy.number;
         }
     }
-    let new_game = progress.is_some_and(|p| p.new_game);
+    let new_game = held.progress.is_some_and(|p| p.new_game);
     if let Some(check) = &check {
         check.add_to(&mut timeline);
     }
     let clock = Clock::from_records(std::mem::take(&mut timeline.clock));
-    let length = clock.ms(frames).or(console_time.ms(frames));
-    let run = if meta.console.is_some() { None } else { timeline.run(new_game, &clock) };
-    Some(LoadedV2 { meta, frames, length, size: file_len, progress, codes, attempts, run, check: check.map(|c| c.outcome()) })
-}
-
-pub fn load(path: &Path) -> Option<Replay> {
-    if !path.is_file() || path.extension()?.to_str()? != EXTENSION {
-        return None;
-    }
-    if crate::console_replays::journal(path) {
-        return crate::console_replays::read(path).ok().map(|run| run.replay());
-    }
-    let LoadedV2 { meta, frames, length, size, progress, codes, attempts, run, check } = load_v2(path)?;
-    let codes = crate::codes::parse(&codes.unwrap_or_default());
     Some(Replay {
         path: path.to_path_buf(),
-        meta,
-        frames,
-        length,
-        size,
-        progress,
-        code_names: codes.into_iter().filter(|c| c.enabled).map(|c| c.name).collect(),
+        frames: held.frames,
+        length: clock.ms(held.frames).or(console_time.ms(held.frames)),
+        size: chunks.size,
+        progress: held.progress,
+        code_names,
         attempts,
-        check,
-        run,
+        check: check.map(|c| c.outcome()),
+        run: if meta.console.is_some() { None } else { timeline.run(new_game, &clock) },
+        meta,
         on_card: false,
     })
 }
@@ -706,101 +705,15 @@ pub fn timeline_and_rooms(path: &Path) -> io::Result<(Vec<Marker>, Vec<RoomSplit
 }
 
 fn read_timeline(path: &Path) -> io::Result<(Vec<Marker>, Vec<RoomSplit>, Clock)> {
-    let file = File::open(path)?;
-    let file_len = file.metadata()?.len();
-    if file_len < HEADER_SIZE {
-        return Ok(Default::default());
-    }
-    let mut reader = BufReader::with_capacity(BUF_CAPACITY, file);
-    let mut header = [0u8; 8];
-    reader.read_exact(&mut header)?;
-    if !known_version(&header) {
-        return Ok(Default::default());
-    }
-    let mut pos = HEADER_SIZE;
-    let mut markers = Vec::new();
-    let mut rooms = Vec::new();
+    let Some(mut chunks) = open_chunks(path)? else { return Ok(Default::default()) };
+    let held = Contents::read(&mut chunks, seek_skip);
+    let (markers, rooms) = held.markers_and_rooms();
     let mut said = Timeline::default();
-    let mut console = console_replays::Splitter::default();
-    let mut footer_frames: Option<u32> = None;
-    let mut scanned_frames = 0u32;
-    let mut scratch = Vec::new();
-    while pos + CHUNK_HEADER_SIZE <= file_len {
-        let mut ch = [0u8; 5];
-        if reader.read_exact(&mut ch).is_err() {
-            break;
-        }
-        let tag = ch[0];
-        let len = u32::from_le_bytes([ch[1], ch[2], ch[3], ch[4]]) as u64;
-        pos += CHUNK_HEADER_SIZE;
-        if len > file_len - pos {
-            break;
-        }
-        match tag {
-            TAG_MARKERS => {
-                scratch.resize(len as usize, 0);
-                if reader.read_exact(&mut scratch).is_err() {
-                    break;
-                }
-                parse_markers_chunk(&scratch, &mut markers);
-                said.add(tag, &scratch);
-                pos += len;
-            }
-            TAG_ROOMS => {
-                scratch.resize(len as usize, 0);
-                if reader.read_exact(&mut scratch).is_err() {
-                    break;
-                }
-                rooms.extend(decode_rooms(&scratch));
-                pos += len;
-            }
-            TAG_FRAMES if len >= 6 => {
-                let mut prefix = [0u8; 6];
-                if reader.read_exact(&mut prefix).is_err() {
-                    break;
-                }
-                let first = u32::from_le_bytes([prefix[0], prefix[1], prefix[2], prefix[3]]);
-                let count = u16::from_le_bytes([prefix[4], prefix[5]]) as u32;
-                if first == scanned_frames {
-                    scanned_frames = scanned_frames.saturating_add(count);
-                }
-                if len > 6 && seek_skip(&mut reader, len - 6).is_err() {
-                    break;
-                }
-                pos += len;
-            }
-            console_replays::TAG_CONSOLE if len == 512 => {
-                let mut block: console_replays::Block = [0; 512];
-                if reader.read_exact(&mut block).is_err() {
-                    break;
-                }
-                console.add(&block);
-                pos += len;
-            }
-            TAG_FOOTER if len == 8 => {
-                let mut body = [0u8; 8];
-                if reader.read_exact(&mut body).is_err() {
-                    break;
-                }
-                if &body[4..8] == FOOTER_MAGIC {
-                    footer_frames = Some(u32::from_le_bytes([body[0], body[1], body[2], body[3]]));
-                }
-                pos += len;
-            }
-            _ => {
-                pos += len;
-                if seek_skip(&mut reader, len).is_err() {
-                    break;
-                }
-            }
-        }
-    }
-    markers.sort_by_key(|m| (m.frame, m.kind));
-    if rooms.is_empty() {
-        rooms = derive_rooms_from_markers(&markers, footer_frames.unwrap_or(scanned_frames));
-    }
+    held.timeline.iter().for_each(|(tag, data)| said.add(*tag, data));
     let mut clock = Clock::from_records(said.clock);
     if clock.is_empty() {
+        let mut console = console_replays::Splitter::default();
+        held.console.iter().for_each(|block| console.add(block));
         clock = console.time;
     }
     Ok((markers, rooms, clock))
@@ -830,142 +743,26 @@ pub(crate) fn inspect_for_combine(path: &Path) -> io::Result<Option<(Replay, Vec
         return Ok(None);
     }
     let file = File::open(path)?;
-    let file_len = file.metadata()?.len();
-    if file_len < HEADER_SIZE {
+    let size = file.metadata()?.len();
+    let reader = BufReader::with_capacity(BUF_CAPACITY, HashingReader::new(file));
+    let Some(mut chunks) = Chunks::new(reader, size)? else { return Ok(None) };
+    let held = Contents::read(&mut chunks, skip_buffered);
+    if held.frames == 0 {
         return Ok(None);
     }
-    let mut reader = BufReader::with_capacity(BUF_CAPACITY, HashingReader::new(file));
-    let mut header = [0u8; 8];
-    reader.read_exact(&mut header)?;
-    if !known_version(&header) {
-        return Ok(None);
-    }
-
-    let mut pos = HEADER_SIZE;
-    let mut meta: Option<Meta> = None;
-    let mut codes_text: Option<String> = None;
-    let mut footer_frames: Option<u32> = None;
-    let mut scanned_frames: u32 = 0;
-    let mut progress: Option<Progress> = None;
-    let mut markers = Vec::new();
-    let mut rooms = Vec::new();
-    let mut scratch = Vec::new();
-
-    while pos + CHUNK_HEADER_SIZE <= file_len {
-        let mut ch = [0u8; 5];
-        if reader.read_exact(&mut ch).is_err() {
-            break;
-        }
-        let tag = ch[0];
-        let len = u32::from_le_bytes([ch[1], ch[2], ch[3], ch[4]]) as u64;
-        pos += CHUNK_HEADER_SIZE;
-        if len > file_len - pos {
-            break;
-        }
-        match tag {
-            TAG_META => {
-                scratch.resize(len as usize, 0);
-                if reader.read_exact(&mut scratch).is_err() {
-                    break;
-                }
-                meta = serde_json::from_slice(&scratch).ok();
-                pos += len;
-            }
-            TAG_CODES if meta.as_ref().is_none_or(|m| m.codes) => {
-                let mut buf = vec![0u8; len as usize];
-                if reader.read_exact(&mut buf).is_err() {
-                    break;
-                }
-                codes_text = String::from_utf8(buf).ok();
-                pos += len;
-            }
-            TAG_PROGRESS if len >= 5 => {
-                let mut body = [0u8; 5];
-                if reader.read_exact(&mut body).is_err() {
-                    break;
-                }
-                progress = Some(Progress {
-                    new_game: body[0] & 1 != 0,
-                    furthest: i32::from_le_bytes([body[1], body[2], body[3], body[4]]),
-                });
-                if len > 5 && skip_buffered(&mut reader, len - 5).is_err() {
-                    break;
-                }
-                pos += len;
-            }
-            TAG_FRAMES if len >= 6 => {
-                let mut prefix = [0u8; 6];
-                if reader.read_exact(&mut prefix).is_err() {
-                    break;
-                }
-                let first = u32::from_le_bytes([prefix[0], prefix[1], prefix[2], prefix[3]]);
-                let count = u16::from_le_bytes([prefix[4], prefix[5]]) as u32;
-                if first == scanned_frames {
-                    scanned_frames = scanned_frames.saturating_add(count);
-                }
-                if len > 6 && skip_buffered(&mut reader, len - 6).is_err() {
-                    break;
-                }
-                pos += len;
-            }
-            TAG_MARKERS => {
-                scratch.resize(len as usize, 0);
-                if reader.read_exact(&mut scratch).is_err() {
-                    break;
-                }
-                parse_markers_chunk(&scratch, &mut markers);
-                pos += len;
-            }
-            TAG_ROOMS => {
-                scratch.resize(len as usize, 0);
-                if reader.read_exact(&mut scratch).is_err() {
-                    break;
-                }
-                rooms.extend(decode_rooms(&scratch));
-                pos += len;
-            }
-            TAG_FOOTER if len == 8 => {
-                let mut body = [0u8; 8];
-                if reader.read_exact(&mut body).is_err() {
-                    break;
-                }
-                if &body[4..8] == FOOTER_MAGIC {
-                    footer_frames = Some(u32::from_le_bytes([body[0], body[1], body[2], body[3]]));
-                }
-                pos += len;
-            }
-            _ => {
-                pos += len;
-                if skip_buffered(&mut reader, len).is_err() {
-                    break;
-                }
-            }
-        }
-    }
-
-    let frames = footer_frames.unwrap_or(scanned_frames);
-    if frames == 0 {
-        return Ok(None);
-    }
-    drain_to_eof(&mut reader)?;
-    let sha256 = reader.into_inner().finalize_hex();
-    let meta = meta.unwrap_or_default();
-    let codes = if meta.codes { codes_text } else { None };
-    let codes = crate::codes::parse(&codes.unwrap_or_default());
-    if rooms.is_empty() {
-        markers.sort_by_key(|m| (m.frame, m.kind));
-        rooms = derive_rooms_from_markers(&markers, frames);
-    }
+    drain_to_eof(&mut chunks.reader)?;
+    let sha256 = chunks.reader.into_inner().finalize_hex();
+    let (_, rooms) = held.markers_and_rooms();
     let replay = Replay {
         check: None,
         run: None,
         path: path.to_path_buf(),
-        meta,
-        frames,
+        frames: held.frames,
         length: None,
-        size: file_len,
-        progress,
-        code_names: codes.into_iter().filter(|c| c.enabled).map(|c| c.name).collect(),
+        size,
+        progress: held.progress,
+        code_names: held.code_names(),
+        meta: held.meta.unwrap_or_default(),
         attempts: Vec::new(),
         on_card: false,
     };

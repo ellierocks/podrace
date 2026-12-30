@@ -377,4 +377,82 @@ impl App {
         let display = self.settings.pc_display();
         Some(Ok(pc_watch::Setup { data: self.dirs.data.clone(), install, display, mods }))
     }
+
+    pub(crate) fn pc_started(&mut self, started: Result<pc::SoloGame, String>) {
+        self.pc_starting = false;
+        match started {
+            Ok(child) => {
+                // The page only looks while it's drawn: a minimised window isn't.
+                child.notify_on_exit(self.events_tx.clone(), self.wake.clone());
+                self.share_run(RoomMode::Pc, child.replay.as_deref(), true);
+                self.pc_game = Some(child);
+            }
+            Err(why) => {
+                self.share_over();
+                self.error = Some(why);
+            }
+        }
+    }
+
+    pub(crate) fn pc_link_started(&mut self, generation: u64, started: Result<pc::LinkedGame, String>) {
+        match started {
+            Ok(game) => match &mut self.run {
+                Some(run) if run.generation == generation => {
+                    if run.stopping {
+                        game.stop(run.stop_reason.as_deref().unwrap_or("stopped"));
+                    } else {
+                        for data in self.pending_signals.drain(..) {
+                            game.signal(&data);
+                        }
+                    }
+                    run.game = Some(RunningGame::Pc(game));
+                }
+                _ => game.stop("stopped"),
+            },
+            Err(why) => {
+                if self.run.as_ref().is_some_and(|r| r.generation == generation) {
+                    if let Some(run) = self.run.take() {
+                        if let Some(path) = run.replay {
+                            let _ = pc_replays::delete(&path);
+                            self.invalidate_pc_replays();
+                        }
+                        self.share_over();
+                        if !run.peer_ended {
+                            if let Some(lobby) = &self.lobby {
+                                lobby.room.send(ClientMsg::Ended {
+                                    reason: "couldn't start the PC game".into(),
+                                });
+                            }
+                        }
+                    }
+                    self.pending_signals.clear();
+                    self.leave_gone_room();
+                    self.error = Some(why);
+                }
+            }
+        }
+    }
+
+    pub(crate) fn pc_replay_finalized(&mut self, path: std::path::PathBuf, closed: bool, result: std::io::Result<Option<pc_replays::Finalized>>) {
+        self.pc_replay_finalizers.remove(&path);
+        match result {
+            Ok(Some(replay)) => {
+                if let Some(error) = replay.saves_error {
+                    self.log.push(format!("Couldn't note the saves after the PC game stopped: {error}"));
+                }
+                if pc_watch::worth_preparing(replay.frames) {
+                    self.pc_preparer.later(path);
+                }
+                if closed && replay.truncated {
+                    self.notice = Some(format!(
+                        "The replay of that run stops at {}, as Podrace couldn't write the rest. Check \
+                         that the disk isn't full.",
+                        replays::duration(replay.frames)
+                    ));
+                }
+            }
+            Ok(None) => {}
+            Err(error) => self.log.push(format!("Couldn't finalize the PC replay: {error}")),
+        }
+    }
 }

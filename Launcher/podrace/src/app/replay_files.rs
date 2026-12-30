@@ -510,4 +510,74 @@ impl App {
             Err(e) => self.error = Some(format!("Couldn't export combined run: {e}")),
         }
     }
+
+    pub(crate) fn replays_listed(&mut self, generation: u64, list: ReplayList) {
+        self.replays_loading = false;
+        if generation == self.replays_generation {
+            self.replays = Some(list.replays);
+            self.only_on_cards = list.only_on_cards;
+            self.cards = list.cards;
+            self.gc_combined = list.combined;
+            self.gc_suggestions = list.suggestions;
+            self.last_sd_signature = Some(list.signature);
+            self.sd_checked_at = Some(std::time::Instant::now());
+            self.replays_changed();
+            if self.settings.copy_from_cards {
+                self.copy_new_from_cards();
+            }
+        }
+    }
+
+    pub(crate) fn replay_checked(&mut self, path: std::path::PathBuf, result: Result<checks::Check, String>) {
+        let ours = self.check.as_ref().is_some_and(|c| c.path == path);
+        if ours {
+            self.check = None;
+        }
+        let asked = !self.unasked.remove(&path);
+        // Not for a recording on a card, or part of a combined run.
+        if path.parent() != Some(&replays::root(&self.dirs.data)) || !path.is_file() {
+            return;
+        }
+        match result.and_then(|check| check.save(&path).map_err(|e| e.to_string())) {
+            Ok(()) => {
+                self.invalidate_replays();
+                if self.shows_sd_replays() {
+                    self.load_replays();
+                }
+            }
+            Err(why) if ours && asked => self.error = Some(format!("Couldn't check that replay: {why}")),
+            Err(_) => {}
+        }
+    }
+
+    pub(crate) fn console_copied(&mut self, result: Copied) {
+        self.console_copy = None;
+        let Copied { paths, error } = result;
+        if !paths.is_empty() {
+            let what = if paths.len() == 1 { "a recording".into() } else { format!("{} recordings", paths.len()) };
+            self.notice = Some(format!("Copied {what} from the Wii."));
+            self.invalidate_replays();
+            self.load_replays();
+        }
+        for path in paths {
+            self.prepare_replay(path);
+        }
+        if error.is_some() {
+            self.error = error;
+        }
+    }
+
+    pub(crate) fn sd_signature_read(&mut self, generation: u64, signature: u64) {
+        self.sd_checking = false;
+        self.sd_checked_at = Some(std::time::Instant::now());
+        // An answer from before the list was last read says nothing about it.
+        if generation == self.replays_generation
+            && !self.replays_loading
+            && self.shows_sd_replays()
+            && self.last_sd_signature.is_some_and(|last| last != signature)
+        {
+            self.invalidate_replays();
+            self.load_replays();
+        }
+    }
 }

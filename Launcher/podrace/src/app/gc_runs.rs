@@ -481,4 +481,45 @@ impl App {
             solo.game.kill();
         }
     }
+
+    /// The emulator records to this file from here on.
+    pub(crate) fn game_replay(&mut self, kind: game::Kind, path: std::path::PathBuf) {
+        if !matches!(kind, game::Kind::Replay | game::Kind::Live) {
+            self.share_run(RoomMode::GameCube, Some(&path), true);
+        }
+        match kind {
+            game::Kind::Link(_) => {
+                if let Some(run) = &mut self.run {
+                    run.replay = Some(path);
+                }
+            }
+            game::Kind::Solo => {
+                if let Some(solo) = &mut self.solo {
+                    solo.replay = Some(path);
+                }
+            }
+            game::Kind::Replay | game::Kind::Live => {}
+        }
+        self.invalidate_replays();
+    }
+
+    pub(crate) fn solo_exited(&mut self, code: Option<i32>) {
+        self.share_over();
+        if self.solo.is_some() {
+            self.after_run();
+        }
+        if let Some(solo) = self.solo.take() {
+            self.ended = Some(Ending::of_solo(
+                code,
+                Some(&solo.detail),
+                solo.stopping,
+                solo.replay.clone(),
+                solo.game.log.clone(),
+                false,
+            ));
+            if let Some(path) = solo.replay {
+                self.finish_replay(path);
+            }
+        }
+    }
 }
