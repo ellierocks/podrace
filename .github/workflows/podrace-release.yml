@@ -48,7 +48,7 @@ jobs:
   # across versions, so a release that changes co-op must bump it (Tools/podrace/check-link-compat.sh).
   prepare:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 90 # a beta may wait for main's build
     outputs:
       build: ${{ steps.build.outputs.build }}
       decision: ${{ steps.gate.outputs.decision }}
@@ -91,8 +91,9 @@ jobs:
           echo "version=$v" >> "$GITHUB_OUTPUT"
           echo "Version $v"
 
-      # Merging to main already built these packages, unless that build is still running or the version
-      # went up since: publish those.
+      # Merging to main already built these packages, unless the version went up since: publish those.
+      # If that build is still going, wait for it: it's ahead of one that starts now. If it's still behind an
+      # older merge's build, build here instead.
       - name: Packages main already built
         id: built
         if: steps.gate.outputs.decision == 'release'
@@ -170,8 +171,21 @@ jobs:
         if: steps.gate.outputs.decision == 'release'
         run: Tools/podrace/check-room-server.sh
 
+  # What both packages take in besides the launcher and the emulator. Their jobs start at the same time
+  # and wait for it at the end (Tools/podrace/wait-artifact.sh).
+  parts:
+    needs: [prepare]
+    if: needs.prepare.outputs.build != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 1
+          submodules: false
+          persist-credentials: false
+
       - name: Cache llvm-mingw and DXVK
-        if: steps.build.outputs.build != ''
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: |
@@ -179,12 +193,9 @@ jobs:
             ~/.cache/podrace-dxvk
           key: podrace-pc-tools-${{ hashFiles('Tools/podrace/fetch-llvm-mingw.sh', 'Tools/podrace/fetch-dxvk.sh') }}
 
-      # Building the tiny 32-bit PC runner here avoids a separate job hop so linux and windows
-      # start immediately once prepare finishes.
       - name: Build the 32-bit game runner and hooks for both packages
-        if: steps.build.outputs.build != ''
         env:
-          PODRACE_VERSION: ${{ steps.version.outputs.version }}
+          PODRACE_VERSION: ${{ needs.prepare.outputs.version }}
         run: |
           PATH="$(Tools/podrace/fetch-llvm-mingw.sh "$HOME/.cache/podrace-llvm-mingw"):$PATH" \
             Launcher/pc/build.sh "$RUNNER_TEMP/pc"
@@ -194,7 +205,6 @@ jobs:
           install -m 644 "$HOME/.cache/podrace-dxvk"/podrace-dxvk* "$RUNNER_TEMP/pc/"
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        if: steps.build.outputs.build != ''
         with:
           name: podrace-pc
           path: ${{ runner.temp }}/pc
@@ -204,21 +214,21 @@ jobs:
       # that is, and kept for each version of its script. Windows' is built here, where llvm-mingw is.
       - name: Cache FFmpeg for Windows
         id: ffmpeg_cache
-        if: steps.build.outputs.build != '' && steps.emulator.outputs.from == ''
+        if: needs.prepare.outputs.emulator_from == ''
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ~/.cache/podrace-ffmpeg-windows
           key: podrace-ffmpeg-windows-${{ hashFiles('Tools/podrace/build-ffmpeg.sh', 'Tools/podrace/fetch-llvm-mingw.sh') }}
 
       - name: Build FFmpeg for Windows
-        if: steps.build.outputs.build != '' && steps.emulator.outputs.from == '' && steps.ffmpeg_cache.outputs.cache-hit != 'true'
+        if: needs.prepare.outputs.emulator_from == '' && steps.ffmpeg_cache.outputs.cache-hit != 'true'
         run: |
           sudo apt-get update -qq && sudo apt-get install -y -qq nasm
           PATH="$(Tools/podrace/fetch-llvm-mingw.sh "$HOME/.cache/podrace-llvm-mingw"):$PATH" \
             Tools/podrace/build-ffmpeg.sh windows "$HOME/.cache/podrace-ffmpeg-windows"
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        if: steps.build.outputs.build != '' && steps.emulator.outputs.from == ''
+        if: needs.prepare.outputs.emulator_from == ''
         with:
           name: podrace-ffmpeg-windows
           path: |
@@ -229,20 +239,18 @@ jobs:
       # The same sources always make the same file: its compiler image is pinned.
       - name: Cache the console recorder
         id: dol_cache
-        if: steps.build.outputs.build != ''
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ${{ runner.temp }}/dol
           key: podrace-dol-${{ hashFiles('Tools/podrace/dol/**', 'Tools/podrace/disc-timer/console.h') }}
 
       - name: Build the console recorder
-        if: steps.build.outputs.build != '' && steps.dol_cache.outputs.cache-hit != 'true'
+        if: steps.dol_cache.outputs.cache-hit != 'true'
         env:
           CONTAINER_ENGINE: docker
         run: Tools/podrace/dol/build.sh "$RUNNER_TEMP/dol"
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        if: steps.build.outputs.build != ''
         with:
           name: podrace-dol
           path: ${{ runner.temp }}/dol/podrace.dol
@@ -250,24 +258,20 @@ jobs:
 
       # Its name tells find-packages.sh which version this run's packages are.
       - name: Note the version
-        if: steps.build.outputs.build != ''
-        run: echo "${{ steps.version.outputs.version }}" > "$RUNNER_TEMP/version"
+        run: echo "${{ needs.prepare.outputs.version }}" > "$RUNNER_TEMP/version"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        if: steps.build.outputs.build != ''
         with:
-          name: podrace-version-${{ steps.version.outputs.version }}
+          name: podrace-version-${{ needs.prepare.outputs.version }}
           path: ${{ runner.temp }}/version
 
-  linux:
+  # The emulator part of each package, on a machine of its own beside the one that builds the launcher.
+  # Skipped when prepare found an earlier build to take it from. Tools/podrace/emulator-unchanged.py
+  # compares these two jobs, so changing one builds the emulator again.
+  linux-emulator:
     needs: [prepare]
-    if: needs.prepare.outputs.build != ''
-    # The zip runs on glibc 2.35. GitHub retires this image on 2027-04-17: an ubuntu:22.04 container
-    # on ubuntu-latest keeps the limit after that.
-    runs-on: ubuntu-22.04
+    if: needs.prepare.outputs.build != '' && needs.prepare.outputs.emulator_from == ''
+    runs-on: ubuntu-22.04 # as in linux
     timeout-minutes: 150
-    permissions:
-      contents: read
-      actions: read # Downloads the emulator from an earlier run.
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -275,26 +279,11 @@ jobs:
           submodules: false
           persist-credentials: false
 
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
-        with:
-          name: podrace-pc
-          path: ${{ runner.temp }}/pc
-
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
-        with:
-          name: podrace-dol
-          path: ${{ runner.temp }}/pc
-
-      - name: Version
-        run: Tools/podrace/release-version.sh "${{ needs.prepare.outputs.version }}"
-
       - name: Submodule cache key
         id: submod_key
-        if: needs.prepare.outputs.emulator_from == ''
         run: echo "hash=$(git ls-tree -r HEAD Externals | sha256sum | cut -c1-16)" >> "$GITHUB_OUTPUT"
 
       - name: Cache submodule git objects
-        if: needs.prepare.outputs.emulator_from == ''
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: .git/modules
@@ -302,63 +291,37 @@ jobs:
           restore-keys: podrace-submodules-
 
       - name: Submodules (all but Qt and FFmpeg-bin)
-        if: needs.prepare.outputs.emulator_from == ''
         run: Tools/podrace/fetch-submodules.sh Externals/Qt Externals/FFmpeg-bin
 
       - name: Week
         id: week
         run: echo "week=$(date +%G-%V)" >> "$GITHUB_OUTPUT"
 
-      # Downloaded again each week. The pull request checks use them too.
+      # Downloaded again each week.
       - name: Cache Ubuntu packages
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ~/.cache/podrace-apt
-          key: podrace-apt-${{ needs.prepare.outputs.emulator_from == '' && 'full' || 'launcher' }}-2204-${{ steps.week.outputs.week }}
+          key: podrace-apt-release-2204-${{ steps.week.outputs.week }}
 
-      - name: Packages (full build)
-        if: needs.prepare.outputs.emulator_from == ''
+      - name: Packages
         run: |
-          Tools/podrace/ci-packages.sh ninja-build pkg-config zip binutils ccache nasm \
+          Tools/podrace/ci-packages.sh pkg-config zip binutils ccache nasm \
             gcc-12 g++-12 libx11-dev libxi-dev libxext-dev libxrandr-dev libegl-dev libgl-dev \
             libpulse-dev libasound2-dev libudev-dev libvulkan-dev libxkbcommon-dev libwayland-dev \
             patchelf libfontconfig1 libfreetype6 libdbus-1-3 libxkbcommon-x11-0 libxcb-cursor0 \
             libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-render-util0 libxcb-shape0 \
-            libxcb-xinerama0 libxcb-xinput0 libxcb-xkb1 &
-          apt_pid=$!
-          (
-            rustup toolchain install stable --profile minimal
-            rustup default stable
-          ) &
-          rust_pid=$!
-          wait "$apt_pid"
-          wait "$rust_pid"
-
-      - name: Packages (launcher only)
-        if: needs.prepare.outputs.emulator_from != ''
-        run: |
-          Tools/podrace/ci-packages.sh pkg-config zip binutils \
-            libx11-dev libxkbcommon-dev libwayland-dev libegl-dev libgl-dev &
-          apt_pid=$!
-          (
-            rustup toolchain install stable --profile minimal
-            rustup default stable
-          ) &
-          rust_pid=$!
-          wait "$apt_pid"
-          wait "$rust_pid"
+            libxcb-xinerama0 libxcb-xinput0 libxcb-xkb1
 
       # Podrace Dolphin's window: Qt 6.8.3, the version the Windows build uses (Externals/Qt).
       - name: Cache Qt 6.8.3
         id: qt_cache
-        if: needs.prepare.outputs.emulator_from == ''
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ~/.cache/podrace-qt-6.8.3
           key: podrace-qt-6.8.3-linux-gcc-64
 
       - name: Qt
-        if: needs.prepare.outputs.emulator_from == ''
         run: |
           if [ ! -d "$HOME/.cache/podrace-qt-6.8.3/6.8.3/gcc_64" ]; then
             python3 -m pip install --user aqtinstall==3.3.0
@@ -369,23 +332,13 @@ jobs:
           echo "CMAKE_PREFIX_PATH=$HOME/.cache/podrace-qt-6.8.3/6.8.3/gcc_64" >> "$GITHUB_ENV"
 
       - name: Cache FFmpeg
-        if: needs.prepare.outputs.emulator_from == ''
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ~/.cache/podrace-ffmpeg-linux
           key: podrace-ffmpeg-linux-2204-${{ hashFiles('Tools/podrace/build-ffmpeg.sh') }}
 
-      # Swatinem/rust-cache prunes stale target artifacts instead of saving a new 1.6 GB archive
-      # per commit, preventing cache quota thrashing that previously evicted podrace-linux-ccache.
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-        with:
-          workspaces: Launcher
-          shared-key: podrace-linux-release
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-
       - name: Restore ccache
         id: ccache
-        if: needs.prepare.outputs.emulator_from == ''
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ~/.cache/ccache
@@ -394,63 +347,65 @@ jobs:
             podrace-linux-ccache-
             podrace-linux-
 
-      # An earlier build's emulator part, which the package script copies instead of building.
-      - name: Emulator from ${{ needs.prepare.outputs.emulator_from }}
-        if: needs.prepare.outputs.emulator_from != ''
-        env:
-          GH_TOKEN: ${{ github.token }}
-          FROM: ${{ needs.prepare.outputs.emulator_from }}
-        run: |
-          dl="$RUNNER_TEMP/previous"
-          Tools/podrace/fetch-emulator.sh "$FROM" linux-x64 "$dl"
-          unzip -q "$dl"/*.zip -d "$dl"
-          echo "PODRACE_EMULATOR_FROM=$dl/podrace" >> "$GITHUB_ENV"
+      - name: CMake cache key
+        id: cmake
+        run: echo "key=$(Tools/podrace/cmake-key.sh linux)" >> "$GITHUB_OUTPUT"
 
-      - name: Build and package
+      # What configuring found out about the runner (Tools/podrace/cmake-key.sh).
+      - name: Cache CMake's checks
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            ${{ runner.temp }}/build/CMakeCache.txt
+            ${{ runner.temp }}/build/CMakeFiles/[0-9]*
+          key: ${{ steps.cmake.outputs.key }}
+
+      - name: Build the emulator
         env:
-          CC: ${{ needs.prepare.outputs.emulator_from == '' && 'gcc-12' || 'gcc' }}
-          CXX: ${{ needs.prepare.outputs.emulator_from == '' && 'g++-12' || 'g++' }}
-          CMAKE_C_COMPILER_LAUNCHER: ${{ needs.prepare.outputs.emulator_from == '' && 'ccache' || '' }}
-          CMAKE_CXX_COMPILER_LAUNCHER: ${{ needs.prepare.outputs.emulator_from == '' && 'ccache' || '' }}
+          CC: gcc-12
+          CXX: g++-12
+          CMAKE_C_COMPILER_LAUNCHER: ccache
+          CMAKE_CXX_COMPILER_LAUNCHER: ccache
+          CCACHE_DIR: /home/runner/.cache/ccache
           CCACHE_MAXSIZE: 2G
           CCACHE_COMPRESS: "true"
           CCACHE_NOHASHDIR: "true"
           CCACHE_SLOPPINESS: pch_defines,time_macros,locale
           PODRACE_GLIBC_MAX: "2.35"
+          PODRACE_EMULATOR_ONLY: 1
+          PODRACE_FFMPEG_DIR: /home/runner/.cache/podrace-ffmpeg-linux
         run: |
-          export CCACHE_DIR="$HOME/.cache/ccache"
-          if command -v ccache >/dev/null; then ccache --zero-stats; fi
-          PODRACE_PC_DIR="$RUNNER_TEMP/pc" PODRACE_FFMPEG_DIR="$HOME/.cache/podrace-ffmpeg-linux" \
-            Tools/podrace-package-linux.sh "$RUNNER_TEMP/build" "$RUNNER_TEMP/out"
-          if command -v ccache >/dev/null; then ccache --show-stats; fi
-          cd "$RUNNER_TEMP/out" && sha256sum podrace-*-linux-x64.zip podrace-*-linux-x64-update.zip > SHA256SUMS-linux
+          ccache --zero-stats
+          Tools/podrace-package-linux.sh "$RUNNER_TEMP/build" "$RUNNER_TEMP/out"
+          ccache --show-stats
+          # An artifact on its own forgets which files are programs.
+          tar -C "$RUNNER_TEMP/out" -cf "$RUNNER_TEMP/emulator.tar" podrace
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: podrace-emulator-linux
+          path: ${{ runner.temp }}/emulator.tar
+          compression-level: 1
+          if-no-files-found: error
+          retention-days: 1
 
       # Only main's: other branches can't share theirs, and each takes its part of the 10 GB.
       - name: Save ccache
-        if: github.ref == 'refs/heads/main' && needs.prepare.outputs.emulator_from == '' && steps.ccache.outputs.cache-hit != 'true'
+        if: github.ref == 'refs/heads/main' && steps.ccache.outputs.cache-hit != 'true'
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ~/.cache/ccache
           key: ${{ steps.ccache.outputs.cache-primary-key }}
 
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: podrace-linux-x64
-          path: |
-            ${{ runner.temp }}/out/podrace-*-linux-x64.zip
-            ${{ runner.temp }}/out/podrace-*-linux-x64-update.zip
-            ${{ runner.temp }}/out/SHA256SUMS-linux
-          if-no-files-found: error
-
-  windows:
+  windows-emulator:
     needs: [prepare]
-    if: needs.prepare.outputs.build != ''
+    if: needs.prepare.outputs.build != '' && needs.prepare.outputs.emulator_from == ''
     # windows-2025 has Visual Studio 2026, which pch.h requires.
     runs-on: windows-2025
     timeout-minutes: 180
     permissions:
       contents: read
-      actions: read # Downloads the emulator from an earlier run.
+      actions: read # Waits for the FFmpeg from parts.
     defaults:
       run:
         shell: pwsh
@@ -464,51 +419,16 @@ jobs:
           submodules: false
           persist-credentials: false
 
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-        with:
-          workspaces: Launcher
-          shared-key: podrace-windows-release
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
-        with:
-          name: podrace-pc
-          path: ${{ runner.temp }}/pc
-
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
-        with:
-          name: podrace-dol
-          path: ${{ runner.temp }}/dol
-
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
-        if: needs.prepare.outputs.emulator_from == ''
-        with:
-          name: podrace-ffmpeg-windows
-          path: ${{ runner.temp }}/ffmpeg
-
-      - name: Version
-        run: |
-          $version = & "$env:ProgramFiles\Git\bin\bash.exe" Tools/podrace/release-version.sh "${{ needs.prepare.outputs.version }}"
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          "VERSION=$version" >> $env:GITHUB_ENV
-
-      - name: Rust
-        run: |
-          rustup toolchain install stable --profile minimal
-          rustup default stable
-
       - uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1.13.0
         with:
           arch: x64
 
       - name: Submodule cache key
         id: submod_key
-        if: needs.prepare.outputs.emulator_from == ''
         shell: bash
         run: echo "hash=$(git ls-tree -r HEAD Externals | sha256sum | cut -c1-16)" >> "$GITHUB_OUTPUT"
 
       - name: Cache submodule git objects
-        if: needs.prepare.outputs.emulator_from == ''
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: .git/modules
@@ -520,7 +440,6 @@ jobs:
       # at the start. sccache preprocessed each file and fetched its object from GitHub separately,
       # which took five minutes with nothing to compile.
       - name: ccache
-        if: needs.prepare.outputs.emulator_from == ''
         env:
           CCACHE_VERSION: 4.14.4
           CCACHE_SHA256: e3084bd3660319dd27d561edb95e33a926b11ca1617985ea50ed8a2ec24fe80e
@@ -534,127 +453,255 @@ jobs:
 
       - name: Restore ccache
         id: ccache
-        if: needs.prepare.outputs.emulator_from == ''
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ~/.cache/ccache
           key: podrace-windows-ccache-${{ github.sha }}
           restore-keys: podrace-windows-ccache-
 
-      # The launcher and room server build in the background while the emulator builds, or while an
-      # earlier build's emulator downloads and unpacks. It all has to be one step: Windows runners end
-      # a step's processes when the step does.
-      - name: Build the launcher and the emulator
+      - name: CMake cache key
+        id: cmake
+        shell: bash
+        run: echo "key=$(Tools/podrace/cmake-key.sh windows)" >> "$GITHUB_OUTPUT"
+
+      # What configuring found out about the runner (Tools/podrace/cmake-key.sh).
+      - name: Cache CMake's checks
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            build/release/x64/CMakeCache.txt
+            build/release/x64/CMakeFiles/[0-9]*
+          key: ${{ steps.cmake.outputs.key }}
+
+      - name: Build the emulator
         env:
-          GH_TOKEN: ${{ github.token }}
-          BUILD_EMULATOR: ${{ needs.prepare.outputs.emulator_from == '' }}
-          FROM: ${{ needs.prepare.outputs.emulator_from }}
+          VERSION: ${{ needs.prepare.outputs.version }}
           CCACHE_MAXSIZE: 2G
           CCACHE_COMPRESS: "true"
           CCACHE_DEPEND: "true"
           # Each runner has its own file times.
           CCACHE_COMPILERCHECK: content
         run: |
-          $log = "$env:RUNNER_TEMP\launcher.log"
-          $launcher = Start-Process cargo -NoNewWindow -PassThru -RedirectStandardError $log `
-            -ArgumentList 'build', '--release', '--locked', '--manifest-path', 'Launcher/Cargo.toml', '-p', 'podrace', '-p', 'podrace-server'
-          $handle = $launcher.Handle # keeps the exit code readable after it exits
-          $bash = "$env:ProgramFiles\Git\bin\bash.exe"
+          $env:CCACHE_DIR = "$env:USERPROFILE\.cache\ccache"
+          ccache --zero-stats
+          # Submodules, all but FFmpeg-bin.
+          & "$env:ProgramFiles\Git\bin\bash.exe" Tools/podrace/fetch-submodules.sh Externals/FFmpeg-bin
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-          if ($env:BUILD_EMULATOR -eq 'true') {
-            $env:CCACHE_DIR = "$env:USERPROFILE\.cache\ccache"
-            ccache --zero-stats
-            # Submodules, all but FFmpeg-bin.
-            & $bash Tools/podrace/fetch-submodules.sh Externals/FFmpeg-bin
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-
-            $switches = [ordered]@{
-              ENABLE_QT = 'ON'; ENABLE_NOGUI = 'ON'; USE_SYSTEM_LIBS = 'OFF'; ENCODE_FRAMEDUMPS = 'OFF'
-              ENABLE_LLVM = 'OFF'; ENABLE_ANALYTICS = 'OFF'; ENABLE_AUTOUPDATE = 'OFF'; USE_DISCORD_PRESENCE = 'OFF'
-              USE_RETRO_ACHIEVEMENTS = 'OFF'; USE_MGBA = 'OFF'; USE_UPNP = 'OFF'; ENABLE_VULKAN = 'ON'
-              ENABLE_CLI_TOOL = 'OFF'; USE_SANITIZERS = 'OFF'; ORCA_BUILD_DISC_TOOLS = 'OFF'
-              ORCA_BUNDLE_TRUST_TEST_KEY = 'OFF'
-            }
-            $cmakeArgs = @($switches.GetEnumerator() | ForEach-Object { "-D$($_.Key)=$($_.Value)" }) + "-DORCA_VERSION=$env:VERSION"
-            $cmakeArgs += '-DCMAKE_C_COMPILER_LAUNCHER=ccache', '-DCMAKE_CXX_COMPILER_LAUNCHER=ccache'
-            # ccache can't cache an MSVC compile that uses a precompiled header (SDL, SFML and glslang
-            # make their own), so they build without.
-            $cmakeArgs += '-DCMAKE_DISABLE_PRECOMPILE_HEADERS=ON'
-            cmake --preset ninja-release-x64 @cmakeArgs
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-            cmake --build --preset ninja-build-release-x64 --target dolphin-nogui dolphin-emu
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-            ccache --show-stats -v
-          } else {
-            # An earlier build's emulator part, copied as it was built (its version resource keeps
-            # that build's number).
-            & $bash Tools/podrace/fetch-emulator.sh $env:FROM windows-x64 previous
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-            tar.exe -x -f (Get-ChildItem 'previous\*.zip').FullName -C previous
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-            "EMULATOR_FROM=$PWD\previous\podrace" >> $env:GITHUB_ENV
+          $switches = [ordered]@{
+            ENABLE_QT = 'ON'; ENABLE_NOGUI = 'ON'; USE_SYSTEM_LIBS = 'OFF'; ENCODE_FRAMEDUMPS = 'OFF'
+            ENABLE_LLVM = 'OFF'; ENABLE_ANALYTICS = 'OFF'; ENABLE_AUTOUPDATE = 'OFF'; USE_DISCORD_PRESENCE = 'OFF'
+            USE_RETRO_ACHIEVEMENTS = 'OFF'; USE_MGBA = 'OFF'; USE_UPNP = 'OFF'; ENABLE_VULKAN = 'ON'
+            ENABLE_CLI_TOOL = 'OFF'; USE_SANITIZERS = 'OFF'; ORCA_BUILD_DISC_TOOLS = 'OFF'
+            ORCA_BUNDLE_TRUST_TEST_KEY = 'OFF'
           }
+          $cmakeArgs = @($switches.GetEnumerator() | ForEach-Object { "-D$($_.Key)=$($_.Value)" }) + "-DORCA_VERSION=$env:VERSION"
+          $cmakeArgs += '-DCMAKE_C_COMPILER_LAUNCHER=ccache', '-DCMAKE_CXX_COMPILER_LAUNCHER=ccache'
+          # ccache can't cache an MSVC compile that uses a precompiled header (SDL, SFML and glslang
+          # make their own), so they build without.
+          $cmakeArgs += '-DCMAKE_DISABLE_PRECOMPILE_HEADERS=ON'
+          cmake --preset ninja-release-x64 @cmakeArgs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cmake --build --preset ninja-build-release-x64 --target dolphin-nogui dolphin-emu
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          ccache --show-stats -v
 
-          $launcher.WaitForExit()
-          Get-Content $log
-          if ($launcher.ExitCode -ne 0) { throw "the launcher build failed (exit $($launcher.ExitCode))" }
+      # The emulator, Podrace Dolphin, Qt, the D3D compiler and MSVC runtime they load, and the FFmpeg that
+      # saves a run as a video.
+      - name: Collect the emulator part
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          & "$env:ProgramFiles\Git\bin\bash.exe" Tools/podrace/wait-artifact.sh parts podrace-ffmpeg-windows ffmpeg-windows
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $pkg = "$env:RUNNER_TEMP\emulator\podrace"; New-Item -ItemType Directory -Force $pkg | Out-Null
+          $runtime = 'msvcp140.dll','msvcp140_atomic_wait.dll','vcruntime140.dll','vcruntime140_1.dll'
+          $bin = 'build\release\x64\Binaries'
+          Copy-Item "$bin\DolphinNoGUI.exe" "$pkg\podrace-emu.exe"
+          # Podrace Dolphin, the window for the emulator's options, with the Qt windeployqt put beside it.
+          Copy-Item "$bin\Dolphin.exe" "$pkg\podrace-dolphin.exe"
+          Copy-Item "$bin\Qt6*.dll" $pkg
+          Copy-Item -Recurse "$bin\QtPlugins" "$pkg\QtPlugins"
+          Copy-Item 'Source\Core\DolphinQt\qt.conf.win' "$pkg\qt.conf"
+          # The pinned D3D shader compiler and the MSVC runtime, so it runs without installers.
+          $d3d = '.github\windows-runtime\d3dcompiler_47.dll'
+          if ((Get-FileHash -Algorithm SHA256 $d3d).Hash.ToLower() -ne 'a05f99734f7c4822fefc12b367af21fd0976ed6608752fb1e1e80b6ece7ecbbb') { throw 'D3D compiler checksum mismatch' }
+          Copy-Item $d3d $pkg
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          $crt = Get-ChildItem "$vs\VC\Redist\MSVC\*\x64\Microsoft.VC*.CRT" -Directory | Sort-Object FullName -Descending | Select-Object -First 1
+          if (-not $crt) { throw 'x64 Microsoft CRT redistributables unavailable' }
+          foreach ($name in $runtime) {
+            Copy-Item (Join-Path $crt.FullName $name) $pkg
+          }
+          foreach ($name in 'ffmpeg.exe','ffmpeg-LICENSE.txt') { Copy-Item "ffmpeg-windows\$name" $pkg }
+          tar.exe -c -f "$env:RUNNER_TEMP\emulator.tar" -C "$env:RUNNER_TEMP\emulator" podrace
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: podrace-emulator-windows
+          path: ${{ runner.temp }}/emulator.tar
+          compression-level: 1
+          if-no-files-found: error
+          retention-days: 1
 
       # Only main's: other branches can't share theirs, and each takes its part of the 10 GB.
       - name: Save ccache
-        if: github.ref == 'refs/heads/main' && needs.prepare.outputs.emulator_from == '' && steps.ccache.outputs.cache-hit != 'true'
+        if: github.ref == 'refs/heads/main' && steps.ccache.outputs.cache-hit != 'true'
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ~/.cache/ccache
           key: ${{ steps.ccache.outputs.cache-primary-key }}
 
-      - name: WiX
+  linux:
+    needs: [prepare]
+    if: needs.prepare.outputs.build != ''
+    # The zip runs on glibc 2.35. GitHub retires this image on 2027-04-17: an ubuntu:22.04 container
+    # on ubuntu-latest keeps the limit after that.
+    runs-on: ubuntu-22.04
+    timeout-minutes: 150
+    permissions:
+      contents: read
+      actions: read # Downloads what the other jobs or an earlier run built.
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 1
+          submodules: false
+          persist-credentials: false
+
+      - name: Version
+        run: Tools/podrace/release-version.sh "${{ needs.prepare.outputs.version }}"
+
+      # Swatinem/rust-cache prunes stale target artifacts instead of saving a new 1.6 GB archive
+      # per commit, preventing cache quota thrashing that previously evicted podrace-linux-ccache.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          workspaces: Launcher
+          # The key leaves out Cargo.toml's [profile]: rename this with it, or nothing new is ever saved.
+          shared-key: podrace-linux-release-no-lto
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      # The runner's own Rust and libraries.
+      - name: Build the launcher
+        run: cargo build --release --locked --manifest-path Launcher/Cargo.toml -p podrace -p podrace-server
+
+      - name: The emulator and the other parts
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FROM: ${{ needs.prepare.outputs.emulator_from }}
         run: |
-          $tools = "$env:USERPROFILE\.dotnet\tools"
-          $tools >> $env:GITHUB_PATH
-          if (Test-Path "$tools\wix.exe") { exit 0 }
-          dotnet tool install --global wix --version 5.0.2
+          if [ -n "$FROM" ]; then
+            Tools/podrace/fetch-emulator.sh "$FROM" linux-x64 "$RUNNER_TEMP/previous"
+            unzip -q "$RUNNER_TEMP"/previous/*.zip -d "$RUNNER_TEMP/previous"
+          else
+            Tools/podrace/wait-artifact.sh linux-emulator podrace-emulator-linux "$RUNNER_TEMP/previous"
+            tar -C "$RUNNER_TEMP/previous" -xf "$RUNNER_TEMP/previous/emulator.tar"
+          fi
+          Tools/podrace/wait-artifact.sh parts podrace-pc "$RUNNER_TEMP/pc"
+          Tools/podrace/wait-artifact.sh parts podrace-dol "$RUNNER_TEMP/pc"
+
+      - name: Package
+        env:
+          PODRACE_GLIBC_MAX: "2.35"
+        run: |
+          PODRACE_PC_DIR="$RUNNER_TEMP/pc" PODRACE_EMULATOR_FROM="$RUNNER_TEMP/previous/podrace" \
+            Tools/podrace-package-linux.sh "$RUNNER_TEMP/build" "$RUNNER_TEMP/out"
+          cd "$RUNNER_TEMP/out" && sha256sum podrace-*-linux-x64.zip podrace-*-linux-x64-update.zip > SHA256SUMS-linux
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: podrace-linux-x64
+          path: |
+            ${{ runner.temp }}/out/podrace-*-linux-x64.zip
+            ${{ runner.temp }}/out/podrace-*-linux-x64-update.zip
+            ${{ runner.temp }}/out/SHA256SUMS-linux
+          if-no-files-found: error
+
+  windows:
+    needs: [prepare]
+    if: needs.prepare.outputs.build != ''
+    runs-on: windows-2025
+    timeout-minutes: 180
+    permissions:
+      contents: read
+      actions: read # Downloads what the other jobs or an earlier run built.
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Keep LF line endings
+        run: git config --global core.autocrlf false
+
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 1
+          submodules: false
+          sparse-checkout: |
+            /*
+            !/Source/
+            !/Externals/
+            /Externals/licenses.md
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          workspaces: Launcher
+          # The key leaves out Cargo.toml's [profile]: rename this with it, or nothing new is ever saved.
+          shared-key: podrace-windows-release-no-lto
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Version
+        run: |
+          $version = & "$env:ProgramFiles\Git\bin\bash.exe" Tools/podrace/release-version.sh "${{ needs.prepare.outputs.version }}"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "VERSION=$version" >> $env:GITHUB_ENV
+
+      # With the runner's own Rust. WiX installs meanwhile.
+      - name: Build the launcher
+        run: |
+          $wix = Start-Process dotnet -NoNewWindow -PassThru -ArgumentList 'tool', 'install', '--global', 'wix', '--version', '5.0.2'
+          $handle = $wix.Handle # keeps the exit code readable after it exits
+          cargo build --release --locked --manifest-path Launcher/Cargo.toml -p podrace -p podrace-server
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $wix.WaitForExit()
+          if ($wix.ExitCode -ne 0) { throw "WiX didn't install (exit $($wix.ExitCode))" }
+
+      - name: The emulator and the other parts
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FROM: ${{ needs.prepare.outputs.emulator_from }}
+        run: |
+          temp=$(cygpath -u "$RUNNER_TEMP")
+          if [ -n "$FROM" ]; then
+            Tools/podrace/fetch-emulator.sh "$FROM" windows-x64 "$temp/previous"
+            /c/Windows/System32/tar.exe -x -f "$(cygpath -w "$temp"/previous/*.zip)" -C "$(cygpath -w "$temp/previous")"
+          else
+            Tools/podrace/wait-artifact.sh windows-emulator podrace-emulator-windows "$temp/previous"
+            tar -C "$temp/previous" -xf "$temp/previous/emulator.tar"
+          fi
+          Tools/podrace/wait-artifact.sh parts podrace-pc "$temp/pc"
+          Tools/podrace/wait-artifact.sh parts podrace-dol "$temp/pc"
 
       - name: Package
         run: |
           $out = "$env:RUNNER_TEMP\out"; New-Item -ItemType Directory -Force $out | Out-Null
-          foreach ($dir in "$env:RUNNER_TEMP\stage", "$env:RUNNER_TEMP\stage-update") { if (Test-Path $dir) { Remove-Item -Recurse -Force $dir } }
+          foreach ($dir in 'stage', 'stage-update', 'stage-installer' | ForEach-Object { "$env:RUNNER_TEMP\$_" }) { if (Test-Path $dir) { Remove-Item -Recurse -Force $dir } }
           $pkg = "$env:RUNNER_TEMP\stage\podrace"; New-Item -ItemType Directory -Force $pkg | Out-Null
-          # The emulator part, which only changes with the emulator: the emulator, Podrace Dolphin,
-          # Qt, the D3D compiler and MSVC runtime they load, and the FFmpeg that saves a run as a video.
-          $runtime = 'd3dcompiler_47.dll','msvcp140.dll','msvcp140_atomic_wait.dll','vcruntime140.dll','vcruntime140_1.dll'
-          $ffmpeg = 'ffmpeg.exe','ffmpeg-LICENSE.txt'
-          if ($env:EMULATOR_FROM) {
-            $old = $env:EMULATOR_FROM
-            foreach ($name in @('podrace-emu.exe', 'podrace-dolphin.exe', 'qt.conf') + $runtime + $ffmpeg) { Copy-Item "$old\$name" $pkg }
-            Copy-Item "$old\Qt6*.dll" $pkg
-            Copy-Item -Recurse "$old\QtPlugins" "$pkg\QtPlugins"
-          } else {
-            $bin = 'build\release\x64\Binaries'
-            Copy-Item "$bin\DolphinNoGUI.exe" "$pkg\podrace-emu.exe"
-            # Podrace Dolphin, the window for the emulator's options, with the Qt windeployqt put beside it.
-            Copy-Item "$bin\Dolphin.exe" "$pkg\podrace-dolphin.exe"
-            Copy-Item "$bin\Qt6*.dll" $pkg
-            Copy-Item -Recurse "$bin\QtPlugins" "$pkg\QtPlugins"
-            Copy-Item 'Source\Core\DolphinQt\qt.conf.win' "$pkg\qt.conf"
-            # The pinned D3D shader compiler and the MSVC runtime, so it runs without installers.
-            $d3d = '.github\windows-runtime\d3dcompiler_47.dll'
-            if ((Get-FileHash -Algorithm SHA256 $d3d).Hash.ToLower() -ne 'a05f99734f7c4822fefc12b367af21fd0976ed6608752fb1e1e80b6ece7ecbbb') { throw 'D3D compiler checksum mismatch' }
-            Copy-Item $d3d $pkg
-            $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
-            $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
-            $crt = Get-ChildItem "$vs\VC\Redist\MSVC\*\x64\Microsoft.VC*.CRT" -Directory | Sort-Object FullName -Descending | Select-Object -First 1
-            if (-not $crt) { throw 'x64 Microsoft CRT redistributables unavailable' }
-            foreach ($name in $runtime | Select-Object -Skip 1) {
-              Copy-Item (Join-Path $crt.FullName $name) $pkg
-            }
-            foreach ($name in $ffmpeg) { Copy-Item "$env:RUNNER_TEMP\ffmpeg\$name" $pkg }
-          }
+          # The emulator part, which only changes with the emulator.
+          $old = "$env:RUNNER_TEMP\previous\podrace"
+          foreach ($name in 'podrace-emu.exe', 'podrace-dolphin.exe', 'qt.conf', 'd3dcompiler_47.dll', 'msvcp140.dll', 'msvcp140_atomic_wait.dll',
+            'vcruntime140.dll', 'vcruntime140_1.dll', 'ffmpeg.exe', 'ffmpeg-LICENSE.txt') { Copy-Item "$old\$name" $pkg }
+          Copy-Item "$old\Qt6*.dll" $pkg
+          Copy-Item -Recurse "$old\QtPlugins" "$pkg\QtPlugins"
           if (-not (Test-Path "$pkg\ffmpeg.exe")) { throw 'no ffmpeg.exe' }
           if (-not (Test-Path "$pkg\Qt6Widgets.dll") -or -not (Test-Path "$pkg\QtPlugins\platforms\qwindows.dll")) { throw 'Qt not deployed beside Dolphin.exe' }
           $base = (Get-Item $pkg).FullName
           $emulator = @(Get-ChildItem $pkg -Recurse -File | ForEach-Object { $_.FullName.Substring($base.Length + 1) })
-          Copy-Item "$env:RUNNER_TEMP\dol\podrace.dol" $pkg
+          Copy-Item "$env:RUNNER_TEMP\pc\podrace.dol" $pkg
           foreach ($name in 'podrace-pc.exe', 'podrace-pc.dll') {
             Copy-Item "$env:RUNNER_TEMP\pc\$name" $pkg
             if (-not (Test-Path "$pkg\$name")) { throw "no $name" }
@@ -699,23 +746,34 @@ jobs:
           $linkCompat = (Select-String -Path 'Launcher\proto\src\lib.rs' -Pattern '^pub const LINK_COMPAT: u32 = ([0-9]+);$').Matches[0].Groups[1].Value
           if (-not $linkCompat) { throw 'no LINK_COMPAT in Launcher\proto\src\lib.rs' }
           [IO.File]::WriteAllText("$pkg\link-compat.txt", "$linkCompat`n")
-          $zip = "$out\podrace-$env:VERSION-windows-x64.zip"
-          tar.exe -a -c -f $zip -C "$env:RUNNER_TEMP\stage" podrace
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          # The update zip's folder is without the emulator part. The installer's is marked as the
+          # installer's, so the launcher updates it through the next .msi (Launcher/podrace/src/update.rs).
           $upd = "$env:RUNNER_TEMP\stage-update\podrace"
-          New-Item -ItemType Directory -Force (Split-Path $upd) | Out-Null
-          Copy-Item -Recurse $pkg $upd
+          $inst = "$env:RUNNER_TEMP\stage-installer\podrace"
+          foreach ($copy in $upd, $inst) {
+            New-Item -ItemType Directory -Force (Split-Path $copy) | Out-Null
+            Copy-Item -Recurse $pkg $copy
+          }
           foreach ($rel in $emulator) { Remove-Item -Force "$upd\$rel" }
           Remove-Item -Recurse -Force "$upd\QtPlugins"
+          "Installed by the Podrace installer. Podrace updates through the next release's installer." | Set-Content "$inst\installer.txt" -Encoding utf8
+          # Each compresses on one core, so all three go at once.
+          $zip = "$out\podrace-$env:VERSION-windows-x64.zip"
           $update = "$out\podrace-$env:VERSION-windows-x64-update.zip"
-          tar.exe -a -c -f $update -C "$env:RUNNER_TEMP\stage-update" podrace
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          # The installer: the same folder, marked as the installer's so the launcher updates it
-          # through the next .msi (Launcher/podrace/src/update.rs).
-          "Installed by the Podrace installer. Podrace updates through the next release's installer." | Set-Content "$pkg\installer.txt" -Encoding utf8
           $msi = "$out\podrace-$env:VERSION-windows-x64.msi"
-          & "$env:USERPROFILE\.dotnet\tools\wix.exe" build Tools\podrace\podrace.wxs -arch x64 -d "Version=$env:VERSION" -d "Stage=$pkg" -o $msi
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $running = foreach ($step in @(
+              @('tar.exe', '-a', '-c', '-f', $zip, '-C', "$env:RUNNER_TEMP\stage", 'podrace'),
+              @('tar.exe', '-a', '-c', '-f', $update, '-C', "$env:RUNNER_TEMP\stage-update", 'podrace'),
+              @("$env:USERPROFILE\.dotnet\tools\wix.exe", 'build', 'Tools\podrace\podrace.wxs', '-arch', 'x64',
+                '-d', "Version=$env:VERSION", '-d', "Stage=$inst", '-o', $msi))) {
+            $process = Start-Process $step[0] -NoNewWindow -PassThru -ArgumentList $step[1..($step.Count - 1)]
+            $handle = $process.Handle # keeps the exit code readable after it exits
+            $process
+          }
+          foreach ($process in $running) {
+            $process.WaitForExit()
+            if ($process.ExitCode -ne 0) { throw "packaging failed (exit $($process.ExitCode))" }
+          }
           $sums = foreach ($file in $zip, $update, $msi) {
             "$((Get-FileHash -Algorithm SHA256 $file).Hash.ToLower())  $(Split-Path -Leaf $file)"
           }
@@ -733,7 +791,7 @@ jobs:
 
   # Keeps the newest of each cache these builds save.
   prune:
-    needs: [prepare, linux, windows]
+    needs: [prepare, linux, windows, linux-emulator, windows-emulator]
     if: ${{ !cancelled() && github.ref == 'refs/heads/main' && needs.prepare.outputs.build != '' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10

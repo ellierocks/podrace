@@ -15,6 +15,9 @@ import time
 # up CoreTiming.SharedSlot. These suites create independent sessions or links
 # with system-assigned ports, so their tests can run in separate processes.
 SPLIT_SUITES = {"OrcaCoSeats", "OrcaDirectLink", "OrcaDoubles", "OrcaSessionRelay"}
+# These wait for real time to pass and hardly use the processor, so they run beside the others
+# instead of holding up a core.
+WAITING_SUITES = {"OrcaDirectLink", "OrcaUXControllerStream"}
 
 
 def list_suites(binary, test_filter, workdir):
@@ -38,18 +41,23 @@ def list_suites(binary, test_filter, workdir):
 
 
 def group_tests(suites, jobs):
+    """The batches of tests that need a core each, the long ones first, and those that mostly wait."""
     batches = []
+    waiting = []
     grouped = [[] for _ in range(jobs)]
     quick_suites = []
     for suite, tests in suites.items():
-        if suite in SPLIT_SUITES:
+        if suite in WAITING_SUITES:
+            waiting.extend([[test] for test in tests] if suite in SPLIT_SUITES else [tests])
+        elif suite in SPLIT_SUITES:
             batches.extend([test] for test in tests)
         else:
             quick_suites.append(tests)
     # Balance the number of tests while keeping each suite intact.
     for tests in sorted(quick_suites, key=len, reverse=True):
         min(grouped, key=len).extend(tests)
-    return batches + [batch for batch in grouped if batch]
+    # The groups take longer than all but a few single tests: started last, they ran on alone.
+    return [batch for batch in grouped if batch] + batches, waiting
 
 
 def run_tests(binary, tests, workdir):
@@ -90,7 +98,7 @@ def main():
                         help="directory used by tests (default: build, or . with --binary)")
     parser.add_argument("--filter", default="*", help="GoogleTest filter (default: %(default)s)")
     parser.add_argument("--jobs", type=int, default=default_jobs,
-                        help="maximum concurrent test processes (default: %(default)s)")
+                        help="maximum concurrent test processes, and as many again that only wait (default: %(default)s)")
     args = parser.parse_args()
     if args.jobs < 1:
         parser.error("--jobs must be at least 1")
@@ -101,11 +109,13 @@ def main():
     suites = list_suites(binary, args.filter, workdir)
     if not suites:
         parser.error("the filter matched no enabled tests")
-    batches = group_tests(suites, args.jobs)
+    batches, waiting = group_tests(suites, args.jobs)
     summaries = []
     failed = False
-    with concurrent.futures.ThreadPoolExecutor(max_workers=args.jobs) as pool:
+    with (concurrent.futures.ThreadPoolExecutor(max_workers=args.jobs) as pool,
+          concurrent.futures.ThreadPoolExecutor(max_workers=args.jobs) as waiting_pool):
         runs = [(tests, pool.submit(run_tests, binary, tests, workdir)) for tests in batches]
+        runs += [(tests, waiting_pool.submit(run_tests, binary, tests, workdir)) for tests in waiting]
         for tests, run in runs:
             result, seconds, count = run.result()
             name = tests[0] if len(tests) == 1 else f"{tests[0]} and {len(tests) - 1} others"
@@ -115,7 +125,7 @@ def main():
                 print(f"=== {name} FAILED (exit {result.returncode}, {seconds:.1f}s, "
                       f"reported {count}/{len(tests)} tests)\n{result.stdout}", flush=True)
 
-    print(f"{sum(count for _, count, _ in summaries)} tests in {len(batches)} processes. Slowest:")
+    print(f"{sum(count for _, count, _ in summaries)} tests in {len(runs)} processes. Slowest:")
     for seconds, _, name in sorted(summaries, reverse=True)[:10]:
         print(f"  {seconds:6.1f}s  {name}")
     return int(failed)
