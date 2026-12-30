@@ -15,8 +15,10 @@ GameCube version there's [another guide](GC-GUIDE.md).
 ## Set up
 
 1. Get Podrace from the [releases page](https://github.com/ellierocks/podrace/releases/latest). On Windows
-   run the `.msi`; on Linux unzip the `linux-x64` zip (not the one ending in `-update`) and start `podrace`. Podrace isn't signed, so Windows
-   may say it protected your PC: if the file came from that page, click **More info**, then **Run anyway**.
+   run the `.msi`; on Linux unzip the `linux-x64` zip (not the one ending in `-update`) and start `podrace`. Podrace isn't signed, so your
+   browser may say the file isn't commonly downloaded, and Windows that it protected your PC. If the file came from that page,
+   choose **Keep** in the browser, then click **More info** and **Run anyway**. The installer doesn't start Podrace: open it
+   from the Start menu or the desktop shortcut. [What each file there is](TROUBLESHOOTING.md#the-files-on-the-release-page).
 2. Choose **PC** at the top of the sidebar. **Play** takes you through four steps, and goes on where you
    were if you close Podrace halfway:
    1. **Find your game.** On Linux, Podrace offers the copy it finds. Otherwise click **Choose folder…** and
@@ -31,7 +33,8 @@ GameCube version there's [another guide](GC-GUIDE.md).
 
 To change single buttons, open **Controls** and pick your controller.
 **Automatic** there is the keyboard and the first controller you press a button on. In solo, Player 2 can press a button on
-a second controller of the same kind. **Set all in order** goes through every action.
+a second controller of the same kind. **Keyboard only** ignores controllers. **Set all in order** goes through every action.
+**Reset player 1**, or **2**, puts that player's keys back to the defaults, or the buttons if you've picked a controller.
 
 If your stick drifts, or no longer goes all the way on one side, use **Stick calibration** there: let go of the stick,
 then roll it around its edge twice.
@@ -147,11 +150,20 @@ What you tick on the **Mods** page runs in every game. All are off at first.
 | **English menus** | Menus, prompts, names and the shop in English. Story text and hints stay Japanese | Your own choice |
 
 **Options** on a mod has settings such as its size and color, or which buttons to hold. They count from the next start of the
-game. The mods that the host picks run with the host's options, and you both need the same build of each.
+game. **Reset to defaults** shows up there once you change one. The mods that the host picks run with the host's options, and
+you both need the same build of each.
 
 **Mods from a file.** **Add a mod** takes a `.zip` that you [made](pc-modding.md) or got from another player. Nobody at
 Podrace has checked it, and one with code can do anything on your PC, so only add files from people you trust. Podrace never
 downloads or sends any. In a room you both need the same file of a mod that changes the game.
+
+**An added mod** says **Added by you** under its name. **Folder** opens the folder with its file, to send it to someone.
+**Remove**, then **Remove it**, deletes Podrace's copy. Podrace may also tell you:
+
+- **It was made for a newer Podrace. If something in it doesn't work, update Podrace.** The mod was added, but has something
+  that your version doesn't know and leaves out.
+- **Files Podrace can't use**, under the list, has the files in that folder that don't work as a mod, each with the reason. If
+  it says to add the file with the button on the page, do that.
 
 A replay lists the mods that were on, for both players, and **Watch** turns on the same ones.
 

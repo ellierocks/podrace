@@ -16,6 +16,12 @@ the rest: other attempts, **Check**, **Save as video…**, **Export…**, **Open
 - **What's saved:** **More** has **Save co-op runs**, which counts for both games, and **Save solo runs**, which GameCube and
   PC each have their own: switch games to set the other. Turn off the one you don't want before a practice run. **Save a replay** under **Solo** is the same switch as the second.
 - **Share a run:** **Export…** saves its file, and another player adds it with **Import…**.
+- **Other attempts** in a run open a list of them. Those given up in the first chapter are left out, until you click **Show**
+  and their number at the bottom of the list.
+- **Refresh** under **More** reads the replays folder again, for example after you put a file in it yourself.
+
+**Play** has your newest runs too, to **Watch** from there: **Last runs**, or only **Your last run** if there's no room for more.
+Runs of up to a minute without a finished chapter aren't in it.
 
 A recording that was cut short, by a crash for example, still plays up to that point.
 
