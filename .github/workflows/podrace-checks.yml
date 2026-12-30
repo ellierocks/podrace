@@ -146,6 +146,11 @@ jobs:
         working-directory: Launcher
         run: cargo test --workspace --locked
 
+      # The tests can see things that the app itself can't.
+      - name: The app builds
+        working-directory: Launcher
+        run: cargo check --workspace --locked
+
       # The packages' licence texts cover every crate.
       - name: Licences
         run: Tools/podrace/third-party-licenses.py --check
