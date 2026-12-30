@@ -288,7 +288,7 @@ Wayland or X11, and Vulkan or OpenGL.
 
 Podrace Dolphin's window uses Qt $QT_VERSION (https://www.qt.io), unmodified, under the GNU LGPL v3
 (LICENSES/LGPL-3.0-only.txt). Its libraries in lib/ and plugins/ can be replaced with any compatible
-Qt 6 build; Qt's source is at https://download.qt.io/official_releases/qt/.
+Qt 6 build; Qt's source is at https://download.qt.io/archive/qt/${QT_VERSION%.*}/$QT_VERSION/single/.
 
 podrace-dxvk.dll is DXVK's 32-bit d3d9.dll, unmodified, under the zlib licence
 (podrace-dxvk-LICENSE.txt). Source: https://github.com/doitsujin/dxvk.
