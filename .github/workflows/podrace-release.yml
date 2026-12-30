@@ -771,7 +771,7 @@ jobs:
             ""
             "Podrace Dolphin's window uses Qt 6.8.3 (https://www.qt.io), unmodified, under the GNU LGPL v3"
             "(LICENSES\LGPL-3.0-only.txt). Its Qt6*.dll files and QtPlugins can be replaced with any compatible"
-            "Qt 6 build; Qt's source is at https://download.qt.io/official_releases/qt/."
+            "Qt 6 build; Qt's source is at https://download.qt.io/archive/qt/6.8/6.8.3/single/."
             ""
             "ffmpeg.exe is FFmpeg (https://ffmpeg.org) built with x264, unmodified, under the GNU GPL v2 or later."
             "ffmpeg-LICENSE.txt has the versions, where their source is and how it was built."
