@@ -25,9 +25,12 @@ and Ellie ruled on what was left:
 
 | Order | What | Who |
 |---|---|---|
-| 1 | Test the beta (0.9.26, or a later one with the fixes merged since). A blocker gets a fix and another beta | Ellie |
-| 2 | Say go. Nothing that changes co-op is merged from then on, and the [final co-op pass](#the-final-co-op-pass) runs on that build | Ellie, then an agent |
-| 3 | [Release](#release-day): the 1.0.0 commit, its beta, one linked level, promote, announce | Ellie starts each step |
+| 1 | Test the beta (0.9.26). A blocker gets a fix | Ellie |
+| 2 | Say go. The 1.0.0 commit is merged and its beta published: that build is the candidate, and it has the fixes merged since 0.9.26. Nothing that changes co-op is merged from then on | Ellie |
+| 3 | On the candidate: the [final co-op pass](#the-final-co-op-pass), and an update from 0.9.0 on Windows | An agent, and Ellie or a tester |
+| 4 | Promote it and announce | Ellie |
+
+[Release day](#release-day) has the commands.
 
 There is no release date. 0.9.0 stays stable until 1.0.0 is promoted. Co-op changed after 0.9.0 (`LINK_COMPAT` went
 from 152 to 167 by 0.9.26), so every player updates, and earlier runs can't clear the candidate.
@@ -322,24 +325,50 @@ recordings still wait for a good full run:*
 
 Each step is Ellie's to start. An agent can run the commands when she says so.
 
-1. **Before:** no open pull request that should be in, `main`'s checks green, and
-   `Tools/podrace/check-room-server.sh` says the room server runs `main`'s Worker. The release build checks that too.
-2. **Merge the `chore(release): Podrace 1.0.0` pull request.** It only raises the version in `Launcher/Cargo.toml` and
-   `Cargo.lock`, so the next beta is 1.0.0 and not 0.9.27. Add what was fixed since to `docs/releases/1.0.0.md` first.
-3. **`Tools/podrace/publish-beta.sh`** publishes 1.0.0 as a prerelease and tags it `podrace-v1.0.0`.
-4. **Try that build as a player would.** On Windows run its `.msi` from the release page, and on Linux unzip its zip.
-   Then, with **Beta releases** on, update to it from inside Podrace from 0.9.0 and from the last beta, once from an
-   installed Podrace and once from an unzipped one. Settings, saves, replays, mods and codes must be as they were.
-   Play one linked level.
-5. **`Tools/podrace/promote-release.sh 1.0.0`** makes it the Latest release, with `docs/releases/1.0.0.md` as its
-   notes. From then on every launcher without **Beta releases** offers it.
-6. **Check:** [the latest release](https://github.com/ellierocks/podrace/releases/latest) is 1.0.0 with seven files, and a
-   0.9.0 launcher offers the update.
-7. **Post the announcement** from `~/.md/claude/projects/podrace-1.0-announcement.md`, after its own checks.
-8. **That evening,** look at the Worker in the Cloudflare dashboard, and at new issues.
+**The 1.0.0 beta is the candidate.** A build gets its version when it is made, so the build that was tested is only
+the one that ships if it was already called 1.0.0. Merge the version first, test that beta, and promote the same
+files. If it needs a fix, the next beta is 1.0.1 and that one becomes the first stable release.
 
-If the build is bad after promotion, promote a fixed 1.0.1: players already on 1.0 won't go back to an older release by
-themselves. Once 1.0 has been stable for a while, the room protocol fields that only 0.9.x needs can go (in `proto`,
+1. **Before:** no open pull request that should be in, `main`'s checks and its release build green, and
+   `Tools/podrace/check-room-server.sh origin/main` says the room server runs `main`'s Worker. Only if it doesn't:
+   `npm ci && npm run deploy` in `Launcher/cloudflare`.
+2. **Merge [#436](https://github.com/ellierocks/podrace/pull/436), `chore(release): Podrace 1.0.0`.** It only raises
+   the version in `Launcher/Cargo.toml` and `Cargo.lock`. Add what was fixed since to `docs/releases/1.0.0.md` first,
+   and merge nothing after it that isn't a blocker's fix.
+3. **`Tools/podrace/publish-beta.sh`** publishes 1.0.0 as a prerelease and tags it `podrace-v1.0.0`. Never push that
+   tag by hand: a pushed tag is published as stable at once, with GitHub's list of changes as its notes.
+   `gh release view podrace-v1.0.0 --json isPrerelease,assets` should show a prerelease with seven files.
+4. **Try that build as a player would,** with **Beta releases** on:
+   - **Windows, installed:** a Podrace installed from 0.9.0's `.msi` updates to it from inside Podrace, once with
+     **Restart to update** and once by closing it. Nothing in CI or on a tester's PC has shown this yet. Afterwards
+     every program starts, and settings, saves, replays, mods and codes are as they were.
+   - **Windows, unzipped,** and **Linux:** the same from 0.9.0's zip.
+   - A new install from the release page, on both.
+   - Play one linked level.
+5. **The final co-op pass** on that build, when Ellie says go.
+6. **`git switch main && git pull`, then `Tools/podrace/promote-release.sh 1.0.0`.** Always name the version: without
+   one it takes the newest release by date. The notes come from `docs/releases/1.0.0.md` in the checkout it runs
+   from, and without that file it only warns. From then on every launcher without **Beta releases** offers 1.0.0.
+7. **Check** that both of these print `podrace-v1.0.0`, and that a 0.9.0 launcher offers the update:
+   - `gh api repos/ellierocks/podrace/releases/latest --jq .tag_name`
+   - `curl -sL https://api.github.com/repos/ellierocks767/podrace/releases/latest | jq -r .tag_name`
+8. **Post the announcement** from `~/.md/claude/projects/podrace-1.0-announcement.md`, after its own checks.
+9. **That evening,** look at the Worker in the Cloudflare dashboard, and at new issues.
+
+**If the build is bad after promotion,** promote a fixed 1.0.1: players already on 1.0 won't go back to an older
+release by themselves. Copy the notes to `docs/releases/1.0.1.md` and correct their last link first.
+
+**The old account name has to stay.** Launchers up to 0.9.13, which is every stable player, ask
+`ellierocks767/podrace` for updates, and GitHub passes that on to this repository. `ellierocks767` is now an
+organization that Ellie owns. Don't delete or rename it, and never make a `podrace` repository in it: that would
+end the redirect, and those launchers would update from whatever is there.
+
+**What an update keeps.** Settings, codes, saves, replays, mods and controls are in the same folders in 0.3.0, 0.9.0
+and now, outside the installed program. Launchers from 0.3.0 on ask for the same files a release has today and
+check them against `SHA256SUMS`, so each can update itself to 1.0.0. Replays recorded by 0.5.1 or older are no
+longer listed.
+
+**Once 1.0 has been stable for a while,** the room protocol fields that only 0.9.x needs can go (in `proto`,
 `server` and `cloudflare` together, with `PROTOCOL` raised).
 
 ### 11. Watch a run live with a code (built for 1.0)
