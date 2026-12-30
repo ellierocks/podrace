@@ -138,6 +138,7 @@ impl App {
                     if guest { "Same as the host's game" } else { "Game default" },
                 );
             });
+            pc_volume(ui, &mut self.settings);
             if pc::WINE && pc::prefix_ready(&pc::prefix(&self.dirs.data)) {
                 if let Some(ver) = self.linux_report().and_then(|r| r.wine_version) {
                     ui.label(
@@ -226,6 +227,24 @@ impl App {
             Err(e) => self.error = Some(format!("Couldn't save the report: {e}")),
         }
     }
+}
+
+/// Works while the game runs too, so it's never disabled.
+pub(super) fn pc_volume(ui: &mut egui::Ui, s: &mut Settings) {
+    let mut volume = s.pc_volume.unwrap_or(100);
+    ui.columns(2, |cols| {
+        let ui = &mut cols[0];
+        ui.label(RichText::new("Volume").color(WEAK));
+        ui.add_space(-6.0);
+        ui.spacing_mut().slider_width = ui.available_width() - 88.0;
+        let slider = ui.add(egui::Slider::new(&mut volume, 0..=100).suffix("%")).on_hover_text(
+            "Effects, music and movies together, also while you play. It's the game's level in your system's \
+             volume mixer.",
+        );
+        if slider.changed() {
+            s.pc_volume = Some(volume);
+        }
+    });
 }
 
 pub(super) fn setting_switch(ui: &mut egui::Ui, label: &str, on: &mut bool, help: &str) -> egui::Response {

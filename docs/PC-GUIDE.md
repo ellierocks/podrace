@@ -102,6 +102,8 @@ Levels, cutscenes and gameplay are the original game's. Podrace changes how it r
   title screen plays when nobody touches it is left out.
 - **Solo runs you don't record** can turn on **Skip intro** under **Solo** to skip the opening movies without
   changing loading, cutscenes or timing. It's off at first.
+- **Volume** under *Settings → Game → Display* turns the whole game up or down, movies too, also while you
+  play.
 - **Online only:** level music and ambience play on each PC from that player's own Music setting.
   Cutscenes and sound effects still play.
 
