@@ -23,6 +23,9 @@
 # that release instead of building it: no cmake, submodules or Qt needed, only the launcher builds.
 # Only for an emulator whose source hasn't changed since (the release workflow checks).
 #
+# PODRACE_EMULATOR_ONLY=1 builds only the emulator part, into <out-dir>/podrace, for another run's
+# PODRACE_EMULATOR_FROM. The release workflow builds it and the launcher on a machine each.
+#
 #   Tools/podrace-package-linux.sh [build-dir] [out-dir]
 #     build-dir  default <repo>/build-podrace-linux (configured for a release on every run)
 #     out-dir    default <build-dir>/package
@@ -48,6 +51,8 @@ fail() {
 [ "$(uname -s)" = Linux ] || fail "Linux only"
 [ "$(uname -m)" = x86_64 ] || fail "x86-64 only"
 FROM="${PODRACE_EMULATOR_FROM:-}"
+ONLY_EMULATOR="${PODRACE_EMULATOR_ONLY:-}"
+[ -z "$FROM" ] || [ -z "$ONLY_EMULATOR" ] || fail "the emulator part is either built or taken from $FROM"
 if [ -n "$FROM" ]; then
   FROM="$(cd "$FROM" && pwd)" || fail "no $PODRACE_EMULATOR_FROM"
   TOOLS="git zip cargo objdump sha256sum"
@@ -74,9 +79,11 @@ DIRTY=""
 
 # The launcher and the room server build while cmake configures, which leaves most cores idle.
 CARGO_LOG="$OUT_DIR/cargo.log"
-cargo build --release --locked --manifest-path "$ROOT/Launcher/Cargo.toml" -p podrace -p podrace-server >"$CARGO_LOG" 2>&1 &
-CARGO_PID=$!
-trap 'kill "$CARGO_PID" 2>/dev/null || true' EXIT
+if [ -z "$ONLY_EMULATOR" ]; then
+  cargo build --release --locked --manifest-path "$ROOT/Launcher/Cargo.toml" -p podrace -p podrace-server >"$CARGO_LOG" 2>&1 &
+  CARGO_PID=$!
+  trap 'kill "$CARGO_PID" 2>/dev/null || true' EXIT
+fi
 
 if [ -z "$FROM" ]; then
   pkg-config --exists 'wayland-client >= 1.20' wayland-egl xkbcommon ||
@@ -109,11 +116,13 @@ if [ -z "$FROM" ]; then
   [ -x "$GUI" ] || fail "no $GUI"
 fi
 
-wait "$CARGO_PID" && CARGO_STATUS=0 || CARGO_STATUS=$?
-trap - EXIT
-cat "$CARGO_LOG"
-rm -f "$CARGO_LOG"
-[ "$CARGO_STATUS" = 0 ] || fail "the launcher build failed"
+if [ -z "$ONLY_EMULATOR" ]; then
+  wait "$CARGO_PID" && CARGO_STATUS=0 || CARGO_STATUS=$?
+  trap - EXIT
+  cat "$CARGO_LOG"
+  rm -f "$CARGO_LOG"
+  [ "$CARGO_STATUS" = 0 ] || fail "the launcher build failed"
+fi
 TARGET="${CARGO_TARGET_DIR:-$ROOT/Launcher/target}/release"
 
 GLIBC=0
@@ -128,36 +137,38 @@ glibc_check() {
       fail "Podrace needs glibc $GLIBC, newer than $PODRACE_GLIBC_MAX: build it on an older distribution"
   fi
 }
-glibc_check "$TARGET/podrace" "$TARGET/podrace-server"
 
 STAGE="$OUT_DIR/stage"
 PKG="$STAGE/podrace"
 rm -rf "$STAGE"
 mkdir -p "$PKG"
-install -m 755 "$TARGET/podrace" "$PKG/podrace"
-if [[ -n "${PODRACE_PC_DIR:-}" ]]; then
-  install -m 644 "$PODRACE_PC_DIR"/podrace-{pc.exe,pc.dll,dxvk.dll,dxvk-LICENSE.txt} "$PKG/"
-  [[ ! -f "$PODRACE_PC_DIR/podrace.dol" ]] || install -m 644 "$PODRACE_PC_DIR/podrace.dol" "$PKG/"
-else
-  "$ROOT/Launcher/pc/build.sh" "$PKG"
-  "$ROOT/Tools/podrace/fetch-dxvk.sh" "$PKG"
+if [ -z "$ONLY_EMULATOR" ]; then
+  glibc_check "$TARGET/podrace" "$TARGET/podrace-server"
+  install -m 755 "$TARGET/podrace" "$PKG/podrace"
+  if [[ -n "${PODRACE_PC_DIR:-}" ]]; then
+    install -m 644 "$PODRACE_PC_DIR"/podrace-{pc.exe,pc.dll,dxvk.dll,dxvk-LICENSE.txt} "$PKG/"
+    [[ ! -f "$PODRACE_PC_DIR/podrace.dol" ]] || install -m 644 "$PODRACE_PC_DIR/podrace.dol" "$PKG/"
+  else
+    "$ROOT/Launcher/pc/build.sh" "$PKG"
+    "$ROOT/Tools/podrace/fetch-dxvk.sh" "$PKG"
+  fi
+  for name in podrace-pc.exe podrace-pc.dll podrace-dxvk.dll podrace-dxvk-LICENSE.txt; do
+    [ -s "$PKG/$name" ] || fail "missing $name in $PKG"
+  done
+  install -m 755 "$TARGET/podrace-server" "$PKG/podrace-server"
+  # Source Sys, as on Windows: no build output, and the same whether the emulator built or not.
+  cp -R "$ROOT/Data/Sys" "$PKG/Sys"
+  [ -s "$PKG/Sys/Orca/GL5E4F.ini" ] || fail "no Sys/Orca/GL5E4F.ini: the game's profile is missing"
+  # Podrace only runs LSW1 (GL5): leave out Brawl's and Project+'s Orca data and other games'
+  # GameSettings, as on Windows. The unit tests read them from Data/Sys, not from the package.
+  rm -rf "$PKG"/Sys/Orca/{RSBE01,PPLUS32,PPLUS321}.* "$PKG/Sys/Orca/Textures/RSBE01" \
+    "$PKG/Sys/Orca/disc-layouts"
+  find "$PKG/Sys/GameSettings" -maxdepth 1 -type f ! -name 'GL5*' -delete
+  cp "$ROOT/Launcher/README.md" "$PKG/README.md"
+  cp "$ROOT/COPYING" "$PKG/COPYING"
+  cp -R "$ROOT/LICENSES" "$PKG/LICENSES"
+  cp "$ROOT"/Launcher/licenses/*.txt "$PKG/LICENSES/"
 fi
-for name in podrace-pc.exe podrace-pc.dll podrace-dxvk.dll podrace-dxvk-LICENSE.txt; do
-  [ -s "$PKG/$name" ] || fail "missing $name in $PKG"
-done
-install -m 755 "$TARGET/podrace-server" "$PKG/podrace-server"
-# Source Sys, as on Windows: no build output, and the same whether the emulator built or not.
-cp -R "$ROOT/Data/Sys" "$PKG/Sys"
-[ -s "$PKG/Sys/Orca/GL5E4F.ini" ] || fail "no Sys/Orca/GL5E4F.ini: the game's profile is missing"
-# Podrace only runs LSW1 (GL5): leave out Brawl's and Project+'s Orca data and other games'
-# GameSettings, as on Windows. The unit tests read them from Data/Sys, not from the package.
-rm -rf "$PKG"/Sys/Orca/{RSBE01,PPLUS32,PPLUS321}.* "$PKG/Sys/Orca/Textures/RSBE01" \
-  "$PKG/Sys/Orca/disc-layouts"
-find "$PKG/Sys/GameSettings" -maxdepth 1 -type f ! -name 'GL5*' -delete
-cp "$ROOT/Launcher/README.md" "$PKG/README.md"
-cp "$ROOT/COPYING" "$PKG/COPYING"
-cp -R "$ROOT/LICENSES" "$PKG/LICENSES"
-cp "$ROOT"/Launcher/licenses/*.txt "$PKG/LICENSES/"
 
 if [ -n "$FROM" ]; then
   # The earlier release's emulator part, as it shipped.
@@ -291,6 +302,14 @@ podrace-dxvk.dll is DXVK's 32-bit d3d9.dll, unmodified, under the zlib licence
 ffmpeg is FFmpeg (https://ffmpeg.org) built with x264, unmodified, under the GNU GPL v2 or later.
 ffmpeg-LICENSE.txt has the versions, where their source is and how it was built.
 EOF
+
+if [ -n "$ONLY_EMULATOR" ]; then
+  rm -rf "$OUT_DIR/podrace"
+  mv "$PKG" "$OUT_DIR/podrace"
+  rm -rf "$STAGE"
+  echo "podrace-package: the emulator part in $OUT_DIR/podrace"
+  exit 0
+fi
 
 # What the small update zip leaves out, for the launcher to check its own copy against, and
 # LINK_COMPAT so compatible launcher-only hotfixes can apply silently on close without nagging.

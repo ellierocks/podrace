@@ -31,18 +31,9 @@ def jobs(workflow):
     return re.split(r"(?m)^(?=  [\w-]+:$)", without_comments(workflow))
 
 
-def emulator_steps(workflow):
-    """The runners and the steps that differ when the emulator builds from source."""
-    kept = []
-    for job in jobs(workflow):
-        if not re.match(r"  (linux|windows):$", job, re.MULTILINE):
-            continue
-        head, *steps = re.split(r"(?m)^(?=      - )", job)
-        kept += [line.split(" #")[0] for line in head.splitlines() if "runs-on:" in line]
-        kept += [step.rstrip() for step in steps if "emulator_from == ''" in step]
-    if len(kept) < 4:
-        sys.exit(f"{RELEASE}: could not find the emulator's build steps. Update {sys.argv[0]}.")
-    return kept
+def emulator_jobs(workflow):
+    """The jobs that build the emulator part from source."""
+    return [job for job in jobs(workflow) if re.match(r"  (linux|windows)-emulator:$", job, re.MULTILINE)]
 
 
 def emulator_tests(workflow):
@@ -64,7 +55,9 @@ def reason(previous, ref, tests):
     # The checks' emulator job builds no FFmpeg.
     if not tests and git("diff", "--name-only", previous, ref, "--", FFMPEG).strip():
         return FFMPEG
-    parts = [(RELEASE, emulator_steps), (LINUX_PACKAGE, emulator_package)]
+    if len(emulator_jobs(git("show", f"{ref}:{RELEASE}"))) != 2:
+        sys.exit(f"{RELEASE}: could not find the jobs that build the emulator. Update {sys.argv[0]}.")
+    parts = [(RELEASE, emulator_jobs), (LINUX_PACKAGE, emulator_package)]
     if tests:
         parts.append((CHECKS, emulator_tests))
     for path, part in parts:
