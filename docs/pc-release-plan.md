@@ -21,7 +21,7 @@ Updated 28 December 2026, after 0.9.9. Measurements are in [pc-measurements.md](
 | **0.9.x** | The launcher overhaul and fixes, then the freeze: one beta is named the release candidate |
 | **1.0.0** | The release candidate once priority 10 holds, with any blockers fixed |
 
-0.9.0 was meant to be the candidate, but co-op changed after it: `LINK_COMPAT` went from 152 to 165 by
+0.9.0 was meant to be the candidate, but co-op changed after it: `LINK_COMPAT` went from 152 to 166 by
 29 December 2026. What was tested on 0.9.0 has to hold again on the candidate.
 
 There is no date for 1.0. Most of what is left needs real players, and 0.8.0 already gives everyone a
