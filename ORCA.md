@@ -7,7 +7,7 @@ It is [YG Dolphin](https://github.com/yougame-co/yg-dolphin), YouGame's rollback
 [Dolphin](https://github.com/dolphin-emu/dolphin) (release `2609`, with the security fixes of `2609a`). YouGame's name for
 it in the code is **Orca**, and Podrace keeps that name in its files, variables and comments: `Core/Orca`, `Data/Sys/Orca`,
 `ORCA_*`. The parts for *Super Smash Bros. Brawl* and YouGame's own app are gone. Podrace added the link, replays, solo
-runs, live watching and mods.
+runs, live watching and mods. Fixes from either one are [picked by hand](docs/upstream.md).
 
 Paths are relative to `Source/Core/Core/` unless they start with `Source/`, `Data/`, `Tools/` or `Launcher/`.
 
@@ -76,7 +76,7 @@ For tests only:
 | `ORCA_LINK_EARLY=0` | No [early corrections](LSW1.md#early-corrections-rollbacks-run-in-the-time-a-frame-would-sleep), to compare |
 | `ORCA_TEST_FULL_SNAPSHOTS=1`, `ORCA_TEST_SNAPSHOT_EVERY` | Snapshots copy all of memory; one on every *k*-th guessed frame |
 | `ORCA_TEST_CPUCORE` | `0` the interpreter, `5` the cached interpreter, as a reference |
-| `ORCA_TEST_SKIP_RENDER=1`, `ORCA_TEST_PADS=4` | Draw nothing; four controllers |
+| `ORCA_TEST_SKIP_RENDER=1` | Draw nothing |
 
 `Orca/Profile.h` describes the rest. A session's forced settings win over `-C`. Graphics settings are named `Graphics.*`:
 `GFX.*` is ignored without a word.
@@ -90,8 +90,6 @@ Run tests without a window or sound (`-v Null`, `-C "Dolphin.DSP.Backend=No Audi
 ```bash
 ninja tests && ./Binaries/Tests/tests
 ```
-
-Tests that need a disc or the network are skipped without their switch (`ORCA_TEST_DISC`, `ORCA_LIVE_TEST=1`).
 
 ### The harness
 
@@ -241,7 +239,7 @@ ORCA_SESSION=1 ORCA_LINK_REPLAY=2026-12-07_012000.podrace \
 
 ## Rollback and snapshots
 
-`Rollback/Rollback.*`, `Rollback/LinkMatch.*`, `Orca/Session/Session.*`.
+`Rollback/Rollback.*`, `Rollback/LinkMatch.*`, `Orca/Session/Session*`.
 
 - **The frame hook.** The profile names an instruction in the game's main loop that ends a frame. The hook runs there, on
   first runs and re-runs: it saves or loads snapshots, sets the pads for the next frame and applies patches. What it writes
@@ -276,7 +274,7 @@ The ARM JIT has the same fixes, but Podrace doesn't build for ARM. Whatever stil
 
 ## Direct links
 
-`Orca/Session/DirectLink.*`. Inputs go straight from one emulator to the other over UDP. There is no server in between, and
+`Orca/Session/DirectLink.*`, on `DirectPath`, `DirectCrypto` and `IceCandidates` beside it. Inputs go straight from one emulator to the other over UDP. There is no server in between, and
 the launcher and room server only pass on the messages that set the link up.
 
 - **ICE** is libjuice (`Externals/libjuice`): addresses on every interface, IPv4 and IPv6, the public address from STUN, and

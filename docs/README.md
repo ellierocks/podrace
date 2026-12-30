@@ -32,6 +32,7 @@ What changed in each version is on the [releases page](https://github.com/ellier
 | [The launcher and releases](../Launcher/README.md) | Building, the parts, pull request checks, betas and releases |
 | [The PC runner](../Launcher/pc/README.md) | Settings, logs, tests, how a desync is repaired |
 | [The GameCube game](../LSW1.md) | The frame boundary, loads against a real Wii, input latency, reset, the link |
+| [Fixes from Dolphin](upstream.md) | Why Podrace doesn't merge Dolphin or YG Dolphin, and what was last looked at |
 | [The emulator](../ORCA.md) | How rollback works, determinism, direct links, graphics, the test harness |
 | [`podrace.dol`](../Tools/podrace/dol/README.md) | How the Wii recorder works, its file and its tests |
 | [Why two PC games stay the same](pc-determinism.md) | Everything a step reads and writes |
