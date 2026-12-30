@@ -88,6 +88,15 @@ static BOOL set_options(const ModEntry *entry, const char *id) {
     return TRUE;
 }
 
+// Of one from another version only `made_for` is known to be where it is here.
+const char *mod_wrong_version(const Mod *mod) {
+    if (mod && mod->made_for < MOD_INTERFACE)
+        return "was made for an older Podrace. Ask whoever made it for a newer one.";
+    if (!mod || mod->made_for > MOD_INTERFACE || mod->memory_size > MOD_MEMORY_MAX)
+        return "needs a newer Podrace. Update Podrace to use it.";
+    return NULL;
+}
+
 static BOOL choose(void) {
     char list[4096];
     DWORD size = GetEnvironmentVariableA("PODRACE_PC_MODS", list, sizeof(list));
@@ -103,8 +112,9 @@ static BOOL choose(void) {
             return refuse("%s", why);
         if (!entry)
             return refuse("This Podrace doesn't have the mod %.60s", id);
-        if (entry->mod->made_for != MOD_INTERFACE || entry->mod->memory_size > MOD_MEMORY_MAX)
-            return refuse("The mod %s was made for a different version of Podrace", entry->name);
+        const char *wrong = mod_wrong_version(entry->mod);
+        if (wrong)
+            return refuse("The mod %s %s", entry->name, wrong);
         BOOL twice = FALSE;
         for (unsigned i = 0; i < on_count; ++i)
             twice |= !strcmp(on[i]->id, entry->id);
