@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Checks that Podrace's own room server runs this commit's Launcher/cloudflare/src. Merging doesn't
-# deploy it, and an old one drops the fields it doesn't know: in December 2026 it dropped every
+# deploy it (publish-beta.sh does), and an old one drops the fields it doesn't know: in December 2026 it dropped every
 # room's mods for two days, so runs with mods wouldn't start.
 #
 #   Tools/podrace/check-room-server.sh [REF [URL]]
