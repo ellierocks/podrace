@@ -9,7 +9,7 @@ GameCube version there's [another guide](GC-GUIDE.md).
   as `LegoStarwars.exe`, `binkw32.dll` and `lego_data` are in it. Podrace only accepts that
   `LegoStarwars.exe`, because the other PC releases have SecuROM copy protection. It never downloads or
   shares the game. Podrace checks the file for you: **Play** says **Japanese 1.0**, or **Not the Japanese release**.
-- **Windows 10 or later**, or **Linux** with Wine: [the packages for each distribution](PC-LINUX.md).
+- **Windows 10 or later**, or **Linux** with a Vulkan driver: [what it needs](PC-LINUX.md).
 - **A controller or the keyboard.**
 
 ## Set up

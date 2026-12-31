@@ -69,7 +69,7 @@ static void check_dxvk(void) {
     DWORD size = GetModuleFileNameW(NULL, path, ARRAYSIZE(path));
     if (size && size < ARRAYSIZE(path) &&
         CreateProcessW(path, command, NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, NULL, &startup, &probe)) {
-        if (WaitForSingleObject(probe.hProcess, 10000) == WAIT_OBJECT_0)
+        if (WaitForSingleObject(probe.hProcess, 30000) == WAIT_OBJECT_0)
             GetExitCodeProcess(probe.hProcess, &code);
         else
             TerminateProcess(probe.hProcess, code = 13);

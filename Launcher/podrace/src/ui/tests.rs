@@ -836,6 +836,7 @@ fn linux_setup_banners_wrap_and_fit_width() {
     style(&ctx);
     let report = pc_linux::SetupReport {
         ready: true,
+        getting_wine: None,
         wine_version: Some("wine-9.0".into()),
         blocker: Some(
             "Wine isn't installed. Enable 32-bit packages and install wine and wine32.".into(),

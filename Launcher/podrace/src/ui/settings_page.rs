@@ -168,9 +168,16 @@ impl App {
             });
             pc_volume(ui, &mut self.settings);
             if pc::WINE && pc::prefix_ready(&pc::prefix(&self.dirs.data)) {
-                if let Some(ver) = self.linux_report().and_then(|r| r.wine_version) {
+                let own = pc::own_wine::kept().then(|| pc::own_wine::current(&self.dirs.data)).flatten();
+                let text = match own {
+                    Some((version, _)) => Some(format!("Podrace runs the game in a Wine it keeps up to date (Proton {version}).")),
+                    None => self.linux_report().and_then(|r| r.wine_version).map(|version| {
+                        format!("Podrace runs the game in its own Wine prefix ({version}).")
+                    }),
+                };
+                if let Some(text) = text {
                     ui.label(
-                        RichText::new(format!("Podrace runs the game in its own Wine prefix ({ver})."))
+                        RichText::new(text)
                             .small()
                             .color(WEAK),
                     );

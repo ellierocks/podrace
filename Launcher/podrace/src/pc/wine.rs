@@ -7,28 +7,32 @@ use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use super::own_wine;
 use super::{drain_pipe, drain_until_exit, find_runner, finish_log, needs_wine, rotate_log, BoundedLog, Install};
 
 /// True where the game runs through Wine.
 pub const WINE: bool = !cfg!(windows);
 
-/// `$PODRACE_WINE`, else `wine`.
-pub fn wine_program() -> OsString {
+/// The Wine for a prefix: `$PODRACE_WINE`, the one Podrace keeps if the prefix is that one's, or `wine`.
+pub fn wine_program(prefix: &Path) -> OsString {
     std::env::var_os("PODRACE_WINE")
         .filter(|v| !v.is_empty())
+        .or_else(|| own_wine::program_for(prefix).map(PathBuf::into_os_string))
         .unwrap_or_else(|| "wine".into())
 }
 
-/// Podrace's Wine prefix for the PC game: `$PODRACE_WINEPREFIX`, or `<data>/pc-wine`.
+/// The Wine prefix for the PC game: `$PODRACE_WINEPREFIX`, that of the Wine Podrace keeps, or `<data>/pc-wine` for
+/// the system's.
 pub fn prefix(data: &Path) -> PathBuf {
     std::env::var_os("PODRACE_WINEPREFIX")
         .filter(|v| !v.is_empty())
         .map(PathBuf::from)
+        .or_else(|| own_wine::current_prefix(data))
         .unwrap_or_else(|| data.join("pc-wine"))
 }
 
 pub(super) fn wine_command(program: &Path, prefix: &Path) -> Command {
-    let mut command = Command::new(wine_program());
+    let mut command = Command::new(wine_program(prefix));
     command.arg(program).env("WINEPREFIX", prefix);
     // Wine's SDL would take the GameCube adapter before Podrace's own reader (crate::gc_adapter), and number its
     // controllers in the order it finds them instead of by port.
@@ -112,7 +116,7 @@ pub(super) const WINEBOOT_LIMIT: Duration = Duration::from_secs(5 * 60);
 
 /// Ends whatever a failed setup left running in Podrace's prefix, so the next try starts fresh.
 fn stop_wine(prefix: &Path) {
-    let beside = Path::new(&wine_program()).with_file_name("wineserver");
+    let beside = Path::new(&wine_program(prefix)).with_file_name("wineserver");
     let server = if beside.is_file() { beside } else { "wineserver".into() };
     let _ = Command::new(server)
         .arg("-k")

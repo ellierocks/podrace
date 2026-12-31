@@ -271,6 +271,16 @@ pub(super) fn banner_fixed(ui: &mut egui::Ui, text: &str, color: Color32) {
 /// clicked "Check again".
 pub(super) fn linux_setup_banners(ui: &mut egui::Ui, report: &pc_linux::SetupReport) -> bool {
     let mut recheck = false;
+    if let Some(doing) = &report.getting_wine {
+        banner_frame(ACCENT).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.add(egui::Label::new(RichText::new(doing).color(TEXT)).wrap());
+            });
+        });
+        return false;
+    }
     if let Some(blocker) = &report.blocker {
         banner_frame(BAD).show(ui, |ui| {
             ui.set_width(ui.available_width());

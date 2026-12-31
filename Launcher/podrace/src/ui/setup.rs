@@ -80,7 +80,7 @@ impl App {
         self.offer_shortcuts(ui);
         if let Some(report) = report.filter(|r| pc::WINE && r.ready) {
             if linux_setup_banners(ui, report) {
-                self.pc_linux = None;
+                self.check_linux_again();
             }
         }
         ui.spacing_mut().item_spacing.y = 6.0;
