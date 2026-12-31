@@ -26,16 +26,12 @@ class GuestMemory;
 // They are in the block below, written at each frame boundary once Podrace's patches have freed its
 // space. Both peers write the same bytes (the names come from the room, ORCA_NAME_P1/P2), so the
 // block is part of the synced game.
-//
-// Up to LINK_COMPAT 160 the nametags were a forced patch instead, which replays from then still get
-// (Orca::OldNametags, Tools/podrace/lsw1-nametags/nametags.c). It reads this block too, and only for
-// it the switch (ORCA_NAMEPLATES) means anything.
 namespace Orca::UX::Lsw1
 {
 inline constexpr std::string_view GAME_ID = "GL5E4F";
 
 // fn_8010CA18 (the FMV callback setter), which Podrace's patches make return at once; the rest
-// of its body is free. The old nametags keep their state at 0x8010CA28.
+// of its body is free.
 inline constexpr u32 kFmvEntry = 0x8010CA18;
 inline constexpr u32 kBlr = 0x4E800020;
 inline constexpr u32 kNametagHost = 0x8010CAF0;
@@ -53,11 +49,11 @@ using Names = std::array<std::string, 2>;
 // game's font has printable ASCII; `~` starts its colour codes, so it becomes `-`.
 std::string Shown(std::string_view raw, int port);
 
-// The block: magic, enable (for the old nametags), then each name in a 32-byte zero-padded field.
-std::array<u8, kNametagHostSize> NametagHost(const Names& names, bool enabled);
+// The block: magic, a word that is always 0, then each name in a 32-byte zero-padded field.
+std::array<u8, kNametagHostSize> NametagHost(const Names& names);
 // Writes the block once the patches have freed its space (fn_8010CA18 returns at once), only the
 // words that differ. Returns whether the block is in place.
-bool WriteNametagHost(GuestMemory& memory, const Names& names, bool enabled);
+bool WriteNametagHost(GuestMemory& memory, const Names& names);
 // At each frame boundary, first runs and re-runs, after the game patches: the launcher's names
 // (ORCA_NAME_P1/P2) for LSW1, nothing for other games.
 void WriteNametags(const Core::CPUThreadGuard& guard);

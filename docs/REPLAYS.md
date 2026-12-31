@@ -143,7 +143,8 @@ A file that is cut short or damaged plays up to there, and the result says so. T
 **A file made to do harm could take over your PC that way,** so only use it if you trust whoever made it. Plain **Watch** never
 loads them.
 
-If a replay is from an older Podrace that played differently, **Get Podrace** under it opens the version that recorded it.
+**Replays from before Podrace 1.0 aren't supported.** They stay in the list with their times, and **Get Podrace** under one
+opens the version that recorded it, which still plays it. Recordings from a real Wii aren't affected.
 
 ## Join a run made of several files
 

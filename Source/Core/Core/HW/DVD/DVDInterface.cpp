@@ -95,12 +95,6 @@ constexpr u64 LSW1_WII_SEEK_US = 42000;
 constexpr u64 LSW1_WII_SEEK_DOUBLING_US = 5000;
 constexpr u64 LSW1_WII_NEAR_BLOCKS = 128;
 
-// The same for replays recorded under LINK_COMPAT 117 to 119 (Orca::OldDiscTiming).
-constexpr u64 LSW1_READ_COMMAND_LATENCY_US = 700;
-constexpr u64 LSW1_SHORT_SEEK_US = 28000;
-constexpr u64 LSW1_LONG_SEEK_US = 37000;
-constexpr u64 LSW1_SHORT_SEEK_BYTES = 1024 * 1024;
-
 namespace DVD
 {
 // internal hardware addresses
@@ -1541,13 +1535,12 @@ void DVDInterface::ScheduleReads(u64 offset, u32 length, const DiscIO::Partition
   const bool console_replay = Rollback::ConsoleReplay::Playing();
   const bool fast_disc = Config::Get(Config::MAIN_FAST_DISC_SPEED) || console_replay;
   const bool lsw1_fast_loads =
-      fast_disc && lsw1_wii_timing && (Orca::QuickLoads() || console_replay);
-  if (!fast_disc && lsw1_wii_timing && Orca::OldDiscTiming() == 0)
+      fast_disc && lsw1_wii_timing && (Orca::FastLoads() || console_replay);
+  if (!fast_disc && lsw1_wii_timing)
   {
     ScheduleLsw1Reads(offset, length, partition, output_address, reply_type);
     return;
   }
-  const bool lsw1_normal_loads = !fast_disc && lsw1_wii_timing && Orca::OldDiscTiming() == 2;
   if (fast_disc)
   {
     // The SUDTR setting makes us act as if all reads are buffered
@@ -1561,12 +1554,6 @@ void DVDInterface::ScheduleReads(u64 offset, u32 length, const DiscIO::Partition
     {
       // No buffer
       buffer_start = buffer_end = head_position = 0;
-    }
-    else if (lsw1_normal_loads)
-    {
-      // Only what the game has read, not what the drive could have read since.
-      buffer_start = m_read_buffer_start_offset;
-      buffer_end = head_position = m_read_buffer_end_offset;
     }
     else
     {
@@ -1609,10 +1596,9 @@ void DVDInterface::ScheduleReads(u64 offset, u32 length, const DiscIO::Partition
   DEBUG_LOG_FMT(DVDINTERFACE, "Schedule reads: offset={:#x} length={:#x} address={:#x}", offset,
                 length, output_address);
 
-  s64 ticks_until_completion = (lsw1_fast_loads   ? LSW1_FAST_COMMAND_LATENCY_US :
-                                lsw1_normal_loads ? LSW1_READ_COMMAND_LATENCY_US :
-                                                    READ_COMMAND_LATENCY_US) *
-                               (m_system.GetSystemTimers().GetTicksPerSecond() / 1000000);
+  s64 ticks_until_completion =
+      (lsw1_fast_loads ? LSW1_FAST_COMMAND_LATENCY_US : READ_COMMAND_LATENCY_US) *
+      (m_system.GetSystemTimers().GetTicksPerSecond() / 1000000);
 
   const u64 buffer_rate = lsw1_fast_loads ? LSW1_FAST_TRANSFER_RATE : BUFFER_TRANSFER_RATE;
   const u32 total_length = length;
@@ -1646,23 +1632,7 @@ void DVDInterface::ScheduleReads(u64 offset, u32 length, const DiscIO::Partition
     {
       // In practice we'll only ever seek if this is the first time
       // through this loop.
-      if (lsw1_normal_loads)
-      {
-        if (dvd_offset != head_position)
-        {
-          seek = true;
-          const u64 distance =
-              std::max(dvd_offset, head_position) - std::min(dvd_offset, head_position);
-          ticks_until_completion +=
-              (distance < LSW1_SHORT_SEEK_BYTES ? LSW1_SHORT_SEEK_US : LSW1_LONG_SEEK_US) *
-              (ticks_per_second / 1000000);
-        }
-        ticks_until_completion +=
-            static_cast<u64>(ticks_per_second * DVDMath::CalculateRawDiscReadTime(
-                                                    dvd_offset, DVD_ECC_BLOCK_SIZE, true)) +
-            static_cast<u64>(chunk_length) * ticks_per_second / buffer_rate;
-      }
-      else if (dvd_offset != head_position)
+      if (dvd_offset != head_position)
       {
         // Unbuffered seek+read
         seek = true;
@@ -1719,17 +1689,6 @@ void DVDInterface::ScheduleReads(u64 offset, u32 length, const DiscIO::Partition
   // screens in Pitfall: The Lost Expedition are longer than they should be.
   // https://bugs.dolphin-emu.org/issues/12279
   const u64 last_block = dvd_offset;
-  if (lsw1_normal_loads)
-  {
-    // The last block read and the one before it stay readable, unless the drive has just moved.
-    const u64 kept = last_block - std::min(last_block, 2 * DVD_ECC_BLOCK_SIZE);
-    m_read_buffer_start_offset = seek ? first_block : std::max(buffer_start, kept);
-    m_read_buffer_end_offset = seek ? last_block : std::max(buffer_end, last_block);
-    // Equal times mean there is no buffer.
-    m_read_buffer_start_time = current_time;
-    m_read_buffer_end_time = current_time + ticks_until_completion;
-    return;
-  }
   constexpr u32 BUFFER_BACKWARD_SEEK_LIMIT = DVD_ECC_BLOCK_SIZE * 2;
   if (last_block - buffer_start <= BUFFER_BACKWARD_SEEK_LIMIT && buffer_start != buffer_end)
   {

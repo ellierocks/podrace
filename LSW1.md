@@ -87,17 +87,16 @@ accepted), resetting throttle and presentation pacing as soon as loading finishe
 runs and replay playback keep normal pacing there.
 
 Turning off Emulate Disc Speed still left each read command 600 us, which with 4 KB reads was most
-of a load. Since `LINK_COMPAT` 112, runs with Fast loads set `PODRACE_FAST_LOADS=2`
-(`Orca::QuickLoads`): a command takes 20 us and data comes at 128 MiB/s, and
-`GL5E4F.quickloads.patches` puts a quicker `NuStrIStr` in the old one's place. A replay with Fast
-loads from before that gets `1`, and with it the load times it was recorded with. Without Fast loads
+of a load. Since `LINK_COMPAT` 112, with Fast loads (`PODRACE_FAST_LOADS=1`,
+`Orca::FastLoads`) a command takes 20 us and data comes at 128 MiB/s, and
+`GL5E4F.quickloads.patches` puts a quicker `NuStrIStr` in the old one's place. Without Fast loads
 that change does nothing.
 
-Since `LINK_COMPAT` 155, runs with Fast loads set `PODRACE_FAST_LOADS=3` (`Orca::QuietLoads`).
+Since `LINK_COMPAT` 155, Fast loads have a third file.
 `GL5E4F.quietloads.patches` returns at once from the Nu debug log (`fn_80009748` and `OSReport`),
 which ran on every file open because its filter string is empty, and puts a quicker `NuStrICmp` in
 the old one's place. The replacement folds the same letters as `NuToUpper`, compares them as signed
-bytes, and still returns `-1`, `0` or `1`. A replay with Fast loads from before that gets `2`.
+bytes, and still returns `-1`, `0` or `1`.
 Without Fast loads that change does nothing. Boundaries during which the loader thread was busy
 (`0x804093E4` clear), measured on 2026-12-28:
 
@@ -218,10 +217,6 @@ been compared. On the Wii, two doors taken in Negotiations while the next room w
 and 55 frames; Podrace has no run of the same moves to compare. coolestto's own Diner and room loads
 haven't been timed. A full recorded Wii run would settle most of this.
 
-**Older replays** keep the load times they were recorded with (`Orca::OldDiscTiming`):
-`PODRACE_OLD_DISC_TIMING=1` is Dolphin's own drive, from before `LINK_COMPAT` 117, and `2` is the one
-117 to 119 had.
-
 The only movie player (`fn_8010CA18`, called from `main.s` and `levels.s`) is patched to return in
 every session (`GL5E4F.patches`), so no movie plays without boundaries.
 
@@ -244,11 +239,6 @@ from the session's frame callback and rollback's re-run frames), and mods read t
 easing state is in the mod's memory, which rolls back with everything else. As with every GameCube
 mod, the host's choice applies to both players and is kept in the replay. Names are cut to 24
 characters, and characters the game's font lacks are spelled with ones it has (`Lsw1::Shown`).
-
-Up to `LINK_COMPAT` 160 every run had this code as a forced patch, on or off, and a replay's
-checksums cover it. So a replay from then sets `PODRACE_OLD_NAMETAGS=1`, which adds
-`Data/Sys/Orca/GL5E4F.oldnametags.patches`, and `ORCA_NAMEPLATES` says whether the names show.
-`Tools/podrace/lsw1-nametags/gen.py` made that file from `nametags.c` there. Leave both as they are.
 
 **Where a name goes.** Over the head, from the character's own model extents (as the camera's
 aim, `fn_800ACAF8`, adds them), so a tall model or Yoda gets its name just over its head. While

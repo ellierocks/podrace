@@ -373,11 +373,8 @@ std::string CheckGame(Plan& plan, const DiscIO::VolumeDisc& disc)
         (at >= UX::Lsw1::kFmvEntry && at < UX::Lsw1::kNametagHost + UX::Lsw1::kNametagHostSize))
       return fmt::format("{} clashes with Podrace at 0x{:08X}.", patch.owner, at);
   }
-  std::vector<std::string> suffixes{".patches", ".fastloads.patches", ".quickloads.patches",
-                                    ".quietloads.patches"};
-  if (OldNametags())
-    suffixes.push_back(".oldnametags.patches");
-  for (const auto& suffix : suffixes)
+  for (const std::string suffix : {".patches", ".fastloads.patches", ".quickloads.patches",
+                                   ".quietloads.patches"})
   {
     const std::string path = File::GetSysDirectory() + "Orca/GL5E4F" + suffix;
     std::string text, error;

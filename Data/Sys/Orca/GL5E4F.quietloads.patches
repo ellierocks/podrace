@@ -1,6 +1,6 @@
 # Podrace's quiet loads patches for LEGO Star Wars: The Video Game (GameCube, NTSC-U), on in a run
-# with Fast loads (PODRACE_FAST_LOADS=3, Orca/UX/GamePatches.cpp) on top of the three other files.
-# Not in a replay from before them. Same format, and hashed into the lobby key. Addresses from
+# with Fast loads (PODRACE_FAST_LOADS, Orca/UX/GamePatches.cpp) on top of the three other files.
+# Same format, and hashed into the lobby key. Addresses from
 # lsw1-decomp.
 
 # --- Skip the always-on Nu debug log (LSW1.md, "Loading screens") --------------------------------

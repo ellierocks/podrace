@@ -47,8 +47,8 @@ Sonic7's NoCut for the western PC game.
 The version is that of [Joeyfordayz's NoCut](https://github.com/Joeyfordayz/Joeys-LSW1-Mod-Launcher), so that the same
 number skips the same things in the western and the Japanese game. Change both together. That's why 2.1 follows 1.3 here.
 
-Replays are played with the version they were recorded with. `mods.py` builds 1.1 to 1.3 from the same `mod.c`,
-with `NOCUTS_VERSION`, for that alone.
+Podrace 1.0.0 also built 1.1 to 1.3 from this `mod.c`, with `NOCUTS_VERSION`, for older replays. Nothing does now, but
+removing those lines changes the mod's hash, and replays then say they used another build. Do it with the next version.
 
 ## Evidence
 

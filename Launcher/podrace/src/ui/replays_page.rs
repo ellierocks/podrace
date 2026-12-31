@@ -1701,7 +1701,6 @@ impl<'a> RunCard<'a> {
         let mut badges = Vec::new();
         for (enabled, label) in [
             (replay.is_reset(), "Reset"),
-            (m.spectator, "Spectator"),
             (m.dual_core, "Dual core"),
             (m.fast_loads, "Fast loads"),
             (m.codes && replay.code_names.is_empty(), "Gecko codes"),
@@ -2549,8 +2548,7 @@ mod tests {
         assert_eq!(best(&mut app).as_deref(), Some(time.as_str()));
         // Someone else's isn't it, and neither is one with a mod the rules may not allow.
         let list = app.pc_replays.as_mut().unwrap();
-        list[0].meta.baby_menu = true;
-        list[0].mods = vec![crate::mods::Used::old_baby_menu(false)];
+        list[0].mods = vec![crate::mods::Used { id: crate::mods::BABY_MENU.into(), name: "Baby menu".into(), version: "1.0".into(), changes_game: true, seats: vec![0, 1], ..Default::default() }];
         assert_eq!(best(&mut app), None);
     }
 

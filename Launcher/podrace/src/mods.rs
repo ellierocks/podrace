@@ -117,17 +117,6 @@ impl Used {
         }
     }
 
-    /// The practice menu, as replays from before the list of mods had it.
-    pub fn old_baby_menu(solo: bool) -> Self {
-        Self {
-            id: BABY_MENU.into(),
-            name: "Baby menu".into(),
-            changes_game: true,
-            seats: if solo { vec![0] } else { vec![0, 1] },
-            ..Self::default()
-        }
-    }
-
     /// Its name, with the version if the file has it.
     pub fn label(&self) -> String {
         let name = if self.name.is_empty() { &self.id } else { &self.name };
@@ -342,13 +331,6 @@ pub fn for_playback(
     match_up(game, all?, &used)
 }
 
-/// Hashes of the versions of nocuts-noships that replays were recorded with, and what the DLL calls them.
-const NOCUTS_BEFORE: [(&str, &str); 3] = [
-    ("7e1a0061d3f4bf40", "nocuts-noships:1.1"),
-    ("5f4c4866ff73173d", "nocuts-noships:1.2"),
-    ("897819e251c3cf02", "nocuts-noships:1.3"),
-];
-
 fn match_up(game: RoomMode, all: &[Mod], used: &[&Used]) -> Result<(Vec<Mod>, Option<String>), String> {
     let mut mods = Vec::new();
     let mut notes = Vec::new();
@@ -357,20 +339,6 @@ fn match_up(game: RoomMode, all: &[Mod], used: &[&Used]) -> Result<(Vec<Mod>, Op
         let label = used.label();
         let added = if used.added { format!(", which a player added from a file ({})", used.hash) } else { String::new() };
         let here = all.iter().find(|m| m.id == used.id);
-        // What Nocuts did before affects subsequent inputs and verification hashes, so the DLL still has it.
-        let before = NOCUTS_BEFORE.iter().find(|(hash, _)| *hash == used.hash);
-        if let Some((_, id)) = before.filter(|_| {
-            game == RoomMode::Pc && used.id == "nocuts-noships" && !used.added
-        }) {
-            if let Some(current) = here.filter(|m| !m.added() && m.hash != used.hash) {
-                let mut legacy = Mod { set: current.options.changed(&used.options), ..current.clone() };
-                legacy.id = (*id).into();
-                legacy.version = used.version.clone();
-                legacy.hash = used.hash.clone();
-                mods.push(legacy);
-                continue;
-            }
-        }
         // Older files don't say which version it was.
         let other = here.filter(|here| !used.hash.is_empty() && used.hash != here.hash);
         match here {
@@ -562,26 +530,6 @@ mod tests {
     }
 
     #[test]
-    fn older_nocuts_recordings_use_the_version_they_were_made_with() {
-        let mut current = list()[0].clone();
-        current.id = "nocuts-noships".into();
-        current.version = "2.1".into();
-        let all = [current];
-        let mut used = Used::new(PC, &all[0], &[0]);
-        assert_eq!(match_up(PC, &all, &[&used]).unwrap().0, all);
-        for (version, hash) in [("1.1", "7e1a0061d3f4bf40"), ("1.2", "5f4c4866ff73173d"), ("1.3", "897819e251c3cf02")] {
-            used.hash = hash.into();
-            used.version = version.into();
-            let (mods, note) = match_up(PC, &all, &[&used]).unwrap();
-            assert_eq!(mods[0].id, format!("nocuts-noships:{version}"));
-            assert_eq!(mods[0].version, version);
-            assert!(note.is_none());
-        }
-        used.added = true;
-        assert!(match_up(PC, &all, &[&used]).unwrap().1.is_some());
-    }
-
-    #[test]
     fn playback_uses_the_same_mods_or_says_which_it_cannot() {
         let all = list();
         let baby = Used::new(PC, &all[0], &[0, 1]);
@@ -590,12 +538,12 @@ mod tests {
             match_up(PC, &all, &[&baby, &looks]),
             Ok((all.clone(), None))
         );
-        // From before replays had versions of mods.
-        let old = Used::old_baby_menu(true);
+        // One without a version or a hash.
+        let old = Used { id: BABY_MENU.into(), name: "Baby menu".into(), changes_game: true, seats: vec![0], ..Default::default() };
         assert_eq!(old.label(), "Baby menu");
         let guests = Used { version: "1.0".into(), seats: vec![1], ..old.clone() };
         assert_eq!(guests.label_in(false), "Baby menu 1.0 (Player 2)");
-        assert_eq!(Used::old_baby_menu(true).label_in(true), "Baby menu");
+        assert_eq!(old.label_in(true), "Baby menu");
         assert_eq!(match_up(PC, &all, &[&old]), Ok((vec![all[0].clone()], None)));
 
         let other = Used { hash: "ffff".into(), version: "0.9".into(), ..baby.clone() };

@@ -4,7 +4,6 @@
 #include "Core/Orca/Games/Lsw1/Nameplates.h"
 
 #include <algorithm>
-#include <cstdlib>
 #include <cstring>
 #include <string_view>
 
@@ -41,16 +40,6 @@ const Names& LauncherNames()
     return out;
   }();
   return names;
-}
-
-// Whether the old nametags show, in a replay from when they weren't a mod.
-bool LauncherEnabled()
-{
-  static const bool enabled = [] {
-    const char* value = std::getenv("ORCA_NAMEPLATES");
-    return Orca::OldNametags() && (!value || std::string_view(value) != "off");
-  }();
-  return enabled;
 }
 
 // The next code point of UTF-8 `text` from `*i`, or U+FFFD for a malformed sequence.
@@ -123,7 +112,7 @@ std::string Shown(std::string_view raw, int port)
   return name.empty() ? "P" + std::to_string(port + 1) : name;
 }
 
-std::array<u8, kNametagHostSize> NametagHost(const Names& names, bool enabled)
+std::array<u8, kNametagHostSize> NametagHost(const Names& names)
 {
   std::array<u8, kNametagHostSize> block{};
   const auto put32 = [&](std::size_t at, u32 value) {
@@ -131,7 +120,6 @@ std::array<u8, kNametagHostSize> NametagHost(const Names& names, bool enabled)
       block[at + k] = static_cast<u8>(value >> (24 - 8 * k));
   };
   put32(0, kNametagMagic);
-  put32(4, enabled ? 1 : 0);
   for (int port = 0; port < kPorts; ++port)
   {
     const std::string name = Shown(names[port], port);
@@ -141,14 +129,14 @@ std::array<u8, kNametagHostSize> NametagHost(const Names& names, bool enabled)
   return block;
 }
 
-bool WriteNametagHost(GuestMemory& memory, const Names& names, bool enabled)
+bool WriteNametagHost(GuestMemory& memory, const Names& names)
 {
   if (!Word(memory, kFmvEntry) || memory.Read32(kFmvEntry) != kBlr ||
       !Word(memory, kNametagHost + kNametagHostSize - 4))
   {
     return false;
   }
-  const std::array<u8, kNametagHostSize> block = NametagHost(names, enabled);
+  const std::array<u8, kNametagHostSize> block = NametagHost(names);
   for (std::size_t at = 0; at < block.size(); at += 4)
   {
     const u32 word = (u32{block[at]} << 24) | (u32{block[at + 1]} << 16) |
@@ -165,6 +153,6 @@ void WriteNametags(const Core::CPUThreadGuard& guard)
   if (!Lsw1())
     return;
   GuardMemory memory(guard);
-  WriteNametagHost(memory, LauncherNames(), LauncherEnabled());
+  WriteNametagHost(memory, LauncherNames());
 }
 }  // namespace Orca::UX::Lsw1

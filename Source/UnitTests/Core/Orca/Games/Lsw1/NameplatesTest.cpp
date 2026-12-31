@@ -105,15 +105,14 @@ TEST(Lsw1Nameplates, ShownNames)
 
 TEST(Lsw1Nameplates, HostBlockLayout)
 {
-  const auto block = NametagHost({"Ada", ""}, true);
+  const auto block = NametagHost({"Ada", ""});
   EXPECT_EQ(block.size(), 72u);
   EXPECT_EQ(std::string(reinterpret_cast<const char*>(block.data()), 4), "NTAG");
-  EXPECT_EQ(block[7], 1);
+  EXPECT_EQ(block[7], 0);
   EXPECT_EQ(std::string(reinterpret_cast<const char*>(block.data() + 8)), "Ada");
   EXPECT_EQ(std::string(reinterpret_cast<const char*>(block.data() + 8 + kNameField)), "P2");
   EXPECT_EQ(block[8 + kNameField - 1], 0);
   EXPECT_EQ(block[8 + 2 * kNameField - 1], 0);
-  EXPECT_EQ(NametagHost({"Ada", "Bo"}, false)[7], 0);
 }
 
 TEST(Lsw1Nameplates, WritesOnlyOnceThePatchesFreeTheSpace)
@@ -121,12 +120,12 @@ TEST(Lsw1Nameplates, WritesOnlyOnceThePatchesFreeTheSpace)
   FakeMemory memory;
   memory.Put32(kFmvEntry, 0x9421FFF0);  // stwu r1: the retail function
   memory.Fill(kNametagHost, kNametagHostSize, 0xAB);
-  EXPECT_FALSE(WriteNametagHost(memory, {"Ada", "Bo"}, true));
+  EXPECT_FALSE(WriteNametagHost(memory, {"Ada", "Bo"}));
   EXPECT_EQ(memory.writes, 0);
 
   FakeMemory unmapped;
   unmapped.Put32(kFmvEntry, kBlr);
-  EXPECT_FALSE(WriteNametagHost(unmapped, {"Ada", "Bo"}, true));
+  EXPECT_FALSE(WriteNametagHost(unmapped, {"Ada", "Bo"}));
   EXPECT_EQ(unmapped.writes, 0);
 }
 
@@ -134,24 +133,19 @@ TEST(Lsw1Nameplates, WritesTheBlockAndOnlyWhatChanged)
 {
   FakeMemory memory;
   Freed(memory);
-  EXPECT_TRUE(WriteNametagHost(memory, {"Ada", "Kenobi_Fan"}, true));
+  EXPECT_TRUE(WriteNametagHost(memory, {"Ada", "Kenobi_Fan"}));
   EXPECT_EQ(memory.Read32(kNametagHost), kNametagMagic);
-  EXPECT_EQ(memory.Read32(kNametagHost + 4), 1u);
+  EXPECT_EQ(memory.Read32(kNametagHost + 4), 0u);
   EXPECT_EQ(Field(memory, 0), "Ada");
   EXPECT_EQ(Field(memory, 1), "Kenobi_Fan");
 
   // The same block again (each re-run of a frame) writes nothing.
   const int before = memory.writes;
-  EXPECT_TRUE(WriteNametagHost(memory, {"Ada", "Kenobi_Fan"}, true));
+  EXPECT_TRUE(WriteNametagHost(memory, {"Ada", "Kenobi_Fan"}));
   EXPECT_EQ(memory.writes, before);
 
-  // Switched off: one word.
-  EXPECT_TRUE(WriteNametagHost(memory, {"Ada", "Kenobi_Fan"}, false));
-  EXPECT_EQ(memory.Read32(kNametagHost + 4), 0u);
-  EXPECT_EQ(memory.writes, before + 4);
-
   // A shorter name clears the old one's tail.
-  EXPECT_TRUE(WriteNametagHost(memory, {"Ada", "Bo"}, true));
+  EXPECT_TRUE(WriteNametagHost(memory, {"Ada", "Bo"}));
   EXPECT_EQ(Field(memory, 1), "Bo");
   for (u32 i = 2; i < kNameField; ++i)
     EXPECT_EQ(memory.Read8(kNametagHost + 8 + kNameField + i), 0);

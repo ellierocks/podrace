@@ -76,19 +76,9 @@ impl App {
         let plan = game::ReplayPlan {
             path: replay.path.clone(),
             mods,
-            seat_names: if replay.meta.spectator {
-                let host = if replay.meta.seat == 0 { &replay.meta.me } else { &replay.meta.partner };
-                game::spectate_names(host)
-            } else {
-                game::seat_names(replay.meta.seat, &replay.meta.me, &replay.meta.partner)
-            },
+            seat_names: game::seat_names(replay.meta.seat, &replay.meta.me, &replay.meta.partner),
             dual_core: replay.meta.dual_core,
-            old_nametags: replay.meta.old_nametags(),
             fast_loads: replay.meta.fast_loads,
-            quick_loads: replay.meta.quick_loads(),
-            quiet_loads: replay.meta.quick_loads()
-                && replay.meta.link_compat.is_some_and(|compat| compat >= 155),
-            old_disc_timing: replay.meta.old_disc_timing(),
             attempt,
             from_frame: from_frame.min(replay.frames.saturating_sub(1)),
             hold,

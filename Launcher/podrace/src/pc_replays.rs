@@ -31,10 +31,9 @@ use crate::{chapters, pc, pc_saves, replays};
 pub const EXTENSION: &str = "podrace-pc";
 pub const FPS: u32 = replays::FPS;
 
-/// The first `LINK_COMPAT` whose PC replays play the same in this version. Raising `LINK_COMPAT`
-/// for a GameCube-only change does not invalidate PC recordings; raise this only when PC
-/// simulation changes.
-pub const FIRST_PLAYABLE_COMPAT: u32 = 94;
+/// 1.0.0's `LINK_COMPAT`: replays from before it aren't supported. Raising `LINK_COMPAT` for a
+/// GameCube-only change does not invalidate PC recordings; raise this only when PC simulation changes.
+pub const FIRST_PLAYABLE_COMPAT: u32 = 167;
 
 fn yes() -> bool {
     true
@@ -61,9 +60,7 @@ pub struct PcMeta {
     pub partner: String,
     pub solo: bool,
     /// The settings that change what the game does, the same for both players in a room. The game's
-    /// own options are in SAVES, and mods in MODS. `baby_menu` is that mod, for a Podrace from before
-    /// there was a list of them.
-    pub baby_menu: bool,
+    /// own options are in SAVES, and mods in MODS.
     #[serde(default = "yes")]
     pub all_effects: bool,
     /// Requested input delay (0 = adaptive, 1..=6 = fixed).
@@ -114,8 +111,8 @@ impl Compatibility {
                 if *old < *current_compat {
                     Some(format!(
                         "Made by an older version ({ver}, link {old}; this Podrace is link \
-                         {current_compat}). Playback may differ. To play it \
-                         exactly, use the Podrace that made it, from the releases page."
+                         {current_compat}). Replays from before 1.0 aren't supported here, so watch it in \
+                         that version."
                     ))
                 } else {
                     Some(format!(
@@ -393,7 +390,6 @@ pub fn create(
     }
     let mut writer = Writer::new(File::create(&path)?)?;
     let meta = PcMeta {
-        baby_menu: mods.iter().any(|m| m.id == mods::BABY_MENU),
         ..meta.clone()
     };
     writer.chunk(TAG_META, &serde_json::to_vec(&meta)?)?;
@@ -782,7 +778,6 @@ pub(crate) mod tests {
             me: "Alice".into(),
             partner: "Bob".into(),
             solo: false,
-            baby_menu: true,
             all_effects: true,
             delay: 2,
             exe_sha256: pc::JP_SHA256.into(),
@@ -1279,12 +1274,12 @@ pub(crate) mod tests {
             let opened = open_for_playback(&old).unwrap();
             assert_eq!((load(&path).unwrap().frames, opened.saves), (60, sample_saves()));
         }
-        // Before the list of mods, META said whether the baby menu was on.
+        // A file without a list of mods.
         let path = root.path().join(format!("no-list.{EXTENSION}"));
         let mut writer = Writer::new(File::create(&path).unwrap()).unwrap();
         writer.chunk(TAG_META, &serde_json::to_vec(&sample_meta()).unwrap()).unwrap();
         append_frames_chunk(&path, 1, &[(1, 2); 60], &[(1, 1)]);
-        assert_eq!(load(&path).unwrap().mods, [Used::old_baby_menu(false)]);
+        assert_eq!(load(&path).unwrap().mods, []);
         // A list this Podrace can't read isn't the same as no mods.
         append(&path, TAG_MODS, b"[]");
         assert_eq!(load(&path).unwrap().mods[0].name, "unknown");
@@ -1343,9 +1338,9 @@ pub(crate) mod tests {
         assert!(replay.can_play());
 
         // Recordings from FIRST_PLAYABLE_COMPAT up to current LINK_COMPAT stay compatible even when
-        // LINK_COMPAT rises for GameCube-only changes (e.g. 0.8.0 link 96 in 0.8.1 link 97).
+        // LINK_COMPAT rises for GameCube-only changes.
         let mut compat_meta = sample_meta();
-        compat_meta.version = "0.8.0".into();
+        compat_meta.version = "1.0.0".into();
         compat_meta.link_compat = Some(FIRST_PLAYABLE_COMPAT);
         let compat_path = create(root.path(), &compat_meta, &[], &sample_saves()).unwrap();
         append_frames_chunk(&compat_path, 1, &vec![(0, 0); 60], &[(1, 1)]);

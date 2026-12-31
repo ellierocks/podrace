@@ -304,7 +304,7 @@ def main():
         action="append",
         default=[],
         metavar="NAME=VALUE",
-        help="another setting for both players, such as ORCA_LINK_EARLY=0 or PODRACE_FAST_LOADS=2",
+        help="another setting for both players, such as ORCA_LINK_EARLY=0 or PODRACE_FAST_LOADS=1",
     )
     parser.add_argument("--shots", help="comma-separated frames to capture for both players")
     parser.add_argument("--backend", default="Null")

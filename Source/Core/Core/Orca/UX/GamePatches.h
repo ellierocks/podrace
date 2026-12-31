@@ -73,15 +73,11 @@ struct GamePatch
   std::vector<PatchCondition> when;
 };
 
-// <game>.fastloads.patches in Data/Sys/Orca: patches added to <game>.patches while a run has Fast
-// loads (FastDiscSpeed forced on, Orca/Profile.cpp).
+// <game>.fastloads.patches, .quickloads.patches and .quietloads.patches in Data/Sys/Orca: patches
+// added to <game>.patches while a run has Fast loads (FastDiscSpeed forced on, Orca/Profile.cpp).
 std::string FastLoadsPatchesPath(std::string_view game);
-// and what it adds since Orca::QuickLoads.
 std::string QuickLoadsPatchesPath(std::string_view game);
-// and what it adds since Orca::QuietLoads.
 std::string QuietLoadsPatchesPath(std::string_view game);
-// The nametags of a replay from before they were a mod (Orca::OldNametags).
-std::string OldNametagsPatchesPath(std::string_view game);
 
 // Nullopt, with a reason, for the first malformed line or a repeated address.
 std::optional<std::vector<GamePatch>> ParseGamePatches(std::string_view text, std::string* error);

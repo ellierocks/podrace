@@ -1,6 +1,6 @@
 # Podrace's quick loads patches for LEGO Star Wars: The Video Game (GameCube, NTSC-U), on in a run
-# with Fast loads (PODRACE_FAST_LOADS=2, Orca/UX/GamePatches.cpp) on top of the two other files. Not
-# in a replay from before them. Same format, and hashed into the lobby key. Addresses from
+# with Fast loads (PODRACE_FAST_LOADS, Orca/UX/GamePatches.cpp) on top of the two other files.
+# Same format, and hashed into the lobby key. Addresses from
 # lsw1-decomp.
 
 # --- A quicker NuStrIStr (LSW1.md, "Loading screens") --------------------------------------------

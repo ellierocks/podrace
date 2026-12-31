@@ -5,10 +5,6 @@ floats over their character, the name goes over that.
 
 It is on until a player turns it off. In a room the host picks it for both players, as with every GameCube mod.
 
-Up to Podrace's `LINK_COMPAT` 160 this was a forced patch, which
-[`nametags.c`](../../../../Tools/podrace/lsw1-nametags/nametags.c) still makes for replays from then. The mod is that
-code: only where it keeps its state, its square root and how it gets the names differ.
-
 ## Options
 
 Show both names or one player's, set the size (70 to 150%) and each player's colour, and write other names than the ones in

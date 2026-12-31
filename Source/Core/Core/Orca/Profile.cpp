@@ -299,7 +299,7 @@ public:
   void Load(Config::Layer* layer) override
   {
     const bool fast_loads =
-        m_profile.game_id == "GL5E4F" && (QuickLoads() || EnvIs("PODRACE_FAST_LOADS", "1"));
+        m_profile.game_id == "GL5E4F" && FastLoads();
     ForEachUniversalSetting([layer](const auto& info, auto value) { layer->Set(info, value); },
                             fast_loads);
     layer->Set(Config::GFX_SHADER_COMPILATION_MODE, m_shader_mode);
@@ -412,31 +412,10 @@ int TestNetJitterMs()
   return TestNetDelayMs() && !value.empty() ? std::clamp(std::atoi(value.c_str()), 0, 1000) : 0;
 }
 
-bool QuickLoads()
+bool FastLoads()
 {
-  static const bool quick =
-      EnvIs("PODRACE_FAST_LOADS", "2") || EnvIs("PODRACE_FAST_LOADS", "3");
-  return quick && SessionActive();
-}
-
-bool QuietLoads()
-{
-  static const bool quiet = EnvIs("PODRACE_FAST_LOADS", "3");
-  return quiet && SessionActive();
-}
-
-int OldDiscTiming()
-{
-  static const int old = EnvIs("PODRACE_OLD_DISC_TIMING", "1") ? 1 :
-                         EnvIs("PODRACE_OLD_DISC_TIMING", "2") ? 2 :
-                                                                 0;
-  return SessionActive() ? old : 0;
-}
-
-bool OldNametags()
-{
-  static const bool old = EnvIs("PODRACE_OLD_NAMETAGS", "1");
-  return old && SessionActive();
+  static const bool fast = EnvIs("PODRACE_FAST_LOADS", "1");
+  return fast && SessionActive();
 }
 
 int TestSnapshotEvery()
