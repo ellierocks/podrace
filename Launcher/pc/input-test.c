@@ -827,7 +827,55 @@ static void test_mod_versions(void) {
     assert(strstr(mod_wrong_version(NULL), "needs a newer Podrace"));
 }
 
+typedef struct {
+    BOOL answers;
+    HWND window;
+    HANDLE made;
+} Quiet;
+
+// A window whose thread is busy for 7 seconds, as in a long load.
+static DWORD WINAPI busy_window(void *data) {
+    Quiet *quiet = data;
+    MSG msg;
+    quiet->window = CreateWindowExW(0, L"STATIC", L"busy", WS_OVERLAPPEDWINDOW | WS_VISIBLE, 0, 0, 200, 100, NULL,
+                                    NULL, NULL, NULL);
+    while (PeekMessageW(&msg, NULL, 0, 0, PM_REMOVE))
+        DispatchMessageW(&msg);
+    SetEvent(quiet->made);
+    for (int i = 0; i < 70; ++i) {
+        Sleep(100);
+        if (quiet->answers)
+            answer_windows();
+    }
+    return 0;
+}
+
+// The window that answers isn't "Not Responding". The one that doesn't shows that this test could tell.
+static void test_answers_windows(void) {
+    if (on_wine()) // Where nothing counts as hung, and there may be no desktop.
+        return;
+    Quiet quiet[2] = {{.answers = FALSE}, {.answers = TRUE}};
+    HANDLE threads[2];
+    for (int i = 0; i < 2; ++i) {
+        quiet[i].made = CreateEventW(NULL, FALSE, FALSE, NULL);
+        threads[i] = CreateThread(NULL, 0, busy_window, &quiet[i], 0, NULL);
+        assert(threads[i] && WaitForSingleObject(quiet[i].made, 10000) == WAIT_OBJECT_0 && quiet[i].window);
+    }
+    BOOL hung[2] = {FALSE, FALSE};
+    for (int i = 0; i < 65; ++i) {
+        Sleep(100);
+        for (int n = 0; n < 2; ++n)
+            hung[n] |= IsHungAppWindow(quiet[n].window);
+    }
+    printf("silent window hung: %d, answering window hung: %d\n", hung[0], hung[1]);
+    fflush(stdout);
+    assert(!hung[1]);
+    assert(hung[0]);
+    WaitForMultipleObjects(2, threads, TRUE, 10000);
+}
+
 int main(void) {
+    test_answers_windows();
     test_stock_timing();
     test_math();
     test_latch();

@@ -3,3 +3,4 @@
 #include "effects.h"
 
 BOOL replayed_install(Redirect redirect);
+void window_answered(void); // The game just looked at its messages.

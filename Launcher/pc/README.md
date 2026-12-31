@@ -117,6 +117,9 @@ kept as `pc-game.N.log`, the highest N the newest. They hold no folder paths or 
 - **`crash`:** the exception, the registers and the calls on the stack as module and offset.
 - **`freeze`**, when no new picture comes for 5 seconds: the same for the main thread, what it was doing, and later how long it
   took. Podrace never closes a frozen game. On Windows a small minidump goes beside the log.
+- **`the window didn't answer for N ms`:** the game's thread didn't look at its window messages for a second or more. From 5 seconds on
+  Windows says "Not Responding" and puts a frozen copy in front, which also takes the controls. Loads, movies and the opening crawl have
+  loops of their own that never look, so `hooks.c` does it in them.
 - **The last line** says how the game ended and how long it ran.
 
 ### Timing the stock game

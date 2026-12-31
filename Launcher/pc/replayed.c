@@ -88,7 +88,9 @@ static int pump(void) {
         replay_pump_seek();
         return 1;
     }
-    return ((int (*)(void))0x528870)();
+    int result = ((int (*)(void))0x528870)();
+    window_answered();
+    return result;
 }
 
 // Update hands every playing sound its volume and position here, taking DirectSound's lock for
