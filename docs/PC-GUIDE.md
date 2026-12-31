@@ -133,6 +133,8 @@ Levels, cutscenes and gameplay are the original game's. Podrace changes how it r
 - **Two of the game's errors are fixed.** In the diner, *Could not read from … tiptoe.ani* and *Is in old format* came up when
   there was too little memory for Qui-Gon or Jedi Master Obi-Wan to walk in. Now someone else does. In big crowds it was
   *MAX_DYNAMICGEOMS limit reached*, and now shadows, glows and trails past the 100th aren't drawn.
+- **Darth Maul screams on Windows too** when he's hit. The Japanese game can't find his sounds and uses Jar Jar's instead,
+  which worked on Linux but left him silent on Windows.
 - **Online and recorded solo runs:** some loads finish at once instead of in the background. The opening
   Nvidia movie plays, as a run's time includes it, and Start, jump or special skips it. Only the movie that the
   title screen plays when nobody touches it is left out.

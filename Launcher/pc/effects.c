@@ -298,8 +298,22 @@ static void __fastcall load_long_sound(BYTE *sounds, DWORD unused, const char *n
         ((void(__thiscall *)(BYTE *, const char *, DWORD))0x4e5f40)(sounds, name, sample);
 }
 
+// The Japanese archive calls Darth Maul's four sounds .wavx, so the game doesn't find them. It then reads
+// nothing and parses the WAV that is still in its buffer, Jar Jar's death, with a length of -1. Wine takes
+// that, and Maul screams like Jar Jar. Windows doesn't, and he was silent. Give it that WAV's own length.
+static void parse_sound(const char *name, void *format, DWORD *size, const BYTE *wav, int length) {
+    enum { BUFFER_END = 0x2e144c8 }; // the next thing the game keeps after this buffer
+    if (length < 0 && !memcmp(wav, "RIFF", 4)) {
+        DWORD left = BUFFER_END - (DWORD)wav, riff = *(const DWORD *)(wav + 4);
+        if (riff <= left - 8)
+            length = riff + 8;
+    }
+    ((void (*)(const char *, void *, DWORD *, const BYTE *, int))0x539c80)(name, format, size, wav, length);
+}
+
 BOOL effects_fix_sounds(Redirect redirect) {
     return redirect((BYTE *)0x4e72ba, 0x4e6db0, find_loop) &&
+           redirect((BYTE *)0x4e6013, 0x539c80, parse_sound) &&
            redirect((BYTE *)0x4e70ca, 0x4e5f40, load_long_sound);
 }
 
