@@ -61,7 +61,8 @@ with `main` takes a few minutes. One that only changes docs runs just the `LINK_
 
 Two launchers play together when their `LINK_COMPAT` (`proto/src/lib.rs`) is the same, whatever their versions. A change to what
 the games run in co-op (the emulator, `Data/Sys`, `Launcher/pc` or `Launcher/podrace/src/game.rs`) raises it in the same pull
-request. `Tools/podrace/check-link-compat.sh` checks that, and the release build stops without it. Everybody has to update after
+request. `Tools/podrace/check-link-compat.sh` checks that, and the release build stops without it. A change tested to stay in
+sync with the last release can be listed in `Tools/podrace/link-compat-tested.txt` instead. Everybody has to update after
 one, so batch them: the [roadmap](../docs/ROADMAP.md#rules) says which releases may have one.
 
 ## Releases
