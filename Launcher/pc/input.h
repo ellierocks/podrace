@@ -186,8 +186,15 @@ static BOOL take_reset(BOOL down, BOOL focused) {
 
 // A press and release can both arrive between two 30 Hz menu frames.
 static BYTE pressed[256];
-// Keys down at the last sample, and those whose key-down message was still queued then.
-static BYTE held[256], unseen[256];
+// Keys down at the last sample, and the time of the one that first saw them down. 0 is never.
+static BYTE held[256];
+static DWORD reported[256];
+
+// A sample can see a press long before its message is taken, and that isn't another press.
+static BOOL already_reported(BYTE key, DWORD message_time) {
+    enum { CLOCKS_APART_MS = 20 }; // Both count in ticks of up to 16 ms.
+    return reported[key] && (LONG)(message_time - reported[key]) <= CLOCKS_APART_MS;
+}
 static LRESULT CALLBACK key_event(int code, WPARAM removed, LPARAM data) {
     if (code == HC_ACTION && removed == PM_REMOVE) {
         const MSG *msg = (const MSG *)data;
@@ -197,10 +204,7 @@ static LRESULT CALLBACK key_event(int code, WPARAM removed, LPARAM data) {
             if (msg->message == WM_KEYDOWN && msg->wParam == 'R' && (GetKeyState(VK_CONTROL) & 0x8000) &&
                 (GetKeyState(VK_SHIFT) & 0x8000))
                 reset_queued = TRUE;
-            // The last sample already reported this press; a second frame would stretch a tap.
-            if (unseen[msg->wParam])
-                unseen[msg->wParam] = 0;
-            else
+            if (!already_reported((BYTE)msg->wParam, msg->time))
                 pressed[msg->wParam] = 0x80;
         }
     }
@@ -210,10 +214,10 @@ static LRESULT CALLBACK key_event(int code, WPARAM removed, LPARAM data) {
 // Windows takes a window for hung when its thread hasn't looked at its messages for 5 seconds. It then puts
 // a frozen copy in front, which also takes the focus and with it the controls. Only a look at every
 // message counts, not one for keys alone. Taking the keys lets key_event see a tap. The rest stays for
-// the game's own pump.
+// the game's own pump, and so do a replay's keys, which its controls take there.
 static void answer_windows(void) {
     MSG msg;
-    while (PeekMessageW(&msg, NULL, WM_KEYDOWN, WM_KEYUP, PM_REMOVE)) {
+    while (!replay_playing() && PeekMessageW(&msg, NULL, WM_KEYDOWN, WM_KEYUP, PM_REMOVE)) {
         if (msg.message == WM_QUIT) {
             PostQuitMessage((int)msg.wParam);
             break;
@@ -283,7 +287,7 @@ static void sample(void) {
     BOOL focused = pid == GetCurrentProcessId();
     if (!focused) {
         memset(held, 0, sizeof(held));
-        memset(unseen, 0, sizeof(unseen));
+        memset(reported, 0, sizeof(reported));
     }
     BYTE sampled_device = 0;
     BOOL sampled_ready = FALSE;
@@ -306,7 +310,8 @@ static void sample(void) {
             for (int i = 0; i < ACTIONS; ++i) {
                 BYTE key = b->code[i], down = GetAsyncKeyState(key) & 0x8000 ? 0x80 : 0;
                 keys[key] = down | pressed[key];
-                unseen[key] = down && !held[key] && !pressed[key];
+                if (down && !held[key])
+                    reported[key] = GetTickCount() | 1;
                 held[key] = down;
             }
         if (b->device) {

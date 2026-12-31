@@ -215,6 +215,9 @@ python3 pc/pair.py /path/to/LegoStarwars.exe target/debug --tour --latency 60 --
 python3 pc/pair.py /path/to/LegoStarwars.exe target/debug --tour --latency 60 --loss 1 --synctest 8
 ```
 
+`--blackout-secs 5` cuts the link for 5 seconds mid-level, and both games must reconnect. `--blackout-seat 1` with it loses
+only the guest's packets, so that the guest still hears the host.
+
 `--synctest 8` sets `PODRACE_PC_SYNCTEST=8`. On every eligible step with eight snapshots
 in the current room, each game restores eight steps back and verifies every intermediate
 hash against the original inputs before applying corrections. It runs the game's draw and

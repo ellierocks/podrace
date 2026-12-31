@@ -14,11 +14,14 @@ enum {
     PATH_VPN_FACTOR = 2,    // Wait this many times as long before a VPN is all there is.
     PATH_FRESH_MS = 500,    // One that stopped answering is out.
     PATH_NEAR_MS = 2,       // Nothing to gain by waiting for a better one.
+    PATH_SAMPLES = 8,       // About a third of a second.
 };
 
 typedef struct Path {
     Address at;
-    uint32_t rtt, heard;
+    uint32_t rtt, heard; // The lowest of the last samples, so that one good moment doesn't count for ever.
+    uint32_t samples[PATH_SAMPLES];
+    unsigned sampled;
 } Path;
 
 typedef struct Paths {
@@ -55,14 +58,18 @@ static void path_heard(Paths *paths, Address at, uint32_t rtt, uint32_t now) {
         if (now - p->heard > now - stalest->heard)
             stalest = p;
     }
-    if (path) {
-        path->heard = now;
-        if (rtt < path->rtt)
-            path->rtt = rtt;
-        return;
+    if (!path) {
+        path = paths->count < MAX_PATHS ? &paths->list[paths->count++] : stalest;
+        *path = (Path){.at = at};
+    } else if (now - path->heard > PATH_FRESH_MS) {
+        path->sampled = 0; // It went away and came back.
     }
-    path = paths->count < MAX_PATHS ? &paths->list[paths->count++] : stalest;
-    *path = (Path){at, rtt, now};
+    path->heard = now;
+    path->samples[path->sampled++ % PATH_SAMPLES] = rtt;
+    path->rtt = rtt;
+    for (unsigned i = 0; i < PATH_SAMPLES && i < path->sampled; ++i)
+        if (path->samples[i] < path->rtt)
+            path->rtt = path->samples[i];
 }
 
 // The path to play over, or NULL while a better one may still answer.

@@ -508,13 +508,14 @@ static int receive(SOCKET from_socket, DWORD now) {
     add_candidate(addr);
     if (endpoint.port && !same_address(&addr, &endpoint)) {
         // Ignore packets from other addresses while our path is healthy, unless
-        // the guest explicitly signals it lost our current path_id.
-        if (!seat && (p->flags & PKT_FLAG_RECONNECT) && p->path_id == local.path_id)
+        // the partner explicitly signals that it lost our current path_id.
+        if ((p->flags & PKT_FLAG_RECONNECT) && p->path_id == local.path_id)
             begin_reconnect(now);
         else
             return 0;
     }
-    if (!seat && endpoint.port && (p->flags & PKT_FLAG_RECONNECT) &&
+    // Either side may be the only one that hears nothing.
+    if (endpoint.port && (p->flags & PKT_FLAG_RECONNECT) &&
         p->path_id == local.path_id) {
         begin_reconnect(now);
     }
@@ -659,8 +660,8 @@ static DWORD WINAPI network(void *unused) {
                 WSAEnumNetworkEvents(sock_six, NULL, &pending);
             for (unsigned six = 0; six < 2; ++six) {
                 for (int got; (!six || sock_six != INVALID_SOCKET) && (got = receive(six ? sock_six : sock, now)) >= 0;)
-                    // Until there's a link, packets that only arrive one way don't count as progress.
-                    if (got > 0 && (local.delay || !was_heard))
+                    // Without a link, packets that only arrive one way don't count as progress.
+                    if (got > 0 && (endpoint.port || (!local.delay && !was_heard)))
                         seen = now;
             }
         }
