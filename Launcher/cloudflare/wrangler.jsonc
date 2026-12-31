@@ -20,6 +20,7 @@
     { "tag": "v3", "new_sqlite_classes": ["Live"] }
   ],
   // Runners' shared shader lists (src/shaders.ts): change it and redeploy to start them over.
-  "vars": { "SHADERS_EPOCH": "1" },
+  // SHADER_UPLOADS "off" refuses new ones, for when they use too much of the plan. The lists are still served.
+  "vars": { "SHADERS_EPOCH": "1", "SHADER_UPLOADS": "on" },
   "observability": { "enabled": true }
 }
