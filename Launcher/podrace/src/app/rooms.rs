@@ -68,6 +68,11 @@ impl App {
                 }
                 lobby.room_settings = next.clone();
                 lobby.room.send(ClientMsg::SetRoomSettings { settings: next });
+                if lobby.restart {
+                    // Both ready up by hand for a run that isn't as the last one was.
+                    lobby.stop_restart();
+                    self.share_over();
+                }
             }
         }
     }
@@ -207,6 +212,8 @@ impl App {
             host_gone: false,
             host_saves: None,
             _pc_lock: pc_lock,
+            peer_away: false,
+            peer_by: None,
             restart: false,
             restart_until: None,
             session: 0,
@@ -331,9 +338,11 @@ impl App {
                     }
                     if let Some(peer) = &mut lobby.peer {
                         peer.ready = false;
+                        lobby.peer_by = Some(std::time::Instant::now() + PEER_WAIT);
                     }
                     self.log.push("Back in the room.".into());
                     if self.run.is_none() {
+                        self.sync_host_room_settings();
                         self.after_room_run(game);
                     }
                     return;
@@ -368,6 +377,7 @@ impl App {
             ServerMsg::Peer { seat, id, player } => {
                 // Coming back into the room repeats who's there.
                 if lobby.peer.as_ref().is_some_and(|p| p.id == id) {
+                    lobby.peer_by = None;
                     return;
                 }
                 self.log.push(format!("{} is here.", player.name));
@@ -390,6 +400,7 @@ impl App {
                 self.tell_mods();
             }
             ServerMsg::PeerAway => {
+                lobby.peer_away = true;
                 if let Some(peer) = &lobby.peer {
                     self.log.push(format!(
                         "{} lost the room server; the run carries on over the link.",
@@ -398,6 +409,7 @@ impl App {
                 }
             }
             ServerMsg::PeerBack => {
+                lobby.peer_away = false;
                 if let Some(peer) = &lobby.peer {
                     self.log
                         .push(format!("{} is back in the room.", peer.player.name));
@@ -462,6 +474,7 @@ impl App {
             }
             ServerMsg::RoomSettings { settings } => {
                 lobby.room_settings = settings;
+                lobby.stop_restart();
                 lobby.starting = false;
                 lobby.ready = false;
                 if let Some(peer) = &mut lobby.peer {
@@ -602,14 +615,28 @@ impl App {
         if std::mem::take(&mut lobby.ready) {
             lobby.room.send(ClientMsg::Ready { ready: false, swapped: false });
         }
+        // A reset that the partner sent before they heard this is of the same run.
+        lobby.run_over = None;
+        if lobby.peer_away {
+            // The server only tells them how our run ended last.
+            lobby.room.send(ClientMsg::Ended { reason: "stopped".into() });
+        }
         self.log.push(why);
         if self.run.is_none() {
             self.share_over();
         }
     }
 
-    /// Gives up a restart that the partner doesn't get ready for.
-    pub(crate) fn time_restart(&mut self, ctx: &egui::Context) {
+    /// Gives up a restart that the partner doesn't get ready for, and a partner who isn't in the room any more.
+    pub(crate) fn time_partner(&mut self, ctx: &egui::Context) {
+        if let Some(by) = self.lobby.as_ref().filter(|l| !l.offline).and_then(|l| l.peer_by) {
+            let left = by.saturating_duration_since(std::time::Instant::now());
+            if left.is_zero() {
+                self.on_server(ServerMsg::PeerLeft);
+            } else {
+                ctx.request_repaint_after(left);
+            }
+        }
         let Some(lobby) = &self.lobby else { return };
         let Some(until) = lobby.restart_until else { return };
         let left = until.saturating_duration_since(std::time::Instant::now());
@@ -622,13 +649,18 @@ impl App {
         self.cancel_restart(why);
     }
 
-    /// The connection to the room server is gone. A run carries on without it, and one that ends meanwhile
-    /// doesn't end the tries to get back.
+    /// The connection to the room server is gone. A run carries on without it, and neither one that ends
+    /// meanwhile nor a restart ends the tries to get back.
     pub(crate) fn room_lost(&mut self, reason: Option<String>) {
         let in_run = self.run.is_some();
-        if let Some(lobby) = self.lobby.as_mut().filter(|l| in_run || l.offline) {
+        if let Some(lobby) = self.lobby.as_mut().filter(|l| in_run || l.offline || l.restart) {
             let first = !lobby.offline;
             lobby.offline = true;
+            if first && !in_run {
+                // It takes a while to notice, so the server may not have heard of the reset.
+                lobby.held_end = Some("reset".into());
+                (lobby.ready, lobby.restart_until) = (false, None);
+            }
             // A refusal (the seat is no longer held) ends the tries.
             let refused = reason
                 .as_deref()
@@ -639,7 +671,9 @@ impl App {
                 Some(r) => r.next(),
             };
             if first {
-                self.log.push(if lobby.reconnect.is_some() {
+                self.log.push(if !in_run {
+                    "Lost the room server; reconnecting.".into()
+                } else if lobby.reconnect.is_some() {
                     "Lost the room server; reconnecting. The run carries on over its own link."
                         .into()
                 } else {

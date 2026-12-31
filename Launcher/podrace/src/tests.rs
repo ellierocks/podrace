@@ -404,12 +404,12 @@ fn a_restart_does_not_wait_for_the_partner_forever() {
         app.link_status("ended".into(), "reset".into());
         app.link_exited(Some(3));
         assert_eq!(sent.try_iter().collect::<Vec<_>>(), [ended("reset"), ready(true)]);
-        app.time_restart(&ctx);
+        app.time_partner(&ctx);
         assert!(app.lobby.as_ref().unwrap().restart, "{how}");
         match how {
             "time" => {
                 app.lobby.as_mut().unwrap().restart_until = Some(Instant::now());
-                app.time_restart(&ctx);
+                app.time_partner(&ctx);
                 assert!(app.notice.take().unwrap().contains("didn't get ready in time"));
             }
             "cancelled here" => app.cancel_restart("No.".into()),
@@ -485,6 +485,15 @@ fn a_reset_without_the_room_server_waits_for_it() {
         assert!(app.lobby.as_ref().unwrap().restart, "{closed}");
     }
 
+    // The connection was already dead when we reset, and nobody had noticed.
+    let (mut app, sent) = playing(dir.path(), 0);
+    app.link_status("ended".into(), "reset".into());
+    app.link_exited(Some(3));
+    app.room_lost(Some("The room server stopped answering.".into()));
+    sent.try_iter().for_each(drop);
+    app.on_server(back());
+    assert_eq!(sent.try_iter().collect::<Vec<_>>(), [ended("reset"), ready(true)]);
+
     // The seat is no longer held: that is the end of the room.
     let (mut app, _sent) = playing(dir.path(), 1);
     app.room_lost(None);
@@ -492,6 +501,76 @@ fn a_reset_without_the_room_server_waits_for_it() {
     app.link_exited(Some(3));
     app.room_lost(Some("The room server no longer holds your seat.".into()));
     assert!(app.lobby.is_none() && app.error.is_some());
+}
+
+#[test]
+fn a_cancelled_restart_stays_cancelled_for_a_partner_who_is_away() {
+    use podrace_proto::ServerMsg;
+
+    let dir = tempfile::tempdir().unwrap();
+    let (mut app, sent) = playing(dir.path(), 0);
+    app.on_server(ServerMsg::PeerAway);
+    app.link_status("ended".into(), "reset".into());
+    app.link_exited(Some(3));
+    sent.try_iter().for_each(drop);
+    app.cancel_restart("No.".into());
+    assert_eq!(sent.try_iter().collect::<Vec<_>>(), [ready(false), ended("stopped")]);
+    // They reset as well while they were away.
+    app.on_server(ServerMsg::PeerBack);
+    app.on_server(ServerMsg::PeerEnded { reason: "reset".into() });
+    app.on_server(ServerMsg::PeerReady { ready: true });
+    let lobby = app.lobby.as_ref().unwrap();
+    assert!(!lobby.restart && !lobby.ready && !lobby.starting);
+    assert!(sent.try_iter().next().is_none());
+}
+
+#[test]
+fn back_in_the_room_a_partner_who_has_gone_is_gone() {
+    use podrace_proto::ServerMsg;
+
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = eframe::egui::Context::default();
+    // Servers up to 1.0.1 only say who is there.
+    for here in [true, false] {
+        let (mut app, _sent) = playing(dir.path(), 0);
+        app.room_lost(None);
+        app.link_status("ended".into(), "stopped".into());
+        app.link_exited(Some(3));
+        app.on_server(back());
+        if here {
+            let player = super::ui::previews::player("Partner");
+            app.on_server(ServerMsg::Peer { seat: 1, id: "them".into(), player });
+        }
+        app.time_partner(&ctx);
+        assert!(app.lobby.as_ref().unwrap().peer.is_some());
+        if let Some(by) = &mut app.lobby.as_mut().unwrap().peer_by {
+            *by = Instant::now();
+        }
+        app.time_partner(&ctx);
+        assert_eq!(app.lobby.as_ref().unwrap().peer.is_some(), here);
+    }
+}
+
+#[test]
+fn mods_picked_without_the_room_server_reach_the_room() {
+    use super::{ClientMsg, RoomMode::Pc};
+
+    let dir = tempfile::tempdir().unwrap();
+    let (mut app, sent) = playing(dir.path(), 0);
+    app.lobby.as_mut().unwrap().room_settings = app.local_room_settings(Pc);
+    app.room_lost(None);
+    app.link_status("ended".into(), "reset".into());
+    app.link_exited(Some(3));
+    let shared = app.mod_list(Pc).iter().find(|m| m.shared(Pc)).expect("a mod for both players").id.clone();
+    app.settings.pc_mods.push(shared.clone());
+    app.sync_host_room_settings();
+    assert!(sent.try_iter().next().is_none());
+    app.on_server(back());
+    let sent: Vec<_> = sent.try_iter().collect();
+    assert_eq!(sent[0], ended("reset"));
+    assert!(matches!(&sent[1], ClientMsg::SetRoomSettings { settings } if settings.mods[0].id == shared));
+    // It isn't the same run any more, so it doesn't start by itself.
+    assert!(!app.lobby.as_ref().unwrap().restart && !sent.contains(&ready(true)));
 }
 
 // The fake emulator is a shell script.

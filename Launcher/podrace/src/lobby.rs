@@ -41,6 +41,11 @@ pub(crate) struct Lobby {
     pub(crate) host_saves: Option<pc_saves::Saves>,
     /// Protect pc-link from another launcher until we leave the room.
     pub(crate) _pc_lock: Option<std::fs::File>,
+    /// The partner lost the room server, which holds their seat.
+    pub(crate) peer_away: bool,
+    /// Back in the room: when the partner counts as gone if the server hasn't said that they're here. Servers up
+    /// to 1.0.1 don't say that they left.
+    pub(crate) peer_by: Option<std::time::Instant>,
     /// PC: a player reset the run (Ctrl+Shift+R), so both launchers ready up again once their
     /// game has closed and the host starts the next run.
     pub(crate) restart: bool,
@@ -71,6 +76,7 @@ impl Lobby {
     pub(crate) fn run_partner_left(&mut self) {
         self.stop_restart();
         (self.run_over, self.run_with) = (None, None);
+        (self.peer_away, self.peer_by) = (false, None);
     }
 
     /// The next run doesn't start by itself any more, and is a new one.
@@ -96,6 +102,9 @@ pub(crate) const RESET_WINDOW: std::time::Duration = std::time::Duration::from_s
 /// How long a restart waits for the partner. Their game can take 30 seconds to notice that ours is gone, and
 /// their launcher some more to get back to the room server.
 pub(crate) const RESTART_WAIT: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// How long the room server gets to say that the partner is there.
+pub(crate) const PEER_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// Signals kept for a game that hasn't started yet. The room server holds at most 64 for a player who is away.
 pub(crate) const MAX_PENDING_SIGNALS: usize = 256;
