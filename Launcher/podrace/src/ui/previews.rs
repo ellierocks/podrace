@@ -271,7 +271,9 @@ pub(crate) fn finish_any_percent(app: &mut App) {
         attempt.run = run(attempt.chosen, 0..17, 1, None);
     }
     replays[1].run = Some(run(638, (6..11).chain(0..6).chain(11..18), 2, None));
-    app.pc_replays.as_mut().unwrap()[0].run = Some(run(638, 0..17, 3, None));
+    let mut done = run(638, 0..17, 3, None);
+    done.loading = Some(done.ends.iter().map(|end| (end.at.ms + 2_000, end.entered.ms.max(end.at.ms + 5_310))).collect());
+    app.pc_replays.as_mut().unwrap()[0].run = Some(done);
 }
 
 /// Rooms for the first chapter of a run.

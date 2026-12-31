@@ -116,6 +116,12 @@ categories on [speedrun.com](https://www.speedrun.com/lsw).
 A complete run's time is green. It goes from **New Game** to losing control in the last chapter, in real time, through resets,
 movies and loads. Other runs show how long the recording is.
 
+**Loadless (PC).** A complete PC run also has its time without loads, and its splits have one for each chapter. It stops where
+LiveSplit's Game Time does with the [PC autosplitter](https://github.com/ellierocks/autosplitters/tree/main/lsw1#load-removal): on
+the black screen between levels, on the intro text until Start can end it, and for up to 10 seconds when the game is closed and
+started again. Runs are still sorted and compared by real time. Recordings you already have show it too. It's worked out from the
+recording, so it can be a little off from LiveSplit's.
+
 **Can't tell** means that the recording doesn't begin with its New Game, loads a save that it didn't make, or is from an older
 Podrace that didn't keep what's needed. For GameCube and Wii recordings, **Check** plays it unseen and finds out more. Podrace
 does that by itself for the runs you copy from a Wii.

@@ -161,6 +161,9 @@ pub struct Seen {
     ended: bool,
     start_saves: BTreeMap<String, String>,
     end_saves: BTreeMap<String, String>,
+    /// When its first frame was, and when it loaded (`Clock::loading`).
+    first: u32,
+    loading: Option<Vec<(u32, u32)>>,
 }
 
 /// A recording, or several that the game was restarted between (`together`).
@@ -298,17 +301,79 @@ pub struct Clock {
     frames: Vec<(u32, u32)>,
     /// Times from after a frame and before the next one, such as when a load ended.
     after: Vec<(u32, u32)>,
+    /// The level of the last entry, and the first frames of the levels after the first. A chapter's intro
+    /// text and the legal screens count as one.
+    level: Option<u32>,
+    levels: Vec<u32>,
+    /// A load behind the current room is going on.
+    behind: bool,
+    /// The frames that such loads ended in, and when.
+    loaded: Vec<(u32, u32)>,
+    /// The frames after which the game stopped to build a room.
+    built: Vec<u32>,
 }
 
 impl Clock {
     fn summary(&mut self, payload: &[u8]) {
+        for entry in payload.chunks_exact(SUMMARY_BYTES) {
+            if self.level.replace(word(entry, 8)).is_some_and(|before| before != word(entry, 8)) {
+                self.levels.push(word(entry, 0));
+            }
+        }
         self.frames.extend(payload.chunks_exact(SUMMARY_BYTES).map(|entry| (word(entry, 0), word(entry, 4))));
     }
 
     fn event(&mut self, payload: &[u8]) {
         if payload.len() >= 12 {
-            self.after.push((word(payload, 4), word(payload, 8)));
+            let frame = word(payload, 4);
+            self.after.push((frame, word(payload, 8)));
+            match word(payload, 0) {
+                EVENT_LOAD => self.behind = true,
+                EVENT_LOADED => {
+                    self.behind = false;
+                    self.loaded.push((frame, word(payload, 8)));
+                }
+                EVENT_ROOM_BUILT if !self.behind => self.built.push(frame),
+                _ => {}
+            }
         }
+    }
+
+    /// When the game loaded, from and to, by the rules of the PC autosplitter's load remover
+    /// (github.com/ellierocks/autosplitters, lsw1): from the last step of a level to the end of the first of the next. The
+    /// intro text has steps of its own once START can end it, and so do the legal screens, so neither is a load.
+    /// Loads in the middle of a level don't stop the game, so they count as play. None without times.
+    fn loading(&self, frames: u32) -> Option<Vec<(u32, u32)>> {
+        if self.frames.is_empty() {
+            return None;
+        }
+        let mut first: Vec<u32> = self.levels.iter().copied().chain(self.built.iter().map(|f| f.saturating_add(1))).collect();
+        first.sort_unstable();
+        first.dedup();
+        let load = |&frame: &u32| {
+            // The game counts the first step once it's done, with what that loads.
+            let at = self.loaded.partition_point(|&(f, _)| f <= frame);
+            let loaded = self.loaded[..at].last().filter(|&&(f, _)| f == frame).map_or(0, |&(_, ms)| ms);
+            (self.stopped(frame - 1), self.ms(frame).max(loaded))
+        };
+        Some(first.iter().filter(|&&frame| (2..=frames).contains(&frame)).map(load).collect())
+    }
+
+    /// The first event of this frame.
+    fn noted(&self, frame: u32) -> Option<u32> {
+        let at = self.after.partition_point(|&(f, _)| f < frame);
+        self.after.get(at).filter(|&&(f, _)| f == frame).map(|&(_, ms)| ms)
+    }
+
+    /// When the last step before a load was. It goes by the nearest time before it, and is no later than what
+    /// happened after it.
+    fn stopped(&self, frame: u32) -> u32 {
+        let entry = self.frames[..self.frames.partition_point(|&(f, _)| f <= frame)].last();
+        let event = self.after[..self.after.partition_point(|&(f, _)| f < frame)].last();
+        let near = entry.into_iter().chain(event).max_by_key(|&&(f, _)| f);
+        let ms = near.map_or_else(|| self.ms(frame), |&(f, ms)| ms.saturating_add(replays::frames_ms(frame - f, false)));
+        let next = self.frames.get(self.frames.partition_point(|&(f, _)| f <= frame)).map(|&(_, ms)| ms);
+        ms.min(self.noted(frame).unwrap_or(u32::MAX)).min(next.unwrap_or(u32::MAX))
     }
 
     /// Exact where the recording has the time, which it does twice a second and wherever the level or a menu
@@ -365,8 +430,9 @@ fn playback_clock_matches_random_access_at_every_frame() {
     let clock = Clock {
         frames: vec![(0, 20), (20, 400), (21, 405), (21, 410), (50, 1200)],
         after: vec![(0, 50), (15, 350), (15, 360), (21, 490), (55, u32::MAX)],
+        ..Clock::default()
     };
-    for clock in [Clock { frames: vec![], after: clock.after.clone() }, clock] {
+    for clock in [Clock { after: clock.after.clone(), ..Clock::default() }, clock] {
         assert!(clock.times(60).eq((1..=60).map(|frame| clock.ms(frame))));
     }
 }
@@ -447,10 +513,15 @@ fn events(found: &Contents) -> Vec<(Point, What)> {
     events
 }
 
+/// The most that closing the game and starting it again counts as a load, as in the autosplitter. Without a
+/// limit it would be a break that isn't timed.
+const MOST_RESTART_MS: u32 = 10_000;
+
 /// The attempts at a run in all of these events, where the game started at each of `boots`.
-fn attempts(events: &[(Point, What)], boots: &[u32], frames: u32) -> Vec<Attempt> {
+fn attempts(events: &[(Point, What)], boots: &[u32], frames: u32, loading: Option<&[(u32, u32)]>) -> Vec<Attempt> {
     let mut found = Vec::<Attempt>::new();
-    for run in runs::from_events(events.to_vec(), false) {
+    for mut run in runs::from_events(events.to_vec(), false) {
+        run.loading = loading.map(<[_]>::to_vec);
         let chosen = run.start.map_or(0, |at| at.frame);
         // After a restart it begins there, with the title screen.
         let boot = boots.iter().copied().filter(|&boot| boot <= chosen).max().unwrap_or(0);
@@ -522,15 +593,25 @@ fn merge(group: Vec<PcReplay>) -> PcReplay {
     let (mut frames, mut length) = (0u32, 0u32);
     let (mut events, mut boots) = (Vec::new(), Vec::new());
     let began = group[0].seen.began;
+    let mut loading = Some(Vec::new());
     for replay in &group {
         let at = goes_on_at(began, replay.seen.began, length);
+        if let (Some(all), Some(own)) = (&mut loading, &replay.seen.loading) {
+            if frames > 0 {
+                let shown = at.saturating_add(replay.seen.first);
+                all.push((length, shown.min(length.saturating_add(MOST_RESTART_MS))));
+            }
+            all.extend(own.iter().map(|&(from, to)| (from.saturating_add(at), to.saturating_add(at))));
+        } else {
+            loading = None;
+        }
         boots.push(frames);
         let shift = |p: Point| Point { frame: p.frame.saturating_add(frames), ms: p.ms.saturating_add(at) };
         events.extend(replay.seen.events.iter().map(|&(p, what)| (shift(p), what)));
         frames = frames.saturating_add(replay.frames);
         length = at.saturating_add(replay.seen.length);
     }
-    let mut attempts = attempts(&events, &boots, frames);
+    let mut attempts = attempts(&events, &boots, frames, loading.as_deref());
     let several = group.len() > 1;
     let sum = |of: fn(&PcReplay) -> u32| group.iter().map(of).fold(0, u32::saturating_add);
     let (hashes, repairs, size) = (sum(|r| r.hashes), sum(|r| r.repairs), group.iter().map(|r| r.size).sum());
@@ -589,10 +670,13 @@ fn load_whole(path: &Path) -> Result<(PcReplay, Contents), OpenError> {
         ended: found.rooms.iter().any(|r| r.kind == RoomKind::RunEnd),
         start_saves: found.start_saves.clone(),
         end_saves: found.end_saves.clone(),
+        first: found.clock.ms(1),
+        loading: found.clock.loading(found.frames),
         events,
     };
+    let run = runs::from_events(seen.events.clone(), false).into_iter().max_by_key(Run::rank);
     let replay = PcReplay {
-        run: runs::from_events(seen.events.clone(), false).into_iter().max_by_key(Run::rank),
+        run: run.map(|run| Run { loading: seen.loading.clone(), ..run }),
         seen,
         parts: Vec::new(),
         attempts: Vec::new(),
@@ -927,6 +1011,77 @@ pub(crate) mod tests {
         assert!((1..120).all(|f| clock.ms(f) <= clock.ms(f + 1)));
         // Files from before they had times go by frames.
         assert_eq!(Clock::default().ms(90), 1500);
+    }
+
+    #[test]
+    fn loads_are_left_out_as_the_autosplitter_does() {
+        let mut clock = Clock::default();
+        let event = |clock: &mut Clock, kind: u32, frame: u32, ms: u32| {
+            clock.event(&[kind, frame, ms].map(u32::to_le_bytes).concat());
+        };
+        // The first of the diner's own loads and the way into Negotiations, as a real recording has them.
+        clock.summary(&[summary(1, 838, -1), summary(510, 9350, -1), summary(513, 10_434, 124), summary(960, 17_937, 124)].concat());
+        event(&mut clock, EVENT_ROOM_BUILT, 512, 10_406);
+        event(&mut clock, EVENT_ROOM_BUILT, 968, 19_087);
+        event(&mut clock, EVENT_LOAD, 969, 20_123);
+        event(&mut clock, EVENT_LOADED, 969, 20_124);
+        clock.summary(&[summary(969, 20_123, 123), summary(6720, 116_004, 123)].concat());
+        event(&mut clock, EVENT_LOAD, 6745, 116_445);
+        event(&mut clock, EVENT_LOADED, 6745, 116_469);
+        clock.summary(&[summary(6746, 116_469, -1), summary(6810, 117_507, -1)].concat());
+        event(&mut clock, EVENT_ROOM_BUILT, 6812, 117_587);
+        // The room behind the first one loads during its first step.
+        event(&mut clock, EVENT_LOAD, 6813, 117_629);
+        event(&mut clock, EVENT_ROOM_BUILT, 6813, 117_630);
+        event(&mut clock, EVENT_LOADED, 6813, 117_645);
+        clock.summary(&[summary(6813, 117_629, 2), summary(6840, 118_079, 2)].concat());
+        // The same level again, which has no entry of its own.
+        event(&mut clock, EVENT_ROOM_BUILT, 6850, 118_300);
+        event(&mut clock, EVENT_LOAD, 6851, 118_900);
+        event(&mut clock, EVENT_LOADED, 6851, 118_910);
+        clock.summary(&summary(6870, 119_217, 2));
+        let expected = [(9383, 10_434), (18_070, 20_124), (116_421, 116_469), (117_540, 117_645), (118_246, 118_910)];
+        let found = clock.loading(6870).unwrap();
+        assert_eq!(found.len(), expected.len());
+        for (found, expected) in found.iter().zip(expected) {
+            assert!(found.0.abs_diff(expected.0) <= 1 && found.1 == expected.1, "{found:?} {expected:?}");
+        }
+        // Nothing past where the file was cut short, and nothing to go by in one without times.
+        assert_eq!(clock.loading(6812).unwrap().len(), 3);
+        assert_eq!(Clock::default().loading(600), None);
+    }
+
+    #[test]
+    fn closing_the_game_is_a_load_of_up_to_ten_seconds() {
+        let part = |began: u64, events: Vec<(Point, What)>| PcReplay {
+            frames: 6000,
+            seen: Seen { events, length: 100_000, began: Some(began), first: 800, loading: Some(vec![(5_000, 7_000)]), ..Seen::default() },
+            ..PcReplay::default()
+        };
+        let at = |frame: u32| Point { frame, ms: frame * 1000 / 60 };
+        for (closed, counted) in [(4_000, 4_800), (60_000, 10_000)] {
+            let first = part(1_000_000, vec![(at(60), What::NewGame), (at(120), What::Level(2))]);
+            let next = part(1_100_000 + closed, vec![(at(500), What::Loaded)]);
+            let run = merge(vec![first.clone(), next.clone()]).run.unwrap();
+            let again = 100_000 + closed as u32;
+            let loads = vec![(5_000, 7_000), (100_000, 100_000 + counted), (again + 5_000, again + 7_000)];
+            assert_eq!(run.loading, Some(loads));
+            // One that doesn't say leaves the whole run without a loadless time.
+            let old = PcReplay { seen: Seen { loading: None, ..next.seen.clone() }, ..next };
+            assert_eq!(merge(vec![first, old]).run.unwrap().loading, None);
+        }
+    }
+
+    /// Prints the loads of real recordings: PODRACE_PC_REPLAYS=a.podrace-pc:b.podrace-pc
+    #[test]
+    #[ignore = "needs recordings"]
+    fn loads_of_real_recordings() {
+        for path in std::env::split_paths(&std::env::var_os("PODRACE_PC_REPLAYS").unwrap()) {
+            let replay = load_checked(&path).unwrap();
+            let loads = replay.seen.loading.unwrap_or_default();
+            let sum: u32 = loads.iter().map(|(from, to)| to - from).sum();
+            println!("{}: {} ms, {sum} of them loading: {loads:?}", path.display(), replay.seen.length);
+        }
     }
 
     #[test]

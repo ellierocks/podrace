@@ -131,6 +131,9 @@ pub struct Run {
     /// The recording lacks the console's clock, so its times are those of its frames (clock.rs).
     #[serde(default)]
     pub untimed: bool,
+    /// When the game loaded, from and to in ms, in order. None if the recording doesn't say, as on GameCube.
+    #[serde(default)]
+    pub loading: Option<Vec<(u32, u32)>>,
     pub table: Option<[Saved; CHAPTERS]>,
 }
 
@@ -173,6 +176,8 @@ pub struct Segment {
     /// From the start of the run to the end of this chapter, and from the end of the one before it.
     pub split: u32,
     pub ms: u32,
+    /// `split` without loads, if the recording has them.
+    pub loadless: Option<u32>,
 }
 
 impl Segment {
@@ -220,6 +225,11 @@ impl Run {
 
     /// The categories it completes and how long each took, in milliseconds, the longest one first.
     pub fn complete(&self) -> Vec<(Category, u32)> {
+        self.spans().into_iter().map(|(category, from, to)| (category, to.saturating_sub(from))).collect()
+    }
+
+    /// The categories it completes, and when each began and ended.
+    fn spans(&self) -> Vec<(Category, u32, u32)> {
         let mut found = Vec::new();
         if let (Some(start), false) = (self.start, self.foreign) {
             let story = self.story();
@@ -240,17 +250,29 @@ impl Run {
                 (Category::AllLevels, all),
                 (Category::AnyPercent, any),
             ] {
-                found.extend(end.map(|end| (category, end.saturating_sub(start.ms))));
+                found.extend(end.map(|end| (category, start.ms, end)));
             }
         }
         if let Some(part) = self.free_play() {
-            found.push((Category::FreePlay, part[part.len() - 1].at.ms.saturating_sub(part[0].begins().ms)));
+            found.push((Category::FreePlay, part[0].begins().ms, part[part.len() - 1].at.ms));
         }
         found
     }
 
     pub fn time(&self, category: Category) -> Option<u32> {
         self.complete().into_iter().find(|(c, _)| *c == category).map(|(_, ms)| ms)
+    }
+
+    /// The time of a category it completes without loads, as LiveSplit's Game Time has it.
+    pub fn loadless(&self, category: Category) -> Option<u32> {
+        let (_, from, to) = self.spans().into_iter().find(|(c, ..)| *c == category)?;
+        self.without_loads(from, to)
+    }
+
+    fn without_loads(&self, from: u32, to: u32) -> Option<u32> {
+        let within = |&(start, end): &(u32, u32)| end.min(to).saturating_sub(start.max(from));
+        let loads = self.loading.as_ref()?.iter().map(within).fold(0, u32::saturating_add);
+        Some(to.saturating_sub(from).saturating_sub(loads))
     }
 
     pub fn verdict(&self) -> Verdict {
@@ -311,7 +333,9 @@ impl Run {
             };
             let time = crate::replays::format_ms(ms);
             let about = if self.untimed { "about " } else { "" };
-            lines.push(format!("{} in {about}{time}: {why}.", category.name()));
+            let loadless = self.loadless(category);
+            let loadless = loadless.map(|ms| format!(", {} loadless", crate::replays::format_ms(ms))).unwrap_or_default();
+            lines.push(format!("{} in {about}{time}{loadless}: {why}.", category.name()));
         }
         if self.free_play().is_some_and(|part| part[0].shown.is_none()) {
             lines.push(EARLY_START.into());
@@ -343,13 +367,13 @@ impl Run {
         let mut rows = Vec::new();
         for End { chapter, entered, at, .. } in ends {
             let (split, ms) = (at.ms.saturating_sub(first.ms), at.ms.saturating_sub(before.ms));
-            rows.push(Segment { chapter, entered, end: Some(at), split, ms });
+            rows.push(Segment { chapter, entered, end: Some(at), split, ms, loadless: self.without_loads(first.ms, at.ms) });
             before = at;
         }
         // The chapter it stopped in, unless that's one it had finished before.
         if let Some((chapter, entered)) = self.current.filter(|_| complete.is_empty()) {
             if rows.iter().all(|r| r.chapter != chapter) {
-                rows.push(Segment { chapter, entered, end: None, split: 0, ms: 0 });
+                rows.push(Segment { chapter, entered, end: None, split: 0, ms: 0, loadless: None });
             }
         }
         rows
@@ -821,6 +845,23 @@ pub(crate) mod tests {
         assert_eq!(best.any_percent(), Some(170_000));
         assert!(untimed.evidence().iter().any(|l| l == UNTIMED) && untimed.evidence()[0].contains("in about "));
         assert!(run.evidence().iter().all(|l| !l.contains("about")));
+    }
+
+    #[test]
+    fn a_loadless_time_counts_only_the_loads_within_it() {
+        let mut run = Script::default().new_game().play(0..STORY).run();
+        assert_eq!(run.loadless(Category::AnyPercent), None);
+        let (start, end) = (run.start.unwrap().ms, run.ends.last().unwrap().at.ms);
+        let first = run.ends[0].at.ms;
+        // Before the run, halfway into its start, in the first and second chapter, and after its end.
+        run.loading = Some(vec![(0, 500), (start - 500, start + 500), (first - 2_000, first - 1_000), (first, first + 3_000), (end, end + 9_000)]);
+        let time = run.time(Category::AnyPercent).unwrap();
+        assert_eq!(run.loadless(Category::AnyPercent), Some(time - 4_500));
+        assert_eq!(run.loadless(Category::AllLevels), None);
+        let rows = run.segments();
+        assert_eq!(rows[0].loadless, Some(rows[0].split - 1_500));
+        assert_eq!(rows[16].loadless, run.loadless(Category::AnyPercent));
+        assert!(run.evidence()[0].contains(" loadless: "));
     }
 
     #[test]
