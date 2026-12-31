@@ -69,6 +69,8 @@ static FrameRate frame_rate;
 int present_fps(void) { return frame_rate.looks ? frame_rate.fps : -1; }
 
 static BOOL cfg_use_window;
+static BOOL cfg_window_frameless;
+static UINT cfg_window_place; // window_at's, or 0 for near the top left
 static BOOL cfg_trace;
 static BOOL fast_pair;
 static BOOL cfg_shots; // pair.py --shots
@@ -766,6 +768,15 @@ BOOL present_hook_display(BOOL use_window, UINT width, UINT height, BOOL trace) 
     if (!stock_mode && !use_window && GetEnvironmentVariableA("PODRACE_PC_BORDERLESS", env, sizeof(env)) == 1 &&
         env[0] == '1')
         cfg_borderless = cfg_fit_window = TRUE;
+    if (use_window) {
+        cfg_window_frameless = GetEnvironmentVariableA("PODRACE_PC_WINDOW_FRAMELESS", NULL, 0) != 0;
+        cfg_window_fill = GetEnvironmentVariableA("PODRACE_PC_WINDOW_FILL", NULL, 0) != 0;
+        cfg_fit_window |= cfg_window_fill;
+        if (GetEnvironmentVariableA("PODRACE_PC_WINDOW_PLACE", env, sizeof(env)) == 1 && env[0] >= '1' && env[0] <= '9')
+            cfg_window_place = env[0] - '0';
+        else if (cfg_window_fill)
+            cfg_window_place = 5;
+    }
 
     // 0 lets the game change the display's resolution, as it did.
     cfg_output = !(GetEnvironmentVariableA("PODRACE_PC_DESKTOP_MODE", env, sizeof(env)) && env[0] == '0' &&

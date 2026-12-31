@@ -133,16 +133,28 @@ static void configure(D3DPRESENT_PARAMETERS *display) {
         RedrawWindow(display_window, NULL, NULL, RDW_INVALIDATE | RDW_ERASE | RDW_UPDATENOW);
         return;
     }
-    DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
-    // The picture fits a window of any size there, and a tiling desktop floats one of a fixed size.
-    if (cfg_fit_window)
+    // Wine leaves a popup to the desktop, as with any other window, only if it has a system menu.
+    DWORD style = (cfg_window_frameless ? WS_POPUP : WS_OVERLAPPED | WS_CAPTION) | WS_SYSMENU | WS_MINIMIZEBOX;
+    // The picture fits a window of any size there, and a tiling desktop floats one of a fixed size,
+    // which it has to do for the window to get the place the player chose.
+    if (wine_runtime && !cfg_window_frameless && !cfg_window_place)
         style |= WS_THICKFRAME;
-    RECT bounds = {0, 0, (LONG)display->BackBufferWidth, (LONG)display->BackBufferHeight};
-    AdjustWindowRect(&bounds, style, FALSE);
+    RECT area = work_rect(), frame = {0};
+    AdjustWindowRect(&frame, style, FALSE);
+    LONG frame_w = frame.right - frame.left, frame_h = frame.bottom - frame.top;
+    UINT width = display->BackBufferWidth, height = display->BackBufferHeight;
+    if (cfg_window_fill && area.right - area.left > frame_w && area.bottom - area.top > frame_h) {
+        width = area.right - area.left - frame_w;
+        height = area.bottom - area.top - frame_h;
+        picture_size(&width, &height);
+    }
+    LONG outer_w = (LONG)width + frame_w, outer_h = (LONG)height + frame_h;
+    POINT at = {80, 80};
+    if (cfg_window_place && !IsRectEmpty(&area))
+        at = window_at(&area, outer_w, outer_h, cfg_window_place);
     // A hidden window appears only with its place, not with its style.
     SetWindowLongW(display_window, GWL_STYLE, style | (IsWindowVisible(display_window) ? WS_VISIBLE : 0));
-    SetWindowPos(display_window, HWND_NOTOPMOST, 80, 80, bounds.right - bounds.left,
-                 bounds.bottom - bounds.top,
+    SetWindowPos(display_window, HWND_NOTOPMOST, at.x, at.y, outer_w, outer_h,
                  SWP_FRAMECHANGED | (replay_unseen() ? SWP_HIDEWINDOW | SWP_NOACTIVATE : SWP_SHOWWINDOW));
 }
 

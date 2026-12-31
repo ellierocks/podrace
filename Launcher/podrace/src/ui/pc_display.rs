@@ -65,6 +65,43 @@ pub(super) fn pc_display_options(ui: &mut egui::Ui, s: &mut settings::Settings, 
                 &mut s.pc_vsync,
                 "Never tears. Off, it can feel a little quicker but may tear.",
             );
+        } else {
+            let places = [
+                "Top left", "Top", "Top right", "Left", "Middle", "Right", "Bottom left", "Bottom", "Bottom right",
+            ];
+            let mut options = vec![(None, "Automatic".to_owned())];
+            options.extend((1u8..).zip(places).map(|(place, name)| (Some(place), name.to_owned())));
+            choice(
+                &mut cols[1],
+                "Window position",
+                &mut s.pc_window_place,
+                options,
+                if pc::WINE {
+                    "Where the window opens, beside the taskbar. A tiling desktop may place it itself."
+                } else {
+                    "Where the window opens, beside the taskbar."
+                },
+            );
         }
     });
+    if s.pc_windowed {
+        ui.columns(2, |cols| {
+            choice(
+                &mut cols[0],
+                "Window size",
+                &mut s.pc_window_fill,
+                [(false, "Same as the resolution".to_owned()), (true, "As big as fits".to_owned())],
+                "As big as fits makes the window as tall as your screen allows. It's 4:3 like the picture, so it has no \
+                 black bars.",
+            );
+            cols[1].add_space(CHOICE_LABEL);
+            setting_switch(
+                &mut cols[1],
+                "Title bar",
+                &mut s.pc_window_title_bar,
+                "Off, the window is only the picture, without a title bar or border. You can't drag it then, so pick \
+                 its position here.",
+            );
+        });
+    }
 }
