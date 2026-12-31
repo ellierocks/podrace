@@ -685,10 +685,21 @@ BOOL link_desynced(void) { return desync; }
 BOOL link_predicting(void) { return local.rollback && !fallback && !desync; }
 BOOL link_pre_correcting(void) { return pre_state != PRE_IDLE; }
 BOOL link_replaying(void) { return cursor < live || link_pre_correcting() || replay_skip_render(); }
+
+// As a pause or some of the wipes between rooms begin, the game copies the finished scene (4559c0)
+// and shows only that copy from then on. A replayed step that does so has to be drawn, or the pause
+// menu would stay over an older picture. These are the tests before that call, at 455cf3. The copy
+// itself changes what they read, so the answer is kept for the whole draw.
+static BOOL keeps_picture;
+BOOL link_keeps_picture(void) { return keeps_picture; }
+void link_draw(BOOL begins) {
+    keeps_picture = begins && ((*(DWORD *)0x78b348 && !*(DWORD *)0x79959c) || *(DWORD *)0x7995a4);
+}
+
 // Shown on different steps in the two games, so that a step which only comes out the same when it is
 // drawn makes them differ.
 BOOL link_undrawn(void) {
-    return link_replaying() || (present_fast_pair() && live % 60 != (seat ? 30 : 0));
+    return !keeps_picture && (link_replaying() || (present_fast_pair() && live % 60 != (seat ? 30 : 0)));
 }
 int link_seat(void) { return seat; }
 unsigned link_current(void) { return cursor; }

@@ -61,7 +61,7 @@ static BOOL dpi_aware;
 
 static void measure_scene(IDirect3DDevice9 *device) {
     if (gpu.available && device == display_device && GetCurrentThreadId() == main_thread_id &&
-        !link_undrawn())
+        !link_undrawn() && !link_replaying())
         gpu_begin();
 }
 
