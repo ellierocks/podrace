@@ -125,6 +125,8 @@ impl Lead {
 struct Recorded {
     /// The category, its time and whether that is only about right.
     complete: Option<(crate::runs::Category, u32, bool)>,
+    /// That time without loads, if the replay has them.
+    loadless: Option<u32>,
     best: Option<u32>,
     /// The frames of the last attempt.
     frames: u32,
@@ -167,6 +169,7 @@ impl App {
             let done = complete(replay.run.as_ref());
             Replay::Here(Recorded {
                 complete: done,
+                loadless: done.and_then(|(category, ..)| replay.run.as_ref()?.loadless(category)),
                 best: done.and_then(|(category, ..)| {
                     let others = list.iter().filter(|r| r.path != replay.path && r.own && r.best_of() == replay.best_of());
                     best(&mut others.filter_map(|r| r.run.as_ref()?.time(category)))
@@ -180,6 +183,7 @@ impl App {
             let done = complete(replay.run());
             Replay::Here(Recorded {
                 complete: done,
+                loadless: None,
                 best: done.and_then(|(category, ..)| {
                     let others = list.iter().filter(|r| r.path != replay.path && r.best_of() == replay.best_of());
                     best(&mut others.filter_map(|r| r.run()?.time(category)))
@@ -203,10 +207,11 @@ impl App {
         };
         let has_replay = matches!(replay, Replay::Here(_));
         match &replay {
-            Replay::Here(Recorded { complete: Some((category, ms, about)), best, .. }) if !ended.bad() => {
+            Replay::Here(Recorded { complete: Some((category, ms, about)), loadless, best, .. }) if !ended.bad() => {
                 color = GOOD;
                 let about = if *about { "about " } else { "" };
                 head = format!("{} in {about}{}", category.name(), replays::format_ms(*ms));
+                parts.extend(loadless.map(|ms| format!("{} loadless.", replays::format_ms(ms))));
                 parts.push(ending::compared(category.name(), *ms, *best));
                 parts.push("The replay is saved.".into());
             }

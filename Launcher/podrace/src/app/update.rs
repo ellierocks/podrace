@@ -72,6 +72,78 @@ impl App {
         check_for_update(&self.install, &self.dirs, beta, waits, events, ctx.clone());
     }
 
+    /// What is known of the Wine of this kind.
+    fn wine_of(&mut self, kind: pc::own_wine::Kind) -> &mut Option<pc::own_wine::Status> {
+        if kind == pc::own_wine::Kind::usual() { &mut self.own_wine } else { &mut self.wayland_wine }
+    }
+
+    /// Looks for a newer version of the Wine that Podrace keeps, and downloads it. Without one of its own yet, or
+    /// with `asked`, also when updates are off.
+    pub(crate) fn update_own_wine(&mut self, asked: bool) {
+        use pc::own_wine::{self, Kind, Status};
+        if !asked && !self.settings.check_updates && own_wine::kept() && self.own_wine.is_none() {
+            let have = own_wine::current(&self.dirs.data, Kind::usual()).map(|(version, _)| version);
+            self.own_wine = Some(have.map_or_else(|| Status::Failed("updates are off".into()), Status::Current));
+            return;
+        }
+        self.get_wine(Kind::usual());
+    }
+
+    /// Gets the Wine for a game on Wayland, once that is on. `again` is after it failed.
+    pub(crate) fn get_wayland_wine(&mut self, again: bool) {
+        if self.settings.pc_wayland && pc::wayland::offered() && (again || self.wayland_wine.is_none()) {
+            self.get_wine(pc::own_wine::Kind::Wayland);
+        }
+    }
+
+    fn get_wine(&mut self, kind: pc::own_wine::Kind) {
+        use pc::own_wine::{self, Status};
+        if !own_wine::kept() || self.wine_of(kind).as_ref().is_some_and(|s| s.doing().is_some()) {
+            return;
+        }
+        *self.wine_of(kind) = Some(Status::Checking);
+        let (data, events, wake) = (self.dirs.data.clone(), self.events_tx.clone(), self.wake.clone());
+        std::thread::spawn(move || {
+            let send = |status| {
+                let _ = events.send(Event::OwnWine(kind, status));
+                wake();
+            };
+            send(own_wine::look(&data, kind, UPDATE_RETRIES, send).unwrap_or_else(Status::Failed));
+        });
+    }
+
+    pub(crate) fn own_wine_status(&mut self, kind: pc::own_wine::Kind, status: pc::own_wine::Status) {
+        use pc::own_wine::{Kind, Status};
+        if let Status::Failed(why) = &status {
+            eprintln!("Podrace: {why}");
+            self.log.push(format!("Podrace's own Wine: {why}"));
+        }
+        let was = self.wine_of(kind).replace(status);
+        if kind == Kind::usual() && matches!((was, &self.own_wine), (Some(Status::SettingUp(_)), Some(Status::Current(_)))) {
+            // They ran in the one before, and what the system lacks may not matter now.
+            (self.pc_pads, self.pc_linux) = (None, None);
+        }
+    }
+
+    /// Sets up what was downloaded. Not while a game is open: that takes a few busy seconds.
+    pub(crate) fn set_up_own_wine(&mut self) {
+        use pc::own_wine::{self, Kind, Status};
+        if self.busy_for_update() {
+            return;
+        }
+        for kind in [Kind::Proton, Kind::Wayland] {
+            let Some(Status::Downloaded(build)) = self.wine_of(kind).clone() else { continue };
+            *self.wine_of(kind) = Some(Status::SettingUp(build.version.clone()));
+            let (data, events, wake) = (self.dirs.data.clone(), self.events_tx.clone(), self.wake.clone());
+            std::thread::spawn(move || {
+                let log = data.join("pc-wineboot.log");
+                let status = own_wine::set_up(&data, kind, &build, &log).unwrap_or_else(Status::Failed);
+                let _ = events.send(Event::OwnWine(kind, status));
+                wake();
+            });
+        }
+    }
+
     /// Reads the release notes from GitHub, on a thread of its own.
     pub(crate) fn load_news(&mut self) {
         if std::mem::replace(&mut self.news.loading, true) {

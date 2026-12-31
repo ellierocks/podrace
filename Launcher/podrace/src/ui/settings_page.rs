@@ -154,23 +154,33 @@ impl App {
             || self.pc_playback.is_some()
             || self.run.as_ref().is_some_and(|r| r.mode == RoomMode::Pc);
         let guest = self.lobby.as_ref().is_some_and(|l| l.seat != 0);
+        let wayland = self.linux_report().and_then(|r| r.wayland);
         section(ui, |ui| {
             heading(ui, "Display");
             if running {
                 banner_fixed(ui, "Close the game or replay to change these.", ACCENT);
             }
             ui.add_enabled_ui(!running, |ui| {
-                pc_display_options(
-                    ui,
-                    &mut self.settings,
-                    if guest { "Same as the host's game" } else { "Game default" },
-                );
+                let saved = if guest { "Same as the host's game" } else { "Game default" };
+                let on = self.settings.pc_wayland;
+                pc_display_options(ui, &mut self.settings, saved, wayland, self.wayland_wine.as_ref());
+                if self.settings.pc_wayland != on {
+                    // Off and on again is another try.
+                    self.get_wayland_wine(true);
+                }
             });
             pc_volume(ui, &mut self.settings);
             if pc::WINE && pc::prefix_ready(&pc::prefix(&self.dirs.data)) {
-                if let Some(ver) = self.linux_report().and_then(|r| r.wine_version) {
+                let own = pc::own_wine::kept().then(|| pc::own_wine::current(&self.dirs.data, pc::own_wine::Kind::usual())).flatten();
+                let text = match own {
+                    Some((version, _)) => Some(format!("Podrace runs the game in a Wine it keeps up to date ({}).", pc::own_wine::name(&version))),
+                    None => self.linux_report().and_then(|r| r.wine_version).map(|version| {
+                        format!("Podrace runs the game in its own Wine prefix ({version}).")
+                    }),
+                };
+                if let Some(text) = text {
                     ui.label(
-                        RichText::new(format!("Podrace runs the game in its own Wine prefix ({ver})."))
+                        RichText::new(text)
                             .small()
                             .color(WEAK),
                     );

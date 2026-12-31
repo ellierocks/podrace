@@ -29,6 +29,14 @@ nod = "1.4.4"
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
+[target.'cfg(target_os = "linux")'.dependencies]
+# The Wine that Podrace keeps (src/pc/own_wine.rs).
+liblzma = "0.3"
+tar = { version = "0.4", default-features = false }
+# How large the desktop's screens are (src/pc/wayland.rs). winit has both already.
+wayland-client = "0.31"
+x11rb = { version = "0.13", features = ["randr"] }
+
 [target.'cfg(windows)'.dependencies]
 # The adapter's hidusbf setup (src/adapter.rs).
 windows-sys = { version = "0.61", features = [

@@ -36,6 +36,9 @@ pub(super) fn main_time(ui: &mut egui::Ui, complete: Option<(&str, u32)>, length
     ui.label(RichText::new(what).small().color(colors.1)).on_hover_text(hint);
 }
 
+/// What a time without loads is.
+const LOADLESS: &str = "That leaves out what LiveSplit's Game Time does.";
+
 /// What the main time counts, to say on hover.
 pub(super) fn time_hint(shown: Option<Shown<'_>>) -> String {
     match shown {
@@ -43,7 +46,11 @@ pub(super) fn time_hint(shown: Option<Shown<'_>>) -> String {
             format!("{}{}", runs::UNTIMED, s.find_out)
         }
         Some(s) if s.run.verdict() == Verdict::Complete => {
-            "How long the run took, by the console's clock. The recording can go on after that.".into()
+            let time = "How long the run took in real time, with loads. The recording can go on after that.";
+            match s.run.complete().first().and_then(|(category, _)| s.run.loadless(*category)) {
+                Some(ms) => format!("{time}\n{} loadless. {LOADLESS}", format_ms(ms)),
+                None => time.into(),
+            }
         }
         _ => "How long the recording is. A complete run shows its time here.".into(),
     }
@@ -54,8 +61,13 @@ pub(super) fn verdict_line(ui: &mut egui::Ui, shown: Shown<'_>, watch_for: &[Str
     let (text, color) = match shown.run.verdict() {
         Verdict::Complete => {
             let mut text = "Complete".to_string();
-            for (category, ms) in shown.run.complete().iter().skip(1) {
-                text.push_str(&format!("   ·   {} {}", category.name(), format_ms(*ms)));
+            for (i, (category, ms)) in shown.run.complete().into_iter().enumerate() {
+                if i > 0 {
+                    text.push_str(&format!("   ·   {} {}", category.name(), format_ms(ms)));
+                }
+                if let Some(ms) = shown.run.loadless(category) {
+                    text.push_str(&format!("   ·   {} loadless", format_ms(ms)));
+                }
             }
             if shown.run.untimed {
                 text.push_str("   ·   Times can be some seconds short");
@@ -105,12 +117,13 @@ const WATCH: f32 = 56.0;
 /// Between the times and the buttons.
 const GAP: f32 = 10.0;
 
-fn cell(ui: &mut egui::Ui, width: f32, text: &str, color: Color32) {
+fn cell(ui: &mut egui::Ui, width: f32, text: &str, color: Color32) -> egui::Response {
     let size = Vec2::new(width, ui.spacing().interact_size.y);
     ui.allocate_ui_with_layout(size, Layout::right_to_left(Align::Center), |ui| {
         ui.set_min_width(width);
-        ui.label(RichText::new(text).small().color(color));
-    });
+        ui.label(RichText::new(text).small().color(color))
+    })
+    .inner
 }
 
 /// One line: a name, then what's to the right of it, from the right.
@@ -144,6 +157,8 @@ pub(super) fn table(
     let clicked = std::cell::Cell::new(None);
     let segments = shown.run.segments();
     let compared = segments.iter().any(|s| shown.best.is_some_and(|b| b.of(s.chapter).is_some()));
+    // In a narrow window the names need the room, and the loadless time is under the pointer.
+    let loadless = segments.iter().any(|s| s.loadless.is_some()) && ui.available_width() > 540.0;
     ui.spacing_mut().item_spacing.y = 1.0;
     ui.spacing_mut().interact_size.y = 22.0;
     line(
@@ -153,6 +168,9 @@ pub(super) fn table(
         },
         |ui| {
             ui.add_space(WATCH + GAP);
+            if loadless {
+                cell(ui, SPLIT, "Loadless", FAINT).on_hover_text(format!("The run's time without loads. {LOADLESS}"));
+            }
             cell(ui, SPLIT, "Run", FAINT);
             cell(ui, DIFFERENCE, if compared { "Vs. best" } else { "" }, FAINT);
             cell(ui, TIME, "Time", FAINT);
@@ -192,12 +210,18 @@ pub(super) fn table(
                     cell(ui, SPLIT, "stopped here", WEAK);
                     return;
                 }
-                cell(ui, SPLIT, &format_ms(segment.split), TEXT);
+                if loadless {
+                    cell(ui, SPLIT, &segment.loadless.map(format_ms).unwrap_or_default(), SUBTEXT);
+                }
+                let split = cell(ui, SPLIT, &format_ms(segment.split), TEXT);
+                if let Some(ms) = segment.loadless {
+                    split.on_hover_text(format!("{} loadless", format_ms(ms)));
+                }
                 match best {
                     Some(best) if best == segment.ms => cell(ui, DIFFERENCE, "best", ACCENT),
                     Some(best) => cell(ui, DIFFERENCE, &difference(segment.ms, best), WEAK),
                     None => cell(ui, DIFFERENCE, "", WEAK),
-                }
+                };
                 cell(ui, TIME, &format_ms(segment.ms), if best == Some(segment.ms) { ACCENT } else { SUBTEXT });
             },
         );
@@ -216,7 +240,7 @@ pub(super) fn table(
                     if watch(ui, blocked, "Watch from the start of this room.") {
                         clicked.set(Some(SplitsAction::Watch(room.start_frame)));
                     }
-                    ui.add_space(GAP + SPLIT + DIFFERENCE + 4.0);
+                    ui.add_space(GAP + SPLIT + DIFFERENCE + 4.0 + if loadless { SPLIT + 2.0 } else { 0.0 });
                     cell(ui, TIME, &format_ms(**time), WEAK);
                 },
             );

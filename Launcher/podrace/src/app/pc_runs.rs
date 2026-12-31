@@ -121,7 +121,7 @@ impl App {
         let Some(Ok(install)) = self.pc_install().cloned() else {
             return;
         };
-        let prefix = pc::prefix(&self.dirs.data);
+        let prefix = pc::game_prefix(&self.dirs.data, &self.settings.pc_display());
         if let Some(why) = pc::launch_blocker(&prefix, &install, &self.dirs.data.join("pc-game.log")) {
             self.error = Some(why);
             return;
@@ -227,7 +227,7 @@ impl App {
                 return;
             }
         };
-        let prefix = pc::prefix(&self.dirs.data);
+        let prefix = pc::game_prefix(&self.dirs.data, &self.settings.pc_display());
         if let Some(why) = pc::launch_blocker(&prefix, &install, &self.dirs.data.join("pc-run.log")) {
             if let Some(lobby) = &self.lobby {
                 lobby.room.send(ClientMsg::Ended {

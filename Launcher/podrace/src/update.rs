@@ -252,7 +252,7 @@ pub fn recent() -> Result<serde_json::Value, String> {
     get(&format!("https://api.github.com/repos/{REPO}/releases?per_page=50"))
 }
 
-fn get(url: &str) -> Result<serde_json::Value, String> {
+pub(crate) fn get(url: &str) -> Result<serde_json::Value, String> {
     let text = agent()
         .get(url)
         .header("Accept", "application/vnd.github+json")
@@ -400,6 +400,36 @@ pub fn download(
     })
 }
 
+/// Downloads `name` as `fetch` does, with the list of sums from `sums_url`. A copy from an earlier try that matches
+/// is kept as it is.
+pub(crate) fn fetch_listed(sums_url: &str, name: &str, url: &str, downloads: &Path) -> Result<PathBuf, String> {
+    let agent = agent();
+    let sums = agent
+        .get(sums_url)
+        .call()
+        .and_then(|mut answer| answer.body_mut().read_to_string())
+        .map_err(|e| format!("couldn't download the sums of {name}: {e}"))?;
+    let file = downloads.join(name);
+    if sha256(&file).is_ok_and(|have| listed(&sums, name).as_ref() == Some(&have)) {
+        return Ok(file);
+    }
+    fetch(&agent, &sums, name, url, downloads)
+}
+
+fn sha256(file: &Path) -> std::io::Result<String> {
+    let mut hasher = Sha256::new();
+    std::io::copy(&mut fs::File::open(file)?, &mut hasher)?;
+    Ok(hex(hasher.finalize().as_slice()))
+}
+
+/// The SHA-256 that `sums` has for `name`.
+fn listed(sums: &str, name: &str) -> Option<String> {
+    sums.lines()
+        .filter_map(|line| line.split_once(char::is_whitespace))
+        .find(|(_, file)| file.trim().trim_start_matches('*') == name)
+        .map(|(hash, _)| hash.to_ascii_lowercase())
+}
+
 /// Downloads `name` into `downloads` and checks it against its line in `sums`.
 fn fetch(
     agent: &ureq::Agent,
@@ -408,12 +438,7 @@ fn fetch(
     url: &str,
     downloads: &Path,
 ) -> Result<PathBuf, String> {
-    let expected = sums
-        .lines()
-        .filter_map(|line| line.split_once(char::is_whitespace))
-        .find(|(_, file)| file.trim().trim_start_matches('*') == name)
-        .map(|(hash, _)| hash.to_ascii_lowercase())
-        .ok_or_else(|| format!("SHA256SUMS doesn't list {name}"))?;
+    let expected = listed(sums, name).ok_or_else(|| format!("SHA256SUMS doesn't list {name}"))?;
     let file = downloads.join(name);
     let mut response = agent
         .get(url)

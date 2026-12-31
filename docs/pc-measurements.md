@@ -849,3 +849,62 @@ refresh. There is no removable-media timing for it yet.
 These changes cover replay handling on the launcher. The investigation did not establish a gain in
 chapter loads, co-op frame pacing, or controller latency on current Windows hardware. Those still
 require the game and display measurements in the [Windows check](pc-windows-check.md).
+
+## Which Wine on Linux
+
+31 December 2026, on Star (Ryzen 7 3700X, RTX 3070 Ti, Linux 7.4) with DXVK 3.2.1, JP 1.0, 640×480 windowed on the hidden desktop, silent
+audio. One solo run of 1,800 steps per row, without the right to raise priorities, as on most distributions. Other jobs ran beside them, so small
+differences say nothing.
+
+| Wine | Within 1 ms | Frame p50 / p99 ms | Input to Present p50 / p99 ms |
+|---|---|---|---|
+| 11.23, installed | 1,125 of 1,136 / 1,121 of 1,131 | 16.66 / 17.16, 16.67 / 17.14 | 1.36 / 2.25, 1.60 / 2.47 |
+| Proton 11.0-3, Kron4ek's WoW64 build | 1,125 of 1,136 / 1,126 of 1,136 | 16.66 / 17.37, 16.66 / 17.35 | 1.69 / 3.09, 1.71 / 2.92 |
+| The same without `/dev/ntsync` | 1,121 of 1,136 / 1,112 of 1,136 | 16.67 / 17.52, 16.66 / 17.65 | 1.80 / 3.18, 1.99 / 4.08 |
+| 11.23, Kron4ek's WoW64 build | 1,094 of 1,131 | 16.65 / 17.71 | 1.41 / 2.73 |
+| Proton on its Wayland driver, no XWayland | 1,106 of 1,129 | 16.66 / 17.59 | 1.58 / 3.18 |
+
+- **Proton paces as well as the newest Wine,** so the one Podrace keeps was picked for what it needs: glibc 2.25, no 32-bit libraries, and a
+  74 MB download. GE-Proton needs glibc 2.38, which Debian 12 and Ubuntu 22.04 don't have, and is 571 MB.
+- **A recording made on Wine 11.23 verified under Proton,** played without its stored states.
+- **The Wayland driver** had one Present of over 300 ms and 7 pictures over 25 ms in play. Its window was never looked at, and
+  [shows nothing](#wayland-or-xwayland).
+- **A stick movement** on a virtual Xbox pad reached `XInputGetState` after 0.78 ms (p50) and 1.37 ms (p99) on 11.23, and 0.86 and
+  1.48 ms on Proton. Without Wine's SDL backend it was 0.27 and 0.41 ms. SDL stays: it knows more controllers.
+- **Raised priorities, left out.** Most distributions give Wine no right to raise them. RealtimeKit can, and was tried on the game's
+  main thread, DXVK's and `wineserver` at nice -10, with 10 busy threads on the 6 the game had. In one pair of runs, 963 of 1,135 pictures were
+  within 1 ms with it and 921 of 1,134 without. In a scheduling test alone the median step ended 0.55 ms sooner, and p99 was the same.
+- **The DXVK check** took over 10 s under that load once, and the game then used Wine's own Direct3D. It gets 30 s now.
+
+## Wayland or XWayland
+
+31 December 2026, on Star with DXVK 3.2.1 and JP 1.0 in fullscreen, on KWin 6.8.4 and Hyprland 0.57.2 without a real screen. Wine is Kron4ek's
+builds. Each picture was checked in the desktop's own screenshots.
+
+**Sharpness is the difference.** What the game draws on a scaled desktop:
+
+| Desktop | Screen | XWayland | Wine 11.23 on Wayland |
+|---|---|---|---|
+| Hyprland, 160% | 1280×720 | 600×450, stretched | 960×720 |
+| KWin, 150% | 3840×2160 | 2880×2160 | 2880×2160 |
+| KWin, 100% | 2560×1440 | 1920×1440 | 1920×1440 |
+| KWin, 125% | 2560×1440 | Not tried | 1920×1440 |
+| KWin, 200% | 3840×2160 | Not tried | 2880×2160 |
+
+**Timing is the same.** KWin's log of when each picture reached it, at 2560×1440, 60 Hz and 100%, both on Wine 11.23 with VSync off, 1,100 steps per run:
+
+| | Pictures within 1 ms | Interval p50 / p99 ms | Input to Present p50 / p99 ms |
+|---|---|---|---|
+| XWayland | 96.9%, 78.1% | 16.66 / 18.03, 16.66 / 61.46 | 1.11 / 3.25, 1.35 / 4.35 |
+| Wayland | 96.2%, 95.3% | 16.66 / 18.93, 16.66 / 18.36 | 1.09 / 3.43, 1.27 / 4.05 |
+
+The second XWayland run was the first in a new prefix and stuttered outside play, so it says nothing against XWayland. What a real screen adds,
+variable refresh and tearing weren't measured.
+
+- **Proton 11.0-3 shows nothing on Wayland.** When DXVK gets its surface, Proton's `win32u` drops the window's own, and `winewayland` then destroys
+  the window with the picture in it. The game runs on, unseen. This happened wherever there was no `DISPLAY`. It also takes the scale from Wine's
+  DPI setting, where 11.23 takes it from the desktop.
+- **Screens of different sizes.** Wine asks for fullscreen without a screen, after it chose a size. Hyprland then resizes the window. KWin's
+  one answer has the right size, but Wine keeps its own. So Podrace warns about it where screens differ in size.
+- **Also seen working** on Hyprland at 160%: VSync, another workspace and back, two screens alike, and a window.
+- GNOME, a real screen, AMD and Intel weren't tried.

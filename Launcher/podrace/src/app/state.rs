@@ -223,6 +223,10 @@ pub(crate) struct App {
     pub(crate) pc_controls_shown: bool,
     /// Linux setup checks and common-prefix game folder discovery for the PC tab.
     pub(crate) pc_linux: Option<pc_linux::Monitor>,
+    /// The Wine that Podrace keeps for the PC game. None until the PC page is first shown.
+    pub(crate) own_wine: Option<pc::own_wine::Status>,
+    /// The other one, for a game on Wayland. None until the player turns that on.
+    pub(crate) wayland_wine: Option<pc::own_wine::Status>,
     /// Builds the GameCube game's shaders ahead of the first run.
     pub(crate) shader_prep: Option<shader_prep::Prep>,
     /// What they were last built for since Podrace opened.
@@ -278,6 +282,7 @@ impl App {
         if let Some(shortcuts) = &app.shortcuts {
             shortcuts.follow();
         }
+        pc::own_wine::clean_up(&app.dirs.data, app.settings.pc_wayland);
         match recovered {
             Ok(true) => app.notice = Some("The last update was interrupted, so Podrace went back to the version before it.".into()),
             Ok(false) => {}
@@ -408,6 +413,8 @@ impl App {
             pc_rolling: None,
             pc_controls_shown: false,
             pc_linux: None,
+            own_wine: None,
+            wayland_wine: None,
             shader_prep: None,
             shaders_built: None,
             opened: std::time::Instant::now(),

@@ -3,8 +3,15 @@
 use super::settings_page::choice;
 use super::*;
 
-/// How this player's PC game is shown. `saved` names the size from the game's own options.
-pub(super) fn pc_display_options(ui: &mut egui::Ui, s: &mut settings::Settings, saved: &str) {
+/// How this player's PC game is shown. `saved` names the size from the game's own options. `wayland` is what
+/// that does here, if it can be chosen, and `wine` how far the Wine for it is.
+pub(super) fn pc_display_options(
+    ui: &mut egui::Ui,
+    s: &mut settings::Settings,
+    saved: &str,
+    wayland: Option<pc::wayland::Effect>,
+    wine: Option<&pc::own_wine::Status>,
+) {
     let rates = !pc::WINE && !s.pc_windowed && !s.pc_borderless;
     ui.columns(2, |cols| {
         let mut modes = vec![(None, saved.to_owned())];
@@ -65,7 +72,8 @@ pub(super) fn pc_display_options(ui: &mut egui::Ui, s: &mut settings::Settings, 
                 &mut s.pc_vsync,
                 "Never tears. Off, it can feel a little quicker but may tear.",
             );
-        } else {
+        } else if wayland.is_none() || !s.pc_wayland {
+            // On Wayland programs can't say where their windows go.
             let places = [
                 "Top left", "Top", "Top right", "Left", "Middle", "Right", "Bottom left", "Bottom", "Bottom right",
             ];
@@ -84,6 +92,37 @@ pub(super) fn pc_display_options(ui: &mut egui::Ui, s: &mut settings::Settings, 
             );
         }
     });
+    if let Some(effect) = wayland {
+        use pc::wayland::Effect;
+        let about = match effect {
+            Effect::Sharper => {
+                "Your desktop stretches X11 games, so they look blocky. With this on, the game draws at your screen's \
+                 full resolution."
+            }
+            _ => "Runs the game without XWayland. On this desktop it should look and feel the same.",
+        };
+        setting_switch(
+            ui,
+            "Native Wayland",
+            &mut s.pc_wayland,
+            &format!("{about} It needs another Wine, about 75 MB to download."),
+        );
+        if effect == Effect::SizeMayBeWrong && !s.pc_windowed {
+            let warning = "Your screens have different sizes, so in fullscreen the picture may be too small or cut off. \
+                           If it is, turn this off.";
+            ui.label(RichText::new(warning).small().color(WEAK));
+        }
+        let note = match wine.filter(|_| s.pc_wayland) {
+            Some(pc::own_wine::Status::Failed(why)) => {
+                Some(format!("The game doesn't use Wayland yet: {why}. Turn this off and on to try again."))
+            }
+            Some(status) => status.doing(),
+            None => None,
+        };
+        if let Some(note) = note {
+            ui.label(RichText::new(note).small().color(WEAK));
+        }
+    }
     if s.pc_windowed {
         ui.columns(2, |cols| {
             choice(

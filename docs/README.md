@@ -6,7 +6,7 @@
 |---|---|
 | [GameCube](GC-GUIDE.md) | Setup, controls, saving, loads, mods and Gecko codes, performance |
 | [PC](PC-GUIDE.md) | Setup, controls, display, what differs from the original, mods |
-| [PC on Linux](PC-LINUX.md) | Wine and graphics packages for each distribution |
+| [PC on Linux](PC-LINUX.md) | The Wine that Podrace keeps, graphics packages, less input delay |
 | [Co-op](CO-OP.md) | Rooms, who decides what, input delay, lost connections |
 | [Replays](REPLAYS.md) | Watching, splits, videos, complete runs, sharing |
 | [Streaming and watching live](STREAMING.md) | Letting people watch, OBS, the input window |

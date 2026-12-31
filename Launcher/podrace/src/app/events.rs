@@ -17,6 +17,7 @@ impl App {
                 if generation == self.room_generation && self.lobby.is_some() => self.room_lost(reason),
             Event::Server(..) | Event::Disconnected(..) => {}
             Event::Update(status) => self.update = Some(status),
+            Event::OwnWine(kind, status) => self.own_wine_status(kind, status),
             Event::News(answer) => self.news_read(answer),
             Event::PcStarted(started) => self.pc_started(started),
             Event::PcSoloExited => {

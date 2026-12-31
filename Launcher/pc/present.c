@@ -261,8 +261,9 @@ static void log_startup(IDirect3D9 *api, UINT adapter, IDirect3DDevice9 *device,
     }
     const char *mode_name =
         cfg_borderless ? "borderless" : (shown->Windowed ? "windowed" : "exclusive");
-    fprintf(stderr, "Podrace PC: display renderer=%s buffers=%u interval=%#x\n",
-            using_dxvk ? "DXVK" : "system", shown->BackBufferCount, shown->PresentationInterval);
+    const char *desktop = !wine_runtime ? "Windows" : GetModuleHandleW(L"winewayland.drv") ? "Wayland" : "X11";
+    fprintf(stderr, "Podrace PC: display renderer=%s desktop=%s buffers=%u interval=%#x\n",
+            using_dxvk ? "DXVK" : "system", desktop, shown->BackBufferCount, shown->PresentationInterval);
     if (!stock_mode) {
         DWORD process_class = GetPriorityClass(GetCurrentProcess());
         DWORD process_error = process_class ? 0 : GetLastError();

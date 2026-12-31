@@ -338,28 +338,31 @@ Replays can't play while you're in a room. Leave the room first.
 
 ## PC version on Linux
 
-[The PC version on Linux](PC-LINUX.md) has the packages for each distribution.
+Podrace [gets its own Wine](PC-LINUX.md#podraces-wine). The messages about a missing or old Wine are about the one you installed, which
+it uses only until then.
+
+**Podrace couldn't get a Wine of its own**
+
+The message says why. Check your internet connection and the free space on your disk, then click **Check again** on **Play**. If it says that
+a version didn't work on this computer, `pc-wineboot.log` in `~/.local/share/podrace` has more. Podrace tries the next version when it's out.
 
 **Wine isn't installed** or **`PODRACE_WINE` couldn't be run**
 
-Podrace runs the 32-bit PC game through Wine on Linux. Install Wine for your distribution (with
-32-bit support where packaged separately, such as `wine32` on Debian and Ubuntu), or set
-`PODRACE_WINE` to a Wine binary (such as the `files/bin/wine` of Proton 11.0 or Proton - Experimental on
-SteamOS and Fedora Atomic). Click **Check
-again** on **Play** once installed.
+Click **Check again** on **Play** to have Podrace get its own. Without that, install Wine for your distribution (with 32-bit support
+where packaged separately, such as `wine32` on Debian and Ubuntu). If you set `PODRACE_WINE`, check its path, or unset it.
 
 **Podrace's Wine prefix (folder) holds the game** or **The game is inside Podrace's Wine prefix**
 
-Podrace manages `~/.local/share/podrace/pc-wine` itself and refuses to use a prefix that contains
+Podrace manages `wine` and `pc-wine` in `~/.local/share/podrace` itself and refuses to use a prefix that contains
 the game install. Unset `PODRACE_WINEPREFIX`, or point it at an empty directory outside your game
 folder.
 
 **Wine couldn't set up the PC game** or **Wine took too long to set up the PC game**
 
 Open the log the message names for Wine's error output: `pc-game.log`, `pc-run.log` or, from the
-**Controls** page, `pc-wineboot.log`, in `~/.local/share/podrace`. The cause is often a missing 32-bit
-Wine package or a damaged prefix. Deleting `~/.local/share/podrace/pc-wine` lets
-Podrace recreate the prefix on the next start without touching your saves, settings or replays.
+**Controls** page, `pc-wineboot.log`, in `~/.local/share/podrace`. The cause is often a damaged prefix or, with an
+installed Wine, a missing 32-bit package. Close Podrace and delete `wine` and `pc-wine` there. It makes them again
+without touching your saves, settings or replays.
 
 **Game runs slowly or falls back to Wine's built-in Direct3D**
 
@@ -404,6 +407,7 @@ In the second one:
 | `pc-host-saves` | The saves for PC rooms that you host, apart from your solo saves |
 | `pc-game.log`, `pc-run.log`, `pc-replay.log` | The PC game's logs: solo, co-op and replays. Older ones have a number, and the highest is the newest |
 | `User` | The emulator's folder: controller setup, shader cache and logs |
-| `pc-wine` | Linux: the PC game's Wine folder. Podrace makes it again if you delete it |
+| `wine` | Linux: the Wine that Podrace keeps for the PC game. It downloads it again if you delete it |
+| `pc-wine` | Linux: the folder for a Wine you installed. Podrace makes it again if it needs it |
 
 *Settings → Advanced* opens the emulator's folders, and **Open folder** on **Replays** opens the replays.

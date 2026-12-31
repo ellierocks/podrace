@@ -72,6 +72,10 @@ pub enum VulkanStatus {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SetupReport {
     pub ready: bool,
+    /// What Podrace is doing to get its own Wine, shown in place of what the system's lacks.
+    pub getting_wine: Option<String>,
+    /// What Wayland does for the PC game, where the player can choose it.
+    pub wayland: Option<pc::wayland::Effect>,
     pub wine_version: Option<String>,
     /// Prevents starting the game (e.g. Wine isn't installed).
     pub blocker: Option<String>,
@@ -408,7 +412,7 @@ pub fn blocker(prefix: &Path, install: &pc::Install) -> Option<String> {
         ));
     }
     let custom = std::env::var_os("PODRACE_WINE").is_some_and(|v| !v.is_empty());
-    let program = pc::wine_program();
+    let program = pc::wine_program(prefix);
     let wine = Command::new(&program)
         .arg("--version")
         .stdin(Stdio::null())
@@ -692,12 +696,13 @@ pub fn check_vulkan_in(
 pub fn check_system(data_dir: &Path, scan_installs: bool) -> SetupReport {
     let distro = detect_distro();
     let custom = std::env::var_os("PODRACE_WINE").is_some_and(|v| !v.is_empty());
-    let program = pc::wine_program();
+    let program = pc::wine_program(&pc::prefix(data_dir));
     let dxvk_disabled =
         std::env::var_os("PODRACE_PC_DXVK").is_some_and(|v| v.to_string_lossy() == "0");
 
     let mut report = SetupReport {
         ready: true,
+        wayland: pc::own_wine::kept().then(pc::wayland::effect).flatten(),
         ..SetupReport::default()
     };
 

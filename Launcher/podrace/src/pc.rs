@@ -2,12 +2,14 @@
 //! without SecuROM. The PC page checks the player's install, plays it solo, or runs it linked in
 //! a Podrace room over the `lk` stdin/stdout protocol (Launcher/pc/README.md).
 //!
-//! On Windows the runner starts natively. Elsewhere it starts through Wine in Podrace's own prefix,
-//! `<data>/pc-wine` (or `$PODRACE_WINEPREFIX`), never a prefix the game is installed in, as
-//! Cantina does for The Complete Saga. Nothing here writes into the install.
+//! On Windows the runner starts natively. On Linux it starts through the Wine that Podrace keeps (own_wine.rs), or
+//! the system's in `<data>/pc-wine`, never in a prefix the game is installed in, as Cantina does for The Complete
+//! Saga. Nothing here writes into the install.
 
 mod install;
 mod logs;
+pub mod own_wine;
+pub mod wayland;
 mod wine;
 
 pub use install::*;
@@ -51,6 +53,8 @@ pub struct Display {
     pub refresh: Option<u16>,
     /// Never tear in fullscreen. Off, a frame goes to the screen as soon as it's drawn.
     pub vsync: bool,
+    /// On Wine's Wayland driver, on Linux (wayland.rs).
+    pub wayland: bool,
     /// The level in the system's mixer, from 0 to 100. None leaves it as it is there.
     pub volume: Option<u8>,
     /// Start through obs-gamecapture (crate::capture).
@@ -971,6 +975,7 @@ mod tests {
 
     const WINDOWED_768P: Display = Display {
         volume: None,
+        wayland: false,
         borderless: false,
         frameless: false,
         fill: false,
@@ -1593,6 +1598,7 @@ mod tests {
             refresh: None,
             vsync: true,
             volume: None,
+            wayland: false,
         };
         let plan = ReplayPlan {
             path: PathBuf::from("run.podrace-pc"),
@@ -1790,6 +1796,21 @@ mod tests {
             text.contains("[Podrace] process exited with code 2"),
             "got:\n{text}"
         );
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn only_the_wine_for_wayland_starts_without_x11() {
+        let data = tempfile::tempdir().unwrap();
+        let removed = |folder: &str| {
+            let build = data.path().join(folder).join("11.23");
+            std::fs::create_dir_all(build.join("bin")).unwrap();
+            std::fs::write(build.join("bin/wine"), "").unwrap();
+            let command = wine_command(Path::new("podrace-pc.exe"), &build.join("prefix"));
+            command.get_envs().any(|(k, v)| k == "DISPLAY" && v.is_none())
+        };
+        assert!(removed("wine-wayland"));
+        assert!(!removed("wine"));
     }
 
     #[test]
