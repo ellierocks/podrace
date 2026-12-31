@@ -273,8 +273,7 @@ impl App {
             seconds: f64::from(frames) / rate,
             began: std::time::Instant::now(),
             frames,
-            // Each takes two or three cores with its encoder.
-            parts: std::thread::available_parallelism().map_or(1, |cores| cores.get() / 4).clamp(1, video::MOST_AT_ONCE).min(plans.len()),
+            parts: video::games_here().min(plans.len()),
             range: None,
             shortest: pc_watch::SHORTEST_PIECE,
             plan: Some(FilmPlan::GcRun(plans, files)),
@@ -324,8 +323,7 @@ impl App {
             seconds: 0.0,
             began: std::time::Instant::now(),
             frames: 0,
-            // Each takes a core or two and an encoder.
-            parts: std::thread::available_parallelism().map_or(1, |cores| cores.get() / 4).clamp(1, video::MOST_AT_ONCE),
+            parts: video::games_here(),
             range: None,
             shortest: pc_watch::SHORTEST_PIECE,
             plan: Some(FilmPlan::Pc(setup.clone())),
@@ -341,6 +339,7 @@ impl App {
         let by = if encoder.hardware { "the graphics card" } else { "the processor" };
         self.log.push(format!("Video: {} by {}, encoded by {by} ({}).", filming.wish.width, filming.wish.height, encoder.name));
         let parts = filming.parts.min(at_once);
+        let encoder = encoder.for_games(parts);
         let wake = self.wake.clone();
         let (wish, number) = (filming.wish.clone(), self.video_number);
         let started = match (filming.plan.take(), run) {

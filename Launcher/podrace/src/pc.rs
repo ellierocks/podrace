@@ -268,7 +268,7 @@ fn wait_for_stop(child: &Mutex<Child>, sleep: impl Fn(Duration)) {
     let _ = child.wait();
 }
 
-const LINK_VARS: [&str; 26] = [
+const LINK_VARS: [&str; 27] = [
     "PODRACE_PC_LINK",
     "PODRACE_PC_SEAT",
     "PODRACE_PC_RUN",
@@ -293,6 +293,7 @@ const LINK_VARS: [&str; 26] = [
     "PODRACE_PC_REPLAY_SEEKED",
     "PODRACE_PC_DXVK_PASSED",
     "PODRACE_VIDEO",
+    "PODRACE_VIDEO_RING",
     "PODRACE_PC_VIDEO_FROM",
     "PODRACE_PC_VIDEO_TO",
 ];
@@ -501,6 +502,10 @@ fn configure_env(
                     .env("PODRACE_PC_REPLAY_CACHE", env_path(moments, wine));
             }
             Shown::Video { timeline, part, frames, to } => {
+                let (to, ring) = crate::video::env_parts(to);
+                if let Some(ring) = ring {
+                    command.env("PODRACE_VIDEO_RING", env_path(ring, wine));
+                }
                 command
                     .env("PODRACE_PC_REPLAY_TIMELINE", env_path(timeline, wine))
                     .env("PODRACE_PC_REPLAY_PART", part.to_string())

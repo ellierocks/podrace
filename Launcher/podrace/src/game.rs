@@ -292,10 +292,9 @@ fn video_backend(chosen: &str) -> &str {
 
 /// How many emulators film a run of this many frames at once, each a part of it.
 pub fn video_parts(frames: u32) -> usize {
-    // Each keeps two or three cores busy with its encoder, and takes a moment to start.
+    // Each takes a moment to start.
     const WORTH: u32 = 30 * 60;
-    let cores = std::thread::available_parallelism().map_or(1, |cores| cores.get());
-    (cores / 4).clamp(1, crate::video::MOST_AT_ONCE).min((frames / WORTH).max(1) as usize)
+    crate::video::games_here().min((frames / WORTH).max(1) as usize)
 }
 
 /// The frames that each of `parts` emulators plays of the `first` to `last` of a recording, both included.
@@ -358,8 +357,12 @@ impl Filming {
                 .stdout(Stdio::piped())
                 .stderr(Stdio::null());
             replay_env(&mut command, plan, &filming._files, &plan.seat_names);
+            let (to, ring) = crate::video::env_parts(to);
+            command.env("PODRACE_VIDEO", to).env_remove("PODRACE_VIDEO_RING");
+            if let Some(ring) = ring {
+                command.env("PODRACE_VIDEO_RING", ring);
+            }
             command
-                .env("PODRACE_VIDEO", to)
                 // The states that a check stored let a part start in the middle of the run.
                 .env("ORCA_LINK_REPLAY_CACHE", dirs.user.join(SEEK_CACHE))
                 .env_remove("ORCA_LINK_REPLAY_FOLLOW")
