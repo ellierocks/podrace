@@ -13,6 +13,10 @@
 # Launcher/podrace/src/game.rs, which sets up the emulator for a run, and Launcher/pc, which runs
 # inside the PC game. Its tests and scripts are not co-op, and neither are its mods and examples: a
 # room compares those one by one.
+#
+# link-compat-tested.txt lists co-op files that were tested in a room with the released games of their
+# LINK_COMPAT and stayed in sync. Each line holds for one exact content, so another edit needs another test
+# or a bump.
 set -euo pipefail
 
 ref=${2:-HEAD}
@@ -56,6 +60,19 @@ changed=$(
       echo "$game"
     fi
   fi
+)
+
+tested=$(git show "$ref:Tools/podrace/link-compat-tested.txt" 2>/dev/null || true)
+changed=$(
+  while IFS= read -r path; do
+    [ -n "$path" ] || continue
+    blob=$(git rev-parse -q --verify "$ref:$path" || true)
+    if [ -n "$blob" ] && grep -qxF "$now $blob $path" <<<"$tested"; then
+      echo "$path changed, but was tested with LINK_COMPAT $now." >&2
+    else
+      echo "$path"
+    fi
+  done <<<"$changed"
 )
 
 if [ "$now" -lt "$before" ]; then

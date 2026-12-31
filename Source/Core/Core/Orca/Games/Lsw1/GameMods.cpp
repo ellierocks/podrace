@@ -565,8 +565,8 @@ void OnBoundary(const Core::CPUThreadGuard& guard, bool resimulating)
     }
     UX::SetModStats(std::move(stats));
   }
-  // On a step that is run again too: this is in the memory that the players' games compare.
-  std::memset(runtime + STATS, 0, 4);
+  // The count is left as it is, for the game to clear when it next draws. It is in the memory that
+  // players' games and replays compare, and Podrace 1.0.0 to 1.0.2 didn't clear it either.
 
   auto* log = reinterpret_cast<char*>(runtime + LOG);
   if (!*log)

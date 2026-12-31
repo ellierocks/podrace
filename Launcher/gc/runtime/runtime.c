@@ -12,7 +12,7 @@ typedef struct {
     const Mod *mods[64];
     ModStep input;
     unsigned started;
-    unsigned stat_count; // Podrace takes them, and clears this, after each step.
+    unsigned stat_count; // Podrace reads them after each step. draw() clears this.
     struct {
         unsigned stat;
         float x, y, size;
