@@ -48,6 +48,15 @@ The fifth depends on what was drawn and on what Podrace itself called. It was se
 a replay played, so a recording of two linked games could drift from the run: a character was pushed in one and not in the
 other. Podrace passes fixed flags with the usual values, in co-op, recordings and replays.
 
+### Visitors in the diner
+
+In room 123, `418810` picks a random character who isn't loaded yet whenever 1 MiB is left of the 10 MiB between `7995d0` and
+`7995d4`. Measured with their models and animations, Qui-Gon (3) takes 1,198,032 bytes and Jedi Master Obi-Wan (5) 1,057,133. The
+next largest, Leia (`7c`), takes 1,045,472 and fits. When an animation didn't fit, `4f5460` showed an error and went on with what
+was in memory, which could crash. `load_visitor` takes back a pick that doesn't fit, so the game draws another random number on
+the next step. It goes by the memory left alone, so both games do the same. No chapter's characters come near the limit, in Story
+or Free Play.
+
 ### Intel and AMD
 
 Adding, multiplying, dividing and square roots are exact on both. The x87 functions such as `fsin` and
