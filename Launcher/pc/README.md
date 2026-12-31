@@ -47,8 +47,9 @@ input arrives. **Auto** is one frame of input delay, and a fixed delay is 1 to 6
 between rooms are predicted too. Both games wait for real inputs only on the last step out of a room and while the next one
 loads. After a wrong prediction, characters and the camera slide to their real place over a few frames.
 
-The link is IPv4 UDP with STUN and hole punching, with no relay. The host times every address that answers for a second and takes
-the one with the lowest ping. The addresses of Tailscale, Hamachi and Radmin VPN only count after two seconds without another, as on GameCube
+The link is UDP over IPv4, with STUN, and IPv6, each on a socket of its own, with hole punching and no relay. Of IPv6 only the
+address that the PC reaches the internet from is offered, as routers don't change it. The host times every address that answers for a
+second and takes the one with the lowest ping. The addresses of Tailscale, Hamachi and Radmin VPN only count after two seconds without another, as on GameCube
 they were seen to connect and then lose packets. An answer within 2 ms ends the wait. The first connection waits up to two minutes, for Wine's setup
 and firewall prompts. After 1.5 seconds of silence it reports reconnecting, offers its addresses again, and goes on from the
 last confirmed frame, also when the partner's address changed. After 30 seconds the run ends.
@@ -247,6 +248,7 @@ game ever reads back a smoothed position.
 | `--desync-test` | Turns repairs off and sends one wrong hash, which has to be noticed |
 | `--drift-test` | Changes every part of the level for Player 2, which both logs have to say |
 | `--lose-device FRAMES` | Loses both Direct3D devices that often, as leaving fullscreen does on Windows, and twice more while the game recovers |
+| `--ipv6` | Offers the games only each other's IPv6 addresses, on a PC with IPv6 internet |
 | `--unlike` | Player 2 in widescreen with D3DX's plain maths, standing in for a different PC |
 | `--d3d9 FILE` | Another Direct3D, put beside the game |
 | `--seat 0 --relay-listen ADDRESS:PORT` | One half of a test on two machines. The other runs `--seat 1 --relay-connect ADDRESS:PORT` with the same options |

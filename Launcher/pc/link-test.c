@@ -265,6 +265,8 @@ static void reconnect_protocol(void) {
     assert(peer.hash[99 % HISTORY] == 0xdeadbeefu);
 }
 
+#define FOUR(ip, port) {ip, port, {0}}
+
 static void connect_reasons(void) {
     // Only addresses that name a network.
     static const uint32_t private_ips[] = {0x0a000001, 0x7f000001, 0x64400001, 0x647fffff, 0xa9fe0101,
@@ -276,11 +278,11 @@ static void connect_reasons(void) {
     for (unsigned i = 0; i < sizeof(public_ips) / sizeof(*public_ips); ++i)
         assert(public_ip(public_ips[i]));
 
-    const Address steady[] = {{0xcb007101, 5000}}, varies[] = {{0xcb007101, 5000}, {0xcb007101, 5001}};
-    const Address far[] = {{0xc0a80105, 4000}, {0xc6336401, 6000}};
+    const Address steady[] = {FOUR(0xcb007101, 5000)}, varies[] = {FOUR(0xcb007101, 5000), FOUR(0xcb007101, 5001)};
+    const Address far[] = {FOUR(0xc0a80105, 4000), FOUR(0xc6336401, 6000)};
     // Two adapters' private ports, and one port on two addresses, say nothing about the router.
-    const Address far_varies[] = {{0xc0a80105, 4000}, {0xc6336401, 6000}, {0xc6336401, 6001}};
-    const Address lan[] = {{0xc0a80105, 4000}, {0xc0a80105, 4001}, {0xcb007101, 6000}};
+    const Address far_varies[] = {FOUR(0xc0a80105, 4000), FOUR(0xc6336401, 6000), FOUR(0xc6336401, 6001)};
+    const Address lan[] = {FOUR(0xc0a80105, 4000), FOUR(0xc0a80105, 4001), FOUR(0xcb007101, 6000)};
     assert(!port_varies(steady, 1) && port_varies(varies, 2) && !port_varies(far, 2) && !port_varies(lan, 3));
 
     const struct {
@@ -306,9 +308,10 @@ static void connect_reasons(void) {
 }
 
 static void best_path(void) {
-    const Address vpn = {0x64501234, 1}, home = {0xc0a80105, 2}, internet = {0xcb007101, 3}, other = {0xcb007101, 4};
-    assert(!strcmp(path_kind(vpn.ip), "vpn") && !strcmp(path_kind(home.ip), "lan"));
-    assert(!strcmp(path_kind(internet.ip), "internet") && !strcmp(path_kind(0x7f000001), "same-pc"));
+    const Address vpn = FOUR(0x64501234, 1), home = FOUR(0xc0a80105, 2), internet = FOUR(0xcb007101, 3),
+                  other = FOUR(0xcb007101, 4);
+    assert(!strcmp(path_kind(&vpn), "vpn") && !strcmp(path_kind(&home), "lan"));
+    assert(!strcmp(path_kind(&internet), "internet") && !strcmp(path_kind(&(Address)FOUR(0x7f000001, 1)), "same-pc"));
     assert(vpn_ip(0x19000001) && vpn_ip(0x1a000001) && !vpn_ip(0x643fffff) && !vpn_ip(0x64800000));
     uint32_t start = 0xffffff00u; // The clock may wrap.
 
@@ -348,11 +351,55 @@ static void best_path(void) {
     // A full list gives up the one that has been quiet longest.
     paths = (Paths){0};
     for (unsigned i = 0; i <= MAX_PATHS; ++i)
-        path_heard(&paths, (Address){internet.ip, (uint16_t)(100 + i)}, 50 + i, start + i);
+        path_heard(&paths, (Address)FOUR(internet.ip, (uint16_t)(100 + i)), 50 + i, start + i);
     assert(paths.count == MAX_PATHS && paths.list[0].at.port == 100 + MAX_PATHS && paths.list[1].at.port == 101);
 }
 
+static void ipv6(void) {
+    static const struct {
+        const char *text;
+        int good;
+    } cases[] = {
+        {"26001701051c09309dfafdeaf8c2ee4f", 1}, {"20010db8000000000000000000000001", 1}, {"c0a80105", 1},
+        {"20010000000000000000000000000001", 0}, // Teredo
+        {"20020102030400000000000000000001", 0}, // 6to4
+        {"fd7a115ca1e00000000000000000782d", 0}, // Tailscale
+        {"fe800000000000000000000000000001", 0}, {"00000000000000000000000000000001", 0},
+        {"00000000", 0}, {"e0000001", 0}, {"26001701051c0930", 0}, {"", 0},
+    };
+    for (unsigned i = 0; i < sizeof(cases) / sizeof(*cases); ++i) {
+        Address at = {0};
+        char text[33];
+        assert(read_address(cases[i].text, &at) == cases[i].good);
+        if (cases[i].good) {
+            write_address(text, &at);
+            assert(!strcmp(text, cases[i].text));
+        }
+    }
+
+    Address six = {.port = 5}, vpn = {.port = 5, .six = {0xfd, 0x7a}};
+    assert(read_address(cases[0].text, &six));
+    Address same = six, next = six;
+    next.six[15]++;
+    assert(same_address(&six, &same) && !same_address(&six, &next) && !same_address(&six, &vpn));
+    assert(!strcmp(path_kind(&six), "ipv6") && !strcmp(path_kind(&vpn), "vpn"));
+    // Whichever is faster, and it says nothing about the router's ports.
+    const Address four = FOUR(0xcb007101, 5000);
+    for (uint32_t rtt = 20; rtt <= 40; rtt += 20) {
+        Paths paths = {0};
+        for (uint32_t t = 0; t <= PATH_SETTLE_MS; t += 40) {
+            path_heard(&paths, four, 30, t);
+            path_heard(&paths, six, rtt, t);
+        }
+        assert(paths.count == 2);
+        assert(same_address(&path_choose(&paths, PATH_SETTLE_MS, 0)->at, rtt < 30 ? &six : &four));
+    }
+    const Address both[] = {six, next, four};
+    assert(!port_varies(both, 3));
+}
+
 int main(void) {
+    ipv6();
     best_path();
     connect_reasons();
     history();

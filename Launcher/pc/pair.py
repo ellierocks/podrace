@@ -454,6 +454,8 @@ def pair_local(args, root):
                     if blackout_started is not None and not blackout_lifted:
                         reoffered_during_blackout[seat] += 1
                     forwarded = proxy.rewrite_signal(seat, msg) if proxy else msg
+                    if args.ipv6 and len(msg["signal"].split()[5]) != 32:
+                        forwarded = None
                     if forwarded is not None:
                         try:
                             games[1 - seat].stdin.write(
@@ -949,6 +951,11 @@ def build_parser():
         help="RNG seed for deterministic UDP jitter",
     )
     parser.add_argument("--loss", type=float, default=0.0, help="UDP packet loss in percent")
+    parser.add_argument(
+        "--ipv6",
+        action="store_true",
+        help="offer the games only each other's IPv6 addresses; needs a PC with IPv6 internet",
+    )
     parser.add_argument(
         "--unlike",
         action="store_true",
