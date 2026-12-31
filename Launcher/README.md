@@ -62,7 +62,7 @@ with `main` takes a few minutes. One that only changes docs runs just the `LINK_
 Two launchers play together when their `LINK_COMPAT` (`proto/src/lib.rs`) is the same, whatever their versions. A change to what
 the games run in co-op (the emulator, `Data/Sys`, `Launcher/pc` or `Launcher/podrace/src/game.rs`) raises it in the same pull
 request. `Tools/podrace/check-link-compat.sh` checks that, and the release build stops without it. Everybody has to update after
-one, so batch them.
+one, so batch them: the [roadmap](../docs/ROADMAP.md#rules) says which releases may have one.
 
 ## Releases
 
@@ -86,6 +86,10 @@ Podrace Dolphin, Qt and the runtime libraries) unchanged, and only the launcher 
 
 The updater (`podrace/src/update.rs`) depends on the package names and `SHA256SUMS`. The packages' `README.md` is
 [package-readme.md](package-readme.md).
+
+**The old account name has to stay.** Launchers up to 0.9.13 ask `ellierocks767/podrace` for updates, and GitHub passes that on to this
+repository. `ellierocks767` is an organization that Ellie owns. Don't delete or rename it, and never make a `podrace` repository in
+it: that would end the redirect, and those launchers would update from whatever is there.
 
 ## License
 

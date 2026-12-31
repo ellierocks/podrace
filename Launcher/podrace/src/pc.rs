@@ -1,6 +1,6 @@
 //! The PC version: the Japanese release of LEGO Star Wars: The Video Game, the one PC build
 //! without SecuROM. The PC page checks the player's install, plays it solo, or runs it linked in
-//! a Podrace room over the `lk` stdin/stdout protocol (docs/pc-release-plan.md).
+//! a Podrace room over the `lk` stdin/stdout protocol (Launcher/pc/README.md).
 //!
 //! On Windows the runner starts natively. Elsewhere it starts through Wine in Podrace's own prefix,
 //! `<data>/pc-wine` (or `$PODRACE_WINEPREFIX`), never a prefix the game is installed in, as
@@ -113,7 +113,7 @@ impl SoloGame {
     }
 }
 
-/// Co-op link settings passed to `podrace-pc.exe` on room Start (docs/pc-release-plan.md).
+/// Co-op link settings passed to `podrace-pc.exe` on room Start (Launcher/pc/README.md).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LinkPlan {
     pub seat: u8,

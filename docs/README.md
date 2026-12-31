@@ -39,7 +39,7 @@ What changed in each version is on the [releases page](https://github.com/ellier
 | [The PC replay format](pc-replay-format.md) | The `.podrace-pc` file, chunk by chunk |
 | [Measurements](pc-measurements.md) | The numbers behind decisions |
 | [The room server Worker](../Launcher/cloudflare/README.md) | Deploying and testing it |
-| [Release plan](pc-release-plan.md) | What 1.0 still needs, and what was ruled |
+| [Roadmap](ROADMAP.md) | What comes after 1.0, what is out of scope, and what a change may do |
 | [Windows check](pc-windows-check.md) | A tester's checklist for the PC version |
 
 ## From Dolphin
