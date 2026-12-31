@@ -301,6 +301,9 @@ impl App {
         let there = |device: u8| seen.as_ref().is_some_and(|s| s.pads[usize::from(device) - 1].is_some());
         let pad = self.setup[1].pad.filter(|(device, _)| there(*device));
         note(ui, "Press a button on the controller you want to use. You can also press one in the game later, or play with the keyboard.");
+        if let Some(seen) = &seen {
+            self.settings.saw_pads(&seen.pads);
+        }
         let error = seen.as_ref().and_then(|s| s.error.as_deref());
         let connected: Vec<String> = seen.iter().flat_map(|s| {
             (1..).zip(&s.pads).filter(|(_, pad)| pad.is_some()).map(|(n, pad)| device_name(Some(n), is_gamecube(pad)))

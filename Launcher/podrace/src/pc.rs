@@ -1607,6 +1607,26 @@ mod tests {
         assert_eq!(env(&settings), Some([shape.encode(5), shape.encode(6)].join(";")));
         let text = serde_json::to_string(&settings).unwrap();
         assert_eq!(serde_json::from_str::<crate::settings::Settings>(&text).unwrap().pc_sticks, settings.pc_sticks);
+
+        // Another type of controller at that number doesn't get it, and the first one back does.
+        let pad = |product| Some(crate::pc_pads::Pad { vendor: 0x045e, product, ..Default::default() });
+        settings.pc_sticks.clear();
+        settings.saw_pads(&[pad(1)]);
+        settings.pc_sticks.insert(1, shape);
+        settings.saw_pads(&[pad(2)]);
+        assert_eq!(env(&settings), Some(shape.encode(1)), "one from before the types were kept");
+        settings.calibrate(1, shape);
+        assert_eq!(env(&settings), Some(shape.encode(1)));
+        settings.saw_pads(&[None]);
+        settings.saw_pads(&[Some(Default::default())]);
+        assert_eq!(env(&settings), Some(shape.encode(1)), "unplugged, or a type nobody knows");
+        settings.saw_pads(&[pad(1)]);
+        assert!(settings.calibrated_another(1));
+        assert_eq!(env(&settings), None);
+        settings.saw_pads(&[pad(2)]);
+        assert_eq!(env(&settings), Some(shape.encode(1)));
+        settings.remove_calibration(1);
+        assert!(settings.pc_stick_models.is_empty() && env(&settings).is_none());
     }
 
     #[cfg(unix)]

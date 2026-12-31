@@ -25,6 +25,7 @@ impl App {
         }
         let seen = self.pc_pads.as_ref().map(|w| w.seen());
         if let Some(seen) = &seen {
+            self.settings.saw_pads(&seen.pads);
             self.settings.pc_players.iter_mut().for_each(|p| p.found(&seen.pads));
         }
         let players = self.settings.pc_players;

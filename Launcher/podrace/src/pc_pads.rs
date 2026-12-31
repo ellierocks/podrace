@@ -13,6 +13,7 @@ use crate::pc_stick::Place;
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Pad {
     pub vendor: u16,
+    pub product: u16,
     /// A GameCube controller that gc2sdl presents as an Xbox one.
     pub gamecube: bool,
     /// The button codes held now, a bit each (Launcher/pc/pads.h).
@@ -20,6 +21,11 @@ pub struct Pad {
 }
 
 impl Pad {
+    /// The type of controller, where the system can say.
+    pub fn model(&self) -> Option<[u16; 2]> {
+        (self.vendor != 0).then_some([self.vendor, self.product])
+    }
+
     /// What to call an XInput controller.
     pub fn maker(&self) -> &'static str {
         match self.vendor {
@@ -104,12 +110,13 @@ impl Seen {
                 }
             }
             ["pad", n, vendor, product, held] => {
-                if let (Some(slot), Ok(vendor), Ok(held)) = (
+                if let (Some(slot), Ok(vendor), Ok(product), Ok(held)) = (
                     slot(n),
                     u16::from_str_radix(vendor, 16),
+                    u16::from_str_radix(product, 16),
                     u32::from_str_radix(held, 16),
                 ) {
-                    self.pads[slot] = Some(Pad { vendor, gamecube: vendor == 0x057e && product == "0337", held });
+                    self.pads[slot] = Some(Pad { vendor, product, gamecube: [vendor, product] == [0x057e, 0x0337], held });
                 }
             }
             ["stick", n, x, y] => {
@@ -250,6 +257,8 @@ mod tests {
         }
         assert!(seen.ready);
         assert_eq!(seen.pads[0].unwrap().maker(), "Xbox controller");
+        assert_eq!(seen.pads[0].unwrap().model(), Some([0x045e, 0x0b13]));
+        assert_eq!(seen.pads[2].unwrap().model(), None);
         assert_eq!(seen.pads[2].unwrap().held, 1 << 21 | 1 << 12);
         assert_eq!(seen.pads[11].unwrap().held, 1 << 4);
         assert_eq!(seen.adapter, Adapter::Busy);
