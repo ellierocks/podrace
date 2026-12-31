@@ -227,8 +227,8 @@ pub(crate) struct App {
 }
 
 impl App {
-    /// Saves the settings if they changed here since they were last saved. Another Podrace window may have
-    /// saved since, and writing everything again would undo that.
+    /// Saves the settings if they changed here since they were last saved. A Podrace from before profile.rs, or
+    /// one where files can't be locked, may have saved since, and writing everything again would undo that.
     pub(crate) fn save_settings(&mut self) {
         if self.settings != self.saved || self.unsaved[0] {
             self.unsaved[0] = !self.settings.save(&self.dirs);
@@ -244,17 +244,21 @@ impl App {
         }
     }
 
-    pub(crate) fn new(cc: &eframe::CreationContext<'_>) -> Self {
+    pub(crate) fn new(cc: &eframe::CreationContext<'_>, dirs: Dirs) -> Self {
         ui::style(&cc.egui_ctx);
-        let dirs = settings::dirs();
         let settings = Settings::load(&dirs);
         let codes = Codes::load(&dirs);
         let _ = controls::ensure_defaults(&dirs.user);
         let (events_tx, events_rx) = std::sync::mpsc::channel();
         let ctx = cc.egui_ctx.clone();
         let disc_id = settings.disc.as_deref().and_then(disc::read_id);
+        // First: `install` looks for files that an update which was cut off may have moved aside.
+        let recovered = update::recover_cut_off();
         let install = update::install();
-        update::clean_up(&install, &update_downloads(&dirs));
+        // It deletes old files, which the next try may still need.
+        if recovered.is_ok() {
+            update::clean_up(&install, &update_downloads(&dirs));
+        }
         let (data, events, wake) = (dirs.data.clone(), events_tx.clone(), ctx.clone());
         std::thread::spawn(move || {
             if shaders::fetch(&data) {
@@ -264,6 +268,11 @@ impl App {
         });
         let mut app =
             Self::assemble(dirs, settings, codes, disc_id, install, (events_tx, events_rx), ctx);
+        match recovered {
+            Ok(true) => app.notice = Some("The last update was interrupted, so Podrace went back to the version before it.".into()),
+            Ok(false) => {}
+            Err(why) => app.error = Some(format!("The last update was interrupted. {why}.")),
+        }
         if app.settings.check_updates {
             app.check_for_update(&cc.egui_ctx, UPDATE_RETRIES);
         }

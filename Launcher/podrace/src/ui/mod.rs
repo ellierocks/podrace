@@ -16,6 +16,7 @@ use crate::{
     replays, update, App, Page, RoomMode, VERSION,
 };
 
+mod already_open;
 mod backdrop;
 mod controls_page;
 mod dialogs;
@@ -53,6 +54,7 @@ use settings_page::*;
 use theme::*;
 use replays_page::RunCard;
 use widgets::*;
+pub(crate) use already_open::{already_open, ALREADY_OPEN_SIZE};
 pub use controls_page::PcBinding;
 pub(crate) use dialogs::Asked;
 pub(crate) use news_page::News;

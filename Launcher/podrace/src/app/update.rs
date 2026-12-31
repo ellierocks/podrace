@@ -116,7 +116,10 @@ impl App {
                 self.update = None;
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             }
-            Err(e) => self.update = Some(update::Status::Failed(e)),
+            Err(e) => {
+                self.error = Some(format!("Update failed: {e}."));
+                self.update = Some(update::Status::Failed(e));
+            }
         }
     }
 
@@ -135,7 +138,10 @@ impl App {
         else {
             return;
         };
-        let _ = update::apply(&self.install, &ready, exe, false);
+        // Files that couldn't be put back are reported at the next start, which tries again.
+        if let Err(e) = update::apply(&self.install, &ready, exe, false) {
+            eprintln!("Podrace: {e}");
+        }
     }
 
     /// Tells the room server that the run is over, or it holds our seat for a while and the room is

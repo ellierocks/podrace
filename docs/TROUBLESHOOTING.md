@@ -32,9 +32,23 @@ Podrace looks for one when it starts, downloads it and checks it. Small ones ins
 **Restart for** the new version in the sidebar installs it right away. Your settings, codes, mods and replays stay. **What's
 new** beside the version lists the changes. You can turn updates off under *Settings → Updates and help*.
 
+**Podrace is already open**
+
+Only one Podrace opens at a time, so that two windows can't undo each other's settings and codes. Use the one that's open. If you
+don't see it, it may still be closing: it finishes recordings and installs updates first. A copy in another folder counts too, as
+they all use the same settings. Podrace 1.0.1 and older don't look for another one, so close those yourself.
+
 **Couldn't check for updates**
 
 GitHub didn't answer. Click **Try again**, or **Check now** under *Settings → Updates and help*.
+
+**The last update was interrupted**
+
+Podrace, or the computer, stopped while an update went in. Podrace puts the old version's files back the next time it opens, and
+downloads the update again. If it says that it couldn't put all its old files back, close every game and restart Podrace. If that
+doesn't help, install Podrace again, or extract the zip over the old folder. Your settings and replays stay.
+
+If `podrace.exe` itself is missing afterwards, look beside it for `podrace.exe.old`, rename that to `podrace.exe` and start it.
 
 **This copy only links new releases**
 
