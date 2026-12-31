@@ -277,6 +277,15 @@ static int draw_part(int part, const float *matrix) {
     return drawn;
 }
 
+// The Force's aura is drawn with whoever uses the Force, but it is around what they lift, which may be
+// steps away. Moved and turned with them, it would swing about.
+static void draw_aura(const float *at, float size, int model, float opacity) {
+    const float *caster = drawing;
+    drawing = NULL;
+    ((void (*)(const float *, float, int, float))0x46aed0)(at, size, model, opacity);
+    drawing = caster;
+}
+
 // Raises the position it is given, so let it have the real one and move the queued shadow.
 static void draw_shadow(float *at, float size, int a, int b, int c, int d) {
     const unsigned *queued = (const unsigned *)0x2c00604;
@@ -363,5 +372,6 @@ BOOL smooth_install(Redirect redirect) {
            redirect((BYTE *)0x4bcc3b, 0x4b7a00, draw_model) &&
            redirect((BYTE *)0x4bcc84, 0x4b7a00, draw_reflection) &&
            redirect((BYTE *)0x4bd2c9, 0x4b79d0, draw_part) &&
+           redirect((BYTE *)0x41a5f2, 0x46aed0, draw_aura) &&
            redirect((BYTE *)0x416c43, 0x4b62f0, draw_shadow);
 }
