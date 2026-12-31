@@ -576,6 +576,25 @@ const tests = {
     host.close();
   },
 
+  async "one address can't send more by opening more rooms"() {
+    if (!DEV) return "needs --dev";
+    const [home, other] = [address(), address()];
+    // MAX_MESSAGES in src/limits.ts, from connections that each stay below ROOM_RATE.
+    const hosts = [];
+    for (let i = 0; i < 8; i++) {
+      const host = await client({ room: null, player: player("Host") }, home);
+      await host.next();
+      hosts.push(host);
+    }
+    for (const host of hosts) for (let i = 0; i < 250; i++) host.send({ t: "chat", text: "x" });
+    assert.match((await Promise.any(hosts.map((host) => host.next()))).message, /too much/);
+    const elsewhere = await client({ room: null, player: player("Host") }, other);
+    await elsewhere.next();
+    elsewhere.send({ t: "chat", text: "x" });
+    await elsewhere.quiet();
+    for (const host of [...hosts, elsewhere]) host.close();
+  },
+
   async "settings that change on and on are refused by address"() {
     if (!DEV) return "needs --dev";
     const [home, other] = [address(), address()];

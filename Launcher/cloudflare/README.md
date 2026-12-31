@@ -17,7 +17,8 @@ lobby costs almost nothing. A run uses a few dozen requests: hello, ready, start
 signalling, and the end.
 
 One client can't use that up for everyone through the rooms (`src/limits.ts`). A connection that sends more than 300
-messages in a minute is dropped, and an address can cause 200 storage writes at once and one more every 5 seconds. It's no
+messages in a minute is dropped. All connections of an address together get 1,500 messages at once and 4 more a second,
+and can cause 200 storage writes at once and one more every 5 seconds. It's no
 protection from somebody who floods the Worker with plain web requests, which count before any of its code runs. If the
 plan's limits are ever used up, the rooms come back at midnight UTC, and it never costs money.
 

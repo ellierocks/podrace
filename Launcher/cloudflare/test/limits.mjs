@@ -1,7 +1,7 @@
 // The limits on one client (src/limits.ts) by themselves, with a clock that can be moved.
 //   node test/limits.mjs
 import assert from "node:assert/strict";
-import { MAX_ADDRESSES, MAX_WRITES, Rate, RATE_MS, ROOM_RATE, WRITE_MS, Writes } from "../src/limits.ts";
+import { Allowance, MAX_ADDRESSES, MAX_WRITES, Rate, RATE_MS, ROOM_RATE, WRITE_MS } from "../src/limits.ts";
 
 const start = 1_700_000_000_000;
 
@@ -10,7 +10,7 @@ for (let i = 0; i < ROOM_RATE; i++) assert.ok(!rate.tooMany(start + i));
 assert.ok(rate.tooMany(start + RATE_MS - 1));
 assert.ok(!rate.tooMany(start + RATE_MS));
 
-const writes = new Writes();
+const writes = new Allowance(MAX_WRITES, WRITE_MS);
 for (let i = 0; i < MAX_WRITES; i++) assert.ok(writes.take("a", start));
 assert.ok(!writes.take("a", start));
 assert.ok(writes.take("b", start), "everyone else still can");

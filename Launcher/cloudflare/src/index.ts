@@ -8,7 +8,7 @@
 
 import { DurableObject } from "cloudflare:workers";
 import { addressKey, Guesses, TOO_MANY } from "./guesses";
-import { Rate, TOO_MUCH, Writes } from "./limits";
+import { Allowance, MAX_MESSAGES, MAX_WRITES, MESSAGE_MS, Rate, TOO_MUCH, WRITE_MS } from "./limits";
 import { handleLive, type LiveEnv } from "./live";
 import { handleShaders, type ShadersEnv } from "./shaders";
 
@@ -170,9 +170,10 @@ export class Rooms extends DurableObject<Env> {
   private away = new Map<string, Away>();
   /** Wrong room codes by address. Only in memory, so forgotten whenever the object sleeps. */
   private guesses = new Guesses();
-  /** How much each connection sends and each address has written, forgotten as well (limits.ts). */
+  /** How much each connection and each address sends, and what an address has written. Forgotten as well (limits.ts). */
   private rates = new WeakMap<WebSocket, Rate>();
-  private writes = new Writes();
+  private messages = new Allowance(MAX_MESSAGES, MESSAGE_MS);
+  private writes = new Allowance(MAX_WRITES, WRITE_MS);
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -248,7 +249,8 @@ export class Rooms extends DurableObject<Env> {
     }
     let rate = this.rates.get(ws);
     if (!rate) this.rates.set(ws, (rate = new Rate()));
-    if (rate.tooMany(Date.now())) return this.tooMuch(ws);
+    const now = Date.now();
+    if (rate.tooMany(now) || !this.messages.take(m.from, now)) return this.tooMuch(ws);
     await this.onMessage(ws, m as Seated, msg);
   }
 

@@ -8,7 +8,11 @@
 export const ROOM_RATE = 300;
 export const RATE_MS = 60_000;
 export const TOO_MUCH = "Your Podrace sent too much at once. Wait a minute, then join again.";
-/** Storage writes that messages from one address may cause: this many at once, and one more every WRITE_MS. */
+/** Messages one address may send, on all its connections together: this many at once, and one more every MESSAGE_MS.
+ * Held all day that is 345,600, or 17,280 requests. */
+export const MAX_MESSAGES = 1500;
+export const MESSAGE_MS = 250;
+/** Storage writes that messages from one address may cause, counted the same way. */
 export const MAX_WRITES = 200;
 export const WRITE_MS = 5_000;
 /** Addresses remembered at once. */
@@ -26,10 +30,17 @@ export class Rate {
   }
 }
 
-/** What each address has left of its writes. */
-export class Writes {
+/** What each address has left of its messages or writes: `most` at once, and one more every `ms`. */
+export class Allowance {
   /** When each address has all of them again. */
   private full = new Map<string, number>();
+  private most: number;
+  private ms: number;
+
+  constructor(most: number, ms: number) {
+    this.most = most;
+    this.ms = ms;
+  }
 
   get size(): number {
     return this.full.size;
@@ -38,8 +49,8 @@ export class Writes {
   /** Takes one, or says that there is none left. An `address` left out is never limited. */
   take(address: string | undefined, now: number): boolean {
     if (address === undefined) return true;
-    const full = Math.max(this.full.get(address) ?? now, now) + WRITE_MS;
-    if (full - now > MAX_WRITES * WRITE_MS) return false;
+    const full = Math.max(this.full.get(address) ?? now, now) + this.ms;
+    if (full - now > this.most * this.ms) return false;
     if (!this.full.has(address) && this.full.size >= MAX_ADDRESSES) this.makeRoom(now);
     this.full.set(address, full);
     return true;
