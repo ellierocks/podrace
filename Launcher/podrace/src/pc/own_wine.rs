@@ -468,6 +468,14 @@ mod tests {
         switch(&root, "11.0-4").unwrap();
         std::fs::copy("/bin/sleep", old.join("bin/server")).unwrap();
         let mut game = std::process::Command::new(old.join("bin/server")).arg("30").spawn().unwrap();
+        // It can return just before /proc shows the new program.
+        let exe = format!("/proc/{}/exe", game.id());
+        for _ in 0..1000 {
+            if std::fs::read_link(&exe).is_ok_and(|exe| exe.ends_with("bin/server")) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
         clean_up(data.path(), false);
         assert!(old.is_dir());
         game.kill().unwrap();
