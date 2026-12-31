@@ -54,20 +54,22 @@ if it has them. Close programs that keep the processor busy: they delay the game
 
 ### Native Wayland
 
-Some scaled desktops, such as Hyprland at 150%, tell X11 programs that the screen is smaller than it is, and stretch what they draw. The
-game looks blocky there. Settings then has **Native Wayland** under **Display**, for **Fullscreen**: the game draws at your screen's full
-resolution, still in 4:3 and without stretching. Delay and smoothness stay the same.
+On a Wayland desktop, the game normally runs through XWayland. **Native Wayland** under **Display** in Settings runs it without. It's off by
+default, and what it does depends on your desktop:
+
+- **Some scaled desktops, such as Hyprland at 150%:** the game is sharper. They tell X11 programs that the screen is smaller than it is, and
+  stretch what they draw. On Wayland the game draws at your screen's full resolution, still in 4:3.
+- **Desktops that aren't scaled, and KDE Plasma:** it looks and feels the same.
+- **Screens of different sizes:** in fullscreen the picture may be too small or cut off, because Wine can't choose which screen the game opens
+  on. Turn the setting off if that happens.
+
+In a window, your desktop decides where the game opens, so **Window position** goes away.
 
 It needs another Wine, which Podrace downloads when you turn it on: about 75 MB, and 1.2 GB in `~/.local/share/podrace/wine-wayland`.
 Until that's ready, the game runs as before. Turn it off, and Podrace deletes that Wine the next time it starts.
 
-You don't see the setting where it wouldn't help or might show the wrong size:
-
-- Your desktop isn't scaled, or already gives X11 games the full resolution, as KDE Plasma does.
-- You have screens of different sizes. Wine can't choose which one the game opens on.
-- You use a Wine of your own with `PODRACE_WINE` or `PODRACE_WINEPREFIX`.
-
-On a desktop without X11, the game always runs this way.
+The setting isn't there with a Wine of your own from `PODRACE_WINE` or `PODRACE_WINEPREFIX`. On a desktop without X11 it isn't either, because the
+game always runs this way.
 
 ## Environment variables
 

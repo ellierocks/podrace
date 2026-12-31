@@ -130,7 +130,7 @@ pub struct Settings {
     /// such choice while it saved this as true, so there it has its own name.
     #[cfg_attr(not(windows), serde(rename = "pc_vsync_linux"))]
     pub pc_vsync: bool,
-    /// The PC game in fullscreen on Wayland (pc::Display::wayland).
+    /// The PC game on Wayland (pc::Display::wayland).
     pub pc_wayland: bool,
     /// None until the player chooses one, so that a level set in the system's mixer stays.
     pub pc_volume: Option<u8>,

@@ -154,7 +154,7 @@ impl App {
             || self.pc_playback.is_some()
             || self.run.as_ref().is_some_and(|r| r.mode == RoomMode::Pc);
         let guest = self.lobby.as_ref().is_some_and(|l| l.seat != 0);
-        let wayland = self.linux_report().is_some_and(|r| r.wayland);
+        let wayland = self.linux_report().and_then(|r| r.wayland);
         section(ui, |ui| {
             heading(ui, "Display");
             if running {

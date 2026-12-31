@@ -89,10 +89,9 @@ impl App {
         self.get_wine(Kind::usual());
     }
 
-    /// Gets the Wine for a game on Wayland, once that is on and helps. `again` is after it failed.
+    /// Gets the Wine for a game on Wayland, once that is on. `again` is after it failed.
     pub(crate) fn get_wayland_wine(&mut self, again: bool) {
-        let offered = self.pc_linux.as_ref().is_some_and(|m| m.report().wayland);
-        if self.settings.pc_wayland && offered && (again || self.wayland_wine.is_none()) {
+        if self.settings.pc_wayland && pc::wayland::offered() && (again || self.wayland_wine.is_none()) {
             self.get_wine(pc::own_wine::Kind::Wayland);
         }
     }

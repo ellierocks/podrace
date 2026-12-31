@@ -53,7 +53,7 @@ pub struct Display {
     pub refresh: Option<u16>,
     /// Never tear in fullscreen. Off, a frame goes to the screen as soon as it's drawn.
     pub vsync: bool,
-    /// Fullscreen on Wine's Wayland driver, on Linux where that is sharper (wayland.rs).
+    /// On Wine's Wayland driver, on Linux (wayland.rs).
     pub wayland: bool,
     /// The level in the system's mixer, from 0 to 100. None leaves it as it is there.
     pub volume: Option<u8>,

@@ -1,34 +1,60 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-//! Whether the PC game would look better on Wine's own Wayland driver than through XWayland.
+//! The PC game on Wine's own Wayland driver instead of through XWayland. Anyone on Wayland may choose it, and this
+//! finds out what to tell them about it.
 //!
 //! On a scaled desktop some compositors tell X11 programs that the screen is smaller than it is, and stretch what
 //! they draw. The game is sharp there only on Wayland. Elsewhere the two look and time the same
-//! (docs/pc-measurements.md), so Podrace doesn't offer it.
+//! (docs/pc-measurements.md).
 //!
 //! Wine asks for fullscreen without saying on which screen, and has already picked the size by then. If the desktop
-//! picks another screen, the picture is cut off or too small. So it's offered only where all screens have one size.
+//! picks another screen, the picture is cut off or too small. That can happen only where screens differ in size.
+
+/// What choosing Wayland does on this desktop.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Effect {
+    /// XWayland's picture is stretched here, and this one isn't.
+    Sharper,
+    /// Fullscreen may get the size of another screen.
+    SizeMayBeWrong,
+    /// Nothing to see, or the desktop didn't say.
+    Same,
+}
+
+fn set(var: &str) -> bool {
+    std::env::var_os(var).is_some_and(|v| !v.is_empty())
+}
 
 /// A Wayland desktop that X11 programs can't use, so that Wine uses its Wayland driver whatever anybody chose.
 pub fn alone() -> bool {
-    let set = |var| std::env::var_os(var).is_some_and(|v| !v.is_empty());
     cfg!(all(target_os = "linux", not(test))) && set("WAYLAND_DISPLAY") && !set("DISPLAY")
 }
 
-/// Whether to offer Wayland for fullscreen: it's sharper than XWayland here, and gets the right size.
-pub fn sharper() -> bool {
+/// Whether there's a choice: a Wayland desktop that X11 programs can use too.
+pub fn offered() -> bool {
+    cfg!(target_os = "linux") && set("WAYLAND_DISPLAY") && set("DISPLAY")
+}
+
+/// None where it isn't `offered`.
+pub fn effect() -> Option<Effect> {
+    if !offered() {
+        return None;
+    }
     #[cfg(target_os = "linux")]
-    return desktop::screens().zip(desktop::x11_screens()).is_some_and(|(screens, x11)| improves(&screens, &x11));
+    return Some(desktop::screens().zip(desktop::x11_screens()).map_or(Effect::Same, |(screens, x11)| judge(&screens, &x11)));
     #[cfg(not(target_os = "linux"))]
-    false
+    None
 }
 
 /// `screens` are their real pixels, turned as the screens are. `x11` is how large X11 programs are told they are.
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
-fn improves(screens: &[(i32, i32)], x11: &[(i32, i32)]) -> bool {
-    let Some(&(width, height)) = screens.first() else { return false };
+fn judge(screens: &[(i32, i32)], x11: &[(i32, i32)]) -> Effect {
+    let Some(&(width, height)) = screens.first() else { return Effect::Same };
+    if screens.iter().any(|s| *s != (width, height)) {
+        return Effect::SizeMayBeWrong;
+    }
     // Sizes are rounded.
     let smaller = |&(w, h): &(i32, i32)| f64::from(w) * 1.01 < f64::from(width) && f64::from(h) * 1.01 < f64::from(height);
-    width > 0 && screens.iter().all(|s| *s == (width, height)) && x11.iter().any(smaller)
+    if x11.iter().any(smaller) { Effect::Sharper } else { Effect::Same }
 }
 
 #[cfg(target_os = "linux")]
@@ -109,24 +135,25 @@ mod tests {
     use super::*;
 
     #[test]
-    fn offered_only_where_x11_programs_are_stretched() {
+    fn sharper_only_where_x11_programs_are_stretched() {
         // Hyprland at 160%, which tells them the scaled size, and KWin at 150%, which tells them the real one.
-        assert!(improves(&[(1280, 720)], &[(800, 450)]));
-        assert!(!improves(&[(3840, 2160)], &[(3840, 2160)]));
+        assert_eq!(judge(&[(1280, 720)], &[(800, 450)]), Effect::Sharper);
+        assert_eq!(judge(&[(3840, 2160)], &[(3840, 2160)]), Effect::Same);
         // Rounded, and a desktop that draws them at 200% on a screen with 150%.
-        assert!(!improves(&[(2560, 1440)], &[(2559, 1440)]));
-        assert!(!improves(&[(3840, 2160)], &[(5120, 2880)]));
-        assert!(!improves(&[], &[]) && !improves(&[(0, 0)], &[(0, 0)]));
+        assert_eq!(judge(&[(2560, 1440)], &[(2559, 1440)]), Effect::Same);
+        assert_eq!(judge(&[(3840, 2160)], &[(5120, 2880)]), Effect::Same);
+        assert_eq!(judge(&[], &[]), Effect::Same);
+        assert_eq!(judge(&[(0, 0)], &[(0, 0)]), Effect::Same);
     }
 
     #[test]
-    fn not_offered_with_screens_of_different_sizes() {
+    fn screens_of_different_sizes_get_a_warning() {
         let scaled = (1920, 1080);
-        assert!(improves(&[(3840, 2160); 2], &[scaled, scaled]));
+        assert_eq!(judge(&[(3840, 2160); 2], &[scaled, scaled]), Effect::Sharper);
         // The second one isn't scaled.
-        assert!(improves(&[(3840, 2160); 2], &[scaled, (3840, 2160)]));
-        assert!(!improves(&[(3840, 2160), (1920, 1080)], &[scaled, scaled]));
-        assert!(!improves(&[(3840, 2160), (2160, 3840)], &[scaled, (1080, 1920)]));
+        assert_eq!(judge(&[(3840, 2160); 2], &[scaled, (3840, 2160)]), Effect::Sharper);
+        assert_eq!(judge(&[(3840, 2160), (1920, 1080)], &[scaled, scaled]), Effect::SizeMayBeWrong);
+        assert_eq!(judge(&[(3840, 2160), (2160, 3840)], &[scaled, (1080, 1920)]), Effect::SizeMayBeWrong);
     }
 
     /// Asks the desktop it runs on.
@@ -134,6 +161,6 @@ mod tests {
     #[ignore = "needs a Wayland desktop"]
     #[cfg(target_os = "linux")]
     fn what_this_desktop_says() {
-        eprintln!("{:?} x11 {:?} sharper {}", desktop::screens(), desktop::x11_screens(), sharper());
+        eprintln!("{:?} x11 {:?} effect {:?}", desktop::screens(), desktop::x11_screens(), effect());
     }
 }

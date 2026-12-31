@@ -31,13 +31,11 @@ pub fn prefix(data: &Path) -> PathBuf {
         .unwrap_or_else(|| data.join("pc-wine"))
 }
 
-/// The prefix for a game that is shown like this: the one for Wayland if that was chosen, helps on this desktop
-/// and is there.
+/// The prefix for a game that is shown like this: the one for Wayland if that was chosen and is there.
 pub fn game_prefix(data: &Path, display: &super::Display) -> PathBuf {
     Some(display)
-        .filter(|d| d.wayland && !d.windowed)
+        .filter(|d| d.wayland && wayland::offered())
         .and_then(|_| own_wine::current_prefix(data, own_wine::Kind::Wayland))
-        .filter(|_| wayland::sharper())
         .unwrap_or_else(|| prefix(data))
 }
 

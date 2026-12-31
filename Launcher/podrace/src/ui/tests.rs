@@ -495,7 +495,7 @@ fn render_ui_previews() {
     let img = rasterize_egui(900, 460, |ui| {
         page_body(ui, |ui| {
             section(ui, |ui| {
-                super::pc_display::pc_display_options(ui, &mut settings::Settings::default(), "Game default", false, None);
+                super::pc_display::pc_display_options(ui, &mut settings::Settings::default(), "Game default", None, None);
                 pc_volume(ui, &mut settings::Settings { pc_volume: Some(60), ..Default::default() });
             });
         });
@@ -505,18 +505,21 @@ fn render_ui_previews() {
         page_body(ui, |ui| {
             section(ui, |ui| {
                 let mut s = settings::Settings { pc_windowed: true, pc_window_place: Some(3), ..Default::default() };
-                super::pc_display::pc_display_options(ui, &mut s, "Game default", false, None);
+                super::pc_display::pc_display_options(ui, &mut s, "Game default", None, None);
             });
         });
     });
     img.save(dir.join("pc_window.png")).unwrap();
-    let img = rasterize_egui(900, 460, |ui| {
+    let img = rasterize_egui(900, 1000, |ui| {
         page_body(ui, |ui| {
             let wine = pc::own_wine::Status::Downloading("11.23".into());
-            for (pc_wayland, wine) in [(false, None), (true, Some(&wine))] {
-                ui.push_id(pc_wayland, |ui| section(ui, |ui| {
-                    let mut s = settings::Settings { pc_wayland, ..Default::default() };
-                    super::pc_display::pc_display_options(ui, &mut s, "Game default", true, wine);
+            use pc::wayland::Effect;
+            for (effect, pc_windowed, wine) in
+                [(Effect::Sharper, false, None), (Effect::SizeMayBeWrong, false, Some(&wine)), (Effect::Same, true, Some(&wine))]
+            {
+                ui.push_id(pc_windowed as u8 + 2 * wine.is_some() as u8, |ui| section(ui, |ui| {
+                    let mut s = settings::Settings { pc_wayland: wine.is_some(), pc_windowed, ..Default::default() };
+                    super::pc_display::pc_display_options(ui, &mut s, "Game default", Some(effect), wine);
                 }));
             }
         });
@@ -847,7 +850,7 @@ fn linux_setup_banners_wrap_and_fit_width() {
     let ctx = egui::Context::default();
     style(&ctx);
     let report = pc_linux::SetupReport {
-        wayland: false,
+        wayland: None,
         ready: true,
         getting_wine: None,
         wine_version: Some("wine-9.0".into()),

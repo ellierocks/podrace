@@ -826,6 +826,6 @@ variable refresh and tearing weren't measured.
   the window with the picture in it. The game runs on, unseen. This happened wherever there was no `DISPLAY`. It also takes the scale from Wine's
   DPI setting, where 11.23 takes it from the desktop.
 - **Screens of different sizes.** Wine asks for fullscreen without a screen, after it chose a size. Hyprland then resizes the window. KWin's
-  one answer has the right size, but Wine keeps its own. So Podrace offers Wayland only where all screens have the same size.
+  one answer has the right size, but Wine keeps its own. So Podrace warns about it where screens differ in size.
 - **Also seen working** on Hyprland at 160%: VSync, another workspace and back, two screens alike, and a window.
 - GNOME, a real screen, AMD and Intel weren't tried.

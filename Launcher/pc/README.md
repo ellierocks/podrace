@@ -65,7 +65,7 @@ On Linux the launcher keeps a Wine for the game and updates it: `../podrace/src/
 -- --ignored` with `PODRACE_WINE_DATA` and `PODRACE_PC_RUNNER` set gets it into a folder of your own. For `pair.py`, set `PODRACE_WINE`
 to its `bin/wine`.
 
-`../podrace/src/pc/wayland.rs` decides whether a game may run on Wine's Wayland driver, which needs a Wine of its own. With
+`../podrace/src/pc/wayland.rs` finds out what Wine's Wayland driver does for a game on this desktop. It needs a Wine of its own. With
 `PODRACE_WINE_KIND=wayland`, the test above gets that one. Unset `DISPLAY` to have `pair.py` use the driver.
 
 Wine can't open the adapter, so on Linux `podrace --gc-adapter` (`../podrace/src/gc_adapter.rs`) reads it beside the runner and sends it
