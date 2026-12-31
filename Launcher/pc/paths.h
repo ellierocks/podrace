@@ -33,9 +33,15 @@ static int vpn_ip(uint32_t ip) {
     return ip >> 22 == 0x64400000u >> 22 || ip >> 24 == 25 || ip >> 24 == 26;
 }
 
+// Of IPv6 only the public addresses are offered. Any other is a VPN's.
+static int vpn_address(const Address *at) {
+    return at->ip ? vpn_ip(at->ip) : !public_six(at->six);
+}
+
 // For the log, which may not have addresses.
-static const char *path_kind(uint32_t ip) {
-    return vpn_ip(ip) ? "vpn" : ip >> 24 == 127 ? "same-pc" : public_ip(ip) ? "internet" : "lan";
+static const char *path_kind(const Address *at) {
+    uint32_t ip = at->ip;
+    return vpn_address(at) ? "vpn" : !ip ? "ipv6" : ip >> 24 == 127 ? "same-pc" : public_ip(ip) ? "internet" : "lan";
 }
 
 static void path_heard(Paths *paths, Address at, uint32_t rtt, uint32_t now) {
@@ -44,7 +50,7 @@ static void path_heard(Paths *paths, Address at, uint32_t rtt, uint32_t now) {
     Path *path = NULL, *stalest = paths->list;
     for (unsigned i = 0; i < paths->count; ++i) {
         Path *p = &paths->list[i];
-        if (p->at.ip == at.ip && p->at.port == at.port)
+        if (same_address(&p->at, &at))
             path = p;
         if (now - p->heard > now - stalest->heard)
             stalest = p;
@@ -66,13 +72,13 @@ static const Path *path_choose(const Paths *paths, uint32_t now, int again) {
         const Path *p = &paths->list[i];
         if (now - p->heard > PATH_FRESH_MS)
             continue;
-        int vpn = vpn_ip(p->at.ip), best_vpn = best && vpn_ip(best->at.ip);
+        int vpn = vpn_address(&p->at), best_vpn = best && vpn_address(&best->at);
         if (!best || vpn < best_vpn || (vpn == best_vpn && p->rtt < best->rtt))
             best = p;
     }
     if (!best)
         return NULL;
-    int vpn = vpn_ip(best->at.ip);
+    int vpn = vpn_address(&best->at);
     if (!vpn && best->rtt <= PATH_NEAR_MS)
         return best;
     uint32_t settle = (again ? PATH_RESETTLE_MS : PATH_SETTLE_MS) * (vpn ? PATH_VPN_FACTOR : 1);

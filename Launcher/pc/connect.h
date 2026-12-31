@@ -1,13 +1,53 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
 #include <stdint.h>
+#include <stdio.h>
+#include <string.h>
 
 // Why two games haven't linked, from what this side can see. The players read it, so it says
-// what to try. Addresses are in host byte order.
+// what to try. Addresses are in host byte order, but an IPv6 one, which has 0 for `ip`, is in the network's.
 typedef struct Address {
     uint32_t ip;
     uint16_t port;
+    uint8_t six[16];
 } Address;
+
+static int same_address(const Address *a, const Address *b) {
+    return a->ip == b->ip && a->port == b->port && (a->ip || !memcmp(a->six, b->six, sizeof(a->six)));
+}
+
+// One that the internet can reach, and not through Teredo (2001::/32) or 6to4 (2002::/16), which are slow
+// and lose packets.
+static int public_six(const uint8_t *six) {
+    static const uint8_t teredo[4] = {0x20, 0x01};
+    return six[0] >> 5 == 1 && memcmp(six, teredo, 4) && !(six[0] == 0x20 && six[1] == 0x02);
+}
+
+// In a signal to the partner, 8 digits are an IPv4 address and 32 an IPv6 one.
+static void write_address(char text[33], const Address *at) {
+    if (at->ip)
+        snprintf(text, 33, "%08x", (unsigned)at->ip);
+    for (unsigned i = 0; !at->ip && i < sizeof(at->six); ++i)
+        snprintf(text + 2 * i, 3, "%02x", at->six[i]);
+}
+
+static int read_address(const char *text, Address *at) {
+    size_t digits = strlen(text);
+    unsigned value;
+    if (digits == 8) {
+        if (sscanf(text, "%8x", &value) != 1)
+            return 0;
+        at->ip = value;
+        return value && value < 0xe0000000u;
+    }
+    at->ip = 0;
+    for (unsigned i = 0; digits == 32 && i < sizeof(at->six); ++i) {
+        if (sscanf(text + 2 * i, "%2x", &value) != 1)
+            return 0;
+        at->six[i] = (uint8_t)value;
+    }
+    return digits == 32 && public_six(at->six);
+}
 
 typedef struct Attempt {
     int offered;  // The partner's game sent its addresses through the room.

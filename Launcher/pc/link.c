@@ -35,18 +35,19 @@ enum {
     STUN_RETRY_MS = 5000,
     AGREE_MS = 5000,
 };
-static SOCKET sock;
+// IPv6 has a socket of its own, so that nothing about it can get in the way of IPv4. INVALID_SOCKET without it.
+static SOCKET sock, sock_six = INVALID_SOCKET;
 static HANDLE changed, transmit, pace_wake;
 static CRITICAL_SECTION lock;
 static Packet local = {.magic = PACKET_MAGIC}, peer;
 static char run[17], me[17], other[17];
 static unsigned seat, requested;
 static uint32_t token[2], next_path_id;
-static SOCKADDR_IN candidates[MAX_CANDIDATES], endpoint;
+static Address candidates[MAX_CANDIDATES], endpoint; // The endpoint's port is 0 without a link.
 static unsigned count;
 static BOOL has_peer_token, reconnecting, stun_running, stun_mapped;
 // Before the first link, for saying why there isn't one.
-static BOOL heard_peer, peer_answered;
+static BOOL heard_peer, peer_answered, offered_six;
 static Address mapped[MAX_MAPPED];
 static unsigned mapped_count, stun_round;
 static Paths paths; // The host's, while it has no link.
@@ -84,13 +85,53 @@ static void record_ping(DWORD now, DWORD sample) {
     }
 }
 
+static int to_sockaddr(const Address *from, SOCKADDR_STORAGE *to) {
+    memset(to, 0, sizeof(*to));
+    if (from->ip) {
+        SOCKADDR_IN *four = (SOCKADDR_IN *)to;
+        four->sin_family = AF_INET;
+        four->sin_port = htons(from->port);
+        four->sin_addr.s_addr = htonl(from->ip);
+        return sizeof(*four);
+    }
+    SOCKADDR_IN6 *six = (SOCKADDR_IN6 *)to;
+    six->sin6_family = AF_INET6;
+    six->sin6_port = htons(from->port);
+    memcpy(&six->sin6_addr, from->six, sizeof(from->six));
+    return sizeof(*six);
+}
+
+static Address from_sockaddr(const SOCKADDR_STORAGE *from) {
+    Address to = {0};
+    if (from->ss_family == AF_INET6) {
+        const SOCKADDR_IN6 *six = (const SOCKADDR_IN6 *)from;
+        to.port = ntohs(six->sin6_port);
+        memcpy(to.six, &six->sin6_addr, sizeof(to.six));
+    } else {
+        const SOCKADDR_IN *four = (const SOCKADDR_IN *)from;
+        to.ip = ntohl(four->sin_addr.s_addr);
+        to.port = ntohs(four->sin_port);
+    }
+    return to;
+}
+
+static SOCKET socket_for(const Address *at) { return at->ip ? sock : sock_six; }
+
+static void send_to(const Address *at, const void *data, int size) {
+    SOCKADDR_STORAGE to;
+    int length = to_sockaddr(at, &to);
+    if (socket_for(at) != INVALID_SOCKET)
+        sendto(socket_for(at), data, size, 0, (SOCKADDR *)&to, length);
+}
+
 // Caller holds `lock`. The log says how the link goes, but never where to.
 static void report_path(void) {
-    uint32_t ip = ntohl(endpoint.sin_addr.s_addr);
+    SOCKADDR_STORAGE to;
+    int length = to_sockaddr(&endpoint, &to);
     DWORD index;
     MIB_IFROW row = {0};
     const char *adapter = "unknown";
-    if (!GetBestInterface(endpoint.sin_addr.s_addr, &index)) {
+    if (!GetBestInterfaceEx((SOCKADDR *)&to, &index)) {
         row.dwIndex = index;
         if (!GetIfEntry(&row))
             adapter = row.dwType == IF_TYPE_IEEE80211           ? "wifi"
@@ -98,11 +139,11 @@ static void report_path(void) {
                       : row.dwType == IF_TYPE_SOFTWARE_LOOPBACK ? "loopback"
                                                                 : "other";
     }
-    stats_record_path(path_kind(ip), adapter);
-    fprintf(stderr, "Podrace PC: link path=%s adapter=%s(%lu)", path_kind(ip), adapter, row.dwType);
+    stats_record_path(path_kind(&endpoint), adapter);
+    fprintf(stderr, "Podrace PC: link path=%s adapter=%s(%lu)", path_kind(&endpoint), adapter, row.dwType);
     fprintf(stderr, seat ? "\n" : " answered=%u\n", paths.count); // Only the host times them.
     fflush(stderr);
-    priority_follow(sock, (const SOCKADDR *)&endpoint, sizeof(endpoint));
+    priority_follow(socket_for(&endpoint), (SOCKADDR *)&to, length);
 }
 
 int link_ping_ms(void) {
@@ -145,53 +186,48 @@ static void line(const char *text) {
         finish("Launcher pipe closed");
 }
 
-static void offer(uint32_t address, unsigned port) {
-    char message[180];
-    snprintf(message, sizeof(message),
-             "lk {\"signal\":\"pc1 %s %s %s %08x%08x %08x %u\"}\n",
-             run, me, other, token[0], token[1], (unsigned)ntohl(address), port);
+static void offer(const Address *at) {
+    char message[180], text[33];
+    write_address(text, at);
+    snprintf(message, sizeof(message), "lk {\"signal\":\"pc1 %s %s %s %08x%08x %s %u\"}\n", run, me, other,
+             token[0], token[1], text, at->port);
     line(message);
 }
 
-static void add_candidate(SOCKADDR_IN addr) {
-    if (!addr.sin_port || !addr.sin_addr.s_addr)
+static void add_candidate(Address at) {
+    if (!at.port || at.ip >= 0xe0000000u)
         return;
-    uint32_t host = ntohl(addr.sin_addr.s_addr);
-    if (!host || host >= 0xe0000000u)
-        return;
-    for (unsigned i = 0; i < count; ++i) {
-        if (candidates[i].sin_addr.s_addr == addr.sin_addr.s_addr &&
-            candidates[i].sin_port == addr.sin_port)
+    for (unsigned i = 0; i < count; ++i)
+        if (same_address(&candidates[i], &at))
             return;
-    }
     if (count < MAX_CANDIDATES) {
-        candidates[count++] = addr;
+        candidates[count++] = at;
     } else {
         // Keep the newest candidates across repeated reconnects / address changes.
         memmove(candidates, candidates + 1, (MAX_CANDIDATES - 1) * sizeof(candidates[0]));
-        candidates[MAX_CANDIDATES - 1] = addr;
+        candidates[MAX_CANDIDATES - 1] = at;
     }
 }
 
 static void candidate(const char *message) {
-    char session[17], from[17], to[17], quote, brace, extra;
-    unsigned key[2], address, port;
+    char session[17], from[17], to[17], address[33], quote, brace, extra;
+    unsigned key[2], port;
+    Address at = {0};
     if (sscanf(message, "lk { \"signal\" : \"pc1 %16[0-9a-f] %16[0-9a-f] %16[0-9a-f] "
-                        "%8x%8x %8x %5u%c %c %c",
-               session, from, to, &key[0], &key[1], &address, &port, &quote, &brace, &extra) != 9 ||
+                        "%8x%8x %32[0-9a-f] %5u%c %c %c",
+               session, from, to, &key[0], &key[1], address, &port, &quote, &brace, &extra) != 9 ||
         quote != '"' || brace != '}' ||
         strcmp(session, run) || strcmp(from, other) || strcmp(to, me) ||
-        !address || address >= 0xe0000000u || !port || port > 65535)
+        !read_address(address, &at) || !port || port > 65535)
         return;
-    SOCKADDR_IN addr = {.sin_family = AF_INET, .sin_port = htons((uint16_t)port)};
-    addr.sin_addr.s_addr = htonl(address);
+    at.port = (uint16_t)port;
     EnterCriticalSection(&lock);
     if (!has_peer_token) {
         memcpy(local.token, key, sizeof(key));
         has_peer_token = TRUE;
     }
     if (!memcmp(local.token, key, sizeof(key))) {
-        add_candidate(addr);
+        add_candidate(at);
         SetEvent(transmit);
     }
     LeaveCriticalSection(&lock);
@@ -284,7 +320,33 @@ static void start_stun(void) {
         stun_running = FALSE;
 }
 
+// The address that this PC reaches the internet from. No router changes it on the way, so there is nothing to ask
+// a STUN server. A PC mostly has more of them, but a partner's router only lets in the one that packets went to.
+// Connecting a UDP socket sends nothing: it only picks the route.
+static void offer_six(void) {
+    SOCKADDR_IN6 bound = {0}, from = {0}, server = {.sin6_family = AF_INET6, .sin6_port = htons(53)};
+    static const BYTE cloudflare[16] = {0x26, 0x06, 0x47, 0, 0x47, 0, [14] = 0x11, 0x11};
+    int length = sizeof(bound);
+    if (sock_six == INVALID_SOCKET || getsockname(sock_six, (SOCKADDR *)&bound, &length))
+        return;
+    memcpy(&server.sin6_addr, cloudflare, sizeof(cloudflare));
+    SOCKET route = socket(AF_INET6, SOCK_DGRAM, IPPROTO_UDP);
+    if (route == INVALID_SOCKET)
+        return;
+    length = sizeof(from);
+    if (!connect(route, (SOCKADDR *)&server, sizeof(server)) && !getsockname(route, (SOCKADDR *)&from, &length)) {
+        Address at = {.port = ntohs(bound.sin6_port)};
+        memcpy(at.six, &from.sin6_addr, sizeof(at.six));
+        if (public_six(at.six)) {
+            offer(&at);
+            offered_six = TRUE;
+        }
+    }
+    closesocket(route);
+}
+
 static void offer_local_addresses(void) {
+    offer_six();
     SOCKADDR_IN bound = {0};
     int length = sizeof(bound);
     if (getsockname(sock, (SOCKADDR *)&bound, &length) || !bound.sin_port)
@@ -297,11 +359,34 @@ static void offer_local_addresses(void) {
                 if (table->table[i].wType & (MIB_IPADDR_DELETED | MIB_IPADDR_DISCONNECTED))
                     continue;
                 uint32_t host = ntohl(table->table[i].dwAddr);
+                Address at = {.ip = host, .port = ntohs(bound.sin_port)};
                 if (host && host < 0xe0000000u)
-                    offer(table->table[i].dwAddr, ntohs(bound.sin_port));
+                    offer(&at);
             }
         free(table);
     }
+}
+
+// On native Windows, ICMP Port Unreachable from probing an unreachable candidate
+// otherwise turns the next recvfrom() into WSAECONNRESET.
+static void ignore_unreachable(SOCKET s) {
+    BOOL connreset = FALSE;
+    DWORD ignored = 0;
+    WSAIoctl(s, SIO_UDP_CONNRESET, &connreset, sizeof(connreset), NULL, 0, &ignored, NULL, NULL);
+}
+
+static void open_six(void) {
+    SOCKADDR_IN6 any = {.sin6_family = AF_INET6};
+    DWORD only = TRUE;
+    SOCKET s = socket(AF_INET6, SOCK_DGRAM, IPPROTO_UDP);
+    if (s == INVALID_SOCKET)
+        return;
+    ignore_unreachable(s);
+    setsockopt(s, IPPROTO_IPV6, IPV6_V6ONLY, (char *)&only, sizeof(only));
+    if (bind(s, (SOCKADDR *)&any, sizeof(any)))
+        closesocket(s);
+    else
+        sock_six = s;
 }
 
 static BOOL open_socket(void) {
@@ -314,13 +399,10 @@ static BOOL open_socket(void) {
     sock = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
     if (sock == INVALID_SOCKET)
         return FALSE;
-    // On native Windows, ICMP Port Unreachable from probing an unreachable candidate
-    // otherwise turns the next recvfrom() into WSAECONNRESET.
-    BOOL connreset = FALSE;
-    DWORD ignored = 0;
-    WSAIoctl(sock, SIO_UDP_CONNRESET, &connreset, sizeof(connreset), NULL, 0, &ignored, NULL, NULL);
+    ignore_unreachable(sock);
     if (bind(sock, (SOCKADDR *)&addr, length) || getsockname(sock, (SOCKADDR *)&addr, &length))
         return FALSE;
+    open_six();
     offer_local_addresses();
     if (!start_thread(commands))
         return FALSE;
@@ -330,17 +412,14 @@ static BOOL open_socket(void) {
     return TRUE;
 }
 
-static void send_packet(const SOCKADDR_IN *address) {
-    sendto(sock, (char *)&local, sizeof(local), 0, (const SOCKADDR *)address, sizeof(*address));
-}
+static void send_packet(const Address *at) { send_to(at, &local, sizeof(local)); }
 
 // Caller holds `lock`. Drops the dead path, alerts the launcher, and re-offers
 // local and STUN addresses so a peer address change can be punched again.
 static void begin_reconnect(DWORD now) {
-    if (endpoint.sin_port)
+    if (endpoint.port)
         add_candidate(endpoint);
-    endpoint.sin_port = 0;
-    endpoint.sin_addr.s_addr = 0;
+    endpoint = (Address){0};
     probe_start = now;
     last_reprobe = now;
     reconnecting = TRUE;
@@ -373,30 +452,30 @@ static void add_mapped(uint32_t ip, uint16_t port) {
         if (mapped[i].ip == ip && mapped[i].port == port)
             return;
     if (mapped_count < MAX_MAPPED)
-        mapped[mapped_count++] = (Address){ip, port};
+        mapped[mapped_count++] = (Address){.ip = ip, .port = port};
 }
 
 // Caller holds `lock`. The log gets counts, never addresses: players post their logs.
 static const char *connect_state(void) {
-    Address theirs[MAX_CANDIDATES];
+    Attempt attempt = {has_peer_token, heard_peer, peer_answered, mapped, candidates, mapped_count, count};
+    BOOL theirs_six = FALSE;
     for (unsigned i = 0; i < count; ++i)
-        theirs[i] = (Address){ntohl(candidates[i].sin_addr.s_addr), ntohs(candidates[i].sin_port)};
-    Attempt attempt = {has_peer_token, heard_peer, peer_answered, mapped, theirs, mapped_count, count};
+        theirs_six |= !candidates[i].ip;
     fprintf(stderr, "Podrace PC: no link yet: partner's addresses=%u heard=%d answered=%d public addresses=%u "
-                    "port varies=%d partner's port varies=%d same network=%d\n",
-            count, heard_peer, peer_answered, mapped_count, port_varies(mapped, mapped_count), port_varies(theirs, count),
-            same_network(&attempt));
+                    "port varies=%d partner's port varies=%d same network=%d ipv6=%d partner's ipv6=%d\n",
+            count, heard_peer, peer_answered, mapped_count, port_varies(mapped, mapped_count),
+            port_varies(candidates, count), same_network(&attempt), offered_six, theirs_six);
     fflush(stderr);
     return connect_problem(&attempt);
 }
 
 // Only the network worker touches the endpoint. Accept the observed source
 // (NAT may have rewritten it) once it proves a return path with a fresh echo.
-static int receive(DWORD now) {
+static int receive(SOCKET from_socket, DWORD now) {
     union { Packet packet; BYTE bytes[1024]; } data;
-    SOCKADDR_IN addr;
-    int len = sizeof(addr);
-    int n = recvfrom(sock, (char *)&data, sizeof(data), 0, (SOCKADDR *)&addr, &len);
+    SOCKADDR_STORAGE source = {0};
+    int len = sizeof(source);
+    int n = recvfrom(from_socket, (char *)&data, sizeof(data), 0, (SOCKADDR *)&source, &len);
     if (n <= 0) {
         if (n == SOCKET_ERROR) {
             int err = WSAGetLastError();
@@ -405,19 +484,19 @@ static int receive(DWORD now) {
         }
         return -1;
     }
+    Address addr = from_sockaddr(&source);
     uint32_t ip;
     uint16_t port;
-    if (!stun_mapped && mapped_address(binding, data.bytes, n, &ip, &port)) {
+    if (from_socket == sock && !stun_mapped && mapped_address(binding, data.bytes, n, &ip, &port)) {
         add_mapped(ntohl(ip), port);
-        offer(ip, port);
+        offer(&(Address){.ip = ntohl(ip), .port = port});
         if (trace) {
             fprintf(stderr, "PC offered server-reflexive address\n");
             fflush(stderr);
         }
         stun_mapped = TRUE;
     }
-    if (has_peer_token && endpoint.sin_port && addr.sin_port == endpoint.sin_port &&
-        addr.sin_addr.s_addr == endpoint.sin_addr.s_addr && repair_receive(data.bytes, n, token)) {
+    if (has_peer_token && endpoint.port && same_address(&addr, &endpoint) && repair_receive(data.bytes, n, token)) {
         SetEvent(changed); // The game may be waiting for it before a load.
         return 0;
     }
@@ -427,8 +506,7 @@ static int receive(DWORD now) {
     heard_peer = TRUE;
     peer_answered |= p->echo != 0;
     add_candidate(addr);
-    if (endpoint.sin_port && (addr.sin_port != endpoint.sin_port ||
-                              addr.sin_addr.s_addr != endpoint.sin_addr.s_addr)) {
+    if (endpoint.port && !same_address(&addr, &endpoint)) {
         // Ignore packets from other addresses while our path is healthy, unless
         // the guest explicitly signals it lost our current path_id.
         if (!seat && (p->flags & PKT_FLAG_RECONNECT) && p->path_id == local.path_id)
@@ -436,7 +514,7 @@ static int receive(DWORD now) {
         else
             return 0;
     }
-    if (!seat && endpoint.sin_port && (p->flags & PKT_FLAG_RECONNECT) &&
+    if (!seat && endpoint.port && (p->flags & PKT_FLAG_RECONNECT) &&
         p->path_id == local.path_id) {
         begin_reconnect(now);
     }
@@ -446,17 +524,16 @@ static int receive(DWORD now) {
     BOOL timed = FALSE; // An answer to the host's own packet, on a path it may still pick.
     // Only the host nominates a path. Otherwise simultaneous replies from
     // LAN and public addresses can leave the peers locked to different pairs.
-    if (!endpoint.sin_port) {
+    if (!endpoint.port) {
         if (!seat) {
             const Path *path = NULL;
-            Address from = {ntohl(addr.sin_addr.s_addr), ntohs(addr.sin_port)};
             if (fresh_echo(p->echo, probe_start, now, timeout_ms)) {
                 timed = TRUE;
-                path_heard(&paths, from, now - p->echo, now);
+                path_heard(&paths, addr, now - p->echo, now);
                 path = path_choose(&paths, now, was_playing);
             }
             // The guest takes the path this packet's answer goes out on, so wait for the best one's turn.
-            if (path && path->at.ip == from.ip && path->at.port == from.port) {
+            if (path && same_address(&path->at, &addr)) {
                 endpoint = addr;
                 DWORD rtt = path->rtt;
                 report_path();
@@ -519,15 +596,15 @@ static int receive(DWORD now) {
         local.path_id = p->path_id;
     }
     // While the host still times its paths, answering an answer would go back and forth for ever.
-    if (endpoint.sin_port ? !p->delay || !local.delay || !peer.delay || p->path_id != local.path_id ||
+    if (endpoint.port ? !p->delay || !local.delay || !peer.delay || p->path_id != local.path_id ||
                                 (p->flags & PKT_FLAG_RECONNECT)
                           : !timed)
         send_packet(&addr);
-    if (!endpoint.sin_port)
+    if (!endpoint.port)
         local.echo = 0; // Don't echo this address's timestamp on other paths.
     else if (p->path_id == local.path_id && p->echo && now - p->echo < timeout_ms)
         record_ping(now, now - p->echo);
-    if (endpoint.sin_port && p->path_id == local.path_id) {
+    if (endpoint.port && p->path_id == local.path_id) {
         BOOL new_echo = p->echo && p->echo != last_echo && now - p->echo < timeout_ms;
         stats_record_arrival(last_arrival ? (double)(now - last_arrival) : -1,
                              new_echo ? (double)(now - p->echo) : -1);
@@ -555,6 +632,10 @@ static DWORD WINAPI network(void *unused) {
         finish("Could not start UDP link");
         return 1;
     }
+    if (sock_six != INVALID_SOCKET && WSAEventSelect(sock_six, events[1], FD_READ)) {
+        closesocket(sock_six);
+        sock_six = INVALID_SOCKET;
+    }
     // It only copies and sends; a late pad costs the other player a frame.
     BOOL raised = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
     fprintf(stderr, "Podrace PC: scheduling: link priority HIGHEST %s(%lu)\n",
@@ -572,14 +653,15 @@ static DWORD WINAPI network(void *unused) {
         BOOL was_heard = heard_peer;
         if (event == WAIT_OBJECT_0 + 1) {
             WSANETWORKEVENTS pending;
+            // Resets the event before it asks either socket, so a packet that arrives meanwhile sets it again.
             WSAEnumNetworkEvents(sock, events[1], &pending);
-            for (;;) {
-                int got = receive(now);
-                if (got < 0)
-                    break;
-                // Until there's a link, packets that only arrive one way don't count as progress.
-                if (got > 0 && (local.delay || !was_heard))
-                    seen = now;
+            if (sock_six != INVALID_SOCKET)
+                WSAEnumNetworkEvents(sock_six, NULL, &pending);
+            for (unsigned six = 0; six < 2; ++six) {
+                for (int got; (!six || sock_six != INVALID_SOCKET) && (got = receive(six ? sock_six : sock, now)) >= 0;)
+                    // Until there's a link, packets that only arrive one way don't count as progress.
+                    if (got > 0 && (local.delay || !was_heard))
+                        seen = now;
             }
         }
         BOOL had_link = local.delay != 0;
@@ -601,9 +683,9 @@ static DWORD WINAPI network(void *unused) {
                 status_line("connecting", detail);
             }
         }
-        if (endpoint.sin_port && !reconnecting && now - seen >= RECONNECT_AFTER_MS) {
+        if (endpoint.port && !reconnecting && now - seen >= RECONNECT_AFTER_MS) {
             begin_reconnect(now);
-        } else if (!endpoint.sin_port && now - last_reprobe >= STUN_RETRY_MS) {
+        } else if (!endpoint.port && now - last_reprobe >= STUN_RETRY_MS) {
             last_reprobe = now;
             offer_local_addresses();
             start_stun();
@@ -611,7 +693,7 @@ static DWORD WINAPI network(void *unused) {
         // Resend even if the game is blocked on input or loading a level.
         if (event == WAIT_OBJECT_0 || now - sent >= 40) {
             sent = local.sent = now;
-            if (endpoint.sin_port)
+            if (endpoint.port)
                 send_packet(&endpoint);
             else
                 for (unsigned i = 0; i < count; ++i)
@@ -619,8 +701,8 @@ static DWORD WINAPI network(void *unused) {
         }
         // After the pads, and at a rate that leaves room for them.
         uint32_t extra[256];
-        for (unsigned size; endpoint.sin_port && (size = repair_poll(extra, pacing_now_ms(), link_ping_ms()));)
-            sendto(sock, (char *)extra, size, 0, (SOCKADDR *)&endpoint, sizeof(endpoint));
+        for (unsigned size; endpoint.port && (size = repair_poll(extra, pacing_now_ms(), link_ping_ms()));)
+            send_to(&endpoint, extra, size);
         LeaveCriticalSection(&lock);
     }
 }

@@ -76,8 +76,9 @@ The run ends when nothing arrives from the other game for a minute on GameCube, 
 ## When the direct link won't connect
 
 The two games connect directly. Most homes can, but two players who both have a strict network can't: some mobile
-networks, schools, workplaces, and providers that share one address between customers. The room then stays on **Finding
-a path to** your partner, or says **Couldn't connect** and what seems to be in the way. Try these in order:
+networks, schools, workplaces, and providers that share one address between customers. On PC, two such networks can still
+connect if both have IPv6, which Podrace uses by itself. Otherwise the room stays on **Finding a path to** your partner, or
+says **Couldn't connect** and what seems to be in the way. Try these in order:
 
 1. **Firewall and VPN.** On PC, allow `LegoStarwars.exe` through Windows Defender Firewall on both computers. Turn off any
    VPN.
