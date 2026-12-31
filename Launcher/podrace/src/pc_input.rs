@@ -373,6 +373,13 @@ impl Player {
 
     /// What their controller turned out to be, now that it's connected.
     pub fn found(&mut self, pads: &[Option<crate::pc_pads::Pad>]) {
+        if let Some(n) = self.numbered().filter(|n| pads.get(usize::from(*n) - 1).is_none_or(Option::is_none)) {
+            // Those numbers went by which controllers there were, in the order of their ports.
+            let ports = (5..=8).filter(|port| pads.get(usize::from(*port) - 1).is_some_and(Option::is_some));
+            if let Some(port) = ports.into_iter().nth(usize::from(n) - 1) {
+                (self.controller, self.gamecube) = (Some(port), false);
+            }
+        }
         let pad = self.controller.and_then(|n| *pads.get(usize::from(n).checked_sub(1)?)?);
         let Some(gamecube) = pad.map(|p| p.gamecube).filter(|g| *g != self.gamecube) else { return };
         self.gamecube = gamecube;
@@ -387,6 +394,20 @@ impl Player {
                 *lb = l;
             }
         }
+    }
+
+    /// The number of a GameCube controller that was found as an Xbox one, by gc2sdl or by Wine before Podrace kept
+    /// Wine off the adapter.
+    fn numbered(&self) -> Option<u8> {
+        self.controller.filter(|n| self.gamecube && (1..=4).contains(n))
+    }
+
+    /// Who plays when the game starts: without gc2sdl, such a controller is on the adapter's port of that number.
+    pub fn on_adapter(mut self, gc2sdl: bool) -> Self {
+        if let Some(n) = self.numbered().filter(|_| !gc2sdl) {
+            (self.controller, self.gamecube) = (Some(n + 4), false);
+        }
+        self
     }
 
     /// Changes device. Buttons left as they came become the new controller's own defaults.
@@ -556,6 +577,42 @@ mod tests {
         player.bind(4, 8);
         player.found(&pad(true));
         assert_eq!((player.buttons[4], player.buttons[10]), (20, 9));
+    }
+
+    #[test]
+    fn a_controller_wine_numbered_goes_back_to_its_port() {
+        let numbered = |n| {
+            let mut player = defaults(0);
+            player.choose(Some(n));
+            player.gamecube = true;
+            player.buttons = default_buttons(Kind::GameCube);
+            player.bind(4, 9);
+            player
+        };
+        let seen = |devices: &[usize]| {
+            let mut pads = [None; DEVICES as usize];
+            devices.iter().for_each(|n| pads[n - 1] = Some(crate::pc_pads::Pad::default()));
+            pads
+        };
+        let found = |n, devices: &[usize]| {
+            let mut player = numbered(n);
+            player.found(&seen(devices));
+            assert_eq!(player.buttons, numbered(n).buttons);
+            player.controller
+        };
+        assert_eq!([found(1, &[5, 6]), found(2, &[5, 6])], [Some(5), Some(6)]);
+        // The only one, in port 3.
+        assert_eq!(found(1, &[7]), Some(7));
+        // The second isn't there yet, or none is.
+        assert_eq!([found(2, &[5]), found(1, &[]), found(1, &[9])], [Some(2), Some(1), Some(1)]);
+
+        assert_eq!(numbered(2).on_adapter(false).encode()[..2], *"06");
+        assert_eq!(numbered(2).on_adapter(true), numbered(2));
+        let mut xbox = defaults(0);
+        xbox.choose(Some(1));
+        assert_eq!(xbox.on_adapter(false), xbox);
+        xbox.found(&seen(&[5]));
+        assert_eq!(xbox.controller, Some(1));
     }
 
     #[test]

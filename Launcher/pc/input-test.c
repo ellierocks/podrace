@@ -263,6 +263,20 @@ static void test_calibration(void) {
         memcpy(before, axis, sizeof(before));
     }
 
+    // Calibrated where corners were 100% of both axes, as the launcher gives it (Shape::encode in pc_stick.rs), and
+    // played where they're 71%, as with gc2sdl's --stick-range 64 and then SDL. Every corner still runs.
+    const StickShape square = {{-512, -512}, {{32255, -512}, {22658, 22658}, {-512, 32255}, {-23317, 23017},
+                                              {-32767, -512}, {-23682, -23682}, {-512, -32767}, {23017, -23317}}};
+    assert(stick_shape_valid(&square));
+    for (int degrees = 0; degrees < 360; ++degrees) {
+        double angle = degrees * 3.14159265358979 / 180;
+        SHORT raw[2] = {(SHORT)(cos(angle) * 32767), (SHORT)(sin(angle) * 32767)};
+        float steps[2];
+        stick_calibrate(&square, raw, axis);
+        shape_stick(axis, steps);
+        assert(fmaxf(fabsf(steps[0]), fabsf(steps[1])) > 0.99f * STICK_FULL);
+    }
+
     char text[512];
     int n = sprintf(text, "5:%d,%d", shape.rest[0], shape.rest[1]);
     for (int i = 0; i < 8; ++i)

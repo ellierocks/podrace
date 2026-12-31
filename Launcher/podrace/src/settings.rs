@@ -363,7 +363,8 @@ impl Settings {
 
     /// What the game gets of these players' controls.
     pub fn pc_controls(&self, players: [crate::pc_input::Player; 2]) -> crate::pc_input::Controls {
-        crate::pc_input::Controls { players, sticks: self.pc_sticks.clone() }
+        let gc2sdl = !crate::pc::WINE || crate::gc_adapter::gc2sdl_runs();
+        crate::pc_input::Controls { players: players.map(|p| p.on_adapter(gc2sdl)), sticks: self.pc_sticks.clone() }
     }
 
     pub fn pc_display(&self) -> crate::pc::Display {
