@@ -7,8 +7,8 @@ this plan on 30 December 2026. What was planned, tested and ruled for 1.0 is in 
 | Version | Goal |
 |---|---|
 | **1.0.x** | [Fix what's already known](#10x-fixes) |
-| **1.1** | [Better videos](#11-better-videos), the proof that runners send in |
-| **1.2** | [Make it yours](#12-make-it-yours): lightsaber colours and profile pictures |
+| **1.2** | [Better videos](#12-better-videos), the proof that runners send in |
+| **1.3** | [Make it yours](#13-make-it-yours): lightsaber colours and profile pictures |
 | **2.0** | [A new room system](#20-a-new-room-system) |
 
 There are no dates. What players report can change the order.
@@ -37,7 +37,7 @@ No result is written down for any of these. The [Windows check](pc-windows-check
 - Saving a whole run as a video on Windows, and with a graphics card's encoder.
 - Updating from inside Podrace on real Windows, from the installer and from the zip.
 
-## 1.1: better videos
+## 1.2: better videos
 
 Runners submit a video to [speedrun.com](https://www.speedrun.com/lsw), as they always have. Podrace makes that video quick to get from
 a replay.
@@ -62,7 +62,7 @@ Experiments for faster exports, each measured separately on an otherwise idle St
 [slp2mp4](https://github.com/davisdude/slp2mp4) is a useful reference for resource scheduling, queued work and
 timestamps.
 
-## 1.2: make it yours
+## 1.3: make it yours
 
 Free for everyone. Donations go through Ko-fi and unlock nothing.
 
