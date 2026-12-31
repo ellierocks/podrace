@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include <assert.h>
+#include <winsock2.h>
 #include "hooks.c"
+#include "priority.h"
 
 static void test_math(void) {
     WORD control = 0x0b7f;
@@ -892,7 +894,34 @@ static void test_answers_windows(void) {
     WaitForMultipleObjects(2 * WAYS, threads, TRUE, 10000);
 }
 
+// Whether Windows can do it differs, as Windows Server mostly can't. It mustn't get in the way of sending.
+static void test_priority(void) {
+    WSADATA data;
+    assert(!WSAStartup(MAKEWORD(2, 2), &data));
+    SOCKET from = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP), to = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+    SOCKADDR_IN at = {.sin_family = AF_INET, .sin_addr.s_addr = htonl(INADDR_LOOPBACK)}, public = at;
+    int length = sizeof(at);
+    assert(!bind(to, (SOCKADDR *)&at, sizeof(at)) && !getsockname(to, (SOCKADDR *)&at, &length));
+    SOCKADDR_IN any = {.sin_family = AF_INET};
+    assert(!bind(from, (SOCKADDR *)&any, sizeof(any)));
+    public.sin_addr.s_addr = htonl(0x08080808);
+    public.sin_port = htons(9);
+    priority_follow(from, (SOCKADDR *)&public, sizeof(public));
+    printf("network priority, a public address: %d\n", priority_marked(20000));
+    priority_follow(from, (SOCKADDR *)&at, sizeof(at));
+    printf("network priority, this PC: %d\n", priority_marked(20000));
+    fflush(stdout);
+    DWORD wait = 5000;
+    setsockopt(to, SOL_SOCKET, SO_RCVTIMEO, (char *)&wait, sizeof(wait));
+    char got[4] = "";
+    assert(sendto(from, "pad", 4, 0, (SOCKADDR *)&at, sizeof(at)) == 4);
+    assert(recv(to, got, 4, 0) == 4 && !strcmp(got, "pad"));
+    closesocket(from);
+    closesocket(to);
+}
+
 int main(void) {
+    test_priority();
     test_answers_windows();
     test_stock_timing();
     test_math();
