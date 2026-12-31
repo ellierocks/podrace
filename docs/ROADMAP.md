@@ -40,9 +40,6 @@ A review on 30 December 2026 found these, and none held up 1.0.
   restart the game often can use it up, and then nobody new can share until midnight UTC. Count in smaller steps.
 - **Queues without a limit:** the chat log, and `podrace-server`'s outgoing messages per player. Bound them, and time
   out `podrace-server`'s handshake. The signals that arrive before the game is up are limited since #438.
-- **An update that is interrupted halfway** (a crash or power cut while files are swapped) has nothing to recover from,
-  and a failed rollback isn't reported. Copy and check beside the destination first, swap last, and keep a journal.
-- **Deleting a PC run of several files** stops at the first one it can't remove, which leaves part of the run.
 
 ### Still to try with people
 
