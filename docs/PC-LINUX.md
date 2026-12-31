@@ -52,6 +52,23 @@ desktop: Hyprland needs `general:allow_tearing` and an `immediate` rule for the 
 For the least delay, play in **Fullscreen** with VSync off, and turn on variable refresh and tearing in your desktop's display settings
 if it has them. Close programs that keep the processor busy: they delay the game far more than any setting here.
 
+### Native Wayland
+
+Some scaled desktops, such as Hyprland at 150%, tell X11 programs that the screen is smaller than it is, and stretch what they draw. The
+game looks blocky there. Settings then has **Native Wayland** under **Display**, for **Fullscreen**: the game draws at your screen's full
+resolution, still in 4:3 and without stretching. Delay and smoothness stay the same.
+
+It needs another Wine, which Podrace downloads when you turn it on: about 75 MB, and 1.2 GB in `~/.local/share/podrace/wine-wayland`.
+Until that's ready, the game runs as before. Turn it off, and Podrace deletes that Wine the next time it starts.
+
+You don't see the setting where it wouldn't help or might show the wrong size:
+
+- Your desktop isn't scaled, or already gives X11 games the full resolution, as KDE Plasma does.
+- You have screens of different sizes. Wine can't choose which one the game opens on.
+- You use a Wine of your own with `PODRACE_WINE` or `PODRACE_WINEPREFIX`.
+
+On a desktop without X11, the game always runs this way.
+
 ## Environment variables
 
 | Variable | What it does |

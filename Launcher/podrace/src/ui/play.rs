@@ -18,6 +18,7 @@ impl App {
         if self.own_wine.is_none() {
             self.update_own_wine(false);
         }
+        self.get_wayland_wine(false);
         self.set_up_own_wine();
         let mut report = self.pc_linux.as_ref().map(|m| m.report())?;
         // With a Wine that works, an update of Podrace's own is nothing to wait for.

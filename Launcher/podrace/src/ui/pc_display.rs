@@ -3,8 +3,15 @@
 use super::settings_page::choice;
 use super::*;
 
-/// How this player's PC game is shown. `saved` names the size from the game's own options.
-pub(super) fn pc_display_options(ui: &mut egui::Ui, s: &mut settings::Settings, saved: &str) {
+/// How this player's PC game is shown. `saved` names the size from the game's own options. `wayland` is whether to
+/// offer that, and `wine` how far the Wine for it is.
+pub(super) fn pc_display_options(
+    ui: &mut egui::Ui,
+    s: &mut settings::Settings,
+    saved: &str,
+    wayland: bool,
+    wine: Option<&pc::own_wine::Status>,
+) {
     let rates = !pc::WINE && !s.pc_windowed && !s.pc_borderless;
     ui.columns(2, |cols| {
         let mut modes = vec![(None, saved.to_owned())];
@@ -84,6 +91,25 @@ pub(super) fn pc_display_options(ui: &mut egui::Ui, s: &mut settings::Settings, 
             );
         }
     });
+    if wayland && !s.pc_windowed {
+        setting_switch(
+            ui,
+            "Native Wayland",
+            &mut s.pc_wayland,
+            "Your desktop is scaled. It has X11 games draw at a lower resolution and stretches the picture. With this on, \
+             the game draws at your screen's full resolution. It needs another Wine, about 75 MB to download.",
+        );
+        let note = match wine.filter(|_| s.pc_wayland) {
+            Some(pc::own_wine::Status::Failed(why)) => {
+                Some(format!("The game doesn't use Wayland yet: {why}. Turn this off and on to try again."))
+            }
+            Some(status) => status.doing(),
+            None => None,
+        };
+        if let Some(note) = note {
+            ui.label(RichText::new(note).small().color(WEAK));
+        }
+    }
     if s.pc_windowed {
         ui.columns(2, |cols| {
             choice(
