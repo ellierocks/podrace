@@ -6,7 +6,7 @@
 #include "replay-format.h"
 #include "splits.c"
 
-static uint8_t file[4096];
+static uint8_t file[1 << 16];
 static size_t length;
 static uint32_t crc;
 
@@ -476,6 +476,108 @@ static void queued_states(void) {
     assert(!podp_next(&r, &c) && !r.cut && !r.damaged);
 }
 
+// Every input goes through the recorder and then the player's own reader, and has to come out as it was.
+typedef unsigned short WCHAR;
+typedef long LONG;
+enum { DESYNC_WORDS = 6, MAX_DESYNCS = 64 };
+// As in replay.h, which needs Windows.
+enum { REPLAY_MARKER_LEVEL = 1, REPLAY_MARKER_LOAD, REPLAY_MARKER_PAUSE, REPLAY_MARKER_DESYNC };
+enum { REPLAY_DESYNC = 1, REPLAY_REPAIRED, REPLAY_GAVE_UP };
+typedef struct {
+    uint32_t frame;
+    uint8_t kind;
+    int32_t value;
+} ReplayMarker;
+typedef struct {
+    uint32_t start_frame, end_frame;
+    int32_t level;
+    uint8_t kind, flags;
+    char name[64];
+} ReplayRoom;
+#ifndef max
+#define max(a, b) ((a) > (b) ? (a) : (b))
+#endif
+#define say(...) fprintf(stderr, __VA_ARGS__)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wunused-function"
+#pragma GCC diagnostic ignored "-Wunused-variable"
+// The recorder has its own of these names, and in the game each is in a file of its own.
+#define room_splits played_rooms
+#define repaired_at played_repaired_at
+#include "replay-file.h"
+#undef room_splits
+#undef repaired_at
+#pragma GCC diagnostic pop
+
+static PadWord given[MAX_BATCH + BATCH][2];
+static uint32_t inputs;
+
+static void read_back(void) {
+    // As the recorder writes them: some at a time, or up to a full batch after it had to wait.
+    const uint32_t batches[] = {inputs < BATCH ? inputs : BATCH, inputs < BATCH ? 0 : inputs - BATCH};
+    begin(PODP_VERSION);
+    written_steps = written_hashes = rooms_written = 0;
+    splits_init(&room_splits);
+    for (uint32_t i = 0; i < inputs; ++i)
+        steps[i] = (Step){.frame = i + 1, .hash = i, .pad = {given[i][0], given[i][1]}, .has_hash = i % HASH_EVERY == 0,
+                          .progress.split = {.level = 2, .request = -1}};
+    for (uint32_t b = 0, from = 0; b < 2; from += batches[b++])
+        assert(!batches[b] || write_steps(from, batches[b]));
+    uint8_t footer[4];
+    put_u32(footer, inputs);
+    assert(write_chunk(PODP_FOOTER, footer, sizeof(footer)));
+    splits_free(&room_splits);
+
+    static Recording recording;
+    recording = (Recording){.pads = recording.pads, .pads_room = recording.pads_room,
+                            .checks = recording.checks, .checks_room = recording.checks_room};
+    rec = &recording;
+    PodpReader r;
+    assert(podp_open(&r, file, length) && load_chunks(&r) == WHOLE && rec->frame_count == inputs);
+    for (uint32_t i = 0; i < inputs; ++i)
+        for (unsigned p = 0; p < 2; ++p)
+            if (rec->pads[i][p] != given[i][p]) {
+                fprintf(stderr, "Player %u's %08x came back as %08x, beside %08x\n", p + 1, given[i][p],
+                        rec->pads[i][p], given[i][1 - p]);
+                abort();
+            }
+    inputs = 0;
+}
+
+static void input(PadWord one, PadWord two) {
+    assert(pad_valid(one) && pad_valid(two));
+    given[inputs][0] = one;
+    given[inputs][1] = two;
+    if (++inputs == MAX_BATCH + BATCH)
+        read_back();
+}
+
+static PadWord buttons_of(unsigned i) { return (i & 31) << 4 | (PadWord)(i >> 5 & 3) << 16; }
+
+static void every_input(void) {
+    // All that a player's direction can be: keys, a cell of the old grid, or a stick's two bytes.
+    static PadWord all[16 + STICK_SPAN * STICK_SPAN + 65536];
+    unsigned count = 0;
+    for (PadWord keys = 0; keys < 16; ++keys)
+        all[count++] = keys;
+    for (int cell = 16; cell < 16 + STICK_SPAN * STICK_SPAN; ++cell)
+        all[count++] = (PadWord)(cell >> 4 << 9 | (cell & 15));
+    for (unsigned bytes = 0; bytes < 65536; ++bytes)
+        if (pad_valid(pad_bytes(bytes >> 8, bytes & 255)))
+            all[count++] = pad_bytes(bytes >> 8, bytes & 255);
+    // Each of them for either player, beside another one of the other's, with changing buttons.
+    for (unsigned i = 0; i < count; ++i)
+        input(all[i] | buttons_of(i), all[(i * 7919ull + 31) % count] | buttons_of(i / 128 + i * 5));
+    // A few of each kind, with every mix of what both players hold. Even and odd bytes are kept apart.
+    const PadWord some[] = {0, 1, 10, pad_direction(3, -7), pad_bytes(255, 118), pad_bytes(123, 163), pad_bytes(0, 1)};
+    enum { SOME = sizeof(some) / sizeof(*some) };
+    for (unsigned i = 0; i < SOME * SOME; ++i)
+        for (unsigned held = 0; held < 128 * 128; ++held)
+            input(some[i % SOME] | buttons_of(held & 127), some[i / SOME] | buttons_of(held >> 7));
+    if (inputs)
+        read_back();
+}
+
 int main(void) {
     crc_slicing();
     bytes();
@@ -485,5 +587,6 @@ int main(void) {
     room_splits_test();
     loads_test();
     queued_states();
+    every_input();
     puts("replay tests: ok");
 }
