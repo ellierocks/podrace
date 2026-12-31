@@ -16,22 +16,54 @@ use podrace_proto::{
     MAX_MODS, MAX_MOD_CHARS, PROTOCOL, SEAT_HOLD_SECS,
 };
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, Notify};
 use tokio_tungstenite::tungstenite::handshake::server::{Request, Response};
 use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 use tokio_tungstenite::tungstenite::Message;
 
+/// For the WebSocket handshake, and then for the hello.
 const HELLO_TIMEOUT: Duration = Duration::from_secs(10);
+/// A connection that takes nothing for this long is gone.
+const SEND_TIMEOUT: Duration = Duration::from_secs(20);
 const PING_EVERY: Duration = Duration::from_secs(20);
 const MAX_CONNECTIONS: usize = 2_000;
 const MAX_CHAT: usize = 300;
 /// Signals kept for a player whose connection dropped, to pass on when they're back.
 const MAX_HELD_SIGNALS: usize = 64;
 
+/// Messages waiting for one player: the held signals and a few more, many times over. One that falls this far
+/// behind is dropped, so nobody takes more memory than that. The launcher comes back if it's mid-run.
+const QUEUE: usize = 256;
+/// Messages one connection may send to a room in a minute, as in the Worker (Launcher/cloudflare/src/limits.ts).
+const ROOM_RATE: u32 = 300;
+const RATE_WINDOW: Duration = Duration::from_secs(60);
+const TOO_MUCH: &str = "Your Podrace sent too much at once. Wait a minute, then join again.";
+
+/// What a player is still to be sent.
+#[derive(Clone)]
+struct Outbox {
+    tx: mpsc::Sender<ServerMsg>,
+    /// Ends the connection once `tx` is full.
+    full: Arc<Notify>,
+}
+
+fn outbox() -> (Outbox, mpsc::Receiver<ServerMsg>) {
+    let (tx, rx) = mpsc::channel(QUEUE);
+    (Outbox { tx, full: Arc::default() }, rx)
+}
+
+impl Outbox {
+    fn send(&self, msg: ServerMsg) {
+        if let Err(mpsc::error::TrySendError::Full(_)) = self.tx.try_send(msg) {
+            self.full.notify_one();
+        }
+    }
+}
+
 struct Member {
     id: String,
     player: PlayerInfo,
-    tx: mpsc::UnboundedSender<ServerMsg>,
+    tx: Outbox,
     /// Takes the seat back after a dropped connection (`Hello::resume`).
     token: String,
     /// The connection holding the seat, so an old one that closes late leaves the new one be.
@@ -161,7 +193,8 @@ async fn connection(stream: TcpStream, addr: SocketAddr, state: &Shared) {
         code = live::code(request.uri());
         Ok(response)
     };
-    let Ok(ws) = tokio_tungstenite::accept_hdr_async_with_config(stream, read_path, Some(config)).await else {
+    let handshake = tokio_tungstenite::accept_hdr_async_with_config(stream, read_path, Some(config));
+    let Ok(Ok(ws)) = tokio::time::timeout(HELLO_TIMEOUT, handshake).await else {
         return;
     };
     if let Some(code) = code {
@@ -201,7 +234,8 @@ async fn connection(stream: TcpStream, addr: SocketAddr, state: &Shared) {
         ..player
     };
 
-    let (tx, mut rx) = mpsc::unbounded_channel::<ServerMsg>();
+    let (tx, mut rx) = outbox();
+    let full = tx.full.clone();
     let joined = {
         let mut s = state.lock().unwrap();
         s.next_conn += 1;
@@ -224,13 +258,15 @@ async fn connection(stream: TcpStream, addr: SocketAddr, state: &Shared) {
     };
     eprintln!("{addr}: {id} in room {code} seat {seat}");
 
+    let (mut since, mut count) = (Instant::now(), 0);
     let mut ping = tokio::time::interval(PING_EVERY);
     loop {
         tokio::select! {
+            _ = full.notified() => break,
             out = rx.recv() => {
                 let Some(out) = out else { break };
                 let text = serde_json::to_string(&out).unwrap();
-                if sink.send(Message::text(text)).await.is_err() {
+                if !matches!(tokio::time::timeout(SEND_TIMEOUT, sink.send(Message::text(text))).await, Ok(Ok(()))) {
                     break;
                 }
             }
@@ -238,6 +274,14 @@ async fn connection(stream: TcpStream, addr: SocketAddr, state: &Shared) {
                 match incoming {
                     Some(Ok(Message::Text(text))) => {
                         let Ok(msg) = serde_json::from_str::<ClientMsg>(&text) else { break };
+                        if since.elapsed() >= RATE_WINDOW {
+                            (since, count) = (Instant::now(), 0);
+                        }
+                        count += 1;
+                        if count > ROOM_RATE {
+                            let _ = tokio::time::timeout(SEND_TIMEOUT, refuse(&mut sink, TOO_MUCH.into())).await;
+                            break;
+                        }
                         let mut s = state.lock().unwrap();
                         on_message(&mut s, &code, seat, msg);
                     }
@@ -246,7 +290,8 @@ async fn connection(stream: TcpStream, addr: SocketAddr, state: &Shared) {
                 }
             }
             _ = ping.tick() => {
-                if sink.send(Message::Ping(Vec::new().into())).await.is_err() {
+                let sent = tokio::time::timeout(SEND_TIMEOUT, sink.send(Message::Ping(Vec::new().into()))).await;
+                if !matches!(sent, Ok(Ok(()))) {
                     break;
                 }
             }
@@ -283,7 +328,7 @@ fn join(
     s: &mut State,
     room: Option<String>,
     player: PlayerInfo,
-    tx: mpsc::UnboundedSender<ServerMsg>,
+    tx: Outbox,
     conn: u64,
     from: Option<IpAddr>,
     now: Instant,
@@ -319,7 +364,7 @@ fn join(
     let seat = (0..2)
         .find(|&i| room.seats[i].is_none() && room.away[i].is_none())
         .ok_or_else(|| format!("Room {code} is full."))?;
-    let _ = tx.send(ServerMsg::Joined {
+    tx.send(ServerMsg::Joined {
         room: code.clone(),
         seat: seat as u8,
         id: id.clone(),
@@ -330,20 +375,20 @@ fn join(
         resume: Some(token.clone()),
     });
     if let Some(other) = &room.seats[1 - seat] {
-        let _ = tx.send(ServerMsg::Peer {
+        tx.send(ServerMsg::Peer {
             seat: (1 - seat) as u8,
             id: other.id.clone(),
             player: other.player.clone(),
         });
         if let Some(settings) = &room.settings {
-            let _ = tx.send(ServerMsg::RoomSettings {
+            tx.send(ServerMsg::RoomSettings {
                 settings: settings.clone(),
             });
         }
         if room.ready[1 - seat] {
-            let _ = tx.send(ServerMsg::PeerReady { ready: true });
+            tx.send(ServerMsg::PeerReady { ready: true });
         }
-        let _ = other.tx.send(ServerMsg::Peer {
+        other.tx.send(ServerMsg::Peer {
             seat: seat as u8,
             id: id.clone(),
             player: player.clone(),
@@ -367,7 +412,7 @@ fn rejoin(
     room: &str,
     token: &str,
     player: PlayerInfo,
-    tx: mpsc::UnboundedSender<ServerMsg>,
+    tx: Outbox,
     conn: u64,
 ) -> Result<(String, u8, String), String> {
     let gone = || "The room server no longer holds your seat.".to_string();
@@ -383,7 +428,7 @@ fn rejoin(
         Some(away) => (away.id, away.signals),
         None => (room.seats[seat].as_ref().unwrap().id.clone(), Vec::new()),
     };
-    let _ = tx.send(ServerMsg::Joined {
+    tx.send(ServerMsg::Joined {
         room: code.clone(),
         seat: seat as u8,
         id: id.clone(),
@@ -399,28 +444,28 @@ fn rejoin(
         .map(|m| (&m.id, &m.player))
         .or(room.away[other].as_ref().map(|a| (&a.id, &a.player)))
     {
-        let _ = tx.send(ServerMsg::Peer {
+        tx.send(ServerMsg::Peer {
             seat: other as u8,
             id: id.clone(),
             player: player.clone(),
         });
     }
     for data in signals {
-        let _ = tx.send(ServerMsg::Signal { data });
+        tx.send(ServerMsg::Signal { data });
     }
     // They may have missed any of this: a dead connection can take a while to close.
     room.ready[seat] = false;
     if room.seats[other].is_none() && room.away[other].is_none() {
-        let _ = tx.send(ServerMsg::PeerLeft);
+        tx.send(ServerMsg::PeerLeft);
     }
     if let Some(reason) = room.ended[other].clone() {
-        let _ = tx.send(ServerMsg::PeerEnded { reason });
+        tx.send(ServerMsg::PeerEnded { reason });
     }
     if room.ready[other] {
-        let _ = tx.send(ServerMsg::PeerReady { ready: true });
+        tx.send(ServerMsg::PeerReady { ready: true });
     }
     if let Some(other) = &room.seats[other] {
-        let _ = other.tx.send(ServerMsg::PeerBack);
+        other.tx.send(ServerMsg::PeerBack);
     }
     // Replacing a member drops its sender, which ends its old connection.
     room.seats[seat] = Some(Member {
@@ -441,7 +486,7 @@ fn on_message(s: &mut State, code: &str, seat: u8, msg: ClientMsg) {
     let other = 1 - me;
     let to_other = |room: &Room, msg: ServerMsg| {
         if let Some(member) = &room.seats[other] {
-            let _ = member.tx.send(msg);
+            member.tx.send(msg);
         }
     };
     match msg {
@@ -458,7 +503,7 @@ fn on_message(s: &mut State, code: &str, seat: u8, msg: ClientMsg) {
                 room.swapped = swapped;
                 room.ready = [false, false];
                 for member in room.seats.iter().flatten() {
-                    let _ = member.tx.send(ServerMsg::PlayerPorts { swapped });
+                    member.tx.send(ServerMsg::PlayerPorts { swapped });
                 }
             }
         }
@@ -472,7 +517,7 @@ fn on_message(s: &mut State, code: &str, seat: u8, msg: ClientMsg) {
             if changed {
                 room.ready = [false, false];
                 for member in room.seats.iter().flatten() {
-                    let _ = member.tx.send(ServerMsg::RoomSettings {
+                    member.tx.send(ServerMsg::RoomSettings {
                         settings: settings.clone(),
                     });
                 }
@@ -494,7 +539,7 @@ fn on_message(s: &mut State, code: &str, seat: u8, msg: ClientMsg) {
                 || !room.ready.iter().all(|r| *r)
             {
                 if let Some(member) = &room.seats[me] {
-                    let _ = member.tx.send(ServerMsg::Error {
+                    member.tx.send(ServerMsg::Error {
                         message: "Both players must be in the room and ready.".into(),
                     });
                 }
@@ -509,7 +554,7 @@ fn on_message(s: &mut State, code: &str, seat: u8, msg: ClientMsg) {
                 } else {
                     "Both players must run the same game.".into()
                 };
-                let _ = host.tx.send(ServerMsg::Error { message });
+                host.tx.send(ServerMsg::Error { message });
                 return;
             }
             let start = ServerMsg::Start {
@@ -523,7 +568,7 @@ fn on_message(s: &mut State, code: &str, seat: u8, msg: ClientMsg) {
             room.running = true;
             room.ended = [None, None];
             for member in room.seats.iter().flatten() {
-                let _ = member.tx.send(start.clone());
+                member.tx.send(start.clone());
             }
         }
         ClientMsg::Ended { reason } => {
@@ -563,7 +608,7 @@ fn leave(s: &mut State, code: &str, seat: u8, conn: u64) -> Option<String> {
     let member = room.seats[me].take().unwrap();
     if room.running {
         if let Some(other) = &room.seats[1 - me] {
-            let _ = other.tx.send(ServerMsg::PeerAway);
+            other.tx.send(ServerMsg::PeerAway);
         }
         room.away[me] = Some(Away {
             id: member.id,
@@ -606,7 +651,7 @@ fn free_seat(s: &mut State, code: &str, seat: u8) {
     }
     let other = 1 - seat as usize;
     if let Some(member) = &room.seats[other] {
-        let _ = member.tx.send(ServerMsg::PeerLeft);
+        member.tx.send(ServerMsg::PeerLeft);
     } else if room.away[other].is_none() {
         s.rooms.remove(code);
     }
@@ -634,12 +679,12 @@ mod tests {
     ) -> (
         State,
         String,
-        mpsc::UnboundedReceiver<ServerMsg>,
-        mpsc::UnboundedReceiver<ServerMsg>,
+        mpsc::Receiver<ServerMsg>,
+        mpsc::Receiver<ServerMsg>,
     ) {
         let mut s = State::default();
-        let (htx, mut hrx) = mpsc::unbounded_channel();
-        let (gtx, mut grx) = mpsc::unbounded_channel();
+        let (htx, mut hrx) = outbox();
+        let (gtx, mut grx) = outbox();
         let now = Instant::now();
         let (code, _, _) = join(&mut s, None, player("Host", host_game), htx, 1, None, now).unwrap();
         let _ = join(
@@ -752,7 +797,7 @@ mod tests {
 
     /// A join without anyone to hear the answer: the room and seat, or why not.
     fn try_join(s: &mut State, room: Option<&str>, from: Option<IpAddr>, now: Instant) -> Result<(String, u8), String> {
-        let (tx, _) = mpsc::unbounded_channel();
+        let (tx, _) = outbox();
         s.next_conn += 1;
         let conn = s.next_conn;
         join(s, room.map(str::to_string), player("Ada", None), tx, conn, from, now).map(|(code, seat, _)| (code, seat))
@@ -853,6 +898,33 @@ mod tests {
         for code in wrong_codes(&s, guesses::MAX_WRONG_CODES * 3) {
             assert_eq!(try_join(&mut s, Some(&code), None, now), no_room(&code));
         }
+    }
+
+    /// Nobody takes what is sent to the guest, so it doesn't pile up: their connection ends.
+    #[tokio::test]
+    async fn a_player_who_falls_behind_is_dropped() {
+        let (mut s, code, _hrx, mut grx) = setup_ready_room(None, None);
+        let full = s.rooms[&code].seats[1].as_ref().unwrap().tx.full.clone();
+        let chat = || ClientMsg::Chat { text: "hi".into() };
+        for _ in 0..QUEUE {
+            on_message(&mut s, &code, 0, chat());
+        }
+        let ends = |full: Arc<Notify>| async move { tokio::time::timeout(Duration::from_millis(20), full.notified()).await.is_ok() };
+        assert!(!ends(full.clone()).await);
+        on_message(&mut s, &code, 0, chat());
+        assert!(ends(full).await);
+        assert_eq!(std::iter::from_fn(|| grx.try_recv().ok()).count(), QUEUE);
+    }
+
+    /// A connection that never says what it wants doesn't stay.
+    #[tokio::test(start_paused = true)]
+    async fn a_handshake_that_never_ends_is_given_up() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let _silent = TcpStream::connect(listener.local_addr().unwrap()).await.unwrap();
+        let (stream, from) = listener.accept().await.unwrap();
+        let start = tokio::time::Instant::now();
+        let ended = tokio::time::timeout(Duration::from_secs(60), connection(stream, from, &Shared::default())).await;
+        assert!(ended.is_ok() && start.elapsed() >= HELLO_TIMEOUT);
     }
 
     type Client = tokio_tungstenite::WebSocketStream<TcpStream>;

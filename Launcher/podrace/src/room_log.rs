@@ -11,6 +11,9 @@ pub struct Log {
     runs: Vec<(u64, String)>,
 }
 
+/// Lines kept. A room can stay open for days, and its page draws them all.
+const MOST: usize = 1000;
+
 impl Log {
     pub fn push(&mut self, line: String) {
         self.push_private(line.clone(), line);
@@ -18,6 +21,10 @@ impl Log {
 
     /// A line with something in it that isn't for the report, and what the report says instead.
     pub fn push_private(&mut self, shown: String, reported: String) {
+        if self.shown.len() >= MOST {
+            self.shown.remove(0);
+            self.reported.remove(0);
+        }
         self.shown.push(shown);
         self.reported.push(reported);
     }
@@ -51,5 +58,20 @@ impl std::ops::Deref for Log {
 
     fn deref(&self) -> &[String] {
         &self.shown
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_the_last_lines_are_kept() {
+        let mut log = Log::default();
+        for n in 0..MOST + 5 {
+            log.push_chat("Ada", &n.to_string());
+        }
+        assert_eq!((log.len(), log.for_report().len()), (MOST, MOST));
+        assert_eq!((log[0].as_str(), log[MOST - 1].as_str()), ("Ada: 5", "Ada: 1004"));
     }
 }
