@@ -315,6 +315,10 @@ void stats_record_drop(double now_ms);
 void stats_record_focus(BOOL active);
 void stats_maybe_report(double now_ms);
 void stats_record_rtt(double rtt_ms);
+void stats_record_path(const char *kind, const char *adapter); // Both have to stay.
+// Since the partner's packet before this one, and since the packet this one is the first to answer.
+// Negative for neither.
+void stats_record_arrival(double gap_ms, double echo_ms);
 void stats_record_packet(uint32_t prev_last, uint32_t cur_last, uint32_t prev_path,
                          uint32_t cur_path);
 void stats_record_delay(unsigned delay, unsigned hold, BOOL rollback);

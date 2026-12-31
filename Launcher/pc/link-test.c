@@ -3,6 +3,7 @@
 #include "connect.h"
 #include "link.h"
 #include "lockstep.h"
+#include "paths.h"
 #include "stun.h"
 
 static void history(void) {
@@ -304,7 +305,55 @@ static void connect_reasons(void) {
     }
 }
 
+static void best_path(void) {
+    const Address vpn = {0x64501234, 1}, home = {0xc0a80105, 2}, internet = {0xcb007101, 3}, other = {0xcb007101, 4};
+    assert(!strcmp(path_kind(vpn.ip), "vpn") && !strcmp(path_kind(home.ip), "lan"));
+    assert(!strcmp(path_kind(internet.ip), "internet") && !strcmp(path_kind(0x7f000001), "same-pc"));
+    assert(vpn_ip(0x19000001) && vpn_ip(0x1a000001) && !vpn_ip(0x643fffff) && !vpn_ip(0x64800000));
+    uint32_t start = 0xffffff00u; // The clock may wrap.
+
+    // The VPN answers first and sooner, but the public address wins, at its lowest ping.
+    Paths paths = {0};
+    assert(!path_choose(&paths, start, 0));
+    for (uint32_t t = 0; t <= PATH_SETTLE_MS; t += 40) {
+        path_heard(&paths, vpn, 10, start + t);
+        if (t >= 200) {
+            path_heard(&paths, internet, t == 400 ? 30 : 55, start + t);
+            path_heard(&paths, other, 40, start + t);
+        }
+        const Path *path = path_choose(&paths, start + t, 0);
+        assert(t < PATH_SETTLE_MS ? !path : path && path->at.port == internet.port && path->rtt == 30);
+    }
+    // One that went quiet doesn't.
+    path_heard(&paths, vpn, 10, start + 3000);
+    assert(path_choose(&paths, start + 3000, 0)->at.port == vpn.port);
+    assert(!path_choose(&paths, start + 4000, 0));
+
+    // A VPN alone gets its turn later, and sooner after a drop.
+    for (int again = 0; again < 2; ++again) {
+        uint32_t wait = PATH_VPN_FACTOR * (again ? PATH_RESETTLE_MS : PATH_SETTLE_MS);
+        paths = (Paths){0};
+        path_heard(&paths, vpn, 1, start);
+        path_heard(&paths, vpn, 1, start + wait - 1);
+        assert(!path_choose(&paths, start + wait - 1, again));
+        assert(path_choose(&paths, start + wait, again)->at.port == vpn.port);
+    }
+
+    // One room, or one PC: nothing better can come.
+    paths = (Paths){0};
+    path_heard(&paths, vpn, 0, start);
+    path_heard(&paths, home, 1, start);
+    assert(path_choose(&paths, start, 0)->at.port == home.port);
+
+    // A full list gives up the one that has been quiet longest.
+    paths = (Paths){0};
+    for (unsigned i = 0; i <= MAX_PATHS; ++i)
+        path_heard(&paths, (Address){internet.ip, (uint16_t)(100 + i)}, 50 + i, start + i);
+    assert(paths.count == MAX_PATHS && paths.list[0].at.port == 100 + MAX_PATHS && paths.list[1].at.port == 101);
+}
+
 int main(void) {
+    best_path();
     connect_reasons();
     history();
     maximum_lead();
