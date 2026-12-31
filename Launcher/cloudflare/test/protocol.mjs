@@ -398,6 +398,65 @@ const tests = {
     await host.closes();
   },
 
+  async "who was away when the run ended hears it on the way back"() {
+    const host = await client({ room: null, player: player("Host", true) });
+    const hj = await host.next();
+    let guest = await client({ room: hj.room, player: player("Guest", true) });
+    const gj = await guest.next();
+    await guest.next();
+    await host.next();
+    const start = async () => {
+      guest.send({ t: "ready", ready: true });
+      assert.equal((await host.next()).t, "peer_ready");
+      host.send({ t: "ready", ready: true });
+      assert.equal((await guest.next()).t, "peer_ready");
+      host.send({ t: "start", delay: 2 });
+      assert.equal((await host.next()).t, "start");
+      assert.equal((await guest.next()).t, "start");
+    };
+    const back = async () => {
+      guest = await client({ room: hj.room, resume: gj.resume, player: player("Guest", true) });
+      assert.equal((await guest.next()).t, "joined");
+    };
+    const peer = { t: "peer", seat: 0, id: hj.id, player: player("Host", true) };
+    await start();
+
+    // The host resets the run and gets ready while the guest's seat is held.
+    guest.close();
+    assert.deepEqual(await host.next(), { t: "peer_away" });
+    host.send({ t: "ended", reason: "reset" });
+    host.send({ t: "ready", ready: true });
+    await host.quiet();
+    await back();
+    assert.deepEqual(await guest.next(), peer);
+    assert.deepEqual(await guest.next(), { t: "peer_ended", reason: "reset" });
+    assert.deepEqual(await guest.next(), { t: "peer_ready", ready: true });
+    assert.deepEqual(await host.next(), { t: "peer_back" });
+    guest.send({ t: "ready", ready: true });
+    assert.deepEqual(await host.next(), { t: "peer_ready", ready: true });
+    host.send({ t: "start", delay: 2 });
+    assert.equal((await host.next()).t, "start");
+    assert.equal((await guest.next()).t, "start");
+
+    // The last run's end isn't this one's.
+    const old = guest;
+    await back();
+    assert.deepEqual(await guest.next(), peer);
+    assert.deepEqual(await host.next(), { t: "peer_back" });
+    await old.closes();
+    await guest.quiet();
+
+    // The host is gone for good before the guest is back.
+    guest.close();
+    assert.deepEqual(await host.next(), { t: "peer_away" });
+    host.send({ t: "ended", reason: "stopped" });
+    host.close();
+    await new Promise((r) => setTimeout(r, 300));
+    await back();
+    assert.deepEqual(await guest.next(), { t: "peer_left" });
+    guest.close();
+  },
+
   async "mixed GameCube and PC players cannot start"() {
     const pcPlayer = (name) => ({ ...player(name), game: "pc-jp-1.0", revision: null });
     const host = await client({ room: null, player: player("GCHost") });
@@ -523,6 +582,7 @@ const tests = {
     assert.deepEqual(await badToken.next(), { t: "error", message: "The room server no longer holds your seat." });
     const back = await client({ room: hj.room, resume: hj.resume, player: player("Host") }, home);
     assert.deepEqual(await back.next(), { ...hj });
+    assert.deepEqual(await back.next(), { t: "peer_left" });
     await host.closes();
     const second = await client({ room: null, player: player("Host") }, home);
     assert.notEqual((await second.next()).room, hj.room);

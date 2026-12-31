@@ -99,9 +99,11 @@ interface Member {
   ready?: boolean;
   swapped?: boolean;
   running?: boolean;
+  /** Why this player's last game ended, until the next start: for the other one, if they were away then. */
+  ended?: string;
 }
 
-type Seated = Required<Omit<Member, "from" | "swapped" | "running">> & Pick<Member, "swapped" | "running">;
+type Seated = Required<Omit<Member, "from" | "swapped" | "running" | "ended">> & Pick<Member, "swapped" | "running" | "ended">;
 
 /** A seat whose connection dropped mid-run, held for SEAT_HOLD_MS; kept in storage. */
 interface Away {
@@ -326,18 +328,19 @@ export class Rooms extends DurableObject<Env> {
     const otherWs = seats[1 - seat];
     const otherAway = this.away.get(awayKey(code, 1 - seat));
     const away = this.away.get(awayKey(code, seat));
-    let id: string, swapped: boolean, running: boolean, signals: unknown[];
+    let id: string, swapped: boolean, running: boolean, signals: unknown[], ended: string | undefined;
     if (away) {
       this.away.delete(awayKey(code, seat));
       await this.ctx.storage.delete(awayKey(code, seat));
       ({ id, swapped, signals } = away);
-      running = otherWs ? member(otherWs).running === true : true;
+      running = otherWs ? member(otherWs).running === true : otherAway !== undefined;
     } else {
       const oldWs = seats[seat]!;
       const old = member(oldWs);
       ({ id } = old as Seated);
       swapped = old.swapped ?? false;
       running = old.running ?? false;
+      ended = old.ended;
       signals = [];
       // Unseated first, so its close doesn't give up the seat.
       oldWs.serializeAttachment({ opened: old.opened } satisfies Member);
@@ -352,9 +355,16 @@ export class Rooms extends DurableObject<Env> {
       send(ws, { t: "peer", seat: otherAway.seat, id: otherAway.id, player: otherAway.player });
     }
     for (const data of signals) send(ws, { t: "signal", data });
-    if (otherWs) send(otherWs, { t: "peer_back" });
+    // They may have missed any of this: a dead connection can take a while to close.
+    if (!otherWs && !otherAway) send(ws, { t: "peer_left" });
+    if (otherWs) {
+      const other = member(otherWs);
+      if (other.ended !== undefined) send(ws, { t: "peer_ended", reason: other.ended });
+      if (other.ready) send(ws, { t: "peer_ready", ready: true });
+      send(otherWs, { t: "peer_back" });
+    }
     seats[seat] = ws;
-    ws.serializeAttachment({ opened: member(ws).opened, code, seat, id, player, token, ready: false, swapped, running } satisfies Member);
+    ws.serializeAttachment({ opened: member(ws).opened, code, seat, id, player, token, ready: false, swapped, running, ended } satisfies Member);
     console.log(`${id} back in room ${code} seat ${seat}`);
   }
 
@@ -422,16 +432,18 @@ export class Rooms extends DurableObject<Env> {
         };
         for (const ws of seats) {
           if (!ws) continue;
-          ws.serializeAttachment({ ...member(ws), ready: false, running: true });
+          ws.serializeAttachment({ ...member(ws), ready: false, running: true, ended: undefined });
           send(ws, start);
         }
         return;
       }
-      case "ended":
+      case "ended": {
+        const reason = chars(msg.reason, 200);
         for (const ws of seats) {
-          if (ws) ws.serializeAttachment({ ...member(ws), running: false });
+          if (ws) ws.serializeAttachment({ ...member(ws), running: false, ...(ws === meWs ? { ended: reason } : {}) });
         }
-        return toOther({ t: "peer_ended", reason: chars(msg.reason, 200) });
+        return toOther({ t: "peer_ended", reason });
+      }
       case "signal": {
         // A dropped player gets the signals they missed when they're back.
         const away = this.away.get(awayKey(me.code, 1 - me.seat));
@@ -490,7 +502,7 @@ export class Rooms extends DurableObject<Env> {
     if (seat === 0) await this.ctx.storage.delete(settingsKey(code));
     const otherWs = seats[1 - seat];
     if (otherWs) {
-      otherWs.serializeAttachment({ ...member(otherWs), ready: false, swapped: false, running: false });
+      otherWs.serializeAttachment({ ...member(otherWs), ready: false, swapped: false, running: false, ended: undefined });
       send(otherWs, { t: "peer_left" });
     } else if (!this.away.has(awayKey(code, 1 - seat))) {
       await this.ctx.storage.delete(settingsKey(code));

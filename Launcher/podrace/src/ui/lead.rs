@@ -18,6 +18,7 @@ pub(super) enum Do {
     Ready(bool),
     Start,
     Stop,
+    CancelRestart,
     /// Done with the result, and ready for another run.
     Again,
     Dismiss,
@@ -385,6 +386,9 @@ impl App {
             return self.running_lead(run);
         }
         let Some(lobby) = &self.lobby else { return Lead::new(TEXT, "", "") };
+        if lobby.offline {
+            return Lead::new(TEXT, "Getting back into the room…", "The room server is out of reach. Your seat is held for two minutes.").busy();
+        }
         if let (Some(ended), false) = (&self.ended, lobby.ready) {
             return self.result_lead(ended);
         }
@@ -405,7 +409,9 @@ impl App {
         let name = &peer.player.name;
         let host = lobby.seat == 0;
         if lobby.restart && lobby.ready {
-            return Lead::new(TEXT, "Restarting the run…", "It starts again once both games have closed.").busy();
+            return Lead::new(TEXT, "Restarting the run…", format!("It starts again once {name} is ready too."))
+                .busy()
+                .link("Don't restart", Do::CancelRestart);
         }
         if lobby.starting {
             return Lead::new(GOOD, "Starting the run…", "").busy();
@@ -460,6 +466,7 @@ impl App {
                 }
             }
             Do::Start => self.start_room_run(),
+            Do::CancelRestart => self.cancel_restart("You aren't restarting the run.".into()),
             Do::Stop => {
                 if let Some(run) = &mut self.run {
                     run.stop("stopped");

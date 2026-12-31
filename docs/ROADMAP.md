@@ -25,13 +25,6 @@ There are no dates. What players report can change the order.
 
 A review on 30 December 2026 found these, and none held up 1.0.
 
-- **A reset that was accepted waits for the partner without a limit.** The host stays on "Restarting the run…" until
-  the partner's launcher readies up, and can only leave the room to get out. Give it a deadline and a way to cancel.
-- **A reset in the same moment as the partner's crash is lost:** if the partner's game ends just before this game says
-  it was reset, neither launcher starts the next run. Both players ready up by hand.
-- **A reset while one launcher has lost the room server is lost too.** The servers keep signals for a player who is
-  away, but not that the run ended or that the partner is ready, so the partner waits. Keep both for a held seat and
-  send them on the way back in.
 - **The room server has no limit on how often a client may send,** and shader lists accept any format number. One
   client could use up the Workers free plan's daily allowance, which stops rooms for everyone until midnight UTC (it
   never costs money). A host's settings are no longer written when they haven't changed (#442). Limit rates, accept

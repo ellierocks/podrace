@@ -33,15 +33,24 @@ pub(crate) struct Lobby {
     pub(crate) reconnect: Option<Reconnect>,
     /// The game's signals while offline, sent once back (the link may need them to rebuild).
     pub(crate) held_signals: Vec<serde_json::Value>,
+    /// Why our run ended while offline, for the partner once we're back.
+    pub(crate) held_end: Option<String>,
     /// The host's seat was given up mid-run: leave the room once the run ends.
     pub(crate) host_gone: bool,
     /// PC: both seats use the exact snapshot sent just before Start.
     pub(crate) host_saves: Option<pc_saves::Saves>,
     /// Protect pc-link from another launcher until we leave the room.
     pub(crate) _pc_lock: Option<std::fs::File>,
+    /// The partner lost the room server, which holds their seat.
+    pub(crate) peer_away: bool,
+    /// Back in the room: when the partner counts as gone if the server hasn't said that they're here. Servers up
+    /// to 1.0.1 don't say that they left.
+    pub(crate) peer_by: Option<std::time::Instant>,
     /// PC: a player reset the run (Ctrl+Shift+R), so both launchers ready up again once their
     /// game has closed and the host starts the next run.
     pub(crate) restart: bool,
+    /// When a restart that waits for the partner is given up.
+    pub(crate) restart_until: Option<std::time::Instant>,
     /// PC: when the last run began, and whether the next one goes on from its reset.
     pub(crate) session: u64,
     pub(crate) same_session: bool,
@@ -65,14 +74,37 @@ impl Lobby {
 
     /// The partner of the last run is gone, and with them what a reset of it had set going.
     pub(crate) fn run_partner_left(&mut self) {
-        (self.restart, self.same_session) = (false, false);
+        self.stop_restart();
         (self.run_over, self.run_with) = (None, None);
+        (self.peer_away, self.peer_by) = (false, None);
+    }
+
+    /// The next run doesn't start by itself any more, and is a new one.
+    pub(crate) fn stop_restart(&mut self) {
+        (self.restart, self.same_session, self.restart_until) = (false, false, None);
+    }
+
+    /// Our run is over: tells the partner, or keeps it until the room server is back.
+    pub(crate) fn run_ended(&mut self, reason: &str) {
+        if self.offline {
+            self.held_signals.clear();
+            self.held_end = Some(reason.into());
+        } else {
+            self.room.send(ClientMsg::Ended { reason: reason.into() });
+        }
     }
 }
 
 /// How long after a run's game closed the other player's reset still starts the next one: their message
 /// and the game closing can arrive in either order.
 pub(crate) const RESET_WINDOW: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// How long a restart waits for the partner. Their game can take 30 seconds to notice that ours is gone, and
+/// their launcher some more to get back to the room server.
+pub(crate) const RESTART_WAIT: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// How long the room server gets to say that the partner is there.
+pub(crate) const PEER_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// Signals kept for a game that hasn't started yet. The room server holds at most 64 for a player who is away.
 pub(crate) const MAX_PENDING_SIGNALS: usize = 256;

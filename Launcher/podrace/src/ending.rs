@@ -49,6 +49,11 @@ pub fn for_chat(reason: &str) -> &str {
     if reason.starts_with("PC game failed") { CRASHED } else { reason }
 }
 
+/// Whether a game that ended with this reason did so by itself, not because its player wanted it to.
+pub fn failed(reason: &str) -> bool {
+    matches!(reason, CRASHED | "the other player stopped answering") || reason.starts_with("the game stopped")
+}
+
 /// "the game was closed" as "The game was closed."
 pub fn sentence(text: &str) -> String {
     let text = text.trim();
