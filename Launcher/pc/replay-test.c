@@ -398,9 +398,9 @@ static void queued_states(void) {
     blob_head = blob_tail = UINT32_MAX - 1;
     splits_init(&room_splits);
     RunProgress progress = {.split = {.level = 2, .request = -1}, .chapters = {1}};
-    // Player 1 jumps with the stick right and a little up, the whole way.
-    const PadWord tilted = pad_fine(STICK_FULL, -35) | 0x10;
-    ReplayHistory h = {61, 61, 1, (PadWord[1][2]){{tilted, 0}}, (uint32_t[]){17},
+    // Player 1 jumps with the stick right and a little up, the whole way. Player 2 holds switch right.
+    const PadWord tilted = pad_fine(STICK_FULL, -35) | 0x10, other = pad_fine(-5, 35) | PAD_RIGHT;
+    ReplayHistory h = {61, 61, 1, (PadWord[1][2]){{tilted, other}}, (uint32_t[]){17},
                        (uint32_t[1][STATE_WORDS]){{2}}, (double[]){0}, &progress};
     replay_confirm(&h);
     assert(pending == 1 && state_from == 1 && state_at == 61 && !written_states);
@@ -435,7 +435,7 @@ static void queued_states(void) {
     replay_close(); // Always joins and flushes pending states, steps, rooms, end_saves, footer.
     assert(!active && !pending && written_states == 5 && written_steps == 67);
     const unsigned tags[] = {PODP_STATE, PODP_EVENT, PODP_STATE, PODP_STATE, PODP_STATE, PODP_STATE,
-                             PODP_FRAMES, PODP_STICKS, PODP_SUMMARY, PODP_PROGRESS, PODP_ROOMS, PODP_END_SAVES, PODP_FOOTER};
+                             PODP_FRAMES, PODP_SWITCHES, PODP_STICKS, PODP_SUMMARY, PODP_PROGRESS, PODP_ROOMS, PODP_END_SAVES, PODP_FOOTER};
     const unsigned frames[] = {61, 62, 63, 64, 66}; // Failed encode of 65 left CRC untouched & retried at 66.
     const unsigned reasons[] = {STATE_PLAY, STATE_REPAIR, STATE_REPAIR, STATE_LEAVING, STATE_REPAIR};
     PodpReader r;
@@ -447,12 +447,16 @@ static void queued_states(void) {
         if (c.tag == PODP_FRAMES) {
             // The nearest cell of the old grid, which is all that 16 bits hold: right, 6 of 22 steps up.
             assert(get_u32(c.data) == 1 && get_u16(c.data + 4) == 67);
-            assert(get_u16(c.data + 8) == (pad_direction(STICK_STEPS, -6) | 0x10) && !get_u16(c.data + 10));
+            assert(get_u16(c.data + 8) == (pad_direction(STICK_STEPS, -6) | 0x10));
+        }
+        if (c.tag == PODP_SWITCHES) {
+            // Only the switches, and a byte more, unlike before 1.1.1.
+            assert(c.size == 67 * 5 + 1 && get_u32(c.data) == 1 && c.data[4] == 8 && c.data[66 * 5 + 4] == 8);
         }
         if (c.tag == PODP_STICKS) {
-            // The two bytes the game read, for each frame with a stick, and the middle for Player 2.
+            // The two bytes the game read, for each frame with a stick.
             assert(c.size == 67 * 8 && get_u32(c.data) == 1 && get_u32(c.data + 66 * 8) == 67);
-            assert(c.data[4] == 255 && c.data[5] == 128 - 35 && c.data[6] == 128 && c.data[7] == 128);
+            assert(c.data[4] == 255 && c.data[5] == 128 - 35 && c.data[6] == pad_byte(-5) && c.data[7] == 128 + 35);
         }
         if (c.tag == PODP_PROGRESS) {
             // All of it at first, with nothing in most places, and then what changed.

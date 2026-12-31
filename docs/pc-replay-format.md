@@ -318,6 +318,11 @@ frame:
 | `u32` | Frame |
 | `u8` | Bits 0 and 1: player 1's left and right. Bits 2 and 3: player 2's |
 
+One 0 byte follows the last frame. A chunk without it is from 1.1.0 or older, where the sticks got into the same
+bits: bit 2 is also set while STICKS has a position for player 1, and bit 3 is also set if its second byte is odd.
+Bits 4 and 5 are the same for player 2, and mean nothing else. Podrace takes a switch of player 2 that player 1's
+stick hides to be as on the frame before.
+
 ### STICKS (16)
 
 Comes right after a FRAMES chunk in which someone's stick is pushed, after its SWITCHES chunk if it has one,

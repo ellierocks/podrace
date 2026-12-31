@@ -101,6 +101,22 @@ static inline int pad_stick(PadWord word, int *x, int *y) {
     return 1;
 }
 
+// What a replay's SWITCHES chunk holds for a frame: Player 1's switch left and right, then Player 2's.
+static inline unsigned pad_switches(PadWord one, PadWord two) {
+    return (one & PAD_SWITCHES) >> 16 | (two & PAD_SWITCHES) >> 16 << 2;
+}
+
+// Before 1.1.1 a stick's bits 18 and 19 got in there too, Player 1's as Player 2's switches. This is what Player 2
+// held on such a frame, whose own stick bits are gone from `two`. Where Player 1's stick hides a switch, it's as on the
+// frame `before`. The chunk only has frames with a switch held, so without any other it was one of Player 2's.
+static inline PadWord pad_unspilled(PadWord one, PadWord two, PadWord before) {
+    PadWord hidden = one & PAD_FINE ? PAD_LEFT | (one >> 19 & 1 ? PAD_RIGHT : 0) : 0;
+    PadWord held = (two & PAD_SWITCHES & ~hidden) | (before & hidden);
+    if (!held && !(one & PAD_SWITCHES))
+        held = PAD_LEFT;
+    return (two & ~(PadWord)PAD_SWITCHES) | held;
+}
+
 // The 16 bits a replay's FRAMES chunk holds: a stick as the nearest cell of the old grid.
 static inline unsigned pad_coarse(PadWord word) {
     int x, y;
