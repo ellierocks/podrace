@@ -1,19 +1,20 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-// Shows each player's stick and buttons with the game's own ring and letters, and buttons drawn to match.
+// Shows each player's stick and buttons with the game's own ring, and buttons drawn to match.
 #include "mod.h"
 #include "options.h"
-enum { TURNED = 2 }; // ART_X.
+enum { TURNED = 2, SLICES = 1 }; // ART_X.
+#define SHINE_TEXEL 0.55f
 #include "pad.h"
 
 // --- The art, in the empty strip at the bottom of the sheet of the game's font
 enum { SHEET = 512, PAINTED_X = 4, PAINTED_Y = 482 }; // A place that is clear until the drawings are in.
 static const Cell cells[ARTS] = {
     [ART_LARGE] = {0, 478, 32, 32}, [ART_X] = {33, 478, 47, 30},  [ART_Y] = {81, 478, 47, 32},
-    [ART_SMALL] = {129, 478, 26, 26}, [ART_PILL] = {156, 478, 32, 15}, [ART_SHINE] = {189, 478, 26, 21},
+    [ART_SMALL] = {129, 478, 26, 26}, [ART_PILL] = {156, 478, 32, 15}, [ART_SHINE] = {189, 478, 40, 32},
 };
 static const Cell letters[BUTTONS] = {
-    [JUMP] = {2, 7, 36, 40},     [ATTACK] = {40, 7, 32, 41},      [SPECIAL] = {291, 68, 32, 40},
-    [TAG] = {325, 67, 33, 41}, [SHOULDER_L] = {366, 7, 26, 40}, [SHOULDER_R] = {75, 67, 33, 41},
+    [JUMP] = {230, 478, 26, 30}, [ATTACK] = {257, 478, 26, 30},     [SPECIAL] = {284, 478, 26, 30},
+    [TAG] = {311, 478, 26, 30},  [SHOULDER_L] = {338, 478, 26, 30}, [SHOULDER_R] = {365, 478, 26, 30},
 };
 
 static float root(float value) {
@@ -39,8 +40,20 @@ static int nearest(Texel texel)
     return best;
 }
 
+static void put(uint8_t *sheet, int x, int y, Texel one)
+{
+    uint8_t *two = sheet + ((y / 8 * (SHEET / 8) + x / 8) * 8 + y % 8) * 4 + x % 8 / 2;
+    int colour = nearest(one);
+    *two = x & 1 ? (*two & 0xf0) | colour : (*two & 0x0f) | colour << 4;
+}
+
 static void paint(uint8_t *sheet)
 {
+    for (int button = 0; button < BUTTONS; ++button)
+        for (int i = 0; i < letters[button].wide * letters[button].high; ++i) {
+            int column = i % letters[button].wide, row = i / letters[button].wide;
+            put(sheet, letters[button].x + column, letters[button].y + row, sliced(button, column, row));
+        }
     for (int which = 0; which < ARTS; ++which) {
         const Cell *cell = &cells[which];
         for (int row = 0; row < cell->high; ++row)
@@ -48,9 +61,7 @@ static void paint(uint8_t *sheet)
                 Texel one = texel(which, which == TURNED ? middle(which, row, column) : middle(which, column, row));
                 if (which == ART_SHINE) // There is no white that can be seen through.
                     one.alpha = one.alpha > 0.5f;
-                int x = cell->x + column, y = cell->y + row, colour = nearest(one);
-                uint8_t *two = sheet + ((y / 8 * (SHEET / 8) + x / 8) * 8 + y % 8) * 4 + x % 8 / 2;
-                *two = x & 1 ? (*two & 0xf0) | colour : (*two & 0x0f) | colour << 4;
+                put(sheet, cell->x + column, cell->y + row, one);
             }
     }
 }

@@ -69,6 +69,8 @@ pub struct Options {
     pub players: Players,
     /// L and R, which only Free Play uses.
     pub shoulders: bool,
+    /// What is written on the buttons, in the looks where they can do without.
+    pub labels: bool,
     /// In percent.
     pub size: u16,
     pub on_top: bool,
@@ -83,6 +85,7 @@ impl Default for Options {
             look: Look::default(),
             players: Players::default(),
             shoulders: false,
+            labels: true,
             size: 100,
             on_top: false,
             back: [0; 3],
@@ -190,7 +193,7 @@ impl Moving {
                 moves |= options.look == Look::Podrace && steps < pad_art::MOVES;
                 steps
             });
-            let view = pad_art::View { at, scale, back: options.back, shoulders: options.shoulders, player };
+            let view = pad_art::View { at, scale, back: options.back, shoulders: options.shoulders, labels: options.labels, player };
             pad_art::draw(ui, art, options.look, &view, &self.held[player], &steps);
             at.x += (pad_art::space(options.look, options.shoulders).x + BETWEEN) * scale;
         }

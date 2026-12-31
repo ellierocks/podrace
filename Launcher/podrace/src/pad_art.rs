@@ -34,6 +34,8 @@ pub struct View {
     pub scale: f32,
     pub back: [u8; 3],
     pub shoulders: bool,
+    /// What is written on the buttons.
+    pub labels: bool,
     pub player: usize,
 }
 
@@ -46,7 +48,7 @@ impl View {
 /// How much room one player takes.
 pub fn space(look: Look, shoulders: bool) -> Vec2 {
     let (size, top) = match look {
-        Look::Podrace => (vec2(162.0, 78.0), 6.0),
+        Look::Podrace => (vec2(162.0, 78.0), 8.0),
         Look::GameCube => (vec2(165.0, 75.0), 13.0),
         Look::Xbox | Look::PlayStation => (vec2(178.0, 74.0), 21.0),
         Look::Keyboard => (vec2(214.0, 62.0), 32.0),
@@ -74,8 +76,8 @@ const LEAN: f32 = 2.2;
 const A_AT: Vec2 = vec2(69.0, -1.6);
 const B_AT: Vec2 = vec2(44.5, 16.4);
 const START_AT: Vec2 = vec2(38.5, -10.0);
-const L_AT: Vec2 = vec2(0.0, -36.0);
-const R_AT: Vec2 = vec2(88.5, -36.0);
+const L_AT: Vec2 = vec2(0.0, -37.0);
+const R_AT: Vec2 = vec2(89.5, -37.0);
 const A_SIZE: f32 = 16.8;
 const B_SIZE: f32 = 8.6;
 const START_SIZE: f32 = 6.8;
@@ -85,7 +87,7 @@ const THICK: f32 = 7.6;
 const X_WAY: Vec2 = vec2(0.97, -0.243);
 const Y_WAY: Vec2 = vec2(-0.292, -0.956);
 const PILL: f32 = 6.5;
-const THICKNESS: f32 = 5.4;
+const THICKNESS: f32 = 6.2;
 const RIM: f32 = 1.7;
 const POP: [f32; 5] = [1.06, 1.12, 1.1, 1.08, 1.06];
 const LAND: [f32; 9] = [1.0, 1.0, 1.0, 1.0, 1.01, 1.02, 1.03, 1.04, 1.05];
@@ -111,9 +113,11 @@ enum Kind {
     Pill,
     Shine,
     Ring,
+    /// By its button.
+    Letter(usize),
 }
 
-const KINDS: [Kind; 10] = [
+const KINDS: [Kind; 16] = [
     Kind::Round(A_SIZE),
     Kind::Round(B_SIZE),
     Kind::Round(START_SIZE),
@@ -124,6 +128,12 @@ const KINDS: [Kind; 10] = [
     Kind::Pill,
     Kind::Shine,
     Kind::Ring,
+    Kind::Letter(JUMP),
+    Kind::Letter(ATTACK),
+    Kind::Letter(SPECIAL),
+    Kind::Letter(TAG),
+    Kind::Letter(L),
+    Kind::Letter(R),
 ];
 
 /// Pixels of a drawing for each of the mod's units.
@@ -136,7 +146,8 @@ impl Kind {
             Self::Round(radius) => Rect::from_center_size(Pos2::ZERO, Vec2::splat(2.0 * radius + 1.0)),
             Self::X => Rect::from_min_max(pos2(15.5, -21.5), pos2(35.5, 8.5)),
             Self::Y => Rect::from_min_max(pos2(-22.5, -35.5), pos2(7.5, -14.5)),
-            Self::Pill => Rect::from_center_size(Pos2::ZERO, vec2(25.0, 12.0)),
+            Self::Pill => Rect::from_center_size(Pos2::ZERO, vec2(26.0, 13.0)),
+            Self::Letter(_) => Rect::from_center_size(Pos2::ZERO, LETTER * 2.0 / 3.0),
             Self::Shine => Rect::from_center_size(Pos2::ZERO, Vec2::splat(2.0 * A_SIZE)),
             Self::Ring => Rect::from_center_size(Pos2::ZERO, Vec2::splat(2.0 * RING + 1.0)),
         }
@@ -149,6 +160,7 @@ impl Kind {
             Self::Pill => THICKNESS,
             Self::Shine => A_SIZE,
             Self::Ring => RING,
+            Self::Letter(_) => INK,
         }
     }
 
@@ -186,6 +198,8 @@ impl Kind {
         let all = clamp((self.radius() - off) * FINE + 0.5);
         match self {
             Self::Shine => (1.0, self.crescent(p)),
+            // A letter's texels are a third of a unit.
+            Self::Letter(button) => letter_texel(button, p * 3.0),
             Self::Ring => {
                 // The tube, between two dark lines.
                 let across = off - (RING - TUBE - 0.9);
@@ -254,7 +268,7 @@ impl Art {
 
     fn draw(&self, painter: &Painter, view: &View, held: &Held, steps: &[f32; PARTS]) {
         let one = view.scale * LARGER;
-        let ring = view.at + vec2(27.0, if view.shoulders { 42.5 } else { 37.5 }) * one;
+        let ring = view.at + vec2(27.0, if view.shoulders { 44.0 } else { 37.5 }) * one;
         // How large and bright a button is.
         let look = |part: usize| {
             let step = steps[part];
@@ -264,7 +278,14 @@ impl Art {
             let left = (LAND.len() as f32 - 1.0 - step).max(0.0);
             (LAND[left as usize] * one, REST + (0.8 - REST) * left / 8.0)
         };
-        let letter = |at: Pos2, high: f32, bright: f32, text: &str| letter(painter, at, high, 0.3 + 0.7 * bright, text);
+        // On a grey one that is held it is dark, as the button is nearly white.
+        let letter = |at: Pos2, high: f32, bright: f32, part: usize| {
+            if view.labels {
+                let dark = bright >= 1.0 && part != JUMP && part != ATTACK;
+                let bright = if dark { 0.1 } else { 0.3 + 0.7 * bright };
+                self.sprite(painter, Kind::Letter(part), at, high * 3.0 / (2.0 * (9.8 + INK)), dim([1.0; 3], bright));
+            }
+        };
 
         self.sprite(painter, Kind::Ring, ring, one, RINGS[view.player]);
         // The game's directions reach the edges of a square. The ring is round.
@@ -278,50 +299,79 @@ impl Art {
         self.round(painter, cap, CAP, one, dim([0.68 * MOST; 3], grey(bright)), bright);
         self.sprite(painter, Kind::Round(HOLLOW), cap + tilt * LEAN * one, one, dim([0.52 * MOST; 3], grey(bright)));
 
-        let round = |part: usize, at: Vec2, radius: f32, colour: Option<([f32; 3], &str)>| {
+        let round = |part: usize, at: Vec2, radius: f32, colour: Option<[f32; 3]>| {
             let (size, bright) = look(part);
             let at = ring + at * one;
-            let tint = colour.map_or_else(|| dim([0.68 * MOST; 3], grey(bright)), |(c, _)| dim(c, bright));
+            let tint = colour.map_or_else(|| dim([0.68 * MOST; 3], grey(bright)), |c| dim(c, bright));
             self.round(painter, at, radius, size, tint, bright);
-            if let Some((_, text)) = colour {
-                letter(at, radius * size * 1.12, bright, text);
+            if colour.is_some() {
+                letter(at, radius * size * if radius > 11.0 { 0.82 } else { 0.98 }, bright, part);
             }
         };
         round(START, START_AT, START_SIZE, None);
-        round(ATTACK, B_AT, B_SIZE, Some((RED, "B")));
-        for (part, kind, way, text) in [(SPECIAL, Kind::X, X_WAY, "X"), (TAG, Kind::Y, Y_WAY, "Y")] {
+        round(ATTACK, B_AT, B_SIZE, Some(RED));
+        for (part, kind, way) in [(SPECIAL, Kind::X, X_WAY), (TAG, Kind::Y, Y_WAY)] {
             let (size, bright) = look(part);
             let a = ring + A_AT * one;
             self.sprite(painter, kind, a + way * BEND * (one - size), size, dim([1.0; 3], grey(bright)));
-            letter(a + way * BEND * one, 10.2 * size, bright, text);
+            letter(a + way * BEND * one, 8.0 * size, bright, part);
         }
-        round(JUMP, A_AT, A_SIZE, Some((GREEN, "A")));
+        round(JUMP, A_AT, A_SIZE, Some(GREEN));
         if view.shoulders {
-            for (part, at, text) in [(L, L_AT, "L"), (R, R_AT, "R")] {
+            for (part, at) in [(L, L_AT), (R, R_AT)] {
                 let (size, bright) = look(part);
                 let at = ring + at * one;
                 self.sprite(painter, Kind::Pill, at, size, dim([1.0; 3], grey(bright)));
-                letter(at, 8.6 * size, bright, text);
+                letter(at, 6.6 * size, bright, part);
             }
         }
     }
 }
 
-/// A letter in the menus' font, HIGH tall with its dark outline, as the game's are.
-fn letter(painter: &Painter, at: Pos2, high: f32, bright: f32, text: &str) {
-    // The outline is a tenth of the height on each side, and a capital's height a part of the font's.
-    let edge = high * 0.09;
-    let galley = crate::art::menu_layout(painter, text, (high - 2.0 * edge) / CAPITAL, 0.0);
-    let corner = at - galley.mesh_bounds.center().to_vec2();
-    for i in 0..12 {
-        let way = Vec2::angled(i as f32 / 12.0 * TAU) * edge;
-        painter.galley_with_override_text_color(corner + way, galley.clone(), Color32::from_gray(17));
-    }
-    painter.galley_with_override_text_color(corner, galley, dim([1.0; 3], bright));
-}
+/// The letters, as lines in tenths of a texel from the middle, for the buttons in the order of their bits.
+const LETTERS: [&[[f32; 4]]; 7] = [
+    &[[-80.0, 98.0, 0.0, -98.0], [0.0, -98.0, 80.0, 98.0], [-52.0, 42.0, 52.0, 42.0]],
+    &[
+        [-62.0, -98.0, -62.0, 98.0],
+        [-62.0, -98.0, 20.0, -98.0],
+        [20.0, -98.0, 52.0, -74.0],
+        [52.0, -74.0, 52.0, -32.0],
+        [52.0, -32.0, 20.0, -6.0],
+        [-62.0, -6.0, 26.0, -6.0],
+        [26.0, -6.0, 64.0, 24.0],
+        [64.0, 24.0, 64.0, 70.0],
+        [64.0, 70.0, 26.0, 98.0],
+        [26.0, 98.0, -62.0, 98.0],
+    ],
+    &[[-66.0, -98.0, 66.0, 98.0], [66.0, -98.0, -66.0, 98.0]],
+    &[[-72.0, -98.0, 0.0, 6.0], [72.0, -98.0, 0.0, 6.0], [0.0, 6.0, 0.0, 98.0]],
+    &[],
+    &[[-44.0, -98.0, -44.0, 98.0], [-44.0, 98.0, 56.0, 98.0]],
+    &[
+        [-58.0, -98.0, -58.0, 98.0],
+        [-58.0, -98.0, 20.0, -98.0],
+        [20.0, -98.0, 56.0, -70.0],
+        [56.0, -70.0, 56.0, -22.0],
+        [56.0, -22.0, 20.0, 6.0],
+        [20.0, 6.0, -58.0, 6.0],
+        [8.0, 6.0, 66.0, 98.0],
+    ],
+];
+const INK: f32 = 2.7;
+/// Half of what a letter's picture covers, in those texels.
+const LETTER: Vec2 = vec2(13.0, 14.0);
 
-/// How tall a capital is for the font's size.
-const CAPITAL: f32 = 0.55;
+/// One place of a letter, in texels from its middle: white, with a thin dark edge.
+fn letter_texel(button: usize, p: Vec2) -> (f32, f32) {
+    let far = LETTERS[button].iter().map(|l| {
+        let (a, to) = (vec2(l[0], l[1]) / 10.0, vec2(l[2] - l[0], l[3] - l[1]) / 10.0);
+        (p - a - to * clamp((p - a).dot(to) / to.length_sq())).length()
+    });
+    let far = far.fold(99.0, f32::min);
+    // The edge is as wide as in the games, and as sharp as this picture can be.
+    let fine = FINE / 3.0;
+    (0.067 + 0.933 * clamp((INK - far) * fine + 0.5), clamp((INK + 0.8 - far) * fine + 0.5))
+}
 
 // --- The flat ones
 
@@ -444,7 +494,9 @@ impl<'a> Flat<'a> {
 
     fn face(&self, at: Vec2, radius: f32, colour: Color32, held: bool, mark: Mark) {
         self.disc(at, radius, colour, held);
-        self.mark(at, if held { self.ink } else { colour }, mark);
+        if self.view.labels {
+            self.mark(at, if held { self.ink } else { colour }, mark);
+        }
     }
 
     fn stick(&self, at: Vec2, radius: f32, held: &Held) {
@@ -542,6 +594,7 @@ impl<'a> Flat<'a> {
         }
         let names = if look == Look::Xbox { ["LB", "RB"] } else { ["L1", "R1"] };
         if self.view.shoulders {
+            let names = if self.view.labels { names } else { [""; 2] };
             for (part, x, name) in [(L, 37.0, names[0]), (R, 140.0, names[1])] {
                 self.pill(vec2(x, 8.5), vec2(50.0, 14.0), 7.0, self.line, held.has(part), name);
             }
@@ -622,12 +675,18 @@ mod tests {
             ("PILL", vec![PILL]),
             ("THICKNESS", vec![THICKNESS]),
             ("RIM", vec![RIM]),
+            ("INK", vec![INK]),
             ("GREEN", GREEN.to_vec()),
             ("RED", RED.to_vec()),
             ("POP[]", POP.to_vec()),
             ("LAND[FADE + 1]", LAND.to_vec()),
         ] {
             assert_eq!(numbers(name), value, "{name}");
+        }
+        for (button, name) in [(JUMP, "A"), (ATTACK, "B"), (SPECIAL, "X"), (TAG, "Y"), (L, "L"), (R, "R")] {
+            let text = header.split(&format!("static const Line {name}[] = {{")).nth(1).unwrap().split("{0}").next().unwrap();
+            let theirs: Vec<f32> = text.split([',', '{', '}']).filter_map(|n| n.trim().parse().ok()).collect();
+            assert_eq!(LETTERS[button].concat(), theirs, "{name}");
         }
     }
 }

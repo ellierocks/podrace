@@ -15,7 +15,8 @@ window has the same numbers, so change them together. The proportions and places
 | R | Next character in Free Play |
 
 The PC game has no pictures of buttons. The mod draws its own from shapes, lit from the upper left with a dark
-outline like the game's art, and writes on them with the game's font. Nothing in them comes from the GameCube game.
+outline like the game's art. Nothing in them comes from the GameCube game. This version shows its whole picture 6% less
+tall than it draws it, with black above and below (1,015 of 1,080 rows), so the mod draws everything that much taller.
 
 A button is at its brightest on the first step it is held, and pops in size. It fades back over 8 steps after it is
 let go, so a tap of a single step can be seen. Each player's display slides in and out as they join and leave, and
@@ -30,7 +31,7 @@ game loads, the mod leaves it alone.
 
 ## Options
 
-Show both players or one, leave out L and R, and set the size (60 to 130%) and how bright a button is while nobody holds
+Show both players or one, leave out L and R or what is written on the buttons, and set the size (60 to 130%) and how bright a button is while nobody holds
 it (20 to 80%).
 
 ## Evidence
@@ -45,7 +46,7 @@ code was read in the PC version.
 | Fade | `0x7732d0` | confirmed | Screen fade, -0.1 when at rest (`lbl_80408F00`). Checked by `0x47fe40` (`fn_800D756C`) before drawing the HUD. |
 | HUD slide | `0x79a748` | read | 0 to 1 as the top HUD slides in (`0x47fe40`, mapped through a quarter sine). Driven by `0x47e3d0` (`fn_800D64B0`), which lowers it to 0 during fades, cutscenes and in-level HUD-hidden scenes (`0x79a050`, `lbl_80409118`). |
 | Font | `0x2ee6304` | read | The font that the game writes with, whose material is at `+0x40`. The number of a material's texture is the short at `+0x78`. |
-| Textures | `0x32ee194` | read | The Direct3D 9 texture of each number, 48 bytes apart (`0x51a32f`). The font's is 1024 by 1024, A4R4G4B4. No character in `JAP_LEGO_FONT_01.QFN` reaches x 706 to 847 of y 0 to 47, and that is empty. |
+| Textures | `0x32ee194` | read | The Direct3D 9 texture of each number, 48 bytes apart (`0x51a32f`). The font's is 1024 by 1024, A4R4G4B4. No character in `JAP_LEGO_FONT_01.QFN` reaches x 706 to 847 of y 0 to 47, or y 1008 to 1023, and both are empty. |
 | Draw a picture | `0x4f6920` | read | Queues a part of a material's texture: x, y, width and height in sixteenths of 640 by 224, the corners in the texture, a colour with 128 as full and red lowest, and the material. The pause backdrop is drawn with it (`0x455a40`). |
 | Draw bottom hint | `0x480b31`, `0x4803c0` | read | `0x480760` (`fn_800D8038`) calls `0x4803c0` (`fn_800D8B70`, 0 args, pure draw with no global writes) at `0x480b31` to render the active in-level/diner hint text and icon. Skipping only this call hides bottom hints while leaving hint state (`0x79a770`), timers (`0x3293b18`, `0x79a778`), seen flags (`0x329c328`), sounds (`0x47f930`/`0x47fa80`), status-screen hints (`0x490a72`), pause menus, joining prompts and minikit text untouched. |
 | Level | `0x7731fc` | confirmed | Current level struct (`lbl_80409410`), or null. Level info sits at `+0x1a8` with flags at `+4` (`0x47fe40` draws the HUD only when `(flags & 0x4002) == 2`). HUD icon handles of 16 bytes sit from `+0x76c`: index 200 is `icon_back_green` and 201 is `icon_back_blue` (`0x76b788`, `0x76b790`). |

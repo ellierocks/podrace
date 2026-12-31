@@ -4,9 +4,10 @@
 // launcher's window. The mods' tests check that the copies match, and the launcher's that its numbers do.
 //
 // The places are M'Overlay's (https://github.com/bkacjios/m-overlay), made to fit around the game's own
-// portrait ring. The look is that of the game's button prompts, and the letters are from its font.
+// portrait ring. The look is that of the game's button prompts.
 //
-// mod.c has what differs between the games: where all this is in the sheet of the font, and how to draw from it.
+// mod.c has what differs between the games: where all this is in the sheet of the font, how to draw from it,
+// how large a texel of the shine is, and how many slices a letter is in.
 #pragma once
 
 enum { BUTTONS = 7, JUMP = 0, ATTACK, SPECIAL, TAG, START, SHOULDER_L, SHOULDER_R }; // In the order of their bits.
@@ -31,7 +32,7 @@ typedef struct { float red, green, blue; } Colour; // 1 is full.
 static const float RING_X = 72, RING_Y = 419; // From the side, as the HUD's portraits are.
 static const float RING = 24.8f, CAP = 14, HOLLOW = 8.6f, TRAVEL = 13, LEAN = 2.2f;
 static const Point A_AT = {69, -1.6f}, B_AT = {44.5f, 16.4f}, START_AT = {38.5f, -10};
-static const Point L_AT = {0, -36}, R_AT = {88.5f, -36};
+static const Point L_AT = {0, -37}, R_AT = {89.5f, -37};
 // Player 2's ring is on the other side of the buttons, as far from them as Player 1's.
 static const float SECOND = 134;
 static const float A_SIZE = 16.8f, B_SIZE = 8.6f, START_SIZE = 6.8f;
@@ -39,7 +40,7 @@ static const float A_SIZE = 16.8f, B_SIZE = 8.6f, START_SIZE = 6.8f;
 // is, and the slope to either end.
 static const float BEND = 27.1f, SLOPE = 0.27f, THICK = 7.6f;
 static const Point X_WAY = {0.97f, -0.243f}, Y_WAY = {-0.292f, -0.956f};
-static const float PILL = 6.5f, THICKNESS = 5.4f; // L and R: how far the middle of either end is, and its radius.
+static const float PILL = 6.5f, THICKNESS = 6.2f; // L and R: how far the middle of either end is, and its radius.
 static const float RIM = 1.7f;                   // Every outline is as thick.
 
 // --- The drawings
@@ -49,7 +50,7 @@ enum { ART_LARGE, ART_SMALL, ART_X, ART_Y, ART_PILL, ART_SHINE, ARTS };
 typedef struct { float left, top, texel; } Art;
 static const Art arts[ARTS] = {
     [ART_LARGE] = {-1.2f, -1.2f, 0.6f},     [ART_SMALL] = {-0.75f, -0.75f, 0.375f}, [ART_X] = {15.75f, -21.4f, 0.64f},
-    [ART_Y] = {-22.4f, -35.1f, 0.64f}, [ART_PILL] = {-12.32f, -5.775f, 0.77f}, [ART_SHINE] = {-15.6f, -15.6f, 0.83f},
+    [ART_Y] = {-22.4f, -35.1f, 0.64f}, [ART_PILL] = {-13.28f, -6.225f, 0.83f}, [ART_SHINE] = {-15.6f, -15.6f, SHINE_TEXEL},
 };
 // Where each is in the sheet, and its size. TURNED is the one whose x goes down the sheet, if any: X is taller than the
 // room there is on GameCube.
@@ -107,6 +108,45 @@ static Texel texel(int which, Point p)
     return (Texel){0.067f + (shade - 0.067f) * face, clamp((radius - off) / fine + 0.5f)};
 }
 
+// The letters, plain and bold, as lines in tenths of a texel from the middle, up to one of no length.
+typedef signed char Line[4];
+static const Line A[] = {{-80, 98, 0, -98}, {0, -98, 80, 98}, {-52, 42, 52, 42}, {0}};
+static const Line B[] = {{-62, -98, -62, 98}, {-62, -98, 20, -98}, {20, -98, 52, -74}, {52, -74, 52, -32}, {52, -32, 20, -6},
+                         {-62, -6, 26, -6},   {26, -6, 64, 24},    {64, 24, 64, 70},   {64, 70, 26, 98},   {26, 98, -62, 98}, {0}};
+static const Line X[] = {{-66, -98, 66, 98}, {66, -98, -66, 98}, {0}};
+static const Line Y[] = {{-72, -98, 0, 6}, {72, -98, 0, 6}, {0, 6, 0, 98}, {0}};
+static const Line L[] = {{-44, -98, -44, 98}, {-44, 98, 56, 98}, {0}};
+static const Line R[] = {{-58, -98, -58, 98}, {-58, -98, 20, -98}, {20, -98, 56, -70}, {56, -70, 56, -22}, {56, -22, 20, 6},
+                         {20, 6, -58, 6},     {8, 6, 66, 98},      {0}};
+static const Line *const lines[BUTTONS] = {A, B, X, Y, NULL, L, R};
+enum { TALL_TEXELS = 28, WIDE_TEXELS = 26 };
+static const float INK = 2.7f;
+
+// One place of a letter, in texels from its middle: white, with a thin dark edge that keeps it clear of its button.
+static Texel letter_texel(int button, Point p)
+{
+    float least = 9999;
+    for (const signed char *l = lines[button][0]; l[0] || l[1] || l[2] || l[3]; l += 4) {
+        Point a = {l[0] / 10.0f, l[1] / 10.0f}, to = {l[2] / 10.0f - a.x, l[3] / 10.0f - a.y};
+        float along = clamp(((p.x - a.x) * to.x + (p.y - a.y) * to.y) / (to.x * to.x + to.y * to.y));
+        Point off = {p.x - a.x - along * to.x, p.y - a.y - along * to.y};
+        float far = off.x * off.x + off.y * off.y;
+        least = far < least ? far : least;
+    }
+    float far = root(least);
+    return (Texel){0.067f + 0.933f * clamp(INK + 0.5f - far), clamp(INK + 1.3f - far)};
+}
+
+// The same for a texel of the sheet, from the letter's place there. A slice has a row of the next one at either end,
+// so that no seam shows, and the slices are beside each other.
+enum { SLICE = TALL_TEXELS / SLICES };
+static Texel sliced(int button, int column, int row)
+{
+    int slice = column / WIDE_TEXELS;
+    return letter_texel(button, (Point){column % WIDE_TEXELS + 0.5f - WIDE_TEXELS / 2,
+                                        slice * SLICE + row - 0.5f - TALL_TEXELS / 2});
+}
+
 // The middle of one of a drawing's texels.
 static Point middle(int which, int column, int row)
 {
@@ -150,15 +190,19 @@ static void shine(Point at, float radius, float bright)
     whole(ART_SHINE, at, (radius - RIM) / (A_SIZE - RIM), dim(WHITE, bright));
 }
 
-static const float WIDTHS[BUTTONS] = {0.9f, 0.78f, 0.8f, 0.8f, 0, 0.65f, 0.8f}; // For each one's height.
-
-// A letter of the game's font, HIGH tall with its outline.
+// A button's letter, HIGH tall. On a grey one that is held it is dark, as the button is nearly white.
 static void letter(int which, Point at, float high, float bright)
 {
+    if (!mod_options->labels)
+        return;
     const Cell *cell = &letters[which];
-    float wide = high * WIDTHS[which] / 2;
-    quad(at.x - wide, at.y - high / 2, at.x + wide, at.y + high / 2, cell->x, cell->y, cell->x + cell->wide,
-         cell->y + cell->high, 0, dim(WHITE, 0.3f + 0.7f * bright));
+    // What is seen is a little less than the texels it is in.
+    float one = high / (2 * (9.8f + INK)), wide = WIDE_TEXELS * one / 2, top = at.y - TALL_TEXELS * one / 2;
+    int dark = bright >= 1 && which != JUMP && which != ATTACK;
+    for (int i = 0; i < SLICES; ++i)
+        quad(at.x - wide, top + i * SLICE * one, at.x + wide, top + (i + 1) * SLICE * one, cell->x + i * WIDE_TEXELS,
+             cell->y + 1, cell->x + (i + 1) * WIDE_TEXELS, cell->y + 1 + SLICE, 0,
+             dim(WHITE, dark ? 0.1f : 0.3f + 0.7f * bright));
 }
 
 // How bright what isn't held is.
@@ -196,7 +240,7 @@ static void round_button(int player, int button, Point at, float radius, const C
     disc(at, radius * size, colour ? dim(*colour, bright) : dim(grey(bright), 0.68f));
     shine(at, radius * size, bright);
     if (colour)
-        letter(button, at, radius * size * 1.12f, bright);
+        letter(button, at, radius * size * (radius > 11 ? 0.82f : 0.98f), bright);
 }
 
 // X and Y are drawn from A's middle, and grow from their own.
@@ -205,14 +249,14 @@ static void bent(int player, int button, int which, Point a, Point to)
     float bright, size = look(player, button, &bright), out = BEND * (scale() - size);
     whole(which, (Point){a.x + to.x * out, a.y + to.y * out}, size, grey(bright));
     out = BEND * scale();
-    letter(button, (Point){a.x + to.x * out, a.y + to.y * out}, 10.2f * size, bright);
+    letter(button, (Point){a.x + to.x * out, a.y + to.y * out}, 8 * size, bright);
 }
 
 static void shoulder(int player, int button, Point at)
 {
     float bright, size = look(player, button, &bright);
     whole(ART_PILL, at, size, grey(bright));
-    letter(button, at, 8.6f * size, bright);
+    letter(button, at, 6.6f * size, bright);
 }
 
 static Point ring_at(int player, float down)

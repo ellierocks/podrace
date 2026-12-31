@@ -81,6 +81,9 @@ fn choices(ui: &mut egui::Ui, options: &mut Options) {
     });
     let shoulders = if options.look == Look::Keyboard { "Free Play keys" } else { "L and R" };
     checkbox(ui, &mut options.shoulders, shoulders).on_hover_text("They change character in Free Play.");
+    if matches!(options.look, Look::Podrace | Look::Xbox | Look::PlayStation) {
+        checkbox(ui, &mut options.labels, "Button labels");
+    }
     let top = checkbox(ui, &mut options.on_top, "Always on top");
     if cfg!(target_os = "linux") {
         top.on_hover_text("Wayland desktops leave this to you: use their own window menu or rules.");

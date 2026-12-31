@@ -3,7 +3,8 @@ under their portrait and appears while they are in the game. Player 2's stick is
 is from the left, and the buttons beside it are laid out as they are on the pad.
 
 The stick moves in a ring like the portrait's, in the player's colour. The rest is drawn to look like the game's button
-prompts: flat colours, one dark outline all around and light from the upper left. The letters are the game's own font.
+prompts: flat colours, one dark outline all around and light from the upper left. The letters are plain
+ones made for the size of each button, and turn dark on a grey one that is held.
 The proportions and places are [M'Overlay](https://github.com/bkacjios/m-overlay)'s (MIT): a large A, X and Y bent
 around it, and a large stick cap that leans the way it is pushed.
 
@@ -20,7 +21,7 @@ Menus, "Press START" and the rest of the HUD still show. Z isn't shown, as the g
 
 ## Options
 
-Show both players or one, leave out L and R, and set the size (60 to 130%) and how bright a button is while nobody holds
+Show both players or one, leave out L and R or what is written on the buttons, and set the size (60 to 130%) and how bright a button is while nobody holds
 it (20 to 80%).
 
 ## Evidence

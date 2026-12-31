@@ -354,7 +354,12 @@ fn render_input_window() {
     let now = std::time::Instant::now();
     let later = now + std::time::Duration::from_secs(1);
     let held = [Held { buttons: 0x55, stick: [230, 60] }, Held { buttons: 0x2a, stick: [128, 255] }];
-    for (name, held, back) in [("rest", Default::default(), [0; 3]), ("held", held, [0; 3]), ("light", held, [240; 3])] {
+    for (name, held, back, labels) in [
+        ("rest", Default::default(), [0; 3], true),
+        ("held", held, [0; 3], true),
+        ("light", held, [240; 3], true),
+        ("plain", held, [0; 3], false),
+    ] {
         let mut art = None;
         let img = rasterize_egui(960, 1220, |ui| {
             let art = art.get_or_insert_with(|| crate::pad_art::Art::new(ui.ctx()));
@@ -362,7 +367,7 @@ fn render_input_window() {
             moving.set(held, now);
             for (i, (look, _)) in LOOKS.into_iter().enumerate() {
                 for (j, shoulders) in [false, true].into_iter().enumerate() {
-                    let options = Options { look, players: Players::Both, shoulders, back, ..Default::default() };
+                    let options = Options { look, players: Players::Both, shoulders, back, labels, ..Default::default() };
                     let at = Pos2::new(480.0 * j as f32, 244.0 * i as f32);
                     let rect = Rect::from_min_size(at, Vec2::new(476.0, 240.0));
                     let [r, g, b] = back;
