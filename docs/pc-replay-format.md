@@ -245,6 +245,14 @@ it out too. The movie's frames have inputs like any other. Frames don't count wh
 game loads, so use ms to time a run. Podrace does: the time of a frame that no SUMMARY entry has is that of the
 last entry or event before it, plus a 60th of a second for each frame since.
 
+**Without loads**, a run's time leaves out what the
+[PC autosplitter](https://github.com/ellierocks/autosplitters/tree/main/lsw1#load-removal)'s load remover does. A load goes from a frame
+to the next, up to the last kind 2 in that one, where SUMMARY's level changes, to or from none too, or where there's a kind 5 between them that isn't inside a kind 1 and 2.
+Chapters' intro texts and the legal screens have frames of their own, with no level, so they count as play. So do loads
+within a level (1 and 2), which don't stop the game's steps for longer than one. Between two recordings of a run, up to 10 seconds
+from the last frame of one to the first of the next are a load. A level that starts over without loading anything has no event, so
+its fraction of a second isn't left out.
+
 ### MODS (10)
 
 A JSON object in UTF-8. `mods` holds one object for each mod that either player had on, and is empty

@@ -189,7 +189,13 @@ impl App {
                         ui.spacing_mut().interact_size.y = 16.0;
                         let what = format!("Your best {}, {}", category.name(), run.who_after());
                         ui.add(egui::Label::new(RichText::new(what).small().color(WEAK)).truncate()).on_hover_text(run.date());
-                        ui.label(RichText::new(replays::format_ms(ms)).font(display(36.0)).color(GOOD));
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new(replays::format_ms(ms)).font(display(36.0)).color(GOOD));
+                            if let Some(ms) = run.run.and_then(|s| s.run.loadless(category)) {
+                                let text = RichText::new(format!("{} loadless", replays::format_ms(ms))).color(WEAK);
+                                ui.add(egui::Label::new(text).truncate());
+                            }
+                        });
                     });
                 });
             });
@@ -2712,6 +2718,11 @@ mod tests {
                 assert_eq!(count_of(&shown, label), 1, "pc={pc} {label}: {shown:?}");
             }
             assert!(shown.iter().any(|t| t.starts_with("Any% in ") && t.contains("all 17 chapters")));
+            // Only PC recordings say when the game loads.
+            let loadless = run.unwrap().loadless(crate::runs::Category::AnyPercent).map(replays::format_ms);
+            let verdict = loadless.map(|time| format!("Complete   ·   {time} loadless"));
+            assert_eq!(verdict.is_some(), pc);
+            assert!(verdict.is_none_or(|line| shown.contains(&line)), "{shown:?}");
             // Only the GameCube has another run to compare with.
             assert_eq!(count_of(&shown, "Vs. best"), usize::from(!pc));
             assert_eq!(shown.iter().any(|t| t.starts_with("Your best chapters add up to an Any% of ")), !pc);
