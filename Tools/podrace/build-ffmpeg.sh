@@ -5,8 +5,11 @@
 # It has only what that needs, which keeps it to a few megabytes: the games' raw pictures and sound in, H.264
 # from a graphics card (NVIDIA, AMD) or from x264, AAC, and MP4 out. AAC also on its own (ADTS), out and in: a
 # long run's sound is encoded in shares by several at once, and their frames are put together. That needs the
-# AAC decoder too: without it FFmpeg doesn't find out the rate of the sound it reads back. With x264 it is under the GNU GPL v2 or
-# later, as Podrace is. Every source is pinned by SHA-256.
+# AAC decoder too: without it FFmpeg doesn't find out the rate of the sound it reads back. With x264 it is
+# under the GNU GPL v2 or later, as Podrace is. Every source is pinned by SHA-256.
+#
+# One file of Podrace's own is built into it, ffmpeg/podrace_ring.c beside this script: it reads the games'
+# pictures from the memory they are left in, which saves copying each one through a pipe.
 #
 #   Tools/podrace/build-ffmpeg.sh linux|windows OUTDIR
 #
@@ -54,8 +57,15 @@ for tool in curl make nasm pkg-config sha256sum tar; do
   command -v "$tool" >/dev/null || fail "needs $tool"
 done
 
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 mkdir -p "$OUT"
 OUT="$(cd "$OUT" && pwd)"
+# What it is built from is written beside it. Asked to build from the same again, this leaves OUT as it is.
+BUILT_BY="$TARGET $(cat "$HERE/build-ffmpeg.sh" "$HERE"/ffmpeg/* | sha256sum | cut -d' ' -f1)"
+if [ -x "$OUT/$NAME" ] && [ "$(cat "$OUT/built-by" 2>/dev/null)" = "$BUILT_BY" ]; then
+  echo "FFmpeg $FFMPEG for $TARGET is in $OUT already"
+  exit 0
+fi
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 DEPS="$WORK/deps"
@@ -71,6 +81,14 @@ fetch() {
 }
 
 fetch "https://ffmpeg.org/releases/ffmpeg-$FFMPEG.tar.xz" "$FFMPEG_SHA256" ffmpeg.tar.xz
+# Podrace's reader goes beside FFmpeg's own, and is named where configure and make look for them.
+cp "$HERE/ffmpeg/podrace_ring.c" "$WORK/ffmpeg/libavformat/podrace_ring.c"
+sed -i '/^extern const FFInputFormat  *ff_rawvideo_demuxer;/a extern const FFInputFormat  ff_podrace_ring_demuxer;' \
+  "$WORK/ffmpeg/libavformat/allformats.c"
+sed -i '/^OBJS-\$(CONFIG_RAWVIDEO_DEMUXER)/a OBJS-$(CONFIG_PODRACE_RING_DEMUXER)       += podrace_ring.o' \
+  "$WORK/ffmpeg/libavformat/Makefile"
+grep -q podrace_ring "$WORK/ffmpeg/libavformat/allformats.c" && grep -q podrace_ring "$WORK/ffmpeg/libavformat/Makefile" ||
+  fail "FFmpeg $FFMPEG names its readers somewhere else now"
 fetch "https://code.videolan.org/videolan/x264/-/archive/$X264/x264-$X264.tar.bz2" "$X264_SHA256" x264.tar.bz2
 fetch "https://github.com/FFmpeg/nv-codec-headers/releases/download/n$NVIDIA/nv-codec-headers-$NVIDIA.tar.gz" \
   "$NVIDIA_SHA256" nvidia.tar.gz
@@ -97,7 +115,7 @@ CONFIGURE=(
   --enable-gpl --enable-libx264 --enable-ffnvcodec --enable-nvenc --enable-amf
   --enable-encoder=libx264,h264_nvenc,h264_amf,aac
   --enable-decoder=rawvideo,pcm_s16le,aac
-  --enable-demuxer=rawvideo,pcm_s16le,concat,mov,aac
+  --enable-demuxer=rawvideo,podrace_ring,pcm_s16le,concat,mov,aac
   --enable-muxer=mp4,null,adts
   --enable-parser=h264,aac
   --enable-bsf=h264_mp4toannexb,extract_extradata,aac_adtstoasc
@@ -135,7 +153,9 @@ The ffmpeg beside this file is FFmpeg $FFMPEG (https://ffmpeg.org), built with x
 Public License, version 2 or later. That licence is in COPYING, beside this file. Podrace runs it as a
 program of its own to save a run as a video.
 
-It was built by Tools/podrace/build-ffmpeg.sh in Podrace's source, unmodified, from:
+It was built by Tools/podrace/build-ffmpeg.sh in Podrace's source, with one file added that is Podrace's own
+(Tools/podrace/ffmpeg/podrace_ring.c there, which reads pictures from memory and is under FFmpeg's licence, the
+GNU LGPL v2.1 or later), and otherwise unmodified, from:
 
   FFmpeg $FFMPEG
     https://ffmpeg.org/releases/ffmpeg-$FFMPEG.tar.xz
@@ -165,4 +185,5 @@ EOF
   printf '\n%s\n%s\n%s\n\n' "$rule" "The licence of AMD's encoder headers" "$rule"
   awk '!/^\/\// { exit } { print }' "$WORK/amf/AMF/core/Version.h"
 } >"$OUT/ffmpeg-LICENSE.txt"
+printf '%s\n' "$BUILT_BY" >"$OUT/built-by"
 echo "FFmpeg $FFMPEG for $TARGET in $OUT ($(du -h "$OUT/$NAME" | cut -f1))"

@@ -12,7 +12,7 @@
 use std::io::{BufReader, Read, Write};
 use std::net::{Ipv4Addr, Shutdown, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, Command, Stdio};
+use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -72,6 +72,19 @@ pub struct Encoder {
     /// Whether the graphics card does the work.
     pub hardware: bool,
     args: Vec<String>,
+    reads: Reads,
+}
+
+/// How an encoder gets the pictures that a game left in shared memory (video_ring.rs).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Reads {
+    /// Through its pipe, as any FFmpeg can: each picture is copied in and out of it.
+    #[default]
+    Pipe,
+    /// From the memory itself, as the FFmpeg that comes with Podrace can (Tools/podrace/ffmpeg/podrace_ring.c):
+    /// it is only told which slot to read. `copies`: it makes a copy of each picture first, for an encoder
+    /// that keeps pictures for longer than a game has slots to spare.
+    Memory { copies: bool },
 }
 
 fn words(text: &str) -> Vec<String> {
@@ -86,8 +99,9 @@ pub fn encoders() -> Vec<Encoder> {
         name,
         hardware: true,
         args: words(&format!("{args} {COMMON} {COLOUR}")),
+        reads: Reads::Pipe,
     };
-    vec![
+    let all = vec![
         hardware("NVIDIA", "-c:v h264_nvenc -preset p1 -rc constqp -qp 20"),
         hardware("AMD", "-c:v h264_amf -quality speed -rc cqp -qp_i 20 -qp_p 20 -qp_b 22"),
         hardware("Intel", "-c:v h264_qsv -preset veryfast -global_quality 20"),
@@ -95,8 +109,16 @@ pub fn encoders() -> Vec<Encoder> {
             name: "the processor",
             hardware: false,
             args: words(&format!("-c:v libx264 -preset superfast -crf 18 {COMMON} {COLOUR}")),
+            reads: Reads::Pipe,
         },
-    ]
+    ];
+    // For measuring one against another: only the encoder of this name, with these words after its own.
+    if cfg!(test) {
+        let (only, more) = (std::env::var("PODRACE_TEST_VIDEO_ENCODER").ok(), std::env::var("PODRACE_TEST_VIDEO_ENCODER_ARGS").unwrap_or_default());
+        let chosen = all.into_iter().filter(|encoder| only.as_ref().is_none_or(|only| only == encoder.name));
+        return chosen.map(|encoder| Encoder { args: [encoder.args, words(&more)].concat(), ..encoder }).collect();
+    }
+    all
 }
 
 impl Encoder {
@@ -148,11 +170,79 @@ fn picture_input(command: &mut Command, wish: &Wish, rate: (u32, u32)) {
         .args(["-framerate", &format!("{}/{}", rate.0, rate.1), "-i", "pipe:0"]);
 }
 
+/// The same pictures read from the shared memory at `ring`, by an FFmpeg that can (`Reads::Memory`).
+fn memory_input(command: &mut Command, wish: &Wish, rate: (u32, u32), ring: &Path, copies: bool) {
+    command
+        // It would read pictures ahead to learn what it is told here, and a picture read ahead is a slot kept.
+        .args(["-nofind_stream_info", "-f", "podrace_ring"])
+        .args(words(COLOUR))
+        .args(["-video_size", &format!("{}x{}", wish.width, wish.height)])
+        .args(["-framerate", &format!("{}/{}", rate.0, rate.1), "-ring_copy", if copies { "1" } else { "0" }])
+        .arg("-ring")
+        .arg(ring)
+        .args(["-i", "pipe:0"]);
+}
+
+/// What an encoder that reads from the memory is told: the picture in this slot, for this many frames.
+const PICTURE_FOLLOWS: u32 = u32::MAX;
+
+fn tell(mut pipe: &ChildStdin, slot: u32, frames: u32) -> std::io::Result<()> {
+    let mut said = [0u8; 8];
+    said[..4].copy_from_slice(&slot.to_le_bytes());
+    said[4..].copy_from_slice(&frames.to_le_bytes());
+    pipe.write_all(&said)
+}
+
+/// Whether this FFmpeg reads pictures from shared memory at all.
+fn reads_memory(ffmpeg: &Path) -> bool {
+    let mut command = quiet(ffmpeg);
+    command.arg("-demuxers").stdin(Stdio::null()).stderr(Stdio::null());
+    command.output().is_ok_and(|said| String::from_utf8_lossy(&said.stdout).split_whitespace().any(|word| word == "podrace_ring"))
+}
+
+/// How long an encoder has to be done with the first of three pictures before it is taken for one that keeps them.
+const KEEPS_AFTER: Duration = Duration::from_secs(3);
+
+/// Tries the encoder on a few pictures in shared memory, which says whether it works here at all and how it
+/// is to read: None if it doesn't that way. It is told of three and has to give the first back before it
+/// hears that no more come. One that doesn't would leave a game without a slot to write in, so it gets copies.
+fn try_memory(ffmpeg: &Path, encoder: &Encoder, wish: &Wish) -> Option<Reads> {
+    static TRIES: AtomicU64 = AtomicU64::new(0);
+    let ring = Ring::create(&format!("try-{}", TRIES.fetch_add(1, Ordering::Relaxed)), wish.width, wish.height)?;
+    let mut command = quiet(ffmpeg);
+    memory_input(&mut command, wish, (60, 1), ring.path(), false);
+    command.args(&encoder.args).args(["-f", "null", "-"]);
+    command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
+    let mut child = command.spawn().ok()?;
+    let (stdin, mut stdout) = (child.stdin.take()?, child.stdout.take()?);
+    let (freed, frees) = std::sync::mpsc::channel();
+    let reader = std::thread::spawn(move || {
+        let mut slot = [0u8; 1];
+        while stdout.read_exact(&mut slot).is_ok() && freed.send(slot[0]).is_ok() {}
+    });
+    let told = (0..3).all(|slot| tell(&stdin, slot, 1).is_ok());
+    // If it couldn't start, its output closes and this doesn't wait.
+    let soon = told && frees.recv_timeout(KEEPS_AFTER).is_ok();
+    drop(stdin);
+    let worked = child.wait().is_ok_and(|status| status.success());
+    let _ = reader.join();
+    let all = usize::from(soon) + frees.try_iter().count() == 3;
+    (told && worked && all).then_some(Reads::Memory { copies: !soon })
+}
+
 /// The first encoder that works on this computer at this size. It encodes a few black pictures with each.
 pub fn choose_encoder(ffmpeg: &Path, wish: &Wish) -> Result<Encoder, String> {
     let black = stream::black(wish.width, wish.height);
     let mut last = String::new();
+    // For comparing the ways in a test: "pipe", or "copy" for the memory with a copy of each picture.
+    let only = if cfg!(test) { std::env::var("PODRACE_TEST_VIDEO_READS").ok() } else { None };
+    let memory = only.as_deref() != Some("pipe") && reads_memory(ffmpeg);
     for encoder in encoders() {
+        // From the memory where that works: it is the quicker way, and shows that the encoder works too.
+        if let Some(reads) = memory.then(|| try_memory(ffmpeg, &encoder, wish)).flatten() {
+            let reads = if only.as_deref() == Some("copy") { Reads::Memory { copies: true } } else { reads };
+            return Ok(Encoder { reads, ..encoder });
+        }
         let mut command = quiet(ffmpeg);
         picture_input(&mut command, wish, (60, 1));
         command.args(&encoder.args).args(["-f", "null", "-"]);
@@ -294,16 +384,17 @@ impl Shared {
         self.dir.join(format!("part-{index}.{ending}"))
     }
 
-    /// Starts an encoder and keeps it where `halt` finds it.
-    fn encoder(&self, mut command: Command, log: &Path) -> Result<(usize, ChildStdin), String> {
+    /// Starts an encoder and keeps it where `halt` finds it. `answers`: what it writes is wanted, which is
+    /// the slots it has done with when it reads pictures from the shared memory.
+    fn encoder(&self, mut command: Command, log: &Path, answers: bool) -> Result<(usize, ChildStdin, Option<ChildStdout>), String> {
         let errors = std::fs::File::create(log).map_err(|e| format!("Couldn't write {}: {e}", log.display()))?;
-        command.stdin(Stdio::piped()).stdout(Stdio::null()).stderr(errors);
+        command.stdin(Stdio::piped()).stdout(if answers { Stdio::piped() } else { Stdio::null() }).stderr(errors);
         let mut child = command.spawn().map_err(|e| format!("Couldn't start the encoder: {e}"))?;
-        let stdin = child.stdin.take().unwrap();
+        let (stdin, stdout) = (child.stdin.take().unwrap(), child.stdout.take());
         roomy(&stdin);
         let mut children = self.children.lock().unwrap();
         children.push(child);
-        Ok((children.len() - 1, stdin))
+        Ok((children.len() - 1, stdin, stdout))
     }
 
     /// Waits for an encoder whose input is closed.
@@ -316,9 +407,14 @@ impl Shared {
             }
             std::thread::sleep(Duration::from_millis(10));
         }
-        let said = std::fs::read_to_string(log).unwrap_or_default();
-        Err(format!("The encoder stopped. {}", said.lines().last().unwrap_or_default()))
+        Err(stopped(log))
     }
+}
+
+/// That an encoder stopped by itself, with the last thing it said.
+fn stopped(log: &Path) -> String {
+    let said = std::fs::read_to_string(log).unwrap_or_default();
+    format!("The encoder stopped. {}", said.lines().last().unwrap_or_default()).trim_end().to_owned()
 }
 
 /// Makes the pipe to an encoder hold a megabyte where the system lets a program say so. A picture is several,
@@ -410,27 +506,99 @@ enum Step {
     Leave(Pixels),
     /// The last picture this many times more. Nothing comes after it.
     Finish(u64),
+    /// The game stopped before the part's end, and so does this.
+    Stop,
+    /// From an encoder that reads pictures from the shared memory: it has done with a slot, once for each
+    /// time it was told of it.
+    Freed(u32),
+    /// And that it has closed, which before the part's end it did by itself.
+    Closed,
+}
+
+/// What `write_pictures` did: which encoder it started, if any, and for how long the game had no slot to
+/// write in because an encoder that reads from the shared memory hadn't done with any.
+struct Wrote {
+    encoder: Option<usize>,
+    waited: Duration,
+}
+
+/// How a part's encoder is given its pictures.
+enum Gives {
+    /// Written into its pipe. `lends`: those in shared memory are lent to it instead (`lend`).
+    Pipe { lends: bool },
+    /// Told which slot to read (`Reads::Memory`).
+    Slots,
+}
+
+/// A picture that is to be written: read from the socket, or in the part's shared memory.
+fn pixels<'a>(ring: Option<&'a Ring>, pixels: &'a Pixels) -> Result<&'a [u8], String> {
+    match pixels {
+        Pixels::Read(bytes) => Ok(bytes),
+        // The reader has looked: the slot is one that there is.
+        Pixels::Slot(slot) => ring.and_then(|ring| ring.slot(*slot)).ok_or_else(|| "The game named a picture that isn't there.".into()),
+    }
+}
+
+/// Gives an encoder a picture for this many frames. Says how many bytes went into its pipe, and counts in
+/// `told` each time it is told of a slot instead.
+fn give(gives: &Gives, mut pipe: &ChildStdin, ring: Option<&Ring>, told: &mut [u32], picture: &Pixels, frames: u64) -> Result<u64, String> {
+    let full = |e: std::io::Error| format!("Couldn't write the video: {e}");
+    if frames == 0 {
+        return Ok(0);
+    }
+    match (gives, picture) {
+        (Gives::Slots, Pixels::Slot(slot)) => {
+            told[*slot as usize] += 1;
+            tell(pipe, *slot, u32::try_from(frames).unwrap_or(u32::MAX)).map_err(full)?;
+            Ok(0)
+        }
+        // One that isn't in the memory follows what says so.
+        (Gives::Slots, Pixels::Read(bytes)) => {
+            tell(pipe, PICTURE_FOLLOWS, u32::try_from(frames).unwrap_or(u32::MAX)).and_then(|()| pipe.write_all(bytes)).map_err(full)?;
+            Ok(0)
+        }
+        (Gives::Pipe { lends }, _) => {
+            let bytes = pixels(ring, picture)?;
+            for _ in 0..frames {
+                match picture {
+                    Pixels::Slot(_) if *lends => lend(pipe, bytes),
+                    _ => pipe.write_all(bytes),
+                }
+                .map_err(full)?;
+            }
+            Ok(bytes.len() as u64 * frames)
+        }
+    }
+}
+
+/// Passes on what an encoder that reads from the shared memory writes: a byte for each slot it has done with.
+fn hear(index: usize, mut said: ChildStdout, to: std::sync::mpsc::SyncSender<Step>) -> Result<(), String> {
+    let pass = move || {
+        let mut slots = [0u8; 16];
+        // To its end, also once nobody listens: the encoder is never left writing to nothing.
+        while let Ok(count @ 1..) = said.read(&mut slots) {
+            for &slot in &slots[..count] {
+                let _ = to.send(Step::Freed(u32::from(slot)));
+            }
+        }
+        let _ = to.send(Step::Closed);
+    };
+    let started = std::thread::Builder::new().name(format!("video-free-{index}")).spawn(pass);
+    started.map(|_| ()).map_err(|e| format!("Couldn't start writing the video: {e}"))
 }
 
 /// Writes one part's pictures to its encoder, which it starts with the first of them. It runs beside the thread
 /// that reads them from the game, so that neither the game nor the encoder waits while the other is served.
-/// Gives back which encoder it started, if any.
+/// `heard` leads to `steps` too: what the encoder answers comes that way.
 fn write_pictures(
     shared: &Shared,
     index: usize,
     header: Header,
     steps: std::sync::mpsc::Receiver<Step>,
+    heard: std::sync::mpsc::SyncSender<Step>,
     spare: std::sync::mpsc::Sender<Vec<u8>>,
     mut game: Option<TcpStream>,
-) -> Result<Option<usize>, String> {
-    let full = |e: std::io::Error| format!("Couldn't write the video: {e}");
-    fn bytes<'a>(ring: Option<&'a Ring>, pixels: &'a Pixels) -> Result<&'a [u8], String> {
-        match pixels {
-            Pixels::Read(bytes) => Ok(bytes),
-            // The reader has looked: the slot is one that there is.
-            Pixels::Slot(slot) => ring.and_then(|ring| ring.slot(*slot)).ok_or_else(|| "The game named a picture that isn't there.".into()),
-        }
-    }
+) -> Result<Wrote, String> {
     let ring = shared.rings[index].as_ref();
     // What a picture was in may be written again: by the reader, or by the game once it hears so.
     let mut done = |pixels: Pixels| match pixels {
@@ -447,97 +615,113 @@ fn write_pictures(
     let log = shared.part(index, "log");
     let mut encoder: Option<(usize, ChildStdin)> = None;
     let mut last: Option<Pixels> = None;
-    // How many bytes the encoder was given, and whether pictures in shared memory are lent to it. `read`: the
-    // pictures to give back, in the order they came, which is the order the game counts on. One that was lent
-    // has how many bytes the encoder had been given when it got that one for the last time: it goes back once
-    // the encoder has read that far.
-    let (mut given, mut lending) = (0u64, false);
+    let mut gives = Gives::Pipe { lends: false };
+    // `read`: the pictures to give back, in the order they came, which is the order the game counts on. What
+    // each waits for depends on how the encoder got it. One that was lent to its pipe has how many bytes the
+    // encoder had been `given` when it got that one for the last time, and goes back once the encoder has read
+    // that far. One it was told to read from the memory goes back when it has answered as often as it was `told`.
+    let mut given = 0u64;
+    let mut told = [0u32; crate::video_ring::SLOTS as usize];
     let mut read: std::collections::VecDeque<(Pixels, Option<u64>)> = Default::default();
+    let mut waited = Duration::ZERO;
     loop {
-        // While the encoder still has one to read, look again soon: the game may be waiting for that slot,
-        // and then nothing else comes.
         let step = match read.front() {
+            // While the encoder still has one to read from its pipe, look again soon: the game may be waiting
+            // for that slot, and then nothing else comes.
             Some((_, Some(_))) => match steps.recv_timeout(Duration::from_millis(1)) {
                 Ok(step) => Some(step),
                 Err(std::sync::mpsc::RecvTimeoutError::Timeout) => None,
                 Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
             },
-            _ => match steps.recv() {
-                Ok(step) => Some(step),
-                Err(_) => break,
-            },
+            _ => {
+                // With every slot here or with the encoder, the game has none to write in until it answers.
+                let slots = read.iter().map(|(pixels, _)| pixels).chain(&last).filter(|pixels| matches!(pixels, Pixels::Slot(_))).count();
+                let asked = (slots == told.len()).then(Instant::now);
+                let Ok(step) = steps.recv() else {
+                    break;
+                };
+                waited += asked.map_or(Duration::ZERO, |asked| asked.elapsed());
+                Some(step)
+            }
         };
         match step {
             Some(Step::Show { pixels, repeat_last }) => {
                 if encoder.is_none() {
                     let mut command = quiet(&shared.ffmpeg);
-                    picture_input(&mut command, &shared.wish, header.rate);
+                    let memory = match (shared.encoder.reads, ring) {
+                        (Reads::Memory { copies }, Some(ring)) => Some((ring, copies)),
+                        _ => None,
+                    };
+                    match memory {
+                        Some((ring, copies)) => memory_input(&mut command, &shared.wish, header.rate, ring.path(), copies),
+                        None => picture_input(&mut command, &shared.wish, header.rate),
+                    }
                     command
                         .args(&shared.encoder.args)
                         .args(["-video_track_timescale", &header.rate.0.to_string(), "-f", "mp4"])
                         .arg(shared.part(index, "mp4"));
-                    encoder = Some(shared.encoder(command, &log)?);
-                    lending = lends(&encoder.as_ref().unwrap().1, stream::picture_bytes(shared.wish.width, shared.wish.height).unwrap_or(0));
+                    let (at, stdin, said) = shared.encoder(command, &log, memory.is_some())?;
+                    gives = match said {
+                        Some(said) => {
+                            hear(index, said, heard.clone())?;
+                            Gives::Slots
+                        }
+                        None => Gives::Pipe { lends: lends(&stdin, stream::picture_bytes(shared.wish.width, shared.wish.height).unwrap_or(0)) },
+                    };
+                    encoder = Some((at, stdin));
                 }
-                let stdin = &mut encoder.as_mut().unwrap().1;
-                let mut give = |pixels: &Pixels| -> Result<u64, String> {
-                    let picture = bytes(ring, pixels)?;
-                    match pixels {
-                        Pixels::Slot(_) if lending => lend(stdin, picture),
-                        _ => stdin.write_all(picture),
-                    }
-                    .map_err(full)?;
-                    Ok(picture.len() as u64)
-                };
+                let stdin = &encoder.as_ref().unwrap().1;
                 // The part's first frames show its first picture, if that one came late.
-                for _ in 0..repeat_last {
-                    given += give(last.as_ref().unwrap_or(&pixels))?;
-                }
+                given += give(&gives, stdin, ring, &mut told, last.as_ref().unwrap_or(&pixels), repeat_last)?;
                 // The one before it has been given for the last time.
                 let before_it = given;
-                given += give(&pixels)?;
+                given += give(&gives, stdin, ring, &mut told, &pixels, 1)?;
                 shared.frames.fetch_add(repeat_last + 1, Ordering::Relaxed);
                 if let Some(before) = last.replace(pixels) {
-                    let lent = lending && matches!(before, Pixels::Slot(_));
+                    let lent = matches!(gives, Gives::Pipe { lends: true }) && matches!(before, Pixels::Slot(_));
                     read.push_back((before, lent.then_some(before_it)));
                 }
             }
             // It has no frame of its own, and its slot goes back in its turn: after the one before it, which
             // may be shown again. That one is kept here from now on, so that its slot can go first.
-            Some(Step::Leave(pixels)) => {
+            Some(Step::Leave(left)) => {
                 if let Some(Pixels::Slot(slot)) = last {
-                    last = Some(Pixels::Read(bytes(ring, &Pixels::Slot(slot))?.to_vec()));
-                    read.push_back((Pixels::Slot(slot), lending.then_some(given)));
+                    last = Some(Pixels::Read(pixels(ring, &Pixels::Slot(slot))?.to_vec()));
+                    read.push_back((Pixels::Slot(slot), matches!(gives, Gives::Pipe { lends: true }).then_some(given)));
                 }
-                read.push_back((pixels, None));
+                read.push_back((left, None));
             }
             Some(Step::Finish(more)) => {
-                if let (Some((_, stdin)), Some(last)) = (&mut encoder, &last) {
-                    let picture = bytes(ring, last)?;
-                    for _ in 0..more {
-                        match last {
-                            Pixels::Slot(_) if lending => lend(stdin, picture),
-                            _ => stdin.write_all(picture),
-                        }
-                        .map_err(full)?;
-                    }
+                if let (Some((_, stdin)), Some(last)) = (&encoder, &last) {
+                    give(&gives, stdin, ring, &mut told, last, more)?;
                     shared.frames.fetch_add(more, Ordering::Relaxed);
                 }
                 break;
             }
+            Some(Step::Stop) => break,
+            Some(Step::Freed(slot)) => {
+                if let Some(told) = told.get_mut(slot as usize) {
+                    *told = told.saturating_sub(1);
+                }
+            }
+            Some(Step::Closed) => return Err(stopped(&log)),
             None => {}
         }
-        while let Some((_, at)) = read.front() {
+        while let Some((pixels, at)) = read.front() {
             // If the pipe can't say, all of it may be unread.
             let unread = || encoder.as_ref().and_then(|(_, stdin)| unread(stdin)).unwrap_or(u64::MAX);
-            if at.is_some_and(|at| given.saturating_sub(unread()) < at) {
+            let kept = match pixels {
+                Pixels::Slot(slot) if matches!(gives, Gives::Slots) => told[*slot as usize] > 0,
+                _ => at.is_some_and(|at| given.saturating_sub(unread()) < at),
+            };
+            if kept {
                 break;
             }
             done(read.pop_front().unwrap().0);
         }
     }
     // Its input closes here, and it writes what it still has.
-    Ok(encoder.map(|(at, _)| at))
+    Ok(Wrote { encoder: encoder.map(|(at, _)| at), waited })
 }
 
 /// Takes one game's pictures and sound until it says the part is over.
@@ -555,10 +739,11 @@ fn take_part(shared: &Shared, index: usize, from: TcpStream) -> Result<Part, Str
     // A picture or two wait here for the encoder while the next is read.
     let (steps, taken) = std::sync::mpsc::sync_channel::<Step>(2);
     let (spare, spares) = std::sync::mpsc::channel::<Vec<u8>>();
-    let (ends_ns, encoder) = std::thread::scope(|scope| {
+    let heard = steps.clone();
+    let (ends_ns, wrote) = std::thread::scope(|scope| {
         let writer = std::thread::Builder::new()
             .name(format!("video-write-{index}"))
-            .spawn_scoped(scope, move || write_pictures(shared, index, header, taken, spare, answers))
+            .spawn_scoped(scope, move || write_pictures(shared, index, header, taken, heard, spare, answers))
             .map_err(|e| format!("Couldn't start writing the video: {e}"))?;
         let mut payload = Vec::new();
         let mut read = || -> Result<u64, String> {
@@ -602,18 +787,22 @@ fn take_part(shared: &Shared, index: usize, from: TcpStream) -> Result<Part, Str
             }
         };
         let ends_ns = read();
-        if let Ok(ends_ns) = ends_ns {
-            let _ = steps.send(Step::Finish(frames.finish(ends_ns)));
-        }
-        // Without its end the writer stops when this closes.
+        // The part's end, or that it has none. The writer is told either way: what its encoder answers comes
+        // to it as these do, so this closing isn't the end of them.
+        let _ = steps.send(match ends_ns {
+            Ok(ends_ns) => Step::Finish(frames.finish(ends_ns)),
+            Err(_) => Step::Stop,
+        });
         drop(steps);
-        let encoder = writer.join().unwrap_or_else(|_| Err("The video stopped unexpectedly.".into()));
+        let wrote = writer.join().unwrap_or_else(|_| Err("The video stopped unexpectedly.".into()));
         // What went wrong first: the encoder's reason, if the reader only stopped because of it.
-        encoder.and_then(|encoder| Ok::<_, String>((ends_ns?, encoder)))
+        wrote.and_then(|wrote| Ok::<_, String>((ends_ns?, wrote)))
     })?;
-    let Some(at) = encoder else {
+    let Some(at) = wrote.encoder else {
         return Err("The game sent no pictures.".into());
     };
+    // While the game had no slot to write in, it was the encoder that was waited for.
+    let (for_game, for_encoder) = (for_game.saturating_sub(wrote.waited), for_encoder + wrote.waited);
     sound.write_all(&mixer.finish(ends_ns)).map_err(full)?;
     sound.flush().map_err(full)?;
     shared.finish_encoder(at, &log)?;
@@ -639,6 +828,8 @@ fn accept(shared: &Shared, index: usize, listener: &TcpListener) -> Result<TcpSt
         match listener.accept() {
             Ok((connection, _)) => {
                 connection.set_nonblocking(false).map_err(|e| e.to_string())?;
+                // Each slot given back is a byte, and the game may be waiting for it: none waits to be sent with more.
+                let _ = connection.set_nodelay(true);
                 if let Ok(copy) = connection.try_clone() {
                     shared.connections.lock().unwrap().push(copy);
                 }
@@ -679,7 +870,7 @@ fn black(shared: &Shared, index: usize, frames: u64, rate: (u32, u32)) -> Result
     let mut command = quiet(&shared.ffmpeg);
     picture_input(&mut command, &shared.wish, rate);
     command.args(&shared.encoder.args).args(["-video_track_timescale", &rate.0.to_string(), "-f", "mp4"]).arg(&path);
-    let (at, mut stdin) = shared.encoder(command, &log)?;
+    let (at, mut stdin, _) = shared.encoder(command, &log, false)?;
     let picture = stream::black(shared.wish.width, shared.wish.height);
     for _ in 0..frames {
         if stdin.write_all(&picture).is_err() {
@@ -793,7 +984,7 @@ fn encode_sound(shared: &Shared, sound: &Sound) -> Result<Option<PathBuf>, Strin
                         .args(["-f", "s16le", "-ar", &stream::SOUND_RATE.to_string(), "-ac", "2", "-i", "pipe:0"])
                         .args(["-c:a", "aac", "-b:a", "192k", "-f", "adts"])
                         .arg(&path);
-                    let (at, mut stdin) = shared.encoder(command, &log)?;
+                    let (at, mut stdin, _) = shared.encoder(command, &log, false)?;
                     // The first has nothing before it, and begins as one encoder of everything would.
                     let lead = SOUND_LEAD.min(edge(share));
                     sound.write((edge(share) - lead) * SOUND_FRAME, (edge(share + 1) + SOUND_TAIL) * SOUND_FRAME, &mut stdin)?;
@@ -859,7 +1050,7 @@ fn join(shared: &Shared, parts: &[Part]) -> Result<u64, String> {
             }
         }
         command.args(["-movflags", "+faststart", "-f", "mp4"]).arg(&whole);
-        let (at, mut stdin) = shared.encoder(command, &log)?;
+        let (at, mut stdin, _) = shared.encoder(command, &log, false)?;
         if encoded.is_none() {
             sound.write(0, sound.samples(), &mut stdin)?;
         }
@@ -1194,10 +1385,12 @@ mod tests {
             eprintln!("no ffmpeg: skipped");
             return;
         };
-        for (width, height) in [(64, 48), (854, 480)] {
+        let sizes = [(64, 48), (854, 480)];
+        for ((width, height), encoder) in sizes.into_iter().flat_map(|size| ways(&maker(&ffmpeg)).into_iter().map(move |way| (size, way))) {
+            let reads = encoder.reads;
             let dir = tempfile::tempdir().unwrap();
             let wish = Wish { out: dir.path().join("run.mp4"), width, height };
-            let job = Job::start(ffmpeg.clone(), software(), wish.clone(), 2, || {}).unwrap();
+            let job = Job::start(maker(&ffmpeg), encoder, wish.clone(), 2, || {}).unwrap();
             if env_parts(&job.env(0)).1.is_none() {
                 eprintln!("no shared memory here: skipped");
                 return;
@@ -1217,8 +1410,34 @@ mod tests {
             // The game's first 90 frames: each its own picture, or the one before it where it had none.
             let shown = |n: usize| if n < 90 && n % 10 == 5 { n - 1 } else { n };
             let off = shades.chunks(4).enumerate().map(|(n, s)| (i32::from(s[0]) - (shown(n) as i32 % 200 + 20)).abs()).max();
-            assert!(off <= Some(2), "{width} by {height}: pictures off by {off:?}");
+            assert!(off <= Some(2), "{width} by {height}, {reads:?}: pictures off by {off:?}");
         }
+    }
+
+    /// The FFmpeg that comes with Podrace is found to read pictures from the shared memory, with an encoder
+    /// that gives each back in time. Any other is given them through its pipe.
+    #[test]
+    fn an_encoder_reads_from_the_memory_where_its_program_can() {
+        let Some(ffmpeg) = find_ffmpeg() else {
+            eprintln!("no ffmpeg: skipped");
+            return;
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let wish = Wish { out: dir.path().join("run.mp4"), width: 64, height: 48 };
+        let can = reads_memory(&maker(&ffmpeg)) && Ring::create("test-can", 64, 48).is_some();
+        // Where the test is run to see that way work, it mustn't pass for not having tried.
+        assert!(can || std::env::var_os("PODRACE_TEST_VIDEO_MEMORY").is_none(), "this FFmpeg doesn't read from shared memory");
+        let tried = try_memory(&maker(&ffmpeg), &software(), &wish);
+        assert_eq!(tried, can.then_some(Reads::Memory { copies: false }));
+        if std::env::var_os("PODRACE_TEST_VIDEO_READS").is_none() {
+            let chosen = choose_encoder(&maker(&ffmpeg), &wish).unwrap();
+            assert_eq!(matches!(chosen.reads, Reads::Memory { .. }), can, "{chosen:?}");
+        }
+        // One that doesn't work isn't taken for one that keeps its pictures.
+        let none = Encoder { args: words("-c:v no_such_encoder"), ..software() };
+        let began = Instant::now();
+        assert_eq!(try_memory(&maker(&ffmpeg), &none, &wish), None);
+        assert!(began.elapsed() < KEEPS_AFTER);
     }
 
     fn wait(job: &Job) -> State {
@@ -1236,6 +1455,19 @@ mod tests {
     /// The software encoder, which every build of the program has.
     fn software() -> Encoder {
         encoders().pop().unwrap()
+    }
+
+    /// The FFmpeg that makes the tests' videos: the one named, or the one that also checks them. The FFmpeg
+    /// that comes with Podrace only makes them, and it alone reads pictures from the shared memory.
+    fn maker(checks: &Path) -> PathBuf {
+        std::env::var_os("PODRACE_TEST_VIDEO_FFMPEG").map_or_else(|| checks.to_owned(), PathBuf::from)
+    }
+
+    /// The same in every way that this FFmpeg can be given pictures.
+    fn ways(ffmpeg: &Path) -> Vec<Encoder> {
+        let memory = [false, true].map(|copies| Encoder { reads: Reads::Memory { copies }, ..software() });
+        let memory = memory.into_iter().filter(|_| reads_memory(ffmpeg));
+        std::iter::once(software()).chain(memory).collect()
     }
 
     fn probe(ffmpeg: &Path, out: &Path, entries: &str) -> String {
@@ -1262,7 +1494,7 @@ mod tests {
             width: 64,
             height: 48,
         };
-        let job = Job::start(ffmpeg.clone(), software(), wish.clone(), 2, || {}).unwrap();
+        let job = Job::start(maker(&ffmpeg), software(), wish.clone(), 2, || {}).unwrap();
         let cut = 90 * 1_000_000_000 / 60;
         let games: Vec<_> = [(0, 0, 90), (1, cut, 150)]
             .into_iter()
@@ -1327,7 +1559,7 @@ mod tests {
             height: 48,
         };
         // Shares of a second and a bit, which don't end where the parts do.
-        let job = Job::begin(ffmpeg.clone(), software(), wish.clone(), 2, false, 50_000, || {}).unwrap();
+        let job = Job::begin(maker(&ffmpeg), software(), wish.clone(), 2, false, 50_000, || {}).unwrap();
         let cut = 250 * 1_000_000_000 / 60;
         play(job.ports()[0], &wish, 0, 250, true);
         play(job.ports()[1], &wish, cut, 230, true);
@@ -1340,7 +1572,7 @@ mod tests {
         }
         // An FFmpeg that can write and read the encoders' frames, as the one that comes with Podrace can, did
         // it in shares. Another leaves it to one encoder, which the rest of this passes with as well.
-        let formats = |list: &str| String::from_utf8_lossy(&Command::new(&ffmpeg).args(["-hide_banner", list]).output().unwrap().stdout).into_owned();
+        let formats = |list: &str| String::from_utf8_lossy(&Command::new(maker(&ffmpeg)).args(["-hide_banner", list]).output().unwrap().stdout).into_owned();
         let can = formats("-muxers").lines().any(|line| line.contains(" adts ")) && formats("-demuxers").lines().any(|line| line.contains(" aac "));
         assert_eq!(SOUNDS_IN_SHARES.load(Ordering::Relaxed) > 0, can);
         let counts = probe(&ffmpeg, &wish.out, "stream=codec_name,nb_read_frames");
@@ -1398,7 +1630,7 @@ mod tests {
             width: 64,
             height: 48,
         };
-        let job = Job::start(ffmpeg.clone(), software(), wish.clone(), 2, || {}).unwrap();
+        let job = Job::start(maker(&ffmpeg), software(), wish.clone(), 2, || {}).unwrap();
         // The first ends at half a second, and the second begins a tenth of one later.
         play(job.ports()[0], &wish, 0, 30, true);
         play(job.ports()[1], &wish, 600_000_000, 30, true);
@@ -1431,7 +1663,7 @@ mod tests {
     fn the_processor_encodes_as_many_videos_at_once_as_asked() {
         let Some(ffmpeg) = find_ffmpeg() else { return };
         let wish = Wish { out: PathBuf::new(), width: 64, height: 48 };
-        assert_eq!(at_once(&ffmpeg, &encoders().pop().unwrap(), &wish, 2), 2);
+        assert_eq!(at_once(&maker(&ffmpeg), &encoders().pop().unwrap(), &wish, 2), 2);
     }
 
     /// A combined run's recordings each count from their own start. The video has one after the other.
@@ -1458,7 +1690,7 @@ mod tests {
             width: 64,
             height: 48,
         };
-        let job = Job::start_apart(ffmpeg.clone(), software(), wish.clone(), 2, || {}).unwrap();
+        let job = Job::start_apart(maker(&ffmpeg), software(), wish.clone(), 2, || {}).unwrap();
         for (part, frames) in [(0, 90), (1, 150)] {
             let (port, wish) = (job.ports()[part], wish.clone());
             std::thread::spawn(move || play(port, &wish, 0, frames, true)).join().unwrap();
@@ -1482,7 +1714,7 @@ mod tests {
             width: 64,
             height: 48,
         };
-        let job = Job::start(ffmpeg, software(), wish.clone(), 2, || {}).unwrap();
+        let job = Job::start(maker(&ffmpeg), software(), wish.clone(), 2, || {}).unwrap();
         play(job.ports()[0], &wish, 0, 30, true);
         play(job.ports()[1], &wish, 400_000_000, 30, true);
         assert!(matches!(wait(&job), State::Failed(why) if why.contains("don't fit")));
@@ -1501,7 +1733,7 @@ mod tests {
             width: 64,
             height: 48,
         };
-        let job = Job::start(ffmpeg, software(), wish.clone(), 1, || {}).unwrap();
+        let job = Job::start(maker(&ffmpeg), software(), wish.clone(), 1, || {}).unwrap();
         play(job.ports()[0], &wish, 0, 30, false);
         assert_eq!(wait(&job), State::Failed(NOT_AS_RECORDED.into()));
         assert!(!wish.out.exists());
@@ -1519,7 +1751,7 @@ mod tests {
             width: 64,
             height: 48,
         };
-        let job = Job::start(ffmpeg, software(), wish.clone(), 1, || {}).unwrap();
+        let job = Job::start(maker(&ffmpeg), software(), wish.clone(), 1, || {}).unwrap();
         drop(TcpStream::connect((Ipv4Addr::LOCALHOST, job.ports()[0])).unwrap());
         assert!(matches!(wait(&job), State::Failed(why) if why.contains("stopped sending")));
         assert!(!wish.out.exists());
