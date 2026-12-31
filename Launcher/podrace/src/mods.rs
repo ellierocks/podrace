@@ -459,7 +459,7 @@ mod tests {
 
     fn partner(mods: Option<&[&str]>) -> PlayerInfo {
         serde_json::from_value(json!({
-            "name": "Bea", "version": "0.9.0", "game": null, "revision": null, "codes": null,
+            "name": "Bea", "version": "0.9.0", "game": null, "revision": null,
             "mods": mods,
         }))
         .unwrap()

@@ -10,10 +10,8 @@ impl App {
                 version: VERSION.to_string(),
                 game: self.disc_id.as_ref().map(|d| d.game.clone()),
                 revision: self.disc_id.as_ref().map(|d| d.revision),
-                codes: self.codes.hash(),
-                link: Some(podrace_proto::LINK_COMPAT),
+                link: podrace_proto::LINK_COMPAT,
                 player_ports: true,
-                room_settings: true,
                 mods: Some(mods::game_keys(mode, self.mod_list(mode))),
             },
             RoomMode::Pc => PlayerInfo {
@@ -21,10 +19,8 @@ impl App {
                 version: VERSION.to_string(),
                 game: Some(podrace_proto::PC_JP_1_0.to_string()),
                 revision: None,
-                codes: None,
-                link: Some(podrace_proto::LINK_COMPAT),
+                link: podrace_proto::LINK_COMPAT,
                 player_ports: false,
-                room_settings: true,
                 mods: Some(mods::game_keys(mode, self.mod_list(mode))),
             },
         }

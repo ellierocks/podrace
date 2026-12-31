@@ -1,6 +1,6 @@
 //! Gecko codes: kept in Podrace's config, handed to the emulator as an INI for each run
-//! (ORCA_LINK_GECKO, see Source/Core/Core/Orca/Profile.h LinkCodesFile). Both players must run the
-//! same enabled codes, so the lobby compares `hash()`.
+//! (ORCA_LINK_GECKO, see Source/Core/Core/Orca/Profile.h LinkCodesFile). In a room both players
+//! run the host's.
 
 use std::path::{Path, PathBuf};
 
@@ -126,75 +126,23 @@ impl Codes {
         }
     }
 
-    /// Replaces an unmodified copy of an older Nocuts Noships (coolestto's original 2.2, the
-    /// compact C0 of 2.2 Podrace shipped before, 3.0 to 3.9) with the bundled one,
-    /// keeping the user's enabled toggle and notes intact.
+    /// Replaces an unmodified Nocuts Noships 3.9, which 0.8.0 to 0.9.0 came with, with the bundled one,
+    /// keeping the user's enabled toggle and notes intact. 3.9 always skipped Story's status screens.
     fn upgrade_nocuts(&mut self) {
-        const OLD_SHA256: [&str; 12] = [
-            // coolestto's original 2.2
-            "fbec5fdb357e67afd48e599f757688a428c7eb8317c39a28a2168e2c9f09a220",
-            // Podrace's compact C0 of 2.2
-            "5ea8ebb2029e6177f63e37f1dddddc73a7d285807e9d9dfedeec814535d8605a",
-            // 3.0, whose skip left the pause menu blocked after scenes with their own music
-            "316b56347f4518f867d8a258dc6a214833d350e49b329965480d3ac8038fad67",
-            // 3.1, with 2.2's level redirects and Kashyyyk_A Free Play flag still in
-            "785dba3c243bad02bed048e696b1dc9c018e30e919b483d5147006aae83e72b0",
-            // 3.2, before the status screen speed-up and the endings going to the Diner
-            "e15d62fc49a5d8d5dc3cae53eb00e253148f9f0bab9b31b38b61ca1d2bac2a0a",
-            // 3.3, which still loaded Gungan_Intro2 and Rescue_Intro4 before their A levels
-            "d89e618d047226bd6db18c9e278264e227e79e9d93243592b18b88fc49332bbf",
-            // 3.4, which still loaded Story's status screens
-            "45f568a21b010f6ee7b432e2069a7c79d66bd7009318891c09ea1828ca870440",
-            // 3.5, whose skipped status screens could fire again in the next chapter
-            "d58fe59c0c41496db9faf9a954a8b5c686a5824bb5f154b5a0fab945b301d32a",
-            // 3.6, which still loaded the outro levels before the skipped status screens
-            "c04ed3bce2dd0f798011ddc8f140aa152390705d094331c1858bc9e678931c34",
-            // 3.7, which still loaded a level of each vehicle chapter
-            "84d635a11cf859fd5cabe0b57f2a59b1df4b3278bf01ebaaf3984776e03f073a",
-            // 3.8, which still loaded Kamino_F twice
-            "f38ab97d11374c675c99a985aebeddf86282c7b8faa9746df05412ce6bc1bc3d",
-            // 3.9, which always skipped Story's status screens
-            "5cdda122bf2cd617d9a698ce47c0c6b98604bf57c8f9990668adb3a5c7f94d48",
-        ];
-        self.upgrade_nocuts_matching(&OLD_SHA256);
-    }
-
-    fn upgrade_nocuts_matching(&mut self, old_sha256: &[&str]) {
-        const OLD_NAMES: [&str; 11] = [
-            "Nocuts Noships 2.2",
-            "Nocuts Noships 3.0",
-            "Nocuts Noships 3.1",
-            "Nocuts Noships 3.2",
-            "Nocuts Noships 3.3",
-            "Nocuts Noships 3.4",
-            "Nocuts Noships 3.5",
-            "Nocuts Noships 3.6",
-            "Nocuts Noships 3.7",
-            "Nocuts Noships 3.8",
-            "Nocuts Noships 3.9",
-        ];
-        const CREATOR: &str = "coolestto";
-        let bundled = Self::bundled();
-        let Some(replacement) = bundled
-            .list
-            .iter()
-            .find(|code| code.name.starts_with("Nocuts Noships") && code.creator == CREATOR)
-        else {
-            return;
-        };
-        if self.list.iter().any(|code| code.name == replacement.name) {
+        const NOCUTS: &str = "Nocuts Noships 4.0";
+        const OLD_SHA256: &str = "5cdda122bf2cd617d9a698ce47c0c6b98604bf57c8f9990668adb3a5c7f94d48";
+        if self.list.iter().any(|code| code.name == NOCUTS) {
             return;
         }
+        let bundled = Self::bundled();
+        let Some(new) = bundled.list.iter().find(|code| code.name == NOCUTS) else { return };
         for saved in &mut self.list {
-            if OLD_NAMES.contains(&saved.name.as_str())
-                && saved.creator == CREATOR
-                && saved.words().is_ok_and(|words| {
-                    let hash = format!("{:x}", Sha256::digest(words.join("\n")));
-                    old_sha256.contains(&hash.as_str())
-                })
+            if saved.name == "Nocuts Noships 3.9"
+                && saved.creator == new.creator
+                && saved.words().is_ok_and(|words| format!("{:x}", Sha256::digest(words.join("\n"))) == OLD_SHA256)
             {
-                saved.name.clone_from(&replacement.name);
-                saved.lines.clone_from(&replacement.lines);
+                saved.name.clone_from(&new.name);
+                saved.lines.clone_from(&new.lines);
             }
         }
     }
@@ -226,24 +174,6 @@ impl Codes {
             .filter(|c| c.enabled && c.problem(&self.list).is_none())
             .filter_map(|c| c.words().ok().map(|w| (c, w)))
             .collect()
-    }
-
-    /// "count:hash" of the active codes' words in order, or None when no code is on. Names and
-    /// notes don't change what the game runs, so they aren't in it.
-    pub fn hash(&self) -> Option<String> {
-        let active = self.active();
-        if active.is_empty() {
-            return None;
-        }
-        // FNV-1a, 64-bit: stable across releases and platforms.
-        let mut h: u64 = 0xcbf2_9ce4_8422_2325;
-        for (_, words) in &active {
-            for byte in words.join("\n").bytes().chain(*b"\n$") {
-                h ^= u64::from(byte);
-                h = h.wrapping_mul(0x0100_0000_01b3);
-            }
-        }
-        Some(format!("{}:{h:016x}", active.len()))
     }
 
     /// Formats the active codes in Dolphin's INI format (`[Gecko]` + `[Gecko_Enabled]`); None when
@@ -461,7 +391,6 @@ mod tests {
             assert!(!code.enabled);
             assert_eq!(code.problem(&codes.list), None);
         }
-        assert_eq!(codes.hash(), None);
         // Dolphin's Gecko codelist holds 3,256 bytes (407 8-byte records).
         let total_bytes: usize = codes
             .list
@@ -474,7 +403,7 @@ mod tests {
     fn saved_nocuts(lines: &str) -> Codes {
         Codes {
             list: vec![Code {
-                name: "Nocuts Noships 2.2".into(),
+                name: "Nocuts Noships 3.9".into(),
                 creator: "coolestto".into(),
                 notes: "keep me".into(),
                 lines: lines.into(),
@@ -514,203 +443,19 @@ mod tests {
     }
 
     #[test]
-    fn upgrade_nocuts_replaces_matching_and_preserves_state() {
-        let old_hash = format!(
-            "{:x}",
-            Sha256::digest("0040911B 00000000\n044093B0 0000007B")
-        );
-        let mut codes = saved_nocuts("0040911b 00000000\n044093b0 0000007b");
-        codes.upgrade_nocuts_matching(&[old_hash.as_str()]);
-        let bundled = Codes::bundled();
-        let expected = bundled
-            .list
-            .iter()
-            .find(|c| c.name == "Nocuts Noships 4.0")
-            .unwrap();
-        assert_eq!(codes.list[0].name, "Nocuts Noships 4.0");
-        assert_eq!(codes.list[0].lines, expected.lines);
-        assert!(codes.list[0].enabled);
-        assert_eq!(codes.list[0].notes, "keep me");
-    }
-
-    #[test]
-    fn upgrade_nocuts_takes_the_compact_2_2() {
-        // The compact C0 of 2.2 that Podrace shipped before 3.0.
-        let mut codes = saved_nocuts(include_str!("testdata/nocuts-2.2-compact.txt"));
-        codes.upgrade_nocuts();
-        assert_eq!(codes.list[0].name, "Nocuts Noships 4.0");
-        assert!(codes.list[0].lines.contains("C211DE34"));
-        assert_eq!(codes.list[0].notes, "keep me");
-    }
-
-    #[test]
-    fn upgrade_nocuts_takes_3_0() {
-        let mut codes = saved_nocuts(include_str!("testdata/nocuts-3.0.txt"));
-        codes.list[0].name = "Nocuts Noships 3.0".into();
-        codes.upgrade_nocuts();
-        let bundled = Codes::bundled();
-        let expected = bundled
-            .list
-            .iter()
-            .find(|c| c.name == "Nocuts Noships 4.0")
-            .unwrap();
-        assert_eq!(codes.list[0].name, "Nocuts Noships 4.0");
-        assert_eq!(codes.list[0].lines, expected.lines);
-        assert!(codes.list[0].enabled);
-        assert_eq!(codes.list[0].notes, "keep me");
-    }
-
-    #[test]
     fn upgrade_nocuts_waits_if_4_0_is_already_saved() {
-        let mut codes = saved_nocuts(include_str!("testdata/nocuts-2.2-compact.txt"));
+        let mut codes = saved_nocuts(include_str!("testdata/nocuts-3.9.txt"));
         codes.list.push(Code {
             name: "Nocuts Noships 4.0".into(),
             ..Code::default()
         });
         codes.upgrade_nocuts();
-        assert_eq!(codes.list[0].name, "Nocuts Noships 2.2");
+        assert_eq!(codes.list[0].name, "Nocuts Noships 3.9");
     }
 
     #[test]
     fn upgrade_nocuts_takes_3_9() {
         let mut codes = saved_nocuts(include_str!("testdata/nocuts-3.9.txt"));
-        codes.list[0].name = "Nocuts Noships 3.9".into();
-        codes.upgrade_nocuts();
-        let bundled = Codes::bundled();
-        let expected = bundled
-            .list
-            .iter()
-            .find(|c| c.name == "Nocuts Noships 4.0")
-            .unwrap();
-        assert_eq!(codes.list[0].name, "Nocuts Noships 4.0");
-        assert_eq!(codes.list[0].lines, expected.lines);
-        assert!(codes.list[0].enabled);
-        assert_eq!(codes.list[0].notes, "keep me");
-    }
-
-    #[test]
-    fn upgrade_nocuts_takes_3_8() {
-        let mut codes = saved_nocuts(include_str!("testdata/nocuts-3.8.txt"));
-        codes.list[0].name = "Nocuts Noships 3.8".into();
-        codes.upgrade_nocuts();
-        let bundled = Codes::bundled();
-        let expected = bundled
-            .list
-            .iter()
-            .find(|c| c.name == "Nocuts Noships 4.0")
-            .unwrap();
-        assert_eq!(codes.list[0].name, "Nocuts Noships 4.0");
-        assert_eq!(codes.list[0].lines, expected.lines);
-        assert!(codes.list[0].enabled);
-        assert_eq!(codes.list[0].notes, "keep me");
-    }
-
-    #[test]
-    fn upgrade_nocuts_takes_3_7() {
-        let mut codes = saved_nocuts(include_str!("testdata/nocuts-3.7.txt"));
-        codes.list[0].name = "Nocuts Noships 3.7".into();
-        codes.upgrade_nocuts();
-        let bundled = Codes::bundled();
-        let expected = bundled
-            .list
-            .iter()
-            .find(|c| c.name == "Nocuts Noships 4.0")
-            .unwrap();
-        assert_eq!(codes.list[0].name, "Nocuts Noships 4.0");
-        assert_eq!(codes.list[0].lines, expected.lines);
-        assert!(codes.list[0].enabled);
-        assert_eq!(codes.list[0].notes, "keep me");
-    }
-
-    #[test]
-    fn upgrade_nocuts_takes_3_6() {
-        let mut codes = saved_nocuts(include_str!("testdata/nocuts-3.6.txt"));
-        codes.list[0].name = "Nocuts Noships 3.6".into();
-        codes.upgrade_nocuts();
-        let bundled = Codes::bundled();
-        let expected = bundled
-            .list
-            .iter()
-            .find(|c| c.name == "Nocuts Noships 4.0")
-            .unwrap();
-        assert_eq!(codes.list[0].name, "Nocuts Noships 4.0");
-        assert_eq!(codes.list[0].lines, expected.lines);
-        assert!(codes.list[0].enabled);
-        assert_eq!(codes.list[0].notes, "keep me");
-    }
-
-    #[test]
-    fn upgrade_nocuts_takes_3_5() {
-        let mut codes = saved_nocuts(include_str!("testdata/nocuts-3.5.txt"));
-        codes.list[0].name = "Nocuts Noships 3.5".into();
-        codes.upgrade_nocuts();
-        let bundled = Codes::bundled();
-        let expected = bundled
-            .list
-            .iter()
-            .find(|c| c.name == "Nocuts Noships 4.0")
-            .unwrap();
-        assert_eq!(codes.list[0].name, "Nocuts Noships 4.0");
-        assert_eq!(codes.list[0].lines, expected.lines);
-        assert!(codes.list[0].enabled);
-        assert_eq!(codes.list[0].notes, "keep me");
-    }
-
-    #[test]
-    fn upgrade_nocuts_takes_3_4() {
-        let mut codes = saved_nocuts(include_str!("testdata/nocuts-3.4.txt"));
-        codes.list[0].name = "Nocuts Noships 3.4".into();
-        codes.upgrade_nocuts();
-        let bundled = Codes::bundled();
-        let expected = bundled
-            .list
-            .iter()
-            .find(|c| c.name == "Nocuts Noships 4.0")
-            .unwrap();
-        assert_eq!(codes.list[0].name, "Nocuts Noships 4.0");
-        assert_eq!(codes.list[0].lines, expected.lines);
-        assert!(codes.list[0].enabled);
-        assert_eq!(codes.list[0].notes, "keep me");
-    }
-
-    #[test]
-    fn upgrade_nocuts_takes_3_3() {
-        let mut codes = saved_nocuts(include_str!("testdata/nocuts-3.3.txt"));
-        codes.list[0].name = "Nocuts Noships 3.3".into();
-        codes.upgrade_nocuts();
-        let bundled = Codes::bundled();
-        let expected = bundled
-            .list
-            .iter()
-            .find(|c| c.name == "Nocuts Noships 4.0")
-            .unwrap();
-        assert_eq!(codes.list[0].name, "Nocuts Noships 4.0");
-        assert_eq!(codes.list[0].lines, expected.lines);
-        assert!(codes.list[0].enabled);
-        assert_eq!(codes.list[0].notes, "keep me");
-    }
-
-    #[test]
-    fn upgrade_nocuts_takes_3_2() {
-        let mut codes = saved_nocuts(include_str!("testdata/nocuts-3.2.txt"));
-        codes.list[0].name = "Nocuts Noships 3.2".into();
-        codes.upgrade_nocuts();
-        let bundled = Codes::bundled();
-        let expected = bundled
-            .list
-            .iter()
-            .find(|c| c.name == "Nocuts Noships 4.0")
-            .unwrap();
-        assert_eq!(codes.list[0].name, "Nocuts Noships 4.0");
-        assert_eq!(codes.list[0].lines, expected.lines);
-        assert!(codes.list[0].enabled);
-        assert_eq!(codes.list[0].notes, "keep me");
-    }
-
-    #[test]
-    fn upgrade_nocuts_takes_3_1() {
-        let mut codes = saved_nocuts(include_str!("testdata/nocuts-3.1.txt"));
-        codes.list[0].name = "Nocuts Noships 3.1".into();
         codes.upgrade_nocuts();
         let bundled = Codes::bundled();
         let expected = bundled
@@ -728,7 +473,7 @@ mod tests {
     fn upgrade_nocuts_leaves_modified_copy_alone() {
         let mut codes = saved_nocuts("0440911B 00000000");
         codes.upgrade_nocuts();
-        assert_eq!(codes.list[0].name, "Nocuts Noships 2.2");
+        assert_eq!(codes.list[0].name, "Nocuts Noships 3.9");
         assert_eq!(codes.list[0].lines, "0440911B 00000000");
         assert!(codes.list[0].enabled);
         assert_eq!(codes.list[0].notes, "keep me");
@@ -740,28 +485,6 @@ mod tests {
         assert_eq!(codes.len(), 1);
         assert!(codes[0].enabled);
         assert_eq!(codes[0].words().unwrap().len(), 2);
-    }
-
-    #[test]
-    fn hash_follows_enabled_words_only() {
-        let mut a = Codes {
-            list: parse(INI),
-            ..Codes::default()
-        };
-        let b = Codes {
-            list: parse(INI),
-            ..Codes::default()
-        };
-        assert_eq!(a.hash(), b.hash());
-        assert!(a.hash().unwrap().starts_with("1:"));
-        a.list[0].name = "Renamed".into();
-        a.list[0].lines = "04001234 05f5e0ff".into();
-        assert_eq!(a.hash(), b.hash());
-        a.list[1].enabled = true;
-        assert_ne!(a.hash(), b.hash());
-        a.list[0].enabled = false;
-        a.list[1].enabled = false;
-        assert_eq!(a.hash(), None);
     }
 
     #[test]
@@ -777,7 +500,7 @@ mod tests {
             list: vec![code],
             ..Codes::default()
         };
-        assert_eq!(codes.hash(), None);
+        assert!(codes.active().is_empty());
     }
 
     #[test]

@@ -393,10 +393,8 @@ pub(crate) fn player(name: &str) -> PlayerInfo {
         version: VERSION.into(),
         game: Some(disc::LSW1.into()),
         revision: Some(1),
-        codes: None,
-        link: Some(podrace_proto::LINK_COMPAT),
+        link: podrace_proto::LINK_COMPAT,
         player_ports: true,
-        room_settings: true,
         mods: None,
     }
 }
@@ -840,7 +838,7 @@ fn render_page_previews() {
         ("room-blocked", |a, mode| {
             enter_room(a, mode, 0, true);
             let them = &mut a.lobby.as_mut().unwrap().peer.as_mut().unwrap().player;
-            (them.version, them.link) = ("0.8.4".into(), Some(1));
+            (them.version, them.link) = ("0.8.4".into(), 1);
         }),
         ("room-finished", |a, mode| {
             enter_room(a, mode, 0, true);

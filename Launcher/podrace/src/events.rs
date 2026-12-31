@@ -74,7 +74,7 @@ pub enum Event {
     /// The same for a game that plays a recording unseen (pc_watch.rs).
     PcPrepareStarted(u64, pc_watch::Started),
     PcPrepareStatus(u64, String, String),
-    PcPrepareExited(u64, Option<i32>),
+    PcPrepareExited(u64),
     /// How far the check of a replay is, from 0 to 1.
     CheckProgress(std::path::PathBuf, f32),
     /// A GameCube replay was played unseen to its end, or why it couldn't be.

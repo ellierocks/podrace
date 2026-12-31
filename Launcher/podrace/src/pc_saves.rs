@@ -18,8 +18,6 @@ use std::path::{Path, PathBuf};
 /// The options file, in the game's folder.
 pub const OPTIONS: &str = "SWLEGO.BIN";
 const OPTIONS_SIZE: usize = 512;
-/// In the host's folder once its slots were looked for everywhere solo play keeps them.
-const SEEDED: &str = ".seeded";
 /// The files in each slot folder (`lsw_0`) and their sizes.
 const SLOT_FILES: [(&str, usize); 2] = [("LSW.BIN", 532), ("CODE.BIN", 4)];
 /// More slot folders than the game makes; a message with more is refused.
@@ -280,17 +278,7 @@ fn host_from(data: &Path, install: &Path, virtual_dir: Option<&Path>) -> std::io
         std::fs::create_dir_all(data)?;
         let seed = tempfile::tempdir_in(data)?;
         write(seed.path(), &slots)?;
-        std::fs::write(seed.path().join(SEEDED), b"")?;
         std::fs::rename(seed.path(), &dir)?;
-    } else if !dir.join(SEEDED).exists() {
-        // Betas before 0.8.0 seeded from the install alone, so they missed Windows' own copies.
-        // Once only, so a slot deleted in co-op stays deleted.
-        if slots(&read(&dir)?) == 0 {
-            let mut slots = virtual_saves.clone();
-            slots.remove(OPTIONS);
-            write(&dir, &slots)?;
-        }
-        std::fs::write(dir.join(SEEDED), b"")?;
     }
     let mut saves = read(&dir)?;
     // Keep a fallback copy of SWLEGO.BIN in pc-host-saves only when the install folder isn't
@@ -613,15 +601,6 @@ mod tests {
         assert_eq!(std::fs::read(store.path().join(OPTIONS)).unwrap(), vec![5; OPTIONS_SIZE]);
         assert_eq!(std::fs::read(install.path().join(OPTIONS)).unwrap(), vec![1; OPTIONS_SIZE]);
         assert_eq!(from(data.path()), changed);
-
-        // An earlier beta looked in the install alone and left no slots: they come over once.
-        let old = tempfile::tempdir().unwrap();
-        std::fs::create_dir(host_dir(old.path())).unwrap();
-        assert_eq!(from(old.path()), changed);
-        for name in changed.keys().filter(|name| *name != OPTIONS) {
-            std::fs::remove_file(host_dir(old.path()).join(name)).unwrap();
-        }
-        assert_eq!(slots(&from(old.path())), 0);
     }
 
     #[test]

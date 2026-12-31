@@ -55,12 +55,10 @@ interface PlayerInfo {
   version: string;
   game: string | null;
   revision: number | null;
-  codes: string | null;
-  /** LINK_COMPAT (podrace-proto); null from launchers before 0.1.5. */
-  link: number | null;
+  /** LINK_COMPAT (podrace-proto). */
+  link: number;
   player_ports: boolean;
-  room_settings: boolean;
-  /** The mods this player's Podrace has, "id:hash"; null from launchers before 0.9.0. */
+  /** The mods this player's Podrace has, "id:hash". */
   mods: string[] | null;
 }
 
@@ -79,13 +77,8 @@ interface RoomSettings {
   pause_rollback_on_dropout: boolean;
   dual_core: boolean;
   fast_loads: boolean;
-  /** Only launchers up to 0.8.0 send and read this. */
-  room_timer: boolean;
   codes_ini: string | null;
   code_names: string[];
-  spectator: boolean;
-  nametags: boolean;
-  baby_menu: boolean;
   /** The mods that both games run, as the host picked them. */
   mods: RoomMod[];
 }
@@ -272,10 +265,8 @@ export class Rooms extends DurableObject<Env> {
       version: chars(hello.player.version, 64),
       game: hello.player.game === null ? null : chars(hello.player.game, 64),
       revision: hello.player.revision,
-      codes: hello.player.codes === null ? null : chars(hello.player.codes, 64),
       link: hello.player.link,
       player_ports: hello.player.player_ports,
-      room_settings: hello.player.room_settings,
       mods: hello.player.mods === null ? null : hello.player.mods.filter((m) => MOD_KEY.test(m)).slice(0, MAX_MODS),
     };
 
@@ -541,12 +532,8 @@ function sanitizeRoomSettings(settings: RoomSettings): RoomSettings {
     pause_rollback_on_dropout: settings.pause_rollback_on_dropout,
     dual_core: settings.dual_core,
     fast_loads: settings.fast_loads === true,
-    room_timer: settings.room_timer,
     codes_ini,
     code_names,
-    spectator: settings.spectator === true,
-    nametags: settings.nametags !== false,
-    baby_menu: settings.baby_menu === true,
     mods: settings.mods.slice(0, MAX_MODS).map((m) => ({
       id: chars(m.id, MAX_MOD_CHARS),
       name: chars(m.name, MAX_MOD_CHARS),
@@ -665,13 +652,11 @@ function parse(text: string): ClientMsg | null {
       const room = opt(v.room, isStr);
       const game = opt(p.game, isStr);
       const revision = opt(p.revision, (r): r is number => isUint(r, 255));
-      const codes = opt(p.codes, isStr);
-      const link = opt(p.link, (l): l is number => isUint(l, 0xffff_ffff));
+      const link = p.link === undefined ? 0 : p.link;
       const resume = opt(v.resume, isStr);
       const mods = opt(p.mods, isStrs);
       if (p.player_ports !== undefined && typeof p.player_ports !== "boolean") return null;
-      if (p.room_settings !== undefined && typeof p.room_settings !== "boolean") return null;
-      if (room === undefined || game === undefined || revision === undefined || codes === undefined || link === undefined ||
+      if (room === undefined || game === undefined || revision === undefined || !isUint(link, 0xffff_ffff) ||
           resume === undefined || mods === undefined)
         return null;
       return {
@@ -684,10 +669,8 @@ function parse(text: string): ClientMsg | null {
           version: p.version,
           game,
           revision,
-          codes,
           link,
           player_ports: p.player_ports ?? false,
-          room_settings: p.room_settings ?? false,
           mods,
         },
       };
@@ -700,21 +683,13 @@ function parse(text: string): ClientMsg | null {
       const pause = s.pause_rollback_on_dropout === undefined ? true : s.pause_rollback_on_dropout;
       const dual = s.dual_core === undefined ? false : s.dual_core;
       const fast_loads = s.fast_loads === undefined ? false : s.fast_loads;
-      const room_timer = s.room_timer === undefined ? false : s.room_timer;
       const codes_ini = opt(s.codes_ini, isStr);
       const code_names = s.code_names === undefined ? [] : s.code_names;
-      const spectator = s.spectator === undefined ? false : s.spectator;
-      const nametags = s.nametags === undefined ? true : s.nametags;
-      const baby_menu = s.baby_menu === undefined ? false : s.baby_menu;
       const mods = s.mods === undefined ? [] : roomMods(s.mods);
       if (
         typeof pause !== "boolean" ||
-        typeof spectator !== "boolean" ||
-        typeof nametags !== "boolean" ||
-        typeof baby_menu !== "boolean" ||
         typeof dual !== "boolean" ||
         typeof fast_loads !== "boolean" ||
-        typeof room_timer !== "boolean" ||
         codes_ini === undefined
       )
         return null;
@@ -725,12 +700,8 @@ function parse(text: string): ClientMsg | null {
           pause_rollback_on_dropout: pause,
           dual_core: dual,
           fast_loads,
-          room_timer,
           codes_ini,
           code_names,
-          spectator,
-          nametags,
-          baby_menu,
           mods,
         },
       };

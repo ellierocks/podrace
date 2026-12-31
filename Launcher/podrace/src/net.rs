@@ -224,10 +224,8 @@ mod tests {
             version: "test".into(),
             game: None,
             revision: None,
-            codes: None,
-            link: None,
+            link: 0,
             player_ports: false,
-            room_settings: false,
             mods: None,
         };
         let _room = connect(

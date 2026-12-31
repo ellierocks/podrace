@@ -81,9 +81,6 @@ fn sanitize_room_settings(settings: RoomSettings) -> RoomSettings {
         fast_loads: settings.fast_loads,
         codes_ini,
         code_names,
-        spectator: settings.spectator,
-        nametags: settings.nametags,
-        baby_menu: settings.baby_menu,
         mods: settings
             .mods
             .into_iter()
@@ -196,7 +193,6 @@ async fn connection(stream: TcpStream, addr: SocketAddr, state: &Shared) {
     }
     let player = PlayerInfo {
         name: player.name.chars().take(24).collect(),
-        codes: player.codes.map(|c| c.chars().take(64).collect()),
         mods: player
             .mods
             .map(|mods| mods.into_iter().filter(|m| valid_mod_key(m)).take(MAX_MODS).collect()),
@@ -614,10 +610,8 @@ mod tests {
             version: "0.7.0".into(),
             game: game.map(str::to_string),
             revision: None,
-            codes: None,
-            link: Some(podrace_proto::LINK_COMPAT),
+            link: podrace_proto::LINK_COMPAT,
             player_ports: false,
-            room_settings: false,
             mods: None,
         }
     }
@@ -708,7 +702,7 @@ mod tests {
     }
 
     #[test]
-    fn allows_start_for_matching_pc_and_legacy_gamecube() {
+    fn allows_start_for_matching_pc_and_gamecube_without_a_disc() {
         for (host, guest) in [
             (
                 Some(podrace_proto::PC_JP_1_0),

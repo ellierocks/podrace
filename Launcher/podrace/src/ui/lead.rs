@@ -534,7 +534,7 @@ mod tests {
         enter_room(&mut app, RoomMode::Pc, 0, true);
         let mut lead = |theirs: &str, update| {
             let them = &mut app.lobby.as_mut().unwrap().peer.as_mut().unwrap().player;
-            (them.version, them.link) = (theirs.into(), Some(1));
+            (them.version, them.link) = (theirs.into(), 1);
             app.update = update;
             app.room_lead(false)
         };
