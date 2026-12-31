@@ -21,10 +21,12 @@ const KEEP_MS = 30 * 60_000;
 /** Messages one connection may send in 10 seconds. A player sends one a second, and more for someone who was away. */
 const PLAYER_RATE = 200;
 const WATCHER_RATE = 20;
-/** Hours of runs watched in a day, for everyone together. The free plan's daily limits stop the rooms too when
- * they're used up, and an hour takes at most 300 of 100,000 requests. */
-const MAX_HOURS_A_DAY = 150;
-const HOUR_MS = 3_600_000;
+/** Minutes of runs watched in a day, for everyone together: 150 hours. The free plan's daily limits stop the rooms
+ * too when they're used up, and an hour takes at most 330 of 100,000 requests. */
+const MAX_MINUTES_A_DAY = 150 * 60;
+/** They're counted this many at a time, so a run that is soon started again takes no more than it needs. */
+const STEP = 5;
+const STEP_MS = STEP * 60_000;
 
 export interface LiveEnv {
   LIVE: DurableObjectNamespace<Live>;
@@ -77,13 +79,13 @@ export class Live extends DurableObject<LiveEnv> {
     });
   }
 
-  /** On the object that counts for all of them: whether today has room for another hour. */
-  async takeHour(asked: boolean): Promise<boolean> {
+  /** On the object that counts for all of them: whether today has room for another STEP. */
+  async takeStep(asked: boolean): Promise<boolean> {
     const day = new Date().toISOString().slice(0, 10);
-    const had = await this.ctx.storage.get<{ day: string; hours: number }>("hours");
-    const hours = had?.day === day ? had.hours : 0;
-    if (asked && hours >= MAX_HOURS_A_DAY) return false;
-    await this.ctx.storage.put("hours", { day, hours: hours + 1 });
+    const had = await this.ctx.storage.get<{ day: string; minutes: number }>("minutes");
+    const minutes = had?.day === day ? had.minutes : 0;
+    if (asked && minutes >= MAX_MINUTES_A_DAY) return false;
+    await this.ctx.storage.put("minutes", { day, minutes: minutes + STEP });
     return true;
   }
 
@@ -103,7 +105,7 @@ export class Live extends DurableObject<LiveEnv> {
     if (set === null || set > at) await this.ctx.storage.setAlarm(at);
   }
 
-  /** Closes who never said what they want, counts the run's hours, and gives up a code nobody plays on. */
+  /** Closes who never said what they want, counts the run's minutes, and gives up a code nobody plays on. */
   async alarm(): Promise<void> {
     const now = Date.now();
     let next = Infinity;
@@ -119,9 +121,10 @@ export class Live extends DurableObject<LiveEnv> {
       if (this.socket(0)) {
         run.last = now;
         if (run.started && !run.ended && run.next <= now) {
-          await this.budget().takeHour(false);
-          run.next = now + HOUR_MS;
+          await this.budget().takeStep(false);
+          run.next = now + STEP_MS;
         }
+        if (run.started && !run.ended) next = Math.min(next, run.next);
         await this.save();
       } else if (run.last + KEEP_MS <= now) {
         return this.close("The player has gone.");
@@ -176,7 +179,7 @@ export class Live extends DurableObject<LiveEnv> {
     if (id === 0) {
       if (msg.t === "start" && !run.started) {
         run.started = true;
-        run.next = Date.now() + HOUR_MS;
+        run.next = Date.now() + STEP_MS;
         // Who isn't ready misses this one.
         for (const [key, watcher] of Object.entries(run.watchers)) {
           if (watcher.ready) continue;
@@ -226,7 +229,7 @@ export class Live extends DurableObject<LiveEnv> {
       await this.save();
     } else {
       if (typeof msg.about !== "object" || msg.about === null || Array.isArray(msg.about)) return drop(ws, 1003);
-      if (!(await this.budget().takeHour(true))) {
+      if (!(await this.budget().takeStep(true))) {
         return refuse(ws, "Live watching has been used too much today. It works again after midnight UTC.");
       }
       if (this.run) return refuse(ws, "That code is taken.");

@@ -8,12 +8,19 @@ traffic goes directly between the two players and never touches it.
 
 Guessing room codes is slowed down (`src/guesses.ts`): after 10 different wrong codes in a minute, an address can't
 join by code for a minute. The address is the one Cloudflare reports (`CF-Connecting-IP`), an IPv6 /64 counts as one,
-and the counts are kept only in memory: they cost no storage writes, and no address is stored or logged.
+and the counts are kept only in memory: they cost no storage writes. An address is kept with its open connection, and
+is never stored or logged.
 
 It fits the [Workers free plan](https://developers.cloudflare.com/workers/platform/pricing/). One
 SQLite-backed Durable Object holds every room. Its sockets hibernate between messages, so an open
 lobby costs almost nothing. A run uses a few dozen requests: hello, ready, start, the link's
 signalling, and the end.
+
+One client can't use that up for everyone through the rooms (`src/limits.ts`). A connection that sends more than 300
+messages in a minute is dropped. All connections of an address together get 1,500 messages at once and 4 more a second,
+and can cause 200 storage writes at once and one more every 5 seconds. It's no
+protection from somebody who floods the Worker with plain web requests, which count before any of its code runs. If the
+plan's limits are ever used up, the rooms come back at midnight UTC, and it never costs money.
 
 ## Shared shader lists
 
@@ -25,15 +32,17 @@ it to the game's cache, so shaders compile before the first frame instead of mid
 A shader is only served once runners on at least two networks sent it (told apart by a hash of their
 address with a random salt the Worker keeps to itself; addresses aren't stored). Uploads are limited
 per network per day and the lists are capped. Pipeline records the game couldn't have written are
-neither kept nor served, since a bad one crashes the emulator at boot. To start the lists over, for
-instance if a bad entry got in, change `SHADERS_EPOCH` in `wrangler.jsonc` and deploy again.
+neither kept nor served, since a bad one crashes the emulator at boot. Only the one format of each list that the
+launchers read is taken: change it in `src/shaders.ts` too when it changes in `Launcher/podrace/src/shaders.rs`. To start the lists over, for
+instance if a bad entry got in, change `SHADERS_EPOCH` in `wrangler.jsonc` and deploy again. To stop taking new
+shaders, if they use too much of the plan, set `SHADER_UPLOADS` there to `"off"` and deploy: the lists are still served.
 
 ## Watching live
 
 `/live?code=CODE` (`src/live.ts`) passes a run on to the people watching it. Each run has a Durable Object of its own,
 so rooms don't depend on it. A run is one message a second of a few hundred bytes. It isn't stored: the player's
 launcher keeps it, and sends a part again to a watcher who missed it. Outgoing messages are free, so watchers cost
-next to nothing. All runs together get 150 hours a day, well inside the free plan, because using that up would
+next to nothing. All runs together get 150 hours a day, counted 5 minutes at a time, well inside the free plan, because using that up would
 stop the rooms too.
 
 ## Deploy
@@ -65,6 +74,7 @@ npm test                                      # the protocol test against it
 node test/shaders.mjs http://127.0.0.1:8787   # the shared shader lists
 node test/protocol.mjs ws://127.0.0.1:47800   # the same test against podrace-server
 node test/guesses.mjs                         # the limit on wrong room codes, by itself
+node test/limits.mjs                          # and those on what one client sends
 node test/live.mjs ws://127.0.0.1:47800       # and live watching
 npm run check                                 # TypeScript
 ```

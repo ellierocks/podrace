@@ -8,7 +8,7 @@
     "dev": "wrangler dev",
     "deploy": "./deploy.sh",
     "check": "tsc --noEmit",
-    "test": "node test/guesses.mjs && node test/protocol.mjs --dev && node test/live.mjs"
+    "test": "node test/guesses.mjs && node test/limits.mjs && node test/protocol.mjs --dev && node test/live.mjs"
   },
   "devDependencies": {
     "@cloudflare/workers-types": "5.20261119.1",

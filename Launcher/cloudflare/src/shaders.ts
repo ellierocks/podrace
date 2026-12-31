@@ -19,16 +19,20 @@ import { DurableObject } from "cloudflare:workers";
 const GAMES = new Set(["GL5E4F"]);
 const PUID = 0x44495550;
 const ECPY = 0x59504345;
-/** sizeof(SerializedGXPipelineUid) by GX_PIPELINE_UID_VERSION. */
-const PIPELINE_RECORD: Record<number, number> = { 9: 566 };
-const MAX_EFB_RECORD = 256;
+/** The one format of each file that the launchers read, as in Launcher/podrace/src/shaders.rs: GX_PIPELINE_UID_VERSION,
+ * and EFB_COPY_UID_VERSION with its record size. A list of any other would only fill the storage. */
+const PIPELINE_FORMAT = "9";
+/** sizeof(SerializedGXPipelineUid). */
+const PIPELINE_RECORD = 566;
+const EFB_FORMAT = "1:5";
+const EFB_RECORD = 5;
 /** Part of the ETag: raise it when validRecord changes, so launchers fetch their list again. */
 const CHECK = 2;
 const MIN_CONTRIBUTORS: number = 2;
 /** Records per upload; launchers send more in several. */
 const MAX_UPLOAD_RECORDS = 500;
 /** Uploads one network may send in a day. */
-const MAX_UPLOADS_PER_DAY = 40;
+const MAX_UPLOADS_PER_DAY = 20;
 /** Records kept per file and format; past it, new records are refused (known ones still count). */
 const MAX_RECORDS = 20_000;
 
@@ -36,6 +40,8 @@ export interface ShadersEnv {
   SHADERS: DurableObjectNamespace<Shaders>;
   /** Changing it starts the shared lists over. */
   SHADERS_EPOCH?: string;
+  /** "off" refuses uploads. The lists are still served. */
+  SHADER_UPLOADS?: string;
 }
 
 interface Parsed {
@@ -58,27 +64,24 @@ function fileName(path: string): string | null {
   return m && GAMES.has(m[1]) ? `${m[1]}.${m[2]}` : null;
 }
 
-/** The header and record size a file of this kind and format starts with. */
+/** The header and record size a file of this kind and format starts with, if launchers read that format. */
 function headerFor(file: string, format: string): { header: Uint8Array; size: number } | null {
   const efb = file.endsWith(".efbcopy.uidcache");
-  const parts = format.split(":").map((p) => Number(p));
-  if (parts.some((p) => !Number.isInteger(p) || p < 0 || p > 0xffffffff)) return null;
+  if (format !== (efb ? EFB_FORMAT : PIPELINE_FORMAT)) return null;
+  const parts = format.split(":").map(Number);
   if (efb) {
-    if (parts.length !== 2 || parts[1] < 1 || parts[1] > MAX_EFB_RECORD) return null;
     const header = new Uint8Array(12);
     const view = new DataView(header.buffer);
     view.setUint32(0, ECPY, true);
     view.setUint32(4, parts[0], true);
     view.setUint32(8, parts[1], true);
-    return { header, size: parts[1] };
+    return { header, size: EFB_RECORD };
   }
-  const size = PIPELINE_RECORD[parts[0]];
-  if (parts.length !== 1 || size === undefined) return null;
   const header = new Uint8Array(8);
   const view = new DataView(header.buffer);
   view.setUint32(0, PUID, true);
   view.setUint32(4, parts[0], true);
-  return { header, size };
+  return { header, size: PIPELINE_RECORD };
 }
 
 const utf8 = new TextEncoder();
@@ -147,6 +150,7 @@ export async function handleShaders(request: Request, env: ShadersEnv): Promise<
   const url = new URL(request.url);
   if (!url.pathname.startsWith("/shaders/")) return null;
   if (!fileName(url.pathname)) return text(404, "No such shader list.");
+  if (request.method === "POST" && env.SHADER_UPLOADS === "off") return text(503, "Shaders can't be shared at the moment.");
   return env.SHADERS.getByName("shaders").fetch(request);
 }
 

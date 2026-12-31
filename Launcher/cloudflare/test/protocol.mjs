@@ -556,6 +556,68 @@ const tests = {
   },
 
   // How the limit ends after a minute is in test/guesses.mjs, where the clock can be moved.
+  async "a client that sends too much is dropped"() {
+    const host = await client({ room: null, player: player("Host") });
+    const { room } = await host.next();
+    const guest = await client({ room, player: player("Guest") });
+    await guest.next();
+    await guest.next();
+    await host.next();
+    // ROOM_RATE in src/limits.ts and Launcher/server/src/lib.rs. Taken as they come, so no queue fills up.
+    for (let i = 0; i < 300; i++) {
+      guest.send({ t: "chat", text: `${i}` });
+      if (i % 50 === 49) for (let n = i - 49; n <= i; n++) assert.deepEqual(await host.next(), { t: "chat", text: `${n}` });
+    }
+    guest.send({ t: "chat", text: "one more" });
+    assert.match((await guest.next()).message, /too much/);
+    assert.deepEqual(await host.next(), { t: "peer_left" });
+    host.send({ t: "chat", text: "still here" });
+    await host.quiet();
+    host.close();
+  },
+
+  async "one address can't send more by opening more rooms"() {
+    if (!DEV) return "needs --dev";
+    const [home, other] = [address(), address()];
+    // MAX_MESSAGES in src/limits.ts, from connections that each stay below ROOM_RATE.
+    const hosts = [];
+    for (let i = 0; i < 8; i++) {
+      const host = await client({ room: null, player: player("Host") }, home);
+      await host.next();
+      hosts.push(host);
+    }
+    for (const host of hosts) for (let i = 0; i < 250; i++) host.send({ t: "chat", text: "x" });
+    assert.match((await Promise.any(hosts.map((host) => host.next()))).message, /too much/);
+    const elsewhere = await client({ room: null, player: player("Host") }, other);
+    await elsewhere.next();
+    elsewhere.send({ t: "chat", text: "x" });
+    await elsewhere.quiet();
+    for (const host of [...hosts, elsewhere]) host.close();
+  },
+
+  async "settings that change on and on are refused by address"() {
+    if (!DEV) return "needs --dev";
+    const [home, other] = [address(), address()];
+    const change = async (host, i) => {
+      host.send({ t: "set_room_settings", settings: { fast_loads: i % 2 === 0 } });
+      return (await host.next()).t;
+    };
+    const hosts = [];
+    for (const from of [home, home, other]) {
+      const host = await client({ room: null, player: player("Host") }, from);
+      await host.next();
+      hosts.push(host);
+    }
+    // MAX_WRITES in src/limits.ts, between two rooms of one address. A few come back meanwhile.
+    let refused;
+    for (let i = 0; i < 230 && refused === undefined; i++) {
+      if ((await change(hosts[i % 2], i >> 1)) === "error") refused = i;
+    }
+    assert.ok(refused >= 200, `${refused}`);
+    assert.equal(await change(hosts[2], 0), "room_settings");
+    for (const host of hosts) host.close();
+  },
+
   async "too many wrong room codes are refused for a while"() {
     if (!DEV) return "needs --dev";
     const [home, other] = [address(), address()];

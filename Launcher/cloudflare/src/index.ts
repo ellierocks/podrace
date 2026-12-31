@@ -8,6 +8,7 @@
 
 import { DurableObject } from "cloudflare:workers";
 import { addressKey, Guesses, TOO_MANY } from "./guesses";
+import { Allowance, MAX_MESSAGES, MAX_WRITES, MESSAGE_MS, Rate, TOO_MUCH, WRITE_MS } from "./limits";
 import { handleLive, type LiveEnv } from "./live";
 import { handleShaders, type ShadersEnv } from "./shaders";
 
@@ -86,8 +87,7 @@ interface RoomSettings {
 /** A socket's state, kept in its attachment through hibernation. */
 interface Member {
   opened: number;
-  /** What the client's address is counted under (guesses.ts), until its hello is answered. Left
-   * out for a client that is never limited. */
+  /** What the client's address is counted under (guesses.ts). Left out for a client that is never limited. */
   from?: string;
   /** Set once the hello has seated the socket in a room. */
   code?: string;
@@ -103,7 +103,8 @@ interface Member {
   ended?: string;
 }
 
-type Seated = Required<Omit<Member, "from" | "swapped" | "running" | "ended">> & Pick<Member, "swapped" | "running" | "ended">;
+type Optional = "from" | "swapped" | "running" | "ended";
+type Seated = Required<Omit<Member, Optional>> & Pick<Member, Optional>;
 
 /** A seat whose connection dropped mid-run, held for SEAT_HOLD_MS; kept in storage. */
 interface Away {
@@ -169,6 +170,10 @@ export class Rooms extends DurableObject<Env> {
   private away = new Map<string, Away>();
   /** Wrong room codes by address. Only in memory, so forgotten whenever the object sleeps. */
   private guesses = new Guesses();
+  /** How much each connection and each address sends, and what an address has written. Forgotten as well (limits.ts). */
+  private rates = new WeakMap<WebSocket, Rate>();
+  private messages = new Allowance(MAX_MESSAGES, MESSAGE_MS);
+  private writes = new Allowance(MAX_WRITES, WRITE_MS);
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -200,8 +205,7 @@ export class Rooms extends DurableObject<Env> {
     const pair = new WebSocketPair();
     const ws = pair[1];
     this.ctx.acceptWebSocket(ws);
-    // The hello comes in a later event, perhaps after a sleep, so the address waits in the
-    // attachment. A seated socket's attachment is written without it.
+    // What it sends comes in later events, perhaps after a sleep, so the address is in the attachment.
     const from = addressKey(request.headers.get("CF-Connecting-IP"));
     ws.serializeAttachment({ opened: Date.now(), ...(from === null ? {} : { from }) } satisfies Member);
     await this.alarmBy(Date.now() + HELLO_TIMEOUT_MS);
@@ -243,7 +247,16 @@ export class Rooms extends DurableObject<Env> {
       if (msg.t !== "hello") return this.drop(ws, 1008);
       return await this.hello(ws, msg);
     }
-    await this.onMessage(m as Seated, msg);
+    let rate = this.rates.get(ws);
+    if (!rate) this.rates.set(ws, (rate = new Rate()));
+    const now = Date.now();
+    if (rate.tooMany(now) || !this.messages.take(m.from, now)) return this.tooMuch(ws);
+    await this.onMessage(ws, m as Seated, msg);
+  }
+
+  private async tooMuch(ws: WebSocket): Promise<void> {
+    send(ws, { t: "error", message: TOO_MUCH });
+    await this.drop(ws, 1008);
   }
 
   async webSocketClose(ws: WebSocket): Promise<void> {
@@ -310,7 +323,7 @@ export class Rooms extends DurableObject<Env> {
       send(otherWs, { t: "peer", seat, id, player });
     }
     seats[seat] = ws;
-    ws.serializeAttachment({ opened: member(ws).opened, code, seat, id, player, token, ready: false } satisfies Member);
+    ws.serializeAttachment({ ...member(ws), code, seat, id, player, token, ready: false } satisfies Member);
     console.log(`${id} in room ${code} seat ${seat}`);
   }
 
@@ -364,11 +377,11 @@ export class Rooms extends DurableObject<Env> {
       send(otherWs, { t: "peer_back" });
     }
     seats[seat] = ws;
-    ws.serializeAttachment({ opened: member(ws).opened, code, seat, id, player, token, ready: false, swapped, running, ended } satisfies Member);
+    ws.serializeAttachment({ ...member(ws), code, seat, id, player, token, ready: false, swapped, running, ended } satisfies Member);
     console.log(`${id} back in room ${code} seat ${seat}`);
   }
 
-  private async onMessage(me: Seated, msg: ClientMsg): Promise<void> {
+  private async onMessage(ws: WebSocket, me: Seated, msg: ClientMsg): Promise<void> {
     const seats = this.rooms.get(me.code);
     if (!seats) return;
     const meWs = seats[me.seat];
@@ -394,6 +407,7 @@ export class Rooms extends DurableObject<Env> {
         const prev = await this.ctx.storage.get<RoomSettings>(settingsKey(me.code));
         // The same settings again are neither written nor sent: writes are limited per day.
         if (prev !== undefined && JSON.stringify(prev) === JSON.stringify(settings)) return;
+        if (!this.writes.take(me.from, Date.now())) return this.tooMuch(ws);
         await this.ctx.storage.put(settingsKey(me.code), settings);
         for (const ws of seats) {
           if (!ws) continue;
@@ -450,7 +464,8 @@ export class Rooms extends DurableObject<Env> {
         if (!away) return toOther({ t: "signal", data: msg.data });
         if (away.signals.length < MAX_HELD_SIGNALS) {
           away.signals.push(msg.data);
-          await this.ctx.storage.put(awayKey(me.code, away.seat), away);
+          // Without a write they're lost if the object sleeps first, and the games offer theirs again.
+          if (this.writes.take(me.from, Date.now())) await this.ctx.storage.put(awayKey(me.code, away.seat), away);
         }
         return;
       }

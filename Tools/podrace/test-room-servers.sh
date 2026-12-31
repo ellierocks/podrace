@@ -42,6 +42,7 @@ start() {
   tests+=("$name:$!")
 }
 start worker-guesses node test/guesses.mjs
+start worker-limits node test/limits.mjs
 start worker-protocol node test/protocol.mjs --dev "ws://$worker"
 start worker-live node test/live.mjs "ws://$worker"
 start worker-shaders node test/shaders.mjs "http://$worker"

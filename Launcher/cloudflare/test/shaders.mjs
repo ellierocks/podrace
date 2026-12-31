@@ -3,6 +3,7 @@
 // Locally the Worker trusts a sent CF-Connecting-IP, so this can play two runners; Cloudflare sets
 // the real one in production.
 import assert from "node:assert/strict";
+import { registerHooks } from "node:module";
 
 const BASE = process.argv[2] ?? "http://127.0.0.1:8787";
 const PUID = 0x44495550;
@@ -20,10 +21,10 @@ function pipelines(seeds, version = 9, size = 566) {
   return out;
 }
 
-function copies(seeds, size = 40) {
+function copies(seeds, version = 1, size = 5) {
   const out = Buffer.alloc(12 + seeds.length * size);
   out.writeUInt32LE(ECPY, 0);
-  out.writeUInt32LE(3, 4);
+  out.writeUInt32LE(version, 4);
   out.writeUInt32LE(size, 8);
   seeds.forEach((s, i) => out.fill(s, 12 + i * size, 12 + (i + 1) * size));
   return out;
@@ -77,14 +78,14 @@ assert.deepEqual(await r.json(), { received: 1, added: 0, served: 1 });
 body = Buffer.from(await (await list("GL5E4F.uidcache", "9")).arrayBuffer());
 assert(!records(body, 8, 566).has(salt + 2) && records(body, 8, 566).has(salt + 3));
 
-// EFB copies keep their own record size in the header.
+// EFB copies have their record size in the header.
 await send("GL5E4F.efbcopy.uidcache", copies([salt]), ipA);
 await send("GL5E4F.efbcopy.uidcache", copies([salt]), ipB);
-r = await list("GL5E4F.efbcopy.uidcache", "3:40");
+r = await list("GL5E4F.efbcopy.uidcache", "1:5");
 body = Buffer.from(await r.arrayBuffer());
 assert.equal(body.readUInt32LE(0), ECPY);
-assert.equal(body.readUInt32LE(8), 40);
-assert(records(body, 12, 40).has(salt));
+assert.equal(body.readUInt32LE(8), 5);
+assert(records(body, 12, 5).has(salt));
 
 // Refusals.
 const bad = [
@@ -94,8 +95,26 @@ const bad = [
   [send("GL5E4F.uidcache", pipelines(Array(501).fill(1)), ipA), 400, "too many records"],
   [send("RSBE01.uidcache", pipelines([1]), ipA), 404, "other games"],
   [list("GL5E4F.uidcache", ""), 400, "no format"],
-  [list("GL5E4F.efbcopy.uidcache", "3"), 400, "no record size"],
+  [list("GL5E4F.efbcopy.uidcache", "1"), 400, "no record size"],
+  // The launchers read one format of each.
+  [send("GL5E4F.efbcopy.uidcache", copies([1], 2), ipA), 400, "another version of EFB copies"],
+  [send("GL5E4F.efbcopy.uidcache", copies([1], 1, 40), ipA), 400, "another size of EFB copies"],
+  [list("GL5E4F.efbcopy.uidcache", "3:40"), 400, "a list nobody reads"],
 ];
 for (const [req, status, why] of bad) assert.equal((await req).status, status, why);
+
+// With the switch off (SHADER_UPLOADS in wrangler.jsonc) nothing is taken, and the lists are still served.
+registerHooks({
+  resolve: (name, context, next) =>
+    name === "cloudflare:workers" ? { url: "data:text/javascript,export class DurableObject {}", shortCircuit: true } : next(name, context),
+});
+const { handleShaders } = await import("../src/shaders.ts");
+const asked = [];
+const SHADERS = { getByName: () => ({ fetch: (request) => asked.push(request.method) && new Response("ok") }) };
+for (const [method, uploads, status] of [["POST", "off", 503], ["GET", "off", 200], ["POST", "on", 200], ["POST", undefined, 200]]) {
+  const request = new Request(`${BASE}/shaders/GL5E4F.uidcache`, { method });
+  assert.equal((await handleShaders(request, { SHADERS, SHADER_UPLOADS: uploads })).status, status, `${method} ${uploads}`);
+}
+assert.deepEqual(asked, ["GET", "POST", "POST"]);
 
 console.log("shader lists: ok");
