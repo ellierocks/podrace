@@ -334,14 +334,21 @@ fn roomy(pipe: &ChildStdin) {
     let _ = pipe;
 }
 
-/// How many bytes the pipe to an encoder holds, where pictures in shared memory can be lent to it (`lend`).
-fn lends(pipe: &ChildStdin) -> Option<u64> {
+/// Whether pictures of this many bytes that are in shared memory are lent to the encoder's pipe (`lend`): where
+/// that can be done, and for pictures large enough to be worth it.
+fn lends(pipe: &ChildStdin, picture: u64) -> bool {
+    // For comparing the two ways in a test.
+    let copies = cfg!(test) && std::env::var_os("PODRACE_TEST_VIDEO_COPY").is_some();
+    cfg!(target_os = "linux") && picture >= 1 << 16 && !copies && unread(pipe) == Some(0)
+}
+
+/// How many bytes the encoder hasn't read from its pipe yet, where that can be asked.
+fn unread(pipe: &ChildStdin) -> Option<u64> {
     #[cfg(target_os = "linux")]
     {
         use std::os::fd::AsRawFd;
-        // For comparing the two ways in a test.
-        let copies = cfg!(test) && std::env::var_os("PODRACE_TEST_VIDEO_COPY").is_some();
-        u64::try_from(unsafe { libc::fcntl(pipe.as_raw_fd(), libc::F_GETPIPE_SZ) }).ok().filter(|held| *held > 0 && !copies)
+        let mut bytes: libc::c_int = 0;
+        (unsafe { libc::ioctl(pipe.as_raw_fd(), libc::FIONREAD, &mut bytes) } == 0).then(|| bytes.max(0) as u64)
     }
     #[cfg(not(target_os = "linux"))]
     {
@@ -352,8 +359,8 @@ fn lends(pipe: &ChildStdin) -> Option<u64> {
 
 /// Puts a picture that is in shared memory in the pipe to an encoder without copying it: the pipe gets the
 /// memory's own pages, and the encoder reads from those. A picture is megabytes, and copying each one in
-/// took as long as the encoder took to read it. Until the encoder has read them, which it has once the pipe
-/// has been given as many bytes again as it holds, the game mustn't write there.
+/// took as long as the encoder took to read it. Until the encoder has read them (`unread`), the game mustn't
+/// write there.
 #[cfg(target_os = "linux")]
 fn lend(pipe: &ChildStdin, mut bytes: &[u8]) -> std::io::Result<()> {
     use std::os::fd::AsRawFd;
@@ -427,7 +434,9 @@ fn write_pictures(
     let ring = shared.rings[index].as_ref();
     // What a picture was in may be written again: by the reader, or by the game once it hears so.
     let mut done = |pixels: Pixels| match pixels {
-        Pixels::Read(bytes) => _ = spare.send(bytes),
+        // For the reader's next, where it reads them: with shared memory it has no use for one.
+        Pixels::Read(bytes) if ring.is_none() => _ = spare.send(bytes),
+        Pixels::Read(_) => {}
         Pixels::Slot(slot) => {
             // A game that has sent everything and closed needs no answer.
             if game.as_mut().is_some_and(|game| game.write_all(&[slot as u8]).is_err()) {
@@ -438,15 +447,28 @@ fn write_pictures(
     let log = shared.part(index, "log");
     let mut encoder: Option<(usize, ChildStdin)> = None;
     let mut last: Option<Pixels> = None;
-    // How many bytes the encoder was given. `lent`: how many more it has to be given before it has read a
-    // picture that it was lent, which is what its pipe holds. `read`: the pictures to give back, in their
-    // order, each with how many bytes the encoder had been given when it got that one for the last time, if
-    // it got it at all.
-    let (mut given, mut lent) = (0u64, None);
+    // How many bytes the encoder was given, and whether pictures in shared memory are lent to it. `read`: the
+    // pictures to give back, in the order they came, which is the order the game counts on. One that was lent
+    // has how many bytes the encoder had been given when it got that one for the last time: it goes back once
+    // the encoder has read that far.
+    let (mut given, mut lending) = (0u64, false);
     let mut read: std::collections::VecDeque<(Pixels, Option<u64>)> = Default::default();
-    for step in steps {
+    loop {
+        // While the encoder still has one to read, look again soon: the game may be waiting for that slot,
+        // and then nothing else comes.
+        let step = match read.front() {
+            Some((_, Some(_))) => match steps.recv_timeout(Duration::from_millis(1)) {
+                Ok(step) => Some(step),
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => None,
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+            },
+            _ => match steps.recv() {
+                Ok(step) => Some(step),
+                Err(_) => break,
+            },
+        };
         match step {
-            Step::Show { pixels, repeat_last } => {
+            Some(Step::Show { pixels, repeat_last }) => {
                 if encoder.is_none() {
                     let mut command = quiet(&shared.ffmpeg);
                     picture_input(&mut command, &shared.wish, header.rate);
@@ -455,17 +477,13 @@ fn write_pictures(
                         .args(["-video_track_timescale", &header.rate.0.to_string(), "-f", "mp4"])
                         .arg(shared.part(index, "mp4"));
                     encoder = Some(shared.encoder(command, &log)?);
-                    // Only pictures large enough that the game still has a slot to write while the encoder
-                    // reads the ones before it.
-                    let most = crate::video_ring::SLOTS as u64 - 2;
-                    let picture = stream::picture_bytes(shared.wish.width, shared.wish.height).unwrap_or(0);
-                    lent = lends(&encoder.as_ref().unwrap().1).filter(|held| picture * most >= *held);
+                    lending = lends(&encoder.as_ref().unwrap().1, stream::picture_bytes(shared.wish.width, shared.wish.height).unwrap_or(0));
                 }
                 let stdin = &mut encoder.as_mut().unwrap().1;
                 let mut give = |pixels: &Pixels| -> Result<u64, String> {
                     let picture = bytes(ring, pixels)?;
                     match pixels {
-                        Pixels::Slot(_) if lent.is_some() => lend(stdin, picture),
+                        Pixels::Slot(_) if lending => lend(stdin, picture),
                         _ => stdin.write_all(picture),
                     }
                     .map_err(full)?;
@@ -480,17 +498,25 @@ fn write_pictures(
                 given += give(&pixels)?;
                 shared.frames.fetch_add(repeat_last + 1, Ordering::Relaxed);
                 if let Some(before) = last.replace(pixels) {
-                    read.push_back((before, Some(before_it)));
+                    let lent = lending && matches!(before, Pixels::Slot(_));
+                    read.push_back((before, lent.then_some(before_it)));
                 }
             }
-            // In its turn: the game counts on getting its slots back in the order it used them.
-            Step::Leave(pixels) => read.push_back((pixels, None)),
-            Step::Finish(more) => {
+            // It has no frame of its own, and its slot goes back in its turn: after the one before it, which
+            // may be shown again. That one is kept here from now on, so that its slot can go first.
+            Some(Step::Leave(pixels)) => {
+                if let Some(Pixels::Slot(slot)) = last {
+                    last = Some(Pixels::Read(bytes(ring, &Pixels::Slot(slot))?.to_vec()));
+                    read.push_back((Pixels::Slot(slot), lending.then_some(given)));
+                }
+                read.push_back((pixels, None));
+            }
+            Some(Step::Finish(more)) => {
                 if let (Some((_, stdin)), Some(last)) = (&mut encoder, &last) {
                     let picture = bytes(ring, last)?;
                     for _ in 0..more {
                         match last {
-                            Pixels::Slot(_) if lent.is_some() => lend(stdin, picture),
+                            Pixels::Slot(_) if lending => lend(stdin, picture),
                             _ => stdin.write_all(picture),
                         }
                         .map_err(full)?;
@@ -499,8 +525,14 @@ fn write_pictures(
                 }
                 break;
             }
+            None => {}
         }
-        while read.front().is_some_and(|(_, at)| at.is_none_or(|at| given - at >= lent.unwrap_or(0))) {
+        while let Some((_, at)) = read.front() {
+            // If the pipe can't say, all of it may be unread.
+            let unread = || encoder.as_ref().and_then(|(_, stdin)| unread(stdin)).unwrap_or(u64::MAX);
+            if at.is_some_and(|at| given.saturating_sub(unread()) < at) {
+                break;
+            }
             done(read.pop_front().unwrap().0);
         }
     }
@@ -1095,26 +1127,37 @@ mod tests {
         hello.extend_from_slice(&begins_ns.to_le_bytes());
         to.write_all(&hello).unwrap();
         let first = stream::frame_at(begins_ns, (60, 1));
-        let mut back = 0u64;
-        for n in 0..frames {
-            while n - back >= slots {
+        let (mut sent, mut back) = (0u64, 0u64);
+        let mut send = |ns: u64, shade: u8| {
+            while sent - back >= slots {
                 let mut given = [0u8; 1];
                 to.read_exact(&mut given).unwrap();
                 back += 1;
             }
-            let ns = begins_ns + n * 1_000_000_000 / 60;
-            let shade = ((first + n) % 200) as u8 + 20;
             let mut picture = stream::black(wish.width, wish.height);
             picture[..(wish.width * wish.height) as usize].fill(16 + ((u32::from(shade) * 219 + 127) / 255) as u8);
-            std::io::Seek::seek(&mut ring, std::io::SeekFrom::Start(n % slots * bytes)).unwrap();
+            std::io::Seek::seek(&mut ring, std::io::SeekFrom::Start(sent % slots * bytes)).unwrap();
             ring.write_all(&picture).unwrap();
             let mut record = vec![1u8, 3, 0, 0];
             record.extend_from_slice(&12u32.to_le_bytes());
             record.extend_from_slice(&ns.to_le_bytes());
-            for n in [wish.width, wish.height, (n % slots) as u32] {
+            for n in [wish.width, wish.height, (sent % slots) as u32] {
                 record.extend_from_slice(&n.to_le_bytes());
             }
             to.write_all(&record).unwrap();
+            sent += 1;
+        };
+        for n in 0..frames {
+            let ns = begins_ns + n * 1_000_000_000 / 60;
+            // Every tenth frame has no picture, and shows the one before it again.
+            if n % 10 == 5 {
+                continue;
+            }
+            send(ns, ((first + n) % 200) as u8 + 20);
+            // And some pictures come twice in a frame. The second, all white, is left out.
+            if n % 10 == 4 || n % 10 == 8 {
+                send(ns, 255);
+            }
         }
         let mut end = vec![3u8, 0, 0, 0];
         end.extend_from_slice(&0u32.to_le_bytes());
@@ -1125,8 +1168,9 @@ mod tests {
         let _ = to.read_to_end(&mut Vec::new());
     }
 
-    /// Pictures that a game leaves in the shared memory come out as the ones it sends: every frame, in order.
-    /// The game gets every slot back, or it would stop after the first few.
+    /// Pictures that a game leaves in the shared memory come out as the ones it sends: every frame, in order,
+    /// with the frames that show a picture again and without the pictures that have no frame. The game gets
+    /// every slot back, or it would stop after the first few, and none while its picture may still be shown.
     #[test]
     fn pictures_left_in_shared_memory_become_the_video() {
         let Some(ffmpeg) = find_ffmpeg() else {
@@ -1147,13 +1191,15 @@ mod tests {
             let State::Done(summary) = wait(&job) else {
                 panic!("{:?}", job.state());
             };
-            assert_eq!((summary.frames, summary.held, summary.left), (120, 0, 0));
+            assert_eq!((summary.frames, summary.held, summary.left), (120, 9, 18));
             let mut command = quiet(&ffmpeg);
             // A corner of each, not the whole scaled down: FFmpeg widens the range twice on that way from this size.
             command.arg("-i").arg(&wish.out).args(["-map", "0:v", "-vf", "crop=2:2:0:0", "-pix_fmt", "gray", "-f", "rawvideo", "-"]);
             let shades = command.stdin(Stdio::null()).output().unwrap().stdout;
             assert_eq!(shades.len(), 120 * 4);
-            let off = shades.chunks(4).enumerate().map(|(n, s)| (i32::from(s[0]) - (n as i32 % 200 + 20)).abs()).max();
+            // The game's first 90 frames: each its own picture, or the one before it where it had none.
+            let shown = |n: usize| if n < 90 && n % 10 == 5 { n - 1 } else { n };
+            let off = shades.chunks(4).enumerate().map(|(n, s)| (i32::from(s[0]) - (shown(n) as i32 % 200 + 20)).abs()).max();
             assert!(off <= Some(2), "{width} by {height}: pictures off by {off:?}");
         }
     }
