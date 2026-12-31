@@ -42,6 +42,14 @@ they all use the same settings. Podrace 1.0.1 and older don't look for another o
 
 GitHub didn't answer. Click **Try again**, or **Check now** under *Settings → Updates and help*.
 
+**The last update was interrupted**
+
+Podrace, or the computer, stopped while an update went in. Podrace puts the old version's files back the next time it opens, and
+downloads the update again. If it says that it couldn't put all its old files back, close every game and restart Podrace. If that
+doesn't help, install Podrace again, or extract the zip over the old folder. Your settings and replays stay.
+
+If `podrace.exe` itself is missing afterwards, look beside it for `podrace.exe.old`, rename that to `podrace.exe` and start it.
+
 **This copy only links new releases**
 
 Podrace can't write to its own folder. Move it to a folder that's yours, or download the new version from the release page.

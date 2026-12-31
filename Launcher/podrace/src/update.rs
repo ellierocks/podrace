@@ -5,9 +5,10 @@
 //! otherwise when Podrace closes.
 //!
 //! Two kinds of install update themselves:
-//! - a zip unpacked anywhere the player can write: each file is swapped in place. A running
-//!   program can be renamed on Windows and Linux, so the old files move aside as `*.old` and are
-//!   deleted the next time Podrace opens.
+//! - a zip unpacked anywhere the player can write: each file is swapped in place. The new ones are
+//!   first written beside them as `*.new`. A running program can be renamed on Windows and Linux, so
+//!   the old files move aside as `*.old`, and one still in use is deleted the next time Podrace opens.
+//!   If it's cut off halfway, the next start puts the old files back (`.podrace-update` lists them).
 //! - the Windows installer's (it leaves `installer.txt` beside podrace.exe): the new .msi runs
 //!   once Podrace has closed. It installs per user, so it needs no administrator.
 //!
@@ -34,6 +35,8 @@ pub const TAG_PREFIX: &str = "podrace-v";
 pub const MSI_MARKER: &str = "installer.txt";
 /// The files a zip update moved aside, one path per line, for the next start to delete.
 const OLD_LIST: &str = ".podrace-old";
+/// What a zip update that is under way changes, until it's done.
+const JOURNAL: &str = ".podrace-update";
 /// A release's packages are well under this; it bounds a download from a bad response.
 const MAX_DOWNLOAD: u64 = 1 << 30;
 /// In each package: the emulator part's files and their SHA-256s, in `sha256sum`'s format.
@@ -52,16 +55,18 @@ pub enum Install {
     Manual(String),
 }
 
+/// The folder this copy of Podrace runs from.
+fn folder() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?.canonicalize().ok()?;
+    exe.parent().map(Path::to_path_buf)
+}
+
 /// How this copy of Podrace was installed, from where it runs.
 pub fn install() -> Install {
     if cfg!(debug_assertions) {
         return Install::Manual("a development build".into());
     }
-    let Some(dir) = std::env::current_exe()
-        .ok()
-        .and_then(|exe| exe.canonicalize().ok())
-        .and_then(|exe| exe.parent().map(Path::to_path_buf))
-    else {
+    let Some(dir) = folder() else {
         return Install::Manual("Podrace couldn't find its own folder".into());
     };
     let emulator = dir.join(format!("podrace-emu{}", std::env::consts::EXE_SUFFIX));
@@ -556,63 +561,251 @@ pub fn apply(install: &Install, ready: &Ready, exe: &Path, relaunch: bool) -> Re
     }
 }
 
-/// Moves each file of `staged` into `dir`, the file it replaces aside first. Undoes it all if one
-/// fails.
+/// One file that an update changes.
+#[derive(Clone, Debug, PartialEq)]
+struct Change {
+    path: PathBuf,
+    /// It wasn't there before.
+    added: bool,
+}
+
+/// Puts the files of `staged` that differ into `dir`, or leaves `dir` as it was.
 fn swap_in(staged: &Path, dir: &Path) -> Result<(), String> {
-    let mut files = Vec::new();
-    collect(staged, Path::new(""), &mut files)
-        .map_err(|e| format!("couldn't read the update: {e}"))?;
-    let mut moved: Vec<(PathBuf, PathBuf)> = Vec::new();
-    let mut added: Vec<PathBuf> = Vec::new();
-    let result = (|| -> std::io::Result<()> {
-        for relative in &files {
-            let target = dir.join(relative);
-            if let Some(parent) = target.parent() {
-                fs::create_dir_all(parent)?;
-            }
-            if target.exists() {
-                let old = old_name(&target);
-                let _ = fs::remove_file(&old);
-                fs::rename(&target, &old)?;
-                moved.push((target.clone(), old));
-            }
-            // The download may be on another drive: copy, never rename.
-            fs::copy(staged.join(relative), &target)?;
-            added.push(target);
-        }
-        Ok(())
-    })();
-    if let Err(e) = result {
-        for path in &added {
-            let _ = fs::remove_file(path);
-        }
-        for (target, old) in moved.iter().rev() {
-            let _ = fs::rename(old, target);
-        }
-        return Err(format!(
-            "couldn't put the update in, so Podrace is unchanged: {e}"
-        ));
+    swap(staged, dir, crate::VERSION, &|| {})
+}
+
+/// Each new file is written beside its place and checked, and only then do they change places. The journal
+/// comes before all of that and says what to undo. The launcher goes last: while it's still the old one, the next
+/// start undoes the rest, and once it's the new one, so is everything else. `step` comes before each change
+/// to the disk, for the tests to stop at.
+fn swap(staged: &Path, dir: &Path, running: &str, step: &dyn Fn()) -> Result<(), String> {
+    recover(dir, running, step)?;
+    let unchanged = |e: std::io::Error| format!("couldn't put the update in, so Podrace is unchanged: {e}");
+    let changes = changes(staged, dir).map_err(unchanged)?;
+    for change in &changes {
+        // From an update before this one. What is there from now on is this one's.
+        step();
+        remove(&beside(dir, change, "old")).map_err(unchanged)?;
     }
-    let mut list = fs::read_to_string(dir.join(OLD_LIST)).unwrap_or_default();
-    for (_, old) in &moved {
-        if fs::remove_file(old).is_err() {
-            // In use (this launcher): the next start deletes it.
-            if let Ok(relative) = old.strip_prefix(dir) {
-                list.push_str(&relative.to_string_lossy());
-                list.push('\n');
-            }
-        }
+    step();
+    write_journal(dir, running, &changes).map_err(unchanged)?;
+    if let Err(e) = put_in(staged, dir, &changes, step) {
+        return Err(match roll_back(dir, &changes, step) {
+            Ok(()) => unchanged(e),
+            Err(why) => format!("couldn't put the update in: {e}. {why}"),
+        });
     }
-    if !list.is_empty() {
-        let _ = fs::write(dir.join(OLD_LIST), list);
-    }
+    finish(dir, &changes, step);
     Ok(())
 }
 
-fn old_name(path: &Path) -> PathBuf {
-    let mut name = path.file_name().unwrap_or_default().to_os_string();
-    name.push(".old");
-    path.with_file_name(name)
+/// What `staged` has that `dir` hasn't, the launcher last.
+fn changes(staged: &Path, dir: &Path) -> std::io::Result<Vec<Change>> {
+    let mut files = Vec::new();
+    collect(staged, Path::new(""), &mut files)?;
+    let mut changes = Vec::new();
+    for path in files {
+        let (new, target) = (staged.join(&path), dir.join(&path));
+        let added = !target.try_exists()?;
+        if added || new.metadata()?.permissions() != target.metadata()?.permissions() || !same(&new, &target)? {
+            changes.push(Change { path, added });
+        }
+    }
+    let launcher = format!("podrace{}", std::env::consts::EXE_SUFFIX);
+    changes.sort_by_key(|change| change.path == Path::new(&launcher));
+    Ok(changes)
+}
+
+fn same(a: &Path, b: &Path) -> std::io::Result<bool> {
+    Ok(a.metadata()?.len() == b.metadata()?.len() && fs::read(a)? == fs::read(b)?)
+}
+
+fn put_in(staged: &Path, dir: &Path, changes: &[Change], step: &dyn Fn()) -> std::io::Result<()> {
+    for change in changes {
+        step();
+        let (from, new) = (staged.join(&change.path), beside(dir, change, "new"));
+        fs::create_dir_all(new.parent().unwrap_or(dir))?;
+        remove(&new)?;
+        let mut file = fs::File::create(&new)?;
+        std::io::copy(&mut fs::File::open(&from)?, &mut file)?;
+        file.sync_all()?;
+        drop(file);
+        fs::set_permissions(&new, from.metadata()?.permissions())?;
+        if !same(&from, &new)? {
+            return Err(std::io::Error::other(format!("{} wasn't written right", new.display())));
+        }
+    }
+    for (i, change) in changes.iter().enumerate() {
+        if i + 1 == changes.len() {
+            sync_folders(dir, changes);
+        }
+        let target = dir.join(&change.path);
+        if !change.added {
+            step();
+            set_aside(&target, &beside(dir, change, "old"))?;
+        }
+        step();
+        rename(&beside(dir, change, "new"), &target)?;
+    }
+    sync_folders(dir, changes);
+    Ok(())
+}
+
+/// Keeps the old file under another name. On Linux it also stays where it is until the new one replaces it, so
+/// that there's always a Podrace to start. Windows can't replace a program that runs, only rename it.
+fn set_aside(target: &Path, old: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    if fs::hard_link(target, old).is_ok() {
+        return Ok(());
+    }
+    rename(target, old)
+}
+
+/// Puts everything back as it was before the update. What can't be stays in the journal for the next start.
+fn roll_back(dir: &Path, changes: &[Change], step: &dyn Fn()) -> Result<(), String> {
+    let mut failed = None;
+    // The launcher first.
+    for change in changes.iter().rev() {
+        step();
+        if let Err(e) = put_back(dir, change, step) {
+            failed.get_or_insert(format!("{}: {e}", change.path.display()));
+        }
+    }
+    sync_folders(dir, changes);
+    step();
+    if failed.is_none() {
+        failed = remove(&dir.join(JOURNAL)).err().map(|e| e.to_string());
+    }
+    match failed {
+        None => Ok(()),
+        Some(why) => Err(format!(
+            "Podrace couldn't put all its old files back ({why}). It tries again the next time it opens. If that \
+             doesn't help, install Podrace again; your settings and replays stay"
+        )),
+    }
+}
+
+fn put_back(dir: &Path, change: &Change, step: &dyn Fn()) -> std::io::Result<()> {
+    let target = dir.join(&change.path);
+    let (old, new) = (beside(dir, change, "old"), beside(dir, change, "new"));
+    if !change.added && old.try_exists()? {
+        rename(&old, &target)?;
+        step();
+        // Still there if both names were the same file.
+        remove(&old)?;
+    } else if change.added && !new.try_exists()? {
+        remove(&target)?;
+    }
+    step();
+    remove(&new)
+}
+
+/// The update is in: deletes what it moved aside, and the journal.
+fn finish(dir: &Path, changes: &[Change], step: &dyn Fn()) {
+    let mut list = fs::read_to_string(dir.join(OLD_LIST)).unwrap_or_default();
+    let before = list.len();
+    for change in changes {
+        for left in [beside(dir, change, "old"), beside(dir, change, "new")] {
+            step();
+            if remove(&left).is_err() {
+                // In use (this launcher): the next start deletes it.
+                if let Ok(relative) = left.strip_prefix(dir) {
+                    list.push_str(&relative.to_string_lossy());
+                    list.push('\n');
+                }
+            }
+        }
+    }
+    if list.len() != before {
+        let _ = fs::write(dir.join(OLD_LIST), list);
+    }
+    step();
+    let _ = remove(&dir.join(JOURNAL));
+}
+
+/// Undoes an update that was cut off in `dir`, and says whether there was one. If the launcher that runs isn't
+/// the one that began it, then the update got to its end, or a whole Podrace was installed since.
+fn recover(dir: &Path, running: &str, step: &dyn Fn()) -> Result<bool, String> {
+    let text = match fs::read_to_string(dir.join(JOURNAL)) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(format!("Podrace couldn't read {JOURNAL}: {e}")),
+    };
+    let mut lines = text.lines();
+    let version = lines.next().unwrap_or_default();
+    let changes: Vec<Change> = lines
+        .filter_map(|line| {
+            let added = line.starts_with('+');
+            let path = line.strip_prefix(['+', '='])?.into();
+            Some(Change { path, added })
+        })
+        .collect();
+    if version != running {
+        finish(dir, &changes, step);
+        return Ok(false);
+    }
+    roll_back(dir, &changes, step)?;
+    Ok(true)
+}
+
+/// Undoes an update that was cut off, before anything needs its files. True if there was one.
+pub fn recover_cut_off() -> Result<bool, String> {
+    folder().map_or(Ok(false), |dir| recover(&dir, crate::VERSION, &|| {}))
+}
+
+/// The version that runs, then each file: `+` for one that the update adds, `=` for one that it replaces.
+fn write_journal(dir: &Path, running: &str, changes: &[Change]) -> std::io::Result<()> {
+    let mut text = format!("{running}\n");
+    for change in changes {
+        text.push(if change.added { '+' } else { '=' });
+        text.push_str(&change.path.to_string_lossy());
+        text.push('\n');
+    }
+    let mut file = tempfile::NamedTempFile::new_in(dir)?;
+    file.write_all(text.as_bytes())?;
+    file.as_file().sync_all()?;
+    file.persist(dir.join(JOURNAL)).map_err(|e| e.error)?;
+    sync_folder(dir);
+    Ok(())
+}
+
+/// Windows orders these changes itself.
+fn sync_folder(_dir: &Path) {
+    #[cfg(unix)]
+    let _ = fs::File::open(_dir).and_then(|dir| dir.sync_all());
+}
+
+fn sync_folders(dir: &Path, changes: &[Change]) {
+    let folders: std::collections::BTreeSet<_> =
+        changes.iter().filter_map(|change| Some(dir.join(change.path.parent()?))).collect();
+    folders.iter().for_each(|folder| sync_folder(folder));
+}
+
+/// A virus scanner may hold a file that was just written for a moment.
+fn rename(from: &Path, to: &Path) -> std::io::Result<()> {
+    let mut tries = if cfg!(windows) { 20 } else { 0 };
+    loop {
+        match fs::rename(from, to) {
+            Err(e) if tries > 0 && e.kind() == std::io::ErrorKind::PermissionDenied => tries -= 1,
+            done => return done,
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+fn remove(path: &Path) -> std::io::Result<()> {
+    match fs::remove_file(path) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
+    }
+}
+
+/// The name in the same folder for the old or the new copy of a file.
+fn beside(dir: &Path, change: &Change, which: &str) -> PathBuf {
+    let mut name = change.path.file_name().unwrap_or_default().to_os_string();
+    name.push(".");
+    name.push(which);
+    dir.join(&change.path).with_file_name(name)
 }
 
 fn collect(root: &Path, relative: &Path, out: &mut Vec<PathBuf>) -> std::io::Result<()> {
@@ -793,6 +986,127 @@ mod tests {
         // Nothing held the old file open, so it's gone already.
         assert!(!dir.join("podrace.old").exists());
         let _ = fs::remove_dir_all(&root);
+    }
+
+    /// An install of the old version and an update to the new one, which has a file that didn't change.
+    fn old_and_new() -> (tempfile::TempDir, PathBuf, PathBuf) {
+        let root = tempfile::tempdir().unwrap();
+        let (staged, dir) = (root.path().join("staged"), root.path().join("install"));
+        let launcher = format!("podrace{}", std::env::consts::EXE_SUFFIX);
+        for (folder, text) in [(&staged, "new"), (&dir, "old")] {
+            fs::create_dir_all(folder.join("Sys")).unwrap();
+            fs::write(folder.join(&launcher), text).unwrap();
+            fs::write(folder.join("a-server"), text).unwrap();
+            fs::write(folder.join("Sys/z.ini"), text).unwrap();
+            fs::write(folder.join("Sys/same.ini"), "same").unwrap();
+        }
+        fs::create_dir_all(staged.join("mods")).unwrap();
+        fs::write(staged.join("mods/added.zip"), "new").unwrap();
+        fs::write(dir.join("keep.txt"), "kept").unwrap();
+        (root, staged, dir)
+    }
+
+    /// Every file in a folder with its text.
+    fn contents(dir: &Path) -> std::collections::BTreeMap<PathBuf, String> {
+        let mut files = Vec::new();
+        collect(dir, Path::new(""), &mut files).unwrap();
+        files.into_iter().map(|path| (path.clone(), fs::read_to_string(dir.join(path)).unwrap())).collect()
+    }
+
+    /// Runs `work` and stops it dead before its change number `at`. True if it got to its end.
+    fn cut_off(at: usize, work: impl FnOnce(&dyn Fn())) -> bool {
+        struct PowerCut;
+        let count = std::cell::Cell::new(0);
+        let step = || {
+            count.set(count.get() + 1);
+            if count.get() > at {
+                // Without the message of a panic.
+                std::panic::resume_unwind(Box::new(PowerCut));
+            }
+        };
+        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| work(&step))) {
+            Ok(()) => true,
+            Err(why) if why.is::<PowerCut>() => false,
+            Err(why) => std::panic::resume_unwind(why),
+        }
+    }
+
+    #[test]
+    fn an_update_that_is_cut_off_anywhere_leaves_one_whole_version() {
+        let launcher = format!("podrace{}", std::env::consts::EXE_SUFFIX);
+        let (_root, staged, dir) = old_and_new();
+        let old = contents(&dir);
+        swap(&staged, &dir, "1", &|| {}).unwrap();
+        let new = contents(&dir);
+        assert_eq!(new[Path::new("keep.txt")], "kept");
+        assert_eq!(new.len(), old.len() + 1);
+
+        let (mut undone, mut done) = (0, 0);
+        for at in 0.. {
+            let (_root, staged, dir) = old_and_new();
+            if cut_off(at, |step| swap(&staged, &dir, "1", step).unwrap()) {
+                break;
+            }
+            // On Windows there's a moment without the launcher, between two renames. The player gives either
+            // of the copies beside it its name back.
+            let whole = dir.join(&launcher);
+            if !whole.exists() {
+                assert!(cfg!(windows));
+                fs::rename(dir.join(format!("{launcher}.new")), &whole).unwrap();
+            }
+            // The launcher that is there decides which version it is.
+            let is_new = fs::read_to_string(&whole).unwrap() == "new";
+            let running = if is_new { "2" } else { "1" };
+            // The recovery may be cut off too.
+            for at in 0.. {
+                if cut_off(at, |step| _ = recover(&dir, running, step).unwrap()) {
+                    break;
+                }
+            }
+            assert_eq!(contents(&dir), if is_new { new.clone() } else { old.clone() }, "cut off at {at}");
+            if is_new { done += 1 } else { undone += 1 }
+        }
+        assert!(undone > 10 && done > 3, "{undone} {done}");
+    }
+
+    #[test]
+    fn an_update_that_fails_is_undone() {
+        let (_root, staged, dir) = old_and_new();
+        let old = contents(&dir);
+        // One of the new files goes away just before it's put in.
+        let gone = dir.join("Sys/z.ini.new");
+        let step = || {
+            if dir.join("a-server.old").exists() {
+                let _ = fs::remove_file(&gone);
+            }
+        };
+        let why = swap(&staged, &dir, "1", &step).unwrap_err();
+        assert!(why.contains("Podrace is unchanged"), "{why}");
+        assert_eq!(contents(&dir), old);
+        // Trying again works.
+        swap(&staged, &dir, "1", &|| {}).unwrap();
+        assert_eq!(fs::read_to_string(dir.join("Sys/z.ini")).unwrap(), "new");
+    }
+
+    #[test]
+    fn files_that_cannot_be_put_back_are_reported_and_tried_again() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path();
+        let change = |path: &str| Change { path: path.into(), added: false };
+        write_journal(dir, "1", &[change("stuck"), change("fine")]).unwrap();
+        for name in ["stuck", "fine"] {
+            fs::write(dir.join(format!("{name}.old")), "old").unwrap();
+        }
+        fs::write(dir.join("fine"), "new").unwrap();
+        // A folder with something in it can't be replaced by a file.
+        fs::create_dir_all(dir.join("stuck/inside")).unwrap();
+        let why = recover(dir, "1", &|| {}).unwrap_err();
+        assert!(why.contains("stuck"), "{why}");
+        assert_eq!(fs::read_to_string(dir.join("fine")).unwrap(), "old");
+        fs::remove_dir_all(dir.join("stuck")).unwrap();
+        assert_eq!(recover(dir, "1", &|| {}), Ok(true));
+        assert_eq!(fs::read_to_string(dir.join("stuck")).unwrap(), "old");
+        assert_eq!(recover(dir, "1", &|| {}), Ok(false));
     }
 
     #[test]
