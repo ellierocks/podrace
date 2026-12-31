@@ -322,6 +322,7 @@ jobs:
           path: pc-tests
       - name: Crash reports, rollback memory, a video's sound and input
         run: |
+          Install-WindowsFeature qWave | Out-String | Write-Output; Start-Service QWAVE
           foreach ($test in 'game-start-test', 'watch-test', 'snapshot-test', 'soft-sound-test', 'input-test') {
             & ".\pc-tests\$test.exe"
             if ($LASTEXITCODE -ne 0) { Write-Output "$test failed: $LASTEXITCODE"; exit 1 }
