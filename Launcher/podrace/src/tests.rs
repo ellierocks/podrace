@@ -354,6 +354,146 @@ fn someone_who_takes_the_seat_while_the_game_closes_does_not_restart_the_run() {
     }
 }
 
+/// In a PC room with a run on, and what is sent to the room server.
+fn playing(dir: &std::path::Path, seat: u8) -> (super::App, std::sync::mpsc::Receiver<super::ClientMsg>) {
+    use super::ui::previews;
+    let mut app = previews::app(dir, true);
+    previews::enter_room(&mut app, super::RoomMode::Pc, seat, true);
+    let (tx, sent) = std::sync::mpsc::channel();
+    let lobby = app.lobby.as_mut().unwrap();
+    lobby.room = super::net::Room { tx };
+    lobby.resume = Some("token".into());
+    lobby.run_with = Some("them".into());
+    lobby.peer.as_mut().unwrap().ready = false;
+    app.tell_mods();
+    app.run = Some(previews::running(super::RoomMode::Pc));
+    sent.try_iter().for_each(drop);
+    (app, sent)
+}
+
+fn ready(ready: bool) -> super::ClientMsg {
+    super::ClientMsg::Ready { ready, swapped: false }
+}
+
+fn ended(reason: &str) -> super::ClientMsg {
+    super::ClientMsg::Ended { reason: reason.into() }
+}
+
+/// What the server says to someone who takes their seat back.
+fn back() -> podrace_proto::ServerMsg {
+    podrace_proto::ServerMsg::Joined {
+        room: "KDRT".into(),
+        seat: 0,
+        id: "me".into(),
+        player_ports: true,
+        room_settings: true,
+        fast_loads_supported: true,
+        mod_options: true,
+        resume: Some("token".into()),
+    }
+}
+
+#[test]
+fn a_restart_does_not_wait_for_the_partner_forever() {
+    use podrace_proto::ServerMsg;
+
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = eframe::egui::Context::default();
+    for how in ["time", "cancelled here", "cancelled there"] {
+        let (mut app, sent) = playing(dir.path(), 0);
+        app.link_status("ended".into(), "reset".into());
+        app.link_exited(Some(3));
+        assert_eq!(sent.try_iter().collect::<Vec<_>>(), [ended("reset"), ready(true)]);
+        app.time_restart(&ctx);
+        assert!(app.lobby.as_ref().unwrap().restart, "{how}");
+        match how {
+            "time" => {
+                app.lobby.as_mut().unwrap().restart_until = Some(Instant::now());
+                app.time_restart(&ctx);
+                assert!(app.notice.take().unwrap().contains("didn't get ready in time"));
+            }
+            "cancelled here" => app.cancel_restart("No.".into()),
+            _ => app.on_server(ServerMsg::PeerReady { ready: false }),
+        }
+        let lobby = app.lobby.as_ref().unwrap();
+        assert!(!lobby.restart && !lobby.same_session && !lobby.ready && lobby.restart_until.is_none(), "{how}");
+        assert_eq!(sent.try_iter().collect::<Vec<_>>(), [ready(false)], "{how}");
+        // Too late: they can be ready, and it's up to the players again.
+        app.on_server(ServerMsg::PeerReady { ready: true });
+        assert!(sent.try_iter().next().is_none() && !app.lobby.as_ref().unwrap().starting, "{how}");
+    }
+}
+
+#[test]
+fn a_reset_as_the_partners_game_crashes_still_restarts_the_run() {
+    use podrace_proto::ServerMsg;
+
+    let dir = tempfile::tempdir().unwrap();
+    for (theirs, restarts) in [
+        ("the game crashed", true),
+        ("the game stopped (code 3)", true),
+        ("the other player stopped answering", true),
+        // They wanted it to end.
+        ("stopped", false),
+        ("Game closed", false),
+    ] {
+        let (mut app, sent) = playing(dir.path(), 1);
+        app.on_server(ServerMsg::PeerEnded { reason: theirs.into() });
+        app.link_status("ended".into(), "reset".into());
+        app.link_exited(Some(3));
+        let expected = if restarts { vec![ended("reset"), ready(true)] } else { Vec::new() };
+        assert_eq!(sent.try_iter().collect::<Vec<_>>(), expected, "{theirs}");
+        assert_eq!(app.lobby.as_ref().unwrap().restart, restarts, "{theirs}");
+    }
+}
+
+#[test]
+fn a_reset_without_the_room_server_waits_for_it() {
+    use podrace_proto::ServerMsg;
+
+    let dir = tempfile::tempdir().unwrap();
+    // Reset here while offline: the partner hears of it once we're back.
+    let (mut app, sent) = playing(dir.path(), 1);
+    app.room_lost(Some("Lost it".into()));
+    app.link_status("ended".into(), "reset".into());
+    app.link_exited(Some(3));
+    // The next try fails as well, and the room is still there.
+    app.room_lost(Some("Lost it".into()));
+    assert!(sent.try_iter().next().is_none());
+    assert!(app.lobby.as_ref().unwrap().offline);
+    app.on_server(back());
+    assert_eq!(sent.try_iter().collect::<Vec<_>>(), [ended("reset"), ready(true)]);
+
+    // Reset there while we were offline, before and after our own game noticed.
+    for closed in [false, true] {
+        let (mut app, sent) = playing(dir.path(), 1);
+        app.room_lost(None);
+        let over = |app: &mut super::App| {
+            app.link_status("ended".into(), "the other player stopped answering".into());
+            app.link_exited(Some(3));
+        };
+        if closed {
+            over(&mut app);
+        }
+        app.on_server(back());
+        app.on_server(ServerMsg::PeerEnded { reason: "reset".into() });
+        app.on_server(ServerMsg::PeerReady { ready: true });
+        if !closed {
+            over(&mut app);
+        }
+        assert_eq!(sent.try_iter().last(), Some(ready(true)), "{closed}");
+        assert!(app.lobby.as_ref().unwrap().restart, "{closed}");
+    }
+
+    // The seat is no longer held: that is the end of the room.
+    let (mut app, _sent) = playing(dir.path(), 1);
+    app.room_lost(None);
+    app.link_status("ended".into(), "reset".into());
+    app.link_exited(Some(3));
+    app.room_lost(Some("The room server no longer holds your seat.".into()));
+    assert!(app.lobby.is_none() && app.error.is_some());
+}
+
 // The fake emulator is a shell script.
 #[cfg(unix)]
 #[test]
@@ -473,6 +613,7 @@ pub(crate) fn pc_run() -> super::Run {
         desync: None,
         repairs: Vec::new(),
         peer_ended: false,
+        peer_failed: false,
         path: String::new(),
         replay: None,
     }

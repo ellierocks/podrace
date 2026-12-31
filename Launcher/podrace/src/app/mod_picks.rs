@@ -92,11 +92,12 @@ impl App {
         let message = mods::to_message(game, &looks, self.mod_list(game));
         let Some(lobby) = &mut self.lobby else { return };
         let told = lobby.told_mods.as_ref() == Some(&message);
-        if self.run.is_some() || lobby.peer.is_none() || told {
+        if self.run.is_some() || lobby.offline || lobby.peer.is_none() || told {
             return;
         }
         if lobby.ready {
             lobby.ready = false;
+            lobby.stop_restart();
             lobby.room.send(ClientMsg::Ready { ready: false, swapped: lobby.swapped });
         }
         lobby.room.send(ClientMsg::Signal { data: message.clone() });

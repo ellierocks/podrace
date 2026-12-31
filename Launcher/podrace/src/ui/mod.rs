@@ -68,6 +68,7 @@ impl eframe::App for App {
         }
         self.follow_dialog();
         self.reconnect_room(ctx);
+        self.time_restart(ctx);
         self.drive_live();
         self.run_checks();
         self.follow_video(ctx);

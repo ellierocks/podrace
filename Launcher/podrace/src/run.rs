@@ -50,6 +50,8 @@ pub(crate) struct Run {
     pub(crate) repairs: Vec<String>,
     /// The other player's game ended first.
     pub(crate) peer_ended: bool,
+    /// And nobody ended it: it crashed or lost the link. A reset here at the same moment still counts.
+    pub(crate) peer_failed: bool,
     /// How the link reaches the other player ("direct host/host 23 ms").
     pub(crate) path: String,
     /// The replay file the run is saved in.

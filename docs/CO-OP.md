@@ -54,7 +54,9 @@ core** draws on a separate thread, which can help when long corrections stutter.
 ## Reset, stop and play again
 
 - **Ctrl+Shift+R** in the game resets both. On GameCube both games reset on the same frame, as with the console's
-  button, which skips the endings of episodes. On PC both games close and open again, from the host's saves.
+  button, which skips the endings of episodes. On PC both games close and open again, from the host's saves. If your
+  partner isn't ready within a minute, the run doesn't restart, and **Don't restart** gives it up sooner. You both ready
+  up again when you like.
 - **Stop the game** in the launcher, or closing the game window, ends the run for both of you. You're both back in the
   room, which says how it ended and how it compares with your best.
 - **Play again** readies you up for the next run. **Show replay** opens it in Replays, where you can watch it once you've
@@ -67,7 +69,7 @@ A short drop doesn't end the run. The game waits for your partner and goes on on
 - **The link between the games:** GameCube shows **Waiting for your friend…** and then **Reconnecting to your friend…**. On PC both
   games stand still, and the room says **Lost the link, reconnecting…**.
 - **The room server:** the run goes on, as it doesn't need the server. Your seat is held for two minutes while the
-  launcher gets back in.
+  launcher gets back in, also if the run ends meanwhile. A reset still reaches your partner once both of you are back.
 
 The run ends when nothing arrives from the other game for a minute on GameCube, or for 30 seconds on PC.
 

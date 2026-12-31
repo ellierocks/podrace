@@ -298,7 +298,7 @@ fn facts(parts: &[&str]) -> String {
 }
 
 fn swap_available(lobby: &crate::Lobby, in_run: bool) -> bool {
-    !in_run && lobby.mode == RoomMode::GameCube && lobby.seat == 0
+    !in_run && !lobby.offline && lobby.mode == RoomMode::GameCube && lobby.seat == 0
 }
 
 fn swap_ports(ui: &mut egui::Ui, lobby: &crate::Lobby) -> Option<ClientMsg> {

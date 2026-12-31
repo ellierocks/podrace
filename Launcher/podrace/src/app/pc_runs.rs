@@ -332,6 +332,7 @@ impl App {
             desync: None,
             repairs: Vec::new(),
             peer_ended: false,
+            peer_failed: false,
             path: String::new(),
             replay: record,
         });
@@ -416,10 +417,8 @@ impl App {
                         }
                         self.share_over();
                         if !run.peer_ended {
-                            if let Some(lobby) = &self.lobby {
-                                lobby.room.send(ClientMsg::Ended {
-                                    reason: "couldn't start the PC game".into(),
-                                });
+                            if let Some(lobby) = &mut self.lobby {
+                                lobby.run_ended("couldn't start the PC game");
                             }
                         }
                     }

@@ -284,6 +284,7 @@ impl App {
                     desync: None,
                     repairs: Vec::new(),
                     peer_ended: false,
+                    peer_failed: false,
                     path: String::new(),
                     replay: record,
                 });

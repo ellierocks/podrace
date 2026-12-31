@@ -54,6 +54,8 @@ struct Room {
     swapped: bool,
     settings: Option<RoomSettings>,
     running: bool,
+    /// Why each seat's last game ended, until the next start: for the other player, if they were away then.
+    ended: [Option<String>; 2],
 }
 
 fn sanitize_room_settings(settings: RoomSettings) -> RoomSettings {
@@ -406,6 +408,17 @@ fn rejoin(
     for data in signals {
         let _ = tx.send(ServerMsg::Signal { data });
     }
+    // They may have missed any of this: a dead connection can take a while to close.
+    room.ready[seat] = false;
+    if room.seats[other].is_none() && room.away[other].is_none() {
+        let _ = tx.send(ServerMsg::PeerLeft);
+    }
+    if let Some(reason) = room.ended[other].clone() {
+        let _ = tx.send(ServerMsg::PeerEnded { reason });
+    }
+    if room.ready[other] {
+        let _ = tx.send(ServerMsg::PeerReady { ready: true });
+    }
     if let Some(other) = &room.seats[other] {
         let _ = other.tx.send(ServerMsg::PeerBack);
     }
@@ -508,18 +521,16 @@ fn on_message(s: &mut State, code: &str, seat: u8, msg: ClientMsg) {
             };
             room.ready = [false, false];
             room.running = true;
+            room.ended = [None, None];
             for member in room.seats.iter().flatten() {
                 let _ = member.tx.send(start.clone());
             }
         }
         ClientMsg::Ended { reason } => {
+            let reason: String = reason.chars().take(200).collect();
             room.running = false;
-            to_other(
-                room,
-                ServerMsg::PeerEnded {
-                    reason: reason.chars().take(200).collect(),
-                },
-            );
+            room.ended[me] = Some(reason.clone());
+            to_other(room, ServerMsg::PeerEnded { reason });
         }
         ClientMsg::Signal { data } => {
             // A dropped player gets the signals they missed when they're back.
@@ -589,6 +600,7 @@ fn free_seat(s: &mut State, code: &str, seat: u8) {
     room.ready = [false, false];
     room.swapped = false;
     room.running = false;
+    room.ended = [None, None];
     if seat == 0 {
         room.settings = None;
     }
@@ -904,6 +916,7 @@ mod tests {
         assert_eq!(gone, "The room server no longer holds your seat.");
         let mut back = client(&listener, &state, "203.0.113.5", json!({ "room": room, "resume": token })).await;
         assert_eq!(next(&mut back).await["seat"], 0);
+        assert_eq!(next(&mut back).await["t"], "peer_left");
         assert_eq!(answer(&listener, &state, "203.0.113.5", json!({ "room": null })).await.len(), CODE_LEN);
         // Everyone else gets in.
         for from in ["2001:db8:1:3::1", "127.0.0.1"] {
