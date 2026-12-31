@@ -1,7 +1,7 @@
 # Measurements
 
-The numbers behind decisions in the [release plan](pc-release-plan.md), mostly of the PC version, each as it was on the build it names.
-Add new results here and keep the plan short. "Step 1" below means the performance step of the plan before 22 December 2026.
+The numbers behind decisions in the [roadmap](ROADMAP.md) and the plan for 1.0 before it, mostly of the PC version, each as it was on the build it names.
+Add new results here and keep the roadmap short. "Step 1" below means the performance step of the plan before 22 December 2026.
 
 ## A Windows PC with a GPU
 
@@ -769,4 +769,4 @@ refresh. There is no removable-media timing for it yet.
 
 These changes cover replay handling on the launcher. The investigation did not establish a gain in
 chapter loads, co-op frame pacing, or controller latency on current Windows hardware. Those still
-require the game and display measurements in the [release plan](pc-release-plan.md).
+require the game and display measurements in the [Windows check](pc-windows-check.md).

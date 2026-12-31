@@ -6,7 +6,7 @@ What Podrace adds to the Japanese 1.0 PC release, for people who work on it. Pla
 `podrace-pc.exe` (`runner.c`) checks the game, makes a private copy that can use 4 GB of memory, and starts it with
 `podrace-pc.dll` in it. The DLL hooks the game. Both are 32-bit, and run as they are on Windows and through Wine on Linux. The
 launcher starts the runner with environment variables and talks to it in lines on stdin and stdout, which
-[the release plan](../../docs/pc-release-plan.md#how-the-launcher-and-the-game-talk) writes down.
+[How the launcher and the game talk](#how-the-launcher-and-the-game-talk) writes down.
 
 | Files | What they do |
 |---|---|
@@ -23,6 +23,22 @@ launcher starts the runner with environment variables and talks to it in lines o
 
 [Why two PC games stay the same](../../docs/pc-determinism.md) lists what a step reads and writes.
 [The replay format](../../docs/pc-replay-format.md) describes the files.
+
+## How the launcher and the game talk
+
+The PC runner uses the same contract as the emulator, so rooms treat both alike.
+
+- The launcher starts `podrace-pc.exe` with `PODRACE_PC_LINK=1`, `PODRACE_PC_SEAT` (0 host, 1 guest),
+  `PODRACE_PC_RUN` (the run id from `Start`), `PODRACE_PC_ME` and `PODRACE_PC_PEER` (the ids `Joined`
+  and `Peer` gave), and `PODRACE_PC_DELAY` (0 adaptive, 1–6 fixed). Display and input variables stay
+  as they are. Without `PODRACE_PC_LINK` the game plays solo, as today.
+- The runner writes `lk <json>` lines on stdout: `{"signal": …}` for the other game's link (the
+  launcher forwards it through the room unread and keeps it out of logs), and
+  `{"status": "connecting" | "playing" | "ended", "detail": …}`.
+- The launcher writes `lk {"signal": …}` lines on stdin with the other game's signals, and
+  `lk {"stop": "<reason>"}` to end the run. The runner passes these to the DLL.
+- A room only starts when both players run the same game: the PC page sends
+  `PlayerInfo.game = "pc-jp-1.0"`, and the lobby refuses a GameCube player and a PC player together.
 
 ## How co-op runs
 

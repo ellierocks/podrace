@@ -2,6 +2,7 @@
 
 A Dolphin fork (`Source/`) with its own launcher and room server (`Launcher/`), for LEGO Star Wars co-op.
 [docs/README.md](docs/README.md) lists every guide. A change that players see updates theirs in the same PR.
+Before proposing or building a feature, read what is out of scope in [docs/ROADMAP.md](docs/ROADMAP.md#out-of-scope).
 Mods: [docs/pc-modding.md](docs/pc-modding.md) and [docs/gc-modding.md](docs/gc-modding.md).
 
 - Turn on auto-merge (squash) when you open the PR of finished work, and it merges once its checks pass. Don't hold it
