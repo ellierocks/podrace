@@ -648,10 +648,6 @@ void stick_calibrate(const StickShape *shape, const SHORT raw[2], SHORT axis[2])
         float whole = cross(a, b), one = cross(at, b) / whole, two = cross(a, at) / whole;
         if (one < 0 || two < 0)
             continue;
-        // A corner can be past the circle, as many controllers and tools go to 100% of both axes there. It stays
-        // past it: shrinking it to the circle would turn a corner that's only nearly as far into a walk.
-        one *= fmaxf(1, hypotf(a[0], a[1]) / 32767);
-        two *= fmaxf(1, hypotf(b[0], b[1]) / 32767);
         float x = one * to[i][0] + two * to[next][0], y = one * to[i][1] + two * to[next][1];
         float tilt = hypotf(x, y), most = tilt > 1 ? 32767 / tilt : 32767;
         axis[0] = (SHORT)lroundf(x * most);
