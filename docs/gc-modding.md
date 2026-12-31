@@ -440,10 +440,7 @@ To add a mod to Podrace itself, work on a branch, in your own fork if you can't 
    measurements.
 4. Commit your folder in `Launcher/gc/mods/<id>/` and its packed file `Data/Sys/Orca/Mods/GL5E4F/<id>.zip`
    as `feat(gc): add the NAME mod`. Put nothing of the game's in the commit.
-5. Run `Tools/podrace/check-link-compat.sh` from the top of the repository. It only sees what is committed,
-   and a packed mod counts as a co-op change. If it asks, raise `LINK_COMPAT` in `Launcher/proto/src/lib.rs`
-   by one and commit that too.
-6. Open a pull request against `main` containing:
+5. Open a pull request against `main` containing:
    - what the mod does and who it is for;
    - the `modkit.py test` output (solo re-run frames matched and two-player confirmed frames in sync).
      GitHub CI has no copy of the game, so CI runs `mods-test.py` and `modkit.py check`, while disc and

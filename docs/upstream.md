@@ -10,7 +10,7 @@ Podrace is its own emulator now. It takes fixes from the two it comes from, one 
 
 Once a month a scheduled task reads the new commits in both. It ports only fixes for desyncs, crashes, hangs, unsafe reading
 of files, graphics drivers and controllers, or a measured gain in speed, and only in parts that Podrace uses. Each is a PR
-that names the commit it comes from. One that changes how the game plays raises
+that names the commit it comes from. One that changes how the game plays makes the next release raise
 [`LINK_COMPAT`](../Launcher/README.md#link_compat).
 
 ## Last looked at

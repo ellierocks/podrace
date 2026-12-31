@@ -1,6 +1,5 @@
 # Podrace PR checks run before a merge to main, which the next beta ships (podrace-release.yml).
 #
-# - compat: LINK_COMPAT went up if co-op changed since the last release (check-link-compat.sh).
 # - launcher: the launcher, room server and protocol tests.
 # - app: the launcher and room server build without the tests' features.
 # - launcher-windows: the launcher's tests on Windows.
@@ -41,20 +40,6 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  compat:
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          fetch-depth: 0
-          filter: blob:none # history without old file contents: 50 MB, not 550
-          submodules: false
-          persist-credentials: false
-
-      - name: LINK_COMPAT bumped if co-op changed
-        run: Tools/podrace/check-link-compat.sh
-
   launcher:
     runs-on: ubuntu-22.04
     timeout-minutes: 30

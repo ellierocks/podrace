@@ -2,7 +2,7 @@
 # Checks that LINK_COMPAT (Launcher/proto/src/lib.rs) went up when what the games run in co-op
 # changed since the last release. Launchers with the same LINK_COMPAT run together whatever their
 # versions, so a release that changes co-op without a bump lets two different games link and
-# desync.
+# desync. publish-beta.sh raises it when this fails, so pull requests leave it alone.
 #
 #   Tools/podrace/check-link-compat.sh [PREVIOUS [REF]]
 #
@@ -80,8 +80,8 @@ if [ "$now" -lt "$before" ]; then
   exit 1
 fi
 if [ -n "$changed" ] && [ "$now" -eq "$before" ]; then
-  echo "Co-op changed since $prev, but LINK_COMPAT is still $now. Bump it in" >&2
-  echo "Launcher/proto/src/lib.rs, or this release links with $prev's games and they can desync:" >&2
+  echo "Co-op changed since $prev, so both players will have to update. publish-beta.sh raises" >&2
+  echo "LINK_COMPAT from $now. What changed:" >&2
   echo "$changed" | sed 's/^/  /' >&2
   exit 1
 fi

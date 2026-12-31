@@ -18,8 +18,8 @@ pub const PROTOCOL: u32 = 1;
 /// What the two games run in co-op: the emulator, its game data (Data/Sys), what the launcher
 /// tells it (podrace/src/game.rs) and the code it puts in the PC game (pc). Two launchers that
 /// send the same number can run together whatever their versions, so a release that leaves co-op
-/// as it was keeps playing with the one before it. Bump it with any change to those; the release
-/// workflow checks (Tools/podrace/check-link-compat.sh).
+/// as it was keeps playing with the one before it. Tools/podrace/publish-beta.sh raises it just before
+/// a release that changes any of those, so leave it alone in other changes.
 pub const LINK_COMPAT: u32 = 170;
 
 /// How long a room server holds the seat of a player whose connection dropped mid-run.
