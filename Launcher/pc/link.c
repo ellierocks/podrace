@@ -15,6 +15,7 @@
 #include "lockstep.h"
 #include "mods.h"
 #include "pacing.h"
+#include "paths.h"
 #include "present.h"
 #include "repair.h"
 #include "replay.h"
@@ -47,6 +48,7 @@ static BOOL has_peer_token, reconnecting, stun_running, stun_mapped;
 static BOOL heard_peer, peer_answered;
 static Address mapped[MAX_MAPPED];
 static unsigned mapped_count, stun_round;
+static Paths paths; // The host's, while it has no link.
 // The other launcher may still be creating its Wine prefix, or waiting for
 // the first Windows Firewall prompt. Use the normal drop limit once linked.
 static DWORD startup_timeout_ms = MAX_TIMEOUT_MS;
@@ -59,6 +61,7 @@ static unsigned test_drift;  // Testing only: PODRACE_PC_TEST_DRIFT=frame change
 // time a packet waits for the other side's next send drops out. -1 until known.
 static volatile LONG ping_ms = -1;
 static DWORD ping_window_start, ping_window_min;
+static DWORD last_echo, last_arrival; // For the log: every new echo, and the gaps between packets.
 
 // The network thread's clock in whole milliseconds. QueryPerformanceCounter, not
 // GetTickCount, whose 15.6 ms steps would swamp a LAN round trip. Never 0, which
@@ -78,6 +81,26 @@ static void record_ping(DWORD now, DWORD sample) {
         ping_window_start = now;
         ping_window_min = sample;
     }
+}
+
+// Caller holds `lock`. The log says how the link goes, but never where to.
+static void report_path(void) {
+    uint32_t ip = ntohl(endpoint.sin_addr.s_addr);
+    DWORD index;
+    MIB_IFROW row = {0};
+    const char *adapter = "unknown";
+    if (!GetBestInterface(endpoint.sin_addr.s_addr, &index)) {
+        row.dwIndex = index;
+        if (!GetIfEntry(&row))
+            adapter = row.dwType == IF_TYPE_IEEE80211           ? "wifi"
+                      : row.dwType == IF_TYPE_ETHERNET_CSMACD   ? "cable"
+                      : row.dwType == IF_TYPE_SOFTWARE_LOOPBACK ? "loopback"
+                                                                : "other";
+    }
+    stats_record_path(path_kind(ip), adapter);
+    fprintf(stderr, "Podrace PC: link path=%s adapter=%s(%lu)", path_kind(ip), adapter, row.dwType);
+    fprintf(stderr, seat ? "\n" : " answered=%u\n", paths.count); // Only the host times them.
+    fflush(stderr);
 }
 
 int link_ping_ms(void) {
@@ -322,6 +345,8 @@ static void begin_reconnect(DWORD now) {
     local.flags |= PKT_FLAG_RECONNECT;
     InterlockedExchange(&ping_ms, -1);
     ping_window_start = 0;
+    last_arrival = 0;
+    paths.count = 0;
     if (local.delay) {
         stats_record_reconnect();
         line("lk {\"status\":\"connecting\",\"detail\":\"Reconnecting to peer\"}\n");
@@ -416,13 +441,23 @@ static int receive(DWORD now) {
     local.echo = p->sent;
     local.sent = now;
     BOOL was_playing = local.delay != 0;
+    BOOL timed = FALSE; // An answer to the host's own packet, on a path it may still pick.
     // Only the host nominates a path. Otherwise simultaneous replies from
     // LAN and public addresses can leave the peers locked to different pairs.
     if (!endpoint.sin_port) {
         if (!seat) {
+            const Path *path = NULL;
+            Address from = {ntohl(addr.sin_addr.s_addr), ntohs(addr.sin_port)};
             if (fresh_echo(p->echo, probe_start, now, timeout_ms)) {
+                timed = TRUE;
+                path_heard(&paths, from, now - p->echo, now);
+                path = path_choose(&paths, now, was_playing);
+            }
+            // The guest takes the path this packet's answer goes out on, so wait for the best one's turn.
+            if (path && path->at.ip == from.ip && path->at.port == from.port) {
                 endpoint = addr;
-                DWORD rtt = now - p->echo;
+                DWORD rtt = path->rtt;
+                report_path();
                 if (!local.delay)
                     set_delay(p, rtt);
                 local.path_id = ++next_path_id;
@@ -447,6 +482,7 @@ static int receive(DWORD now) {
             }
         } else if (p->delay && p->path_id > local.path_id) {
             endpoint = addr;
+            report_path();
             DWORD rtt = (p->echo && now - p->echo < timeout_ms) ? now - p->echo : 0;
             if (!local.delay) {
                 set_delay(p, rtt);
@@ -480,13 +516,22 @@ static int receive(DWORD now) {
     } else if (seat && p->delay && p->path_id > local.path_id) {
         local.path_id = p->path_id;
     }
-    if (!endpoint.sin_port || !p->delay || !local.delay || !peer.delay ||
-        p->path_id != local.path_id || (p->flags & PKT_FLAG_RECONNECT))
+    // While the host still times its paths, answering an answer would go back and forth for ever.
+    if (endpoint.sin_port ? !p->delay || !local.delay || !peer.delay || p->path_id != local.path_id ||
+                                (p->flags & PKT_FLAG_RECONNECT)
+                          : !timed)
         send_packet(&addr);
     if (!endpoint.sin_port)
         local.echo = 0; // Don't echo this address's timestamp on other paths.
     else if (p->path_id == local.path_id && p->echo && now - p->echo < timeout_ms)
         record_ping(now, now - p->echo);
+    if (endpoint.sin_port && p->path_id == local.path_id) {
+        BOOL new_echo = p->echo && p->echo != last_echo && now - p->echo < timeout_ms;
+        stats_record_arrival(last_arrival ? (double)(now - last_arrival) : -1,
+                             new_echo ? (double)(now - p->echo) : -1);
+        last_arrival = now;
+        last_echo = p->echo;
+    }
     if (local.delay)
         stats_record_delay(local.delay, local.hold, local.rollback && p->rollback);
     stats_record_packet(peer.last, p->last, peer.path_id, p->path_id);

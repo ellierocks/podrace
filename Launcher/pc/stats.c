@@ -64,6 +64,9 @@ static struct {
 
     // Linked-run metrics.
     StatsHist rtt_ms;
+    StatsHist echo_ms, gap_ms;
+    uint64_t gap_gt100;
+    const char *path, *adapter;
     StatsPacketLoss loss;
     unsigned delay;
     unsigned hold;
@@ -297,6 +300,15 @@ static size_t format_report_locked(char *buf, size_t cap, const char *kind, cons
         } else {
             append_fmt(buf, cap, &pos, " rtt_ms=n/a");
         }
+        if (g.path)
+            append_fmt(buf, cap, &pos, " path=%s adapter=%s", g.path, g.adapter);
+        if (g.echo_ms.count)
+            append_fmt(buf, cap, &pos, " echo_ms=%.1f/%.1f/%.1f", stats_hist_percentile(&g.echo_ms, 0.50),
+                       stats_hist_percentile(&g.echo_ms, 0.99), g.echo_ms.max_val);
+        if (g.gap_ms.count)
+            append_fmt(buf, cap, &pos, " gap_ms=%.1f/%.1f/%.1f gap_over100=%llu",
+                       stats_hist_percentile(&g.gap_ms, 0.50), stats_hist_percentile(&g.gap_ms, 0.99),
+                       g.gap_ms.max_val, (unsigned long long)g.gap_gt100);
 
         append_fmt(buf, cap, &pos, " loss=%.2f%%", stats_loss_percent(&g.loss));
 
@@ -454,7 +466,7 @@ void stats_log_startup(const char *gpu, UINT width, UINT height, UINT refresh_hz
 }
 
 static void maybe_emit_periodic(double now_ms) {
-    char line[1536];
+    char line[2048];
     size_t len = 0;
     AcquireSRWLockExclusive(&stats_lock);
     if (!InterlockedCompareExchange(&stats_finished, 0, 0) &&
@@ -476,7 +488,7 @@ static void share_summary(double now_ms) {
     char text[sizeof(((Watch *)0)->summaries[0])];
     const char *prefix = "Podrace PC: ";
     size_t used = 0, skip = strlen(prefix);
-    char line[1536];
+    char line[2048];
     if (present_format(line, sizeof(line), FALSE) > skip)
         used = (size_t)snprintf(text, sizeof(text), "%s", line + skip);
     AcquireSRWLockShared(&stats_lock);
@@ -645,6 +657,28 @@ void stats_record_rtt(double rtt_ms) {
     ReleaseSRWLockExclusive(&stats_lock);
 }
 
+void stats_record_path(const char *kind, const char *adapter) {
+    if (!InterlockedCompareExchange(&stats_initialized, 0, 0))
+        return;
+    AcquireSRWLockExclusive(&stats_lock);
+    g.path = kind;
+    g.adapter = adapter;
+    ReleaseSRWLockExclusive(&stats_lock);
+}
+
+void stats_record_arrival(double gap_ms, double echo_ms) {
+    if (!InterlockedCompareExchange(&stats_initialized, 0, 0))
+        return;
+    AcquireSRWLockExclusive(&stats_lock);
+    if (gap_ms >= 0) {
+        stats_hist_add(&g.gap_ms, gap_ms);
+        g.gap_gt100 += gap_ms > 100;
+    }
+    if (echo_ms >= 0)
+        stats_hist_add(&g.echo_ms, echo_ms);
+    ReleaseSRWLockExclusive(&stats_lock);
+}
+
 void stats_record_packet(uint32_t prev_last, uint32_t cur_last, uint32_t prev_path,
                          uint32_t cur_path) {
     if (!InterlockedCompareExchange(&stats_initialized, 0, 0))
@@ -731,7 +765,7 @@ void stats_record_reconnect(void) {
 void stats_record_desync(unsigned frame) {
     if (!InterlockedCompareExchange(&stats_initialized, 0, 0))
         return;
-    char line[1536];
+    char line[2048];
     size_t len = 0;
     double now = pacing_now_ms();
     AcquireSRWLockExclusive(&stats_lock);
@@ -761,7 +795,7 @@ void stats_finish(const char *reason) {
     if (InterlockedExchange(&stats_finished, 1) != 0)
         return;
     present_report();
-    char line[1536];
+    char line[2048];
     double now = pacing_now_ms();
     // Avoid blocking forever if another thread died holding the lock during process teardown.
     BOOL locked = TryAcquireSRWLockExclusive(&stats_lock);

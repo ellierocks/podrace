@@ -14,7 +14,7 @@ launcher starts the runner with environment variables and talks to it in lines o
 | `hooks.c`, `code.c`, `stock.h` | The hooks in the game, and how they're put in |
 | `present.c`, `pacing.c`, `textures.c`, `smooth.c` | The picture: display modes, 60 fps, replaced textures, corrected places |
 | `input.h`, `pads.c`, `devices.c` | Controllers and keys |
-| `link.c`, `stun.h`, `lockstep.h` | The link between two games, and prediction |
+| `link.c`, `paths.h`, `stun.h`, `lockstep.h` | The link between two games, and prediction |
 | `snapshot.c`, `audit.c`, `repair.c` | Saving and restoring the game, comparing it, and repairing a difference |
 | `replay*.c`, `replayed.c`, `video.c` | Recording, playback, its controls, and saving as a video |
 | `mods.c`, `mod.h`, `mods/` | Mods |
@@ -47,7 +47,9 @@ input arrives. **Auto** is one frame of input delay, and a fixed delay is 1 to 6
 between rooms are predicted too. Both games wait for real inputs only on the last step out of a room and while the next one
 loads. After a wrong prediction, characters and the camera slide to their real place over a few frames.
 
-The link is IPv4 UDP with STUN and hole punching, with no relay. The first connection waits up to two minutes, for Wine's setup
+The link is IPv4 UDP with STUN and hole punching, with no relay. The host times every address that answers for a second and takes
+the one with the lowest ping. The addresses of Tailscale, Hamachi and Radmin VPN only count after two seconds without another, as on GameCube
+they were seen to connect and then lose packets. An answer within 2 ms ends the wait. The first connection waits up to two minutes, for Wine's setup
 and firewall prompts. After 1.5 seconds of silence it reports reconnecting, offers its addresses again, and goes on from the
 last confirmed frame, also when the partner's address changed. After 30 seconds the run ends.
 
@@ -104,6 +106,11 @@ kept as `pc-game.N.log`, the highest N the newest. They hold no folder paths or 
   pictures and from input to picture, and intervals over 25 and 50 ms. Linked runs add the round trip, loss, delay, rollbacks,
   replayed steps, waits, reconnects, the desync frame, and `drift`: which part of the level first differed and when. `postponed`
   counts rollbacks put off until after a picture they would have made late.
+- **The connection**, in linked runs: `path` is `lan`, `internet`, `vpn` (Tailscale, Hamachi or Radmin) or `same-pc`, and `adapter` is
+  `wifi`, `cable`, `loopback` or `other`, which most VPNs are. Under Wine, `adapter` may be wrong. `rtt_ms` is the lowest round trip of each half second,
+  which hides spikes. `echo_ms` is p50, p99 and worst of every one, with the up to one frame that the partner takes to answer.
+  `gap_ms` is the same for the time between the partner's packets. They come at least every 80 ms, also while it loads, so
+  `gap_over100` counts hiccups of the network or a partner's PC that stood still.
 - **`replay_mean` and `replay_slowest`** split a rollback's milliseconds into the restore (`load`), the saves (`watch` asks the
   system which pages were written, `written` keeps them, `compared` finds changed globals), the game's `steps`, the rest of its
   loop (`draw`), the hashes (`check`) and `other`.
