@@ -93,6 +93,7 @@ Don't build or propose these.
 |---|---|
 | Submitting runs, or a replay in place of a video | Runners submit video proof to speedrun.com like normal (30 December 2026). This also ends the plans for **Copy submission details**, a **Check** button on every recording and stored check results. The checks that replays have stay |
 | Skipping or shortening any of the game | It would get Podrace banned from the leaderboards |
+| Normal GameCube loads faster than the fastest real Wii | They have to be fair. [Fast loads](../LSW1.md#loads-against-a-real-wii) and PC loads may get quicker |
 | Anything LiveSplit does: comparing runs, session statistics, a LiveSplit export, more splits | LiveSplit is the standard |
 | Frames in between the game's own | Runners want clean 60 fps |
 | A relay that Podrace hosts | The cost. Players can use Tailscale, or a TURN server of their own on GameCube |
