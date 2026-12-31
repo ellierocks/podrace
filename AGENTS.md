@@ -13,9 +13,8 @@ Mods: [docs/pc-modding.md](docs/pc-modding.md) and [docs/gc-modding.md](docs/gc-
 - Open PRs for separate work at the same time, each from `main`. Work that builds on an unmerged PR goes in that PR as
   another commit: a squash makes a PR on top of it conflict, so stacked ones have to go through one after another.
 - Releases have a thread of their own. In others, leave the version, `LINK_COMPAT`, `docs/releases/` and publishing
-  alone, and don't deploy
-  the room server: that takes out what another PR deployed, and the next beta deploys `main`'s. When Ellie asks for a
-  beta or a stable release, follow [Releases](Launcher/README.md#releases).
+  alone, and don't deploy the room server: that takes out what another PR deployed, and the next beta deploys `main`'s.
+  When Ellie asks for a beta or a stable release, follow [Releases](Launcher/README.md#releases).
 - Players read `feat`, `fix` and `perf` PR titles under What's new. Title work they can't notice `build`, `test`,
   `ci`, `docs` or `refactor`.
 - Push early and let the PR's `launcher` check run the launcher tests: it takes a minute, and Star's build slots

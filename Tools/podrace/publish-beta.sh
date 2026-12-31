@@ -120,5 +120,12 @@ if ! Tools/podrace/check-room-server.sh "$main"; then
   (cd Launcher/cloudflare && npm ci && npm run deploy)
 fi
 
+# The workflow builds main as it is now, so what was merged meanwhile has to be listed and checked too.
+git fetch -q origin main
+if [ "$(git rev-parse origin/main)" != "$main" ]; then
+  echo "main has moved on. Starting again."
+  exec Tools/podrace/publish-beta.sh
+fi
+
 gh workflow run podrace-release.yml -R "$repo" --ref main -f beta=true
 echo "Building $next: https://github.com/$repo/actions/workflows/podrace-release.yml"
