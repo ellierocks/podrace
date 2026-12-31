@@ -993,7 +993,7 @@ mod tests {
             let copy = dir.path().join(path.file_name().unwrap());
             std::fs::copy(&path, &copy).unwrap();
             let replay = replays::load(&copy).unwrap();
-            let (all, _) = gc_mods::list(&settings, dir.path());
+            let all = gc_mods::with_older(&settings, &gc_mods::list(&settings, dir.path()).0);
             let meta = &replay.meta;
             let game = crate::RoomMode::GameCube;
             let (mods, note) = mods::for_playback(game, Ok(&all), &meta.mods, meta.seat).unwrap();

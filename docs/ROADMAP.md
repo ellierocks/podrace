@@ -15,8 +15,8 @@ There are no dates. What players report can change the order.
 
 ## Rules
 
-- **A 1.0.x release after 1.0.1 never breaks co-op.** A change that raises `LINK_COMPAT` waits for the next 1.x and goes out with the
-  others, so players update for one at most once per version. A desync, crash or lost save is the exception.
+- **A release may stop working with older ones when it needs to.** Players are told to keep automatic updates on, and stable releases
+  come often. A change that raises `LINK_COMPAT` doesn't have to wait, but its release notes say that both players have to update.
 - **2.0 is the only release that may raise `PROTOCOL`,** which stops older launchers and room servers from working.
 - **Replays from 1.0.0 on keep playing,** in 2.0 too. Files are never deleted by an update.
 - **New ideas go under [Not placed yet](#not-placed-yet)** until Ellie puts them in a version.

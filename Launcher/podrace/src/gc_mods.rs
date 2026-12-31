@@ -109,6 +109,25 @@ fn list_from(shipped: Option<&Path>, data: &Path) -> (Vec<Mod>, Vec<Broken>) {
     (mods::join(ships, added), broken)
 }
 
+/// `now`, then the builds that earlier releases came with, for the replays recorded with them: a run has to
+/// have the same mods in memory to play as it did.
+pub fn with_older(settings: &Settings, now: &[Mod]) -> Vec<Mod> {
+    with_older_from(shipped_folder(settings).as_deref(), now)
+}
+
+fn with_older_from(shipped: Option<&Path>, now: &[Mod]) -> Vec<Mod> {
+    let mut mods = now.to_vec();
+    for entry in shipped.into_iter().flat_map(|folder| std::fs::read_dir(folder.join("older"))).flatten().flatten() {
+        let path = entry.path();
+        if path.extension().is_some_and(|e| e == "zip") {
+            if let Ok(package) = mod_files::read_file(&path).and_then(|zip| mod_files::read(RoomMode::GameCube, zip)) {
+                mods.push(Mod { file: Some(path), ships: true, ..package.info });
+            }
+        }
+    }
+    mods
+}
+
 /// Writes the `mod.gcm` of each of these mods and the list of them for `ORCA_GAME_MODS`. None without mods.
 pub fn stage(data: &Path, mods: &[Mod]) -> Result<Option<PathBuf>, String> {
     if mods.is_empty() {
@@ -272,6 +291,30 @@ pub(crate) mod tests {
         std::fs::write(&picked, gc_mod("timer", true)).unwrap();
         let why = mod_files::open(RoomMode::GameCube, &picked, &mods).unwrap_err();
         assert!(why.contains("already part of Podrace"), "{why}");
+    }
+
+    /// The builds that 1.0.0 to 1.0.3 came with, which replays from then play with.
+    #[test]
+    fn replays_from_1_0_get_the_builds_they_were_recorded_with() {
+        let shipped = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../Data/Sys/Orca/Mods/GL5E4F");
+        let (now, broken) = list_from(Some(&shipped), Path::new("none"));
+        assert_eq!(broken, []);
+        let all = with_older_from(Some(&shipped), &now);
+        assert_eq!(all[..now.len()], now, "the ones of today come first");
+        for (id, hash) in [
+            ("fps-ping", "7624c4d9135423d1"),
+            ("hide-scenes", "432b3523b3dcda28"),
+            ("input-display", "aa21550b349215d2"),
+            ("nametags", "7080f052685b0f35"),
+            ("nametags", "ab8e543964a08c78"),
+            ("room-retry", "00a85f3e200dbea5"),
+            ("room-timer", "a671eb39b64b6089"),
+        ] {
+            let used = mods::Used { id: id.into(), hash: hash.into(), ..Default::default() };
+            let (mods, note) = mods::for_playback(RoomMode::GameCube, Ok(&all), &[used], 0).unwrap();
+            assert_eq!((mods[0].hash.as_str(), note), (hash, None), "{id}");
+            mod_files::reread(RoomMode::GameCube, &mods[0]).unwrap();
+        }
     }
 
     #[test]

@@ -338,7 +338,9 @@ fn match_up(game: RoomMode, all: &[Mod], used: &[&Used]) -> Result<(Vec<Mod>, Op
         let needed = needed(game, used.changes_game);
         let label = used.label();
         let added = if used.added { format!(", which a player added from a file ({})", used.hash) } else { String::new() };
-        let here = all.iter().find(|m| m.id == used.id);
+        // The build it was recorded with, or else the one of today, which comes first.
+        let same = |m: &&Mod| m.id == used.id && m.hash == used.hash;
+        let here = all.iter().find(same).or_else(|| all.iter().find(|m| m.id == used.id));
         // Older files don't say which version it was.
         let other = here.filter(|here| !used.hash.is_empty() && used.hash != here.hash);
         match here {
