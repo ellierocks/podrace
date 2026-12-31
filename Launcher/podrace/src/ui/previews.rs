@@ -544,6 +544,15 @@ fn render_page_previews() {
                 ..Default::default()
             }));
         }),
+        ("getting-wine", |a, _| {
+            a.settings.play_pc = true;
+            a.own_wine = Some(pc::own_wine::Status::Downloading("11.0-3".into()));
+            a.pc_linux = Some(pc_linux::Monitor::fixed(pc_linux::SetupReport {
+                ready: true,
+                blocker: Some("Wine isn't installed.".into()),
+                ..Default::default()
+            }));
+        }),
         ("first-run-linux", |a, _| {
             let (exe, data) = (std::path::Path::new("/games/podrace/podrace"), a.dirs.data.clone());
             a.shortcuts = Some(crate::shortcuts::Shortcuts::at(exe, &data, Some(data.join("Desktop"))));

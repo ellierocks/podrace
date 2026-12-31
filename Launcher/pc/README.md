@@ -61,6 +61,10 @@ Background threads with high priority read XInput, DualSense and DualShock 4, an
 frame for the next step, without stretching held inputs, and an unplugged pad can't stall the game. An adapter port's stick center is
 taken when its controller connects, if it's near neutral.
 
+On Linux the launcher keeps a Wine for the game and updates it: `../podrace/src/pc/own_wine.rs`. `cargo test -p podrace gets_the_newest_wine
+-- --ignored` with `PODRACE_WINE_DATA` and `PODRACE_PC_RUNNER` set gets it into a folder of your own. For `pair.py`, set `PODRACE_WINE`
+to its `bin/wine`.
+
 Wine can't open the adapter, so on Linux `podrace --gc-adapter` (`../podrace/src/gc_adapter.rs`) reads it beside the runner and sends it
 the reports over UDP on this computer. Wine's SDL has a driver for the adapter too, which `wine_command` turns off: it would take the
 adapter first and number the controllers in the order it finds them instead of by port. gc2sdl shows its controllers as Xbox 360 ones, and the runner knows them by their names in

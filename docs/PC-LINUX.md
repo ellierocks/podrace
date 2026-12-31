@@ -1,43 +1,39 @@
 # The PC version on Linux
 
 Podrace runs the 32-bit PC game through Wine, and draws it with [DXVK](https://github.com/doitsujin/dxvk), which comes with
-Podrace. This is what to install. The rest is in the [PC guide](PC-GUIDE.md), and messages about Wine are in
-[Troubleshooting](TROUBLESHOOTING.md#pc-version-on-linux).
+Podrace. You don't have to install Wine: Podrace gets its own and keeps it up to date. The rest is in the
+[PC guide](PC-GUIDE.md), and messages about Wine are in [Troubleshooting](TROUBLESHOOTING.md#pc-version-on-linux).
 
-## Packages
+## What you need
 
-You need **Wine 10.1 or newer** and a Vulkan driver. With an older Wine or no Vulkan the game still runs, on Wine's own
-slower Direct3D.
+An x86-64 PC and a 64-bit Vulkan driver, which most desktops have. SteamOS, Bazzite and other systems for games need nothing else.
 
-- **Arch Linux:** `sudo pacman -S wine vulkan-icd-loader` and your graphics driver: `vulkan-radeon` for AMD,
-  `vulkan-intel` for Intel or `nvidia-utils` for NVIDIA. If your Wine is a classic multi-arch build, enable `multilib` and
-  install the `lib32-` versions of the loader and driver too.
-- **Debian:** `sudo dpkg --add-architecture i386 && sudo apt update`, then `wine`, `wine32`, `libvulkan1:i386` and
-  `mesa-vulkan-drivers:i386` (AMD, Intel) or `nvidia-vulkan-icd:i386` (NVIDIA, from `non-free`). Debian 12 has Wine 8.0 and
-  Debian 13 has 10.0, so get `winehq-stable` from [WineHQ](https://www.winehq.org) for DXVK.
-- **Ubuntu:** `sudo dpkg --add-architecture i386 && sudo apt update`, then `wine`, `wine32`, `libvulkan1:i386` and
-  `mesa-vulkan-drivers:i386` (AMD, Intel) or the `libnvidia-gl-<version>:i386` of your driver (NVIDIA). Ubuntu 22.04 has Wine
-  6.0.3 and 24.04 has 9.0, so get `winehq-stable` from WineHQ for DXVK.
-- **Fedora:** `sudo dnf install wine vulkan-loader.i686 mesa-vulkan-drivers.i686`, or `xorg-x11-drv-nvidia-libs.i686` from RPM
-  Fusion for NVIDIA.
-- **SteamOS:** it has the drivers but no Wine. Install **Proton 11.0** or **Proton - Experimental** in Steam and start
-  Podrace with its Wine:
-  `PODRACE_WINE="$HOME/.local/share/Steam/steamapps/common/Proton 11.0/files/bin/wine"`. Proton 10.0 is too old.
-- **Fedora Atomic** (Bazzite, Silverblue, Kinoite): use Proton's Wine as on SteamOS, or `rpm-ostree install wine` and restart.
+- **Arch Linux:** `sudo pacman -S vulkan-icd-loader` and `vulkan-radeon` for AMD, `vulkan-intel` for Intel or `nvidia-utils` for
+  NVIDIA.
+- **Debian and Ubuntu:** `libvulkan1` and `mesa-vulkan-drivers` (AMD, Intel) or NVIDIA's own driver.
+- **Fedora:** `vulkan-loader` and `mesa-vulkan-drivers`, or `xorg-x11-drv-nvidia-libs` from RPM Fusion for NVIDIA.
 
-**Play** checks all this. Missing Wine stops the game from starting. For an old Wine, no 32-bit Wine or no Vulkan driver it
-shows a warning with the packages for your distribution, and you can play anyway.
+## Podrace's Wine
+
+The first time you open **PC**, Podrace downloads Valve's Proton without Steam, in
+[Kron4ek's builds](https://github.com/Kron4ek/Wine-Builds): about 75 MB, and 1.2 GB on your disk. With **Check for updates** on, it
+looks for a newer one the first time you open **PC** after starting it, and takes it a week after it came out. A new version is set up and tried beside the one
+you have, never while a game is open. If it doesn't work on your computer, you keep the one you had.
+
+It's in `~/.local/share/podrace/wine`, with a Wine prefix of its own. Podrace never changes the prefix your game is in. Your saves,
+settings and replays aren't in it, so you can delete the folder while Podrace is closed.
+
+Until it's there, or if the download fails, Podrace uses the Wine you have installed, in `~/.local/share/podrace/pc-wine`. That needs
+**Wine 10.1 or newer** with 32-bit support, or the game runs on Wine's own slower Direct3D. **Play** says what's missing. Once Podrace has
+its own Wine, you can delete `pc-wine`.
+
+To use another Wine, start Podrace with `PODRACE_WINE` set to it, such as `PODRACE_WINE=wine` for the installed one. Podrace
+then doesn't update it.
 
 ## Finding the game
 
 If you haven't chosen a folder, Podrace looks for the Japanese 1.0 release in Wine's usual places, Lutris, Bottles and Steam,
 and offers **Use this game**. **Choose folder…** takes any other folder.
-
-## Podrace's Wine folder
-
-Podrace keeps its own Wine prefix in `~/.local/share/podrace/pc-wine` and never changes the one your game is in. It's made
-the first time you start the game or click **Look for controllers**, which takes a little longer. You can delete it at any
-time. Your saves, settings and replays aren't in it.
 
 ## Controllers
 
@@ -53,11 +49,14 @@ or Caps Lock, right-click the action and pick the key from the list.
 **VSync** is off at first on Linux, for the lowest delay with variable refresh. Whether the picture can tear is up to your
 desktop: Hyprland needs `general:allow_tearing` and an `immediate` rule for the game.
 
+For the least delay, play in **Fullscreen** with VSync off, and turn on variable refresh and tearing in your desktop's display settings
+if it has them. Close programs that keep the processor busy: they delay the game far more than any setting here.
+
 ## Environment variables
 
 | Variable | What it does |
 |---|---|
-| `PODRACE_WINE` | The Wine to use |
-| `PODRACE_WINEPREFIX` | The prefix to use instead of `pc-wine`. It can't be one with the game in it |
+| `PODRACE_WINE` | The Wine to use instead of Podrace's own, in the prefix `pc-wine` |
+| `PODRACE_WINEPREFIX` | The prefix to use, with the installed Wine or `PODRACE_WINE`. It can't be one with the game in it |
 | `PODRACE_PC_DXVK=0` | Uses Wine's own Direct3D instead of DXVK |
 | `PODRACE_PC_DESKTOP_MODE=0` | Lets the game change the display's resolution |

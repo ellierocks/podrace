@@ -72,6 +72,60 @@ impl App {
         check_for_update(&self.install, &self.dirs, beta, waits, events, ctx.clone());
     }
 
+    /// Looks for a newer version of the Wine that Podrace keeps, and downloads it. Without one of its own yet, or
+    /// with `asked`, also when updates are off.
+    pub(crate) fn update_own_wine(&mut self, asked: bool) {
+        use pc::own_wine::{self, Status};
+        if !own_wine::kept() || self.own_wine.as_ref().is_some_and(|s| s.doing().is_some()) {
+            return;
+        }
+        if !asked && !self.settings.check_updates {
+            let have = own_wine::current(&self.dirs.data).map(|(version, _)| version);
+            self.own_wine = Some(have.map_or_else(|| Status::Failed("updates are off".into()), Status::Current));
+            return;
+        }
+        self.own_wine = Some(Status::Checking);
+        let (data, events, wake) = (self.dirs.data.clone(), self.events_tx.clone(), self.wake.clone());
+        std::thread::spawn(move || {
+            let send = |status| {
+                let _ = events.send(Event::OwnWine(status));
+                wake();
+            };
+            send(own_wine::look(&data, UPDATE_RETRIES, send).unwrap_or_else(Status::Failed));
+        });
+    }
+
+    pub(crate) fn own_wine_status(&mut self, status: pc::own_wine::Status) {
+        use pc::own_wine::Status;
+        if let Status::Failed(why) = &status {
+            eprintln!("Podrace: {why}");
+            self.log.push(format!("Podrace's own Wine: {why}"));
+        }
+        if matches!((&self.own_wine, &status), (Some(Status::SettingUp(_)), Status::Current(_))) {
+            // They ran in the one before, and what the system lacks may not matter now.
+            (self.pc_pads, self.pc_linux) = (None, None);
+        }
+        self.own_wine = Some(status);
+    }
+
+    /// Sets up a downloaded Wine. Not while a game is open: that takes a few busy seconds.
+    pub(crate) fn set_up_own_wine(&mut self) {
+        use pc::own_wine::{self, Status};
+        let Some(Status::Downloaded(build)) = &self.own_wine else { return };
+        if self.busy_for_update() {
+            return;
+        }
+        let build = build.clone();
+        self.own_wine = Some(Status::SettingUp(build.version.clone()));
+        let (data, events, wake) = (self.dirs.data.clone(), self.events_tx.clone(), self.wake.clone());
+        std::thread::spawn(move || {
+            let log = data.join("pc-wineboot.log");
+            let status = own_wine::set_up(&data, &build, &log).unwrap_or_else(Status::Failed);
+            let _ = events.send(Event::OwnWine(status));
+            wake();
+        });
+    }
+
     /// Reads the release notes from GitHub, on a thread of its own.
     pub(crate) fn load_news(&mut self) {
         if std::mem::replace(&mut self.news.loading, true) {

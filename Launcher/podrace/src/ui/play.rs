@@ -15,7 +15,27 @@ impl App {
                 self.wake.clone(),
             ));
         }
-        self.pc_linux.as_ref().map(|m| m.report())
+        if self.own_wine.is_none() {
+            self.update_own_wine(false);
+        }
+        self.set_up_own_wine();
+        let mut report = self.pc_linux.as_ref().map(|m| m.report())?;
+        // With a Wine that works, an update of Podrace's own is nothing to wait for.
+        if report.blocker.is_some() || !report.warnings.is_empty() {
+            report.getting_wine = self.own_wine.as_ref().and_then(|s| s.doing());
+        }
+        if let (Some(blocker), Some(pc::own_wine::Status::Failed(why))) = (&mut report.blocker, &self.own_wine) {
+            *blocker = format!("Podrace couldn't get a Wine of its own: {why}. Click Check again to have it try once more. {blocker}");
+        }
+        Some(report)
+    }
+
+    /// What the player asked for after a setup check found something: another one, and another try to get Wine.
+    pub(super) fn check_linux_again(&mut self) {
+        self.pc_linux = None;
+        if matches!(self.own_wine, Some(pc::own_wine::Status::Failed(_))) {
+            self.update_own_wine(true);
+        }
     }
 
     pub(super) fn play_page(&mut self, ui: &mut egui::Ui) {
@@ -76,7 +96,7 @@ impl App {
                     self.bad_ending(ui);
                     if let Some(report) = report.as_ref().filter(|r| pc::WINE && r.ready) {
                         if linux_setup_banners(ui, report) {
-                            self.pc_linux = None;
+                            self.check_linux_again();
                         }
                     }
                     let play = |app: &mut Self, ui: &mut egui::Ui| {
