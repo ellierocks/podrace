@@ -140,7 +140,7 @@ static BOOL write_progress(uint32_t from, uint32_t count) {
 }
 
 static BOOL write_steps(uint32_t from, uint32_t count) {
-    static uint8_t frames[8 + MAX_BATCH * 12], summary[MAX_BATCH * SUMMARY_BYTES], switches[MAX_BATCH * 5],
+    static uint8_t frames[8 + MAX_BATCH * 12], summary[MAX_BATCH * SUMMARY_BYTES], switches[MAX_BATCH * 5 + 1],
         sticks[MAX_BATCH * 8];
     uint32_t hashes = 0, switched = 0, tilted = 0;
     uint8_t *pads = frames + 8, *hash = pads + count * 4;
@@ -165,7 +165,7 @@ static BOOL write_steps(uint32_t from, uint32_t count) {
         }
         if ((s->pad[0] | s->pad[1]) & PAD_SWITCHES) {
             put_u32(switches + switched, s->frame);
-            switches[switched + 4] = (uint8_t)(s->pad[0] >> 16 | s->pad[1] >> 16 << 2);
+            switches[switched + 4] = (uint8_t)pad_switches(s->pad[0], s->pad[1]);
             switched += 5;
         }
         if (!s->has_hash)
@@ -178,6 +178,8 @@ static BOOL write_steps(uint32_t from, uint32_t count) {
         for (unsigned w = 0; w < STATE_WORDS; ++w)
             put_u32(entry + 8 + w * 4, s->state[w]);
     }
+    if (switched)
+        switches[switched++] = 0; // Says that no stick got in there, as before 1.1.1.
     put_u32(frames, steps[from % RING].frame);
     put_u16(frames + 4, (uint16_t)count);
     put_u16(frames + 6, (uint16_t)hashes);
