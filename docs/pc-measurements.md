@@ -719,7 +719,7 @@ pictures to be taken, each of which is copied five times on its way to the graph
 a socket, through a pipe). One encoder alone takes 410 pictures a second at 1080p from a pipe and 470 from a file.
 
 **Several games for one PC recording.** A PC recording of two minutes or more is shared between the games that
-run at once, in pieces of a minute or more. Each game plays what comes before its piece without drawing it, at
+run at once, in pieces of a minute or more (equal ones when this was measured). Each game plays what comes before its piece without drawing it, at
 some 2,200 frames a second, and films from there. It draws the last 60 of those steps, so that its first picture
 has what the ones before it leave on the screen, and it draws all of a movie, which is read a picture at a time.
 On the steps that it doesn't draw it still hands every sound its volume and place, which the game otherwise
@@ -735,6 +735,85 @@ sooner than one: the last of them gets to its part while the first two film thei
 
 **Not measured:** a PC with nothing else running, where several games at once should gain far more than they do
 on six threads; Windows, macOS, other encoders, and a run of an hour.
+
+### Shared memory and more games at once
+
+31 December 2026, on the same PC and through the launcher's own code. A run had half of the processor (6 threads,
+3 cores) unless it says otherwise, and other agents' jobs had the other half at times, which is most of the
+spread. H.264 from the graphics card's encoder. "Before" is 1.1.1. The fastest of each are with the package that
+the pull request's checks built and an FFmpeg rebuilt from the changed script.
+
+| Run | Size | Games at once | Took | Times as fast as played |
+|---|---|---|---|---|
+| PC, one recording of 7,742 frames (129.0 s), before | 1920×1080 | 1 | 43.6 s | 3.0 |
+| The same | 1920×1080 | 1 | 26.4 to 33.4 s | 3.9 to 4.9 |
+| The same, before | 1920×1080 | 2 | 35.3 s | 3.7 |
+| The same | 1920×1080 | 2 | 23.0 to 26.9 s | 4.8 to 5.6 |
+| The same | 1280×720 | 2 | 22.1 s | 5.9 |
+| The same twice at once, a half each: 4 games on 12 threads, before | 1920×1080 | 4 | 43.4 and 43.9 s | 5.9 together |
+| The same twice at once | 1920×1080 | 4 | 25.1 to 30.1 s each | 9.0 to 9.9 together |
+| GameCube, 12,776 frames (213.1 s), before | 1440×1080 | 1 | 66.4 s | 3.2 |
+| The same | 1440×1080 | 1 | 68.5 s | 3.1 |
+| The same, nothing stored for it, before | 1440×1080 | 2 | 60.8 s | 3.5 |
+| The same, nothing stored for it | 1440×1080 | 2 | 50.0 to 62.7 s | 3.4 to 4.3 |
+| The same twice at once, a half each: 4 emulators, nothing stored | 1440×1080 | 4 | 59.1 and 67.0 s | 6.8 together |
+
+Before, four PC games on 12 threads made video 1.6 times as fast as two on 6. Now they make it nearly twice as
+fast.
+
+**What changed.** A game writes each picture into memory that it shares with the launcher (a file in `/dev/shm`,
+or in the temporary folder on Windows, named in `PODRACE_VIDEO_RING`) and sends only the slot's number. The
+launcher gives a slot back with one byte, in the order the slots were used. On Linux it lends the slot's pages to
+the encoder's pipe (`vmsplice`) instead of copying them in, and asks the pipe how much is still unread before it
+gives a slot back. A picture of 1920×1080 was copied five times on its way to the graphics card. Now the game
+makes it in the shared memory, and it is copied once before FFmpeg has it, out of the pipe. If the memory can't be opened, pictures go through the
+socket as before. The PC game converts and sends its pictures on a thread of its own, and a video's game no
+longer stores moments and steps to undo, which it wrote and never read. The emulator used to stop after every
+frame until the graphics card had drawn it. Up to three frames now wait.
+
+**Games at once** are one for every three processor threads, at most eight: 2 on 6 threads, 5 on 16. With three
+or more, NVIDIA's encoder writes the baseline profile, which it does a quarter faster (1,000 pictures a second of
+1440×1080 against 808) for files an eighth larger.
+
+**PC pieces that finish together.** A game plays up to its piece before it films it, at ten times the speed, so
+equal pieces leave the last game filming when the first is done. Each piece is now nine tenths of the one before
+it. For an hour and eight games every game then has the same work, 37,926 frames' worth, against 45,900 for the
+last of eight equal pieces.
+
+**Sound in shares.** One AAC encoder takes 3.0 s for 213 s of sound, so about a minute for an hour, after the
+pictures are done. A run of a minute or more is now split between several encoders, as many as there are
+threads and at least 30 s each. Each gets 8 frames before its share and 4 after it, which are thrown away, so that it has settled by
+the first frame that is kept. A tone through the joins is within 300 in 32,768 of the tone that was sent, as it
+is with one encoder. The FFmpeg that comes with Podrace gets the `adts` muxer and the `aac` demuxer, parser and
+decoder for this: without the decoder it can't tell the rate of the sound it reads back ("sample rate not set").
+With an FFmpeg that can't do one of these, one encoder takes all of it as before. Joining the PC run took 1.0 s
+against 2.2 to 2.5 s, and the GameCube run 1.5 s against 3.3 to 3.6 s. The first share is to the sample what one
+encoder writes. The later ones are another encoding of the same sound, 38 dB below it on the PC run, with no
+more of a difference where two shares meet than after it. The sound is also up to 21 ms longer than the
+pictures, as it ends on a whole frame of 1,024 samples.
+
+**The same video.** With one game, every one of the PC run's 7,742 pictures and the GameCube run's 12,776 is the
+same as 1.1.1's to the bit, and so is the decoded sound when one encoder takes it. With two games the PC run's sound is still the same to
+the sample and its pictures differ as two encodings of one picture do (46.8 dB at least). The GameCube run with
+two emulators differs from one emulator's in sound after the join, by up to 4,856 in 32,768 once AAC has encoded
+both, and 1.1.1 with three emulators differs in the same way (5,975).
+
+**What limits it now.** One PC game's video is made at 254 to 284 pictures a second. On 29 December a game
+alone, drawing 1080p pictures that nobody took, played another recording at 268: a game is now about as fast as
+it can be, and more speed comes from more games. Two on three cores are short of processor. Four on six cores
+made 635 to 693 pictures a second together. The graphics card's encoder is the next limit, at about 800 to 1,000 pictures a second of 1440×1080
+when nothing else uses the card, which is 13 to 17 times as fast as played, and less for 1920×1080. On GameCube
+one emulator is no faster than before (3.1 against 3.2), and two are a little faster at most: it emulates the
+console at about that speed in the mode that replays need, and shared memory doesn't change that. More emulators
+at once is all that helps, each starting from a stored state.
+
+**An hour.** Not measured: there is no recording of an hour on this PC. From the four-game runs above, an hour of
+PC video at 1080p would take 6 to 7 minutes on 12 threads: nearly all of it filming, up to a minute and a
+quarter of a game's time getting to its piece, and seconds joining. A whole 16-thread PC runs five games.
+
+**Not checked:** Windows (the shared memory and the emulator's waiting frames are untested there), AMD's and
+Intel's encoders and x264 with more than two games, a GameCube run with stored states, and the FFmpeg that
+comes with Podrace on Windows.
 
 ## Waits on the Replays page
 

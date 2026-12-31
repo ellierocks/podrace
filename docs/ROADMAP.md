@@ -50,14 +50,19 @@ a replay.
 - Faster exports. A change to what the games run raises `LINK_COMPAT`, so those go in together.
 - Deleting a replay can be undone.
 
-Experiments for faster exports, each measured separately on an otherwise idle Star, aiming for 5–8×:
+Experiments for faster exports, each measured separately on an otherwise idle Star, aiming for 5–8×. The first
+three are done ([measurements](pc-measurements.md#shared-memory-and-more-games-at-once)): four PC games on 12
+threads make 1080p video 9 to 10 times as fast as played.
 
-1. Balance workers by predicted finish time, including the time a PC game spends getting to its piece. Compare CPU
-   and encoder limits before raising the three-game cap.
-2. On PC, measure GPU readback, conversion and blocked writes separately. Try a bounded queue for sending NV12
-   frames, then shared memory if copies still dominate. Preserve audio order and cancellation.
-3. On GameCube, measure emulation and the cost of reaching each part with and without local cached states. PC seek
-   states don't reproduce everything a video needs. Keep playing up to the cut there.
+1. Done: PC pieces that finish together, counting the time a game spends getting to its piece, and one game for
+   every three processor threads instead of three at most.
+2. Done: pictures through shared memory, lent to the encoder's pipe on Linux, and sent by a thread of their own.
+3. Done: on GameCube one emulator is as fast as the mode that replays need lets it be. Only more emulators help.
+4. Measure an hour-long run on a whole PC, on Windows too, and a GameCube run with stored states.
+5. Let a PC game start at a stored moment instead of playing up to its piece, which is about a minute of an hour's
+   export. Moments don't hold the sound that is playing, so the pass that prepares a replay would also store the
+   run's mixed sound (about 690 MB an hour before packing), and the games would only draw.
+6. Past the graphics card's encoder, which tops out near 13 to 17 times: smaller pictures, or a second encoder.
 
 [slp2mp4](https://github.com/davisdude/slp2mp4) is a useful reference for resource scheduling, queued work and
 timestamps.

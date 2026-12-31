@@ -768,6 +768,10 @@ fn sound_frames(bytes: &[u8]) -> Option<Vec<&[u8]>> {
     Some(frames)
 }
 
+/// How many sounds were encoded in shares, for a test to tell that from one encoder taking it all.
+#[cfg(test)]
+static SOUNDS_IN_SHARES: AtomicU64 = AtomicU64::new(0);
+
 /// Encodes a long run's sound with several encoders at once, each a share of it, and puts their frames in one
 /// file. One encoder takes a second for every minute or so of sound, which for an hour is as long as everything
 /// else. Gives back that file, or None for sound that one encoder is to take.
@@ -838,30 +842,43 @@ fn join(shared: &Shared, parts: &[Part]) -> Result<u64, String> {
     std::fs::write(&list, names).map_err(|e| format!("Couldn't write {}: {e}", list.display()))?;
     let whole = shared.dir.join("whole.mp4");
     let log = shared.dir.join("join.log");
-    // If the encoders can't share it, or this FFmpeg can't write their frames, one takes it all.
-    let encoded = encode_sound(shared, &sound).unwrap_or(None).filter(|_| !shared.stop.load(Ordering::Acquire));
-    let mut command = quiet(&shared.ffmpeg);
-    command.args(["-f", "concat", "-safe", "0", "-i"]).arg(&list);
-    match &encoded {
-        Some(encoded) => {
-            // Its first frame is the encoder starting up, which a player leaves out when it is told that
-            // the sound begins that much before the pictures.
-            let before = format!("-{:.6}", SOUND_FRAME as f64 / stream::SOUND_RATE as f64);
-            command.args(["-itsoffset", &before, "-f", "aac", "-i"]).arg(encoded);
-            command.args(["-map", "0:v", "-map", "1:a", "-c", "copy"]);
+    let mux = |encoded: Option<&Path>| -> Result<(), String> {
+        let mut command = quiet(&shared.ffmpeg);
+        command.args(["-f", "concat", "-safe", "0", "-i"]).arg(&list);
+        match encoded {
+            Some(encoded) => {
+                // Its first frame is the encoder starting up, which a player leaves out when it is told that
+                // the sound begins that much before the pictures.
+                let before = format!("-{:.6}", SOUND_FRAME as f64 / stream::SOUND_RATE as f64);
+                command.args(["-itsoffset", &before, "-f", "aac", "-i"]).arg(encoded);
+                command.args(["-map", "0:v", "-map", "1:a", "-c", "copy"]);
+            }
+            None => {
+                command.args(["-f", "s16le", "-ar", &stream::SOUND_RATE.to_string(), "-ac", "2", "-i", "pipe:0"]);
+                command.args(["-map", "0:v", "-map", "1:a", "-c:v", "copy", "-c:a", "aac", "-b:a", "192k"]);
+            }
         }
-        None => {
-            command.args(["-f", "s16le", "-ar", &stream::SOUND_RATE.to_string(), "-ac", "2", "-i", "pipe:0"]);
-            command.args(["-map", "0:v", "-map", "1:a", "-c:v", "copy", "-c:a", "aac", "-b:a", "192k"]);
+        command.args(["-movflags", "+faststart", "-f", "mp4"]).arg(&whole);
+        let (at, mut stdin) = shared.encoder(command, &log)?;
+        if encoded.is_none() {
+            sound.write(0, sound.samples(), &mut stdin)?;
         }
+        drop(stdin);
+        shared.finish_encoder(at, &log)
+    };
+    // If the encoders can't share it, or this FFmpeg can't write their frames or read them back, one takes
+    // it all, as it did before there were shares.
+    let stopped = || shared.stop.load(Ordering::Acquire);
+    let encoded = encode_sound(shared, &sound).unwrap_or(None).filter(|_| !stopped());
+    let shared_sound = encoded.as_deref().is_some_and(|encoded| mux(Some(encoded)).is_ok());
+    #[cfg(test)]
+    SOUNDS_IN_SHARES.fetch_add(u64::from(shared_sound), Ordering::Relaxed);
+    if !shared_sound {
+        if stopped() {
+            return Err("Stopped.".into());
+        }
+        mux(None)?;
     }
-    command.args(["-movflags", "+faststart", "-f", "mp4"]).arg(&whole);
-    let (at, mut stdin) = shared.encoder(command, &log)?;
-    if encoded.is_none() {
-        sound.write(0, sound.samples(), &mut stdin)?;
-    }
-    drop(stdin);
-    shared.finish_encoder(at, &log)?;
     std::fs::rename(&whole, &shared.wish.out).map_err(|e| format!("Couldn't write {}: {e}", shared.wish.out.display()))?;
     Ok(added)
 }
@@ -1321,8 +1338,12 @@ mod tests {
         if std::thread::available_parallelism().map_or(1, |threads| threads.get()) < 2 {
             return;
         }
+        // An FFmpeg that can write and read the encoders' frames, as the one that comes with Podrace can, did
+        // it in shares. Another leaves it to one encoder, which the rest of this passes with as well.
+        let formats = |list: &str| String::from_utf8_lossy(&Command::new(&ffmpeg).args(["-hide_banner", list]).output().unwrap().stdout).into_owned();
+        let can = formats("-muxers").lines().any(|line| line.contains(" adts ")) && formats("-demuxers").lines().any(|line| line.contains(" aac "));
+        assert_eq!(SOUNDS_IN_SHARES.load(Ordering::Relaxed) > 0, can);
         let counts = probe(&ffmpeg, &wish.out, "stream=codec_name,nb_read_frames");
-        // Eight seconds in frames of 1,024 samples, and the one an encoder starts up with.
         // Eight seconds in frames of 1,024 samples. The one before them, which an encoder starts up with, is
         // marked to be left out, as it is in a file that one encoder made.
         assert_eq!(counts, "h264,480 aac,375");
