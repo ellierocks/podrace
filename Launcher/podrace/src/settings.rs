@@ -80,6 +80,8 @@ pub struct Settings {
     /// Send the shaders this player's game compiled to the shared lists (shaders.rs). None until
     /// asked, after the first run.
     pub share_shaders: Option<bool>,
+    /// Podrace offered to add itself to the apps menu and desktop (shortcuts.rs), or didn't need to.
+    pub shortcuts_offered: bool,
     /// Turn on the emulator's debugging logs (game.rs debug_logs): more log categories at info
     /// level, the JIT code and JIT warm-up logs, and every ICE line of the link. Off by default.
     pub debug_logs: bool,
@@ -172,6 +174,7 @@ impl Default for Settings {
             pause_rollback_on_dropout: true,
             dual_core: false,
             share_shaders: None,
+            shortcuts_offered: false,
             debug_logs: false,
             pc_game: None,
             pc_windowed: false,

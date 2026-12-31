@@ -15,10 +15,11 @@ GameCube version there's [another guide](GC-GUIDE.md).
 ## Set up
 
 1. Get Podrace from the [releases page](https://github.com/ellierocks/podrace/releases/latest). On Windows
-   run the `.msi`; on Linux unzip the `linux-x64` zip (not the one ending in `-update`) and start `podrace`. Podrace isn't signed, so your
+   run the `.msi`, which offers a desktop icon; on Linux unzip the `linux-x64` zip (not the one ending in `-update`) into a folder
+   where it can stay, start `podrace` and click **Add** to have it in your apps menu and on the desktop. Podrace isn't signed, so your
    browser may say the file isn't commonly downloaded, and Windows that it protected your PC. If the file came from that page,
-   choose **Keep** in the browser, then click **More info** and **Run anyway**. The installer doesn't start Podrace: open it
-   from the Start menu or the desktop shortcut. [What each file there is](TROUBLESHOOTING.md#the-files-on-the-release-page).
+   choose **Keep** in the browser, then click **More info** and **Run anyway**.
+   [What each file there is](TROUBLESHOOTING.md#the-files-on-the-release-page).
 2. Choose **PC** at the top of the sidebar. **Play** takes you through four steps, and goes on where you
    were if you close Podrace halfway:
    1. **Find your game.** On Linux, Podrace offers the copy it finds. Otherwise click **Choose folder…** and

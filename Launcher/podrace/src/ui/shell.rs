@@ -1,6 +1,7 @@
 //! The sidebar and the banners every page shows.
 
 use super::*;
+use crate::shortcuts::Place;
 
 const SPEEDRUN_URL: &str = "https://www.speedrun.com/lsw";
 const GUIDES_URL: &str = "https://www.speedrun.com/lsw/guides";
@@ -235,6 +236,46 @@ impl App {
                     self.share_shaders_now();
                 }
             }
+        }
+    }
+
+    /// Asks once, while they set up, whether to add Podrace to the apps menu and the desktop.
+    pub(super) fn offer_shortcuts(&mut self, ui: &mut egui::Ui) {
+        let Some(shortcuts) = &self.shortcuts else { return };
+        if self.settings.shortcuts_offered || shortcuts.has(Place::Apps) {
+            return;
+        }
+        let mut choice = None;
+        banner_frame(ACCENT).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.label(RichText::new("Add Podrace to your apps?").strong().color(TEXT));
+            let text = "Then you can open it from the menu like your other programs. You can change this in Settings.";
+            ui.add(egui::Label::new(RichText::new(text).color(WEAK)).wrap());
+            if shortcuts.offers(Place::Desktop) {
+                checkbox(ui, &mut self.desktop_too, "Also put an icon on the desktop");
+            }
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                let add = egui::Button::new(RichText::new("Add").color(INK)).fill(BOOTH).stroke(Stroke::NONE);
+                if ui.add(add).clicked() {
+                    choice = Some(true);
+                }
+                if ui.button("Not now").clicked() {
+                    choice = Some(false);
+                }
+            });
+        });
+        let Some(add) = choice else { return };
+        self.settings.shortcuts_offered = true;
+        if !add {
+            return;
+        }
+        let mut done = shortcuts.set(Place::Apps, true);
+        if self.desktop_too && shortcuts.offers(Place::Desktop) {
+            done = done.and(shortcuts.set(Place::Desktop, true));
+        }
+        if let Err(why) = done {
+            self.error = Some(format!("Couldn't add the shortcut: {why}."));
         }
     }
 }

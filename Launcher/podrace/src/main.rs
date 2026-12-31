@@ -50,6 +50,7 @@ mod console_replays;
 mod settings;
 mod shader_prep;
 mod shaders;
+mod shortcuts;
 mod system;
 #[cfg(test)]
 mod tests;
@@ -104,6 +105,11 @@ pub enum Platform {
     Pc,
 }
 
+/// The windows' icon. On Wayland the desktop takes it from the shortcut with the window's app id instead.
+pub(crate) fn icon() -> egui::IconData {
+    eframe::icon_data::from_png_bytes(shortcuts::ICON).expect("assets/podrace.png is a PNG")
+}
+
 fn main() -> eframe::Result<()> {
     // `podrace --hidusbf ...`: Podrace, elevated, changing the adapter's rate.
     if let Some(code) = adapter::helper_main() {
@@ -131,6 +137,8 @@ fn main() -> eframe::Result<()> {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("Podrace")
+            .with_app_id(shortcuts::APP_ID)
+            .with_icon(icon())
             .with_inner_size([1000.0, 680.0])
             .with_min_inner_size([820.0, 560.0]),
         ..Default::default()

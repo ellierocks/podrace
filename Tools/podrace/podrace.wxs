@@ -1,6 +1,6 @@
 <!--
   Podrace's Windows installer (WiX 5): the release zip's folder, installed for the current user in
-  %LocalAppData%\Programs\Podrace with Start menu and desktop shortcuts. It needs no administrator,
+  %LocalAppData%\Programs\Podrace with a Start menu shortcut and, if the player wants, one on the desktop. It needs no administrator,
   and a newer installer replaces an older Podrace in place (MajorUpgrade on the UpgradeCode, which
   never changes). Settings, codes and replays live in %APPDATA%\Podrace and stay on uninstall.
 
@@ -19,9 +19,25 @@
     <!-- WiX compresses each cabinet on a core of its own: with several, the build is twice as fast. -->
     <MediaTemplate EmbedCab="yes" MaximumUncompressedMediaSize="40" />
 
+    <Icon Id="podrace.ico" SourceFile="$(sys.SOURCEFILEDIR)..\..\Launcher\podrace\assets\podrace.ico" />
+    <Property Id="ARPPRODUCTICON" Value="podrace.ico" />
     <Property Id="ARPURLINFOABOUT" Value="https://github.com/ellierocks/podrace" />
     <Property Id="ARPNOMODIFY" Value="1" />
     <Property Id="ARPNOREPAIR" Value="1" />
+
+    <!-- The desktop shortcut: on for a first install, and an update keeps it only if it's still there. No
+         default in the Property table, which could bring back what the player unticked. Without the
+         wizard, DESKTOP_SHORTCUT=0 leaves it out. -->
+    <Property Id="DESKTOP_SHORTCUT" Secure="yes" />
+    <Property Id="OLD_DESKTOP_SHORTCUT" Secure="yes">
+      <DirectorySearch Id="DesktopSearch" Path="[DesktopFolder]" Depth="0">
+        <FileSearch Id="DesktopShortcutSearch" Name="Podrace.lnk" />
+      </DirectorySearch>
+    </Property>
+    <SetProperty Id="DESKTOP_SHORTCUT" Value="1" After="AppSearch" Sequence="first"
+                 Condition="NOT DESKTOP_SHORTCUT AND (NOT WIX_UPGRADE_DETECTED OR OLD_DESKTOP_SHORTCUT)" />
+    <!-- Only the wizard's last page reads it. -->
+    <Property Id="OPEN_PODRACE" Value="1" />
 
     <StandardDirectory Id="LocalAppDataFolder">
       <Directory Id="ProgramsFolder" Name="Programs">
@@ -31,7 +47,9 @@
     <StandardDirectory Id="ProgramMenuFolder" />
     <StandardDirectory Id="DesktopFolder" />
 
-    <!-- Offer driver setup only after a successful interactive first install. -->
+    <CustomAction Id="OpenPodrace" Directory="INSTALLFOLDER" ExeCommand="&quot;[INSTALLFOLDER]podrace.exe&quot;"
+                  Return="asyncNoWait" />
+    <!-- Offer driver setup only after a successful interactive install. -->
     <CustomAction Id="InstallAdapterDriver" Directory="INSTALLFOLDER"
                   ExeCommand="&quot;[INSTALLFOLDER]podrace.exe&quot; --install-adapter-driver"
                   Return="asyncNoWait" />
@@ -46,8 +64,10 @@
         <Control Id="Artwork" Type="Bitmap" X="0" Y="0" Width="152" Height="264" Text="PodraceArtwork" />
         <Control Id="Title" Type="Text" X="174" Y="48" Width="244" Height="32"
                  Text="{\PodraceTitle}Install Podrace" />
-        <Control Id="Description" Type="Text" X="175" Y="96" Width="240" Height="62"
-                 Text="Podrace will be installed for your Windows account, with shortcuts in Start and on your desktop." />
+        <Control Id="Description" Type="Text" X="175" Y="96" Width="240" Height="48"
+                 Text="Podrace will be installed for your Windows account and added to your Start menu." />
+        <Control Id="DesktopShortcut" Type="CheckBox" X="175" Y="152" Width="240" Height="18"
+                 Property="DESKTOP_SHORTCUT" CheckBoxValue="1" Text="Add an icon to the desktop" />
         <Control Id="Footer" Type="Line" X="152" Y="228" Width="288" Height="0" />
         <Control Id="Install" Type="PushButton" X="276" Y="237" Width="68" Height="19"
                  Default="yes" Text="Install">
@@ -93,15 +113,18 @@
         <Control Id="Artwork" Type="Bitmap" X="0" Y="0" Width="152" Height="264" Text="PodraceArtwork" />
         <Control Id="Title" Type="Text" X="174" Y="48" Width="244" Height="32"
                  Text="{\PodraceTitle}Podrace is installed" />
-        <Control Id="DriverInfo" Type="Text" X="175" Y="108" Width="240" Height="56"
-                 Text="Use Slippi's WinUSB installer for a GameCube adapter in Wii U mode. Windows may ask for administrator permission." />
-        <Control Id="InstallDriver" Type="CheckBox" X="175" Y="173" Width="240" Height="25"
-                 Property="INSTALL_ADAPTER_DRIVER" CheckBoxValue="1" Text="Install GameCube adapter driver (WinUSB)" />
+        <Control Id="Open" Type="CheckBox" X="175" Y="96" Width="240" Height="18"
+                 Property="OPEN_PODRACE" CheckBoxValue="1" Text="Open Podrace" />
+        <Control Id="InstallDriver" Type="CheckBox" X="175" Y="126" Width="240" Height="18"
+                 Property="INSTALL_ADAPTER_DRIVER" CheckBoxValue="1" Text="Set up a GameCube controller adapter" />
+        <Control Id="DriverInfo" Type="Text" X="187" Y="146" Width="228" Height="60"
+                 Text="Only if you have one. Its switch has to be on Wii U. This uses Slippi's WinUSB installer, and Windows may ask for administrator permission. You can also do it later under Controls." />
         <Control Id="Footer" Type="Line" X="152" Y="228" Width="288" Height="0" />
         <Control Id="Finish" Type="PushButton" X="352" Y="237" Width="68" Height="19"
                  Default="yes" Text="Finish">
           <Publish Event="DoAction" Value="InstallAdapterDriver" Condition="INSTALL_ADAPTER_DRIVER = 1" Order="1" />
-          <Publish Event="EndDialog" Value="Return" Order="2" />
+          <Publish Event="DoAction" Value="OpenPodrace" Condition="OPEN_PODRACE = 1" Order="2" />
+          <Publish Event="EndDialog" Value="Return" Order="3" />
         </Control>
       </Dialog>
 
@@ -119,7 +142,7 @@
       <InstallUISequence>
         <Show Dialog="PodraceWelcome" After="CostFinalize" Condition="UILevel = 5 AND NOT Installed AND NOT WIX_UPGRADE_DETECTED" />
         <Show Dialog="PodraceProgress" Before="ExecuteAction" Condition="UILevel = 5 AND NOT Installed" />
-        <Show Dialog="PodraceInstalled" After="ExecuteAction" Condition="UILevel = 5 AND NOT Installed AND NOT WIX_UPGRADE_DETECTED" />
+        <Show Dialog="PodraceInstalled" After="ExecuteAction" Condition="UILevel = 5 AND NOT Installed" />
         <Show Dialog="PodraceFailed" OnExit="error" Condition="UILevel = 5" />
       </InstallUISequence>
     </UI>
@@ -131,12 +154,16 @@
         <Shortcut Id="StartMenuShortcut" Directory="ProgramMenuFolder" Name="Podrace"
                   Description="Rollback co-op for LEGO Star Wars: The Video Game"
                   Target="[INSTALLFOLDER]podrace.exe" WorkingDirectory="INSTALLFOLDER" />
-        <Shortcut Id="DesktopShortcut" Directory="DesktopFolder" Name="Podrace"
-                  Description="Rollback co-op for LEGO Star Wars: The Video Game"
-                  Target="[INSTALLFOLDER]podrace.exe" WorkingDirectory="INSTALLFOLDER" />
         <RemoveFolder Id="RemoveInstallFolder" On="uninstall" />
         <!-- A per-user component keys on the registry, not a file. -->
         <RegistryValue Root="HKCU" Key="Software\Podrace" Name="Installed" Type="integer" Value="1"
+                       KeyPath="yes" />
+      </Component>
+      <Component Id="DesktopIcon" Directory="INSTALLFOLDER" Condition="DESKTOP_SHORTCUT = 1">
+        <Shortcut Id="DesktopShortcut" Directory="DesktopFolder" Name="Podrace"
+                  Description="Rollback co-op for LEGO Star Wars: The Video Game"
+                  Target="[INSTALLFOLDER]podrace.exe" WorkingDirectory="INSTALLFOLDER" />
+        <RegistryValue Root="HKCU" Key="Software\Podrace" Name="DesktopShortcut" Type="integer" Value="1"
                        KeyPath="yes" />
       </Component>
     </Feature>

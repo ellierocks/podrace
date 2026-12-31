@@ -60,6 +60,13 @@ Every change comes out as a beta first. **Beta releases** under *Settings → Up
 the same co-op version, so your partner may need betas on too. If you turn it off, you keep your beta until a newer stable
 version is out.
 
+**The icon in the apps menu or on the desktop**
+
+On Linux, *Settings → Updates and help → Shortcuts* adds and removes both. If you move Podrace's folder, start `podrace` there once
+and they open it again. Before you delete Podrace, turn them off. On Windows the installer asks about the desktop icon. If you delete
+it, updates don't bring it back. To have it again, right-click Podrace in the Start menu, open the file location and copy the
+shortcut to the desktop.
+
 ### The files on the release page
 
 | File | What it's for |

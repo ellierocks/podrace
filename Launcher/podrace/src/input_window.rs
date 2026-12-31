@@ -392,6 +392,7 @@ pub fn main() -> Option<eframe::Result<()>> {
     let mut viewport = egui::ViewportBuilder::default()
         .with_title("Podrace input display")
         .with_app_id("podrace-input-display")
+        .with_icon(crate::icon())
         .with_inner_size(options.window())
         .with_decorations(false)
         // One size also keeps it floating on a tiling desktop.

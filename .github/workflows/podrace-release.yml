@@ -821,14 +821,23 @@ jobs:
       # Launchers update themselves to these, so a package that doesn't install or start has to stop here.
       - name: Install, start and remove it
         run: |
-          function Invoke-Msi($verb) {
+          function Invoke-Msi($verb, $more = '') {
             $log = "$env:RUNNER_TEMP\msi.log"
             $msi = "$env:RUNNER_TEMP\out\podrace-$env:VERSION-windows-x64.msi"
-            $process = Start-Process msiexec.exe -Wait -PassThru -ArgumentList $verb, "`"$msi`"", '/qn', '/norestart', '/l*v', "`"$log`""
+            $process = Start-Process msiexec.exe -Wait -PassThru -ArgumentList "$verb `"$msi`" /qn /norestart /l*v `"$log`" $more"
             if ($process.ExitCode -ne 0) { Get-Content $log -Tail 40; throw "msiexec $verb failed (exit $($process.ExitCode))" }
           }
           $installed = "$env:LOCALAPPDATA\Programs\Podrace"
+          $desktop = Join-Path ([Environment]::GetFolderPath('Desktop')) 'Podrace.lnk'
+          $start = Join-Path ([Environment]::GetFolderPath('Programs')) 'Podrace.lnk'
+          Invoke-Msi '/i' 'DESKTOP_SHORTCUT=0'
+          if (Test-Path $desktop) { throw 'the installer put an icon on the desktop that nobody wanted' }
+          if (-not (Test-Path $start)) { throw 'the installer left out the Start menu shortcut' }
+          Invoke-Msi '/x'
           Invoke-Msi '/i'
+          foreach ($link in $desktop, $start) { if (-not (Test-Path $link)) { throw "the installer left out $link" } }
+          # The icon comes with these (Launcher/podrace/build.rs).
+          if ((Get-Item "$installed\podrace.exe").VersionInfo.ProductName -ne 'Podrace') { throw 'podrace.exe has no icon' }
           foreach ($name in 'podrace.exe', 'podrace-server.exe', 'podrace-pc.exe', 'podrace-pc.dll', 'installer.txt', 'Sys\Orca\GL5E4F.ini') {
             if (-not (Test-Path "$installed\$name")) { throw "the installer left out $name" }
           }
@@ -843,7 +852,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "ffmpeg.exe didn't start (exit $LASTEXITCODE)" }
           $version[0]
           Invoke-Msi '/x'
-          if (Test-Path "$installed\podrace.exe") { throw 'podrace.exe is still there after removing Podrace' }
+          foreach ($left in "$installed\podrace.exe", $desktop, $start) { if (Test-Path $left) { throw "$left is still there after removing Podrace" } }
 
       # How every player on Windows who installed Podrace gets a release: the last stable installer's Podrace,
       # changed the way the launcher's own updates change it, then this installer over it.
@@ -895,6 +904,14 @@ jobs:
             if ($process.ExitCode -ne 0) { throw "$name didn't start after the update (exit $($process.ExitCode))" }
           }
           "Updated 0.9.0 with $swapped of its files swapped: every file is this version's."
+          # An update keeps the desktop icon, and doesn't bring back one that the player deleted.
+          $desktop = Join-Path ([Environment]::GetFolderPath('Desktop')) 'Podrace.lnk'
+          if (-not (Test-Path $desktop)) { throw 'the update lost the desktop icon' }
+          Invoke-Msi '/x' $new
+          Invoke-Msi '/i' $old
+          Remove-Item $desktop
+          Invoke-Msi '/i' $new
+          if (Test-Path $desktop) { throw 'the update brought back a deleted desktop icon' }
           Invoke-Msi '/x' $new
           if (Test-Path "$installed\podrace.exe") { throw 'podrace.exe is still there after removing Podrace' }
 

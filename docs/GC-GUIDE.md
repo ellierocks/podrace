@@ -16,11 +16,12 @@ You don't need Dolphin. Podrace has its own emulator, and doesn't touch a Dolphi
 ## Set up
 
 1. Get Podrace from the [releases page](https://github.com/ellierocks/podrace/releases/latest).
-   - **Windows:** run the `.msi`. It needs no administrator, and offers to set up a GameCube adapter at the end. Podrace
-     isn't signed, so your browser may say the file isn't commonly downloaded, and Windows that it protected your PC. If the
-     file came from that page, choose **Keep** in the browser, then click **More info** and **Run anyway**. The installer
-     doesn't start Podrace: open it from the Start menu or the desktop shortcut.
-   - **Linux:** unzip the `linux-x64` zip (not the one ending in `-update`) and start `podrace`.
+   - **Windows:** run the `.msi`. It needs no administrator. You choose whether to have an icon on the desktop, and at the
+     end it can set up a GameCube adapter and open Podrace. Podrace isn't signed, so your browser may say the file isn't
+     commonly downloaded, and Windows that it protected your PC. If the file came from that page, choose **Keep** in the
+     browser, then click **More info** and **Run anyway**.
+   - **Linux:** unzip the `linux-x64` zip (not the one ending in `-update`) into a folder where it can stay, and start `podrace`.
+     **Add** puts it in your apps menu and, if you like, on the desktop.
 
    [What each file there is](TROUBLESHOOTING.md#the-files-on-the-release-page).
 2. Choose **GameCube** at the top of the sidebar. **Play** takes you through four steps, and goes on where you were if you

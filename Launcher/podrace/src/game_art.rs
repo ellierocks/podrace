@@ -1,5 +1,6 @@
 //! The launcher's game art: LEGO Star Wars' own title logo, character portraits and heart, read from the
-//! player's copy of the game each time Podrace opens. Podrace ships none of it. Without a readable
+//! player's copy of the game each time Podrace opens. Podrace ships only the app icon's
+//! portrait (Tools/podrace/make-app-icon.py). Without a readable
 //! copy the pages just go without.
 
 use std::io::Read;

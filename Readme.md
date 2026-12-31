@@ -32,9 +32,10 @@ A GameCube controller on an adapter, a gamepad and the keyboard all work. Podrac
 
 ## Quick start
 
-1. **Windows:** run the `.msi`, which needs no administrator, then open Podrace from the Start menu. Podrace isn't signed,
+1. **Windows:** run the `.msi`, which needs no administrator, and offers a desktop icon. Podrace isn't signed,
    so your browser and Windows may warn about it: if the file came from the release page, keep it, then click **More info**
-   and **Run anyway**. **Linux:** unzip the `linux-x64` zip (not the one ending in `-update`) and start `podrace`.
+   and **Run anyway**. **Linux:** unzip the `linux-x64` zip (not the one ending in `-update`) and start
+   `podrace`, which offers to add itself to your apps and desktop.
 2. Choose **GameCube** or **PC** at the top of the sidebar and follow the four steps on **Play**.
 3. To play alone, click **Start a run** under **Solo**.
 4. To play together, one of you clicks **Open a room** and sends the code. The other enters it and clicks **Join**. You

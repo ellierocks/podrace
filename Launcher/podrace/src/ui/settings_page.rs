@@ -3,6 +3,7 @@
 use super::pc_display::pc_display_options;
 use super::controls_page::segments;
 use super::*;
+use crate::shortcuts::Place;
 use settings::Settings;
 
 const ISSUES_URL: &str = "https://github.com/ellierocks/podrace/issues";
@@ -72,6 +73,7 @@ impl App {
                             if updates_section(ui, &mut self.settings, &self.install, self.update.as_ref(), can_check) {
                                 self.check_for_update(ui.ctx(), &[]);
                             }
+                            self.shortcut_settings(ui);
                         });
                         self.help_card(ui);
                     }
@@ -79,6 +81,32 @@ impl App {
                 }
             });
         });
+    }
+
+    fn shortcut_settings(&mut self, ui: &mut egui::Ui) {
+        let Some(shortcuts) = &self.shortcuts else { return };
+        let mut change = None;
+        section(ui, |ui| {
+            heading(ui, "Shortcuts");
+            ui.columns(2, |cols| {
+                for (ui, place, label, help) in [
+                    (0, Place::Apps, "In the apps menu", "Open Podrace from the menu like your other programs."),
+                    (1, Place::Desktop, "On the desktop", "Put a Podrace icon on the desktop."),
+                ] {
+                    let mut on = shortcuts.has(place);
+                    if shortcuts.offers(place) && setting_switch(&mut cols[ui], label, &mut on, help).changed() {
+                        change = Some((place, on));
+                    }
+                }
+            });
+        });
+        if let Some((place, on)) = change {
+            // They found it by themselves.
+            self.settings.shortcuts_offered = true;
+            if let Err(why) = shortcuts.set(place, on) {
+                self.error = Some(format!("Couldn't change the shortcut: {why}."));
+            }
+        }
     }
 
     fn help_card(&mut self, ui: &mut egui::Ui) {
