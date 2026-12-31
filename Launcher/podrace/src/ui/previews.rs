@@ -927,6 +927,9 @@ fn render_sidebar_previews() {
     std::fs::create_dir_all(&out).unwrap();
     let dir = std::env::temp_dir().join(format!("podrace-ui-sidebar-{}", std::process::id()));
 
+    let [w, h] = ALREADY_OPEN_SIZE.map(|side| side as u32);
+    let img = rasterize_egui(w, h, |ui| _ = already_open(ui));
+    img.save(out.join("already_open.png")).unwrap();
     for (w, h) in SIZES {
         let mut r = app(&dir.join(format!("room-{w}")), true);
         r.codes.add(vec![

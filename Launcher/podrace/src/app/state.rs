@@ -227,8 +227,8 @@ pub(crate) struct App {
 }
 
 impl App {
-    /// Saves the settings if they changed here since they were last saved. Another Podrace window may have
-    /// saved since, and writing everything again would undo that.
+    /// Saves the settings if they changed here since they were last saved. A Podrace from before profile.rs, or
+    /// one where files can't be locked, may have saved since, and writing everything again would undo that.
     pub(crate) fn save_settings(&mut self) {
         if self.settings != self.saved || self.unsaved[0] {
             self.unsaved[0] = !self.settings.save(&self.dirs);
@@ -244,9 +244,8 @@ impl App {
         }
     }
 
-    pub(crate) fn new(cc: &eframe::CreationContext<'_>) -> Self {
+    pub(crate) fn new(cc: &eframe::CreationContext<'_>, dirs: Dirs) -> Self {
         ui::style(&cc.egui_ctx);
-        let dirs = settings::dirs();
         let settings = Settings::load(&dirs);
         let codes = Codes::load(&dirs);
         let _ = controls::ensure_defaults(&dirs.user);

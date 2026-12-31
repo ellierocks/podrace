@@ -32,6 +32,12 @@ Podrace looks for one when it starts, downloads it and checks it. Small ones ins
 **Restart for** the new version in the sidebar installs it right away. Your settings, codes, mods and replays stay. **What's
 new** beside the version lists the changes. You can turn updates off under *Settings → Updates and help*.
 
+**Podrace is already open**
+
+Only one Podrace opens at a time, so that two windows can't undo each other's settings and codes. Use the one that's open. If you
+don't see it, it may still be closing: it finishes recordings and installs updates first. A copy in another folder counts too, as
+they all use the same settings. Podrace 1.0.1 and older don't look for another one, so close those yourself.
+
 **Couldn't check for updates**
 
 GitHub didn't answer. Click **Try again**, or **Check now** under *Settings → Updates and help*.

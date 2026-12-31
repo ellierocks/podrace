@@ -26,6 +26,8 @@ use std::time::Duration;
 
 use sha2::{Digest, Sha256};
 
+use crate::profile::RESTARTED;
+
 pub const REPO: &str = "ellierocks/podrace";
 pub const TAG_PREFIX: &str = "podrace-v";
 /// Left beside podrace.exe by the Windows installer (Tools/podrace/podrace.wxs).
@@ -539,6 +541,7 @@ pub fn apply(install: &Install, ready: &Ready, exe: &Path, relaunch: bool) -> Re
             let _ = fs::remove_dir_all(&ready.staged);
             if relaunch {
                 std::process::Command::new(exe)
+                    .arg(RESTARTED)
                     .current_dir(dir)
                     .spawn()
                     .map_err(|e| {
@@ -637,7 +640,7 @@ fn run_installer(msi: &Path, exe: &Path, relaunch: bool) -> Result<(), String> {
         if relaunch { "/passive" } else { "/quiet" }
     );
     if relaunch {
-        line.push_str(&format!(" && start \"\" \"{}\"", exe.display()));
+        line.push_str(&format!(" && start \"\" \"{}\" {RESTARTED}", exe.display()));
     }
     std::process::Command::new("cmd")
         .raw_arg(line)

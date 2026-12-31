@@ -40,6 +40,7 @@ mod live;
 mod live_net;
 mod live_watch;
 mod lobby;
+mod profile;
 mod replays;
 mod room_log;
 mod run;
@@ -123,6 +124,10 @@ fn main() -> eframe::Result<()> {
     if let Some(done) = input_window::main() {
         return done;
     }
+    let dirs = settings::dirs();
+    let Some(_lock) = profile::take(&dirs) else {
+        return Ok(());
+    };
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("Podrace")
@@ -133,6 +138,6 @@ fn main() -> eframe::Result<()> {
     eframe::run_native(
         "Podrace",
         options,
-        Box::new(|cc| Ok(Box::new(App::new(cc)))),
+        Box::new(|cc| Ok(Box::new(App::new(cc, dirs)))),
     )
 }
