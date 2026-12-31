@@ -219,6 +219,7 @@ pub fn backends() -> &'static [(&'static str, &'static str)] {
     }
 }
 
+#[derive(Clone)]
 pub struct Dirs {
     pub config: PathBuf,
     /// Podrace's data: the emulator's user directory and the replays.

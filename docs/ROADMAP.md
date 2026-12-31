@@ -32,10 +32,6 @@ A review on 30 December 2026 found these, and none held up 1.0.
 - **A reset while one launcher has lost the room server is lost too.** The servers keep signals for a player who is
   away, but not that the run ended or that the partner is ready, so the partner waits. Keep both for a held seat and
   send them on the way back in.
-- **Two launchers open at once** each saved all settings and Gecko codes when they closed, so the one closed last undid
-  what the other changed. Since #438 a launcher saves only when something was changed in it. It then still writes
-  all of its settings, so two windows that both change something undo each other, and each clears the other's
-  downloaded update at start: take a lock per profile.
 - **The room server has no limit on how often a client may send,** and shader lists accept any format number. One
   client could use up the Workers free plan's daily allowance, which stops rooms for everyone until midnight UTC (it
   never costs money). A host's settings are no longer written when they haven't changed (#442). Limit rates, accept
