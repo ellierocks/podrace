@@ -25,14 +25,7 @@ There are no dates. What players report can change the order.
 
 A review on 30 December 2026 found these, and none held up 1.0.
 
-- **The room server has no limit on how often a client may send,** and shader lists accept any format number. One
-  client could use up the Workers free plan's daily allowance, which stops rooms for everyone until midnight UTC (it
-  never costs money). A host's settings are no longer written when they haven't changed (#442). Limit rates, accept
-  only the shader formats the launcher reads, and add a switch that turns shader uploads off.
-- **Watching live counts a whole hour of its 150 a day for every run that begins,** however short. A few people who
-  restart the game often can use it up, and then nobody new can share until midnight UTC. Count in smaller steps.
-- **Queues without a limit:** the chat log, and `podrace-server`'s outgoing messages per player. Bound them, and time
-  out `podrace-server`'s handshake. The signals that arrive before the game is up are limited since #438.
+All of them are fixed.
 
 ### Still to try with people
 

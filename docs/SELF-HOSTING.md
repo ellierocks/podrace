@@ -57,6 +57,9 @@ Guessing room codes is slowed down: after 10 different wrong codes in a minute, 
 minute, and gets **Too many wrong room codes. Wait a minute and try again.** Connections from the server's own
 machine are never limited.
 
+A connection that sends a room more than 300 messages in a minute is dropped, and so is one that doesn't take what it's
+sent. Players don't get near either.
+
 ### Put it behind TLS
 
 The link's key exchange passes through the room server, so a server other players reach over the
