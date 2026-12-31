@@ -77,6 +77,7 @@ enum { ADAPTER_REPORT = 37 };
 typedef struct {
     BOOL ready;
     BYTE center[4]; // Main X, Y, C X, Y resting bytes captured on port connect.
+    BYTE trigger[2]; // The least L and R were pressed since then.
 } AdapterOrigin;
 BOOL decode_adapter(const BYTE *report, DWORD size, int port, Pad *pad);
 BOOL decode_adapter_origin(const BYTE *report, DWORD size, int port, AdapterOrigin *origin, Pad *pad);

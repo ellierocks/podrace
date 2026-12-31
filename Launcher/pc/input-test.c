@@ -183,6 +183,27 @@ static void test_game_bytes(void) {
     assert(walked > 40 && walked < 100);
 }
 
+static void test_switches(void) {
+    const PadWord some[] = {0, PAD_LEFT, PAD_RIGHT, PAD_SWITCHES};
+    // Sticks whose y is even and odd, and none.
+    const PadWord sticks[] = {0, pad_bytes(255, 118), pad_bytes(123, 163)};
+    for (int i = 0; i < 4 * 4 * 3 * 3; ++i) {
+        PadWord one = some[i & 3] | sticks[i / 16 % 3], two = some[i >> 2 & 3] | sticks[i / 48];
+        unsigned held = pad_switches(one, two);
+        assert(held < 16 && (held & 3) << 16 == (one & PAD_SWITCHES) && held >> 2 << 16 == (two & PAD_SWITCHES));
+        if (!held)
+            continue;
+        // As 1.1.0 wrote it, while Player 2 holds the same as before.
+        BYTE spilt = (BYTE)(one >> 16 | two >> 16 << 2);
+        assert(spilt < 64);
+        PadWord read = (two & ~(PadWord)PAD_SWITCHES) | (PadWord)(spilt >> 2 & 3) << 16;
+        assert(pad_unspilled(one, read, two) == two);
+    }
+    // Player 2's first press, while Player 1's stick is tilted.
+    assert(pad_unspilled(sticks[1], PAD_LEFT, 0) == PAD_LEFT);
+    assert(pad_unspilled(sticks[1], PAD_SWITCHES, 0) == PAD_RIGHT);
+}
+
 static void test_adapter(void) {
     BYTE report[ADAPTER_REPORT] = {0x21};
     Pad pad;
@@ -229,6 +250,19 @@ static void test_adapter(void) {
     memcpy(skewed + 1, held_boot, sizeof(held_boot));
     assert(decode_adapter_origin(skewed, sizeof(skewed), 0, &origin, &pad));
     assert(origin.ready && origin.center[0] == 128 && pad.axis[0] > 30000);
+
+    // Triggers that rest far from 0 aren't held until they click. One held on connect counts once it was let go.
+    const DWORD left = 1u << CODE_LEFT_TRIGGER, right = 1u << CODE_RIGHT_TRIGGER;
+    const struct { BYTE click, l, r; DWORD held; } pulls[] = {
+        {0, 204, 230, 0}, {0, 255, 20, 0}, {8, 255, 20, left}, {0, 204, 141, right}, {0, 204, 140, 0}};
+    origin.ready = FALSE;
+    for (unsigned i = 0; i < ARRAYSIZE(pulls); ++i) {
+        skewed[1 + 2] = pulls[i].click;
+        skewed[1 + 7] = pulls[i].l;
+        skewed[1 + 8] = pulls[i].r;
+        assert(decode_adapter_origin(skewed, sizeof(skewed), 0, &origin, &pad));
+        assert((pad.buttons & (left | right)) == pulls[i].held);
+    }
 }
 
 static void test_calibration(void) {
@@ -857,6 +891,7 @@ int main(void) {
     test_mod_versions();
     test_sticks();
     test_game_bytes();
+    test_switches();
     test_adapter();
     test_calibration();
     test_automatic();

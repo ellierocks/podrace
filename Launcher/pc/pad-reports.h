@@ -33,7 +33,7 @@ BOOL decode_adapter_origin(const BYTE *report, DWORD size, int port, AdapterOrig
             origin->ready = FALSE;
         return FALSE;
     }
-    BYTE center[4] = {128, 128, 128, 128};
+    BYTE center[4] = {128, 128, 128, 128}, trigger[2] = {0, 0};
     if (origin) {
         if (!origin->ready) {
             // Capture each stick's resting center if near nominal neutral (128 +- 20),
@@ -42,8 +42,12 @@ BOOL decode_adapter_origin(const BYTE *report, DWORD size, int port, AdapterOrig
                 int raw = p[3 + i];
                 origin->center[i] = abs(raw - 128) <= 20 ? (BYTE)raw : 128;
             }
+            memcpy(origin->trigger, p + 7, sizeof(trigger));
             origin->ready = TRUE;
         }
+        // Some controllers' triggers rest far from 0. One that is held as it connects is right once it's let go.
+        for (int i = 0; i < 2; ++i)
+            trigger[i] = origin->trigger[i] = min(origin->trigger[i], p[7 + i]);
         memcpy(center, origin->center, sizeof(center));
     }
     static const DWORD face[8] = {A, B, X, Y, XINPUT_GAMEPAD_DPAD_LEFT, XINPUT_GAMEPAD_DPAD_RIGHT,
@@ -55,8 +59,8 @@ BOOL decode_adapter_origin(const BYTE *report, DWORD size, int port, AdapterOrig
     // Start, Z, then R and L pressed all the way.
     pad->buttons |= (p[2] & 1 ? XINPUT_GAMEPAD_START : 0) |
                     (p[2] & 2 ? XINPUT_GAMEPAD_RIGHT_SHOULDER : 0) |
-                    (p[2] & 4 || p[8] > 120 ? RIGHT_TRIGGER : 0) |
-                    (p[2] & 8 || p[7] > 120 ? LEFT_TRIGGER : 0);
+                    (p[2] & 4 || p[8] - trigger[1] > 120 ? RIGHT_TRIGGER : 0) |
+                    (p[2] & 8 || p[7] - trigger[0] > 120 ? LEFT_TRIGGER : 0);
     pad->raw[0] = axis(p[3], 128, FALSE);
     pad->raw[1] = axis(p[4], 128, FALSE);
     // The stick's gate stops it well short of the full byte, the C-stick's a little shorter.

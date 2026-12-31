@@ -158,13 +158,16 @@ static BOOL load_frames(const PodpChunk *c) {
     return TRUE;
 }
 
+static BOOL spilled; // The last SWITCHES chunk is from before 1.1.1, see pad_unspilled.
+
 static BOOL load_switches(const PodpChunk *c) {
+    spilled = c->size % 5 == 0;
     for (uint32_t i = 0; i + 5 <= c->size; i += 5) {
         uint32_t f = get_u32(c->data + i), held = c->data[i + 4];
-        if (!f || f > rec->frame_count || held > 15)
+        if (!f || f > rec->frame_count || held > (spilled ? 63 : 15))
             return FALSE;
         rec->pads[f - 1][0] |= (held & 3) << 16;
-        rec->pads[f - 1][1] |= held >> 2 << 16;
+        rec->pads[f - 1][1] |= (held >> 2 & 3) << 16;
     }
     return TRUE;
 }
@@ -186,6 +189,9 @@ static BOOL load_sticks(const PodpChunk *c) {
                 return FALSE;
             rec->pads[f - 1][p] = (rec->pads[f - 1][p] & PAD_BUTTONS) | word;
         }
+        PadWord *pad = rec->pads[f - 1];
+        if (spilled && (pad[0] | pad[1]) & PAD_SWITCHES)
+            pad[1] = pad_unspilled(pad[0], pad[1], f > 1 ? rec->pads[f - 2][1] : 0);
     }
     return TRUE;
 }
