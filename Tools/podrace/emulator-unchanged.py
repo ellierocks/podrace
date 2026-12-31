@@ -18,8 +18,9 @@ import sys
 RELEASE = ".github/workflows/podrace-release.yml"
 CHECKS = ".github/workflows/podrace-checks.yml"
 LINUX_PACKAGE = "Tools/podrace-package-linux.sh"
-# The FFmpeg that ships in the emulator's part of a package, though nothing of the emulator's is built from it.
-FFMPEG = "Tools/podrace/build-ffmpeg.sh"
+# The FFmpeg that ships in the emulator's part of a package, though nothing of the emulator's is built from it:
+# the script that builds it, and the file of Podrace's own that is built into it.
+FFMPEG = ("Tools/podrace/build-ffmpeg.sh", "Tools/podrace/ffmpeg")
 # Everything else counts. Data/Sys is packaged fresh each time.
 NOT_EMULATOR = ("Launcher", "Tools/podrace", "Data/Sys", "docs", ".github/workflows", "*.md", LINUX_PACKAGE)
 
@@ -52,14 +53,18 @@ def emulator_package(script):
     ]
 
 
+def within(path, places):
+    return any(path == place or path.startswith(place + "/") for place in places)
+
+
 def key(ref, tests):
     """The same rules as reason(), for one commit. The tests also read Data/Sys."""
     skip = [p for p in NOT_EMULATOR if not (tests and p == "Data/Sys")]
     keep = []
     for entry in git("ls-tree", "-r", "-z", ref).split("\0"):
         path = entry.partition("\t")[2]
-        if path and (path == FFMPEG and not tests or not any(
-                path == p or path.startswith(p + "/") or fnmatch.fnmatchcase(path, p) for p in skip)):
+        if path and (within(path, FFMPEG) and not tests or not any(
+                within(path, [p]) or fnmatch.fnmatchcase(path, p) for p in skip)):
             keep.append(entry)
     parts = [emulator_jobs(git("show", f"{ref}:{RELEASE}")), emulator_package(git("show", f"{ref}:{LINUX_PACKAGE}"))]
     if tests:
@@ -73,8 +78,9 @@ def reason(previous, ref, tests):
     if changed[0]:
         return changed[0]
     # The checks' emulator job builds no FFmpeg.
-    if not tests and git("diff", "--name-only", previous, ref, "--", FFMPEG).strip():
-        return FFMPEG
+    ffmpeg = git("diff", "--name-only", previous, ref, "--", *FFMPEG).split("\n")
+    if not tests and ffmpeg[0]:
+        return ffmpeg[0]
     if len(emulator_jobs(git("show", f"{ref}:{RELEASE}"))) != 2:
         sys.exit(f"{RELEASE}: could not find the jobs that build the emulator. Update {sys.argv[0]}.")
     parts = [(RELEASE, emulator_jobs), (LINUX_PACKAGE, emulator_package)]

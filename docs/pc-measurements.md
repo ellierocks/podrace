@@ -811,6 +811,84 @@ at once is all that helps, each starting from a stored state.
 PC video at 1080p would take 6 to 7 minutes on 12 threads: nearly all of it filming, up to a minute and a
 quarter of a game's time getting to its piece, and seconds joining. A whole 16-thread PC runs five games.
 
+### Pictures read where the game left them
+
+31 December 2026, later the same day, on the same PC with no other agent's work running, though the PC was in
+use. Every run had half of the processor (6 threads, 3 cores) and NVIDIA's encoder. The first column is 1.1.1, the second is
+[shared memory](#shared-memory-and-more-games-at-once) as it was merged, measured again here because the table
+above was taken beside other work, and the third is this change. Each is times as fast as played, with how long
+the whole export took.
+
+| Run | Size | Games at once | 1.1.1 | Shared memory | Now |
+|---|---|---|---|---|---|
+| PC, 7,742 frames (129.0 s) | 1920×1080 | 1 | 3.0 (43.7 s) | 4.3 to 5.0 (26.0 to 30.3 s) | 6.4 to 6.6 (19.7 to 20.2 s) |
+| The same | 1920×1080 | 2 | 3.6 (35.8 s) | 5.6 to 5.8 (22.1 to 23.0 s) | 6.1 to 7.1 (18.2 to 21.3 s) |
+| The same | 2560×1440 | 1 | 1.9 (69.2 s) | 3.0 to 3.2 | 4.8 (27.1 s) |
+| The same | 2560×1440 | 2 | 2.4 | 4.1 (31.1 s) | 4.3 to 5.0 (25.8 to 30.3 s) |
+| GameCube, 12,776 frames (213.1 s) | 1440×1080 | 1 | 3.2 (66.1 s) | 4.0 (53.1 s) | 4.5 (47.1 s) |
+| The same | 1920×1440 | 1 | 2.8 (77.3 s) | 3.9 (55.0 s) | 4.1 (52.0 s) |
+
+The table above says that one emulator was no faster with shared memory. On a quiet PC it was a quarter faster.
+
+**What the processor did for one PC game at 1080p.** With shared memory as merged, a game's video took about
+3.75 threads' worth for 290 pictures a second. 1.4 of those were the pipe to FFmpeg: FFmpeg reading each picture
+out of it (0.7), and the launcher's thread that fills it (0.7), nearly all of that inside the system. Now it takes
+about 2.5 for 420: the game's own two threads (1.5), DXVK's (0.5), FFmpeg's encoder thread handing pictures to
+the card (0.3) and Wine's server (0.1). The launcher and the rest of FFmpeg are below 0.05 together.
+
+**The reader.** `Tools/podrace/ffmpeg/podrace_ring.c` is built into the FFmpeg that comes with Podrace as the
+`podrace_ring` input. It maps the same file as the game and the launcher, and the launcher writes eight bytes to
+its input for each picture: which slot, and for how many frames. The encoder reads the picture from where the
+game wrote it, and when nothing in FFmpeg holds it any longer the slot's number comes back on FFmpeg's output,
+which is when the launcher gives the slot back to the game. A picture that came through the socket follows its
+eight bytes. FFmpeg is started with `-nofind_stream_info`, as it would otherwise read pictures ahead, and a
+picture read ahead is a slot kept. FFmpeg keeps the newest picture until the next arrives, so a game has five of
+its six slots.
+
+When it chooses an encoder, the launcher asks FFmpeg whether it has that input and then tries the encoder
+through it with three pictures. An encoder that hasn't given the first back within three seconds would leave a
+game without a slot, so it gets `-ring_copy 1`: the reader copies each picture and frees the slot at once. NVIDIA's
+encoder and x264 give them back at once. AMD's wasn't tried: as FFmpeg uses it, it copies each picture too. An
+FFmpeg without the input, such as a system's, gets pictures through its pipe as before. Either way the file is
+the same to the byte (PC with one game and with two, GameCube with one emulator), and with one PC game it is
+the file that shared memory as merged made. The Windows build of the reader was tried under Wine with
+x264 and a file in `/dev/shm`, not on Windows.
+
+**The game's records were held back.** With the pipe gone the PC game got slower, 3.9 against 4.9, while using
+less of the processor. Its thread that sends pictures spent 15 s of a 33 s export waiting for a slot, 14 ms at a
+time, though the launcher had given every slot back. A record that names a slot is 28 bytes, written as two
+small pieces, and the system keeps a small piece back until the other end has acknowledged the one before it
+(Nagle's algorithm), which the other end puts off when it has nothing to say. So the launcher didn't hear of
+pictures that were ready, and the game ran out of slots. The game now sets `TCP_NODELAY` and writes a record's
+first two pieces as one. That alone took the pipe's way from 4.9 to 5.2, and the wait for a slot from 15 s to
+1 s with the reader. The emulator's socket already had it set.
+
+**NVIDIA's plainer profile stays for three games or more.** With two games on three cores it made no
+difference (6.4 against 6.1 at 1080p, 4.4 against 4.3 at 2560×1440, within what the same run varies by) for a
+file 14 to 16% larger: two games there are short of processor, not of the card's encoder.
+
+**What limits it now.** One PC game's own thread is busy all the time at 420 pictures a second of 1080p, and
+more speed comes from more games, each of which wants about two and a half threads. An emulator wants under
+two. On three cores two PC games are short of processor, and how much faster they are than one depends on what
+else the PC is doing. With enough cores the graphics card's encoder is
+next: on this card about 1,000 pictures a second of 1440×1080 and 615 of 1920×1440, which is 16 and 10 times as
+fast as played, and 450 to 470 of 2560×1440, which is 7.5 times. Not measured here: more than half of this PC's
+processor at once, Windows, AMD's encoder, a GameCube run with stored states, and an hour.
+
+**Without a graphics card's encoder** x264 is what takes the time. On 600 pictures of this run at 1080p, alone on
+six threads:
+
+| x264 | Pictures a second | Processor time for a picture | Size | PSNR |
+|---|---|---|---|---|
+| `superfast`, CRF 18 (what Podrace uses) | 150 | 27.6 ms | 23.0 MB | 40.3 dB |
+| The same without B-frames | 233 | 24.4 ms | 27.6 MB | 40.5 dB |
+| `ultrafast`, CRF 18 | 377 | 14.1 ms | 41.4 MB | 40.4 dB |
+| `ultrafast`, CRF 20 | 388 | 13.2 ms | 32.5 MB | 39.9 dB |
+
+A game's own part is about 6 ms a picture, so `ultrafast` would make a video about 1.6 times as fast for a file
+1.4 to 1.8 times the size. That is left for the quality presets on the [roadmap](ROADMAP.md): an hour at 1080p is
+already 8 GB.
+
 **Not checked:** Windows (the shared memory and the emulator's waiting frames are untested there), AMD's and
 Intel's encoders and x264 with more than two games, a GameCube run with stored states, and the FFmpeg that
 comes with Podrace on Windows.

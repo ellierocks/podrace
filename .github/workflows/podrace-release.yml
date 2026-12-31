@@ -124,7 +124,7 @@ jobs:
           # What a pull request has to change for its packages to be worth building. The rest is in its other checks.
           packaged=(Source ':!Source/UnitTests' Externals CMake CMakeLists.txt CMakePresets.json
             .github/windows-runtime .github/workflows/podrace-release.yml Launcher/Cargo.toml Launcher/Cargo.lock
-            Tools/podrace-package-linux.sh Tools/podrace/podrace.wxs Tools/podrace/build-ffmpeg.sh
+            Tools/podrace-package-linux.sh Tools/podrace/podrace.wxs Tools/podrace/build-ffmpeg.sh Tools/podrace/ffmpeg
             Tools/podrace/ci-packages.sh Tools/podrace/cmake-key.sh Tools/podrace/emulator-unchanged.py
             ':(glob)Tools/podrace/fetch-*.sh' Tools/podrace/release-version.sh Tools/podrace/wait-artifact.sh
             Tools/podrace/dol Tools/podrace/disc-timer/console.h)
@@ -256,7 +256,7 @@ jobs:
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ~/.cache/podrace-ffmpeg-windows
-          key: podrace-ffmpeg-windows-${{ hashFiles('Tools/podrace/build-ffmpeg.sh', 'Tools/podrace/fetch-llvm-mingw.sh') }}
+          key: podrace-ffmpeg-windows-${{ hashFiles('Tools/podrace/build-ffmpeg.sh', 'Tools/podrace/ffmpeg/**', 'Tools/podrace/fetch-llvm-mingw.sh') }}
 
       - name: Build FFmpeg for Windows
         if: needs.prepare.outputs.emulator_from == '' && steps.ffmpeg_cache.outputs.cache-hit != 'true'
@@ -378,7 +378,7 @@ jobs:
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ~/.cache/podrace-ffmpeg-linux
-          key: podrace-ffmpeg-linux-2204-${{ hashFiles('Tools/podrace/build-ffmpeg.sh') }}
+          key: podrace-ffmpeg-linux-2204-${{ hashFiles('Tools/podrace/build-ffmpeg.sh', 'Tools/podrace/ffmpeg/**') }}
 
       - name: Restore ccache
         id: ccache
@@ -773,8 +773,8 @@ jobs:
             "(LICENSES\LGPL-3.0-only.txt). Its Qt6*.dll files and QtPlugins can be replaced with any compatible"
             "Qt 6 build; Qt's source is at https://download.qt.io/archive/qt/6.8/6.8.3/single/."
             ""
-            "ffmpeg.exe is FFmpeg (https://ffmpeg.org) built with x264, unmodified, under the GNU GPL v2 or later."
-            "ffmpeg-LICENSE.txt has the versions, where their source is and how it was built."
+            "ffmpeg.exe is FFmpeg (https://ffmpeg.org) built with x264 and with one file of Podrace's own added, under"
+            "the GNU GPL v2 or later. ffmpeg-LICENSE.txt has the versions, where their source is and how it was built."
           ) | Set-Content "$pkg\SOURCE.txt" -Encoding utf8
           # The emulator part's files and SHA-256s, for launchers to check their copy against
           # (Launcher/podrace/src/update.rs), then the package and the update zip without that part.

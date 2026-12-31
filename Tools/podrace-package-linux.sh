@@ -249,13 +249,9 @@ $FOREIGN"
 $MISSING"
   glibc_check "$PKG"/lib/*.so* "$PKG"/plugins/*/*.so
 
-  # FFmpeg, built once for each version of its script.
+  # FFmpeg, which its script builds once for each version of what it is built from.
   FFMPEG_DIR="${PODRACE_FFMPEG_DIR:-$BUILD_DIR/ffmpeg}"
-  FFMPEG_SCRIPT="$(sha256sum "$ROOT/Tools/podrace/build-ffmpeg.sh" | cut -d' ' -f1)"
-  if [ ! -x "$FFMPEG_DIR/ffmpeg" ] || [ "$(cat "$FFMPEG_DIR/built-by" 2>/dev/null)" != "$FFMPEG_SCRIPT" ]; then
-    "$ROOT/Tools/podrace/build-ffmpeg.sh" linux "$FFMPEG_DIR"
-    printf '%s\n' "$FFMPEG_SCRIPT" >"$FFMPEG_DIR/built-by"
-  fi
+  "$ROOT/Tools/podrace/build-ffmpeg.sh" linux "$FFMPEG_DIR"
   install -m 755 "$FFMPEG_DIR/ffmpeg" "$PKG/ffmpeg"
   install -m 644 "$FFMPEG_DIR/ffmpeg-LICENSE.txt" "$PKG/ffmpeg-LICENSE.txt"
   glibc_check "$PKG/ffmpeg"
@@ -293,8 +289,8 @@ Qt 6 build; Qt's source is at https://download.qt.io/archive/qt/${QT_VERSION%.*}
 podrace-dxvk.dll is DXVK's 32-bit d3d9.dll, unmodified, under the zlib licence
 (podrace-dxvk-LICENSE.txt). Source: https://github.com/doitsujin/dxvk.
 
-ffmpeg is FFmpeg (https://ffmpeg.org) built with x264, unmodified, under the GNU GPL v2 or later.
-ffmpeg-LICENSE.txt has the versions, where their source is and how it was built.
+ffmpeg is FFmpeg (https://ffmpeg.org) built with x264 and with one file of Podrace's own added, under the
+GNU GPL v2 or later. ffmpeg-LICENSE.txt has the versions, where their source is and how it was built.
 EOF
 
 if [ -n "$ONLY_EMULATOR" ]; then

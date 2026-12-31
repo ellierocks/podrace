@@ -100,8 +100,17 @@ static void put_record(uint8_t kind, uint8_t stream, uint64_t ns, const void *fi
     memcpy(head + 4, &bytes, 4);
     memcpy(head + 8, &ns, 8);
     EnterCriticalSection(&video.send_lock);
-    put(head, sizeof(head));
-    put(first, first_size);
+    // What is small goes in one piece: each piece is a packet of its own.
+    static uint8_t whole[sizeof(head) + 4096];
+    if (first_size <= sizeof(whole) - sizeof(head)) {
+        memcpy(whole, head, sizeof(head));
+        if (first_size)
+            memcpy(whole + sizeof(head), first, first_size);
+        put(whole, sizeof(head) + first_size);
+    } else {
+        put(head, sizeof(head));
+        put(first, first_size);
+    }
     put(rest, rest_size);
     LeaveCriticalSection(&video.send_lock);
 }
@@ -136,6 +145,9 @@ static BOOL begin(uint64_t ns) {
     video.socket = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
     int room = 1 << 22;
     setsockopt(video.socket, SOL_SOCKET, SO_SNDBUF, (char *)&room, sizeof(room));
+    // A record that says which slot a picture is in is a few bytes. Kept back to go with more, as small writes
+    // are unless this says otherwise, it reached the launcher after the game had run out of slots to write in.
+    setsockopt(video.socket, IPPROTO_TCP, TCP_NODELAY, (char *)&(BOOL){TRUE}, sizeof(BOOL));
     if (video.socket == INVALID_SOCKET || connect(video.socket, (struct sockaddr *)&to, sizeof(to))) {
         fprintf(stderr, "Podrace PC: video: no launcher at port %u (%d)\n", video.port, WSAGetLastError());
         TerminateProcess(GetCurrentProcess(), 1);
