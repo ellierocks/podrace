@@ -209,6 +209,36 @@ static void load_now(Load load, Load done, void *data, DWORD size) {
     pin_fpu();
 }
 
+// The diner loads another visitor whenever 1 MiB of the characters' memory is left. These two need more, so
+// their last animations didn't fit. The game showed errors for each, then used whatever was in memory as
+// the animation, which can crash. Pass them over when they don't fit: the game picks again on the next step.
+typedef void (*Request)(Load, Load, void *, DWORD);
+static Request request_visitor;
+static void load_visitor(Load load, Load done, void *data, DWORD size) {
+    enum { QUI_GON = 3, OBI_WAN_MASTER = 5 };
+    int *visitor = (int *)0x769704;
+    DWORD left = *(DWORD *)0x7995d4 - *(DWORD *)0x7995d0;
+    DWORD needed = *visitor == QUI_GON ? 1200 * 1024 : *visitor == OBI_WAN_MASTER ? 1056 * 1024 : 0;
+    if (left < needed)
+        *visitor = -1;
+    else
+        request_visitor(load, done, data, size);
+}
+
+// Shadows, glows and trails share 100 places a frame. In a big crowd the game showed an error for each one
+// past that and wrote it over the memory before them. Leave those out of the picture instead.
+static int (*draw_flat)(void *, void *, void *, int);
+static int draw_flat_if_room(void *vertices, void *material, void *matrix, int count) {
+    return *(int *)0x7795e4 > 0 ? draw_flat(vertices, material, matrix, count) : 0;
+}
+
+static BOOL full_memory(BOOL steady) {
+    const BYTE entry[] = {0x83, 0xec, 0x08, 0x55, 0x8b, 0x6c, 0x24, 0x1c};
+    draw_flat = wrap(0x4b5c90, entry, sizeof(entry), draw_flat_if_room);
+    request_visitor = steady ? load_now : (Request)0x401010;
+    return draw_flat && redirect((BYTE *)0x4188c5, 0x401010, load_visitor);
+}
+
 static void build_room(void *world) {
     BOOL reseeded = linked && link_room();
     replay_room_built(linked ? link_current() : replay_current(), reseeded);
@@ -808,10 +838,11 @@ static BOOL install(void) {
          !redirect((BYTE *)0x480e65, 0x453f00, build_room) ||
          !redirect((BYTE *)0x4f5480, 0x4c1510, load_animation) ||
          !redirect((BYTE *)0x4c15ca, 0x4c1820, read_buffer) ||
-         !redirect((BYTE *)0x4188c5, 0x401010, load_now) ||
          !redirect((BYTE *)0x41df4a, 0x401010, load_now) ||
          !redirect((BYTE *)0x451c63, 0x401010, load_now) ||
          !redirect((BYTE *)0x45382d, 0x401010, load_now)))
+        return FALSE;
+    if (!full_memory(steady))
         return FALSE;
     // Only a readout: an unexpected exe still runs, without it.
     if (linked && !show_notices() && trace) {
