@@ -1,0 +1,19 @@
+name: wav-probe
+on:
+  push:
+    branches: [tmp/wav-length-probe]
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: windows-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: probe
+      - shell: cmd
+        run: |
+          for /f "usebackq delims=" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath`) do call "%%i\VC\Auxiliary\Build\vcvarsall.bat" x86
+          cl /nologo probe\mm.c winmm.lib /Fe:mm.exe && mm.exe
+          cl /nologo probe\mm.c winmm.lib /Fe:laa.exe /link /LARGEADDRESSAWARE && laa.exe
