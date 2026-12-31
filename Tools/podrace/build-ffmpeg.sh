@@ -53,9 +53,6 @@ windows)
   ;;
 *) fail "the target is linux or windows, not $TARGET" ;;
 esac
-for tool in curl make nasm pkg-config sha256sum tar; do
-  command -v "$tool" >/dev/null || fail "needs $tool"
-done
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 mkdir -p "$OUT"
@@ -66,6 +63,9 @@ if [ -x "$OUT/$NAME" ] && [ "$(cat "$OUT/built-by" 2>/dev/null)" = "$BUILT_BY" ]
   echo "FFmpeg $FFMPEG for $TARGET is in $OUT already"
   exit 0
 fi
+for tool in curl make nasm pkg-config sha256sum tar; do
+  command -v "$tool" >/dev/null || fail "needs $tool"
+done
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 DEPS="$WORK/deps"

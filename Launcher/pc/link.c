@@ -924,7 +924,6 @@ static void advance(PadWord pads[2], BOOL save) {
             end_history();
         }
     }
-    tour_step(cursor); // Here, so that a replay does it again.
     unsigned i = cursor % HISTORY;
     if (!verifying) {
         const uint32_t *previous = indices[(cursor - 1) % HISTORY];
@@ -933,6 +932,7 @@ static void advance(PadWord pads[2], BOOL save) {
     }
     memcpy(pads, used[i], sizeof(used[i]));
     effects_begin(cursor, cursor > confirmed || cursor <= heard || link_replaying());
+    tour_step(cursor); // Here, so that a replay does it again, and its sounds are this step's.
     if (!verifying)
         replay_confirm(&(ReplayHistory){confirmed, cursor, HISTORY, used, hashes, states, sampled_at, progress});
     cost_mark(COST_OTHER);
