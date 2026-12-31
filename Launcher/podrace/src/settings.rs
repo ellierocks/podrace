@@ -23,7 +23,7 @@ pub struct Settings {
     /// Internal resolution multiplier (1 = native 640x480).
     pub resolution: u8,
     pub fullscreen: bool,
-    /// Start either game through obs-gamecapture, for OBS's Game Capture on Linux (capture.rs).
+    /// Start either game and the input window through obs-gamecapture, for OBS's Game Capture on Linux (capture.rs).
     pub obs_capture: bool,
     /// Start either game through mangosplit-run, for OBS's timer in the game on Linux (capture.rs).
     pub mangosplit: bool,

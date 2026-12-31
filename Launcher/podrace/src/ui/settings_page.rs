@@ -320,8 +320,8 @@ fn streaming_settings(ui: &mut egui::Ui, s: &mut Settings) {
                     ui,
                     "OBS game capture",
                     &mut s.obs_capture,
-                    "Start the game with obs-gamecapture, then add a Game Capture source in OBS. For both \
-                     the GameCube and PC versions.",
+                    "Start the game and the input display with obs-gamecapture, then add a Game Capture source in OBS \
+                     for each and choose its window. For both the GameCube and PC versions.",
                 );
             });
             if !installed {

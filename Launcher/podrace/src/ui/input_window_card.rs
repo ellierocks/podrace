@@ -12,6 +12,7 @@ impl App {
             self.settings.input_window.place = Some(place);
         }
         let before = self.settings.input_window.clone();
+        let capture = self.settings.obs_capture && crate::capture::find_capture().is_some();
         let options = &mut self.settings.input_window;
         let open = inputs.open();
         let mut press = false;
@@ -33,14 +34,18 @@ impl App {
             choices(ui, options);
             press = ui
                 .button(if open { "Close window" } else { "Open window" })
-                .on_hover_text("Drag the window anywhere. In OBS, add it as a Window Capture.")
+                .on_hover_text(if capture {
+                    "Drag the window anywhere. In OBS, add a Game Capture and choose podrace-input-display in it."
+                } else {
+                    "Drag the window anywhere. In OBS, add it as a Window Capture."
+                })
                 .clicked();
         });
         let options = self.settings.input_window.clone();
         if press && open {
             inputs.close();
         } else if press {
-            if let Err(e) = inputs.show(&options, self.wake.clone()) {
+            if let Err(e) = inputs.show(&options, capture, self.wake.clone()) {
                 self.error = Some(format!("Couldn't open the input display: {e}"));
             }
         } else if options != before {
