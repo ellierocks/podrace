@@ -359,8 +359,7 @@ and save them in `textures/` under the names of those they replace, for example 
 ## Send it
 
 1. Run `python3 modkit.py test` once more on the finished mod, and look at the pictures.
-2. Commit only your folder in `Launcher/pc/mods`, as `feat(pc): add the NAME mod`. A mod alone needs no change to
-   `LINK_COMPAT`: rooms compare mods one by one. If you had to change anything else in `Launcher/pc`, follow
+2. Commit only your folder in `Launcher/pc/mods`, as `feat(pc): add the NAME mod`. If you had to change anything else in `Launcher/pc`, follow
    [AGENTS.md](../AGENTS.md).
 3. Open a pull request against `main` with:
    - what it does and who it's for;

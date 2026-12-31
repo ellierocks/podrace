@@ -53,7 +53,7 @@ concurrency:
 
 jobs:
   # The build's version, and the LINK_COMPAT check: launchers with the same LINK_COMPAT run together
-  # across versions, so a release that changes co-op must bump it (Tools/podrace/check-link-compat.sh).
+  # across versions, so a release that changes co-op must bump it (check-link-compat.sh; publish-beta.sh does).
   prepare:
     runs-on: ubuntu-latest
     timeout-minutes: 90 # a beta may wait for main's build
@@ -202,7 +202,7 @@ jobs:
           echo "The emulator builds from source."
 
       - name: LINK_COMPAT bumped if co-op changed
-        if: github.event_name == 'push' || inputs.beta
+        if: startsWith(github.ref, 'refs/tags/') || inputs.beta
         run: Tools/podrace/check-link-compat.sh
 
       - name: Room server deployed

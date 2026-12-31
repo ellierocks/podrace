@@ -48,22 +48,21 @@ and the emulator's sync tests in [LSW1.md](../LSW1.md#running).
 
 Pull requests to `main` run `.github/workflows/podrace-checks.yml` before they can merge:
 
-- the `LINK_COMPAT` check;
 - the launcher's tests on Linux and Windows, and the PC runner's and the mod kits' tests;
 - both room servers' tests, when either changed;
 - a Linux build of the emulator and its unit tests, when its sources changed.
 
 One that changes the emulator or the release build also builds both platforms' packages, without publishing them, and merging
 waits for that too. An emulator that a run already built and tested isn't built again, so bringing a pull request up to date
-with `main` takes a few minutes. One that only changes docs runs just the `LINK_COMPAT` check. The sync tests need the game, so they run locally.
+with `main` takes a few minutes. One that only changes docs builds and tests nothing. The sync tests need the game, so they run locally.
 
 ### LINK_COMPAT
 
 Two launchers play together when their `LINK_COMPAT` (`proto/src/lib.rs`) is the same, whatever their versions. A change to what
-the games run in co-op (the emulator, `Data/Sys`, `Launcher/pc` or `Launcher/podrace/src/game.rs`) raises it in the same pull
-request. `Tools/podrace/check-link-compat.sh` checks that, and the release build stops without it. A change tested to stay in
-sync with the last release can be listed in `Tools/podrace/link-compat-tested.txt` instead. Everybody has to update after
-one, so it goes up once per release, however many changes need it.
+the games run in co-op (the emulator, `Data/Sys`, `Launcher/pc` or `Launcher/podrace/src/game.rs`) raises it, once per
+release. `Tools/podrace/publish-beta.sh` does that in a pull request of its own just before a beta, so leave the number alone in
+others. `Tools/podrace/check-link-compat.sh` says what changed co-op, and the release build stops without the raise. A change tested to stay in
+sync with the last release can be listed in `Tools/podrace/link-compat-tested.txt` instead.
 
 ## Releases
 
@@ -77,7 +76,7 @@ have no pull request yet, and tell Ellie what was left out.
 
 **A beta:** `Tools/podrace/publish-beta.sh`, only when Ellie asks for one. It publishes everything merged since the last release as a
 prerelease with the next version (`Tools/podrace/release-version.sh`: the newest `podrace-v*` tag's patch number up by one). It waits
-for `main`'s checks, and deploys the [room server Worker](cloudflare/README.md) if it's behind `main`. It takes the packages that
+for `main`'s checks, raises [`LINK_COMPAT`](#link_compat) if co-op changed, and deploys the [room server Worker](cloudflare/README.md) if it's behind `main`. It takes the packages that
 `main`'s build made of the same commit, or builds them. Launchers with *Beta releases* on update to it. When it's out, give Ellie one
 list of what to try, from every pull request in it.
 
