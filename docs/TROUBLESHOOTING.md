@@ -377,7 +377,7 @@ Vulkan packages for pure WoW64 Wine such as Arch's `wine`). If a Vulkan driver c
   mapping. If Steam Input is also active, one pad can appear once as an Xbox controller and once as
   a PlayStation controller: pick either.
 - Podrace reads a **GameCube adapter** in Wii U mode itself, while the game or **Controls** is open. Only one
-  program can use it, so close Dolphin and gc2sdl. If Podrace says Linux doesn't let it open the adapter, run
+  program can use it, so close Dolphin and gc2sdl. **Controls** then lists each controller by its port. If Podrace says Linux doesn't let it open the adapter, run
   this once and plug the adapter in again:
 
   ```sh

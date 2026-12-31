@@ -62,11 +62,14 @@ frame for the next step, without stretching held inputs, and an unplugged pad ca
 taken when its controller connects, if it's near neutral.
 
 Wine can't open the adapter, so on Linux `podrace --gc-adapter` (`../podrace/src/gc_adapter.rs`) reads it beside the runner and sends it
-the reports over UDP on this computer. gc2sdl shows its controllers as Xbox 360 ones, and the runner knows them by their names in
+the reports over UDP on this computer. Wine's SDL has a driver for the adapter too, which `wine_command` turns off: it would take the
+adapter first and number the controllers in the order it finds them instead of by port. gc2sdl shows its controllers as Xbox 360 ones, and the runner knows them by their names in
 `/proc/bus/input/devices`.
 
 The original takes the larger of the stick's two axes for how far it's pushed and runs from 80%. A round stick reaches only 71% of each
 axis on a diagonal, so a full push there walks. Podrace stretches the circle to the square the game expects and keeps the angle.
+Stick calibration comes before that, and only ever makes a stick reach further. Where a corner was measured past the circle, it stays past
+it, or a calibration made with another tool or range would bring the walk back.
 
 ## Settings
 
