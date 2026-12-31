@@ -7,7 +7,7 @@ use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use super::own_wine;
+use super::{own_wine, wayland};
 use super::{drain_pipe, drain_until_exit, find_runner, finish_log, needs_wine, rotate_log, BoundedLog, Install};
 
 /// True where the game runs through Wine.
@@ -27,13 +27,25 @@ pub fn prefix(data: &Path) -> PathBuf {
     std::env::var_os("PODRACE_WINEPREFIX")
         .filter(|v| !v.is_empty())
         .map(PathBuf::from)
-        .or_else(|| own_wine::current_prefix(data))
+        .or_else(|| own_wine::current_prefix(data, own_wine::Kind::usual()))
         .unwrap_or_else(|| data.join("pc-wine"))
+}
+
+/// The prefix for a game that is shown like this: the one for Wayland if that was chosen and is there.
+pub fn game_prefix(data: &Path, display: &super::Display) -> PathBuf {
+    Some(display)
+        .filter(|d| d.wayland && wayland::offered())
+        .and_then(|_| own_wine::current_prefix(data, own_wine::Kind::Wayland))
+        .unwrap_or_else(|| prefix(data))
 }
 
 pub(super) fn wine_command(program: &Path, prefix: &Path) -> Command {
     let mut command = Command::new(wine_program(prefix));
     command.arg(program).env("WINEPREFIX", prefix);
+    if own_wine::on_wayland(prefix) {
+        // Wine takes X11 where it finds one.
+        command.env_remove("DISPLAY");
+    }
     // Wine's SDL would take the GameCube adapter before Podrace's own reader (crate::gc_adapter), and number its
     // controllers in the order it finds them instead of by port.
     command.env("SDL_JOYSTICK_HIDAPI_GAMECUBE", "0");

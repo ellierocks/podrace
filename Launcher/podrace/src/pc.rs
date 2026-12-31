@@ -9,6 +9,7 @@
 mod install;
 mod logs;
 pub mod own_wine;
+pub mod wayland;
 mod wine;
 
 pub use install::*;
@@ -52,6 +53,8 @@ pub struct Display {
     pub refresh: Option<u16>,
     /// Never tear in fullscreen. Off, a frame goes to the screen as soon as it's drawn.
     pub vsync: bool,
+    /// On Wine's Wayland driver, on Linux (wayland.rs).
+    pub wayland: bool,
     /// The level in the system's mixer, from 0 to 100. None leaves it as it is there.
     pub volume: Option<u8>,
     /// Start through obs-gamecapture (crate::capture).
@@ -967,6 +970,7 @@ mod tests {
 
     const WINDOWED_768P: Display = Display {
         volume: None,
+        wayland: false,
         borderless: false,
         frameless: false,
         fill: false,
@@ -1589,6 +1593,7 @@ mod tests {
             refresh: None,
             vsync: true,
             volume: None,
+            wayland: false,
         };
         let plan = ReplayPlan {
             path: PathBuf::from("run.podrace-pc"),
@@ -1786,6 +1791,21 @@ mod tests {
             text.contains("[Podrace] process exited with code 2"),
             "got:\n{text}"
         );
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn only_the_wine_for_wayland_starts_without_x11() {
+        let data = tempfile::tempdir().unwrap();
+        let removed = |folder: &str| {
+            let build = data.path().join(folder).join("11.23");
+            std::fs::create_dir_all(build.join("bin")).unwrap();
+            std::fs::write(build.join("bin/wine"), "").unwrap();
+            let command = wine_command(Path::new("podrace-pc.exe"), &build.join("prefix"));
+            command.get_envs().any(|(k, v)| k == "DISPLAY" && v.is_none())
+        };
+        assert!(removed("wine-wayland"));
+        assert!(!removed("wine"));
     }
 
     #[test]

@@ -33,8 +33,8 @@ pub enum Event {
     GameReplay(game::Kind, std::path::PathBuf),
     GameExited(game::Kind, Option<i32>),
     Update(update::Status),
-    /// The Wine that Podrace keeps for the PC game.
-    OwnWine(pc::own_wine::Status),
+    /// A Wine that Podrace keeps for the PC game.
+    OwnWine(pc::own_wine::Kind, pc::own_wine::Status),
     News(Result<serde_json::Value, String>),
     /// Tagged with the list's generation.
     ReplaysListed(u64, ReplayList),

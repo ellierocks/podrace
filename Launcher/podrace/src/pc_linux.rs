@@ -74,6 +74,8 @@ pub struct SetupReport {
     pub ready: bool,
     /// What Podrace is doing to get its own Wine, shown in place of what the system's lacks.
     pub getting_wine: Option<String>,
+    /// What Wayland does for the PC game, where the player can choose it.
+    pub wayland: Option<pc::wayland::Effect>,
     pub wine_version: Option<String>,
     /// Prevents starting the game (e.g. Wine isn't installed).
     pub blocker: Option<String>,
@@ -700,6 +702,7 @@ pub fn check_system(data_dir: &Path, scan_installs: bool) -> SetupReport {
 
     let mut report = SetupReport {
         ready: true,
+        wayland: pc::own_wine::kept().then(pc::wayland::effect).flatten(),
         ..SetupReport::default()
     };
 
