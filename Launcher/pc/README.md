@@ -14,7 +14,7 @@ launcher starts the runner with environment variables and talks to it in lines o
 | `hooks.c`, `code.c`, `stock.h` | The hooks in the game, and how they're put in |
 | `present.c`, `pacing.c`, `textures.c`, `smooth.c` | The picture: display modes, 60 fps, replaced textures, corrected places |
 | `input.h`, `pads.c`, `devices.c` | Controllers and keys |
-| `link.c`, `paths.h`, `stun.h`, `lockstep.h` | The link between two games, and prediction |
+| `link.c`, `paths.h`, `priority.c`, `stun.h`, `lockstep.h` | The link between two games, and prediction |
 | `snapshot.c`, `audit.c`, `repair.c` | Saving and restoring the game, comparing it, and repairing a difference |
 | `replay*.c`, `replayed.c`, `video.c` | Recording, playback, its controls, and saving as a video |
 | `mods.c`, `mod.h`, `mods/` | Mods |
@@ -52,6 +52,9 @@ the one with the lowest ping. The addresses of Tailscale, Hamachi and Radmin VPN
 they were seen to connect and then lose packets. An answer within 2 ms ends the wait. The first connection waits up to two minutes, for Wine's setup
 and firewall prompts. After 1.5 seconds of silence it reports reconnecting, offers its addresses again, and goes on from the
 last confirmed frame, also when the partner's address changed. After 30 seconds the run ends.
+
+On Windows, `priority.c` marks the link's packets as voice through qWAVE, so that a Wi-Fi adapter sends them before a download's. The
+log says `network priority: on`, or why not. Wine has no qWAVE.
 
 Both games start from the host's saves, in `pc-link` in Podrace's data folder: a copy of the executable, the game's data linked
 in, and the saves. The host's co-op saves live in `pc-host-saves`, which is filled from the game folder on the first co-op run.

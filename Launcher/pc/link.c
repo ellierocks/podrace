@@ -17,6 +17,7 @@
 #include "pacing.h"
 #include "paths.h"
 #include "present.h"
+#include "priority.h"
 #include "repair.h"
 #include "replay.h"
 #include "smooth.h"
@@ -101,6 +102,7 @@ static void report_path(void) {
     fprintf(stderr, "Podrace PC: link path=%s adapter=%s(%lu)", path_kind(ip), adapter, row.dwType);
     fprintf(stderr, seat ? "\n" : " answered=%u\n", paths.count); // Only the host times them.
     fflush(stderr);
+    priority_follow(sock, (const SOCKADDR *)&endpoint, sizeof(endpoint));
 }
 
 int link_ping_ms(void) {
