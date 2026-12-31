@@ -29,7 +29,11 @@ On the USA disc in Podrace's emulator, without sound, on a hidden desktop:
 
 - With rollback on every frame: RAM matched on 4,676 re-run frames.
 - Two linked players in the diner, with 60 ms of delay each way: 2,999 frames and 49 matching checksums. One saw `126 ms` and
-  the other `132 ms`, both `60 fps`, and neither saw anything on the loading screen.
+  the other `132 ms`, both `60 fps`.
 - Next to the same words from `mod_text`, at sizes 0.35 and 1: the same letters, height and place.
+- In a solo game started as the launcher starts it, with none of the test settings: `60 fps` on the title screen. This
+  matters because the numbers once worked only with those settings on.
+
+The numbers can stay up on a loading screen, where the game doesn't draw its HUD: Podrace keeps the last ones it was given.
 
 Not looked at: the other places and sizes, a widescreen or stretched picture, and a replay.
