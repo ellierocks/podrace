@@ -542,6 +542,15 @@ fn render_page_previews() {
                 ..Default::default()
             }));
         }),
+        ("first-run-linux", |a, _| {
+            let (exe, data) = (std::path::Path::new("/games/podrace/podrace"), a.dirs.data.clone());
+            a.shortcuts = Some(crate::shortcuts::Shortcuts::at(exe, &data, Some(data.join("Desktop"))));
+        }),
+        ("settings-podrace", |a, _| {
+            let (exe, data) = (std::path::Path::new("/games/podrace/podrace"), a.dirs.data.clone());
+            a.shortcuts = Some(crate::shortcuts::Shortcuts::at(exe, &data, Some(data.join("Desktop"))));
+            a.open_settings(SettingsTab::Podrace);
+        }),
         ("setup-name", |a, _| {
             (a.settings.setup_gc, a.settings.setup_pc) = (false, false);
             a.settings.name.clear();
@@ -909,7 +918,7 @@ fn render_page_previews() {
                 let Some((name, game, mode, setup, w, h, size)) = jobs.get(i) else {
                     break;
                 };
-                let mut app = app(&dir.join(i.to_string()), *name != "first-run");
+                let mut app = app(&dir.join(i.to_string()), !name.starts_with("first-run"));
                 app.settings.play_pc = *mode == RoomMode::Pc;
                 setup(&mut app, *mode);
                 let img = rasterize_egui(*w, *h, |ui| {

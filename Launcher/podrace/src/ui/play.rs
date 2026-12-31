@@ -72,6 +72,7 @@ impl App {
                     };
                     logo_band(ui, "Play", &subtitle);
                     self.banners(ui);
+                    self.offer_shortcuts(ui);
                     self.bad_ending(ui);
                     if let Some(report) = report.as_ref().filter(|r| pc::WINE && r.ready) {
                         if linux_setup_banners(ui, report) {

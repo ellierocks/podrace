@@ -77,6 +77,7 @@ impl App {
         };
         logo_band(ui, if finished { "Your setup" } else { "Set up" }, subtitle);
         self.banners(ui);
+        self.offer_shortcuts(ui);
         if let Some(report) = report.filter(|r| pc::WINE && r.ready) {
             if linux_setup_banners(ui, report) {
                 self.pc_linux = None;

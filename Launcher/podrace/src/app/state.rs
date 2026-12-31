@@ -193,6 +193,10 @@ pub(crate) struct App {
     pub(crate) adapter_choice: Option<u32>,
     /// Ask whether to share shaders: set after a run while the setting has never been chosen.
     pub(crate) ask_share_shaders: bool,
+    /// Where Podrace can put shortcuts to itself: only for a release on Linux.
+    pub(crate) shortcuts: Option<crate::shortcuts::Shortcuts>,
+    /// The offer to add them also puts one on the desktop.
+    pub(crate) desktop_too: bool,
     /// The GameCube input waiting for a key press on the Controls page (its GCPadNew.ini key).
     pub(crate) binding: Option<&'static str>,
     /// The port the Controls page shows.
@@ -268,6 +272,12 @@ impl App {
         });
         let mut app =
             Self::assemble(dirs, settings, codes, disc_id, install, (events_tx, events_rx), ctx);
+        if !matches!(app.install, update::Install::Manual(_)) {
+            app.shortcuts = app.exe.as_deref().and_then(crate::shortcuts::Shortcuts::find);
+        }
+        if let Some(shortcuts) = &app.shortcuts {
+            shortcuts.follow();
+        }
         match recovered {
             Ok(true) => app.notice = Some("The last update was interrupted, so Podrace went back to the version before it.".into()),
             Ok(false) => {}
@@ -383,6 +393,8 @@ impl App {
             adapter_applying: false,
             adapter_choice: None,
             ask_share_shaders: false,
+            shortcuts: None,
+            desktop_too: true,
             binding: None,
             controls_port: 1,
             pc_check: None,

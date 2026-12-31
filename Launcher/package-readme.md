@@ -27,5 +27,6 @@ in `COPYING`, `LICENSES` and `THIRD_PARTY`.
 - On Windows, `hidusbf` by SweetLow comes unmodified, signed with Battle Beaver Customs' help. It isn't covered by Podrace's GPL: its
   folder has its readme and credits.
 - The lettering of the headings is based on the game's menu font, whose letterforms belong to LEGO and Lucasfilm and are outside the GPL.
+  So is the portrait in Podrace's icon, which is from the game.
 
 Podrace is an unofficial fan project, not affiliated with YouGame, the Dolphin project, TT Games, LucasArts, LEGO or Nintendo.
