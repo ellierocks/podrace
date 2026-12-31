@@ -411,15 +411,13 @@ fn reconnecting_backs_off_until_the_seat_is_given_up() {
 fn lobby_compatibility_refuses_gamecube_vs_pc_and_ignores_gc_settings_on_pc() {
     use podrace_proto::{PlayerInfo, LINK_COMPAT, PC_JP_1_0};
 
-    let gc = |name: &str, rev: Option<u8>, codes: Option<&str>| PlayerInfo {
+    let gc = |name: &str, rev: Option<u8>| PlayerInfo {
         name: name.into(),
         version: "0.7.0".into(),
         game: Some(crate::disc::LSW1.into()),
         revision: rev,
-        codes: codes.map(str::to_string),
-        link: Some(LINK_COMPAT),
+        link: LINK_COMPAT,
         player_ports: true,
-        room_settings: true,
         mods: None,
     };
     let pc = |name: &str| PlayerInfo {
@@ -427,41 +425,37 @@ fn lobby_compatibility_refuses_gamecube_vs_pc_and_ignores_gc_settings_on_pc() {
         version: "0.7.0".into(),
         game: Some(PC_JP_1_0.into()),
         revision: None,
-        codes: None,
-        link: Some(LINK_COMPAT),
+        link: LINK_COMPAT,
         player_ports: false,
-        room_settings: false,
         mods: None,
     };
-    let old_gc = PlayerInfo {
-        name: "Legacy".into(),
+    let no_disc = PlayerInfo {
+        name: "No disc".into(),
         version: "0.7.0".into(),
         game: None,
         revision: None,
-        codes: None,
-        link: Some(LINK_COMPAT),
+        link: LINK_COMPAT,
         player_ports: false,
-        room_settings: false,
         mods: None,
     };
 
     assert!(super::compatible_players(&pc("Host"), &pc("Guest")).is_ok());
-    assert!(super::compatible_players(&gc("Host", Some(0), None), &gc("Guest", Some(0), None)).is_ok());
+    assert!(super::compatible_players(&gc("Host", Some(0)), &gc("Guest", Some(0))).is_ok());
 
     let gc_sees_pc =
-        super::compatible_players(&gc("Host", Some(0), None), &pc("Guest")).unwrap_err();
+        super::compatible_players(&gc("Host", Some(0)), &pc("Guest")).unwrap_err();
     assert!(gc_sees_pc.contains("PC version"), "got: {gc_sees_pc}");
 
     let pc_sees_gc =
-        super::compatible_players(&pc("Host"), &gc("Guest", Some(0), Some("1:abc")))
+        super::compatible_players(&pc("Host"), &gc("Guest", Some(0)))
             .unwrap_err();
     assert!(pc_sees_gc.contains("GameCube version"), "got: {pc_sees_gc}");
 
-    let pc_sees_old = super::compatible_players(&pc("Host"), &old_gc).unwrap_err();
-    assert!(pc_sees_old.contains("GameCube version"), "got: {pc_sees_old}");
+    let pc_sees_no_disc = super::compatible_players(&pc("Host"), &no_disc).unwrap_err();
+    assert!(pc_sees_no_disc.contains("GameCube version"), "got: {pc_sees_no_disc}");
 
     let mut old_pc = pc("OldPC");
-    old_pc.link = Some(LINK_COMPAT - 1);
+    old_pc.link = LINK_COMPAT - 1;
     assert!(super::compatible_players(&pc("Host"), &old_pc).is_err());
 }
 

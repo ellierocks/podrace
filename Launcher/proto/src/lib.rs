@@ -57,27 +57,21 @@ pub const DEFAULT_PORT: u16 = 47_800;
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PlayerInfo {
     pub name: String,
-    /// The launcher's version, shown to the other player. Launchers before 0.1.5 send no `link` and
-    /// need the same version as their partner's.
+    /// The launcher's version, shown to the other player.
     pub version: String,
     /// The game this player runs: a GameCube disc ID ("GL5E4F") when read, or `"pc-jp-1.0"` from
-    /// the PC page. Older launchers that couldn't read a disc send `None`.
+    /// the PC page. None from a GameCube launcher that has no disc.
     pub game: Option<String>,
     pub revision: Option<u8>,
-    /// The Gecko codes this player runs with: their count and a hash of the enabled codes
-    /// ("2:9f…"), or none. Both players must match, or their games would differ.
+    /// LINK_COMPAT: both players must send the same.
     #[serde(default)]
-    pub codes: Option<String>,
-    /// LINK_COMPAT: both players must send the same. None from launchers before 0.1.5.
-    #[serde(default)]
-    pub link: Option<u32>,
+    pub link: u32,
+    /// The players can swap ports. False in a PC room. Room servers up to 1.0.0 only pass a swap on if
+    /// both players send true.
     #[serde(default)]
     pub player_ports: bool,
-    #[serde(default)]
-    pub room_settings: bool,
     /// Every mod this player's Podrace has that both players of a room run (`RoomMod::key`), on or
-    /// not, so a room can say which one is missing. None from launchers before 0.9.0, and through a
-    /// room server that drops it.
+    /// not, so a room can say which one is missing. None through a room server that drops it.
     #[serde(default)]
     pub mods: Option<Vec<String>>,
 }
@@ -149,13 +143,6 @@ pub struct RoomSettings {
     pub codes_ini: Option<String>,
     /// Names of the host's active Gecko codes (shown in the room UI).
     pub code_names: Vec<String>,
-    /// Spectator mode, which only 0.9.0 and earlier have: passed on for them.
-    pub spectator: bool,
-    /// GameCube: the mod nametags is on. `mods` lists it too: this is for launchers from before it was a mod.
-    pub nametags: bool,
-    /// PC: the mod baby-menu is on. `mods` lists it too: this is for launchers and room servers
-    /// before 0.9.0, which know no other mod.
-    pub baby_menu: bool,
     /// The mods that both games run, as the host picked them: every one in a GameCube room, and those
     /// that change the game in a PC room.
     pub mods: Vec<RoomMod>,
@@ -169,22 +156,15 @@ impl Default for RoomSettings {
             fast_loads: false,
             codes_ini: None,
             code_names: Vec::new(),
-            spectator: false,
-            nametags: true,
-            baby_menu: false,
             mods: Vec::new(),
         }
     }
 }
 
 impl PlayerInfo {
-    /// The two launchers run the same co-op: the same LINK_COMPAT, or the same version when either
-    /// is older than LINK_COMPAT.
+    /// The two launchers run the same co-op: the same LINK_COMPAT.
     pub fn same_co_op(&self, other: &PlayerInfo) -> bool {
-        match (self.link, other.link) {
-            (Some(a), Some(b)) => a == b,
-            _ => self.version == other.version,
-        }
+        self.link == other.link
     }
 
     /// True when this player is in a PC room rather than a GameCube room.
@@ -192,8 +172,8 @@ impl PlayerInfo {
         self.game.as_deref().is_some_and(|g| g.starts_with("pc-"))
     }
 
-    /// The two players run the same game. Launchers that send no `game` are older GameCube
-    /// launchers, so they still match another GameCube player, never a PC player.
+    /// The two players run the same game. One that sends no `game` is a GameCube player without a
+    /// disc, who matches another GameCube player, never a PC player.
     pub fn same_game(&self, other: &PlayerInfo) -> bool {
         match (self.game.as_deref(), other.game.as_deref()) {
             (Some(a), Some(b)) => a == b,
@@ -343,32 +323,21 @@ mod tests {
 
     #[test]
     fn co_op() {
-        let player = |version: &str, link| PlayerInfo {
-            name: "x".into(),
-            version: version.into(),
-            game: None,
-            revision: None,
-            codes: None,
-            link,
-            player_ports: false,
-            room_settings: false,
-            mods: None,
+        // As 1.0.0 sends it, with the fields that are gone since.
+        let player = |version: &str, link: u32| -> PlayerInfo {
+            serde_json::from_value(serde_json::json!({
+                "name": "x", "version": version, "game": "GL5E4F", "revision": 0, "codes": "1:0f", "link": link,
+                "player_ports": true, "room_settings": true, "mods": ["nametags:00"],
+            }))
+            .unwrap()
         };
         // Releases with one LINK_COMPAT play together; another number doesn't.
-        assert!(player("0.1.5", Some(1)).same_co_op(&player("0.1.6", Some(1))));
-        assert!(!player("0.1.5", Some(1)).same_co_op(&player("0.1.6", Some(2))));
-        // A launcher before LINK_COMPAT needs the same version.
-        assert!(!player("0.1.5", Some(1)).same_co_op(&player("0.1.4", None)));
-        assert!(player("0.1.4", None).same_co_op(&player("0.1.4", None)));
-        // Sent as `link`, and read as None when an old launcher or room server left it out.
-        let json = serde_json::to_string(&player("0.1.5", Some(1))).unwrap();
-        assert!(json.contains(r#""link":1"#));
-        let old: PlayerInfo = serde_json::from_str(
-            r#"{"name":"x","version":"0.1.4","game":null,"revision":null,"codes":null}"#,
-        )
-        .unwrap();
-        assert_eq!(old.link, None);
-        assert_eq!(old.mods, None);
+        assert!(player("1.0.0", 167).same_co_op(&player("1.0.1", 167)));
+        assert!(!player("1.0.0", 167).same_co_op(&player("1.1.0", 168)));
+        assert!(player("1.0.0", 167).player_ports);
+        let settings = r#"{"dual_core":true,"spectator":false,"nametags":true,"baby_menu":false,"mods":[]}"#;
+        let settings: RoomSettings = serde_json::from_str(settings).unwrap();
+        assert_eq!(settings, RoomSettings { dual_core: true, ..Default::default() });
     }
 
     #[test]
@@ -391,9 +360,6 @@ mod tests {
         assert_eq!(cut_options(odd.into()).into_keys().collect::<Vec<_>>(), ["ok"]);
         let many = (0..99).map(|i| (format!("o{i}"), OptionValue::Switch(true))).collect();
         assert_eq!(cut_options(many).len(), MAX_MOD_OPTIONS);
-        // A host from before the list still has its Baby menu.
-        let old: RoomSettings = serde_json::from_str(r#"{"baby_menu":true}"#).unwrap();
-        assert!(old.baby_menu && old.mods.is_empty());
     }
 
     #[test]
@@ -403,19 +369,17 @@ mod tests {
             version: "0.7.0".into(),
             game: game.map(str::to_string),
             revision: None,
-            codes: None,
-            link: Some(LINK_COMPAT),
+            link: LINK_COMPAT,
             player_ports: false,
-            room_settings: false,
             mods: None,
         };
         let gc = player(Some("GL5E4F"));
         let gc_pal = player(Some("GL5P4F"));
         let pc = player(Some(PC_JP_1_0));
-        let old_gc = player(None);
+        let no_disc = player(None);
 
         assert!(!gc.is_pc());
-        assert!(!old_gc.is_pc());
+        assert!(!no_disc.is_pc());
         assert!(pc.is_pc());
 
         assert!(gc.same_game(&gc));
@@ -423,12 +387,12 @@ mod tests {
         assert!(!gc.same_game(&pc));
         assert!(!pc.same_game(&gc));
         assert!(!gc.same_game(&gc_pal));
-        // Older launchers without `game` are GameCube launchers: compatible with GC, never PC.
-        assert!(gc.same_game(&old_gc));
-        assert!(old_gc.same_game(&gc));
-        assert!(old_gc.same_game(&old_gc));
-        assert!(!pc.same_game(&old_gc));
-        assert!(!old_gc.same_game(&pc));
+        // Without a disc it's a GameCube player: compatible with GC, never PC.
+        assert!(gc.same_game(&no_disc));
+        assert!(no_disc.same_game(&gc));
+        assert!(no_disc.same_game(&no_disc));
+        assert!(!pc.same_game(&no_disc));
+        assert!(!no_disc.same_game(&pc));
     }
 
     #[test]

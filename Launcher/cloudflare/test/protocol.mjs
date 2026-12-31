@@ -17,14 +17,12 @@ const LOCAL = /^wss?:\/\/(127\.\d+\.\d+\.\d+|localhost|\[::1\])(:|\/|$)/.test(UR
 /** MAX_WRONG_CODES and TOO_MANY in src/guesses.ts and Launcher/server/src/guesses.rs. */
 const MAX_WRONG_CODES = 10;
 const TOO_MANY = { t: "error", message: "Too many wrong room codes. Wait a minute and try again." };
-const player = (name, player_ports = false, room_settings = false) => ({
+const player = (name, player_ports = false) => ({
   name,
   player_ports,
-  room_settings,
   version: "0.1.0",
   game: "GL5E4F",
   revision: 0,
-  codes: "1:0123456789abcdef",
   link: 1,
   mods: ["baby-menu:0123456789abcdef"],
 });
@@ -131,7 +129,7 @@ const tests = {
       t: "peer",
       seat: 1,
       id: bj.id,
-      player: { name: "x".repeat(24), version: "0.1.0", game: null, revision: null, codes: null, link: null, player_ports: false, room_settings: false, mods: null },
+      player: { name: "x".repeat(24), version: "0.1.0", game: null, revision: null, link: 0, player_ports: false, mods: null },
     });
 
     b.send({ t: "start", delay: 2 });
@@ -193,9 +191,9 @@ const tests = {
   },
 
   async "only the host can swap ports and start"() {
-    const host = await client({ room: null, player: player("Host", true, true) });
+    const host = await client({ room: null, player: player("Host", true) });
     const { room } = await host.next();
-    const guest = await client({ room, player: player("Guest", true, true) });
+    const guest = await client({ room, player: player("Guest", true) });
     assert.equal((await guest.next()).seat, 1);
     await guest.next();
     await host.next();
@@ -261,25 +259,15 @@ const tests = {
   },
 
   async "host room settings sync to guest and reset ready"() {
-    // Only launchers before 0.9.0 read room_timer. The Worker passes it on for them, and podrace-server
-    // doesn't.
-    const settingsAre = (reply, settings) => {
-      const { room_timer, ...rest } = settings;
-      const passedOn = "room_timer" in reply.settings;
-      assert.deepEqual(reply, { t: "room_settings", settings: passedOn ? settings : rest });
-    };
-    const host = await client({ room: null, player: player("Host", true, true) });
+    const settingsAre = (reply, settings) => assert.deepEqual(reply, { t: "room_settings", settings });
+    const host = await client({ room: null, player: player("Host", true) });
     const { room } = await host.next();
     const initial = {
       pause_rollback_on_dropout: true,
       dual_core: true,
       fast_loads: false,
-      room_timer: true,
       codes_ini: "[Gecko]\n$Baby Menu\n04001234 00000001\n[Gecko_Enabled]\n$Baby Menu\n",
       code_names: ["Baby Menu"],
-      spectator: true,
-      nametags: false,
-      baby_menu: true,
       mods: [
         { id: "baby-menu", name: "Baby menu", version: "1.0", hash: "0123456789abcdef" },
         { id: "timer", name: "Timer", version: "1.1", hash: "ff", options: { size: -5, on: false, tint: "#ffd200" } },
@@ -290,11 +278,13 @@ const tests = {
     const sent = structuredClone(initial);
     sent.mods[0].options = bad;
     Object.assign(sent.mods[1].options, bad);
+    // 1.0.0 still sends these, and nothing reads them.
+    Object.assign(sent, { spectator: false, nametags: true, baby_menu: false });
     host.send({ t: "set_room_settings", settings: sent });
     settingsAre(await host.next(), initial);
 
     // A joining guest receives the host's current settings automatically.
-    const guest = await client({ room, player: player("Guest", true, true) });
+    const guest = await client({ room, player: player("Guest", true) });
     assert.equal((await guest.next()).seat, 1);
     assert.equal((await guest.next()).t, "peer");
     settingsAre(await guest.next(), initial);
@@ -303,7 +293,7 @@ const tests = {
     // Guest cannot change room settings.
     guest.send({
       t: "set_room_settings",
-      settings: { pause_rollback_on_dropout: false, dual_core: false, fast_loads: true, room_timer: false, codes_ini: null, code_names: [] },
+      settings: { pause_rollback_on_dropout: false, dual_core: false, fast_loads: true, codes_ini: null, code_names: [] },
     });
     await Promise.all([host.quiet(), guest.quiet()]);
 
@@ -312,17 +302,15 @@ const tests = {
     assert.equal((await guest.next()).t, "peer_ready");
     guest.send({ t: "ready", ready: true });
     assert.equal((await host.next()).t, "peer_ready");
-    // An older launcher leaves out spectator, nametags, the Baby menu and mods: they come back
-    // off, except names.
+    // What a launcher leaves out comes back off.
     const updated = {
       pause_rollback_on_dropout: false,
       dual_core: false,
-      room_timer: false,
       codes_ini: null,
       code_names: [],
     };
     host.send({ t: "set_room_settings", settings: updated });
-    const echoed = { ...updated, spectator: false, fast_loads: false, nametags: true, baby_menu: false, mods: [] };
+    const echoed = { ...updated, fast_loads: false, mods: [] };
     settingsAre(await host.next(), echoed);
     settingsAre(await guest.next(), echoed);
     host.send({ t: "start", delay: 0 });
@@ -356,9 +344,9 @@ const tests = {
   },
 
   async "a seat dropped mid-run is held and taken back"() {
-    const host = await client({ room: null, player: player("Host", true, true) });
+    const host = await client({ room: null, player: player("Host", true) });
     const hj = await host.next();
-    const guest = await client({ room: hj.room, player: player("Guest", true, true) });
+    const guest = await client({ room: hj.room, player: player("Guest", true) });
     const gj = await guest.next();
     await guest.next();
     await host.next();
@@ -378,13 +366,13 @@ const tests = {
     host.send({ t: "signal", data: { n: 1 } });
     host.send({ t: "signal", data: { n: 2 } });
     await new Promise((r) => setTimeout(r, 200));
-    const wrong = await client({ room: hj.room, resume: "0".repeat(32), player: player("Guest", true, true) });
+    const wrong = await client({ room: hj.room, resume: "0".repeat(32), player: player("Guest", true) });
     assert.deepEqual(await wrong.next(), { t: "error", message: "The room server no longer holds your seat." });
     await wrong.closes();
 
-    const back = await client({ room: hj.room, resume: gj.resume, player: player("Guest", true, true) });
+    const back = await client({ room: hj.room, resume: gj.resume, player: player("Guest", true) });
     assert.deepEqual(await back.next(), { ...gj });
-    assert.deepEqual(await back.next(), { t: "peer", seat: 0, id: hj.id, player: player("Host", true, true) });
+    assert.deepEqual(await back.next(), { t: "peer", seat: 0, id: hj.id, player: player("Host", true) });
     assert.deepEqual(await back.next(), { t: "signal", data: { n: 1 } });
     assert.deepEqual(await back.next(), { t: "signal", data: { n: 2 } });
     assert.deepEqual(await host.next(), { t: "peer_back" });
@@ -392,7 +380,7 @@ const tests = {
     assert.deepEqual(await back.next(), { t: "signal", data: { n: 3 } });
 
     // A launcher that noticed the drop first takes over the old connection.
-    const again = await client({ room: hj.room, resume: gj.resume, player: player("Guest", true, true) });
+    const again = await client({ room: hj.room, resume: gj.resume, player: player("Guest", true) });
     assert.deepEqual(await again.next(), { ...gj });
     assert.equal((await again.next()).t, "peer");
     assert.deepEqual(await host.next(), { t: "peer_back" });
@@ -411,7 +399,7 @@ const tests = {
   },
 
   async "mixed GameCube and PC players cannot start"() {
-    const pcPlayer = (name) => ({ ...player(name), game: "pc-jp-1.0", revision: null, codes: null });
+    const pcPlayer = (name) => ({ ...player(name), game: "pc-jp-1.0", revision: null });
     const host = await client({ room: null, player: player("GCHost") });
     const { room } = await host.next();
     const guest = await client({ room, player: pcPlayer("PCGuest") });

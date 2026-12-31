@@ -2806,7 +2806,6 @@ mod tests {
             paths: vec![PathBuf::from("/replays/0.podrace-pc"), PathBuf::from("/replays/1.podrace-pc")],
             sha256s: vec!["aaa".into(), "bbb".into()],
             title: "Any% Run (2 segments)".into(),
-            total_frames: 90000,
             any_percent: Some(combined_runs::AnyPercentTiming {
                 start_frame: 60,
                 end_frame: 44000,

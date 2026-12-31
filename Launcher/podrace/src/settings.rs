@@ -97,9 +97,6 @@ pub struct Settings {
     /// that aren't at their defaults (mod_options.rs).
     pub pc_mod_options: BTreeMap<String, Values>,
     pub gc_mod_options: BTreeMap<String, Values>,
-    /// The Baby menu, from before `pc_mods`: `load` moves it there.
-    #[serde(skip_serializing)]
-    pub pc_baby_menu: bool,
     /// Save solo PC runs as replays. On by default, though background loads finish at once and
     /// `pc_skip_intro` does nothing while recording. It was off by default as `pc_record_solo`, so
     /// `with_solo_recording` decides for settings saved then.
@@ -183,7 +180,6 @@ impl Default for Settings {
             gc_mods: vec![crate::mods::NAMETAGS.into()],
             pc_mod_options: BTreeMap::new(),
             gc_mod_options: BTreeMap::new(),
-            pc_baby_menu: false,
             pc_record_solo: true,
             pc_skip_intro: false,
             setup_gc: false,
@@ -261,8 +257,6 @@ impl Settings {
                 settings
             })
             .unwrap_or_default()
-            .with_offered_resolution()
-            .with_baby_menu_as_a_mod()
             .with_nametags_as_a_mod()
     }
 
@@ -297,20 +291,6 @@ impl Settings {
             }
         }
         serde_json::from_value(good.into()).unwrap_or_default()
-    }
-
-    /// Older launchers offered sizes the game doesn't have.
-    fn with_offered_resolution(mut self) -> Self {
-        self.pc_resolution = self.pc_resolution.map(crate::pc::nearest_resolution);
-        self
-    }
-
-    fn with_baby_menu_as_a_mod(mut self) -> Self {
-        let id = crate::mods::BABY_MENU;
-        if std::mem::take(&mut self.pc_baby_menu) && !self.pc_mods.iter().any(|m| m == id) {
-            self.pc_mods.push(id.into());
-        }
-        self
     }
 
     fn with_nametags_as_a_mod(mut self) -> Self {
@@ -419,11 +399,11 @@ fn object(text: &str) -> Option<Map<String, Value>> {
 
 /// The settings in `text` that this version has no field for.
 fn unknown(text: &str) -> Map<String, Value> {
-    /// Fields that are only read, to move them to where they are now.
-    const MOVED: [&str; 2] = ["nametags", "pc_baby_menu"];
+    /// Only read, to move it to where it is now.
+    const MOVED: &str = "nametags";
     let mut saved = object(text).unwrap_or_default();
     if let Ok(Value::Object(known)) = serde_json::to_value(Settings::default()) {
-        saved.retain(|key, _| !known.contains_key(key) && !MOVED.contains(&key.as_str()));
+        saved.retain(|key, _| !known.contains_key(key) && key != MOVED);
     }
     saved
 }
@@ -551,24 +531,6 @@ mod tests {
     }
 
     #[test]
-    fn the_baby_menu_becomes_a_mod_once() {
-        let dir = tempfile::tempdir().unwrap();
-        let dirs = Dirs {
-            config: dir.path().to_path_buf(),
-            data: dir.path().to_path_buf(),
-            user: dir.path().to_path_buf(),
-        };
-        let old = r#"{"name":"Ada","pc_baby_menu":true}"#;
-        std::fs::write(dir.path().join("settings.json"), old).unwrap();
-        std::fs::write(dir.path().join("settings.copy.json"), old).unwrap();
-        let mut settings = Settings::load(&dirs);
-        assert_eq!(settings.pc_mods, ["baby-menu"]);
-        settings.pc_mods.clear();
-        settings.save(&dirs);
-        assert_eq!(Settings::load(&dirs), settings, "turned off, it stays off");
-    }
-
-    #[test]
     fn nametags_become_a_mod_that_starts_on() {
         assert_eq!(Settings::default().gc_mods, ["nametags"]);
         for (old, now) in [
@@ -624,28 +586,6 @@ mod tests {
         assert_eq!(loaded, s);
         assert_eq!(loaded.resolution, 3);
         assert!(loaded.fullscreen);
-    }
-
-    #[test]
-    fn a_saved_size_the_game_lacks_becomes_the_nearest_it_has() {
-        for (saved, now) in [
-            ((640, 480), (640, 480)),
-            ((1600, 1200), (1600, 1200)),
-            ((1280, 960), (1280, 1024)),
-            ((1280, 720), (1024, 768)),
-            ((1920, 1080), (1280, 1024)),
-            ((3440, 1440), (1600, 1200)),
-        ] {
-            let s = Settings {
-                pc_resolution: Some(saved),
-                ..Settings::default()
-            };
-            assert_eq!(s.with_offered_resolution().pc_resolution, Some(now));
-        }
-        assert_eq!(
-            Settings::default().with_offered_resolution().pc_resolution,
-            None
-        );
     }
 
     #[test]

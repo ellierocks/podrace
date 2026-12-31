@@ -34,11 +34,6 @@ pub const RESOLUTIONS: &[(u16, u16)] = &[
     (1600, 1200),
 ];
 
-/// The nearest offered size to one an older launcher saved.
-pub fn nearest_resolution((_, height): (u16, u16)) -> (u16, u16) {
-    *RESOLUTIONS.iter().min_by_key(|(_, h)| h.abs_diff(height)).unwrap()
-}
-
 /// How the game shows itself, and how loud it is.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Display {
@@ -928,7 +923,7 @@ fn spawn_protocol(
                 Purpose::Link(id) => Event::GameExited(game::Kind::Link(id), code),
                 Purpose::Watch => Event::PcReplayExited(code),
                 Purpose::Live => Event::LiveExited(code),
-                Purpose::Prepare(id) => Event::PcPrepareExited(id, code),
+                Purpose::Prepare(id) => Event::PcPrepareExited(id),
                 Purpose::Video(number, part) => Event::PcVideoExited(number, part, code),
             };
             let _ = events.send(event);

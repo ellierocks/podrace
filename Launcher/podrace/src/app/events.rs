@@ -39,7 +39,7 @@ impl App {
                 self.pc_preparer.started(id, started);
             }
             Event::PcPrepareStatus(id, status, detail) => self.pc_prepare_status(id, status, detail),
-            Event::PcPrepareExited(id, _) => self.pc_preparer.exited(id, &self.dirs.data),
+            Event::PcPrepareExited(id) => self.pc_preparer.exited(id, &self.dirs.data),
             Event::PcReplayFinalized(path, closed, result) => self.pc_replay_finalized(path, closed, result),
             Event::PcReplaysListed(generation, list, combined, suggestions) => {
                 self.pc_replays_loading = false;

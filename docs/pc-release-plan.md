@@ -405,8 +405,9 @@ and now, outside the installed program. Launchers from 0.3.0 on ask for the same
 check them against `SHA256SUMS`, so each can update itself to 1.0.0. Replays recorded by 0.5.1 or older are no
 longer listed.
 
-**Once 1.0 has been stable for a while,** the room protocol fields that only 0.9.x needs can go (in `proto`,
-`server` and `cloudflare` together, with `PROTOCOL` raised).
+**Room protocol fields that only 0.9.x needed are gone.** `player_ports` in the player and the flags in `joined` stay:
+1.0.0 refuses a server without the flags, and a server up to 1.0.0 doesn't swap ports without `player_ports`. They
+can go once 1.0.0 needn't work either, in `proto`, `server` and `cloudflare` together, with `PROTOCOL` raised.
 
 ### 11. Watch a run live with a code (built for 1.0)
 
