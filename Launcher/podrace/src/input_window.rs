@@ -20,6 +20,12 @@ use serde::{Deserialize, Serialize};
 use crate::pad_art::{self, Art};
 
 pub const ARGUMENT: &str = "--input-window";
+/// After it when the window runs through obs-gamecapture.
+const CAPTURED: &str = "--captured";
+/// What OBS's Game Capture lists the window as.
+const CAPTURE_NAME: &str = "podrace-input-display";
+/// OBS hears from a captured window only when it draws, and drops one that is quiet for 5 seconds.
+const CAPTURED_REDRAW: Duration = Duration::from_millis(250);
 /// Where the games send it.
 pub const PORT_VAR: &str = "PODRACE_INPUT_PORT";
 
@@ -311,10 +317,21 @@ impl Inputs {
         self.shared.lock().unwrap().place.take()
     }
 
-    pub fn show(&self, options: &Options, wake: Arc<dyn Fn() + Send + Sync>) -> Result<(), String> {
+    /// Through obs-gamecapture when `capture`, if that is installed.
+    pub fn show(&self, options: &Options, capture: bool, wake: Arc<dyn Fn() + Send + Sync>) -> Result<(), String> {
         let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-        let mut child = Command::new(exe)
-            .arg(ARGUMENT)
+        let mut command = Command::new(exe);
+        command.arg(ARGUMENT);
+        if capture && crate::capture::find_capture().is_some() {
+            command.arg(CAPTURED).env("OBS_VKCAPTURE_NAME", CAPTURE_NAME);
+            // A Wayland window behind a fullscreen game isn't asked to draw, so OBS would get nothing new.
+            // An X11 one draws whenever it likes.
+            if std::env::var_os("DISPLAY").is_some_and(|display| !display.is_empty()) {
+                command.env_remove("WAYLAND_DISPLAY").env_remove("WAYLAND_SOCKET");
+            }
+            command = crate::capture::wrap(command, true, None);
+        }
+        let mut child = command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()
@@ -378,6 +395,7 @@ struct Window {
     moving: Moving,
     art: Art,
     place: Option<[i32; 2]>,
+    captured: bool,
 }
 
 struct Told {
@@ -390,6 +408,7 @@ pub fn main() -> Option<eframe::Result<()>> {
     if std::env::args_os().nth(1)? != ARGUMENT {
         return None;
     }
+    let captured = std::env::args_os().nth(2).is_some_and(|arg| arg == CAPTURED);
     let mut lines = BufReader::new(std::io::stdin()).lines().map_while(Result::ok);
     let options: Options = serde_json::from_str(lines.next()?.strip_prefix('S')?).ok()?;
     let mut viewport = egui::ViewportBuilder::default()
@@ -404,7 +423,9 @@ pub fn main() -> Option<eframe::Result<()>> {
     if let Some([x, y]) = options.place {
         viewport = viewport.with_position([x as f32, y as f32]);
     }
-    let native = eframe::NativeOptions { viewport, ..Default::default() };
+    let mut native = eframe::NativeOptions { viewport, ..Default::default() };
+    // Nor may waiting for the screen hold up what OBS gets.
+    native.glow_options.vsync = !captured;
     let run = move |cc: &eframe::CreationContext<'_>| -> Box<dyn eframe::App> {
         crate::ui::style(&cc.egui_ctx);
         let told = Arc::new(Mutex::new(Told { options: options.clone(), held: Vec::new() }));
@@ -423,7 +444,7 @@ pub fn main() -> Option<eframe::Result<()>> {
             std::process::exit(0);
         });
         let art = Art::new(&cc.egui_ctx);
-        Box::new(Window { told, options, moving: Moving::default(), art, place: None })
+        Box::new(Window { told, options, moving: Moving::default(), art, place: None, captured })
     };
     Some(eframe::run_native("podrace-input-display", native, Box::new(|cc| Ok(run(cc)))))
 }
@@ -437,6 +458,13 @@ fn level(options: &Options) -> egui::WindowLevel {
 }
 
 impl eframe::App for Window {
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if self.captured {
+            ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaintWhileHidden);
+            ctx.request_repaint_after(CAPTURED_REDRAW);
+        }
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         let (options, held) = {

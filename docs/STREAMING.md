@@ -28,6 +28,8 @@ They keep watching when you reset. If their connection drops, they get what they
 while you watch live. Pick how it looks, whose inputs it shows and its size. In OBS, add it as a **Window Capture**. To see
 the game behind it, pick a background color that isn't in it and add a **Color Key** filter.
 
+On Linux with **OBS game capture** on, [add it as a **Game Capture**](#capture-the-game) instead.
+
 The **Input display** mod draws them in the game instead.
 
 ## Capture the game
@@ -37,6 +39,9 @@ The **Input display** mod draws them in the game instead.
 - **OBS on Linux:** **OBS game capture** under *Settings → Game → Streaming* starts either game so that a **Game Capture**
   source can record it. Install [obs-vkcapture](https://github.com/nowrep/obs-vkcapture) first, with its 32-bit library
   (`lib32-obs-vkcapture` on Arch) if your Wine runs the PC game as 32-bit.
+  The input display's window is started the same way, so OBS gets it behind a fullscreen game too. Add a **Game Capture**
+  for each and choose its window: `podrace-input-display` for the input display. One set to capture any window can switch
+  from the game to the input display. If the input display was open when you turned this on, close it and open it again.
 - **You don't have to record to get a video.** [Save the replay as one](REPLAYS.md#save-it-as-a-video) afterwards.
 
 ## LiveSplit in the game, on Linux
