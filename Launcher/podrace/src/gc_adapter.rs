@@ -23,6 +23,11 @@ pub fn attach(command: &mut std::process::Command) {
     }
 }
 
+/// Whether gc2sdl has the adapter and presents its controllers as Xbox ones.
+pub fn gc2sdl_runs() -> bool {
+    std::fs::read_to_string("/proc/bus/input/devices").is_ok_and(|devices| devices.contains("N: Name=\"gc2sdl "))
+}
+
 /// Runs the reader if this process is one.
 pub fn main() -> Option<i32> {
     if std::env::args_os().nth(1)? != "--gc-adapter" {

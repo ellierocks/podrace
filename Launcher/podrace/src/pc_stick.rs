@@ -35,9 +35,16 @@ fn turn(degrees: f32) -> f32 {
 }
 
 impl Shape {
-    /// For PODRACE_PC_STICKS.
+    /// For PODRACE_PC_STICKS. The game takes each way as the edge of a circle, but many controllers and tools go to
+    /// 100% of both axes in a corner. The edge there is where the circle is: with the corner itself, one that's
+    /// only nearly as far would walk.
     pub fn encode(&self, device: u8) -> String {
-        let numbers = std::iter::once(&self.rest).chain(&self.ways).flatten();
+        let ways = self.ways.map(|way| {
+            let from = [0, 1].map(|i| f32::from(way[i]) - f32::from(self.rest[i]));
+            let past = (from[0].hypot(from[1]) / FULL).max(1.0);
+            [0, 1].map(|i| (f32::from(self.rest[i]) + from[i] / past).round() as i16)
+        });
+        let numbers = std::iter::once(&self.rest).chain(&ways).flatten();
         format!("{device}:{}", numbers.map(i16::to_string).collect::<Vec<_>>().join(","))
     }
 }
@@ -223,5 +230,14 @@ mod tests {
     fn the_game_gets_the_device_then_eighteen_numbers() {
         let shape = Shape { rest: [1, -2], ways: std::array::from_fn(|i| [i as i16, 9]) };
         assert_eq!(shape.encode(6), "6:1,-2,0,9,1,9,2,9,3,9,4,9,5,9,6,9,7,9");
+        // Corners at 100% of both axes, as from gc2sdl's --stick-range 64. The game's own test (test_calibration in
+        // Launcher/pc/input-test.c) plays with these numbers.
+        let (far, low) = (32767, -512);
+        let square = [[far, low], [far, far], [low, far], [-far, far], [-far, low], [-far, -far], [low, -far], [far, -far]];
+        let shape = Shape { rest: [low, low], ways: square };
+        assert_eq!(
+            shape.encode(1),
+            "1:-512,-512,32255,-512,22658,22658,-512,32255,-23317,23017,-32767,-512,-23682,-23682,-512,-32767,23017,-23317"
+        );
     }
 }

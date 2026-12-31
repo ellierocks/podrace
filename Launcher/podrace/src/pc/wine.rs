@@ -30,6 +30,9 @@ pub fn prefix(data: &Path) -> PathBuf {
 pub(super) fn wine_command(program: &Path, prefix: &Path) -> Command {
     let mut command = Command::new(wine_program());
     command.arg(program).env("WINEPREFIX", prefix);
+    // Wine's SDL would take the GameCube adapter before Podrace's own reader (crate::gc_adapter), and number its
+    // controllers in the order it finds them instead of by port.
+    command.env("SDL_JOYSTICK_HIDAPI_GAMECUBE", "0");
     if std::env::var_os("WINEDEBUG").is_none() {
         // Keep Wine's err: channel (missing DLLs, X11/D3D failures, crashes) while silencing
         // noisy fixme/warn/trace output.
