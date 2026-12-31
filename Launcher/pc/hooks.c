@@ -284,7 +284,7 @@ static int clear_joints(DrawArgs args) {
     return ((int (*)(DrawArgs))0x4bc590)(args);
 }
 
-static void update(int *flag) {
+static void update_step(int *flag) {
     if (!linked) {
         replay_step(flag);
         if (!sampled)
@@ -311,6 +311,12 @@ static void update(int *flag) {
         ((void (*)(int *))0x457220)(flag);
     } while (link_settle(frame_input));
     link_step(NULL);
+}
+
+static void update(int *flag) {
+    link_draw(FALSE); // The last step may have left its room without a swap.
+    update_step(flag);
+    link_draw(TRUE);
 }
 
 // Outside co-op and replays, only for the mods.
@@ -470,6 +476,7 @@ static int present(int a, int b) {
         present_begin_render();
     }
     int result = ((int (*)(int, int))0x51f160)(a, b);
+    link_draw(FALSE);
     sampled = FALSE;
     if (live_step) {
         show_input(frame_input);

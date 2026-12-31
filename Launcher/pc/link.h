@@ -30,6 +30,9 @@ BOOL link_predicting(void);
 BOOL link_replaying(void);
 // Nobody will see what this step draws: a replay's, or most of a test run with pair.py --fast.
 BOOL link_undrawn(void);
+// The game keeps this step's picture to show for many steps, so it is drawn even in a replay.
+BOOL link_keeps_picture(void);
+void link_draw(BOOL begins); // Between the game's Update and its swap.
 // For the wait before the next step, which hasn't read its pads yet. link_arm_pre_correction() is
 // TRUE when a step has to be corrected now. The game's loop then has to go round, unpaced, with
 // link_pre_correcting() and link_replaying() TRUE, until link_finish_pre_correction() is TRUE after

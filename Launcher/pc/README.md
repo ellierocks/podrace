@@ -205,6 +205,7 @@ python3 pc/pair.py /path/to/LegoStarwars.exe target/debug --tour --latency 60 --
 in the current room, each game restores eight steps back and verifies every intermediate
 hash against the original inputs before applying corrections. It runs the game's draw and
 swap code for RNG and pad state while skipping redundant GPU draws and presentation.
+The one replayed step that is drawn is one whose picture the game keeps, such as the one behind the pause menu.
 Replayed frames also put off device state until the next shown frame, which
 `PODRACE_PC_STATE_FILTER=0` turns off to check a wrong picture.
 The check covers both RNG streams, room and mode flags, and each player's position, flags, action and
