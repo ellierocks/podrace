@@ -21,6 +21,10 @@
 // The video encoder needs the image to be a multiple of x samples.
 static constexpr int VIDEO_ENCODER_LCM = 4;
 
+// How many frames of a replay's video the GPU and the dumping thread may be behind the video
+// thread.
+static constexpr std::size_t MAX_FRAMES_IN_FLIGHT = 3;
+
 static bool DumpFrameToPNG(const FrameData& frame, const std::string& file_name)
 {
   return Common::ConvertRGBAToRGBAndSavePNG(file_name, frame.data, frame.width, frame.height,
@@ -102,6 +106,11 @@ bool FrameDumper::CheckFrameDumpRenderTexture(u32 target_width, u32 target_heigh
 bool FrameDumper::CheckFrameDumpReadbackTexture(u32 target_width, u32 target_height)
 {
   std::unique_ptr<AbstractStagingTexture>& rbtex = m_frame_dump_readback_texture;
+  if (!rbtex && !m_frame_dump_spare_textures.empty())
+  {
+    rbtex = std::move(m_frame_dump_spare_textures.back());
+    m_frame_dump_spare_textures.pop_back();
+  }
   if (rbtex && rbtex->GetWidth() == target_width && rbtex->GetHeight() == target_height)
     return true;
 
@@ -121,29 +130,65 @@ void FrameDumper::FlushFrameDump()
   if (!m_frame_dump_needs_flush)
     return;
 
-  // Ensure dumping thread is done with output texture before swapping.
-  FinishFrameData();
+  m_frame_dump_in_flight.push_back({std::move(m_frame_dump_readback_texture), m_last_frame_state});
+  m_frame_dump_needs_flush = false;
 
-  std::swap(m_frame_dump_output_texture, m_frame_dump_readback_texture);
-
-  // Queue encoding of the last frame dumped.
-  auto& output = m_frame_dump_output_texture;
-  output->Flush();
-  if (output->Map())
+  if (Rollback::VideoExport::Active())
   {
-    DumpFrameData(reinterpret_cast<u8*>(output->GetMappedPointer()), output->GetConfig().width,
-                  output->GetConfig().height, static_cast<int>(output->GetMappedStride()));
+    // Nothing else submits the frame when there is no window to present it to. The game goes on
+    // while the GPU draws it.
+    g_gfx->Flush();
+    DumpFramesInFlight(MAX_FRAMES_IN_FLIGHT);
   }
   else
   {
-    ERROR_LOG_FMT(VIDEO, "Failed to map texture for dumping.");
+    DumpFramesInFlight(0);
   }
-
-  m_frame_dump_needs_flush = false;
 
   // Shutdown frame dumping if it is no longer active.
   if (!IsFrameDumping())
     ShutdownFrameDumping();
+}
+
+void FrameDumper::DumpFramesInFlight(std::size_t most_left)
+{
+  while (!m_frame_dump_in_flight.empty())
+  {
+    const bool wait = m_frame_dump_in_flight.size() > most_left;
+
+    // Ensure dumping thread is done with output texture before replacing it.
+    if (!FinishFrameData(wait))
+      return;
+
+    FrameInFlight& oldest = m_frame_dump_in_flight.front();
+    if (!wait && !oldest.texture->TryFlush())
+      return;
+
+    if (m_frame_dump_output_texture)
+      m_frame_dump_spare_textures.push_back(std::move(m_frame_dump_output_texture));
+    m_frame_dump_output_texture = std::move(oldest.texture);
+    const FrameState state = oldest.state;
+    m_frame_dump_in_flight.pop_front();
+
+    // Queue encoding of the frame.
+    auto& output = m_frame_dump_output_texture;
+    output->Flush();
+    if (output->Map())
+    {
+      DumpFrameData(reinterpret_cast<u8*>(output->GetMappedPointer()), output->GetConfig().width,
+                    output->GetConfig().height, static_cast<int>(output->GetMappedStride()), state);
+    }
+    else
+    {
+      ERROR_LOG_FMT(VIDEO, "Failed to map texture for dumping.");
+    }
+  }
+}
+
+void FrameDumper::FinishFramesInFlight()
+{
+  DumpFramesInFlight(0);
+  FinishFrameData();
 }
 
 void FrameDumper::ShutdownFrameDumping()
@@ -151,11 +196,11 @@ void FrameDumper::ShutdownFrameDumping()
   // Ensure the last queued readback has been sent to the encoder.
   FlushFrameDump();
 
+  // Ensure previous frames have been encoded.
+  FinishFramesInFlight();
+
   if (!m_frame_dump_thread_running.IsSet())
     return;
-
-  // Ensure previous frame has been encoded.
-  FinishFrameData();
 
   // Wake thread up, and wait for it to exit.
   m_frame_dump_thread_running.Clear();
@@ -167,11 +212,12 @@ void FrameDumper::ShutdownFrameDumping()
 
   m_frame_dump_readback_texture.reset();
   m_frame_dump_output_texture.reset();
+  m_frame_dump_spare_textures.clear();
 }
 
-void FrameDumper::DumpFrameData(const u8* data, int w, int h, int stride)
+void FrameDumper::DumpFrameData(const u8* data, int w, int h, int stride, const FrameState& state)
 {
-  m_frame_dump_data = FrameData{data, w, h, stride, m_last_frame_state};
+  m_frame_dump_data = FrameData{data, w, h, stride, state};
 
   if (!m_frame_dump_thread_running.IsSet())
   {
@@ -186,15 +232,19 @@ void FrameDumper::DumpFrameData(const u8* data, int w, int h, int stride)
   m_frame_dump_frame_running = true;
 }
 
-void FrameDumper::FinishFrameData()
+bool FrameDumper::FinishFrameData(bool wait)
 {
   if (!m_frame_dump_frame_running)
-    return;
+    return true;
 
-  m_frame_dump_done.Wait();
+  if (wait)
+    m_frame_dump_done.Wait();
+  else if (!m_frame_dump_done.WaitFor(std::chrono::seconds(0)))
+    return false;
   m_frame_dump_frame_running = false;
 
   m_frame_dump_output_texture->Unmap();
+  return true;
 }
 
 void FrameDumper::FrameDumpThreadFunc()

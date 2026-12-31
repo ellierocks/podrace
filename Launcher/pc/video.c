@@ -10,13 +10,19 @@
 #include <stdlib.h>
 #include <string.h>
 
-// Pictures are read from the GPU this many later, so that neither waits for the other.
-enum { BEHIND = 3, PICTURE = 1, SOUND = 2, END = 3, NV12 = 2 };
+// Pictures are read from the GPU this many later, so that neither waits for the other. Then another thread
+// makes each into what is sent, while the game goes on: there is one more copy than pictures being read, and
+// that thread has until its turn comes round again.
+enum { BEHIND = 3, COPIES = BEHIND + 1, PICTURE = 1, SOUND = 2, END = 3, NV12 = 2, IN_RING = 3, VERSION = 4 };
 #define STEP_NS (1000000000ull / 60)
 
 typedef struct {
     IDirect3DSurface9 *copy;
     uint64_t ns;
+    // While the other thread reads it: where its pixels are. The game's thread unlocks it afterwards.
+    const uint8_t *bits;
+    int pitch;
+    volatile LONG sending;
 } Taken;
 
 static struct {
@@ -30,10 +36,21 @@ static struct {
     BOOL shown;                // The step has its picture.
     unsigned others;           // Pictures from a loading screen since the step began.
     IDirect3DSurface9 *small;
-    Taken taken[BEHIND];
+    Taken taken[COPIES];
     unsigned first, count;
-    uint8_t *nv12; // A picture as it is sent.
+    uint8_t *nv12; // A picture as it is sent through the socket.
     CRITICAL_SECTION lock;
+    // The thread that sends pictures: which of `taken` it is to send, in order, and when it has sent one.
+    HANDLE sender, due, sent_one;
+    Taken *queue[COPIES];
+    unsigned queue_first, queue_count;
+    CRITICAL_SECTION queue_lock, send_lock; // A record goes through the socket whole.
+    // Memory shared with the launcher, which pictures are left in instead (PODRACE_VIDEO_RING): `slots` of
+    // them. The launcher sends a byte for each one that may be written again.
+    char ring_path[MAX_PATH];
+    uint8_t *ring;
+    unsigned slots;
+    uint64_t pictures, given_back;
 } video;
 
 BOOL video_on(void) { return video.on; }
@@ -50,7 +67,12 @@ BOOL video_init(void) {
         WSAStartup(MAKEWORD(2, 2), &data) || !(video.nv12 = malloc(video.width * video.height * 3 / 2)))
         return FALSE;
     InitializeCriticalSection(&video.lock);
+    InitializeCriticalSection(&video.queue_lock);
+    InitializeCriticalSection(&video.send_lock);
     video.socket = INVALID_SOCKET;
+    DWORD named = GetEnvironmentVariableA("PODRACE_VIDEO_RING", video.ring_path, sizeof(video.ring_path));
+    if (!named || named >= sizeof(video.ring_path))
+        video.ring_path[0] = 0;
     video.on = soft_sound_install();
     return video.on;
 }
@@ -70,12 +92,43 @@ static void put(const void *data, size_t size) {
     }
 }
 
-static void put_head(uint8_t kind, uint8_t stream, uint32_t bytes, uint64_t ns) {
+// A whole record: sounds come from the game's thread and pictures from another.
+static void put_record(uint8_t kind, uint8_t stream, uint64_t ns, const void *first, uint32_t first_size,
+                       const void *rest, uint32_t rest_size) {
     uint8_t head[16] = {kind, stream};
+    uint32_t bytes = first_size + rest_size;
     memcpy(head + 4, &bytes, 4);
     memcpy(head + 8, &ns, 8);
+    EnterCriticalSection(&video.send_lock);
     put(head, sizeof(head));
+    put(first, first_size);
+    put(rest, rest_size);
+    LeaveCriticalSection(&video.send_lock);
 }
+
+// The launcher's memory for pictures, if it made some and it is of pictures this size.
+static void open_ring(void) {
+    if (!video.ring_path[0])
+        return;
+    HANDLE file = CreateFileA(video.ring_path, GENERIC_READ | GENERIC_WRITE,
+                              FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, 0, NULL);
+    if (file == INVALID_HANDLE_VALUE)
+        return;
+    DWORD size = GetFileSize(file, NULL), bytes = video.width * video.height * 3 / 2;
+    HANDLE mapping = size != INVALID_FILE_SIZE && size >= 3 * bytes && size % bytes == 0
+                         ? CreateFileMappingA(file, NULL, PAGE_READWRITE, 0, 0, NULL)
+                         : NULL;
+    if (mapping)
+        video.ring = MapViewOfFile(mapping, FILE_MAP_WRITE, 0, 0, 0);
+    if (video.ring)
+        video.slots = size / bytes;
+    // The view keeps both.
+    if (mapping)
+        CloseHandle(mapping);
+    CloseHandle(file);
+}
+
+static DWORD WINAPI send_pictures(void *unused);
 
 static BOOL begin(uint64_t ns) {
     struct sockaddr_in to = {.sin_family = AF_INET, .sin_port = htons((u_short)video.port)};
@@ -90,13 +143,18 @@ static BOOL begin(uint64_t ns) {
     }
     // The sound counts from the recording's start in every game that plays it, so that the parts meet.
     uint64_t first = max(ns, video.from);
-    uint32_t hello[] = {3, 60, 1};
+    uint32_t hello[] = {VERSION, 60, 1};
     put("PODV", 4);
     put(hello, sizeof(hello));
     put(&first, sizeof(first));
     video.start = video.now = ns;
+    open_ring();
+    video.due = CreateSemaphoreA(NULL, 0, COPIES, NULL);
+    video.sent_one = CreateEventA(NULL, FALSE, FALSE, NULL);
+    video.sender = video.due && video.sent_one ? CreateThread(NULL, 0, send_pictures, NULL, 0, NULL) : NULL;
     video.begun = TRUE;
-    fprintf(stderr, "Podrace PC: video: %ux%u from %.3f s\n", video.width, video.height, first / 1e9);
+    fprintf(stderr, "Podrace PC: video: %ux%u from %.3f s%s\n", video.width, video.height, first / 1e9,
+            video.ring ? ", through shared memory" : "");
     return TRUE;
 }
 
@@ -112,31 +170,103 @@ static void mix_until(uint64_t ns) {
         if (!count)
             break;
         soft_sound_mix(block.samples[0], count);
-        if (video.seen) {
-            put_head(SOUND, 0, 8 + count * 4, video.start + video.samples * 1000000000 / SOFT_RATE);
-            put(&block, 8 + count * 4);
-        }
+        if (video.seen)
+            put_record(SOUND, 0, video.start + video.samples * 1000000000 / SOFT_RATE, &block, 8 + count * 4, NULL, 0);
         video.samples += count;
     }
     video.now = max(video.now, ns);
 }
 
-static void send_picture(void) {
+// A slot of the shared memory that the launcher has given back. It waits for one if the game is that far ahead.
+static uint8_t *free_slot(uint32_t *slot) {
+    for (;;) {
+        u_long waiting = 0;
+        ioctlsocket(video.socket, FIONREAD, &waiting);
+        char back[64];
+        if (!waiting && video.pictures - video.given_back < video.slots)
+            break;
+        // With nothing waiting this stays until the launcher gives one back.
+        int got = recv(video.socket, back, (int)min(max(waiting, 1ul), sizeof(back)), 0);
+        if (got <= 0) {
+            fprintf(stderr, "Podrace PC: video: the launcher stopped listening (%d)\n", WSAGetLastError());
+            TerminateProcess(GetCurrentProcess(), 0);
+        }
+        video.given_back += (unsigned)got;
+    }
+    *slot = (uint32_t)(video.pictures % video.slots);
+    return video.ring + (size_t)*slot * (video.width * video.height * 3 / 2);
+}
+
+// Makes one picture into what an encoder takes as it is, three eighths of the bytes, and sends it or says
+// which slot of the shared memory it is in.
+static void send_picture(const Taken *t) {
+    uint32_t size[3] = {video.width, video.height}, bytes = video.width * video.height * 3 / 2;
+    if (video.ring) {
+        nv12_from(t->bits, t->pitch, (int)video.width, (int)video.height, 2, 0, TRUE, free_slot(&size[2]));
+        put_record(PICTURE, IN_RING, t->ns, size, sizeof(size), NULL, 0);
+    } else {
+        nv12_from(t->bits, t->pitch, (int)video.width, (int)video.height, 2, 0, TRUE, video.nv12);
+        put_record(PICTURE, NV12, t->ns, size, 2 * sizeof(size[0]), video.nv12, bytes);
+    }
+    ++video.pictures;
+}
+
+static DWORD WINAPI send_pictures(void *unused) {
+    (void)unused;
+    for (;;) {
+        WaitForSingleObject(video.due, INFINITE);
+        EnterCriticalSection(&video.queue_lock);
+        Taken *t = video.queue[video.queue_first];
+        video.queue_first = (video.queue_first + 1) % COPIES;
+        --video.queue_count;
+        LeaveCriticalSection(&video.queue_lock);
+        send_picture(t);
+        InterlockedExchange(&t->sending, 0);
+        SetEvent(video.sent_one);
+    }
+    return 0;
+}
+
+// Waits until the other thread has sent this picture, and lets go of its pixels.
+static void sent(Taken *t) {
+    if (!t->bits)
+        return;
+    while (InterlockedCompareExchange(&t->sending, 0, 0))
+        WaitForSingleObject(video.sent_one, 50);
+    t->copy->lpVtbl->UnlockRect(t->copy);
+    t->bits = NULL;
+}
+
+// Hands the oldest picture that was read from the GPU to the thread that sends them.
+static void send_oldest(void) {
     Taken *t = &video.taken[video.first];
     D3DLOCKED_RECT bits;
-    video.first = (video.first + 1) % BEHIND;
+    video.first = (video.first + 1) % COPIES;
     --video.count;
     if (FAILED(t->copy->lpVtbl->LockRect(t->copy, &bits, NULL, D3DLOCK_READONLY))) {
         fprintf(stderr, "Podrace PC: video: a picture was lost at %.3f s\n", t->ns / 1e9);
         return;
     }
-    // What an encoder takes as it is, and three eighths of the bytes.
-    uint32_t size[2] = {video.width, video.height}, bytes = video.width * video.height * 3 / 2;
-    nv12_from(bits.pBits, bits.Pitch, (int)video.width, (int)video.height, 2, 0, TRUE, video.nv12);
-    t->copy->lpVtbl->UnlockRect(t->copy);
-    put_head(PICTURE, NV12, sizeof(size) + bytes, t->ns);
-    put(size, sizeof(size));
-    put(video.nv12, bytes);
+    t->bits = bits.pBits;
+    t->pitch = bits.Pitch;
+    if (!video.sender) {
+        send_picture(t);
+        sent(t);
+        return;
+    }
+    InterlockedExchange(&t->sending, 1);
+    EnterCriticalSection(&video.queue_lock);
+    video.queue[(video.queue_first + video.queue_count++) % COPIES] = t;
+    LeaveCriticalSection(&video.queue_lock);
+    ReleaseSemaphore(video.due, 1, NULL);
+}
+
+// Every picture that was taken is sent, and none is still being read.
+static void send_all(void) {
+    while (video.count)
+        send_oldest();
+    for (unsigned i = 0; i < COPIES; ++i)
+        sent(&video.taken[i]);
 }
 
 static void drop(IDirect3DSurface9 **surface) {
@@ -149,7 +279,7 @@ static BOOL surfaces(IDirect3DDevice9 *device) {
     if (!video.small && FAILED(device->lpVtbl->CreateRenderTarget(device, video.width, video.height, D3DFMT_X8R8G8B8,
                                                                   D3DMULTISAMPLE_NONE, 0, FALSE, &video.small, NULL)))
         return FALSE;
-    for (unsigned i = 0; i < BEHIND; ++i)
+    for (unsigned i = 0; i < COPIES; ++i)
         if (!video.taken[i].copy &&
             FAILED(device->lpVtbl->CreateOffscreenPlainSurface(device, video.width, video.height, D3DFMT_X8R8G8B8,
                                                                D3DPOOL_SYSTEMMEM, &video.taken[i].copy, NULL)))
@@ -195,7 +325,9 @@ void video_picture(IDirect3DDevice9 *device, IDirect3DSurface9 *from, BOOL main)
     }
     if (wanted && surfaces(device)) {
         video.shown = video.shown || main;
-        Taken *t = &video.taken[(video.first + video.count) % BEHIND];
+        Taken *t = &video.taken[(video.first + video.count) % COPIES];
+        // Its last picture has been sent by now, or nearly.
+        sent(t);
         HRESULT result = device->lpVtbl->StretchRect(device, from, NULL, video.small, NULL, D3DTEXF_LINEAR);
         if (SUCCEEDED(result) && main && movie_on())
             movie_draw(device, video.small, &(RECT){0, 0, (LONG)video.width, (LONG)video.height});
@@ -204,7 +336,7 @@ void video_picture(IDirect3DDevice9 *device, IDirect3DSurface9 *from, BOOL main)
         if (SUCCEEDED(result)) {
             t->ns = ns;
             if (++video.count == BEHIND)
-                send_picture();
+                send_oldest();
         } else {
             fprintf(stderr, "Podrace PC: video: no picture at %.3f s (%#lx)\n", ns / 1e9, (unsigned long)result);
         }
@@ -216,10 +348,9 @@ void video_lost(void) {
     if (!video.on)
         return;
     EnterCriticalSection(&video.lock);
-    while (video.count)
-        send_picture();
+    send_all();
     drop(&video.small);
-    for (unsigned i = 0; i < BEHIND; ++i)
+    for (unsigned i = 0; i < COPIES; ++i)
         drop(&video.taken[i].copy);
     LeaveCriticalSection(&video.lock);
 }
@@ -228,10 +359,9 @@ void video_finish(uint32_t ms, BOOL whole) {
     if (!video.on || !video.begun)
         return;
     EnterCriticalSection(&video.lock);
-    while (video.count)
-        send_picture();
+    send_all();
     mix_until(ms * 1000000ull);
-    put_head(END, whole ? 0 : 1, 0, video.now);
+    put_record(END, whole ? 0 : 1, video.now, NULL, 0, NULL, 0);
     shutdown(video.socket, SD_SEND);
     // Until the launcher has it all.
     char rest;

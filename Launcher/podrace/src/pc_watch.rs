@@ -234,8 +234,8 @@ impl Run {
     pub fn work_order(&self, pieces: &[Piece]) -> VecDeque<usize> {
         crate::video::work_order(pieces.iter().map(|piece| {
             if let Some((first, end)) = piece.frames {
-                // The game plays up to its piece without rendering, roughly ten times faster.
-                end - first + first / 10
+                // The game plays up to its piece without rendering, which is that much faster.
+                end - first + first / SEEK_SPEED
             } else {
                 let starts = &self.timeline.starts;
                 starts.get(piece.recording + 1).copied().unwrap_or(self.timeline.total) - starts[piece.recording]
@@ -479,6 +479,32 @@ fn spans(starts: &[u32], total: u32, range: Option<(u32, u32)>) -> Vec<Span> {
     starts.iter().enumerate().map(one).collect()
 }
 
+/// How many times sooner a game gets to a frame in the middle of a recording than it films up to there, roughly.
+const SEEK_SPEED: u32 = 10;
+
+/// Where a recording's pieces begin and end, as fractions of what the video has of it. A game plays up to its
+/// piece before it films it, so a later piece is that much shorter: each is nine tenths of the one before, and
+/// all the games finish together. With equal pieces the last game of eight would still be filming when the
+/// first had been done for a fifth of the time. Equal all the same if the last would be shorter than `least`.
+fn edges(count: u64, least: f64) -> Vec<f64> {
+    let (mut sizes, mut size) = (Vec::new(), 1.0);
+    for _ in 0..count {
+        sizes.push(size);
+        size *= 1.0 - 1.0 / f64::from(SEEK_SPEED);
+    }
+    let all: f64 = sizes.iter().sum();
+    if sizes.last().is_some_and(|last| last / all < least) {
+        return (0..=count).map(|piece| piece as f64 / count as f64).collect();
+    }
+    let mut edges = vec![0.0];
+    edges.extend(sizes.iter().scan(0.0, |so_far, size| {
+        *so_far += size;
+        Some(*so_far / all)
+    }));
+    edges[count as usize] = 1.0;
+    edges
+}
+
 /// A run's recordings as pieces of about what each of `games` at once can have. A game gets to the middle of
 /// a recording some ten times sooner than it films there, so a recording that is most of a run is filmed by
 /// several.
@@ -493,7 +519,8 @@ fn pieces(spans: &[Span], games: usize, shortest: u32) -> Vec<Piece> {
             continue;
         }
         let count = ((frames + share / 2) / share).min(frames / shortest).max(1);
-        let edge = |piece: u64| span.first + (frames * piece / count) as u32;
+        let edges = edges(count, shortest as f64 / frames.max(1) as f64);
+        let edge = |piece: u64| span.first + (frames as f64 * edges[piece as usize]).round() as u32;
         all.extend((0..count).map(|piece| Piece {
             recording,
             frames: (count > 1 || !whole).then(|| (edge(piece), edge(piece + 1))),
@@ -708,12 +735,18 @@ mod tests {
         let starts = |lengths: &[u32]| lengths.iter().scan(0, |at, frames| Some(std::mem::replace(at, *at + frames))).collect::<Vec<_>>();
         let of = |lengths: &[u32], games, range| pieces(&spans(&starts(lengths), lengths.iter().sum(), range), games, SHORTEST_PIECE);
         let pieces = |lengths: &[u32], games| of(lengths, games, None);
-        // An hour in one recording: three games, which together play every frame once.
-        assert_eq!(pieces(&[216_000], 3), [part(0, 1, 72_001), part(0, 72_001, 144_001), part(0, 144_001, 216_001)]);
+        // An hour in one recording: three games, which together play every frame once. The later ones have
+        // less of it, as they play up to it first: with that each has as much to do as the others.
+        assert_eq!(pieces(&[216_000], 3), [part(0, 1, 79_706), part(0, 79_706, 151_440), part(0, 151_440, 216_001)]);
+        let eight = pieces(&[216_000], 8);
+        let work = |piece: &Piece| piece.frames.map(|(first, end)| end - first + first / SEEK_SPEED).unwrap();
+        assert_eq!((eight.len(), eight[0].frames.unwrap().0, eight[7].frames.unwrap().1), (8, 1, 216_001));
+        assert!(eight.windows(2).all(|two| two[0].frames.unwrap().1 == two[1].frames.unwrap().0));
+        assert!(eight.iter().all(|piece| work(piece).abs_diff(37_926) <= 1), "{eight:?}");
         // Three recordings of a run have a game each as it is.
         assert_eq!(pieces(&[70_000, 80_000, 66_000], 3), [whole(0), whole(1), whole(2)]);
         // Logos before a reset, then the run.
-        assert_eq!(pieces(&[500, 100_000], 2), [whole(0), part(1, 1, 50_001), part(1, 50_001, 100_001)]);
+        assert_eq!(pieces(&[500, 100_000], 2), [whole(0), part(1, 1, 52_633), part(1, 52_633, 100_001)]);
         // Nothing is shared by one game, and nothing short is.
         assert_eq!(pieces(&[216_000], 1), [whole(0)]);
         assert_eq!(pieces(&[7_000], 3), [whole(0)]);
@@ -724,7 +757,7 @@ mod tests {
         assert_eq!(of(&[500, 100_000, 9_000], 3, Some((100_001, 101_000))), [part(1, 99_501, 100_001), part(2, 1, 501)]);
         assert_eq!(of(&[500, 100_000], 3, Some((1, 500))), [whole(0)]);
         assert_eq!(of(&[0, 500, 0, 9_000], 3, Some((1, 500))), [whole(1)]);
-        assert_eq!(of(&[90_000], 3, Some((30_001, 60_000))), [part(0, 30_001, 40_001), part(0, 40_001, 50_001), part(0, 50_001, 60_001)]);
+        assert_eq!(of(&[90_000], 3, Some((30_001, 60_000))), [part(0, 30_001, 41_071), part(0, 41_071, 51_034), part(0, 51_034, 60_001)]);
     }
 
     fn job(name: &str) -> Job {

@@ -516,7 +516,8 @@ static void begin_room(void) {
 }
 
 static void capture_local_checkpoints(void) {
-    if ((fast && !preparing) || live.on || new_history || !snapshot_allowed(step_flag))
+    // A video's game never goes back, so it keeps neither moments nor the steps to undo.
+    if ((fast && !preparing) || live.on || video_on() || new_history || !snapshot_allowed(step_flag))
         return;
     replay_cache_step(frame, *step_flag, frame == state_base());
     if (preparing && replay_cache_complete())

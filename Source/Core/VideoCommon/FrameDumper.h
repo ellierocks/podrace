@@ -3,6 +3,11 @@
 
 #pragma once
 
+#include <cstddef>
+#include <deque>
+#include <memory>
+#include <vector>
+
 #include "Common/CommonTypes.h"
 #include "Common/Event.h"
 #include "Common/Flag.h"
@@ -24,6 +29,9 @@ public:
 
   // Ensures all rendered frames are queued for encoding.
   void FlushFrameDump();
+
+  // Waits until every frame that was queued for encoding has been encoded. On the video thread.
+  void FinishFramesInFlight();
 
   // Fills the frame dump staging texture with the current XFB texture.
   void DumpCurrentFrame(const AbstractTexture* src_texture,
@@ -56,10 +64,14 @@ private:
   bool CheckFrameDumpReadbackTexture(u32 target_width, u32 target_height);
 
   // Asynchronously encodes the specified pointer of frame data to the frame dump.
-  void DumpFrameData(const u8* data, int w, int h, int stride);
+  void DumpFrameData(const u8* data, int w, int h, int stride, const FrameState& state);
 
-  // Ensures all encoded frames have been written to the output file.
-  void FinishFrameData();
+  // Gives the queued frames to the dumping thread, oldest first. Waits for the GPU and that thread
+  // only while more than this many are left, and otherwise stops at the first that isn't ready.
+  void DumpFramesInFlight(std::size_t most_left);
+
+  // Ensures the frame the dumping thread has is encoded. Without `wait`, returns false if it isn't.
+  bool FinishFrameData(bool wait = true);
 
   std::thread m_frame_dump_thread;
   Common::Flag m_frame_dump_thread_running;
@@ -80,9 +92,17 @@ private:
   std::unique_ptr<AbstractTexture> m_frame_dump_render_texture;
   std::unique_ptr<AbstractFramebuffer> m_frame_dump_render_framebuffer;
 
-  // Double buffer:
+  // The last frame is copied into the readback texture, waits in flight for the GPU to do that, and
+  // is the output texture while the dumping thread reads it. Then its texture is spare.
+  struct FrameInFlight
+  {
+    std::unique_ptr<AbstractStagingTexture> texture;
+    FrameState state;
+  };
   std::unique_ptr<AbstractStagingTexture> m_frame_dump_readback_texture;
+  std::deque<FrameInFlight> m_frame_dump_in_flight;
   std::unique_ptr<AbstractStagingTexture> m_frame_dump_output_texture;
+  std::vector<std::unique_ptr<AbstractStagingTexture>> m_frame_dump_spare_textures;
   // Set when readback texture holds a frame that needs to be dumped.
   bool m_frame_dump_needs_flush = false;
   // Set when thread is processing output texture.

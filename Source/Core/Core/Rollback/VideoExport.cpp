@@ -6,16 +6,28 @@
 #include <atomic>
 #include <cstdio>
 #include <deque>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <span>
+#include <string>
 #include <vector>
+
+#ifdef _WIN32
+#include <windows.h>
+#else
+#include <fcntl.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
 
 #include <SFML/Network/IpAddress.hpp>
 #include <SFML/Network/TcpSocket.hpp>
 
 #include "AudioCommon/Mixer.h"
 #include "Common/Logging/Log.h"
+#include "Common/StringUtil.h"
 #include "Common/Swap.h"
 #include "Core/Core.h"
 #include "Core/CoreTiming.h"
@@ -24,14 +36,19 @@
 #include "Core/Orca/Profile.h"
 #include "Core/Rollback/Nv12.h"
 #include "Core/System.h"
+#include "VideoCommon/AsyncRequests.h"
+#include "VideoCommon/Fifo.h"
+#include "VideoCommon/FrameDumper.h"
 
 namespace Rollback::VideoExport
 {
 namespace
 {
-constexpr u32 VERSION = 3;
+constexpr u32 VERSION = 4;
 constexpr u8 PICTURE = 1;
+// How a picture is sent: after its size, or in a slot of the shared memory.
 constexpr u8 NV12 = 2;
+constexpr u8 IN_RING = 3;
 constexpr u8 SOUND = 2;
 constexpr u8 END = 3;
 constexpr std::size_t SOUND_BLOCK = 512;
@@ -60,6 +77,100 @@ const std::optional<Wish>& TheWish()
   return s_wish;
 }
 
+// The memory that the launcher shares with this process for the pictures: one after another, as
+// many as its file has room for. It stays mapped until the process ends.
+class Ring
+{
+public:
+  explicit Ring(std::size_t picture_bytes) : m_picture_bytes(picture_bytes)
+  {
+    const std::string path = Orca::GetEnv("PODRACE_VIDEO_RING");
+    if (path.empty())
+      return;
+    m_start = Map(path, picture_bytes, &m_slots);
+    if (m_start)
+      NOTICE_LOG_FMT(ROLLBACK, "Video: {} pictures of memory shared at {}", m_slots, path);
+    else
+      WARN_LOG_FMT(ROLLBACK, "Video: can't use {}, so pictures go through the socket", path);
+  }
+
+  // Without the memory, or for pictures of another size, there is no slot.
+  u32 Slots(std::size_t picture_bytes) const
+  {
+    return m_start && picture_bytes == m_picture_bytes ? m_slots : 0;
+  }
+  u8* Slot(u32 slot) const { return m_start + slot * m_picture_bytes; }
+
+private:
+  static u32 CountSlots(u64 file_bytes, std::size_t picture_bytes)
+  {
+    if (picture_bytes == 0 || file_bytes % picture_bytes != 0 ||
+        file_bytes / picture_bytes > MOST_SLOTS)
+    {
+      return 0;
+    }
+    return static_cast<u32>(file_bytes / picture_bytes);
+  }
+
+#ifdef _WIN32
+  static u8* Map(const std::string& path, std::size_t picture_bytes, u32* slots)
+  {
+    const HANDLE file = CreateFileW(UTF8ToWString(path).c_str(), GENERIC_READ | GENERIC_WRITE,
+                                    FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+                                    OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (file == INVALID_HANDLE_VALUE)
+      return nullptr;
+    void* start = nullptr;
+    LARGE_INTEGER size{};
+    if (GetFileSizeEx(file, &size))
+      *slots = CountSlots(static_cast<u64>(size.QuadPart), picture_bytes);
+    if (*slots != 0)
+    {
+      if (const HANDLE mapping = CreateFileMappingW(file, nullptr, PAGE_READWRITE, 0, 0, nullptr))
+      {
+        start = MapViewOfFile(mapping, FILE_MAP_READ | FILE_MAP_WRITE, 0, 0, 0);
+        // The view keeps what it needs of both.
+        CloseHandle(mapping);
+      }
+    }
+    CloseHandle(file);
+    return static_cast<u8*>(start);
+  }
+#else
+  static u8* Map(const std::string& path, std::size_t picture_bytes, u32* slots)
+  {
+    const int file = open(path.c_str(), O_RDWR | O_CLOEXEC);
+    if (file < 0)
+      return nullptr;
+    void* start = MAP_FAILED;
+    struct stat about{};
+    if (fstat(file, &about) == 0 && about.st_size > 0)
+      *slots = CountSlots(static_cast<u64>(about.st_size), picture_bytes);
+    if (*slots != 0)
+    {
+      start = mmap(nullptr, *slots * picture_bytes, PROT_READ | PROT_WRITE, MAP_SHARED, file, 0);
+    }
+    close(file);
+    return start == MAP_FAILED ? nullptr : static_cast<u8*>(start);
+  }
+#endif
+
+  static constexpr u64 MOST_SLOTS = 1024;
+
+  std::size_t m_picture_bytes;
+  u32 m_slots = 0;
+  u8* m_start = nullptr;
+};
+
+struct Connection
+{
+  sf::TcpSocket socket;
+  // Pictures put in the shared memory, and how many of their slots the launcher gave back. Only the
+  // frame dumper's thread uses these while the video runs.
+  u64 sent = 0;
+  u64 freed = 0;
+};
+
 // Sounds of one stream that follow each other.
 struct Pending
 {
@@ -75,9 +186,12 @@ std::array<std::deque<Pending>, 2> s_early;
 constexpr std::size_t EARLY_SAMPLES = 8192;
 // Where the pictures stop, if the game plays on a little after them. 0: where it ends.
 std::atomic<u64> s_quiet_ticks{0};
-// The socket's, as pictures and sounds come from different threads.
+// Once the video is over, or failed, no other begins.
+std::atomic<bool> s_over{false};
+// For s_connection and for what is sent, as pictures and sounds come from different threads. Nobody
+// holds it while waiting for the launcher to answer: they keep the connection open themselves.
 std::mutex s_mutex;
-std::optional<sf::TcpSocket> s_socket;
+std::shared_ptr<Connection> s_connection;
 
 void Put(std::vector<u8>* out, const void* data, std::size_t size)
 {
@@ -86,14 +200,54 @@ void Put(std::vector<u8>* out, const void* data, std::size_t size)
 }
 
 // With s_mutex. The launcher going away ends the video, and so the game.
-void Send(std::span<const u8> bytes)
+void Lost()
 {
-  if (!s_socket || s_socket->send(bytes.data(), bytes.size()) == sf::Socket::Status::Done)
+  if (!s_connection)
     return;
   ERROR_LOG_FMT(ROLLBACK, "Video: the launcher stopped listening");
+  s_over.store(true);
   s_active.store(false);
-  s_socket.reset();
+  s_connection.reset();
   Core::QueueHostJob([](Core::System& system) { Core::Stop(system); });
+}
+
+// With s_mutex.
+void Send(std::span<const u8> bytes)
+{
+  if (s_connection &&
+      s_connection->socket.send(bytes.data(), bytes.size()) != sf::Socket::Status::Done)
+  {
+    Lost();
+  }
+}
+
+// Without s_mutex. Waits until the launcher answers, or has gone (false). It answers with a byte
+// for each slot it gives back. Those that nobody asked for yet wait in the socket, never more than
+// there are slots.
+bool TakeAnswers(Connection* connection)
+{
+  std::array<u8, 64> answers;
+  std::size_t count = 0;
+  if (connection->socket.receive(answers.data(), answers.size(), count) != sf::Socket::Status::Done)
+  {
+    return false;
+  }
+  connection->freed += count;
+  return true;
+}
+
+// On the CPU thread. The last pictures may still be with the GPU or the frame dumper.
+void WaitForPictures()
+{
+  const auto finish = [] {
+    if (g_frame_dumper)
+      g_frame_dumper->FinishFramesInFlight();
+  };
+  auto& fifo = Core::System::GetInstance().GetFifo();
+  if (fifo.DualCoreNG())
+    fifo.WaitForSwap(fifo.QueueSwap(finish));
+  else
+    AsyncRequests::GetInstance()->PushBlockingEvent(finish);
 }
 
 u64 Nanoseconds(u64 ticks)
@@ -146,15 +300,16 @@ Size PictureSize()
 
 void Begin(u64 ticks)
 {
-  if (!Wanted() || Active())
+  if (!Wanted() || Active() || s_over.load())
     return;
   std::lock_guard lock(s_mutex);
-  s_socket.emplace();
-  if (s_socket->connect(sf::IpAddress::LocalHost, TheWish()->port, sf::seconds(10)) !=
+  s_connection = std::make_shared<Connection>();
+  if (s_connection->socket.connect(sf::IpAddress::LocalHost, TheWish()->port, sf::seconds(10)) !=
       sf::Socket::Status::Done)
   {
     ERROR_LOG_FMT(ROLLBACK, "Video: no launcher at port {}", TheWish()->port);
-    s_socket.reset();
+    s_over.store(true);
+    s_connection.reset();
     Core::QueueHostJob([](Core::System& system) { Core::Stop(system); });
     return;
   }
@@ -211,14 +366,26 @@ void Quiet(u64 ticks)
 
 void End(u64 ticks, bool whole)
 {
+  if (!Active())
+    return;
+  WaitForPictures();
   if (!s_active.exchange(false))
     return;
+  s_over.store(true);
   SendSound(0);
   SendSound(1);
-  std::lock_guard lock(s_mutex);
-  const u64 quiet = s_quiet_ticks.load();
-  Send(Head(END, whole ? 0 : 1, 0, quiet ? quiet : ticks));
-  s_socket.reset();
+  std::shared_ptr<Connection> connection;
+  {
+    std::lock_guard lock(s_mutex);
+    const u64 quiet = s_quiet_ticks.load();
+    Send(Head(END, whole ? 0 : 1, 0, quiet ? quiet : ticks));
+    connection = std::move(s_connection);
+  }
+  // Closing a socket with answers left in it can take back what was just sent. The launcher closes
+  // its side once it has read the end.
+  while (connection && connection->sent != 0 && TakeAnswers(connection.get()))
+  {
+  }
 }
 
 void Picture(const u8* rgba, int width, int height, int stride, u64 ticks)
@@ -228,11 +395,42 @@ void Picture(const u8* rgba, int width, int height, int stride, u64 ticks)
   // NV12 has a sample of colour for every four pixels.
   width &= ~1;
   height &= ~1;
-  // Only the frame dumper's thread comes here.
-  static std::vector<u8> s_nv12;
-  s_nv12.resize(static_cast<std::size_t>(width) * height * 3 / 2);
-  Nv12::From(rgba, stride, width, height, 0, 2, s_nv12.data());
   const std::array<u32, 2> size{static_cast<u32>(width), static_cast<u32>(height)};
+  const std::size_t bytes = static_cast<std::size_t>(width) * height * 3 / 2;
+  std::shared_ptr<Connection> connection;
+  {
+    std::lock_guard lock(s_mutex);
+    connection = s_connection;
+  }
+  if (!connection)
+    return;
+  // Only the frame dumper's thread comes here.
+  static const Ring s_ring(bytes);
+  if (const u32 slots = s_ring.Slots(bytes); slots != 0)
+  {
+    // Sounds go on being sent while this waits.
+    while (connection->sent - connection->freed >= slots)
+    {
+      if (!TakeAnswers(connection.get()))
+      {
+        std::lock_guard lock(s_mutex);
+        Lost();
+        return;
+      }
+    }
+    const u32 slot = static_cast<u32>(connection->sent % slots);
+    Nv12::From(rgba, stride, width, height, 0, 2, s_ring.Slot(slot));
+    ++connection->sent;
+    std::vector<u8> record = Head(PICTURE, IN_RING, sizeof(size) + sizeof(slot), ticks);
+    Put(&record, size.data(), sizeof(size));
+    Put(&record, &slot, sizeof(slot));
+    std::lock_guard lock(s_mutex);
+    Send(record);
+    return;
+  }
+  static std::vector<u8> s_nv12;
+  s_nv12.resize(bytes);
+  Nv12::From(rgba, stride, width, height, 0, 2, s_nv12.data());
   std::vector<u8> head = Head(PICTURE, NV12, sizeof(size) + s_nv12.size(), ticks);
   Put(&head, size.data(), sizeof(size));
   std::lock_guard lock(s_mutex);

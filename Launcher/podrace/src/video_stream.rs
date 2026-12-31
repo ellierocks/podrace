@@ -10,13 +10,15 @@
 //! Then records of `kind, stream, 0, 0`, the payload's size and a time in nanoseconds, followed by the payload.
 //! A picture's payload is its width and its height, both even, and the picture as NV12: a byte of light for
 //! every pixel, then two of colour for every four, for BT.709 video in video's range. That is what an encoder
-//! takes as it is. Its stream is 2. A sound's payload is its rate as two numbers and 16-bit stereo samples. The last record says when the part ends, and whether the replay played to there as it was
-//! recorded.
+//! takes as it is. Its stream is 2. With stream 3 the picture itself is in the memory that the game shares with
+//! the launcher (video_ring.rs), and the payload ends with the number of its slot instead. A sound's payload is
+//! its rate as two numbers and 16-bit stereo samples. The last record says when the part ends, and whether the
+//! replay played to there as it was recorded.
 
 use std::collections::VecDeque;
 use std::io::{self, Read};
 
-pub const VERSION: u32 = 3;
+pub const VERSION: u32 = 4;
 /// The file's sound.
 pub const SOUND_RATE: u64 = 48_000;
 const SECOND: u128 = 1_000_000_000;
@@ -25,6 +27,8 @@ const SOUND: u8 = 2;
 const END: u8 = 3;
 /// How a picture is sent.
 const NV12: u8 = 2;
+/// The same picture, left in a slot of the shared memory.
+const IN_RING: u8 = 3;
 /// Nothing a game sends is larger: a picture of 16384 by 16384.
 const MOST: u32 = 1 << 30;
 /// Sound blocks of one stream follow each other if their times agree this well.
@@ -59,8 +63,8 @@ pub struct Header {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Record {
-    /// Its rows are in the payload, four bytes a pixel.
-    Picture { ns: u64, width: u32, height: u32 },
+    /// It is in the payload as NV12, or in this slot of the shared memory.
+    Picture { ns: u64, width: u32, height: u32, slot: Option<u32> },
     /// Its samples are in the payload.
     Sound { ns: u64, stream: u8, rate: (u32, u32) },
     /// `whole`: the replay played to its end as it was recorded.
@@ -116,6 +120,13 @@ pub fn read_record(from: &mut impl Read, payload: &mut Vec<u8>) -> io::Result<Re
             ns,
             width: pair.0,
             height: pair.1,
+            slot: None,
+        }),
+        PICTURE if head[1] == IN_RING && picture_bytes(pair.0, pair.1).is_some() && payload.len() == 4 => Ok(Record::Picture {
+            ns,
+            width: pair.0,
+            height: pair.1,
+            slot: Some(u32::from_le_bytes(payload[..4].try_into().unwrap())),
         }),
         SOUND if pair.0 > 0 && pair.1 > 0 && payload.len() % 4 == 0 => Ok(Record::Sound {
             ns,
@@ -215,6 +226,23 @@ struct Voice {
     kept: VecDeque<[f32; 2]>,
     /// The next sample of the file that it hasn't reached.
     next: u64,
+    /// For each sample a point is built from, the furthest first: what turns the two angles of the point's own
+    /// place into that sample's, so that a point costs four sines and not two for each of its samples.
+    turns: Vec<[f64; 4]>,
+}
+
+/// How much narrower than the file's a sound's band is made, and how many samples a point reaches each way.
+fn reach(rate: f64) -> (f64, i64) {
+    // Going down in rate, sounds above the new limit have to go.
+    let narrow = (SOUND_RATE as f64 / rate).min(1.0);
+    (narrow, (SIDE as f64 / narrow).ceil() as i64)
+}
+
+fn turns(rate: f64) -> Vec<[f64; 4]> {
+    let (narrow, reach) = reach(rate);
+    let (wave, window) = (std::f64::consts::PI * narrow, std::f64::consts::PI * narrow / SIDE as f64);
+    let one = |k: i64| [(k as f64 * wave).cos(), (k as f64 * wave).sin(), (k as f64 * window).cos(), (k as f64 * window).sin()];
+    (-reach..reach).rev().map(one).collect()
 }
 
 impl Voice {
@@ -236,6 +264,7 @@ pub struct Mixer {
 }
 
 /// A point between samples, from those around it: a windowed sinc.
+#[cfg(test)]
 fn weight(distance: f64, narrow: f64) -> f64 {
     let x = distance * narrow;
     if x.abs() < 1e-9 {
@@ -273,9 +302,7 @@ impl Mixer {
     /// Writes what `voice` can give with the samples it has. With `all`, to its end.
     fn pour(voice: &mut Voice, sums: &mut VecDeque<[f32; 2]>, base: u64, all: bool) {
         let whole = voice.rate == SOUND_RATE as f64;
-        // Going down in rate, sounds above the new limit have to go.
-        let narrow = (SOUND_RATE as f64 / voice.rate).min(1.0);
-        let reach = if whole { 0 } else { (SIDE as f64 / narrow).ceil() as i64 };
+        let (narrow, reach) = if whole { (1.0, 0) } else { reach(voice.rate) };
         let kept_from = voice.count as i64 - voice.kept.len() as i64;
         loop {
             let position = (voice.next as f64 / SOUND_RATE as f64 - voice.begins) * voice.rate;
@@ -298,9 +325,19 @@ impl Mixer {
             let value = if whole {
                 sample(position.round() as i64)
             } else {
+                // `weight` for every sample around the point, from the sines of the point's own two angles.
+                let pi = std::f64::consts::PI;
+                let (wave, window) = ((position - middle as f64) * narrow * pi).sin_cos();
+                let (edge, flat) = ((position - middle as f64) * narrow * pi / SIDE as f64).sin_cos();
                 let mut sum = [0.0f64; 2];
-                for n in middle - reach + 1..=middle + reach {
-                    let w = weight((position - n as f64) * narrow, 1.0) * narrow;
+                for (n, turn) in (middle - reach + 1..=middle + reach).zip(&voice.turns) {
+                    let x = (position - n as f64) * narrow;
+                    let w = if x.abs() < 1e-9 {
+                        narrow
+                    } else {
+                        let sine = wave * turn[0] + window * turn[1];
+                        narrow * sine / (pi * x) * (0.5 + 0.5 * (flat * turn[2] - edge * turn[3]))
+                    };
                     let s = sample(n);
                     sum[0] += f64::from(s[0]) * w;
                     sum[1] += f64::from(s[1]) * w;
@@ -345,6 +382,7 @@ impl Mixer {
                     count: 0,
                     kept: VecDeque::new(),
                     next: next.max(self.base),
+                    turns: if hz == SOUND_RATE as f64 { Vec::new() } else { turns(hz) },
                 },
             ));
         }
@@ -432,9 +470,16 @@ mod tests {
         assert_eq!(read_header(&mut from).unwrap(), Header { rate: NTSC, begins_ns: 5_000 });
         assert_eq!(
             read_record(&mut from, &mut payload).unwrap(),
-            Record::Picture { ns: 7_000, width: 2, height: 2 }
+            Record::Picture { ns: 7_000, width: 2, height: 2, slot: None }
         );
         assert_eq!(payload, [1, 2, 3, 4, 5, 6]);
+        // The same picture left in the shared memory: its size and its slot.
+        let shared = [&picture[..8], &5u32.to_le_bytes()[..]].concat();
+        assert_eq!(
+            read_record(&mut record(PICTURE, IN_RING, 7_000, &shared).as_slice(), &mut payload).unwrap(),
+            Record::Picture { ns: 7_000, width: 2, height: 2, slot: Some(5) }
+        );
+        assert!(read_record(&mut record(PICTURE, IN_RING, 7_000, &picture).as_slice(), &mut payload).is_err());
         assert_eq!(
             read_record(&mut from, &mut payload).unwrap(),
             Record::Sound { ns: 8_000, stream: 1, rate: (54_000_000, 1686) }
@@ -585,6 +630,32 @@ mod tests {
             .map(|i| (f64::from(heard[i]) - tone(i as f64 / 48_000.0 - 0.25)).abs())
             .fold(0.0, f64::max);
         assert!(worst < 40.0, "off by {worst}");
+    }
+
+    /// A point's weights come from four sines. They are the ones that `weight` gives for each sample by itself.
+    #[test]
+    fn the_quick_weights_are_the_plain_ones() {
+        for rate in [32_029.47, 44_100.0, 54_000_000.0 / 1124.0, 96_000.0] {
+            let (narrow, reach) = reach(rate);
+            let turns = turns(rate);
+            assert_eq!(turns.len() as i64, 2 * reach);
+            for position in [0.0, 0.25, 17.5, 1234.999_999, 99_999.000_001] {
+                let middle = (position as f64).floor() as i64;
+                let pi = std::f64::consts::PI;
+                let (wave, window) = ((position - middle as f64) * narrow * pi).sin_cos();
+                let (edge, flat) = ((position - middle as f64) * narrow * pi / SIDE as f64).sin_cos();
+                for (n, turn) in (middle - reach + 1..=middle + reach).zip(&turns) {
+                    let x = (position - n as f64) * narrow;
+                    let plain = weight(x, 1.0) * narrow;
+                    let quick = if x.abs() < 1e-9 {
+                        narrow
+                    } else {
+                        narrow * (wave * turn[0] + window * turn[1]) / (pi * x) * (0.5 + 0.5 * (flat * turn[2] - edge * turn[3]))
+                    };
+                    assert!((plain - quick).abs() < 1e-9, "{rate} {position} {n}: {plain} {quick}");
+                }
+            }
+        }
     }
 
     #[test]

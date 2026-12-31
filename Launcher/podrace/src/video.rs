@@ -17,6 +17,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use crate::video_ring::Ring;
 use crate::video_stream::{self as stream, Frames, Header, Mixer, Place, Record};
 
 /// How long a game may take to start sending.
@@ -98,6 +99,19 @@ pub fn encoders() -> Vec<Encoder> {
     ]
 }
 
+impl Encoder {
+    /// The same encoder for a video that this many games play for at once. A graphics card encodes only so
+    /// many pictures a second however many games send them, and NVIDIA's take a quarter more of them in the
+    /// plainer kind of H.264, for files an eighth larger that look the same. With fewer games the card isn't
+    /// what they wait for.
+    pub fn for_games(mut self, games: usize) -> Encoder {
+        if self.name == "NVIDIA" && games >= 3 {
+            self.args.extend(words("-profile:v baseline"));
+        }
+        self
+    }
+}
+
 /// The encoder program: beside Podrace, or the system's.
 pub fn find_ffmpeg() -> Option<PathBuf> {
     let name = if cfg!(windows) { "ffmpeg.exe" } else { "ffmpeg" };
@@ -157,7 +171,18 @@ pub fn choose_encoder(ffmpeg: &Path, wish: &Wish) -> Result<Encoder, String> {
 }
 
 /// The most games that play for one video at once.
-pub const MOST_AT_ONCE: usize = 3;
+pub const MOST_AT_ONCE: usize = 8;
+
+/// How many games play for one video at once on a computer with this many processor threads. A game with its
+/// encoder and what carries its pictures keeps about two of them busy, and a third is left for the rest.
+pub fn games_at_once(threads: usize) -> usize {
+    (threads / 3).clamp(1, MOST_AT_ONCE)
+}
+
+/// The same for this computer.
+pub fn games_here() -> usize {
+    games_at_once(std::thread::available_parallelism().map_or(1, |threads| threads.get()))
+}
 
 /// Start the longest jobs first so a long last recording doesn't leave other workers idle.
 /// Only reorder the work queue. Parts are still named and joined in timeline order.
@@ -228,6 +253,10 @@ struct Shared {
     dir: PathBuf,
     /// Each part is a recording of its own, timed from its own start. They follow each other with nothing between.
     apart: bool,
+    /// Where each part's game leaves its pictures, where the system has shared memory.
+    rings: Vec<Option<Ring>>,
+    /// The fewest samples of sound that get an encoder of their own when the parts are joined.
+    sound_share: u64,
     stop: AtomicBool,
     frames: AtomicU64,
     /// To stop: the encoders, and the games' connections.
@@ -305,6 +334,57 @@ fn roomy(pipe: &ChildStdin) {
     let _ = pipe;
 }
 
+/// Whether pictures of this many bytes that are in shared memory are lent to the encoder's pipe (`lend`): where
+/// that can be done, and for pictures large enough to be worth it.
+fn lends(pipe: &ChildStdin, picture: u64) -> bool {
+    // For comparing the two ways in a test.
+    let copies = cfg!(test) && std::env::var_os("PODRACE_TEST_VIDEO_COPY").is_some();
+    cfg!(target_os = "linux") && picture >= 1 << 16 && !copies && unread(pipe) == Some(0)
+}
+
+/// How many bytes the encoder hasn't read from its pipe yet, where that can be asked.
+fn unread(pipe: &ChildStdin) -> Option<u64> {
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::fd::AsRawFd;
+        let mut bytes: libc::c_int = 0;
+        (unsafe { libc::ioctl(pipe.as_raw_fd(), libc::FIONREAD, &mut bytes) } == 0).then(|| bytes.max(0) as u64)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = pipe;
+        None
+    }
+}
+
+/// Puts a picture that is in shared memory in the pipe to an encoder without copying it: the pipe gets the
+/// memory's own pages, and the encoder reads from those. A picture is megabytes, and copying each one in
+/// took as long as the encoder took to read it. Until the encoder has read them (`unread`), the game mustn't
+/// write there.
+#[cfg(target_os = "linux")]
+fn lend(pipe: &ChildStdin, mut bytes: &[u8]) -> std::io::Result<()> {
+    use std::os::fd::AsRawFd;
+    while !bytes.is_empty() {
+        let part = libc::iovec { iov_base: bytes.as_ptr().cast_mut().cast(), iov_len: bytes.len() };
+        match unsafe { libc::vmsplice(pipe.as_raw_fd(), &part, 1, 0) } {
+            gave if gave > 0 => bytes = &bytes[gave as usize..],
+            0 => return Err(std::io::ErrorKind::WriteZero.into()),
+            _ => {
+                let why = std::io::Error::last_os_error();
+                if why.kind() != std::io::ErrorKind::Interrupted {
+                    return Err(why);
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(not(target_os = "linux"))]
+fn lend(mut pipe: &ChildStdin, bytes: &[u8]) -> std::io::Result<()> {
+    pipe.write_all(bytes)
+}
+
 /// What one part came to.
 struct Part {
     header: Header,
@@ -316,29 +396,79 @@ struct Part {
     for_encoder: Duration,
 }
 
-/// Takes one game's pictures and sound until it says the part is over.
-fn take_part(shared: &Shared, index: usize, from: TcpStream) -> Result<Part, String> {
-    let closed = |e: std::io::Error| format!("The game stopped sending: {e}");
-    let mut from = BufReader::with_capacity(1 << 16, from);
-    let header = stream::read_header(&mut from).map_err(closed)?;
-    let (mut frames, mut mixer) = (Frames::new(header), Mixer::new(header));
-    let sound_path = shared.part(index, "pcm");
-    let mut sound = std::fs::File::create(&sound_path).map_err(|e| format!("Couldn't write {}: {e}", sound_path.display()))?;
+/// A picture on its way to the encoder: read from the socket, or left in a slot of the shared memory.
+enum Pixels {
+    Read(Vec<u8>),
+    Slot(u32),
+}
+
+/// What the thread that writes to a part's encoder is told, in the pictures' order.
+enum Step {
+    /// The picture before it this many times more, then this one.
+    Show { pixels: Pixels, repeat_last: u64 },
+    /// It has no frame of its own. What it is in is given back in its turn.
+    Leave(Pixels),
+    /// The last picture this many times more. Nothing comes after it.
+    Finish(u64),
+}
+
+/// Writes one part's pictures to its encoder, which it starts with the first of them. It runs beside the thread
+/// that reads them from the game, so that neither the game nor the encoder waits while the other is served.
+/// Gives back which encoder it started, if any.
+fn write_pictures(
+    shared: &Shared,
+    index: usize,
+    header: Header,
+    steps: std::sync::mpsc::Receiver<Step>,
+    spare: std::sync::mpsc::Sender<Vec<u8>>,
+    mut game: Option<TcpStream>,
+) -> Result<Option<usize>, String> {
+    let full = |e: std::io::Error| format!("Couldn't write the video: {e}");
+    fn bytes<'a>(ring: Option<&'a Ring>, pixels: &'a Pixels) -> Result<&'a [u8], String> {
+        match pixels {
+            Pixels::Read(bytes) => Ok(bytes),
+            // The reader has looked: the slot is one that there is.
+            Pixels::Slot(slot) => ring.and_then(|ring| ring.slot(*slot)).ok_or_else(|| "The game named a picture that isn't there.".into()),
+        }
+    }
+    let ring = shared.rings[index].as_ref();
+    // What a picture was in may be written again: by the reader, or by the game once it hears so.
+    let mut done = |pixels: Pixels| match pixels {
+        // For the reader's next, where it reads them: with shared memory it has no use for one.
+        Pixels::Read(bytes) if ring.is_none() => _ = spare.send(bytes),
+        Pixels::Read(_) => {}
+        Pixels::Slot(slot) => {
+            // A game that has sent everything and closed needs no answer.
+            if game.as_mut().is_some_and(|game| game.write_all(&[slot as u8]).is_err()) {
+                game = None;
+            }
+        }
+    };
     let log = shared.part(index, "log");
     let mut encoder: Option<(usize, ChildStdin)> = None;
-    let (mut payload, mut last) = (Vec::new(), Vec::new());
-    let full = |e: std::io::Error| format!("Couldn't write the video: {e}");
-    let (mut for_game, mut for_encoder) = (Duration::ZERO, Duration::ZERO);
-    let ends_ns = loop {
-        let asked = Instant::now();
-        let record = stream::read_record(&mut from, &mut payload).map_err(closed)?;
-        for_game += asked.elapsed();
-        match record {
-            Record::Picture { ns, width, height } => {
-                if (width, height) != (shared.wish.width, shared.wish.height) {
-                    return Err(format!("The game sent pictures of {width} by {height}."));
-                }
-                let Place::Show { repeat_last } = frames.place(ns) else { continue };
+    let mut last: Option<Pixels> = None;
+    // How many bytes the encoder was given, and whether pictures in shared memory are lent to it. `read`: the
+    // pictures to give back, in the order they came, which is the order the game counts on. One that was lent
+    // has how many bytes the encoder had been given when it got that one for the last time: it goes back once
+    // the encoder has read that far.
+    let (mut given, mut lending) = (0u64, false);
+    let mut read: std::collections::VecDeque<(Pixels, Option<u64>)> = Default::default();
+    loop {
+        // While the encoder still has one to read, look again soon: the game may be waiting for that slot,
+        // and then nothing else comes.
+        let step = match read.front() {
+            Some((_, Some(_))) => match steps.recv_timeout(Duration::from_millis(1)) {
+                Ok(step) => Some(step),
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => None,
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+            },
+            _ => match steps.recv() {
+                Ok(step) => Some(step),
+                Err(_) => break,
+            },
+        };
+        match step {
+            Some(Step::Show { pixels, repeat_last }) => {
                 if encoder.is_none() {
                     let mut command = quiet(&shared.ffmpeg);
                     picture_input(&mut command, &shared.wish, header.rate);
@@ -346,40 +476,144 @@ fn take_part(shared: &Shared, index: usize, from: TcpStream) -> Result<Part, Str
                         .args(&shared.encoder.args)
                         .args(["-video_track_timescale", &header.rate.0.to_string(), "-f", "mp4"])
                         .arg(shared.part(index, "mp4"));
-                    let (at, stdin) = shared.encoder(command, &log)?;
-                    encoder = Some((at, stdin));
+                    encoder = Some(shared.encoder(command, &log)?);
+                    lending = lends(&encoder.as_ref().unwrap().1, stream::picture_bytes(shared.wish.width, shared.wish.height).unwrap_or(0));
                 }
                 let stdin = &mut encoder.as_mut().unwrap().1;
+                let mut give = |pixels: &Pixels| -> Result<u64, String> {
+                    let picture = bytes(ring, pixels)?;
+                    match pixels {
+                        Pixels::Slot(_) if lending => lend(stdin, picture),
+                        _ => stdin.write_all(picture),
+                    }
+                    .map_err(full)?;
+                    Ok(picture.len() as u64)
+                };
                 // The part's first frames show its first picture, if that one came late.
-                let again = if last.is_empty() { &payload } else { &last };
-                let gave = Instant::now();
                 for _ in 0..repeat_last {
-                    stdin.write_all(again).map_err(full)?;
+                    given += give(last.as_ref().unwrap_or(&pixels))?;
                 }
-                stdin.write_all(&payload).map_err(full)?;
-                for_encoder += gave.elapsed();
+                // The one before it has been given for the last time.
+                let before_it = given;
+                given += give(&pixels)?;
                 shared.frames.fetch_add(repeat_last + 1, Ordering::Relaxed);
-                std::mem::swap(&mut payload, &mut last);
-                sound.write_all(&mixer.take(ns)).map_err(full)?;
+                if let Some(before) = last.replace(pixels) {
+                    let lent = lending && matches!(before, Pixels::Slot(_));
+                    read.push_back((before, lent.then_some(before_it)));
+                }
             }
-            Record::Sound { ns, stream, rate } => mixer.sound(stream, ns, rate, &payload),
-            Record::End { ns, whole: true } => {
-                // The game waits to hear that everything arrived before it closes, and the next may wait for it.
-                let _ = from.get_ref().shutdown(std::net::Shutdown::Both);
-                break ns;
+            // It has no frame of its own, and its slot goes back in its turn: after the one before it, which
+            // may be shown again. That one is kept here from now on, so that its slot can go first.
+            Some(Step::Leave(pixels)) => {
+                if let Some(Pixels::Slot(slot)) = last {
+                    last = Some(Pixels::Read(bytes(ring, &Pixels::Slot(slot))?.to_vec()));
+                    read.push_back((Pixels::Slot(slot), lending.then_some(given)));
+                }
+                read.push_back((pixels, None));
             }
-            Record::End { .. } => return Err(NOT_AS_RECORDED.into()),
+            Some(Step::Finish(more)) => {
+                if let (Some((_, stdin)), Some(last)) = (&mut encoder, &last) {
+                    let picture = bytes(ring, last)?;
+                    for _ in 0..more {
+                        match last {
+                            Pixels::Slot(_) if lending => lend(stdin, picture),
+                            _ => stdin.write_all(picture),
+                        }
+                        .map_err(full)?;
+                    }
+                    shared.frames.fetch_add(more, Ordering::Relaxed);
+                }
+                break;
+            }
+            None => {}
         }
-    };
-    let Some((at, mut stdin)) = encoder else {
+        while let Some((_, at)) = read.front() {
+            // If the pipe can't say, all of it may be unread.
+            let unread = || encoder.as_ref().and_then(|(_, stdin)| unread(stdin)).unwrap_or(u64::MAX);
+            if at.is_some_and(|at| given.saturating_sub(unread()) < at) {
+                break;
+            }
+            done(read.pop_front().unwrap().0);
+        }
+    }
+    // Its input closes here, and it writes what it still has.
+    Ok(encoder.map(|(at, _)| at))
+}
+
+/// Takes one game's pictures and sound until it says the part is over.
+fn take_part(shared: &Shared, index: usize, from: TcpStream) -> Result<Part, String> {
+    let closed = |e: std::io::Error| format!("The game stopped sending: {e}");
+    let answers = from.try_clone().ok();
+    let mut from = BufReader::with_capacity(1 << 16, from);
+    let header = stream::read_header(&mut from).map_err(closed)?;
+    let (mut frames, mut mixer) = (Frames::new(header), Mixer::new(header));
+    let sound_path = shared.part(index, "pcm");
+    let mut sound = std::fs::File::create(&sound_path).map_err(|e| format!("Couldn't write {}: {e}", sound_path.display()))?;
+    let log = shared.part(index, "log");
+    let full = |e: std::io::Error| format!("Couldn't write the video: {e}");
+    let (mut for_game, mut for_encoder) = (Duration::ZERO, Duration::ZERO);
+    // A picture or two wait here for the encoder while the next is read.
+    let (steps, taken) = std::sync::mpsc::sync_channel::<Step>(2);
+    let (spare, spares) = std::sync::mpsc::channel::<Vec<u8>>();
+    let (ends_ns, encoder) = std::thread::scope(|scope| {
+        let writer = std::thread::Builder::new()
+            .name(format!("video-write-{index}"))
+            .spawn_scoped(scope, move || write_pictures(shared, index, header, taken, spare, answers))
+            .map_err(|e| format!("Couldn't start writing the video: {e}"))?;
+        let mut payload = Vec::new();
+        let mut read = || -> Result<u64, String> {
+            loop {
+                let asked = Instant::now();
+                let record = stream::read_record(&mut from, &mut payload).map_err(closed)?;
+                for_game += asked.elapsed();
+                match record {
+                    Record::Picture { ns, width, height, slot } => {
+                        if (width, height) != (shared.wish.width, shared.wish.height) {
+                            return Err(format!("The game sent pictures of {width} by {height}."));
+                        }
+                        let pixels = match slot {
+                            Some(slot) if shared.rings[index].as_ref().is_some_and(|ring| ring.slot(slot).is_some()) => Pixels::Slot(slot),
+                            Some(_) => return Err("The game named a picture that isn't there.".into()),
+                            None => Pixels::Read(std::mem::replace(&mut payload, spares.try_recv().unwrap_or_default())),
+                        };
+                        let placed = frames.place(ns);
+                        let step = match placed {
+                            Place::Show { repeat_last } => Step::Show { pixels, repeat_last },
+                            Place::Leave => Step::Leave(pixels),
+                        };
+                        let gave = Instant::now();
+                        // The writer has stopped, and says why below.
+                        if steps.send(step).is_err() {
+                            return Ok(ns);
+                        }
+                        for_encoder += gave.elapsed();
+                        if placed != Place::Leave {
+                            sound.write_all(&mixer.take(ns)).map_err(full)?;
+                        }
+                    }
+                    Record::Sound { ns, stream, rate } => mixer.sound(stream, ns, rate, &payload),
+                    Record::End { ns, whole: true } => {
+                        // The game waits to hear that everything arrived before it closes, and the next may wait for it.
+                        let _ = from.get_ref().shutdown(std::net::Shutdown::Both);
+                        return Ok(ns);
+                    }
+                    Record::End { .. } => return Err(NOT_AS_RECORDED.into()),
+                }
+            }
+        };
+        let ends_ns = read();
+        if let Ok(ends_ns) = ends_ns {
+            let _ = steps.send(Step::Finish(frames.finish(ends_ns)));
+        }
+        // Without its end the writer stops when this closes.
+        drop(steps);
+        let encoder = writer.join().unwrap_or_else(|_| Err("The video stopped unexpectedly.".into()));
+        // What went wrong first: the encoder's reason, if the reader only stopped because of it.
+        encoder.and_then(|encoder| Ok::<_, String>((ends_ns?, encoder)))
+    })?;
+    let Some(at) = encoder else {
         return Err("The game sent no pictures.".into());
     };
-    let more = frames.finish(ends_ns);
-    for _ in 0..more {
-        stdin.write_all(&last).map_err(full)?;
-    }
-    shared.frames.fetch_add(more, Ordering::Relaxed);
-    drop(stdin);
     sound.write_all(&mixer.finish(ends_ns)).map_err(full)?;
     sound.flush().map_err(full)?;
     shared.finish_encoder(at, &log)?;
@@ -457,11 +691,139 @@ fn black(shared: &Shared, index: usize, frames: u64, rate: (u32, u32)) -> Result
     Ok(path)
 }
 
+/// The samples in one of the encoded sound's frames.
+const SOUND_FRAME: u64 = 1024;
+/// The fewest samples of sound that get an encoder of their own when the parts are joined: half a minute.
+const SOUND_SHARE: u64 = 30 * stream::SOUND_RATE;
+/// How many frames of the sound around its share an encoder is given too, before it and after it. Its frames
+/// overlap, and it listens ahead and remembers, so that its first and last frames come out as those of an
+/// encoder that had been given everything.
+const SOUND_LEAD: u64 = 8;
+const SOUND_TAIL: u64 = 4;
+
+/// A run's sound in order: silence for as long as the game was closed before a part, then that part's.
+struct Sound {
+    /// Each with its samples, and its file if it isn't silence.
+    pieces: Vec<(u64, Option<PathBuf>)>,
+}
+
+impl Sound {
+    fn samples(&self) -> u64 {
+        self.pieces.iter().map(|(samples, _)| samples).sum()
+    }
+
+    /// Writes the samples from `from` to before `to`, as 16-bit stereo. Before the run and after it there is
+    /// silence. Gives up quietly when `out` closes: its encoder says why.
+    fn write(&self, from: u64, to: u64, out: &mut impl Write) -> Result<(), String> {
+        let quiet = vec![0u8; 1 << 16];
+        let silence = |samples: u64, out: &mut dyn Write| {
+            let mut left = samples as usize * 4;
+            while left > 0 && out.write_all(&quiet[..left.min(quiet.len())]).is_ok() {
+                left -= left.min(quiet.len());
+            }
+        };
+        let mut block = vec![0u8; 1 << 20];
+        let mut begins = 0;
+        for (samples, path) in &self.pieces {
+            let (first, end) = (from.max(begins), to.min(begins + samples));
+            begins += samples;
+            if first >= end {
+                continue;
+            }
+            let Some(path) = path else {
+                silence(end - first, out);
+                continue;
+            };
+            let unread = |e: std::io::Error| format!("Couldn't read {}: {e}", path.display());
+            let mut file = std::fs::File::open(path).map_err(unread)?;
+            std::io::Seek::seek(&mut file, std::io::SeekFrom::Start((first - (begins - samples)) * 4)).map_err(unread)?;
+            let mut left = (end - first) as usize * 4;
+            while left > 0 {
+                let got = file.read(&mut block[..left.min(1 << 20)]).map_err(unread)?;
+                if got == 0 || out.write_all(&block[..got]).is_err() {
+                    break;
+                }
+                left -= got;
+            }
+            // A file that is short of what its part counted is silent from there.
+            silence(left as u64 / 4, out);
+        }
+        silence(to.saturating_sub(begins.max(from)), out);
+        Ok(())
+    }
+}
+
+/// The frames of encoded sound in a file of them, each with its seven or nine bytes of header.
+fn sound_frames(bytes: &[u8]) -> Option<Vec<&[u8]>> {
+    let (mut frames, mut at) = (Vec::new(), 0);
+    while at < bytes.len() {
+        let head = bytes.get(at..at + 7)?;
+        let length = (usize::from(head[3] & 3) << 11) | (usize::from(head[4]) << 3) | usize::from(head[5] >> 5);
+        if head[0] != 0xff || head[1] & 0xf0 != 0xf0 || length < 7 {
+            return None;
+        }
+        frames.push(bytes.get(at..at + length)?);
+        at += length;
+    }
+    Some(frames)
+}
+
+/// How many sounds were encoded in shares, for a test to tell that from one encoder taking it all.
+#[cfg(test)]
+static SOUNDS_IN_SHARES: AtomicU64 = AtomicU64::new(0);
+
+/// Encodes a long run's sound with several encoders at once, each a share of it, and puts their frames in one
+/// file. One encoder takes a second for every minute or so of sound, which for an hour is as long as everything
+/// else. Gives back that file, or None for sound that one encoder is to take.
+fn encode_sound(shared: &Shared, sound: &Sound) -> Result<Option<PathBuf>, String> {
+    let frames = sound.samples().div_ceil(SOUND_FRAME);
+    let threads = std::thread::available_parallelism().map_or(1, |threads| threads.get()) as u64;
+    let shares = threads.min(sound.samples() / shared.sound_share.max(SOUND_FRAME));
+    if shares < 2 {
+        return Ok(None);
+    }
+    let edge = |share: u64| frames * share / shares;
+    let encoded: Vec<Result<Vec<u8>, String>> = std::thread::scope(|scope| {
+        let encoders: Vec<_> = (0..shares)
+            .map(|share| {
+                scope.spawn(move || {
+                    let (path, log) = (shared.dir.join(format!("sound-{share}.aac")), shared.dir.join(format!("sound-{share}.log")));
+                    let mut command = quiet(&shared.ffmpeg);
+                    command
+                        .args(["-f", "s16le", "-ar", &stream::SOUND_RATE.to_string(), "-ac", "2", "-i", "pipe:0"])
+                        .args(["-c:a", "aac", "-b:a", "192k", "-f", "adts"])
+                        .arg(&path);
+                    let (at, mut stdin) = shared.encoder(command, &log)?;
+                    // The first has nothing before it, and begins as one encoder of everything would.
+                    let lead = SOUND_LEAD.min(edge(share));
+                    sound.write((edge(share) - lead) * SOUND_FRAME, (edge(share + 1) + SOUND_TAIL) * SOUND_FRAME, &mut stdin)?;
+                    drop(stdin);
+                    shared.finish_encoder(at, &log)?;
+                    let bytes = std::fs::read(&path).map_err(|e| format!("Couldn't read {}: {e}", path.display()))?;
+                    let _ = std::fs::remove_file(&path);
+                    // An encoder's first frame is what it starts up with, before any of the sound.
+                    let (skip, take) = if share == 0 { (0, edge(1) + 1) } else { (lead + 1, edge(share + 1) - edge(share)) };
+                    let all = sound_frames(&bytes).filter(|all| all.len() as u64 >= skip + take);
+                    let all = all.ok_or("The sound's encoder wrote too little.")?;
+                    Ok(all[skip as usize..(skip + take) as usize].concat())
+                })
+            })
+            .collect();
+        encoders.into_iter().map(|encoder| encoder.join().unwrap_or_else(|_| Err("The sound stopped unexpectedly.".into()))).collect()
+    });
+    let path = shared.dir.join("sound.aac");
+    let mut file = std::fs::File::create(&path).map_err(|e| format!("Couldn't write {}: {e}", path.display()))?;
+    for share in encoded {
+        file.write_all(&share?).map_err(|e| format!("Couldn't write {}: {e}", path.display()))?;
+    }
+    Ok(Some(path))
+}
+
 /// Joins the parts' pictures as they are and encodes the sound beside them. Gives back the frames it added
 /// between parts.
 fn join(shared: &Shared, parts: &[Part]) -> Result<u64, String> {
     let list = shared.dir.join("parts.txt");
-    let (mut names, mut silences, mut added) = (String::new(), Vec::new(), 0);
+    let (mut names, mut sound, mut added) = (String::new(), Sound { pieces: Vec::new() }, 0);
     for (index, part) in parts.iter().enumerate() {
         if part.header.rate != parts[0].header.rate {
             return Err("Two parts of the run don't fit: they have different numbers of pictures a second.".into());
@@ -471,39 +833,52 @@ fn join(shared: &Shared, parts: &[Part]) -> Result<u64, String> {
             names += &listed(&black(shared, index, frames, part.header.rate)?);
             added += frames;
         }
-        silences.push(samples);
+        sound.pieces.push((samples, None));
+        let path = shared.part(index, "pcm");
+        let length = std::fs::metadata(&path).map_err(|e| format!("Couldn't read {}: {e}", path.display()))?.len();
+        sound.pieces.push((length / 4, Some(path)));
         names += &listed(&shared.part(index, "mp4"));
     }
     std::fs::write(&list, names).map_err(|e| format!("Couldn't write {}: {e}", list.display()))?;
     let whole = shared.dir.join("whole.mp4");
-    let mut command = quiet(&shared.ffmpeg);
-    command
-        .args(["-f", "concat", "-safe", "0", "-i"])
-        .arg(&list)
-        .args(["-f", "s16le", "-ar", &stream::SOUND_RATE.to_string(), "-ac", "2", "-i", "pipe:0"])
-        .args(["-map", "0:v", "-map", "1:a", "-c:v", "copy", "-c:a", "aac", "-b:a", "192k"])
-        .args(["-movflags", "+faststart", "-f", "mp4"])
-        .arg(&whole);
     let log = shared.dir.join("join.log");
-    let (at, mut stdin) = shared.encoder(command, &log)?;
-    let mut block = vec![0u8; 1 << 20];
-    for (index, silence) in silences.into_iter().enumerate() {
-        let quiet = vec![0u8; 1 << 16];
-        let mut left = silence as usize * 4;
-        while left > 0 && stdin.write_all(&quiet[..left.min(quiet.len())]).is_ok() {
-            left -= left.min(quiet.len());
-        }
-        let path = shared.part(index, "pcm");
-        let mut sound = std::fs::File::open(&path).map_err(|e| format!("Couldn't read {}: {e}", path.display()))?;
-        loop {
-            let got = sound.read(&mut block).map_err(|e| format!("Couldn't read {}: {e}", path.display()))?;
-            if got == 0 || stdin.write_all(&block[..got]).is_err() {
-                break;
+    let mux = |encoded: Option<&Path>| -> Result<(), String> {
+        let mut command = quiet(&shared.ffmpeg);
+        command.args(["-f", "concat", "-safe", "0", "-i"]).arg(&list);
+        match encoded {
+            Some(encoded) => {
+                // Its first frame is the encoder starting up, which a player leaves out when it is told that
+                // the sound begins that much before the pictures.
+                let before = format!("-{:.6}", SOUND_FRAME as f64 / stream::SOUND_RATE as f64);
+                command.args(["-itsoffset", &before, "-f", "aac", "-i"]).arg(encoded);
+                command.args(["-map", "0:v", "-map", "1:a", "-c", "copy"]);
+            }
+            None => {
+                command.args(["-f", "s16le", "-ar", &stream::SOUND_RATE.to_string(), "-ac", "2", "-i", "pipe:0"]);
+                command.args(["-map", "0:v", "-map", "1:a", "-c:v", "copy", "-c:a", "aac", "-b:a", "192k"]);
             }
         }
+        command.args(["-movflags", "+faststart", "-f", "mp4"]).arg(&whole);
+        let (at, mut stdin) = shared.encoder(command, &log)?;
+        if encoded.is_none() {
+            sound.write(0, sound.samples(), &mut stdin)?;
+        }
+        drop(stdin);
+        shared.finish_encoder(at, &log)
+    };
+    // If the encoders can't share it, or this FFmpeg can't write their frames or read them back, one takes
+    // it all, as it did before there were shares.
+    let stopped = || shared.stop.load(Ordering::Acquire);
+    let encoded = encode_sound(shared, &sound).unwrap_or(None).filter(|_| !stopped());
+    let shared_sound = encoded.as_deref().is_some_and(|encoded| mux(Some(encoded)).is_ok());
+    #[cfg(test)]
+    SOUNDS_IN_SHARES.fetch_add(u64::from(shared_sound), Ordering::Relaxed);
+    if !shared_sound {
+        if stopped() {
+            return Err("Stopped.".into());
+        }
+        mux(None)?;
     }
-    drop(stdin);
-    shared.finish_encoder(at, &log)?;
     std::fs::rename(&whole, &shared.wish.out).map_err(|e| format!("Couldn't write {}: {e}", shared.wish.out.display()))?;
     Ok(added)
 }
@@ -525,7 +900,7 @@ impl Job {
         parts: usize,
         wake: impl Fn() + Send + Sync + 'static,
     ) -> Result<Job, String> {
-        Self::begin(ffmpeg, encoder, wish, parts, false, wake)
+        Self::begin(ffmpeg, encoder, wish, parts, false, SOUND_SHARE, wake)
     }
 
     /// The same for a run whose parts are recordings of their own, such as a combined GameCube run: each is
@@ -537,7 +912,7 @@ impl Job {
         parts: usize,
         wake: impl Fn() + Send + Sync + 'static,
     ) -> Result<Job, String> {
-        Self::begin(ffmpeg, encoder, wish, parts, true, wake)
+        Self::begin(ffmpeg, encoder, wish, parts, true, SOUND_SHARE, wake)
     }
 
     fn begin(
@@ -546,6 +921,7 @@ impl Job {
         wish: Wish,
         parts: usize,
         apart: bool,
+        sound_share: u64,
         wake: impl Fn() + Send + Sync + 'static,
     ) -> Result<Job, String> {
         let folder = wish.out.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
@@ -562,12 +938,17 @@ impl Job {
             .map(|l| l.local_addr().map(|a| a.port()))
             .collect::<Result<_, _>>()
             .map_err(|e| e.to_string())?;
+        static VIDEOS: AtomicU64 = AtomicU64::new(0);
+        let video = VIDEOS.fetch_add(1, Ordering::Relaxed);
+        let rings = (0..listeners.len()).map(|part| Ring::create(&format!("{video}-{part}"), wish.width, wish.height)).collect();
         let shared = Arc::new(Shared {
             wish,
             ffmpeg,
             encoder,
             dir: dir.path().to_owned(),
             apart,
+            rings,
+            sound_share,
             stop: AtomicBool::new(false),
             frames: AtomicU64::new(0),
             children: Mutex::default(),
@@ -585,13 +966,14 @@ impl Job {
                 .enumerate()
                 .map(|(index, listener)| {
                     let shared = work.clone();
-                    std::thread::spawn(move || {
+                    let take = move || {
                         let part = accept(&shared, index, &listener).and_then(|from| take_part(&shared, index, from));
                         if let Err(why) = &part {
                             shared.fail(why.clone());
                         }
                         part
-                    })
+                    };
+                    std::thread::Builder::new().name(format!("video-read-{index}")).spawn(take).expect("a thread")
                 })
                 .collect();
             let parts: Result<Vec<Part>, String> = takers
@@ -633,9 +1015,14 @@ impl Job {
         &self.ports
     }
 
-    /// What a game needs to be told: where to send, and at which size.
+    /// What a game needs to be told: where to send, at which size, and after an `@` the memory to leave its
+    /// pictures in, if there is such (`env_parts`).
     pub fn env(&self, part: usize) -> String {
-        format!("{}:{}x{}", self.ports[part], self.shared.wish.width, self.shared.wish.height)
+        let to = format!("{}:{}x{}", self.ports[part], self.shared.wish.width, self.shared.wish.height);
+        match self.shared.rings[part].as_ref().and_then(|ring| ring.path().to_str()) {
+            Some(ring) => format!("{to}@{ring}"),
+            None => to,
+        }
     }
 
     pub fn encoder_name(&self) -> &'static str {
@@ -652,6 +1039,14 @@ impl Job {
     /// For whoever starts the games, to say how they are doing.
     pub fn games(&self) -> Games {
         Games(self.shared.clone())
+    }
+}
+
+/// `Job::env`'s answer as what a game's `PODRACE_VIDEO` is, and its `PODRACE_VIDEO_RING` if it gets one.
+pub fn env_parts(to: &str) -> (&str, Option<&Path>) {
+    match to.split_once('@') {
+        Some((to, ring)) => (to, Some(Path::new(ring))),
+        None => (to, None),
     }
 }
 
@@ -728,6 +1123,102 @@ mod tests {
         }
         bytes.extend(record(3, u8::from(!whole), begins_ns + frames * 1_000_000_000 / 60, [0; 2], &[]));
         to.write_all(&bytes).unwrap();
+    }
+
+    /// The same game with its pictures left in the shared memory, as `PODRACE_VIDEO_RING` asks: it writes each
+    /// one in the next slot, names the slot, and waits for one to be given back when all are in use.
+    fn play_shared(job: &Job, part: usize, wish: &Wish, begins_ns: u64, frames: u64) {
+        let to = job.env(part);
+        let (to, ring) = env_parts(&to);
+        let ring = ring.expect("shared memory").to_owned();
+        let port: u16 = to.split(':').next().unwrap().parse().unwrap();
+        let mut to = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
+        let mut ring = std::fs::OpenOptions::new().write(true).open(ring).unwrap();
+        let bytes = stream::picture_bytes(wish.width, wish.height).unwrap();
+        let slots = ring.metadata().unwrap().len() / bytes;
+        assert_eq!(slots, u64::from(crate::video_ring::SLOTS));
+        let mut hello = b"PODV".to_vec();
+        for n in [stream::VERSION, 60, 1] {
+            hello.extend_from_slice(&n.to_le_bytes());
+        }
+        hello.extend_from_slice(&begins_ns.to_le_bytes());
+        to.write_all(&hello).unwrap();
+        let first = stream::frame_at(begins_ns, (60, 1));
+        let (mut sent, mut back) = (0u64, 0u64);
+        let mut send = |ns: u64, shade: u8| {
+            while sent - back >= slots {
+                let mut given = [0u8; 1];
+                to.read_exact(&mut given).unwrap();
+                back += 1;
+            }
+            let mut picture = stream::black(wish.width, wish.height);
+            picture[..(wish.width * wish.height) as usize].fill(16 + ((u32::from(shade) * 219 + 127) / 255) as u8);
+            std::io::Seek::seek(&mut ring, std::io::SeekFrom::Start(sent % slots * bytes)).unwrap();
+            ring.write_all(&picture).unwrap();
+            let mut record = vec![1u8, 3, 0, 0];
+            record.extend_from_slice(&12u32.to_le_bytes());
+            record.extend_from_slice(&ns.to_le_bytes());
+            for n in [wish.width, wish.height, (sent % slots) as u32] {
+                record.extend_from_slice(&n.to_le_bytes());
+            }
+            to.write_all(&record).unwrap();
+            sent += 1;
+        };
+        for n in 0..frames {
+            let ns = begins_ns + n * 1_000_000_000 / 60;
+            // Every tenth frame has no picture, and shows the one before it again.
+            if n % 10 == 5 {
+                continue;
+            }
+            send(ns, ((first + n) % 200) as u8 + 20);
+            // And some pictures come twice in a frame. The second, all white, is left out.
+            if n % 10 == 4 || n % 10 == 8 {
+                send(ns, 255);
+            }
+        }
+        let mut end = vec![3u8, 0, 0, 0];
+        end.extend_from_slice(&0u32.to_le_bytes());
+        end.extend_from_slice(&(begins_ns + frames * 1_000_000_000 / 60).to_le_bytes());
+        to.write_all(&end).unwrap();
+        // As the games do: closing with slots given back and unread could take the end away with them.
+        let _ = to.shutdown(std::net::Shutdown::Write);
+        let _ = to.read_to_end(&mut Vec::new());
+    }
+
+    /// Pictures that a game leaves in the shared memory come out as the ones it sends: every frame, in order,
+    /// with the frames that show a picture again and without the pictures that have no frame. The game gets
+    /// every slot back, or it would stop after the first few, and none while its picture may still be shown.
+    #[test]
+    fn pictures_left_in_shared_memory_become_the_video() {
+        let Some(ffmpeg) = find_ffmpeg() else {
+            eprintln!("no ffmpeg: skipped");
+            return;
+        };
+        for (width, height) in [(64, 48), (854, 480)] {
+            let dir = tempfile::tempdir().unwrap();
+            let wish = Wish { out: dir.path().join("run.mp4"), width, height };
+            let job = Job::start(ffmpeg.clone(), software(), wish.clone(), 2, || {}).unwrap();
+            if env_parts(&job.env(0)).1.is_none() {
+                eprintln!("no shared memory here: skipped");
+                return;
+            }
+            // One part through the memory and one through the socket, as a game that couldn't open it sends.
+            play_shared(&job, 0, &wish, 0, 90);
+            play(job.ports()[1], &wish, 90 * 1_000_000_000 / 60, 30, true);
+            let State::Done(summary) = wait(&job) else {
+                panic!("{:?}", job.state());
+            };
+            assert_eq!((summary.frames, summary.held, summary.left), (120, 9, 18));
+            let mut command = quiet(&ffmpeg);
+            // A corner of each, not the whole scaled down: FFmpeg widens the range twice on that way from this size.
+            command.arg("-i").arg(&wish.out).args(["-map", "0:v", "-vf", "crop=2:2:0:0", "-pix_fmt", "gray", "-f", "rawvideo", "-"]);
+            let shades = command.stdin(Stdio::null()).output().unwrap().stdout;
+            assert_eq!(shades.len(), 120 * 4);
+            // The game's first 90 frames: each its own picture, or the one before it where it had none.
+            let shown = |n: usize| if n < 90 && n % 10 == 5 { n - 1 } else { n };
+            let off = shades.chunks(4).enumerate().map(|(n, s)| (i32::from(s[0]) - (shown(n) as i32 % 200 + 20)).abs()).max();
+            assert!(off <= Some(2), "{width} by {height}: pictures off by {off:?}");
+        }
     }
 
     fn wait(job: &Job) -> State {
@@ -819,6 +1310,79 @@ mod tests {
         drop(job);
         let left: Vec<_> = std::fs::read_dir(dir.path()).unwrap().map(|e| e.unwrap().file_name()).collect();
         assert_eq!(left, ["run.mp4"]);
+    }
+
+    /// A long run's sound is encoded a share at a time, by several encoders at once. It comes out as one
+    /// encoder's would: every sample at its place, and nothing to hear where two shares meet.
+    #[test]
+    fn sound_encoded_in_shares_has_no_seams() {
+        let Some(ffmpeg) = find_ffmpeg() else {
+            eprintln!("no ffmpeg: skipped");
+            return;
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let wish = Wish {
+            out: dir.path().join("run.mp4"),
+            width: 64,
+            height: 48,
+        };
+        // Shares of a second and a bit, which don't end where the parts do.
+        let job = Job::begin(ffmpeg.clone(), software(), wish.clone(), 2, false, 50_000, || {}).unwrap();
+        let cut = 250 * 1_000_000_000 / 60;
+        play(job.ports()[0], &wish, 0, 250, true);
+        play(job.ports()[1], &wish, cut, 230, true);
+        let State::Done(summary) = wait(&job) else {
+            panic!("{:?}", job.state());
+        };
+        assert_eq!(summary.frames, 480);
+        if std::thread::available_parallelism().map_or(1, |threads| threads.get()) < 2 {
+            return;
+        }
+        // An FFmpeg that can write and read the encoders' frames, as the one that comes with Podrace can, did
+        // it in shares. Another leaves it to one encoder, which the rest of this passes with as well.
+        let formats = |list: &str| String::from_utf8_lossy(&Command::new(&ffmpeg).args(["-hide_banner", list]).output().unwrap().stdout).into_owned();
+        let can = formats("-muxers").lines().any(|line| line.contains(" adts ")) && formats("-demuxers").lines().any(|line| line.contains(" aac "));
+        assert_eq!(SOUNDS_IN_SHARES.load(Ordering::Relaxed) > 0, can);
+        let counts = probe(&ffmpeg, &wish.out, "stream=codec_name,nb_read_frames");
+        // Eight seconds in frames of 1,024 samples. The one before them, which an encoder starts up with, is
+        // marked to be left out, as it is in a file that one encoder made.
+        assert_eq!(counts, "h264,480 aac,375");
+        let mut command = quiet(&ffmpeg);
+        command.arg("-i").arg(&wish.out).args(["-map", "0:a", "-f", "s16le", "-"]);
+        let sound = command.stdin(Stdio::null()).output().unwrap().stdout;
+        let heard: Vec<f64> = sound.chunks_exact(4).map(|s| f64::from(i16::from_le_bytes([s[0], s[1]]))).collect();
+        assert!((384_000..=385_024).contains(&heard.len()), "{} samples", heard.len());
+        // The tone is where it was sent, to the sample, all the way through.
+        let worst = (2_000..382_000)
+            .map(|i| (heard[i] - 6000.0 * (i as f64 / 48_000.0 * 440.0 * std::f64::consts::TAU).sin()).abs())
+            .fold(0.0, f64::max);
+        assert!(worst < 300.0, "sound off by {worst}");
+        drop(job);
+        let left: Vec<_> = std::fs::read_dir(dir.path()).unwrap().map(|e| e.unwrap().file_name()).collect();
+        assert_eq!(left, ["run.mp4"]);
+    }
+
+    #[test]
+    fn frames_of_sound_are_found_by_their_headers() {
+        // Two frames of 9 and 8 bytes, the first with a check after its header.
+        let one = [0xff, 0xf0, 0x4c, 0x80, 0x01, 0x3f, 0xfc, 1, 2];
+        let two = [0xff, 0xf1, 0x4c, 0x80, 0x01, 0x1f, 0xfc, 3];
+        let both = [&one[..], &two[..]].concat();
+        assert_eq!(sound_frames(&both), Some(vec![&one[..], &two[..]]));
+        assert_eq!(sound_frames(&both[..12]), None);
+        assert_eq!(sound_frames(&[0u8; 16]), None);
+        assert_eq!(sound_frames(&[]), Some(Vec::new()));
+    }
+
+    #[test]
+    fn more_processor_threads_get_more_games() {
+        assert_eq!([2, 4, 6, 8, 12, 16, 24, 64].map(games_at_once), [1, 1, 2, 2, 4, 5, 8, 8]);
+    }
+
+    #[test]
+    fn a_games_place_and_its_shared_memory_are_told_apart() {
+        assert_eq!(env_parts("5000:1920x1080"), ("5000:1920x1080", None));
+        assert_eq!(env_parts("5000:64x48@/dev/shm/x-1"), ("5000:64x48", Some(Path::new("/dev/shm/x-1"))));
     }
 
     /// The PC game is closed and started again between the recordings of a run. The video keeps that time.

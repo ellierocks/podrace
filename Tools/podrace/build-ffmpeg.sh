@@ -3,7 +3,9 @@
 # ffmpeg-LICENSE.txt. Save as video… runs it (Launcher/podrace/src/video.rs), and finds it beside the launcher.
 #
 # It has only what that needs, which keeps it to a few megabytes: the games' raw pictures and sound in, H.264
-# from a graphics card (NVIDIA, AMD) or from x264, AAC, and MP4 out. With x264 it is under the GNU GPL v2 or
+# from a graphics card (NVIDIA, AMD) or from x264, AAC, and MP4 out. AAC also on its own (ADTS), out and in: a
+# long run's sound is encoded in shares by several at once, and their frames are put together. That needs the
+# AAC decoder too: without it FFmpeg doesn't find out the rate of the sound it reads back. With x264 it is under the GNU GPL v2 or
 # later, as Podrace is. Every source is pinned by SHA-256.
 #
 #   Tools/podrace/build-ffmpeg.sh linux|windows OUTDIR
@@ -94,10 +96,10 @@ CONFIGURE=(
   --disable-ffplay --disable-ffprobe --disable-avdevice
   --enable-gpl --enable-libx264 --enable-ffnvcodec --enable-nvenc --enable-amf
   --enable-encoder=libx264,h264_nvenc,h264_amf,aac
-  --enable-decoder=rawvideo,pcm_s16le
-  --enable-demuxer=rawvideo,pcm_s16le,concat,mov
-  --enable-muxer=mp4,null
-  --enable-parser=h264
+  --enable-decoder=rawvideo,pcm_s16le,aac
+  --enable-demuxer=rawvideo,pcm_s16le,concat,mov,aac
+  --enable-muxer=mp4,null,adts
+  --enable-parser=h264,aac
   --enable-bsf=h264_mp4toannexb,extract_extradata,aac_adtstoasc
   --enable-protocol=file,pipe
   --enable-filter=scale,format,aformat,aresample,null,anull
