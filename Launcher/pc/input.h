@@ -208,8 +208,9 @@ static LRESULT CALLBACK key_event(int code, WPARAM removed, LPARAM data) {
 }
 
 // Windows takes a window for hung when its thread hasn't looked at its messages for 5 seconds. It then puts
-// a frozen copy in front, which also takes the focus and with it the controls. Any look counts. Taking the
-// keys lets key_event see a tap. The rest stays for the game's own pump.
+// a frozen copy in front, which also takes the focus and with it the controls. Only a look at every
+// message counts, not one for keys alone. Taking the keys lets key_event see a tap. The rest stays for
+// the game's own pump.
 static void answer_windows(void) {
     MSG msg;
     while (PeekMessageW(&msg, NULL, WM_KEYDOWN, WM_KEYUP, PM_REMOVE)) {
@@ -218,6 +219,7 @@ static void answer_windows(void) {
             break;
         }
     }
+    PeekMessageW(&msg, NULL, 0, 0, PM_NOREMOVE);
 }
 
 // What an automatic player does with their controller.

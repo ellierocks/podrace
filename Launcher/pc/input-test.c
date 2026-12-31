@@ -827,8 +827,11 @@ static void test_mod_versions(void) {
     assert(strstr(mod_wrong_version(NULL), "needs a newer Podrace"));
 }
 
+enum { SILENT, ANSWERS, KEYS_ONLY, LOOKS_ONLY, TAKES_ALL, WAYS };
+
 typedef struct {
-    BOOL answers;
+    int way;
+    BOOL waiting; // A message that answer_windows leaves is waiting.
     HWND window;
     HANDLE made;
 } Quiet;
@@ -841,11 +844,20 @@ static DWORD WINAPI busy_window(void *data) {
                                     NULL, NULL, NULL);
     while (PeekMessageW(&msg, NULL, 0, 0, PM_REMOVE))
         DispatchMessageW(&msg);
+    if (quiet->waiting)
+        PostMessageW(quiet->window, WM_MOUSEMOVE, 0, 0);
     SetEvent(quiet->made);
     for (int i = 0; i < 70; ++i) {
         Sleep(100);
-        if (quiet->answers)
+        if (quiet->way == ANSWERS)
             answer_windows();
+        else if (quiet->way == KEYS_ONLY)
+            PeekMessageW(&msg, NULL, WM_KEYDOWN, WM_KEYUP, PM_REMOVE);
+        else if (quiet->way == LOOKS_ONLY)
+            PeekMessageW(&msg, NULL, 0, 0, PM_NOREMOVE);
+        else if (quiet->way == TAKES_ALL)
+            while (PeekMessageW(&msg, NULL, 0, 0, PM_REMOVE))
+                DispatchMessageW(&msg);
     }
     return 0;
 }
@@ -854,24 +866,30 @@ static DWORD WINAPI busy_window(void *data) {
 static void test_answers_windows(void) {
     if (on_wine()) // Where nothing counts as hung, and there may be no desktop.
         return;
-    Quiet quiet[2] = {{.answers = FALSE}, {.answers = TRUE}};
-    HANDLE threads[2];
-    for (int i = 0; i < 2; ++i) {
+    Quiet quiet[2 * WAYS] = {0};
+    HANDLE threads[2 * WAYS];
+    int hung[2 * WAYS] = {0};
+    for (int i = 0; i < 2 * WAYS; ++i) {
+        quiet[i].way = i / 2;
+        quiet[i].waiting = i % 2;
         quiet[i].made = CreateEventW(NULL, FALSE, FALSE, NULL);
         threads[i] = CreateThread(NULL, 0, busy_window, &quiet[i], 0, NULL);
         assert(threads[i] && WaitForSingleObject(quiet[i].made, 10000) == WAIT_OBJECT_0 && quiet[i].window);
     }
-    BOOL hung[2] = {FALSE, FALSE};
-    for (int i = 0; i < 65; ++i) {
+    for (int i = 1; i <= 60; ++i) {
         Sleep(100);
-        for (int n = 0; n < 2; ++n)
-            hung[n] |= IsHungAppWindow(quiet[n].window);
+        for (int n = 0; n < 2 * WAYS; ++n)
+            if (!hung[n] && IsHungAppWindow(quiet[n].window))
+                hung[n] = i;
     }
-    printf("silent window hung: %d, answering window hung: %d\n", hung[0], hung[1]);
+    static const char *const names[] = {"silent", "answers", "keys only", "looks only", "takes all"};
+    for (int n = 0; n < 2 * WAYS; ++n)
+        printf("%s%s: hung after %d ms\n", names[quiet[n].way], quiet[n].waiting ? ", message waiting" : "",
+               hung[n] * 100);
     fflush(stdout);
-    assert(!hung[1]);
-    assert(hung[0]);
-    WaitForMultipleObjects(2, threads, TRUE, 10000);
+    assert(!hung[2 * ANSWERS] && !hung[2 * ANSWERS + 1]);
+    assert(hung[2 * SILENT] && hung[2 * SILENT + 1]);
+    WaitForMultipleObjects(2 * WAYS, threads, TRUE, 10000);
 }
 
 int main(void) {
