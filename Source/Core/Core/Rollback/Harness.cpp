@@ -32,7 +32,6 @@
 #include "Core/Core.h"
 #include "Core/CoreTiming.h"
 #include "Core/HW/Memmap.h"
-#include "Core/Orca/Games/Lsw1/GameMods.h"
 #include "Core/Orca/Profile.h"
 #include "Core/Orca/Session/PadCodec.h"
 #include "Core/Orca/UX/GamePatches.h"
@@ -970,7 +969,6 @@ void OnFrameBoundary(const Core::CPUThreadGuard& guard)
   // on re-runs too.
   if (!LinkMatch::Enabled() && !Orca::SoloRun() && !LinkReplay::Enabled())
     Orca::UX::ApplyGamePatches(guard);
-  Orca::Lsw1::GameMods::OnBoundary(guard, !first_pass_here);
   if (first_pass_here)
     Diag::OnFirstPassBoundary(system, frame_here);
   if (s_hashlog && first_pass_here && s_synctest_k <= 0)

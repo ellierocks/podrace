@@ -35,6 +35,7 @@
 #include "Core/HW/SystemTimers.h"
 #include "Core/HW/VideoInterface.h"
 #include "Core/Orca/Games/Lsw1/ChapterLoad.h"
+#include "Core/Orca/Games/Lsw1/GameMods.h"
 #include "Core/Orca/Games/Lsw1/Nameplates.h"
 #include "Core/Orca/Games/Lsw1/PadClamp.h"
 #include "Core/Orca/JitWarm.h"
@@ -970,6 +971,8 @@ void OnFrameBoundary(const Core::CPUThreadGuard& guard)
   // same frame.
   if (LinkMatch::Enabled() || Orca::SoloRun() || LinkReplay::Enabled())
     Orca::UX::ApplyGamePatches(guard);
+  // Here and not in the harness, which only runs in tests.
+  Orca::Lsw1::GameMods::OnBoundary(guard, IsResimulating());
 
   Harness::ApplyScriptWrites(guard);
 
