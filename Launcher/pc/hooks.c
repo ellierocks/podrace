@@ -152,7 +152,9 @@ static int load_animation(const char *path, void *dst, int capacity) {
     return cached_load(&animations, path, dst, capacity);
 }
 
+static void answer_while_loading(void);
 static int load_asset(const char *path, void *dst, int capacity) {
+    answer_while_loading();
     if (asset_path_has_prefix(path, "chars\\") &&
         (asset_path_has_suffix(path, ".ani") || asset_path_has_suffix(path, ".bsa")))
         return load_animation(path, dst, capacity);
@@ -428,6 +430,58 @@ static BOOL asked_to_close(HWND game) {
     return close;
 }
 
+// The game looks at its messages only between the steps of its main loop. A load, a movie, the opening text
+// and its Start prompt each have a loop of their own that doesn't.
+static double answered;
+
+void window_answered(void) {
+    static unsigned told;
+    double now = pacing_now_ms();
+    if (answered && now - answered >= 1000 && told < 20) {
+        ++told;
+        fprintf(stderr, "Podrace PC: the window didn't answer for %.0f ms\n", now - answered);
+        fflush(stderr);
+    }
+    answered = now;
+}
+
+static int pump(void) {
+    int result = ((int (*)(void))0x528870)();
+    window_answered();
+    return result;
+}
+
+static BOOL answer_due(void) {
+    enum { ANSWER_MS = 100 };
+    static DWORD thread;
+    HWND game = *(HWND *)0x3014d4c;
+    if (!game || pacing_now_ms() - answered < ANSWER_MS)
+        return FALSE;
+    if (!thread)
+        thread = GetWindowThreadProcessId(game, NULL);
+    return GetCurrentThreadId() == thread;
+}
+
+static void answer_while_loading(void) {
+    if (!answer_due())
+        return;
+    answer_windows();
+    pin_fpu();
+    window_answered();
+}
+
+// After a step's picture, when no load is underway, so closing the window can end the game here too.
+static void answer_after_step(void) {
+    if (!answered)
+        answered = pacing_now_ms();
+    if (!answer_due())
+        return;
+    if (!on_wine() && asked_to_close(*(HWND *)0x3014d4c))
+        finish_closed_game("window closed");
+    answer_windows();
+    window_answered();
+}
+
 // PeekMessage also tells Windows the window still responds.
 void link_waiting(void) {
     MSG msg;
@@ -448,12 +502,8 @@ void link_waiting(void) {
         finish_closed_game("window closed");
     }
     // Let the same WH_GETMESSAGE hook see taps between 100 ms network polls.
-    while (PeekMessageW(&msg, NULL, WM_KEYDOWN, WM_KEYUP, PM_REMOVE)) {
-        if (msg.message == WM_QUIT) {
-            PostQuitMessage((int)msg.wParam);
-            break;
-        }
-    }
+    answer_windows();
+    window_answered();
     reset_hotkey();
     stats_maybe_report(pacing_now_ms());
 }
@@ -467,6 +517,8 @@ static int stock_frame(int a, int b) {
 
 static int present(int a, int b) {
     BOOL live_step = !linked || !link_replaying();
+    if (live_step)
+        answer_after_step();
     if (live_step && !replay_playing()) {
         reset_hotkey();
         pacing_test_hitch();
@@ -809,7 +861,7 @@ static BOOL install(void) {
     BOOL steady = linked || replay_playing() || replay_recording();
     if (((linked || replay_recording()) && !n) ||
         (linked && (!effects_install(redirect) || !smooth_install(redirect))) ||
-        ((linked || replay_playing()) && !replayed_install(redirect)) ||
+        !(linked || replay_playing() ? replayed_install(redirect) : redirect((BYTE *)0x458767, 0x528870, pump)) ||
         ((replay_playing() || present_fast_pair()) && !text_waits()) ||
         (steady && !redirect((BYTE *)0x480c20, 0x528920, snapshot_arena)))
         return FALSE;
