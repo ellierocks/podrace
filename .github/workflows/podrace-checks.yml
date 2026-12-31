@@ -72,6 +72,23 @@ jobs:
           "$dir/ffprobe" -hide_banner -version | head -n 1
           echo "$dir" >> "$GITHUB_PATH"
 
+      # The FFmpeg that ships reads the games' pictures from memory they share with it, which Ubuntu's can't.
+      # The packages' job keeps it under the same key.
+      - name: Cache the FFmpeg that ships
+        if: steps.docs.outputs.docs_only == ''
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ~/.cache/podrace-ffmpeg-linux
+          key: podrace-ffmpeg-linux-2204-${{ hashFiles('Tools/podrace/build-ffmpeg.sh', 'Tools/podrace/ffmpeg/**') }}
+
+      - name: The FFmpeg that ships
+        if: steps.docs.outputs.docs_only == ''
+        run: |
+          dir="$HOME/.cache/podrace-ffmpeg-linux"
+          command -v nasm >/dev/null || [ -x "$dir/ffmpeg" ] || { sudo apt-get update -qq && sudo apt-get install -y -qq nasm; }
+          Tools/podrace/build-ffmpeg.sh linux "$dir"
+          "$dir/ffmpeg" -hide_banner -demuxers | grep podrace_ring
+
       # The runner's own Rust: getting a newer one took ten seconds, and its cache is per version.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         if: steps.docs.outputs.docs_only == ''
@@ -84,6 +101,15 @@ jobs:
         if: steps.docs.outputs.docs_only == ''
         working-directory: Launcher
         run: cargo test --workspace --locked
+
+      # Again with the FFmpeg that ships making the videos, and Ubuntu's still checking them.
+      - name: Tests of saving a video, from shared memory
+        if: steps.docs.outputs.docs_only == ''
+        working-directory: Launcher
+        env:
+          PODRACE_TEST_VIDEO_FFMPEG: /home/runner/.cache/podrace-ffmpeg-linux/ffmpeg
+          PODRACE_TEST_VIDEO_MEMORY: 1
+        run: cargo test -p podrace --locked -- video
 
       # The packages' licence texts cover every crate.
       - name: Licences
