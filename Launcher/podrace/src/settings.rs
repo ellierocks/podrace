@@ -115,6 +115,10 @@ pub struct Settings {
     pub pc_players: [crate::pc_input::Player; 2],
     /// Each calibrated controller's stick, by its device number (pc_input::device).
     pub pc_sticks: std::collections::BTreeMap<u8, crate::pc_stick::Shape>,
+    /// The type of controller each of those was measured on (pc_pads::Pad::model). Older ones have none.
+    pub pc_stick_models: std::collections::BTreeMap<u8, [u16; 2]>,
+    /// The type last seen at each device number.
+    pub pc_pad_models: std::collections::BTreeMap<u8, [u16; 2]>,
     pub pc_resolution: Option<(u16, u16)>,
     /// The PC game's refresh rate in fullscreen on Windows (pc::Display::refresh).
     pub pc_refresh: Option<u16>,
@@ -190,6 +194,8 @@ impl Default for Settings {
             play_pc: false,
             pc_players: std::array::from_fn(crate::pc_input::defaults),
             pc_sticks: Default::default(),
+            pc_stick_models: Default::default(),
+            pc_pad_models: Default::default(),
             pc_resolution: None,
             pc_refresh: None,
             pc_vsync: !crate::pc::WINE,
@@ -361,10 +367,41 @@ impl Settings {
         [first, if self.guest_plays_player_1() { first } else { second }]
     }
 
+    /// Remembers which types of controller are connected.
+    pub fn saw_pads(&mut self, pads: &[Option<crate::pc_pads::Pad>]) {
+        for (n, pad) in (1..).zip(pads) {
+            if let Some(model) = pad.and_then(|pad| pad.model()) {
+                self.pc_pad_models.insert(n, model);
+            }
+        }
+    }
+
+    pub fn calibrate(&mut self, n: u8, shape: crate::pc_stick::Shape) {
+        self.pc_sticks.insert(n, shape);
+        match self.pc_pad_models.get(&n) {
+            Some(model) => _ = self.pc_stick_models.insert(n, *model),
+            None => _ = self.pc_stick_models.remove(&n),
+        }
+    }
+
+    pub fn remove_calibration(&mut self, n: u8) {
+        self.pc_sticks.remove(&n);
+        self.pc_stick_models.remove(&n);
+    }
+
+    /// Whether this number's calibration is for another type of controller than the one last seen there. If either
+    /// type isn't known, the calibration counts.
+    pub fn calibrated_another(&self, n: u8) -> bool {
+        let models = (self.pc_stick_models.get(&n), self.pc_pad_models.get(&n));
+        self.pc_sticks.contains_key(&n) && matches!(models, (Some(measured), Some(seen)) if measured != seen)
+    }
+
     /// What the game gets of these players' controls.
     pub fn pc_controls(&self, players: [crate::pc_input::Player; 2]) -> crate::pc_input::Controls {
         let gc2sdl = !crate::pc::WINE || crate::gc_adapter::gc2sdl_runs();
-        crate::pc_input::Controls { players: players.map(|p| p.on_adapter(gc2sdl)), sticks: self.pc_sticks.clone() }
+        let mut sticks = self.pc_sticks.clone();
+        sticks.retain(|n, _| !self.calibrated_another(*n));
+        crate::pc_input::Controls { players: players.map(|p| p.on_adapter(gc2sdl)), sticks }
     }
 
     pub fn pc_display(&self) -> crate::pc::Display {

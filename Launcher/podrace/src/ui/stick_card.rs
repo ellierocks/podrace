@@ -15,6 +15,8 @@ pub(super) enum StickControl {
 pub(super) struct StickView<'a> {
     /// Saved for this controller.
     pub(super) saved: Option<&'a Shape>,
+    /// That one is for another type of controller, so it isn't used.
+    pub(super) another: bool,
     pub(super) rolling: Option<&'a Rolling>,
     /// Where the stick is, while the controller is connected.
     pub(super) now: Option<Place>,
@@ -40,18 +42,23 @@ impl App {
             }
             rolling.feed(now, at);
             if let Step::Done(shape) = rolling.step() {
-                self.settings.pc_sticks.insert(n, shape);
+                self.settings.calibrate(n, shape);
                 self.pc_rolling = None;
                 self.notice = Some("The stick is calibrated. It counts from the next start of the game.".into());
             }
         }
-        let view = StickView { saved: self.settings.pc_sticks.get(&n), rolling: self.pc_rolling.as_ref(), now };
+        let view = StickView {
+            saved: self.settings.pc_sticks.get(&n),
+            another: self.settings.calibrated_another(n),
+            rolling: self.pc_rolling.as_ref(),
+            now,
+        };
         match stick_card(ui, &view) {
             Some(StickControl::Start) => {
                 self.pc_rolling = Some(Rolling::new(n, device(Some(n)).0 == Kind::GameCube));
             }
             Some(StickControl::Cancel) => self.pc_rolling = None,
-            Some(StickControl::Remove) => _ = self.settings.pc_sticks.remove(&n),
+            Some(StickControl::Remove) => self.settings.remove_calibration(n),
             None => {}
         }
         if self.pc_rolling.is_some() || (now.is_some() && self.settings.pc_sticks.contains_key(&n)) {
@@ -82,6 +89,9 @@ pub(super) fn stick_card(ui: &mut egui::Ui, view: &StickView) -> Option<StickCon
                     (Some(Step::Short | Step::Done(_)), _) => {
                         say(ui, "It didn't get to the edge everywhere. Start over, and keep it pushed all the way.");
                     }
+                    (None, Some(_)) if view.another => {
+                        say(ui, "This calibration was made on another type of controller, so it isn't used.");
+                    }
                     (None, Some(_)) => say(ui, "This controller's stick is calibrated."),
                     (None, None) => {
                         say(ui, "For a stick that doesn't rest in the middle, or no longer goes all the way on one side.");
@@ -90,7 +100,7 @@ pub(super) fn stick_card(ui: &mut egui::Ui, view: &StickView) -> Option<StickCon
                 small(
                     ui,
                     "It then reaches as far as a good stick, no further. It stays with this controller's number or \
-                     port, so calibrate again if you plug in another one there.",
+                     port, so calibrate again if you plug in another one of the same type there.",
                 );
                 ui.horizontal_wrapped(|ui| {
                     if view.rolling.is_some() {
