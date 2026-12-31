@@ -25,10 +25,6 @@ There are no dates. What players report can change the order.
 
 A review on 30 December 2026 found these, and none held up 1.0.
 
-- **Two launchers open at once** each saved all settings and Gecko codes when they closed, so the one closed last undid
-  what the other changed. Since #438 a launcher saves only when something was changed in it. It then still writes
-  all of its settings, so two windows that both change something undo each other, and each clears the other's
-  downloaded update at start: take a lock per profile.
 - **The room server has no limit on how often a client may send,** and shader lists accept any format number. One
   client could use up the Workers free plan's daily allowance, which stops rooms for everyone until midnight UTC (it
   never costs money). A host's settings are no longer written when they haven't changed (#442). Limit rates, accept
@@ -37,9 +33,6 @@ A review on 30 December 2026 found these, and none held up 1.0.
   restart the game often can use it up, and then nobody new can share until midnight UTC. Count in smaller steps.
 - **Queues without a limit:** the chat log, and `podrace-server`'s outgoing messages per player. Bound them, and time
   out `podrace-server`'s handshake. The signals that arrive before the game is up are limited since #438.
-- **An update that is interrupted halfway** (a crash or power cut while files are swapped) has nothing to recover from,
-  and a failed rollback isn't reported. Copy and check beside the destination first, swap last, and keep a journal.
-- **Deleting a PC run of several files** stops at the first one it can't remove, which leaves part of the run.
 
 ### Still to try with people
 
