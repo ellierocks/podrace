@@ -1016,7 +1016,7 @@ pub(crate) mod tests {
         assert_eq!(imported.frames, 180);
         assert_eq!(imported.warning(), None);
         imported.meta.link_compat = Some(replays::FIRST_PLAYABLE_COMPAT - 1);
-        assert!(imported.warning().is_some());
+        assert_eq!(imported.warning(), None, "it says when it was copied, not when it was played");
         let playback = replays::PlaybackFiles::open(&path, None).unwrap();
         assert_eq!(fs::read(playback.pads).unwrap(), fs::read(&dest).unwrap());
         // Nothing the card has of the run is lost: the copy can be put together as it was.

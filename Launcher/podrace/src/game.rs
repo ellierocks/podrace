@@ -43,14 +43,6 @@ pub struct ReplayPlan {
     pub seat_names: [String; 2],
     pub dual_core: bool,
     pub fast_loads: bool,
-    /// Whether its Fast loads are the ones runs have now (replays::Meta::quick_loads).
-    pub quick_loads: bool,
-    /// Whether its Fast loads also skip the Nu debug log and use the quicker NuStrICmp.
-    pub quiet_loads: bool,
-    /// The older normal loads it was recorded with, if not today's (replays::Meta::old_disc_timing).
-    pub old_disc_timing: Option<&'static str>,
-    /// Whether the names showed, if it's from before they were a mod (replays::Meta::old_nametags).
-    pub old_nametags: Option<bool>,
     /// The list of the mods it was recorded with (gc_mods.rs), if any were on.
     pub mods: Option<PathBuf>,
     /// The one attempt to play, of a console recording with several.
@@ -85,11 +77,6 @@ pub fn seat_names(seat: u8, me: &str, partner: &str) -> [String; 2] {
     } else {
         [me, partner]
     }
-}
-
-/// In a replay of spectator mode, which 0.9.0 still had, the host played both ports, so port 2 has no name.
-pub fn spectate_names(host: &str) -> [String; 2] {
-    [room_name(host), String::new()]
 }
 
 pub enum Launch<'a> {
@@ -450,7 +437,7 @@ fn replay_env(command: &mut Command, plan: &ReplayPlan, files: &replays::Playbac
         .env("ORCA_NAME_P1", names[0].trim())
         .env("ORCA_NAME_P2", names[1].trim())
         .env("ORCA_LINK_REPLAY", &files.pads);
-    for name in ["ORCA_LINK", "ORCA_LINK_GECKO", "PODRACE_FAST_LOADS", "PODRACE_OLD_DISC_TIMING", "PODRACE_OLD_NAMETAGS", "ORCA_NAMEPLATES", "YG_DUAL_CORE"] {
+    for name in ["ORCA_LINK", "ORCA_LINK_GECKO", "PODRACE_FAST_LOADS", "YG_DUAL_CORE"] {
         command.env_remove(name);
     }
     if let Some((start, last)) = files.part {
@@ -465,21 +452,7 @@ fn replay_env(command: &mut Command, plan: &ReplayPlan, files: &replays::Playbac
         command.env("ORCA_LINK_GECKO", codes);
     }
     if plan.fast_loads {
-        // 1 is Fast loads as they were in recordings before QUICK_LOADS_COMPAT.
-        let mode = if plan.quiet_loads {
-            "3"
-        } else if plan.quick_loads {
-            "2"
-        } else {
-            "1"
-        };
-        command.env("PODRACE_FAST_LOADS", mode);
-    }
-    if let Some(timing) = plan.old_disc_timing {
-        command.env("PODRACE_OLD_DISC_TIMING", timing);
-    }
-    if let Some(shown) = plan.old_nametags {
-        command.env("PODRACE_OLD_NAMETAGS", "1").env("ORCA_NAMEPLATES", if shown { "on" } else { "off" });
+        command.env("PODRACE_FAST_LOADS", "1");
     }
     if plan.dual_core {
         command.env("YG_DUAL_CORE", "1");
@@ -649,7 +622,6 @@ pub fn open_dolphin(
         .arg(format!("Dolphin.Core.FastDiscSpeed={fast_loads}"))
         .env_remove("ORCA_SESSION")
         .env_remove("PODRACE_FAST_LOADS")
-        .env_remove("PODRACE_OLD_DISC_TIMING")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -672,8 +644,6 @@ impl Game {
             .ok_or("Choose your game disc first.")?;
         let logs = user.join("Logs");
         let _ = std::fs::create_dir_all(&logs);
-        // 0.2.10 installed a texture pack here; Podrace no longer ships one.
-        let _ = std::fs::remove_dir_all(user.join("Load/Textures/GL5E4F/podrace-ui"));
         let kind = match launch {
             Launch::Link(plan) => Kind::Link(plan.generation),
             Launch::Solo { .. } => Kind::Solo,
@@ -716,12 +686,9 @@ impl Game {
             // The players' names, for the game's mods (Games/Lsw1/Nameplates.h).
             .env("ORCA_NAME_P1", names[0].trim())
             .env("ORCA_NAME_P2", names[1].trim())
-            .env_remove("ORCA_NAMEPLATES")
-            .env_remove("PODRACE_OLD_NAMETAGS")
             .env_remove("ORCA_LINK_PARK")
             .env_remove("YG_DUAL_CORE")
             .env_remove("PODRACE_FAST_LOADS")
-            .env_remove("PODRACE_OLD_DISC_TIMING")
             .env_remove("ORCA_LINK_WATCH")
             .env_remove("ORCA_LINK_WATCH_OUT")
             .env_remove("ORCA_LINK_RECORD")
@@ -762,7 +729,7 @@ impl Game {
                     command.env("ORCA_LINK_PARK", "1");
                 }
                 if plan.fast_loads {
-                    command.env("PODRACE_FAST_LOADS", "3");
+                    command.env("PODRACE_FAST_LOADS", "1");
                 }
                 if plan.dual_core {
                     command.env("YG_DUAL_CORE", "1");
@@ -791,7 +758,7 @@ impl Game {
             } => {
                 command.env("ORCA_SOLO", "1");
                 if fast_loads {
-                    command.env("PODRACE_FAST_LOADS", "3");
+                    command.env("PODRACE_FAST_LOADS", "1");
                 }
                 if settings.dual_core {
                     command.env("YG_DUAL_CORE", "1");
@@ -999,7 +966,7 @@ mod tests {
         assert!(super::video_parts(u32::MAX) <= crate::video::MOST_AT_ONCE);
     }
 
-    use super::{seat_names, spectate_names};
+    use super::seat_names;
     use std::path::Path;
 
     #[test]
@@ -1007,7 +974,6 @@ mod tests {
         assert_eq!(seat_names(0, " Ada ", "Bo"), ["Ada", "Bo"]);
         assert_eq!(seat_names(1, "Ada", "Bo"), ["Bo", "Ada"]);
         assert_eq!(seat_names(0, "Ada", ""), ["Ada", ""]);
-        assert_eq!(spectate_names(" Ada "), ["Ada", ""]);
         // Cut to 24 characters like the room servers, on both peers alike.
         let long = "\u{e9}".repeat(30);
         assert_eq!(seat_names(0, &long, "Bo")[0], "\u{e9}".repeat(24));
@@ -1036,11 +1002,7 @@ mod tests {
                 mods: gc_mods::stage(dir.path(), &mods).unwrap(),
                 seat_names: seat_names(meta.seat, &meta.me, &meta.partner),
                 dual_core: meta.dual_core,
-                old_nametags: meta.old_nametags(),
                 fast_loads: meta.fast_loads,
-                quick_loads: meta.quick_loads(),
-                quiet_loads: meta.link_compat.is_some_and(|compat| compat >= 155),
-                old_disc_timing: meta.old_disc_timing(),
                 attempt: replay.attempt().cloned(),
                 from_frame: 0,
                 hold: false,
@@ -1202,7 +1164,7 @@ mod tests {
         let fake_emu = root.join("fake-emu.sh");
         std::fs::write(
             &fake_emu,
-            "#!/bin/sh\nprintf '%s\\n' \"$PODRACE_LAUNCHER_CONFIG\" \"$@\" > \"$2/args\"\nprintf 'PARK=%s\\nDUAL=%s\\nFAST=%s\\nOLDDISC=%s\\nTAGS=%s-%s\\nMODS=%s\\nPART=%s-%s from %s\\n' \"${ORCA_LINK_PARK-unset}\" \"${YG_DUAL_CORE-unset}\" \"${PODRACE_FAST_LOADS-unset}\" \"${PODRACE_OLD_DISC_TIMING-unset}\" \"${PODRACE_OLD_NAMETAGS-unset}\" \"${ORCA_NAMEPLATES-unset}\" \"${ORCA_GAME_MODS-unset}\" \"${ORCA_LINK_REPLAY_START-unset}\" \"${ORCA_LINK_REPLAY_TO-unset}\" \"${ORCA_LINK_REPLAY_FROM-unset}\"\nif [ \"$ORCA_LINK\" = 1 ]; then\nprintf '%s\\n' 'lk {\"signal\":{\"key\":\"test-key\"}}' 'lk {\"status\":\"playing\"}'\nfi\n",
+            "#!/bin/sh\nprintf '%s\\n' \"$PODRACE_LAUNCHER_CONFIG\" \"$@\" > \"$2/args\"\nprintf 'PARK=%s\\nDUAL=%s\\nFAST=%s\\nMODS=%s\\nPART=%s-%s from %s\\n' \"${ORCA_LINK_PARK-unset}\" \"${YG_DUAL_CORE-unset}\" \"${PODRACE_FAST_LOADS-unset}\" \"${ORCA_GAME_MODS-unset}\" \"${ORCA_LINK_REPLAY_START-unset}\" \"${ORCA_LINK_REPLAY_TO-unset}\" \"${ORCA_LINK_REPLAY_FROM-unset}\"\nif [ \"$ORCA_LINK\" = 1 ]; then\nprintf '%s\\n' 'lk {\"signal\":{\"key\":\"test-key\"}}' 'lk {\"status\":\"playing\"}'\nfi\n",
         )
         .unwrap();
         std::fs::set_permissions(&fake_emu, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -1264,7 +1226,6 @@ mod tests {
         assert!(out.contains("PARK=1\n"), "got:\n{out}");
         assert!(out.contains("FAST=unset\n"), "got:\n{out}");
         assert!(out.contains("DUAL=unset\n"), "got:\n{out}");
-        assert!(out.contains("TAGS=unset-unset\n"), "got:\n{out}");
 
         assert!(out.contains("MODS=unset\n"), "got:\n{out}");
         plan.mods = Some(list.clone());
@@ -1279,7 +1240,7 @@ mod tests {
         plan.fast_loads = true;
         let out = run(&settings, Launch::Link(&plan));
         assert!(out.contains("PARK=1\n"), "got:\n{out}");
-        assert!(out.contains("FAST=3\n"), "got:\n{out}");
+        assert!(out.contains("FAST=1\n"), "got:\n{out}");
         assert!(out.contains("DUAL=1\n"), "got:\n{out}");
 
         // LinkPlan off removes PARK and DUAL even if local Settings are on.
@@ -1309,7 +1270,6 @@ mod tests {
         assert!(out.contains("PARK=unset\n"), "got:\n{out}");
         assert!(out.contains("FAST=unset\n"), "got:\n{out}");
         assert!(out.contains("DUAL=1\n"), "got:\n{out}");
-        assert!(out.contains("TAGS=unset-unset\n"), "got:\n{out}");
 
         let out = run(
             &settings,
@@ -1321,7 +1281,7 @@ mod tests {
             },
         );
         assert!(out.contains("PARK=unset\n"), "got:\n{out}");
-        assert!(out.contains("FAST=3\n"), "got:\n{out}");
+        assert!(out.contains("FAST=1\n"), "got:\n{out}");
         assert!(out.contains("DUAL=1\n"), "got:\n{out}");
 
         assert!(out.contains(&with_mods), "got:\n{out}");
@@ -1333,10 +1293,6 @@ mod tests {
             seat_names: ["P1".into(), "P2".into()],
             dual_core: false,
             fast_loads: false,
-            quick_loads: true,
-            quiet_loads: true,
-            old_disc_timing: None,
-            old_nametags: None,
             mods: Some(list.clone()),
             attempt: None,
             from_frame: 0,
@@ -1356,7 +1312,6 @@ mod tests {
         let out = run(&settings, Launch::Replay(&replay_part));
         assert!(out.contains("PART=600-899 from 700\n"), "got:\n{out}");
         let replay_sc = ReplayPlan { attempt: None, from_frame: 0, ..replay_part };
-        assert!(out.contains("TAGS=unset-unset\n"), "got:\n{out}");
         assert!(out.contains("FAST=unset\n"), "got:\n{out}");
         assert!(out.contains("DUAL=unset\n"), "got:\n{out}");
 
@@ -1367,30 +1322,7 @@ mod tests {
             ..replay_sc
         };
         let out = run(&settings, Launch::Replay(&replay_dc));
-        assert!(out.contains("FAST=3\n"), "got:\n{out}");
-        assert!(out.contains("OLDDISC=unset\n"), "got:\n{out}");
-        // A recording from before quiet loads keeps the Fast loads it was made with.
-        let replay_quick = ReplayPlan {
-            quiet_loads: false,
-            ..replay_dc.clone()
-        };
-        let out = run(&settings, Launch::Replay(&replay_quick));
-        assert!(out.contains("FAST=2\n"), "got:\n{out}");
-        // One from before the nametags were a mod gets the ones it had in the game's memory.
-        for (shown, tags) in [(true, "TAGS=1-on\n"), (false, "TAGS=1-off\n")] {
-            let old = ReplayPlan { old_nametags: Some(shown), ..replay_dc.clone() };
-            assert!(run(&settings, Launch::Replay(&old)).contains(tags));
-        }
-        // A recording from before quick loads keeps the load times it was made with.
-        let replay_old = ReplayPlan {
-            quick_loads: false,
-            quiet_loads: false,
-            old_disc_timing: Some("2"),
-            ..replay_dc
-        };
-        let out = run(&settings, Launch::Replay(&replay_old));
         assert!(out.contains("FAST=1\n"), "got:\n{out}");
-        assert!(out.contains("OLDDISC=2\n"), "got:\n{out}");
         assert!(out.contains("DUAL=1\n"), "got:\n{out}");
 
         settings.resolution = 3;

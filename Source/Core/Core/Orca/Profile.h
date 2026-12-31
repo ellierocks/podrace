@@ -99,20 +99,9 @@ bool HarnessInputActive();
 bool TestSkipRender();
 std::optional<int> TestNetDelayMs();
 int TestNetJitterMs();
-// Fast loads as runs have them now (PODRACE_FAST_LOADS=3): the disc drive answers at once
-// (HW/DVD/DVDInterface.cpp), <game>.quickloads.patches applies, and <game>.quietloads.patches
-// skips the Nu debug log and uses a quicker NuStrICmp. A replay recorded before quiet loads
-// plays with 2, which keeps the earlier Fast loads. A replay from before quick loads plays with 1,
-// which only turns off Emulate Disc Speed and applies <game>.fastloads.patches.
-bool QuickLoads();
-bool QuietLoads();
-// PODRACE_OLD_DISC_TIMING: the normal loads of an older replay (HW/DVD/DVDInterface.cpp). 1 is
-// Dolphin's own drive, from before LINK_COMPAT 117, and 2 is the one 117 to 119 had. 0: the loads
-// runs have now.
-int OldDiscTiming();
-// PODRACE_OLD_NAMETAGS=1: a replay from before LINK_COMPAT 161, when every run had the nametags' code in
-// <game>.oldnametags.patches and ORCA_NAMEPLATES said whether they showed. Now they are a mod.
-bool OldNametags();
+// PODRACE_FAST_LOADS=1: the disc drive answers at once (HW/DVD/DVDInterface.cpp), and
+// <game>.fastloads.patches, .quickloads.patches and .quietloads.patches apply.
+bool FastLoads();
 int TestSnapshotEvery();  // 0: unset
 bool TestFullSnapshots();
 bool TestNoAfp();

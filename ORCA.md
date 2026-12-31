@@ -59,7 +59,7 @@ settings that change what the game computes (`Orca/Profile.h`). The launcher set
 | `ORCA_LINK_REPLAY`, `ORCA_LINK_REPLAY_*` | A [replay](#replays): `Rollback/LinkReplay.h` |
 | `ORCA_LINK_GECKO` | An INI with the run's Gecko codes. The player's own codes are never used |
 | `ORCA_GAME_MODS` | The run's mods ([Launcher/gc/FORMAT.md](Launcher/gc/FORMAT.md)) |
-| `PODRACE_FAST_LOADS`, `PODRACE_OLD_*` | Fast loads, and how older replays loaded: `Orca/Profile.h` |
+| `PODRACE_FAST_LOADS` | Fast loads: `Orca/Profile.h` |
 | `ORCA_SHADER_WAIT_S` | How long the start may wait for shaders, 60 to 900 s |
 | `ORCA_JITWARM=0` | No [JIT warm-up](#the-games-code-jit-warm-up). `ORCA_JITWARM_LOG=1` logs it |
 | `ORCA_THREAD_QOS` | `0`: no raised thread priority. `1`: also in a scripted run |

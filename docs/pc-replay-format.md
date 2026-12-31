@@ -109,7 +109,6 @@ table says otherwise.
 | `solo` | One machine, no link |
 | `room`, `me`, `partner` | The room code and the players' names |
 | `seat` | Who recorded it: 0 the host (player 1), 1 the guest (player 2) |
-| `baby_menu` | The mod `baby-menu` was on. Files with a MODS chunk list it there too |
 | `all_effects` | The game's full effects were on. True if missing |
 | `delay` | Input delay asked for: 0 for Auto, else 1 to 6 frames |
 | `exe_sha256` | SHA-256 of the game's executable |
@@ -261,8 +260,7 @@ when there were none. Unknown fields are ignored.
 | `changed` | The options that weren't at their default, as text to show |
 | `seats` | Whose game had it on: 0 the host's, 1 the guest's. `[0]` for a solo run. A mod that changes the game is always on for both |
 
-A file from before 0.9 has no MODS chunk. The only mod then was the baby menu, and META says whether
-that was on.
+A file from before 0.9 has no MODS chunk, and is read as one without mods.
 
 ### ROOMS (11)
 

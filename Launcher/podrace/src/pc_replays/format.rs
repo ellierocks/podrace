@@ -383,10 +383,7 @@ fn read_progress(entry: &[u8]) -> Option<(u32, What)> {
 
 impl Contents {
     pub(super) fn mods(&mut self) -> Vec<Used> {
-        self.mods.take().unwrap_or_else(|| match &self.meta {
-            Some(meta) if meta.baby_menu => vec![Used::old_baby_menu(meta.solo)],
-            _ => Vec::new(),
-        })
+        self.mods.take().unwrap_or_default()
     }
 }
 

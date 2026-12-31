@@ -219,8 +219,6 @@ impl App {
                 console: None,
                 dual_core,
                 fast_loads,
-                spectator: false,
-                nametags: false,
                 mods: used_mods,
             };
             match replays::create(&replays::root(&self.dirs.data), &meta, codes.as_deref()) {

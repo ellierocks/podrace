@@ -63,24 +63,9 @@ fn known_version(header: &[u8; 8]) -> bool {
         && matches!(u16::from_le_bytes([header[4], header[5]]), V2_VERSION | V3_VERSION)
 }
 
-/// The first `LINK_COMPAT` whose GameCube replays play the same in this version. The patches every
-/// run loads changed then, so older recordings go their own way within seconds.
-/// Raise it when a change to the emulator, the patches or the codes does that again.
-pub const FIRST_PLAYABLE_COMPAT: u32 = 65;
-
-/// The first `LINK_COMPAT` whose Fast loads answer disc reads at once. A replay with Fast loads from
-/// before that plays with the old ones, or its loads would end sooner than they did in the run.
-pub const QUICK_LOADS_COMPAT: u32 = 112;
-
-/// The first `LINK_COMPAT` whose normal loads were fitted to videos of real Wiis.
-pub const FITTED_LOADS_COMPAT: u32 = 117;
-
-/// The first `LINK_COMPAT` whose normal loads use the drive measured on real Wiis.
-pub const WII_LOADS_COMPAT: u32 = 120;
-
-/// The first `LINK_COMPAT` whose nametags are a mod. A replay from before that gets the ones every run had
-/// in the game's memory then, on or off, or its checksums wouldn't match.
-pub const NAMETAGS_MOD_COMPAT: u32 = 161;
+/// 1.0.0's `LINK_COMPAT`: replays from before it aren't supported. Raise it when a change to the emulator,
+/// the patches or the codes makes older ones play differently.
+pub const FIRST_PLAYABLE_COMPAT: u32 = 167;
 
 /// The game runs at 60 frames a second (NTSC).
 pub const FPS: u32 = 60;
@@ -109,37 +94,11 @@ pub struct Meta {
     pub dual_core: bool,
     /// Recorded with disc timing disabled (Fast loads).
     pub fast_loads: bool,
-    /// Spectator mode: the host played ports 1 and 2 and the guest watched.
-    pub spectator: bool,
-    /// The names over the players showed, in a run from before `NAMETAGS_MOD_COMPAT` (on unless the run turned
-    /// them off). Now `mods` has them.
-    #[serde(default = "yes")]
-    pub nametags: bool,
     /// The mods that were on.
     pub mods: Vec<crate::mods::Used>,
 }
 
 impl Meta {
-    pub fn quick_loads(&self) -> bool {
-        self.link_compat.is_some_and(|compat| compat >= QUICK_LOADS_COMPAT)
-    }
-
-    /// `PODRACE_OLD_DISC_TIMING` for a replay whose normal loads aren't the ones runs have now, so
-    /// that they take as long as they did in the run.
-    pub fn old_disc_timing(&self) -> Option<&'static str> {
-        match self.link_compat {
-            Some(compat) if compat >= WII_LOADS_COMPAT => None,
-            Some(compat) if compat >= FITTED_LOADS_COMPAT => Some("2"),
-            _ => Some("1"),
-        }
-    }
-
-    /// Whether the names showed, for a replay from before they were a mod.
-    pub fn old_nametags(&self) -> Option<bool> {
-        let old = self.link_compat.is_none_or(|compat| compat < NAMETAGS_MOD_COMPAT);
-        old.then_some(self.nametags)
-    }
-
     /// When it started by the clock on the wall, in seconds as `civil` takes them.
     pub fn wall_time(&self) -> u64 {
         // A console's clock has no time zone.
@@ -153,10 +112,6 @@ impl Meta {
     pub fn mod_names(&self) -> Vec<String> {
         self.mods.iter().map(|used| used.label_in(self.solo)).collect()
     }
-}
-
-fn yes() -> bool {
-    true
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -232,9 +187,10 @@ impl Replay {
             .is_some_and(|p| p.new_game && p.furthest < FIRST_LEVEL_CLEARED)
     }
 
-    /// Why this recording won't play the way it was played, if it's from before the last change.
+    /// Why this recording won't play the way it was played, if it's from before 1.0. One from a Wii has the
+    /// `LINK_COMPAT` of the Podrace that copied it, which says nothing about the run.
     pub fn warning(&self) -> Option<String> {
-        if self.meta.link_compat.is_some_and(|c| c >= FIRST_PLAYABLE_COMPAT) {
+        if self.meta.console.is_some() || self.meta.link_compat.is_some_and(|c| c >= FIRST_PLAYABLE_COMPAT) {
             return None;
         }
         let from = match self.meta.version.as_str() {
@@ -242,8 +198,8 @@ impl Replay {
             version => format!("Podrace {version}"),
         };
         Some(format!(
-            "Recorded with {from}, before a change to the game's patches. It stops matching within \
-             seconds here, so watch it in that version."
+            "Recorded with {from}. Replays from before 1.0 aren't supported here, so watch it in that \
+             version."
         ))
     }
 
@@ -959,20 +915,6 @@ mod tests {
         assert_eq!(loaded[0].warning(), None);
         loaded[0].meta.link_compat = Some(35);
         assert!(loaded[0].meta.fast_loads);
-        // Its loads play as slowly as they did then.
-        assert!(!loaded[0].meta.quick_loads());
-        for (compat, quick) in [(None, false), (Some(QUICK_LOADS_COMPAT - 1), false), (Some(QUICK_LOADS_COMPAT), true)] {
-            assert_eq!(Meta { link_compat: compat, ..Meta::default() }.quick_loads(), quick);
-        }
-        for (compat, old) in [
-            (None, Some("1")),
-            (Some(FITTED_LOADS_COMPAT - 1), Some("1")),
-            (Some(FITTED_LOADS_COMPAT), Some("2")),
-            (Some(WII_LOADS_COMPAT - 1), Some("2")),
-            (Some(WII_LOADS_COMPAT), None),
-        ] {
-            assert_eq!(Meta { link_compat: compat, ..Meta::default() }.old_disc_timing(), old);
-        }
         assert!(loaded[0].meta.solo && loaded[0].meta.codes && loaded[0].meta.dual_core);
 
         let files = PlaybackFiles::open(&path, None).unwrap();

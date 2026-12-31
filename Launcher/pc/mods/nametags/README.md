@@ -7,8 +7,7 @@ portrait floats over their character, the name goes over that.
 
 It changes nothing in the game, so each player chooses it alone.
 
-Ported from [`nametags.c`](../../../../Tools/podrace/lsw1-nametags/nametags.c), whose comments and behaviour it keeps.
-The game's own text functions take the place of that mod's drawing.
+Ported from the forced patch that [the GameCube mod](../../../gc/mods/nametags) was before it was a mod. The game's own text functions take the place of that mod's drawing.
 
 ## Options
 

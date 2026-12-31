@@ -288,10 +288,8 @@ If you keep the emulator elsewhere, set it under *Settings → Advanced*.
 
 **The replay stopped: it no longer matches the run (Desync at frame …)**
 
-If it stops about a second in, it was recorded with an older Podrace. GameCube replays from 0.7.0 only
-play in 0.7.0, because the game's data changed since (0.8.0 and 0.8.1 replays still play). The files
-aren't damaged: [that version](https://github.com/ellierocks/podrace/releases/tag/podrace-v0.7.0)
-still plays them. Take its zip, not the installer, and extract it into its own folder. It updates itself
+If the list says **Older version** beside it, it was recorded before Podrace 1.0, and those replays aren't supported
+any more. The file isn't damaged: **Get Podrace** under it opens the version that recorded it, which still plays it. Take its zip, not the installer, and extract it into its own folder. It updates itself
 when you close it, so keep the zip and extract it again next time.
 
 Otherwise it was recorded with a different disc revision, or with mods or codes that rewrite the game.
