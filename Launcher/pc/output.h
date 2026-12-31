@@ -11,6 +11,7 @@ static SRWLOCK picture_lock = SRWLOCK_INIT;
 static HWND display_window;
 static BOOL cfg_borderless;
 static BOOL cfg_fit_window; // the window may get another size than it asked for
+static BOOL cfg_window_fill; // an ordinary window as big as fits, whatever size the game draws at
 static _Thread_local BOOL showing; // the thread in the real Present, where overlays want the real back buffer
 static IDirect3DDevice9 *picture_device;
 static IDirect3DSurface9 *picture, *picture_depth, *picture_resolved;
@@ -69,6 +70,14 @@ static RECT monitor_rect(void) {
     return info.rcMonitor;
 }
 
+// The part of it that the taskbar leaves free.
+static RECT work_rect(void) {
+    MONITORINFO info = {.cbSize = sizeof(info)};
+    if (!GetMonitorInfoW(MonitorFromWindow(display_window, MONITOR_DEFAULTTOPRIMARY), &info))
+        return (RECT){0};
+    return info.rcWork;
+}
+
 // Where the picture goes in a back buffer of this size. A window manager may give the window
 // another size than the monitor's. The whole buffer is then scaled to it, so allow for that.
 static RECT picture_in(LONG width, LONG height) {
@@ -97,6 +106,13 @@ static BOOL output_mode(const D3DPRESENT_PARAMETERS *game, D3DPRESENT_PARAMETERS
                 return FALSE;
             real->BackBufferWidth = screen.right - screen.left;
             real->BackBufferHeight = screen.bottom - screen.top;
+        } else if (cfg_window_fill) {
+            // One pixel for each of the window's, so that only output_show scales the picture.
+            RECT client;
+            if (!GetClientRect(display_window, &client) || IsRectEmpty(&client))
+                return FALSE;
+            real->BackBufferWidth = client.right;
+            real->BackBufferHeight = client.bottom;
         }
     } else {
         // The game never changes the resolution this way, so the current one is the desktop's.

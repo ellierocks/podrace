@@ -19,3 +19,11 @@ static inline RECT picture_on(LONG width, LONG height) {
     LONG x = (width - w) / 2, y = (height - h) / 2;
     return (RECT){x, y, x + w, y + h};
 }
+
+// The top left corner of a window of this size at one of nine places in an area: 1 to 9, in rows from
+// its top left. One that is too big keeps its own top left, and with it the title bar, in sight.
+static inline POINT window_at(const RECT *area, LONG width, LONG height, UINT place) {
+    LONG column = (LONG)(place - 1) % 3, row = (LONG)(place - 1) / 3;
+    LONG free_x = max(0, area->right - area->left - width), free_y = max(0, area->bottom - area->top - height);
+    return (POINT){area->left + free_x * column / 2, area->top + free_y * row / 2};
+}

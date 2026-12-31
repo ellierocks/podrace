@@ -12,6 +12,8 @@
    variable refresh switched the other way in the driver, if the display has it. Say which feels
    best. Alt+Tab out and back twice in each. Check for black screens, stalls, missing effects or lost
    input. Quit the game normally.
+   In Window, also try **Title bar** off with **Window size** at As big as fits, then each corner under **Window position**.
+   The whole picture must show, without bars, and none of it behind the taskbar.
    If the game freezes, wait 10 seconds before closing it so the log can say where. After a freeze or
    a crash, click **Settings → Updates and help → Save a report…**. Earlier runs are in it too.
 3. Close Podrace completely. In the release folder containing `podrace.exe`, type `cmd`

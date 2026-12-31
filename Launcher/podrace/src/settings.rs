@@ -90,6 +90,10 @@ pub struct Settings {
     pub pc_windowed: bool,
     /// On Windows, fullscreen is a window over the whole screen (pc::Display::borderless).
     pub pc_borderless: bool,
+    /// How the PC game's window looks, and where it opens (pc::Display).
+    pub pc_window_title_bar: bool,
+    pub pc_window_fill: bool,
+    pub pc_window_place: Option<u8>,
     /// Ids of the PC game's mods that are on (mods.rs), also ones this Podrace doesn't have. In a
     /// room the host's decide what changes the game.
     pub pc_mods: Vec<String>,
@@ -183,6 +187,9 @@ impl Default for Settings {
             pc_game: None,
             pc_windowed: false,
             pc_borderless: false,
+            pc_window_title_bar: true,
+            pc_window_fill: false,
+            pc_window_place: None,
             pc_mods: Vec::new(),
             gc_mods: vec![crate::mods::NAMETAGS.into()],
             pc_mod_options: BTreeMap::new(),
@@ -408,6 +415,9 @@ impl Settings {
         crate::pc::Display {
             windowed: self.pc_windowed,
             borderless: self.pc_borderless && !crate::pc::WINE,
+            frameless: !self.pc_window_title_bar,
+            fill: self.pc_window_fill,
+            place: self.pc_window_place,
             resolution: self.pc_resolution,
             refresh: self.pc_refresh,
             vsync: self.pc_vsync,
@@ -623,6 +633,8 @@ mod tests {
         assert_eq!(s.pc_resolution, None);
         s.pc_resolution = Some((1024, 768));
         s.pc_windowed = true;
+        s.pc_window_title_bar = false;
+        s.pc_window_place = Some(9);
         let saved = serde_json::to_string(&s).unwrap();
         let loaded: Settings = serde_json::from_str(&saved).unwrap();
         assert_eq!(loaded, s);
