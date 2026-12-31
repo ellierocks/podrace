@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 //! The controllers that the input window draws (input_window.rs).
 //!
-//! `Look::Podrace` is the Input display mod's: the same shapes, places and movement as its
-//! Launcher/pc/mods/input-display/mod.c, with a portrait's ring drawn here as that one is the game's.
+//! `Look::Podrace` is the Input display mod's: the same shapes, places and movement as in its pad.h
+//! (Launcher/pc/mods/input-display), with a portrait's ring drawn here as that one is the game's.
 //! The others are flat, to read well when small. `Look::GameCube` is M'Overlay's, which runners know.
 
 use eframe::egui::{
@@ -34,6 +34,8 @@ pub struct View {
     pub scale: f32,
     pub back: [u8; 3],
     pub shoulders: bool,
+    /// What is written on the buttons.
+    pub labels: bool,
     pub player: usize,
 }
 
@@ -46,7 +48,7 @@ impl View {
 /// How much room one player takes.
 pub fn space(look: Look, shoulders: bool) -> Vec2 {
     let (size, top) = match look {
-        Look::Podrace => (vec2(172.0, 64.0), 17.0),
+        Look::Podrace => (vec2(162.0, 78.0), 8.0),
         Look::GameCube => (vec2(165.0, 75.0), 13.0),
         Look::Xbox | Look::PlayStation => (vec2(178.0, 74.0), 21.0),
         Look::Keyboard => (vec2(214.0, 62.0), 32.0),
@@ -64,119 +66,153 @@ pub fn draw(ui: &egui::Ui, art: &Art, look: Look, view: &View, held: &Held, step
 }
 
 // --- As in the game
+// The same numbers and names as pad.h, which says what they are for.
 
-/// Pixels of a drawing for each of the mod's texels.
-const FINE: usize = 6;
+const RING: f32 = 24.8;
+const CAP: f32 = 14.0;
+const HOLLOW: f32 = 8.6;
+const TRAVEL: f32 = 13.0;
+const LEAN: f32 = 2.2;
+const A_AT: Vec2 = vec2(69.0, -1.6);
+const B_AT: Vec2 = vec2(44.5, 16.4);
+const START_AT: Vec2 = vec2(38.5, -10.0);
+const L_AT: Vec2 = vec2(0.0, -37.0);
+const R_AT: Vec2 = vec2(89.5, -37.0);
+const A_SIZE: f32 = 16.8;
+const B_SIZE: f32 = 8.6;
+const START_SIZE: f32 = 6.8;
+const BEND: f32 = 27.1;
+const SLOPE: f32 = 0.27;
+const THICK: f32 = 7.6;
+const X_WAY: Vec2 = vec2(0.97, -0.243);
+const Y_WAY: Vec2 = vec2(-0.292, -0.956);
+const PILL: f32 = 6.5;
+const THICKNESS: f32 = 6.2;
+const RIM: f32 = 1.7;
+const POP: [f32; 5] = [1.06, 1.12, 1.1, 1.08, 1.06];
+const LAND: [f32; 9] = [1.0, 1.0, 1.0, 1.0, 1.01, 1.02, 1.03, 1.04, 1.05];
+
+/// How bright a grey one gets.
+const MOST: f32 = 1.27;
+/// How bright what isn't held is.
+const REST: f32 = 0.6;
+/// This window's size of the mod's units, which makes it as large as the other looks.
+const LARGER: f32 = 1.22;
+/// A portrait's ring is the game's in the mods: a coloured tube with dark edges, and glass in it.
+const TUBE: f32 = 1.5;
+const RINGS: [Color32; 2] = [Color32::from_rgb(0x12, 0x4c, 0xff), Color32::from_rgb(0x18, 0xc8, 0x10)];
+const GREEN: [f32; 3] = [0.0, 0.69, 0.48];
+const RED: [f32; 3] = [1.0, 0.14, 0.03];
 
 #[derive(Clone, Copy, PartialEq)]
 enum Kind {
-    Disc,
-    Shine,
+    /// The round ones, each of its own size so that every outline is as thick.
+    Round(f32),
     X,
     Y,
-    Start,
-    Cap,
-    Shoulder,
+    Pill,
+    Shine,
     Ring,
-    A,
-    B,
-    L,
-    R,
+    /// By its button.
+    Letter(usize),
 }
 
-const KINDS: [Kind; 12] = [
-    Kind::Disc,
-    Kind::Shine,
+const KINDS: [Kind; 16] = [
+    Kind::Round(A_SIZE),
+    Kind::Round(B_SIZE),
+    Kind::Round(START_SIZE),
+    Kind::Round(CAP),
+    Kind::Round(HOLLOW),
     Kind::X,
     Kind::Y,
-    Kind::Start,
-    Kind::Cap,
-    Kind::Shoulder,
+    Kind::Pill,
+    Kind::Shine,
     Kind::Ring,
-    Kind::A,
-    Kind::B,
-    Kind::L,
-    Kind::R,
+    Kind::Letter(JUMP),
+    Kind::Letter(ATTACK),
+    Kind::Letter(SPECIAL),
+    Kind::Letter(TAG),
+    Kind::Letter(L),
+    Kind::Letter(R),
 ];
 
-type Line = [f32; 4];
-const LETTER_A: &[Line] = &[[-44.0, 57.0, 0.0, -57.0], [0.0, -57.0, 44.0, 57.0], [-29.0, 22.0, 29.0, 22.0]];
-const LETTER_B: &[Line] = &[
-    [-41.0, -56.0, -41.0, 56.0],
-    [-41.0, -56.0, 15.0, -56.0],
-    [15.0, -56.0, 34.0, -42.0],
-    [34.0, -42.0, 34.0, -18.0],
-    [34.0, -18.0, 15.0, -3.0],
-    [-41.0, -3.0, 18.0, -3.0],
-    [18.0, -3.0, 40.0, 13.0],
-    [40.0, 13.0, 40.0, 40.0],
-    [40.0, 40.0, 18.0, 56.0],
-    [18.0, 56.0, -41.0, 56.0],
-];
-const LETTER_X: &[Line] = &[[-31.0, -49.0, 31.0, 49.0], [31.0, -49.0, -31.0, 49.0]];
-const LETTER_Y: &[Line] = &[[-31.0, -49.0, 0.0, 2.0], [31.0, -49.0, 0.0, 2.0], [0.0, 2.0, 0.0, 49.0]];
-const LETTER_L: &[Line] = &[[-24.0, -57.0, -24.0, 57.0], [-24.0, 57.0, 29.0, 57.0]];
-const LETTER_R: &[Line] = &[
-    [-33.0, -57.0, -33.0, 57.0],
-    [-33.0, -57.0, 14.0, -57.0],
-    [14.0, -57.0, 29.0, -43.0],
-    [29.0, -43.0, 29.0, -19.0],
-    [29.0, -19.0, 14.0, -5.0],
-    [14.0, -5.0, -33.0, -5.0],
-    [0.0, 0.0, 33.0, 57.0],
-];
-
-/// How a drawing is made: how far it goes from its middle, its outline's radius and thickness, the
-/// line that the outline is around, and a letter with where that is.
-struct Plan {
-    half: Vec2,
-    radius: f32,
-    rim: f32,
-    bend: [Vec2; 3],
-    letter: &'static [Line],
-    at: Vec2,
-}
+/// Pixels of a drawing for each of the mod's units.
+const FINE: f32 = 8.0;
 
 impl Kind {
-    fn plan(self) -> Plan {
-        let round = |half: f32, radius, rim| Plan {
-            half: Vec2::splat(half),
-            radius,
-            rim,
-            bend: [Vec2::ZERO; 3],
-            letter: &[],
-            at: Vec2::ZERO,
-        };
-        let letter = |letter| Plan { half: vec2(10.0, 8.0), letter, ..round(0.0, 0.0, 0.0) };
+    /// What it is a picture of, from the place that is 0, 0 in it.
+    fn area(self) -> Rect {
         match self {
-            Self::Disc => round(22.0, 20.5, 2.9),
-            Self::Shine => Plan { half: vec2(14.0, 9.0), ..round(0.0, 20.5, 2.9) },
-            Self::X => Plan {
-                half: vec2(13.0, 18.0),
-                bend: [vec2(-2.1, -7.0), vec2(1.1, 0.0), vec2(2.1, 7.0)],
-                letter: LETTER_X,
-                at: vec2(-0.4, 0.4),
-                ..round(0.0, 9.1, 2.4)
-            },
-            Self::Y => Plan {
-                half: vec2(18.5, 15.0),
-                bend: [vec2(-8.2, 4.7), vec2(-0.6, -0.9), vec2(8.2, -4.7)],
-                letter: LETTER_Y,
-                at: vec2(-0.9, -0.2),
-                ..round(0.0, 9.1, 2.4)
-            },
-            Self::Start => round(11.5, 10.0, 2.1),
-            Self::Cap => round(12.5, 11.3, 1.7),
-            Self::Shoulder => Plan {
-                half: vec2(14.0, 8.0),
-                bend: [vec2(-5.0, 0.0), Vec2::ZERO, vec2(5.0, 0.0)],
-                ..round(0.0, 7.2, 1.6)
-            },
-            Self::Ring => round(26.0, RING, 0.0),
-            Self::A => letter(LETTER_A),
-            Self::B => letter(LETTER_B),
-            Self::L => letter(LETTER_L),
-            Self::R => letter(LETTER_R),
+            Self::Round(radius) => Rect::from_center_size(Pos2::ZERO, Vec2::splat(2.0 * radius + 1.0)),
+            Self::X => Rect::from_min_max(pos2(15.5, -21.5), pos2(35.5, 8.5)),
+            Self::Y => Rect::from_min_max(pos2(-22.5, -35.5), pos2(7.5, -14.5)),
+            Self::Pill => Rect::from_center_size(Pos2::ZERO, vec2(26.0, 13.0)),
+            Self::Letter(_) => Rect::from_center_size(Pos2::ZERO, LETTER * 2.0 / 3.0),
+            Self::Shine => Rect::from_center_size(Pos2::ZERO, Vec2::splat(2.0 * A_SIZE)),
+            Self::Ring => Rect::from_center_size(Pos2::ZERO, Vec2::splat(2.0 * RING + 1.0)),
+        }
+    }
+
+    fn radius(self) -> f32 {
+        match self {
+            Self::Round(radius) => radius,
+            Self::X | Self::Y => THICK,
+            Self::Pill => THICKNESS,
+            Self::Shine => A_SIZE,
+            Self::Ring => RING,
+            Self::Letter(_) => INK,
+        }
+    }
+
+    /// The way to a place from the nearest of the line that a drawing is around.
+    fn way(self, p: Vec2) -> Vec2 {
+        let to = match self {
+            Self::Pill => return vec2(p.x - p.x.clamp(-PILL, PILL), p.y),
+            Self::X => X_WAY,
+            Self::Y => Y_WAY,
+            _ => return p,
+        };
+        let across = vec2(-to.y, to.x);
+        let (out, side) = (p.dot(to), p.dot(across));
+        let near = if out <= 0.0 || side.abs() > out * SLOPE {
+            (to + across * SLOPE.copysign(side)) * (BEND / (1.0 + SLOPE * SLOPE).sqrt())
+        } else {
+            p.normalized() * BEND
+        };
+        p - near
+    }
+
+    /// A pale crescent inside the outline at the upper left, where the light is from.
+    fn crescent(self, p: Vec2) -> f32 {
+        let inside = self.radius() - RIM;
+        let here = self.way(p);
+        let off = here.length();
+        let lit = if off > 0.1 { here.dot(vec2(-0.6, -0.8)) / off } else { 0.0 };
+        let edge = self.way(p - vec2(1.4, 1.8)).length() - inside;
+        clamp(edge * FINE + 0.5) * clamp((inside - 0.4 - off) * FINE + 0.5) * clamp((lit - 0.5) * 4.0)
+    }
+
+    /// One place of a drawing: a shade of grey, and how solid it is.
+    fn texel(self, p: Vec2) -> (f32, f32) {
+        let off = self.way(p).length();
+        let all = clamp((self.radius() - off) * FINE + 0.5);
+        match self {
+            Self::Shine => (1.0, self.crescent(p)),
+            // A letter's texels are a third of a unit.
+            Self::Letter(button) => letter_texel(button, p * 3.0),
+            Self::Ring => {
+                // The tube, between two dark lines.
+                let across = off - (RING - TUBE - 0.9);
+                let tube = clamp((TUBE - across.abs()) * FINE + 0.5);
+                let glass = if across < 0.0 { 0.33 } else { 0.0 };
+                let edge = clamp((TUBE + 0.9 - across.abs()) * FINE + 0.5);
+                (0.05 + 0.95 * tube.max(1.0 - edge), all * edge.max(glass))
+            }
+            _ => {
+                let face = clamp((self.radius() - RIM - off) * FINE + 0.5);
+                let shade = if let Self::Round(_) = self { 1.0 } else { clamp((0.68 + 0.32 * self.crescent(p)) * MOST) };
+                (0.067 + (shade - 0.067) * face, all)
+            }
         }
     }
 }
@@ -185,126 +221,27 @@ fn clamp(value: f32) -> f32 {
     value.clamp(0.0, 1.0)
 }
 
-/// The way to a place from the nearest of a line.
-fn from(p: Vec2, a: Vec2, b: Vec2) -> Vec2 {
-    let line = b - a;
-    let long = line.length_sq();
-    let along = if long > 0.0 { clamp((p - a).dot(line) / long) } else { 0.0 };
-    p - a - line * along
+fn dim(colour: [f32; 3], by: f32) -> Color32 {
+    let [r, g, b] = colour.map(|c| (clamp(c * by) * 255.0).round() as u8);
+    Color32::from_rgb(r, g, b)
 }
 
-fn middle(plan: &Plan, p: Vec2) -> Vec2 {
-    let [a, b, c] = plan.bend;
-    let (one, two) = (from(p, a, b), from(p, b, c));
-    if one.length() < two.length() {
-        one
-    } else {
-        two
-    }
+/// The grey ones go from dark to nearly white. A colour here can't make a picture brighter, as it can in the
+/// games, so X, Y, L and R have `MOST` in theirs.
+fn grey(bright: f32) -> f32 {
+    bright * (0.3 + 0.7 * bright)
 }
-
-fn letter(plan: &Plan, p: Vec2) -> f32 {
-    let far = |l: &Line| from(p - plan.at, vec2(l[0], l[1]) / 10.0, vec2(l[2], l[3]) / 10.0).length();
-    plan.letter.iter().map(far).fold(99.0, f32::min)
-}
-
-/// A shade of grey, and how solid it is.
-type Texel = (f32, f32);
-
-fn over(below: Texel, shade: f32, alpha: f32) -> Texel {
-    let left = below.1 * (1.0 - alpha);
-    let all = alpha + left;
-    (if all > 0.0 { (shade * alpha + below.0 * left) / all } else { shade }, all)
-}
-
-/// White, with a soft shade to the left as the light is from there.
-fn write(below: Texel, plan: &Plan, ink: f32, p: Vec2) -> Texel {
-    let below = over(below, 0.2, 0.6 * clamp(ink + 0.7 - letter(plan, p + vec2(0.6, 0.0))));
-    over(below, 1.0, clamp((ink - letter(plan, p)) * 2.0 + 0.5))
-}
-
-/// One place of a drawing. The light is from the upper left.
-fn texel(kind: Kind, mut p: Vec2) -> Texel {
-    let plan = kind.plan();
-    if matches!(kind, Kind::A | Kind::B | Kind::L | Kind::R) {
-        return write((0.0, 0.0), &plan, 1.25, p);
-    }
-    if kind == Kind::Ring {
-        return ring(p);
-    }
-    if kind == Kind::Shine {
-        p = p / SHINE + SHINE_AT;
-    }
-    let way = middle(&plan, p);
-    let off = way.length();
-    let lit = if off > 0.1 { (way.x * -0.6 + way.y * -0.8) / off } else { 0.0 };
-    // The face sits up and to the left, so the outline is thicker at the lower right.
-    let inside = plan.radius - plan.rim;
-    let face = inside - middle(&plan, p + vec2(0.22, 0.25) * plan.rim).length();
-    // A pale crescent, brightest in the middle.
-    let shine = middle(&plan, p - vec2(0.41, 0.53) * plan.rim).length() - inside;
-    let shine = clamp(shine + 0.5) * clamp(face + 0.5);
-    if kind == Kind::Shine {
-        return (0.65 + 0.35 * clamp((lit - 0.6) * 4.0), shine * clamp((lit - 0.55) * 8.0));
-    }
-    let all = (0.07, clamp((plan.radius - off) * 1.5 + 0.5));
-    if kind == Kind::Disc {
-        return over(all, 1.0, clamp(face * 1.5 + 0.5)); // Its colour comes later.
-    }
-    let grey = 0.533 - 0.2 * clamp(1.6 - face) * clamp((0.1 - lit) * 4.0);
-    let mut all = over(all, grey, clamp(face * 1.5 + 0.5));
-    all = over(all, 0.7 + 0.3 * clamp((lit - 0.4) * 2.5), shine * clamp((lit - 0.1) * 3.0));
-    if kind == Kind::Cap {
-        // Its hollow is lit the other way around.
-        let groove = clamp(1.05 - (off - 5.9).abs());
-        all = over(all, if lit > 0.0 { 0.33 } else { 0.8 }, groove * clamp(lit.abs() * 2.0));
-    }
-    if plan.letter.is_empty() {
-        all
-    } else {
-        write(all, &plan, 1.1, p)
-    }
-}
-
-/// The outside of a portrait's ring, which is a coloured tube with dark edges.
-const RING: f32 = 24.8;
-const TUBE: f32 = 2.0;
-
-fn ring(p: Vec2) -> Texel {
-    let off = p.length();
-    let lit = if off > 0.1 { (p.x * -0.6 + p.y * -0.8) / off } else { 0.0 };
-    let across = off - (RING - TUBE - 0.9);
-    let edge = (0.05, clamp((TUBE + 0.9 - across.abs()) * 1.5 + 0.5));
-    let round = 1.0 - (across / TUBE).powi(2) * 0.35;
-    let bright = 0.62 + 0.38 * clamp(lit * across / TUBE + 0.45);
-    over(edge, round * bright, clamp((TUBE - across.abs()) * 1.5 + 0.5))
-}
-
-/// The shine is the disc's, but smaller, and this far from its middle.
-const SHINE: f32 = 0.9;
-const SHINE_AT: Vec2 = vec2(-5.2, -9.4);
-/// Round shapes are a little taller than they are wide, as the game's letters are.
-const TALL: f32 = 1.09;
-/// A button's size on the steps after it is pressed, which ends at the last, and as it fades.
-const POP: [f32; 5] = [1.2, 1.3, 1.28, 1.24, 1.2];
-const LAND: [f32; 9] = [1.0, 1.0, 1.0, 1.01, 1.02, 1.04, 1.06, 1.09, 1.12];
-/// How bright what isn't held is.
-const REST: f32 = 0.6;
-const RINGS: [Color32; 2] = [Color32::from_rgb(0x2e, 0x86, 0xff), Color32::from_rgb(0x4c, 0xd0, 0x3c)];
-const GREEN: Color32 = Color32::from_rgb(0, 170, 119);
-const RED: Color32 = Color32::from_rgb(255, 35, 0);
 
 pub struct Art(Vec<egui::TextureHandle>);
 
 impl Art {
     pub fn new(ctx: &egui::Context) -> Self {
         let paint = |kind: &Kind| {
-            let half = kind.plan().half;
-            let size = [(half.x * 2.0) as usize * FINE, (half.y * 2.0) as usize * FINE];
+            let area = kind.area();
+            let size = [(area.width() * FINE) as usize, (area.height() * FINE) as usize];
             let pixel = |i: usize| {
                 let (x, y) = (i % size[0], i / size[0]);
-                let p = vec2(x as f32 + 0.5, y as f32 + 0.5) / FINE as f32 - half;
-                let (shade, alpha) = texel(*kind, p);
+                let (shade, alpha) = kind.texel(area.min.to_vec2() + vec2(x as f32 + 0.5, y as f32 + 0.5) / FINE);
                 let shade = (clamp(shade) * 255.0).round() as u8;
                 Color32::from_rgba_unmultiplied(shade, shade, shade, (clamp(alpha) * 255.0).round() as u8)
             };
@@ -315,67 +252,125 @@ impl Art {
         Self(KINDS.iter().map(paint).collect())
     }
 
-    fn sprite(&self, painter: &Painter, kind: Kind, at: Pos2, size: Vec2, colour: Color32) {
+    fn sprite(&self, painter: &Painter, kind: Kind, at: Pos2, size: f32, colour: Color32) {
         let texture = &self.0[KINDS.iter().position(|k| *k == kind).unwrap()];
-        let rect = Rect::from_center_size(at, kind.plan().half * 2.0 * size);
-        let all = Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0));
-        painter.image(texture.id(), rect, all, colour);
+        let area = kind.area();
+        let rect = Rect::from_min_size(at + area.min.to_vec2() * size, area.size() * size);
+        painter.image(texture.id(), rect, Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)), colour);
+    }
+
+    /// A round one, with its shine.
+    fn round(&self, painter: &Painter, at: Pos2, radius: f32, size: f32, colour: Color32, bright: f32) {
+        self.sprite(painter, Kind::Round(radius), at, size, colour);
+        let shine = size * (radius - RIM) / (A_SIZE - RIM);
+        self.sprite(painter, Kind::Shine, at, shine, dim([1.0; 3], bright));
     }
 
     fn draw(&self, painter: &Painter, view: &View, held: &Held, steps: &[f32; PARTS]) {
-        // From the mod's screen of 640 by 480: the ring's middle is at 72, 419 there.
-        let down = if view.shoulders { 17.0 } else { 0.0 };
-        let place = |x: f32, y: f32| view.place(x - 72.0 + 26.0, y - 419.0 + 33.0 + down);
+        let one = view.scale * LARGER;
+        let ring = view.at + vec2(27.0, if view.shoulders { 44.0 } else { 37.5 }) * one;
         // How large and bright a button is.
         let look = |part: usize| {
             let step = steps[part];
-            let rest = REST * if part == ATTACK { 0.75 } else { 1.0 };
             if held.has(part) {
-                return (POP[(step as usize).min(POP.len() - 1)] * view.scale, 1.0);
+                return (POP[(step as usize).min(POP.len() - 1)] * one, 1.0);
             }
             let left = (LAND.len() as f32 - 1.0 - step).max(0.0);
-            (LAND[left as usize] * view.scale, rest + (0.8 - rest) * left / 8.0)
+            (LAND[left as usize] * one, REST + (0.8 - REST) * left / 8.0)
         };
-        let grey = |bright: f32| Color32::WHITE.lerp_to_gamma(Color32::BLACK, 1.0 - bright);
-        let tint = |colour: Color32, bright: f32| Color32::BLACK.lerp_to_gamma(colour, bright);
-        let tall = |size: f32| vec2(size, size * TALL);
+        // On a grey one that is held it is dark, as the button is nearly white.
+        let letter = |at: Pos2, high: f32, bright: f32, part: usize| {
+            if view.labels {
+                let dark = bright >= 1.0 && part != JUMP && part != ATTACK;
+                let bright = if dark { 0.1 } else { 0.3 + 0.7 * bright };
+                self.sprite(painter, Kind::Letter(part), at, high * 3.0 / (2.0 * (9.8 + INK)), dim([1.0; 3], bright));
+            }
+        };
 
-        self.sprite(painter, Kind::Ring, place(72.0, 419.0), Vec2::splat(view.scale), RINGS[view.player]);
+        self.sprite(painter, Kind::Ring, ring, one, RINGS[view.player]);
         // The game's directions reach the edges of a square. The ring is round.
         let tilt = held.tilt();
-        let most = tilt.x.abs().max(tilt.y.abs());
-        let cap = if most > 0.0 { tilt.normalized() * most * 13.0 } else { Vec2::ZERO };
+        let tilt = tilt / tilt.length().max(1.0);
         let bright = match (tilt == Vec2::ZERO, steps[STICK]) {
             (true, step) => REST + (0.8 - REST) * (8.0 - step).max(0.0) / 8.0,
             _ => 1.0,
         };
-        self.sprite(painter, Kind::Cap, place(72.0 + cap.x, 419.0 + cap.y), vec2(1.0, 1.03) * view.scale, grey(bright));
+        let cap = ring + tilt * TRAVEL * one;
+        self.round(painter, cap, CAP, one, dim([0.68 * MOST; 3], grey(bright)), bright);
+        self.sprite(painter, Kind::Round(HOLLOW), cap + tilt * LEAN * one, one, dim([0.52 * MOST; 3], grey(bright)));
 
-        let plain = |part: usize, kind: Kind, x: f32, y: f32, size: f32| {
-            let (large, bright) = look(part);
-            self.sprite(painter, kind, place(x, y), tall(size * large), grey(bright));
+        let round = |part: usize, at: Vec2, radius: f32, colour: Option<[f32; 3]>| {
+            let (size, bright) = look(part);
+            let at = ring + at * one;
+            let tint = colour.map_or_else(|| dim([0.68 * MOST; 3], grey(bright)), |c| dim(c, bright));
+            self.round(painter, at, radius, size, tint, bright);
+            if colour.is_some() {
+                letter(at, radius * size * if radius > 11.0 { 0.82 } else { 0.98 }, bright, part);
+            }
         };
-        let coloured = |part: usize, kind: Kind, x: f32, y: f32, size: f32, colour: Color32| {
-            let (large, bright) = look(part);
-            let (size, at) = (size * large, place(x, y));
-            self.sprite(painter, Kind::Disc, at, tall(size), tint(colour, bright));
-            let shine = at + vec2(SHINE_AT.x, SHINE_AT.y * TALL) * size;
-            self.sprite(painter, Kind::Shine, shine, tall(size / SHINE), grey(bright));
-            self.sprite(painter, kind, at, tall(size * 1.17), grey(bright));
-        };
-        let (a, y) = (175.25, 424.5);
-        plain(START, Kind::Start, 114.75, 419.0, 0.96);
-        coloured(JUMP, Kind::A, a, y, 0.725, GREEN);
-        coloured(ATTACK, Kind::B, a - 31.5, y + 13.0, 0.5, RED);
-        plain(SPECIAL, Kind::X, a + 29.5, y - 8.0, 0.79);
-        plain(TAG, Kind::Y, a - 15.25, y - 27.0, 0.75);
+        round(START, START_AT, START_SIZE, None);
+        round(ATTACK, B_AT, B_SIZE, Some(RED));
+        for (part, kind, way) in [(SPECIAL, Kind::X, X_WAY), (TAG, Kind::Y, Y_WAY)] {
+            let (size, bright) = look(part);
+            let a = ring + A_AT * one;
+            self.sprite(painter, kind, a + way * BEND * (one - size), size, dim([1.0; 3], grey(bright)));
+            letter(a + way * BEND * one, 8.0 * size, bright, part);
+        }
+        round(JUMP, A_AT, A_SIZE, Some(GREEN));
         if view.shoulders {
-            for (part, kind, x) in [(L, Kind::L, 72.0), (R, Kind::R, a + 13.75)] {
-                plain(part, Kind::Shoulder, x, 378.25, 1.06);
-                plain(part, kind, x, 378.25, 0.56);
+            for (part, at) in [(L, L_AT), (R, R_AT)] {
+                let (size, bright) = look(part);
+                let at = ring + at * one;
+                self.sprite(painter, Kind::Pill, at, size, dim([1.0; 3], grey(bright)));
+                letter(at, 6.6 * size, bright, part);
             }
         }
     }
+}
+
+/// The letters, as lines in tenths of a texel from the middle, for the buttons in the order of their bits.
+const LETTERS: [&[[f32; 4]]; 7] = [
+    &[[-80.0, 98.0, 0.0, -98.0], [0.0, -98.0, 80.0, 98.0], [-52.0, 42.0, 52.0, 42.0]],
+    &[
+        [-62.0, -98.0, -62.0, 98.0],
+        [-62.0, -98.0, 20.0, -98.0],
+        [20.0, -98.0, 52.0, -74.0],
+        [52.0, -74.0, 52.0, -32.0],
+        [52.0, -32.0, 20.0, -6.0],
+        [-62.0, -6.0, 26.0, -6.0],
+        [26.0, -6.0, 64.0, 24.0],
+        [64.0, 24.0, 64.0, 70.0],
+        [64.0, 70.0, 26.0, 98.0],
+        [26.0, 98.0, -62.0, 98.0],
+    ],
+    &[[-66.0, -98.0, 66.0, 98.0], [66.0, -98.0, -66.0, 98.0]],
+    &[[-72.0, -98.0, 0.0, 6.0], [72.0, -98.0, 0.0, 6.0], [0.0, 6.0, 0.0, 98.0]],
+    &[],
+    &[[-44.0, -98.0, -44.0, 98.0], [-44.0, 98.0, 56.0, 98.0]],
+    &[
+        [-58.0, -98.0, -58.0, 98.0],
+        [-58.0, -98.0, 20.0, -98.0],
+        [20.0, -98.0, 56.0, -70.0],
+        [56.0, -70.0, 56.0, -22.0],
+        [56.0, -22.0, 20.0, 6.0],
+        [20.0, 6.0, -58.0, 6.0],
+        [8.0, 6.0, 66.0, 98.0],
+    ],
+];
+const INK: f32 = 2.7;
+/// Half of what a letter's picture covers, in those texels.
+const LETTER: Vec2 = vec2(13.0, 14.0);
+
+/// One place of a letter, in texels from its middle: white, with a thin dark edge.
+fn letter_texel(button: usize, p: Vec2) -> (f32, f32) {
+    let far = LETTERS[button].iter().map(|l| {
+        let (a, to) = (vec2(l[0], l[1]) / 10.0, vec2(l[2] - l[0], l[3] - l[1]) / 10.0);
+        (p - a - to * clamp((p - a).dot(to) / to.length_sq())).length()
+    });
+    let far = far.fold(99.0, f32::min);
+    // The edge is as wide as in the games, and as sharp as this picture can be.
+    let fine = FINE / 3.0;
+    (0.067 + 0.933 * clamp((INK - far) * fine + 0.5), clamp((INK + 0.8 - far) * fine + 0.5))
 }
 
 // --- The flat ones
@@ -499,7 +494,9 @@ impl<'a> Flat<'a> {
 
     fn face(&self, at: Vec2, radius: f32, colour: Color32, held: bool, mark: Mark) {
         self.disc(at, radius, colour, held);
-        self.mark(at, if held { self.ink } else { colour }, mark);
+        if self.view.labels {
+            self.mark(at, if held { self.ink } else { colour }, mark);
+        }
     }
 
     fn stick(&self, at: Vec2, radius: f32, held: &Held) {
@@ -597,6 +594,7 @@ impl<'a> Flat<'a> {
         }
         let names = if look == Look::Xbox { ["LB", "RB"] } else { ["L1", "R1"] };
         if self.view.shoulders {
+            let names = if self.view.labels { names } else { [""; 2] };
             for (part, x, name) in [(L, 37.0, names[0]), (R, 140.0, names[1])] {
                 self.pill(vec2(x, 8.5), vec2(50.0, 14.0), 7.0, self.line, held.has(part), name);
             }
@@ -637,5 +635,58 @@ impl<'a> Flat<'a> {
         }
         // Start is out of the way of the rest, as Esc is.
         self.pill(vec2(18.0, high), vec2(28.0, tall), 5.0, self.line, held.has(START), "Esc");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The window looks like the mods only as long as the numbers match.
+    #[test]
+    fn the_numbers_are_the_mods() {
+        let header = include_str!("../../pc/mods/input-display/pad.h");
+        let numbers = |name: &str| -> Vec<f32> {
+            let after = header.split(&format!("{name} = ")).nth(1).unwrap_or_else(|| panic!("no {name}"));
+            let end = if after.starts_with('{') { '}' } else { [',', ';'].into_iter().min_by_key(|c| after.find(*c)).unwrap() };
+            let text = after.split(end).next().unwrap();
+            text.trim_start_matches('{').split(',').map(|n| n.trim().trim_end_matches('f').parse().unwrap()).collect()
+        };
+        let at = |v: Vec2| vec![v.x, v.y];
+        for (name, value) in [
+            ("RING", vec![RING]),
+            ("CAP", vec![CAP]),
+            ("HOLLOW", vec![HOLLOW]),
+            ("TRAVEL", vec![TRAVEL]),
+            ("LEAN", vec![LEAN]),
+            ("A_AT", at(A_AT)),
+            ("B_AT", at(B_AT)),
+            ("START_AT", at(START_AT)),
+            ("L_AT", at(L_AT)),
+            ("R_AT", at(R_AT)),
+            ("A_SIZE", vec![A_SIZE]),
+            ("B_SIZE", vec![B_SIZE]),
+            ("START_SIZE", vec![START_SIZE]),
+            ("BEND", vec![BEND]),
+            ("SLOPE", vec![SLOPE]),
+            ("THICK", vec![THICK]),
+            ("X_WAY", at(X_WAY)),
+            ("Y_WAY", at(Y_WAY)),
+            ("PILL", vec![PILL]),
+            ("THICKNESS", vec![THICKNESS]),
+            ("RIM", vec![RIM]),
+            ("INK", vec![INK]),
+            ("GREEN", GREEN.to_vec()),
+            ("RED", RED.to_vec()),
+            ("POP[]", POP.to_vec()),
+            ("LAND[FADE + 1]", LAND.to_vec()),
+        ] {
+            assert_eq!(numbers(name), value, "{name}");
+        }
+        for (button, name) in [(JUMP, "A"), (ATTACK, "B"), (SPECIAL, "X"), (TAG, "Y"), (L, "L"), (R, "R")] {
+            let text = header.split(&format!("static const Line {name}[] = {{")).nth(1).unwrap().split("{0}").next().unwrap();
+            let theirs: Vec<f32> = text.split([',', '{', '}']).filter_map(|n| n.trim().parse().ok()).collect();
+            assert_eq!(LETTERS[button].concat(), theirs, "{name}");
+        }
     }
 }

@@ -1,6 +1,8 @@
 Shows each player's stick and buttons in the bottom corners, under the portraits: the game's own portrait ring with
-a stick cap in it, a plain grey Start, and A, B, X, Y, L and R as on a GameCube controller. It looks like the GameCube
-mod of the same name. PC players choose their own keys, so each button stands for what it does on GameCube:
+a stick cap in it, a plain grey Start, and A, B, X, Y, L and R as on a GameCube controller. It is the same as the GameCube
+mod of the same name: both have the same `pad.h`, with the drawings, their places and how they move. The launcher's input
+window has the same numbers, so change them together. The proportions and places are
+[M'Overlay](https://github.com/bkacjios/m-overlay)'s (MIT). PC players choose their own keys, so each button stands for what it does on GameCube:
 
 | Shown | Does |
 | --- | --- |
@@ -13,7 +15,8 @@ mod of the same name. PC players choose their own keys, so each button stands fo
 | R | Next character in Free Play |
 
 The PC game has no pictures of buttons. The mod draws its own from shapes, lit from the upper left with a dark
-outline like the game's art. Nothing in them comes from the GameCube game.
+outline like the game's art. Nothing in them comes from the GameCube game. This version shows its whole picture 6% less
+tall than it draws it, with black above and below (1,015 of 1,080 rows), so the mod draws everything that much taller.
 
 A button is at its brightest on the first step it is held, and pops in size. It fades back over 8 steps after it is
 let go, so a tap of a single step can be seen. Each player's display slides in and out as they join and leave, and
@@ -28,7 +31,7 @@ game loads, the mod leaves it alone.
 
 ## Options
 
-Show both players or one, leave out L and R, and set the size (60 to 130%) and how bright a button is while nobody holds
+Show both players or one, leave out L and R or what is written on the buttons, and set the size (60 to 130%) and how bright a button is while nobody holds
 it (20 to 80%).
 
 ## Evidence
@@ -56,10 +59,9 @@ code was read in the PC version.
 ## Checked
 
 Checked on the stock Japanese 1.0 PC game on Wine (`--no-sound`, hidden desktop), mostly in Player 2's game only, so that
-a difference between the two games would show:
+a difference between the two games would show. Version 2.0, with the shapes and places that it has now: the scripted game
+and a room, beside the GameCube mod's pictures. The rest was checked with version 1, which had other drawings:
 
-- Beside pictures of the GameCube mod, at rest and held: the same places, and A and B are 26 and 17.5 wide at rest and
-  31.5 and 21.5 held in both, in the same colours.
 - Scripted presses of every button and direction, with Player 1 on L and Player 2 on R: each lit while held and faded
   once let go. A, B, X and Y were at full brightness in the picture of their first step.
 - Bright and dark rooms (2 and 8), at 640 by 480 and 1280 by 960, and with the pause menu open, which it doesn't touch.

@@ -63,14 +63,15 @@ The PC ones are in `Launcher/pc/mods/` and the GameCube ones in `Launcher/gc/mod
 
 - One for each player who is in the game: Player 1's at the bottom left, Player 2's at the bottom right,
   in line with their hearts and portrait. It is drawn like the game's HUD, with no panel behind it.
-- The stick sits in a ring in the player's colour, like the portrait's. Next to it are Start and then the
-  other buttons, dim until held. Player 2's order from the edge is Player 1's mirrored, but the buttons
+- The stick sits in a ring in the player's colour, like the portrait's. Next to it are the buttons, dim until
+  held, with the places and proportions of M'Overlay's. Player 2's ring is on the right of the buttons, which
   keep the places they have on a controller.
-- Both versions show the same A, B, X, Y, L, R and Start in the same places. GameCube draws A, B, X and Y with
-  the game's own button prompts. PC has none, so its mod draws them to match. Players choose their own keys
-  there, so a button stands for what it does: A is Jump, B is Attack, X is Special, Y is Tag, Start is Pause,
-  and L and R are the previous and next character in Free Play. The game has no use for Z, so it isn't shown.
-- A press is at full brightness on its first frame. Only its size moves after that: it pops, then settles.
+- Both versions look the same: `pad.h` has the drawings, the places and the movement, and each mod has the same
+  copy. The launcher's input window has the same numbers in `Launcher/podrace/src/pad_art.rs`. Tests compare them.
+  Players choose their own keys on PC, so a button stands for what it does: A is Jump, B is Attack, X is Special,
+  Y is Tag, Start is Pause, and L and R are the previous and next character in Free Play. The game has no use
+  for Z, so it isn't shown.
+- A press is at full brightness on its first frame. Only its size moves after that: it pops a little, then settles.
   Letting go fades it out, so that a tap of one frame can be seen.
 - It slides in with the portraits, and when a player joins.
 - It shows what the game got that frame and changes nothing about how it plays.

@@ -59,6 +59,11 @@ class Kit(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "already exists"):
             modkit.new("fresh", "moon-gravity")
 
+    def test_input_displays_match(self):
+        ours = mods.HERE / "mods" / "input-display" / "pad.h"
+        theirs = mods.HERE.parent / "pc" / "mods" / "input-display" / "pad.h"
+        self.assertEqual(ours.read_bytes(), theirs.read_bytes(), "Copy one pad.h over the other")
+
     def test_example_named(self):
         with self.assertRaisesRegex(ValueError, "new YOUR-ID --from practice-hud"):
             modkit.build(["practice-hud"], None)

@@ -453,7 +453,9 @@ To add a mod to Podrace itself, work on a branch, in your own fork if you can't 
      back to `lsw1-decomp`.
 
 When you change a shipped mod later, raise `version` in `mod.json`, re-run `modkit.py pack --shipped` and
-`modkit.py check`, and test again.
+`modkit.py check`, and test again. Replays recorded with the build it replaces only play with that same
+build. To keep them playing, save the old file as `Data/Sys/Orca/Mods/GL5E4F/older/<id>-<hash>.zip`, with the
+first 16 characters of its SHA-256.
 
 What a reviewer looks for: the evidence is verified against `main.dol`, the change is as small as it can
 be, nothing is skipped or altered outside what the mod describes, nothing from the game is included, and

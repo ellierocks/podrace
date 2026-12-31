@@ -71,7 +71,8 @@ impl App {
     ) -> Result<(game::ReplayPlan, Option<String>), String> {
         let game = RoomMode::GameCube;
         self.load_mods(game);
-        let (mods, note) = mods::for_playback(game, Ok(self.mod_list(game)), &replay.meta.mods, replay.meta.seat)
+        let all = gc_mods::with_older(&self.settings, self.mod_list(game));
+        let (mods, note) = mods::for_playback(game, Ok(&all), &replay.meta.mods, replay.meta.seat)
             .and_then(|(mods, note)| Ok((gc_mods::stage(&self.dirs.data, &mods)?, note)))?;
         let plan = game::ReplayPlan {
             path: replay.path.clone(),

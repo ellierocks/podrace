@@ -1,22 +1,27 @@
 Shows the stick and buttons each player holds, on each step of the game. Each player's display is
-under their portrait and appears while they are in the game. Player 2's stick, Start and buttons run from
-the right edge at the same distances, with A, B, X and Y still laid out as they are on the pad.
+under their portrait and appears while they are in the game. Player 2's stick is as far from the right edge as Player 1's
+is from the left, and the buttons beside it are laid out as they are on the pad.
 
-The stick moves in a ring like the portrait's, in the player's colour. A, B, X and Y are the game's own
-button prompts. The game has none for L, R, Start or the stick, so the mod draws those to match: the
-same size of texel, thick dark edge, highlight at the upper left and plain letter. It draws them once
-into empty parts of the font the game has loaded, so they are shown with the same material as the prompts.
+The stick moves in a ring like the portrait's, in the player's colour. The rest is drawn to look like the game's button
+prompts: flat colours, one dark outline all around and light from the upper left. The letters are plain
+ones made for the size of each button, and turn dark on a grey one that is held.
+The proportions and places are [M'Overlay](https://github.com/bkacjios/m-overlay)'s (MIT): a large A, X and Y bent
+around it, and a large stick cap that leans the way it is pushed.
 
-What a player holds is at full brightness and larger from its first step. It pops to 1.3 times its size and
-settles at 1.2 within 5 steps, and fades over 8 once it is let go, so a tap of one step can still be seen.
-The display slides in from below as the portraits slide in from above, and when a player joins.
+`pad.h` has all of that: the drawings, their places and how they move. The PC mod has the same file, and the launcher's
+input window has the same numbers, so change them together. The mod draws the shapes once, into the empty strip at the
+bottom of the sheet that holds the game's font.
+
+What a player holds is at full brightness from its first step, and the grey buttons turn nearly white. It pops to 1.12
+times its size and settles at 1.06 within 5 steps, and fades over 8 once it is let go, so a tap of one step can still be
+seen. The display slides in from below as the portraits slide in from above, and when a player joins.
 
 The game's hints at the bottom of the screen are hidden while this mod is on, as they cover the same place.
 Menus, "Press START" and the rest of the HUD still show. Z isn't shown, as the game has no use for it.
 
 ## Options
 
-Show both players or one, leave out L and R, and set the size (60 to 130%) and how bright a button is while nobody holds
+Show both players or one, leave out L and R or what is written on the buttons, and set the size (60 to 130%) and how bright a button is while nobody holds
 it (20 to 80%).
 
 ## Evidence
@@ -47,6 +52,10 @@ it (20 to 80%).
 
 Run in Podrace's headless emulator on the USA disc, silent, and judged from screenshots.
 
+Version 2.0, with the shapes and places that it has now: the diner with random buttons and directions for Player 1, alone
+and in a room of two, beside the PC mod's pictures. The rest was checked with version 1, which had other drawings and
+kept, slid and hid itself the same way:
+
 - Both players idle and with sticks tilted and buttons held, in a dark room (level 2) and a bright one
   (level 40). One player in level 14.
 - With the timer on, and behind the pause menu, where the stick and buttons stay live. They blink for the
@@ -60,9 +69,6 @@ Run in Podrace's headless emulator on the USA disc, silent, and judged from scre
 - Two linked players at about 130 ms round trip with all three practice mods, Nocuts Noships, Fast loads
   and nametags, including a retry by Player 2: 4,400 frames, 73 matching checksums and identical
   screenshots from both sides.
-- Measured at four times the game's resolution, against pictures without the mod. For both players, A is 8
-  from B, X and Y, edge to edge and to within a quarter. So are Start from the ring and from the buttons'
-  nearest side, L from the ring and R from Y. With everything but Start held, the closest two are still 2.8 apart.
 - The game's own hints in the podrace (level 27) and on foot (level 4), and a forced one of three lines, are
   hidden. The hint, its time, its fade, its wait to show again and its shown mark were read on every
   frame of both levels, and match a run without the mod. The save screen's line after a chapter wasn't seen.

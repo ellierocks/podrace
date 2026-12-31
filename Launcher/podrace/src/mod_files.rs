@@ -220,7 +220,7 @@ fn clean_pngs(textures: &[(String, Vec<u8>)]) -> Result<Vec<Vec<u8>>, String> {
     Ok(clean)
 }
 
-fn read_file(path: &Path) -> Result<Vec<u8>, String> {
+pub fn read_file(path: &Path) -> Result<Vec<u8>, String> {
     let mut data = Vec::new();
     std::fs::File::open(path)
         .and_then(|file| file.take(FILE_MAX + 1).read_to_end(&mut data))
@@ -232,7 +232,7 @@ fn read_file(path: &Path) -> Result<Vec<u8>, String> {
 }
 
 /// Reads a mod's file. The textures are only decoded by `clean_pngs`.
-fn read(game: RoomMode, zip: Vec<u8>) -> Result<Package, String> {
+pub fn read(game: RoomMode, zip: Vec<u8>) -> Result<Package, String> {
     let mut archive = ZipArchive::new(Cursor::new(&zip)).map_err(|_| NOT_A_MOD)?;
     if archive.len() > ENTRIES_MAX {
         return Err("There are too many files in it.".into());
