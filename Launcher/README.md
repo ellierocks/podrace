@@ -63,22 +63,31 @@ Two launchers play together when their `LINK_COMPAT` (`proto/src/lib.rs`) is the
 the games run in co-op (the emulator, `Data/Sys`, `Launcher/pc` or `Launcher/podrace/src/game.rs`) raises it in the same pull
 request. `Tools/podrace/check-link-compat.sh` checks that, and the release build stops without it. A change tested to stay in
 sync with the last release can be listed in `Tools/podrace/link-compat-tested.txt` instead. Everybody has to update after
-one, so batch them: the [roadmap](../docs/ROADMAP.md#rules) says which releases may have one.
+one, so it goes up once per release, however many changes need it.
 
 ## Releases
 
 **A build of `main`:** every push that changes more than docs builds the Linux and Windows zips and the Windows installer
 (`Tools/podrace/podrace.wxs`, WiX 5). It shows a broken build and warms the caches, and publishes nothing.
 
+**Before either,** run `Tools/podrace/publish-beta.sh --list` from an up-to-date `main`. It says what is in the release, what to try,
+whether co-op needs both players to update, and which pull requests are still open. Wait for the ones that merge when their checks
+pass. Fix a conflict or a failed check only if its own thread has stopped. Leave out unfinished work, including threads that
+have no pull request yet, and tell Ellie what was left out.
+
 **A beta:** `Tools/podrace/publish-beta.sh`, only when Ellie asks for one. It publishes everything merged since the last release as a
-prerelease with the next version (`Tools/podrace/release-version.sh`: the newest `podrace-v*` tag's patch number up by one). It takes
-the packages that `main`'s build made of the same commit, or builds them. Launchers with *Beta releases* on update to it.
+prerelease with the next version (`Tools/podrace/release-version.sh`: the newest `podrace-v*` tag's patch number up by one). It waits
+for `main`'s checks, and deploys the [room server Worker](cloudflare/README.md) if it's behind `main`. It takes the packages that
+`main`'s build made of the same commit, or builds them. Launchers with *Beta releases* on update to it. When it's out, give Ellie one
+list of what to try, from every pull request in it.
 
 **A stable release:** `Tools/podrace/promote-release.sh [VERSION]` makes a beta the Latest release, which every other launcher updates
-to, with `docs/releases/VERSION.md` as its notes. A pushed `podrace-vX.Y.Z` tag is published as stable directly.
+to, with `docs/releases/VERSION.md` as its notes. If `main` has changes for players since the last beta, publish a new beta first and
+promote that one, unless Ellie names a version. Write the notes and merge them before promoting. They cover everything since the last
+stable release, betas included, and say so if `LINK_COMPAT` went up. A pushed `podrace-vX.Y.Z` tag is published as stable directly.
 
-**A new series:** raise the version in `Launcher/Cargo.toml` and `Launcher/Cargo.lock` in a `chore(release):` commit, and deploy the
-[room server Worker](cloudflare/README.md) from it before promoting.
+**A new series:** raise the version in `Launcher/Cargo.toml` and `Launcher/Cargo.lock` in a `chore(release):` commit. Do it when a
+version of the [roadmap](../docs/ROADMAP.md) is finished or Ellie asks. Raising `LINK_COMPAT` doesn't need one.
 
 **The emulator part:** a release whose emulator sources haven't changed since the last one copies its emulator part (the emulator,
 Podrace Dolphin, Qt and the runtime libraries) unchanged, and only the launcher compiles. Each zip lists that part's files in

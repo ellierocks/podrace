@@ -200,10 +200,6 @@ jobs:
         if: steps.changes.outputs.changed != ''
         run: Tools/podrace/test-room-servers.sh
 
-      - name: Room server deployed
-        if: github.event_name == 'push'
-        run: Tools/podrace/check-room-server.sh
-
   gc:
     if: github.event_name != 'push'
     runs-on: ubuntu-latest
