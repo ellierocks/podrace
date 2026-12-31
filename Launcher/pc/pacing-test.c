@@ -255,6 +255,19 @@ static void test_picture(void) {
     assert(r.left == 760 && r.top == 0 && r.right == 2680 && r.bottom == 1440);
     r = picture_on(1080, 1920); // a screen on its side
     assert(r.left == 0 && r.top == 555 && r.right == 1080 && r.bottom == 1365);
+
+    // Beside a taskbar on the left, on a monitor to the left of the main one.
+    const RECT area = {-1860, 0, 0, 1080};
+    POINT at = window_at(&area, 640, 480, 1);
+    assert(at.x == -1860 && at.y == 0);
+    at = window_at(&area, 640, 480, 5);
+    assert(at.x == -1250 && at.y == 300);
+    at = window_at(&area, 640, 480, 6);
+    assert(at.x == -640 && at.y == 300);
+    at = window_at(&area, 640, 480, 7);
+    assert(at.x == -1860 && at.y == 600);
+    at = window_at(&area, 2000, 1200, 9); // too big
+    assert(at.x == -1860 && at.y == 0);
 }
 #endif
 

@@ -104,6 +104,9 @@ These are under *Settings → Game → Display*, and count from the next start. 
   never stretched. **Game default** is the one saved in the game's own options.
 - **Display mode:** **Fullscreen** responds the fastest. **Borderless window**, on Windows, fills the screen too and
   switches to other programs at once. **Window** is a normal window. None of them changes your desktop's resolution.
+- **Window position**, **Window size** and **Title bar**, in a window: open it in a corner, at an edge or in the middle. **As big as
+  fits** makes it as tall as your screen allows next to the taskbar. With **Title bar** off it's only the picture, so
+  the two together fill the height of the screen without black bars. On Linux, a tiling desktop may place it itself.
 - **Refresh rate**, in fullscreen on Windows: leave it on **Automatic**. The game runs at 60 fps, which divides evenly into
   60, 120 or 240 Hz, and Automatic picks one of those. With G-Sync or FreeSync it may keep your screen's highest rate.
 - **VSync**, except in a window: on, the picture never tears. Off, it can feel a little quicker. It's on at first on Windows and

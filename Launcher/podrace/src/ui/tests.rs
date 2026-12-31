@@ -501,6 +501,15 @@ fn render_ui_previews() {
         });
     });
     img.save(dir.join("pc_volume.png")).unwrap();
+    let img = rasterize_egui(900, 460, |ui| {
+        page_body(ui, |ui| {
+            section(ui, |ui| {
+                let mut s = settings::Settings { pc_windowed: true, pc_window_place: Some(3), ..Default::default() };
+                super::pc_display::pc_display_options(ui, &mut s, "Game default");
+            });
+        });
+    });
+    img.save(dir.join("pc_window.png")).unwrap();
 
     let user = std::env::temp_dir().join(format!("podrace-ui-keys-{}", std::process::id()));
     controls::reset_defaults(&user).unwrap();

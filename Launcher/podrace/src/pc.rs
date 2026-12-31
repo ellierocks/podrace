@@ -40,6 +40,12 @@ pub struct Display {
     pub windowed: bool,
     /// A window over the whole screen in place of fullscreen, on Windows. Wine's fullscreen is one already.
     pub borderless: bool,
+    /// A window without its title bar and border.
+    pub frameless: bool,
+    /// A window as big as fits on the screen, whatever the resolution.
+    pub fill: bool,
+    /// Where a window opens: 1 to 9, in rows from the top left. None is near the top left, or the middle with `fill`.
+    pub place: Option<u8>,
     pub resolution: Option<(u16, u16)>,
     /// The refresh rate in fullscreen on Windows. None lets the game pick one that suits 60 fps.
     pub refresh: Option<u16>,
@@ -374,6 +380,19 @@ fn configure_env(
         command.env("PODRACE_PC_BORDERLESS", "1");
     } else {
         command.env_remove("PODRACE_PC_BORDERLESS");
+    }
+    // A replay's window has controls in it, and stays as it is.
+    let window = display.windowed && replay.is_none();
+    let options = [
+        ("PODRACE_PC_WINDOW_FRAMELESS", display.frameless.then_some(1)),
+        ("PODRACE_PC_WINDOW_FILL", display.fill.then_some(1)),
+        ("PODRACE_PC_WINDOW_PLACE", display.place),
+    ];
+    for (var, value) in options {
+        match value.filter(|_| window) {
+            Some(value) => command.env(var, value.to_string()),
+            None => command.env_remove(var),
+        };
     }
     match display.volume {
         Some(volume) => command.env("PODRACE_PC_VOLUME", volume.min(100).to_string()),
@@ -948,6 +967,9 @@ mod tests {
     const WINDOWED_768P: Display = Display {
         volume: None,
         borderless: false,
+        frameless: false,
+        fill: false,
+        place: None,
         windowed: true,
         resolution: Some((1024, 768)),
         refresh: None,
@@ -1556,6 +1578,9 @@ mod tests {
         let mut command = Command::new("podrace-pc.exe");
         let fullscreen = Display {
             borderless: true,
+            frameless: true,
+            fill: true,
+            place: Some(3),
             windowed: false,
             obs_capture: false,
             mangosplit: false,
@@ -1587,6 +1612,20 @@ mod tests {
         assert!(borderless(fullscreen, None));
         assert!(!borderless(fullscreen, Some(&plan)));
         assert!(!borderless(Display { windowed: true, ..fullscreen }, None));
+
+        let window = |display: Display, replay: Option<&ReplayPlan>| {
+            let mut command = Command::new("podrace-pc.exe");
+            configure_env(&mut command, false, display, None, &[], None, None, replay);
+            ["FRAMELESS", "FILL", "PLACE"].map(|name| {
+                let name = format!("PODRACE_PC_WINDOW_{name}");
+                let value = command.get_envs().find(|(k, _)| *k == name.as_str()).and_then(|(_, v)| v);
+                value.map(|v| v.to_string_lossy().into_owned())
+            })
+        };
+        let windowed = Display { windowed: true, ..fullscreen };
+        assert_eq!(window(windowed, None), ["1", "1", "3"].map(|v| Some(v.to_owned())));
+        assert_eq!(window(fullscreen, None), [None, None, None]);
+        assert_eq!(window(windowed, Some(&plan)), [None, None, None]);
     }
 
     #[test]

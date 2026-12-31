@@ -2,6 +2,7 @@ add_dolphin_test(VertexLoaderTest VertexLoaderTest.cpp)
 add_dolphin_test(OrcaGpuBoundsTest GpuBoundsTest.cpp)
 add_dolphin_test(OrcaAsyncRequestsTest AsyncRequestsTest.cpp)
 add_dolphin_test(OrcaRenderStateTest RenderStateTest.cpp)
+add_dolphin_test(FrameDumpTest FrameDumpTest.cpp)
 add_dolphin_test(VideoConfigTest VideoConfigTest.cpp)
 
 # Orca: the D3D FXC shader cache. D3DCommon builds only on Windows, so elsewhere the test compiles

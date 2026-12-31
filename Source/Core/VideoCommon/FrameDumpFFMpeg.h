@@ -74,6 +74,11 @@ inline FFMpegFrameDump::~FFMpegFrameDump() = default;
 
 inline FrameState FFMpegFrameDump::FetchState(u64 ticks, int frame_number) const
 {
-  return {};
+  // Podrace is released without FFmpeg, and a replay's video (Core/Rollback/VideoExport.h) needs
+  // these.
+  FrameState state;
+  state.ticks = ticks;
+  state.frame_number = frame_number;
+  return state;
 }
 #endif
