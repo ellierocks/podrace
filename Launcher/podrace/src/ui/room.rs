@@ -150,7 +150,12 @@ impl App {
             shared.push(delay.as_str());
         }
         let mode = lobby.mode;
-        shared.push(if self.settings.save_replays || self.shares(mode) { "saving a replay" } else { "no replay" });
+        let recorded = self.settings.save_replays || self.shares(mode);
+        shared.push(match (recorded, self.practice) {
+            (true, true) => "saving a practice replay",
+            (true, false) => "saving a replay",
+            (false, _) => "no replay",
+        });
         let start = self.next_start(mode);
         let start = (start != Default::default()).then(|| format!("starting from {}", start.label()));
         shared.extend(start.as_deref());
@@ -179,6 +184,7 @@ impl App {
             }
             self.run_options(ui);
             checkbox(ui, &mut self.settings.save_replays, "Save a replay");
+            run_options::practice_option(ui, &mut self.practice, recorded);
             if host {
                 self.delay_slider(ui, is_pc);
             }

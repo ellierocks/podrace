@@ -122,8 +122,12 @@ impl Lead {
     }
 }
 
-/// The attempt that the last run is told by: one that finished, or else the last.
+/// The attempt that the last run is told by: one that finished, or else the last. None for practice, which is told as
+/// a whole.
 fn told(attempts: &[Attempt]) -> Option<&Attempt> {
+    if crate::attempts::practice(attempts) {
+        return None;
+    }
     let last = || attempts.iter().rfind(|a| !a.deleted);
     crate::attempts::furthest(attempts).filter(|a| !a.run.complete().is_empty()).or_else(last)
 }
@@ -139,6 +143,7 @@ struct Recorded {
     /// How long it was.
     time: String,
     level: Option<&'static str>,
+    practice: bool,
 }
 
 enum Replay {
@@ -188,6 +193,7 @@ impl App {
                 }),
                 time: RunCard::pc(replay, attempt, None).length(),
                 level: RunCard::pc(replay, attempt, None).level,
+                practice: crate::attempts::practice(&replay.attempts),
             })
         } else {
             let Some(list) = &self.replays else { return Replay::Reading };
@@ -205,6 +211,7 @@ impl App {
                 }),
                 time: RunCard::gc(replay, attempt, None).length(),
                 level: RunCard::gc(replay, attempt, None).level,
+                practice: crate::attempts::practice(&replay.attempts),
             })
         }
     }
@@ -240,6 +247,7 @@ impl App {
                     parts.push("Your replay is saved up to there.".into());
                 } else {
                     parts.push(match run.level {
+                        _ if run.practice => format!("That was {time} of practice. The replay is saved."),
                         Some(level) => format!("You reached {level} in {time}. The replay is saved."),
                         None => format!("It took {time}. The replay is saved."),
                     });

@@ -3,7 +3,7 @@
 use super::splits::{self, main_time, Shown, SplitsAction};
 use super::*;
 use crate::pc_watch::{Place, Source};
-use crate::attempts::{Attempt, RunKey};
+use crate::attempts::{furthest, Attempt, RunKey};
 use crate::{combined_runs, console_replays};
 use std::path::{Path, PathBuf};
 
@@ -27,7 +27,7 @@ impl ReplayFilter {
             .desired_width(width)
             .margin(Margin::symmetric(10, 7))
             .hint_text("Search");
-        let edit = ui.add(edit).on_hover_text("A chapter, player, date or filename.");
+        let edit = ui.add(edit).on_hover_text("A chapter, player, date or filename, or practice.");
         let changed = edit.changed() | checkbox(ui, &mut self.complete, "Finished only").changed();
         if changed {
             self.page = 0;
@@ -37,7 +37,7 @@ impl ReplayFilter {
     fn rows(&self, app: &App) -> Vec<ReplayRow> {
         let query = self.query.trim().to_lowercase();
         let cards = app.cards();
-        // Unfold resets during search so the matching run is visible even when the rest of its group
+        // Unfold them during search so the matching run is visible even when the rest of its group
         // didn't match.
         if query.is_empty() && !self.complete {
             return replay_rows(&cards);
@@ -54,6 +54,7 @@ impl ReplayFilter {
                 || card.path.file_name().is_some_and(|n| has(&n.to_string_lossy()))
                 || has(&card.date())
                 || card.level.is_some_and(has)
+                || (card.practice && has(PRACTICE))
                 || run.is_some_and(|r| r.ends.iter().any(|e| chapter(e.chapter))
                     || r.current.is_some_and(|(i, _)| chapter(i)))
         };
@@ -953,9 +954,9 @@ impl App {
             let is = |row: &Row| row.attempt == asked.attempt && path(row) == Some(asked.path.as_path());
             if let Some(at) = rows.iter().position(|row| row.all().iter().any(is)) {
                 filter.page = at / PAGE_SIZE;
-                if let ReplayRow::Resets(group) = &rows[at] {
+                if let ReplayRow::Folded(group) = &rows[at] {
                     let newest = RunKey { path: path(&group[0]).unwrap_or(&asked.path).into(), attempt: group[0].attempt };
-                    self.open_resets.insert(newest);
+                    self.open_folds.insert(newest);
                 }
             }
         }
@@ -1028,21 +1029,21 @@ impl App {
         let mut show_rows = |ui: &mut egui::Ui, rows: &[ReplayRow]| for row in rows {
             match row {
                 ReplayRow::Run(row) => show(ui, row.index, card(row)),
-                ReplayRow::Resets(resets) => {
-                    let group: Vec<_> = resets.iter().map(card).collect();
+                ReplayRow::Folded(folded) => {
+                    let group: Vec<_> = folded.iter().map(card).collect();
                     let key = group[0].key();
-                    let open = self.open_resets.contains(&key);
-                    if resets_card(ui, &group, open) {
+                    let open = self.open_folds.contains(&key);
+                    if folded_card(ui, &group, open) {
                         if open {
-                            self.open_resets.remove(&key);
+                            self.open_folds.remove(&key);
                         } else {
-                            self.open_resets.insert(key);
+                            self.open_folds.insert(key);
                         }
                     }
                     if open {
                         // Set in, so it's clear where they end.
                         let inside = egui::Frame::new().fill(WELL.gamma_multiply(0.5)).inner_margin(Margin { left: 24, ..Margin::ZERO });
-                        inside.show(ui, |ui| for (row, run) in resets.iter().zip(group) {
+                        inside.show(ui, |ui| for (row, run) in folded.iter().zip(group) {
                             show(ui, row.index, run);
                         });
                     }
@@ -1361,15 +1362,15 @@ impl Row {
 
 pub(super) enum ReplayRow {
     Run(Row),
-    /// Back-to-back resets with the same partner (or solo), newest first.
-    Resets(Vec<Row>),
+    /// Back-to-back resets with the same partner (or solo), or one sitting of practice on GameCube. Newest first.
+    Folded(Vec<Row>),
 }
 
 impl ReplayRow {
     pub(super) fn all(&self) -> &[Row] {
         match self {
             Self::Run(row) => std::slice::from_ref(row),
-            Self::Resets(rows) => rows,
+            Self::Folded(rows) => rows,
         }
     }
 }
@@ -1397,26 +1398,27 @@ fn in_order(list: &[replays::Replay]) -> Vec<usize> {
     on_card
 }
 
-/// The Replays page's rows: each run on its own, and each stretch of resets folded into one row. The newest run
-/// keeps a row of its own, as the one that was just played.
+/// The Replays page's rows: each run on its own, and each stretch of resets folded into one row. So is practice on
+/// GameCube, where New Game begins another file. The newest run keeps a row of its own, as the one that was just played.
 pub(super) fn replay_rows(cards: &[(Row, RunCard<'_>)]) -> Vec<ReplayRow> {
     let mut rows = Vec::new();
     let mut before = None::<&RunCard<'_>>;
     for (row, card) in cards {
         let last = before.replace(card).filter(|last| last.on_card == card.on_card);
-        if !card.reset || last.is_none() {
+        let practice = card.practice && !card.pc;
+        let Some(last) = last.filter(|_| card.reset || practice) else {
             rows.push(ReplayRow::Run(*row));
             continue;
-        }
-        let same = last.is_some_and(|last| (last.by, last.partner) == (card.by, card.partner));
+        };
+        let same = (last.by, last.partner, last.practice) == (card.by, card.partner, card.practice);
         match rows.last_mut() {
-            Some(ReplayRow::Resets(group)) if same => group.push(*row),
-            _ => rows.push(ReplayRow::Resets(vec![*row])),
+            Some(ReplayRow::Folded(group)) if same && (!practice || card.same_sitting(last)) => group.push(*row),
+            _ => rows.push(ReplayRow::Folded(vec![*row])),
         }
     }
     // One takes no less room folded.
     for row in &mut rows {
-        if let ReplayRow::Resets(group) = row {
+        if let ReplayRow::Folded(group) = row {
             if let [only] = group[..] {
                 *row = ReplayRow::Run(only);
             }
@@ -1425,13 +1427,13 @@ pub(super) fn replay_rows(cards: &[(Row, RunCard<'_>)]) -> Vec<ReplayRow> {
     rows
 }
 
-/// A folded stretch of resets. True when Show or Hide was clicked.
-pub(super) fn resets_card(ui: &mut egui::Ui, group: &[RunCard<'_>], open: bool) -> bool {
+/// A folded stretch of resets or practice. True when Show or Hide was clicked.
+pub(super) fn folded_card(ui: &mut egui::Ui, group: &[RunCard<'_>], open: bool) -> bool {
     let mut toggle = false;
     let newest = &group[0];
     let oldest = &group[group.len() - 1];
-    let length = group.iter().map(|r| r.length.unwrap_or_else(|| replays::frames_ms(r.frames, !r.pc))).sum();
-    let count = count(group.len(), "reset");
+    let length = group.iter().map(RunCard::ms).sum();
+    let count = count(group.len(), if newest.practice { "replay" } else { "reset" });
     // A Wii's are among those on GameCube.
     let who = group.iter().find(|r| !r.console).unwrap_or(newest).who();
     let mut about = oldest.date();
@@ -1445,6 +1447,10 @@ pub(super) fn resets_card(ui: &mut egui::Ui, group: &[RunCard<'_>], open: bool) 
             about.push_str(&format!(" to {}", newest.date()));
         }
     }
+    let mut about = vec![(about, WEAK)];
+    if newest.practice {
+        about.insert(0, (PRACTICE.into(), WEAK));
+    }
     let first = ui.min_rect().height() < 1.0;
     let row = egui::Frame::new().inner_margin(Margin::symmetric(18, 9)).show(ui, |ui| {
         let size = Vec2::new(ui.available_width(), 42.0);
@@ -1457,7 +1463,7 @@ pub(super) fn resets_card(ui: &mut egui::Ui, group: &[RunCard<'_>], open: bool) 
                 let long = format!("{} long", duration(Some(length), 0));
                 let count = RichText::new(count).font(display(24.0)).color(TEXT);
                 two_lines(ui, time_width(ui), count, small_line(&[(long, WEAK)]));
-                two_lines(ui, ui.available_width(), RichText::new(who).color(TEXT), small_line(&[(about, WEAK)]));
+                two_lines(ui, ui.available_width(), RichText::new(who).color(TEXT), small_line(&about));
             });
         });
     });
@@ -1533,6 +1539,7 @@ pub(super) struct RunCard<'a> {
     attempts: usize,
     /// It was given up before anything was finished.
     reset: bool,
+    practice: bool,
     run: Option<Shown<'a>>,
     /// What was on that the rules may not allow.
     watch_for: Vec<String>,
@@ -1608,7 +1615,9 @@ impl<'a> RunCard<'a> {
     /// `shown`: the attempt that has the card, or None for the whole recording.
     pub(super) fn gc(replay: &'a replays::Replay, shown: Option<&'a Attempt>, best: Option<&'a crate::runs::Best>) -> Self {
         let m = &replay.meta;
-        let reset = shown.map_or_else(|| replay.is_reset(), Attempt::is_reset);
+        let run = shown.map_or_else(|| replay.run(), |a| Some(&a.run));
+        let practice = run.is_some_and(|run| run.practice().is_some());
+        let reset = !practice && shown.map_or_else(|| replay.is_reset(), Attempt::is_reset);
         let mut badges = Vec::new();
         for (enabled, label) in [
             (replay.is_load_test(), "Load test"),
@@ -1634,7 +1643,6 @@ impl<'a> RunCard<'a> {
             badges.push((format!("{} save", m.start), WEAK));
         }
         let codes = &replay.code_names;
-        let run = shown.map_or_else(|| replay.run(), |a| Some(&a.run));
         let check = replay.checked(shown);
         // Playing it only helps where it still plays as it was recorded.
         let differed = matches!(check, Some(crate::checks::Outcome::Differs(_)));
@@ -1662,7 +1670,7 @@ impl<'a> RunCard<'a> {
             length: shown.map_or(replay.length, |a| a.length),
             size: replay.size,
             version: &m.version,
-            level: shown.or(replay.attempts.first()).map(Attempt::reached).or(m.console.as_ref().filter(|c| !c.load_test).and_then(|c| crate::chapters::level_label(c.level)))
+            level: shown.or_else(|| furthest(&replay.attempts)).map(Attempt::reached).or(m.console.as_ref().filter(|c| !c.load_test).and_then(|c| crate::chapters::level_label(c.level)))
                 .or_else(|| replay.progress.and_then(|p| crate::chapters::name(p.furthest))),
             badges,
             extras: [("Mods", &m.mod_names()), ("Gecko codes", codes)]
@@ -1683,6 +1691,7 @@ impl<'a> RunCard<'a> {
             shown,
             attempts: replay.attempts.len(),
             reset,
+            practice,
             run: run.map(|run| Shown { run, check, best: best.filter(|_| !run.untimed), find_out }),
             watch_for: settings_to_check(m, codes),
             files: 1,
@@ -1699,8 +1708,10 @@ impl<'a> RunCard<'a> {
     pub(super) fn pc(replay: &'a pc_replays::PcReplay, shown: Option<&'a Attempt>, best: Option<&'a crate::runs::Best>) -> Self {
         let m = &replay.meta;
         let compat = replay.compatibility();
-        let attempt = shown.or(replay.attempts.first());
-        let reset = attempt.is_some_and(Attempt::is_reset);
+        let attempt = shown.or_else(|| furthest(&replay.attempts));
+        let run = shown.map_or_else(|| replay.run(), |a| Some(&a.run));
+        let practice = run.is_some_and(|run| run.practice().is_some());
+        let reset = !practice && attempt.is_some_and(Attempt::is_reset);
         let mut badges = Vec::new();
         if reset {
             badges.push(("Reset".into(), WEAK));
@@ -1751,7 +1762,8 @@ impl<'a> RunCard<'a> {
             shown,
             attempts: replay.attempts.len(),
             reset,
-            run: shown.map_or_else(|| replay.run(), |a| Some(&a.run)).map(|run| Shown { run, check: None, best, find_out: "" }),
+            practice,
+            run: run.map(|run| Shown { run, check: None, best, find_out: "" }),
             watch_for: replay.mods.iter().filter(|m| m.changes_game).map(|m| m.name.clone()).collect(),
             files,
             goes: goes(shown, &replay.attempts, replay.parts.len().max(1)),
@@ -1782,6 +1794,15 @@ impl RunCard<'_> {
 
     pub(super) fn length(&self) -> String {
         duration(self.length, self.frames)
+    }
+
+    fn ms(&self) -> u32 {
+        self.length.unwrap_or_else(|| replays::frames_ms(self.frames, !self.pc))
+    }
+
+    /// Whether the one that was played next began soon after it.
+    fn same_sitting(&self, next: &RunCard<'_>) -> bool {
+        next.started <= self.started + u64::from(self.ms() / 1000) + combined_runs::MAX_AUTO_CHAIN_GAP_SECS
     }
 
     fn date(&self) -> String {
@@ -1912,8 +1933,12 @@ fn details(ui: &mut egui::Ui, run: &RunCard<'_>) {
         info.push((format!("Room {}", run.room), WEAK));
     }
     info.extend(run.badges.iter().cloned());
-    if let Some(attempt) = run.shown.filter(|_| run.others() > 0) {
-        info.push((format!("Attempt {} of {} in its recording", attempt.number, run.attempts), WEAK));
+    match run.shown {
+        Some(attempt) if run.others() > 0 => {
+            info.push((format!("Attempt {} of {} in its recording", attempt.number, run.attempts), WEAK));
+        }
+        None if run.attempts > 1 => info.push((format!("Times of the furthest of {} attempts", run.attempts), WEAK)),
+        _ => {}
     }
     if run.size > 0 {
         info.push((replays::format_size(run.size), WEAK));
@@ -1934,13 +1959,15 @@ fn details(ui: &mut egui::Ui, run: &RunCard<'_>) {
     ui.add(egui::Label::new(line).wrap());
 }
 
-/// The one thing to know of a recording before it's watched: what's wrong with it, or what was on.
+const PRACTICE: &str = "Practice";
+
+/// The one thing to know of a recording before it's watched: what's wrong with it, that it's practice, or what was on.
 fn row_note(run: &RunCard<'_>) -> Option<(String, Color32)> {
     if run.warning.is_some() {
         return Some((if run.playable { "Older version" } else { "Can't be played here" }.into(), BAD));
     }
     let wrong = run.badges.iter().find(|(_, color)| *color != WEAK);
-    wrong.cloned().or_else(|| match run.watch_for.as_slice() {
+    wrong.cloned().or_else(|| run.practice.then(|| (PRACTICE.into(), WEAK))).or_else(|| match run.watch_for.as_slice() {
         [] => None,
         [one] => Some((one.clone(), ACCENT)),
         [one, more @ ..] => Some((format!("{one} and {} more", more.len()), ACCENT)),
@@ -2665,6 +2692,37 @@ mod tests {
                 assert_eq!(open.iter().filter(|t| t.contains("in its recording")).count(), 1, "{open:?}");
                 assert!(open.iter().any(|t| t.contains(&which)), "{which}: {open:?}");
                 assert_eq!(count_of(&open, "Darth Vader") - closed, usize::from(number == 3), "{number}: {open:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_sitting_of_practice_is_one_replay_that_says_so() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = previews::app(dir.path(), true);
+        previews::add_attempts(&mut app);
+        previews::add_pc_attempts(&mut app);
+        for pc in [false, true] {
+            app.settings.play_pc = pc;
+            let (path, attempts) = if pc {
+                let replay = &mut app.pc_replays.as_mut().unwrap()[0];
+                (replay.path.clone(), &mut replay.attempts)
+            } else {
+                let replay = &mut app.replays.as_mut().unwrap()[0];
+                (replay.path.clone(), &mut replay.attempts)
+            };
+            attempts.iter_mut().for_each(|attempt| attempt.run.marked = true);
+            let list = |app: &mut App, ui: &mut egui::Ui| _ = app.replay_list(ui, true);
+            app.replay_filters[usize::from(pc)].query = "practice".into();
+            let found = texts(&mut app, list);
+            assert_eq!(count_of(&found, "Watch"), 1, "pc={pc}: {found:?}");
+            // All of it, and as far as any of it got.
+            assert_eq!(count_of(&found, "1:14:00"), 1, "pc={pc}: {found:?}");
+            assert!(found.iter().any(|t| t.starts_with("Practice")), "pc={pc}: {found:?}");
+            app.show_replay(path.into());
+            let open = texts(&mut app, list);
+            for part in ["Practice   ·   The Practice option was on.", "Times of the furthest of 4 attempts"] {
+                assert_eq!(open.iter().filter(|t| t.contains(part)).count(), 1, "pc={pc} {part}: {open:?}");
             }
         }
     }

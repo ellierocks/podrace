@@ -186,6 +186,7 @@ impl App {
                 exe_sha256: pc::JP_SHA256.to_string(),
                 commit: pc_replays::commit(),
                 start: start.save().into(),
+                practice: self.practice,
             };
             (pc_replays::root(&self.dirs.data), meta)
         });
@@ -326,6 +327,7 @@ impl App {
                 exe_sha256: pc::JP_SHA256.to_string(),
                 commit: pc_replays::commit(),
                 start: start.save().into(),
+                practice: self.practice,
             };
             match pc_replays::create(&pc_replays::root(&self.dirs.data), &meta, &used, &saves) {
                 Ok(path) => Some(path),

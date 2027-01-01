@@ -273,6 +273,19 @@ pub(crate) fn add_pc_attempts(app: &mut App) {
     replay.attempts = attempts;
 }
 
+/// Makes the newest PC run one sitting of practice, and the newest three on GameCube another.
+pub(crate) fn add_practice(app: &mut App) {
+    add_pc_attempts(app);
+    app.pc_replays.as_mut().unwrap()[0].attempts.iter_mut().for_each(|attempt| attempt.run.marked = true);
+    let mut started = 1_790_000_000;
+    for (replay, minutes) in app.replays.as_mut().unwrap().iter_mut().zip([12, 7, 25]) {
+        started -= u64::from(minutes) * 60;
+        replay.frames = minutes * 60 * 60;
+        replay.meta = replays::Meta { room: String::new(), partner: String::new(), solo: true, practice: true, started, ..replay.meta.clone() };
+        replay.attempts = only(crate::runs::Run { marked: true, ..run(638, 0..1, minutes, Some(1)) }, replay.frames);
+    }
+}
+
 /// Finishes Any% in the first of the runs shown for each game, and in the second for the GameCube.
 pub(crate) fn finish_any_percent(app: &mut App) {
     let replays = app.replays.as_mut().unwrap();
@@ -719,7 +732,7 @@ fn render_page_previews() {
             a.settings.copy_from_cards = false;
             add_card(a, false);
             a.cards[0].wii_app = crate::sd_cards::Recorder::Old;
-            a.open_resets = a.replays.iter().flatten().map(|r| r.path.clone().into()).collect();
+            a.open_folds = a.replays.iter().flatten().map(|r| r.path.clone().into()).collect();
         }),
         ("replays-wii", |a, _| {
             a.page = Page::Replays;
@@ -741,6 +754,12 @@ fn render_page_previews() {
             add_attempts(a);
             add_pc_attempts(a);
             a.find_best();
+        }),
+        ("replays-practice", |a, mode| {
+            a.page = Page::Replays;
+            a.settings.play_pc = mode == RoomMode::Pc;
+            add_practice(a);
+            open_splits(a, mode == RoomMode::Pc);
         }),
         ("replays-finished", |a, mode| {
             a.page = Page::Replays;

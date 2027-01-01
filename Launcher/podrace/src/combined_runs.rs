@@ -735,17 +735,29 @@ mod tests {
         end_save_byte: Option<u8>,
         rooms: &[(u32, u32, i32, u8, u8, &str)],
     ) -> PathBuf {
+        let meta = pc_replays::PcMeta { started, session, ..Default::default() };
+        make_pc_with(dir, meta, None, frames, start_save_byte, end_save_byte, rooms)
+    }
+
+    /// `free_play`: what it says of that, if it does.
+    fn make_pc_with(
+        dir: &Path,
+        meta: pc_replays::PcMeta,
+        free_play: Option<bool>,
+        frames: u32,
+        start_save_byte: u8,
+        end_save_byte: Option<u8>,
+        rooms: &[(u32, u32, i32, u8, u8, &str)],
+    ) -> PathBuf {
         let mut saves = pc_saves::Saves::new();
         saves.insert("lsw_0/LSW.BIN".into(), vec![start_save_byte; 532]);
         saves.insert("lsw_0/CODE.BIN".into(), vec![0u8; 4]);
         let meta = pc_replays::PcMeta {
             version: "0.8.7".into(),
             link_compat: Some(101),
-            started,
-            session,
             solo: true,
             me: "Ellie".into(),
-            ..Default::default()
+            ..meta
         };
         let path = pc_replays::create(dir, &meta, &[], &saves).unwrap();
         let mut bytes = fs::read(&path).unwrap();
@@ -776,6 +788,9 @@ mod tests {
         append(0x03, &frames_payload);
         if !rooms.is_empty() {
             append(0x0b, &encode_rooms(rooms));
+        }
+        if let Some(on) = free_play {
+            append(0x0e, &[1, 0, 0, 0, 2, 0, u8::from(on), 0]);
         }
         if let Some(b) = end_save_byte {
             let lsw_hash = format!("{:x}", Sha256::digest(vec![b; 532]));
@@ -852,6 +867,51 @@ mod tests {
         let archive = data.path().join("shared.podrace-run");
         export_paths(Platform::Pc, &run.paths(), &archive).unwrap();
         assert_eq!(extract_for_playback(&archive).unwrap().2.len(), 2);
+    }
+
+    #[test]
+    fn a_pc_run_that_is_loaded_again_after_a_long_break_is_another_run() {
+        // The game is closed ten seconds after 100.
+        for (back, runs) in [(110 + 20 * 60, vec![vec![100, 1310]]), (111 + 20 * 60, vec![vec![1311], vec![100]])] {
+            let data = tempfile::tempdir().unwrap();
+            let root = pc_replays::root(data.path());
+            make_pc_segment(&root, 100, 600, 1, Some(2), &[(10, 0, 124, 3, 0, "New Game")]);
+            make_pc_segment(&root, back, 600, 2, Some(3), &[(20, 0, 123, 5, 0, "Continue")]);
+            assert_eq!(listed(data.path()), runs);
+        }
+    }
+
+    #[test]
+    fn practice_on_pc_goes_on_in_no_other_recording() {
+        use crate::runs::Verdict::{CantTell, NotComplete, Practice};
+        type Rooms = [(u32, u32, i32, u8, u8, &'static str)];
+        const TITLE: (u32, u32, i32, u8, u8, &str) = (5, 20, 124, 1, 0, "Title");
+        const DINER: (u32, u32, i32, u8, u8, &str) = (20, 40, 123, 1, 0, "Dexter's Diner");
+        const LEVEL: (u32, u32, i32, u8, u8, &str) = (40, 500, 0, 1, 0, "Negotiations");
+        const NEW_GAME: &Rooms = &[TITLE, (19, 0, 124, 3, 0, "New Game"), DINER, LEVEL];
+        const LOADED: &Rooms = &[TITLE, (20, 0, 123, 5, 0, "Continue"), DINER, LEVEL];
+        let played = |marked: [bool; 2], start: &str, free_play: Option<bool>, rooms: &Rooms| {
+            let data = tempfile::tempdir().unwrap();
+            let root = pc_replays::root(data.path());
+            let meta = |started, practice| pc_replays::PcMeta { started, practice, start: start.into(), ..Default::default() };
+            let first = make_pc_with(&root, meta(100, marked[0]), free_play, 600, 1, Some(2), rooms);
+            let next = make_pc_with(&root, meta(150, marked[1]), free_play, 600, 2, Some(3), LOADED);
+            let runs = pc_replays::together(pc_replays::recordings(data.path()));
+            let suggested = detect_chains(Platform::Pc, &[first, next], &[]).len();
+            let verdicts: Vec<_> = runs.iter().map(|run| run.run().unwrap().verdict()).collect();
+            (verdicts, suggested)
+        };
+        let story = Some(false);
+        // A run that was saved and loaded again. Free Play starts from a save, and older ones don't say what it was.
+        assert!(matches!(played([false; 2], "", story, NEW_GAME), (v, 1) if matches!(v[..], [NotComplete(_)])));
+        assert!(matches!(played([false; 2], "", Some(true), LOADED), (v, 1) if matches!(v[..], [CantTell(_)])));
+        assert!(matches!(played([false; 2], "Free Play", story, LOADED), (v, 1) if matches!(v[..], [CantTell(_)])));
+        assert!(matches!(played([false; 2], "", None, LOADED), (v, 1) if matches!(v[..], [CantTell(_)])));
+        // The rest is practice, as is all that the player says is.
+        assert!(matches!(played([false; 2], "", story, LOADED), (v, 0) if matches!(v[..], [Practice(_), Practice(_)])));
+        assert!(matches!(played([false; 2], "", story, &LOADED[..3]), (v, 0) if matches!(v[..], [Practice(_), CantTell(_)])));
+        assert!(matches!(played([true; 2], "", story, NEW_GAME), (v, 0) if matches!(v[..], [Practice(_), Practice(_)])));
+        assert!(matches!(played([false, true], "", None, NEW_GAME), (v, 0) if matches!(v[..], [Practice(_), NotComplete(_)])));
     }
 
     #[test]

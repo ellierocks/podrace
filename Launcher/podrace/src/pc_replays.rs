@@ -23,6 +23,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::attempts::{self, Attempt, Deleted};
+use crate::combined_runs::MAX_AUTO_CHAIN_GAP_SECS;
 use crate::mods::Used;
 use crate::replays::RoomKind;
 use crate::runs::{self, Point, Run, What};
@@ -73,6 +74,9 @@ pub struct PcMeta {
     /// The save that the run started from (`RunStart::save`). Empty for the player's own.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub start: String,
+    /// The player had Practice on.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub practice: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -250,6 +254,15 @@ impl PcReplay {
     /// How long it is, in milliseconds. Frames don't count while the game loads.
     pub fn length(&self) -> Option<u32> {
         Some(self.seen.length).filter(|ms| *ms > 0)
+    }
+
+    /// Whether a run can go on from it in another recording. Those start with New Game, or from a save in Free Play.
+    /// The rest is practice, and each sitting of that is a replay of its own.
+    pub fn has_run(&self) -> bool {
+        let said = |what: What| self.seen.events.iter().any(|&(_, w)| w == what);
+        // Older ones don't say whether it was Free Play.
+        let story = said(What::FreePlay(false)) && !said(What::FreePlay(true)) && self.meta.start.is_empty();
+        !self.meta.practice && (said(What::NewGame) || !story)
     }
 
     /// What has a row of its own on the Replays page, newest first. None stands for the whole run.
@@ -564,8 +577,17 @@ fn events(found: &Contents) -> Vec<(Point, What)> {
 const MOST_RESTART_MS: u32 = 10_000;
 
 /// The attempts at a run in all of these events. The recording has this many frames and milliseconds.
-fn attempts_in(events: Vec<(Point, What)>, (frames, length): (u32, u32), loading: Option<&[(u32, u32)]>) -> Vec<Attempt> {
+fn attempts_in(
+    events: Vec<(Point, What)>,
+    (frames, length): (u32, u32),
+    loading: Option<&[(u32, u32)]>,
+    meta: &PcMeta,
+) -> Vec<Attempt> {
     let times: Vec<Point> = events.iter().map(|&(at, _)| at).collect();
+    let when = |on: bool| -> Vec<u32> {
+        events.iter().filter(|(_, what)| *what == What::FreePlay(on)).map(|(at, _)| at.frame).collect()
+    };
+    let (free_play, known) = (when(true), !when(false).is_empty() && meta.start.is_empty());
     // The events number the steps from one.
     let mut found = runs::from_events(events, false, frames.saturating_add(1));
     for attempt in &mut found {
@@ -576,6 +598,10 @@ fn attempts_in(events: Vec<(Point, What)>, (frames, length): (u32, u32), loading
             _ => length,
         };
         attempt.length = Some(ended.saturating_sub(attempt.began));
+        // One that never left the diner was given up, and not practice.
+        let story = known && attempt.entered != 0 && !free_play.iter().any(|at| (attempt.start..attempt.end).contains(at));
+        attempt.run.from_save = story && attempt.run.start.is_none() && attempt.chosen > 0;
+        attempt.run.marked = meta.practice;
         for frame in [&mut attempt.start, &mut attempt.end, &mut attempt.chosen] {
             *frame = frame.saturating_sub(1);
         }
@@ -584,11 +610,12 @@ fn attempts_in(events: Vec<(Point, What)>, (frames, length): (u32, u32), loading
     found
 }
 
-/// Whether `next` goes on with what was being played in `before`: the game was restarted, or the run was saved
-/// and loaded again later.
-fn goes_on(before: &PcReplay, next: &PcReplay) -> bool {
+/// Whether `next` goes on with what was being played in `group`: the game was restarted, or the run was saved and
+/// loaded again soon after. Later it's another sitting, and the break would count in the run's time.
+fn goes_on(group: &[PcReplay], next: &PcReplay) -> bool {
+    let before = group.last().unwrap();
     let (a, b) = (&before.meta, &next.meta);
-    let who = |m: &PcMeta| (m.solo, m.seat, m.me.clone(), m.partner.clone(), m.game.clone());
+    let who = |m: &PcMeta| (m.solo, m.seat, m.me.clone(), m.partner.clone(), m.game.clone(), m.practice);
     // Another look partway through is still the same run.
     let mods = |replay: &PcReplay| {
         let mut mods = replay.mods.clone();
@@ -605,11 +632,12 @@ fn goes_on(before: &PcReplay, next: &PcReplay) -> bool {
     }
     let (was, is) = (&before.seen, &next.seen);
     let saved = |(name, sum): (&String, &String)| name.ends_with("/LSW.BIN") && was.start_saves.get(name) != Some(sum);
-    if is.continues && !was.ended && was.end_saves == is.start_saves && was.end_saves.iter().any(saved) {
+    let closed = a.started + u64::from(was.length / 1000);
+    let soon = b.started <= closed + MAX_AUTO_CHAIN_GAP_SECS && group.iter().any(PcReplay::has_run);
+    if soon && is.continues && !was.ended && was.end_saves == is.start_saves && was.end_saves.iter().any(saved) {
         return true;
     }
     // Those from before 0.9.2 don't say, but nothing else starts the game again that soon.
-    let closed = a.started + u64::from(was.length / 1000);
     b.session == 0 && !before.truncated && (closed.saturating_sub(2)..=closed + 12).contains(&b.started)
 }
 
@@ -618,7 +646,7 @@ pub fn together(list: Vec<PcReplay>) -> Vec<PcReplay> {
     let mut groups = Vec::<Vec<PcReplay>>::new();
     for replay in list.into_iter().rev() {
         match groups.last_mut() {
-            Some(group) if goes_on(group.last().unwrap(), &replay) => group.push(replay),
+            Some(group) if goes_on(group, &replay) => group.push(replay),
             _ => groups.push(vec![replay]),
         }
     }
@@ -647,7 +675,7 @@ fn merge(group: Vec<PcReplay>) -> PcReplay {
         frames = frames.saturating_add(replay.frames);
         length = at.saturating_add(replay.seen.length);
     }
-    let attempts = attempts_in(events, (frames, length), loading.as_deref());
+    let attempts = attempts_in(events, (frames, length), loading.as_deref(), &group[0].meta);
     let several = group.len() > 1;
     let sum = |of: fn(&PcReplay) -> u32| group.iter().map(of).fold(0, u32::saturating_add);
     let (hashes, repairs, size) = (sum(|r| r.hashes), sum(|r| r.repairs), group.iter().map(|r| r.size).sum());
@@ -707,13 +735,14 @@ fn load_whole(path: &Path) -> Result<(PcReplay, Contents), OpenError> {
         loading: found.clock.loading(found.frames),
         events,
     };
+    let meta = found.meta.take().unwrap_or_default();
     let replay = PcReplay {
-        attempts: attempts_in(seen.events.clone(), (found.frames, seen.length), seen.loading.as_deref()),
+        attempts: attempts_in(seen.events.clone(), (found.frames, seen.length), seen.loading.as_deref(), &meta),
         seen,
         parts: Vec::new(),
         path: path.to_path_buf(),
         mods: found.mods(),
-        meta: found.meta.take().unwrap_or_default(),
+        meta,
         frames: found.frames,
         hashes: found.hashes,
         size: reader.len,
@@ -898,6 +927,7 @@ pub(crate) mod tests {
             exe_sha256: pc::JP_SHA256.into(),
             session: 0,
             start: String::new(),
+            practice: false,
         }
     }
 
@@ -1091,7 +1121,7 @@ pub(crate) mod tests {
             (at(1, 0), What::Level(124)), (at(600, 0), What::NewGame), (at(630, 1), What::Level(123)), (at(1200, 1), What::Level(124)),
             (at(1800, 1), What::NewGame), (at(1830, 2), What::Level(123)),
         ];
-        let found = attempts_in(events, (3000, 54_000), None);
+        let found = attempts_in(events, (3000, 54_000), None, &PcMeta::default());
         // The first shows five seconds of the title screen after it, and the second all of that before it.
         let times: Vec<_> = found.iter().map(|a| (a.start, a.end, a.began, a.length)).collect();
         assert_eq!(times, [(0, 1499, 0, Some(27_000)), (1199, 3000, 22_000, Some(32_000))]);

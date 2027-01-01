@@ -138,6 +138,8 @@ pub(crate) struct App {
     pub(crate) pc_session: u64,
     /// The next run continues the last one from the Free Play save (run_starts.rs).
     pub(crate) continues: bool,
+    /// The next replays are practice. Not saved, so that it isn't still on for a run another day.
+    pub(crate) practice: bool,
     /// Auto-detected save-and-reset chains dismissed by the player this session.
     pub(crate) dismissed_suggestions: std::collections::HashSet<Vec<String>>,
     /// Inline combiner panel for manually assembling a `.podrace-run`.
@@ -177,8 +179,8 @@ pub(crate) struct App {
     pub(crate) video_number: u64,
     pub(crate) video_saved: Option<SavedVideo>,
     pub(crate) replay_filters: [ui::ReplayFilter; 2],
-    /// Folded runs of resets the player opened, by their newest one.
-    pub(crate) open_resets: std::collections::HashSet<RunKey>,
+    /// Folded resets and practice that the player opened, by their newest one.
+    pub(crate) open_folds: std::collections::HashSet<RunKey>,
     /// How this copy was installed, so how it updates.
     pub(crate) install: update::Install,
     /// This program, as it was started (an update moves the running file aside).
@@ -375,6 +377,7 @@ impl App {
             pc_preparer: Default::default(),
             pc_session: 0,
             continues: false,
+            practice: false,
             dismissed_suggestions: Default::default(),
             combine_picker: None,
             open_combined_rooms: None,
@@ -398,7 +401,7 @@ impl App {
             video_number: 0,
             video_saved: None,
             replay_filters: Default::default(),
-            open_resets: Default::default(),
+            open_folds: Default::default(),
             install,
             exe: std::env::current_exe().ok(),
             update: None,

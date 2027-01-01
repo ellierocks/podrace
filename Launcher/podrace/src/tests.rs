@@ -1046,6 +1046,21 @@ fn a_replay_says_when_its_run_continued_another() {
 }
 
 #[test]
+fn a_replay_of_practice_says_so() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = super::ui::previews::app(dir.path(), true);
+    app.settings.emulator = std::env::current_exe().ok();
+    app.settings.gc_mods.clear();
+    for practice in [true, false] {
+        app.practice = practice;
+        app.start_solo();
+        let solo = app.solo.take().unwrap_or_else(|| panic!("{:?}", app.error));
+        let replay = std::fs::read(solo.replay.unwrap()).unwrap();
+        assert_eq!(replay.windows(15).any(|at| at == br#""practice":true"#), practice);
+    }
+}
+
+#[test]
 fn both_players_run_a_mod_with_the_options_that_the_host_set() {
     use super::mod_options::Value;
     use super::RoomMode::GameCube;

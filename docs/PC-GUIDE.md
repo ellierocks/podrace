@@ -190,7 +190,8 @@ A replay lists the mods that were on, for both players, and **Watch** turns on t
 
 Every run is saved to **Replays**, which has [a guide of its own](REPLAYS.md). **Save a replay** under **Solo** turns that off
 for solo runs. While a solo run is recorded, loads that the game does in the background finish at once, so that the file plays
-back reliably, and **Skip intro** is off.
+back reliably, and **Skip intro** is off. Turn on **Practice** there when you aren't doing a run, and the replay
+[says so](REPLAYS.md#practice).
 
 ## If something goes wrong
 
