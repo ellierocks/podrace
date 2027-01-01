@@ -224,55 +224,54 @@ every session (`GL5E4F.patches`), so no movie plays without boundaries.
 test passes across a level load. If it fails, try the main loop's own end in `game/main.s` (the
 loop that reads the pending level, `0x804093B0`), as Brawl's profile does.
 
-### Two ways of running the disc on one Wii
+### Another way of running the disc
 
-A runner starts the game from the Disc Channel, and `podrace.dol` starts it from Swiss. Nothing yet shows that the loads
-take the same time both ways. A replay that matches every sample doesn't, since it says nothing about time, and the disc
-timer doesn't run the game. `load-times.py pairs` compares two ways from runs made in pairs, and works the same for any
-other way of starting the disc.
-
-**Making the runs.** Ellie makes them.
-
-- One Wii, one disc, one memory card with the same save, one video mode and one capture setup.
-- The game's Music option the same in both. Music off and music on are two comparisons, each with its own runs.
-- The same route in both, since a load depends on where the drive last read. The record route's 17 levels in order
-  compare with the tables above. A run that skips some still compares in the loads it has.
-- In turns, so that a console warming up or a disc wearing in doesn't count for one side: one way, the other twice, the
-  first twice, and so on. The first run of a session doesn't count.
-- Three pairs at least, as fewer runs can't show how much a load varies by itself. Six or more to see a small gain that
-  goes the same way every time.
-- Film both at 60 fps and time both with `footage`. The Disc Channel can only be timed from video, and a video puts a
-  load's ends a little elsewhere than a recording does, so the two don't compare.
+A runner starts the game from the Disc Channel, and `podrace.dol` starts it from Swiss. Before Podrace takes up any
+other way of starting the disc on a Wii, its loads have to be no faster than these. A replay that matches every sample
+doesn't show that, since it says nothing about time. `load-times.py compare` does, against Wii runs that are already
+timed. They are the reference, and no more of them are needed: the 13 filmed runs above, the disc timers on three Wiis
+and Ellie's `podrace.dol` recordings.
 
 ```sh
-python3 Tools/podrace/load-times.py footage disc1.mkv -o disc1.json    # and so on for each video
-python3 Tools/podrace/load-times.py pairs --reference disc1.json disc2.json disc3.json   # what the Disc Channel varies by
-python3 Tools/podrace/load-times.py pairs --reference disc1.json disc2.json disc3.json \
-    --candidate swiss1.json swiss2.json swiss3.json --names "Disc Channel" Swiss
+python3 Tools/podrace/load-times.py compare --reference coolestto1.json coolestto2.json coolestto3.json   # what they vary by
+python3 Tools/podrace/load-times.py compare --reference coolestto*.json --candidate new1.json new2.json \
+    --names "the Disc Channel" "the new way"
 ```
 
-The nth file of each list is a pair. Run it on the reference runs alone first: what they vary by is the smallest
-difference that could be seen, and more runs are the only way to see a smaller one.
+The files are what `footage` and `console` write. For it to mean anything:
+
+- The reference is one console's runs, as consoles differ more than runs do. coolestto's eight are the ones to match.
+- Both sides are timed the same way. A video puts a load's ends a little elsewhere than a recording does, so a video
+  against a recording is "can't tell".
+- The game's Music option is the same in both, and so is the route, since a load depends on where the drive last read.
 
 **What it says.**
 
-- **A load** is the same when the middle difference of its pairs is within what the reference runs of that load vary
-  by, plus a frame for a video. One run with an odd load doesn't change that, and is counted under "Outside it".
+- **A load** is the same when the middle of the new runs is within what the reference runs of that load vary by, plus a
+  frame for a video. One run with an odd load hardly moves the middle, and is counted under "Outside it".
 - **A run** is the sum of the loads that every run has, against what that sum varies by between reference runs. A gain
-  of a few frames in every load hides in what one load varies by and shows here.
-- **A lean** is the candidate's sum being faster in nearly every pair. Six pairs that all go one way are the fewest
-  that chance doesn't explain (1 in 32). The loads of one run don't count one by one for this, as a warm drive can move
-  them all together.
-- **The verdict** is "faster", "slower" or "different" if any load, the sum or the lean says so, and "can't tell" with
-  under three reference runs, no pairs, or a video against a recording.
+  of a few frames in every load hides in what one load varies by and shows here. coolestto's eight sums differ by 41
+  frames (0.7 s), so a smaller gain than that over a run can't be seen this way.
+- **The verdict** is "faster", "slower" or "different" if any load or the sum says so. It is "can't tell" with under
+  three reference runs, with no sum, or with a video against a recording.
 
-Two `console` results compare too, as when both ways record. Then it also lists the rooms that both went through and
-the DVD requests and bytes of each load. A room's time runs from the game asking for it to having it, so the player's
-way through the door is in it, and rooms don't count for the verdict.
+With `--paired`, the nth file of each list were made one after the other on one Wii, and each pair's difference counts
+instead. Then a sum that is faster in nearly every pair counts too: six pairs that all go one way are the fewest that
+chance doesn't explain (1 in 32). The loads of one run don't count one by one for this, as a warm drive can move them
+all together.
+
+Two `console` results also list the rooms that both went through and each load's DVD requests and bytes. A room's time
+runs from the game asking for it to having it, so the player's way through the door is in it, and rooms don't count for
+the verdict.
+
+**Swiss against the Disc Channel.** Ellie's recordings from Swiss have four level loads with music off: Negotiations
+in 160 and 166 frames, Battle over Coruscant in 62 and Invasion of Naboo in 174. coolestto's filmed runs from the Disc
+Channel take 157 to 163, 57 to 60 and 160 to 174. None is faster than his fastest. It is another console, and a
+recording against video, so it says no more than that.
 
 **What it can't show.** Rooms and the Diner from video. The time of a whole run, since the play differs: the sum of
 the loads stands for it. Whether the game runs at the same speed between loads. And nothing about a way of starting the
-disc that hasn't been run on the Wii itself.
+disc before runs of it exist.
 
 ## Player names
 

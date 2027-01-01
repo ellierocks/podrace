@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""Compare two ways of running the disc on one Wii, from runs made in pairs (LSW1.md, "Two ways of
-running the disc on one Wii").
+"""Compare another way of running the disc with Wii runs that are already timed (LSW1.md, "Another way
+of running the disc").
 
 The reference runs say how much a load varies by itself, so they set what counts as a difference.
 Nothing here knows how a run was started: it compares the times it is given.
@@ -31,11 +31,14 @@ def sign_test(below, above):
     return min(1.0, 2 * tail / 2 ** total)
 
 
-def judge(reference, candidate, error):
-    """One load over the runs, in the order they were made. A run that lacks it has None."""
+def judge(reference, candidate, error, paired):
+    """One load over the runs. A run that lacks it has None. `paired`: the nth of each were made one after
+    the other, so their difference is what counts. Otherwise the middle of each side is compared."""
     ours = [v for v in reference if v is not None]
     theirs = [v for v in candidate if v is not None]
-    differences = [c - r for r, c in zip(reference, candidate) if r is not None and c is not None]
+    differences = []
+    if paired:
+        differences = [c - r for r, c in zip(reference, candidate) if r is not None and c is not None]
     row = dict(reference=ours, candidate=theirs, differences=differences, band=None, difference=None,
                outside=0, verdict=UNKNOWN)
     if ours:
@@ -44,7 +47,9 @@ def judge(reference, candidate, error):
         row["outside"] = sum(not min(ours) - error <= v <= max(ours) + error for v in theirs)
     if differences:
         row["difference"] = statistics.median(differences)
-    if len(ours) >= REPEATS and differences:
+    elif not paired and ours and theirs:
+        row["difference"] = statistics.median(theirs) - statistics.median(ours)
+    if len(ours) >= REPEATS and row["difference"] is not None:
         if abs(row["difference"]) <= row["band"]:
             row["verdict"] = SAME
         else:
@@ -76,9 +81,9 @@ def requests(result, names):
     return {name: tuple(statistics.median(column) for column in zip(*rows)) for name, rows in found.items()}
 
 
-def compare(reference, candidate, names, footage_error=1):
-    """`reference` and `candidate`: results from load-times.py, in the order the runs were made. The
-    nth of each were made one after the other, and are a pair."""
+def compare(reference, candidate, names, footage_error=1, paired=False):
+    """`reference` and `candidate`: results from load-times.py. `paired`: they are in the order the runs
+    were made, and the nth of each were made one after the other on one Wii."""
     runs = reference + candidate
     if not reference:
         raise ValueError("no reference runs")
@@ -92,7 +97,7 @@ def compare(reference, candidate, names, footage_error=1):
         rows = {}
         for key in keys:
             row = judge([run.get(key) for run in per_run[:len(reference)]],
-                        [run.get(key) for run in per_run[len(reference):]], error)
+                        [run.get(key) for run in per_run[len(reference):]], error, paired)
             if mixed:
                 row["verdict"] = UNKNOWN
             rows[key] = row
@@ -104,21 +109,23 @@ def compare(reference, candidate, names, footage_error=1):
     # Over a run: the loads that every run has, so that the sums are of the same things.
     common = [name for name in names if all(name in run for run in per_run)]
     totals = [sum(run[name] for name in common) for run in per_run] if common else [None] * len(runs)
-    total = judge(totals[:len(reference)], totals[len(reference):], 0)
+    total = judge(totals[:len(reference)], totals[len(reference):], 0, paired)
     total["loads"] = len(common)
     if mixed:
         total["verdict"] = UNKNOWN
 
     # A small gain hides in what a run varies by, but not in which way each pair went. The loads of one
     # run can all be off together, so they don't count one by one here: only whole pairs do.
-    below, above = (sum(d < 0 for d in total["differences"]), sum(d > 0 for d in total["differences"]))
-    chance = sign_test(below, above)
-    lean = dict(faster=below, slower=above, chance=chance, verdict=None)
-    if chance < CHANCE and not mixed:
-        lean["verdict"] = FASTER if below > above else SLOWER
+    lean = None
+    if paired:
+        below, above = (sum(d < 0 for d in total["differences"]), sum(d > 0 for d in total["differences"]))
+        chance = sign_test(below, above)
+        lean = dict(faster=below, slower=above, chance=chance, verdict=None)
+        if chance < CHANCE and not mixed:
+            lean["verdict"] = FASTER if below > above else SLOWER
 
     # Any load that differs counts, as does the sum or the lean, since each can show what the others hide.
-    found = {row["verdict"] for row in loads.values()} | {total["verdict"], lean["verdict"]}
+    found = {row["verdict"] for row in loads.values()} | {total["verdict"], lean and lean["verdict"]}
     if FASTER in found and SLOWER in found:
         verdict = DIFFERENT
     elif found & {FASTER, SLOWER}:
@@ -136,7 +143,7 @@ def compare(reference, candidate, names, footage_error=1):
         if ours and theirs:
             counts[name] = tuple((statistics.median(a), statistics.median(b))
                                  for a, b in zip(zip(*ours), zip(*theirs)))
-    return dict(music=bool(runs[0].get("music")), sources=sorted(sources), pairs=min(len(reference), len(candidate)),
+    return dict(music=bool(runs[0].get("music")), sources=sorted(sources), paired=paired,
                 reference_runs=len(reference), candidate_runs=len(candidate), loads=loads, total=total,
                 lean=lean, verdict=verdict, rooms=table(room_runs, shared) if sources == {"recording"} else {},
                 requests=counts)
@@ -165,8 +172,10 @@ def number(value):
 def render(result, reference="reference", candidate="candidate"):
     """`reference` and `candidate`: what to call the two, as they read in the middle of a sentence."""
     first, second = (name[:1].upper() + name[1:] for name in (reference, candidate))
+    difference = "Difference in a pair" if result["paired"] else "Difference"
     lines = [f'{result["reference_runs"]} {reference} runs and {result["candidate_runs"]} '
-             f'{candidate} runs, {result["pairs"]} pairs, music {"on" if result["music"] else "off"}, '
+             f'{candidate} runs{", in pairs" if result["paired"] else ""}, '
+             f'music {"on" if result["music"] else "off"}, '
              f'from {" and ".join(result["sources"])}. Frames.']
     if len(result["sources"]) > 1:
         lines.append("A video and a recording put a load's ends in different places, so these can't be "
@@ -175,7 +184,7 @@ def render(result, reference="reference", candidate="candidate"):
         lines.append(f"Under {REPEATS} {reference} runs can't show how much a load varies by itself.")
 
     def table(title, rows, name):
-        lines.extend(["", f"| {title} | {first} | {second} | Difference in a pair | "
+        lines.extend(["", f"| {title} | {first} | {second} | {difference} | "
                           f"{first} varies by | Outside it | Verdict |", "|---|---:|---:|---:|---:|---:|---|"])
         for key, row in rows.items():
             outside = f'{row["outside"]} of {len(row["candidate"])}' if row["candidate"] and row["reference"] else ""
@@ -198,12 +207,13 @@ def render(result, reference="reference", candidate="candidate"):
         lines.append(f'Over the {total["loads"]} loads that every run has: {signed(total["difference"])} frames '
                      f'({seconds(total["difference"])} s) a run, where {reference} runs differ by '
                      f'{total["band"]:g}. {total["verdict"].capitalize()}.')
-    lines.append(f'Over a run, {candidate} was faster in {lean["faster"]} pairs and slower in '
-                 f'{lean["slower"]}. '
-                 + (f'That is unlikely by chance ({lean["chance"]:.3f}): it leans {lean["verdict"]}.'
-                    if lean["verdict"] else "Chance alone does that often enough. Six pairs that all go one "
-                                            "way are the fewest that count.")
-                 if total["differences"] else "No pairs to compare.")
+    if lean:
+        lines.append(f'Over a run, {candidate} was faster in {lean["faster"]} pairs and slower in '
+                     f'{lean["slower"]}. '
+                     + (f'That is unlikely by chance ({lean["chance"]:.3f}): it leans {lean["verdict"]}.'
+                        if lean["verdict"] else "Chance alone does that often enough. Six pairs that all go "
+                                                "one way are the fewest that count.")
+                     if total["differences"] else "No pairs to compare.")
     lines.append(f'**Verdict: {result["verdict"]}.**')
     if result["rooms"]:
         table("Room, from level to level", result["rooms"], lambda key: f"{key[0]} to {key[1]}")

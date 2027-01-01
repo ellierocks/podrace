@@ -236,7 +236,7 @@ jobs:
           python3 modkit.py check
           python3 runtime/build.py --check
           cd ../../Tools/podrace
-          python3 -m unittest test_console_loads test_paired_loads
+          python3 -m unittest test_console_loads test_compare_loads
 
   pc:
     if: github.event_name != 'push'
