@@ -29,13 +29,16 @@ All of them are fixed.
 
 ### Still to try with people
 
-No result is written down for any of these. The [Windows check](pc-windows-check.md) is the tester's list.
+Players have confirmed these, as Ellie passed on on 1 January 2027: PC co-op between two homes on Windows connects and plays,
+a few people finished full co-op runs on PC and said it worked great, a whole run was saved as a video on Windows, and many
+people have updated Podrace on Windows.
 
-- PC co-op between two homes, on real Windows.
-- An Intel PC against an AMD one. Every sync test so far ran on one AMD processor.
-- A full Episode I co-op run on PC, and its replay on another machine.
-- Saving a whole run as a video on Windows, and with a graphics card's encoder.
-- Updating from inside Podrace on real Windows, from the installer and from the zip.
+These are still open. The [Windows check](pc-windows-check.md) is the tester's list.
+
+- Lag and stalls in PC co-op between two homes. One pair had them at a ping of about 100, and the cause isn't known.
+- An Intel PC against an AMD one. Star and the Surface can settle it. Every sync test so far ran on one AMD processor.
+- The replay of a full co-op run, played on another machine.
+- Saving a video on Windows with a graphics card's encoder, if the run above didn't use one.
 
 ## 1.3: better videos
 

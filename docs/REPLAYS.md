@@ -134,6 +134,10 @@ the black screen between levels, on the intro text until Start can end it, and f
 started again. Runs are still sorted and compared by real time. Recordings you already have show it too. It's worked out from the
 recording, so it can be a little off from LiveSplit's.
 
+**With Nocuts Noships** a run says **Not complete**, as no category here allows leaving out the vehicle chapters. It counts the chapters
+you played, and says which ones were skipped. Those have no split and no best time. A vehicle chapter that ends within 30 seconds
+counts as skipped, as in the autosplitter.
+
 **Can't tell** means that the recording doesn't begin with its New Game, loads a save that it didn't make, or is from an older
 Podrace that didn't keep what's needed. For GameCube and Wii recordings, **Check** plays it unseen and finds out more. Podrace
 does that by itself for the runs you copy from a Wii.
