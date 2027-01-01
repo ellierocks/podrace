@@ -60,10 +60,17 @@ static unsigned asset_room;
 static IDirect3DDevice9Vtbl real;
 static IDirect3DDevice9 *device;
 static GraphicsFind source;
-static unsigned missing, stamp;
+static unsigned missing, stamp, arrived; // arrived: the stamp of the last moment that was gone to.
 static BOOL resetting;
 static unsigned started_with; // The assets before the first moment.
+static unsigned own_number;   // The last one that only means something to this game, or 0 before there are any.
 static unsigned parked[256], parked_count;
+typedef struct {
+    void **at;
+    unsigned proxy;
+} Held;
+static Held held[128]; // Which of the game's globals have what is in video memory.
+static unsigned held_count;
 
 // Objects made from what was kept, once for all that hold the same.
 typedef struct {
@@ -112,6 +119,15 @@ static Asset *asset(unsigned id) {
         asset_room = room;
     }
     return &assets[id];
+}
+
+// What a moment holds goes by these numbers, so up to the first one this game gives the same as the game that
+// prepares. After that it draws other steps and makes other things, so its own are odd, and never used twice.
+static unsigned next_number(void) {
+    if (own_number)
+        return own_number += 2;
+    R->next_asset += 2;
+    return R->next_asset - 2;
 }
 
 static void drop_object(Asset *a) {
@@ -368,6 +384,35 @@ static void free_proxy(unsigned at) {
     R->used[at / 32] &= ~(1u << at % 32);
 }
 
+static void note_held(void) {
+    held_count = 0;
+    // The renderer's, up to the end of the game's list of textures.
+    for (void **at = (void **)0x2c00000; at < (void **)0x3312000 && held_count < ARRAYSIZE(held); ++at) {
+        unsigned within = (DWORD)*at - (DWORD)R->proxies, i = within / sizeof(Proxy);
+        if (within < sizeof(R->proxies) && within % sizeof(Proxy) == 0 && R->proxies[i].refs &&
+            R->proxies[i].pool == D3DPOOL_DEFAULT)
+            held[held_count++] = (Held){at, i};
+    }
+}
+
+// The stand-in that the same thing had before the reset. The game makes them in another order than it let go of them.
+static Proxy *parked_for(void **out, const Proxy *like) {
+    for (unsigned i = 0; i < held_count; ++i) {
+        Proxy *p = &R->proxies[held[i].proxy];
+        if (held[i].at == out && !p->refs && p->kind == like->kind)
+            return p;
+    }
+    for (unsigned i = 0, k; i < parked_count; ++i) {
+        Proxy *p = &R->proxies[parked[i]];
+        for (k = 0; k < held_count && held[k].proxy != parked[i]; ++k)
+            ;
+        if (k == held_count && !p->refs && p->kind == like->kind && p->usage == like->usage &&
+            p->format == like->format && p->bytes == like->bytes)
+            return p;
+    }
+    return NULL;
+}
+
 static HRESULT adopt(HRESULT result, void **out, Proxy like, const void *caller) {
     if (FAILED(result) || !fixed || !from_game(caller))
         return result;
@@ -381,11 +426,8 @@ static HRESULT adopt(HRESULT result, void **out, Proxy like, const void *caller)
             present_forget_state();
             return result;
         }
-    for (unsigned i = 0; resetting && i < parked_count; ++i) {
-        Proxy *p = &R->proxies[parked[i]];
-        if (p->refs || p->kind != like.kind || p->pool != like.pool || p->usage != like.usage ||
-            p->format != like.format)
-            continue;
+    Proxy *p = resetting && like.pool == D3DPOOL_DEFAULT ? parked_for(out, &like) : NULL;
+    if (p) {
         like.methods = p->methods;
         like.asset = p->asset;
         like.refs = 1;
@@ -413,7 +455,7 @@ static HRESULT adopt(HRESULT result, void **out, Proxy like, const void *caller)
     R->top = max(R->top, at + 1);
     like.methods = fixed->methods[like.kind];
     like.refs = 1;
-    like.asset = R->next_asset++;
+    like.asset = next_number();
     drop_object(asset(like.asset));
     *asset(like.asset) = (Asset){.object = *out, .own = TRUE, .video = like.pool == D3DPOOL_DEFAULT, .stamp = stamp};
     R->proxies[at] = like;
@@ -448,7 +490,8 @@ static HRESULT WINAPI create_indices(IDirect3DDevice9 *d, UINT bytes, DWORD usag
 }
 
 static HRESULT WINAPI set_texture_real(IDirect3DDevice9 *d, DWORD stage, IDirect3DBaseTexture9 *texture) {
-    return real.SetTexture(d, stage, (void *)unwrap(texture));
+    const Proxy *p = proxy_of(texture);
+    return real.SetTexture(d, stage, p && p->kind != TEXTURE ? NULL : (void *)unwrap(texture));
 }
 
 static HRESULT WINAPI set_stream_real(IDirect3DDevice9 *d, UINT stream, IDirect3DVertexBuffer9 *buffer, UINT offset,
@@ -504,7 +547,7 @@ static HRESULT WINAPI query(Proxy *p, const GUID *id, void **out) {
 
 // From here on this is another asset, so that what an earlier state shows stays as it was.
 static void renumber(Proxy *p, IUnknown *object) {
-    unsigned old = p->asset, next = R->next_asset++;
+    unsigned old = p->asset, next = next_number();
     asset(next);
     assets[old].object = NULL;
     assets[old].own = assets[old].video = assets[old].picture = FALSE;
@@ -520,18 +563,21 @@ static void (*copy_screen)(void);
 static void picture(void) {
     int at = *(const int *)0x7995a0;
     Proxy *p = at ? proxy_of(*(void **)(0x32ee1c4 + (at - 1) * 0x30)) : NULL;
-    if (p && p->refs) {
+    if (p && !p->refs)
+        p = NULL;
+    if (p) {
         IUnknown *object = asset(p->asset)->object;
         p->locks = PICTURE;
         renumber(p, object ? object : blank(p));
     }
     copy_screen();
     // A game that is on its way somewhere didn't draw the steps before this one, and what shines in it reflects the
-    // last of them. The one that is kept has that right.
-    if (p && p->refs && replay_skip_render() && source && source(p->asset, &(GraphicsContent){0}, FALSE)) {
-        drop_object(asset(p->asset));
-        present_forget_state();
-    }
+    // last of them. The game that prepares did, so its picture is used.
+    GraphicsContent c = {0};
+    if (p && replay_preparing() && copy_contents(p, real_of(p), &c, FALSE))
+        replay_cache_freeze(replay_current(), &c);
+    else if (p && replay_skip_render() && replay_cache_frozen(replay_current(), &c))
+        copy_contents(p, real_of(p), &c, TRUE);
 }
 
 // A step that draws a shiny character ends with a small copy of the screen, and the next shows that on it.
@@ -575,6 +621,17 @@ static IUnknown *writable(Proxy *p, DWORD flags) {
     return object;
 }
 
+// As the device is lost, D3DX's effects ask this of every texture that they were last given. After going somewhere,
+// those can be gone, or other things. They let go of one only if it's in video memory.
+static HRESULT WINAPI level_about(Proxy *p, UINT level, D3DSURFACE_DESC *out) {
+    if (p->refs && p->kind == TEXTURE) {
+        IDirect3DTexture9 *object = (void *)real_of(p);
+        return object->lpVtbl->GetLevelDesc(object, level, out);
+    }
+    *out = (D3DSURFACE_DESC){.Type = D3DRTYPE_SURFACE, .Pool = D3DPOOL_MANAGED};
+    return D3D_OK;
+}
+
 static HRESULT WINAPI lock_buffer(Proxy *p, UINT offset, UINT size, void **data, DWORD flags) {
     IDirect3DVertexBuffer9 *object = (void *)writable(p, flags); // An index buffer's methods are the same.
     return object->lpVtbl->Lock(object, offset, size, data, flags);
@@ -594,15 +651,16 @@ static IUnknown *__cdecl __attribute__((used)) forward_to(Proxy *p) { return rea
                 "movl (%eax), %eax\n\tjmp *4*" #n "(%eax)");                                                   \
     }
 FORWARD(3) FORWARD(4) FORWARD(5) FORWARD(6) FORWARD(7) FORWARD(8) FORWARD(9) FORWARD(10) FORWARD(11) FORWARD(12)
-FORWARD(13) FORWARD(14) FORWARD(15) FORWARD(16) FORWARD(17) FORWARD(18) FORWARD(19) FORWARD(20) FORWARD(21)
+FORWARD(13) FORWARD(14) FORWARD(15) FORWARD(16) FORWARD(18) FORWARD(19) FORWARD(20) FORWARD(21)
 
 static void fill_methods(void) {
     void *all[22] = {query,      add_ref,    let_go,     forward_3,  forward_4,  forward_5,  forward_6,  forward_7,
                      forward_8,  forward_9,  forward_10, forward_11, forward_12, forward_13, forward_14, forward_15,
-                     forward_16, forward_17, forward_18, forward_19, forward_20, forward_21};
+                     forward_16, NULL,       forward_18, forward_19, forward_20, forward_21};
     for (unsigned kind = 0; kind < KINDS; ++kind) {
         memcpy(fixed->methods[kind], all, sizeof(all));
         fixed->methods[kind][kind == TEXTURE ? 19 : 11] = kind == TEXTURE ? (void *)lock_rect : (void *)lock_buffer;
+        fixed->methods[kind][17] = level_about; // Buffers have none, but may be taken for a texture.
     }
 }
 
@@ -641,7 +699,7 @@ BOOL replay_graphics_install(void) {
         fixed = VirtualAlloc(NULL, sizeof(*fixed), type, PAGE_READWRITE);
     if (!fixed)
         return FALSE;
-    R->next_asset = 1;
+    R->next_asset = 2;
     fill_methods();
     for (unsigned i = 0; i < PROXIES; ++i)
         free_proxy(i);
@@ -687,7 +745,11 @@ BYTE *replay_graphics_memory(unsigned *size, unsigned *objects) {
 // A device reset takes what is in video memory away from the game, which makes the same things again. They
 // keep their stand-ins, so nothing that was saved before changes.
 void replay_graphics_reset(BOOL done) {
+    if (!fixed)
+        return;
     resetting = !done;
+    if (!done)
+        note_held();
     for (unsigned i = 0; done && i < parked_count; ++i)
         if (!R->proxies[parked[i]].refs)
             free_proxy(parked[i]);
@@ -696,24 +758,30 @@ void replay_graphics_reset(BOOL done) {
 
 void replay_graphics_source(GraphicsFind find) { source = find; }
 
-void replay_graphics_started(void) { started_with = R->next_asset; }
+void replay_graphics_started(BOOL prepares) {
+    started_with = R->next_asset;
+    if (!prepares && !own_number)
+        own_number = 1;
+}
 
 // Another recording numbers its own. Only what the game made in video memory as it started is the same in each.
 void replay_graphics_forget(void) {
     for (unsigned i = 0; i < asset_room; ++i)
-        if (!assets[i].video || assets[i].picture || i >= started_with) {
+        if (!assets[i].video || assets[i].picture || i >= started_with || i % 2) {
             drop_object(&assets[i]);
             assets[i] = (Asset){0};
         }
 }
 
-// What the game itself made before the first jump is thousands of objects. Most aren't shown after it, and can
-// come from what is kept like everything else, but letting go of them all takes longer than a picture should.
+// What the game itself made before a jump can be thousands of objects. Most aren't shown after it, and either can
+// come from what is kept or never come back, but letting go of them all takes longer than a picture should.
 static BOOL drop_unshown(double until) {
     static unsigned next, done;
     for (; done != stamp && next < asset_room; ++next) {
         Asset *a = &assets[next];
-        if (!a->object || !a->own || a->video || a->stamp == stamp || !source(next, &(GraphicsContent){0}, FALSE))
+        BOOL over = next % 2 && a->stamp < arrived;
+        if (!a->object || !a->own || a->video || a->stamp == stamp ||
+            (!over && !source(next, &(GraphicsContent){0}, FALSE)))
             continue;
         drop_object(a);
         if (pacing_now_ms() >= until)
@@ -751,8 +819,10 @@ BOOL replay_graphics_ahead(unsigned count, double ms) {
     return FALSE;
 }
 
-void replay_graphics_restored(void) {
+void replay_graphics_restored(BOOL moment) {
     ++stamp;
+    if (moment)
+        arrived = stamp;
     for (unsigned i = 0; i < R->top; ++i)
         if (R->proxies[i].refs)
             asset(R->proxies[i].asset)->stamp = stamp;

@@ -71,17 +71,16 @@ static void write_all(void) {
 }
 
 // Writing them takes longer than all the rest of going to a moment, and the game seldom looks at them. So they
-// wait until it's about to.
+// wait until it's about to, which can be in its loading thread while the next moment is put back.
 static SRWLOCK lock;
-static volatile BOOL behind;
+static volatile LONG restored, written; // How many times.
 
 static void catch_up(void) {
-    if (!behind)
+    if (written == restored)
         return;
     AcquireSRWLockExclusive(&lock);
-    if (behind)
+    for (LONG at; (at = restored) != written; written = at)
         write_all();
-    behind = FALSE;
     ReleaseSRWLockExclusive(&lock);
 }
 
@@ -133,4 +132,4 @@ void replay_saves_read(void) {
     read_all(&saves);
 }
 
-void replay_saves_restored(void) { behind = TRUE; }
+void replay_saves_restored(void) { InterlockedIncrement(&restored); }

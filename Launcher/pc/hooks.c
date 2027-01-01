@@ -596,6 +596,9 @@ static int __attribute__((fastcall)) reset_device(void *device) {
     snapshot_device_reset(FALSE);
     replay_cache_device_reset(FALSE);
     replay_graphics_reset(FALSE);
+    // One material's buffer is made in video memory as it's first drawn (51e4d6), and the game never lets go of it. A
+    // reset fails for as long as anything is left there.
+    ((void (*)(void *))0x527a30)((void *)0x2fcdd8c);
     crash_state(WATCH_RESET, TRUE);
     int result = ((int(__attribute__((fastcall)) *)(void *))0x53a210)(device);
     crash_state(WATCH_RESET, FALSE);

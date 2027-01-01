@@ -184,7 +184,10 @@ static double seek_started;
 static double landed_ms; // When the place was asked for that the next picture shows, or 0.
 static BOOL landed;
 static uint32_t undo_start, undo_end;
-static ReplayAudio undo_audio[2 * WINDOW + 1];
+static struct {
+    ReplayAudio audio;
+    BYTE *rest;
+} undo_more[2 * WINDOW + 1]; // What snapshot.c doesn't have of each step.
 static BOOL new_history = TRUE;
 static BOOL skip_render;
 // A long recording's video is made by several games at once, each with a part of it: the steps from
@@ -498,8 +501,17 @@ static void leave_history(void) {
     undo_start = undo_end = 0;
 }
 
+// Comes to this step again from the last moment. That has what a lost device takes along, such as the picture behind
+// a pause menu, and the game gets to recover the device even if the replay is paused.
+static void come_again(void) {
+    if (!fast && !live.on && !video_on() && !opening.on && !seek_target && replay_cache_nearest(frame) &&
+        !InterlockedCompareExchange(&req_seek, (LONG)frame, 0))
+        req_part = rec - parts;
+}
+
 void replay_device_reset(void) {
     leave_history();
+    come_again();
 }
 
 static void begin_room(void) {
@@ -535,11 +547,16 @@ static void capture_local_checkpoints(void) {
         return;
     if (seek_target && (!paused_flag || seek_target - frame >= STEP_PRECAPTURE))
         return;
+    unsigned slot = frame % ARRAYSIZE(undo_more);
+    BYTE *rest = undo_more[slot].rest;
+    if (!rest && !(rest = undo_more[slot].rest = malloc(replay_cache_rest(NULL, FALSE))))
+        return;
     if (snapshot_save(frame, *step_flag)) {
         if (!undo_start || (undo_end != frame && undo_end + 1 != frame))
             undo_start = frame;
         undo_end = frame;
-        undo_audio[frame % ARRAYSIZE(undo_audio)] = replay_audio;
+        undo_more[slot].audio = replay_audio;
+        replay_cache_rest(rest, FALSE);
     }
 }
 
@@ -678,14 +695,17 @@ static BOOL handle_seek_request(unsigned part, uint32_t target) {
     seek_part = part;
     pacing_reanchor();
     BOOL here = &parts[part] == rec;
-    if (here && target <= frame && !new_history && snapshot_allowed(step_flag) && can_undo(target)) {
+    // The first step after a jump has none before it here to reflect, but the moment does.
+    BOOL reflects = can_undo(target - 1) || !replay_graphics_shiny(target) || !replay_cache_nearest(target);
+    if (here && target <= frame && !new_history && snapshot_allowed(step_flag) && can_undo(target) && reflects) {
         uint32_t from = target - min(reflections(), target);
         while (!can_undo(from))
             ++from;
         snapshot_load(from, step_flag);
         replay_cache_undone();
-        replay_graphics_restored();
-        replay_audio = undo_audio[from % ARRAYSIZE(undo_audio)];
+        replay_graphics_restored(FALSE);
+        replay_audio = undo_more[from % ARRAYSIZE(undo_more)].audio;
+        replay_cache_rest(undo_more[from % ARRAYSIZE(undo_more)].rest, TRUE);
         undo_end = frame = from;
         reset_cursors_to(frame);
         return TRUE;
@@ -846,7 +866,8 @@ void replay_play_frame(PadWord out[2]) {
             skip_render = frame + VIDEO_LEAD < video_first && !movie_on();
             video_step(replay_time(rec->offset + frame), frame_until(frame));
         }
-        if (!fast && !live.on && !video_on())
+        // The picture of a place that was jumped to comes first.
+        if (!fast && !live.on && !video_on() && !landed_ms)
             replay_cache_ahead(1);
         static BOOL told;
         if (!told)
@@ -960,12 +981,14 @@ void replay_pause_loop(void) {
         double now = pacing_now_ms();
         if (now - last_beat >= 1000.0) {
             // The watchdog counts shown/other pictures, never skipped simulation frames.
-            present_replay_redraw();
+            if (!present_replay_redraw())
+                come_again();
             crash_other_picture();
             last_beat = now;
         }
         if (now - last_draw >= 12.0 && replay_ui_take_dirty()) {
-            present_replay_redraw();
+            if (!present_replay_redraw())
+                come_again();
             last_draw = now;
         }
         MsgWaitForMultipleObjects(0, NULL, FALSE, replay_cache_ahead(2) ? 0 : 4, QS_ALLINPUT);

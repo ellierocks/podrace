@@ -583,12 +583,13 @@ void present_start_movie(double ms, BOOL sound) {
         draw_movie(display_device, replay_frozen, ms, sound);
 }
 
-void present_replay_redraw(void) {
+BOOL present_replay_redraw(void) {
     if (!replay_playing() || !display_device || GetCurrentThreadId() != main_thread_id)
-        return;
+        return TRUE;
     IDirect3DSurface9 *real = real_back_buffer(display_device);
     if (!real)
-        return;
+        return TRUE;
+    HRESULT result = D3D_OK;
     D3DSURFACE_DESC desc;
     if (SUCCEEDED(real->lpVtbl->GetDesc(real, &desc))) {
         if (replay_frozen)
@@ -612,10 +613,11 @@ void present_replay_redraw(void) {
         }
         clear_known();
         showing = TRUE;
-        present_device(display_device, NULL, NULL, NULL, NULL);
+        result = present_device(display_device, NULL, NULL, NULL, NULL);
         showing = FALSE;
     }
     real->lpVtbl->Release(real);
+    return !lost(result);
 }
 
 // DXVK draws Direct3D 9 through Vulkan (stock.h says when). It ships beside this DLL under its own name and loads by

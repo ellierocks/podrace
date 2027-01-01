@@ -20,7 +20,7 @@ void replay_graphics_device(IDirect3DDevice9 *device);   // Before anything else
 BYTE *replay_graphics_workspace(unsigned i, unsigned *size); // Each that the game has asked for.
 BYTE *replay_graphics_memory(unsigned *size, unsigned *objects);
 void replay_graphics_reset(BOOL done);                   // Around the game's reset of a lost device.
-void replay_graphics_restored(void);                     // That memory is another moment's now.
+void replay_graphics_restored(BOOL moment);              // That memory is a moment's now, or an earlier step's.
 // Makes what was kept before something shows it, for a few milliseconds, up to this asset. FALSE once all is there.
 BOOL replay_graphics_ahead(unsigned count, double ms);
 // Calls back for each object in use whose contents haven't been kept. FALSE from it tries again later.
@@ -29,7 +29,7 @@ BOOL replay_graphics_keep(GraphicsKeep keep);
 // Finds what was kept: only its key, or with `data` all of it, which lasts until the next call.
 typedef BOOL (*GraphicsFind)(unsigned asset, GraphicsContent *content, BOOL data);
 void replay_graphics_source(GraphicsFind find);
-void replay_graphics_started(void); // The first moment is here.
+void replay_graphics_started(BOOL prepares); // The first moment is here. Only the game that prepares adds to them.
 // What shiny characters reflect in this step, which is the last one's picture. FALSE if there was none in that.
 BOOL replay_graphics_mirror(unsigned step, GraphicsContent *content); // Or NULL, only to ask.
 void replay_graphics_put_mirror(unsigned step, GraphicsContent *content);
