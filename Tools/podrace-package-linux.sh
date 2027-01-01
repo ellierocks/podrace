@@ -6,6 +6,7 @@
 #   podrace/lib/, plugins/  the Qt libraries and plugins that window needs (qt.conf points at them)
 #   podrace/podrace-server  the room server, for a group that hosts its own
 #   podrace/podrace.dol     the console recorder, when supplied in PODRACE_PC_DIR
+#   podrace/wii/            Podrace for Wii, for an SD card's apps/podrace (Tools/podrace/fetch-wii-app.sh)
 #   podrace/podrace-pc.exe  the 32-bit PC game runner (runs natively on Windows, via Wine on Linux)
 #   podrace/podrace-pc.dll  the 32-bit PC hooks and link DLL loaded by podrace-pc.exe
 #   podrace/podrace-dxvk.dll the Direct3D the PC game draws through (DXVK), with its licence
@@ -145,9 +146,11 @@ if [ -z "$ONLY_EMULATOR" ]; then
   if [[ -n "${PODRACE_PC_DIR:-}" ]]; then
     install -m 644 "$PODRACE_PC_DIR"/podrace-{pc.exe,pc.dll,dxvk.dll,dxvk-LICENSE.txt} "$PKG/"
     [[ ! -f "$PODRACE_PC_DIR/podrace.dol" ]] || install -m 644 "$PODRACE_PC_DIR/podrace.dol" "$PKG/"
+    [[ ! -d "$PODRACE_PC_DIR/wii" ]] || install -Dm644 -t "$PKG/wii" "$PODRACE_PC_DIR"/wii/{boot.dol,meta.xml,icon.png}
   else
     "$ROOT/Launcher/pc/build.sh" "$PKG"
     "$ROOT/Tools/podrace/fetch-dxvk.sh" "$PKG"
+    "$ROOT/Tools/podrace/fetch-wii-app.sh" "$PKG"
   fi
   for name in podrace-pc.exe podrace-pc.dll podrace-dxvk.dll podrace-dxvk-LICENSE.txt; do
     [ -s "$PKG/$name" ] || fail "missing $name in $PKG"

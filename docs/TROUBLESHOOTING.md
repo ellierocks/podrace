@@ -75,7 +75,7 @@ shortcut to the desktop.
 | `podrace-…-windows-x64.zip` | Podrace for Windows without an installer: unzip it into a folder of yours and start `podrace.exe` |
 | `podrace-…-linux-x64.zip` | Podrace for Linux: unzip it and start `podrace` |
 | `podrace-…-windows-x64-update.zip`, `podrace-…-linux-x64-update.zip` | Only for Podrace's own updates. They don't work by themselves, as they have no emulator |
-| `podrace.dol` | The [recorder for a Wii](podrace-dol.md). Podrace comes with it and can put it on your SD card |
+| `podrace.dol` | The [recorder for a Wii with Swiss](podrace-dol.md). Podrace comes with it and can put it on your SD card. [Podrace for Wii](podrace-wii.md) comes with Podrace too, and is also on [its own page](https://github.com/ellierocks/Nintendont/releases) |
 | `SHA256SUMS` | Checksums of the other files, to check a download with |
 
 ## Reporting a bad run

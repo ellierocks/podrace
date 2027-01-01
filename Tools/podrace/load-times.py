@@ -263,7 +263,7 @@ def time_recording(path, partial, music, player=None, show=print):
             "wii_mode": bool(header[51] & 8),
             # Bit 4: its disc reads went through Nintendont's read thread. And the Gecko codes that were on.
             # Bit 5: the game showed each frame as soon as it was drawn, as Podrace's V-sync move has it.
-            "slow_reads": bool(header[51] & 16), "early_copy": bool(header[51] & 32), "codes": codes,
+            "slow_reads": bool(header[51] & 16), "codes": codes,
             "music": music, "loads": loads, "transitions": rows}
 
 
@@ -287,8 +287,7 @@ def verify(args):
         print(f'{pathlib.Path(path).name}: {"Wii mode" if run["wii_mode"] else "GameCube mode"}, '
               f'{starts} starts of the game, {sum(map(len, run["loads"].values()))} level loads with music '
               f'{"on" if args.music else "off"}.'
-              + (" Disc reads through Nintendont." if run["slow_reads"] else "")
-              + (" Lower input delay was on." if run["early_copy"] else ""))
+              + (" Disc reads through Nintendont." if run["slow_reads"] else ""))
         if run["codes"]:
             print(f'  Codes were on: {", ".join(run["codes"])}. They change what the game does, so its loads '
                   "may not be the ones in the runs it is compared with.")

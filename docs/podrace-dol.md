@@ -1,7 +1,10 @@
-# Recording on a Wii
+# Recording on a Wii with Swiss
 
 `podrace.dol` records what you play on a real Wii with the real disc, onto an SD card. Podrace then shows the run with your
 other [replays](REPLAYS.md): with its splits and times, to watch, check or save as a video.
+
+It starts from Swiss and needs an SD card adapter in memory card slot B. [Podrace for Wii](podrace-wii.md) starts from the
+Homebrew Channel and needs neither, but it is new and its loading times are still being checked.
 
 A recording that plays back with **Matched all console samples from start to end** matched every check in it. What a leaderboard accepts is up to its
 moderators.
@@ -16,8 +19,8 @@ moderators.
 
 ## Put it on the card
 
-Open **GameCube → Replays → Record on a Wii** in Podrace and put the SD card in your computer. **Copy podrace.dol to the card**
-does the rest, and Podrace says when a card can't be used. The button is **Update podrace.dol** if the card has an older version.
+Open **GameCube → Replays → Record on a Wii** in Podrace, choose **With Swiss**, and put the SD card in your computer.
+**Copy podrace.dol to the card** does the rest, and Podrace says when a card can't be used. The button is **Update podrace.dol** if the card has an older version.
 The file is also on the [release page](https://github.com/ellierocks/podrace/releases/latest).
 
 ## Record

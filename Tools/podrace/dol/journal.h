@@ -18,8 +18,7 @@ enum
   NO_MOVIE = 4,  // In a block's flags: the title screen's movie can't play.
   // From Podrace for Wii (https://github.com/ellierocks/Nintendont, podrace/journal.h), in card_flags.
   WII_MODE = 8,  // The game ran in Wii mode.
-  SLOW_READS = 16,  // In Wii mode: disc reads went through Nintendont's read thread.
-  EARLY_COPY = 32  // The game showed each frame as soon as it was drawn (LSW1.md, "Input latency").
+  SLOW_READS = 16  // In Wii mode: disc reads went through Nintendont's read thread. Only its first builds could.
 };
 typedef struct
 {

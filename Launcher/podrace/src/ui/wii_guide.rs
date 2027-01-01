@@ -1,13 +1,16 @@
 //! Recording on a Wii: getting the card ready, and what is on it.
 
 use super::*;
-use crate::sd_cards::Recorder;
+use crate::sd_cards::{Recorder, Way};
 
 impl App {
     /// Things to do about the cards in this computer, if there are any.
     pub(super) fn card_notes(&mut self, ui: &mut egui::Ui) {
-        let old = self.cards.iter().find(|c| c.recorder == Recorder::Old && c.problem.is_none());
-        let old = old.map(|c| c.root.clone()).filter(|_| !self.wii_guide && !self.installing_recorder);
+        let old = self.cards.iter().find_map(|card| {
+            let old = |way: &Way| card.has(*way) == Recorder::Old && card.problem_for(*way).is_none();
+            [Way::Wii, Way::Swiss].into_iter().find(old).map(|way| (card.root.clone(), way))
+        });
+        let old = old.filter(|_| !self.wii_guide && !self.installing_recorder);
         if self.unreadable_on_cards == 0 && old.is_none() {
             return;
         }
@@ -17,7 +20,7 @@ impl App {
         });
     }
 
-    fn show_card_notes(&mut self, ui: &mut egui::Ui, old: Option<std::path::PathBuf>) {
+    fn show_card_notes(&mut self, ui: &mut egui::Ui, old: Option<(std::path::PathBuf, Way)>) {
         if self.unreadable_on_cards > 0 {
             let text = match self.unreadable_on_cards {
                 1 => "1 recording on the SD card can't be read. It's damaged or from a newer Podrace.".into(),
@@ -28,9 +31,9 @@ impl App {
                 ui.add(egui::Label::new(RichText::new(text).color(WEAK)).wrap());
             });
         }
-        if let Some(root) = old {
-            if note(ui, "The SD card has an older podrace.dol.", "Update it") {
-                self.install_recorder(root);
+        if let Some((root, way)) = old {
+            if note(ui, &format!("The SD card has an older {}.", way.name()), "Update it") {
+                self.install_recorder(root, way);
             }
         }
     }
@@ -41,6 +44,9 @@ impl App {
         }
         let picked = self.cards.iter().position(|c| Some(&c.root) == self.card_picked.as_ref());
         let card = self.cards.get(picked.unwrap_or(0)).cloned();
+        // The way the card was set up for, until the player picks one.
+        let way = self.wii_way.unwrap_or_else(|| card.as_ref().map_or(Way::Wii, |card| card.way()));
+        let problem = card.as_ref().and_then(|card| card.problem_for(way));
         let (mut close, mut install, mut elsewhere) = (false, false, false);
         card_frame(ui, |ui| {
             ui.horizontal(|ui| {
@@ -49,7 +55,24 @@ impl App {
                     ui.with_layout(Layout::left_to_right(Align::Center), |ui| heading(ui, "Record on a Wii"));
                 });
             });
-            small(ui, "You need the USA disc, Swiss, and an adapter that holds an SD card in memory card slot B.");
+            ui.horizontal(|ui| {
+                let ways = [
+                    (Way::Wii, "With the Homebrew Channel", "Podrace for Wii starts the disc itself. The SD card goes in the Wii's own slot."),
+                    (Way::Swiss, "With Swiss", "podrace.dol, for a Wii with Swiss and an SD card adapter in memory card slot B."),
+                ];
+                for (this, label, hint) in ways {
+                    if ui.selectable_label(way == this, label).on_hover_text(hint).clicked() {
+                        self.wii_way = Some(this);
+                    }
+                }
+            });
+            small(ui, match way {
+                Way::Wii => {
+                    "You need the USA disc, a Wii with the Homebrew Channel and a GameCube controller. This way is new, \
+                     and its loading times are still being checked against the Wii's own."
+                }
+                Way::Swiss => "You need the USA disc, Swiss, and an adapter that holds an SD card in memory card slot B.",
+            });
             ui.add_space(4.0);
             step(ui, 1, |ui| match &card {
                 None => _ = ui.label("Put the SD card in this computer."),
@@ -63,24 +86,25 @@ impl App {
                     } else {
                         ui.label(format!("SD card {}", card.label()));
                     }
-                    if let Some(problem) = card.problem {
+                    if let Some(problem) = problem {
                         ui.add(egui::Label::new(RichText::new(problem.text()).color(ACCENT)).wrap());
                     }
                 }
             });
             step(ui, 2, |ui| {
-                let state = card.as_ref().map(|c| c.recorder);
+                let state = card.as_ref().map(|c| c.has(way));
+                let name = way.name();
                 if state == Some(Recorder::Ready) {
-                    ui.label(RichText::new("podrace.dol is on the card.").color(GOOD));
+                    ui.label(RichText::new(format!("{name} is on the card.")).color(GOOD));
                     return;
                 }
                 ui.horizontal_wrapped(|ui| {
                     let label = match state {
-                        _ if self.installing_recorder => "Copying…",
-                        Some(Recorder::Old) => "Update podrace.dol",
-                        _ => "Copy podrace.dol to the card",
+                        _ if self.installing_recorder => String::from("Copying…"),
+                        Some(Recorder::Old) => format!("Update {name}"),
+                        _ => format!("Copy {name} to the card"),
                     };
-                    let can = !self.installing_recorder && card.as_ref().is_some_and(|c| c.problem.is_none());
+                    let can = !self.installing_recorder && card.is_some() && problem.is_none();
                     install = ui.add_enabled(can, egui::Button::new(label)).clicked();
                     if card.is_none() {
                         elsewhere = ui.link("Save it somewhere else…").clicked();
@@ -88,7 +112,13 @@ impl App {
                 });
             });
             step(ui, 3, |ui| {
-                line(ui, "On the Wii, open podrace.dol in Swiss, with the disc in. Press A to record.");
+                line(ui, match way {
+                    Way::Wii => {
+                        "Put the card in the Wii's SD slot and the disc in. Open Podrace in the Homebrew Channel, and \
+                         press Start on its menu."
+                    }
+                    Way::Swiss => "On the Wii, open podrace.dol in Swiss, with the disc in. Press A to record.",
+                });
             });
             step(ui, 4, |ui| {
                 line(ui, "Play. Resets and Load Game stay in the recording.");
@@ -109,10 +139,10 @@ impl App {
             self.wii_guide = false;
         }
         if let Some(card) = card.filter(|_| install) {
-            self.install_recorder(card.root);
+            self.install_recorder(card.root, way);
         }
         if elsewhere {
-            self.save_console_dol();
+            self.save_recorder(way);
         }
     }
 }

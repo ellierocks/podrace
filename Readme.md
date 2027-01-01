@@ -18,7 +18,8 @@ Then follow the guide for your version of the game: **[GameCube](docs/GC-GUIDE.m
 - **Mods** for both versions, such as a room timer, an input display and room retry, and
   [a kit to make your own](docs/README.md#making-mods).
 - **Loads you can compare.** The GameCube version loads as a Wii does with the disc.
-- **Recording on a real Wii** with [`podrace.dol`](docs/podrace-dol.md).
+- **Recording on a real Wii** with [Podrace for Wii](docs/podrace-wii.md) from the Homebrew Channel, or with
+  [`podrace.dol`](docs/podrace-dol.md) from Swiss.
 
 ## What you need
 

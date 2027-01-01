@@ -310,14 +310,17 @@ pub(crate) fn open_splits(app: &mut App, pc: bool) {
     app.start_from = Some(crate::StartFrom { path, chapter, rooms, room_times, time_text: "0:46".into() });
 }
 
-pub(crate) fn sd_card(recorder: crate::sd_cards::Recorder) -> crate::sd_cards::Card {
+/// An SD card with Podrace for Wii on it, or without.
+pub(crate) fn sd_card(wii_app: crate::sd_cards::Recorder) -> crate::sd_cards::Card {
     crate::sd_cards::Card {
         root: "/run/media/runner/3645-21BE".into(),
         name: "3645-21BE".into(),
         free: Some(22 << 30),
         problem: None,
-        recorder,
-        used: recorder != crate::sd_cards::Recorder::Missing,
+        small: false,
+        recorder: crate::sd_cards::Recorder::Missing,
+        wii_app,
+        used: wii_app != crate::sd_cards::Recorder::Missing,
     }
 }
 
@@ -689,7 +692,7 @@ fn render_page_previews() {
             a.page = Page::Replays;
             a.settings.copy_from_cards = false;
             add_card(a, false);
-            a.cards[0].recorder = crate::sd_cards::Recorder::Old;
+            a.cards[0].wii_app = crate::sd_cards::Recorder::Old;
             a.open_resets = a.replays.iter().flatten().map(|r| r.path.clone()).collect();
         }),
         ("replays-wii", |a, _| {

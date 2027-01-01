@@ -402,10 +402,10 @@ impl App {
         self.copy_recordings(runs);
     }
 
-    /// Puts the recorder on this card in the background.
-    pub(crate) fn install_recorder(&mut self, card: std::path::PathBuf) {
-        let Some(src) = sd_cards::bundled() else {
-            self.save_console_dol();
+    /// Puts a recorder on this card in the background.
+    pub(crate) fn install_recorder(&mut self, card: std::path::PathBuf, way: sd_cards::Way) {
+        let Some(src) = sd_cards::bundled(way) else {
+            self.save_recorder(way);
             return;
         };
         if std::mem::replace(&mut self.installing_recorder, true) {
@@ -414,8 +414,8 @@ impl App {
         self.error = None;
         let (events, wake) = (self.events_tx.clone(), self.wake.clone());
         std::thread::spawn(move || {
-            let result = sd_cards::install(&src, &card)
-                .map_err(|e| format!("Couldn't copy podrace.dol. {}", sd_cards::why(&e)));
+            let result = sd_cards::install(way, &src, &card)
+                .map_err(|e| format!("Couldn't copy {}. {}", way.name(), sd_cards::why(&e)));
             if events.send(Event::RecorderInstalled(result)).is_ok() {
                 wake();
             }
@@ -485,11 +485,38 @@ impl App {
         }
     }
 
-    /// Saves the console recorder where the player picks, or opens the download page if this copy of
+    /// Saves a console recorder where the player picks, or opens its download page if this copy of
     /// Podrace came without it.
-    pub(crate) fn save_console_dol(&mut self) {
+    pub(crate) fn save_recorder(&mut self, way: sd_cards::Way) {
+        match way {
+            sd_cards::Way::Wii => self.save_wii_app(),
+            sd_cards::Way::Swiss => self.save_console_dol(),
+        }
+    }
+
+    /// Podrace for Wii goes in a folder of its own, so the player picks the card.
+    fn save_wii_app(&mut self) {
         self.error = None;
-        let Some(src) = sd_cards::bundled() else {
+        let way = sd_cards::Way::Wii;
+        let Some(src) = sd_cards::bundled(way) else {
+            open_url(sd_cards::WII_RELEASES);
+            self.notice = Some("Get podrace-wii.zip from the page that opened, and unzip it onto the SD card.".into());
+            return;
+        };
+        let dialog = rfd::FileDialog::new().set_title("Choose your SD card");
+        self.ask(move || dialog.pick_folder(), move |app, card| match sd_cards::install(way, &src, &card) {
+            Ok(()) => {
+                let at = card.join(sd_cards::WII_APP);
+                app.notice =
+                    Some(format!("Saved Podrace for Wii to {}. Eject the card before you take it out.", at.display()))
+            }
+            Err(e) => app.error = Some(format!("Couldn't save Podrace for Wii. {}", sd_cards::why(&e))),
+        });
+    }
+
+    fn save_console_dol(&mut self) {
+        self.error = None;
+        let Some(src) = sd_cards::bundled(sd_cards::Way::Swiss) else {
             open_url(&format!("https://github.com/{}/releases", update::REPO));
             self.notice = Some("Get podrace.dol from the releases page that opened.".into());
             return;

@@ -103,9 +103,10 @@ pub(crate) struct App {
     /// How many recordings on the cards couldn't be read.
     pub(crate) unreadable_on_cards: usize,
     pub(crate) cards: Vec<sd_cards::Card>,
-    /// The guide to recording on a Wii is open, and the card picked in it.
+    /// The guide to recording on a Wii is open, and the card and the way of recording picked in it.
     pub(crate) wii_guide: bool,
     pub(crate) card_picked: Option<std::path::PathBuf>,
+    pub(crate) wii_way: Option<sd_cards::Way>,
     /// The recordings that Podrace has tried to copy by itself since it opened, by id.
     pub(crate) copy_tried: std::collections::HashSet<String>,
     pub(crate) installing_recorder: bool,
@@ -351,6 +352,7 @@ impl App {
             cards: Vec::new(),
             wii_guide: false,
             card_picked: None,
+            wii_way: None,
             copy_tried: Default::default(),
             installing_recorder: false,
             gc_combined: Vec::new(),
