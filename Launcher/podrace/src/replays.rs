@@ -913,6 +913,12 @@ mod tests {
         assert_eq!(civil(0), (1970, 1, 1, 0, 0, 0));
         assert_eq!(civil(1_796_481_845), (2026, 12, 5, 14, 44, 5));
         assert_eq!(civil(951_782_400), (2000, 2, 29, 0, 0, 0));
+        assert_eq!(from_iso("1970-01-01T00:00:00Z"), Some(0));
+        assert_eq!(from_iso("2026-12-05T14:44:05Z"), Some(1_796_481_845));
+        assert_eq!(from_iso("2000-02-29T00:00:00Z"), Some(951_782_400));
+        for odd in ["", "2026-12-05", "2026-13-05T14:44:05Z", "2026-12-05T14:44Z", "1969-12-31T23:59:59Z"] {
+            assert_eq!(from_iso(odd), None, "{odd}");
+        }
     }
 
     #[test]
