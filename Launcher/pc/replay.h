@@ -126,6 +126,14 @@ void replay_event(unsigned kind, unsigned seat, unsigned mismatch, unsigned at, 
 void replay_note(unsigned kind, unsigned frame);       // EVENT_*
 void replay_room_built(unsigned frame, BOOL reseeded); // As a room's world is about to be built.
 
+// Whether this step is of a chapter's opening text, which has a loop of its own, and what that has on its stack:
+// whether someone pressed Start, how long the prompt for that has been there, and how loud the music was.
+typedef struct {
+    BOOL on;
+    DWORD skipped, prompt, volume;
+} ReplayText;
+extern ReplayText replay_text; // A jump changes it, and hooks.c goes to that loop.
+
 // Playing or recording outside co-op. The flag is update's argument, NULL once it has run.
 void replay_step(int *flag);
 void replay_device_reset(void);

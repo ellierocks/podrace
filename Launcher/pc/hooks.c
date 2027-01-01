@@ -316,11 +316,65 @@ static void choose_menu_pads(void) {
     ((void (*)(int, int, int))0x4f92f0)(first, second, *(const int *)0x7732fc);
 }
 
+// A chapter's opening text has a loop of its own (453835), in a function that the main one (457f90) calls between two
+// chapters. Everything is in the game's memory in both loops, but for what ReplayText has. So a jump can go from either
+// into the other: it makes the stack as that loop has it, and goes on there. The main function keeps nothing else on
+// its stack that it still needs, and has -1 and 0 in EBX and EDI.
+static DWORD main_stack, main_frame;
+
+__attribute__((noreturn)) static void go_to_room(void) {
+    __asm__ volatile("mov %0, %%esp\n"
+                     "mov %1, %%ebp\n"
+                     "or $-1, %%ebx\n"
+                     "xor %%edi, %%edi\n"
+                     "jmp *%2"
+                     : : "a"(main_stack), "c"(main_frame), "d"(0x458854)); // Where it calls Update.
+    __builtin_unreachable();
+}
+
+// As if the text had been called from 4582d3, and had got to where it reads the pads.
+__attribute__((noreturn)) static void go_to_text(void) {
+    __asm__ volatile("mov %0, %%esp\n"
+                     "mov %1, %%ebp\n"
+                     "push $0x4582d8\n"
+                     "push %%ebp\n"
+                     "mov %%esp, %%ebp\n"
+                     "and $-8, %%esp\n"
+                     "sub $0x20, %%esp\n"
+                     "push $-1\n" // EBX, EBP, ESI and EDI, which it puts back at its end.
+                     "push %%ebp\n"
+                     "push $0\n"
+                     "push $0\n"
+                     "xor %%ebp, %%ebp\n" // What it has in them.
+                     "mov $1, %%esi\n"
+                     "mov $0x3f800000, %%edi\n"
+                     "jmp *%2"
+                     : : "a"(main_stack), "c"(main_frame), "d"(0x45385a));
+    __builtin_unreachable();
+}
+
+// Reads the pads for a step of the text. They are there already after go_to_text().
+static void text_step(void) {
+    DWORD *stack = (DWORD *)__builtin_frame_address(0) + 2; // Where the text has it.
+    if (!sampled) {
+        replay_text = (ReplayText){TRUE, stack[4], stack[5], stack[9]};
+        sample_frame();
+        if (!replay_text.on)
+            go_to_room();
+    }
+    stack[4] = replay_text.skipped;
+    stack[5] = replay_text.prompt;
+    stack[9] = replay_text.volume;
+    ((void (*)(void))0x456830)();
+}
+
 static void update_step(int *flag) {
     if (!linked) {
         replay_step(flag);
         if (!sampled)
             sample_frame();
+        if (replay_text.on)
+            go_to_text();
         choose_menu_pads();
         mods_step(replay_current(), frame_input);
         pin_fpu();
@@ -348,6 +402,9 @@ static void update_step(int *flag) {
 }
 
 static void update(int *flag) {
+    main_stack = (DWORD)flag - 0x10;
+    main_frame = *(DWORD *)__builtin_frame_address(0);
+    replay_text.on = FALSE;
     link_draw(FALSE); // The last step may have left its room without a swap.
     update_step(flag);
     link_draw(TRUE);
@@ -910,6 +967,7 @@ static BOOL install(void) {
         (linked && (!effects_install(redirect) || !smooth_install(redirect))) ||
         !(linked || replay_playing() ? replayed_install(redirect) : redirect((BYTE *)0x458767, 0x528870, pump)) ||
         ((replay_playing() || present_fast_pair()) && !text_waits()) ||
+        (replay_playing() && !redirect((BYTE *)0x45385a, 0x456830, text_step)) ||
         (steady && !redirect((BYTE *)0x480c20, 0x528920, snapshot_arena)))
         return FALSE;
     // Solo too: Alt+Tab out of fullscreen can lose the device again while the game recovers.

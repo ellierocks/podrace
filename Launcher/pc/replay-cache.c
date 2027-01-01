@@ -153,7 +153,7 @@ typedef struct {
 } Header;
 _Static_assert(sizeof(Header) == FIRST * UNIT, "The first part follows the header");
 static const char magic[] = "PODRSEEK";
-enum { VERSION = 2, PART = 0x54524150 };
+enum { VERSION = 3, PART = 0x54524150 };
 extern IMAGE_DOS_HEADER __ImageBase;
 
 typedef struct {
@@ -172,6 +172,7 @@ typedef struct {
     uint32_t frame, pages, assets, pictures, mirror; // mirror: where the contents of that are, or 0.
     int32_t flag;
     ReplayAudio audio;
+    ReplayText text;
 } State; // Then a Change for each page, asset and frozen picture.
 typedef struct {
     uint32_t what, at; // what: a picture's step.
@@ -188,6 +189,7 @@ typedef struct {
     uint32_t frame, mirror;
     int32_t flag;
     ReplayAudio audio;
+    ReplayText text;
 } Moment;
 
 // Part of the file, and the start of the next part, so that nothing is in two halves. They stay open until
@@ -362,7 +364,7 @@ static BOOL add_state(const State *s, uint32_t size) {
     }
     for (unsigned i = 0; i < s->pictures; ++i, ++change)
         store->pictures[store->picture_count++] = *change;
-    store->moments[store->moment_count++] = (Moment){s->frame, s->mirror, s->flag, s->audio};
+    store->moments[store->moment_count++] = (Moment){s->frame, s->mirror, s->flag, s->audio, s->text};
     return TRUE;
 }
 
@@ -854,7 +856,7 @@ static void save(unsigned frame, int flag) {
         stop_writing("out of memory");
         return;
     }
-    *s = (State){frame, n, assets, kept_count - assets, mirror, flag, replay_audio};
+    *s = (State){frame, n, assets, kept_count - assets, mirror, flag, replay_audio, replay_text};
     memcpy(s + 1, changed, n * sizeof(Change));
     memcpy((Change *)(s + 1) + n, kept, kept_count * sizeof(Change));
     unsigned state = at, state_size = part_size - (at - store->end) * UNIT;
@@ -1273,6 +1275,7 @@ BOOL replay_cache_load(unsigned frame, int *flag) {
     snapshot_put_back();
     *flag = store->moments[state].flag;
     replay_audio = store->moments[state].audio;
+    replay_text = store->moments[state].text;
     fprintf(stderr, "Podrace PC: restored frame %u (%ld pages in %.1f ms, up to frame %u of %u is ready, %u MiB)\n",
             frame, trip.copied, pacing_now_ms() - began, replay_cache_last(), store->total_frames, store->end / (1048576 / UNIT));
     return TRUE;

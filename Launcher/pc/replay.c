@@ -168,7 +168,8 @@ static uint32_t view_first = 1, view_last;
 static BOOL apart;
 static uint32_t first_apart;
 static char first_what[200];
-static int *step_flag;
+static int *step_flag, *room_flag; // The same one, except that the first is NULL outside Update.
+ReplayText replay_text;
 
 // Interactive playback & seek state.
 static volatile LONG req_seek;       // 0 = none, else target frame (1..frame_count)
@@ -574,14 +575,19 @@ static void begin_room(void) {
     }
 }
 
+// Whether everything that this step starts from is in a moment.
+static BOOL movable(void) { return replay_text.on ? room_flag != NULL : snapshot_allowed(step_flag); }
+
 static void capture_local_checkpoints(void) {
     // A video's game never goes back, so it keeps neither moments nor the steps to undo.
-    if ((fast && !preparing) || live.on || video_on() || new_history || !snapshot_allowed(step_flag))
+    if ((fast && !preparing) || live.on || video_on() || !movable() || (new_history && !replay_text.on))
         return;
-    replay_cache_step(frame, *step_flag, frame == state_base() || frame == put_right);
+    // A text counts how long it has been going.
+    BOOL needed = replay_text.on ? !*(const float *)0x792e4c : frame == state_base() || frame == put_right;
+    replay_cache_step(frame, *room_flag, needed);
     if (preparing && replay_cache_complete())
         finish();
-    if (preparing)
+    if (preparing || replay_text.on)
         return;
     if (seek_target && (!paused_flag || seek_target - frame >= STEP_PRECAPTURE))
         return;
@@ -753,8 +759,7 @@ static BOOL handle_seek_request(unsigned part, uint32_t target) {
         return TRUE;
     }
     replay_cache_poll();
-    BOOL movable = snapshot_allowed(step_flag);
-    if (in_opening(part, target) && !movable && (frame < rec->frame_count || ++steps_past_end < MAX_PAST_END)) {
+    if (in_opening(part, target) && !movable() && (frame < rec->frame_count || ++steps_past_end < MAX_PAST_END)) {
         if (!InterlockedCompareExchange(&req_seek, (LONG)target, 0))
             req_part = part;
         return FALSE;
@@ -781,7 +786,7 @@ static BOOL handle_seek_request(unsigned part, uint32_t target) {
     if (best > target)
         seek_target = target = best;
     BOOL jump = best && (!here || target <= frame || best > frame + 30);
-    if (jump && !snapshot_allowed(step_flag) && (frame < rec->frame_count || ++steps_past_end < MAX_PAST_END)) {
+    if (jump && !movable() && (frame < rec->frame_count || ++steps_past_end < MAX_PAST_END)) {
         // Loading screens sample input outside Update. Finish that loop unseen, past the recording's end if
         // it stops there.
         if (!InterlockedCompareExchange(&req_seek, (LONG)target, 0))
@@ -794,7 +799,11 @@ static BOOL handle_seek_request(unsigned part, uint32_t target) {
         return FALSE;
     }
     steps_past_end = 0;
-    if (jump && snapshot_allowed(step_flag) && (here || enter_part(part)) && replay_cache_load(best, step_flag)) {
+    if (jump && movable() && (here || enter_part(part)) && replay_cache_load(best, room_flag)) {
+        step_flag = replay_text.on ? NULL : room_flag;
+        // The game gives the device its camera at each step of a room (4b2be0), but only once for a text.
+        ((void (*)(DWORD, DWORD))0x527540)(D3DTS_VIEW, 0x7a0ac0);
+        ((void (*)(DWORD, DWORD))0x527540)(D3DTS_PROJECTION, 0x7a0b00);
         leave_history();
         advancing = FALSE;
         frame = best;
@@ -1078,6 +1087,8 @@ BOOL replay_init(BOOL linked) {
 
 void replay_step(int *flag) {
     step_flag = flag;
+    if (flag)
+        room_flag = flag;
     replay_record_flag(flag);
 }
 
