@@ -40,9 +40,13 @@ For a mod that the host picks, you both need the same build of it. The room name
 
 ## Input delay
 
-Leave it on **Auto**. On PC that is 1 frame. On GameCube it measures the link as the games connect and starts at 1 frame,
-or higher on a long link. Each game then changes its own delay as you play, up to 6 frames: up when corrections start to
-show, and back down once things are steady.
+Leave it on **Auto**, which follows your connection as you play, up to 6 frames.
+
+- **On PC** it is 1 frame for a ping up to about 225 ms. It goes up within about 2 seconds when the ping gets too high for that, or
+  when one of your PCs takes long to correct, and back down once it has been better for 10 seconds. Loads, which can't be
+  corrected, have a longer delay of their own that follows the ping in the same way.
+- **On GameCube** it starts at 1 frame, or higher on a long link. Each game then changes its own delay: up when corrections
+  start to show, and back down once things are steady.
 
 A fixed number holds the delay for both of you. Lower feels more direct but corrects more often. Try a higher one if a
 long-distance run stutters.

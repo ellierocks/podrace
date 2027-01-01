@@ -195,7 +195,7 @@ impl App {
                 n => format!("{n} frames"),
             });
             ui.add(slider).on_hover_text(if is_pc {
-                "Frames between a press and the game seeing it. Auto is 1 frame, whatever the link. A higher number feels less sharp but corrects less on a long link. It counts for both of you."
+                "Frames between a press and the game seeing it. Auto is 1 frame, and goes up while the ping is very high or a PC takes long to correct. A higher number feels less sharp but corrects less on a long link. It counts for both of you."
             } else {
                 "Frames between a press and the game seeing it. Lower feels sharper but rolls back more on a long link. Auto starts at 1 on a short link and at 2 on a longer one, and each game adjusts it to the link as you play, up to 6. Pick a number to hold it there for both of you."
             });

@@ -7,10 +7,10 @@
 #include "stun.h"
 
 static void history(void) {
-    assert(choose_delay(0, 0) == 1);
-    assert(choose_delay(0, 60) == 2);
-    assert(choose_delay(0, 500) == 6);
-    assert(choose_delay(3, 500) == 3);
+    assert(choose_delay(0, 0, 0) == 1);
+    assert(choose_delay(0, 60, 0) == 2);
+    assert(choose_delay(0, 500, 0) == 6);
+    assert(choose_delay(3, 500, 0) == 3 && choose_delay(3, 500, 6) == 3);
     Packet local = {.magic = 1, .run = "0123456789abcde", .delay = 6, .hold = 6};
     Packet peer = {0}, sent = local;
     const uint32_t key[] = {123, 456};
@@ -194,6 +194,110 @@ static void held_stretch(void) {
         starts += mask == (0x100 | PAD_LEFT);
     }
     assert(starts == 1);
+}
+
+// Corrections hide an ordinary trip, so only a long one, or a PC that is slow to correct, adds delay.
+static void delay_for_link(void) {
+    assert(choose_delay(0, 30, 6) == 1 && choose_delay(0, 200, 6) == 1);
+    assert(choose_delay(0, 300, 6) == 4 && choose_delay(0, 5000, 6) == MAX_DELAY);
+    assert(choose_delay(0, 200, 3) == 4 && choose_delay(0, 30, 3) == 1);
+    assert(comfortable_steps(0) == 6 && comfortable_steps(1.5) == 6);
+    assert(comfortable_steps(2.5) == 4 && comfortable_steps(4) == 2 && comfortable_steps(50) == 1);
+
+    // Up within a second and to the least that was asked for. A single spike doesn't count.
+    Follow f = {0};
+    assert(follow(&f, 2, 7, 7, 1000) == 2 && follow(&f, 2, 2, 2, 1500) == 2);
+    assert(follow(&f, 2, 9, 9, 2000) == 2 && follow(&f, 2, 5, 5, 2500) == 2);
+    assert(follow(&f, 2, 8, 8, 2000 + RISE_MS) == 5);
+    // Down after a while, to the most asked for meanwhile, and not when it's on the edge.
+    f = (Follow){0};
+    for (double t = 1000; t < 1000 + FALL_MS; t += 500)
+        assert(follow(&f, 6, 2, t == 3000 ? 4 : 3, t) == 6);
+    assert(follow(&f, 6, 2, 3, 1000 + FALL_MS) == 4);
+    f = (Follow){0};
+    for (double t = 1000; t < 5 * FALL_MS; t += 500)
+        assert(follow(&f, 6, 5, (int)t % 5000 ? 5 : 6, t) == 6);
+}
+
+static uint32_t random_state = 1;
+static uint32_t random_below(uint32_t n) {
+    random_state = random_state * 1664525 + 1013904223;
+    return (random_state >> 8) % n;
+}
+
+// Two games over a link that loses and delays packets, while the host keeps changing both delays by as
+// much as it can. However far ahead either runs, both must use the same pads on every step.
+static void changing_delays(void) {
+    enum { STEPS = 20000, FLIGHT = 64 };
+    static uint32_t chosen[2][STEPS + 1][2];
+    unsigned changes = 0, shifted = 0;
+    for (unsigned seed = 1; seed <= 40; ++seed) {
+        random_state = seed;
+        memset(chosen, 0, sizeof(chosen));
+        Packet own[2], seen[2], sent[2][FLIGHT];
+        unsigned sent_count[2] = {0}, arrived[2] = {0}, live[2] = {0};
+        unsigned loss = random_below(60), limit = STEPS / 20;
+        for (unsigned s = 0; s < 2; ++s) {
+            own[s] = (Packet){.delay = 1, .hold = MAX_HOLD, .rollback = 1};
+            seen[s] = own[s];
+        }
+        while (live[0] < limit || live[1] < limit) {
+            unsigned s = random_below(2);
+            // Whether the last step begun can run. Loads, which wait for the real pads, are the same steps
+            // in both games.
+            int held = live[s] / 37 % 3 == 0;
+            uint32_t index = chosen[s][live[s]][1 - s];
+            if (live[s] < limit && (!live[s] || can_advance(&own[s], &seen[s], index, !held)) &&
+                live[s] < seen[s].last + HISTORY) {
+                unsigned f = ++live[s];
+                own[s].last = f;
+                own[s].input[f % HISTORY] = f % 256;
+                if (!s && random_below(3) == 0) {
+                    unsigned delay = 1 + random_below(MAX_DELAY);
+                    changes += change_delay(&own[0], delay, delay + random_below(MAX_HOLD - delay + 1));
+                }
+                held = f / 37 % 3 == 0;
+                for (unsigned p = 0; p < 2; ++p)
+                    chosen[s][f][p] = pad_index(&own[s], chosen[s][f - 1][p], f, held);
+                shifted += f == own[s].from;
+            }
+            sent[s][sent_count[s]++ % FLIGHT] = own[s];
+            // The other game hears some of them, in order, late by up to all that are on their way.
+            unsigned other = 1 - s;
+            if (sent_count[other] - arrived[other] > FLIGHT - 1)
+                arrived[other] = sent_count[other] - (FLIGHT - 1);
+            while (arrived[other] < sent_count[other] && random_below(4)) {
+                const Packet *p = &sent[other][arrived[other]++ % FLIGHT];
+                if (random_below(100) < loss)
+                    continue;
+                assert(accept_packet(p, &own[s], &seen[s], own[s].token));
+                if (s && p->from > own[1].from) {
+                    assert(p->from > live[1]); // In time for the step it's for.
+                    copy_delay(&own[1], p);
+                }
+                seen[s] = *p;
+            }
+        }
+        assert(!memcmp(chosen[0], chosen[1], sizeof(chosen[0])));
+    }
+    assert(changes > 100 && shifted > 100);
+
+    Packet host = {.delay = 1, .hold = 3, .last = 50}, guest = host;
+    assert(!change_delay(&host, 1, 3) && change_delay(&host, 2, 6) && host.from == 50 + CHANGE_LEAD);
+    assert(accept_packet(&host, &guest, &guest, guest.token));
+    // Not without a step that it's for, nor back again.
+    Packet wrong = host;
+    wrong.from = 0;
+    assert(!accept_packet(&wrong, &guest, &guest, guest.token));
+    assert(!accept_packet(&guest, &host, &host, guest.token));
+    wrong = host;
+    wrong.old_hold = MAX_HOLD + 1;
+    assert(!accept_packet(&wrong, &guest, &guest, guest.token));
+    // One at a time.
+    host.last = host.from + CHANGE_APART - 1;
+    assert(!change_delay(&host, 1, 3));
+    ++host.last;
+    assert(change_delay(&host, 1, 3) && host.old_delay == 2 && host.old_hold == 6);
 }
 
 static void binding_response(void) {
@@ -419,6 +523,8 @@ int main(void) {
     prediction();
     early_correction();
     held_stretch();
+    delay_for_link();
+    changing_delays();
     binding_response();
     reconnect_protocol();
     return 0;

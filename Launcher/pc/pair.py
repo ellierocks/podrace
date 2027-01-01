@@ -278,6 +278,7 @@ class Progress:
         self.refused = refused
         self.corrected = 0
         self.checked = 0
+        self.delays = []  # Each change, as (step, in play, in loads).
         self.histories = []  # Where each began. Nothing can be repaired unless both games' are the same.
 
     def update(self, seat, line):
@@ -301,6 +302,8 @@ class Progress:
             self.gave_up = True
         if text.startswith("PC checked"):
             self.checked = int(text.split()[2])
+        if match := re.match(r"Podrace PC: input delay \d+->(\d+), in loads \d+->(\d+), from step (\d+)", text):
+            self.delays.append((int(match[3]), int(match[1]), int(match[2])))
         if text.startswith("PC history from "):
             self.histories.append(int(text.split()[3]))
         if text.startswith("PC rollback switching"):
@@ -402,6 +405,7 @@ def pair_local(args, root):
     blackout_started = None
     blackout_lifted = False
     rebound_ports = None
+    latency_changes = list(args.latency_change)
     try:
         for seat in range(2):
             seat_env = dict(extra_env or {})
@@ -445,6 +449,10 @@ def pair_local(args, root):
             if time.monotonic() - start >= args.timeout:
                 raise RuntimeError(f"Timed out before completion (checked={checked})")
             now = time.monotonic()
+            while latency_changes and min(checked) >= latency_changes[0][0]:
+                _, latency = latency_changes.pop(0)
+                proxy.latency = latency / 1000
+                print(f"Simulated link: {latency:g} ms each way from checked={checked}", flush=True)
             if use_proxy and blackout_started is None and min(checked) >= args.blackout_frame:
                 with proxy.lock:
                     if args.blackout_seat is None:
@@ -538,6 +546,10 @@ def pair_local(args, root):
                     raise RuntimeError(
                         f"Expected both seats to re-offer signals during blackout: {reoffered_during_blackout}"
                     )
+            if args.latency_change and (
+                not progress[0].delays or progress[0].delays != progress[1].delays[: len(progress[0].delays)]
+            ):
+                raise RuntimeError(f"The delays didn't follow the link: {[p.delays for p in progress]}")
             if repaired != [0 if args.repair_refused else len(diverge)] * 2:
                 raise RuntimeError(f"Unexpected repairs: {repaired}")
             if [result.gave_up for result in progress] != [args.repair_refused] * 2 and not args.desync_test:
@@ -977,6 +989,13 @@ def build_parser():
         "--connect-test", choices=CONNECT_TESTS, help="keep the games from linking and expect each to say why"
     )
     parser.add_argument("--latency", type=float, default=0.0, help="one-way UDP delay in ms")
+    parser.add_argument(
+        "--latency-change",
+        type=lambda text: [(int(at), float(ms)) for at, ms in (part.split(":") for part in text.split(","))],
+        default=[],
+        metavar="FRAME:MS,...",
+        help="change --latency during the run, as in 1500:100,3000:15, and expect both games' delays to follow",
+    )
     parser.add_argument(
         "--jitter",
         type=float,

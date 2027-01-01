@@ -154,4 +154,4 @@ class NatProxy:
 
 
 def needs_net_proxy(args):
-    return bool(args.latency or args.jitter or args.loss)
+    return bool(args.latency or args.jitter or args.loss or args.latency_change)

@@ -145,6 +145,18 @@ D3D9 NULLREF wrapper. Both seats checked 4,200 frames with zero differences and
 no audit drift at 53.5 ms added each way and 2% loss. Reported median RTT was
 110.4 ms on Windows and 112.8 ms on Wine. This checks simulation, not drawing.
 
+**Delays that follow the ping.** The tour on Proton 11.0-3, 2% loss and ±5 ms jitter, with the injected ping going from
+30 to 200, 340 and back to 30 ms at frames 1,000, 1,900 and 2,700. Before, both delays stayed as the link began. Each
+row is the same frames in both builds, and its delays are for play and for loads.
+
+| Ping | Delays before | Mean / lowest fps before | Delays now | Mean / lowest fps now |
+|---:|---|---:|---|---:|
+| 200 ms | 1 / 3 | 52.4 / 34.4 | 1 / 8 | 58.6 / 55.3 |
+| 340 ms | 1 / 3 | 22.5 / 21.4 | 5 / 12 | 58.4 / 53.4 |
+
+Both games changed on the same steps, and 4,200 checked frames had no differences. After the ping fell, play was back at one frame
+in 11 seconds. One run of each build.
+
 **Same-resolution linked check.** The 3420×1376 exclusive tour at 100 ms added
 RTT and 2% loss checked 4,200 frames without differences. Host and guest input
 times were 18.75 / 23.83 / 29.02 and 18.74 / 24.03 / 42.10 ms. Frame intervals

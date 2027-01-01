@@ -43,9 +43,15 @@ The PC runner uses the same contract as the emulator, so rooms treat both alike.
 ## How co-op runs
 
 Each game repeats the last remote input for up to eight steps, and plays again from the first wrong prediction when the real
-input arrives. **Auto** is one frame of input delay, and a fixed delay is 1 to 6. The pause menu, saves, cutscenes and the fades
+input arrives. A fixed delay is 1 to 6 frames. The pause menu, saves, cutscenes and the fades
 between rooms are predicted too. Both games wait for real inputs only on the last step out of a room and while the next one
 loads. After a wrong prediction, characters and the camera slide to their real place over a few frames.
+
+There are two delays, and the host picks both for both games: `delay` in play and `hold` for the steps that wait for real
+inputs. **Auto** is one frame, plus whatever part of the trip the slower PC can't correct comfortably (`comfortable_steps()`).
+`hold` covers the whole trip, and with a fixed delay too. Both follow the ping: up after 0.75 seconds, down after 10
+(`follow()` in `lockstep.h`). Each packet carries the delays and the step they count from, which is further ahead than the other
+game can get without that packet, so both change on the same step. The log says `input delay 1->2, in loads 4->9, from step 1832`.
 
 The link is UDP over IPv4, with STUN, and IPv6, each on a socket of its own, with hole punching and no relay. Of IPv6 only the
 address that the PC reaches the internet from is offered, as routers don't change it. The host times every address that answers for a
@@ -185,6 +191,7 @@ wine target/debug/watch-test.exe
 It uses a temporary prefix and two separate game directories, relays the runners' signals,
 and checks both players move in Episode I's first level with matching hashes. Pass
 `--delay 3` to test a fixed delay. Scripts leave out the opening movie; `--movie` plays it and lets Player 2 skip it. `--latency 53.5` adds 107 ms round trip.
+`--latency-change 1000:100,1900:15` changes it on those frames and expects the delays to follow in both games.
 `--jitter 5 --jitter-seed 171` varies each one-way delay by up to 5 ms with independent
 random streams in each direction. Run `python3 pc/pair-test.py` to check the proxy options.
 
