@@ -58,7 +58,10 @@ def quick(_):
     yield "repair-refused", "--fast --tour --repair-test 3250 --repair-refused"
     yield "door-p1", "--fast --tour --repair-test 1649 --door-test 0"
     yield ("replay", "--fast --tour --record SAVES/run.podrace-pc", "--play SAVES/run.podrace-pc --tour --untrusted",
-           "--play SAVES/run.podrace-pc --tour --seeks 3000,500,2500 --expect 6")
+           "--play SAVES/run.podrace-pc --tour --seeks 3000,500,2500 --expect 6",
+           # In each room, its pauses and wipes, and a step or a few on and back from there.
+           "--play SAVES/run.podrace-pc --tour --expect 6 --pictures --seeks "
+           "3300,1570,4060,700,1600,3470,2704,2703,2710,1650,3250,1449,1452,4150,2735,1445,3495,1100,4062,3488,2000")
     yield "delay", "--frames 3000 --latency 10 --latency-change 900:140,1500:10"
     yield "door-p2", "--fast --tour --repair-test 1649 --door-test 1"
 

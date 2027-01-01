@@ -31,7 +31,7 @@ static Range camera(void) { return (Range){*(BYTE **)0x32b74a0, 0x68}; }
 static const Range extra[] = {
     RANGE(0x77c000, 0x77c2a8), RANGE(0x2c006c0, 0x2c1b588),
     RANGE(0x2ee1838, 0x2ee21ac), RANGE(0x2ee21bc, 0x2f519e8), RANGE(0x2f53d00, 0x2fcbb00),
-    RANGE(0x3312700, 0x331f830),
+    RANGE(0x300a020, 0x300a024), RANGE(0x300a060, 0x300a0c4), RANGE(0x3312700, 0x331f830),
 };
 
 unsigned replay_cache_rest(BYTE *kept, BOOL put_back) {
