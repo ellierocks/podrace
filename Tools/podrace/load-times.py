@@ -263,8 +263,9 @@ def time_recording(path, partial, music, player=None, show=print):
     return {"podrace": False, "player": player or pathlib.Path(path).stem,
             "drive": header[52:56].hex() if any(header[52:56]) else None,
             "ticks_60_fields": int.from_bytes(header[56:60], "big") or None,
-            # Bit 3 of the header's card_flags: the game ran in Wii mode, from Podrace for Wii.
-            "wii_mode": bool(header[51] & 8),
+            # Bit 3 of the header's card_flags: the game ran in Wii mode, from Podrace for Wii. The recorder is
+            # then that app's version.
+            "wii_mode": bool(header[51] & 8), "recorder": int.from_bytes(header[60:64], "big"),
             # Bit 4: its disc reads went through Nintendont's read thread. And the Gecko codes that were on.
             # Bit 5: the game showed each frame as soon as it was drawn, as Podrace's V-sync move has it.
             "slow_reads": bool(header[51] & 16), "codes": codes,
@@ -290,7 +291,9 @@ def verify(args):
             pathlib.Path(args.output).mkdir(parents=True, exist_ok=True)
             save(pathlib.Path(args.output) / f"{pathlib.Path(path).stem}.json", run)
         starts = len({row["boot"] for row in run["transitions"]})
-        print(f'{pathlib.Path(path).name}: {"Wii mode" if run["wii_mode"] else "GameCube mode"}, '
+        # Versions 1 to 5 all said 1.
+        app = f'Podrace for Wii {run["recorder"] if run["recorder"] > 1 else "1 to 5"}'
+        print(f'{pathlib.Path(path).name}: {app if run["wii_mode"] else "GameCube mode"}, '
               f'{starts} starts of the game, {sum(map(len, run["loads"].values()))} level loads with music '
               f'{"on" if args.music else "off"}.'
               + (" It is a load test." if run["load_test"] else "")
