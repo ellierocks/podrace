@@ -37,6 +37,9 @@ pub(super) struct StickView<'a> {
     pub(super) keeps: &'static str,
 }
 
+/// What a player calls each of `Shape::ways`.
+const WAYS: [&str; 8] = ["right", "top right", "top", "top left", "left", "bottom left", "bottom", "bottom right"];
+
 /// Feeds a calibration what the stick did since the last frame, `now` being where it is.
 pub(super) fn feed(rolling: &mut Rolling, moves: Vec<(u8, Place)>, now: Place) {
     let at = std::time::Instant::now();
@@ -140,6 +143,15 @@ pub(super) fn stick_card(ui: &mut egui::Ui, view: &StickView) -> Option<StickCon
                     (Some(Step::Return(times)), _) => {
                         say(ui, "Let go of the stick. Then push it and let go again, another way each time.");
                         bar(ui, times as f32 / RETURNS as f32);
+                    }
+                    (Some(Step::Notch { way, held, done }), _) => {
+                        if held {
+                            say(ui, "Good. Now let go of the stick.");
+                        } else {
+                            let way = WAYS[way];
+                            say(ui, &format!("Push the stick into the notch at the {way} and hold it there."));
+                        }
+                        bar(ui, (done as f32 + if held { 0.5 } else { 0.0 }) / 8.0);
                     }
                     (Some(Step::Short | Step::Done(_)), _) => {
                         say(ui, "It didn't get to the edge everywhere. Start over, and keep it pushed all the way.");
@@ -246,6 +258,11 @@ fn picture(ui: &egui::Ui, rect: Rect, view: &StickView) {
     }
     for way in ways.into_iter().flatten() {
         painter.circle_filled(at(way), 3.0, GOOD);
+    }
+    if let Some(Step::Notch { way, held: false, .. }) = view.rolling.map(Rolling::step) {
+        if let Some(place) = ways[way] {
+            painter.circle_stroke(at(place), 8.0, Stroke::new(2.0, PINK));
+        }
     }
     if let Some(rest) = rest {
         painter.circle_stroke(at(rest), 4.0, Stroke::new(1.5, WEAK));

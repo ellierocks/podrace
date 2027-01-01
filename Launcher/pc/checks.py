@@ -57,6 +57,8 @@ def quick(_):
     yield "repair-p2", "--fast --tour --repair-test 3250,3580"
     yield "repair-refused", "--fast --tour --repair-test 3250 --repair-refused"
     yield "door-p1", "--fast --tour --repair-test 1649 --door-test 0"
+    yield ("replay", "--fast --tour --record SAVES/run.podrace-pc", "--play SAVES/run.podrace-pc --tour --untrusted",
+           "--play SAVES/run.podrace-pc --tour --seeks 3000,500,2500 --expect 6")
     yield "door-p2", "--fast --tour --repair-test 1649 --door-test 1"
 
 
@@ -138,11 +140,12 @@ def run(args, checks):
             title = name.replace(":", "-").replace(",", "+")
             log, folder = KEEP / f"{title}.log", KEEP / f"{title}-saves"
             shutil.rmtree(folder, ignore_errors=True)
+            folder.mkdir()
             commands = [[sys.executable, str(HERE / "pair.py"), str(args.exe), str(args.build),
-                         *(str(folder) if word == "SAVES" else word for word in step.split())] for step in steps]
+                         *(word.replace("SAVES", str(folder)) for word in step.split())] for step in steps]
             for command in commands:
                 with log.open("w") as out:
-                    code = subprocess.run([*command, "--prefix", str(KEEP / f"wine{number}"), "--timeout", "150"],
+                    code = subprocess.run([*command, "--prefix", str(KEEP / f"prefix{number}"), "--timeout", "150"],
                                           stdout=out, stderr=subprocess.STDOUT,
                                           env=dict(os.environ, TMPDIR=str(scratch))).returncode
                 if code:

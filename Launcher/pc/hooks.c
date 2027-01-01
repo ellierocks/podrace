@@ -933,9 +933,13 @@ BOOL WINAPI DllMain(HINSTANCE dll, DWORD event, LPVOID reserved) {
     HANDLE input = NULL;
     if (on_wine() && GetEnvironmentVariableW(L"PODRACE_PC_LOCAL_PIPE", NULL, 0)) {
         input = GetStdHandle(STD_INPUT_HANDLE);
-        // Only one reader. Otherwise replay.c also waits for a Stop command.
-        if (GetFileType(input) != FILE_TYPE_PIPE || !SetStdHandle(STD_INPUT_HANDLE, NULL))
+        // Only one reader. Otherwise replay.c also waits for a Stop command. Don't ask what kind of handle it
+        // is: Proton's Wine calls a pipe a character device.
+        if (!input || input == INVALID_HANDLE_VALUE || !SetStdHandle(STD_INPUT_HANDLE, NULL)) {
+            fprintf(stderr, "Podrace PC: can't hear the launcher\n");
+            fflush(stderr);
             return FALSE;
+        }
     }
     if (!install())
         return FALSE;

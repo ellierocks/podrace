@@ -147,6 +147,18 @@ const PUSHED: f32 = 0.35;
 const TURNS: f32 = 2.0;
 /// How often it has to come back. A worn one rests somewhere else each time.
 pub const RETURNS: usize = 5;
+/// The notches in the order they're asked for, as indexes of `Shape::ways`: up, right, down, left, then the corners.
+const NOTCHES: [usize; 8] = [2, 0, 6, 4, 1, 7, 5, 3];
+
+/// A round edge that was measured from where the stick rested `first`, seen from `middle`. It has no notches to say
+/// where a way is, so straight up has to be straight above the middle, or a worn stick would lean.
+fn around(middle: [f32; 2], first: [f32; 2], ways: [Place; 8]) -> [Place; 8] {
+    std::array::from_fn(|i| {
+        let (y, x) = (i as f32 * 45.0).to_radians().sin_cos();
+        let far = polar(first, unit(ways[i])).0 + (first[0] - middle[0]) * x + (first[1] - middle[1]) * y;
+        [middle[0] + x * far, middle[1] + y * far].map(|v| (v * FULL).clamp(-FULL, FULL).round() as i16)
+    })
+}
 
 /// A calibration under way.
 #[derive(Debug)]
@@ -167,6 +179,8 @@ pub struct Rolling {
     spots: Vec<([f32; 2], f32)>,
     /// It was pushed since it last came to rest.
     away: bool,
+    /// Where it stays in the notch that is asked for, since it last came to rest.
+    held: Option<Place>,
     /// When it began to come to rest, until it has.
     settling: Option<Instant>,
     /// That takes too long.
@@ -207,6 +221,8 @@ pub enum Step {
     Roll(f32),
     /// Push it and let go of it, this many times done.
     Return(usize),
+    /// Hold it in this one of `Shape::ways`, this many done. Once `held`, let go of it.
+    Notch { way: usize, held: bool, done: usize },
     Done(Found),
     /// It never got far enough to be the edge.
     Short,
@@ -226,6 +242,7 @@ impl Rolling {
             edge: None,
             spots: Vec::new(),
             away: false,
+            held: None,
             settling: None,
             restless: false,
         }
@@ -251,14 +268,31 @@ impl Rolling {
                     self.away = true;
                 }
             }
-            (Some(_), Some(_)) if self.spots.len() <= RETURNS => {
+            (Some(rest), Some(ways)) if self.spots.len() <= self.returns() => {
                 if pushed {
+                    if !self.away {
+                        self.recent.clear();
+                    }
                     self.away = true;
-                    self.recent.clear();
+                    if self.notches {
+                        self.hold(unit(rest), ways, place, now);
+                    } else {
+                        self.recent.clear();
+                    }
                 } else if self.away {
+                    if self.recent.back().is_some_and(|(_, last)| polar([0.0; 2], *last).0 > PUSHED) {
+                        self.recent.clear();
+                    }
                     if let Some(spot) = self.settle(unit(place), now, STILL_AGAIN) {
-                        self.spots.push(spot);
                         self.away = false;
+                        // One that wasn't held in its notch is asked for again.
+                        let held = self.held.take();
+                        if let (Some(held), Some(edge)) = (held, &mut self.edge) {
+                            edge[NOTCHES[self.spots.len() - 1]] = held;
+                        }
+                        if held.is_some() || !self.notches {
+                            self.spots.push(spot);
+                        }
                     }
                 }
             }
@@ -271,8 +305,38 @@ impl Rolling {
         self.restless = self.settling.is_some_and(|since| now.duration_since(since) > LONG);
     }
 
-    /// Where it stayed for `long`, and how far it got from there meanwhile.
+    /// How often it has to come back.
+    fn returns(&self) -> usize {
+        if self.notches { NOTCHES.len() } else { RETURNS }
+    }
+
+    /// Finds where it stays in the notch that is asked for. Rolling only finds the furthest point around there, which
+    /// can be degrees away from where a worn stick sits when it's held, and then a straight push isn't straight.
+    fn hold(&mut self, rest: [f32; 2], ways: [Place; 8], place: Place, now: Instant) {
+        let way = NOTCHES[self.spots.len() - 1];
+        let (far, angle) = polar(rest, unit(place));
+        let edge = polar(rest, unit(ways[way])).0;
+        if far < edge * 0.85 || turn(angle - way as f32 * 45.0).abs() > 20.0 {
+            self.recent.clear();
+        } else if let Some((middle, _)) = self.settle_within(unit(place), now, STILL, 1.5) {
+            // The last place counts, as it may slide into the notch first.
+            self.held = Some(middle.map(|v| (v * FULL).round() as i16));
+        }
+    }
+
+    /// Where it came to rest, if it stayed there for `long`, and how far it got from there meanwhile.
     fn settle(&mut self, place: [f32; 2], now: Instant, long: Duration) -> Option<([f32; 2], f32)> {
+        self.settle_within(place, now, long, 0.3)
+    }
+
+    /// The same for anywhere up to `most` from the middle of its numbers.
+    fn settle_within(
+        &mut self,
+        place: [f32; 2],
+        now: Instant,
+        long: Duration,
+        most: f32,
+    ) -> Option<([f32; 2], f32)> {
         self.recent.push_back((now, place));
         while self.recent.get(1).is_some_and(|(at, _)| now.duration_since(*at) >= long) {
             self.recent.pop_front();
@@ -284,7 +348,7 @@ impl Rolling {
             self.recent.iter().map(|(_, p)| p[i]).sum::<f32>() / self.recent.len() as f32
         });
         let off = self.recent.iter().map(|(_, p)| polar(middle, *p).0).fold(0.0, f32::max);
-        (off < 0.04 && polar([0.0; 2], middle).0 < 0.3).then_some((middle, off))
+        (off < 0.04 && polar([0.0; 2], middle).0 < most).then_some((middle, off))
     }
 
     fn roll(&mut self, rest: [f32; 2], place: Place) {
@@ -312,8 +376,11 @@ impl Rolling {
         self.last = Some(angle);
     }
 
-    /// The furthest it went each way so far.
+    /// The edge so far: the furthest it went each way, or where it stays in a notch that was held.
     pub fn ways(&self) -> [Option<Place>; 8] {
+        if let Some(edge) = self.edge {
+            return edge.map(Some);
+        }
         let rest = self.rest.unwrap_or_default();
         std::array::from_fn(|i| {
             let (reach, place) = self.ways[i]?;
@@ -352,14 +419,21 @@ impl Rolling {
             };
         };
         // The first one was before the roll.
-        if self.spots.len() <= RETURNS {
-            return Step::Return(self.spots.len() - 1);
+        let done = self.spots.len() - 1;
+        if done < self.returns() {
+            return if self.notches {
+                Step::Notch { way: NOTCHES[done], held: self.held.is_some(), done }
+            } else {
+                Step::Return(done)
+            };
         }
         // In the middle of them all, so that the one furthest off is as near as it can be.
         let middle: [f32; 2] = std::array::from_fn(|i| {
             let along = self.spots.iter().map(|(spot, _)| spot[i]);
             (along.clone().fold(f32::MAX, f32::min) + along.fold(f32::MIN, f32::max)) / 2.0
         });
+        let first = unit(self.rest.unwrap_or_default());
+        let ways = if self.notches { ways } else { around(middle, first, ways) };
         let shape = Shape { rest: middle.map(|v| (v * FULL).round() as i16), ways };
         Step::Done(Found { shape, spots: self.spots.clone() })
     }
@@ -392,12 +466,25 @@ mod tests {
         rolling
     }
 
-    /// Then comes back to each of `spots`, and it's done.
-    fn returned(mut rolling: Rolling, spots: &[[f32; 2]]) -> Found {
+    /// Then comes back to each of `spots`, and it's done. One with notches is held where it went furthest.
+    fn returned(rolling: Rolling, spots: &[[f32; 2]]) -> Found {
+        let edge = rolling.ways().map(Option::unwrap);
+        held(rolling, edge, spots)
+    }
+
+    /// The same, held at `places` in the notches. Once `spots` run out it comes back to the last one.
+    fn held(mut rolling: Rolling, places: [Place; 8], spots: &[[f32; 2]]) -> Found {
         let mut now = Instant::now() + Duration::from_secs(10);
-        for (n, spot) in spots.iter().enumerate() {
-            assert_eq!(rolling.step(), Step::Return(n));
-            for place in [at(0.65, 0.0), at(0.2, 0.1)] {
+        for n in 0..rolling.returns() {
+            let spot = spots[n.min(spots.len() - 1)];
+            let (place, pushed) = if rolling.notches {
+                assert_eq!(rolling.step(), Step::Notch { way: NOTCHES[n], held: false, done: n });
+                (places[NOTCHES[n]], 40)
+            } else {
+                assert_eq!(rolling.step(), Step::Return(n));
+                (at(0.65, 0.0), 1)
+            };
+            for place in std::iter::repeat_n(place, pushed).chain([at(0.2, 0.1)]) {
                 rolling.feed(place, now);
                 now += Duration::from_millis(16);
             }
@@ -425,6 +512,51 @@ mod tests {
             assert!((far - 0.7).abs() < 0.01, "{i}: {far}");
             assert!(turn(angle - 4.0 - i as f32 * 45.0).abs() < 1.5, "{i}: {angle}");
         }
+    }
+
+    #[test]
+    fn a_notch_is_where_the_stick_stays_in_it() {
+        // Ellie's: the furthest up is 9 to the left, but held up it sits straight above the middle.
+        let adapter = |x: f32, y: f32| at(x / 128.0, y / 128.0);
+        let rolling = rolled(true, [0.0; 2], |degrees| {
+            let off = (degrees - 5.0).rem_euclid(45.0) - 22.5;
+            0.76 * 22.5f32.to_radians().cos() / off.to_radians().cos()
+        });
+        let mut places = rolling.ways().map(Option::unwrap);
+        assert!(places[2][0] < -1500, "{places:?}");
+        places[2] = adapter(0.0, 94.0);
+        let shape = held(rolling, places, &[[0.0; 2]]).shape;
+        assert!(shape.ways[2][0].abs() < 10, "{shape:?}");
+        assert_eq!(shape.ways[0], places[0]);
+    }
+
+    #[test]
+    fn only_a_hold_in_the_notch_asked_for_counts() {
+        let mut rolling = rolled(true, [0.0; 2], |_| 0.75);
+        let mut now = Instant::now() + Duration::from_secs(10);
+        let mut stay = |rolling: &mut Rolling, place: Place, ms: u64| {
+            for _ in 0..ms / 16 {
+                rolling.feed(place, now);
+                now += Duration::from_millis(16);
+            }
+        };
+        let up = |held| Step::Notch { way: 2, held, done: 0 };
+        // Let go after the roll, then the wrong notch, not far enough, and too short.
+        for (place, ms) in [(at(0.0, 0.0), 400), (at(0.75, 0.0), 800), (at(0.0, 0.5), 800), (at(0.0, 0.75), 200)] {
+            stay(&mut rolling, place, ms);
+            assert_eq!(rolling.step(), up(false), "{place:?}");
+            stay(&mut rolling, at(0.0, 0.0), 400);
+            assert_eq!(rolling.step(), up(false), "{place:?}");
+        }
+        stay(&mut rolling, at(0.0, 0.0), 6000);
+        assert!(!rolling.restless);
+        // It slides into the notch.
+        stay(&mut rolling, at(0.1, 0.74), 600);
+        stay(&mut rolling, at(0.0, 0.75), 600);
+        assert_eq!(rolling.step(), up(true));
+        stay(&mut rolling, at(0.0, 0.0), 400);
+        assert_eq!(rolling.step(), Step::Notch { way: 0, held: false, done: 1 });
+        assert!(rolling.ways()[2].unwrap()[0].abs() < 10, "{:?}", rolling.ways());
     }
 
     #[test]
@@ -495,6 +627,20 @@ mod tests {
         }
         assert!(found.off(shape.dolphin_edge()) > found.off(shape.edge()));
         assert_eq!(found.dolphin_dead_zone(15), None);
+    }
+
+    #[test]
+    fn straight_is_straight_on_a_round_stick_that_rests_in_other_places() {
+        // At rest to the right when it began, and to the left after that.
+        let spots = [[-0.08, 0.02], [0.0, 0.0], [0.0, 0.0], [0.0, 0.0], [0.0, 0.0]];
+        let shape = returned(rolled(false, [0.08, -0.02], |_| 0.9), &spots).shape;
+        for (i, way) in shape.ways.into_iter().enumerate() {
+            let (far, angle) = polar(unit(shape.rest), unit(way));
+            assert!(turn(angle - i as f32 * 45.0).abs() < 0.1, "{i}: {angle}");
+            // The edge itself stays where it was: 0.9 around the first place.
+            assert!((far - 0.9).abs() < 0.09, "{i}: {far}");
+        }
+        assert!((unit(shape.ways[0])[0] - 0.98).abs() < 0.001 && (unit(shape.ways[4])[0] + 0.82).abs() < 0.001);
     }
 
     #[test]

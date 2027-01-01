@@ -67,9 +67,10 @@ Background threads with high priority read XInput, DualSense and DualShock 4, an
 frame for the next step, without stretching held inputs, and an unplugged pad can't stall the game. An adapter port's stick center is
 taken when its controller connects, if it's near neutral.
 
-On Linux the launcher keeps a Wine for the game and updates it: `../podrace/src/pc/own_wine.rs`. `cargo test -p podrace gets_the_newest_wine
--- --ignored` with `PODRACE_WINE_DATA` and `PODRACE_PC_RUNNER` set gets it into a folder of your own. For `pair.py`, set `PODRACE_WINE`
-to its `bin/wine`.
+On Linux the launcher keeps a Wine for the game, of the version named in `../podrace/src/pc/own_wine.rs`. `cargo test -p podrace gets_the_wanted_wine
+-- --ignored` with `PODRACE_WINE_DATA` and `PODRACE_PC_RUNNER` set gets it into a folder of your own. `pair.py` uses the launcher's if it's
+there, as players do, and the system's otherwise. `PODRACE_WINE` names another. Look for a newer version before a stable release, and
+take it only after `checks.py` and a comparison of its [pacing](../../docs/pc-measurements.md#which-wine-on-linux).
 
 `../podrace/src/pc/wayland.rs` finds out what Wine's Wayland driver does for a game on this desktop. It needs a Wine of its own. With
 `PODRACE_WINE_KIND=wayland`, the test above gets that one. Unset `DISPLAY` to have `pair.py` use the driver.

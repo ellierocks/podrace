@@ -262,7 +262,8 @@ static BOOL init_playback(const WCHAR *path) {
     own_part = part;
     rec = &parts[part];
     live.on = part_count == 1 && env_flag(L"PODRACE_PC_REPLAY_LIVE");
-    if (GetFileType(GetStdHandle(STD_INPUT_HANDLE)) == FILE_TYPE_PIPE) {
+    // A run watched live always has the launcher's pipe, which Proton's Wine calls a character device.
+    if (live.on || GetFileType(GetStdHandle(STD_INPUT_HANDLE)) == FILE_TYPE_PIPE) {
         HANDLE t = CreateThread(NULL, 64 * 1024, playback_commands, NULL, 0, NULL);
         if (t)
             CloseHandle(t);
