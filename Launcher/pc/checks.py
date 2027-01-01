@@ -37,9 +37,9 @@ EPISODES = {"1": range(0, 52), "2": range(52, 84), "3": range(86, 116)}
 CHAPTER_ENDS = (6, 13, 22, 32, 43, 51, 61, 71, 75, 78, 83, 87, 97, 99, 104, 110, 115)
 
 
-def groups(rooms, size):
+def groups(rooms, size, ends=CHAPTER_ENDS):
     """Rooms a few at a time from one chapter, so that starting the games costs less."""
-    for _, chapter in itertools.groupby(rooms, lambda room: bisect.bisect_left(CHAPTER_ENDS, room)):
+    for _, chapter in itertools.groupby(rooms, lambda room: bisect.bisect_left(ends, room)):
         yield from itertools.batched(chapter, size)
 
 
@@ -76,6 +76,23 @@ def saves(_):
                f"--fast --saves SAVES --repair-test 1450,3300 --repair-seat {seat}")
 
 
+def cuts(_):
+    for late, loss in ((0, 0), (35, 1), (90, 3)):
+        far = f"--frames 3600 --latency {late} --loss {loss}"
+        for seat in (0, 1):
+            yield f"one-way-p{seat + 1}:{late}", f"{far} --blackout-secs 5 --blackout-seat {seat}"
+        yield f"both-ways:{late}", f"{far} --blackout-secs 12"
+        yield f"moved:{late}", f"{far} --address-change"
+
+
+def soaks(_):
+    for seed, late, jitter, loss in ((20, 15, 3, 0), (171, 50, 5, 2), (1, 30, 25, 5), (77, 100, 15, 3)):
+        yield (f"soak:{seed}", f"--soak {seed} --frames 36000 --latency {late} --jitter {jitter} --jitter-seed {seed} "
+                               f"--loss {loss} --timeout 900")
+    yield "tour-far", "--tour --latency 60 --loss 1"
+    yield "tour-far-sync", "--tour --latency 60 --loss 1 --synctest 8"
+
+
 def rooms(only):
     yield from sweep("rooms", only, 6, f"{FAST} --roam")
 
@@ -86,7 +103,8 @@ def ends(only):
 
 def repairs(only):
     """A repair in each room, from each seat: a while in, just after it begins, and just before the next load."""
-    for part in groups([room for room in only if room not in CHAPTER_ENDS], 5):
+    # These pads also finish room 81, which ends its chapter, so that the next room would begin with the opening text.
+    for part in groups([room for room in only if room not in CHAPTER_ENDS], 5, sorted((*CHAPTER_ENDS, 81))):
         listed = ",".join(map(str, part))
         for seat in (0, 1):
             # The delay makes a pad several steps late, as online, such as the press in a menu that starts a load.
@@ -106,6 +124,8 @@ def repairs(only):
 
 SETS = {"quick": (quick, "the tour with the sync test, and that a wrong hash, a drift and repairs are noticed")}
 SETS["saves"] = (saves, "a save, going on from it, and repairs around both")
+SETS["cuts"] = (cuts, "a connection that stops one way, both ways, or moves to another address, as played")
+SETS["soaks"] = (soaks, "ten minutes each over good and bad connections, as played")
 for number, numbers in EPISODES.items():
     SETS[f"rooms{number}"] = (rooms, f"every room of Episode {number}, with its opponents fought", numbers)
     SETS[f"ends{number}"] = (ends, f"leaving each room of Episode {number}, and what comes after it", numbers)
@@ -142,11 +162,11 @@ def run(args, checks):
             log, folder = KEEP / f"{title}.log", KEEP / f"{title}-saves"
             shutil.rmtree(folder, ignore_errors=True)
             folder.mkdir()
-            commands = [[sys.executable, str(HERE / "pair.py"), str(args.exe), str(args.build),
+            commands = [[sys.executable, str(HERE / "pair.py"), str(args.exe), str(args.build), "--timeout", "150",
                          *(word.replace("SAVES", str(folder)) for word in step.split())] for step in steps]
             for command in commands:
                 with log.open("w") as out:
-                    code = subprocess.run([*command, "--prefix", str(KEEP / f"prefix{number}"), "--timeout", "150"],
+                    code = subprocess.run([*command, "--prefix", str(KEEP / f"prefix{number}")],
                                           stdout=out, stderr=subprocess.STDOUT,
                                           env=dict(os.environ, TMPDIR=str(scratch))).returncode
                 if code:
