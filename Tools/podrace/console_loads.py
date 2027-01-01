@@ -68,7 +68,7 @@ def journal(file):
     if start != b"PODR\2\0\0\0":
         file.seek(0)
         return file
-    header, save, blocks = None, b"", []
+    header, save, codes, blocks = None, b"", b"", []
     while len(head := file.read(5)) == 5:
         tag, length = struct.unpack("<BI", head)
         chunk = file.read(length)
@@ -78,13 +78,39 @@ def journal(file):
             header = chunk
         elif tag == 0x44:
             save = chunk[4:]
+        elif tag == 0x02:
+            codes = chunk
         elif tag == 0x43:
             blocks.append(chunk)
     if header is None:
         raise ValueError("this copy lacks the recording's header. Use the file on the SD card, or copy it again")
     # A copy of one attempt starts at its own first step, as if it were a whole recording.
     save += bytes(-len(save) % 512)
-    return io.BytesIO(header + save + b"".join(blocks))
+    # Only a recording from a Wii has codes, and its header says how many sectors they took.
+    if not int.from_bytes(header[64:66], "big"):
+        codes = b""
+    codes += bytes(-len(codes) % 512)
+    return io.BytesIO(header + save + codes + b"".join(blocks))
+
+
+def codes(file):
+    """The names of the Gecko codes that were on, which a recording from a Wii keeps after its saves."""
+    file = journal(file)
+    header = file.read(512)
+    saves, = struct.unpack_from(">H", header, 42)
+    sectors, _, length = struct.unpack_from(">HHI", header, 64)
+    if not sectors:
+        return []
+    file.seek(512 * (1 + saves))
+    text = file.read(512 * sectors)[:length].decode("utf-8", "replace")
+    on, names = False, []
+    for line in text.splitlines():
+        line = line.strip()
+        if line.startswith("["):
+            on = line.lower() == "[gecko_enabled]"
+        elif on and line.startswith("$"):
+            names.append(line[1:].strip())
+    return names
 
 
 def samples(file, *, partial=False):
@@ -94,11 +120,13 @@ def samples(file, *, partial=False):
         raise ValueError("expected a USA podrace.dol recording")
     run, _, sectors, clock = struct.unpack_from(">4I", header, 4)
     saves, = struct.unpack_from(">H", header, 42)
-    if not (run and saves <= 1024 and saves + 2 <= sectors <= 32768 and clock == 40500000):
+    # The sectors of Gecko codes after the saves, in a recording from a Wii.
+    coded, = struct.unpack_from(">H", header, 64)
+    if not (run and saves <= 1024 and coded <= 64 and saves + coded + 2 <= sectors <= 32768 and clock == 40500000):
         raise ValueError("unsupported journal header or time base")
-    file.seek(512 * (1 + saves))
+    file.seek(512 * (1 + saves + coded))
     frame = boot = 0
-    for seq in range(sectors - 1 - saves):
+    for seq in range(sectors - 1 - saves - coded):
         b = file.read(512)
         if len(b) != 512 or b[:4] != b"PAD1":
             if partial and seq and (not b or b[:4] == b"PAD0"):

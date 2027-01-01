@@ -2,7 +2,8 @@
 //! Reading a recording as it comes, in pieces of any size. A file from a card is read the same way.
 
 use super::{chapters, events, gci_count, half, word, Block, ConsoleSave, Run, ScanItem, Splitter};
-use super::{CARD_FLAG_PROBED, LIMIT, MAX_SAVE_SECTORS, SECTOR};
+use crate::codes;
+use super::{CARD_FLAG_PROBED, LIMIT, MAX_CODE_SECTORS, MAX_SAVE_SECTORS, SECTOR};
 use sha2::{Digest, Sha256};
 use std::{io, path::Path};
 
@@ -26,12 +27,14 @@ pub(super) enum End {
 enum Stage {
     Header,
     Saves,
+    /// The Gecko codes that were on, which only a recording from a Wii can have.
+    Codes,
     Blocks,
-    /// The header or the saves were wrong, so nothing after them counts.
+    /// The header, the saves or the codes were wrong, so nothing after them counts.
     Failed(&'static str),
 }
 
-/// Takes the header, the starting saves and the blocks in order, and keeps only what is whole and
+/// Takes the header, the starting saves, the codes and the blocks in order, and keeps only what is whole and
 /// follows on. It never makes up a step: after a gap or damage it takes nothing more.
 pub(super) struct Receiver {
     stage: Stage,
@@ -42,6 +45,9 @@ pub(super) struct Receiver {
     sectors: u32,
     save_sectors: u32,
     save_bytes: usize,
+    /// And those with codes after the saves, and the codes' length.
+    code_sectors: u32,
+    code_bytes: usize,
     probed: bool,
     blocks: u32,
     hash: Sha256,
@@ -64,6 +70,8 @@ impl Receiver {
             sectors: 0,
             save_sectors: 0,
             save_bytes: 0,
+            code_sectors: 0,
+            code_bytes: 0,
             probed: false,
             blocks: 0,
             hash: Sha256::new(),
@@ -117,8 +125,9 @@ impl Receiver {
                 Stage::Failed(why) => return Err(io::Error::other(why)),
                 Stage::Header => SECTOR,
                 Stage::Saves => self.save_sectors as usize * SECTOR,
+                Stage::Codes => self.code_sectors as usize * SECTOR,
                 Stage::Blocks => {
-                    if self.ended.is_none() && self.blocks >= self.sectors - 1 - self.save_sectors {
+                    if self.ended.is_none() && self.blocks >= self.sectors - 1 - self.save_sectors - self.code_sectors {
                         self.ended = Some(End::Full);
                     }
                     if self.ended.is_none() && self.run.frames >= self.until {
@@ -140,6 +149,7 @@ impl Receiver {
             let taken = match self.stage {
                 Stage::Header => self.header(whole.as_slice().try_into().unwrap(), visit),
                 Stage::Saves => self.saves(&whole, visit),
+                Stage::Codes => self.codes(&whole, visit),
                 _ => self.block(whole.as_slice().try_into().unwrap(), visit),
             };
             whole.clear();
@@ -175,7 +185,17 @@ impl Receiver {
         } else if card_mbits == 0 || save_bytes == 0 || save_bytes.div_ceil(SECTOR) != save_sectors as usize {
             return self.fail("Invalid console save header");
         }
+        // Zero in every recording from before a console could run codes.
+        let code_sectors = u32::from(half(b, 64));
+        let code_bytes = word(b, 68) as usize;
+        if code_sectors > MAX_CODE_SECTORS
+            || 1 + save_sectors + code_sectors >= sectors
+            || code_bytes.div_ceil(SECTOR) != code_sectors as usize
+        {
+            return self.fail("Invalid console codes header");
+        }
         (self.sectors, self.save_sectors, self.save_bytes) = (sectors, save_sectors, save_bytes);
+        (self.code_sectors, self.code_bytes) = (code_sectors, code_bytes);
         self.probed = word(b, 48) & CARD_FLAG_PROBED != 0;
         self.run.started = word(b, 8).into();
         self.run.number = word(b, 4);
@@ -193,11 +213,26 @@ impl Receiver {
             return self.fail("Damaged console starting save data");
         };
         self.run.save_count = count;
-        self.stage = Stage::Blocks;
+        self.stage = Stage::Codes;
         if self.probed || self.run.card_mbits != 0 || self.save_sectors != 0 {
             visit(ScanItem::Save(&ConsoleSave { card_mbits: self.run.card_mbits, gci }))?;
         }
         Ok(())
+    }
+
+    /// The sectors with the codes that were on, as a codes.ini. None for most recordings.
+    fn codes(&mut self, raw: &[u8], visit: &mut impl FnMut(ScanItem<'_>) -> io::Result<()>) -> io::Result<()> {
+        self.stage = Stage::Blocks;
+        if raw.is_empty() {
+            return Ok(());
+        }
+        self.hash.update(raw);
+        let Ok(text) = std::str::from_utf8(&raw[..self.code_bytes]) else {
+            return self.fail("Damaged console codes");
+        };
+        self.run.codes = true;
+        self.run.code_names = codes::parse(text).into_iter().filter(|c| c.enabled).map(|c| c.name).collect();
+        visit(ScanItem::Codes(text))
     }
 
     fn block(&mut self, b: &Block, visit: &mut impl FnMut(ScanItem<'_>) -> io::Result<()>) -> io::Result<()> {
@@ -252,7 +287,7 @@ impl Receiver {
     pub fn finish(mut self, path: &Path) -> io::Result<Run> {
         match self.stage {
             Stage::Failed(why) => return Err(io::Error::other(why)),
-            Stage::Header | Stage::Saves => {
+            Stage::Header | Stage::Saves | Stage::Codes => {
                 // As when a file ends there.
                 return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "failed to fill whole buffer"));
             }
@@ -280,6 +315,7 @@ pub(super) mod tests {
         match item {
             ScanItem::Header(b) => [b"H".as_slice(), b].concat(),
             ScanItem::Save(save) => [b"S".as_slice(), &save.card_mbits.to_be_bytes(), &save.gci].concat(),
+            ScanItem::Codes(text) => [b"C".as_slice(), text.as_bytes()].concat(),
             ScanItem::Block(b, _) => [b"B".as_slice(), b].concat(),
         }
     }

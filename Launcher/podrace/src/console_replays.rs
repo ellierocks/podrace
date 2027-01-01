@@ -24,6 +24,8 @@ use std::{
 const SECTOR: usize = 512;
 const LIMIT: u32 = 32768;
 const MAX_SAVE_SECTORS: u32 = 1024;
+/// Far more than the game has room for.
+const MAX_CODE_SECTORS: u32 = 64;
 const CARD_FLAG_PROBED: u32 = 1;
 pub(crate) const DENTRY_SIZE: usize = 64;
 pub(crate) const GC_BLOCK_SIZE: usize = 8192;
@@ -176,6 +178,11 @@ pub struct Run {
     pub copied_before: bool,
     pub id: String,
     pub attempts: Vec<Attempt>,
+    /// Gecko codes were on, which a recording from a Wii says, and their names.
+    #[serde(default)]
+    pub codes: bool,
+    #[serde(default)]
+    pub code_names: Vec<String>,
 }
 
 pub fn save_badge(card_mbits: u16, save_count: u8) -> Option<String> {
@@ -203,6 +210,7 @@ impl Run {
             }),
             link_compat: Some(podrace_proto::LINK_COMPAT),
             started: self.started,
+            codes: self.codes,
             solo: true,
             me: "Console".into(),
             revision: Some(0),
@@ -218,7 +226,7 @@ impl Run {
             length: None,
             size: fs::metadata(&self.path).map_or(0, |m| m.len()),
             progress: None,
-            code_names: vec![],
+            code_names: self.code_names.clone(),
             attempts: self.attempts.clone(),
             check: None,
             run: None,
@@ -248,6 +256,8 @@ pub fn journal(path: &Path) -> bool {
 enum ScanItem<'a> {
     Header(&'a Block),
     Save(&'a ConsoleSave),
+    /// The codes that were on, as a codes.ini.
+    Codes(&'a str),
     Block(&'a Block, &'a [Event]),
 }
 
@@ -370,6 +380,7 @@ impl<W: Write> Chunks<W> {
         match item {
             ScanItem::Header(b) => replays::write_chunk(&mut self.file, TAG_CONSOLE_HEADER, b),
             ScanItem::Save(save) => write_console_save(&mut self.file, save),
+            ScanItem::Codes(text) => replays::write_chunk(&mut self.file, replays::TAG_CODES, text.as_bytes()),
             ScanItem::Block(b, events) => {
                 self.timeline.add(b, events);
                 frames(&mut self.file, &mut self.compressor, b, events)
@@ -400,6 +411,7 @@ pub fn convert(run: &Run, file: &mut File) -> io::Result<()> {
 struct Contents {
     header: Option<Block>,
     save: Option<Vec<u8>>,
+    codes: Option<String>,
     blocks: Vec<Block>,
 }
 
@@ -411,6 +423,7 @@ fn contents(path: &Path, end: u32) -> io::Result<Contents> {
             match item {
                 ScanItem::Header(b) => found.header = Some(*b),
                 ScanItem::Save(s) => found.save = Some(save_chunk(s)),
+                ScanItem::Codes(text) => found.codes = Some(text.into()),
                 ScanItem::Block(b, _) => found.blocks.push(*b),
             }
             Ok(())
@@ -442,6 +455,11 @@ fn contents(path: &Path, end: u32) -> io::Result<Contents> {
                 reader.read_exact(&mut payload)?;
                 found.save = Some(payload);
             }
+            replays::TAG_CODES if found.codes.is_none() => {
+                let mut payload = vec![0; len as usize];
+                reader.read_exact(&mut payload)?;
+                found.codes = String::from_utf8(payload).ok();
+            }
             _ => reader.seek_relative(len.into())?,
         }
     }
@@ -469,12 +487,15 @@ pub fn cut(replay: &Replay, attempt: &Attempt, file: &mut File) -> io::Result<()
     let mut compressor = zstd::bulk::Compressor::new(1)?;
     start_file(&mut file, &meta)?;
 
-    let Contents { header, save, blocks } = contents(&replay.path, attempt.end)?;
+    let Contents { header, save, codes, blocks } = contents(&replay.path, attempt.end)?;
     if let Some(header) = &header {
         replays::write_chunk(&mut file, TAG_CONSOLE_HEADER, header)?;
     }
     if let Some(save) = &save {
         replays::write_chunk(&mut file, TAG_CONSOLE_SAVE, save)?;
+    }
+    if let Some(codes) = &codes {
+        replays::write_chunk(&mut file, replays::TAG_CODES, codes.as_bytes())?;
     }
     let mut timeline = Timeline::default();
     // A block never goes on over a reset, so only an attempt that ends without one loses its last few
@@ -948,7 +969,7 @@ pub(crate) mod tests {
         assert_eq!(fs::read(playback.pads).unwrap(), fs::read(&dest).unwrap());
         // Nothing the card has of the run is lost: the copy can be put together as it was.
         for file in [&path, &dest] {
-            let Contents { header, save, blocks } = contents(file, u32::MAX).unwrap();
+            let Contents { header, save, blocks, .. } = contents(file, u32::MAX).unwrap();
             assert_eq!(save, None);
             assert_eq!([&[header.unwrap()], blocks.as_slice()].concat().concat(), original);
         }
@@ -1220,6 +1241,56 @@ pub(crate) mod tests {
         let bad_path = dir.path().join("bad_save.podrace");
         fs::write(&bad_path, &bad_save).unwrap();
         assert!(read(&bad_path).is_err());
+    }
+
+    /// `fixture`, as a Wii writes it with a code on: the codes.ini in a sector of its own after the header.
+    fn fixture_with_codes(path: &Path, ini: &str) {
+        fixture(path);
+        let mut bytes = fs::read(path).unwrap();
+        bytes[64..66].copy_from_slice(&1u16.to_be_bytes());
+        bytes[68..72].copy_from_slice(&(ini.len() as u32).to_be_bytes());
+        let mut sector = [0; SECTOR];
+        sector[..ini.len()].copy_from_slice(ini.as_bytes());
+        fs::write(path, [&bytes[..SECTOR], &sector[..], &bytes[SECTOR..]].concat()).unwrap();
+    }
+
+    #[test]
+    fn a_recording_keeps_the_codes_that_were_on() {
+        const INI: &str = "[Gecko]\n$Fast [A]\n04000000 00000001\n[Gecko_Enabled]\n$Fast\n";
+        let dir = tempfile::tempdir().unwrap();
+        let (plain, path) = (dir.path().join("plain.podrace"), dir.path().join("codes.podrace"));
+        fixture(&plain);
+        fixture_with_codes(&path, INI);
+        let (without, run) = (read(&plain).unwrap(), read(&path).unwrap());
+        assert!(!without.codes && without.code_names.is_empty());
+        assert!(run.codes);
+        assert_eq!(run.code_names, ["Fast"]);
+        assert_eq!((run.frames, run.finished), (without.frames, without.finished));
+        assert_ne!(run.id, without.id);
+        assert_eq!(run.replay().code_names, ["Fast"]);
+
+        let converted = dir.path().join("converted.podrace");
+        convert(&run, &mut File::create(&converted).unwrap()).unwrap();
+        assert_eq!(find_chunk(&fs::read(&converted).unwrap(), replays::TAG_CODES).unwrap(), INI.as_bytes());
+        let copy = replays::load(&converted).unwrap();
+        assert!(copy.meta.codes);
+        assert_eq!(copy.code_names, ["Fast"]);
+        // From the card and from the copy, the emulator gets the codes as a file.
+        for from in [&path, &converted] {
+            let files = replays::PlaybackFiles::open(from, None).unwrap();
+            assert_eq!(fs::read_to_string(files.codes.as_ref().unwrap()).unwrap(), INI);
+        }
+        assert!(replays::PlaybackFiles::open(&plain, None).unwrap().codes.is_none());
+
+        // A length that doesn't fit its sectors, and text that isn't text.
+        let mut bytes = fs::read(&path).unwrap();
+        bytes[68..72].copy_from_slice(&600u32.to_be_bytes());
+        fs::write(&path, &bytes).unwrap();
+        assert!(read(&path).is_err());
+        bytes[68..72].copy_from_slice(&(INI.len() as u32).to_be_bytes());
+        bytes[SECTOR] = 0xff;
+        fs::write(&path, &bytes).unwrap();
+        assert!(read(&path).is_err());
     }
 
     #[test]

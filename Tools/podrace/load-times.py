@@ -239,6 +239,8 @@ def time_recording(path, partial, music, player=None, show=print):
             header = file.read(512)
             file.seek(0)
             rows = console_loads.measure(console_loads.samples(file, partial=partial), LEVELS)
+            file.seek(0)
+            codes = console_loads.codes(file)
     except ValueError as error:
         raise SystemExit(str(error)) from error
     loads = {}
@@ -259,6 +261,9 @@ def time_recording(path, partial, music, player=None, show=print):
             "ticks_60_fields": int.from_bytes(header[56:60], "big") or None,
             # Bit 3 of the header's card_flags: the game ran in Wii mode, from Podrace for Wii.
             "wii_mode": bool(header[51] & 8),
+            # Bit 4: its disc reads went through Nintendont's read thread. And the Gecko codes that were on.
+            # Bit 5: the game showed each frame as soon as it was drawn, as Podrace's V-sync move has it.
+            "slow_reads": bool(header[51] & 16), "early_copy": bool(header[51] & 32), "codes": codes,
             "music": music, "loads": loads, "transitions": rows}
 
 
@@ -276,11 +281,17 @@ def verify(args):
         run = time_recording(path, True, args.music, show=lambda line: None)
         runs.append(run)
         if args.output:
+            pathlib.Path(args.output).mkdir(parents=True, exist_ok=True)
             save(pathlib.Path(args.output) / f"{pathlib.Path(path).stem}.json", run)
         starts = len({row["boot"] for row in run["transitions"]})
         print(f'{pathlib.Path(path).name}: {"Wii mode" if run["wii_mode"] else "GameCube mode"}, '
               f'{starts} starts of the game, {sum(map(len, run["loads"].values()))} level loads with music '
-              f'{"on" if args.music else "off"}.')
+              f'{"on" if args.music else "off"}.'
+              + (" Disc reads through Nintendont." if run["slow_reads"] else "")
+              + (" Lower input delay was on." if run["early_copy"] else ""))
+        if run["codes"]:
+            print(f'  Codes were on: {", ".join(run["codes"])}. They change what the game does, so its loads '
+                  "may not be the ones in the runs it is compared with.")
     print()
     verdicts = []
     for title, paths, name in (("The same Wii", args.same_wii, "Swiss"),

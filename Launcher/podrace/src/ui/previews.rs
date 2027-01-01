@@ -355,6 +355,8 @@ pub(crate) fn console_runs() -> Vec<crate::console_replays::Run> {
                 card_mbits,
                 save_count,
                 attempts: if finished { attempts() } else { Vec::new() },
+                codes: false,
+                code_names: Vec::new(),
             }
         })
         .collect()

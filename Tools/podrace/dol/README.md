@@ -58,8 +58,11 @@ Existing playback readers skip the unused event tail. No separate log competes f
 
 The big-endian PRG1 header identifies the run, disc and slot A card state
 (`card_mbits`, `save_sectors`, `save_bytes`, `card_flags`), followed by any
-packed `GL5E` GCI records in sectors `1..save_sectors`. Each PAD1 sector starts
-at `1 + save_sectors` and has a sequence number, starting step, boot count,
+packed `GL5E` GCI records in sectors `1..save_sectors`. A recording from
+[Podrace for Wii](https://github.com/ellierocks/Nintendont/tree/podrace/podrace) made with Gecko codes on has them
+next, in `code_sectors` sectors: `code_bytes` of a `codes.ini` with only those codes, which the launcher keeps as
+the replay's own (chunk 0x02). `podrace.dol` leaves both fields zero. Each PAD1 sector starts
+at `1 + save_sectors + code_sectors` and has a sequence number, starting step, boot count,
 samples, delta events and CRC32. The launcher stops at the first gap, torn
 sector or invalid event. It converts the intact prefix to PODR v2 frames,
 preserves starting slot A saves in chunk 0x44, each PAD1 sector

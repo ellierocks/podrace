@@ -15,7 +15,11 @@ enum
   BLOCKS = 3,
   CARD_FLAG_PROBED = 1,
   FAST_PADS = 2,  // In card_flags too: controllers were sampled every millisecond.
-  NO_MOVIE = 4  // In a block's flags: the title screen's movie can't play.
+  NO_MOVIE = 4,  // In a block's flags: the title screen's movie can't play.
+  // From Podrace for Wii (https://github.com/ellierocks/Nintendont, podrace/journal.h), in card_flags.
+  WII_MODE = 8,  // The game ran in Wii mode.
+  SLOW_READS = 16,  // In Wii mode: disc reads went through Nintendont's read thread.
+  EARLY_COPY = 32  // The game showed each frame as soon as it was drawn (LSW1.md, "Input latency").
 };
 typedef struct
 {
@@ -29,7 +33,12 @@ typedef struct
   uint8_t drive_date[4];
   uint32_t frames_60;
   uint32_t recorder;
-  uint8_t reserved[448];
+  // Only from Podrace for Wii: the Gecko codes that were on, as the text of a codes.ini with only
+  // those in it, in the sectors after the saves'. The blocks come after both.
+  uint16_t code_sectors;
+  uint16_t unused;
+  uint32_t code_bytes;
+  uint8_t reserved[440];
 } Header;
 _Static_assert(sizeof(Header) == 512, "header sector size");
 
