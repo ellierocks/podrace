@@ -115,7 +115,6 @@ The launcher sets these. By hand they're for finding a problem.
 | `PODRACE_PC_REPAIR=0` | No repairs |
 | `PODRACE_PC_SYNCTEST=8` | Goes back 8 steps all the time and compares |
 | `PODRACE_PC_STATE_FILTER=0` | Replayed frames set device state right away, to check a wrong picture |
-| `PODRACE_PC_SKIP_INTRO=1` | Leaves out the opening movies |
 | `PODRACE_PC_TEST_DUMP=300` | Writes the whole image on every 300th confirmed frame, for `image-diff.py` |
 
 ## The log

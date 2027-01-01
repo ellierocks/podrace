@@ -30,14 +30,14 @@ pub(super) fn band<R>(ui: &mut egui::Ui, height: f32, add: impl FnOnce(&mut egui
     inner.inner
 }
 
-/// Play's band, with the game's logo at the right.
-pub(super) fn logo_band(ui: &mut egui::Ui, title: &str, subtitle: &str) {
+/// Play's band, with the game's logo at the right. `about` is the line under the title.
+pub(super) fn logo_band(ui: &mut egui::Ui, title: &str, about: impl FnOnce(&mut egui::Ui)) {
     let height = if ui.available_width() < 600.0 { 58.0 } else { 80.0 };
     let logo = Vec2::new(height * LOGO_ASPECT, height);
     let game = game_art::get(ui.ctx());
     band(ui, height, |ui| {
         let art = if game.is_some() { logo.x } else { 0.0 };
-        titles(ui, title, subtitle, art);
+        titles(ui, title, art, about);
         if let Some(game) = game {
             let right = ui.max_rect().right_center();
             let at = Rect::from_center_size(right - Vec2::new(logo.x / 2.0, 0.0), logo);
@@ -52,7 +52,7 @@ pub(super) fn faces_band(ui: &mut egui::Ui, title: &str, subtitle: &str, players
     let gap = 10.0;
     let shown = game_art::get(ui.ctx()).is_some();
     band(ui, size, |ui| {
-        titles(ui, title, subtitle, if shown { size * 2.0 + gap } else { 0.0 });
+        titles(ui, title, if shown { size * 2.0 + gap } else { 0.0 }, |ui| about_line(ui, subtitle));
         let right = ui.max_rect().right_center();
         for (i, player) in players.into_iter().enumerate() {
             let from_right = size / 2.0 + (1 - i) as f32 * (size + gap);
@@ -74,19 +74,23 @@ pub(super) fn face(ui: &egui::Ui, center: Pos2, size: f32, face: Face, color: Co
     true
 }
 
+/// What a page is for, under its title.
+pub(super) fn about_line(ui: &mut egui::Ui, text: &str) {
+    ui.add(egui::Label::new(RichText::new(text).color(SUBTEXT)).wrap());
+}
+
 /// The page's title over one line about it, clear of `art` points at the right.
-fn titles(ui: &mut egui::Ui, title: &str, subtitle: &str, art: f32) {
+fn titles(ui: &mut egui::Ui, title: &str, art: f32, about: impl FnOnce(&mut egui::Ui)) {
+    const LINE: f32 = 18.0;
     let width = ui.available_width() - if art > 0.0 { art + 20.0 } else { 0.0 };
     ui.vertical(|ui| {
         ui.set_width(width);
         ui.spacing_mut().item_spacing.y = 0.0;
+        ui.spacing_mut().interact_size.y = LINE;
         // Centre the two lines on the art.
-        let lines = 40.0 + if subtitle.is_empty() { 0.0 } else { 18.0 };
-        ui.add_space(((ui.max_rect().height() - lines) / 2.0).max(0.0));
+        ui.add_space(((ui.max_rect().height() - 40.0 - LINE) / 2.0).max(0.0));
         game_text(ui, title, 40.0, 0.0, ACCENT);
-        if !subtitle.is_empty() {
-            ui.add(egui::Label::new(RichText::new(subtitle).color(SUBTEXT)).wrap());
-        }
+        about(ui);
     });
 }
 
@@ -132,7 +136,7 @@ mod tests {
                 let mut out = ctx.run_ui(raw.clone(), |ui| {
                     egui::CentralPanel::no_frame().show(ui, |ui| {
                         page_body(ui, |ui| {
-                            logo_band(ui, "Play", "LEGO Star Wars: The Video Game  ·  PC, Japanese 1.0")
+                            logo_band(ui, "Play", |ui| about_line(ui, "LEGO Star Wars: The Video Game  ·  PC, Japanese 1.0"))
                         });
                     });
                 });

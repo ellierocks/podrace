@@ -85,7 +85,8 @@ Free for everyone. Donations go through Ko-fi and unlock nothing.
 - **Profile pictures** in the circle in place of the character's icon. Podrace sends a player's picture to their partner, with a size
   limit and a switch to hide other people's. In a GameCube room both games need the same pictures in memory, so this probably
   raises `LINK_COMPAT`.
-- The run's identifier in the PC runner's own log, which waits for a co-op change.
+- The run's identifier in the PC runner's own log, which waits for a co-op change. So does taking `PODRACE_PC_SKIP_INTRO`
+  out of it, which nothing sets any more.
 
 ## 2.0: a new room system
 
@@ -108,6 +109,7 @@ Don't build or propose these.
 |---|---|
 | Submitting runs, or a replay in place of a video | Runners submit video proof to speedrun.com like normal (30 December 2026). This also ends the plans for **Copy submission details**, a **Check** button on every recording and stored check results. The checks that replays have stay |
 | Skipping or shortening any of the game | It would get Podrace banned from the leaderboards |
+| An option that skips the PC game's opening movies | Runs are timed with them, and a button skips them as in the stock game. The one for solo runs that aren't recorded got in the way (1 January 2027) |
 | Normal GameCube loads faster than the fastest real Wii | They have to be fair. [Fast loads](../LSW1.md#loads-against-a-real-wii) and PC loads may get quicker |
 | Anything LiveSplit does: comparing runs, session statistics, a LiveSplit export, more splits | LiveSplit is the standard |
 | Frames in between the game's own | Runners want clean 60 fps |
@@ -149,7 +151,6 @@ extended the ruling to recorded solo runs on 26 December 2026:
 
 | Difference | Where | Ruling |
 |---|---|---|
-| The opening Nvidia movie doesn't play | Only unrecorded solo runs with **Skip intro** on (off by default) | It was fine for co-op and recorded runs too until 28 December 2026. PC runs are timed in real time with the boot and intro in them, so those play it, and a button skips it as in the stock game |
 | The title screen's own movie, for someone who leaves it alone, doesn't play | Co-op, recorded solo runs and replays | Fine |
 | Level music and ambience play as output; the simulation still leaves those streams closed | Co-op only | Each PC uses its own Music setting |
 | Some loads finish at once instead of in the background | Co-op, recorded solo runs and replays | Fine, even if it makes loads faster: they're near instant on a PC anyway, and SSDs keep improving (27 December 2026). Matching a real console's loads is only for the GameCube version |

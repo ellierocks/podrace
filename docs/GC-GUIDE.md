@@ -31,7 +31,7 @@ You don't need Dolphin. Podrace has its own emulator, and doesn't touch a Dolphi
    3. **Your controls.** A GameCube controller, a gamepad and the keyboard all work already.
    4. **Try it.** Start the game, check the picture, sound and controls, then close it.
 
-**Change setup** at the bottom of **Play** brings the steps back.
+**Change setup** at the top of **Play** brings the steps back.
 
 The first start compiles the game's shaders, which can take a minute. It happens again after you change the graphics
 settings or update the graphics driver. While no game runs, Podrace does it by itself in the background.

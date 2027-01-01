@@ -3,6 +3,10 @@
 use super::*;
 use crate::start_saves::RunStart;
 
+pub(super) const DUAL_CORE: &str = "Dual core";
+pub(super) const DUAL_CORE_NOTE: &str = "Run graphics on a separate thread. Experimental.";
+const DUAL_CORE_TIP: &str = "Can reduce latency during deep rollback. Windows frame pacing is still being tested.";
+
 impl App {
     pub(super) fn run_options(&mut self, ui: &mut egui::Ui) {
         let pc = self.settings.play_pc;
@@ -20,68 +24,44 @@ impl App {
         }
 
         self.start_choice(ui, guest);
-        let on = self.mods_on();
-        if pc {
-            if self.lobby.is_none() {
-                // What others watch is the recording.
-                let shares = self.sharing.is_some();
-                let recorded = shares || self.settings.pc_record_solo;
-                option(
-                    ui,
-                    "Save a replay",
-                    &mut self.settings.pc_record_solo,
-                    shares.then_some(true),
-                    "Background loads finish at once, and Skip intro is off.",
-                    "Saves each solo run on the Replays page. Loads that the game runs in the background finish at once, so the replay plays back reliably.",
-                );
-                practice_option(ui, &mut self.practice, recorded);
-                option(
-                    ui,
-                    "Skip intro",
-                    &mut self.settings.pc_skip_intro,
-                    recorded.then_some(false),
-                    if recorded {
-                        "Off while recording, as a run's time has it."
-                    } else {
-                        "Skip the opening movies."
-                    },
-                    "Skips the Nvidia intro and the title screen movie. Leaves chapter cutscenes, loading and timing alone.",
-                );
-            }
-            if picked(ui, &on, true) {
-                self.page = Page::Mods;
-            }
-            return;
-        }
-
-        let room = self.lobby.as_ref();
-        let shared = room.filter(|_| guest).map(|l| &l.room_settings);
-        let s = &mut self.settings;
-        if room.is_none() {
-            let gc_solo = s.gc_record_solo.get_or_insert(s.save_replays);
+        if self.lobby.is_none() {
             // What others watch is the recording.
             let shares = self.sharing.is_some().then_some(true);
-            option(ui, "Save a replay", gc_solo, shares, "Saves each solo run on the Replays page.", "It doesn't change how the game plays.");
-            let recorded = shares.unwrap_or(*gc_solo);
-            practice_option(ui, &mut self.practice, recorded);
+            let s = &mut self.settings;
+            let (record, tip) = if pc {
+                (&mut s.pc_record_solo, "Loads that the game runs in the background finish at once, so the replay plays back reliably.")
+            } else {
+                (s.gc_record_solo.get_or_insert(s.save_replays), "It doesn't change how the game plays.")
+            };
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 16.0;
+                option(ui, "Save a replay", record, shares, "Saves each solo run on the Replays page.", tip);
+                practice_option(ui, &mut self.practice, shares.unwrap_or(*record));
+            });
         }
-        let host_dual = shared.map(|r| r.dual_core);
-        let host_pause = shared.map(|r| r.pause_rollback_on_dropout);
-        if picked(ui, &on, !guest) {
+        // On PC a guest still has those that don't change the game.
+        if picked(ui, &self.mods_on(), pc || !guest) {
             self.page = Page::Mods;
         }
-        egui::CollapsingHeader::new("Advanced")
-            .id_salt(("run_options", self.lobby.is_some()))
-            .show(ui, |ui| {
-                option(ui, "Dual core", &mut s.dual_core, host_dual,
-                    "Run graphics on a separate thread. Experimental.",
-                    "Can reduce latency during deep rollback. Windows frame pacing is still being tested.");
-                if self.lobby.is_some() {
-                    option(ui, "Pause rollback on drop-out", &mut s.pause_rollback_on_dropout, host_pause,
-                        "Pause after a player drops out for 3 seconds.",
-                        "The dropped-out player watches live. Pressing Start to rejoin adds about one round trip of latency. The game can hitch on strats that automatically drop a player out for over 3 seconds and back in.");
-                }
+        if pc {
+            return;
+        }
+        let shared = self.lobby.as_ref().filter(|_| guest).map(|l| &l.room_settings);
+        let s = &mut self.settings;
+        let dual_core = |ui: &mut egui::Ui, on: &mut bool| {
+            option(ui, DUAL_CORE, on, shared.map(|r| r.dual_core), DUAL_CORE_NOTE, DUAL_CORE_TIP);
+        };
+        if self.lobby.is_some() {
+            egui::CollapsingHeader::new("Advanced").id_salt("run_options").show(ui, |ui| {
+                dual_core(ui, &mut s.dual_core);
+                option(ui, "Pause rollback on drop-out", &mut s.pause_rollback_on_dropout, shared.map(|r| r.pause_rollback_on_dropout),
+                    "Pause after a player drops out for 3 seconds.",
+                    "The dropped-out player watches live. Pressing Start to rejoin adds about one round trip of latency. The game can hitch on strats that automatically drop a player out for over 3 seconds and back in.");
             });
+        } else if s.dual_core {
+            // While it's off, it's in the card's "More…".
+            dual_core(ui, &mut s.dual_core);
+        }
     }
 }
 
@@ -383,14 +363,7 @@ mod tests {
             assert!(rect(&solo, "Start a run").bottom() < rect(&solo, "Nametags").top());
             rect(&solo, "Change");
             assert!(!solo.iter().any(|(s, _)| s == "Fast loads" || s == "Player names"));
-            assert!(!solo
-                .iter()
-                .any(|(s, _)| s == "Dual core" || s == "Skip intro"));
-            let advanced = render(&mut app, width, true);
-            rect(&advanced, "Dual core");
-            assert!(!advanced
-                .iter()
-                .any(|(s, _)| s == "Pause rollback on drop-out"));
+            assert!(!solo.iter().any(|(s, _)| s == "Dual core" || s == "Advanced"));
         }
 
         previews::enter_room(&mut app, RoomMode::GameCube, 0, true);
@@ -439,76 +412,6 @@ mod tests {
         }
         assert!(!pc
             .iter()
-            .any(|(s, _)| s == "Player names" || s == "Display mode" || s == "Skip intro"));
-    }
-
-    #[test]
-    fn pc_skip_intro_is_solo_opt_in_and_locked_off_while_recording() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut app = previews::app(dir.path(), true);
-        app.settings.play_pc = true;
-        assert!(!app.settings.pc_skip_intro);
-
-        let recorded = render(&mut app, 820.0, false);
-        rect(&recorded, "Save a replay");
-
-        // Unrecorded solo: checkbox is interactive and toggles pc_skip_intro.
-        app.settings.pc_record_solo = false;
-        let unrecorded = render(&mut app, 820.0, false);
-        rect(&unrecorded, "Skip intro");
-
-        let ctx = egui::Context::default();
-        style(&ctx);
-        let frame = |app: &mut App, events| {
-            let mut out = ctx.run_ui(
-                egui::RawInput {
-                    events,
-                    ..Default::default()
-                },
-                |ui| {
-                    app.run_options(ui);
-                },
-            );
-            out.textures_delta.clear();
-            shape_texts(&out.shapes)
-        };
-        let pos = rect(&frame(&mut app, vec![]), "Skip intro").center();
-        for pressed in [true, false] {
-            frame(
-                &mut app,
-                vec![
-                    egui::Event::PointerMoved(pos),
-                    egui::Event::PointerButton {
-                        pos,
-                        pressed,
-                        button: egui::PointerButton::Primary,
-                        modifiers: egui::Modifiers::NONE,
-                    },
-                ],
-            );
-        }
-        assert!(app.settings.pc_skip_intro);
-
-        // Recorded solo: shown locked off and clicks do not overwrite the unrecorded preference.
-        app.settings.pc_skip_intro = false;
-        app.settings.pc_record_solo = true;
-        let recorded = render(&mut app, 820.0, false);
-        rect(&recorded, "Skip intro");
-        let pos = rect(&frame(&mut app, vec![]), "Skip intro").center();
-        for pressed in [true, false] {
-            frame(
-                &mut app,
-                vec![
-                    egui::Event::PointerMoved(pos),
-                    egui::Event::PointerButton {
-                        pos,
-                        pressed,
-                        button: egui::PointerButton::Primary,
-                        modifiers: egui::Modifiers::NONE,
-                    },
-                ],
-            );
-        }
-        assert!(!app.settings.pc_skip_intro);
+            .any(|(s, _)| s == "Player names" || s == "Display mode"));
     }
 }

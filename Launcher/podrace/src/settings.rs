@@ -123,13 +123,11 @@ pub struct Settings {
     /// that aren't at their defaults (mod_options.rs).
     pub pc_mod_options: BTreeMap<String, Values>,
     pub gc_mod_options: BTreeMap<String, Values>,
-    /// Save solo PC runs as replays. On by default, though background loads finish at once and
-    /// `pc_skip_intro` does nothing while recording. It was off by default as `pc_record_solo`, so
-    /// `with_solo_recording` decides for settings saved then.
+    /// Save solo PC runs as replays. On by default, though background loads finish at once while
+    /// recording. It was off by default as `pc_record_solo`, so `with_solo_recording` decides for
+    /// settings saved then.
     #[serde(rename = "pc_save_solo")]
     pub pc_record_solo: bool,
-    /// Skip only the opening movies in unrecorded solo play.
-    pub pc_skip_intro: bool,
     /// The guided setup is finished, for each version (ui/setup.rs). `with_finished_setup` decides
     /// for settings saved before there was one.
     pub setup_gc: bool,
@@ -227,7 +225,6 @@ impl Default for Settings {
             pc_mod_options: BTreeMap::new(),
             gc_mod_options: BTreeMap::new(),
             pc_record_solo: true,
-            pc_skip_intro: false,
             setup_gc: false,
             setup_pc: false,
             play_pc: false,
@@ -528,8 +525,8 @@ fn with_dropped(text: &str, copy: &str) -> String {
 }
 
 /// `text` with a choice for saving PC solo runs, if it's from before that was on by default. A `false`
-/// from then says nothing, as everyone had it. It stays off for a player who skips the intro, which
-/// recording would stop, or who doesn't save co-op runs either.
+/// from then says nothing, as everyone had it. It stays off for a player who doesn't save co-op runs
+/// either.
 fn with_solo_recording(text: &str) -> String {
     let Ok(mut saved) = serde_json::from_str::<Map<String, Value>>(text) else {
         return text.to_string();
@@ -538,7 +535,7 @@ fn with_solo_recording(text: &str) -> String {
         return text.to_string();
     }
     let is = |key: &str, value: bool| saved.get(key) == Some(&Value::Bool(value));
-    let on = is("pc_record_solo", true) || !(is("pc_skip_intro", true) || is("save_replays", false));
+    let on = is("pc_record_solo", true) || !is("save_replays", false);
     saved.insert("pc_save_solo".into(), on.into());
     Value::Object(saved).to_string()
 }
@@ -733,12 +730,11 @@ mod tests {
         for (saved, on) in [
             (r#"{"name":"ellie"}"#, true),
             (r#"{"pc_record_solo":false}"#, true),
-            (r#"{"pc_record_solo":false,"pc_skip_intro":true}"#, false),
             (r#"{"pc_record_solo":false,"save_replays":false}"#, false),
-            (r#"{"pc_record_solo":true,"pc_skip_intro":true}"#, true),
+            (r#"{"pc_record_solo":true,"save_replays":false}"#, true),
             // Chosen since, whatever an older Podrace wrote beside it.
             (r#"{"pc_save_solo":false,"pc_record_solo":false}"#, false),
-            (r#"{"pc_save_solo":true,"pc_skip_intro":true}"#, true),
+            (r#"{"pc_save_solo":true,"save_replays":false}"#, true),
         ] {
             assert_eq!(Settings::parse(&with_solo_recording(saved)).pc_record_solo, on, "{saved}");
         }
@@ -818,14 +814,5 @@ mod tests {
         assert!(!old.dual_core);
         let on: Settings = serde_json::from_str(r#"{"dual_core":true}"#).unwrap();
         assert!(on.dual_core);
-    }
-
-    #[test]
-    fn pc_skip_intro_defaults_off_and_preserves_opt_in() {
-        assert!(!Settings::default().pc_skip_intro);
-        let old: Settings = serde_json::from_str(r#"{"name":"ellie"}"#).unwrap();
-        assert!(!old.pc_skip_intro);
-        let on: Settings = serde_json::from_str(r#"{"pc_skip_intro":true}"#).unwrap();
-        assert!(on.pc_skip_intro);
     }
 }

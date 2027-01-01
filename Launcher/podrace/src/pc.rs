@@ -286,6 +286,7 @@ const LINK_VARS: [&str; 27] = [
     "PODRACE_PC_NAME_P1",
     "PODRACE_PC_NAME_P2",
     "PODRACE_PC_RECORD",
+    // Nothing sets this one any more, but the runner still reads it.
     "PODRACE_PC_SKIP_INTRO",
     "PODRACE_PC_REPLAY",
     "PODRACE_PC_REPLAY_STATES",
@@ -607,17 +608,6 @@ fn prepare_command(
     Ok(crate::capture::wrap(command, display.obs_capture, timer.filter(|_| display.mangosplit)))
 }
 
-fn configure_solo_env(command: &mut Command, wine: bool, record: Option<&Path>, skip_intro: bool) {
-    if let Some(record) = record {
-        command.env("PODRACE_PC_RECORD", env_path(record, wine));
-        command.env_remove("PODRACE_PC_SKIP_INTRO");
-    } else if skip_intro {
-        command.env("PODRACE_PC_SKIP_INTRO", "1");
-    } else {
-        command.env_remove("PODRACE_PC_SKIP_INTRO");
-    }
-}
-
 /// Starts the game solo from its own folder, as its shortcut does, or from a folder made for it with the saves in
 /// `start`. `log` gets bounded output and
 /// the process exit status. `record` is a replay file already holding its META and SAVES.
@@ -630,7 +620,6 @@ pub fn launch(
     controls: &crate::pc_input::Controls,
     mods: &[Mod],
     record: Option<PathBuf>,
-    skip_intro: bool,
     dxvk_passed: bool,
 ) -> Result<SoloGame, String> {
     if let Some((dir, saves)) = &start {
@@ -650,12 +639,10 @@ pub fn launch(
         None,
         None,
     )?;
-    let wine = record
-        .as_ref()
-        .map(|_| find_runner().map(|r| needs_wine(&r)).map_err(|why| launch_error(log, why)))
-        .transpose()?
-        .unwrap_or(false);
-    configure_solo_env(&mut command, wine, record.as_deref(), skip_intro);
+    if let Some(record) = &record {
+        let wine = find_runner().map(|r| needs_wine(&r)).map_err(|why| launch_error(log, why))?;
+        command.env("PODRACE_PC_RECORD", env_path(record, wine));
+    }
     if dxvk_passed {
         command.env("PODRACE_PC_DXVK_PASSED", "1");
     }
@@ -1096,19 +1083,6 @@ mod tests {
         assert_eq!(env(&command, "PODRACE_PC_MODS"), Some(None));
         assert_eq!(env(&command, "PODRACE_PC_MOD_OPTIONS"), Some(None));
         assert_eq!(env(&command, "PODRACE_PC_MOD_FILES"), Some(None));
-
-        // Unrecorded solo opts in with PODRACE_PC_SKIP_INTRO=1. A recorded run always has its opening movie.
-        configure_solo_env(&mut command, false, None, false);
-        assert_eq!(env(&command, "PODRACE_PC_SKIP_INTRO"), Some(None));
-        assert_eq!(env(&command, "PODRACE_PC_RECORD"), Some(None));
-
-        configure_solo_env(&mut command, false, None, true);
-        assert_eq!(env(&command, "PODRACE_PC_SKIP_INTRO"), Some(Some("1".into())));
-        assert_eq!(env(&command, "PODRACE_PC_RECORD"), Some(None));
-
-        configure_solo_env(&mut command, false, Some(Path::new("/tmp/solo.podrace-pc")), true);
-        assert_eq!(env(&command, "PODRACE_PC_SKIP_INTRO"), Some(None));
-        assert!(env(&command, "PODRACE_PC_RECORD").flatten().is_some());
     }
 
     // The fake PC runner is a shell script.

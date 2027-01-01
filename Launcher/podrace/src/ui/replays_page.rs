@@ -273,7 +273,7 @@ impl App {
         menu_switch(ui, "Save co-op runs", &mut settings.save_replays, "Save co-op runs as replays, in both games.");
         if pc {
             ui.add_enabled_ui(!self.pc_starting && self.pc_game.is_none(), |ui| {
-                let hint = "Save PC solo runs as replays. Background loads finish at once and Skip intro is off while recording.";
+                let hint = "Save PC solo runs as replays. Background loads finish at once while recording.";
                 menu_switch(ui, "Save solo runs", &mut settings.pc_record_solo, hint);
             });
         } else {

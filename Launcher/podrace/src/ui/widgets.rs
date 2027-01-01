@@ -299,6 +299,31 @@ pub(super) fn wide_button(ui: &mut egui::Ui, text: &str, primary: bool, enabled:
     ui.add_enabled_ui(enabled, |ui| ui.add_sized(size, big_button(text, primary && enabled))).inner.clicked()
 }
 
+/// A field for a code with the button that uses it. True when it's used, with the button or Enter.
+pub(super) fn code_row(ui: &mut egui::Ui, code: &mut String, hint: &str, button: &str, enabled: bool) -> bool {
+    const BUTTON: Vec2 = Vec2::new(80.0, 44.0);
+    let row = Vec2::new(ui.available_width(), BUTTON.y);
+    ui.allocate_ui_with_layout(row, Layout::left_to_right(Align::Center), |ui| {
+        let edit = ui.add(
+            egui::TextEdit::singleline(code)
+                .hint_text(hint)
+                .char_limit(9)
+                .font(display(22.0))
+                .align(Align2::CENTER_CENTER)
+                // As tall as the button.
+                .margin(Margin::symmetric(8, 11))
+                .desired_width(row.x - BUTTON.x - ui.spacing().item_spacing.x),
+        );
+        if edit.changed() {
+            code.make_ascii_uppercase();
+        }
+        let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+        let clicked = ui.add_enabled(enabled, big_button(button, false).min_size(BUTTON)).clicked();
+        enabled && (clicked || enter)
+    })
+    .inner
+}
+
 /// A line or two of fine print.
 pub(super) fn small(ui: &mut egui::Ui, text: &str) {
     ui.add(egui::Label::new(RichText::new(text).small().color(WEAK)).wrap());
