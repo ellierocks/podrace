@@ -41,6 +41,13 @@ pub(super) fn clear_readonly(path: &Path) {
     if let Ok(meta) = std::fs::symlink_metadata(path) {
         let mut perms = meta.permissions();
         if perms.readonly() {
+            // For its owner only: set_readonly(false) would let everyone write to it here.
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                perms.set_mode(perms.mode() | 0o200);
+            }
+            #[cfg(not(unix))]
             perms.set_readonly(false);
             let _ = std::fs::set_permissions(path, perms);
         }

@@ -223,6 +223,7 @@ $FOREIGN"
   bundle_deps() {
     ldd "$1" | sed -n 's/^\s*\(\S*\) => \(\/\S*\) .*$/\1 \2/p' | while read -r name path; do
       name="${name##*/}"
+      # shellcheck disable=SC2337 # One short line is written before grep can end.
       printf '%s\n' "$name" | grep -Eq "$SYSTEM" && continue
       [ -e "$PKG/lib/$name" ] && continue
       install -m 755 "$(readlink -f "$path")" "$PKG/lib/$name"

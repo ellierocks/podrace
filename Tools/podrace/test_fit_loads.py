@@ -50,7 +50,7 @@ class FitLoads(unittest.TestCase):
     def test_rounding_does_not_rule_out_the_fastest_time(self):
         line = fit_loads.line
         for off in (-1e-12, 1e-12):
-            def rounded(samples):
+            def rounded(samples, off=off):
                 slopes, apart = line(samples)
                 return (slopes[0] + off, *slopes[1:]), apart
             with mock.patch.object(fit_loads, "line", rounded):

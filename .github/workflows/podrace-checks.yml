@@ -1,7 +1,8 @@
 # Podrace PR checks run before a merge to main, which the next beta ships (podrace-release.yml).
 #
 # - launcher: the launcher, room server and protocol tests.
-# - app: the launcher and room server build without the tests' features.
+# - app: the launcher and room server build without the tests' features, and nothing in them or in the
+#   scripts looks like a mistake (Tools/podrace/lint.sh).
 # - launcher-windows: the launcher's tests on Windows.
 # - room-server: the Cloudflare Worker and podrace-server against the same tests, when either changed.
 # - gc: the GameCube mod kit, examples and shipped mod files.
@@ -138,15 +139,16 @@ jobs:
           workspaces: Launcher
           shared-key: podrace-app
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - name: The app builds
+      - name: The app builds, and nothing looks like a mistake
         if: steps.docs.outputs.docs_only == ''
-        working-directory: Launcher
-        run: cargo check --workspace --locked
+        run: Tools/podrace/lint.sh
 
-  # Most players are on Windows, and the launcher has code of its own there.
+  # Most players are on Windows, and the launcher has code of its own there, which lint.sh doesn't see.
   launcher-windows:
     runs-on: windows-2025
     timeout-minutes: 30
+    env:
+      RUSTFLAGS: -D warnings
     steps:
       - name: Keep LF line endings
         run: git config --global core.autocrlf false
