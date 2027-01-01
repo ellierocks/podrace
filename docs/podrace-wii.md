@@ -40,6 +40,10 @@ Homebrew Channel. It remembers what you chose.
 - **Codes** are the Gecko codes that Podrace has, each off until you turn it on. The recording keeps the ones that were on,
   and Podrace names them with the run.
 - **Log for troubleshooting** writes `ndebug.log` on the SD card. Attach it when you report a problem.
+- **Load test** has the game go through its level loads by itself, to measure how long they take on your Wii: one pass in
+  about 15 minutes, or ten in under 3 hours. Leave the Wii alone until it turns itself off. The test has a blank memory card
+  of its own, so yours isn't touched. Podrace lists the recording as **Load test**, not as a run. It is off again the next
+  time.
 
 ## Get your runs
 
