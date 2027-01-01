@@ -89,7 +89,8 @@ adapter first and number the controllers in the order it finds them instead of b
 The original takes the larger of the stick's two axes for how far it's pushed and runs from 80%. A round stick reaches only 71% of each
 axis on a diagonal, so a full push there walks. Podrace stretches the circle to the square the game expects and keeps the angle.
 Stick calibration comes before that. Where a corner was measured past the circle, the launcher gives the game the circle's edge instead
-(`Shape::encode` in `../podrace/src/pc_stick.rs`), or a calibration made with another tool or range would bring the walk back.
+(`Shape::encode` in `../podrace/src/pc_stick.rs`), or a calibration made with another tool or range would bring the walk back. Calibrations from
+before 1.1.7 had GameCube notches at the wrong angles, so the launcher straightens those as it reads them (`Saved` there).
 
 The left stick's dead zone is 24% of the tilt, or the player's own (`PODRACE_PC_DEAD_ZONES`). The game has one too, up to about 30%
 with a stick straight to one side. So below 24%, `shape_stick` gives the game its slowest walk as soon as the stick leaves the
