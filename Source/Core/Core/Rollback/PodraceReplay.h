@@ -150,7 +150,7 @@ struct Loaded
 constexpr size_t kLsw1SaveChapters = 22;
 constexpr u16 kChapterUnlocked = 1;
 constexpr u16 kChapterComplete = 2;
-constexpr u16 kChapterTrueJedi = 4;
+// 4: True Jedi.
 constexpr u16 kChapterMinikit = 8;
 
 // LSW1's current level-table index, pending (loading) level, pause flag and room-split signals

@@ -58,11 +58,10 @@ void ForEachUniversalSetting(F&& f, bool fast_loads = false)
 {
   // CPU and timing. Each host uses its own JIT (JitArm64 on Mac, Jit64 on PC); both compute the
   // same game (see MAIN_ACCURATE_NANS below).
-  f(Config::MAIN_CPU_THREAD, SessionDualCore() != 0);
-  f(Config::MAIN_SYNC_GPU, SessionDualCore() == 2);
+  f(Config::MAIN_CPU_THREAD, SessionDualCore());
+  f(Config::MAIN_SYNC_GPU, false);
   // Dual core needs the deterministic GPU thread to compute the same on every machine.
-  f(Config::MAIN_GPU_DETERMINISM_MODE,
-    std::string(SessionDualCore() != 0 ? "fake-completion" : "auto"));
+  f(Config::MAIN_GPU_DETERMINISM_MODE, std::string(SessionDualCore() ? "fake-completion" : "auto"));
   f(Config::MAIN_CPU_CORE, TestCpuCore().value_or(PowerPC::DefaultCPUCore()));
   f(Config::MAIN_OVERCLOCK_ENABLE, false);
   f(Config::MAIN_OVERCLOCK, 1.0f);
@@ -454,72 +453,20 @@ bool TestNoAfp()
   return EnvIs("ORCA_TEST_NO_AFP", "1");
 }
 
-int TestDualCore()
-{
-  const std::string value = GetEnv("ORCA_TEST_DUAL_CORE");
-  if (!SessionActive() || value.empty())
-    return 0;
-  return value == "sync" ? 2 : value == "1" ? 1 : 0;
-}
-
-int SessionDualCore()
+bool SessionDualCore()
 {
   // Outside a session (tools, tests, a plain run) the engine stays single core.
   if (!SessionActive())
-    return 0;
-  if (!GetEnv("ORCA_TEST_DUAL_CORE").empty())
-    return TestDualCore();
-  static const int dual = [] {
+    return false;
+  static const bool dual = [] {
     // Sessions stay single core by default until Windows pacing is verified (upstream saw slow
     // frames on Windows Gate B); YG_DUAL_CORE=1 opts into next-gen deterministic dual core.
     const bool on = GetEnv("YG_DUAL_CORE") == "1";
     NOTICE_LOG_FMT(CORE, "Orca: sessions run {}",
                    on ? "dual core (YG_DUAL_CORE=1)" : "single core");
-    return on ? 1 : 0;
-  }();
-  return dual;
-}
-
-bool SessionDualCoreNG()
-{
-  if (SessionDualCore() == 0)
-    return false;
-  static const bool ng = [] {
-    const bool on = GetEnv("ORCA_DUALCORE_NG") != "0";
-    NOTICE_LOG_FMT(CORE, "Orca: dual core {}", on ? "next gen" : "legacy (ORCA_DUALCORE_NG=0)");
     return on;
   }();
-  return ng;
-}
-
-bool DualCoreReadWait()
-{
-  static const bool on = [] {
-    const bool wait = GetEnv("ORCA_DUALCORE_READWAIT") != "0";
-    if (!wait)
-      NOTICE_LOG_FMT(CORE, "Orca: next-gen dual core without the draw-done wait");
-    return wait;
-  }();
-  return on;
-}
-
-bool DualCoreStallGiveUp()
-{
-  static const bool on = [] {
-    const bool give_up = GetEnv("ORCA_DUALCORE_STALL_GIVEUP") == "1";
-    if (give_up)
-      NOTICE_LOG_FMT(CORE, "Orca: next-gen dual core stalls give up after 10 s (test rig)");
-    return give_up;
-  }();
-  return on;
-}
-
-std::optional<int> TestShaderWaitMs()
-{
-  const std::string value = GetEnv("ORCA_TEST_SHADER_WAIT_MS");
-  if (!SessionActive() || value.empty())
-    return std::nullopt;
-  return std::clamp(std::atoi(value.c_str()), 0, 600'000);
+  return dual;
 }
 
 std::optional<int> ShaderWaitLimitS()
@@ -530,19 +477,10 @@ std::optional<int> ShaderWaitLimitS()
   return std::clamp(std::atoi(value.c_str()), 60, 900);
 }
 
-std::optional<u32> TestFxcFlags()
-{
-  const std::string value = GetEnv("ORCA_TEST_FXC_FLAGS");
-  if (!SessionActive() || value.empty())
-    return std::nullopt;
-  return static_cast<u32>(std::strtoul(value.c_str(), nullptr, 16));
-}
-
 bool TestOverridesActive()
 {
-  return TestSkipRender() || TestNetDelayMs().has_value() ||
-         TestSnapshotEvery() != 0 || TestFullSnapshots() || TestNoAfp() ||
-         TestCpuCore().has_value() || TestDualCore() != 0;
+  return TestSkipRender() || TestNetDelayMs().has_value() || TestSnapshotEvery() != 0 ||
+         TestFullSnapshots() || TestNoAfp() || TestCpuCore().has_value();
 }
 
 const Sram* SessionSram()

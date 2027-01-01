@@ -9,8 +9,8 @@
 
 #include <imgui.h>
 
-// The overlay's drawing primitives: outlined text, a plate and a notice card. Drawn with the host's
-// ImGui over the presented picture, so they are display only and never touch emulation. Sizes are
+// The overlay's drawing primitives: outlined text and a notice card. Drawn with the host's ImGui
+// over the presented picture, so they are display only and never touch emulation. Sizes are
 // pixels; `unit` is 1% of the picture's height (OverlayUnit). Call from the video thread inside the
 // ImGui frame.
 namespace Orca::UX::Kit
@@ -48,8 +48,6 @@ struct Box
   ImVec2 min, max;
 };
 
-// A raised panel over [min, max].
-void Plate(ImDrawList* dl, ImVec2 min, ImVec2 max, float unit, float alpha = 1);
 // One line of title text. Returns its box.
 Box Title(ImDrawList* dl, ImVec2 pos, float unit, std::string_view text, float size = 5.0f,
           Align align = Align::Left, float alpha = 1);

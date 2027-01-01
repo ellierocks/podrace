@@ -69,11 +69,7 @@ public:
   // game can see.
   bool DualCoreNG() const { return m_dualcore_ng; }
   // Tests: next-gen dual core without a session.
-  void SetDualCoreNGForTest(bool on)
-  {
-    m_dualcore_ng = on && m_use_deterministic_gpu_thread;
-    m_dualcore_read_wait = m_dualcore_ng;
-  }
+  void SetDualCoreNGForTest(bool on) { m_dualcore_ng = on && m_use_deterministic_gpu_thread; }
   bool UseSyncGPU() const { return m_config_sync_gpu; }
 
   // Next-gen dual core, CPU thread: runs `action` on the video thread when it has decoded every
@@ -103,7 +99,7 @@ public:
   // for the video thread to get there (when the CPU thread signals the game).
   void NotePreprocessedSyncPoint()
   {
-    if (m_dualcore_read_wait)
+    if (m_dualcore_ng)
       m_sync_point_pending = true;
   }
   void WaitForSyncPoints();
@@ -160,8 +156,6 @@ private:
   // and can change at runtime.
   bool m_use_deterministic_gpu_thread = false;
   bool m_dualcore_ng = false;
-  bool m_dualcore_read_wait = false;
-  bool m_dualcore_stall_give_up = false;
 
   CoreTiming::EventType* m_event_sync_gpu = nullptr;
 
@@ -222,7 +216,6 @@ private:
   std::atomic<u8*> m_video_decoded_ptr = nullptr;
   bool m_reported_split_action = false;
   bool m_reported_passed_action = false;
-  u64 m_stream_stalls = 0;
 
   std::atomic<int> m_sync_ticks = 0;
   bool m_syncing_suspended = false;

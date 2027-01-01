@@ -25,9 +25,8 @@ private:
   BackendInfo m_saved_backend_info;
 };
 
-TEST_F(VideoConfigValidity, KnownModesValidateByDefault)
+TEST_F(VideoConfigValidity, UnknownAAModeBecomesNone)
 {
-  EXPECT_TRUE(g_backend_info.bAAModesReady);
   g_backend_info.AAModes = {1, 4};
   VideoConfig config;
   config.iMultisamples = 4;
@@ -44,33 +43,11 @@ TEST_F(VideoConfigValidity, KnownModesValidateByDefault)
   EXPECT_EQ(config.iMultisamples, 1u);
 }
 
-TEST_F(VideoConfigValidity, DeferredModesPreserveSupportedAAAndValidateAdapter)
+TEST_F(VideoConfigValidity, UnknownAdapterBecomesTheFirst)
 {
-  g_backend_info.bAAModesReady = false;
   VideoConfig config;
   config.iAdapter = 5;
-  config.iMultisamples = 8;
   config.VerifyValidity();
   EXPECT_EQ(config.iAdapter, 0);
-  EXPECT_EQ(config.iMultisamples, 8u);
-
-  g_backend_info.AAModes = {1, 4, 8};
-  g_backend_info.bAAModesReady = true;
-  config.VerifyValidity();
-  EXPECT_EQ(config.iMultisamples, 8u);
-}
-
-TEST_F(VideoConfigValidity, DeferredUnsupportedAAIsClampedWhenReady)
-{
-  g_backend_info.bAAModesReady = false;
-  VideoConfig config;
-  config.iMultisamples = 8;
-  config.VerifyValidity();
-  EXPECT_EQ(config.iMultisamples, 8u);
-
-  g_backend_info.AAModes = {1, 4};
-  g_backend_info.bAAModesReady = true;
-  config.VerifyValidity();
-  EXPECT_EQ(config.iMultisamples, 1u);
 }
 }  // namespace

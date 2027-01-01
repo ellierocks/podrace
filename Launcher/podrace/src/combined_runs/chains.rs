@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use crate::{pc, pc_replays, replays};
-use super::{compute_any_percent, evaluate_continuity, overall_continuity, AnyPercentTiming, CombinedRun, Continuity, Platform, SegmentInfo};
+use super::{compute_any_percent, evaluate_continuity, overall_continuity, CombinedRun, Continuity, Platform, SegmentInfo};
 
 /// Maximum idle gap between consecutive segments to suggest an automatic chain (20 minutes).
 const MAX_AUTO_CHAIN_GAP_SECS: u64 = 20 * 60;
@@ -16,8 +16,6 @@ pub struct SuggestedChain {
     pub paths: Vec<PathBuf>,
     pub sha256s: Vec<String>,
     pub title: String,
-    pub any_percent: Option<AnyPercentTiming>,
-    pub overall_continuity: Continuity,
     pub summary: String,
 }
 
@@ -277,8 +275,6 @@ fn detect_chains_from_candidates(
             paths: chain_paths,
             sha256s: hashes,
             title,
-            any_percent,
-            overall_continuity: overall,
             summary,
         }
     };

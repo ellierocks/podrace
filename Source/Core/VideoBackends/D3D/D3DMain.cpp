@@ -78,12 +78,9 @@ void VideoBackend::InitBackendInfo(const WindowSystemInfo& wsi)
 
 void VideoBackend::FillBackendInfo()
 {
-  // Probe device-dependent caps with temporary devices, as before 0.3.80: in the app, deferring
-  // them to the real device made every warm Play reach the game's first frame ~1 s later
-  // (2026-10-24). ORCA_TEST_D3D_PROBE=deferred (agent A/B runs only) keeps the 0.3.80 path,
-  // where session boots query them once from the real device in Initialize.
-  const bool query_device = D3D::device || !Orca::SessionActive() ||
-                            Orca::GetEnv("ORCA_TEST_D3D_PROBE") != "deferred";
+  // Before there is a real device, this probes device-dependent caps with temporary ones. Leaving
+  // them to the real device made every warm Play in the app reach the game's first frame ~1 s later
+  // (2026-10-24).
 
   g_backend_info.api_type = APIType::D3D;
   g_backend_info.MaxTextureSize = D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION;
@@ -121,7 +118,7 @@ void VideoBackend::FillBackendInfo()
   g_backend_info.bSupportsCoarseDerivatives = true;
   g_backend_info.bSupportsTextureQueryLevels = true;
   g_backend_info.bSupportsLodBiasInSampler = true;
-  g_backend_info.bSupportsLogicOp = query_device && D3D::SupportsLogicOp(g_Config.iAdapter);
+  g_backend_info.bSupportsLogicOp = D3D::SupportsLogicOp(g_Config.iAdapter);
   g_backend_info.bSupportsSettingObjectNames = true;
   g_backend_info.bSupportsPartialMultisampleResolve = true;
   g_backend_info.bSupportsDynamicVertexLoader = false;
@@ -129,11 +126,7 @@ void VideoBackend::FillBackendInfo()
 
   g_backend_info.Adapters = D3DCommon::GetAdapterNames();
   g_backend_info.DriverVersion = D3DCommon::GetAdapterDriverVersion(g_Config.iAdapter);
-  g_backend_info.bAAModesReady = query_device;
-  if (query_device)
-    g_backend_info.AAModes = D3D::GetAAModes(g_Config.iAdapter);
-  else
-    g_backend_info.AAModes.clear();
+  g_backend_info.AAModes = D3D::GetAAModes(g_Config.iAdapter);
 
   // Override optional features if we are actually booting.
   if (D3D::device)
@@ -162,7 +155,7 @@ bool VideoBackend::Initialize(const WindowSystemInfo& wsi)
   Orca::BootPhase::Mark(Orca::BootPhase::Phase::VideoDevice);
 
   FillBackendInfo();
-  // Validate deferred AA modes before copying the config or creating any renderer resources.
+  // Check the config against the real device before copying it or creating any renderer resources.
   if (Orca::SessionActive())
     g_Config.VerifyValidity();
   UpdateActiveConfig();

@@ -479,34 +479,34 @@ int main(void) {
     SetEnvironmentVariableA("PODRACE_PC_TEST_VBLANK_HZ", "60");
     assert(!pacing_vblank_enabled(NULL, 60));
     SetEnvironmentVariableA("PODRACE_PC_TEST_VBLANK_HZ", NULL);
-    pacing_wait(NULL);
+    pacing_wait_linked(NULL, NULL);
     double start = pacing_now_ms();
     // Early starts must not accumulate or shorten the 120-step schedule.
     for (int i = 0; i < 60; ++i)
-        pacing_wait(i % 2 ? NULL : correction);
+        pacing_wait_linked(NULL, i % 2 ? NULL : correction);
     // Simulate a 65 ms hitch (within the 100 ms cap): subsequent frames must catch up
     // so all 120 steps still finish in 2.000 s of wall time.
     Sleep(65);
     int caught = 0;
     for (int i = 60; i < 120; ++i) {
-        pacing_wait(NULL);
+        pacing_wait_linked(NULL, NULL);
         if (pacing_catching_up())
             ++caught;
     }
     double elapsed_ms = pacing_now_ms() - start;
     // Simulate a >100 ms stall (150 ms): must reset rather than building an unbounded backlog.
     Sleep(150);
-    pacing_wait(NULL);
+    pacing_wait_linked(NULL, NULL);
     assert(!pacing_catching_up());
     double after_stall = pacing_now_ms();
-    pacing_wait(NULL);
+    pacing_wait_linked(NULL, NULL);
     double post_stall_gap = pacing_now_ms() - after_stall;
     BOOL wakes = test_wake();
     // Timer release still adapts when latent sync is off, and catch-up frames don't mark late.
     pacing_timer_release(TRUE, 165, FALSE);
     pacing_reanchor();
     for (int i = 0; i < 40; ++i) {
-        pacing_wait(NULL);
+        pacing_wait_linked(NULL, NULL);
         double start = pacing_step_start();
         assert(start > 0.0);
         assert(pacing_ready(start + 1.5));
@@ -514,7 +514,7 @@ int main(void) {
     }
     assert(pacing_release_wait() < RELEASE_INITIAL_MS);
     Sleep(40);
-    pacing_wait(NULL);
+    pacing_wait_linked(NULL, NULL);
     assert(vsync_hold_until() == 0.0);
     assert(pacing_ready(pacing_now_ms()));
     pacing_timer_release(FALSE, 0, FALSE);

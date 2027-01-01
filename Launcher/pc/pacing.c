@@ -706,8 +706,6 @@ static void begin_step(double now) {
         vsync_step_start(now);
 }
 
-void pacing_wait(BOOL (*try_pre_correct)(double slack_ms)) { pacing_wait_linked(NULL, try_pre_correct); }
-
 void pacing_wait_linked(HANDLE wake_event, BOOL (*try_pre_correct)(double slack_ms)) {
     init_pace_timer();
     has_saved_target = FALSE;

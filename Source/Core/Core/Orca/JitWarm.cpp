@@ -5,7 +5,6 @@
 
 #include <algorithm>
 #include <chrono>
-#include <cstdlib>
 #include <cstring>
 #include <deque>
 #include <mutex>
@@ -197,8 +196,6 @@ private:
 
   bool m_checked = false;
   bool m_enabled = false;
-  int m_budget_us = BUDGET_US;
-  int m_test_slow_us = 0;     // ORCA_TEST_JITWARM_SLOW_US: adds this much to each compile
   bool m_log_frames = false;  // ORCA_JITWARM_LOG=1: a line per boundary that compiled
   std::string m_path;
   std::string m_seed_path;  // Orca's shipped list, used when the player has none (SeedPath)
@@ -257,16 +254,12 @@ bool State::Enabled()
     return m_enabled;
   m_checked = true;
   m_enabled = SessionActive() && ActiveProfile() && GetEnv("ORCA_JITWARM") != "0";
-  if (const std::string budget = GetEnv("ORCA_JITWARM_BUDGET_US"); !budget.empty())
-    m_budget_us = std::clamp(std::atoi(budget.c_str()), 0, 100'000);
-  if (const std::string slow = GetEnv("ORCA_TEST_JITWARM_SLOW_US"); !slow.empty())
-    m_test_slow_us = std::clamp(std::atoi(slow.c_str()), 0, 10'000);
   const std::string log = GetEnv("ORCA_JITWARM_LOG");
   m_log_frames = log == "1";
   m_path = FilePath();
   m_seed_path = SeedPath();
   if (m_enabled)
-    NOTICE_LOG_FMT(ROLLBACK, "JIT warm-up: on ({}, {} us per frame)", m_path, m_budget_us);
+    NOTICE_LOG_FMT(ROLLBACK, "JIT warm-up: on ({}, {} us per frame)", m_path, BUDGET_US);
   return m_enabled;
 }
 
@@ -357,7 +350,7 @@ void State::Start()
   m_status.assign(m_known.size(), Status::Waiting);
   m_cursor = 0;
   m_next_sweep = 0;
-  m_warming = !m_known.empty() && m_budget_us > 0;
+  m_warming = !m_known.empty();
   m_compiled = m_present = m_discarded = m_no_room = m_sweeps = 0;
   m_first_frame = m_last_frame = -1;
   m_ms = m_max_frame_ms = 0;
@@ -487,12 +480,12 @@ void State::Warm(const Core::CPUThreadGuard& guard)
   // The first sweep compiles nearly everything during loading; later sweeps mostly find the
   // remaining blocks still not in RAM, during play.
   const auto deadline =
-      start + std::chrono::microseconds(m_sweeps == 0 ? m_budget_us : LATE_BUDGET_US);
+      start + std::chrono::microseconds(m_sweeps == 0 ? BUDGET_US : LATE_BUDGET_US);
   // The first sweep gets at least this far, past the budget if it must (see LEAD), but never past
   // MAX_SWEEP_US.
   const std::size_t must_reach =
       m_sweeps == 0 ? PacedTarget(m_due, m_cursor, m_frame, LEAD) : m_cursor;
-  const auto hard_deadline = start + std::chrono::microseconds(std::max(m_budget_us, MAX_SWEEP_US));
+  const auto hard_deadline = start + std::chrono::microseconds(MAX_SWEEP_US);
   bool compiled_here = false;
   const int compiled_before = m_compiled, discarded_before = m_discarded;
   const std::size_t cursor_before = m_cursor;
@@ -574,15 +567,6 @@ void State::Warm(const Core::CPUThreadGuard& guard)
         const JitBlock* slow = cache.GetBlockFromStartAddress(b.effective, flags);
         NOTICE_LOG_FMT(ROLLBACK, "JIT warm-up: frame {}: {:08x} took {:.2f} ms ({} instructions)",
                        m_frame, b.effective, compile_ms, slow ? slow->originalSize : 0);
-      }
-    }
-    if (m_test_slow_us > 0)
-    {
-      // Simulates a slower host's compile (tests the schedule, not the JIT).
-      const auto until =
-          std::chrono::steady_clock::now() + std::chrono::microseconds(m_test_slow_us);
-      while (std::chrono::steady_clock::now() < until)
-      {
       }
     }
     compiled_here = true;

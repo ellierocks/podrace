@@ -93,8 +93,6 @@ void PrioritizeThread(LatencyThread thread);
 //                            detection (Common/ArmCPUDetect.cpp), so it applies outside sessions
 //                            too; on x86-64 it only marks the key.
 //   ORCA_TEST_CPUCORE=N      run CPU core N instead of the JIT: 0 interpreter, 5 cached interpreter
-// Not in TestOverridesActive, since it can't change the game:
-//   ORCA_TEST_SHADER_WAIT_MS=N  the boot's shader wait (WaitForBootCompile) gives up after N ms.
 // Scripted pads, including the stdio test driver before its first snapshot arrives.
 bool HarnessInputActive();
 bool TestSkipRender();
@@ -107,31 +105,14 @@ int TestSnapshotEvery();  // 0: unset
 bool TestFullSnapshots();
 bool TestNoAfp();
 std::optional<PowerPC::CPUCore> TestCpuCore();
-// ORCA_TEST_DUAL_CORE in a session (rig only): 1 = dual core, 2 = dual core with Sync GPU ("sync"), 0 = unset.
-int TestDualCore();
-// What a session runs: TestDualCore() when set, else single core unless YG_DUAL_CORE=1.
-// 0 outside a session. Same values as TestDualCore().
-int SessionDualCore();
-// Next-gen deterministic dual core: the video thread never changes emulated state and nothing
-// the CPU thread does waits on its progress. On whenever SessionDualCore() is, unless
-// ORCA_DUALCORE_NG=0, which keeps the older dual-core behaviour for A/B runs.
-bool SessionDualCoreNG();
-// Next-gen dual core: when the game sees a draw done or PE token, the CPU thread first waits for
-// the video thread to get there, since the game may then reuse the memory the commands before it
-// read. ORCA_DUALCORE_READWAIT=0 turns it off for measurements; emulation is the same either way.
-bool DualCoreReadWait();
-// Test rigs: a next-gen dual core present or draw-done wait that stalls for 10 s gives up and
-// lets the run go on (the stall is logged, and the rig fails the row). ORCA_DUALCORE_STALL_GIVEUP=1
-// turns it on; without it the wait goes on, logging the stall every 10 s.
-bool DualCoreStallGiveUp();
-std::optional<int> TestShaderWaitMs();
+// YG_DUAL_CORE=1: a session runs dual core instead of single core. False outside a session. It is
+// next-gen deterministic dual core: the video thread never changes emulated state (see
+// FifoManager::DualCoreNG).
+bool SessionDualCore();
 // ORCA_SHADER_WAIT_S: how long the app lets a session's boot wait for shaders, in seconds (60-900).
 // Set by an app that keeps a boot alive while `orca shaders` lines arrive; otherwise the boot waits
 // at most 60 s.
 std::optional<int> ShaderWaitLimitS();
-// ORCA_TEST_FXC_FLAGS (hex): the D3DCOMPILE_* flags FXC compiles with (D3DCommon/Shader.cpp), for
-// timing other optimization levels. Rendering only, so not in the lobby key.
-std::optional<u32> TestFxcFlags();
 bool TestOverridesActive();
 
 // Loads a game's profile; nullopt and a reason when there is none, the revision differs or a line

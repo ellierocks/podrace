@@ -80,7 +80,7 @@ def play(args, out, part):
                 print(f"part {part} {shown - start:.0f} s: step {state[6]}, start {state[7]}, blocks {state[4]}, "
                       f"level {words(0x4093ac, 2)}, loaded {words(0x4093e4, 1)[0]}, mailbox {op}, "
                       f"frame hook {words(0x25c0c, 1)[0]:x}", flush=True)
-            produced, stopped = state[4], state[12]
+            produced = state[4]
             # The game's stream: what it does, and its track. Nothing plays yet before the first step.
             doing, _, _, track = struct.unpack(">4h", os.pread(memory, 8, 0x1bb44c))
             if state[6] and doing > 0 and track > 0:

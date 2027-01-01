@@ -265,8 +265,6 @@ void ShaderCache::WaitForBootCompile()
   Clock::duration limit = BOOT_WAIT;
   if (const std::optional<int> app_s = Orca::ShaderWaitLimitS())
     limit = std::chrono::seconds(*app_s);
-  if (const std::optional<int> test_ms = Orca::TestShaderWaitMs())
-    limit = std::chrono::milliseconds(*test_ms);
   const size_t threads = g_ActiveConfig.GetShaderPrecompilerThreads();
 
   // Counts pipelines still compiling, plus the shader stages they wait on. Stages are counted too

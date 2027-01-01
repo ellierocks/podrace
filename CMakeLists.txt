@@ -134,7 +134,6 @@ option(ENCODE_FRAMEDUMPS "Encode framedumps in AVI format" ON)
 option(ENABLE_GPROF "Enable gprof profiling (must be using Debug build)" OFF)
 option(FASTLOG "Enable all logs" OFF)
 
-# TODO: Add DSPSpy
 option(DSPTOOL "Build dsptool" OFF)
 
 # RetroAchievements developer tools require Windows hooks
@@ -901,7 +900,6 @@ set(CPACK_RPM_PACKAGE_LICENSE GPL-2.0)
 # TODO: CPACK_RESOURCE_FILE_WELCOME
 # TODO: CPACK_PACKAGE_ICON
 # TODO: CPACK_NSIS_*
-# TODO: Use CPack components for DSPSpy, etc => cpack_add_component
 
 # Debian Specific. Install dpkg-dev for automatic deps generation
 set(CPACK_DEBIAN_PACKAGE_SHLIBDEPS ON)

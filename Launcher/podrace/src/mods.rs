@@ -18,6 +18,7 @@ use crate::RoomMode;
 /// Comes before the list in the DLL. `mods.py` has the same line.
 const MARKER: &[u8] = b"PODRACE-PC-MODS\n";
 
+#[cfg(test)]
 pub const BABY_MENU: &str = "baby-menu";
 pub const NAMETAGS: &str = "nametags";
 

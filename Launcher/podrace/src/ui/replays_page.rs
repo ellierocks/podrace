@@ -2931,13 +2931,6 @@ mod tests {
             paths: vec![PathBuf::from("/replays/0.podrace-pc"), PathBuf::from("/replays/1.podrace-pc")],
             sha256s: vec!["aaa".into(), "bbb".into()],
             title: "Any% Run (2 segments)".into(),
-            any_percent: Some(combined_runs::AnyPercentTiming {
-                start_frame: 60,
-                end_frame: 44000,
-                gameplay_frames: 88940,
-                rta_secs: Some(1500),
-            }),
-            overall_continuity: combined_runs::Continuity::SaveVerified,
             summary: "2 segments · Any% 24:42.33 · Save verified".into(),
         });
         app.pc_combined.push(combined_runs::CombinedRun {
