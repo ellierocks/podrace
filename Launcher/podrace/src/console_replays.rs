@@ -969,7 +969,7 @@ pub(crate) mod tests {
         assert_eq!(fs::read(playback.pads).unwrap(), fs::read(&dest).unwrap());
         // Nothing the card has of the run is lost: the copy can be put together as it was.
         for file in [&path, &dest] {
-            let Contents { header, save, blocks } = contents(file, u32::MAX).unwrap();
+            let Contents { header, save, blocks, .. } = contents(file, u32::MAX).unwrap();
             assert_eq!(save, None);
             assert_eq!([&[header.unwrap()], blocks.as_slice()].concat().concat(), original);
         }
