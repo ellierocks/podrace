@@ -4,13 +4,15 @@
 //! room's signal relay just before Start, as on PC (pc_saves.rs).
 //!
 //! The player's own card is `<data>/gc-saves/card.gci`. The emulator writes the whole card to `playing.raw` once the
-//! game has saved (ORCA_LINK_CARD_OUT), and `keep` takes the saves out of that.
+//! game has saved (ORCA_LINK_CARD_OUT), and `keep` takes the saves out of that. `run.gci` and `playing-run.raw` are the same
+//! for a run from the Free Play save (start_saves.rs).
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use crate::console_replays::{gci_count, DENTRY_SIZE, GC_BLOCK_SIZE};
 use crate::pc_saves::write_file;
+use crate::start_saves::Kept;
 
 /// The blocks that saves can have on the smallest card, which every run has: 4 Mbit.
 const MAX_BLOCKS: usize = 59;
@@ -145,35 +147,56 @@ fn dir(data: &Path) -> PathBuf {
     data.join("gc-saves")
 }
 
-/// Writes `card` for the emulator to start with. `keeps`: what the game saves goes on the player's own card.
-pub fn stage(data: &Path, card: &Card, keeps: bool) -> std::io::Result<Files> {
+/// The card with what's kept there, and what the emulator writes it from.
+fn files(kept: Kept) -> (&'static str, &'static str) {
+    match kept {
+        Kept::Own => ("card.gci", "playing.raw"),
+        Kept::Run => ("run.gci", "playing-run.raw"),
+    }
+}
+
+/// Writes `card` for the emulator to start with. `kept`: where what the game saves goes, if anywhere.
+pub fn stage(data: &Path, card: &Card, kept: Option<Kept>) -> std::io::Result<Files> {
     let dir = dir(data);
     std::fs::create_dir_all(&dir)?;
     let start = (!card.is_blank()).then(|| dir.join("start.bin"));
     if let Some(path) = &start {
         write_file(path, &card.chunk())?;
     }
-    Ok(Files { start, keep: keeps.then(|| dir.join("playing.raw")) })
+    Ok(Files { start, keep: kept.map(|kept| dir.join(files(kept).1)) })
 }
 
-/// The player's own memory card.
-pub fn own(data: &Path) -> std::io::Result<Card> {
+/// What My saves starts from, and where its saves go: the last run from the Free Play save, or else the player's own
+/// memory card.
+pub fn mine(data: &Path) -> std::io::Result<(Card, Kept)> {
     keep(data)?; // From a run that Podrace didn't see the end of.
-    match std::fs::read(dir(data).join("card.gci")) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Card::default()),
-        read => Card::new(read?).ok_or_else(|| std::io::Error::other("gc-saves/card.gci is damaged")),
+    for kept in [Kept::Run, Kept::Own] {
+        let name = files(kept).0;
+        match std::fs::read(dir(data).join(name)) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            read => {
+                let card = Card::new(read?).ok_or_else(|| std::io::Error::other(format!("gc-saves/{name} is damaged")))?;
+                return Ok((card, kept));
+            }
+        }
     }
+    Ok((Card::default(), Kept::Own))
 }
 
-/// After a run: what the game saved goes on the player's own card.
+/// After a run: what the game saved goes where it's kept.
 pub fn keep(data: &Path) -> std::io::Result<()> {
-    let playing = dir(data).join("playing.raw");
+    keep_in(data, Kept::Run).and(keep_in(data, Kept::Own))
+}
+
+fn keep_in(data: &Path, kept: Kept) -> std::io::Result<()> {
+    let (card, playing) = files(kept);
+    let playing = dir(data).join(playing);
     let raw = match std::fs::read(&playing) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
         read => read?,
     };
     match Card::from_raw(&raw) {
-        Some(card) if !card.is_blank() => write_file(&dir(data).join("card.gci"), card.gci())?,
+        Some(saved) if !saved.is_blank() => write_file(&dir(data).join(card), saved.gci())?,
         Some(_) => {}
         None => {
             std::fs::rename(&playing, playing.with_file_name("unreadable.raw"))?;
@@ -181,6 +204,19 @@ pub fn keep(data: &Path) -> std::io::Result<()> {
         }
     }
     std::fs::remove_file(playing)
+}
+
+/// A run from the Free Play save has saves that My saves goes on from.
+pub fn has_run(data: &Path) -> bool {
+    let (card, playing) = files(Kept::Run);
+    dir(data).join(card).exists() || dir(data).join(playing).exists()
+}
+
+/// My saves is the player's own memory card again. The run's stays as `run-old.gci`.
+pub fn leave_run(data: &Path) -> std::io::Result<()> {
+    keep_in(data, Kept::Run)?;
+    let run = dir(data).join(files(Kept::Run).0);
+    if run.try_exists()? { std::fs::rename(&run, run.with_file_name("run-old.gci")) } else { Ok(()) }
 }
 
 #[cfg(test)]
@@ -284,8 +320,9 @@ pub(crate) mod tests {
     #[test]
     fn a_run_goes_on_from_the_last_one() {
         let data = tempfile::tempdir().unwrap();
+        let own = |data: &Path| mine(data).map(|(card, kept)| { assert_eq!(kept, Kept::Own); card });
         assert!(own(data.path()).unwrap().is_blank());
-        let files = stage(data.path(), &Card::default(), true).unwrap();
+        let files = stage(data.path(), &Card::default(), Some(Kept::Own)).unwrap();
         assert!(files.start.is_none());
         let playing = files.keep.unwrap();
         std::fs::write(&playing, raw(&save())).unwrap();
@@ -297,8 +334,35 @@ pub(crate) mod tests {
         assert!(keep(data.path()).is_err());
         assert_eq!(own(data.path()).unwrap(), card);
 
-        let files = stage(data.path(), &card, false).unwrap();
+        let files = stage(data.path(), &card, None).unwrap();
         assert!(files.keep.is_none());
         assert_eq!(std::fs::read(files.start.unwrap()).unwrap(), card.chunk());
+    }
+
+    #[test]
+    fn my_saves_goes_on_from_a_free_play_run_until_it_is_left() {
+        let data = tempfile::tempdir().unwrap();
+        let data = data.path();
+        let own = Card::new(gci("FILE_V6", 1, 9)).unwrap();
+        std::fs::create_dir_all(dir(data)).unwrap();
+        std::fs::write(dir(data).join("card.gci"), own.gci()).unwrap();
+
+        // One that didn't save leaves nothing to go on from.
+        let template = crate::start_saves::free_play_card();
+        let files = stage(data, &template, Some(Kept::Run)).unwrap();
+        assert!(!has_run(data));
+        assert_eq!(mine(data).unwrap(), (own.clone(), Kept::Own));
+
+        // This one did, and then Podrace closed.
+        std::fs::write(files.keep.unwrap(), raw(&save())).unwrap();
+        assert!(has_run(data));
+        let (run, kept) = mine(data).unwrap();
+        assert_eq!((kept, &run.gci()[DENTRY_SIZE..]), (Kept::Run, &save()[DENTRY_SIZE..]));
+        assert_eq!(std::fs::read(dir(data).join("card.gci")).unwrap(), own.gci());
+
+        leave_run(data).unwrap();
+        assert!(!has_run(data));
+        assert_eq!(mine(data).unwrap(), (own, Kept::Own));
+        leave_run(data).unwrap();
     }
 }

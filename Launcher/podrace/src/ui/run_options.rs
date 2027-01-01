@@ -108,13 +108,23 @@ impl App {
                     }
                 });
             shown.response.on_hover_text(match (start, game) {
-                (RunStart::FreePlay, _) => "Every run starts from speedrun.com's save for these categories. What you save in the game isn't kept.",
+                (RunStart::FreePlay, _) => "Every run starts from speedrun.com's save for these categories. To go on from what you saved in the last one, pick My saves.",
                 (RunStart::Blank, _) => "Every run starts with a new memory card. What you save in the game isn't kept.",
                 (RunStart::Own, RoomMode::GameCube) => "What you save in the game is there in your next run, alone or in a room you host.",
                 (RunStart::Own, RoomMode::Pc) => "What you save in the game is there in your next run. Rooms you host have saves of their own.",
             });
         });
         ui.spacing_mut().interact_size.y = height;
+        let playing = self.run.is_some() || self.solo.is_some() || self.pc_game.is_some() || self.pc_starting;
+        if start == RunStart::Own && !playing && self.goes_on(game) {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new("Goes on from your last Free Play run.").small().color(WEAK));
+                let leave = ui.link(RichText::new("Use my own saves").small());
+                if leave.on_hover_text("Puts that run's saves aside. Your own are as you left them.").clicked() {
+                    self.leave_free_play(game);
+                }
+            });
+        }
     }
 }
 

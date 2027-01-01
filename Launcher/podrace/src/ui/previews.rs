@@ -429,7 +429,7 @@ pub(crate) fn enter_room(app: &mut App, mode: RoomMode, seat: u8, partner: bool)
         host_gone: false,
         host_saves: None,
         host_card: None,
-        keeps_card: false,
+        card_kept: None,
         host_start: Default::default(),
         _pc_lock: None,
         session: 0,

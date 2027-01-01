@@ -212,7 +212,7 @@ impl App {
             host_gone: false,
             host_saves: None,
             host_card: None,
-            keeps_card: false,
+            card_kept: None,
             host_start: Default::default(),
             _pc_lock: pc_lock,
             peer_away: false,
@@ -761,7 +761,7 @@ impl App {
             .is_some_and(|run| run.mode == RoomMode::GameCube)
         {
             self.after_run();
-            if self.lobby.as_ref().is_some_and(|l| l.keeps_card) {
+            if self.lobby.as_ref().is_some_and(|l| l.card_kept.is_some()) {
                 self.keep_card();
             }
         }

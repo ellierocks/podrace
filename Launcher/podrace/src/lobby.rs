@@ -41,8 +41,8 @@ pub(crate) struct Lobby {
     pub(crate) host_saves: Option<pc_saves::Saves>,
     /// GameCube: the memory card that both games start with, as the host sent it just before Start.
     pub(crate) host_card: Option<gc_saves::Card>,
-    /// What the game saves goes on this player's own card: they host, and the run started with it.
-    pub(crate) keeps_card: bool,
+    /// Where what the game saves goes, if this player hosts and it's kept.
+    pub(crate) card_kept: Option<start_saves::Kept>,
     /// The guest's: what the host's runs start from, as the host last said.
     pub(crate) host_start: start_saves::RunStart,
     /// Protect pc-link from another launcher until we leave the room.

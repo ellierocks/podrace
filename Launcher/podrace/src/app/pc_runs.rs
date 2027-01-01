@@ -78,7 +78,7 @@ impl App {
                 if let Some(path) = replay {
                     self.finish_pc_replay(path, matches!(code, Some(0 | pc::RESET_CODE)), dir.clone());
                 }
-                self.keep_solo_options(dir);
+                self.keep_solo_saves(dir);
                 // The game's fast reset (Ctrl+Shift+R) closes it with code 4.
                 if code == Some(pc::RESET_CODE) {
                     self.start_pc(true, pc::dxvk_passed(&log));
@@ -94,17 +94,22 @@ impl App {
                 self.pc_game = None;
                 self.share_over();
                 if let Some(path) = replay {
-                    self.finish_pc_replay(path, false, dir);
+                    self.finish_pc_replay(path, false, dir.clone());
                 }
+                self.keep_solo_saves(dir);
             }
         }
         false
     }
 
-    /// After a solo run from the Free Play save: what the player set in the game's own options goes back to the install,
-    /// where it can.
-    fn keep_solo_options(&mut self, dir: Option<std::path::PathBuf>) {
-        if let (Some(dir), Some(Ok(install))) = (dir, self.pc_install().cloned()) {
+    /// After a solo run from the Free Play save, or one that went on from it: its saves are kept, and what the player
+    /// set in the game's own options goes back to the install, where it can.
+    fn keep_solo_saves(&mut self, dir: Option<std::path::PathBuf>) {
+        let Some(dir) = dir else { return };
+        if let Err(e) = pc_saves::keep_run(&dir, &self.dirs.data) {
+            self.notice = Some(format!("Couldn't keep what the game saved: {e}."));
+        }
+        if let Some(Ok(install)) = self.pc_install().cloned() {
             let _ = pc_saves::keep(&dir, &self.dirs.data, &install.root);
         }
     }
@@ -146,7 +151,14 @@ impl App {
             }
         };
         let start = self.settings.pc_start;
-        let slots = (start == start_saves::RunStart::FreePlay).then(start_saves::free_play_slots);
+        let slots = match pc_saves::run_slots(&self.dirs.data) {
+            Ok(_) if start == start_saves::RunStart::FreePlay => Some(start_saves::free_play_slots()),
+            Ok(slots) => slots,
+            Err(e) => {
+                self.error = Some(format!("Couldn't read the saves of your Free Play run: {e}"));
+                return;
+            }
+        };
         let used: Vec<_> = mods.iter().map(|m| mods::Used::new(RoomMode::Pc, m, &[0])).collect();
         self.pc_starting = true;
         self.save_settings();
@@ -335,7 +347,11 @@ impl App {
             names: game::seat_names(lobby.seat, &self.settings.name, &peer.player.name),
             mods,
             record: record.clone(),
-            keeps_saves: start == start_saves::RunStart::Own,
+            kept: if start == start_saves::RunStart::FreePlay || pc_saves::has_run(&self.dirs.data) {
+                start_saves::Kept::Run
+            } else {
+                start_saves::Kept::Own
+            },
             dxvk_passed,
         };
         self.save_settings();

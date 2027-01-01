@@ -949,7 +949,7 @@ fn a_gamecube_run_does_not_start_when_the_players_mods_differ() {
 fn a_gamecube_room_starts_from_the_hosts_saves() {
     use podrace_proto::ServerMsg;
 
-    use super::{gc_saves, start_saves::RunStart, ClientMsg, RoomMode::GameCube};
+    use super::{gc_saves, start_saves::{Kept, RunStart}, ClientMsg, RoomMode::GameCube};
     let dirs = [tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap()];
     let [mut host, mut guest] = dirs.each_ref().map(|dir| super::ui::previews::app(dir.path(), true));
     let join = |app: &mut super::App, seat| {
@@ -964,10 +964,10 @@ fn a_gamecube_room_starts_from_the_hosts_saves() {
     let card_file = host.dirs.data.join("gc-saves/card.gci");
     std::fs::create_dir_all(card_file.parent().unwrap()).unwrap();
     std::fs::write(&card_file, own.gci()).unwrap();
-    for (start, card, keeps) in [
-        (RunStart::Own, own, true),
-        (RunStart::Blank, gc_saves::Card::default(), false),
-        (RunStart::FreePlay, super::start_saves::free_play_card(), false),
+    for (start, card, kept) in [
+        (RunStart::Own, own, Some(Kept::Own)),
+        (RunStart::Blank, gc_saves::Card::default(), None),
+        (RunStart::FreePlay, super::start_saves::free_play_card(), Some(Kept::Run)),
     ] {
         host.settings.gc_start = start;
         let sent = join(&mut host, 0);
@@ -984,9 +984,9 @@ fn a_gamecube_room_starts_from_the_hosts_saves() {
             }
         }
         assert_eq!(guest.next_start(GameCube), start);
-        for (app, keeps) in [(&host, keeps), (&guest, false)] {
+        for (app, kept) in [(&host, kept), (&guest, None)] {
             let lobby = app.lobby.as_ref().unwrap();
-            assert_eq!((lobby.host_card.as_ref(), lobby.keeps_card), (Some(&card), keeps), "{start:?}");
+            assert_eq!((lobby.host_card.as_ref(), lobby.card_kept), (Some(&card), kept), "{start:?}");
         }
         assert!(!guest.lobby.as_ref().unwrap().ready, "they readied up for another start");
     }
@@ -1206,7 +1206,7 @@ fn closing_podrace_finishes_pc_coop_saves_replay_and_playback_cleanup() {
     std::fs::write(run_dir.join("lsw_0/LSW.BIN"), &slot_bytes).unwrap();
     std::fs::write(run_dir.join("lsw_0/CODE.BIN"), &code_bytes).unwrap();
     std::fs::write(run_dir.join(super::pc_saves::OPTIONS), &opts_bytes).unwrap();
-    super::pc_saves::mark_host(&run_dir).unwrap();
+    super::pc_saves::mark(&run_dir, super::start_saves::Kept::Own).unwrap();
 
     // Create an in-progress PC replay file with recorded frames but no footer yet.
     let replay_root = super::pc_replays::root(&app.dirs.data);

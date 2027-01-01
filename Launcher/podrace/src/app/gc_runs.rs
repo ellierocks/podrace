@@ -168,10 +168,10 @@ impl App {
             self.error = Some("The host's saves didn't arrive. Try starting again.".into());
             return;
         };
-        let keeps = lobby.seat == 0 && lobby.keeps_card;
+        let kept = lobby.card_kept.filter(|_| lobby.seat == 0);
         let Some(lobby) = &self.lobby else { return };
         let Some(peer) = &lobby.peer else { return };
-        let card_files = match gc_saves::stage(&self.dirs.data, &card, keeps) {
+        let card_files = match gc_saves::stage(&self.dirs.data, &card, kept) {
             Ok(files) => files,
             Err(e) => {
                 lobby.room.send(ClientMsg::Ended { reason: "couldn't prepare the saves".into() });
@@ -342,9 +342,16 @@ impl App {
                     return;
                 }
             };
-            let saves = match self.settings.pc_start {
-                start_saves::RunStart::FreePlay => pc_saves::with_slots(saves, start_saves::free_play_slots()),
-                _ => saves,
+            let saves = match pc_saves::run_slots(&self.dirs.data) {
+                Ok(_) if self.settings.pc_start == start_saves::RunStart::FreePlay => {
+                    pc_saves::with_slots(saves, start_saves::free_play_slots())
+                }
+                Ok(Some(slots)) => pc_saves::with_slots(saves, slots),
+                Ok(None) => saves,
+                Err(e) => {
+                    self.error = Some(format!("Couldn't read the saves of your Free Play run: {e}"));
+                    return;
+                }
             };
             let Some(lobby) = &mut self.lobby else { return };
             lobby.room.send(ClientMsg::Signal {
@@ -352,11 +359,11 @@ impl App {
             });
             lobby.host_saves = Some(saves);
         } else {
-            let card = self.my_card().and_then(|(card, keeps)| {
+            let card = self.my_card().and_then(|(card, kept)| {
                 let message = card.to_message().map_err(|e| format!("Couldn't send your saves: {e}"))?;
-                Ok((card, keeps, message))
+                Ok((card, kept, message))
             });
-            let (card, keeps, message) = match card {
+            let (card, kept, message) = match card {
                 Ok(card) => card,
                 Err(why) => {
                     self.error = Some(why);
@@ -365,7 +372,7 @@ impl App {
             };
             let Some(lobby) = &mut self.lobby else { return };
             lobby.room.send(ClientMsg::Signal { data: message });
-            (lobby.host_card, lobby.keeps_card) = (Some(card), keeps);
+            (lobby.host_card, lobby.card_kept) = (Some(card), kept);
         }
         let Some(lobby) = &mut self.lobby else { return };
         lobby.starting = true;
@@ -423,8 +430,8 @@ impl App {
             return;
         };
         self.save_settings();
-        let card = self.my_card().and_then(|(card, keeps)| {
-            let files = gc_saves::stage(&self.dirs.data, &card, keeps).map_err(|e| format!("Couldn't prepare the saves: {e}"))?;
+        let card = self.my_card().and_then(|(card, kept)| {
+            let files = gc_saves::stage(&self.dirs.data, &card, kept).map_err(|e| format!("Couldn't prepare the saves: {e}"))?;
             Ok((card, files))
         });
         let (card, card_files) = match card {

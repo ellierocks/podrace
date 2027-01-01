@@ -61,9 +61,11 @@ opens its save menu after a purchase. Once there is a save on the card, the titl
 
 - **New memory card** is blank in every run.
 - **Free Play and Minikit Rush** is [speedrun.com's save](https://www.speedrun.com/lsw/resources) for those categories. Load
-  it from the game's menu.
+  it from the game's menu. Every run starts from it afresh.
 
-What you save in a run from either of them isn't kept, and your own memory card stays as it was. In a room the host's
+If the game closes in the middle of a Free Play or Minikit Rush run, switch to **My saves** to go on from what you last
+saved in it. For the next run, pick **Free Play and Minikit Rush** again. Your own saves are kept apart: **Use my own
+saves** under **Start from** goes back to them. What you save on a new memory card isn't kept. In a room the host's
 choice counts.
 
 ### Loads

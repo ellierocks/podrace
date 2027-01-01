@@ -1,8 +1,11 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 //! What a run starts from: the player's own saves, a new memory card, or the save that Free Play and Minikit Rush
 //! runs start from. Those come with Podrace, one for each version of the game, as speedrun.com has them
-//! (https://www.speedrun.com/lsw/resources). Every run starts from them as they are, and what the game saves in one
-//! isn't kept.
+//! (https://www.speedrun.com/lsw/resources). Every run starts from them as they are.
+//!
+//! What the game saves in such a run is kept apart from the player's own saves, and "My saves" goes on from it until
+//! they leave it or save in another such run. So a run whose game closed goes on with My saves, a new one starts from
+//! the save again, and their own saves are never written over.
 
 use serde::{Deserialize, Serialize};
 
@@ -17,6 +20,14 @@ const FREE_PLAY_PC: [(&str, &[u8]); 2] = [
     ("lsw_5/LSW.BIN", include_bytes!("../assets/saves/lsw_5/LSW.BIN")),
     ("lsw_5/CODE.BIN", include_bytes!("../assets/saves/lsw_5/CODE.BIN")),
 ];
+
+/// Where what the game saves in a run is kept.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kept {
+    Own,
+    /// With the last run from the Free Play save.
+    Run,
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

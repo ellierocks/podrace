@@ -139,8 +139,8 @@ pub struct LinkPlan {
     pub mods: Vec<Mod>,
     /// The `.podrace-pc` file to record this run in, when saving that kind of run is on.
     pub record: Option<PathBuf>,
-    /// The host's: what the game saves goes back to the saves it started from.
-    pub keeps_saves: bool,
+    /// Where the host keeps what the game saves.
+    pub kept: crate::start_saves::Kept,
     /// See `dxvk_passed`.
     pub dxvk_passed: bool,
 }
@@ -638,6 +638,7 @@ pub fn launch(
 ) -> Result<SoloGame, String> {
     if let Some((dir, saves)) = &start {
         crate::pc_saves::prepare(dir, install, saves)?;
+        crate::pc_saves::mark(dir, crate::start_saves::Kept::Run).map_err(|e| format!("Couldn't mark your saves for recovery: {e}"))?;
     }
     let dir = start.map(|(dir, _)| dir);
     let log = &rotate_log(log);
@@ -751,8 +752,8 @@ pub fn launch_link(
         Some(plan),
         None,
     )?;
-    if plan.seat == 0 && plan.keeps_saves {
-        crate::pc_saves::mark_host(run_dir)
+    if plan.seat == 0 {
+        crate::pc_saves::mark(run_dir, plan.kept)
             .map_err(|e| format!("Couldn't mark your co-op saves for recovery: {e}"))?;
     }
     if WINE {
@@ -1162,7 +1163,7 @@ mod tests {
             names: ["Ada".into(), "Bo".into()],
             mods: vec![shipped("baby-menu"), shipped("other")],
             dxvk_passed: false,
-            keeps_saves: false,
+            kept: crate::start_saves::Kept::Own,
             record: None,
         };
         let mut command = Command::new("/bin/sh");

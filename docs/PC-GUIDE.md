@@ -88,8 +88,10 @@ you.
 A co-op run uses the **host's** saves and game options, and the host keeps the progress. Your solo saves stay separate.
 
 **Start from: Free Play and Minikit Rush**, under the run's options, starts every run from
-[speedrun.com's save](https://www.speedrun.com/lsw/resources) for those categories. Load it from the game's menu. What you
-save in such a run isn't kept, and your own saves stay as they were. In a room the host's choice counts.
+[speedrun.com's save](https://www.speedrun.com/lsw/resources) for those categories. Load it from the game's menu.
+If the game closes in the middle of such a run, switch to **My saves** to go on from what you last saved in it. For the
+next run, pick **Free Play and Minikit Rush** again. Your own saves are kept apart: **Use my own saves** under **Start
+from** goes back to them. In a room the host's choice counts.
 
 **Ctrl+Shift+R** in the game restarts it. Online, both games restart together.
 
