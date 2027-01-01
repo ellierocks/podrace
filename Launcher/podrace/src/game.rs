@@ -361,6 +361,8 @@ impl Filming {
             replay_env(&mut command, plan, &filming._files, &plan.seat_names);
             let (to, ring) = crate::video::env_parts(to);
             command.env("PODRACE_VIDEO", to).env_remove("PODRACE_VIDEO_RING");
+            // The adapter stays free for the Controls page and the next game.
+            command.env("ORCA_NO_LOCAL_INPUT", "1");
             if let Some(ring) = ring {
                 command.env("PODRACE_VIDEO_RING", ring);
             }

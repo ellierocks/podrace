@@ -3,10 +3,11 @@
 
 #include "Core/HW/GCPad.h"
 
-#include <cstdlib>
+#include <string>
 
 #include "Common/Common.h"
 #include "Core/HW/GCPadEmu.h"
+#include "Core/Orca/Profile.h"
 #include "InputCommon/ControllerEmu/ControlGroup/ControlGroup.h"
 #include "InputCommon/ControllerEmu/StickGate.h"
 #include "InputCommon/ControllerInterface/ControllerInterface.h"
@@ -22,8 +23,9 @@ static Common::EventHook s_gamepads_hook;
 // A port's calibration and dead zone aren't for another type of gamepad in the same place.
 static void FollowGamepads()
 {
-  const char* const gamepads = std::getenv("PODRACE_GC_GAMEPADS");
-  if (!gamepads)
+  // A name can have any letter in it, which std::getenv loses on Windows.
+  const std::string gamepads = Orca::GetEnv("PODRACE_GC_GAMEPADS");
+  if (gamepads.empty())
     return;
   const auto devices = g_controller_interface.GetAllDeviceStrings();
   for (int port = 0; port < s_config.GetControllerCount(); ++port)

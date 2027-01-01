@@ -3,7 +3,7 @@
 use super::controls_page::GAP;
 use super::*;
 use crate::pc_input::{device, Kind};
-use crate::pc_stick::{safe_dead_zone, Place, Rolling, Shape, Step, MOST_DEAD, RETURNS};
+use crate::pc_stick::{Place, Rolling, Shape, Step, MOST_DEAD, RETURNS};
 
 pub(super) enum StickControl {
     Start,
@@ -77,7 +77,7 @@ impl App {
             feed(rolling, moves, now);
             if let Step::Done(found) = rolling.step() {
                 self.pc_rolling = None;
-                if let Some(dead) = safe_dead_zone(found.off, USUAL_DEAD) {
+                if let Some(dead) = found.dead_zone(USUAL_DEAD) {
                     self.settings.calibrate(n, found.shape);
                     self.settings.set_pc_dead_zone(n, Some(dead).filter(|&dead| dead != USUAL_DEAD));
                     self.notice = Some(done(dead, USUAL_DEAD));

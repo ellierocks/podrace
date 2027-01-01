@@ -4,7 +4,7 @@
 use super::stick_card::{done, feed, stick_card, DeadView, StickControl, StickView, TOO_WORN};
 use super::*;
 use crate::gc_sticks::{self, ADAPTER, USUAL_DEAD};
-use crate::pc_stick::{safe_dead_zone, Rolling, Shape, Step, GATE};
+use crate::pc_stick::{Rolling, Shape, Step, GATE};
 use crate::settings::GamepadStick;
 
 /// What the card is about.
@@ -46,17 +46,20 @@ impl App {
         };
         let on_adapter = source == Source::Adapter;
         let device = if on_adapter { port + ADAPTER } else { port };
-        if now.is_none() || self.binding.is_some() || self.gc_rolling.as_ref().is_some_and(|r| r.device != device) {
+        let name = match &source {
+            Source::Adapter => None,
+            Source::Gamepad(name) => Some(name.clone()),
+        };
+        let other = self.gc_rolling.as_ref().is_some_and(|r| r.device != device || r.gamepad != name);
+        if now.is_none() || self.binding.is_some() || other {
             self.gc_rolling = None;
         }
         if let (Some(rolling), Some(now)) = (&mut self.gc_rolling, now) {
             feed(rolling, moves, now);
             if let Step::Done(found) = rolling.step() {
                 self.gc_rolling = None;
-                // Full tilt is nearer on a gamepad (Shape::gate).
-                let least = |ways: [f32; 8]| ways.into_iter().fold(f32::MAX, f32::min);
-                let nearer = if on_adapter { 1.0 } else { least(found.shape.gate()) / least(found.shape.reach()).min(1.0) };
-                if let Some(dead) = safe_dead_zone(found.off / nearer, USUAL_DEAD) {
+                let dead = if on_adapter { found.dead_zone(USUAL_DEAD) } else { found.dolphin_dead_zone(USUAL_DEAD) };
+                if let Some(dead) = dead {
                     self.notice = Some(done(dead, USUAL_DEAD));
                     self.set_gc_stick(port, &source, Some(Some(found.shape)), Some(dead));
                 } else {
@@ -99,7 +102,11 @@ impl App {
             },
         };
         match stick_card(ui, &view) {
-            Some(StickControl::Start) => self.gc_rolling = Some(Rolling::new(device, on_adapter)),
+            Some(StickControl::Start) => {
+                let mut rolling = Rolling::new(device, on_adapter);
+                rolling.gamepad = name;
+                self.gc_rolling = Some(rolling);
+            }
             Some(StickControl::Cancel) => self.gc_rolling = None,
             Some(StickControl::Remove) => self.set_gc_stick(port, &source, Some(None), None),
             Some(StickControl::Dead(percent)) => {
