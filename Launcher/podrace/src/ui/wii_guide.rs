@@ -8,27 +8,25 @@ impl App {
     pub(super) fn card_notes(&mut self, ui: &mut egui::Ui) {
         let old = self.cards.iter().find(|c| c.recorder == Recorder::Old && c.problem.is_none());
         let old = old.map(|c| c.root.clone()).filter(|_| !self.wii_guide && !self.installing_recorder);
-        let waiting = self.only_on_cards.iter().filter(|r| !r.copied_before).count();
-        let waiting = if self.console_copy.is_some() { 0 } else { waiting };
-        if waiting == 0 && old.is_none() {
+        if self.unreadable_on_cards == 0 && old.is_none() {
             return;
         }
         ui.vertical(|ui| {
             ui.spacing_mut().item_spacing.y = 4.0;
-            self.show_card_notes(ui, waiting, old);
+            self.show_card_notes(ui, old);
         });
     }
 
-    fn show_card_notes(&mut self, ui: &mut egui::Ui, waiting: usize, old: Option<std::path::PathBuf>) {
-        if waiting > 0 {
-            let text = match waiting {
-                1 => "1 recording is only on the SD card.".into(),
-                n => format!("{n} recordings are only on the SD card."),
+    fn show_card_notes(&mut self, ui: &mut egui::Ui, old: Option<std::path::PathBuf>) {
+        if self.unreadable_on_cards > 0 {
+            let text = match self.unreadable_on_cards {
+                1 => "1 recording on the SD card can't be read. It's damaged or from a newer Podrace.".into(),
+                n => format!("{n} recordings on the SD card can't be read. They're damaged or from a newer Podrace."),
             };
-            if note(ui, &text, if waiting == 1 { "Copy it here" } else { "Copy them here" }) {
-                let new = self.only_on_cards.iter().filter(|r| !r.copied_before);
-                self.copy_recordings(new.cloned().collect());
-            }
+            ui.horizontal(|ui| {
+                dot(ui, ACCENT);
+                ui.add(egui::Label::new(RichText::new(text).color(WEAK)).wrap());
+            });
         }
         if let Some(root) = old {
             if note(ui, "The SD card has an older podrace.dol.", "Update it") {

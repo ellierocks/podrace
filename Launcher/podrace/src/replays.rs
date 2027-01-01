@@ -111,7 +111,7 @@ impl Meta {
     }
 
     pub fn date(&self) -> String {
-        wall_date(self.wall_time())
+        if self.console.is_some() { console_date(self.started) } else { wall_date(self.wall_time()) }
     }
 
     pub fn mod_names(&self) -> Vec<String> {
@@ -640,7 +640,7 @@ pub fn load(path: &Path) -> Option<Replay> {
     held.timeline.iter().for_each(|(tag, data)| timeline.add(*tag, data));
 
     let meta = held.meta.unwrap_or_default();
-    let console_time = std::mem::take(&mut splitter.time);
+    let console_time = splitter.time.clone();
     let mut attempts = splitter.finish();
     if let Some(copy) = meta.console.as_ref().and_then(|c| c.attempt.as_ref()) {
         attempts.retain(|a| a.start == copy.start);
@@ -760,7 +760,33 @@ pub fn list(root: &Path) -> Vec<Replay> {
 
 /// Newest first, whatever clock each was recorded by.
 pub fn sort(replays: &mut [Replay]) {
-    replays.sort_by_cached_key(|r| std::cmp::Reverse(r.meta.wall_time()));
+    replays.sort_by_cached_key(|r| {
+        let number = r.meta.console.as_ref().map_or(0, |c| c.number);
+        std::cmp::Reverse((placed(r), number))
+    });
+}
+
+/// When a recording goes in the list. One from a Wii whose clock is ahead goes by when its file was written,
+/// or it would stay above every later run.
+fn placed(replay: &Replay) -> u64 {
+    if !replay.meta.console.as_ref().is_some_and(|_| ahead(replay.meta.started)) {
+        return replay.meta.wall_time();
+    }
+    let written = fs::metadata(&replay.path).and_then(|m| m.modified()).ok();
+    let written = written.and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |t| t.as_secs());
+    // A card's own times are by the same clock.
+    if ahead(written) { local(now()) } else { local(written) }
+}
+
+/// Whether a console's clock can't have been right, as that is still to come. A day is for time zones.
+fn ahead(started: u64) -> bool {
+    started > now() + 24 * 60 * 60
+}
+
+/// The date that a console gave a recording, and whose date it is if it can't be right.
+pub fn console_date(started: u64) -> String {
+    let date = wall_date(started);
+    if ahead(started) { format!("Wii clock: {date}") } else { date }
 }
 
 /// Creates a new single-file `.podrace` replay, named for the time (UTC) it started, with its
@@ -876,6 +902,30 @@ mod tests {
         assert_eq!(civil(0), (1970, 1, 1, 0, 0, 0));
         assert_eq!(civil(1_796_481_845), (2026, 12, 5, 14, 44, 5));
         assert_eq!(civil(951_782_400), (2000, 2, 29, 0, 0, 0));
+    }
+
+    #[test]
+    fn a_wii_clock_that_is_ahead_does_not_keep_a_run_on_top() {
+        let dir = tempfile::tempdir().unwrap();
+        let replay = |name: &str, started: u64, number: u32| {
+            let path = dir.path().join(name);
+            fs::write(&path, b"").unwrap();
+            let run = crate::console_replays::Run { path, started, number, ..Default::default() };
+            run.replay()
+        };
+        let today = now();
+        let ahead = today + 8 * 365 * 24 * 60 * 60;
+        let mut list = vec![
+            replay("old", today - 9_000_000, 1),
+            replay("ahead", ahead, 2),
+            replay("ahead again", ahead + 60, 3),
+            replay("later", today + 20 * 60 * 60, 4),
+        ];
+        sort(&mut list);
+        let numbers: Vec<_> = list.iter().map(|r| r.meta.console.as_ref().unwrap().number).collect();
+        assert_eq!(numbers, [4, 3, 2, 1]);
+        assert!(list[1].meta.date().starts_with("Wii clock: "));
+        assert_eq!(list[3].meta.date(), wall_date(list[3].meta.started));
     }
 
     #[test]
