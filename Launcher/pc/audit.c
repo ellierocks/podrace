@@ -114,6 +114,7 @@ uint16_t audit_hash(unsigned frame) {
 
 // Testing only: changes the last bit of one number in the group this frame hashes. Not of a pointer or a
 // count, which the game would crash on or write through, so what follows is only about the difference.
+// The first number, as a table can end in names and scripts, which the game would crash on too.
 void audit_test_drift(unsigned frame) {
     const BYTE *world = *(BYTE **)JP_DATA(0x7731fc);
     if (frame % AUDIT_GROUPS == COUNTERS)
@@ -121,7 +122,7 @@ void audit_test_drift(unsigned frame) {
     for (unsigned i = 0; world && i < ARRAYSIZE(tables); ++i) {
         DWORD start = *(DWORD *)(world + tables[i].offset);
         DWORD end = tables[i].group == frame % AUDIT_GROUPS ? table_end(world, start) : 0;
-        for (DWORD *word = (DWORD *)(end & ~3u); end && (DWORD)--word >= start;) {
+        for (DWORD *word = (DWORD *)start; end && (DWORD)(word + 1) <= end; ++word) {
             DWORD size = *word & 0x7fffffff;
             if (size < 0x3a800000 || size > 0x47800000 || !(*word & 0x7fffff)) // 1/1024 to 65536, and not a round one
                 continue;

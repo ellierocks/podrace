@@ -251,11 +251,15 @@ typedef uint8_t BYTE;
 typedef uint32_t DWORD;
 enum { FALSE, TRUE };
 typedef struct StateCapture StateCapture;
-typedef struct { BOOL readable; } RegionCache;
+typedef struct { BOOL readable; } Region;
+typedef struct { Region last; } RegionCache;
 enum { ALIAS = 0x50000000, OBJECT = 0x51000000, TERRAIN = 0x60000000 };
-static void find_region(RegionCache *cache, DWORD v) { cache->readable = v == ALIAS || v == OBJECT; }
+static const Region *find_region(RegionCache *cache, DWORD v) {
+    cache->last.readable = v == ALIAS || v == OBJECT;
+    return &cache->last;
+}
 static BOOL system_object_in(RegionCache *cache, DWORD v) {
-    find_region(cache, v);
+    (void)cache;
     return v == OBJECT;
 }
 static const uintptr_t replay_seeds[ROOM_SEEDS] = {0x76b024};

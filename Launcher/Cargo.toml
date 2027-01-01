@@ -6,7 +6,13 @@ members = ["proto", "server", "podrace"]
 version = "1.2.0"
 edition = "2021"
 license = "GPL-2.0-or-later"
-repository = "https://github.com/ellierocks/podrace"
+
+# Clippy looks for mistakes and not for style. Tools/podrace/lint.sh runs it, and the pull request checks run that.
+[workspace.lints.clippy]
+style = { level = "allow", priority = -1 }
+complexity = { level = "allow", priority = -1 }
+perf = { level = "allow", priority = -1 }
+single_range_in_vec_init = "allow"
 
 # Tests and dev builds keep file and line numbers in backtraces, but not the data a debugger needs to show variables.
 # That halves target/ and the linker's memory. For a debugger session, build with CARGO_PROFILE_DEV_DEBUG=2.

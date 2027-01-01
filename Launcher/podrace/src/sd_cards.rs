@@ -301,7 +301,6 @@ fn space(root: &Path) -> Option<(u64, u64)> {
         stat.assume_init()
     };
     // Their types differ between systems.
-    #[allow(clippy::unnecessary_cast)]
     let (block, all, free) = (stat.f_frsize as u64, stat.f_blocks as u64, stat.f_bavail as u64);
     Some((all * block, free * block))
 }

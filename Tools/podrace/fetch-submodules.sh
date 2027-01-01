@@ -95,8 +95,8 @@ attach() {
 attach_nested() {
   local repo=$1 ref_repo=$2
   [ -f "$repo/.gitmodules" ] || return 0
-  local sha sub
-  while read -r sha sub; do
+  local sub
+  while read -r _ sub; do
     [ -n "${sub:-}" ] || continue
     # A nested repo is a worktree of the local checkout's submodule, so its
     # config is shared. Don't submodule-update it; that would write there.

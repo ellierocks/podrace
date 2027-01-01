@@ -20,8 +20,11 @@ const EPISODES: [std::ops::Range<usize>; 3] = [0..6, 6..11, 11..17];
 const STORY: usize = 17;
 const NEW_HOPE: usize = 17;
 const CHAPTERS: usize = 18;
-/// The podrace, the gunships and Coruscant aren't in the Free Play category.
-const NOT_IN_FREE_PLAY: [usize; 3] = [3, 9, 11];
+/// The podrace, the gunships and Coruscant. They aren't in the Free Play category, and Nocuts Noships skips them.
+const VEHICLES: [usize; 3] = [3, 9, 11];
+/// A vehicle chapter that ends sooner, in 30 seconds, was skipped, as in the autosplitter. Playing one takes
+/// minutes. In frames, as a combined run's times are in those too.
+const VEHICLE_MIN_FRAMES: u32 = 30 * crate::replays::FPS;
 /// The levels that only play a chapter's outro. Asking for one ends the chapter.
 const OUTROS: [i32; 12] = [5, 12, 21, 30, 31, 42, 59, 60, 74, 82, 95, 96];
 const DINER: i32 = 123;
@@ -124,6 +127,9 @@ pub struct Run {
     pub start: Option<Point>,
     /// The chapters it finished, in order. Those lost by loading an older save aren't in it.
     pub ends: Vec<End>,
+    /// The vehicle chapters that a mod or code completed without playing them.
+    #[serde(default)]
+    pub skipped: Vec<usize>,
     /// The last chapter it went into, if it didn't finish that one.
     pub current: Option<(usize, Point)>,
     /// How often it loaded a save.
@@ -207,8 +213,8 @@ impl Run {
 
     /// The shortest stretch of Free Play that finishes all 14 levels.
     fn free_play(&self) -> Option<&[End]> {
-        let free = |e: &End| e.free_play == Some(true) && e.chapter < STORY && !NOT_IN_FREE_PLAY.contains(&e.chapter);
-        let (mut best, all) = (None::<&[End]>, (1u32 << STORY) - 1 - NOT_IN_FREE_PLAY.iter().map(|c| 1 << c).sum::<u32>());
+        let free = |e: &End| e.free_play == Some(true) && e.chapter < STORY && !VEHICLES.contains(&e.chapter);
+        let (mut best, all) = (None::<&[End]>, (1u32 << STORY) - 1 - VEHICLES.iter().map(|c| 1 << c).sum::<u32>());
         for first in (0..self.ends.len()).filter(|&i| free(&self.ends[i])) {
             let mut seen = 0;
             let last = (first..self.ends.len()).find(|&i| {
@@ -292,11 +298,16 @@ impl Run {
 
     /// What it lacks for Any%.
     fn missing(&self) -> String {
+        let skipped: Vec<usize> = self.skipped.iter().copied().filter(|&c| self.ends.iter().all(|e| e.chapter != c)).collect();
+        let were = if skipped.len() == 1 { "was" } else { "were" };
+        let names = listed(skipped.iter().map(|&c| chapters::NAMES[c].to_string()).collect());
+        let skip = format!("{names} {were} skipped, as Nocuts Noships does.");
         let mut done = [false; CHAPTERS];
         for end in self.story() {
             done[end.chapter] = true;
         }
         let count = done[..STORY].iter().filter(|d| **d).count();
+        skipped.iter().for_each(|&c| done[c] = true);
         if count == 0 {
             return "No chapter finished.".into();
         }
@@ -311,9 +322,11 @@ impl Run {
                 left.extend(missing.into_iter().map(|c| chapters::NAMES[c].to_string()));
             }
         }
-        let last = left.pop().unwrap_or_default();
-        let left = if left.is_empty() { last } else { format!("{} and {last}", left.join(", ")) };
-        format!("{count} of {STORY} chapters. Left: {left}.")
+        if left.is_empty() {
+            return format!("All {count} chapters that it played are finished. {skip}");
+        }
+        let left = format!("{count} of {STORY} chapters. Left: {}.", listed(left));
+        if skipped.is_empty() { left } else { format!("{left} {skip}") }
     }
 
     /// What the verdict rests on, and what it can't say.
@@ -384,6 +397,12 @@ impl Run {
         let any = self.time(Category::AnyPercent).or(self.complete().first().map(|(_, ms)| *ms));
         (usize::from(any.is_some()), any.map_or(0, |ms| u32::MAX - ms), self.cleared())
     }
+}
+
+/// "A, B and C".
+fn listed(mut names: Vec<String>) -> String {
+    let last = names.pop().unwrap_or_default();
+    if names.is_empty() { last } else { format!("{} and {last}", names.join(", ")) }
 }
 
 /// Where the game stopped being played.
@@ -571,6 +590,7 @@ impl Tracker {
             self.begin(None, at);
         } else if let (Some(table), Some(attempt)) = (&self.table, self.attempts.last_mut()) {
             attempt.run.ends.retain(|e| table[e.chapter].bits & COMPLETE != 0);
+            attempt.run.skipped.retain(|&c| table[c].bits & COMPLETE != 0);
         }
     }
 
@@ -636,6 +656,10 @@ impl Tracker {
             return;
         }
         let entered = *entered;
+        if VEHICLES.contains(&chapter) && at.frame.saturating_sub(entered.frame) < VEHICLE_MIN_FRAMES {
+            self.skip(chapter);
+            return;
+        }
         if let Some(run) = self.run() {
             run.ends.push(End { chapter, entered, shown, at, free_play });
             run.current = None;
@@ -655,7 +679,25 @@ impl Tracker {
         }
     }
 
+    /// A mod or code completed this vehicle chapter.
+    fn skip(&mut self, chapter: usize) {
+        if let Some(run) = self.run() {
+            run.current = run.current.filter(|&(c, _)| c != chapter);
+            if !run.skipped.contains(&chapter) {
+                run.skipped.push(chapter);
+            }
+        }
+    }
+
     fn table(&mut self, chapter: usize, bits: u16, at: Point) {
+        // Nothing but playing it completes a chapter in the stock game, or loading a save that has it.
+        let completed = bits & COMPLETE != 0 && self.table.is_none_or(|t| t[chapter].bits & COMPLETE == 0);
+        let playing = self.visit.is_some_and(|(c, ..)| c == chapter);
+        let loading = self.loaded || !self.played || self.level.is_none_or(|l| l == TITLE);
+        let finished = self.run().is_some_and(|run| run.ends.iter().any(|e| e.chapter == chapter));
+        if completed && VEHICLES.contains(&chapter) && !playing && !loading && !finished {
+            self.skip(chapter);
+        }
         let ended = self.visit.filter(|(c, _, ended)| *c == chapter && *ended);
         let ended = ended.and_then(|_| self.run()?.ends.last().map(|e| e.at));
         let saved = &mut self.table.get_or_insert_default()[chapter];
@@ -816,7 +858,7 @@ pub(crate) mod tests {
         pub fn play(&mut self, chapters: impl IntoIterator<Item = usize>) -> &mut Self {
             for c in chapters {
                 self.add(What::Level(LEVELS[c].0));
-                self.now += 7;
+                self.now += if VEHICLES.contains(&c) { 37 } else { 7 };
                 self.add(What::End(c)).add(What::Level(LEVELS[c].1));
             }
             self
@@ -851,22 +893,87 @@ pub(crate) mod tests {
         for order in [[0, 1, 2], [2, 1, 0], [1, 2, 0]] {
             let run = Script::default().new_game().play(order.into_iter().flat_map(|e| EPISODES[e].clone())).run();
             // From New Game, at the second second, to the end of the last chapter.
-            assert_eq!(run.complete(), [(Category::AnyPercent, 17 * 10_000)]);
+            assert_eq!(run.complete(), [(Category::AnyPercent, 260_000)]);
             assert_eq!(run.verdict(), Verdict::Complete);
             let segments = run.segments();
             assert_eq!(segments.len(), 17);
             assert_eq!(segments.iter().map(|s| s.ms).sum::<u32>(), segments[16].split);
-            assert_eq!(segments[16].split, 170_000);
+            assert_eq!(segments[16].split, 260_000);
         }
         let run = Script::default().new_game().play((0..17).filter(|c| ![8, 14].contains(c))).run();
         let Verdict::NotComplete(why) = run.verdict() else { panic!("{run:?}") };
         assert_eq!(why, "15 of 17 chapters. Left: Jedi Battle and Defense of Kashyyyk.");
     }
 
+    /// Nocuts Noships loads a room of a vehicle chapter for a moment and completes it. For the podrace that's an outro,
+    /// and with Skip status screens no room loads at all.
+    fn without_ships(chapters: impl IntoIterator<Item = usize>, rooms: bool) -> Script {
+        let mut script = Script::default();
+        script.new_game();
+        for c in chapters {
+            let place = (0..22).find(|&i| from_save_table(i) == Some(c)).unwrap();
+            if !VEHICLES.contains(&c) {
+                script.play_and_note([c], COMPLETE);
+                continue;
+            }
+            if rooms {
+                script.add(What::Level(if c == 3 { 31 } else { LEVELS[c].0 }));
+            }
+            script.add(What::Table(place, COMPLETE | TRUE_JEDI | MINIKIT));
+            if rooms {
+                script.add(What::End(c)).add(What::Level(LEVELS[c].1));
+            }
+        }
+        script
+    }
+
+    #[test]
+    fn a_vehicle_chapter_that_a_mod_completed_was_not_played() {
+        for rooms in [true, false] {
+            let run = without_ships(0..17, rooms).run();
+            assert_eq!((run.cleared(), run.skipped.clone()), (14, VEHICLES.to_vec()), "{rooms}");
+            let Verdict::NotComplete(why) = run.verdict() else { panic!("{run:?}") };
+            assert_eq!(
+                why,
+                "All 14 chapters that it played are finished. Mos Espa Podrace, Gunship Cavalry and Battle over \
+                 Coruscant were skipped, as Nocuts Noships does."
+            );
+            // They have no split, and no best time of a second for other runs to be compared with.
+            assert!(run.segments().iter().all(|s| !VEHICLES.contains(&s.chapter)));
+            let mut best = Best::default();
+            best.add(&run);
+            assert_eq!(VEHICLES.map(|c| best.times[c]), [None; 3]);
+
+            let run = without_ships(0..5, rooms).run();
+            assert_eq!(
+                run.verdict(),
+                Verdict::NotComplete(
+                    "4 of 17 chapters. Left: Darth Maul, Episode II and Episode III. Mos Espa Podrace was skipped, as \
+                     Nocuts Noships does."
+                        .into()
+                )
+            );
+        }
+        // Really played, its place in the table fills in as it ends.
+        let run = Script::default().new_game().play_and_note(0..17, COMPLETE).run();
+        assert_eq!((run.verdict(), run.skipped), (Verdict::Complete, vec![]));
+    }
+
+    #[test]
+    fn a_skipped_chapter_is_lost_with_the_save_it_was_in() {
+        let mut script = without_ships([2, 3], true);
+        script.load().add(What::Table(3, 0)).add(What::Level(LEVELS[2].0));
+        assert!(script.run().skipped.is_empty());
+        // A save that has it is no sign of a skip.
+        let mut script = Script::default();
+        script.add(What::Level(TITLE)).add(What::Table(3, COMPLETE)).add(What::Level(DINER)).play([4]);
+        assert!(script.run().skipped.is_empty());
+    }
+
     #[test]
     fn a_new_hope_makes_it_all_levels() {
         let run = Script::default().new_game().play(0..18).run();
-        assert_eq!(run.complete(), [(Category::AllLevels, 180_000), (Category::AnyPercent, 170_000)]);
+        assert_eq!(run.complete(), [(Category::AllLevels, 270_000), (Category::AnyPercent, 260_000)]);
         assert!(run.evidence().iter().any(|l| l.contains("Minikits") && l.contains("aren't in this recording")));
     }
 
@@ -902,7 +1009,7 @@ pub(crate) mod tests {
     #[test]
     fn free_play_counts_from_any_save() {
         let mut script = Script::default();
-        let levels = || (0..17).filter(|c| !NOT_IN_FREE_PLAY.contains(c));
+        let levels = || (0..17).filter(|c| !VEHICLES.contains(c));
         script.load().add(What::FreePlay(true)).play([4, 0]).play(levels());
         let run = script.run();
         // The two before it were practice.
@@ -1102,7 +1209,7 @@ pub(crate) mod tests {
         best.add(&untimed);
         assert_eq!(best, Best::default());
         best.add(&run);
-        assert_eq!(best.any_percent(), Some(170_000));
+        assert_eq!(best.any_percent(), Some(260_000));
         assert!(untimed.evidence().iter().any(|l| l == UNTIMED) && untimed.evidence()[0].contains("in about "));
         assert!(run.evidence().iter().all(|l| !l.contains("about")));
     }

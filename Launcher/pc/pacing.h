@@ -478,6 +478,11 @@ typedef struct {
     double deadline_late_ms; // return past the spin deadline, when entered before it
 } PaceWake;
 PaceWake pacing_sleep_until(double target_ms);
+double pacing_left(void); // ms until the next step. 0 or less when it's due
+// The next step has more to do than usual, so it begins at once. Its picture is still shown at its own time.
+void pacing_begin_early(void);
+BOOL pacing_began_early(void); // the one underway
+void pacing_doze(double ms); // for other threads, once the game's has paced a step
 PaceWake pacing_step_wake(void);
 size_t pacing_format_timer(char *text, size_t cap);
 // `missed`: the GPU was still drawing at the vblank, so done_ms isn't known.

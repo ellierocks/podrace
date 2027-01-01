@@ -452,12 +452,16 @@ static HRESULT WINAPI hooked_present(IDirect3DDevice9 *device, const RECT *sourc
             hold_wake = pacing_sleep_until(hold);
         } else {
             drawn = hold_frame(hold, &missed, &copy_end, &hold_wake);
+            if (drawn == 0.0 && !missed && pacing_began_early()) // and the GPU can't say when it's done
+                hold_wake = pacing_sleep_until(hold);
             if (missed || drawn > hold)
                 InterlockedIncrement(&late_frames);
         }
     }
     StatsGpuRelease gpu_release = gpu_frame ? gpu_probe_release(gpu_frame, hold, copy_end, gpu_ready) : GPU_NO_TARGET;
     double call_start = pacing_now_ms();
+    if (is_main)
+        late_expect(call_start + 2.0);
     showing = TRUE;
     HRESULT result = present_device(device, source, dest, target, dirty);
     showing = 0;
@@ -520,6 +524,7 @@ static HRESULT WINAPI hooked_present(IDirect3DDevice9 *device, const RECT *sourc
             .hold_wait_late_ms = hold_wake.wait_late_ms,
             .hold_late_ms = hold_wake.deadline_late_ms,
         };
+        late_take(&picture.looks);
         stats.last_present_ms = presented;
         stats.has_present = TRUE;
         if (link_current()) {
@@ -535,6 +540,7 @@ static HRESULT WINAPI hooked_present(IDirect3DDevice9 *device, const RECT *sourc
         gpu_collect();
         BOOL gameplay = stats_record_present(presented, interval_ms, has_interval, sample_to_present, has_sample,
                                             &picture, gpu_frame ? &gpu_release : NULL);
+        late_play(gameplay);
         if (gameplay && gpu_frame && gpu.available)
             gpu_commit(gpu_frame, hold, pacing_step_start());
     }
