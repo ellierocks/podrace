@@ -99,7 +99,7 @@ impl App {
         ui.horizontal(|ui| {
             ui.label("Start from");
             let shown = egui::ComboBox::from_id_salt("start from")
-                .selected_text(start.label())
+                .selected_text(pick.label())
                 .width(ui.available_width())
                 .truncate()
                 .show_ui(ui, |ui| {
@@ -107,23 +107,21 @@ impl App {
                         ui.selectable_value(pick, *start, start.label());
                     }
                 });
-            shown.response.on_hover_text(match (start, game) {
-                (RunStart::FreePlay, _) => "Every run starts from speedrun.com's save for these categories. To go on from what you saved in the last one, pick My saves.",
+            shown.response.on_hover_text(match (*pick, game) {
                 (RunStart::Blank, _) => "Every run starts with a new memory card. What you save in the game isn't kept.",
                 (RunStart::Own, RoomMode::GameCube) => "What you save in the game is there in your next run, alone or in a room you host.",
                 (RunStart::Own, RoomMode::Pc) => "What you save in the game is there in your next run. Rooms you host have saves of their own.",
+                _ => "Every run starts from speedrun.com's save for these categories. Your own saves aren't changed.",
             });
         });
         ui.spacing_mut().interact_size.y = height;
+        let free_play = *pick == RunStart::FreePlay;
+        self.continues &= free_play;
         let playing = self.run.is_some() || self.solo.is_some() || self.pc_game.is_some() || self.pc_starting;
-        if start == RunStart::Own && !playing && self.goes_on(game) {
-            ui.horizontal_wrapped(|ui| {
-                ui.label(RichText::new("Goes on from your last Free Play run.").small().color(WEAK));
-                let leave = ui.link(RichText::new("Use my own saves").small());
-                if leave.on_hover_text("Puts that run's saves aside. Your own are as you left them.").clicked() {
-                    self.leave_free_play(game);
-                }
-            });
+        if free_play && !playing && self.has_last_run(game) {
+            option(ui, "Continue my last run", &mut self.continues, None,
+                "If the game closed, go on from what you last saved in that run.",
+                "This is for one run. The next starts from speedrun.com's save again.");
         }
     }
 }
@@ -233,6 +231,37 @@ mod tests {
             assert_eq!(app.settings.dual_core, seat == 0);
             app.sync_host_room_settings();
             assert_eq!(app.lobby.as_ref().unwrap().room_settings.dual_core, seat == 0);
+        }
+    }
+
+    #[test]
+    fn a_free_play_run_can_be_continued_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = previews::app(dir.path(), true);
+        app.settings.emulator = std::env::current_exe().ok();
+        let label = "Continue my last run";
+        for pc in [false, true] {
+            let game = if pc { RoomMode::Pc } else { RoomMode::GameCube };
+            app.settings.play_pc = pc;
+            let offered = |app: &mut App| render(app, 820.0, false).iter().any(|(s, _)| s == label);
+            (app.settings.gc_start, app.settings.pc_start) = (RunStart::FreePlay, RunStart::FreePlay);
+            app.continues = true;
+            assert!(!offered(&mut app), "nothing was saved yet");
+            assert_eq!(app.my_start(game), RunStart::FreePlay);
+
+            let saved = app.dirs.data.join(if pc { "pc-free-play/lsw_5" } else { "gc-saves" });
+            std::fs::create_dir_all(&saved).unwrap();
+            std::fs::write(saved.join(if pc { "LSW.BIN" } else { "run.gci" }), b"saves").unwrap();
+            assert!(offered(&mut app));
+            assert_eq!(app.my_start(game), RunStart::LastRun);
+            app.start_used();
+            assert_eq!(app.my_start(game), RunStart::FreePlay);
+
+            // Another pick takes the tick off.
+            app.continues = true;
+            (app.settings.gc_start, app.settings.pc_start) = (RunStart::Own, RunStart::Own);
+            assert!(!offered(&mut app) && !app.continues);
+            assert_eq!(app.my_start(game), RunStart::Own);
         }
     }
 

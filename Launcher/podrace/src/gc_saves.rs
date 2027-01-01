@@ -166,21 +166,13 @@ pub fn stage(data: &Path, card: &Card, kept: Option<Kept>) -> std::io::Result<Fi
     Ok(Files { start, keep: kept.map(|kept| dir.join(files(kept).1)) })
 }
 
-/// What My saves starts from, and where its saves go: the last run from the Free Play save, or else the player's own
-/// memory card.
-pub fn mine(data: &Path) -> std::io::Result<(Card, Kept)> {
-    keep(data)?; // From a run that Podrace didn't see the end of.
-    for kept in [Kept::Run, Kept::Own] {
-        let name = files(kept).0;
-        match std::fs::read(dir(data).join(name)) {
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            read => {
-                let card = Card::new(read?).ok_or_else(|| std::io::Error::other(format!("gc-saves/{name} is damaged")))?;
-                return Ok((card, kept));
-            }
-        }
+/// The saves kept there. Blank if the game hasn't saved yet. `keep` first.
+pub fn read(data: &Path, kept: Kept) -> std::io::Result<Card> {
+    let name = files(kept).0;
+    match std::fs::read(dir(data).join(name)) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Card::default()),
+        read => Card::new(read?).ok_or_else(|| std::io::Error::other(format!("gc-saves/{name} is damaged"))),
     }
-    Ok((Card::default(), Kept::Own))
 }
 
 /// After a run: what the game saved goes where it's kept.
@@ -206,17 +198,10 @@ fn keep_in(data: &Path, kept: Kept) -> std::io::Result<()> {
     std::fs::remove_file(playing)
 }
 
-/// A run from the Free Play save has saves that My saves goes on from.
-pub fn has_run(data: &Path) -> bool {
+/// The game saved in a run from the Free Play save.
+pub fn has_last_run(data: &Path) -> bool {
     let (card, playing) = files(Kept::Run);
     dir(data).join(card).exists() || dir(data).join(playing).exists()
-}
-
-/// My saves is the player's own memory card again. The run's stays as `run-old.gci`.
-pub fn leave_run(data: &Path) -> std::io::Result<()> {
-    keep_in(data, Kept::Run)?;
-    let run = dir(data).join(files(Kept::Run).0);
-    if run.try_exists()? { std::fs::rename(&run, run.with_file_name("run-old.gci")) } else { Ok(()) }
 }
 
 #[cfg(test)]
@@ -320,7 +305,7 @@ pub(crate) mod tests {
     #[test]
     fn a_run_goes_on_from_the_last_one() {
         let data = tempfile::tempdir().unwrap();
-        let own = |data: &Path| mine(data).map(|(card, kept)| { assert_eq!(kept, Kept::Own); card });
+        let own = |data: &Path| keep(data).and_then(|()| read(data, Kept::Own));
         assert!(own(data.path()).unwrap().is_blank());
         let files = stage(data.path(), &Card::default(), Some(Kept::Own)).unwrap();
         assert!(files.start.is_none());
@@ -340,29 +325,24 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn my_saves_goes_on_from_a_free_play_run_until_it_is_left() {
+    fn a_free_play_runs_saves_are_kept_apart() {
         let data = tempfile::tempdir().unwrap();
         let data = data.path();
         let own = Card::new(gci("FILE_V6", 1, 9)).unwrap();
         std::fs::create_dir_all(dir(data)).unwrap();
         std::fs::write(dir(data).join("card.gci"), own.gci()).unwrap();
 
-        // One that didn't save leaves nothing to go on from.
+        // One that didn't save leaves nothing to continue.
         let template = crate::start_saves::free_play_card();
         let files = stage(data, &template, Some(Kept::Run)).unwrap();
-        assert!(!has_run(data));
-        assert_eq!(mine(data).unwrap(), (own.clone(), Kept::Own));
+        assert!(!has_last_run(data));
 
         // This one did, and then Podrace closed.
         std::fs::write(files.keep.unwrap(), raw(&save())).unwrap();
-        assert!(has_run(data));
-        let (run, kept) = mine(data).unwrap();
-        assert_eq!((kept, &run.gci()[DENTRY_SIZE..]), (Kept::Run, &save()[DENTRY_SIZE..]));
-        assert_eq!(std::fs::read(dir(data).join("card.gci")).unwrap(), own.gci());
-
-        leave_run(data).unwrap();
-        assert!(!has_run(data));
-        assert_eq!(mine(data).unwrap(), (own, Kept::Own));
-        leave_run(data).unwrap();
+        assert!(has_last_run(data));
+        keep(data).unwrap();
+        assert!(has_last_run(data));
+        assert_eq!(&read(data, Kept::Run).unwrap().gci()[DENTRY_SIZE..], &save()[DENTRY_SIZE..]);
+        assert_eq!(read(data, Kept::Own).unwrap(), own);
     }
 }

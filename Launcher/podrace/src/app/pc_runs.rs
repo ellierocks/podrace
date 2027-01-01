@@ -102,7 +102,7 @@ impl App {
         false
     }
 
-    /// After a solo run from the Free Play save, or one that went on from it: its saves are kept, and what the player
+    /// After a solo run from the Free Play save, or one that continued it: its saves are kept, and what the player
     /// set in the game's own options goes back to the install, where it can.
     fn keep_solo_saves(&mut self, dir: Option<std::path::PathBuf>) {
         let Some(dir) = dir else { return };
@@ -150,15 +150,15 @@ impl App {
                 return;
             }
         };
-        let start = self.settings.pc_start;
-        let slots = match pc_saves::run_slots(&self.dirs.data) {
-            Ok(_) if start == start_saves::RunStart::FreePlay => Some(start_saves::free_play_slots()),
+        let start = self.my_start(RoomMode::Pc);
+        let slots = match self.my_slots() {
             Ok(slots) => slots,
-            Err(e) => {
-                self.error = Some(format!("Couldn't read the saves of your Free Play run: {e}"));
+            Err(why) => {
+                self.error = Some(why);
                 return;
             }
         };
+        self.start_used();
         let used: Vec<_> = mods.iter().map(|m| mods::Used::new(RoomMode::Pc, m, &[0])).collect();
         self.pc_starting = true;
         self.save_settings();
@@ -347,13 +347,13 @@ impl App {
             names: game::seat_names(lobby.seat, &self.settings.name, &peer.player.name),
             mods,
             record: record.clone(),
-            kept: if start == start_saves::RunStart::FreePlay || pc_saves::has_run(&self.dirs.data) {
-                start_saves::Kept::Run
-            } else {
-                start_saves::Kept::Own
+            kept: match start {
+                start_saves::RunStart::FreePlay | start_saves::RunStart::LastRun => start_saves::Kept::Run,
+                _ => start_saves::Kept::Own,
             },
             dxvk_passed,
         };
+        self.start_used();
         self.save_settings();
         self.run_generation += 1;
         let generation = self.run_generation;

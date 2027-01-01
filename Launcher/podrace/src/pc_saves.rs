@@ -292,8 +292,8 @@ fn saved_since_start(dir: &Path) -> std::io::Result<Option<Saves>> {
     Ok((!slots.is_empty() && slots != crate::start_saves::free_play_slots()).then_some(slots))
 }
 
-/// What My saves goes on from after a run from the Free Play save, if there is one.
-pub fn run_slots(data: &Path) -> std::io::Result<Option<Saves>> {
+/// What the game saved in the last run from the Free Play save, if it did.
+pub fn last_run(data: &Path) -> std::io::Result<Option<Saves>> {
     keep_run(&solo_dir(data), data)?; // From one that Podrace didn't see the end of.
     let dir = free_play_dir(data);
     if !dir.try_exists()? {
@@ -302,24 +302,10 @@ pub fn run_slots(data: &Path) -> std::io::Result<Option<Saves>> {
     Ok(Some(read(&dir)?).filter(|slots| !slots.is_empty()))
 }
 
-/// There is such a run.
-pub fn has_run(data: &Path) -> bool {
+/// There is such a run to continue.
+pub fn has_last_run(data: &Path) -> bool {
     let solo = solo_dir(data);
     free_play_dir(data).exists() || (solo.join(RUN_PENDING).exists() && matches!(saved_since_start(&solo), Ok(Some(_))))
-}
-
-/// My saves is the player's own again. The run's stay in `pc-free-play-old`.
-pub fn leave_run(data: &Path) -> std::io::Result<()> {
-    keep_run(&solo_dir(data), data)?;
-    let (dir, old) = (free_play_dir(data), data.join("pc-free-play-old"));
-    if !dir.try_exists()? {
-        return Ok(());
-    }
-    if plain_dir(&old)? {
-        clear(&old)?;
-        std::fs::remove_dir(&old)?;
-    }
-    std::fs::rename(dir, old)
 }
 
 /// Where a launcher runs a solo game that doesn't start from the install's own saves.
@@ -575,7 +561,7 @@ mod tests {
     }
 
     #[test]
-    fn my_saves_goes_on_from_a_free_play_run_until_it_is_left() {
+    fn a_free_play_runs_saves_are_kept_apart() {
         let install = tempfile::tempdir().unwrap();
         let data = tempfile::tempdir().unwrap();
         let (install, data) = (install.path(), data.path());
@@ -589,10 +575,10 @@ mod tests {
         };
         let dir = solo_dir(data);
 
-        // One that didn't save leaves nothing to go on from.
+        // One that didn't save leaves nothing to continue.
         play(&dir, &template);
-        assert!(!has_run(data));
-        assert_eq!(run_slots(data).unwrap(), None);
+        assert!(!has_last_run(data));
+        assert_eq!(last_run(data).unwrap(), None);
 
         // The player's own saves stay, and only the options go back.
         let mut played = template.clone();
@@ -606,25 +592,18 @@ mod tests {
         assert_eq!(read(install).unwrap(), own);
         assert!(!host_dir(data).exists());
         played.remove(OPTIONS);
-        assert_eq!(run_slots(data).unwrap(), Some(played.clone()));
+        assert_eq!(last_run(data).unwrap(), Some(played.clone()));
 
         // The next one that saves takes its place, here with Podrace closed before the game. So does one in a room.
         for (dir, in_room) in [(dir, false), (run_dir(data), true)] {
             played.remove("lsw_0/LSW.BIN");
             played.insert("lsw_5/LSW.BIN".into(), vec![if in_room { 11 } else { 10 }; 532]);
             play(&dir, &played);
-            assert!(has_run(data));
+            assert!(has_last_run(data));
             if in_room {
                 assert_eq!(host(data, install).unwrap(), own);
             }
-            assert_eq!(run_slots(data).unwrap(), Some(played.clone()));
-        }
-
-        for _ in 0..2 {
-            leave_run(data).unwrap();
-            assert!(!has_run(data));
-            assert_eq!(run_slots(data).unwrap(), None);
-            write(&free_play_dir(data), &played).unwrap();
+            assert_eq!(last_run(data).unwrap(), Some(played.clone()));
         }
     }
 

@@ -132,6 +132,8 @@ pub(crate) struct App {
     pub(crate) pc_preparer: pc_watch::Preparer,
     /// When the solo PC run being played was started, across its resets.
     pub(crate) pc_session: u64,
+    /// The next run continues the last one from the Free Play save (run_starts.rs).
+    pub(crate) continues: bool,
     /// Auto-detected save-and-reset chains dismissed by the player this session.
     pub(crate) dismissed_suggestions: std::collections::HashSet<Vec<String>>,
     /// Inline combiner panel for manually assembling a `.podrace-run`.
@@ -367,6 +369,7 @@ impl App {
             combined_playback: None,
             pc_preparer: Default::default(),
             pc_session: 0,
+            continues: false,
             dismissed_suggestions: Default::default(),
             combine_picker: None,
             open_combined_rooms: None,
