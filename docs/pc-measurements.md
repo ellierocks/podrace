@@ -963,6 +963,9 @@ asks for it, so that it comes on the same step every time, and that step's pictu
 - **The step is begun early** when the players are about to cross, in the wait before it. Its picture is still shown at its own time. Begun early
   on every 10th step, which is far more often than in play, 97.1% of 1,231 pictures were within 0.5 ms and the longest took 21.3 ms, against 96.1%
   and 21.8 ms without. Held to a fixed time as on Windows, it was 99.4% and 19.0 ms against 99.8% and 19.4 ms.
+- **When a player joins,** the place between the players moves at once, which can be past a line. That was 5 of the 25 crossings in the long run,
+  each with a picture 7 to 9 ms late. The game waits up to two seconds for that player's character to come into sight, and steps begin early during
+  that wait if joining would cross the line. That leaves one of the 25, where the character was already in sight when START was pressed.
 - **Debug messages.** The game tells a debugger about each name it can't find, hundreds in some rooms. That was half of some loads: room 42 took
   14 to 27 ms, and 4.6 to 6.3 ms without.
 
@@ -973,8 +976,9 @@ directly, and the longest picture around that save was between 17.0 and 19.6 ms 
 **Podrace's own runner** looked through the game's memory for its modules every 2 s at first and every 30 s later. On Wine the game's threads have
 to answer that, and a picture took 2 to 6 ms longer each time. The game keeps that list itself now.
 
-**What's left,** none of it over 5 ms in a picture:
+**What's left:**
 
+- A player who presses START with their character in sight joins on that same step. If that crosses a line, its picture is 7 to 9 ms late.
 - DXVK gives graphics memory back 20 s after it was last needed (`performTimedTasks`), which has no setting. That made one picture 5 ms late in
   each run, and 2 to 3 ms with pictures held to a fixed time.
 - In one stretch of the short run, of about a second, the game's own step took 6 to 7.5 ms every third time in place of 3.

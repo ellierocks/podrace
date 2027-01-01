@@ -326,12 +326,12 @@ static void choose_rooms(void) {
 
 // The game asks for a room on the step that takes the players past a line, which is between the first two points of
 // a path in the room, or into another part of it. It looks at the place between them (0x418140).
-static BOOL between_players(float place[3]) {
+static BOOL between_players(float place[3], BOOL joined) {
     float players = 0.0f;
     memset(place, 0, 3 * sizeof(*place));
     for (unsigned i = 0; i < 2; ++i) {
         const BYTE *player = ((const BYTE *const *)0x78b294)[i];
-        if (!player || !(player[0x204] & 0x80))
+        if (!player || !(joined || player[0x204] & 0x80))
             continue;
         for (unsigned axis = 0; axis < 3; ++axis)
             place[axis] += ((const float *)(player + 0x68))[axis];
@@ -398,7 +398,7 @@ BOOL ahead_crossing(void) {
     static float was[3];
     const BYTE *world = *(const BYTE *const *)0x7731fc;
     float now[3], next[3];
-    if (!wake || !world || *(const int *)0x772438 != -1 || !between_players(now)) { // or it's leaving the level
+    if (!wake || !world || *(const int *)0x772438 != -1 || !between_players(now, FALSE)) { // or it's leaving the level
         was_in = NULL;
         return FALSE;
     }
@@ -407,6 +407,9 @@ BOOL ahead_crossing(void) {
     for (unsigned axis = 0; axis < 3; ++axis)
         next[axis] = now[axis] + (now[axis] - was[axis]) * 1.5f;
     BOOL crossing = world == was_in && room == was_room && (now_side != was_side || side(world, next) != now_side);
+    // After START, a player joins once their character is in sight, or when this runs out. That moves the middle at once.
+    if (*(const float *)0x792be4 > 0.0f && between_players(next, TRUE) && side(world, next) != now_side)
+        crossing = TRUE;
     was_in = world;
     was_room = room;
     was_side = now_side;
