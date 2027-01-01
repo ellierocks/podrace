@@ -23,8 +23,8 @@ typedef struct {
 // In addition to snapshot.c's simulation ranges keep the room's material lists,
 // texture animation and loader globals. Leave the device, window, CRT, stream
 // thread, DirectSound manager and physical inputs where they are. In between, at 2ee21ac,
-// are the targets to go back to after drawing to a texture, which are only of use while that lasts. At 300a020
-// and 300a060 is what a room's reflections and other effects go by.
+// are the targets to go back to after drawing to a texture, which are only of use while that lasts. At 300a020,
+// 300a060 and 300a508 is what a room's reflections, lights and other effects go by.
 // The camera is the one thing that steps hand on to each other outside all of these, on the game's own heap:
 // each draws only as far as the step before it said.
 #define RANGE(a, b) {(BYTE *)(a), (b) - (a)}
@@ -32,7 +32,8 @@ static Range camera(void) { return (Range){*(BYTE **)0x32b74a0, 0x68}; }
 static const Range extra[] = {
     RANGE(0x77c000, 0x77c2a8), RANGE(0x2c006c0, 0x2c1b588),
     RANGE(0x2ee1838, 0x2ee21ac), RANGE(0x2ee21bc, 0x2f519e8), RANGE(0x2f53d00, 0x2fcbb00),
-    RANGE(0x300a020, 0x300a024), RANGE(0x300a060, 0x300a0c4), RANGE(0x3312700, 0x331f830),
+    RANGE(0x300a020, 0x300a024), RANGE(0x300a060, 0x300a0c4), RANGE(0x300a508, 0x300a50c),
+    RANGE(0x3312700, 0x331f830),
 };
 
 unsigned replay_cache_rest(BYTE *kept, BOOL put_back) {
