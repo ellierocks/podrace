@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Starts itself as a stand-in for the game, once per way to end or hang, and checks what the runner
-// logs. No window. Needs Windows or Wine:
-//   i686-w64-mingw32-clang -O2 -Wall -Wextra -Werror watch-test.c watch.c crash.c -o watch-test.exe
+// logs. No window. Needs Windows or Wine. build.sh builds it.
 #include "crash.h"
+#include "late.h"
+#include "pacing.h"
 #include "watch.h"
 #include <stdio.h>
 #include <string.h>
@@ -26,6 +27,11 @@ static LONG WINAPI fix(EXCEPTION_POINTERS *info) {
     if (info->ExceptionRecord->ExceptionCode != 0xc0001234)
         return EXCEPTION_CONTINUE_SEARCH;
     return EXCEPTION_CONTINUE_EXECUTION;
+}
+
+static LONG WINAPI end(EXCEPTION_POINTERS *info) {
+    TerminateProcess(GetCurrentProcess(), info->ExceptionRecord->ExceptionCode);
+    return EXCEPTION_CONTINUE_SEARCH;
 }
 
 static __attribute__((noinline)) void break_memory(volatile int *at) { *at = 1; }
@@ -56,8 +62,39 @@ static DWORD WINAPI end_soon(void *unused) {
     return 0;
 }
 
+static __attribute__((noinline)) void wait_for_disk(DWORD ms) { Sleep(ms); }
+static __attribute__((noinline)) void work(double ms) {
+    unsigned x = 1;
+    for (double end = pacing_now_ms() + ms; pacing_now_ms() < end;) {
+        for (int i = 0; i < 100000; ++i) {
+            x ^= x << 13;
+            x ^= x >> 17;
+            x ^= x << 5;
+        }
+        __asm__ volatile("" : : "r"(x));
+    }
+}
+
+static void picture(const char *name, DWORD disk_ms, double work_ms) {
+    char line[1024];
+    LateLooks looks;
+    pacing_wait_linked(NULL, NULL);
+    wait_for_disk(disk_ms);
+    work(work_ms);
+    late_take(&looks);
+    late_play(TRUE);
+    late_format(line, sizeof(line), &looks);
+    fprintf(stderr, "%s picture:%s\n", name, looks.looks ? line : " in time");
+}
+
 static int game(const char *what) {
     SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
+    if (!strcmp(what, "asked")) {
+        // Stuck before Podrace's own code runs, so the runner looks for the modules itself. Then another thread ends
+        // the game, as a Stop from the launcher does, while this one answers.
+        CreateThread(NULL, 0, end_soon, NULL, 0, NULL);
+        Sleep(5000);
+    }
     crash_install();
     // Set after, as the game's C runtime does.
     if (!strcmp(what, "filter"))
@@ -108,16 +145,21 @@ static int game(const char *what) {
         }
     } else if (!strcmp(what, "killed")) {
         TerminateProcess(GetCurrentProcess(), 1);
-    } else if (!strcmp(what, "asked")) {
-        // Each exception makes the runner look for the modules again, and another thread ends the game
-        // while this one answers, as a Stop from the launcher does.
-        AddVectoredExceptionHandler(0, fix);
-        CreateThread(NULL, 0, end_soon, NULL, 0, NULL);
-        for (;;) {
-            RaiseException(0xc0001234, 0, 0, NULL);
-            crash_frame(TRUE);
-            Sleep(5);
-        }
+    } else if (!strcmp(what, "library")) {
+        // It loads in the middle of the game, which has ended by the time the runner names it.
+        UINT(WINAPI *length)(void *) = (void *)GetProcAddress(LoadLibraryA("oleaut32.dll"), "SysStringLen");
+        AddVectoredExceptionHandler(0, end);
+        length((void *)0x14);
+    } else if (!strcmp(what, "late")) {
+        pacing_init(FALSE);
+        late_play(TRUE);
+        for (int i = 0; i < 3; ++i)
+            picture("quick", 0, 0.0);
+        picture("waiting", 50, 0.0);
+        picture("quick", 0, 0.0);
+        picture("busy", 0, 50.0);
+        late_play(FALSE);
+        picture("menu", 50, 0.0);
     }
     return 0;
 }
@@ -217,6 +259,19 @@ static int check(const char *what) {
         CHECK(play(what, 300) == 0 && has("the game still runs"));
     } else if (!strcmp(what, "movie")) {
         CHECK(play(what, 300) == 0 && !has("freeze"));
+    } else if (!strcmp(what, "library")) {
+        CHECK(play(what, 5000) == 0xc0000005 && !has("crash:"));
+        CHECK(has("violation 0xc0000005 at oleaut32.dll+0x") || has("violation 0xc0000005 at OLEAUT32.dll+0x"));
+    } else if (!strcmp(what, "late")) {
+        CHECK(play(what, 5000) == 0 && !has("freeze"));
+        unsigned looks = 0, moved = 0;
+        const char *waiting = strstr(text, "waiting picture: looks="), *busy = strstr(text, "busy picture: looks=");
+        CHECK(waiting && sscanf(strstr(waiting, "looks="), "looks=%u moved=%u", &looks, &moved) == 2);
+        CHECK(looks >= 8 && moved <= looks / 4 && strstr(waiting, "at=ntdll.dll+0x") < busy);
+        CHECK(strstr(waiting, "<watch-test.exe+0x") && strstr(waiting, "<watch-test.exe+0x") < busy);
+        CHECK(busy && sscanf(strstr(busy, "looks="), "looks=%u moved=%u", &looks, &moved) == 2);
+        CHECK(looks >= 8 && moved >= looks / 2 && strstr(busy, "watch-test.exe+0x"));
+        CHECK(has("quick picture: in time") && has("menu picture: in time"));
     } else if (!strcmp(what, "asked")) {
         // Wine loses an answer in some of these, and the runner used to wait for it forever.
         for (int i = 0; i < 40; ++i)
@@ -237,7 +292,7 @@ int main(int argc, char **argv) {
         return check(argv[2]);
     static const char *cases[] = {"crash",   "thread",  "filter",  "overflow",   "handled", "swallowed",
                                   "goes-on", "freeze",  "partner", "no-picture", "movie",   "killed",
-                                  "asked"};
+                                  "library", "late",    "asked"};
     char self[MAX_PATH], command[MAX_PATH + 32];
     CHECK(GetModuleFileNameA(NULL, self, MAX_PATH));
     for (unsigned i = 0; i < ARRAYSIZE(cases); ++i) {

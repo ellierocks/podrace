@@ -37,12 +37,10 @@ void watch_log(const char *format, ...) {
         WriteFile(log_file, line, length, &written, NULL);
 }
 
-// Executable parts of the game's modules. Kept so an exception still has names after the game ended.
-static struct {
-    DWORD start, end, base;
-    char name[40];
-} code[1024];
-static unsigned code_count;
+// Where the game's code is. The game's own list stays readable after it ended.
+static WatchCode looked_up[WATCH_CODE];
+static const WatchCode *code = looked_up;
+static LONG code_count;
 
 typedef struct {
     USHORT length, size;
@@ -69,66 +67,44 @@ static void module_name(void *base, char *name, size_t size) {
 }
 
 static void find_modules(void) {
+    if (watch->code_count) {
+        code = watch->code;
+        code_count = min(watch->code_count, (LONG)WATCH_CODE);
+        return;
+    }
+    // It hasn't got as far as Podrace's DLL, or it can't tell.
     MEMORY_BASIC_INFORMATION region;
-    unsigned count = 0;
+    LONG count = 0;
     void *named = NULL;
-    char name[sizeof(code[0].name)];
-    for (DWORD at = 0; VirtualQueryEx(game, (void *)at, &region, sizeof(region)) && count < ARRAYSIZE(code);) {
-        DWORD start = (DWORD)region.BaseAddress, end = start + region.RegionSize;
+    WatchCode found = {0};
+    for (DWORD at = 0; VirtualQueryEx(game, (void *)at, &region, sizeof(region)) && count < WATCH_CODE;) {
+        found.start = (DWORD)region.BaseAddress;
+        found.end = found.start + region.RegionSize;
         if (region.State == MEM_COMMIT && region.Type == MEM_IMAGE && region.Protect & 0xf0) {
             if (region.AllocationBase != named)
-                module_name(named = region.AllocationBase, name, sizeof(name));
-            code[count].start = start;
-            code[count].end = end;
-            code[count].base = (DWORD)region.AllocationBase;
-            memcpy(code[count++].name, name, sizeof(name));
+                module_name(named = region.AllocationBase, found.name, sizeof(found.name));
+            found.base = (DWORD)region.AllocationBase;
+            looked_up[count++] = found;
         }
-        if (end <= at)
+        if (found.end <= at)
             break;
-        at = end;
+        at = found.end;
     }
     if (count)
         code_count = count;
 }
 
-static int find_code(DWORD address) {
-    for (unsigned i = 0; i < code_count; ++i)
-        if (address >= code[i].start && address < code[i].end)
-            return (int)i;
-    return -1;
-}
+static const WatchCode *find_code(DWORD address) { return watch_code(code, code_count, address); }
 
 static const char *place(DWORD address, char *out, size_t size) {
-    int i = find_code(address);
-    if (i < 0)
-        snprintf(out, size, "0x%08lx", address);
-    else
-        snprintf(out, size, "%s+0x%lx", code[i].name, address - code[i].base);
-    return out;
+    return watch_place(find_code(address), address, out, size);
 }
 
 // Whether a call ends at `address`. TRUE if its code can't be read, once the game has ended.
 static BOOL after_call(DWORD address) {
-    BYTE b[7];
-    if (!ReadProcessMemory(game, (void *)(address - 7), b, 7, NULL))
-        return TRUE;
-    if (b[2] == 0xe8)
-        return TRUE;
-    // call r/m32: ff /2, then an optional SIB byte and displacement.
-    static const BYTE sizes[] = {2, 3, 4, 6, 7};
-    for (unsigned i = 0; i < ARRAYSIZE(sizes); ++i) {
-        const BYTE *op = b + 7 - sizes[i];
-        if (op[0] != 0xff || (op[1] & 0x38) != 0x10)
-            continue;
-        BYTE mode = op[1] >> 6, rm = op[1] & 7;
-        BOOL sib = mode != 3 && rm == 4;
-        DWORD size = 2 + sib + (mode == 1 ? 1 : mode == 2 || (!mode && rm == 5) ? 4 : 0);
-        if (!mode && sib && (op[2] & 7) == 5)
-            size += 4;
-        if (size == sizes[i])
-            return TRUE;
-    }
-    return FALSE;
+    BYTE before[7];
+    return !ReadProcessMemory(game, (void *)(address - sizeof(before)), before, sizeof(before), NULL) ||
+           watch_after_call(before);
 }
 
 static void log_fault(const char *kind, const Fault *f) {
@@ -143,7 +119,7 @@ static void log_fault(const char *kind, const Fault *f) {
         DWORD value;
         char at[64];
         memcpy(&value, f->stack + i, 4);
-        if (find_code(value) < 0 || !after_call(value))
+        if (!find_code(value) || !after_call(value))
             continue;
         length += snprintf(line + length, sizeof(line) - length, " %s", place(value, at, sizeof(at)));
         if (++found % 8 == 0) {
@@ -191,7 +167,7 @@ static void log_exception(const char *kind, const Fault *f) {
 // name. Keeps only what a stack trace needs: return addresses and pointers into the same stack.
 static void scrub_memory(BYTE *dump, DWORD size, const MINIDUMP_MEMORY_DESCRIPTOR *m) {
     DWORD start = (DWORD)m->StartOfMemoryRange, bytes = m->Memory.DataSize;
-    if (m->Memory.Rva > size || bytes > size - m->Memory.Rva || find_code(start) >= 0)
+    if (m->Memory.Rva > size || bytes > size - m->Memory.Rva || find_code(start))
         return;
     BYTE *data = dump + m->Memory.Rva;
     DWORD i = min(-start & 3, bytes);
@@ -199,7 +175,7 @@ static void scrub_memory(BYTE *dump, DWORD size, const MINIDUMP_MEMORY_DESCRIPTO
     for (; i + 4 <= bytes; i += 4) {
         DWORD value;
         memcpy(&value, data + i, 4);
-        if (value - start >= bytes && (find_code(value) < 0 || !after_call(value)))
+        if (value - start >= bytes && (!find_code(value) || !after_call(value)))
             memset(data + i, 0, 4);
     }
     memset(data + i, 0, bytes - i);
@@ -409,15 +385,15 @@ void watch_open(HANDLE process, DWORD process_id, DWORD thread_id) {
 
 static BOOL reported_crash;
 
-// Until the game ends: its freezes and crashes, and where its modules are.
+// Until the game ends: its freezes and crashes. While it plays, this asks nothing that its threads have to answer
+// on Wine.
 static DWORD WINAPI look(void *unused) {
     (void)unused;
-    ULONGLONG begin = GetTickCount64(), last = begin, modules = begin;
+    ULONGLONG last = GetTickCount64();
     DWORD poll = max(watch_freeze_ms / 10, 10ul);
-    LONG resumed = 0, seen = 0;
-    DWORD main = 0;
+    LONG resumed = 0;
     HANDLE waits[] = {game, crashed};
-    frozen.since = begin;
+    frozen.since = last;
     for (;;) {
         DWORD woke = WaitForMultipleObjects(2, waits, FALSE, poll);
         if (woke != WAIT_OBJECT_0 + 1 && woke != WAIT_TIMEOUT)
@@ -440,14 +416,6 @@ static DWORD WINAPI look(void *unused) {
             reported_crash = FALSE;
             InterlockedExchange(&watch->unhandled, 0);
             watch_log("crash: the game handled it and went on");
-        }
-        // Drivers load in the first seconds. Later changes are rare.
-        if (watch->exceptions != seen || (DWORD)watch->main_thread != main ||
-            now - modules > (now - begin < 20000 ? 2000u : 30000u)) {
-            seen = watch->exceptions;
-            main = watch->main_thread;
-            modules = now;
-            find_modules();
         }
         // The game's own handler may show a message while it's crashing.
         if (!reported_crash)
@@ -477,6 +445,7 @@ DWORD watch_run(void) {
     double seconds = (GetTickCount64() - begin) / 1000.0;
     GetExitCodeProcess(game, &result);
     if (watch && !reported_crash) {
+        find_modules();
         DWORD age = GetTickCount() - watch->last.tick;
         if (watch->unhandled) {
             log_exception("crash", &watch->crash);

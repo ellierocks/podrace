@@ -23,6 +23,8 @@
 
 #define STATS_REPORT_INTERVAL_MS 60000.0
 
+enum { LATE_PICTURES_TEXT = 12288 };
+
 static SRWLOCK stats_lock = SRWLOCK_INIT;
 static volatile LONG stats_initialized;
 static volatile LONG stats_finished;
@@ -379,10 +381,13 @@ static size_t format_late_pictures(char *buf, size_t cap, const char *prefix) {
         const StatsPicture *p = &g.pictures.worst[i];
         append_fmt(buf, cap, &pos,
                    "%slate picture=%llu t=%.3fs interval_ms=%.2f between=%.2f game=%.2f copy_flush=%.2f"
-                   " hold=%.2f present=%.2f step_wait_late=%.2f step_late=%.2f hold_wait_late=%.2f hold_late=%.2f\n",
+                   " hold=%.2f present=%.2f step_wait_late=%.2f step_late=%.2f hold_wait_late=%.2f hold_late=%.2f",
                    prefix, (unsigned long long)p->picture, p->at_ms / 1000.0, p->interval_ms,
                    p->between_ms, p->game_ms, p->copy_ms, p->hold_ms, p->present_ms,
                    p->step_wait_late_ms, p->step_late_ms, p->hold_wait_late_ms, p->hold_late_ms);
+        if (pos < cap)
+            pos += late_format(buf + pos, cap - pos, &p->looks);
+        append_fmt(buf, cap, &pos, "\n");
     }
     return pos;
 }
@@ -485,7 +490,8 @@ static void share_summary(double now_ms) {
     if (now_ms - shared < 1000.0)
         return;
     shared = now_ms;
-    char text[sizeof(((Watch *)0)->summaries[0])];
+    static char text[sizeof(((Watch *)0)->summaries[0])], pictures[LATE_PICTURES_TEXT];
+    static uint64_t late;
     const char *prefix = "Podrace PC: ";
     size_t used = 0, skip = strlen(prefix);
     char line[2048];
@@ -494,8 +500,11 @@ static void share_summary(double now_ms) {
     AcquireSRWLockShared(&stats_lock);
     format_report_locked(line, sizeof(line), "summary", "last second not counted", now_ms);
     append_fmt(text, sizeof(text), &used, "%s", line + skip);
-    format_late_pictures(text + used, sizeof(text) - used, "");
+    if (g.pictures.late != late)
+        format_late_pictures(pictures, sizeof(pictures), "");
+    late = g.pictures.late;
     ReleaseSRWLockShared(&stats_lock);
+    append_fmt(text, sizeof(text), &used, "%s", pictures);
     crash_summary(text);
 }
 
@@ -730,6 +739,7 @@ void stats_wait_begin(double now_ms) {
     if (!InterlockedCompareExchange(&stats_initialized, 0, 0))
         return;
     crash_state(WATCH_PARTNER, TRUE);
+    late_expect(0.0); // that's up to the partner
     AcquireSRWLockExclusive(&stats_lock);
     g.wait_active = TRUE;
     g.wait_start_ms = now_ms;
@@ -804,7 +814,7 @@ void stats_finish(const char *reason) {
         locked = TryAcquireSRWLockExclusive(&stats_lock);
     }
     size_t len = format_report_locked(line, sizeof(line), "summary", reason, now);
-    char pictures[1536];
+    static char pictures[LATE_PICTURES_TEXT];
     size_t pictures_len = format_late_pictures(pictures, sizeof(pictures), "Podrace PC: ");
     if (locked)
         ReleaseSRWLockExclusive(&stats_lock);

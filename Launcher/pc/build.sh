@@ -57,7 +57,7 @@ exe=(runner.c game-start.c watch.c pads.c devices.c)
 # Without hooks.c and stats.c, which the DLL has and input-test.exe doesn't have, or has differently.
 shared=(link.c priority.c audit.c cost.c snapshot.c effects.c music.c movie.c pacing.c present.c repair.c replay.c replay-cache.c
   replay-graphics.c replay-saves.c replay-audio.c replay-ui.c replay-art.c replay-write.c replayed.c splits.c video.c soft-sound.c)
-shared_after_stats=(smooth.c crash.c affinity.c devices.c tour.c code.c mods.c added.c textures.c shot.c show-input.c volume.c)
+shared_after_stats=(ahead.c smooth.c crash.c late.c affinity.c devices.c tour.c code.c mods.c added.c textures.c shot.c show-input.c volume.c)
 for file in "${exe[@]}"; do
   start exe "$file" -municode
 done
@@ -96,8 +96,8 @@ mapfile -t after < <(built dll "${shared_after_stats[@]}")
   -Wl,--disable-dynamicbase -Wl,--image-base=0x2c000000 -lhid -lsetupapi -lole32 -ldsound -o "$out/podrace-pc.dll"
 # Not part of a release: the checks run these on Windows.
 "$cc" "$objects/test/game-start-test.o" -lbcrypt -lshell32 -o "$out/game-start-test.exe"
-"$cc" -Wl,--large-address-aware "$objects/test/watch-test.o" "$objects/test/watch.o" "$objects/dll/crash.o" \
-  -o "$out/watch-test.exe"
+"$cc" -Wl,--large-address-aware "$objects/test/watch-test.o" "$objects/test/watch.o" \
+  "$objects/dll/"{crash,late,pacing}.o -lgdi32 -lwinmm -o "$out/watch-test.exe"
 "$cc" -Wl,--large-address-aware "$objects/test/snapshot-test.o" "$objects/dll/audit.o" "$objects/dll/cost.o" \
   -o "$out/snapshot-test.exe"
 "$cc" "$objects/test/soft-sound-test.o" -o "$out/soft-sound-test.exe"

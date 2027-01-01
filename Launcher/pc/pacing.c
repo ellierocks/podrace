@@ -2,6 +2,8 @@
 // High-resolution waitable-timer pacing and D3DKMT latent sync,
 // ported from Cantina (Source/Retail/Vsync.cpp and Lockstep.cpp).
 #include "pacing.h"
+#include "late.h"
+#include "stock.h"
 
 #include <mmsystem.h>
 #include <stdatomic.h>
@@ -58,6 +60,36 @@ double pacing_now_ms(void) {
 
 // --- High-resolution waitable timer + fallback --------------------------------
 
+// On Wine a timer belongs to wineserver, one thread that answers every program in the prefix, one at a time. When it
+// saves its registry or someone else keeps it busy, the timer and the game wait for that too, 20 to 40 ms at worst.
+// These waits only need the system's own clock, and they count in 0.1 us too.
+static struct {
+    LONG(NTAPI *address)(const void *, const void *, SIZE_T, const LARGE_INTEGER *);
+    LONG(NTAPI *object)(HANDLE, BOOLEAN, const LARGE_INTEGER *);
+} wine_wait;
+
+static void find_wine_wait(void) {
+    HMODULE ntdll = on_wine() ? GetModuleHandleW(L"ntdll.dll") : NULL;
+    void *address = ntdll ? (void *)GetProcAddress(ntdll, "RtlWaitOnAddress") : NULL;
+    void *object = ntdll ? (void *)GetProcAddress(ntdll, "NtWaitForSingleObject") : NULL;
+    if (address && object) {
+        wine_wait.object = object;
+        wine_wait.address = address;
+    }
+}
+
+static LARGE_INTEGER in_ms(double ms) {
+    LONGLONG ticks_100ns = (LONGLONG)(ms * 10000.0);
+    return (LARGE_INTEGER){.QuadPart = ticks_100ns < 1 ? -1 : -ticks_100ns};
+}
+
+// Nothing wakes this address, so it waits out the time.
+static void sleep_on_wine(const LARGE_INTEGER *due) {
+    static const LONG nothing = 0;
+    LONG same = nothing;
+    wine_wait.address(&nothing, &same, sizeof(same), due);
+}
+
 static HANDLE pace_timer;
 static BOOL pace_timer_init;
 static volatile LONG timer_status_ready;
@@ -91,9 +123,12 @@ static void init_pace_timer(void) {
         MANUAL_RESET_FLAG = 0x00000001u,
         HIGH_RES_FLAG = 0x00000002u, // CREATE_WAITABLE_TIMER_HIGH_RESOLUTION (Win10 1803+)
     };
+    find_wine_wait();
     HMODULE kernel32 = GetModuleHandleW(L"kernel32.dll");
     timer_error = ERROR_PROC_NOT_FOUND;
-    if (kernel32) {
+    if (wine_wait.address) {
+        timer_error = ERROR_SUCCESS;
+    } else if (kernel32) {
         CreateWaitableTimerExWFn create_ex =
             (CreateWaitableTimerExWFn)(void *)GetProcAddress(kernel32, "CreateWaitableTimerExW");
         if (create_ex) {
@@ -102,13 +137,11 @@ static void init_pace_timer(void) {
         }
     }
     InterlockedExchange(&timer_status_ready, 1);
-    if (pace_timer) {
-        if (trace_enabled)
-            fprintf(stderr, "Podrace PC: pacer: high-resolution waitable timer active\n");
-    } else {
-        if (trace_enabled)
-            fprintf(stderr, "Podrace PC: pacer: using Sleep(1) fallback\n");
-    }
+    if (trace_enabled)
+        fprintf(stderr, "Podrace PC: pacer: %s\n",
+                wine_wait.address ? "waits without wineserver"
+                : pace_timer      ? "high-resolution waitable timer active"
+                                  : "using Sleep(1) fallback");
 }
 
 size_t pacing_format_timer(char *text, size_t cap) {
@@ -117,7 +150,7 @@ size_t pacing_format_timer(char *text, size_t cap) {
     int n = snprintf(text, cap, " power_throttling=%s(%lu) timer_period_1ms=%s(%u) wait_timer=%s(%lu)",
                      power_error ? "refused" : "off", power_error,
                      period_result ? "refused" : "active", period_result,
-                     timer_error ? "Sleep" : "high-res", timer_error);
+                     timer_error ? "Sleep" : pace_timer ? "high-res" : "wine", timer_error);
     return n > 0 && (size_t)n < cap ? (size_t)n : 0;
 }
 
@@ -127,20 +160,17 @@ PaceWake pacing_sleep_until(double target_ms) {
     double now = pacing_now_ms();
     if (now >= target_ms)
         return wake;
-    if (pace_timer) {
+    if (pace_timer || wine_wait.address) {
         static double spin_ms = WAKE_SPIN_MIN_MS; // Only the game's thread waits here.
         while (target_ms - now > spin_ms) {
-            double wait_ms = target_ms - now - spin_ms;
-            if (wait_ms > 8.0)
-                wait_ms = 8.0;
-            LONGLONG ticks_100ns = (LONGLONG)(wait_ms * 10000.0);
-            if (ticks_100ns < 1)
-                ticks_100ns = 1;
-            LARGE_INTEGER due;
-            due.QuadPart = -ticks_100ns;
-            SetWaitableTimer(pace_timer, &due, 0, NULL, NULL, FALSE);
-            WaitForSingleObject(pace_timer, 20);
-            double woke = pacing_now_ms(), late = woke - (now + ticks_100ns / 10000.0);
+            LARGE_INTEGER due = in_ms(fmin(target_ms - now - spin_ms, 8.0));
+            if (pace_timer) {
+                SetWaitableTimer(pace_timer, &due, 0, NULL, NULL, FALSE);
+                WaitForSingleObject(pace_timer, 20);
+            } else {
+                sleep_on_wine(&due);
+            }
+            double woke = pacing_now_ms(), late = woke - (now - due.QuadPart / 10000.0);
             wake.wait_late_ms = fmax(wake.wait_late_ms, late);
             spin_ms = wake_spin(spin_ms, late);
             now = woke;
@@ -163,6 +193,14 @@ PaceWake pacing_sleep_until(double target_ms) {
 }
 
 PaceWake pacing_step_wake(void) { return step_wake; }
+
+void pacing_doze(double ms) {
+    LARGE_INTEGER due = in_ms(ms);
+    if (wine_wait.address)
+        sleep_on_wine(&due);
+    else
+        Sleep((DWORD)ceil(ms));
+}
 
 // --- Vblank watcher thread and latent sync ------------------------------------
 
@@ -417,6 +455,9 @@ static DWORD WINAPI vblank_worker(void *unused) {
 }
 
 static double release_at;
+static double shown_at; // the last picture
+static double show_at;  // the one of a step that began early, which has no time of its own otherwise
+static BOOL early;
 static ReleaseFilter release = {.offset = RELEASE_INITIAL_MS};
 static UINT mode_hz;
 static ScanoutObservation scanout;
@@ -441,6 +482,7 @@ double pacing_measured_hz(void) {
 BOOL pacing_observed_fixed(void) { return timer_release && scanout.state == 0; }
 
 void pacing_observe_release(double call_ms) {
+    shown_at = call_ms;
     if (!timer_release || mode_hz <= 65)
         return;
     AcquireSRWLockShared(&vblank_lock);
@@ -652,31 +694,36 @@ BOOL pacing_vblank_enabled(HMONITOR monitor, UINT refresh_hz) {
 
 // Until `until_ms` or the event, whichever is first. Returns the time.
 static double wait_or_wake(double now, double until_ms, HANDLE wake_event) {
-    if (!pace_timer) {
+    if (!pace_timer && !wine_wait.address) {
         if (!wake_event)
             Sleep(1);
         if (!wake_event || WaitForSingleObject(wake_event, 1) == WAIT_TIMEOUT)
             step_wake.wait_late_ms = fmax(step_wake.wait_late_ms, pacing_now_ms() - (now + 1.0));
         return pacing_now_ms();
     }
-    LONGLONG ticks_100ns = (LONGLONG)((until_ms - now) * 10000.0);
-    if (ticks_100ns < 1)
-        ticks_100ns = 1;
-    LARGE_INTEGER due = {.QuadPart = -ticks_100ns};
-    HANDLE events[] = {pace_timer, wake_event};
-    SetWaitableTimer(pace_timer, &due, 0, NULL, NULL, FALSE);
-    DWORD woken = WaitForMultipleObjects(wake_event ? 2 : 1, events, FALSE, 20);
+    LARGE_INTEGER due = in_ms(until_ms - now);
+    BOOL timed_out = TRUE;
+    if (pace_timer) {
+        HANDLE events[] = {pace_timer, wake_event};
+        SetWaitableTimer(pace_timer, &due, 0, NULL, NULL, FALSE);
+        timed_out = WaitForMultipleObjects(wake_event ? 2 : 1, events, FALSE, 20) == WAIT_OBJECT_0;
+    } else if (wake_event) {
+        timed_out = wine_wait.object(wake_event, FALSE, &due) == WAIT_TIMEOUT;
+    } else {
+        sleep_on_wine(&due);
+    }
     double woke = pacing_now_ms();
-    if (woken == WAIT_OBJECT_0)
-        step_wake.wait_late_ms = fmax(step_wake.wait_late_ms, woke - (now + ticks_100ns / 10000.0));
+    if (timed_out)
+        step_wake.wait_late_ms = fmax(step_wake.wait_late_ms, woke - (now - due.QuadPart / 10000.0));
     return woke;
 }
 
 // FALSE if the game has to replay a correction before the rest of the wait.
 static BOOL wait_for_step(double target, unsigned passes, HANDLE wake_event, BOOL (*try_pre_correct)(double slack_ms)) {
+    late_expect(target + 1.0);
     double now = pacing_now_ms();
     // Sleep(1) can take a little longer than that.
-    double least = pace_timer ? PRE_CORRECT_MIN_SLACK_MS : 1.2;
+    double least = pace_timer || wine_wait.address ? PRE_CORRECT_MIN_SLACK_MS : 1.2;
     while (try_pre_correct && target - now >= least && pre_correct_allowed(target - now, passes)) {
         if (try_pre_correct(target - now)) {
             has_saved_target = TRUE;
@@ -704,7 +751,14 @@ static void settle_schedule(double now, double step_ms) {
 static void begin_step(double now) {
     if (!pace_sched.catching_up && pace_speed == 1.0)
         vsync_step_start(now);
+    // Its picture's own time, or a step after the last one.
+    double due = release_at > 0.0 ? release_at : shown_at + PACE_STEP_MS / pace_speed;
+    late_expect(fmax(due, now + 4.0) + 1.0);
 }
+
+double pacing_left(void) { return pace_sched.has_deadline ? pace_sched.deadline - pacing_now_ms() : 0.0; }
+
+void pacing_begin_early(void) { early = TRUE; }
 
 void pacing_wait_linked(HANDLE wake_event, BOOL (*try_pre_correct)(double slack_ms)) {
     init_pace_timer();
@@ -727,6 +781,14 @@ void pacing_wait_linked(HANDLE wake_event, BOOL (*try_pre_correct)(double slack_
         shift = vsync_steer(starting_over ? now : pace_sched.deadline, step_ms, starting_over);
     double target = pace_plan_target(&pace_sched, now, step_ms, shift);
     release_at = pace_speed == 1.0 && !behind ? target + release.offset : 0.0;
+    BOOL at_once = early && target > now && pace_speed == 1.0;
+    early = FALSE;
+    show_at = at_once && !timer_release ? shown_at + step_ms : 0.0;
+    if (at_once) {
+        begin_step(now);
+        sync_state.outlier = TRUE; // from its start to its picture isn't how long it takes
+        return;
+    }
     if (target > now) {
         if (!wait_for_step(target, 0, wake_event, try_pre_correct))
             return;
@@ -773,6 +835,8 @@ BOOL vsync_before_present(double now_ms) {
 double vsync_hold_until(void) {
     if (timer_release)
         return release_at;
+    if (show_at > 0.0)
+        return show_at;
     return sync_state.measuring && sync_state.hold && sync_state.locked && sync_state.aimed
                ? sync_state.target - 0.15
                : 0.0;
