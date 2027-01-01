@@ -63,7 +63,12 @@ if [ "$(Tools/podrace/release-gate.py "$last" "$main")" != release ]; then
 fi
 
 # Pull requests are checked one by one, so two that pass alone can still break main together.
-run=$(gh run list -R "$repo" -w podrace-checks.yml -b main -c "$main" -L 1 --json databaseId --jq '.[].databaseId')
+# GitHub takes a few seconds to start them after a merge.
+for _ in {1..12}; do
+  run=$(gh run list -R "$repo" -w podrace-checks.yml -b main -c "$main" -L 1 --json databaseId --jq '.[].databaseId')
+  if [ -n "$run" ]; then break; fi
+  sleep 5
+done
 if [ -z "$run" ]; then
   echo "main's checks haven't started for $main. Try again in a minute." >&2
   exit 1
