@@ -46,10 +46,7 @@ struct Run
   std::array<Orca::Net::Pad, 2> pads{};
   bool have_pads = false;
   PodraceReplay::Writer record;
-  int replay_base = 0;
   Common::UniqueBuffer<u8> scratch;
-  bool seen_new_game = false;
-  std::optional<u32> prev_new_game;
   RamWatch watch;
   // Where to keep states of the run as it goes, so its replay can jump to any level at once.
   std::string cache_dir;
@@ -95,7 +92,7 @@ void StoreState(Run& run, Core::System& system, s32 level)
   Rollback::MachineImage image = run.states.TakeSpare().image;
   if (!CaptureSeekImage(system, &image, &run.scratch))
     return;
-  const int frame = run.frame - run.replay_base;
+  const int frame = run.record.Frames() - 1;
   run.states.StoreAsync(frame, std::move(image));
   const std::chrono::duration<double, std::milli> took = std::chrono::steady_clock::now() - start;
   INFO_LOG_FMT(ROLLBACK, "Solo: stored a state at frame {} in {:.1f} ms", frame, took.count());
@@ -138,18 +135,27 @@ void Write(Run& run, Core::System& system)
   pads[1] = run.pads[1];
   pads[2] = Orca::Net::UNPLUGGED_PAD;
   pads[3] = Orca::Net::UNPLUGGED_PAD;
-  if (const auto progress = PodraceReplay::ReadLsw1Progress(system))
-  {
-    run.record.NoteProgress(*progress);
-    StoreState(run, system, progress->level);
-  }
-  if (!run.record.WriteFrame(run.frame - run.replay_base, pads, checksum))
+  const auto progress = PodraceReplay::ReadLsw1Progress(system);
+  if (progress)
+    run.record.Sample(run.frame, *progress, [&](MachineImage* image) {
+      return PodraceReplay::CaptureState(system, image, &run.scratch);
+    });
+  std::string next;
+  if (!run.record.Commit(run.frame, pads, checksum, false, &next))
   {
     ERROR_LOG_FMT(ROLLBACK, "Solo: couldn't write the run's recording; it stops at frame {}",
                   run.frame);
     run.record.Close();
     return;
   }
+  if (!next.empty())
+  {
+    run.split = true;
+    OpenStates(run, system);
+    ReportReplay(next);
+  }
+  if (progress)
+    StoreState(run, system, progress->level);
 }
 }  // namespace
 
@@ -177,38 +183,6 @@ void OnBoundary(Core::System& system, const GCPadStatus& local, bool reset)
 
   run.watch.Sample(system, run.frame);
   run.watch.Write(run.frame + 1);
-  if (run.record.IsOpen())
-  {
-    if (const auto ng = PodraceReplay::ReadLsw1NewGameFlag(system))
-    {
-      if (run.prev_new_game && *run.prev_new_game == 0 && *ng != 0)
-      {
-        if (!run.seen_new_game && run.frame < PodraceReplay::kFirstRunGraceFrames)
-        {
-          run.seen_new_game = true;
-          run.record.NoteNewGame();
-        }
-        else
-        {
-          run.seen_new_game = true;
-          Rollback::MachineImage image;
-          if (PodraceReplay::CaptureState(system, &image, &run.scratch))
-          {
-            const std::string next =
-                run.record.Split(PodraceReplay::NowUnix(), std::move(image));
-            if (!next.empty())
-            {
-              run.replay_base = run.frame;
-              run.split = true;
-              OpenStates(run, system);
-              ReportReplay(next);
-            }
-          }
-        }
-      }
-      run.prev_new_game = *ng;
-    }
-  }
   Write(run, system);
 }
 

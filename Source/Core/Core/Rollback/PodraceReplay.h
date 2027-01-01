@@ -6,7 +6,9 @@
 #include <condition_variable>
 #include <cstddef>
 #include <deque>
+#include <functional>
 #include <future>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -130,11 +132,8 @@ struct RoomSplit
 // Flush a self-contained compressed block once per second (60 frames).
 constexpr int kBlockFrames = 60;
 
-// Recordings shorter than one second are dropped on clean close / split.
+// Recordings shorter than one second with no play are dropped on clean close / split.
 constexpr int kMinKeepFrames = 60;
-
-// First New Game within a minute of boot stays in the initial pure-input file (no savestate).
-constexpr int kFirstRunGraceFrames = 60 * 60;
 
 struct Loaded
 {
@@ -176,6 +175,8 @@ struct Lsw1Progress
 };
 std::optional<Lsw1Progress> ReadLsw1Progress(Core::System& system);
 // Level indices from here up are the Diner and the title screen, not story progress.
+constexpr s32 kLsw1Title = 124;
+constexpr u32 kLsw1CardLoad = 12;
 constexpr s32 kLsw1FirstHubLevel = 123;
 // Human-readable name for an LSW1 level index (story chapter, hub, title, ending, credits).
 const char* Lsw1LevelName(s32 level);
@@ -235,6 +236,7 @@ class Lsw1RoomTracker
 public:
   void Reset();
   void Update(u32 frame, const Lsw1Progress& cur, std::vector<RoomSplit>* out);
+  u8 TitleChoice(const Lsw1Progress& cur) const;
   void Finish(u32 frame, std::vector<RoomSplit>* out);
 
 private:
@@ -252,10 +254,6 @@ private:
   u8 m_active_flags = 0;
   std::string m_active_name;
 };
-
-// Reads LSW1's New Game flag (0x80409118, matching ellierocks767/autosplitters) when playing
-// GL5E4F; returns std::nullopt for other games or before MEM1 is available.
-std::optional<u32> ReadLsw1NewGameFlag(Core::System& system);
 
 // Captures a self-contained MachineImage at the current frame boundary, syncing the GPU thread
 // when dual core is enabled.
@@ -280,6 +278,14 @@ public:
   bool Open(const std::string& path);
   bool IsOpen() const { return m_open; }
 
+  // Sample before running the frame. Only commit once its pads are final.
+  void Sample(int frame, const Lsw1Progress& progress,
+              const std::function<bool(MachineImage*)>& capture);
+  void DiscardFrom(int frame);
+  bool Commit(int frame, const Orca::Net::Pads& pads, u64 checksum, bool repaired,
+              std::string* next);
+  int Frames() const { return m_recorded; }
+
   // Records `frame` (sequentially from 0 within the current replay file). Queues compressed
   // chunks every `kBlockFrames` frames to the worker thread.
   bool WriteFrame(int frame, const Orca::Net::Pads& pads, u64 checksum);
@@ -298,8 +304,8 @@ public:
   // Returns the new file path, or empty string on failure.
   std::string Split(u64 started_unix, Rollback::MachineImage state);
 
-  // Flushes any buffered frames, writes the FOOTER chunk (or deletes files shorter than one
-  // second), joins the worker thread, and closes the file.
+  // Flushes any buffered frames, writes the FOOTER chunk (or deletes files under a second
+  // with no play), joins the worker thread, and closes the file.
   bool Close();
 
   const std::string& CurrentPath() const { return m_current_path; }
@@ -307,6 +313,43 @@ public:
   const std::string& CurrentMeta() const { return m_current_meta; }
 
 private:
+  struct Sampled
+  {
+    Lsw1Progress progress;
+    bool saw_title = false;
+    bool played = false;
+    u64 started = 0;
+    std::unique_ptr<MachineImage> image;
+  };
+  std::map<int, Sampled> m_samples;
+  // Only these signals affect the recording on the title screen.
+  struct TitleFrame
+  {
+    Orca::Net::Pads pads;
+    u64 checksum;
+    bool repaired;
+    s32 pending;
+    bool paused;
+    std::array<u16, kLsw1SaveChapters> chapters;
+    u64 clock_us;
+  };
+  struct Title
+  {
+    ~Title();
+    bool Keep(const std::string& path, const TitleFrame& frame);
+    bool Replay(Writer& writer);
+
+    std::unique_ptr<MachineImage> image;
+    u64 started = 0;
+    u64 clock_us = 0;
+    size_t count = 0;
+    std::vector<TitleFrame> frames;
+    File::IOFile spill;
+    std::string spill_path;
+  };
+  std::unique_ptr<Title> m_title;
+  std::optional<u64> m_session_us;
+
   struct FrameBlock
   {
     int first_frame = 0;
@@ -335,6 +378,7 @@ private:
       Close,
     };
     Kind kind = Kind::Frames;
+    bool played = false;
     FrameBlock frames;
     SplitOp split;
     std::vector<u8> progress;
@@ -352,7 +396,7 @@ private:
   void EnqueueProgress();
   void EnqueueMarkers();
   void EnqueueRooms();
-  bool FinishFile(File::IOFile& file, const std::string& path, int total_frames);
+  bool FinishFile(File::IOFile& file, const std::string& path, int total_frames, bool played);
   std::string NextSplitPath(u64 started_unix) const;
 
   bool m_open = false;
@@ -374,6 +418,7 @@ private:
   s32 m_progress_start_level = -1;
   bool m_progress_moved = false;
   s32 m_furthest_level = -1;
+  bool m_played = false;
   bool m_starts_at_new_game = false;
 
   // Timeline markers and per-room splits accumulated for the current file.

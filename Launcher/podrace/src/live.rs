@@ -87,6 +87,7 @@ struct Tail {
     at: u64,
     /// GameCube: a New Game starts another file in the same game. Watchers play on through it, so its
     /// frames and times go on from these.
+    lead_in: u32,
     frames_before: u32,
     ms_before: u32,
     frames: u32,
@@ -153,6 +154,7 @@ impl Tail {
             return Err(invalid("not a recording of this game"));
         }
         if self.game == Game::GameCube && !self.first {
+            self.lead_in = 0;
             self.frames_before += std::mem::take(&mut self.frames);
             self.ms_before = std::mem::take(&mut self.ms);
         }
@@ -165,6 +167,16 @@ impl Tail {
         let later = self.frames_before > 0;
         if tag == replays::TAG_META {
             if later {
+                // The old file already sent the title screen. The new one starts back there.
+                let meta: serde_json::Value = serde_json::from_slice(payload)?;
+                if let Some(n) = meta["lead_in"].as_u64() {
+                    self.lead_in = u32::try_from(n).map_err(|_| invalid("bad title length"))?;
+                    self.frames_before = self.frames_before.checked_sub(self.lead_in)
+                        .ok_or_else(|| invalid("title longer than the run"))?;
+                    self.frames = self.lead_in;
+                    self.ms_before = meta["session_ms"].as_u64()
+                        .and_then(|ms| u32::try_from(ms).ok()).ok_or_else(|| invalid("bad title time"))?;
+                }
                 return Ok(false);
             }
             // Whoever has the code could join the room.
@@ -182,10 +194,19 @@ impl Tail {
             // Watchers go on, so only the last file's would be true. `end` writes one.
             replays::TAG_FOOTER => return Ok(false),
             replays::TAG_FRAMES if payload.len() >= 6 => {
-                self.frames = word(payload, 0) + u32::from(u16::from_le_bytes([payload[4], payload[5]]));
+                let start = word(payload, 0);
+                let end = start.saturating_add(u32::from(u16::from_le_bytes([payload[4], payload[5]])));
+                if end <= self.lead_in {
+                    return Ok(false);
+                }
+                if start < self.lead_in {
+                    return Err(invalid("a block crosses New Game"));
+                }
+                self.frames = end;
                 add(payload, 0, self.frames_before);
             }
             replays::TAG_MARKERS => {
+                skip_title(payload, self.lead_in, false)?;
                 for marker in payload.chunks_exact_mut(12) {
                     add(marker, 0, self.frames_before);
                     if marker[4] == crate::checks::CLOCK {
@@ -195,6 +216,7 @@ impl Tail {
                 }
             }
             replays::TAG_ROOMS => {
+                skip_title(payload, self.lead_in, true)?;
                 let mut at = 0;
                 while at + 16 <= payload.len() {
                     add(payload, at, self.frames_before);
@@ -206,8 +228,33 @@ impl Tail {
             }
             _ => {}
         }
-        Ok(true)
+        Ok(!payload.is_empty())
     }
+}
+
+// A chunk can hold records from both sides of the press.
+fn skip_title(bytes: &mut Vec<u8>, lead_in: u32, rooms: bool) -> io::Result<()> {
+    if lead_in == 0 {
+        return Ok(());
+    }
+    let (mut at, mut kept) = (0, 0);
+    while at < bytes.len() {
+        let size = if rooms {
+            16 + usize::from(*bytes.get(at + 14).ok_or_else(|| invalid("short room"))?)
+        } else {
+            12
+        };
+        if at + size > bytes.len() {
+            return Err(invalid("short replay record"));
+        }
+        if word(bytes, at) >= lead_in {
+            bytes.copy_within(at..at + size, kept);
+            kept += size;
+        }
+        at += size;
+    }
+    bytes.truncate(kept);
+    Ok(())
 }
 
 /// A run to send to watchers.
@@ -227,7 +274,7 @@ impl Source {
         let mut encoder = Encoder::new(9)?;
         encoder.set_parameter(CParameter::WindowLog(WINDOW_LOG))?;
         let (next, file) = (vec![recording], None);
-        let tail = Tail { game, next, file, at: 0, frames_before: 0, ms_before: 0, frames: 0, ms: 0, first: true };
+        let tail = Tail { game, next, file, at: 0, lead_in: 0, frames_before: 0, ms_before: 0, frames: 0, ms: 0, first: true };
         Ok(Self { tail, encoder, sent: Vec::new(), grew: Vec::new(), delay, ended: false })
     }
 
@@ -562,6 +609,49 @@ pub(crate) mod tests {
         let rooms: Vec<_> = of(replays::TAG_ROOMS).iter().map(|r| (word(r, 0), word(r, 4), word(r, 18), word(r, 22))).collect();
         assert_eq!(rooms, [(60, 100, 60, 0), (240, 280, 240, 0), (360, 400, 360, 0)]);
         assert_eq!(of(replays::TAG_FOOTER), [[&360u32.to_le_bytes()[..], b"ENDR"].concat()]);
+    }
+
+    #[test]
+    fn repeating_the_title_screen_does_not_change_the_live_run() {
+        let temp = tempfile::tempdir().unwrap();
+        let folder = temp.path();
+        let record = |name: &str, start: u32, end: u32| {
+            let path = folder.join(name);
+            let mut file = File::create(&path).unwrap();
+            replays::write_header(&mut file).unwrap();
+            let meta = if start == 0 { "{}" } else { r#"{"lead_in":60,"session_ms":1017}"# };
+            replays::write_chunk(&mut file, replays::TAG_META, meta.as_bytes()).unwrap();
+            let mut markers = Vec::new();
+            let mut rooms = Vec::new();
+            for n in start..end {
+                let frame = (n - start) * 60;
+                let frames = [&frame.to_le_bytes()[..], &[60, 0, 2, 0, n as u8]].concat();
+                replays::write_chunk(&mut file, replays::TAG_FRAMES, &frames).unwrap();
+                let ms = (n - start) * 1017;
+                markers.extend_from_slice(&[&frame.to_le_bytes()[..], &[crate::checks::CLOCK, 1, 0, 0], &ms.to_le_bytes()].concat());
+                markers.extend_from_slice(&[&frame.to_le_bytes()[..], &[1, 0, 0, 0], &n.to_le_bytes()].concat());
+                rooms.extend_from_slice(&[&frame.to_le_bytes()[..], &(frame + 10).to_le_bytes(), &[0; 4], &[1, 0, 1, 0, b'a']].concat());
+            }
+            replays::write_chunk(&mut file, replays::TAG_MARKERS, &markers).unwrap();
+            replays::write_chunk(&mut file, replays::TAG_ROOMS, &rooms).unwrap();
+            path
+        };
+        let watch = |first, second: Option<PathBuf>| {
+            let now = Instant::now();
+            let mut source = Source::new(Game::GameCube, first, NOW).unwrap();
+            if let Some(path) = second {
+                source.goes_on(path);
+            }
+            source.end(now).unwrap();
+            let dir = tempfile::tempdir().unwrap();
+            let mut sink = Sink::new(Game::GameCube, dir.path()).unwrap();
+            assert!(sink.take(0, source.since(0, now)).unwrap());
+            let got = chunks(&sink.parts[0], 0);
+            [replays::TAG_FRAMES, replays::TAG_MARKERS, replays::TAG_ROOMS, replays::TAG_FOOTER]
+                .map(|tag| got.iter().filter(|(t, _)| *t == tag).flat_map(|(_, data)| data.iter().copied()).collect::<Vec<_>>())
+        };
+        assert_eq!(watch(record("whole", 0, 4), None),
+                   watch(record("first", 0, 2), Some(record("second", 1, 4))));
     }
 
     #[test]

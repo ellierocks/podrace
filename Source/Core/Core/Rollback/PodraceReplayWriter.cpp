@@ -139,6 +139,10 @@ Writer::~Writer()
 bool Writer::Open(const std::string& path)
 {
   Close();
+  m_samples.clear();
+  m_title.reset();
+  m_session_us.reset();
+  m_played = false;
   const bool has_header = HasMagic(path);
   m_text_mode = !has_header && !HasPodraceExtension(path);
   if (has_header)
@@ -213,6 +217,147 @@ void Writer::StartDiscIndex()
   m_disc_index = std::async(std::launch::async, [disc] {
                    return std::shared_ptr<const DiscRefs::Index>(DiscRefs::Index::Open(disc));
                  }).share();
+}
+
+Writer::Title::~Title()
+{
+  if (spill.IsOpen())
+  {
+    spill.Close();
+    File::Delete(spill_path);
+  }
+}
+
+bool Writer::Title::Keep(const std::string& path, const TitleFrame& frame)
+{
+  // A player can leave the menu up for hours. Keep a minute in memory at most.
+  if (frames.size() == 60 * kBlockFrames)
+  {
+    if (!spill.IsOpen())
+    {
+      spill_path = path + ".title";
+      if (!spill.Open(spill_path, "w+bx"))
+        return false;
+    }
+    if (!spill.WriteArray(frames.data(), frames.size()))
+      return false;
+    frames.clear();
+  }
+  frames.push_back(frame);
+  ++count;
+  return true;
+}
+
+bool Writer::Title::Replay(Writer& writer)
+{
+  const size_t on_disk = count - frames.size();
+  if (on_disk && !spill.Seek(0, File::SeekOrigin::Begin))
+    return false;
+  for (size_t i = 0; i < count; ++i)
+  {
+    TitleFrame saved;
+    if (i >= on_disk)
+      saved = frames[i - on_disk];
+    else if (!spill.ReadArray(&saved, 1))
+      return false;
+    if (saved.repaired)
+      writer.NoteRepair();
+    Lsw1Progress progress{kLsw1Title, saved.pending, saved.paused};
+    progress.chapters = saved.chapters;
+    progress.clock_us = saved.clock_us;
+    writer.NoteProgress(progress);
+    if (!writer.WriteFrame(writer.Frames(), saved.pads, saved.checksum))
+      return false;
+    if (on_disk && i % kBlockFrames == 0)
+    {
+      // Don't turn a long wait on disk into a long queue in memory.
+      std::unique_lock lock(writer.m_mutex);
+      writer.m_cv.wait(lock, [&] { return writer.m_queue.size() < 128; });
+    }
+  }
+  // Live viewers have already seen these whole blocks.
+  writer.EnqueueBlock();
+  return true;
+}
+
+void Writer::DiscardFrom(int frame)
+{
+  m_samples.erase(m_samples.lower_bound(frame), m_samples.end());
+}
+
+void Writer::Sample(int frame, const Lsw1Progress& progress,
+                    const std::function<bool(MachineImage*)>& capture)
+{
+  if (m_text_mode)
+    return;
+  const Sampled* prev = m_samples.empty() ? nullptr : &m_samples.rbegin()->second;
+  auto& sample = m_samples[frame];
+  sample.progress = progress;
+  sample.saw_title = progress.level == kLsw1Title || (prev && prev->saw_title);
+  // The level word can be zero before the game has booted.
+  sample.played = prev && (prev->played ||
+                           (prev->saw_title && progress.level >= 0 && progress.level < kLsw1Title &&
+                            (progress.level != 0 || progress.pending != 0)));
+  if (sample.played && progress.level == kLsw1Title && prev->progress.level != kLsw1Title)
+  {
+    sample.started = NowUnix();
+    sample.image = std::make_unique<MachineImage>();
+    if (!capture(sample.image.get()))
+      sample.image.reset();
+  }
+}
+
+bool Writer::Commit(int frame, const Orca::Net::Pads& pads, u64 checksum, bool repaired,
+                    std::string* next)
+{
+  // Keep the last final sample so a rollback can run from the next frame again.
+  m_samples.erase(m_samples.begin(), m_samples.lower_bound(frame));
+  const auto it = m_samples.find(frame);
+  if (it != m_samples.end())
+  {
+    auto& sample = it->second;
+    const auto& cur = sample.progress;
+    m_played |= sample.played && cur.level >= 0 && cur.level < kLsw1Title;
+    if (!m_session_us)
+      m_session_us = cur.clock_us;
+    if (sample.image && m_played)
+    {
+      m_title = std::make_unique<Title>();
+      m_title->image = std::move(sample.image);
+      m_title->started = sample.started;
+      m_title->clock_us = cur.clock_us;
+    }
+    if (cur.level != kLsw1Title || cur.card == kLsw1CardLoad)
+      m_title.reset();
+    if (m_room_tracker.TitleChoice(cur) == kRoomNewGame)
+    {
+      if (m_title && m_title->count)
+      {
+        *next = Split(m_title->started, std::move(*m_title->image));
+        if (next->empty() || !m_title->Replay(*this))
+          return false;
+      }
+      else
+      {
+        NoteNewGame();
+      }
+      m_title.reset();
+    }
+    if (m_title && !m_title->Keep(m_current_path, {pads, checksum, repaired, cur.pending,
+                                                   cur.paused, cur.chapters, cur.clock_us}))
+    {
+      WARN_LOG_FMT(ROLLBACK, "Replay: couldn't keep the title screen, continuing in this file");
+      m_title.reset();
+    }
+    if (repaired)
+      NoteRepair();
+    NoteProgress(cur);
+  }
+  else if (repaired)
+  {
+    NoteRepair();
+  }
+  return WriteFrame(m_recorded, pads, checksum);
 }
 
 void Writer::NoteProgress(const Lsw1Progress& progress)
@@ -400,8 +545,20 @@ std::string Writer::Split(u64 started_unix, Rollback::MachineImage state)
   std::string next_path = NextSplitPath(started_unix);
   Op op;
   op.kind = Op::Kind::Split;
+  op.played = m_played;
+  m_played = false;
   op.split.next_path = next_path;
   op.split.meta_json = WithStartedTimestamp(m_meta_json, started_unix);
+  if (m_title)
+  {
+    const u64 us = m_title->clock_us;
+    const u64 ms = (us - std::min(us, *m_session_us) + 500) / 1000;
+    const auto brace = op.split.meta_json.find('{');
+    if (brace != std::string::npos)
+      op.split.meta_json.insert(
+          brace + 1, fmt::format("\"lead_in\":{},\"session_ms\":{}{}", m_title->count, ms,
+                                 op.split.meta_json.find(':') == std::string::npos ? "" : ","));
+  }
   m_current_meta = op.split.meta_json;
   op.split.codes = m_codes;
   op.split.state = std::move(state);
@@ -454,10 +611,13 @@ bool Writer::Close()
     std::lock_guard lock(m_mutex);
     Op op;
     op.kind = Op::Kind::Close;
+    op.played = m_played;
     m_queue.push_back(std::move(op));
   }
   m_cv.notify_one();
   m_worker.join();
+  m_title.reset();
+  m_samples.clear();
   m_open = false;
   m_block.clear();
   m_block_checksums.clear();
@@ -671,13 +831,13 @@ bool Writer::WriteDiscStateChunk(File::IOFile& file, const Rollback::MachineImag
   return WriteRawChunk(file, kTagDiscState, payload.data(), payload.size()) && file.Flush();
 }
 
-bool Writer::FinishFile(File::IOFile& file, const std::string& path, int total_frames)
+bool Writer::FinishFile(File::IOFile& file, const std::string& path, int total_frames, bool played)
 {
   if (!file.IsOpen())
     return true;
   if (m_text_mode)
     return file.Flush() && file.Close();
-  if (total_frames < kMinKeepFrames)
+  if (!played && total_frames < kMinKeepFrames)
   {
     file.Close();
     File::Delete(path);
@@ -706,10 +866,12 @@ void Writer::WorkerLoop(std::string path)
       m_cv.wait(lock, [this] { return !m_queue.empty(); });
       op = std::move(m_queue.front());
       m_queue.pop_front();
+      if (m_queue.size() == 127)
+        m_cv.notify_all();
     }
     if (op.kind == Op::Kind::Close)
     {
-      if (ok && !FinishFile(file, path, file_frames))
+      if (ok && !FinishFile(file, path, file_frames, op.played))
         ok = false;
       else if (file.IsOpen())
         file.Close();
@@ -797,7 +959,7 @@ void Writer::WorkerLoop(std::string path)
     }
     else if (op.kind == Op::Kind::Split)
     {
-      if (!FinishFile(file, path, file_frames))
+      if (!FinishFile(file, path, file_frames, op.played))
       {
         ok = false;
       }
