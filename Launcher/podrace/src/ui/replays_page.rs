@@ -395,8 +395,8 @@ impl App {
     }
 
     /// The newest runs, to watch from Play: as many as fit above `bottom`, and always one. What's being
-    /// watched takes their place.
-    pub(super) fn last_runs(&mut self, ui: &mut egui::Ui, bottom: f32) {
+    /// watched takes their place. `always`: says what goes here when there are no runs yet.
+    pub(super) fn last_runs(&mut self, ui: &mut egui::Ui, bottom: f32, always: bool) {
         if self.playback.is_some() || self.pc_playback.is_some() {
             self.now_playing(ui);
             return;
@@ -426,6 +426,14 @@ impl App {
             list.filter(|(_, r)| !r.on_card && !r.is_load_test() && newest(r.frames, r.run())).take(fit).map(|(i, r)| (i, RunCard::gc(r, None))).collect()
         };
         if runs.is_empty() {
+            let read = if pc { self.pc_replays.is_some() } else { self.replays.is_some() };
+            if always && read {
+                card(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    heading(ui, "Last runs");
+                    ui.label(RichText::new("Your runs show here once you've played with Save a replay on.").color(WEAK));
+                });
+            }
             return;
         }
         let blocked = self.watch_blocked(true);
