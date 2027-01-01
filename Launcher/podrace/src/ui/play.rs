@@ -235,7 +235,7 @@ impl App {
         } else if let Some(why) = blocked {
             why.into()
         } else if pc && self.settings.pc_start != Default::default() {
-            "Play from the Free Play save.".into()
+            if self.continues { "Continue your last Free Play run." } else { "Play from the Free Play save." }.into()
         } else if pc {
             "Play on your own saves.".into()
         } else {

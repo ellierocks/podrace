@@ -292,6 +292,7 @@ impl App {
                 });
                 self.run_generation += 1;
                 self.share_run(RoomMode::GameCube, record.as_deref(), false);
+                self.start_used();
                 self.run = Some(Run {
                     generation: self.run_generation,
                     mode: RoomMode::GameCube,
@@ -342,14 +343,11 @@ impl App {
                     return;
                 }
             };
-            let saves = match pc_saves::run_slots(&self.dirs.data) {
-                Ok(_) if self.settings.pc_start == start_saves::RunStart::FreePlay => {
-                    pc_saves::with_slots(saves, start_saves::free_play_slots())
-                }
+            let saves = match self.my_slots() {
                 Ok(Some(slots)) => pc_saves::with_slots(saves, slots),
                 Ok(None) => saves,
-                Err(e) => {
-                    self.error = Some(format!("Couldn't read the saves of your Free Play run: {e}"));
+                Err(why) => {
+                    self.error = Some(why);
                     return;
                 }
             };
@@ -509,6 +507,7 @@ impl App {
         ) {
             Ok(game) => {
                 self.share_run(RoomMode::GameCube, record.as_deref(), false);
+                self.start_used();
                 self.solo = Some(Solo {
                     game,
                     status: "starting".into(),

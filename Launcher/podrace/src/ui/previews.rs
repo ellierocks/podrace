@@ -530,6 +530,13 @@ fn render_page_previews() {
         ("watch-ready", |a, _| watch(a, crate::live_net::Phase::Waiting)),
         ("watch-live", |a, _| watch(a, crate::live_net::Phase::Started)),
         ("play", |a, _| a.settings.emulator = std::env::current_exe().ok()),
+        ("play-continue", |a, mode| {
+            a.settings.emulator = std::env::current_exe().ok();
+            let free_play = crate::start_saves::RunStart::FreePlay;
+            (a.settings.gc_start, a.settings.pc_start) = (free_play, free_play);
+            let run = a.dirs.data.join(if mode == RoomMode::Pc { "pc-free-play" } else { "gc-saves/run.gci" });
+            std::fs::create_dir_all(run).unwrap();
+        }),
         ("play-runs", |a, mode| {
             a.settings.emulator = std::env::current_exe().ok();
             finish_any_percent(a);

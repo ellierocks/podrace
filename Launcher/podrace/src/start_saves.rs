@@ -3,9 +3,8 @@
 //! runs start from. Those come with Podrace, one for each version of the game, as speedrun.com has them
 //! (https://www.speedrun.com/lsw/resources). Every run starts from them as they are.
 //!
-//! What the game saves in such a run is kept apart from the player's own saves, and "My saves" goes on from it until
-//! they leave it or save in another such run. So a run whose game closed goes on with My saves, a new one starts from
-//! the save again, and their own saves are never written over.
+//! What the game saves in such a run is kept apart from the player's own saves, which are never written over. If the
+//! game closes, they can continue the last one. That counts for one run, and the next starts from the save again.
 
 use serde::{Deserialize, Serialize};
 
@@ -37,6 +36,9 @@ pub enum RunStart {
     /// GameCube: a new memory card.
     Blank,
     FreePlay,
+    /// From what the game saved in the last run that started from the Free Play save. Never in the settings: it's for
+    /// one run (`App::continues`).
+    LastRun,
 }
 
 impl RunStart {
@@ -50,6 +52,7 @@ impl RunStart {
             Self::Own => "My saves",
             Self::Blank => "New memory card",
             Self::FreePlay => FREE_PLAY,
+            Self::LastRun => "the last Free Play run",
         }
     }
 

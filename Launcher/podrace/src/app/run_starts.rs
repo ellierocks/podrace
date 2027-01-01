@@ -6,7 +6,8 @@ use crate::*;
 impl App {
     /// As this player set it. In a room the host's counts (`next_start`).
     pub(crate) fn my_start(&self, game: RoomMode) -> RunStart {
-        if game == RoomMode::Pc { self.settings.pc_start } else { self.settings.gc_start }
+        let start = if game == RoomMode::Pc { self.settings.pc_start } else { self.settings.gc_start };
+        if start == RunStart::FreePlay && self.continues && self.has_last_run(game) { RunStart::LastRun } else { start }
     }
 
     /// What the next run here starts from, whoever picked it.
@@ -17,31 +18,47 @@ impl App {
         }
     }
 
+    /// A run has started. The one after a continued run starts from the Free Play save again. Both players note that
+    /// by themselves, so that it isn't a change the guest has to ready up for when a reset starts the next run.
+    pub(crate) fn start_used(&mut self) {
+        self.continues = false;
+        if let Some(lobby) = self.lobby.as_mut().filter(|l| l.host_start == RunStart::LastRun) {
+            lobby.host_start = RunStart::FreePlay;
+        }
+    }
+
     /// The memory card for a run of this player's, and where what the game saves on it goes.
     pub(crate) fn my_card(&self) -> Result<(gc_saves::Card, Option<Kept>), String> {
-        // Even if it isn't this run's, so that a run Podrace didn't see the end of is kept first.
-        let mine = gc_saves::mine(&self.dirs.data);
-        match self.settings.gc_start {
-            RunStart::Own => mine
-                .map(|(card, kept)| (card, Some(kept)))
-                .map_err(|e| format!("Couldn't read your memory card: {e}")),
+        let data = &self.dirs.data;
+        // First what's left from a run that Podrace didn't see the end of.
+        gc_saves::keep(data).map_err(|e| format!("Couldn't keep what the last run saved: {e}"))?;
+        let read = |kept| gc_saves::read(data, kept).map_err(|e| format!("Couldn't read your memory card: {e}"));
+        match self.my_start(RoomMode::GameCube) {
+            RunStart::Own => Ok((read(Kept::Own)?, Some(Kept::Own))),
             RunStart::Blank => Ok((gc_saves::Card::default(), None)),
             RunStart::FreePlay => Ok((start_saves::free_play_card(), Some(Kept::Run))),
+            RunStart::LastRun => Ok((read(Kept::Run)?, Some(Kept::Run))),
         }
     }
 
-    /// My saves goes on from the last run that started from the Free Play save.
-    pub(crate) fn goes_on(&self, game: RoomMode) -> bool {
-        if game == RoomMode::Pc { pc_saves::has_run(&self.dirs.data) } else { gc_saves::has_run(&self.dirs.data) }
+    /// PC: the story slots for a run of this player's. None for their own.
+    pub(crate) fn my_slots(&self) -> Result<Option<pc_saves::Saves>, String> {
+        let start = self.my_start(RoomMode::Pc);
+        if matches!(start, RunStart::Own | RunStart::Blank) {
+            return Ok(None);
+        }
+        // Even if this run starts afresh: it first keeps what's left from one that Podrace didn't see the end of.
+        let last = pc_saves::last_run(&self.dirs.data)
+            .map_err(|e| format!("Couldn't read the saves of your last Free Play run: {e}"))?;
+        if start == RunStart::FreePlay {
+            return Ok(Some(start_saves::free_play_slots()));
+        }
+        last.map(Some).ok_or_else(|| "Your last Free Play run has no saves to continue from.".into())
     }
 
-    /// My saves is the player's own again.
-    pub(crate) fn leave_free_play(&mut self, game: RoomMode) {
-        let data = &self.dirs.data;
-        let left = if game == RoomMode::Pc { pc_saves::leave_run(data) } else { gc_saves::leave_run(data) };
-        if let Err(e) = left {
-            self.error = Some(format!("Couldn't put your Free Play run's saves aside: {e}"));
-        }
+    /// The game saved in a run from the Free Play save, so there is one to continue.
+    pub(crate) fn has_last_run(&self, game: RoomMode) -> bool {
+        if game == RoomMode::Pc { pc_saves::has_last_run(&self.dirs.data) } else { gc_saves::has_last_run(&self.dirs.data) }
     }
 
     /// After a GameCube run that this player's saves were in.

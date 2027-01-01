@@ -964,12 +964,16 @@ fn a_gamecube_room_starts_from_the_hosts_saves() {
     let card_file = host.dirs.data.join("gc-saves/card.gci");
     std::fs::create_dir_all(card_file.parent().unwrap()).unwrap();
     std::fs::write(&card_file, own.gci()).unwrap();
+    let last = gc_saves::Card::new(super::start_saves::free_play_card().gci().to_vec()).unwrap();
+    std::fs::write(card_file.with_file_name("run.gci"), last.gci()).unwrap();
     for (start, card, kept) in [
         (RunStart::Own, own, Some(Kept::Own)),
         (RunStart::Blank, gc_saves::Card::default(), None),
         (RunStart::FreePlay, super::start_saves::free_play_card(), Some(Kept::Run)),
+        (RunStart::LastRun, last, Some(Kept::Run)),
     ] {
-        host.settings.gc_start = start;
+        host.continues = start == RunStart::LastRun;
+        host.settings.gc_start = if host.continues { RunStart::FreePlay } else { start };
         let sent = join(&mut host, 0);
         let _guests = join(&mut guest, 1);
         guest.lobby.as_mut().unwrap().ready = start != RunStart::Own;
@@ -990,6 +994,20 @@ fn a_gamecube_room_starts_from_the_hosts_saves() {
         }
         assert!(!guest.lobby.as_ref().unwrap().ready, "they readied up for another start");
     }
+
+    // After a continued run both are back at the save, so the guest can ready up before hearing it from the host.
+    let sent = join(&mut host, 0);
+    host.start_used();
+    guest.start_used();
+    guest.lobby.as_mut().unwrap().ready = true;
+    host.tell_mods();
+    for message in sent.try_iter() {
+        if let ClientMsg::Signal { data } = message {
+            guest.on_server(ServerMsg::Signal { data });
+        }
+    }
+    assert_eq!(guest.next_start(GameCube), RunStart::FreePlay);
+    assert!(guest.lobby.as_ref().unwrap().ready);
 }
 
 #[test]
