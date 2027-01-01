@@ -13,6 +13,8 @@ use std::time::{Duration, Instant};
 
 use zstd::stream::raw::{CParameter, DParameter, Decoder, Encoder, InBuffer, Operation, OutBuffer};
 
+use crate::console_replays::TAG_CONSOLE_SAVE;
+use crate::gc_saves::Card;
 use crate::{pc_replays, replays};
 
 /// A new recording starts. Its payload is `Game`'s number. No replay has this tag.
@@ -40,8 +42,9 @@ impl Game {
     /// What a watcher gets and takes. Anything new has to be added here on purpose.
     fn passes(self, tag: u8) -> bool {
         match self {
-            // All but STATE and DISC_STATE (5, 6), and what only a console's recording has.
-            Self::GameCube => matches!(tag, 1..=4 | 7..=9),
+            // All but STATE and DISC_STATE (5, 6), and what only a console's recording has. Sink looks into the
+            // memory card.
+            Self::GameCube => matches!(tag, 1..=4 | 7..=9 | TAG_CONSOLE_SAVE),
             // All but STATE (6).
             Self::Pc => matches!(tag, 1..=5 | 7..=16),
         }
@@ -175,7 +178,7 @@ impl Tail {
             return Ok(true);
         }
         match tag {
-            replays::TAG_CODES => return Ok(!later),
+            replays::TAG_CODES | TAG_CONSOLE_SAVE => return Ok(!later),
             // Watchers go on, so only the last file's would be true. `end` writes one.
             replays::TAG_FOOTER => return Ok(false),
             replays::TAG_FRAMES if payload.len() >= 6 => {
@@ -412,6 +415,11 @@ impl Sink {
         if !self.game.passes(tag) {
             return Err(invalid("the run has something in it that watchers don't take"));
         }
+        // The game starts with it, so it's only good before the first frame.
+        let begun = self.playable == self.parts.len();
+        if self.game == Game::GameCube && tag == TAG_CONSOLE_SAVE && (begun || Card::from_chunk(payload).is_none()) {
+            return Err(invalid("the run has a memory card that watchers don't take"));
+        }
         if tag == replays::TAG_FRAMES {
             self.playable = self.parts.len();
         }
@@ -587,5 +595,20 @@ pub(crate) mod tests {
         }
         let temp = tempfile::tempdir().unwrap();
         assert!(Sink::new(Game::Pc, temp.path()).unwrap().take(0, b"not a stream at all").is_err());
+
+        // A memory card is fine, but only before the game has started.
+        let card = crate::start_saves::free_play_card().chunk();
+        for late in [false, true] {
+            let temp = tempfile::tempdir().unwrap();
+            let mut source = Source::new(Game::GameCube, temp.path().join("none"), NOW).unwrap();
+            let mut stream = Vec::new();
+            put(&mut stream, TAG_PART, &[0]);
+            if late {
+                put(&mut stream, replays::TAG_FRAMES, &[0; 8]);
+            }
+            put(&mut stream, TAG_CONSOLE_SAVE, &card);
+            source.add(&stream, Instant::now()).unwrap();
+            assert_eq!(Sink::new(Game::GameCube, temp.path()).unwrap().take(0, &source.sent).is_err(), late);
+        }
     }
 }

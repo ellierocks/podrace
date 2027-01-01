@@ -8,6 +8,7 @@
 //!   - `0x03` FRAMES: `u32` first_frame + `u16` frame_count + `u8` ports + `u8` checksum_count +
 //!                    zstd-compressed pad/checksum block (appended by the emulator once per second)
 //!   - `0x04` FOOTER: `u32` total_frames + `"ENDR"` (appended on clean close; optional on crash)
+//!   - `0x44` CONSOLE_SAVE: the saves on the memory card that the run starts with, unless it's blank
 //!   - `0x05` STATE:  optional compressed starting state for runs split mid-session
 
 mod rooms;
@@ -22,6 +23,7 @@ use std::path::{Path, PathBuf};
 
 use crate::clock::{Clock, Record};
 use crate::console_replays;
+use crate::gc_saves::Card;
 use crate::runs::{self, Point, Run, What};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -96,6 +98,9 @@ pub struct Meta {
     pub fast_loads: bool,
     /// The mods that were on.
     pub mods: Vec<crate::mods::Used>,
+    /// The save that came with Podrace that the run started from (start_saves.rs). Empty for the player's own.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub start: String,
 }
 
 impl Meta {
@@ -750,7 +755,8 @@ pub fn sort(replays: &mut [Replay]) {
 
 /// Creates a new single-file `.podrace` replay, named for the time (UTC) it started, with its
 /// header, metadata and optional Gecko codes already written so the emulator can append frames.
-pub fn create(root: &Path, meta: &Meta, codes: Option<&Path>) -> io::Result<PathBuf> {
+/// `card`: the memory card that the run starts with.
+pub fn create(root: &Path, meta: &Meta, codes: Option<&Path>, card: &Card) -> io::Result<PathBuf> {
     fs::create_dir_all(root)?;
     let (y, mo, d, h, mi, s) = civil(meta.started);
     let base = format!("{y:04}-{mo:02}-{d:02}_{h:02}{mi:02}{s:02}");
@@ -770,6 +776,9 @@ pub fn create(root: &Path, meta: &Meta, codes: Option<&Path>) -> io::Result<Path
         if !codes_bytes.is_empty() {
             write_chunk(&mut file, TAG_CODES, &codes_bytes)?;
         }
+    }
+    if !card.is_blank() {
+        write_chunk(&mut file, console_replays::TAG_CONSOLE_SAVE, &card.chunk())?;
     }
     file.sync_all()?;
     Ok(path)
@@ -889,7 +898,7 @@ mod tests {
             fast_loads: true,
             ..Meta::default()
         };
-        let path = create(root.path(), &meta, Some(&codes)).unwrap();
+        let path = create(root.path(), &meta, Some(&codes), &Card::default()).unwrap();
         assert!(path.is_file());
         assert_eq!(path.extension().and_then(|e| e.to_str()), Some(EXTENSION));
 
@@ -934,7 +943,7 @@ mod tests {
             solo: true,
             ..Meta::default()
         };
-        let path = create(root.path(), &meta, None).unwrap();
+        let path = create(root.path(), &meta, None, &Card::default()).unwrap();
         append_fake_frames_chunk(&path, 0, 60);
         append_fake_frames_chunk(&path, 60, 60);
         // Simulate a half-written chunk from a crash mid-write.
@@ -963,7 +972,7 @@ mod tests {
             solo: true,
             ..Meta::default()
         };
-        let path = create(root.path(), &meta, None).unwrap();
+        let path = create(root.path(), &meta, None, &Card::default()).unwrap();
         // The emulator writes v3 when the starting state is stored as disc references.
         let mut file = fs::OpenOptions::new().write(true).open(&path).unwrap();
         file.seek(SeekFrom::Start(4)).unwrap();
@@ -997,7 +1006,7 @@ mod tests {
     #[test]
     fn replays_without_a_new_game_are_never_resets() {
         let root = tempfile::tempdir().unwrap();
-        let path = create(root.path(), &Meta { started: 1, ..Default::default() }, None).unwrap();
+        let path = create(root.path(), &Meta { started: 1, ..Default::default() }, None, &Card::default()).unwrap();
         append_fake_frames_chunk(&path, 0, 120);
         append_footer(&path, 120);
         assert!(!load(&path).unwrap().is_reset());
@@ -1008,7 +1017,7 @@ mod tests {
     #[test]
     fn reads_optional_marker_chunks_and_skips_them_when_missing() {
         let root = tempfile::tempdir().unwrap();
-        let path = create(root.path(), &Meta { started: 1, ..Default::default() }, None).unwrap();
+        let path = create(root.path(), &Meta { started: 1, ..Default::default() }, None, &Card::default()).unwrap();
         append_fake_frames_chunk(&path, 0, 120);
         append_footer(&path, 120);
         assert!(timeline_and_rooms(&path).unwrap().0.is_empty());
@@ -1048,7 +1057,7 @@ mod tests {
     #[test]
     fn reads_room_splits_and_runs() {
         let root = tempfile::tempdir().unwrap();
-        let path = create(root.path(), &Meta { started: 1, ..Default::default() }, None).unwrap();
+        let path = create(root.path(), &Meta { started: 1, ..Default::default() }, None, &Card::default()).unwrap();
         append_fake_frames_chunk(&path, 0, 500);
         let mut payload = Vec::new();
         let mut push = |start: u32, end: u32, level: i32, kind: u8, flags: u8, name: &str| {
@@ -1118,7 +1127,7 @@ mod tests {
     #[test]
     fn finish_deletes_short_recordings() {
         let root = tempfile::tempdir().unwrap();
-        let path = create(root.path(), &Meta { started: 1, ..Default::default() }, None).unwrap();
+        let path = create(root.path(), &Meta { started: 1, ..Default::default() }, None, &Card::default()).unwrap();
         append_fake_frames_chunk(&path, 0, 30);
         append_footer(&path, 30);
         finish(&path).unwrap();
@@ -1129,7 +1138,7 @@ mod tests {
     fn timeline_and_rooms_match_rooms_with_and_without_their_own_chunk() {
         let root = tempfile::tempdir().unwrap();
         // 1. Replay with TAG_MARKERS and NO TAG_ROOMS (and NO footer: truncated fallback).
-        let fallback_path = create(root.path(), &Meta { started: 10, solo: true, ..Default::default() }, None).unwrap();
+        let fallback_path = create(root.path(), &Meta { started: 10, solo: true, ..Default::default() }, None, &Card::default()).unwrap();
         append_fake_frames_chunk(&fallback_path, 0, 120);
         append_fake_frames_chunk(&fallback_path, 120, 180);
         let mut markers_payload = Vec::new();
@@ -1158,8 +1167,12 @@ mod tests {
             root.path(),
             &Meta { started: 20, solo: true, codes: true, ..Default::default() },
             Some(&codes_path),
+            &crate::start_saves::free_play_card(),
         )
         .unwrap();
+        let chunks = crate::live::tests::chunks(&tagged_path, 0);
+        let card = chunks.iter().find(|(tag, _)| *tag == crate::console_replays::TAG_CONSOLE_SAVE).map(|(_, chunk)| chunk.clone());
+        assert_eq!(card, Some(crate::start_saves::free_play_card().chunk()));
         append_fake_frames_chunk(&tagged_path, 0, 240);
         let mut rooms_payload = Vec::new();
         let name = b"Negotiations";

@@ -6,6 +6,7 @@
 #include <deque>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <span>
 #include <string>
 #include <thread>
@@ -13,6 +14,7 @@
 #include <vector>
 #include "Common/Event.h"
 #include "Common/Flag.h"
+#include "Common/WorkQueueThread.h"
 #include "Core/HW/GCMemcard/GCMemcard.h"
 #include "Core/HW/GCMemcard/GCMemcardBase.h"
 
@@ -25,12 +27,20 @@ public:
              u16 size_mbits = Memcard::MBIT_SIZE_MEMORY_CARD_2043);
   // A card that lives only in memory: no file is read or written. An Orca session's card,
   // formatted from the session's own values so it is the same on every machine, with optional
-  // starting saves for console replay playback.
+  // starting saves.
   MemoryCard(ExpansionInterface::Slot card_slot, u16 size_mbits, const Memcard::HeaderData& header,
              std::span<const Memcard::Savefile> initial_saves = {});
   ~MemoryCard() override;
   void FlushThread();
   void MakeDirty();
+  // For a card that lives in memory: writes it whole to `path` whenever the game has saved. Call
+  // KeepAtBoundary once per forward frame. A save counts once the card has stayed the same for
+  // KEEP_AFTER_FRAMES, so that neither half of one nor a guess that is rolled back stays in the
+  // file.
+  void KeepIn(std::string path);
+  void KeepAtBoundary();
+  static constexpr int KEEP_AFTER_FRAMES = 30;
+
   std::span<u8> SessionBytesForRepair()
   {
     if (!m_filename.empty() || m_flush_thread.joinable())
@@ -61,6 +71,10 @@ private:
   Common::Event m_flush_trigger;
   Common::Flag m_dirty;
   u32 m_memory_card_size;
+  std::string m_keep_path;
+  // Frames since the card last changed, while that change isn't in the file.
+  std::optional<int> m_unkept_frames;
+  Common::AsyncWorkThread m_keeper;
   // Content-hash-keyed snapshots for rollback ring states so untouched cards copy 0 bytes per
   // frame and identical card bytes always produce the same ring state token.
   u64 m_rollback_hash = 0;

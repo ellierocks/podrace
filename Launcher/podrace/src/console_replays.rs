@@ -25,11 +25,11 @@ const SECTOR: usize = 512;
 const LIMIT: u32 = 32768;
 const MAX_SAVE_SECTORS: u32 = 1024;
 const CARD_FLAG_PROBED: u32 = 1;
-const DENTRY_SIZE: usize = 64;
-const GC_BLOCK_SIZE: usize = 8192;
+pub(crate) const DENTRY_SIZE: usize = 64;
+pub(crate) const GC_BLOCK_SIZE: usize = 8192;
 const MAX_DIR_ENTRIES: usize = 127;
 pub const TAG_CONSOLE: u8 = 0x43;
-const TAG_CONSOLE_SAVE: u8 = 0x44;
+pub(crate) const TAG_CONSOLE_SAVE: u8 = 0x44;
 /// The recording's first sector as it is on the card, with the disc, the drive and the console it came
 /// from. With the save and the blocks, it's all that the card has of the run.
 const TAG_CONSOLE_HEADER: u8 = 0x45;
@@ -56,7 +56,7 @@ struct ConsoleSave {
     gci: Vec<u8>,
 }
 
-fn gci_count(data: &[u8]) -> Option<u8> {
+pub(crate) fn gci_count(data: &[u8]) -> Option<u8> {
     let mut off = 0usize;
     let mut count = 0usize;
     while off < data.len() {

@@ -1725,6 +1725,9 @@ impl<'a> RunCard<'a> {
                 badges.push((save, WEAK));
             }
         }
+        if !m.start.is_empty() {
+            badges.push((format!("{} save", m.start), WEAK));
+        }
         let codes = &replay.code_names;
         // Playing it only helps where it still plays as it was recorded.
         let differed = matches!(replay.check, Some(crate::checks::Outcome::Differs(_)));
@@ -1800,6 +1803,9 @@ impl<'a> RunCard<'a> {
             let delay = if m.delay == 0 { "Auto delay".into() } else { format!("Delay {}", m.delay) };
             badges.push((format!("Player {}", m.seat.min(1) + 1), WEAK));
             badges.push((delay, WEAK));
+        }
+        if !m.start.is_empty() {
+            badges.push((format!("{} save", m.start), WEAK));
         }
         let mods: Vec<_> = replay.mods.iter().map(|used| used.label_in(m.solo)).collect();
         Self {

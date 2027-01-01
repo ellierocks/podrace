@@ -404,6 +404,8 @@ In the second one:
 |---|---|
 | `Replays` | Your replays. The PC version's are in `Replays/PC` |
 | `gc-mods`, `pc-mods` | Mods that you added from a file |
+| `gc-saves` | Your GameCube saves, as `card.gci`, which Dolphin can import. `run.gci` is your last Free Play run's, and `run-old.gci` one you left |
+| `pc-free-play` | The saves of your last Free Play run on PC. One you left is in `pc-free-play-old` |
 | `pc-host-saves` | The saves for PC rooms that you host, apart from your solo saves |
 | `pc-game.log`, `pc-run.log`, `pc-replay.log` | The PC game's logs: solo, co-op and replays. Older ones have a number, and the highest is the newest |
 | `User` | The emulator's folder: controller setup, shader cache and logs |

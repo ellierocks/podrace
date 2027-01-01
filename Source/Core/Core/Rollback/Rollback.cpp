@@ -27,6 +27,7 @@
 #include "Core/Config/MainSettings.h"
 #include "Core/CoreTiming.h"
 #include "Core/HW/DSP.h"
+#include "Core/HW/EXI/EXI_DeviceMemoryCard.h"
 #include "Core/HW/GCPad.h"
 #include "Core/HW/Memmap.h"
 #include "Core/HW/ProcessorInterface.h"
@@ -1016,7 +1017,11 @@ void OnFrameBoundary(const Core::CPUThreadGuard& guard)
   Harness::OnFrameBoundary(guard);
 
   if (!IsResimulating())
+  {
     ShowInput::OnBoundary();
+    if (Orca::SessionActive())
+      ExpansionInterface::CEXIMemoryCard::KeepSessionSaves(guard.GetSystem());
+  }
 
   // The SI's last poll ran just before this hook, so relatch now or the game reads the previous
   // frame's pads (a full frame of added latency). Done on every pass, after any snapshot save or

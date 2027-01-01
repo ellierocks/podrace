@@ -592,6 +592,7 @@ fn a_new_run_does_not_get_the_last_runs_signals() {
 
     app.on_server(ServerMsg::Signal { data: json!({"k": "old offer"}) });
     assert_eq!(app.pending_signals.len(), 1);
+    app.lobby.as_mut().unwrap().host_card = Some(Default::default());
     app.on_server(ServerMsg::Start { delay: 0, run: "run".into(), swapped: false, fast_loads: false });
     assert!(app.run.is_some(), "{:?}", app.error);
     app.on_server(ServerMsg::Signal { data: json!({"k": "new offer"}) });
@@ -899,6 +900,7 @@ fn a_gamecube_run_does_not_start_when_the_players_mods_differ() {
             lobby.room = super::net::Room { tx };
             lobby.room_settings = picked.clone();
             lobby.peer.as_mut().unwrap().player = players[1 - seat].clone();
+            lobby.host_card = Some(Default::default());
             let ready = app.compatible(&players[1 - seat]);
             app.start_run(2, "run".into(), false, false);
             assert!(app.run.is_none(), "the test's emulator can't run");
@@ -941,6 +943,53 @@ fn a_gamecube_run_does_not_start_when_the_players_mods_differ() {
     apps[0].settings.gc_mods.clear();
     apps[1].settings.gc_mods = vec!["sun".into()];
     assert_eq!(start(&mut apps), [None, None]);
+}
+
+#[test]
+fn a_gamecube_room_starts_from_the_hosts_saves() {
+    use podrace_proto::ServerMsg;
+
+    use super::{gc_saves, start_saves::{Kept, RunStart}, ClientMsg, RoomMode::GameCube};
+    let dirs = [tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap()];
+    let [mut host, mut guest] = dirs.each_ref().map(|dir| super::ui::previews::app(dir.path(), true));
+    let join = |app: &mut super::App, seat| {
+        super::ui::previews::enter_room(app, GameCube, seat, true);
+        let (tx, sent) = std::sync::mpsc::channel();
+        app.lobby.as_mut().unwrap().room = super::net::Room { tx };
+        sent
+    };
+    // The guest's own pick and saves don't count.
+    guest.settings.gc_start = RunStart::FreePlay;
+    let own = gc_saves::Card::new(gc_saves::tests::save()).unwrap();
+    let card_file = host.dirs.data.join("gc-saves/card.gci");
+    std::fs::create_dir_all(card_file.parent().unwrap()).unwrap();
+    std::fs::write(&card_file, own.gci()).unwrap();
+    for (start, card, kept) in [
+        (RunStart::Own, own, Some(Kept::Own)),
+        (RunStart::Blank, gc_saves::Card::default(), None),
+        (RunStart::FreePlay, super::start_saves::free_play_card(), Some(Kept::Run)),
+    ] {
+        host.settings.gc_start = start;
+        let sent = join(&mut host, 0);
+        let _guests = join(&mut guest, 1);
+        guest.lobby.as_mut().unwrap().ready = start != RunStart::Own;
+        host.tell_mods();
+        host.start_room_run();
+        let messages: Vec<_> = sent.try_iter().collect();
+        let card_at = messages.iter().position(|m| matches!(m, ClientMsg::Signal { data } if data.get("gc_saves").is_some()));
+        assert!(card_at < messages.iter().position(|m| matches!(m, ClientMsg::Start { .. })), "{start:?}");
+        for message in messages {
+            if let ClientMsg::Signal { data } = message {
+                guest.on_server(ServerMsg::Signal { data });
+            }
+        }
+        assert_eq!(guest.next_start(GameCube), start);
+        for (app, kept) in [(&host, kept), (&guest, None)] {
+            let lobby = app.lobby.as_ref().unwrap();
+            assert_eq!((lobby.host_card.as_ref(), lobby.card_kept), (Some(&card), kept), "{start:?}");
+        }
+        assert!(!guest.lobby.as_ref().unwrap().ready, "they readied up for another start");
+    }
 }
 
 #[test]
@@ -1004,7 +1053,7 @@ fn a_replay_needs_the_gamecube_mods_it_was_recorded_with() {
     };
     let play = |app: &mut super::App, used| {
         let meta = super::replays::Meta { solo: true, mods: vec![used], ..Default::default() };
-        let path = super::replays::create(dir.path(), &meta, None).unwrap();
+        let path = super::replays::create(dir.path(), &meta, None, &Default::default()).unwrap();
         // Its frames: a chunk (3) of 8 bytes, from frame 0, with 60 of them.
         let mut file = std::fs::OpenOptions::new().append(true).open(&path).unwrap();
         std::io::Write::write_all(&mut file, &[3, 8, 0, 0, 0, 0, 0, 0, 0, 60, 0, 1, 0]).unwrap();
@@ -1110,7 +1159,7 @@ fn pc_replays_are_listed_after_finalization_with_saves_from_game_exit() {
     let exit_saves = [1u8; 532];
     std::fs::write(&save, exit_saves).unwrap();
 
-    app.finish_pc_replay(path.clone(), true, false);
+    app.finish_pc_replay(path.clone(), true, Some(super::pc_saves::run_dir(&app.dirs.data)));
     std::fs::write(&save, [2u8; 532]).unwrap();
     app.load_pc_replays();
     assert!(!app.pc_replays_loading);
@@ -1157,7 +1206,7 @@ fn closing_podrace_finishes_pc_coop_saves_replay_and_playback_cleanup() {
     std::fs::write(run_dir.join("lsw_0/LSW.BIN"), &slot_bytes).unwrap();
     std::fs::write(run_dir.join("lsw_0/CODE.BIN"), &code_bytes).unwrap();
     std::fs::write(run_dir.join(super::pc_saves::OPTIONS), &opts_bytes).unwrap();
-    super::pc_saves::mark_host(&run_dir).unwrap();
+    super::pc_saves::mark(&run_dir, super::start_saves::Kept::Own).unwrap();
 
     // Create an in-progress PC replay file with recorded frames but no footer yet.
     let replay_root = super::pc_replays::root(&app.dirs.data);

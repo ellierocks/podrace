@@ -34,6 +34,7 @@ pub struct LinkPlan {
     pub mods: Option<PathBuf>,
     /// The replay file to save the run in (replays.rs), with "Save replays" on.
     pub record: Option<PathBuf>,
+    pub card: crate::gc_saves::Files,
 }
 
 /// A saved full-run replay to play back (replays.rs).
@@ -88,6 +89,7 @@ pub enum Launch<'a> {
         mods: Option<&'a Path>,
         record: Option<&'a Path>,
         fast_loads: bool,
+        card: &'a crate::gc_saves::Files,
     },
     Replay(&'a ReplayPlan),
 }
@@ -700,6 +702,8 @@ impl Game {
             .env_remove("ORCA_LINK_WATCH")
             .env_remove("ORCA_LINK_WATCH_OUT")
             .env_remove("ORCA_LINK_RECORD")
+            .env_remove("ORCA_LINK_CARD")
+            .env_remove("ORCA_LINK_CARD_OUT")
             .env_remove("ORCA_LINK_REPLAY")
             .env_remove("ORCA_LINK_REPLAY_ART")
             .env_remove("ORCA_LINK_REPLAY_VIEW")
@@ -721,6 +725,17 @@ impl Game {
         };
         if let Some(list) = mods {
             command.env("ORCA_GAME_MODS", list);
+        }
+        let card = match &launch {
+            Launch::Link(plan) => Some(&plan.card),
+            Launch::Solo { card, .. } => Some(*card),
+            Launch::Replay(_) => None,
+        };
+        if let Some(path) = card.and_then(|card| card.start.as_ref()) {
+            command.env("ORCA_LINK_CARD", path);
+        }
+        if let Some(path) = card.and_then(|card| card.keep.as_ref()) {
+            command.env("ORCA_LINK_CARD_OUT", path);
         }
         let mut replay_files = None;
         let mut play_ahead = None;
@@ -1085,6 +1100,7 @@ mod tests {
                 mods: None,
                 record: None,
                 fast_loads: false,
+                card: &Default::default(),
             },
             &["P1".into(), String::new()],
             tx,
@@ -1172,7 +1188,7 @@ mod tests {
         let fake_emu = root.join("fake-emu.sh");
         std::fs::write(
             &fake_emu,
-            "#!/bin/sh\nprintf '%s\\n' \"$PODRACE_LAUNCHER_CONFIG\" \"$@\" > \"$2/args\"\nprintf 'PARK=%s\\nDUAL=%s\\nFAST=%s\\nMODS=%s\\nPART=%s-%s from %s\\n' \"${ORCA_LINK_PARK-unset}\" \"${YG_DUAL_CORE-unset}\" \"${PODRACE_FAST_LOADS-unset}\" \"${ORCA_GAME_MODS-unset}\" \"${ORCA_LINK_REPLAY_START-unset}\" \"${ORCA_LINK_REPLAY_TO-unset}\" \"${ORCA_LINK_REPLAY_FROM-unset}\"\nif [ \"$ORCA_LINK\" = 1 ]; then\nprintf '%s\\n' 'lk {\"signal\":{\"key\":\"test-key\"}}' 'lk {\"status\":\"playing\"}'\nfi\n",
+            "#!/bin/sh\nprintf '%s\\n' \"$PODRACE_LAUNCHER_CONFIG\" \"$@\" > \"$2/args\"\nprintf 'PARK=%s\\nDUAL=%s\\nFAST=%s\\nMODS=%s\\nPART=%s-%s from %s\\nCARD=%s %s\\n' \"${ORCA_LINK_PARK-unset}\" \"${YG_DUAL_CORE-unset}\" \"${PODRACE_FAST_LOADS-unset}\" \"${ORCA_GAME_MODS-unset}\" \"${ORCA_LINK_REPLAY_START-unset}\" \"${ORCA_LINK_REPLAY_TO-unset}\" \"${ORCA_LINK_REPLAY_FROM-unset}\" \"${ORCA_LINK_CARD-unset}\" \"${ORCA_LINK_CARD_OUT-unset}\"\nif [ \"$ORCA_LINK\" = 1 ]; then\nprintf '%s\\n' 'lk {\"signal\":{\"key\":\"test-key\"}}' 'lk {\"status\":\"playing\"}'\nfi\n",
         )
         .unwrap();
         std::fs::set_permissions(&fake_emu, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -1222,6 +1238,7 @@ mod tests {
             codes: None,
             mods: None,
             record: None,
+            card: Default::default(),
         };
 
         let list = user.join("run mods.txt");
@@ -1236,6 +1253,10 @@ mod tests {
         assert!(out.contains("DUAL=unset\n"), "got:\n{out}");
 
         assert!(out.contains("MODS=unset\n"), "got:\n{out}");
+        assert!(out.contains("CARD=unset unset\n"), "got:\n{out}");
+        plan.card = crate::gc_saves::Files { start: Some("in.bin".into()), keep: Some("out.raw".into()) };
+        assert!(run(&settings, Launch::Link(&plan)).contains("CARD=in.bin out.raw\n"));
+        plan.card = Default::default();
         plan.mods = Some(list.clone());
         assert!(run(&settings, Launch::Link(&plan)).contains(&with_mods));
         plan.mods = None;
@@ -1273,6 +1294,7 @@ mod tests {
                 mods: None,
                 record: None,
                 fast_loads: false,
+                card: &Default::default(),
             },
         );
         assert!(out.contains("PARK=unset\n"), "got:\n{out}");
@@ -1286,6 +1308,7 @@ mod tests {
                 mods: Some(&list),
                 record: None,
                 fast_loads: true,
+                card: &Default::default(),
             },
         );
         assert!(out.contains("PARK=unset\n"), "got:\n{out}");
@@ -1295,7 +1318,7 @@ mod tests {
         assert!(out.contains(&with_mods), "got:\n{out}");
 
         // Replay follows ReplayPlan::dual_core, not the user's current Settings::dual_core.
-        let replay_path = replays::create(&root, &replays::Meta::default(), None).unwrap();
+        let replay_path = replays::create(&root, &replays::Meta::default(), None, &Default::default()).unwrap();
         let replay_sc = ReplayPlan {
             path: replay_path.clone(),
             seat_names: ["P1".into(), "P2".into()],

@@ -37,8 +37,9 @@ struct Profile
   // Instruction word expected at frame_hook, checked before installing the hook.
   std::optional<u32> frame_hook_word;
   // A memory card in slot A (MemoryCard = A), for games whose runs save mid-session. The card is
-  // blank at boot, built in memory identically on every machine (CEXIMemoryCard's session card),
-  // never read from or written to the player's own cards, and part of every rollback snapshot.
+  // blank at boot or has the saves in ORCA_LINK_CARD, built in memory identically on every machine
+  // (CEXIMemoryCard's session card), never read from or written to the player's own cards, and
+  // part of every rollback snapshot.
   bool memory_card_a = false;
   // Game-specific additions to the universal settings, as <System>.<Section>.<Key> = <Value>.
   std::vector<std::pair<Config::Location, std::string>> forced;

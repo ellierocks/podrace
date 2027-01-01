@@ -211,6 +211,9 @@ impl App {
             held_end: None,
             host_gone: false,
             host_saves: None,
+            host_card: None,
+            card_kept: None,
+            host_start: Default::default(),
             _pc_lock: pc_lock,
             peer_away: false,
             peer_by: None,
@@ -542,6 +545,12 @@ impl App {
             }
             ServerMsg::Signal { data } => {
                 if let Some(told) = mods::from_message(&data) {
+                    if let Some(start) = told.start.filter(|start| lobby.seat != 0 && *start != lobby.host_start) {
+                        lobby.host_start = start;
+                        if std::mem::take(&mut lobby.ready) {
+                            lobby.room.send(ClientMsg::Ready { ready: false, swapped: lobby.swapped });
+                        }
+                    }
                     if let Some(peer) = &mut lobby.peer {
                         peer.looks = told.looks;
                         // They can add one while in the room.
@@ -553,6 +562,12 @@ impl App {
                     if lobby.seat != 0 {
                         // Without them the games would start apart; the run refuses to start.
                         lobby.host_saves = saves.inspect_err(|why| self.log.push(why.clone())).ok();
+                    }
+                    return;
+                }
+                if let Some(card) = gc_saves::Card::from_message(&data) {
+                    if lobby.seat != 0 {
+                        lobby.host_card = card.inspect_err(|why| self.log.push(why.clone())).ok();
                     }
                     return;
                 }
@@ -746,6 +761,9 @@ impl App {
             .is_some_and(|run| run.mode == RoomMode::GameCube)
         {
             self.after_run();
+            if self.lobby.as_ref().is_some_and(|l| l.card_kept.is_some()) {
+                self.keep_card();
+            }
         }
         let pc_run = self.run.as_ref().is_some_and(|run| run.mode == RoomMode::Pc);
         if pc_run && self.lobby.as_ref().is_some_and(|l| l.seat == 0) {
@@ -770,7 +788,7 @@ impl App {
             if let Some(path) = run.replay {
                 match run.mode {
                     RoomMode::GameCube => self.finish_replay(path),
-                    RoomMode::Pc => self.finish_pc_replay(path, code == Some(0), false),
+                    RoomMode::Pc => self.finish_pc_replay(path, code == Some(0), Some(pc_saves::run_dir(&self.dirs.data))),
                 }
             }
             if run.status != "ended" {

@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use crate::mod_options::Values;
+use crate::start_saves::RunStart;
 use crate::RoomMode;
 
 /// A dead zone, and the type of controller it was set on (pc_pads::Pad::model), where that's known.
@@ -72,6 +73,9 @@ pub struct Settings {
     pub save_replays: bool,
     /// Save solo GameCube runs too. Unset follows `save_replays`, which used to cover both.
     pub gc_record_solo: Option<bool>,
+    /// What runs of each game start from (start_saves.rs). In a room the host's counts.
+    pub gc_start: RunStart,
+    pub pc_start: RunStart,
     /// Copy what podrace.dol recorded on a Wii as soon as its SD card is in (console_replays.rs).
     pub copy_from_cards: bool,
     /// Look for a newer release when Podrace opens, and install it (update.rs).
@@ -197,6 +201,8 @@ impl Default for Settings {
             nametags: None,
             save_replays: true,
             gc_record_solo: None,
+            gc_start: RunStart::Own,
+            pc_start: RunStart::Own,
             copy_from_cards: true,
             check_updates: true,
             beta_updates: false,

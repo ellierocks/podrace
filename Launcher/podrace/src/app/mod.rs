@@ -8,6 +8,7 @@ mod pc_runs;
 mod playback;
 mod replay_files;
 mod rooms;
+mod run_starts;
 mod state;
 mod update;
 mod watching;

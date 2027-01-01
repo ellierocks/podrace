@@ -151,6 +151,9 @@ impl App {
         }
         let mode = lobby.mode;
         shared.push(if self.settings.save_replays || self.shares(mode) { "saving a replay" } else { "no replay" });
+        let start = self.next_start(mode);
+        let start = (start != Default::default()).then(|| format!("starting from {}", start.label()));
+        shared.extend(start.as_deref());
         let port = self.my_pc_controls();
         let mine = is_pc.then(|| {
             let device = setup::played_on(&self.settings.pc_players[port]);

@@ -824,6 +824,7 @@ fn pc_replay_card_shows_incompatible_warning_and_fits_width() {
             exe_sha256: pc::JP_SHA256.into(),
             commit: String::new(),
             session: 0,
+            start: String::new(),
         },
         mods: vec![crate::mods::Used { id: crate::mods::BABY_MENU.into(), name: "Baby menu".into(), version: "1.0".into(), changes_game: true, seats: vec![0, 1], ..Default::default() }],
         frames: 60 * 95,

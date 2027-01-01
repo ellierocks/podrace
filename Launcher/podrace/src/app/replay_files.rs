@@ -40,17 +40,16 @@ impl App {
     }
 
     /// `closed`: the game ended by itself, so its replay should be whole.
-    pub(crate) fn finish_pc_replay(&mut self, path: std::path::PathBuf, closed: bool, solo: bool) {
+    pub(crate) fn finish_pc_replay(&mut self, path: std::path::PathBuf, closed: bool, dir: Option<std::path::PathBuf>) {
         if self.pc_replay_finalizers.contains_key(&path) {
             return;
         }
         // A crashed recording may need these for reset continuity. Read them before
         // another game can change them, while the worker validates the recording itself.
-        let saves = if solo {
-            self.pc_install().and_then(|install| install.as_ref().ok())
-                .map(|install| pc_saves::solo(&install.root))
-        } else {
-            Some(pc_saves::read(&pc_saves::run_dir(&self.dirs.data)))
+        let saves = match dir {
+            Some(dir) => Some(pc_saves::read(&dir)),
+            None => self.pc_install().and_then(|install| install.as_ref().ok())
+                .map(|install| pc_saves::solo(&install.root)),
         };
         self.invalidate_pc_replays();
         let (data, events, wake) = (self.dirs.data.clone(), self.events_tx.clone(), self.wake.clone());

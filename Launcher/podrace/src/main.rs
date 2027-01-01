@@ -21,6 +21,7 @@ mod game;
 mod game_art;
 mod gc_adapter;
 mod gc_mods;
+mod gc_saves;
 mod mod_files;
 mod mod_options;
 mod mods;
@@ -52,6 +53,7 @@ mod settings;
 mod shader_prep;
 mod shaders;
 mod shortcuts;
+mod start_saves;
 mod system;
 #[cfg(test)]
 mod tests;

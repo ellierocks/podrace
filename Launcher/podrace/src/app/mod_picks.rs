@@ -79,8 +79,9 @@ impl App {
         Ok((shared, looks))
     }
 
-    /// Tells the partner which mods change only what we see and which others we have, once they are
-    /// here and whenever it changes. Both ready up after that, so both replays have the same list.
+    /// Tells the partner which mods change only what we see, which others we have, and what a host's runs
+    /// start from, once they are here and whenever it changes. Both ready up after that, so both replays have
+    /// the same list.
     pub(crate) fn tell_mods(&mut self) {
         let Some(game) = self.lobby.as_ref().map(|l| l.mode) else { return };
         let looks: Vec<_> = self
@@ -89,7 +90,9 @@ impl App {
             .into_iter()
             .filter(|m| !m.shared(game))
             .collect();
-        let message = mods::to_message(game, &looks, self.mod_list(game));
+        let host = self.lobby.as_ref().is_some_and(|l| l.seat == 0);
+        let start = host.then(|| self.my_start(game));
+        let message = mods::to_message(game, &looks, self.mod_list(game), start);
         let Some(lobby) = &mut self.lobby else { return };
         let told = lobby.told_mods.as_ref() == Some(&message);
         if self.run.is_some() || lobby.offline || lobby.peer.is_none() || told {

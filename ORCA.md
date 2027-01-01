@@ -37,7 +37,7 @@ see. That only works if a frame that is played again comes out exactly the same,
    does. It knows nothing about a network.
 3. **A frame that is played again runs the game's own drawing code.** The emulator reads the drawing commands and skips only
    the work on the graphics card. Skipping the game's drawing code would change its memory.
-4. **Both start the same.** The same build, disc, blank memory card, clock and forced settings, in step from power-on. So
+4. **Both start the same.** The same build, disc, memory card, clock and forced settings, in step from power-on. So
    even the game's random numbers match.
 5. **It is tested before anything is built on it.** A [sync test](#the-harness) goes back on every frame, plays it again and
    compares all of memory.
@@ -57,6 +57,8 @@ settings that change what the game computes (`Orca/Profile.h`). The launcher set
 | `ORCA_SOLO=1` | A [solo run](#solo-runs) |
 | `ORCA_LINK=1`, `ORCA_LINK_*` | A co-op run and its `lk` lines: `Rollback/LinkMatch.h` |
 | `ORCA_LINK_REPLAY`, `ORCA_LINK_REPLAY_*` | A [replay](#replays): `Rollback/LinkReplay.h` |
+| `ORCA_LINK_CARD` | The saves that the memory card starts with, laid out as a replay's `CONSOLE_SAVE` chunk. Both machines need the same. Blank without it |
+| `ORCA_LINK_CARD_OUT` | Where the whole card is written once the game has saved |
 | `ORCA_LINK_GECKO` | An INI with the run's Gecko codes. The player's own codes are never used |
 | `ORCA_GAME_MODS` | The run's mods ([Launcher/gc/FORMAT.md](Launcher/gc/FORMAT.md)) |
 | `PODRACE_FAST_LOADS` | Fast loads: `Orca/Profile.h` |
@@ -169,8 +171,8 @@ sessions stay split into one file per run while mid-run resets and save loads (A
 NG+) stay in the same file.
 
 A save, a soft reset and **Load Game** leave that flag alone, so they stay in one file
-(`Tools/orca/inputs/lsw1-save-continue.txt`). A session's memory card starts blank and lives in memory
-only, so a run can't go on after the emulator closes, and a GameCube run never needs joining.
+(`Tools/orca/inputs/lsw1-save-continue.txt`). A session's memory card lives in memory. It starts blank, or
+with the saves in `ORCA_LINK_CARD`, and what the game saves is written to `ORCA_LINK_CARD_OUT`.
 
 `ORCA_LINK_REPLAY=<file.podrace>` (with `ORCA_SESSION=1`) plays a `.podrace` file directly (or a
 legacy `run.pads` text file) in one window with playback controls (`LinkReplay.cpp`), loading `STATE`

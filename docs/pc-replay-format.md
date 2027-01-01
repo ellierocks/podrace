@@ -112,6 +112,7 @@ table says otherwise.
 | `all_effects` | The game's full effects were on. True if missing |
 | `delay` | Input delay asked for: 0 for Auto, else 1 to 6 frames |
 | `exe_sha256` | SHA-256 of the game's executable |
+| `start` | The save that came with Podrace that the run started from. Missing for the player's own |
 
 ### SAVES (2)
 

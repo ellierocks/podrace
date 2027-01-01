@@ -161,8 +161,24 @@ impl App {
             self.start_pc_run(delay, run);
             return;
         }
+        let start = self.next_start(mode);
+        let Some(lobby) = &mut self.lobby else { return };
+        let Some(card) = lobby.host_card.take() else {
+            lobby.room.send(ClientMsg::Ended { reason: "the host's saves didn't arrive".into() });
+            self.error = Some("The host's saves didn't arrive. Try starting again.".into());
+            return;
+        };
+        let kept = lobby.card_kept.filter(|_| lobby.seat == 0);
         let Some(lobby) = &self.lobby else { return };
         let Some(peer) = &lobby.peer else { return };
+        let card_files = match gc_saves::stage(&self.dirs.data, &card, kept) {
+            Ok(files) => files,
+            Err(e) => {
+                lobby.room.send(ClientMsg::Ended { reason: "couldn't prepare the saves".into() });
+                self.error = Some(format!("Couldn't prepare the saves: {e}"));
+                return;
+            }
+        };
         let port = lobby.seat ^ u8::from(swapped);
         let Some(emulator) = game::find_emulator(&self.settings) else {
             lobby.room.send(ClientMsg::Ended {
@@ -221,8 +237,9 @@ impl App {
                 dual_core,
                 fast_loads,
                 mods: used_mods,
+                start: start.save().into(),
             };
-            match replays::create(&replays::root(&self.dirs.data), &meta, codes.as_deref()) {
+            match replays::create(&replays::root(&self.dirs.data), &meta, codes.as_deref(), &card) {
                 Ok(path) => Some(path),
                 Err(e) => {
                     self.log
@@ -247,6 +264,7 @@ impl App {
             codes,
             mods,
             record: record.clone(),
+            card: card_files,
         };
         let names = game::seat_names(port, &self.settings.name, &peer.player.name);
         let _ = controls::ensure_defaults(&self.dirs.user);
@@ -305,7 +323,7 @@ impl App {
         self.pending_signals.clear();
     }
 
-    /// The host, starting a PC run: the guest's game boots from the host's saves (pc_saves), so
+    /// The host, starting a run: the guest's game boots from the host's saves (pc_saves, gc_saves), so
     /// they go just before Start, over the relay that keeps them in order.
     pub(crate) fn start_room_run(&mut self) {
         let Some(lobby) = &self.lobby else { return };
@@ -324,11 +342,37 @@ impl App {
                     return;
                 }
             };
+            let saves = match pc_saves::run_slots(&self.dirs.data) {
+                Ok(_) if self.settings.pc_start == start_saves::RunStart::FreePlay => {
+                    pc_saves::with_slots(saves, start_saves::free_play_slots())
+                }
+                Ok(Some(slots)) => pc_saves::with_slots(saves, slots),
+                Ok(None) => saves,
+                Err(e) => {
+                    self.error = Some(format!("Couldn't read the saves of your Free Play run: {e}"));
+                    return;
+                }
+            };
             let Some(lobby) = &mut self.lobby else { return };
             lobby.room.send(ClientMsg::Signal {
                 data: pc_saves::to_message(&saves),
             });
             lobby.host_saves = Some(saves);
+        } else {
+            let card = self.my_card().and_then(|(card, kept)| {
+                let message = card.to_message().map_err(|e| format!("Couldn't send your saves: {e}"))?;
+                Ok((card, kept, message))
+            });
+            let (card, kept, message) = match card {
+                Ok(card) => card,
+                Err(why) => {
+                    self.error = Some(why);
+                    return;
+                }
+            };
+            let Some(lobby) = &mut self.lobby else { return };
+            lobby.room.send(ClientMsg::Signal { data: message });
+            (lobby.host_card, lobby.card_kept) = (Some(card), kept);
         }
         let Some(lobby) = &mut self.lobby else { return };
         lobby.starting = true;
@@ -386,6 +430,17 @@ impl App {
             return;
         };
         self.save_settings();
+        let card = self.my_card().and_then(|(card, kept)| {
+            let files = gc_saves::stage(&self.dirs.data, &card, kept).map_err(|e| format!("Couldn't prepare the saves: {e}"))?;
+            Ok((card, files))
+        });
+        let (card, card_files) = match card {
+            Ok(card) => card,
+            Err(why) => {
+                self.error = Some(why);
+                return;
+            }
+        };
         let codes = match self.codes.write_run_file(&self.dirs.user) {
             Ok(codes) => codes,
             Err(e) => {
@@ -417,9 +472,10 @@ impl App {
                 dual_core: self.settings.dual_core,
                 fast_loads: self.solo_fast_loads,
                 mods: used_mods,
+                start: self.settings.gc_start.save().into(),
                 ..Default::default()
             };
-            match replays::create(&replays::root(&self.dirs.data), &meta, codes.as_deref()) {
+            match replays::create(&replays::root(&self.dirs.data), &meta, codes.as_deref(), &card) {
                 Ok(path) => Some(path),
                 Err(e) => {
                     self.log
@@ -445,6 +501,7 @@ impl App {
                 mods: mods.as_deref(),
                 record: record.as_deref(),
                 fast_loads: self.solo_fast_loads,
+                card: &card_files,
             },
             &game::seat_names(0, &self.settings.name, ""),
             self.events_tx.clone(),
@@ -504,6 +561,7 @@ impl App {
             self.after_run();
         }
         if let Some(solo) = self.solo.take() {
+            self.keep_card();
             self.ended = Some(Ending::of_solo(
                 code,
                 Some(&solo.detail),

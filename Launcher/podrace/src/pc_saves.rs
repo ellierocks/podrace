@@ -15,6 +15,8 @@ pub use run_folder::*;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+use crate::start_saves::Kept;
+
 /// The options file, in the game's folder.
 pub const OPTIONS: &str = "SWLEGO.BIN";
 const OPTIONS_SIZE: usize = 512;
@@ -137,7 +139,7 @@ fn virtual_path(local: &Path, install: &Path) -> Option<PathBuf> {
 }
 
 /// Writes through a temporary file, so a crash never leaves half a save.
-fn write_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+pub(crate) fn write_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let temp = path.with_extension("tmp");
     let write = || {
         let mut file = std::fs::File::create(&temp)?;
@@ -217,6 +219,8 @@ pub fn host_dir(data: &Path) -> PathBuf {
 // Only a host run leaves this marker. The launcher can disappear before GameExited,
 // even on an ordinary window close. Recover before either seat reuses pc-link.
 const PENDING: &str = ".host-pending";
+/// The same for a run whose saves are kept apart (start_saves.rs).
+const RUN_PENDING: &str = ".run-pending";
 
 pub fn open_room(data: &Path) -> std::io::Result<std::fs::File> {
     std::fs::create_dir_all(data)?;
@@ -246,6 +250,7 @@ pub fn open_room(data: &Path) -> std::io::Result<std::fs::File> {
 
 fn recover(data: &Path) -> std::io::Result<()> {
     let dir = run_dir(data);
+    keep_run(&dir, data)?;
     let marker = dir.join(PENDING);
     if plain_dir(&dir)? && marker.try_exists()? {
         // The player may now have chosen another install. Keep the options in
@@ -256,9 +261,77 @@ fn recover(data: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-pub fn mark_host(dir: &Path) -> std::io::Result<()> {
-    std::fs::File::create_new(dir.join(PENDING))?;
+/// Before the game starts in `dir`: where what it saves is kept.
+pub fn mark(dir: &Path, kept: Kept) -> std::io::Result<()> {
+    std::fs::File::create_new(dir.join(if kept == Kept::Run { RUN_PENDING } else { PENDING }))?;
     Ok(())
+}
+
+/// The story slots from the last run that started from the Free Play save.
+fn free_play_dir(data: &Path) -> PathBuf {
+    data.join("pc-free-play")
+}
+
+/// After a run in `dir` whose saves are kept apart. One that never saved leaves the last one's.
+pub fn keep_run(dir: &Path, data: &Path) -> std::io::Result<()> {
+    let marker = dir.join(RUN_PENDING);
+    if !plain_dir(dir)? || !marker.try_exists()? {
+        return Ok(());
+    }
+    if let Some(slots) = saved_since_start(dir)? {
+        let to = free_play_dir(data);
+        clear(&to)?;
+        write(&to, &slots)?;
+    }
+    std::fs::remove_file(marker)
+}
+
+fn saved_since_start(dir: &Path) -> std::io::Result<Option<Saves>> {
+    let mut slots = read(dir)?;
+    slots.remove(OPTIONS);
+    Ok((!slots.is_empty() && slots != crate::start_saves::free_play_slots()).then_some(slots))
+}
+
+/// What My saves goes on from after a run from the Free Play save, if there is one.
+pub fn run_slots(data: &Path) -> std::io::Result<Option<Saves>> {
+    keep_run(&solo_dir(data), data)?; // From one that Podrace didn't see the end of.
+    let dir = free_play_dir(data);
+    if !dir.try_exists()? {
+        return Ok(None);
+    }
+    Ok(Some(read(&dir)?).filter(|slots| !slots.is_empty()))
+}
+
+/// There is such a run.
+pub fn has_run(data: &Path) -> bool {
+    let solo = solo_dir(data);
+    free_play_dir(data).exists() || (solo.join(RUN_PENDING).exists() && matches!(saved_since_start(&solo), Ok(Some(_))))
+}
+
+/// My saves is the player's own again. The run's stay in `pc-free-play-old`.
+pub fn leave_run(data: &Path) -> std::io::Result<()> {
+    keep_run(&solo_dir(data), data)?;
+    let (dir, old) = (free_play_dir(data), data.join("pc-free-play-old"));
+    if !dir.try_exists()? {
+        return Ok(());
+    }
+    if plain_dir(&old)? {
+        clear(&old)?;
+        std::fs::remove_dir(&old)?;
+    }
+    std::fs::rename(dir, old)
+}
+
+/// Where a launcher runs a solo game that doesn't start from the install's own saves.
+pub fn solo_dir(data: &Path) -> PathBuf {
+    data.join("pc-solo")
+}
+
+/// `slots` with the game's options from `saves`.
+pub fn with_slots(mut saves: Saves, slots: Saves) -> Saves {
+    saves.retain(|name, _| name == OPTIONS);
+    saves.extend(slots);
+    saves
 }
 
 /// The saves the host's run starts from: its co-op story slots and the install's options.
@@ -293,7 +366,8 @@ fn host_from(data: &Path, install: &Path, virtual_dir: Option<&Path>) -> std::io
     Ok(saves)
 }
 
-/// After the host's run: its story slots back to the co-op saves, its options to the install.
+/// After the host's run: its story slots back to the co-op saves, its options to the install. `mark` says
+/// if the slots go elsewhere.
 pub fn keep(run_dir: &Path, data: &Path, install: &Path) -> std::io::Result<()> {
     keep_in(run_dir, data, install, virtual_store(install).as_deref())
 }
@@ -304,12 +378,17 @@ fn keep_in(
     install: &Path,
     virtual_dir: Option<&Path>,
 ) -> std::io::Result<()> {
+    keep_run(run_dir, data)?;
     let mut saves = read(run_dir)?;
     let options = saves.remove(OPTIONS);
     let host_saves = host_dir(data);
     // Always keep the story slots first so a read-only install folder (Program Files (x86))
     // never drops the host's co-op progress.
-    write(&host_saves, &saves)?;
+    let marker = run_dir.join(PENDING);
+    let keeps_slots = marker.try_exists()?;
+    if keeps_slots {
+        write(&host_saves, &saves)?;
+    }
     if let Some(options) = options {
         // Where solo play reads them: Windows' own copy comes before the install's.
         let path = virtual_dir
@@ -331,7 +410,10 @@ fn keep_in(
             Err(err) => return Err(err),
         }
     }
-    std::fs::remove_file(run_dir.join(PENDING))
+    if keeps_slots {
+        std::fs::remove_file(marker)?;
+    }
+    Ok(())
 }
 
 impl AsciiLowerU16 for u16 {
@@ -443,7 +525,7 @@ mod tests {
         let dir = run_dir(data);
         let room = open_room(data).unwrap();
         write(&dir, &sample()).unwrap();
-        mark_host(&dir).unwrap();
+        mark(&dir, Kept::Own).unwrap();
         assert!(open_room(data).is_err());
         assert!(!host_dir(data).exists());
         drop(room);
@@ -481,7 +563,7 @@ mod tests {
         played.insert("lsw_0/LSW.BIN".into(), vec![9; 532]);
         played.insert(OPTIONS.into(), vec![8; 512]);
         write(run.path(), &played).unwrap();
-        mark_host(run.path()).unwrap();
+        mark(run.path(), Kept::Own).unwrap();
         keep(run.path(), data.path(), install.path()).unwrap();
 
         // Solo play goes on separately; the options are shared.
@@ -490,6 +572,60 @@ mod tests {
         assert_eq!(next["lsw_0/LSW.BIN"], vec![9; 532]);
         assert_eq!(next[OPTIONS], vec![8; 512]);
         assert_eq!(read(install.path()).unwrap()[OPTIONS], vec![8; 512]);
+    }
+
+    #[test]
+    fn my_saves_goes_on_from_a_free_play_run_until_it_is_left() {
+        let install = tempfile::tempdir().unwrap();
+        let data = tempfile::tempdir().unwrap();
+        let (install, data) = (install.path(), data.path());
+        write(install, &sample()).unwrap();
+        let template = with_slots(solo(install).unwrap(), crate::start_saves::free_play_slots());
+        assert_eq!(template.keys().collect::<Vec<_>>(), [OPTIONS, "lsw_5/CODE.BIN", "lsw_5/LSW.BIN"]);
+        let play = |dir: &Path, saves: &Saves| {
+            clear(dir).unwrap();
+            write(dir, saves).unwrap();
+            mark(dir, Kept::Run).unwrap();
+        };
+        let dir = solo_dir(data);
+
+        // One that didn't save leaves nothing to go on from.
+        play(&dir, &template);
+        assert!(!has_run(data));
+        assert_eq!(run_slots(data).unwrap(), None);
+
+        // The player's own saves stay, and only the options go back.
+        let mut played = template.clone();
+        played.insert(OPTIONS.into(), vec![8; 512]);
+        played.insert("lsw_5/LSW.BIN".into(), vec![9; 532]);
+        played.insert("lsw_0/LSW.BIN".into(), vec![9; 532]);
+        play(&dir, &played);
+        keep(&dir, data, install).unwrap();
+        let mut own = sample();
+        own.insert(OPTIONS.into(), vec![8; 512]);
+        assert_eq!(read(install).unwrap(), own);
+        assert!(!host_dir(data).exists());
+        played.remove(OPTIONS);
+        assert_eq!(run_slots(data).unwrap(), Some(played.clone()));
+
+        // The next one that saves takes its place, here with Podrace closed before the game. So does one in a room.
+        for (dir, in_room) in [(dir, false), (run_dir(data), true)] {
+            played.remove("lsw_0/LSW.BIN");
+            played.insert("lsw_5/LSW.BIN".into(), vec![if in_room { 11 } else { 10 }; 532]);
+            play(&dir, &played);
+            assert!(has_run(data));
+            if in_room {
+                assert_eq!(host(data, install).unwrap(), own);
+            }
+            assert_eq!(run_slots(data).unwrap(), Some(played.clone()));
+        }
+
+        for _ in 0..2 {
+            leave_run(data).unwrap();
+            assert!(!has_run(data));
+            assert_eq!(run_slots(data).unwrap(), None);
+            write(&free_play_dir(data), &played).unwrap();
+        }
     }
 
     #[test]
@@ -596,7 +732,7 @@ mod tests {
         let mut changed = sample();
         changed.insert(OPTIONS.into(), vec![5; OPTIONS_SIZE]);
         write(run.path(), &changed).unwrap();
-        mark_host(run.path()).unwrap();
+        mark(run.path(), Kept::Own).unwrap();
         keep_in(run.path(), data.path(), install.path(), Some(store.path())).unwrap();
         assert_eq!(std::fs::read(store.path().join(OPTIONS)).unwrap(), vec![5; OPTIONS_SIZE]);
         assert_eq!(std::fs::read(install.path().join(OPTIONS)).unwrap(), vec![1; OPTIONS_SIZE]);
@@ -621,7 +757,7 @@ mod tests {
         played.insert("lsw_0/LSW.BIN".into(), vec![9; 532]);
         played.insert(OPTIONS.into(), vec![8; 512]);
         write(run.path(), &played).unwrap();
-        mark_host(run.path()).unwrap();
+        mark(run.path(), Kept::Own).unwrap();
 
         let res = keep(run.path(), data.path(), install.path());
         std::fs::set_permissions(install.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -746,7 +882,7 @@ mod tests {
         played.insert("lsw_0/LSW.BIN".into(), vec![9; 532]);
         played.insert(OPTIONS.into(), vec![8; OPTIONS_SIZE]);
         write(&dir, &played).unwrap();
-        mark_host(&dir).unwrap();
+        mark(&dir, Kept::Own).unwrap();
         keep(&dir, &data_link, &install_link).unwrap();
 
         assert_eq!(read(&install_link).unwrap()[OPTIONS], vec![8; OPTIONS_SIZE]);

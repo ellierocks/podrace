@@ -275,7 +275,7 @@ mod tests {
                 settings.backend_multithreading = !settings.backend_multithreading;
             }
             let (tx, rx) = mpsc::channel();
-            let solo = Launch::Solo { codes: None, mods: None, record: None, fast_loads: false };
+            let solo = Launch::Solo { codes: None, mods: None, record: None, fast_loads: false, card: &Default::default() };
             let names = ["P1".into(), "P2".into()];
             let user = dir.path().join("User");
             let _game = Game::start(&emulator, &settings, &user, solo, &names, tx, Arc::new(|| {})).unwrap();
