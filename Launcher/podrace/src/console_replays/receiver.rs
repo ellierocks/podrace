@@ -460,8 +460,8 @@ pub(super) mod tests {
         // The saves, the save and reset, and the attempts are what they are from the card.
         let card = whole(&recordings[3]).unwrap();
         assert_eq!((card.place.2, card.place.3, card.place.6, card.place.7), (2700, 3, 16, 2));
-        let attempts: Vec<_> = card.attempts.iter().map(|a| (a.start, a.end, a.resets, a.alone)).collect();
-        assert_eq!(attempts, [(0, 600, 0, true), (600, 2100, 1, true), (2100, 2700, 0, false)]);
+        let attempts: Vec<_> = card.attempts.iter().map(|a| (a.start, a.end, a.resets, a.boot)).collect();
+        assert_eq!(attempts, [(0, 600, 0, Some(0)), (600, 2100, 1, Some(600)), (2100, 2700, 0, None)]);
     }
 
     #[test]

@@ -9,7 +9,7 @@ impl App {
         index: usize,
         title: String,
         from_frame: u32,
-        attempt: Option<console_replays::Attempt>,
+        attempt: Option<attempts::Attempt>,
     ) {
         let Some(path) = self
             .replays
@@ -29,7 +29,7 @@ impl App {
         title: String,
         from_frame: u32,
         hold: bool,
-        attempt: Option<console_replays::Attempt>,
+        attempt: Option<attempts::Attempt>,
     ) -> bool {
         self.error = None;
         self.notice = None;
@@ -65,7 +65,7 @@ impl App {
     pub(crate) fn replay_plan(
         &mut self,
         replay: &replays::Replay,
-        attempt: Option<console_replays::Attempt>,
+        attempt: Option<attempts::Attempt>,
         from_frame: u32,
         hold: bool,
     ) -> Result<(game::ReplayPlan, Option<String>), String> {

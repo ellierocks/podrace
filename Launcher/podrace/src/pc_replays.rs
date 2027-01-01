@@ -22,11 +22,11 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::attempts::{self, Attempt, Deleted};
 use crate::mods::Used;
-use crate::runs::{self, Point, Run, What};
-use crate::console_replays::{self, Attempt};
 use crate::replays::RoomKind;
-use crate::{chapters, pc, pc_saves, replays};
+use crate::runs::{self, Point, Run, What};
+use crate::{pc, pc_saves, replays};
 
 pub const EXTENSION: &str = "podrace-pc";
 pub const FPS: u32 = replays::FPS;
@@ -188,15 +188,13 @@ pub struct PcReplay {
     pub desynced: bool,
     /// Desyncs that Podrace repaired during play. See `desync_label`.
     pub repairs: u32,
-    /// The run in it, or the one that got furthest of several.
-    pub run: Option<Run>,
     /// This PC probably recorded it, going by its size. `recorded_here` makes sure.
     pub own: bool,
     pub seen: Seen,
     /// Its files, in order. Empty while it's only one.
     #[serde(skip)]
     pub parts: Vec<Part>,
-    /// Each New Game and all that belongs to it, if there are several.
+    /// The attempts in it, oldest first. Their frames count from 0, over all of its files.
     #[serde(skip)]
     pub attempts: Vec<Attempt>,
 }
@@ -249,9 +247,36 @@ impl PcReplay {
         if found.is_empty() { vec![self.path.clone()] } else { found }
     }
 
-    /// The attempt that got furthest.
-    pub fn attempt(&self) -> Option<&Attempt> {
-        console_replays::furthest(&self.attempts)
+    /// How long it is, in milliseconds. Frames don't count while the game loads.
+    pub fn length(&self) -> Option<u32> {
+        Some(self.seen.length).filter(|ms| *ms > 0)
+    }
+
+    /// What has a row of its own on the Replays page, newest first. None stands for the whole run.
+    pub fn rows(&self) -> Vec<Option<&Attempt>> {
+        attempts::rows(&self.attempts, self.frames)
+    }
+
+    /// The run in it, or the one that got furthest of several.
+    pub fn run(&self) -> Option<&Run> {
+        attempts::furthest(&self.attempts).map(|a| &a.run)
+    }
+
+    pub fn mark_deleted(&mut self, deleted: &Deleted) {
+        let mut attempts = std::mem::take(&mut self.attempts);
+        deleted.mark(&mut attempts, |frame| self.place(frame));
+        self.attempts = attempts;
+    }
+
+    /// The file that has this frame of it, and that frame in the file. Both count from 0.
+    pub fn place(&self, mut frame: u32) -> (&Path, u32) {
+        for part in &self.parts {
+            if frame < part.frames {
+                return (&part.path, frame);
+            }
+            frame -= part.frames;
+        }
+        (&self.path, frame)
     }
 
     pub fn compatibility(&self) -> Compatibility {
@@ -538,33 +563,23 @@ fn events(found: &Contents) -> Vec<(Point, What)> {
 /// limit it would be a break that isn't timed.
 const MOST_RESTART_MS: u32 = 10_000;
 
-/// The attempts at a run in all of these events, where the game started at each of `boots`.
-fn attempts(events: &[(Point, What)], boots: &[u32], frames: u32, loading: Option<&[(u32, u32)]>) -> Vec<Attempt> {
-    let mut found = Vec::<Attempt>::new();
-    for mut run in runs::from_events(events.to_vec(), false) {
-        run.loading = loading.map(<[_]>::to_vec);
-        let chosen = run.start.map_or(0, |at| at.frame);
-        // After a restart it begins there, with the title screen.
-        let boot = boots.iter().copied().filter(|&boot| boot <= chosen).max().unwrap_or(0);
-        let start = found.last().map_or(0, |before| if boot > before.chosen { boot } else { chosen });
-        if let Some(before) = found.last_mut() {
-            before.end = start;
-        }
-        let number = found.len() as u32 + 1;
-        found.push(Attempt { number, start, end: frames, chosen, level: -1, run, ..Default::default() });
-    }
+/// The attempts at a run in all of these events. The recording has this many frames and milliseconds.
+fn attempts_in(events: Vec<(Point, What)>, (frames, length): (u32, u32), loading: Option<&[(u32, u32)]>) -> Vec<Attempt> {
+    let times: Vec<Point> = events.iter().map(|&(at, _)| at).collect();
+    // The events number the steps from one.
+    let mut found = runs::from_events(events, false, frames.saturating_add(1));
     for attempt in &mut found {
-        let within = |frame: u32| attempt.start < frame && frame < attempt.end;
-        attempt.resets = boots.iter().filter(|&&boot| within(boot)).count() as u32;
-        let levels = events.iter().filter(|(at, _)| (attempt.start..attempt.end).contains(&at.frame));
-        for level in levels.filter_map(|(_, what)| if let What::Level(level) = what { Some(*level) } else { None }) {
-            let Some(chapter) = chapters::index(level) else { continue };
-            if attempt.entered >> chapter & 1 == 0 {
-                attempt.entered |= 1 << chapter;
-                attempt.level = level;
-            }
-            attempt.levels |= 1 << level;
+        // The game loads nothing between the last that happened in an attempt and its end.
+        let last = times.iter().filter(|at| at.frame <= attempt.end).max_by_key(|at| at.frame);
+        let ended = match last {
+            Some(at) if attempt.end <= frames => at.ms.saturating_add(replays::frames_ms(attempt.end - at.frame, false)),
+            _ => length,
+        };
+        attempt.length = Some(ended.saturating_sub(attempt.began));
+        for frame in [&mut attempt.start, &mut attempt.end, &mut attempt.chosen] {
+            *frame = frame.saturating_sub(1);
         }
+        attempt.run.loading = loading.map(<[_]>::to_vec);
     }
     found
 }
@@ -612,7 +627,7 @@ pub fn together(list: Vec<PcReplay>) -> Vec<PcReplay> {
 
 fn merge(group: Vec<PcReplay>) -> PcReplay {
     let (mut frames, mut length) = (0u32, 0u32);
-    let (mut events, mut boots) = (Vec::new(), Vec::new());
+    let mut events = Vec::new();
     let began = group[0].seen.began;
     let mut loading = Some(Vec::new());
     for replay in &group {
@@ -626,22 +641,18 @@ fn merge(group: Vec<PcReplay>) -> PcReplay {
         } else {
             loading = None;
         }
-        boots.push(frames);
+        events.push((Point { frame: frames.saturating_add(1), ms: at }, What::Boot));
         let shift = |p: Point| Point { frame: p.frame.saturating_add(frames), ms: p.ms.saturating_add(at) };
         events.extend(replay.seen.events.iter().map(|&(p, what)| (shift(p), what)));
         frames = frames.saturating_add(replay.frames);
         length = at.saturating_add(replay.seen.length);
     }
-    let mut attempts = attempts(&events, &boots, frames, loading.as_deref());
+    let attempts = attempts_in(events, (frames, length), loading.as_deref());
     let several = group.len() > 1;
     let sum = |of: fn(&PcReplay) -> u32| group.iter().map(of).fold(0, u32::saturating_add);
     let (hashes, repairs, size) = (sum(|r| r.hashes), sum(|r| r.repairs), group.iter().map(|r| r.size).sum());
     let parts = group.iter().filter(|_| several).map(|r| Part { path: r.path.clone(), frames: r.frames }).collect();
-    let run = console_replays::furthest(&attempts).map(|attempt| attempt.run.clone());
-    if attempts.len() == 1 && !several {
-        attempts.clear();
-    }
-    PcReplay {
+    let mut run = PcReplay {
         frames,
         hashes,
         size,
@@ -651,9 +662,10 @@ fn merge(group: Vec<PcReplay>) -> PcReplay {
         truncated: group.last().unwrap().truncated,
         desynced: group.iter().any(|r| r.desynced),
         own: group.iter().all(|r| r.own),
-        run,
         ..group.into_iter().next().unwrap()
-    }
+    };
+    run.seen.length = length;
+    run
 }
 
 /// Lists a PC replay file: its metadata, length and desyncs. Reads one cut short by a crash up to
@@ -695,12 +707,10 @@ fn load_whole(path: &Path) -> Result<(PcReplay, Contents), OpenError> {
         loading: found.clock.loading(found.frames),
         events,
     };
-    let run = runs::from_events(seen.events.clone(), false).into_iter().max_by_key(Run::rank);
     let replay = PcReplay {
-        run: run.map(|run| Run { loading: seen.loading.clone(), ..run }),
+        attempts: attempts_in(seen.events.clone(), (found.frames, seen.length), seen.loading.as_deref()),
         seen,
         parts: Vec::new(),
-        attempts: Vec::new(),
         path: path.to_path_buf(),
         mods: found.mods(),
         meta: found.meta.take().unwrap_or_default(),
@@ -1074,6 +1084,20 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn an_attempt_is_as_long_as_it_took_with_its_loads() {
+        // The Diner loads for two seconds each time, without a frame.
+        let at = |frame: u32, loads: u32| Point { frame, ms: frame * 1000 / 60 + loads * 2000 };
+        let events = vec![
+            (at(1, 0), What::Level(124)), (at(600, 0), What::NewGame), (at(630, 1), What::Level(123)), (at(1200, 1), What::Level(124)),
+            (at(1800, 1), What::NewGame), (at(1830, 2), What::Level(123)),
+        ];
+        let found = attempts_in(events, (3000, 54_000), None);
+        // The first shows five seconds of the title screen after it, and the second all of that before it.
+        let times: Vec<_> = found.iter().map(|a| (a.start, a.end, a.began, a.length)).collect();
+        assert_eq!(times, [(0, 1499, 0, Some(27_000)), (1199, 3000, 22_000, Some(32_000))]);
+    }
+
+    #[test]
     fn closing_the_game_is_a_load_of_up_to_ten_seconds() {
         let part = |began: u64, events: Vec<(Point, What)>| PcReplay {
             frames: 6000,
@@ -1084,13 +1108,15 @@ pub(crate) mod tests {
         for (closed, counted) in [(4_000, 4_800), (60_000, 10_000)] {
             let first = part(1_000_000, vec![(at(60), What::NewGame), (at(120), What::Level(2))]);
             let next = part(1_100_000 + closed, vec![(at(500), What::Loaded)]);
-            let run = merge(vec![first.clone(), next.clone()]).run.unwrap();
+            let whole = merge(vec![first.clone(), next.clone()]);
+            let [Attempt { start: 0, end: 12_000, run, length, .. }] = &whole.attempts[..] else { panic!("{whole:?}") };
             let again = 100_000 + closed as u32;
+            assert_eq!((*length, whole.length()), (Some(again + 100_000), Some(again + 100_000)));
             let loads = vec![(5_000, 7_000), (100_000, 100_000 + counted), (again + 5_000, again + 7_000)];
-            assert_eq!(run.loading, Some(loads));
+            assert_eq!(run.loading.as_ref(), Some(&loads));
             // One that doesn't say leaves the whole run without a loadless time.
             let old = PcReplay { seen: Seen { loading: None, ..next.seen.clone() }, ..next };
-            assert_eq!(merge(vec![first, old]).run.unwrap().loading, None);
+            assert_eq!(merge(vec![first, old]).run().unwrap().loading, None);
         }
     }
 
@@ -1129,7 +1155,8 @@ pub(crate) mod tests {
             append(path, TAG_ROOMS, &room(50, 0, 124, 3));
             append(path, TAG_ROOMS, &room(120, 490, 2, 2));
             append_footer(path, 600, 1);
-            let run = load_checked(path).unwrap().run.unwrap();
+            let replay = load_checked(path).unwrap();
+            let run = replay.run().unwrap();
             assert_eq!(run.ends.len(), 1);
             assert_eq!(run.ends[0].free_play, knows.then_some(false));
             assert_eq!(run.ends[0].shown.map(|at| at.frame), knows.then_some(220));
@@ -1246,12 +1273,15 @@ pub(crate) mod tests {
         assert_eq!(run.locate(60), Some((1, 30)));
         assert_eq!(run.locate(61), None);
         let file = dir.path().join("timeline.txt");
-        run.write(&file, &[("a".into(), "b".into()), ("c d".into(), String::new())]).unwrap();
-        assert_eq!(
-            fs::read_to_string(&file).unwrap(),
-            "part 0 30\ta\tb\npart 30 30\tc d\t\nclock 1 16\n1 5 -1\nclock 31 516\n31 5 -1\n"
-        );
-        assert!(run.write(&file, &[("a\nb".into(), String::new())]).is_err());
+        let parts = [("a".into(), "b".into()), ("c d".into(), String::new())];
+        for (view, line) in [(None, ""), (Some((21, 45)), "view 21 45\n")] {
+            run.write(&file, &parts, view).unwrap();
+            assert_eq!(
+                fs::read_to_string(&file).unwrap(),
+                format!("part 0 30\ta\tb\npart 30 30\tc d\t\n{line}clock 1 16\n1 5 -1\nclock 31 516\n31 5 -1\n")
+            );
+        }
+        assert!(run.write(&file, &[("a\nb".into(), String::new())], None).is_err());
     }
 
     #[test]
@@ -1273,7 +1303,7 @@ pub(crate) mod tests {
         let paths = [made("a", 1_000_000, &skipped), made("b", 1_010_000, &skipped[..1]), made("c", 1_020_000, &[])];
         let (run, _) = RunTimeline::open(&paths).unwrap();
         let file = dir.path().join("timeline.txt");
-        run.write(&file, &[("a".into(), String::new()), ("b".into(), String::new()), ("c".into(), String::new())]).unwrap();
+        run.write(&file, &[("a".into(), String::new()), ("b".into(), String::new()), ("c".into(), String::new())], None).unwrap();
         let text = fs::read_to_string(&file).unwrap();
         let lines = |of: &str| text.lines().filter_map(|l| l.strip_prefix(of)).map(str::to_owned).collect::<Vec<_>>();
         assert_eq!(lines("movie "), ["60 90", "180 241"]);
@@ -1297,7 +1327,7 @@ pub(crate) mod tests {
         let paths = [made("a", 1_000_000, 7), made("b", 1_060_000, 7), made("c", 4_660_000, 9), made("d", 4_700_000, 9)];
         let clocks = |run: RunTimeline| {
             let file = dir.path().join("timeline.txt");
-            run.write(&file, &["a", "b", "c", "d"].map(|name| (name.to_owned(), String::new()))).unwrap();
+            run.write(&file, &["a", "b", "c", "d"].map(|name| (name.to_owned(), String::new())), None).unwrap();
             let text = fs::read_to_string(&file).unwrap();
             text.lines().filter_map(|l| l.strip_prefix("clock ")).map(str::to_owned).collect::<Vec<_>>()
         };
@@ -1614,7 +1644,8 @@ pub(crate) mod tests {
         append(&path, TAG_END_SAVES, end_json.as_bytes());
         append_footer(&path, 200, 1);
 
-        let run = load(&path).unwrap().run.unwrap();
+        let replay = load(&path).unwrap();
+        let run = replay.run().unwrap();
         assert_eq!((run.start.unwrap().frame, run.current.map(|c| c.0)), (5, Some(0)));
         let splits = rooms(std::slice::from_ref(&path)).unwrap();
         assert_eq!(splits.len(), 3);
@@ -1693,7 +1724,7 @@ pub(crate) mod tests {
             append(&path, TAG_SUMMARY, &menus);
             append(&path, TAG_ROOMS, &room(start, 0, 124, 3));
             assert_eq!(rooms(std::slice::from_ref(&path)).unwrap()[0].kind, kind);
-            assert_eq!(load_checked(&path).unwrap().run.is_some_and(|r| r.start.is_some()), start == 1200);
+            assert_eq!(load_checked(&path).unwrap().run().is_some_and(|r| r.start.is_some()), start == 1200);
         }
     }
 }

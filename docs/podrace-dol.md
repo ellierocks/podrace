@@ -50,11 +50,12 @@ A run that is **Only on the SD card** has two more things under **…**. **Copy 
 leaves the one on the card. **Delete from the SD card…** makes room on the card, and asks first, because that is the only copy.
 Podrace doesn't copy a run again by itself after you delete its copy here, so **Copy to this computer** also brings one back.
 
-A recording holds every attempt since the Wii was turned on. An attempt starts at the reset before a **New Game**. The page shows the
-best one: a complete run before any other, and then the one with the most chapters. The others are under **…** beside it. **Watch**
-plays only that attempt, and **Export…** saves it as a replay of its own.
+A recording holds every attempt since the Wii was turned on, and [each has a row of its own](REPLAYS.md#what-counts-as-an-attempt).
+**Watch** plays only that attempt, and **Export…** saves it as a replay of its own. **Watch the whole recording** under **…** plays
+all of them.
 
-Podrace plays each one unseen to check that it matches and to find its minikits, True Jedi and Free Play.
+Podrace plays each recording unseen to check that it matches and to find its minikits, True Jedi and Free Play. If it has several
+attempts, that is the best one: a complete run before any other, and then the one with the most chapters.
 
 ## If something goes wrong
 

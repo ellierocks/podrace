@@ -4,6 +4,7 @@
 
 use super::tests::rasterize_egui;
 use super::*;
+use crate::attempts::{Attempt, RunKey};
 use crate::mod_options::Value;
 use crate::{Lobby, Peer};
 use podrace_proto::{PlayerInfo, RoomSettings};
@@ -191,7 +192,6 @@ fn replay_list() -> Vec<replays::Replay> {
             code_names: if i == 0 { vec!["Nocuts Noships 4.0".into()] } else { Vec::new() },
             attempts: Vec::new(),
             check: None,
-            run: None,
             on_card: false,
         })
         .collect()
@@ -213,8 +213,14 @@ pub(crate) fn run(start: u32, chapters: impl IntoIterator<Item = usize>, seed: u
     Run { start: Some(at(start)), ends, current: stopped.map(|c| (c, at(now + 9_000))), seen: true, ..Default::default() }
 }
 
-/// A session of attempts, of which the third got furthest.
-pub(crate) fn attempts() -> Vec<crate::console_replays::Attempt> {
+/// The attempts of a recording of this many frames that has one run in it.
+pub(crate) fn only(run: crate::runs::Run, frames: u32) -> Vec<Attempt> {
+    vec![Attempt { number: 1, end: frames, run, ..Default::default() }]
+}
+
+/// A session of attempts, of which the third got furthest. Each shows the title screen before it and after.
+pub(crate) fn attempts() -> Vec<Attempt> {
+    const TITLE: u32 = 4 * 60;
     let episode_three = || 11..17;
     let made: [(u32, u32, i32, u32, Vec<usize>, Option<usize>); 4] = [
         (9, 0x1_0001, 112, 0, vec![0], Some(1)),
@@ -224,20 +230,23 @@ pub(crate) fn attempts() -> Vec<crate::console_replays::Attempt> {
     ];
     made.into_iter()
         .zip(1..)
-        .scan(0, |start, ((minutes, entered, level, resets, chapters, stopped), number)| {
-            let from = std::mem::replace(start, *start + minutes * 60 * 60);
-            Some(crate::console_replays::Attempt {
+        .scan(0, |at, ((minutes, entered, level, resets, chapters, stopped), number)| {
+            let start = std::mem::replace(at, *at + minutes * 60 * 60);
+            let chosen = start + if number == 1 { 1100 } else { TITLE };
+            Some(Attempt {
                 number,
-                start: from,
-                end: *start,
+                start,
+                end: *at + if number < 4 { TITLE } else { 0 },
+                began: replays::frames_ms(start, true),
                 length: None,
-                chosen: from + 1100,
+                chosen,
                 resets,
                 level,
-                alone: number < 4,
+                boot: (number == 1).then_some(0),
                 entered,
                 levels: entered.into(),
-                run: run(from + 1100, chapters, number, stopped),
+                run: run(chosen, chapters, number, stopped),
+                deleted: false,
             })
         })
         .collect()
@@ -251,18 +260,16 @@ pub(crate) fn add_attempts(app: &mut App) {
     *replay = replays::Replay { path, on_card: false, ..run.replay() };
 }
 
-/// Gives the first PC run the same attempts, with a restart before each but the first.
+/// Gives the first PC run the same attempts. The game was restarted in the third.
 pub(crate) fn add_pc_attempts(app: &mut App) {
-    let attempts = console_runs()[0].attempts.clone();
+    let attempts = attempts();
     let replay = &mut app.pc_replays.as_mut().unwrap()[0];
-    let part = |a: &crate::console_replays::Attempt| pc_replays::Part {
-        path: format!("/replays/0-{}.podrace-pc", a.number).into(),
-        frames: a.end - if a.number == 1 { 0 } else { a.start },
-    };
-    replay.parts = attempts.iter().map(part).collect();
     replay.frames = attempts.last().unwrap().end;
+    let first = attempts[2].start + attempts[2].frames() / 2;
+    let part = |path: std::path::PathBuf, frames| pc_replays::Part { path, frames };
+    let second = replay.path.with_file_name("0-restarted.podrace-pc");
+    replay.parts = vec![part(replay.path.clone(), first), part(second, replay.frames - first)];
     replay.attempts = attempts;
-    replay.run = replay.attempt().map(|a| a.run.clone());
 }
 
 /// Finishes Any% in the first of the runs shown for each game, and in the second for the GameCube.
@@ -271,10 +278,14 @@ pub(crate) fn finish_any_percent(app: &mut App) {
     if let Some(attempt) = replays[0].attempts.get_mut(2) {
         attempt.run = run(attempt.chosen, 0..17, 1, None);
     }
-    replays[1].run = Some(run(638, (6..11).chain(0..6).chain(11..18), 2, None));
+    replays[1].attempts = only(run(638, (6..11).chain(0..6).chain(11..18), 2, None), replays[1].frames);
     let mut done = run(638, 0..17, 3, None);
     done.loading = Some(done.ends.iter().map(|end| (end.at.ms + 2_000, end.entered.ms.max(end.at.ms + 5_310))).collect());
-    app.pc_replays.as_mut().unwrap()[0].run = Some(done);
+    let replay = &mut app.pc_replays.as_mut().unwrap()[0];
+    match replay.attempts.get_mut(2) {
+        Some(attempt) => attempt.run = done,
+        None => replay.attempts = only(done, replay.frames),
+    }
 }
 
 /// Rooms for the first chapter of a run.
@@ -297,17 +308,19 @@ pub(crate) fn rooms(run: &crate::runs::Run) -> Vec<replays::RoomSplit> {
 /// Opens the splits of the first run for a game.
 pub(crate) fn open_splits(app: &mut App, pc: bool) {
     app.find_best();
-    let (path, run) = if pc {
+    let (path, attempts, rows) = if pc {
         let replay = &app.pc_replays.as_ref().unwrap()[0];
-        (replay.path.clone(), replay.run.clone().unwrap())
+        (&replay.path, &replay.attempts, replay.rows())
     } else {
         let replay = &app.replays.as_ref().unwrap()[0];
-        (replay.path.clone(), replay.run().unwrap().clone())
+        (&replay.path, &replay.attempts, replay.rows())
     };
+    let furthest = crate::attempts::furthest(attempts).unwrap();
+    let (key, run) = (RunKey::of(path, &rows, Some(furthest)), furthest.run.clone());
     let rooms = rooms(&run);
     let room_times = rooms.iter().map(|r| replays::frames_ms(r.duration_frames(), !pc)).collect();
     let chapter = Some(run.ends[0].chapter);
-    app.start_from = Some(crate::StartFrom { path, chapter, rooms, room_times, time_text: "0:46".into() });
+    app.start_from = Some(crate::StartFrom { key, chapter, rooms, room_times, time_text: "0:46".into() });
 }
 
 /// An SD card with Podrace for Wii on it, or without.
@@ -711,7 +724,7 @@ fn render_page_previews() {
             a.settings.copy_from_cards = false;
             add_card(a, false);
             a.cards[0].wii_app = crate::sd_cards::Recorder::Old;
-            a.open_resets = a.replays.iter().flatten().map(|r| r.path.clone()).collect();
+            a.open_resets = a.replays.iter().flatten().map(|r| r.path.clone().into()).collect();
         }),
         ("replays-wii", |a, _| {
             a.page = Page::Replays;
@@ -731,9 +744,7 @@ fn render_page_previews() {
         ("replays-attempts", |a, _| {
             a.page = Page::Replays;
             add_attempts(a);
-            a.open_attempts.insert(a.replays.as_ref().unwrap()[0].path.clone());
             add_pc_attempts(a);
-            a.open_attempts.insert(a.pc_replays.as_ref().unwrap()[0].path.clone());
             a.find_best();
         }),
         ("replays-finished", |a, mode| {
@@ -745,26 +756,26 @@ fn render_page_previews() {
         }),
         ("replays-video", |a, _| {
             a.page = Page::Replays;
-            a.confirm_video = Some(a.replays.as_ref().unwrap()[0].path.clone());
+            a.confirm_video = Some(a.replays.as_ref().unwrap()[0].path.clone().into());
         }),
         ("replays-video-chapter", |a, _| {
             a.page = Page::Replays;
             finish_any_percent(a);
             let runs = a.replays.as_ref().unwrap();
             let split = runs.iter().find(|replay| replay.run().is_some_and(|run| run.segments().len() > 1));
-            a.confirm_video = Some(split.unwrap_or(&runs[0]).path.clone());
+            a.confirm_video = Some(split.unwrap_or(&runs[0]).path.clone().into());
             a.video_part = crate::VideoPart::Chapter(1);
         }),
         ("replays-video-times", |a, _| {
             a.page = Page::Replays;
-            a.confirm_video = Some(a.replays.as_ref().unwrap()[0].path.clone());
+            a.confirm_video = Some(a.replays.as_ref().unwrap()[0].path.clone().into());
             a.video_part = crate::VideoPart::Times("12:30".into(), "13:10".into());
         }),
         ("replays-video-saving", |a, _| {
             a.page = Page::Replays;
             let runs = a.replays.as_ref().unwrap();
             a.video = Some(crate::Filming {
-                path: runs[0].path.clone(),
+                key: runs[0].path.clone().into(),
                 wish: crate::video::Wish { out: "/videos/run.mp4".into(), width: 1440, height: 1080 },
                 rate: 60.0,
                 seconds: 3600.0,
@@ -787,7 +798,7 @@ fn render_page_previews() {
                 made: None,
             });
             a.video_saved = Some(crate::SavedVideo {
-                path: runs[1].path.clone(),
+                key: runs[1].path.clone().into(),
                 out: "/videos/any-percent.mp4".into(),
                 seconds: 2980.0,
                 took: 385.0,
@@ -797,7 +808,7 @@ fn render_page_previews() {
             a.page = Page::Replays;
             let runs = a.pc_replays.as_mut().unwrap();
             runs[0].own = false;
-            a.confirm_states = Some(runs[0].path.clone());
+            a.confirm_states = Some(runs[0].path.clone().into());
         }),
         ("empty", |a, _| {
             a.page = Page::Replays;

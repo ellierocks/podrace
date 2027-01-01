@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use crate::checks::{Check, Outcome};
-use crate::console_replays::Attempt;
+use crate::attempts::Attempt;
 use crate::replays;
 use crate::settings::Settings;
 use crate::Event;
@@ -342,6 +342,8 @@ impl Filming {
             _files: files,
         };
         // The run may be one attempt in a longer recording, and the video one chapter of it.
+        let skipped = filming._files.skipped;
+        let range = range.map(|(first, last)| (first.saturating_sub(skipped), last.saturating_sub(skipped)));
         let part = range.or(filming._files.part);
         let whole = part.is_none();
         let (first, last) = part.unwrap_or((0, frames.saturating_sub(1)));
@@ -1026,7 +1028,7 @@ mod tests {
                 seat_names: seat_names(meta.seat, &meta.me, &meta.partner),
                 dual_core: meta.dual_core,
                 fast_loads: meta.fast_loads,
-                attempt: replay.attempt().cloned(),
+                attempt: replay.to_check().cloned(),
                 from_frame: 0,
                 hold: false,
                 live: false,
@@ -1335,7 +1337,7 @@ mod tests {
         assert!(out.contains("PART=unset-unset from unset\n"), "got:\n{out}");
 
         // One attempt of a console recording plays from its start to its last step.
-        let attempt = crate::console_replays::Attempt { start: 600, end: 900, ..Default::default() };
+        let attempt = crate::attempts::Attempt { start: 600, end: 900, ..Default::default() };
         let mut replay_part = ReplayPlan { attempt: Some(attempt), ..replay_sc };
         let out = run(&settings, Launch::Replay(&replay_part));
         assert!(out.contains("PART=600-899 from 600\n"), "got:\n{out}");

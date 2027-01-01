@@ -21,6 +21,8 @@ use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 
+use crate::attempts::{self, Attempt};
+use crate::checks::Outcome;
 use crate::clock::{Clock, Record};
 use crate::console_replays;
 use crate::gc_saves::Card;
@@ -119,7 +121,7 @@ impl Meta {
     }
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 pub struct Replay {
     pub path: PathBuf,
     pub meta: Meta,
@@ -133,12 +135,10 @@ pub struct Replay {
     pub progress: Option<Progress>,
     /// The Gecko codes that were on, by name.
     pub code_names: Vec<String>,
-    /// The attempts in a console recording, oldest first. A file with a copy of one has only that.
-    pub attempts: Vec<console_replays::Attempt>,
+    /// The attempts in it, oldest first. A file with a copy of one has only that.
+    pub attempts: Vec<Attempt>,
     /// What playing it unseen has shown (checks.rs).
-    pub check: Option<crate::checks::Outcome>,
-    /// The run in an emulator recording, or the one that got furthest of several.
-    pub run: Option<Run>,
+    pub check: Option<Outcome>,
     /// It's only on an SD card.
     #[serde(default)]
     pub on_card: bool,
@@ -154,11 +154,16 @@ pub struct Progress {
 }
 
 impl Replay {
-    /// The attempt to show and play: the one that got furthest. None when the whole file is to be
-    /// played, as most are.
-    pub fn attempt(&self) -> Option<&console_replays::Attempt> {
-        let several = self.attempts.len() > 1;
-        console_replays::furthest(&self.attempts).filter(|a| several || (self.is_copy() && a.start > 0))
+    /// What has a row of its own on the Replays page, newest first. None stands for the whole file.
+    pub fn rows(&self) -> Vec<Option<&Attempt>> {
+        attempts::rows(&self.attempts, self.frames)
+    }
+
+    /// The attempt that a check plays: of a console recording with several the one that got furthest, as all of
+    /// them can take hours. None for the whole file.
+    pub fn to_check(&self) -> Option<&Attempt> {
+        let several = self.meta.console.is_some() && self.attempts.len() > 1;
+        attempts::furthest(&self.attempts).filter(|a| several || (self.is_copy() && a.start > 0))
     }
 
     /// The runs that it can be compared with.
@@ -169,9 +174,22 @@ impl Replay {
         crate::BestOf { platform: crate::Platform::Emulator, solo: self.meta.solo, fast_loads: self.meta.fast_loads }
     }
 
-    /// The run it shows.
+    /// What a check has shown of this attempt, or of the whole file.
+    pub fn checked(&self, attempt: Option<&Attempt>) -> Option<Outcome> {
+        let Some(attempt) = attempt else { return self.check };
+        if self.to_check().is_some_and(|checked| checked.number != attempt.number) {
+            return None;
+        }
+        // Where a later one went another way says nothing of it.
+        self.check.map(|check| match check {
+            Outcome::Differs(frame) if frame >= attempt.end => Outcome::Matched,
+            check => check,
+        })
+    }
+
+    /// The run in it, or the one that got furthest of several.
     pub fn run(&self) -> Option<&Run> {
-        console_replays::furthest(&self.attempts).map_or(self.run.as_ref(), |a| Some(&a.run))
+        attempts::furthest(&self.attempts).map(|a| &a.run)
     }
 
     /// A Wii played it by itself to time loads. It isn't a run.
@@ -184,20 +202,15 @@ impl Replay {
         self.meta.console.as_ref().is_some_and(|c| c.attempt.is_some())
     }
 
-    /// It has nothing past the first level: a New Game that was given up, or on a console a short recording
-    /// without a finished chapter.
+    /// Whether it was given up before anything was finished.
     pub fn is_reset(&self) -> bool {
-        if self.is_load_test() {
-            return false;
+        match attempts::furthest(&self.attempts) {
+            _ if self.is_load_test() => false,
+            // The first recordings with this only say how far they got.
+            Some(attempt) => attempt.is_reset() && self.progress.is_none_or(|p| p.furthest < FIRST_LEVEL_CLEARED),
+            None if self.meta.console.is_some() => self.frames < 5 * 60 * FPS,
+            None => self.progress.is_some_and(|p| p.new_game && p.furthest < FIRST_LEVEL_CLEARED),
         }
-        if self.meta.console.is_some() {
-            // One recording can have a whole evening of them, which isn't one to fold away.
-            const SHORT: u32 = 5 * 60 * FPS;
-            return self.frames < SHORT
-                && console_replays::furthest(&self.attempts).is_none_or(console_replays::Attempt::is_reset);
-        }
-        self.progress
-            .is_some_and(|p| p.new_game && p.furthest < FIRST_LEVEL_CLEARED)
     }
 
     /// Why this recording won't play the way it was played, if it's from before 1.0. One from a Wii has the
@@ -233,16 +246,16 @@ pub struct PlaybackFiles {
 }
 
 impl PlaybackFiles {
-    /// `attempt`: only that one, of a console recording.
-    pub fn open(path: &Path, attempt: Option<&console_replays::Attempt>) -> io::Result<Self> {
-        if let Some(attempt) = attempt.filter(|a| a.alone && a.start > 0) {
+    /// `attempt`: only that one.
+    pub fn open(path: &Path, attempt: Option<&Attempt>) -> io::Result<Self> {
+        if let Some((attempt, skipped)) = attempt.and_then(|a| Some((a, a.boot.filter(|at| *at > 0)?))) {
             let replay = load(path).ok_or_else(|| io::Error::other("The recording is damaged"))?;
             let temp = tempfile::tempdir()?;
             let pads = temp.path().join("attempt.podrace");
             console_replays::cut(&replay, attempt, &mut File::create(&pads)?)?;
-            let skipped = attempt.start;
             let codes = extract_codes(&pads, temp.path())?;
-            return Ok(Self { pads, codes, skipped, part: None, _temp: Some(temp) });
+            let part = (attempt.start > skipped).then(|| (attempt.start - skipped, attempt.end - 1 - skipped));
+            return Ok(Self { pads, codes, skipped, part, _temp: Some(temp) });
         }
         let mut files = Self::open_whole(path)?;
         files.part = attempt.map(|a| (a.start, a.end - 1));
@@ -610,8 +623,8 @@ impl Timeline {
         }
     }
 
-    /// The run that got furthest. `new_game`: the recording starts at one.
-    fn run(self, new_game: bool, clock: &Clock) -> Option<Run> {
+    /// The attempts in these `frames`. `new_game`: the recording starts at one.
+    fn attempts(self, new_game: bool, clock: &Clock, frames: u32) -> Vec<Attempt> {
         let time = |frame| clock.ms(frame).unwrap_or_else(|| frames_ms(frame, true));
         let mut events = runs::timeline_events(self.levels.into_iter(), &self.rooms, time);
         let ms = |frame| Point { frame, ms: time(frame) };
@@ -623,8 +636,12 @@ impl Timeline {
         if new_game && !self.rooms.iter().any(|r| r.kind == RoomKind::NewGame) {
             events.push((Point::default(), What::NewGame));
         }
-        let run = runs::from_events(events, false).into_iter().max_by_key(Run::rank)?;
-        Some(Run { untimed: clock.is_empty(), ..run })
+        let mut attempts = runs::from_events(events, false, frames);
+        for attempt in &mut attempts {
+            attempt.run.untimed = clock.is_empty();
+            attempt.length = clock.ms(attempt.end).zip(clock.ms(attempt.start)).map(|(end, start)| end.saturating_sub(start));
+        }
+        attempts
     }
 }
 
@@ -654,7 +671,8 @@ pub fn load(path: &Path) -> Option<Replay> {
         attempts.clear();
     }
     if let Some(copy) = meta.console.as_ref().and_then(|c| c.attempt.as_ref()) {
-        attempts.retain(|a| a.start == copy.start);
+        // Podrace 1.1 began one on the title screen with New Game itself.
+        attempts.retain(|a| a.start == copy.start || a.chosen == copy.start);
         for attempt in &mut attempts {
             attempt.number = copy.number;
         }
@@ -664,6 +682,9 @@ pub fn load(path: &Path) -> Option<Replay> {
         check.add_to(&mut timeline);
     }
     let clock = Clock::from_records(std::mem::take(&mut timeline.clock));
+    if meta.console.is_none() {
+        attempts = timeline.attempts(new_game, &clock, held.frames);
+    }
     Some(Replay {
         path: path.to_path_buf(),
         frames: held.frames,
@@ -673,7 +694,6 @@ pub fn load(path: &Path) -> Option<Replay> {
         code_names,
         attempts,
         check: check.map(|c| c.outcome()),
-        run: if meta.console.is_some() { None } else { timeline.run(new_game, &clock) },
         meta,
         on_card: false,
     })
@@ -737,7 +757,6 @@ pub(crate) fn inspect_for_combine(path: &Path) -> io::Result<Option<(Replay, Vec
     let (_, rooms) = held.markers_and_rooms();
     let replay = Replay {
         check: None,
-        run: None,
         path: path.to_path_buf(),
         frames: held.frames,
         length: None,
@@ -1165,7 +1184,8 @@ mod tests {
         assert_eq!(splits[2].kind, RoomKind::ChapterEnd);
         assert_eq!(splits[3].kind, RoomKind::RunEnd);
         // Any% needs more than Darth Maul.
-        let run = load(&path).unwrap().run.unwrap();
+        let replay = load(&path).unwrap();
+        let run = replay.run().unwrap();
         assert_eq!(run.start, Some(Point { frame: 10, ms: 10 * 1001 / 60 }));
         assert_eq!((run.cleared(), run.complete()), (1, vec![]));
         assert_eq!(run.segments()[0].split, frames_ms(400, true) - frames_ms(10, true));
@@ -1183,7 +1203,7 @@ mod tests {
         write_chunk(&mut file, TAG_MARKERS, &clock).unwrap();
         drop(file);
         let replay = load(&path).unwrap();
-        let run = replay.run.unwrap();
+        let run = replay.run().unwrap();
         assert!(!run.untimed);
         assert_eq!(run.segments()[0].split, 8_670 + frames_ms(180, true) - frames_ms(10, true));
         assert_eq!(replay.length, Some(8_670 + frames_ms(280, true)));

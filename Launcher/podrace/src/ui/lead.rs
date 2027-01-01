@@ -2,6 +2,7 @@
 //! one thing to do next.
 
 use super::*;
+use crate::attempts::{Attempt, RunKey};
 use crate::ending::{self, Ending, Kind};
 use crate::Run;
 
@@ -121,15 +122,21 @@ impl Lead {
     }
 }
 
+/// The attempt that the last run is told by: one that finished, or else the last.
+fn told(attempts: &[Attempt]) -> Option<&Attempt> {
+    crate::attempts::furthest(attempts).filter(|a| !a.run.complete().is_empty()).or(attempts.last())
+}
+
 /// What a replay in the list says of the run that just ended.
 struct Recorded {
+    key: RunKey,
     /// The category, its time and whether that is only about right.
     complete: Option<(crate::runs::Category, u32, bool)>,
     /// That time without loads, if the replay has them.
     loadless: Option<u32>,
     best: Option<u32>,
-    /// The frames of the last attempt.
-    frames: u32,
+    /// How long it was.
+    time: String,
     level: Option<&'static str>,
 }
 
@@ -166,30 +173,37 @@ impl App {
         if ended.pc {
             let Some(list) = &self.pc_replays else { return Replay::Reading };
             let Some(replay) = list.iter().find(|r| r.paths().contains(path)) else { return Replay::None };
-            let done = complete(replay.run.as_ref());
+            let attempt = told(&replay.attempts);
+            let run = attempt.map(|a| &a.run);
+            let done = complete(run);
             Replay::Here(Recorded {
+                key: RunKey::of(&replay.path, &replay.rows(), attempt),
                 complete: done,
-                loadless: done.and_then(|(category, ..)| replay.run.as_ref()?.loadless(category)),
+                loadless: done.and_then(|(category, ..)| run?.loadless(category)),
                 best: done.and_then(|(category, ..)| {
-                    let others = list.iter().filter(|r| r.path != replay.path && r.own && r.best_of() == replay.best_of());
-                    best(&mut others.filter_map(|r| r.run.as_ref()?.time(category)))
+                    let same = list.iter().filter(|r| r.own && r.best_of() == replay.best_of());
+                    let others = same.flat_map(|r| &r.attempts).filter(|a| attempt.is_none_or(|b| !std::ptr::eq(*a, b)));
+                    best(&mut others.filter_map(|a| a.run.time(category)))
                 }),
-                frames: replay.attempts.last().map_or(replay.frames, crate::console_replays::Attempt::frames),
-                level: RunCard::pc(replay, None).level,
+                time: RunCard::pc(replay, attempt, None).length(),
+                level: RunCard::pc(replay, attempt, None).level,
             })
         } else {
             let Some(list) = &self.replays else { return Replay::Reading };
             let Some(replay) = list.iter().find(|r| r.path == *path) else { return Replay::None };
-            let done = complete(replay.run());
+            let attempt = told(&replay.attempts);
+            let done = complete(attempt.map(|a| &a.run));
             Replay::Here(Recorded {
+                key: RunKey::of(&replay.path, &replay.rows(), attempt),
                 complete: done,
                 loadless: None,
                 best: done.and_then(|(category, ..)| {
-                    let others = list.iter().filter(|r| r.path != replay.path && r.best_of() == replay.best_of());
-                    best(&mut others.filter_map(|r| r.run()?.time(category)))
+                    let same = list.iter().filter(|r| r.best_of() == replay.best_of());
+                    let others = same.flat_map(|r| &r.attempts).filter(|a| attempt.is_none_or(|b| !std::ptr::eq(*a, b)));
+                    best(&mut others.filter_map(|a| a.run.time(category)))
                 }),
-                frames: replay.attempts.last().map_or(replay.frames, crate::console_replays::Attempt::frames),
-                level: RunCard::gc(replay, None).level,
+                time: RunCard::gc(replay, attempt, None).length(),
+                level: RunCard::gc(replay, attempt, None).level,
             })
         }
     }
@@ -216,7 +230,7 @@ impl App {
                 parts.push("The replay is saved.".into());
             }
             Replay::Here(run) => {
-                let time = replays::duration(run.frames);
+                let time = &run.time;
                 if ended.midway {
                     head.push_str(&format!(" at {time}"));
                 }
@@ -489,11 +503,13 @@ impl App {
             Do::Report => self.export_logs(),
             Do::ShowReplay => {
                 self.page = Page::Replays;
-                let path = self.ended.as_ref().and_then(|ended| ended.replay.clone());
-                // A PC run's card goes by its first recording.
-                let run = self.pc_replays.iter().flatten().find(|r| path.as_ref().is_some_and(|p| r.paths().contains(p)));
-                if let Some(path) = run.map(|r| r.path.clone()).or(path) {
-                    self.show_replay(path);
+                let Some(ended) = &self.ended else { return };
+                let key = match self.ended_replay(ended) {
+                    Replay::Here(recorded) => Some(recorded.key),
+                    _ => ended.replay.clone().map(RunKey::from),
+                };
+                if let Some(key) = key {
+                    self.show_replay(key);
                 }
             }
             Do::OpenLog => {

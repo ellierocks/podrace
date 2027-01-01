@@ -11,7 +11,8 @@
 //!   any save. It starts as the picture wipes from the first one's intro text to the level.
 //!
 //! No OoB and Glitchless end where Any% does, and only a person can tell them apart.
-use crate::chapters;
+use crate::attempts::{Attempt, BOOT_IN, LEAD_IN, LEAD_OUT};
+use crate::{chapters, replays};
 use serde::{Deserialize, Serialize};
 
 /// The episodes' chapters, as places in `chapters`. The one after them is A New Hope.
@@ -56,6 +57,8 @@ pub struct Point {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum What {
+    /// The game started, or started again.
+    Boot,
     /// The game's save table: a place in it, and the emulator's kChapter* bits.
     Table(u8, u16),
     FreePlay(bool),
@@ -75,12 +78,13 @@ impl What {
     /// Which goes first of what happened at once.
     fn order(self) -> u8 {
         match self {
-            What::Table(..) => 0,
-            What::FreePlay(_) => 1,
-            What::End(_) => 2,
-            What::NewGame | What::Loaded | What::Saved => 3,
-            What::Level(_) => 4,
-            What::Shown(_) => 5,
+            What::Boot => 0,
+            What::Table(..) => 1,
+            What::FreePlay(_) => 2,
+            What::End(_) => 3,
+            What::NewGame | What::Loaded | What::Saved => 4,
+            What::Level(_) => 5,
+            What::Shown(_) => 6,
         }
     }
 }
@@ -113,10 +117,10 @@ pub struct Saved {
     minikit: Point,
 }
 
-/// Everything between one New Game and the next.
+/// What an attempt did, and when.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Run {
-    /// None if the recording doesn't start with a New Game.
+    /// When New Game was chosen. None if it starts from a save, or the recording doesn't have that.
     pub start: Option<Point>,
     /// The chapters it finished, in order. Those lost by loading an older save aren't in it.
     pub ends: Vec<End>,
@@ -124,8 +128,6 @@ pub struct Run {
     pub current: Option<(usize, Point)>,
     /// How often it loaded a save.
     pub loads: u32,
-    /// It loaded a save that it hadn't made.
-    pub foreign: bool,
     /// The recording says which levels the game was in.
     pub seen: bool,
     /// The recording lacks the console's clock, so its times are those of its frames (clock.rs).
@@ -231,7 +233,7 @@ impl Run {
     /// The categories it completes, and when each began and ended.
     fn spans(&self) -> Vec<(Category, u32, u32)> {
         let mut found = Vec::new();
-        if let (Some(start), false) = (self.start, self.foreign) {
+        if let Some(start) = self.start {
             let story = self.story();
             let last_of = |count: usize| {
                 let ends = || story.iter().filter(|e| e.chapter < count);
@@ -282,11 +284,8 @@ impl Run {
         if !self.seen {
             return Verdict::CantTell("This recording doesn't say which levels it played.".into());
         }
-        if self.foreign {
-            return Verdict::CantTell("It loaded a save that this run didn't make.".into());
-        }
         if self.start.is_none() {
-            return Verdict::CantTell("The recording doesn't start with a New Game.".into());
+            return Verdict::CantTell(NO_NEW_GAME.into());
         }
         Verdict::NotComplete(self.missing())
     }
@@ -387,10 +386,32 @@ impl Run {
     }
 }
 
-/// Follows a recording from its first step to its last.
-#[derive(Default)]
+/// Where the game stopped being played.
+#[derive(Clone, Copy, Debug)]
+struct Away {
+    at: Point,
+    /// It started again. Otherwise the title screen came up.
+    boot: bool,
+}
+
+/// A save that was loaded. The first chapter after it tells whether the attempt goes on from it.
+#[derive(Debug)]
+struct Load {
+    at: Point,
+    left: Option<Away>,
+    waiting: Option<Away>,
+    /// The attempt as it was.
+    before: Attempt,
+}
+
+/// Follows a recording from its first step to its last, and tells its attempts apart.
+///
+/// - New Game starts one, and so does Load Game on a save that the one before didn't make.
+/// - An attempt goes on through a reset when it loads its own save after it.
+/// - One that began with Load Game starts again with the next one if it had finished nothing, if it was in Free
+///   Play, or if it plays a chapter again that it had finished.
 pub struct Tracker {
-    runs: Vec<Run>,
+    attempts: Vec<Attempt>,
     level: Option<i32>,
     free_play: Option<bool>,
     /// The chapter being played, when it was entered, and whether it has ended.
@@ -405,26 +426,53 @@ pub struct Tracker {
     chosen: bool,
     /// A save was loaded, and no level played since.
     loaded: bool,
+    load: Option<Load>,
+    /// The game went further than the title screen since that last came up or the game started.
+    played: bool,
+    /// Where what was played last was left, and the title screen or start of the game that the next attempt
+    /// begins at.
+    left: Option<Away>,
+    waiting: Option<Away>,
     table: Option<[Saved; CHAPTERS]>,
 }
 
 impl Tracker {
     /// `knows_saves`: Saved events will come for every save.
     pub fn new(knows_saves: bool) -> Self {
-        Self { knows_saves, ..Default::default() }
+        Self {
+            attempts: Vec::new(),
+            level: None,
+            free_play: None,
+            visit: None,
+            shown: None,
+            saved: None,
+            knows_saves,
+            chosen: false,
+            loaded: false,
+            load: None,
+            played: false,
+            left: None,
+            waiting: Some(Away { at: Point::default(), boot: true }),
+            table: None,
+        }
     }
 
     pub fn add(&mut self, at: Point, what: What) {
         match what {
+            What::Boot => {
+                (self.level, self.visit, self.chosen) = (None, None, false);
+                self.leave(Away { at, boot: true });
+            }
             What::NewGame => {
                 self.chosen = true;
-                self.begin(Some(at));
+                self.table = self.table.map(|_| Default::default());
+                self.begin(Some(at), at);
             }
             What::Loaded => {
                 self.chosen = true;
-                self.load();
+                self.load(at);
             }
-            What::Saved => self.saved = self.runs.last().map(|r| r.ends.clone()),
+            What::Saved => self.saved = self.run().map(|run| run.ends.clone()),
             What::FreePlay(on) => self.free_play = Some(on),
             What::End(chapter) => self.end(chapter, at),
             What::Table(index, bits) => {
@@ -441,23 +489,88 @@ impl Tracker {
         }
     }
 
-    fn begin(&mut self, start: Option<Point>) {
-        self.runs.push(Run { start, ..Default::default() });
-        (self.visit, self.saved, self.loaded) = (None, None, false);
-        self.table = self.table.map(|_| Default::default());
+    fn run(&mut self) -> Option<&mut Run> {
+        self.attempts.last_mut().map(|attempt| &mut attempt.run)
     }
 
-    fn load(&mut self) {
+    /// The title screen or a restart ends what was being played.
+    fn leave(&mut self, away: Away) {
+        let played = std::mem::take(&mut self.played);
+        if played {
+            self.left = Some(away);
+        }
+        // The title screen that a game starts with is part of that start.
+        if played || away.boot {
+            self.waiting = Some(away);
+        }
+    }
+
+    /// An attempt starts with what was chosen on the title screen at `at`.
+    fn begin(&mut self, start: Option<Point>, at: Point) {
+        let (left, waiting) = (self.left.take(), self.waiting.take());
+        let most = if waiting.is_some_and(|away| away.boot) { BOOT_IN } else { LEAD_IN };
+        let from = match waiting {
+            Some(away) if at.frame.saturating_sub(away.at.frame) <= most => away.at,
+            Some(_) => Point { frame: at.frame - LEAD_IN, ms: at.ms.saturating_sub(replays::frames_ms(LEAD_IN, false)) },
+            None => at,
+        };
+        if let Some(before) = self.attempts.last_mut() {
+            before.end = left_by(left, waiting, at.frame);
+        }
+        self.attempts.push(Attempt {
+            number: self.attempts.len() as u32 + 1,
+            start: from.frame,
+            began: from.ms,
+            chosen: at.frame,
+            level: -1,
+            run: Run { start, ..Default::default() },
+            ..Default::default()
+        });
+        (self.visit, self.saved, self.loaded, self.load) = (None, None, false, None);
+        self.played = true;
+    }
+
+    fn load(&mut self, at: Point) {
         self.visit = None;
-        let Some(run) = self.runs.last_mut() else { return self.begin(None) };
-        run.loads += 1;
-        self.loaded = true;
-        if self.knows_saves {
-            match &self.saved {
-                Some(ends) => run.ends.clone_from(ends),
-                // Without a save of its own, it goes on from some other run's.
-                None => run.foreign |= run.start.is_some(),
-            }
+        let restarted = self.waiting.is_some_and(|away| away.boot);
+        let goes_on = self.attempts.last().is_some_and(|Attempt { run, .. }| match run.start {
+            // Without a save of its own, this is some other run's.
+            Some(_) => !self.knows_saves || self.saved.is_some(),
+            None => !run.ends.is_empty() && (restarted || run.ends.iter().any(|e| e.free_play != Some(true))),
+        });
+        if !goes_on {
+            self.begin(None, at);
+            self.loaded = true;
+            return;
+        }
+        let (left, waiting) = (self.left.take(), self.waiting.take());
+        let attempt = self.attempts.last_mut().unwrap();
+        let before = attempt.clone();
+        attempt.resets += u32::from(left.is_some());
+        attempt.run.loads += 1;
+        if let Some(ends) = &self.saved {
+            attempt.run.ends.clone_from(ends);
+        }
+        self.load = Some(Load { at, left, waiting, before });
+        (self.loaded, self.played) = (true, true);
+    }
+
+    /// The first chapter after a save was loaded.
+    fn settle(&mut self, chapter: usize) {
+        let Some(Load { at, left, waiting, before }) = self.load.take() else { return };
+        let complete = |table: &Option<[Saved; CHAPTERS]>, c: usize| table.as_ref().is_some_and(|t| t[c].bits & COMPLETE != 0);
+        let finished = |c: usize| before.run.ends.iter().any(|e| e.chapter == c);
+        let another = match before.run.start {
+            // The save table is the loaded save's now. What this run hasn't finished is another's.
+            Some(_) => (0..CHAPTERS).any(|c| complete(&self.table, c) && !finished(c) && !complete(&before.run.table, c)),
+            None => finished(chapter),
+        };
+        if another {
+            *self.attempts.last_mut().unwrap() = before;
+            (self.left, self.waiting) = (left, waiting);
+            self.begin(None, at);
+        } else if let (Some(table), Some(attempt)) = (&self.table, self.attempts.last_mut()) {
+            attempt.run.ends.retain(|e| table[e.chapter].bits & COMPLETE != 0);
         }
     }
 
@@ -467,12 +580,18 @@ impl Tracker {
             return;
         }
         if level == TITLE {
-            self.chosen = false;
+            // A recording can begin there just after New Game was chosen.
+            if before.is_some() || !self.chosen {
+                self.chosen = false;
+                self.leave(Away { at, boot: false });
+            }
+        } else if level >= 0 {
+            if level == DINER && before == Some(TITLE) && !self.chosen {
+                self.load(at);
+            }
+            self.played = true;
         }
-        if level == DINER && before == Some(TITLE) && !self.chosen {
-            self.load();
-        }
-        if let Some(run) = self.runs.last_mut() {
+        if let Some(run) = self.run() {
             run.seen = true;
         }
         let Some(chapter) = chapters::index(level) else {
@@ -480,43 +599,45 @@ impl Tracker {
             return;
         };
         if let Some(ended) = ends_chapter(level) {
+            self.visited(level);
             self.end(ended, at);
             return;
         }
-        if self.runs.is_empty() {
-            self.begin(None);
+        if self.attempts.is_empty() {
+            // Nothing says how it began.
+            self.begin(None, Point::default());
         }
         if std::mem::take(&mut self.loaded) {
-            self.compare_with_save();
+            self.settle(chapter);
         }
+        self.visited(level);
         if self.visit.is_none_or(|(c, _, ended)| c != chapter || ended) {
             self.visit = Some((chapter, at, false));
             self.shown = None;
-            if let Some(run) = self.runs.last_mut() {
+            let table = self.table;
+            if let Some(run) = self.run() {
                 run.current = Some((chapter, at));
                 run.seen = true;
-                run.table = self.table;
+                run.table = table;
             }
         }
     }
 
-    /// The save table is the loaded save's now, so it says what the run still has.
-    fn compare_with_save(&mut self) {
-        let (Some(run), Some(table)) = (self.runs.last_mut(), &self.table) else { return };
-        let complete = |c: usize| table[c].bits & COMPLETE != 0;
-        run.foreign |= run.start.is_some() && (0..CHAPTERS).any(|c| complete(c) && run.ends.iter().all(|e| e.chapter != c));
-        run.ends.retain(|e| complete(e.chapter));
+    fn visited(&mut self, level: i32) {
+        if let Some(attempt) = self.attempts.last_mut() {
+            attempt.visit(level);
+        }
     }
 
     fn end(&mut self, chapter: usize, at: Point) {
-        let free_play = self.free_play;
+        let (free_play, shown) = (self.free_play, self.shown);
         let Some((playing, entered, ended)) = &mut self.visit else { return };
         if *playing != chapter || std::mem::replace(ended, true) {
             return;
         }
         let entered = *entered;
-        if let Some(run) = self.runs.last_mut() {
-            run.ends.push(End { chapter, entered, shown: self.shown, at, free_play });
+        if let Some(run) = self.run() {
+            run.ends.push(End { chapter, entered, shown, at, free_play });
             run.current = None;
         }
         // What the table already had by now only counts from here.
@@ -527,13 +648,16 @@ impl Tracker {
                     *point = at;
                 }
             }
-            if let Some(run) = self.runs.last_mut() {
-                run.table = self.table;
+            let table = self.table;
+            if let Some(run) = self.run() {
+                run.table = table;
             }
         }
     }
 
     fn table(&mut self, chapter: usize, bits: u16, at: Point) {
+        let ended = self.visit.filter(|(c, _, ended)| *c == chapter && *ended);
+        let ended = ended.and_then(|_| self.run()?.ends.last().map(|e| e.at));
         let saved = &mut self.table.get_or_insert_default()[chapter];
         let new = bits & !std::mem::replace(&mut saved.bits, bits);
         // Loading a save puts back what was there.
@@ -541,33 +665,42 @@ impl Tracker {
         if on_title {
             return;
         }
-        let ended = self.visit.filter(|(c, _, ended)| *c == chapter && *ended);
-        let run = self.runs.last();
-        let at = ended.and_then(|_| run?.ends.last()).map_or(at, |e| e.at);
         for (bit, point) in [(TRUE_JEDI, &mut saved.jedi), (MINIKIT, &mut saved.minikit)] {
             if new & bit != 0 {
-                *point = at;
+                *point = ended.unwrap_or(at);
             }
         }
-        if let Some(run) = self.runs.last_mut() {
-            run.table = self.table;
+        let table = self.table;
+        if let Some(run) = self.run() {
+            run.table = table;
         }
     }
 
-    /// The runs, oldest first.
-    pub fn finish(self) -> Vec<Run> {
-        self.runs
+    /// The attempts, oldest first. `end` is the frame after the recording's last.
+    pub fn finish(mut self, end: u32) -> Vec<Attempt> {
+        if let Some(last) = self.attempts.last_mut() {
+            last.end = left_by(self.left, self.waiting, end);
+        }
+        self.attempts
     }
 }
 
-/// Runs from what a file says happened, in any order.
-pub fn from_events(mut events: Vec<(Point, What)>, knows_saves: bool) -> Vec<Run> {
+/// The end of an attempt that was left there: it shows the title screen that it went back to, until the game
+/// starts again or `next`.
+fn left_by(left: Option<Away>, waiting: Option<Away>, next: u32) -> u32 {
+    let shown = left.map_or(next, |away| away.at.frame.saturating_add(if away.boot { 0 } else { LEAD_OUT }));
+    let started = waiting.filter(|away| away.boot).map_or(next, |away| away.at.frame);
+    shown.min(started).min(next)
+}
+
+/// Attempts from what a file says happened, in any order. `end` is the frame after the last.
+pub fn from_events(mut events: Vec<(Point, What)>, knows_saves: bool, end: u32) -> Vec<Attempt> {
     events.sort_by_key(|(at, what)| (at.frame, what.order()));
     let mut tracker = Tracker::new(knows_saves);
     for (at, what) in events {
         tracker.add(at, what);
     }
-    tracker.finish()
+    tracker.finish(end)
 }
 
 /// What a replay's timeline has to say: its levels and its rooms. `ms` is when a frame was.
@@ -602,6 +735,9 @@ pub fn timeline_events(
     }
     events
 }
+
+/// Said of an attempt that started from a save, or whose start isn't in the recording.
+pub const NO_NEW_GAME: &str = "It doesn't start with a New Game.";
 
 /// Said of a recording without the save table.
 pub const NOT_IN_IT: &str = "Minikits, True Jedi and Free Play aren't in this recording.";
@@ -694,8 +830,11 @@ pub(crate) mod tests {
             }
             self
         }
+        fn attempts(&self, knows_saves: bool) -> Vec<Attempt> {
+            from_events(self.events.clone(), knows_saves, (self.now + 1) * 60)
+        }
         pub fn runs(&self, knows_saves: bool) -> Vec<Run> {
-            from_events(self.events.clone(), knows_saves)
+            self.attempts(knows_saves).into_iter().map(|attempt| attempt.run).collect()
         }
         fn run(&self) -> Run {
             self.runs(true).pop().unwrap()
@@ -783,7 +922,7 @@ pub(crate) mod tests {
         assert!(run.evidence().iter().all(|l| l != EARLY_START));
         // Without knowing that it was Free Play, nothing can be said.
         script.events.retain(|(_, what)| !matches!(what, What::FreePlay(_)));
-        assert_eq!(script.run().verdict(), Verdict::CantTell("The recording doesn't start with a New Game.".into()));
+        assert_eq!(script.run().verdict(), Verdict::CantTell(NO_NEW_GAME.into()));
     }
 
     #[test]
@@ -799,21 +938,142 @@ pub(crate) mod tests {
         // The time doesn't stop for a reset.
         assert_eq!(run.segments().iter().map(|s| s.ms).sum::<u32>(), run.time(Category::AnyPercent).unwrap());
 
-        // A save from before this run isn't part of it.
-        let foreign = Script::default().new_game().load().play(0..17).run();
-        assert!(matches!(foreign.verdict(), Verdict::CantTell(_)), "{foreign:?}");
+        // A save from before this run is another's.
+        let runs = Script::default().new_game().load().play(0..17).runs(true);
+        assert_eq!(runs.iter().map(Run::cleared).collect::<Vec<_>>(), [0, 17]);
+        assert_eq!(runs[1].verdict(), Verdict::CantTell(NO_NEW_GAME.into()));
         // A recording that doesn't say when it saved can't tell the two apart, unless it has the table.
         let mut script = Script::default();
         script.new_game().play([0]).load().play(1..17);
-        assert_eq!(script.runs(false)[0].verdict(), Verdict::Complete);
-        let mut script = Script::default();
-        script.add(What::Table(0, 1)).new_game().play_and_note([0], 1 | COMPLETE);
-        script.add(What::Level(TITLE));
-        for place in 0..19 {
-            script.add(What::Table(place, 1 | COMPLETE));
-        }
-        script.add(What::Level(DINER)).play(1..17);
-        assert!(matches!(script.runs(false)[0].verdict(), Verdict::CantTell(_)));
+        let [run] = &script.runs(false)[..] else { panic!("one run") };
+        assert_eq!((run.verdict(), run.loads), (Verdict::Complete, 1));
+        let loaded = |chapters: std::ops::Range<usize>| {
+            let mut script = Script::default();
+            script.add(What::Table(0, 1)).new_game().play_and_note([0], 1 | COMPLETE);
+            script.add(What::Level(TITLE));
+            for place in (0..22).filter(|&i| from_save_table(i).is_some_and(|c| chapters.contains(&c))) {
+                script.add(What::Table(place, 1 | COMPLETE));
+            }
+            script.add(What::Level(DINER)).play(1..17).runs(false)
+        };
+        assert_eq!(loaded(0..1).iter().map(Run::cleared).collect::<Vec<_>>(), [17]);
+        assert_eq!(loaded(0..4).iter().map(Run::cleared).collect::<Vec<_>>(), [1, 16]);
+    }
+
+    /// The attempts in a recording of this many frames, by what happened at some of them.
+    fn attempts(events: &[(u32, What)], end: u32) -> Vec<Attempt> {
+        let at = |&(frame, what): &(u32, What)| (Point { frame, ms: replays::frames_ms(frame, false) }, what);
+        from_events(events.iter().map(at).collect(), false, end)
+    }
+
+    /// The first frame of each, the one that chose New Game or Load Game, and the one after its last.
+    fn frames(attempts: &[Attempt]) -> Vec<(u32, u32, u32)> {
+        assert!(attempts.iter().map(|a| a.number).eq(1..=attempts.len() as u32));
+        attempts.iter().map(|a| (a.start, a.chosen, a.end)).collect()
+    }
+
+    const AT_TITLE: What = What::Level(TITLE);
+    const AT_DINER: What = What::Level(DINER);
+
+    #[test]
+    fn every_new_game_has_an_attempt_from_the_title_screen_to_the_title_screen() {
+        // Two real recordings, of someone who starts over soon after each New Game.
+        let pc = [
+            (1, What::Boot), (419, AT_TITLE), (628, What::NewGame), (662, AT_DINER), (1302, AT_TITLE),
+            (1499, What::NewGame), (1533, AT_DINER), (1887, AT_TITLE), (2283, What::NewGame), (2317, AT_DINER),
+            (2570, AT_TITLE), (2796, What::NewGame), (2830, AT_DINER), (3274, What::Level(2)),
+        ];
+        let found = attempts(&pc, 3581);
+        // Each shows the quit to the title screen that ended it, and nothing of the one before it.
+        assert_eq!(frames(&found), [(1, 628, 1499), (1302, 1499, 2187), (1887, 2283, 2796), (2570, 2796, 3581)]);
+        assert!(found.iter().all(|a| a.is_reset() && a.resets == 0));
+        assert_eq!(found[1].began, replays::frames_ms(1302, false));
+
+        let emulator = [
+            (652, AT_TITLE), (905, What::NewGame), (941, AT_DINER), (1542, AT_TITLE), (1776, What::NewGame),
+            (1812, AT_DINER), (2433, AT_TITLE), (2810, What::NewGame), (2846, AT_DINER),
+        ];
+        assert_eq!(frames(&attempts(&emulator, 3654)), [(0, 905, 1776), (1542, 1776, 2733), (2433, 2810, 3654)]);
+
+        // Someone who leaves the title screen on for a while doesn't have to sit through it again.
+        let long = [
+            (400, AT_TITLE), (5000, What::NewGame), (5034, AT_DINER), (9000, AT_TITLE), (20_000, What::NewGame),
+            (20_034, AT_DINER), (21_000, AT_TITLE),
+        ];
+        assert_eq!(frames(&attempts(&long, 30_000)), [(4400, 5000, 9300), (19_400, 20_000, 21_300)]);
+        // The same as the game starts.
+        let boots = [
+            (1, What::Boot), (400, AT_TITLE), (1000, What::NewGame), (1034, AT_DINER), (5001, What::Boot),
+            (5400, AT_TITLE), (20_000, What::NewGame), (20_034, AT_DINER),
+        ];
+        assert_eq!(frames(&attempts(&boots, 30_000)), [(1, 1000, 5001), (19_400, 20_000, 30_000)]);
+    }
+
+    #[test]
+    fn a_new_game_without_the_title_screen_before_it_starts_there() {
+        // A recording from before 1.2 that a New Game split from the one before it.
+        let events = [(0, What::NewGame), (1, AT_TITLE), (34, AT_DINER), (900, AT_TITLE), (1000, What::NewGame), (1034, AT_DINER)];
+        assert_eq!(frames(&attempts(&events, 2000)), [(0, 0, 1000), (900, 1000, 2000)]);
+        // One without any level from before it was chosen.
+        let events = [(500, What::NewGame), (534, AT_DINER), (700, What::NewGame), (734, AT_DINER)];
+        assert_eq!(frames(&attempts(&events, 2000)), [(0, 500, 700), (700, 700, 2000)]);
+        // The title screen alone is no attempt, and neither is the demo's picture of it.
+        assert!(attempts(&[(1, What::Boot), (400, AT_TITLE)], 2000).is_empty());
+    }
+
+    #[test]
+    fn a_run_goes_on_when_its_own_save_is_loaded() {
+        // Saved, quit, loaded and played on. Then a restart (Ctrl+Shift+R), the same again, and a New Game.
+        let events = [
+            (1, What::Boot), (400, AT_TITLE), (600, What::NewGame), (634, AT_DINER), (700, What::Level(0)),
+            (4000, What::End(0)), (4000, What::Level(6)), (4300, AT_DINER), (4500, AT_TITLE), (4800, AT_DINER),
+            (4900, What::Level(7)), (8000, What::End(1)), (8000, What::Level(13)), (8300, AT_DINER),
+            (8401, What::Boot), (8800, AT_TITLE), (9000, AT_DINER), (9100, What::Level(14)),
+            (9501, What::Boot), (9900, AT_TITLE), (10_000, What::NewGame), (10_034, AT_DINER),
+        ];
+        let found = attempts(&events, 11_000);
+        // What starts with the game is there from its first step, and what the game was closed in until its last.
+        assert_eq!(frames(&found), [(1, 600, 9501), (9501, 10_000, 11_000)]);
+        assert_eq!((found[0].resets, found[0].run.loads, found[0].run.cleared()), (2, 2, 2));
+        assert!(!found[0].is_reset() && found[1].is_reset());
+    }
+
+    #[test]
+    fn closed_games_that_did_nothing_belong_to_no_attempt() {
+        let events = [
+            (1, What::Boot), (400, AT_TITLE), (600, What::NewGame), (634, AT_DINER), (1001, What::Boot), (1400, AT_TITLE),
+            (1501, What::Boot), (1900, AT_TITLE), (2000, What::NewGame), (2034, AT_DINER),
+        ];
+        // The second one has only the last of those starts, so it's over soon.
+        assert_eq!(frames(&attempts(&events, 3000)), [(1, 600, 1001), (1501, 2000, 3000)]);
+    }
+
+    #[test]
+    fn free_play_starts_again_with_each_save_that_is_loaded() {
+        let free = (0, What::FreePlay(true));
+        let level = |at: u32, first: i32, chapter: usize, status: i32| {
+            [(at, What::Level(first)), (at + 900, What::End(chapter)), (at + 900, What::Level(status)), (at + 950, AT_DINER)]
+        };
+        let mut events = vec![free, (400, AT_TITLE), (600, AT_DINER)];
+        events.extend(level(700, 0, 0, 6));
+        events.extend([(2000, AT_TITLE), (2200, AT_DINER)]);
+        events.extend(level(2300, 0, 0, 6));
+        events.extend(level(3300, 7, 1, 13));
+        let found = attempts(&events, 5000);
+        assert_eq!(frames(&found), [(0, 600, 2200), (2000, 2200, 5000)]);
+        assert_eq!(found.iter().map(|a| a.run.cleared()).collect::<Vec<_>>(), [0, 0]);
+        assert_eq!(found.iter().map(|a| a.run.ends.len()).collect::<Vec<_>>(), [1, 2]);
+        assert!(found.iter().all(|a| a.run.verdict() == Verdict::CantTell(NO_NEW_GAME.into())));
+        // One that the game was restarted in goes on, as long as it plays something else.
+        let restarted = |first: i32, chapter: usize, status: i32| {
+            let mut events = vec![free, (400, AT_TITLE), (600, AT_DINER)];
+            events.extend(level(700, 0, 0, 6));
+            events.extend([(2001, What::Boot), (2400, AT_TITLE), (2600, AT_DINER)]);
+            events.extend(level(2700, first, chapter, status));
+            frames(&attempts(&events, 5000))
+        };
+        assert_eq!(restarted(7, 1, 13), [(0, 600, 5000)]);
+        assert_eq!(restarted(0, 0, 6), [(0, 600, 2001), (2001, 2600, 5000)]);
     }
 
     #[test]
@@ -867,6 +1127,6 @@ pub(crate) mod tests {
     #[test]
     fn nothing_known_is_not_the_same_as_not_complete() {
         assert!(matches!(Run::default().verdict(), Verdict::CantTell(_)));
-        assert!(from_events(Vec::new(), false).is_empty());
+        assert!(from_events(Vec::new(), false, 0).is_empty());
     }
 }

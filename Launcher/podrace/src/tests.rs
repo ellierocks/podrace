@@ -35,6 +35,15 @@ fn saves_a_real_run_as_a_video() {
         Some(run) => run.manifest.platform == super::combined_runs::Platform::Pc,
         None => paths[0].extension().is_some_and(|ending| ending == super::pc_replays::EXTENSION),
     };
+    // The attempt with this number alone, as its row on the Replays page saves it.
+    let wanted: u32 = std::env::var("PODRACE_TEST_VIDEO_ATTEMPT").map_or(0, |n| n.parse().expect("an attempt's number"));
+    let key = super::attempts::RunKey { path: paths[0].clone(), attempt: wanted };
+    let attempts = match pc {
+        true => super::pc_replays::load(&key.path).map(|run| run.attempts),
+        false => super::replays::load(&key.path).map(|replay| replay.attempts),
+    };
+    let attempt = attempts.unwrap_or_default().into_iter().find(|a| a.number == wanted);
+    assert_eq!(attempt.is_some(), wanted > 0, "it has no attempt {wanted}");
     if pc {
         app.settings.pc_game = std::env::var_os("PODRACE_TEST_PC_GAME").map(Into::into);
         app.pc_check = None;
@@ -42,12 +51,13 @@ fn saves_a_real_run_as_a_video() {
             Some(run) => super::pc_watch::Source::Archive(run.path),
             None => super::pc_watch::Source::Files(paths),
         };
-        app.save_pc_video(source, super::pc_replays::Clip::Frames(range), out);
+        let range = range.or(attempt.map(|a| (a.start + 1, a.end)));
+        app.save_pc_video(key, source, super::pc_replays::Clip::Frames(range), out);
     } else {
         app.settings.disc = std::env::var_os("PODRACE_TEST_DISC").map(Into::into);
         match combined {
             Some(run) => app.save_gc_run_video(run.path, out),
-            None => app.save_video(paths[0].clone(), None, range, out),
+            None => app.save_video(key, attempt, range, out),
         }
     }
     assert_eq!(app.error, None);
@@ -61,8 +71,8 @@ fn saves_a_real_run_as_a_video() {
         app.follow_video(&ctx);
         if told.elapsed().as_secs() >= 5 {
             told = std::time::Instant::now();
-            let path = app.video.as_ref().map(|video| video.path.clone()).unwrap_or_default();
-            println!("{:.0} s: {:?}", began.elapsed().as_secs_f64(), app.video_progress(&path));
+            let stage = app.video.as_ref().and_then(|video| app.video_progress(&video.key));
+            println!("{:.0} s: {stage:?}", began.elapsed().as_secs_f64());
         }
         std::thread::sleep(std::time::Duration::from_millis(50));
         assert!(began.elapsed().as_secs() < 3600, "it never finished");
@@ -93,6 +103,9 @@ fn a_replay_watched_to_the_end_ends_there_whatever_came_after() {
         (&[("finished", jumped), ("paused", "")], jumped, false),
         (&[("finished", whole), ("seeking", "0/1/2"), ("finished", jumped)], whole, true),
         (&[("ended", whole)], whole, true),
+        // One attempt, from the first frame on.
+        (&[("finished", "end of the clip")], whole, true),
+        (&[("finished", "end of the clip (seeked, not verified)")], "end of the clip (seeked, not verified)", false),
         (&[("failed", "it no longer matches"), ("paused", "")], "it no longer matches", false),
     ] {
         let watched = watch(reports);

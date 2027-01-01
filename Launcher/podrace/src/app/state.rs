@@ -1,5 +1,6 @@
 //! `App`: everything the window shows and does, and how it starts.
 
+use crate::attempts::RunKey;
 use crate::*;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -15,7 +16,7 @@ pub(crate) enum Page {
 
 /// The replay whose splits are open.
 pub(crate) struct StartFrom {
-    pub(crate) path: std::path::PathBuf,
+    pub(crate) key: RunKey,
     /// The chapter whose rooms are open.
     pub(crate) chapter: Option<usize>,
     pub(crate) rooms: Vec<replays::RoomSplit>,
@@ -153,13 +154,13 @@ pub(crate) struct App {
     pub(crate) solo: Option<Solo>,
     /// Skip disc timing for solo runs (off by default, not saved).
     pub(crate) solo_fast_loads: bool,
-    /// The replay path waiting on a second click of Delete.
-    pub(crate) confirm_delete: Option<std::path::PathBuf>,
+    /// The replay waiting on a second click of Delete.
+    pub(crate) confirm_delete: Option<RunKey>,
     /// The PC replay whose own game states the player is asked to trust.
-    pub(crate) confirm_states: Option<std::path::PathBuf>,
+    pub(crate) confirm_states: Option<RunKey>,
     pub(crate) start_from: Option<StartFrom>,
     /// The run to go to on the Replays page.
-    pub(crate) show_replay: Option<std::path::PathBuf>,
+    pub(crate) show_replay: Option<RunKey>,
     /// The best time of each chapter in the saved replays.
     pub(crate) best: std::collections::HashMap<BestOf, runs::Best>,
     pub(crate) check: Option<RunningCheck>,
@@ -168,18 +169,16 @@ pub(crate) struct App {
     /// The ones among them nobody asked for: they play unseen so that jumps are quick from the start.
     pub(crate) unasked: std::collections::HashSet<std::path::PathBuf>,
     /// The run whose card asks how sharp its video should be.
-    pub(crate) confirm_video: Option<std::path::PathBuf>,
+    pub(crate) confirm_video: Option<RunKey>,
     /// What of that run the video is to have.
     pub(crate) video_part: VideoPart,
     pub(crate) video: Option<Filming>,
     /// Counts the videos, so that an answer for one that was stopped isn't taken for the next.
     pub(crate) video_number: u64,
     pub(crate) video_saved: Option<SavedVideo>,
-    /// The recordings whose list of attempts is open.
-    pub(crate) open_attempts: std::collections::HashSet<std::path::PathBuf>,
-    /// Folded runs of resets the player opened, by their newest replay's path.
     pub(crate) replay_filters: [ui::ReplayFilter; 2],
-    pub(crate) open_resets: std::collections::HashSet<std::path::PathBuf>,
+    /// Folded runs of resets the player opened, by their newest one.
+    pub(crate) open_resets: std::collections::HashSet<RunKey>,
     /// How this copy was installed, so how it updates.
     pub(crate) install: update::Install,
     /// This program, as it was started (an update moves the running file aside).
@@ -398,7 +397,6 @@ impl App {
             video: None,
             video_number: 0,
             video_saved: None,
-            open_attempts: Default::default(),
             replay_filters: Default::default(),
             open_resets: Default::default(),
             install,

@@ -24,8 +24,8 @@ static unsigned part_at(uint32_t at) {
     return part;
 }
 
-// All of the run, from the launcher: each part's place, length and files, then the markers and rooms. These are
-// only positions and labels, never the game's state.
+// All of the run, from the launcher: each part's place, length and files, what to show of them if not all, then the
+// markers and rooms. These are only positions and labels, never the game's state.
 static BOOL load_timeline(FILE *file) {
     static char line[9000];
     marker_count = room_split_count = tick_count = 0;
@@ -41,6 +41,11 @@ static BOOL load_timeline(FILE *file) {
             if (!add_part(copy_path(path + 1), *cache ? copy_path(cache) : NULL, at, end))
                 return FALSE;
             run_total = at + end;
+        } else if (sscanf(line, "view %u %u", &at, &end) == 2) {
+            if (!at || end < at || end > run_total)
+                return FALSE;
+            view_first = at;
+            view_last = end;
         } else if (sscanf(line, "movie %u %u", &at, &end) == 2) {
             if (!part_count || !at || at > run_total || end < at)
                 return FALSE;
@@ -230,12 +235,12 @@ static void find_empty_parts(void) {
 // Nothing of it can be shown: it's only the game's start, and this game's own isn't at hand.
 static BOOL hidden(unsigned part) { return parts[part].empty && !present_has_start(); }
 
-// The next part that has something, or part_count.
+// The next part that has something to show, or part_count.
 static unsigned next_part(unsigned part) {
     do
         ++part;
     while (part < part_count && hidden(part));
-    return part;
+    return part < part_count && parts[part].offset < view_end() ? part : part_count;
 }
 
 uint32_t replay_time(uint32_t at) {

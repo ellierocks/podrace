@@ -109,6 +109,8 @@ pub struct Video {
 pub struct Run {
     parts: Vec<Part>,
     timeline: RunTimeline,
+    /// The first frame and the last of what to show, if not all of it.
+    view: Option<(u32, u32)>,
     /// The timeline's file, and those of an archive. They go when this does.
     temp: tempfile::TempDir,
     /// The part that is playing, and where to start in it.
@@ -127,18 +129,32 @@ pub struct Run {
 }
 
 impl Run {
-    pub fn open(setup: &Setup, source: &Source, trusted: bool, from: Place) -> Result<Self, String> {
-        Self::open_as(setup, source, trusted, from, false)
+    /// `view`: the first and the last of the run's frames to show, for one attempt of several.
+    pub fn open(
+        setup: &Setup,
+        source: &Source,
+        trusted: bool,
+        from: Place,
+        view: Option<(u32, u32)>,
+    ) -> Result<Self, String> {
+        Self::open_as(setup, source, trusted, from, view, false)
     }
 
     /// The run on a video's timeline (`RunTimeline::open_for_video`), from its beginning.
     pub fn open_for_video(setup: &Setup, source: &Source, clip: pc_replays::Clip) -> Result<Video, String> {
-        let run = Box::new(Self::open_as(setup, source, false, Place::Run(0), true)?);
+        let run = Box::new(Self::open_as(setup, source, false, Place::Run(0), None, true)?);
         let range = run.timeline.clip(clip)?;
         Ok(Video { run, range })
     }
 
-    fn open_as(setup: &Setup, source: &Source, trusted: bool, from: Place, video: bool) -> Result<Self, String> {
+    fn open_as(
+        setup: &Setup,
+        source: &Source,
+        trusted: bool,
+        from: Place,
+        view: Option<(u32, u32)>,
+        video: bool,
+    ) -> Result<Self, String> {
         let (temp, paths, mismatch) = match source {
             Source::Files(paths) => (tempfile::tempdir().map_err(|e| e.to_string())?, paths.clone(), false),
             Source::Archive(path) => {
@@ -156,20 +172,30 @@ impl Run {
             note = note.or(about);
             parts.push(part);
         }
+        if view.is_some_and(|(first, last)| first == 0 || first > last || last > timeline.total) {
+            return Err("That attempt isn't in the run.".into());
+        }
         let (current, from) = match from {
             Place::Part(part, frame) => (part, frame),
             // What starts with a part starts before its first frame.
-            Place::Run(frame) => match timeline.starts.binary_search(&frame) {
-                Ok(part) => (part, 0),
-                Err(_) => timeline.locate(frame).ok_or("The recording ends before that.")?,
-            },
+            Place::Run(frame) => {
+                let frame = view.map_or(frame, |(first, last)| {
+                    let starts = timeline.starts.binary_search(&(first - 1)).is_ok();
+                    frame.clamp(first - u32::from(starts), last)
+                });
+                match timeline.starts.binary_search(&frame) {
+                    Ok(part) => (part, 0),
+                    Err(_) => timeline.locate(frame).ok_or("The recording ends before that.")?,
+                }
+            }
         };
         if current >= parts.len() {
             return Err("That part isn't in the run.".into());
         }
         let current = (current..parts.len()).find(|&part| from > 0 || !timeline.empty[part]).unwrap_or(current);
         let exact = current == 0 && from == 0;
-        Ok(Self { parts, timeline, temp, current, from, speed: None, paused: false, hidden: false, note, mismatch, exact })
+        let (speed, paused, hidden) = (None, false, false);
+        Ok(Self { parts, timeline, view, temp, current, from, speed, paused, hidden, note, mismatch, exact })
     }
 
     /// Starts the game that shows it.
@@ -190,7 +216,7 @@ impl Run {
             }
         }
         let timeline = self.temp.path().join("timeline.txt");
-        self.timeline.write(&timeline, &files).map_err(|e| format!("Couldn't write the run's timeline: {e}"))?;
+        self.timeline.write(&timeline, &files, self.view).map_err(|e| format!("Couldn't write the run's timeline: {e}"))?;
         let (from, speed, paused, hidden) = (self.from, self.speed, self.paused, self.hidden);
         let plan = part.plan(pc::Shown::Run { timeline, part: self.current, from, speed, paused, hidden });
         let data = &setup.data;
@@ -261,7 +287,7 @@ impl Run {
         let files = files.collect::<Result<Vec<_>, String>>()?;
         // One for each game: another may be reading its own while this is written.
         let timeline = self.temp.path().join(format!("timeline-video-{part}.txt"));
-        self.timeline.write(&timeline, &files).map_err(|e| format!("Couldn't write the run's timeline: {e}"))?;
+        self.timeline.write(&timeline, &files, None).map_err(|e| format!("Couldn't write the run's timeline: {e}"))?;
         let data = &setup.data;
         let dir = video_folder(data, number, part);
         let display = pc::Display {
@@ -313,9 +339,10 @@ impl Run {
         Some(())
     }
 
-    /// Goes on to the next part, if there is one.
+    /// Goes on to the next part, if there is one to show.
     pub fn next(&mut self) -> bool {
-        let next = (self.current + 1..self.parts.len()).find(|&part| !self.timeline.empty[part]);
+        let shown = |part: &usize| self.view.is_none_or(|(_, last)| self.timeline.starts[*part] < last);
+        let next = (self.current + 1..self.parts.len()).find(|&part| !self.timeline.empty[part]).filter(shown);
         if let Some(part) = next {
             (self.current, self.from, self.paused) = (part, 0, false);
         }
