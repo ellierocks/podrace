@@ -1026,6 +1026,7 @@ fn render_menu_previews() {
             a.pc_replays = Some(Vec::new());
         }, &[Click("More"), Rest("Combine…")]),
         ("play", pc, |_| {}, &[Click("More…"), Rest("Host on this computer")]),
+        ("play_solo", gc, |a| a.host_here = true, &[Click("More…"), Rest("Dual core")]),
         ("play_start", pc, |_| {}, &[Click("My saves")]),
         ("play_delay", gc, |_| {}, &[Click("No delay"), Rest("1 minute behind")]),
         ("mods", gc, |a| a.page = Page::Mods, &[Click("Add"), Rest("Full mod from a file…")]),

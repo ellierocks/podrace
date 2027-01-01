@@ -24,85 +24,63 @@ fn text(ui: &mut egui::Ui, text: impl Into<String>, color: Color32) {
 impl App {
     /// Under the cards to play, for someone who isn't in a room.
     pub(super) fn live_cards(&mut self, ui: &mut egui::Ui, named: bool) {
+        let note = self.sharing_note();
         play::even_cards(ui, egui::Id::unique("live cards"), [
-            &mut |app: &mut Self, ui: &mut egui::Ui| {
-                play::card_title(ui, "Watch a run live", &[]);
-                app.watch_controls(ui, named);
-            },
-            &mut |app: &mut Self, ui: &mut egui::Ui| {
-                play::card_title(ui, "Let people watch", &[]);
-                app.sharing_controls(ui, named);
-            },
+            (
+                &mut |app: &mut Self, ui: &mut egui::Ui| {
+                    heading(ui, "Watch a run live");
+                    app.watch_controls(ui, named);
+                },
+                "Join before the run starts. You need the same version of Podrace.",
+            ),
+            (&mut |app: &mut Self, ui: &mut egui::Ui| app.sharing_controls(ui, named), &note),
         ], self);
-    }
-
-    /// The same two in a column of their own, where the page is wide enough.
-    pub(super) fn live_column(&mut self, ui: &mut egui::Ui, named: bool) {
-        for (title, controls) in [
-            ("Watch a run live", Self::watch_controls as fn(&mut Self, &mut egui::Ui, bool)),
-            ("Let people watch", Self::sharing_controls),
-        ] {
-            card(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.spacing_mut().item_spacing.y = 8.0;
-                play::card_title(ui, title, &[]);
-                controls(self, ui, named);
-            });
-        }
     }
 
     fn watch_controls(&mut self, ui: &mut egui::Ui, named: bool) {
         let can = named && !self.busy();
-        text(ui, "Enter the player's watch code. Your game plays their run as they play it.", WEAK);
-        ui.allocate_ui_with_layout(Vec2::new(ui.available_width(), 44.0), Layout::right_to_left(Align::Center), |ui| {
-            let watch = ui.add_enabled(can, big_button("Watch", false).min_size(Vec2::new(80.0, 44.0)));
-            // As wide as the button leaves it, whatever that takes.
-            let width = ui.available_width();
-            let edit = ui.add(
-                egui::TextEdit::singleline(&mut self.watch_code)
-                    .hint_text("Code")
-                    .char_limit(9)
-                    .font(display(22.0))
-                    .align(Align2::CENTER_CENTER)
-                    .margin(Margin::symmetric(8, 8))
-                    .desired_width(width),
-            );
-            if edit.changed() {
-                self.watch_code.make_ascii_uppercase();
-            }
-            let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-            if can && (watch.clicked() || enter) {
-                match live::normalize_code(&self.watch_code).filter(|code| code.len() == live::CODE_LEN) {
-                    Some(code) => self.watch(code),
-                    None if normalize_code(&self.watch_code).is_some() => {
-                        self.error = Some("That's a room's code, for a partner. A watch code has five letters.".into());
-                    }
-                    None => self.error = Some("A watch code has five letters.".into()),
+        text(ui, "Your game plays their run as they play it.", WEAK);
+        if code_row(ui, &mut self.watch_code, "Watch code", "Watch", can) {
+            match live::normalize_code(&self.watch_code).filter(|code| code.len() == live::CODE_LEN) {
+                Some(code) => self.watch(code),
+                None if normalize_code(&self.watch_code).is_some() => {
+                    self.error = Some("That's a room's code, for a partner. A watch code has five letters.".into());
                 }
+                None => self.error = Some("A watch code has five letters.".into()),
             }
-        });
-        small(ui, "Join before the run starts. You need the same version of Podrace.");
+        }
     }
 
-    /// In a room, for its host, and beside the way to watch.
-    pub(super) fn sharing_controls(&mut self, ui: &mut egui::Ui, named: bool) {
+    /// The fine print under `sharing_controls`.
+    pub(super) fn sharing_note(&self) -> String {
         let Some(sharing) = &self.sharing else {
-            text(ui, "Give people a code to watch your runs live in their own game.", WEAK);
-            let width = ui.available_width();
-            drop_down("watch delay").selected_text(delay_name(self.watch_delay)).width(width).show_ui(ui, |ui| {
-                for (seconds, name) in DELAYS {
-                    ui.selectable_value(&mut self.watch_delay, seconds, name);
-                }
-            });
+            return "They see your name and your inputs, never your IP address.".into();
+        };
+        let state = sharing.share.state();
+        if state.error.is_some() || state.code.is_empty() {
+            String::new()
+        } else if !state.open {
+            "Reconnecting to the room server. Your game isn't affected.".into()
+        } else if sharing.delay > 0 {
+            format!("They're {} you.", delay_name(sharing.delay))
+        } else {
+            String::new()
+        }
+    }
+
+    /// On Play, and in a room for its host.
+    pub(super) fn sharing_controls(&mut self, ui: &mut egui::Ui, named: bool) {
+        heading(ui, "Let people watch");
+        let Some(sharing) = &self.sharing else {
+            text(ui, "Their game plays your runs as you play them.", WEAK);
             let running = self.run.is_some() || self.pc_game.is_some() || self.pc_starting;
-            if wide_button(ui, "Get a watch code", false, named && !running) {
+            if self.delay_and_code(ui, named && !running) {
                 self.start_sharing(self.watch_delay);
             }
-            small(ui, "They see your name and your inputs, never your IP address.");
             return;
         };
         let state = sharing.share.state();
-        let (running, delay) = (sharing.running, sharing.delay);
+        let running = sharing.running;
         let mut stop = false;
         let mut remove = None;
         if let Some(why) = &state.error {
@@ -130,7 +108,9 @@ impl App {
                 (n, false) => format!("{ready} of {n} ready. A run starts without those who aren't."),
             };
             text(ui, line, WEAK);
-            egui::ScrollArea::vertical().id_salt("watchers").max_height(120.0).show(ui, |ui| {
+            // Without a least height it gets squeezed near the bottom of the window.
+            let list = egui::ScrollArea::vertical().id_salt("watchers").max_height(120.0).min_scrolled_height(120.0);
+            list.show(ui, |ui| {
                 for watcher in &state.watchers {
                     ui.horizontal(|ui| {
                         dot(ui, if !watcher.here { BAD } else if watcher.ready { GOOD } else { WEAK });
@@ -146,11 +126,6 @@ impl App {
                     });
                 }
             });
-            if !state.open {
-                small(ui, "Reconnecting to the room server. Your game isn't affected.");
-            } else if delay > 0 {
-                small(ui, &format!("They're {} you.", delay_name(delay)));
-            }
         }
         if let Some(id) = remove {
             sharing.share.remove(id);
@@ -158,6 +133,32 @@ impl App {
         if stop {
             self.stop_sharing();
         }
+    }
+
+    /// How far behind people are kept, and the button for a code: side by side where there's room.
+    fn delay_and_code(&mut self, ui: &mut egui::Ui, enabled: bool) -> bool {
+        const GET: &str = "Get a code";
+        const SIZE: Vec2 = Vec2::new(118.0, 44.0);
+        let delay = |ui: &mut egui::Ui, width: f32, picked: &mut u32| {
+            drop_down("watch delay").selected_text(delay_name(*picked)).width(width).show_ui(ui, |ui| {
+                for (seconds, name) in DELAYS {
+                    ui.selectable_value(picked, seconds, name);
+                }
+            });
+        };
+        let width = ui.available_width();
+        if width < 280.0 {
+            delay(ui, width, &mut self.watch_delay);
+            return wide_button(ui, GET, false, enabled);
+        }
+        // Before the row, whose height it is. The list beside the button is as tall.
+        let height = std::mem::replace(&mut ui.spacing_mut().interact_size.y, SIZE.y);
+        let clicked = ui.horizontal(|ui| {
+            delay(ui, width - SIZE.x - ui.spacing().item_spacing.x, &mut self.watch_delay);
+            ui.add_enabled(enabled, big_button(GET, false).min_size(SIZE)).clicked()
+        });
+        ui.spacing_mut().interact_size.y = height;
+        clicked.inner
     }
 
     /// In place of Play, while watching.

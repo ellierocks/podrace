@@ -30,7 +30,8 @@ GameCube version there's [another guide](GC-GUIDE.md).
       **Look for controllers** first.
    4. **Try it.** Start the game, check the picture, sound and controls, then close it. On Linux the first
       start takes longer, while Podrace sets up its own Wine folder.
-3. **Play** shows a green dot at the bottom right when you're set up. **Change setup** there brings the steps back.
+
+**Change setup** at the top of **Play** brings the steps back.
 
 To change single buttons, open **Controls** and pick your controller.
 **Automatic** there is the keyboard and the first controller you press a button on. In solo, Player 2 can press a button on
@@ -147,8 +148,6 @@ Levels, cutscenes and gameplay are the original game's. Podrace changes how it r
 - **Online and recorded solo runs:** some loads finish at once instead of in the background. The opening
   Nvidia movie plays, as a run's time includes it, and Start, jump or special skips it. Only the movie that the
   title screen plays when nobody touches it is left out.
-- **Solo runs you don't record** can turn on **Skip intro** under **Solo** to skip the opening movies without
-  changing loading, cutscenes or timing. It's off at first.
 - **Online only:** level music and ambience play on each PC from that player's own Music setting.
   Cutscenes and sound effects still play.
 
@@ -190,8 +189,7 @@ A replay lists the mods that were on, for both players, and **Watch** turns on t
 
 Every run is saved to **Replays**, which has [a guide of its own](REPLAYS.md). **Save a replay** under **Solo** turns that off
 for solo runs. While a solo run is recorded, loads that the game does in the background finish at once, so that the file plays
-back reliably, and **Skip intro** is off. Turn on **Practice** there when you aren't doing a run, and the replay
-[says so](REPLAYS.md#practice).
+back reliably. Turn on **Practice** there when you aren't doing a run, and the replay [says so](REPLAYS.md#practice).
 
 ## If something goes wrong
 

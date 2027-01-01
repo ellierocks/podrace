@@ -5,10 +5,9 @@
 People who aren't playing can watch a run as you play it, in their own copy of the game. They get your inputs and not a
 video, so they need the game and the same version of Podrace. It works for solo and co-op, on GameCube and PC.
 
-1. Enter your name, and before you start the game click **Get a watch code** under **Let people watch** on **Play**, or
-   in the room if you're its host. It has five
-   letters and isn't the room's code, so nobody can take your partner's place with it. Your partner reads in the chat
-   that people can watch.
+1. Enter your name, and before you start the game click **Get a code** under **Let people watch** on **Play**, or in the
+   room if you're its host. It has five letters and isn't the room's code, so nobody can take your partner's place with
+   it. Your partner reads in the chat that people can watch.
 2. Whoever wants to watch enters it under **Watch a run live**, clicks **Watch**, and then **I'm ready**. You see who they
    are, and **Remove** takes someone out.
 3. Start your run. It starts without those who aren't ready, and nobody can join until your next run.

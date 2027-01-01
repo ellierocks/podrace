@@ -75,7 +75,7 @@ impl App {
             (true, false) => "For the GameCube version, USA.",
             _ => "Four quick steps and you can play.",
         };
-        logo_band(ui, if finished { "Your setup" } else { "Set up" }, subtitle);
+        logo_band(ui, if finished { "Your setup" } else { "Set up" }, |ui| about_line(ui, subtitle));
         self.banners(ui);
         self.offer_shortcuts(ui);
         if let Some(report) = report.filter(|r| pc::WINE && r.ready) {

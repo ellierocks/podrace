@@ -44,8 +44,11 @@ impl App {
                             card(ui, |ui| {
                                 ui.set_width(ui.available_width());
                                 ui.spacing_mut().item_spacing.y = 8.0;
-                                heading(ui, "Watch live");
                                 self.sharing_controls(ui, true);
+                                let note = self.sharing_note();
+                                if !note.is_empty() {
+                                    small(ui, &note);
+                                }
                             });
                         }
                         if is_pc {

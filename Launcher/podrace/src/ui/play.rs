@@ -2,8 +2,8 @@
 
 use super::*;
 
-/// The height of the line that says what this player plays with.
-const SETUP_LINE: f32 = 18.0;
+/// The height of the line that names a room server of the player's own.
+const SERVER_LINE: f32 = 20.0;
 
 impl App {
     /// What Linux needs for the PC game: checked once, and again when `pc_linux` is cleared.
@@ -84,18 +84,7 @@ impl App {
                         self.setup_page(ui, &game, report.as_ref());
                         return;
                     }
-                    let copy = if pc { "PC, Japanese 1.0" } else { "GameCube, USA" };
-                    // The logo already names the game.
-                    let subtitle = if crate::game_art::get(ui.ctx()).is_some() {
-                        copy.to_owned()
-                    } else {
-                        format!("LEGO Star Wars: The Video Game  ·  {copy}")
-                    };
-                    let subtitle = match self.settings.name.trim() {
-                        "" => subtitle,
-                        name => format!("Hi, {name}!  ·  {subtitle}"),
-                    };
-                    logo_band(ui, "Play", &subtitle);
+                    logo_band(ui, "Play", |ui| self.played_with(ui, &game));
                     self.banners(ui);
                     self.offer_shortcuts(ui);
                     self.bad_ending(ui);
@@ -105,67 +94,61 @@ impl App {
                             self.check_linux_again();
                         }
                     }
-                    let play = |app: &mut Self, ui: &mut egui::Ui| {
-                        even_cards(ui, egui::Id::unique(("play cards", pc)), [
+                    even_cards(ui, egui::Id::unique(("play cards", pc)), [
+                        (
                             &mut |app: &mut Self, ui: &mut egui::Ui| app.co_op_card(ui, mode, named, busy),
+                            "Only join people you trust. They can see your IP address, and the host's game can change yours.",
+                        ),
+                        (
                             &mut |app: &mut Self, ui: &mut egui::Ui| app.solo_card(ui, mode, solo),
-                        ], app);
-                    };
+                            if pc { "Ctrl+Shift+R restarts the game." } else { "A second player can join on port 2." },
+                        ),
+                    ], self);
+                    self.live_cards(ui, named);
                     let own_server = self.settings.server() != DEFAULT_SERVER;
-                    self.refresh_news();
-                    if has_side(ui) {
-                        // Down to where the news can go without making the page scroll.
-                        let under = PAGE_BOTTOM + SETUP_LINE + PANEL_GAP + if own_server { 32.0 } else { 0.0 };
-                        let main = |app: &mut Self, ui: &mut egui::Ui| {
-                            play(app, ui);
-                            app.news_box(ui, page + view - under);
-                        };
-                        side_column(ui, self, main, |app, ui| app.live_column(ui, named));
-                    } else {
-                        play(self, ui);
-                        // Before the rest, which a small window scrolls to.
-                        self.news_brief(ui);
-                        self.live_cards(ui, named);
-                    }
+                    // Down to where it doesn't make the page scroll.
+                    let under = PAGE_BOTTOM + if own_server { SERVER_LINE + PANEL_GAP } else { 0.0 };
+                    self.news_card(ui, page + view - under);
                     if own_server {
-                        ui.horizontal_wrapped(|ui| {
-                            ui.label(
-                                RichText::new(format!("Room server: {}", self.settings.server()))
-                                    .color(WEAK),
-                            );
+                        ui.spacing_mut().interact_size.y = SERVER_LINE;
+                        ui.horizontal(|ui| {
+                            let text = format!("Room server: {}", self.settings.server());
+                            ui.label(RichText::new(text).color(WEAK));
                             if ui.link("Change").clicked() {
                                 self.open_settings(SettingsTab::Online);
                             }
                         });
                     }
-                    self.setup_line(ui, &game);
                 });
             });
     }
 
-    /// What this player plays with, and the way back to the setup: at the bottom right of the window, or
-    /// under the rest of the page if that fills it.
-    fn setup_line(&mut self, ui: &mut egui::Ui, game: &GameCheck) {
-        const LINE: f32 = SETUP_LINE;
-        let bottom = ui.clip_rect().bottom() - PAGE_BOTTOM;
-        ui.add_space((bottom - LINE - ui.cursor().top()).floor().max(0.0));
-        let size = Vec2::new(ui.available_width(), LINE);
-        ui.allocate_ui_with_layout(size, Layout::right_to_left(Align::Center), |ui| {
-            ui.spacing_mut().interact_size.y = LINE;
-            if ui.link("Change setup").clicked() {
-                self.setup[usize::from(self.settings.play_pc)].editing = true;
-            }
-            let device = self.device_name();
-            let parts = [self.settings.name.trim(), &game.file, &game.status, device.as_deref().unwrap_or("")];
-            let parts: Vec<_> = parts.into_iter().filter(|part| !part.is_empty()).collect();
-            // Leaves room for the dot at its left.
-            let width = ui.available_width() - 24.0;
-            ui.allocate_ui_with_layout(Vec2::new(width, LINE), Layout::right_to_left(Align::Center), |ui| {
+    /// What this player plays with, under the page's title, and the way back to the setup.
+    fn played_with(&mut self, ui: &mut egui::Ui, game: &GameCheck) {
+        const CHANGE: &str = "Change setup";
+        let pc = self.settings.play_pc;
+        let name = self.settings.name.trim();
+        let parts = [
+            (!name.is_empty()).then(|| format!("Hi, {name}!")),
+            // The logo already names the game.
+            crate::game_art::get(ui.ctx()).is_none().then(|| "LEGO Star Wars: The Video Game".into()),
+            Some(if pc { "PC, Japanese 1.0" } else { "GameCube, USA" }.into()),
+            // Until one is picked it's whatever is plugged in, as in the GameCube game.
+            self.device_name().filter(|_| !self.settings.pc_players[0].automatic()),
+        ];
+        let text = parts.into_iter().flatten().collect::<Vec<_>>().join("  ·  ");
+        ui.horizontal(|ui| {
+            let font = egui::TextStyle::Body.resolve(ui.style());
+            let link = ui.painter().layout_no_wrap(CHANGE.into(), font, PINK).size().x;
+            let width = ui.available_width() - link - ui.spacing().item_spacing.x;
+            ui.scope(|ui| {
                 ui.set_max_width(width);
-                ui.add(egui::Label::new(RichText::new(parts.join("  ·  ")).color(WEAK)).truncate())
-                    .on_hover_text(&game.path);
+                let hint = format!("{}\n{}", game.status, game.path);
+                ui.add(egui::Label::new(RichText::new(text).color(SUBTEXT)).truncate()).on_hover_text(hint);
             });
-            dot(ui, GOOD);
+            if ui.link(CHANGE).clicked() {
+                self.setup[usize::from(pc)].editing = true;
+            }
         });
     }
 
@@ -173,13 +156,7 @@ impl App {
         let can = named && busy.is_none();
         ui.horizontal(|ui| {
             card_title(ui, "Co-op", &[Face::QuiGon, Face::ObiWan]);
-            if !self.host_here {
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    let more = egui::Button::new(RichText::new("More…").color(WEAK)).frame(false);
-                    let hint = host_hint(self.settings.host_port);
-                    menu_button(ui, more, |ui| menu_switch(ui, HOST_HERE, &mut self.host_here, &hint));
-                });
-            }
+            more_menu(ui, HOST_HERE, &mut self.host_here, &host_hint(self.settings.host_port));
         });
         let text = busy.unwrap_or(if named {
             "Share a code with a friend."
@@ -191,7 +168,7 @@ impl App {
         let typing = ui.memory(|m| m.has_focus(setup::player_name_id()));
         if !named || typing {
             let width = ui.available_width();
-            setup::name_field(ui, &mut self.settings.name, width - 20.0);
+            setup::name_field(ui, &mut self.settings.name, width);
         }
         if wide_button(ui, "Open a room", true, can) {
             self.connect(mode, None);
@@ -199,35 +176,27 @@ impl App {
         if self.host_here {
             host_here(ui, &mut self.host_here, self.settings.host_port);
         }
-        ui.horizontal(|ui| {
-            let width = ui.available_width() - 90.0;
-            let edit = ui.add(
-                egui::TextEdit::singleline(&mut self.join_code)
-                    .hint_text("Partner's code")
-                    .char_limit(9)
-                    .font(display(22.0))
-                    .align(Align2::CENTER_CENTER)
-                    .margin(Margin::symmetric(8, 8))
-                    .desired_width(width),
-            );
-            if edit.changed() {
-                self.join_code.make_ascii_uppercase();
+        if code_row(ui, &mut self.join_code, "Partner's code", "Join", can) {
+            match normalize_code(&self.join_code) {
+                Some(code) => self.connect(mode, Some(code)),
+                None => self.error = Some("A room code is four letters.".into()),
             }
-            let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-            let join = ui.add_enabled(can, big_button("Join", false).min_size(Vec2::new(80.0, 44.0)));
-            if can && (join.clicked() || enter) {
-                match normalize_code(&self.join_code) {
-                    Some(code) => self.connect(mode, Some(code)),
-                    None => self.error = Some("A room code is four letters.".into()),
-                }
-            }
-        });
-        small(ui, "Only join people you trust. They can see your IP address, and the host's game can change yours.");
+        }
     }
 
     fn solo_card(&mut self, ui: &mut egui::Ui, mode: RoomMode, blocked: Option<&str>) {
         let pc = mode == RoomMode::Pc;
-        ui.horizontal(|ui| card_title(ui, "Solo", &[Face::QuiGon]));
+        let idle = self.solo.is_none()
+            && !self.pc_starting
+            && self.pc_game.is_none()
+            && self.playback.is_none()
+            && self.pc_playback.is_none();
+        ui.horizontal(|ui| {
+            card_title(ui, "Solo", &[Face::QuiGon]);
+            if !pc && idle {
+                more_menu(ui, run_options::DUAL_CORE, &mut self.settings.dual_core, run_options::DUAL_CORE_NOTE);
+            }
+        });
         let text = if let Some(solo) = self.solo.as_ref().filter(|_| !pc) {
             match solo.status.as_str() {
                 "preparing" => format!("Preparing shaders {}", solo.detail),
@@ -268,13 +237,7 @@ impl App {
                 }
             }
         }
-        let idle = self.solo.is_none()
-            && !self.pc_starting
-            && self.pc_game.is_none()
-            && self.playback.is_none()
-            && self.pc_playback.is_none();
         ui.add_enabled_ui(idle, |ui| self.run_options(ui));
-        small(ui, if pc { "Ctrl+Shift+R restarts the game." } else { "A second player can join on port 2." });
     }
 
     fn check_game(&mut self, report: Option<&pc_linux::SetupReport>) -> GameCheck {
@@ -285,11 +248,6 @@ impl App {
             &self.settings.disc
         };
         let mut game = GameCheck {
-            file: path
-                .as_deref()
-                .and_then(|p| p.file_name())
-                .map(|s| s.to_string_lossy().into_owned())
-                .unwrap_or_default(),
             path: path
                 .as_ref()
                 .map(|p| p.display().to_string())
@@ -363,7 +321,6 @@ impl App {
 }
 
 pub(super) struct GameCheck {
-    pub(super) file: String,
     pub(super) path: String,
     /// The game itself is right, whatever else is missing.
     pub(super) file_ok: bool,
@@ -372,24 +329,31 @@ pub(super) struct GameCheck {
     pub(super) error: Option<String>,
 }
 
-type CardPart<'a> = &'a mut dyn FnMut(&mut App, &mut egui::Ui);
+/// What is in a card, and the fine print at its bottom.
+type CardPart<'a> = (&'a mut dyn FnMut(&mut App, &mut egui::Ui), &'a str);
 
-/// Two cards side by side, the shorter one as tall as the other.
+/// Two cards side by side, the shorter one as tall as the other, with their fine print level.
 pub(super) fn even_cards(ui: &mut egui::Ui, id: egui::Id, parts: [CardPart<'_>; 2], app: &mut App) {
+    // What each card needed in the last frame.
     let heights = ui.data(|d| d.get_temp::<[f32; 2]>(id)).unwrap_or_default();
+    let tallest = heights[0].max(heights[1]);
     let mut now = [0.0; 2];
     panel_columns(ui, |cols| {
-        for ((part, ui), height) in parts.into_iter().zip(cols).zip(&mut now) {
+        for (i, ((part, fine_print), ui)) in parts.into_iter().zip(cols).enumerate() {
             card(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.spacing_mut().item_spacing.y = 8.0;
+                let top = ui.cursor().top();
                 part(app, ui);
-                *height = ui.min_rect().height();
-                // The heights without this, or they would never shrink again.
-                let short = heights[0].max(heights[1]) - *height;
-                if short > ui.spacing().item_spacing.y {
-                    ui.allocate_space(Vec2::new(1.0, short - ui.spacing().item_spacing.y));
+                let mut spare = 0.0;
+                if !fine_print.is_empty() {
+                    spare = tallest - heights[i];
+                    ui.add_space(spare);
+                    small(ui, fine_print);
                 }
+                // Without the spare room, or a card could never get shorter again.
+                now[i] = ui.min_rect().bottom() - top - spare;
+                ui.expand_to_include_y(top + tallest);
             });
         }
     });
@@ -423,6 +387,17 @@ pub(super) fn card_title(ui: &mut egui::Ui, text: &str, players: &[Face]) {
     ui.label(RichText::new(text).font(display(title)).color(TEXT));
 }
 
+/// "More…" at the right of a card's title, with a switch that few need. Once it's on, the card shows it instead.
+fn more_menu(ui: &mut egui::Ui, text: &str, on: &mut bool, hint: &str) {
+    if *on {
+        return;
+    }
+    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+        let more = egui::Button::new(RichText::new("More…").color(WEAK)).frame(false);
+        menu_button(ui, more, |ui| menu_switch(ui, text, on, hint));
+    });
+}
+
 const HOST_HERE: &str = "Host on this computer";
 
 fn host_hint(port: u16) -> String {
@@ -441,4 +416,123 @@ fn host_here(ui: &mut egui::Ui, enabled: &mut bool, port: u16) {
 pub(super) fn restart_tip(ui: &mut egui::Ui) {
     let tip = "Ctrl+Shift+R restarts the game for both of you.";
     ui.add(egui::Label::new(RichText::new(tip).color(WEAK)).wrap()).on_hover_text("It starts again from the host's saves.");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ui::{previews, tests::shape_texts};
+
+    struct Window {
+        ctx: egui::Context,
+        size: Vec2,
+    }
+
+    impl Window {
+        fn new(width: f32, height: f32) -> Self {
+            let ctx = egui::Context::default();
+            style(&ctx);
+            Self { ctx, size: Vec2::new(width, height) }
+        }
+
+        /// What's on it once it has settled.
+        fn show(&self, app: &mut App, mut events: Vec<egui::Event>) -> Vec<(String, Rect)> {
+            let mut texts = Vec::new();
+            for _ in 0..3 {
+                let screen_rect = Some(Rect::from_min_size(Pos2::ZERO, self.size));
+                let raw = egui::RawInput { screen_rect, events: std::mem::take(&mut events), ..Default::default() };
+                let mut out = self.ctx.run_ui(raw, |ui| app.draw(ui));
+                out.textures_delta.clear();
+                texts = shape_texts(&out.shapes);
+            }
+            texts
+        }
+
+        fn click(&self, app: &mut App, pos: Pos2) -> Vec<(String, Rect)> {
+            let (button, modifiers) = (egui::PointerButton::Primary, Default::default());
+            let press = |pressed| egui::Event::PointerButton { pos, button, pressed, modifiers };
+            self.show(app, vec![egui::Event::PointerMoved(pos), press(true), press(false)])
+        }
+    }
+
+    fn all(texts: &[(String, Rect)], text: &str) -> Vec<Rect> {
+        texts.iter().filter(|(t, _)| t == text).map(|(_, rect)| *rect).collect()
+    }
+
+    fn at(texts: &[(String, Rect)], text: &str) -> Rect {
+        all(texts, text).first().copied().unwrap_or_else(|| panic!("missing {text}"))
+    }
+
+    fn app(dir: &tempfile::TempDir, pc: bool) -> App {
+        let mut app = previews::app(dir.path(), true);
+        app.settings.play_pc = pc;
+        app.settings.emulator = std::env::current_exe().ok();
+        app.news.found = Some(Ok(crate::news::releases(&crate::news::tests::sample(), VERSION, true)));
+        app
+    }
+
+    #[test]
+    fn the_cards_line_up_and_all_fit_a_new_window() {
+        for pc in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let mut app = app(&dir, pc);
+            let solo = if pc { "Ctrl+Shift+R restarts the game." } else { "A second player can join on port 2." };
+            let trust = "Only join people you trust. They can see your IP address, and the host's game can change yours.";
+            let (join, see) = (
+                "Join before the run starts. You need the same version of Podrace.",
+                "They see your name and your inputs, never your IP address.",
+            );
+            for (width, height) in [(820.0, 1100.0), (1000.0, 680.0), (1800.0, 1385.0)] {
+                let shown = Window::new(width, height).show(&mut app, vec![]);
+                let about = format!("pc={pc} {width}x{height}");
+                for (left, right) in [("Co-op", "Solo"), ("Open a room", "Start a run"), ("Watch a run live", "Let people watch")] {
+                    assert_eq!(at(&shown, left).top(), at(&shown, right).top(), "{about}: {left}");
+                }
+                for (left, right) in [(trust, solo), (join, see)] {
+                    assert_eq!(at(&shown, left).bottom(), at(&shown, right).bottom(), "{about}: {left}");
+                }
+                for (above, below) in [("Co-op", "Watch a run live"), ("Solo", "Let people watch")] {
+                    assert_eq!(at(&shown, above).left(), at(&shown, below).left(), "{about}: {below}");
+                }
+                // The news is last, in one line where there's no room for more.
+                let link = at(&shown, if height < 700.0 { "Read more" } else { "All versions" });
+                assert!(link.top() > at(&shown, see).bottom() && link.bottom() < height - PAGE_BOTTOM, "{about}: {link:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_line_under_the_title_leaves_room_for_changing_the_setup() {
+        for pc in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let mut app = app(&dir, pc);
+            app.settings.name = "A runner with a very long name".into();
+            app.settings.pc_players[0].controller = Some(5);
+            let window = Window::new(820.0, 560.0);
+            let shown = window.show(&mut app, vec![]);
+            let line = shown.iter().find(|(text, _)| text.starts_with("Hi, A runner")).expect("a line about the setup").1;
+            let link = at(&shown, "Change setup");
+            assert!(line.right() < link.left() && link.right() <= 780.0, "{line:?} {link:?}");
+            assert!((line.center().y - link.center().y).abs() < 1.0, "{line:?} {link:?}");
+            window.click(&mut app, link.center());
+            assert!(app.setup[usize::from(pc)].editing);
+        }
+    }
+
+    #[test]
+    fn dual_core_is_in_the_menu_until_it_is_on() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = app(&dir, false);
+        let window = Window::new(1000.0, 680.0);
+        let menus = all(&window.show(&mut app, vec![]), "More…");
+        assert_eq!(menus.len(), 2, "co-op's and solo's");
+        let open = window.click(&mut app, menus[1].center());
+        let on = window.click(&mut app, at(&open, "Dual core").center());
+        assert!(app.settings.dual_core);
+        assert_eq!(all(&on, "More…").len(), 1, "it was all there was in it");
+        let off = window.click(&mut app, at(&on, "Dual core").center());
+        assert!(!app.settings.dual_core && all(&off, "Dual core").is_empty());
+        app.settings.play_pc = true;
+        assert_eq!(all(&window.show(&mut app, vec![]), "More…").len(), 1, "the PC game has none");
+    }
 }

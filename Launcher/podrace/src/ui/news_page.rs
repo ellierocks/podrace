@@ -19,11 +19,12 @@ const RELEASES_URL: &str = "https://github.com/ellierocks/podrace/releases";
 const STALE: std::time::Duration = std::time::Duration::from_secs(5 * 60);
 /// The box on Play is always there, so it asks less often than the page.
 const BOX_STALE: std::time::Duration = std::time::Duration::from_secs(60 * 60);
-/// The least height that the box on a wide Play page is worth having.
+/// The least height worth having on Play for more than one line.
 const NEWS_LEAST: f32 = 220.0;
-/// With this much room a release's version goes beside its changes, in a column as wide as `VERSION_WIDTH`.
-const BESIDE: f32 = 760.0;
+/// With this much room a release's changes go between its version and its date, in columns this wide.
+const BESIDE: f32 = 900.0;
 const VERSION_WIDTH: f32 = 180.0;
+const DATE_WIDTH: f32 = 170.0;
 /// The widest that notes read well.
 const NOTES_WIDTH: f32 = 800.0;
 
@@ -50,67 +51,42 @@ impl App {
         }
     }
 
-    /// Whether Play has a box of news. Without a connection it has none.
-    pub(super) fn has_news(&self) -> bool {
-        match &self.news.found {
-            Some(Ok(releases)) => !releases.is_empty(),
-            _ => self.news.loading,
-        }
-    }
-
-    /// The newest release in a few lines, on a Play page with little room.
-    pub(super) fn news_brief(&mut self, ui: &mut egui::Ui) {
-        const MOST: usize = 3;
-        if !self.has_news() {
-            return;
-        }
-        let newest = self.news.found.as_ref().and_then(|found| found.as_ref().ok()?.first());
-        let title = newest.map_or("What's new".into(), |release| format!("What's new in {}", release.version));
-        let open = card(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.spacing_mut().item_spacing.y = 6.0;
-            let open = news_heading(ui, &title, "Read more");
-            match newest.map(|release| &release.notes) {
-                Some(Notes::Changes(changes)) => changes.iter().take(MOST).for_each(|c| change_line(ui, c)),
-                Some(Notes::Written(blocks)) => {
-                    if let Some(text) = blocks.iter().find(|b| matches!(b, Block::Text(_))) {
-                        block(ui, text);
-                    }
-                }
-                None => loading(ui),
-            }
-            open
-        });
-        if open {
-            self.open_news();
-        }
-    }
-
-    /// The last few releases, newest first, down to `bottom`, on a wide Play page.
-    pub(super) fn news_box(&mut self, ui: &mut egui::Ui, bottom: f32) {
+    /// The last few releases, newest first, from here on Play down to `bottom`, or where there's little room a
+    /// line about the newest. Without a connection there's nothing.
+    pub(super) fn news_card(&mut self, ui: &mut egui::Ui, bottom: f32) {
         const MOST: usize = 6;
-        if !self.has_news() {
-            return;
-        }
-        let height = (bottom - ui.cursor().top()).max(NEWS_LEAST) - PANEL_PAD.sum().y;
+        self.refresh_news();
+        let releases = match &self.news.found {
+            Some(Ok(releases)) if releases.is_empty() => return,
+            Some(Ok(releases)) => Some(releases),
+            _ if self.news.loading => None,
+            _ => return,
+        };
+        let height = bottom - ui.cursor().top();
         let open = card(ui, |ui| {
             ui.set_width(ui.available_width());
             let top = ui.cursor().top();
-            let open = news_heading(ui, "What's new", "All versions");
-            let Some(Ok(releases)) = &self.news.found else {
+            if height < NEWS_LEAST {
+                let (title, text) = match releases.and_then(|releases| releases.first()) {
+                    Some(newest) => (format!("What's new in {}", newest.version), in_a_line(&newest.notes)),
+                    None => ("What's new".into(), "Loading…".into()),
+                };
+                return news_heading(ui, &title, &text, "Read more");
+            }
+            let open = news_heading(ui, "What's new", "", "All versions");
+            let Some(releases) = releases else {
                 loading(ui);
                 return open;
             };
             let ready = self.ready_version();
-            let since = &self.settings.news_read;
-            let left = height - (ui.cursor().top() - top);
-            egui::ScrollArea::vertical().id_salt("news box").max_height(left).auto_shrink([false, true]).show(ui, |ui| {
+            let left = height - PANEL_PAD.sum().y - (ui.cursor().top() - top);
+            egui::ScrollArea::vertical().id_salt("news card").max_height(left).auto_shrink([false, true]).show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 10.0;
                 for (i, release) in releases.iter().take(MOST).enumerate() {
                     if i > 0 {
                         ui.add(egui::Separator::default().spacing(8.0));
                     }
-                    release_notes(ui, release, i == 0, ready, since);
+                    release_notes(ui, release, false, ready, &self.settings.news_read);
                 }
             });
             open
@@ -168,13 +144,35 @@ impl App {
     }
 }
 
-/// The heading of a box of news, with a link to the page at its right; true when that's clicked.
-fn news_heading(ui: &mut egui::Ui, title: &str, link: &str) -> bool {
+/// The heading of the news on Play, with as much of `text` as fits before a link to the page at the right;
+/// true when that's clicked.
+fn news_heading(ui: &mut egui::Ui, title: &str, text: &str, link: &str) -> bool {
     ui.horizontal(|ui| {
         heading(ui, title);
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| ui.link(link).clicked()).inner
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            let clicked = ui.link(link).clicked();
+            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                ui.add(egui::Label::new(RichText::new(text).color(WEAK)).truncate());
+            });
+            clicked
+        })
+        .inner
     })
     .inner
+}
+
+/// What a release is about, without its line breaks and links.
+fn in_a_line(notes: &Notes) -> String {
+    match notes {
+        Notes::Changes(changes) => changes.iter().map(change_text).collect::<Vec<_>>().join("  ·  "),
+        Notes::Written(blocks) => {
+            let text = blocks.iter().find_map(|b| if let Block::Text(text) = b { Some(text) } else { None });
+            let spans = text.into_iter().flatten().map(|span| match span {
+                Span::Plain(text) | Span::Strong(text) | Span::Link(text, _) => text.as_str(),
+            });
+            spans.collect()
+        }
+    }
 }
 
 fn loading(ui: &mut egui::Ui) {
@@ -184,7 +182,8 @@ fn loading(ui: &mut egui::Ui) {
     });
 }
 
-fn release_notes(ui: &mut egui::Ui, release: &Release, newest: bool, ready: Option<&str>, since: &str) {
+/// `unfolded`: with all of what changed.
+fn release_notes(ui: &mut egui::Ui, release: &Release, unfolded: bool, ready: Option<&str>, since: &str) {
     let version = update::parse_version(&release.version);
     let current = update::parse_version(VERSION);
     let state = if version == current {
@@ -208,7 +207,7 @@ fn release_notes(ui: &mut egui::Ui, release: &Release, newest: bool, ready: Opti
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| ui.label(date));
         });
-        changes_in(ui, release, newest, older);
+        changes_in(ui, release, unfolded, older);
         return;
     }
     ui.horizontal_top(|ui| {
@@ -219,24 +218,24 @@ fn release_notes(ui: &mut egui::Ui, release: &Release, newest: bool, ready: Opti
             if let Some((text, color)) = state {
                 ui.add(egui::Label::new(RichText::new(text).color(color)).wrap());
             }
-            ui.label(date);
         });
         ui.vertical(|ui| {
-            ui.set_width(ui.available_width().min(NOTES_WIDTH));
-            changes_in(ui, release, newest, older);
+            ui.set_width((ui.available_width() - DATE_WIDTH).min(NOTES_WIDTH));
+            changes_in(ui, release, unfolded, older);
         });
+        ui.with_layout(Layout::right_to_left(Align::Min), |ui| ui.label(date));
     });
 }
 
 /// What changed in a release. `older`: than this version.
-fn changes_in(ui: &mut egui::Ui, release: &Release, newest: bool, older: bool) {
+fn changes_in(ui: &mut egui::Ui, release: &Release, unfolded: bool, older: bool) {
     match &release.notes {
         Notes::Changes(changes) => {
             ui.spacing_mut().item_spacing.y = 6.0;
             changes.iter().for_each(|change| change_line(ui, change));
         }
         Notes::Written(blocks) => {
-            // What it's about, then the rest folded away unless it's the latest.
+            // What it's about, then the rest.
             // A bold line of its own is a heading of the rest.
             let about = |(i, b): &(usize, &Block)| matches!(b, Block::Text(t) if *i == 0 || !matches!(t[..], [Span::Strong(_)]));
             let lead = blocks.iter().enumerate().take_while(about).count();
@@ -252,7 +251,7 @@ fn changes_in(ui: &mut egui::Ui, release: &Release, newest: bool, older: bool) {
             lead.iter().for_each(|b| block(ui, b));
             if !rest.is_empty() {
                 egui::CollapsingHeader::new(format!("Everything in {}", release.version))
-                    .default_open(newest)
+                    .default_open(unfolded)
                     .show_unindented(ui, |ui| rest.iter().for_each(|b| block(ui, b)));
             }
         }
@@ -269,12 +268,15 @@ fn change_line(ui: &mut egui::Ui, change: &Change) {
     ui.horizontal_top(|ui| {
         let (rect, _) = ui.allocate_exact_size(Vec2::new(52.0, 20.0), Sense::hover());
         ui.painter().text(rect.left_center(), Align2::LEFT_CENTER, what, FontId::proportional(14.0), color);
-        let text = match change.part {
-            Some(part) => format!("{part}: {}", change.text),
-            None => change.text.clone(),
-        };
-        ui.add(egui::Label::new(RichText::new(text).color(SUBTEXT)).wrap());
+        ui.add(egui::Label::new(RichText::new(change_text(change)).color(SUBTEXT)).wrap());
     });
+}
+
+fn change_text(change: &Change) -> String {
+    match change.part {
+        Some(part) => format!("{part}: {}", change.text),
+        None => change.text.clone(),
+    }
 }
 
 fn block(ui: &mut egui::Ui, block: &Block) {
@@ -385,7 +387,7 @@ mod tests {
         let mut app = previews::app(dir.path(), true);
         let sample = crate::news::tests::sample();
         app.news.found = Some(Ok(crate::news::releases(&sample, "0.9.10", true)));
-        let texts = rendered_text(1480.0, 1200.0, |ui| app.news_box(ui, 1100.0));
+        let texts = rendered_text(1480.0, 1200.0, |ui| app.news_card(ui, 1100.0));
         let at = |text: &str| texts.iter().find(|(t, _)| t == text).unwrap_or_else(|| panic!("missing {text}")).1;
         let places: Vec<Rect> = ["0.9.10", "0.9.9", "0.9.0", "0.8.1"].map(at).into();
         assert!(places.windows(2).all(|two| two[0].left() == two[1].left() && two[0].bottom() < two[1].top()));

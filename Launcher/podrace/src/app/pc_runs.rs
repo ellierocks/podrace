@@ -164,7 +164,6 @@ impl App {
         self.save_settings();
         let display = self.settings.pc_display();
         let controls = self.settings.pc_controls(self.settings.pc_players);
-        let skip_intro = self.settings.pc_skip_intro;
         let started = replays::now();
         if !again {
             self.pc_session = started;
@@ -216,7 +215,7 @@ impl App {
                     None => None,
                 };
                 pc::launch(
-                    &install, dir, &prefix, &log, display, &controls, &mods, replay.clone(), skip_intro, dxvk_passed,
+                    &install, dir, &prefix, &log, display, &controls, &mods, replay.clone(), dxvk_passed,
                 )
                 .inspect_err(|_| {
                     if let Some(path) = &replay {
