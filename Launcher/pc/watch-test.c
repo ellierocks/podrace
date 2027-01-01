@@ -78,6 +78,7 @@ static __attribute__((noinline)) void work(double ms) {
 static void picture(const char *name, DWORD disk_ms, double work_ms) {
     char line[1024];
     LateLooks looks;
+    late_take(&looks); // drops what was seen of the last line being written, which can take a while
     pacing_wait_linked(NULL, NULL);
     wait_for_disk(disk_ms);
     work(work_ms);
