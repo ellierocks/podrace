@@ -199,7 +199,9 @@ static DWORD WINAPI xinput_thread(void *unused) {
     enum { MANUAL_RESET = 0x1u, HIGH_RES = 0x2u };
     CreateWaitableTimerExWFn create_ex =
         (CreateWaitableTimerExWFn)(void *)GetProcAddress(GetModuleHandleW(L"kernel32.dll"), "CreateWaitableTimerExW");
-    HANDLE timer = create_ex ? create_ex(NULL, NULL, MANUAL_RESET | HIGH_RES, TIMER_ALL_ACCESS) : NULL;
+    // On Wine a wait of 1 ms is as exact, and it keeps wineserver less busy (pacing.c).
+    HANDLE timer =
+        create_ex && !on_wine() ? create_ex(NULL, NULL, MANUAL_RESET | HIGH_RES, TIMER_ALL_ACCESS) : NULL;
     DWORD probed[SLOTS] = {0};
     BOOL seen[SLOTS] = {0};
     for (;;) {

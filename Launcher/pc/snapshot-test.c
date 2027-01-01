@@ -97,7 +97,8 @@ static void objects(void) {
     SYSTEM_INFO info;
     GetSystemInfo(&info);
     if ((DWORD)info.lpMaximumApplicationAddress >= 0x80000000u) {
-        DWORD *high = VirtualAlloc(NULL, PAGE, MEM_RESERVE | MEM_COMMIT | MEM_TOP_DOWN, PAGE_READWRITE);
+        // Wine gives out the last 64 KB too, but VirtualQuery doesn't know them, so this starts before.
+        DWORD *high = VirtualAlloc(NULL, 17 * PAGE, MEM_RESERVE | MEM_COMMIT | MEM_TOP_DOWN, PAGE_READWRITE);
         assert((DWORD)high >= 0x80000000u);
         high[0] = table;
         assert(system_object((DWORD)high));

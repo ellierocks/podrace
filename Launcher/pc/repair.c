@@ -202,8 +202,7 @@ static BOOL own_address(RegionCache *cache, DWORD arena_start, unsigned pages, D
     if (value < 0x10000 || value % 8 || (value >= IMAGE_START && value < IMAGE_END) ||
         value - arena_start <= pages * PAGE)
         return FALSE;
-    find_region(cache, value);
-    return cache->readable;
+    return find_region(cache, value)->readable;
 }
 
 // What the guest writes where the host's word looks like a system object. Now and then a number does:

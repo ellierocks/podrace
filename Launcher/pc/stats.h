@@ -2,6 +2,8 @@
 // Always-on, fixed-size run statistics (startup info, 60 s checkpoints, final summary).
 #pragma once
 
+#include "late.h"
+
 #include <math.h>
 #include <stdbool.h>
 #include <stddef.h>
@@ -190,7 +192,7 @@ static inline void stats_spikes_add(StatsSpikes *s, double interval_ms, bool pre
     }
 }
 
-enum { STATS_WORST_PICTURES = 4 };
+enum { STATS_WORST_PICTURES = 8 };
 #define STATS_LATE_PICTURE_MS (1000.0 / 60.0 + 1.0)
 #define STATS_WAKE_MISS_MS 0.1
 
@@ -207,6 +209,7 @@ typedef struct {
     uint64_t picture;
     double at_ms, interval_ms, between_ms, game_ms, copy_ms, hold_ms, present_ms;
     double step_wait_late_ms, step_late_ms, hold_wait_late_ms, hold_late_ms;
+    LateLooks looks;
 } StatsPicture;
 
 typedef struct {
