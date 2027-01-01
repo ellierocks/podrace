@@ -1,8 +1,12 @@
 //! Read-only SD journal reader. All writes go to a private tempfile or the local library.
 
 mod attempts;
+mod receiver;
+#[cfg(test)]
+mod stream;
 
 pub use attempts::*;
+use receiver::Receiver;
 
 use crate::{
     chapters,
@@ -155,7 +159,7 @@ pub struct AttemptCopy {
     pub start: u32,
 }
 
-#[derive(Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct Run {
     pub path: PathBuf,
     pub started: u64,
@@ -240,6 +244,7 @@ pub fn journal(path: &Path) -> bool {
         && &magic == b"PRG1"
 }
 
+#[derive(Clone, Copy)]
 enum ScanItem<'a> {
     Header(&'a Block),
     Save(&'a ConsoleSave),
@@ -248,118 +253,19 @@ enum ScanItem<'a> {
 
 // Stop at the first uncommitted sector. Never seek past damage to join unrelated inputs.
 fn scan(path: &Path, end: u32, mut visit: impl FnMut(ScanItem<'_>) -> io::Result<()>) -> io::Result<Run> {
-    let mut reader = BufReader::with_capacity(64 << 10, File::open(path)?);
-    let mut b = [0; SECTOR];
-    reader.read_exact(&mut b)?;
-    let sectors = word(&b, 12);
-    if &b[..4] != b"PRG1"
-        || !(2..=LIMIT).contains(&sectors)
-        || word(&b, 4) == 0
-        || &b[32..40] != b"GL5E4F\0\0"
-    {
-        return Err(io::Error::other("Unknown console replay header"));
-    }
-    let card_mbits = half(&b, 40);
-    let save_sectors = u32::from(half(&b, 42));
-    let save_bytes = word(&b, 44) as usize;
-    let card_flags = word(&b, 48);
-    if save_sectors > MAX_SAVE_SECTORS || 1 + save_sectors >= sectors {
-        return Err(io::Error::other("Invalid console save header"));
-    }
-    if save_sectors == 0 {
-        if save_bytes != 0 {
-            return Err(io::Error::other("Invalid console save length"));
-        }
-    } else if card_mbits == 0
-        || save_bytes == 0
-        || save_bytes.div_ceil(SECTOR) != save_sectors as usize
-    {
-        return Err(io::Error::other("Invalid console save header"));
-    }
-
-    let mut hash = Sha256::new();
-    hash.update(b);
-    visit(ScanItem::Header(&b))?;
-
-    let mut gci = Vec::new();
-    if save_sectors > 0 {
-        let mut raw = vec![0u8; save_sectors as usize * SECTOR];
-        reader.read_exact(&mut raw)?;
-        hash.update(&raw);
-        gci.extend_from_slice(&raw[..save_bytes]);
-    }
-    let save_count =
-        gci_count(&gci).ok_or_else(|| io::Error::other("Damaged console starting save data"))?;
-    let has_console_save =
-        (card_flags & CARD_FLAG_PROBED) != 0 || card_mbits != 0 || save_sectors != 0;
-    if has_console_save {
-        visit(ScanItem::Save(&ConsoleSave { card_mbits, gci }))?;
-    }
-
-    let mut run = Run {
-        path: path.into(),
-        started: word(&b, 8).into(),
-        number: word(&b, 4),
-        frames: 0,
-        resets: 0,
-        level: -1,
-        finished: false,
-        card_mbits,
-        save_count,
-        copied: false,
-        copied_before: false,
-        id: String::new(),
-        attempts: Vec::new(),
-    };
-    let mut splitter = Splitter::default();
-    for seq in 0..sectors - 1 - save_sectors {
-        if run.frames >= end {
-            break;
-        }
-        match reader.read_exact(&mut b) {
-            Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => break,
-            err => err?,
-        }
-        if &b[..4] != b"PAD1"
-            || b[47] & !5 != 2 // 1 ends the run, 4 is without title movies
-            || word(&b, 4) != run.number
-            || word(&b, 8) != seq
-            || word(&b, 12) != run.frames
-            || !(1..=250).contains(&word(&b, 496))
-            || crc32fast::hash(&b[..508]) != word(&b, 508)
-        {
-            break;
-        }
-        let boot = word(&b, 16);
-        if boot < run.resets || boot > run.resets + 1 {
-            break;
-        }
-        let length = word(&b, 496);
-        let Some(events) = events(&b) else { break };
-        run.resets = boot;
-        for Event { step, .. } in &events {
-            let level = i32::from(step[0] as i8);
-            if chapters::name(level).is_some()
-                || (chapters::name(run.level).is_none() && (level == 123 || run.level < 0))
-            {
-                run.level = level;
-            }
-        }
-        splitter.add_events(&b, &events);
-        run.frames += length;
-        hash.update(b);
-        visit(ScanItem::Block(&b, &events))?;
-        run.finished = b[47] & 1 != 0;
-        if run.finished {
+    let mut file = File::open(path)?;
+    let mut receiver = Receiver::until(end);
+    let mut piece = vec![0; 64 << 10];
+    loop {
+        let size = match file.read(&mut piece) {
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            size => size?,
+        };
+        if size == 0 || receiver.push(&piece[..size], &mut visit)?.is_some() {
             break;
         }
     }
-    if run.frames == 0 {
-        return Err(io::Error::other("No intact console frames"));
-    }
-    run.id = format!("{:x}", hash.finalize());
-    run.attempts = splitter.finish();
-    Ok(run)
+    receiver.finish(path)
 }
 
 pub fn read(path: &Path) -> io::Result<Run> {
@@ -448,24 +354,45 @@ impl Timeline {
 
 const CHANGED: &str = "The console replay changed. Refresh and try again.";
 
+/// Writes a recording's parts as a replay's chunks, as they come.
+struct Chunks<W: Write> {
+    file: W,
+    compressor: zstd::bulk::Compressor<'static>,
+    timeline: Timeline,
+}
+
+impl<W: Write> Chunks<W> {
+    fn new(file: W) -> io::Result<Self> {
+        Ok(Self { file, compressor: zstd::bulk::Compressor::new(1)?, timeline: Timeline::default() })
+    }
+
+    fn add(&mut self, item: ScanItem<'_>) -> io::Result<()> {
+        match item {
+            ScanItem::Header(b) => replays::write_chunk(&mut self.file, TAG_CONSOLE_HEADER, b),
+            ScanItem::Save(save) => write_console_save(&mut self.file, save),
+            ScanItem::Block(b, events) => {
+                self.timeline.add(b, events);
+                frames(&mut self.file, &mut self.compressor, b, events)
+            }
+        }
+    }
+
+    /// The markers and the end, once no more blocks come.
+    fn finish(mut self) -> io::Result<W> {
+        self.timeline.finish(&mut self.file)?;
+        Ok(self.file)
+    }
+}
+
 pub fn convert(run: &Run, file: &mut File) -> io::Result<()> {
     let mut file = BufWriter::with_capacity(64 << 10, file);
-    let mut compressor = zstd::bulk::Compressor::new(1)?;
     start_file(&mut file, &run.meta())?;
-    let mut timeline = Timeline::default();
-    let current = scan(&run.path, u32::MAX, |item| match item {
-        ScanItem::Header(b) => replays::write_chunk(&mut file, TAG_CONSOLE_HEADER, b),
-        ScanItem::Save(save) => write_console_save(&mut file, save),
-        ScanItem::Block(b, events) => {
-            timeline.add(b, events);
-            frames(&mut file, &mut compressor, b, events)
-        }
-    })?;
+    let mut chunks = Chunks::new(file)?;
+    let current = scan(&run.path, u32::MAX, |item| chunks.add(item))?;
     if current.id != run.id {
         return Err(io::Error::other(CHANGED));
     }
-    timeline.finish(&mut file)?;
-    file.flush()
+    chunks.finish()?.flush()
 }
 
 /// What a console recording is made of. Older copies lack the header.
@@ -788,14 +715,14 @@ pub(crate) mod tests {
 
     /// What a session does, a block of 100 steps each: the boot, then the level, the one asked for, and
     /// the memory card's state from step 10 on. SCENE on top of that starts a cutscene with music.
-    type Scene = (u32, i8, i8, u8);
-    const IDLE: u8 = 11;
+    pub(super) type Scene = (u32, i8, i8, u8);
+    pub(super) const IDLE: u8 = 11;
     const SCENE: u8 = 0x80;
-    const NEW_GAME: [(i8, i8, u8); 3] = [(-1, -1, 1), (124, -1, IDLE), (124, 123, IDLE)];
-    const LOAD_GAME: [(i8, i8, u8); 4] =
+    pub(super) const NEW_GAME: [(i8, i8, u8); 3] = [(-1, -1, 1), (124, -1, IDLE), (124, 123, IDLE)];
+    pub(super) const LOAD_GAME: [(i8, i8, u8); 4] =
         [(-1, -1, 1), (124, -1, IDLE), (124, -1, CARD_LOAD), (124, 123, IDLE)];
 
-    fn session(boots: &[&[&[(i8, i8, u8)]]]) -> Vec<Scene> {
+    pub(super) fn session(boots: &[&[&[(i8, i8, u8)]]]) -> Vec<Scene> {
         let scenes = |(boot, parts): (usize, &&[&[(i8, i8, u8)]])| {
             let boot = boot as u32;
             parts.concat().into_iter().map(move |(level, target, card)| (boot, level, target, card))
@@ -803,7 +730,7 @@ pub(crate) mod tests {
         boots.iter().enumerate().flat_map(scenes).collect()
     }
 
-    fn write_session(path: &Path, scenes: &[Scene]) {
+    pub(super) fn write_session(path: &Path, scenes: &[Scene]) {
         fixture(path);
         let bytes = fs::read(path).unwrap();
         let mut file = File::create(path).unwrap();
@@ -845,9 +772,9 @@ pub(crate) mod tests {
         run.attempts
     }
 
-    const EARLY: &[(i8, i8, u8)] = &[(123, -1, IDLE), (0, -1, IDLE), (2, -1, IDLE)];
+    pub(super) const EARLY: &[(i8, i8, u8)] = &[(123, -1, IDLE), (0, -1, IDLE), (2, -1, IDLE)];
     /// Negotiations, then Darth Vader, and a save.
-    const VADER: &[(i8, i8, u8)] = &[
+    pub(super) const VADER: &[(i8, i8, u8)] = &[
         (0, -1, IDLE),
         (6, -1, IDLE),
         (111, -1, IDLE),
@@ -1164,7 +1091,7 @@ pub(crate) mod tests {
         assert!(read(&path).is_err());
     }
 
-    fn make_gci(gamecode: &[u8; 4], filename: &str, blocks: u16, fill: u8) -> Vec<u8> {
+    pub(super) fn make_gci(gamecode: &[u8; 4], filename: &str, blocks: u16, fill: u8) -> Vec<u8> {
         let mut out = vec![0u8; DENTRY_SIZE + usize::from(blocks) * GC_BLOCK_SIZE];
         out[0..4].copy_from_slice(gamecode);
         out[4..6].copy_from_slice(b"4F");

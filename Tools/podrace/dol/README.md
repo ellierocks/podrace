@@ -148,6 +148,36 @@ A request crossing a sampling boundary may fall on either side. Compare like rou
 settings. See the [disc timer](../disc-timer/README.md) for comparison with
 older benchmark results.
 
+## Reading a recording as it comes
+
+The launcher reads a recording through `Receiver` in
+[receiver.rs](../../../Launcher/podrace/src/console_replays/receiver.rs). It takes the header, the starting saves and the
+blocks in pieces of any size, and a file from a card goes through it too, so both give the same replay. Nothing sends a
+recording yet.
+
+Waiting for more is not an end, however long it takes. A recording ends at the stop combo, a full reservation, a gap,
+damage, or a block that comes again changed. Nothing after that is taken, and no step is ever made up. When a sender
+repeats a block it isn't sure arrived, the copy is left out. The start of a sector that never came whole is left out too,
+as it is from a card pulled out early. The header and the saves have to be whole and right, or there is nothing to play.
+
+A block closes after 90 steps in play, after 250 while the loader is busy, or sooner when its events fill it. So a
+viewer can't have a step before its block closes, and is behind the console by at least the longest block. Every block's
+first step has the console's clock. That says when each block began, and that it was whole by the time the next one
+began. A recording doesn't say when the card finished writing a block, or when one would arrive over a network.
+
+In six recordings from a real Wii (153,114 steps, 27 December 2026) a block took 1.5 s typically and under 3 s for 99 in
+100. The longest in play were the blocks of 250 steps, as when the game boots, at 4.2 to 4.4 s. In the recordings
+from before the title screen's movie was left out, the game took no steps for 34 to 66 s while it played, in the middle
+of a block. So a viewer some 5 s behind had every step of play in time, and still has to be able to wait for a block
+that is late.
+
+[stream.rs](../../../Launcher/podrace/src/console_replays/stream.rs) sends a recording again in tests as its console
+could have: at once, or in real time. The way from the console is assumed: a delay after each block closes, and spans
+in which nothing arrives. To see how a recording's blocks came, and that pieces of any size give what the file does:
+
+    cd Launcher
+    PODRACE_CAPTURE=RUN.podrace cargo test -p podrace -- --ignored --nocapture console_capture_as_a_stream
+
 ## Build and test it on Linux
 
 Build with Podman or Docker and the pinned devkitPPC image. The normal build has
