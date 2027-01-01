@@ -730,10 +730,13 @@ def play(args, root, more=None, expect=None):
     expect = args.expect if expect is None else expect
     extra = {
         "PODRACE_PC_REPLAY": str(args.play.resolve()),
-        "PODRACE_PC_REPLAY_FAST": "0" if args.seeks else "1",
+        "PODRACE_PC_REPLAY_FAST": "0" if args.seeks or args.watch else "1",
+        "PODRACE_PC_REPLAY_SPEED": "5" if args.seeks or args.watch else "",  # 8 times.
         "PODRACE_PC_REPLAY_FROM": str(args.seeks[0]) if args.seeks else "",
         "PODRACE_PC_TEST_SEEKS": ",".join(map(str, args.seeks[1:])) if args.seeks else "",
         "PODRACE_PC_REPLAY_STATES": "" if args.untrusted else "1",
+        "PODRACE_PC_TEST_DIVERGE": ",".join(map(str, args.repair_test or ())),
+        "PODRACE_PC_TEST_KEEP_LEVEL": "1",  # It stays different for longer than in co-op.
         "PODRACE_PC_LINK": "",
         "PODRACE_PC_SCRIPT": "",
         "PODRACE_PC_ROOMS": ",".join(map(str, args.rooms or ())),
@@ -1129,6 +1132,9 @@ def build_parser():
     parser.add_argument("--expect", type=int, default=0, help="the exit code --play must end with")
     parser.add_argument("--seeks", type=lambda text: [int(frame) for frame in text.split(",")], metavar="FRAMES",
                         help="with --play --expect 6, seek to these frames in order, then play to the end")
+    parser.add_argument("--watch", action="store_true",
+                        help="with --play, play it as for someone watching, 8 times as fast. With --repair-test and "
+                             "--expect 6, the recording has to put each of those changes right")
     parser.add_argument("--pictures", action="store_true",
                         help="with --seeks, compare each place's picture with the one from playing to there. Any that "
                              "differ go to --shots-to")
@@ -1145,6 +1151,8 @@ def validate_args(parser, args):
         parser.error("--pictures needs --seeks")
     if args.live and (not args.play or args.seeks):
         parser.error("--live needs --play, without --seeks")
+    if args.watch and (not args.play or args.seeks or args.live):
+        parser.error("--watch needs --play, without --seeks or --live")
     if (args.roam or args.room_end) and not args.rooms:
         parser.error("--roam and --room-end need --rooms")
     if args.room_end and not 0 < args.room_end < args.room_frames:

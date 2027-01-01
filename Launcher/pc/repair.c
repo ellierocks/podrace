@@ -883,11 +883,6 @@ static BOOL from_file(PlaybackPages *pages, uint32_t at, uint32_t *place) {
     return FALSE;
 }
 
-void repair_alone(void) {
-    enabled = TRUE;
-    trace = GetEnvironmentVariableA("PODRACE_PC_TRACE", NULL, 0) != 0;
-}
-
 // A state from a file in this build's own terms.
 static BOOL read_state(PlaybackPages *pages, const StateHead *head, const uint32_t *words,
                        RepairWords *runs, RepairFix *fixes, uint32_t *fix_count) {
@@ -979,17 +974,28 @@ static uint32_t cause, audit_cause;
 static BOOL told, differed;
 static unsigned test_frames[8], test_count;
 
-void repair_init(const RepairLink *link) {
+static void read_test_frames(void) {
     char value[80];
-    game = *link;
-    trace = GetEnvironmentVariableA("PODRACE_PC_TRACE", NULL, 0) != 0;
-    enabled = !(GetEnvironmentVariableA("PODRACE_PC_REPAIR", value, sizeof(value)) == 1 && value[0] == '0');
     DWORD size = GetEnvironmentVariableA("PODRACE_PC_TEST_DIVERGE", value, sizeof(value));
     for (char *at = value; size && size < sizeof(value) && *at && test_count < ARRAYSIZE(test_frames);) {
         char *end;
         test_frames[test_count++] = strtoul(at, &end, 10);
         at = *end == ',' ? end + 1 : "";
     }
+}
+
+void repair_init(const RepairLink *link) {
+    char value[80];
+    game = *link;
+    trace = GetEnvironmentVariableA("PODRACE_PC_TRACE", NULL, 0) != 0;
+    enabled = !(GetEnvironmentVariableA("PODRACE_PC_REPAIR", value, sizeof(value)) == 1 && value[0] == '0');
+    read_test_frames();
+}
+
+void repair_alone(void) {
+    enabled = TRUE;
+    trace = GetEnvironmentVariableA("PODRACE_PC_TRACE", NULL, 0) != 0;
+    read_test_frames();
 }
 
 static void fill_head(RepairHead *head, unsigned kind, unsigned number) {
@@ -1409,7 +1415,7 @@ const char *repair_notice(void) {
     return text;
 }
 
-// PODRACE_PC_TEST_DIVERGE=FRAME[,FRAME...] changes the game itself on those frames: a player's
+// PODRACE_PC_TEST_DIVERGE=FRAME[,FRAME...] changes the game or replay itself on those frames: a player's
 // place, the random numbers and one word in every audited part of the level. Those words can be
 // ones the game crashes on, so PODRACE_PC_TEST_KEEP_LEVEL leaves the level alone.
 void repair_diverge(unsigned frame) {

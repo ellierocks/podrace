@@ -857,6 +857,7 @@ void replay_play_frame(PadWord out[2]) {
     // A video's next part is another game's.
     if (!restored && (++frame > rec->frame_count || frame == video_end || rec->offset + frame > view_end()))
         finish();
+    repair_diverge(frame);
     uint32_t words[STATE_WORDS], actual = game_state(words);
     check(words, actual);
     step_hash = use_states(words, actual);
