@@ -4,7 +4,7 @@ import struct
 import unittest
 import zlib
 
-from console_loads import Sample, measure, samples
+from console_loads import Sample, codes, measure, samples
 
 
 def journal():
@@ -40,6 +40,25 @@ class ConsoleLoads(unittest.TestCase):
         del parts[1]
         with self.assertRaisesRegex(ValueError, "header"):
             list(samples(io.BytesIO(b"PODR\2\0\0\0" + b"".join(parts))))
+
+    def test_codes_from_a_wii_come_after_the_saves(self):
+        ini = b"[Gecko]\n$Fast [A]\n04000000 00000001\n$Other\n04000004 00000001\n[Gecko_Enabled]\n$Fast\n$Other\n"
+        plain = journal()
+        header = bytearray(plain[:512])
+        struct.pack_into(">I", header, 12, 5)
+        struct.pack_into(">HHI", header, 64, 1, 0, len(ini))
+        data = bytes(header) + plain[512:1024] + ini + bytes(512 - len(ini)) + plain[1024:]
+        self.assertEqual(list(samples(io.BytesIO(data))), list(samples(io.BytesIO(plain))))
+        self.assertEqual(codes(io.BytesIO(data)), ["Fast", "Other"])
+        self.assertEqual(codes(io.BytesIO(plain)), [])
+        chunk = lambda tag, payload: struct.pack("<BI", tag, len(payload)) + payload
+        copy = b"PODR\2\0\0\0" + b"".join([chunk(1, b"{}"), chunk(0x45, bytes(header)), chunk(0x44, bytes(4) + bytes(300)),
+                                           chunk(2, ini), chunk(0x43, plain[1024:1536])])
+        self.assertEqual(list(samples(io.BytesIO(copy))), list(samples(io.BytesIO(plain))))
+        self.assertEqual(codes(io.BytesIO(copy)), ["Fast", "Other"])
+        struct.pack_into(">H", header, 64, 65)
+        with self.assertRaisesRegex(ValueError, "header"):
+            list(samples(io.BytesIO(bytes(header) + data[512:])))
 
     def test_flags(self):
         for flags, known in ((3, True), (7, True), (1, False), (11, False)):

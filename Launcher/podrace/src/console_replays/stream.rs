@@ -57,7 +57,8 @@ pub fn timing(bytes: &[u8]) -> io::Result<(Run, usize, Vec<Timed>)> {
         Ok(())
     })?;
     let run = receiver.finish(Path::new(""))?;
-    Ok((run, SECTOR * (1 + usize::from(u16::from_be_bytes([bytes[42], bytes[43]]))), blocks))
+    let before = |at: usize| usize::from(u16::from_be_bytes([bytes[at], bytes[at + 1]]));
+    Ok((run, SECTOR * (1 + before(42) + before(64)), blocks))
 }
 
 /// What is assumed of the way from the console, which no recording has.

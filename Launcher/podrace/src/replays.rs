@@ -233,7 +233,8 @@ impl PlaybackFiles {
             let pads = temp.path().join("attempt.podrace");
             console_replays::cut(&replay, attempt, &mut File::create(&pads)?)?;
             let skipped = attempt.start;
-            return Ok(Self { pads, codes: None, skipped, part: None, _temp: Some(temp) });
+            let codes = extract_codes(&pads, temp.path())?;
+            return Ok(Self { pads, codes, skipped, part: None, _temp: Some(temp) });
         }
         let mut files = Self::open_whole(path)?;
         files.part = attempt.map(|a| (a.start, a.end - 1));
@@ -246,7 +247,8 @@ impl PlaybackFiles {
             let temp = tempfile::tempdir()?;
             let pads = temp.path().join("console.podrace");
             crate::console_replays::convert(&run, &mut File::create(&pads)?)?;
-            return Ok(Self { pads, codes: None, skipped: 0, part: None, _temp: Some(temp) });
+            let codes = extract_codes(&pads, temp.path())?;
+            return Ok(Self { pads, codes, skipped: 0, part: None, _temp: Some(temp) });
         }
         if is_pc_replay(path)? {
             return Err(io::Error::new(
@@ -526,6 +528,14 @@ impl Contents {
         }
         (markers, rooms)
     }
+}
+
+/// The Gecko codes in a replay that was just made in `dir`, as a file beside it for the emulator.
+fn extract_codes(replay: &Path, dir: &Path) -> io::Result<Option<PathBuf>> {
+    let Some(text) = read_codes(replay)? else { return Ok(None) };
+    let path = dir.join(CODES);
+    fs::write(&path, text)?;
+    Ok(Some(path))
 }
 
 fn read_codes(path: &Path) -> io::Result<Option<String>> {
