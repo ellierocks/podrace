@@ -80,10 +80,22 @@ for `main`'s checks, raises [`LINK_COMPAT`](#link_compat) if co-op changed, and 
 `main`'s build made of the same commit, or builds them. Launchers with *Beta releases* on update to it. When it's out, give Ellie one
 list of what to try, from every pull request in it.
 
-**A stable release:** `Tools/podrace/promote-release.sh [VERSION]` makes a beta the Latest release, which every other launcher updates
-to, with `docs/releases/VERSION.md` as its notes. If `main` has changes for players since the last beta, publish a new beta first and
-promote that one, unless Ellie names a version. Write the notes and merge them before promoting. They cover everything since the last
-stable release, betas included, and say so if `LINK_COMPAT` went up. A pushed `podrace-vX.Y.Z` tag is published as stable directly.
+**A stable release:** run `Tools/podrace/verify-release.sh VERSION`, then `Tools/podrace/promote-release.sh [VERSION]`. That makes a
+beta the Latest release, which every other launcher updates to, with `docs/releases/VERSION.md` from `origin/main` as its notes. If `main` has
+changes for players since the last beta, publish a new beta first and promote that one, unless Ellie names a version. Write the notes and
+merge them before promoting. They cover everything since the last stable release, betas included, and say so if `LINK_COMPAT` went up. A
+pushed `podrace-vX.Y.Z` tag is published as stable directly.
+
+**Checking the published files:** `verify-release.sh` downloads the release's packages into `~/.cache/podrace/verify/TAG` and tries what
+players get, in about two minutes: the Linux launcher opens and shows the version, it gets its own Wine, the GameCube and the PC game each
+record a short run, play it back and save it as a video that `ffprobe` reads, the Windows launcher opens in that Wine, and the last stable
+release updates itself to this one. It runs on a hidden desktop without sound, with its own settings, saves and Wine prefix, and waits
+while gaming mode is on. Each check prints `PASS`, `FAIL` or `SKIP` with the reason, and the end lists what did not run. The GameCube
+checks need the disc (`PODRACE_VERIFY_DISC`) and the PC ones a copy of the game that is only for tests (`PODRACE_VERIFY_PC_GAME`, or
+`~/.cache/podrace/verify/games/pc`). It doesn't click through the launcher's pages, so play a replay from **Replays** in the beta too.
+When nothing fails it writes `~/.cache/podrace/verify/TAG.verified.json` with the files' checksums. `promote-release.sh` refuses a
+release without it, or whose files have changed since, unless it gets `--unverified`. It also refuses one without notes on `origin/main`,
+unless it gets `--no-notes`.
 
 **A new series:** raise the version in `Launcher/Cargo.toml` and `Launcher/Cargo.lock` in a `chore(release):` commit. Do it when a
 version of the [roadmap](../docs/ROADMAP.md) is finished or Ellie asks. Raising `LINK_COMPAT` doesn't need one.
