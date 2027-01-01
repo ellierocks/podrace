@@ -64,9 +64,11 @@ impl App {
             if let (false, text) = self.game_status() {
                 status_line(ui, false, &text);
             }
-            // Last, so that it gives way to the lines above in a small window.
+            // Last, so that it gives way to the lines above in a small window. The studs rest while a game
+            // runs, which needs the machine, and while another window is in use.
             ui.add_space(8.0);
-            supporters(ui, &SUPPORTERS);
+            let turning = ui.input(|i| i.focused) && self.video.is_none() && !self.in_game();
+            supporters(ui, &SUPPORTERS, turning);
         });
     }
 
@@ -389,5 +391,37 @@ mod tests {
         assert!(update_btn.bottom() < version.top());
         assert!(version.bottom() <= 560.0);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_studs_rest_while_a_game_runs_or_another_window_is_in_use() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = crate::ui::previews::app(dir.path(), true);
+        let ctx = egui::Context::default();
+        style(&ctx);
+        crate::game_art::load_blank(&ctx);
+        let mut now = 0.0;
+        // How long the window goes without drawing, once it has settled.
+        let mut waits = |app: &mut App, focused: bool| {
+            let mut wait = std::time::Duration::ZERO;
+            for _ in 0..6 {
+                now += 1.2;
+                let raw = egui::RawInput {
+                    time: Some(now),
+                    focused,
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1000.0, 680.0))),
+                    ..Default::default()
+                };
+                let mut out = ctx.run_ui(raw, |ui| app.draw(ui));
+                out.textures_delta.clear();
+                wait = out.viewport_output[&egui::ViewportId::ROOT].repaint_delay;
+            }
+            wait.as_secs_f64()
+        };
+        assert!(waits(&mut app, true) < 0.04);
+        assert!(waits(&mut app, false) > 0.5);
+        assert!(waits(&mut app, true) < 0.04);
+        app.pc_starting = true;
+        assert!(waits(&mut app, true) > 0.5);
     }
 }

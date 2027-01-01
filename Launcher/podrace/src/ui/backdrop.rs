@@ -16,7 +16,8 @@ const LOGO_UV: Rect = Rect {
     max: Pos2::new(0.968, 0.915),
 };
 const LOGO_ASPECT: f32 = 2.63;
-const FULL_UV: Rect = Rect { min: Pos2::ZERO, max: Pos2::new(1.0, 1.0) };
+/// All of a texture.
+pub(super) const FULL_UV: Rect = Rect { min: Pos2::ZERO, max: Pos2::new(1.0, 1.0) };
 
 /// The top of a page, `height` tall. Must come first on it.
 pub(super) fn band<R>(ui: &mut egui::Ui, height: f32, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
