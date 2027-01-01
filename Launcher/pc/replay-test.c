@@ -476,6 +476,18 @@ static void queued_states(void) {
     assert(!podp_next(&r, &c) && !r.cut && !r.damaged);
 }
 
+// The disk is held up while every step waits for the partner. As long as the steps fit, nothing is lost.
+static void notes_of_waits(void) {
+    active = TRUE;
+    stopping = 0;
+    for (uint32_t frame = 1; frame <= RING; ++frame)
+        for (uint32_t kind = EVENT_WAIT; kind <= EVENT_WAITED; kind += EVENT_WAITED - EVENT_WAIT)
+            post_words(PODP_EVENT, (uint32_t[]){kind, frame, 0}, EVENT_WORDS);
+    assert(!lost && blob_head - blob_tail == 2 * RING);
+    drain_blobs(FALSE);
+    active = FALSE;
+}
+
 // Every input goes through the recorder and then the player's own reader, and has to come out as it was.
 typedef unsigned short WCHAR;
 typedef long LONG;
@@ -587,6 +599,7 @@ int main(void) {
     room_splits_test();
     loads_test();
     queued_states();
+    notes_of_waits();
     every_input();
     puts("replay tests: ok");
 }

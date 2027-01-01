@@ -58,7 +58,8 @@ address that the PC reaches the internet from is offered, as routers don't chang
 second and takes the one with the lowest ping. The addresses of Tailscale, Hamachi and Radmin VPN only count after two seconds without another, as on GameCube
 they were seen to connect and then lose packets. An answer within 2 ms ends the wait. The first connection waits up to two minutes, for Wine's setup
 and firewall prompts. After 1.5 seconds of silence it reports reconnecting, offers its addresses again, and goes on from the
-last confirmed frame, also when the partner's address changed. After 30 seconds the run ends.
+last confirmed frame, also when the partner's address changed. The host does that too if the guest hasn't taken the address it
+picked by then, as what it sends there doesn't arrive. After 30 seconds the run ends.
 
 On Windows, `priority.c` marks the link's packets as voice through qWAVE, so that a Wi-Fi adapter sends them before a download's. The
 log says `network priority: on`, or why not. Wine has no qWAVE.

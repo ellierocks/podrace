@@ -51,6 +51,7 @@ static BOOL heard_peer, peer_answered, offered_six;
 static Address mapped[MAX_MAPPED];
 static unsigned mapped_count, stun_round;
 static Paths paths; // The host's, while it has no link.
+static DWORD taken_by; // When the guest should know of the path that the host picked last.
 // The other launcher may still be creating its Wine prefix, or waiting for
 // the first Windows Firewall prompt. Use the normal drop limit once linked.
 static DWORD startup_timeout_ms = MAX_TIMEOUT_MS;
@@ -539,19 +540,13 @@ static int receive(SOCKET from_socket, DWORD now) {
     heard_peer = TRUE;
     peer_answered |= p->echo != 0;
     add_candidate(addr);
-    if (endpoint.port && !same_address(&addr, &endpoint)) {
-        // Ignore packets from other addresses while our path is healthy, unless
-        // the partner explicitly signals that it lost our current path_id.
-        if ((p->flags & PKT_FLAG_RECONNECT) && p->path_id == local.path_id)
-            begin_reconnect(now);
-        else
-            return 0;
-    }
-    // Either side may be the only one that hears nothing.
-    if (endpoint.port && (p->flags & PKT_FLAG_RECONNECT) &&
-        p->path_id == local.path_id) {
+    // Either side may be the only one that hears nothing. The partner says so, or never takes the host's path.
+    BOOL lost = p->path_id == local.path_id ? (p->flags & PKT_FLAG_RECONNECT) != 0
+                                            : !seat && path_untaken(p->path_id, local.path_id, taken_by, now);
+    if (endpoint.port && lost)
         begin_reconnect(now);
-    }
+    else if (endpoint.port && !same_address(&addr, &endpoint))
+        return 0; // Our path is healthy.
     local.echo = p->sent;
     local.sent = now;
     BOOL was_playing = local.delay != 0;
@@ -574,6 +569,7 @@ static int receive(SOCKET from_socket, DWORD now) {
                 if (!local.delay)
                     set_delay(p, rtt);
                 local.path_id = ++next_path_id;
+                taken_by = now + RECONNECT_AFTER_MS + rtt;
                 local.flags &= ~PKT_FLAG_RECONNECT;
                 reconnecting = FALSE;
                 char message[128];

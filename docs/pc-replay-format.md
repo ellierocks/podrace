@@ -112,7 +112,7 @@ table says otherwise.
 | `all_effects` | The game's full effects were on. True if missing |
 | `delay` | Input delay asked for: 0 for Auto, else 1 to 6 frames |
 | `exe_sha256` | SHA-256 of the game's executable |
-| `start` | The save that came with Podrace that the run started from. Missing for the player's own |
+| `start` | The save that the run started from: `Free Play and Minikit Rush`, which comes with Podrace, or `Continued Free Play`, what the game saved in the last run from it. Missing for the player's own |
 
 ### SAVES (2)
 
