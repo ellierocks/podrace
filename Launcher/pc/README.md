@@ -228,7 +228,8 @@ python3 pc/checks.py --list
 On Star it needs nothing around it: it takes one `heavy` slot and a hidden desktop by itself. `quick`
 takes under a minute and also checks that a wrong hash, a drift and repairs are still noticed. `rooms1`,
 `ends1` and `repairs1` go through Episode I, and 2 and 3 through the others. After a fix, add `--rooms 40-43`
-to rerun only the rooms it touches, and `--seed` for other random pads.
+to rerun only the rooms it touches, and `--seed` for other random pads. `cuts` and `soaks` run at the game's pace,
+about 8 and 30 minutes, so leave them for a release.
 
 ### The rollback test
 
