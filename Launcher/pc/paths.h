@@ -72,6 +72,12 @@ static void path_heard(Paths *paths, Address at, uint32_t rtt, uint32_t now) {
             path->rtt = path->samples[i];
 }
 
+// The host picked path `ours`, and the guest should know of it by `due`. As long as its packets still name an older
+// one, `theirs`, what the host sends on that path doesn't arrive.
+static int path_untaken(uint32_t theirs, uint32_t ours, uint32_t due, uint32_t now) {
+    return theirs < ours && (int32_t)(now - due) >= 0;
+}
+
 // The path to play over, or NULL while a better one may still answer.
 static const Path *path_choose(const Paths *paths, uint32_t now, int again) {
     const Path *best = NULL;

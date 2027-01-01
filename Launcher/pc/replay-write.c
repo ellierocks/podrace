@@ -16,7 +16,7 @@
 
 enum {
     RING = 4096, // About 68 seconds of steps. A power of two, like BLOBS.
-    BLOBS = 256,
+    BLOBS = 4 * RING, // A step that waited for the partner has two notes, and these have to last as long.
     BATCH = 6, // Wake the writer every tenth of a second to narrow the tail lost on a crash.
     MAX_BATCH = 600,
     HASH_EVERY = 30,

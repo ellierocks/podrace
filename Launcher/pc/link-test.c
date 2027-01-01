@@ -471,6 +471,13 @@ static void best_path(void) {
     assert(paths.count == MAX_PATHS && paths.list[0].at.port == 100 + MAX_PATHS && paths.list[1].at.port == 101);
 }
 
+static void one_way_path(void) {
+    uint32_t due = 100; // The clock wraps between the pick and this.
+    assert(!path_untaken(4, 5, due, 0xffffff00u) && !path_untaken(4, 5, due, due - 1));
+    assert(path_untaken(4, 5, due, due) && path_untaken(0, 1, due, due + 60000));
+    assert(!path_untaken(5, 5, due, due + 60000) && !path_untaken(6, 5, due, due + 60000));
+}
+
 static void ipv6(void) {
     static const struct {
         const char *text;
@@ -517,6 +524,7 @@ static void ipv6(void) {
 int main(void) {
     ipv6();
     best_path();
+    one_way_path();
     connect_reasons();
     history();
     maximum_lead();
