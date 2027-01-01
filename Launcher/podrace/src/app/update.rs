@@ -149,6 +149,7 @@ impl App {
         if std::mem::replace(&mut self.news.loading, true) {
             return;
         }
+        self.news.tried_at = Some(std::time::Instant::now());
         let (events, wake) = (self.events_tx.clone(), self.wake.clone());
         std::thread::spawn(move || {
             let _ = events.send(Event::News(update::recent()));

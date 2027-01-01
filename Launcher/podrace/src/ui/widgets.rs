@@ -558,6 +558,53 @@ pub(super) fn version_line(ui: &mut egui::Ui, unread: bool, open: bool) -> egui:
     response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
+/// The top supporters by rank, in the sidebar. In one line if there's no room for a list, or not at all.
+pub(super) fn supporters(ui: &mut egui::Ui, names: &[&str]) {
+    const TITLE: &str = "Top supporters";
+    const HEAD: f32 = 26.0;
+    const ROW: f32 = 20.0;
+    const LINE: f32 = 18.0;
+    const RANK_GAP: f32 = 8.0;
+    // Keeps clear of the links above.
+    const ABOVE: f32 = 6.0;
+    let room = ui.available_height() - ABOVE;
+    let width = ui.available_width();
+    let height = HEAD + ROW * names.len() as f32;
+    if room < height {
+        if room >= LINE {
+            sidebar_line(ui, None, &format!("{TITLE}: {}", names.join(", ")), ACCENT);
+        }
+        return;
+    }
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, height), Sense::hover());
+    let spoken = format!("{TITLE}: {}", names.join(", "));
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &spoken));
+    let p = ui.painter();
+    p.text(Pos2::new(rect.center().x, rect.top() + HEAD / 2.0), Align2::CENTER_CENTER, TITLE, display(16.0), ACCENT);
+    let font = FontId::proportional(16.0);
+    let rows: Vec<_> = names
+        .iter()
+        .zip(1..)
+        .map(|(name, rank)| {
+            let rank = p.layout_no_wrap(rank.to_string(), font.clone(), ACCENT);
+            let mut job = egui::text::LayoutJob::simple_singleline(name.to_string(), font.clone(), TEXT);
+            job.wrap = egui::text::TextWrapping::truncate_at_width(width - rank.size().x - RANK_GAP);
+            (rank, p.layout_job(job))
+        })
+        .collect();
+    // The ranks line up, and the list as a whole is centred.
+    let widest = |sizes: &mut dyn Iterator<Item = f32>| sizes.fold(0.0, f32::max);
+    let ranks = widest(&mut rows.iter().map(|(rank, _)| rank.size().x));
+    let list = ranks + RANK_GAP + widest(&mut rows.iter().map(|(_, name)| name.size().x));
+    let left = rect.center().x - list / 2.0;
+    let mut y = rect.top() + HEAD;
+    for (rank, name) in rows {
+        p.galley(Pos2::new(left + ranks - rank.size().x, y), rank, ACCENT);
+        p.galley(Pos2::new(left + ranks + RANK_GAP, y), name, TEXT);
+        y += ROW;
+    }
+}
+
 /// Whether something is ready, at the bottom of the sidebar.
 pub(super) fn status_line(ui: &mut egui::Ui, ok: bool, text: &str) -> egui::Response {
     sidebar_line(ui, Some(if ok { GOOD } else { ACCENT }), text, SUBTEXT)

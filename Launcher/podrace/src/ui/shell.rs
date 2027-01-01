@@ -6,6 +6,8 @@ use crate::shortcuts::Place;
 const SPEEDRUN_URL: &str = "https://www.speedrun.com/lsw";
 const GUIDES_URL: &str = "https://www.speedrun.com/lsw/guides";
 const KOFI_URL: &str = "https://ko-fi.com/elletrees";
+/// Who has given the most on Ko-fi, in order.
+const SUPPORTERS: [&str; 2] = ["V V", "Zulice"];
 
 impl App {
     pub(super) fn sidebar(&mut self, ui: &mut egui::Ui) {
@@ -62,6 +64,9 @@ impl App {
             if let (false, text) = self.game_status() {
                 status_line(ui, false, &text);
             }
+            // Last, so that it gives way to the lines above in a small window.
+            ui.add_space(8.0);
+            supporters(ui, &SUPPORTERS);
         });
     }
 
@@ -365,6 +370,8 @@ mod tests {
         let donate = find("Donate on Ko-fi");
         assert!(!texts.iter().any(|(t, r)| t.starts_with("Disc ready") && r.left() < 212.0));
         let update_btn = find("Restart for 0.8.1");
+        // In one line, since a list doesn't fit here.
+        let supporters = find("Top supporters: V V, Zulice");
         let version = find(&format!("Podrace {VERSION}"));
 
         // Required nav order: Play, Replays, Mods, Controls, Settings.
@@ -376,8 +383,9 @@ mod tests {
         assert!(code_badge.center().y > mods.center().y && code_badge.bottom() <= controls.top() + 4.0);
         assert!((code_badge.center().x - mods.center().x).abs() < 1.5);
 
-        // The links and the update block at the bottom must not collide at 820x560.
-        assert!(donate.bottom() + 10.0 < update_btn.top(), "donate={donate:?} update={update_btn:?}");
+        // The links, the supporters and the update block must not collide at 820x560.
+        assert!(donate.bottom() + 6.0 < supporters.top(), "donate={donate:?} supporters={supporters:?}");
+        assert!(supporters.bottom() + 6.0 < update_btn.top(), "supporters={supporters:?} update={update_btn:?}");
         assert!(update_btn.bottom() < version.top());
         assert!(version.bottom() <= 560.0);
         let _ = std::fs::remove_dir_all(&dir);

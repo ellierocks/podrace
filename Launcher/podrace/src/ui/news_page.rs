@@ -1,7 +1,7 @@
-//! What's new: each release's changes, opened from the version in the sidebar.
+//! What's new: each release's changes, on a page opened from the version in the sidebar and in a box on Play.
 
 use super::*;
-use crate::news::{Block, Kind, Notes, Release, Span};
+use crate::news::{Block, Change, Kind, Notes, Release, Span};
 
 /// The releases as last read from GitHub.
 #[derive(Default)]
@@ -9,12 +9,18 @@ pub(crate) struct News {
     pub(crate) found: Option<Result<Vec<Release>, String>>,
     pub(crate) loading: bool,
     pub(crate) read_at: Option<std::time::Instant>,
+    /// When they were last asked for, whatever came of it.
+    pub(crate) tried_at: Option<std::time::Instant>,
     /// The version whose notes were already read when the page opened.
     pub(crate) since: String,
 }
 
 const RELEASES_URL: &str = "https://github.com/ellierocks/podrace/releases";
 const STALE: std::time::Duration = std::time::Duration::from_secs(5 * 60);
+/// The box on Play is always there, so it asks less often than the page.
+const BOX_STALE: std::time::Duration = std::time::Duration::from_secs(60 * 60);
+/// The least height that the box on a wide Play page is worth having.
+pub(super) const NEWS_LEAST: f32 = 220.0;
 
 impl App {
     /// Whether this version's notes are still unread.
@@ -30,6 +36,98 @@ impl App {
         }
     }
 
+    /// Asks again once what the box on Play shows is old. `App::new` asks first, so tests never do.
+    pub(super) fn refresh_news(&mut self) {
+        let wait = if matches!(self.news.found, Some(Ok(_))) { BOX_STALE } else { STALE };
+        let old = self.news.tried_at.is_some_and(|at| at.elapsed() > wait);
+        if old && self.settings.check_updates && !self.busy() {
+            self.load_news();
+        }
+    }
+
+    /// Whether Play has a box of news. Without a connection it has none.
+    pub(super) fn has_news(&self) -> bool {
+        match &self.news.found {
+            Some(Ok(releases)) => !releases.is_empty(),
+            _ => self.news.loading,
+        }
+    }
+
+    /// The newest release in a few lines, on a Play page with little room.
+    pub(super) fn news_brief(&mut self, ui: &mut egui::Ui) {
+        const MOST: usize = 3;
+        if !self.has_news() {
+            return;
+        }
+        let newest = self.news.found.as_ref().and_then(|found| found.as_ref().ok()?.first());
+        let title = newest.map_or("What's new".into(), |release| format!("What's new in {}", release.version));
+        let open = card(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.spacing_mut().item_spacing.y = 6.0;
+            let open = news_heading(ui, &title, "Read more");
+            match newest.map(|release| &release.notes) {
+                Some(Notes::Changes(changes)) => changes.iter().take(MOST).for_each(|c| change_line(ui, c)),
+                Some(Notes::Written(blocks)) => {
+                    if let Some(text) = blocks.iter().find(|b| matches!(b, Block::Text(_))) {
+                        block(ui, text);
+                    }
+                }
+                None => loading(ui),
+            }
+            open
+        });
+        if open {
+            self.open_news();
+        }
+    }
+
+    /// The last few releases in two columns, down to `bottom`, on a wide Play page.
+    pub(super) fn news_box(&mut self, ui: &mut egui::Ui, bottom: f32) {
+        const MOST: usize = 6;
+        if !self.has_news() {
+            return;
+        }
+        let height = (bottom - ui.cursor().top()).max(NEWS_LEAST) - PANEL_PAD.sum().y;
+        let open = card(ui, |ui| {
+            ui.set_width(ui.available_width());
+            let top = ui.cursor().top();
+            let open = news_heading(ui, "What's new", "All versions");
+            let Some(Ok(releases)) = &self.news.found else {
+                loading(ui);
+                return open;
+            };
+            let ready = self.ready_version();
+            let since = &self.settings.news_read;
+            let left = height - (ui.cursor().top() - top);
+            egui::ScrollArea::vertical().id_salt("news box").max_height(left).auto_shrink([false, true]).show(ui, |ui| {
+                ui.spacing_mut().item_spacing.x = 2.0 * PANEL_PAD.leftf();
+                ui.columns(2, |cols| {
+                    for (i, release) in releases.iter().take(MOST).enumerate() {
+                        // By turns, so that a short one doesn't leave its column empty.
+                        let col = &mut cols[i % 2];
+                        col.spacing_mut().item_spacing = Vec2::new(8.0, 10.0);
+                        if i > 1 {
+                            col.add(egui::Separator::default().spacing(8.0));
+                        }
+                        col.with_layout(Layout::top_down(Align::Min), |ui| release_notes(ui, release, i == 0, ready, since));
+                    }
+                });
+            });
+            open
+        });
+        if open {
+            self.open_news();
+        }
+    }
+
+    /// The version that installs when Podrace closes.
+    fn ready_version(&self) -> Option<&str> {
+        match &self.update {
+            Some(update::Status::Ready(ready)) => Some(ready.version.as_str()),
+            _ => None,
+        }
+    }
+
     pub(super) fn news_page(&mut self, ui: &mut egui::Ui) {
         let mut again = false;
         egui::ScrollArea::vertical().id_salt("news").auto_shrink([false, false]).show(ui, |ui| {
@@ -38,10 +136,7 @@ impl App {
                 self.banners(ui);
                 match &self.news.found {
                     Some(Ok(releases)) => {
-                        let ready = match &self.update {
-                            Some(update::Status::Ready(ready)) => Some(ready.version.as_str()),
-                            _ => None,
-                        };
+                        let ready = self.ready_version();
                         panel(ui, |ui| {
                             for (i, release) in releases.iter().enumerate() {
                                 section(ui, |ui| release_notes(ui, release, i == 0, ready, &self.news.since));
@@ -63,12 +158,7 @@ impl App {
                             });
                         });
                     }
-                    _ => {
-                        ui.horizontal(|ui| {
-                            ui.spinner();
-                            ui.label(RichText::new("Loading…").color(WEAK));
-                        });
-                    }
+                    _ => loading(ui),
                 }
             });
         });
@@ -76,6 +166,22 @@ impl App {
             self.load_news();
         }
     }
+}
+
+/// The heading of a box of news, with a link to the page at its right; true when that's clicked.
+fn news_heading(ui: &mut egui::Ui, title: &str, link: &str) -> bool {
+    ui.horizontal(|ui| {
+        heading(ui, title);
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| ui.link(link).clicked()).inner
+    })
+    .inner
+}
+
+fn loading(ui: &mut egui::Ui) {
+    ui.horizontal(|ui| {
+        ui.spinner();
+        ui.label(RichText::new("Loading…").color(WEAK));
+    });
 }
 
 fn release_notes(ui: &mut egui::Ui, release: &Release, newest: bool, ready: Option<&str>, since: &str) {
@@ -99,28 +205,13 @@ fn release_notes(ui: &mut egui::Ui, release: &Release, newest: bool, ready: Opti
     match &release.notes {
         Notes::Changes(changes) => {
             ui.spacing_mut().item_spacing.y = 6.0;
-            for change in changes {
-                let (what, color) = match change.kind {
-                    Kind::New => ("New", ACCENT),
-                    Kind::Fixed => ("Fixed", GOOD),
-                    Kind::Faster => ("Faster", MENU_HOVER),
-                };
-                ui.horizontal_top(|ui| {
-                    let (rect, _) = ui.allocate_exact_size(Vec2::new(52.0, 20.0), Sense::hover());
-                    ui.painter().text(
-                        rect.left_center(), Align2::LEFT_CENTER, what, FontId::proportional(14.0), color,
-                    );
-                    let text = match change.part {
-                        Some(part) => format!("{part}: {}", change.text),
-                        None => change.text.clone(),
-                    };
-                    ui.add(egui::Label::new(RichText::new(text).color(SUBTEXT)).wrap());
-                });
-            }
+            changes.iter().for_each(|change| change_line(ui, change));
         }
         Notes::Written(blocks) => {
             // What it's about, then the rest folded away unless it's the latest.
-            let lead = blocks.iter().take_while(|b| matches!(b, Block::Text(_))).count();
+            // A bold line of its own is a heading of the rest.
+            let about = |(i, b): &(usize, &Block)| matches!(b, Block::Text(t) if *i == 0 || !matches!(t[..], [Span::Strong(_)]));
+            let lead = blocks.iter().enumerate().take_while(about).count();
             blocks[..lead].iter().for_each(|b| block(ui, b));
             if lead < blocks.len() {
                 egui::CollapsingHeader::new(format!("Everything in {}", release.version))
@@ -129,6 +220,24 @@ fn release_notes(ui: &mut egui::Ui, release: &Release, newest: bool, ready: Opti
             }
         }
     }
+}
+
+/// One of a beta's changes, after what kind it is.
+fn change_line(ui: &mut egui::Ui, change: &Change) {
+    let (what, color) = match change.kind {
+        Kind::New => ("New", ACCENT),
+        Kind::Fixed => ("Fixed", GOOD),
+        Kind::Faster => ("Faster", MENU_HOVER),
+    };
+    ui.horizontal_top(|ui| {
+        let (rect, _) = ui.allocate_exact_size(Vec2::new(52.0, 20.0), Sense::hover());
+        ui.painter().text(rect.left_center(), Align2::LEFT_CENTER, what, FontId::proportional(14.0), color);
+        let text = match change.part {
+            Some(part) => format!("{part}: {}", change.text),
+            None => change.text.clone(),
+        };
+        ui.add(egui::Label::new(RichText::new(text).color(SUBTEXT)).wrap());
+    });
 }
 
 fn block(ui: &mut egui::Ui, block: &Block) {
@@ -212,5 +321,23 @@ mod tests {
         for label in ["Try again", "Open it on GitHub"] {
             assert!(texts.iter().any(|(t, _)| t == label), "missing {label}");
         }
+    }
+
+    #[test]
+    fn play_shows_the_news_at_every_width() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = previews::app(dir.path(), true);
+        app.settings.emulator = std::env::current_exe().ok();
+        let shown = |app: &mut App, width: f32| {
+            let texts = rendered_text(width, 1200.0, |ui| app.play_page(ui));
+            texts.iter().any(|(t, _)| t.starts_with("What's new"))
+        };
+        for width in [608.0, 1480.0] {
+            app.news.found = Some(Err("offline".into()));
+            assert!(!shown(&mut app, width), "nothing to say at {width}");
+            app.news.found = Some(Ok(crate::news::releases(&crate::news::tests::sample(), VERSION, true)));
+            assert!(shown(&mut app, width), "missing at {width}");
+        }
+        assert!(app.news.tried_at.is_none(), "drawing it asks GitHub for nothing");
     }
 }

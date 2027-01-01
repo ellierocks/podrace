@@ -501,6 +501,15 @@ pub(crate) fn share(app: &mut App) {
     }));
 }
 
+/// Release notes, as read from GitHub. PODRACE_RELEASES: its own answer, saved to a file.
+fn add_news(app: &mut App) {
+    let json = match std::env::var_os("PODRACE_RELEASES") {
+        Some(path) => serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap(),
+        None => crate::news::tests::sample(),
+    };
+    app.news.found = Some(Ok(crate::news::releases(&json, crate::VERSION, true)));
+}
+
 /// Someone else's run is watched here.
 pub(crate) fn watch(app: &mut App, phase: crate::live_net::Phase) {
     let about = podrace_proto::live::About {
@@ -537,7 +546,15 @@ fn render_page_previews() {
         }),
         ("watch-ready", |a, _| watch(a, crate::live_net::Phase::Waiting)),
         ("watch-live", |a, _| watch(a, crate::live_net::Phase::Started)),
-        ("play", |a, _| a.settings.emulator = std::env::current_exe().ok()),
+        ("play", |a, _| {
+            a.settings.emulator = std::env::current_exe().ok();
+            add_news(a);
+        }),
+        ("play-no-runs", |a, _| {
+            a.settings.emulator = std::env::current_exe().ok();
+            (a.replays, a.pc_replays) = (Some(Vec::new()), Some(Vec::new()));
+            add_news(a);
+        }),
         ("play-continue", |a, mode| {
             a.settings.emulator = std::env::current_exe().ok();
             let free_play = crate::start_saves::RunStart::FreePlay;
@@ -811,12 +828,7 @@ fn render_page_previews() {
         ("news", |a, _| {
             a.page = Page::News;
             a.news.since = "0.0.1".into();
-            // PODRACE_RELEASES: GitHub's own answer, saved to a file.
-            let json = match std::env::var_os("PODRACE_RELEASES") {
-                Some(path) => serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap(),
-                None => crate::news::tests::sample(),
-            };
-            a.news.found = Some(Ok(crate::news::releases(&json, crate::VERSION, true)));
+            add_news(a);
         }),
         ("advanced", |a, _| {
             a.page = Page::Settings;

@@ -110,16 +110,21 @@ impl App {
                     // Down to where the last runs can go without making the page scroll.
                     let under = PAGE_BOTTOM + SETUP_LINE + PANEL_GAP + if own_server { 32.0 } else { 0.0 };
                     let bottom = page + view - under;
+                    self.refresh_news();
                     if has_side(ui) {
                         let main = |app: &mut Self, ui: &mut egui::Ui| {
                             play(app, ui);
-                            app.last_runs(ui, bottom);
+                            let news = if app.has_news() { news_page::NEWS_LEAST + PANEL_GAP } else { 0.0 };
+                            app.last_runs(ui, bottom - news, true);
                         };
                         side_column(ui, self, main, |app, ui| app.live_column(ui, named));
+                        self.news_box(ui, bottom);
                     } else {
                         play(self, ui);
+                        // Before the rest, which a small window scrolls to.
+                        self.news_brief(ui);
                         self.live_cards(ui, named);
-                        self.last_runs(ui, bottom);
+                        self.last_runs(ui, bottom, false);
                     }
                     if own_server {
                         ui.horizontal_wrapped(|ui| {

@@ -300,6 +300,7 @@ impl App {
         }
         if app.settings.check_updates {
             app.check_for_update(&cc.egui_ctx, UPDATE_RETRIES);
+            app.load_news();
         }
         app
     }
