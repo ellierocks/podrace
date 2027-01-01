@@ -1,8 +1,11 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "replay-graphics.h"
 #include "code.h"
+#include "pacing.h"
 #include "present.h"
+#include "replay-cache.h"
 #include "replay-pack.h"
+#include "replay.h"
 #include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -10,7 +13,10 @@
 
 enum { PAGE = 4096, PROXIES = 8192, WORKSPACE = 0x1d000 };
 enum { TEXTURE, VERTICES, INDICES, KINDS };
-enum { BUSY_LOCKS = 64 }; // Refilled this often, a buffer only lasts a frame and isn't worth keeping.
+enum {
+    BUSY_LOCKS = 64, // Refilled this often, a buffer only lasts a frame and isn't worth keeping.
+    PICTURE = 255,   // The game's copy of the screen, which it goes on showing.
+};
 
 typedef struct Proxy {
     void **methods;
@@ -47,7 +53,7 @@ static Fixed *fixed;
 typedef struct {
     IUnknown *object; // Made or written by the game here. Those from kept contents are in `shared`.
     unsigned bytes, stamp, moved, from; // from: one past its place in `shared`.
-    BYTE own, kept, video;
+    BYTE own, kept, video, picture;
 } Asset;
 static Asset *assets;
 static unsigned asset_room;
@@ -68,7 +74,7 @@ typedef struct {
 static Shared *shared;
 static unsigned shared_count, shared_room;
 static uint64_t shared_bytes;
-enum { SHARED_LIMIT = 384 << 20 };
+enum { SHARED_LIMIT = 384 << 20, AHEAD_LIMIT = 320 << 20 };
 
 static BOOL from_game(const void *caller) { return (DWORD)caller >= 0x401000 && (DWORD)caller < 0x74f000; }
 // D3DX's effects also hold what was last set on them, in memory of their own that isn't part of any state.
@@ -112,7 +118,7 @@ static void drop_object(Asset *a) {
     if (a->object)
         a->object->lpVtbl->Release(a->object);
     a->object = NULL;
-    a->own = a->video = FALSE;
+    a->own = a->video = a->picture = FALSE;
 }
 
 static IUnknown *blank(const Proxy *p) {
@@ -132,8 +138,8 @@ static IUnknown *blank(const Proxy *p) {
 
 // Whether its contents outlast the frame, and can be read back.
 static BOOL lasting(const Proxy *p) {
-    return p->pool != D3DPOOL_DEFAULT && !(p->usage & (D3DUSAGE_DYNAMIC | D3DUSAGE_RENDERTARGET)) &&
-           p->locks != BUSY_LOCKS;
+    return p->locks == PICTURE || (p->pool != D3DPOOL_DEFAULT && p->locks != BUSY_LOCKS &&
+                                   !(p->usage & (D3DUSAGE_DYNAMIC | D3DUSAGE_RENDERTARGET)));
 }
 
 static unsigned pixel_bits(DWORD format) {
@@ -167,12 +173,38 @@ static BOOL level_size(DWORD format, UINT width, UINT height, unsigned *row, uns
     return bits || block;
 }
 
+// Only a surface in system memory can be read and written, so a picture goes through one.
+static BOOL through_memory(IDirect3DTexture9 *picture, IDirect3DTexture9 *memory, BOOL write) {
+    IDirect3DSurface9 *shown = NULL, *copy = NULL;
+    BOOL good = SUCCEEDED(picture->lpVtbl->GetSurfaceLevel(picture, 0, &shown)) &&
+                SUCCEEDED(memory->lpVtbl->GetSurfaceLevel(memory, 0, &copy)) &&
+                SUCCEEDED(write ? device->lpVtbl->UpdateSurface(device, copy, NULL, shown, NULL)
+                                : device->lpVtbl->GetRenderTargetData(device, shown, copy));
+    if (shown)
+        shown->lpVtbl->Release(shown);
+    if (copy)
+        copy->lpVtbl->Release(copy);
+    return good;
+}
+
 // Between an object and one block of its contents without gaps. Reading makes the block, which lasts until
 // the next call.
 static BOOL copy_contents(const Proxy *p, IUnknown *object, GraphicsContent *c, BOOL write) {
     static BYTE *block;
     static unsigned room;
     unsigned size = 0, levels = 0, row, rows;
+    if (p->locks == PICTURE) {
+        Proxy plain = *p;
+        plain.usage = plain.locks = 0;
+        plain.pool = D3DPOOL_SYSTEMMEM;
+        IUnknown *memory = blank(&plain);
+        BOOL good = memory && (write || through_memory((void *)object, (void *)memory, FALSE)) &&
+                    copy_contents(&plain, memory, c, write) &&
+                    (!write || through_memory((void *)object, (void *)memory, TRUE));
+        if (memory)
+            memory->lpVtbl->Release(memory);
+        return good;
+    }
     IDirect3DTexture9 *texture = (void *)object;
     IDirect3DVertexBuffer9 *buffer = (void *)object; // An index buffer's methods are the same.
     if (p->kind == TEXTURE) {
@@ -212,9 +244,10 @@ static BOOL copy_contents(const Proxy *p, IUnknown *object, GraphicsContent *c, 
         buffer->lpVtbl->Unlock(buffer);
     }
     if (!write) {
-        const DWORD about[] = {p->kind | p->pool << 8 | p->levels << 16, p->bytes, p->usage, p->format, p->vertex};
-        PackHash hash = pack_hash(block, size), more = pack_hash(about, sizeof(about));
-        *c = (GraphicsContent){block, size, pack_mix(hash.low ^ pack_mix(more.low)) | 1};
+        *c = (GraphicsContent){block, size, 0,
+                               {p->kind | p->pool << 8 | p->levels << 16, p->bytes, p->usage, p->format, p->vertex}};
+        PackHash hash = pack_hash(block, size), more = pack_hash(c->about, sizeof(c->about));
+        c->key = pack_mix(hash.low ^ pack_mix(more.low)) | 1;
     }
     return TRUE;
 }
@@ -226,15 +259,8 @@ static unsigned shared_place(uint64_t key) {
     return i;
 }
 
-static IUnknown *from_kept(const Proxy *p, Asset *a) {
-    if (a->from) {
-        shared[a->from - 1].stamp = stamp;
-        if (shared[a->from - 1].object)
-            return shared[a->from - 1].object;
-    }
-    GraphicsContent c = {0};
-    if (!source || !source(p->asset, &c, FALSE))
-        return NULL;
+// The object with these contents, made if there is none.
+static Shared *share(unsigned id, const GraphicsContent *about, const Proxy *p) {
     if (shared_count * 2 >= shared_room) {
         Shared *old = shared;
         unsigned count = shared_room;
@@ -250,11 +276,11 @@ static IUnknown *from_kept(const Proxy *p, Asset *a) {
         for (unsigned i = 0; i < asset_room; ++i)
             assets[i].from = 0;
     }
-    unsigned at = shared_place(c.key);
-    Shared *s = &shared[at];
+    Shared *s = &shared[shared_place(about->key)];
     if (!s->object) {
+        GraphicsContent c = {0};
         IUnknown *object;
-        if (!source(p->asset, &c, TRUE) || !(object = blank(p)))
+        if (!source(id, &c, TRUE) || !(object = blank(p)))
             return NULL;
         if (!copy_contents(p, object, &c, TRUE)) {
             object->lpVtbl->Release(object);
@@ -264,29 +290,31 @@ static IUnknown *from_kept(const Proxy *p, Asset *a) {
         *s = (Shared){.key = c.key, .object = object, .bytes = c.size};
         shared_bytes += c.size;
     }
+    return s;
+}
+
+static IUnknown *from_kept(const Proxy *p, Asset *a) {
+    Shared *s = a->from && shared[a->from - 1].object ? &shared[a->from - 1] : NULL;
+    GraphicsContent c = {0};
+    if (!s && (!source || !source(p->asset, &c, FALSE) || !(s = share(p->asset, &c, p))))
+        return NULL;
     s->stamp = stamp;
-    a->from = at + 1;
+    a->from = s - shared + 1;
     return s->object;
 }
 
 // Over the limit, what was shown longest ago goes. It comes back from what is kept.
 static void trim(void) {
-    for (unsigned i = 0; i < asset_room; ++i) {
-        Asset *a = &assets[i];
-        if (a->object && a->own && !a->video && a->stamp != stamp && source &&
-            source(i, &(GraphicsContent){0}, FALSE))
-            drop_object(a);
-    }
     while (shared_bytes > SHARED_LIMIT) {
-        Shared *oldest = NULL;
+        const Shared *oldest = NULL;
         for (unsigned i = 0; i < shared_room; ++i)
             if (shared[i].object && shared[i].stamp + 1 < stamp && (!oldest || shared[i].stamp < oldest->stamp))
                 oldest = &shared[i];
         if (!oldest)
             break;
-        // A whole visit's worth at once, as finding each one takes a while.
+        // All from the same visit, as finding each one takes a while.
         unsigned gone = oldest->stamp;
-        for (unsigned i = 0; i < shared_room; ++i)
+        for (unsigned i = 0; i < shared_room && shared_bytes > SHARED_LIMIT; ++i)
             if (shared[i].object && shared[i].stamp == gone) {
                 shared[i].object->lpVtbl->Release(shared[i].object);
                 shared[i].object = NULL;
@@ -295,13 +323,26 @@ static void trim(void) {
     }
 }
 
+// A picture is in video memory, so it's only there while the game holds it.
+static IUnknown *picture_from_kept(const Proxy *p, Asset *a) {
+    GraphicsContent c = {0};
+    IUnknown *object = source && source(p->asset, &c, TRUE) ? blank(p) : NULL;
+    if (object && !copy_contents(p, object, &c, TRUE)) {
+        object->lpVtbl->Release(object);
+        return NULL;
+    }
+    if (object)
+        *a = (Asset){.object = object, .own = TRUE, .kept = TRUE, .video = TRUE, .picture = TRUE, .stamp = stamp};
+    return object;
+}
+
 static IUnknown *real_of(Proxy *p) {
     if (renderer_object(p))
         return *renderer_object(p);
     Asset *a = asset(p->asset);
     if (a->object)
         return a->object;
-    IUnknown *object = lasting(p) ? from_kept(p, a) : NULL;
+    IUnknown *object = !lasting(p) ? NULL : p->locks == PICTURE ? picture_from_kept(p, a) : from_kept(p, a);
     if (object)
         return object;
     for (unsigned next = a->moved, i = 0; next && i < BUSY_LOCKS; next = assets[next].moved, ++i)
@@ -312,6 +353,7 @@ static IUnknown *real_of(Proxy *p) {
     a = asset(p->asset);
     a->own = TRUE;
     a->video = p->pool == D3DPOOL_DEFAULT;
+    a->picture = p->locks == PICTURE;
     return a->object = blank(p);
 }
 
@@ -347,9 +389,14 @@ static HRESULT adopt(HRESULT result, void **out, Proxy like, const void *caller)
         like.methods = p->methods;
         like.asset = p->asset;
         like.refs = 1;
+        like.locks = p->locks == PICTURE ? PICTURE : 0;
         *p = like;
         drop_object(asset(p->asset));
-        *asset(p->asset) = (Asset){.object = *out, .own = TRUE, .video = like.pool == D3DPOOL_DEFAULT};
+        *asset(p->asset) = (Asset){.object = *out, .own = TRUE, .video = like.pool == D3DPOOL_DEFAULT,
+                                   .picture = like.locks == PICTURE, .stamp = stamp};
+        GraphicsContent c = {0};
+        if (like.locks == PICTURE && source && source(p->asset, &c, TRUE))
+            asset(p->asset)->kept = copy_contents(p, *out, &c, TRUE);
         *out = p;
         present_forget_state();
         return result;
@@ -455,26 +502,76 @@ static HRESULT WINAPI query(Proxy *p, const GUID *id, void **out) {
     return result;
 }
 
-// Each write makes it another asset, so that what an earlier state shows stays as it was.
+// From here on this is another asset, so that what an earlier state shows stays as it was.
+static void renumber(Proxy *p, IUnknown *object) {
+    unsigned old = p->asset, next = R->next_asset++;
+    asset(next);
+    assets[old].object = NULL;
+    assets[old].own = assets[old].video = assets[old].picture = FALSE;
+    assets[old].moved = next;
+    drop_object(&assets[next]);
+    assets[next] = (Asset){.object = object, .own = TRUE, .video = p->pool == D3DPOOL_DEFAULT,
+                           .picture = p->locks == PICTURE, .stamp = stamp};
+    p->asset = next;
+}
+
+// As a pause or a wipe begins, the game draws the screen into a texture and shows only that from then on.
+static void (*copy_screen)(void);
+static void picture(void) {
+    int at = *(const int *)0x7995a0;
+    Proxy *p = at ? proxy_of(*(void **)(0x32ee1c4 + (at - 1) * 0x30)) : NULL;
+    if (p && p->refs) {
+        IUnknown *object = asset(p->asset)->object;
+        p->locks = PICTURE;
+        renumber(p, object ? object : blank(p));
+    }
+    copy_screen();
+    // A game that is on its way somewhere didn't draw the steps before this one, and what shines in it reflects the
+    // last of them. The one that is kept has that right.
+    if (p && p->refs && replay_skip_render() && source && source(p->asset, &(GraphicsContent){0}, FALSE)) {
+        drop_object(asset(p->asset));
+        present_forget_state();
+    }
+}
+
+// A step that draws a shiny character ends with a small copy of the screen, and the next shows that on it.
+static unsigned mirrored; // The step that the last one was made for.
+static int copy_mirror(void *from, void *whole, void *to, void *all, int filter) {
+    mirrored = replay_current() + 1;
+    return ((int (*)(void *, void *, void *, void *, int))0x527700)(from, whole, to, all, filter);
+}
+
+static BOOL copy_mirror_contents(GraphicsContent *c, BOOL write) {
+    Proxy *p = proxy_of(*(void **)0x300a4ec), like = p && p->refs ? *p : (Proxy){0};
+    like.locks = PICTURE;
+    return like.refs && copy_contents(&like, real_of(p), c, write);
+}
+
+BOOL replay_graphics_mirror(unsigned step, GraphicsContent *c) { return mirrored == step && (!c || copy_mirror_contents(c, FALSE)); }
+
+void replay_graphics_put_mirror(unsigned step, GraphicsContent *c) {
+    if (copy_mirror_contents(c, TRUE))
+        mirrored = step;
+}
+
+BOOL replay_graphics_shiny(unsigned step) {
+    enum { A_WHILE = 2 * REPLAY_CACHE_EVERY };
+    return mirrored && mirrored + A_WHILE > step && mirrored < step + A_WHILE;
+}
+
 static IUnknown *writable(Proxy *p, DWORD flags) {
     IUnknown *object = real_of(p);
     if (renderer_object(p) || flags & D3DLOCK_READONLY || !lasting(p) || ++p->locks == BUSY_LOCKS)
         return object;
-    unsigned old = p->asset, next = R->next_asset++;
-    asset(next);
-    if (assets[old].object != object) { // Others show the same one.
+    if (assets[p->asset].object != object) { // Others show the same one.
         GraphicsContent c = {0};
         IUnknown *copy = blank(p);
-        if (copy && source && source(old, &c, TRUE))
+        if (copy && source && source(p->asset, &c, TRUE))
             copy_contents(p, copy, &c, TRUE);
         object = copy;
+        present_forget_state(); // The device may still have the other one.
     }
-    assets[old].object = NULL;
-    assets[old].own = FALSE;
-    assets[old].moved = next;
-    drop_object(&assets[next]);
-    assets[next] = (Asset){.object = object, .own = TRUE, .stamp = stamp};
-    p->asset = next;
+    renumber(p, object);
     return object;
 }
 
@@ -552,7 +649,8 @@ BOOL replay_graphics_install(void) {
     for (unsigned i = 0; i < ARRAYSIZE(sites); ++i)
         if (!redirect((BYTE *)sites[i], 0x528920, workspace))
             return FALSE;
-    return TRUE;
+    copy_screen = wrap(0x4559c0, (const BYTE[]){0x51, 0xa1, 0xa0, 0x9d, 0x78, 0x00}, 6, picture);
+    return copy_screen != NULL && redirect((BYTE *)0x51f17c, 0x527700, copy_mirror);
 }
 
 static void hook(void **slot, void *with, void **original) {
@@ -603,10 +701,54 @@ void replay_graphics_started(void) { started_with = R->next_asset; }
 // Another recording numbers its own. Only what the game made in video memory as it started is the same in each.
 void replay_graphics_forget(void) {
     for (unsigned i = 0; i < asset_room; ++i)
-        if (!assets[i].video || i >= started_with) {
+        if (!assets[i].video || assets[i].picture || i >= started_with) {
             drop_object(&assets[i]);
             assets[i] = (Asset){0};
         }
+}
+
+// What the game itself made before the first jump is thousands of objects. Most aren't shown after it, and can
+// come from what is kept like everything else, but letting go of them all takes longer than a picture should.
+static BOOL drop_unshown(double until) {
+    static unsigned next, done;
+    for (; done != stamp && next < asset_room; ++next) {
+        Asset *a = &assets[next];
+        if (!a->object || !a->own || a->video || a->stamp == stamp || !source(next, &(GraphicsContent){0}, FALSE))
+            continue;
+        drop_object(a);
+        if (pacing_now_ms() >= until)
+            return TRUE;
+    }
+    next = 0;
+    done = stamp;
+    return FALSE;
+}
+
+BOOL replay_graphics_ahead(unsigned count, double ms) {
+    static unsigned from = UINT_MAX, below, above;
+    double until = pacing_now_ms() + ms;
+    if (!device || drop_unshown(until))
+        return device != NULL;
+    // Assets are numbered as the replay goes on, so the closest numbers are the closest moments.
+    if (from != stamp) {
+        from = stamp;
+        below = above = R->next_asset;
+    }
+    while (shared_bytes < AHEAD_LIMIT && (below > 1 || above < count)) {
+        unsigned id = below > 1 && (above >= count || (below + above) % 2) ? --below : above++;
+        GraphicsContent c = {0};
+        if ((id < asset_room && assets[id].object) || !source(id, &c, FALSE) || c.about[2] & D3DUSAGE_RENDERTARGET ||
+            (shared_room && shared[shared_place(c.key)].object))
+            continue;
+        const Proxy like = {.kind = c.about[0], .pool = c.about[0] >> 8, .levels = c.about[0] >> 16, .bytes = c.about[1],
+                            .usage = c.about[2], .format = c.about[3], .vertex = c.about[4]};
+        Shared *s = share(id, &c, &like);
+        if (s)
+            ((IDirect3DResource9 *)s->object)->lpVtbl->PreLoad((IDirect3DResource9 *)s->object);
+        if (pacing_now_ms() >= until)
+            return TRUE;
+    }
+    return FALSE;
 }
 
 void replay_graphics_restored(void) {

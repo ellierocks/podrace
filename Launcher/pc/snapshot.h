@@ -29,6 +29,10 @@ int snapshot_view(unsigned frame, const BYTE **pages);
 // new history.
 BOOL snapshot_rebase(const BYTE *(*base)(unsigned page));
 
-// Local replay checkpoints. 0 = never written, 1 = written since last checkpoint,
+// Local replay checkpoints. replay-cache.c puts a page of the arena back in both places, the game's own and where
+// it is kept as of the last save, so that the next save finds nothing to copy.
+BYTE *snapshot_kept(unsigned page);
+void snapshot_put_back(void); // It has, for every page that had been written.
+// 0 = never written, 1 = written since last checkpoint,
 // 2 = already copied. Does not reset the undo ring's write watch.
 BYTE *snapshot_changes(void);

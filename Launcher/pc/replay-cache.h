@@ -17,13 +17,15 @@ BOOL replay_cache_part(unsigned part); // From here on, everything is about that
 unsigned replay_cache_nearest_in(unsigned part, unsigned target); // Or its first one, before that.
 // At each step where saving works. Adds the moment if it's this game's job and it's due.
 void replay_cache_step(unsigned frame, int flag, BOOL room);
+BOOL replay_cache_due(unsigned frame); // Whether it will, but for the first of a room.
 // What another game has added since. Cheap enough for each step.
 void replay_cache_poll(void);
 unsigned replay_cache_nearest(unsigned target); // The last kept frame up to this one, or 0.
 unsigned replay_cache_last(void);
 unsigned replay_cache_first(void);
 BOOL replay_cache_load(unsigned frame, int *flag);
-void replay_cache_settled(void);                // snapshot.c has just saved what was loaded.
+// Spends this long on getting ready to go elsewhere. FALSE once there is nothing more to do.
+BOOL replay_cache_ahead(double ms);
 void replay_cache_undone(void);                 // snapshot.c has gone back.
 void replay_cache_device_reset(BOOL done);      // Around the game's reset of a lost device.
 BOOL replay_cache_complete(void);

@@ -491,6 +491,14 @@ void snapshot_report(unsigned replayed, double replay_ms) {
                 loads ? loading * us / loads : 0, replayed, replayed ? replay_ms * 1000 / replayed : 0);
 }
 
+BYTE *snapshot_kept(unsigned page) { return shadow[page]; }
+
+void snapshot_put_back(void) {
+    if (ResetWriteWatch(arena, length))
+        watch_failed = TRUE;
+    watch_steps = 0;
+}
+
 BYTE *snapshot_changes(void) {
     ULONG_PTR count;
     if (!touched || !written(&count, FALSE))

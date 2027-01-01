@@ -23,6 +23,10 @@ void replay_ended(void); // The game is closing. Gives the result if that was th
 
 // Fast-forward, seeking, speed and pause hooks (used by link.c, hooks.c, replayed.c, present.c).
 BOOL replay_skip_render(void);
+BOOL replay_landed(void); // Once for each place it goes to: this picture is the first of it.
+// This step isn't shown, but one right after it is, or may be later on, and could reflect this one's picture.
+BOOL replay_reflected(void);
+void replay_showed(void); // The game's picture is on the screen.
 void replay_pump_seek(void);
 void replay_pause_loop(void);
 

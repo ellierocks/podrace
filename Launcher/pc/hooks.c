@@ -303,11 +303,25 @@ static int clear_joints(DrawArgs args) {
     return ((int (*)(DrawArgs))0x4bc590)(args);
 }
 
+// Whose pads work the menus is settled in the main loop just before Update (4587c6), and kept where no saved step
+// has it. A step that is run again, or that a replay jumps to, begins after that, so settle it once more. Left as
+// some other step had it, a held direction would count as let go, and the menu's cursor go too far.
+static void choose_menu_pads(void) {
+    const BYTE *one = *(const BYTE **)0x78b294, *two = *(const BYTE **)0x78b298;
+    int first = one != NULL, second = two != NULL;
+    if (one && two) {
+        first = *(const DWORD *)(one + 0x204) >> 7 & 1;
+        second = *(const DWORD *)(two + 0x204) >> 7 & 1;
+    }
+    ((void (*)(int, int, int))0x4f92f0)(first, second, *(const int *)0x7732fc);
+}
+
 static void update_step(int *flag) {
     if (!linked) {
         replay_step(flag);
         if (!sampled)
             sample_frame();
+        choose_menu_pads();
         mods_step(replay_current(), frame_input);
         pin_fpu();
         ((void (*)(int *))0x457220)(flag);
@@ -325,6 +339,7 @@ static void update_step(int *flag) {
     if (!sampled)
         sample_frame();
     do {
+        choose_menu_pads();
         mods_step(link_current(), frame_input);
         pin_fpu();
         ((void (*)(int *))0x457220)(flag);

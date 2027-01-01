@@ -10,7 +10,8 @@
 typedef struct {
     const BYTE *data;
     unsigned size;
-    uint64_t key; // Two with the same key are the same.
+    uint64_t key;    // Two with the same key are the same.
+    DWORD about[5]; // What kind of object it's for.
 } GraphicsContent;
 
 BOOL replay_graphics_install(void);                      // Before the game makes its device.
@@ -20,6 +21,8 @@ BYTE *replay_graphics_workspace(unsigned i, unsigned *size); // Each that the ga
 BYTE *replay_graphics_memory(unsigned *size, unsigned *objects);
 void replay_graphics_reset(BOOL done);                   // Around the game's reset of a lost device.
 void replay_graphics_restored(void);                     // That memory is another moment's now.
+// Makes what was kept before something shows it, for a few milliseconds, up to this asset. FALSE once all is there.
+BOOL replay_graphics_ahead(unsigned count, double ms);
 // Calls back for each object in use whose contents haven't been kept. FALSE from it tries again later.
 typedef BOOL (*GraphicsKeep)(unsigned asset, const GraphicsContent *content);
 BOOL replay_graphics_keep(GraphicsKeep keep);
@@ -27,4 +30,8 @@ BOOL replay_graphics_keep(GraphicsKeep keep);
 typedef BOOL (*GraphicsFind)(unsigned asset, GraphicsContent *content, BOOL data);
 void replay_graphics_source(GraphicsFind find);
 void replay_graphics_started(void); // The first moment is here.
+// What shiny characters reflect in this step, which is the last one's picture. FALSE if there was none in that.
+BOOL replay_graphics_mirror(unsigned step, GraphicsContent *content); // Or NULL, only to ask.
+void replay_graphics_put_mirror(unsigned step, GraphicsContent *content);
+BOOL replay_graphics_shiny(unsigned step); // There were some not long before it, or after.
 void replay_graphics_forget(void);  // What was made here means nothing to the state that comes next.

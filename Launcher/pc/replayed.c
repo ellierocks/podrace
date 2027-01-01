@@ -81,6 +81,14 @@ static void draw_queues(void) {
     *(DWORD *)0x2fc94ac = 0;
 }
 
+// The opening text also ends with a copy of the screen (453bba), which the wipe into the level takes apart.
+// That copy is made in each of its last pictures, once it has faded this far.
+static int begin_text(int target) {
+    if (replay_playing() && *(const DWORD *)0x7731e0 && *(const float *)0x798eb8 < 0.1f)
+        link_keep_picture();
+    return ((int (*)(int))0x4b5420)(target);
+}
+
 // The window's messages wait for the next frame that is shown. Each look for one is a trip to
 // the server in Wine, and a lost focus should not land halfway through a replay.
 static int pump(void) {
@@ -110,6 +118,7 @@ BOOL replayed_install(Redirect redirect) {
            redirect((BYTE *)0x4b766d, 0x519580, queue) &&
            redirect((BYTE *)0x4b78b9, 0x519580, queue) &&
            redirect((BYTE *)0x4b7eaa, 0x519990, draw_queues) &&
+           redirect((BYTE *)0x4539cb, 0x4b5420, begin_text) &&
            redirect((BYTE *)0x4572f2, 0x4e7110, update_sounds) &&
            redirect((BYTE *)0x458767, 0x528870, pump);
 }

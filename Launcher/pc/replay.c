@@ -155,6 +155,8 @@ uint32_t game_state(uint32_t words[STATE_WORDS]) {
 // --- Playback, seeking, local checkpoints & cross-room jumps -------------------------------------
 
 static BOOL playing, fast, preparing, trusted;
+// Every step from here on is drawn, though unpaced: pair.py compares the pictures with those after a jump.
+static uint32_t drawn_from = UINT32_MAX;
 static uint32_t frame, next_check, next_state, next_base, next_room;
 static uint32_t checked, skipped, differences, corrections;
 // Simulation and verification always use local frame numbers. Only the controls
@@ -177,9 +179,10 @@ static uint32_t seek_target;         // 0 when not actively seeking
 static unsigned req_part, seek_part; // Whose frames those are.
 static BOOL advancing;               // To the next part, as this one has ended.
 static double next_progress_ms;
-static BOOL just_loaded;
 static double next_pump_ms;
 static double seek_started;
+static double landed_ms; // When the place was asked for that the next picture shows, or 0.
+static BOOL landed;
 static uint32_t undo_start, undo_end;
 static ReplayAudio undo_audio[2 * WINDOW + 1];
 static BOOL new_history = TRUE;
@@ -198,7 +201,7 @@ static struct {
     unsigned part, frame; // Frame 0: the game before has closed, and this one shows nothing yet.
     double ms;            // On the run's clock.
 } opening; // A part's first screens, being shown in place of this game's picture.
-static char test_seeks[512], *test_next;
+static char test_seeks[8192], *test_next;
 
 static DWORD WINAPI playback_commands(void *unused) {
     (void)unused;
@@ -284,6 +287,9 @@ static BOOL init_playback(const WCHAR *path) {
     preparing = env_flag(L"PODRACE_PC_REPLAY_PREPARE");
     // A video needs every picture drawn.
     fast = preparing || (env_flag(L"PODRACE_PC_REPLAY_FAST") && !video_on());
+    static char shots[8192]; // In order.
+    if (fast && !preparing && GetEnvironmentVariableA("PODRACE_PC_TEST_SHOTS", shots, sizeof(shots)))
+        drawn_from = (uint32_t)max(strtol(shots, NULL, 10) - 600, 1);
     trusted = env_flag(L"PODRACE_PC_REPLAY_STATES");
     if (env_flag(L"PODRACE_PC_REPLAY_SEEKED"))
         seeked = TRUE;
@@ -515,9 +521,6 @@ static void begin_room(void) {
             started = TRUE;
             start_end = frame;
         }
-        if (!new_history && just_loaded)
-            replay_cache_settled();
-        just_loaded = FALSE;
     }
 }
 
@@ -543,6 +546,10 @@ static void capture_local_checkpoints(void) {
 static BOOL can_undo(uint32_t target) {
     return undo_start && target >= undo_start && target <= undo_end && snapshot_has(target);
 }
+
+// How many of the steps before one that is shown have to be drawn. Shiny characters reflect the last step's picture,
+// where they reflect the one before it. Further back than this it's too small to see.
+static unsigned reflections(void) { return replay_graphics_shiny(frame) ? 3 : 1; }
 
 enum { MAX_PAST_END = 3600 };
 static unsigned steps_past_end;
@@ -643,7 +650,7 @@ static void show_opening(unsigned *part, uint32_t *target, BOOL after_last) {
             crash_other_picture();
             next_draw = now + 1000.0 / 60;
         }
-        MsgWaitForMultipleObjects(0, NULL, FALSE, 2, QS_ALLINPUT);
+        MsgWaitForMultipleObjects(0, NULL, FALSE, replay_cache_ahead(2) ? 0 : 2, QS_ALLINPUT);
     }
     opening.on = FALSE;
     movie_close();
@@ -672,11 +679,14 @@ static BOOL handle_seek_request(unsigned part, uint32_t target) {
     pacing_reanchor();
     BOOL here = &parts[part] == rec;
     if (here && target <= frame && !new_history && snapshot_allowed(step_flag) && can_undo(target)) {
-        snapshot_load(target, step_flag);
+        uint32_t from = target - min(reflections(), target);
+        while (!can_undo(from))
+            ++from;
+        snapshot_load(from, step_flag);
         replay_cache_undone();
         replay_graphics_restored();
-        replay_audio = undo_audio[target % ARRAYSIZE(undo_audio)];
-        undo_end = frame = target;
+        replay_audio = undo_audio[from % ARRAYSIZE(undo_audio)];
+        undo_end = frame = from;
         reset_cursors_to(frame);
         return TRUE;
     }
@@ -724,7 +734,6 @@ static BOOL handle_seek_request(unsigned part, uint32_t target) {
     steps_past_end = 0;
     if (jump && snapshot_allowed(step_flag) && (here || enter_part(part)) && replay_cache_load(best, step_flag)) {
         leave_history();
-        just_loaded = TRUE;
         advancing = FALSE;
         frame = best;
         reset_cursors_to(frame);
@@ -797,6 +806,8 @@ void replay_play_frame(PadWord out[2]) {
     BOOL is_seeking = seek_target > 0 && (frame < seek_target || req_seek);
     if (seek_target && !is_seeking) {
         say("replay reached frame %u in %.1f ms", frame, pacing_now_ms() - seek_started);
+        landed_ms = seek_started;
+        landed = TRUE;
         seek_target = 0;
         // A drag can land many times. Leave audio quiet until release.
         if (!replay_ui_dragging())
@@ -819,7 +830,7 @@ void replay_play_frame(PadWord out[2]) {
         pacing_set_speed(spd);
         // Above 1x, skip presenting intermediate frames so VSync never caps fast playback.
         if (fast) {
-            skip_render = TRUE;
+            skip_render = frame < drawn_from;
         } else if (spd > 1.0 && !paused_flag && frame != rec->frame_count && rec->offset + frame != view_end() &&
                    !seek_started) {
             unsigned stride = (unsigned)(spd + 0.5);
@@ -835,6 +846,8 @@ void replay_play_frame(PadWord out[2]) {
             skip_render = frame + VIDEO_LEAD < video_first && !movie_on();
             video_step(replay_time(rec->offset + frame), frame_until(frame));
         }
+        if (!fast && !live.on && !video_on())
+            replay_cache_ahead(1);
         static BOOL told;
         if (!told)
             tell_launcher("playing", "%s", "");
@@ -955,7 +968,7 @@ void replay_pause_loop(void) {
             present_replay_redraw();
             last_draw = now;
         }
-        MsgWaitForMultipleObjects(0, NULL, FALSE, 4, QS_ALLINPUT);
+        MsgWaitForMultipleObjects(0, NULL, FALSE, replay_cache_ahead(2) ? 0 : 4, QS_ALLINPUT);
     }
     pacing_reanchor();
     if (!req_seek)
@@ -1013,6 +1026,25 @@ BOOL replay_fast(void) { return playing && (fast || video_on() || seek_target > 
 BOOL replay_preparing(void) { return playing && preparing; }
 BOOL replay_unseen(void) { return playing && (preparing || video_on()); }
 BOOL replay_skip_render(void) { return playing && skip_render; }
+BOOL replay_reflected(void) {
+    if (!playing || !skip_render)
+        return FALSE;
+    for (unsigned i = reflections(); i; --i)
+        if (seek_target == frame + i || replay_cache_due(frame + i))
+            return TRUE;
+    // The next may be one whose picture the game keeps, and that isn't known before it.
+    return preparing && replay_graphics_mirror(frame, NULL);
+}
+BOOL replay_landed(void) {
+    BOOL was = landed;
+    landed = FALSE;
+    return was;
+}
+void replay_showed(void) {
+    if (landed_ms)
+        say("replay showed frame %u after %.1f ms", frame, pacing_now_ms() - landed_ms);
+    landed_ms = 0;
+}
 BOOL replay_starting(void) { return playing && !live.on && !started && !fast && !video_on() && frame && !movie_on(); }
 BOOL replay_seeking(void) { return playing && seek_target; }
 BOOL replay_at_normal_speed(void) {

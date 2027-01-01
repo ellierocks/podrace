@@ -845,12 +845,14 @@ BOOL link_replaying(void) { return cursor < live || link_pre_correcting() || rep
 // As a pause or some of the wipes between rooms begin, the game copies the finished scene (4559c0)
 // and shows only that copy from then on. A replayed step that does so has to be drawn, or the pause
 // menu would stay over an older picture. These are the tests before that call, at 455cf3. The copy
-// itself changes what they read, so the answer is kept for the whole draw.
+// itself changes what they read, so the answer is kept for the whole draw. One that a replay's next
+// step reflects has to be drawn too.
 static BOOL keeps_picture;
 BOOL link_keeps_picture(void) { return keeps_picture; }
 void link_draw(BOOL begins) {
-    keeps_picture = begins && ((*(DWORD *)0x78b348 && !*(DWORD *)0x79959c) || *(DWORD *)0x7995a4);
+    keeps_picture = begins && ((*(DWORD *)0x78b348 && !*(DWORD *)0x79959c) || *(DWORD *)0x7995a4 || replay_reflected());
 }
+void link_keep_picture(void) { keeps_picture = TRUE; }
 
 // Shown on different steps in the two games, so that a step which only comes out the same when it is
 // drawn makes them differ.

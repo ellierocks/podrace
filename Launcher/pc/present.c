@@ -389,7 +389,8 @@ static HRESULT WINAPI hooked_present(IDirect3DDevice9 *device, const RECT *sourc
         shown->lpVtbl->Release(shown);
         shown = NULL;
     }
-    if (is_main && cfg_shots && SUCCEEDED(stock_back_buffer(device, 0, 0, D3DBACKBUFFER_TYPE_MONO, &shown))) {
+    // A replay's are compared with each other, so they leave out how the picture fits the window.
+    if (is_main && cfg_shots && (shown = replay_playing() ? output_picture(device) : real_back_buffer(device))) {
         shot_take(device, shown, replay_playing() ? replay_current() : link_current());
         shown->lpVtbl->Release(shown);
     }
@@ -494,6 +495,7 @@ static HRESULT WINAPI hooked_present(IDirect3DDevice9 *device, const RECT *sourc
 
     BOOL count_frame = FALSE;
     if (is_main) {
+        replay_showed();
         frame_rate_shown(&frame_rate, presented);
         if (!stats.has_window_start) {
             stats.has_window_start = TRUE;
