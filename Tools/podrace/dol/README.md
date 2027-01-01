@@ -146,7 +146,8 @@ include audio and background work. They measure SDK requests, including any retr
 DVDLowRead. They cannot tell when an individual read completed or how long a player waited.
 A request crossing a sampling boundary may fall on either side. Compare like routes and music
 settings. See the [disc timer](../disc-timer/README.md) for comparison with
-older benchmark results.
+older benchmark results, and [Two ways of running the disc on one Wii](../../../LSW1.md#two-ways-of-running-the-disc-on-one-wii)
+for whether starting the game from Swiss changes its loads.
 
 ## Reading a recording as it comes
 

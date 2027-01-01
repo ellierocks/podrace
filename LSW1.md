@@ -224,6 +224,56 @@ every session (`GL5E4F.patches`), so no movie plays without boundaries.
 test passes across a level load. If it fails, try the main loop's own end in `game/main.s` (the
 loop that reads the pending level, `0x804093B0`), as Brawl's profile does.
 
+### Two ways of running the disc on one Wii
+
+A runner starts the game from the Disc Channel, and `podrace.dol` starts it from Swiss. Nothing yet shows that the loads
+take the same time both ways. A replay that matches every sample doesn't, since it says nothing about time, and the disc
+timer doesn't run the game. `load-times.py pairs` compares two ways from runs made in pairs, and works the same for any
+other way of starting the disc.
+
+**Making the runs.** Ellie makes them.
+
+- One Wii, one disc, one memory card with the same save, one video mode and one capture setup.
+- The game's Music option the same in both. Music off and music on are two comparisons, each with its own runs.
+- The same route in both, since a load depends on where the drive last read. The record route's 17 levels in order
+  compare with the tables above. A run that skips some still compares in the loads it has.
+- In turns, so that a console warming up or a disc wearing in doesn't count for one side: one way, the other twice, the
+  first twice, and so on. The first run of a session doesn't count.
+- Three pairs at least, as fewer runs can't show how much a load varies by itself. Six or more to see a small gain that
+  goes the same way every time.
+- Film both at 60 fps and time both with `footage`. The Disc Channel can only be timed from video, and a video puts a
+  load's ends a little elsewhere than a recording does, so the two don't compare.
+
+```sh
+python3 Tools/podrace/load-times.py footage disc1.mkv -o disc1.json    # and so on for each video
+python3 Tools/podrace/load-times.py pairs --reference disc1.json disc2.json disc3.json   # what the Disc Channel varies by
+python3 Tools/podrace/load-times.py pairs --reference disc1.json disc2.json disc3.json \
+    --candidate swiss1.json swiss2.json swiss3.json --names "Disc Channel" Swiss
+```
+
+The nth file of each list is a pair. Run it on the reference runs alone first: what they vary by is the smallest
+difference that could be seen, and more runs are the only way to see a smaller one.
+
+**What it says.**
+
+- **A load** is the same when the middle difference of its pairs is within what the reference runs of that load vary
+  by, plus a frame for a video. One run with an odd load doesn't change that, and is counted under "Outside it".
+- **A run** is the sum of the loads that every run has, against what that sum varies by between reference runs. A gain
+  of a few frames in every load hides in what one load varies by and shows here.
+- **A lean** is the candidate's sum being faster in nearly every pair. Six pairs that all go one way are the fewest
+  that chance doesn't explain (1 in 32). The loads of one run don't count one by one for this, as a warm drive can move
+  them all together.
+- **The verdict** is "faster", "slower" or "different" if any load, the sum or the lean says so, and "can't tell" with
+  under three reference runs, no pairs, or a video against a recording.
+
+Two `console` results compare too, as when both ways record. Then it also lists the rooms that both went through and
+the DVD requests and bytes of each load. A room's time runs from the game asking for it to having it, so the player's
+way through the door is in it, and rooms don't count for the verdict.
+
+**What it can't show.** Rooms and the Diner from video. The time of a whole run, since the play differs: the sum of
+the loads stands for it. Whether the game runs at the same speed between loads. And nothing about a way of starting the
+disc that hasn't been run on the Wii itself.
+
 ## Player names
 
 The names over the players are drawn by the game itself, by the mod

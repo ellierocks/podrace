@@ -55,6 +55,10 @@ retraces. The JSON keeps three overlapping intervals in `transitions`. Don't add
 - `queue` measures continuous loader work, which can happen while the player moves.
   Neither a request nor a busy queue proves the player was blocked.
 
+To compare two ways of starting the disc on one Wii, such as the Disc Channel and Swiss, see
+[Two ways of running the disc on one Wii](../../../LSW1.md#two-ways-of-running-the-disc-on-one-wii). The timer only
+runs in GameCube mode and with music off, so it can't stand in for those runs.
+
 Resets and interrupted openings never count as completed loads. Compare the same route and
 settings. In particular, a wrong warp during a chapter cannot extend its earlier opening.
 The game flag is a proxy for Start becoming available. Footage of the same run can check it.
