@@ -14,15 +14,13 @@ pub struct DeadZone {
     pub model: Option<[u16; 2]>,
 }
 
-/// A gamepad's stick for the GameCube game. The emulator has it from GCPadNew.ini, so this is for putting it back
-/// there when that gamepad is: another one doesn't get it.
+/// The gamepad that a port's calibration and dead zone in GCPadNew.ini were made on. The emulator leaves them out
+/// for another one (gc_sticks::configure).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct GamepadStick {
     pub gamepad: String,
+    /// As it was measured, for the Controls page.
     pub shape: Option<crate::pc_stick::Shape>,
-    pub dead: Option<u8>,
-    /// It's in GCPadNew.ini now.
-    pub in_use: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

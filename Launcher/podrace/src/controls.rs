@@ -773,6 +773,12 @@ pub fn stick(user: &Path, port: u8) -> Stick {
     }
 }
 
+/// All that is set for a port, to see if it changed.
+pub fn port_lines(user: &Path, port: u8) -> Vec<String> {
+    let lines = read_pad(user);
+    section(&lines, port).map(|r| lines[r].to_vec()).unwrap_or_default()
+}
+
 /// Calibrates a port's gamepad stick, or with None, takes that off.
 pub fn set_stick(user: &Path, port: u8, shape: Option<&crate::pc_stick::Shape>) -> std::io::Result<()> {
     edit_port(user, port, |body| {
@@ -915,7 +921,7 @@ mod tests {
         assert_eq!(pad_line_in(&user, 2, CENTER), "Main Stick/Center = 10.00 -5.00");
         // No way counts as further than a good stick's.
         let line = pad_line_in(&user, 2, CALIBRATION);
-        assert!(line.starts_with("Main Stick/Calibration = 70.") && line.matches(' ').count() == 10, "{line}");
+        assert!(line.starts_with("Main Stick/Calibration = 71.") && line.matches(' ').count() == 10, "{line}");
         for dead in 15..=60 {
             set_dead_zone(&user, 2, Some(dead)).unwrap();
             assert_eq!(stick(&user, 2), Stick { calibrated: true, dead });

@@ -963,3 +963,34 @@ fn every_page_follows_the_keyboard() {
     }
     assert!(wrong.is_empty(), "{} out of view:\n{}", wrong.len(), wrong.join("\n"));
 }
+
+#[test]
+fn a_gamepads_stick_is_kept_until_another_one_is_set_up() {
+    use super::gc_stick::set_gamepad_stick;
+    let user = tempfile::tempdir().unwrap();
+    let user = user.path();
+    controls::reset_defaults(user).unwrap();
+    let mut settings = settings::Settings::default();
+    let shape = |rest| crate::pc_stick::Shape {
+        rest,
+        ways: [[9, 0], [9, 9], [0, 9], [-9, 9], [-9, 0], [-9, -9], [0, -9], [9, -9]].map(|way| way.map(|v: i16| v * 3000)),
+    };
+    // From a Dolphin, before Podrace knew which gamepad it was for.
+    controls::set_stick(user, 1, Some(&shape([900, 0]))).unwrap();
+    let imported = controls::port_lines(user, 1);
+    set_gamepad_stick(&mut settings, user, 1, "A", None, Some(30)).unwrap();
+    let kept = &settings.gc_gamepad_sticks[&1];
+    assert_eq!((kept.gamepad.as_str(), kept.shape), ("A", None));
+    assert_eq!(controls::stick(user, 1), controls::Stick { calibrated: true, dead: 30 });
+    set_gamepad_stick(&mut settings, user, 1, "A", None, Some(15)).unwrap();
+    assert_eq!(controls::port_lines(user, 1), imported);
+    // Another one's dead zone doesn't come with the first one's calibration.
+    set_gamepad_stick(&mut settings, user, 1, "B", None, Some(20)).unwrap();
+    assert_eq!(settings.gc_gamepad_sticks[&1].gamepad, "B");
+    assert_eq!(controls::stick(user, 1), controls::Stick { calibrated: false, dead: 20 });
+    set_gamepad_stick(&mut settings, user, 1, "B", Some(Some(shape([0, 0]))), None).unwrap();
+    assert_eq!(controls::stick(user, 1), controls::Stick { calibrated: true, dead: 20 });
+    assert_eq!(settings.gc_gamepad_sticks[&1].shape, Some(shape([0, 0])));
+    set_gamepad_stick(&mut settings, user, 1, "B", Some(None), Some(15)).unwrap();
+    assert!(settings.gc_gamepad_sticks.is_empty());
+}

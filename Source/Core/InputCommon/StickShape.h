@@ -5,7 +5,9 @@
 
 #include <array>
 #include <optional>
+#include <string>
 #include <string_view>
+#include <vector>
 
 #include "Common/CommonTypes.h"
 
@@ -35,6 +37,10 @@ constexpr double GAME_DEAD_ZONE = 0.15;
 // By adapter port. `shapes` is as in "1:0,0,...;2:..." (a port, then 18 numbers) and `dead_zones` as in
 // "1:20,2:35" (a port, then percent). A text that can't be read counts as empty.
 std::array<StickTuning, 4> ReadStickTunings(std::string_view shapes, std::string_view dead_zones);
+
+// Whether the gamepad there now is another type than a port's calibration was made on. `gamepads` is as
+// in "1:SDL/0/DualSense<tab>2:SDL/1/Xbox 360 Controller", and `devices` are the connected ones.
+bool IsAnotherGamepad(std::string_view gamepads, int port, const std::vector<std::string>& devices);
 
 // Has a stick rest in the middle, reach as far as a good one, and start past its dead zone. What is left
 // of the tilt still goes from nothing to full.

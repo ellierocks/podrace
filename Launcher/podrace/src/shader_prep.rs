@@ -189,6 +189,8 @@ fn command(key: &Key, user: &Path) -> Command {
         .env("PODRACE_LAUNCHER_CONFIG", "1")
         .env("ORCA_SESSION", "1")
         .env("ORCA_SOLO", "1")
+        // The adapter stays free for the Controls page and the next game.
+        .env("ORCA_NO_LOCAL_INPUT", "1")
         // Close when the input does, on every system.
         .env("ORCA_TEST_COMMANDS", "1")
         // A game stops waiting after a minute. Nobody waits for this one.

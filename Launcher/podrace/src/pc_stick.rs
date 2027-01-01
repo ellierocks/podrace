@@ -36,18 +36,66 @@ fn turn(degrees: f32) -> f32 {
     degrees - (degrees / 360.0).round() * 360.0
 }
 
+fn cross(a: [f32; 2], b: [f32; 2]) -> f32 {
+    a[0] * b[1] - a[1] * b[0]
+}
+
 impl Shape {
     /// For PODRACE_PC_STICKS. The game takes each way as the edge of a circle, but many controllers and tools go to
     /// 100% of both axes in a corner. The edge there is where the circle is: with the corner itself, one that's
     /// only nearly as far would walk.
     pub fn encode(&self, device: u8) -> String {
-        let ways = self.ways.map(|way| {
-            let from = [0, 1].map(|i| f32::from(way[i]) - f32::from(self.rest[i]));
-            let past = (from[0].hypot(from[1]) / FULL).max(1.0);
-            [0, 1].map(|i| (f32::from(self.rest[i]) + from[i] / past).round() as i16)
-        });
+        let ways = self.edge().map(|from| [0, 1].map(|i| (f32::from(self.rest[i]) + from[i]).round() as i16));
         let numbers = std::iter::once(&self.rest).chain(&ways).flatten();
         format!("{device}:{}", numbers.map(i16::to_string).collect::<Vec<_>>().join(","))
+    }
+
+    /// How far each way goes from where it rests, and no further than a circle.
+    fn edge(&self) -> [[f32; 2]; 8] {
+        self.ways.map(|way| {
+            let from = [0, 1].map(|i| f32::from(way[i]) - f32::from(self.rest[i]));
+            let past = (from[0].hypot(from[1]) / FULL).max(1.0);
+            from.map(|v| v / past)
+        })
+    }
+
+    /// Whether the game and the emulator take it. They leave out every calibration if one is wrong
+    /// (stick_shape_valid in Launcher/pc/devices.c and IsValid in StickShape.cpp).
+    fn valid(&self) -> bool {
+        let edge = self.edge();
+        (0..8).all(|i| {
+            let (a, b) = (edge[i], edge[(i + 1) % 8]);
+            let long = [a, b].map(|v| v[0].hypot(v[1]));
+            // A little more than they ask for, as the numbers are rounded.
+            long[0] > 0.255 * FULL && cross(a, b) > 0.255 * long[0] * long[1] && a[0] * b[0] + a[1] * b[1] > 0.0
+        })
+    }
+
+    /// The edge that Dolphin has of a gamepad it's calibrated for: as far as the real one each way, but on exactly
+    /// every 45°, wherever it was measured.
+    fn dolphin_edge(&self) -> [[f32; 2]; 8] {
+        let gate = self.gate();
+        std::array::from_fn(|i| {
+            let (y, x) = (i as f32 * 45.0).to_radians().sin_cos();
+            [x, y].map(|v| v * gate[i] * FULL)
+        })
+    }
+
+    /// How far a stick at `place` is tilted, where 1 is full tilt, if it reaches as far as `edge`. This is what
+    /// stick_calibrate (Launcher/pc/devices.c), StickShape.cpp and Dolphin's Reshape make of it.
+    fn tilt(&self, edge: [[f32; 2]; 8], place: [f32; 2]) -> f32 {
+        let at = [0, 1].map(|i| place[i] * FULL - f32::from(self.rest[i]));
+        for i in 0..8 {
+            let (a, b) = (edge[i], edge[(i + 1) % 8]);
+            // As so much of the one way and so much of the next.
+            let whole = cross(a, b);
+            let (one, two) = (cross(at, b) / whole, cross(a, at) / whole);
+            if one >= 0.0 && two >= 0.0 {
+                // Dolphin takes both together, the others a little less between two ways.
+                return one + two;
+            }
+        }
+        f32::INFINITY
     }
 
     /// How far it goes each way, where 1 is a whole axis.
@@ -71,15 +119,16 @@ impl Shape {
 }
 
 /// How far a GameCube controller's stick goes, of what its numbers could say (MAIN_STICK_GATE_RADIUS in Dolphin).
-pub const GATE: f32 = 0.7874016;
+pub const GATE: f32 = 0.7937125;
 
 /// The largest dead zone a player can choose, in percent of full tilt.
 pub const MOST_DEAD: u8 = 60;
 
 /// A dead zone that hides where a stick comes to rest, `off` being how far from the middle that is at the most, of
-/// full tilt. It leaves room for more wear, and is never below the `usual` one.
-pub fn safe_dead_zone(off: f32, usual: u8) -> u8 {
-    ((off * 1.25 + 0.04) * 100.0).ceil().clamp(f32::from(usual), f32::from(MOST_DEAD)) as u8
+/// full tilt. It leaves room for more wear, and is never below the `usual` one. None if the largest can't hide it.
+fn safe_dead_zone(off: f32, usual: u8) -> Option<u8> {
+    let most = f32::from(MOST_DEAD);
+    (off * 100.0 <= most - 2.0).then(|| ((off * 1.25 + 0.04) * 100.0).ceil().clamp(f32::from(usual), most) as u8)
 }
 
 /// For PODRACE_PC_DEAD_ZONES and PODRACE_GC_DEAD_ZONES: a device or port, then percent.
@@ -91,6 +140,10 @@ pub fn encode_dead_zones(zones: &std::collections::BTreeMap<u8, u8>) -> String {
 const STILL: Duration = Duration::from_millis(500);
 /// The same each time it's let go after that.
 const STILL_AGAIN: Duration = Duration::from_millis(250);
+/// Longer than this to come to rest, and it may never do so.
+const LONG: Duration = Duration::from_secs(5);
+/// Further than this isn't at rest.
+const PUSHED: f32 = 0.35;
 const TURNS: f32 = 2.0;
 /// How often it has to come back. A worn one rests somewhere else each time.
 pub const RETURNS: usize = 5;
@@ -99,6 +152,8 @@ pub const RETURNS: usize = 5;
 #[derive(Debug)]
 pub struct Rolling {
     pub device: u8,
+    /// The gamepad's name, where that isn't in `device`.
+    pub gamepad: Option<String>,
     /// A GameCube stick, whose edge has a notch each way.
     notches: bool,
     recent: VecDeque<(Instant, [f32; 2])>,
@@ -112,14 +167,36 @@ pub struct Rolling {
     spots: Vec<([f32; 2], f32)>,
     /// It was pushed since it last came to rest.
     away: bool,
+    /// When it began to come to rest, until it has.
+    settling: Option<Instant>,
+    /// That takes too long.
+    pub restless: bool,
 }
 
 /// What a calibration found.
 #[derive(Debug, PartialEq)]
 pub struct Found {
     pub shape: Shape,
-    /// How far from `shape.rest` it came to rest at the most, of how far it goes.
-    pub off: f32,
+    /// Where it came to rest each time, and how far it got from there while it did.
+    spots: Vec<([f32; 2], f32)>,
+}
+
+impl Found {
+    /// The furthest tilt it came to rest at, once it's calibrated. 1 is full tilt.
+    fn off(&self, edge: [[f32; 2]; 8]) -> f32 {
+        let least = edge.map(|v| v[0].hypot(v[1]) / FULL).into_iter().fold(1.0, f32::min);
+        self.spots.iter().map(|(spot, off)| self.shape.tilt(edge, *spot) + off / least).fold(0.0, f32::max)
+    }
+
+    /// The smallest dead zone that is safe with this calibration, or None if the stick is too worn for any.
+    pub fn dead_zone(&self, usual: u8) -> Option<u8> {
+        self.shape.valid().then(|| safe_dead_zone(self.off(self.shape.edge()), usual))?
+    }
+
+    /// The same for a gamepad that Dolphin calibrates.
+    pub fn dolphin_dead_zone(&self, usual: u8) -> Option<u8> {
+        self.shape.valid().then(|| safe_dead_zone(self.off(self.shape.dolphin_edge()), usual))?
+    }
 }
 
 #[derive(Debug, PartialEq)]
@@ -139,6 +216,7 @@ impl Rolling {
     pub fn new(device: u8, notches: bool) -> Self {
         Self {
             device,
+            gamepad: None,
             notches,
             recent: VecDeque::new(),
             rest: None,
@@ -148,16 +226,21 @@ impl Rolling {
             edge: None,
             spots: Vec::new(),
             away: false,
+            settling: None,
+            restless: false,
         }
     }
 
     /// Where it went, oldest first. Without a move it's still where it was, so say that place again.
     pub fn feed(&mut self, place: Place, now: Instant) {
+        // From the middle of its numbers, as where it comes to rest can be off to either side.
+        let pushed = polar([0.0; 2], unit(place)).0 > PUSHED;
         match (self.rest, self.edge) {
             (None, _) => {
-                let Some((middle, off)) = self.settle(unit(place), now, STILL) else { return };
-                self.rest = Some(middle.map(|v| (v * FULL).round() as i16));
-                self.spots.push((middle, off));
+                if let Some((middle, off)) = self.settle(unit(place), now, STILL) {
+                    self.rest = Some(middle.map(|v| (v * FULL).round() as i16));
+                    self.spots.push((middle, off));
+                }
             }
             (Some(rest), None) => {
                 self.roll(unit(rest), place);
@@ -168,8 +251,8 @@ impl Rolling {
                     self.away = true;
                 }
             }
-            (Some(rest), Some(_)) if self.spots.len() <= RETURNS => {
-                if polar(unit(rest), unit(place)).0 > 0.35 {
+            (Some(_), Some(_)) if self.spots.len() <= RETURNS => {
+                if pushed {
                     self.away = true;
                     self.recent.clear();
                 } else if self.away {
@@ -181,6 +264,11 @@ impl Rolling {
             }
             _ => {}
         }
+        // One that is let go of can still go past PUSHED now and then.
+        let held = polar([0.0; 2], unit(place)).0 > 0.5;
+        let waits = self.rest.is_none() || (self.edge.is_some() && self.away && !held);
+        self.settling = waits.then(|| self.settling.unwrap_or(now));
+        self.restless = self.settling.is_some_and(|since| now.duration_since(since) > LONG);
     }
 
     /// Where it stayed for `long`, and how far it got from there meanwhile.
@@ -254,7 +342,9 @@ impl Rolling {
     }
 
     pub fn step(&self) -> Step {
-        let Some(first) = self.rest else { return Step::Rest };
+        if self.rest.is_none() {
+            return Step::Rest;
+        }
         let Some(ways) = self.edge else {
             return match self.rolled() {
                 Some(_) => Step::Short,
@@ -270,10 +360,8 @@ impl Rolling {
             let along = self.spots.iter().map(|(spot, _)| spot[i]);
             (along.clone().fold(f32::MAX, f32::min) + along.fold(f32::MIN, f32::max)) / 2.0
         });
-        let off = self.spots.iter().map(|(spot, off)| polar(middle, *spot).0 + off).fold(0.0, f32::max);
-        let least = Shape { rest: first, ways }.reach().into_iter().fold(f32::MAX, f32::min);
-        let rest = middle.map(|v| (v * FULL).round() as i16);
-        Step::Done(Found { shape: Shape { rest, ways }, off: off / least.min(1.0) })
+        let shape = Shape { rest: middle.map(|v| (v * FULL).round() as i16), ways };
+        Step::Done(Found { shape, spots: self.spots.clone() })
     }
 }
 
@@ -329,9 +417,9 @@ mod tests {
             let off = (degrees - 4.0).rem_euclid(45.0) - 22.5;
             0.7 * 22.5f32.to_radians().cos() / off.to_radians().cos()
         };
-        let Found { shape, off } = returned(rolled(true, [0.05, -0.04], edge), &[[0.05, -0.04]; RETURNS]);
-        assert!(off < 0.001);
-        assert_eq!(safe_dead_zone(off, 15), 15);
+        let found = returned(rolled(true, [0.05, -0.04], edge), &[[0.05, -0.04]; RETURNS]);
+        assert_eq!(found.dead_zone(15), Some(15));
+        let shape = found.shape;
         for (i, way) in shape.ways.into_iter().enumerate() {
             let (far, angle) = polar(unit(shape.rest), unit(way));
             assert!((far - 0.7).abs() < 0.01, "{i}: {far}");
@@ -354,16 +442,84 @@ mod tests {
     #[test]
     fn a_dead_zone_hides_every_place_a_worn_stick_comes_back_to() {
         let spots = [[0.25, 0.0], [-0.1, 0.05], [0.0, 0.1], [0.05, -0.1], [0.0, 0.0]];
-        let Found { shape, off } = returned(rolled(false, [0.0; 2], |_| 1.0), &spots);
+        let found = returned(rolled(false, [0.0; 2], |_| 1.0), &spots);
+        let shape = found.shape;
         let [x, y] = unit(shape.rest);
         assert!((x - 0.075).abs() < 0.001 && y.abs() < 0.001, "{x} {y}");
-        let dead = safe_dead_zone(off, 24);
+        let dead = found.dead_zone(24).unwrap();
         for spot in spots {
             assert!(polar([x, y], spot).0 * 100.0 < f32::from(dead) - 4.0, "{spot:?} {dead}");
         }
         assert!(dead > 24 && dead < 30, "{dead}");
-        assert_eq!(safe_dead_zone(0.0, 24), 24);
-        assert_eq!(safe_dead_zone(0.9, 24), MOST_DEAD);
+        assert_eq!(safe_dead_zone(0.0, 24), Some(24));
+        assert_eq!(safe_dead_zone(0.55, 24), Some(MOST_DEAD));
+        assert_eq!(safe_dead_zone(0.9, 24), None);
+    }
+
+    #[test]
+    fn a_dead_zone_is_measured_from_the_middle_it_ends_up_with() {
+        // On the adapter, worn to the right: 54 one way and 89 the other, and it comes back up to 36 to the right.
+        let edge = |degrees: f32| if degrees.to_radians().cos() > 0.9 { 54.0 / 128.0 } else { 89.0 / 128.0 };
+        let spots = [[36.0 / 128.0, 0.0], [0.0; 2], [0.0; 2], [0.0; 2], [0.0; 2]];
+        let found = returned(rolled(true, [0.0; 2], edge), &spots);
+        // 18 of the 36 left on that side.
+        assert!(found.dead_zone(15).unwrap() > 51, "{found:?}");
+        // The game wouldn't take one with less than a quarter left.
+        let shorter = |degrees: f32| if degrees.to_radians().cos() > 0.9 { 46.0 / 128.0 } else { 76.0 / 128.0 };
+        let found = returned(rolled(true, [0.0; 2], shorter), &spots.map(|[x, y]| [x * 32.0 / 36.0, y]));
+        assert_eq!(found.dead_zone(15), None, "{found:?}");
+    }
+
+    #[test]
+    fn dolphin_has_every_way_at_its_own_angle() {
+        // Measured around a place low down, so the ways are at other angles around the middle it ends up with.
+        let edge = |degrees: f32| match degrees.rem_euclid(360.0) {
+            d if !(22.5..337.5).contains(&d) => 0.5,
+            d if (247.5..292.5).contains(&d) => 0.75,
+            _ => 0.82,
+        };
+        let spots = [[0.269, 0.12], [-0.269, 0.0], [0.0, 0.25], [0.0; 2], [0.0; 2]];
+        let found = returned(rolled(false, [0.0, -0.25], edge), &spots);
+        let shape = found.shape;
+        // Dolphin's own way: how far it is, of how far it goes at that angle.
+        for (spot, _) in &found.spots {
+            let (far, angle) = polar(unit(shape.rest), *spot);
+            if far < 0.01 {
+                continue;
+            }
+            let (i, past) = ((angle.rem_euclid(360.0) / 45.0) as usize, (angle.rem_euclid(45.0)).to_radians());
+            let (a, b) = (shape.gate()[i % 8], shape.gate()[(i + 1) % 8]);
+            let eighth = 45f32.to_radians();
+            let edge = a * b * eighth.sin() / (b * (eighth - past).sin() + a * past.sin());
+            assert!((shape.tilt(shape.dolphin_edge(), *spot) - far / edge).abs() < 0.001, "{spot:?}");
+        }
+        assert!(found.off(shape.dolphin_edge()) > found.off(shape.edge()));
+        assert_eq!(found.dolphin_dead_zone(15), None);
+    }
+
+    #[test]
+    fn it_can_come_back_to_the_other_side_of_the_middle() {
+        let spots = [[-0.2, 0.0], [0.2, 0.0], [-0.2, 0.0], [0.2, 0.0], [0.0, 0.0]];
+        let found = returned(rolled(false, [0.2, 0.0], |_| 0.79), &spots);
+        assert!(found.shape.rest[0].abs() < 10 && found.dead_zone(24) > Some(24), "{found:?}");
+    }
+
+    #[test]
+    fn a_stick_that_never_holds_still_is_restless() {
+        let mut rolling = Rolling::new(5, false);
+        let began = Instant::now();
+        for ms in (0..8000).step_by(16) {
+            rolling.feed(at(if ms / 16 % 2 == 0 { 0.1 } else { -0.1 }, 0.0), began + Duration::from_millis(ms));
+            assert_eq!(rolling.restless, ms > 5000, "{ms}");
+        }
+        assert_eq!(rolling.step(), Step::Rest);
+        // Nor one that goes past where it counts as pushed.
+        let mut rolling = rolled(false, [0.0; 2], |_| 1.0);
+        let began = Instant::now() + Duration::from_secs(10);
+        for ms in (0..6000).step_by(16) {
+            rolling.feed(at(if ms / 16 % 2 == 0 { 0.28 } else { 0.36 }, 0.0), began + Duration::from_millis(ms));
+        }
+        assert!(rolling.restless);
     }
 
     #[test]

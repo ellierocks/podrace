@@ -80,7 +80,7 @@ impl Reports for Seen {
 pub fn command(emulator: &Path, user: &Path) -> Command {
     let mut command = Command::new(emulator);
     command.arg("--sticks").arg("-u").arg(user);
-    for var in ["ORCA_SESSION", STICKS, DEAD_ZONES] {
+    for var in ["ORCA_SESSION", STICKS, DEAD_ZONES, GAMEPADS] {
         command.env_remove(var);
     }
     command
@@ -88,13 +88,21 @@ pub fn command(emulator: &Path, user: &Path) -> Command {
 
 const STICKS: &str = "PODRACE_GC_STICKS";
 const DEAD_ZONES: &str = "PODRACE_GC_DEAD_ZONES";
+const GAMEPADS: &str = "PODRACE_GC_GAMEPADS";
 
 /// Gives the emulator what was set for the adapter's ports (InputCommon/StickShape.h). A gamepad's is in
-/// GCPadNew.ini (controls::set_stick).
-pub fn configure(command: &mut Command, settings: &crate::settings::Settings) {
+/// GCPadNew.ini (controls::set_stick), so for those it gets the gamepad that was for.
+pub fn configure(command: &mut Command, settings: &crate::settings::Settings, user: &Path) {
     let sticks: Vec<_> = settings.gc_adapter_sticks.iter().map(|(port, shape)| shape.encode(*port)).collect();
     let dead_zones = crate::pc_stick::encode_dead_zones(&settings.gc_adapter_dead_zones);
-    for (var, text) in [(STICKS, sticks.join(";")), (DEAD_ZONES, dead_zones)] {
+    let gamepads: Vec<_> = settings
+        .gc_gamepad_sticks
+        .iter()
+        .map(|(port, stick)| {
+            format!("{port}:SDL/{}/{}", crate::controls::port_bindings(user, *port).gamepad, stick.gamepad)
+        })
+        .collect();
+    for (var, text) in [(STICKS, sticks.join(";")), (DEAD_ZONES, dead_zones), (GAMEPADS, gamepads.join("\t"))] {
         if text.is_empty() {
             command.env_remove(var);
         } else {
@@ -106,6 +114,7 @@ pub fn configure(command: &mut Command, settings: &crate::settings::Settings) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::settings::GamepadStick;
 
     #[test]
     fn the_emulators_lines_become_sticks() {
@@ -130,16 +139,20 @@ mod tests {
         let mut settings = crate::settings::Settings::default();
         let env = |settings: &_| {
             let mut command = Command::new("x");
-            configure(&mut command, settings);
-            [STICKS, DEAD_ZONES].map(|var| {
+            configure(&mut command, settings, Path::new("no such folder"));
+            [STICKS, DEAD_ZONES, GAMEPADS].map(|var| {
                 let value = command.get_envs().find(|(k, _)| *k == var).and_then(|(_, v)| v);
                 value.map(|v| v.to_string_lossy().into_owned())
             })
         };
-        assert_eq!(env(&settings), [None, None]);
+        assert_eq!(env(&settings), [None, None, None]);
         let shape = crate::pc_stick::Shape { rest: [3, 4], ways: [[5, 6]; 8] };
         settings.gc_adapter_sticks.insert(2, shape);
         settings.gc_adapter_dead_zones.extend([(1, 20), (2, 35)]);
-        assert_eq!(env(&settings), [Some(shape.encode(2)), Some("1:20,2:35".into())]);
+        for (port, name) in [(1, "DualSense"), (2, "Xbox 360 Controller")] {
+            settings.gc_gamepad_sticks.insert(port, GamepadStick { gamepad: name.into(), shape: None });
+        }
+        let gamepads = "1:SDL/0/DualSense\t2:SDL/1/Xbox 360 Controller";
+        assert_eq!(env(&settings), [Some(shape.encode(2)), Some("1:20,2:35".into()), Some(gamepads.into())]);
     }
 }

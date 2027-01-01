@@ -124,6 +124,28 @@ std::array<StickTuning, 4> ReadStickTunings(std::string_view shapes, std::string
   return tunings;
 }
 
+bool IsAnotherGamepad(std::string_view gamepads, int port, const std::vector<std::string>& devices)
+{
+  for (const std::string& entry : SplitString(std::string(gamepads), '\t'))
+  {
+    const auto of = PortText(entry);
+    if (!of || of->first != static_cast<std::size_t>(port))
+      continue;
+    const std::string& wanted = of->second;
+    // "SDL/0/"
+    const std::size_t name = wanted.find('/', wanted.find('/') + 1);
+    if (name == std::string::npos)
+      return false;
+    const std::string place = wanted.substr(0, name + 1);
+    for (const std::string& device : devices)
+    {
+      if (device.starts_with(place))
+        return device != wanted;
+    }
+  }
+  return false;
+}
+
 void TuneStick(const StickTuning& tuning, u8* x, u8* y)
 {
   const bool dead = tuning.dead_zone > GAME_DEAD_ZONE;

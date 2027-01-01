@@ -89,9 +89,9 @@ TEST(StickShape, ACalibratedGamepadFeelsLikeAGoodOneThatIsNot)
 {
   const GamepadStick good;
   GamepadStick same, worn;
-  same.SetCalibrationData(std::vector<double>(8, 0.7874));
+  same.SetCalibrationData(std::vector<double>(8, 0.7937));
   // Rests up to the right, and goes 80% as far.
-  worn.SetCalibrationData(std::vector<double>(8, 0.8 * 0.7874));
+  worn.SetCalibrationData(std::vector<double>(8, 0.8 * 0.7937));
   worn.SetCenter({0.1, 0.05});
   for (int degrees = 0; degrees < 360; degrees += 5)
   {
@@ -111,6 +111,10 @@ TEST(StickShape, ACalibratedGamepadFeelsLikeAGoodOneThatIsNot)
   EXPECT_EQ(worn.At(0, 0), (Bytes{0, 0}));
   EXPECT_EQ(worn.At(0, 1)[0], 0);
   EXPECT_EQ(worn.At(-1, 0)[1], 0);
+  // Another type of gamepad in its place plays as if nothing was set.
+  worn.SetTuningUsed(false);
+  EXPECT_EQ(worn.At(0.1, 0.05), good.At(0.1, 0.05));
+  EXPECT_EQ(worn.At(0.5, 0.5), good.At(0.5, 0.5));
 }
 
 TEST(StickShape, TextThatCannotBeReadIsLeftOut)
@@ -125,4 +129,18 @@ TEST(StickShape, TextThatCannotBeReadIsLeftOut)
     for (const auto& tuning : ReadStickTunings("", text))
       EXPECT_EQ(tuning.dead_zone, 0) << text;
   }
+}
+
+TEST(StickShape, ACalibrationIsOnlyForTheGamepadItWasMadeOn)
+{
+  const char* const made_on = "1:SDL/0/DualSense\t2:SDL/1/Xbox/360";
+  EXPECT_FALSE(InputCommon::IsAnotherGamepad(made_on, 0, {"SDL/0/DualSense", "SDL/1/DualSense"}));
+  EXPECT_TRUE(InputCommon::IsAnotherGamepad(made_on, 1, {"SDL/0/DualSense", "SDL/1/DualSense"}));
+  EXPECT_FALSE(InputCommon::IsAnotherGamepad(made_on, 1, {"SDL/1/Xbox/360"}));
+  EXPECT_TRUE(InputCommon::IsAnotherGamepad(made_on, 0, {"XInput2/0/Keyboard", "SDL/0/DualSense 2"}));
+  // Not connected, or nothing known about it.
+  EXPECT_FALSE(InputCommon::IsAnotherGamepad(made_on, 0, {"SDL/10/Another"}));
+  EXPECT_FALSE(InputCommon::IsAnotherGamepad(made_on, 2, {"SDL/2/Another"}));
+  EXPECT_FALSE(InputCommon::IsAnotherGamepad("", 0, {"SDL/0/Another"}));
+  EXPECT_FALSE(InputCommon::IsAnotherGamepad("1:SDL", 0, {"SDL/0/Another"}));
 }
