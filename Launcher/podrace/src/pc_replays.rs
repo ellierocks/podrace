@@ -398,13 +398,15 @@ impl Clock {
             return ms;
         }
         let after = self.after[..after].last();
-        let before = next.checked_sub(1).map(|i| self.frames[i]);
-        let guess = [before, after.copied()]
+        let before = next.checked_sub(1).map(|i| &self.frames[i]);
+        // From the nearest of them, and the event if both are of one frame, as it came later. A load's event is
+        // some milliseconds into its step. Were it to count for longer than until the next entry, every frame
+        // after it would be that much late but for those with an entry, and a video would stop and jump at each.
+        let guess = before
             .into_iter()
-            .flatten()
-            .map(|(f, ms)| ms.saturating_add(replays::frames_ms(frame - f, false)))
-            .max()
-            .unwrap_or_else(|| replays::frames_ms(frame, false));
+            .chain(after)
+            .max_by_key(|&&(f, _)| f)
+            .map_or_else(|| replays::frames_ms(frame, false), |&(f, ms)| ms.saturating_add(replays::frames_ms(frame - f, false)));
         known.map_or(guess, |&(_, ms)| guess.min(ms))
     }
 
@@ -437,6 +439,22 @@ fn playback_clock_matches_random_access_at_every_frame() {
     };
     for clock in [Clock { after: clock.after.clone(), ..Clock::default() }, clock] {
         assert!(clock.times(60).eq((1..=60).map(|frame| clock.ms(frame))));
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn a_load_does_not_shift_the_frames_after_the_next_known_time() {
+    // The load ended 41 ms after its frame would have been, which the game then caught up on.
+    let clock = Clock {
+        frames: vec![(1, 800), (30, 1283), (60, 1783), (90, 2283)],
+        after: vec![(40, 1490)],
+        ..Clock::default()
+    };
+    assert_eq!((clock.ms(40), clock.ms(41), clock.ms(59), clock.ms(60)), (1449, 1506, 1783, 1783));
+    for frame in 61..=120 {
+        let (from, ms) = if frame < 90 { (60, 1783) } else { (90, 2283) };
+        assert_eq!(clock.ms(frame), ms + replays::frames_ms(frame - from, false), "frame {frame}");
     }
 }
 
