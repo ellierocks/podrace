@@ -303,7 +303,7 @@ pub(super) fn choice<T: PartialEq>(
     let name = options.iter().find(|(v, _)| v == value).map_or("Custom", |(_, name)| name);
     ui.label(RichText::new(label).color(WEAK)).on_hover_text(help);
     ui.add_space(-6.0);
-    egui::ComboBox::from_id_salt(label)
+    drop_down(label)
         .selected_text(name)
         .width(ui.available_width())
         .show_ui(ui, |ui| {

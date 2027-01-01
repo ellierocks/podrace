@@ -29,23 +29,20 @@ impl App {
     /// The ways to add codes, in the page's Add menu.
     pub(super) fn add_codes_menu(&mut self, ui: &mut egui::Ui) {
         let locked = self.codes_locked();
-        let item = |ui: &mut egui::Ui, text: &str| {
-            ui.add_enabled(locked.is_none(), egui::Button::new(text))
-                .on_disabled_hover_text(locked.unwrap_or_default())
-        };
-        if item(ui, "Write a Gecko code").clicked() {
+        let item = |ui: &mut egui::Ui, text: &str, hint: &str| menu_item(ui, text, hint, locked);
+        if item(ui, "Write a Gecko code", "") {
             self.codes.add(vec![Code { name: "New code".into(), ..Code::default() }]);
             self.code_open = Some(self.codes.list.len() - 1);
         }
-        if item(ui, "Paste Gecko codes…").clicked() {
+        if item(ui, "Paste Gecko codes…", "") {
             self.paste = Some(String::new());
         }
-        if item(ui, "Gecko codes from a file…").clicked() {
+        if item(ui, "Gecko codes from a file…", "") {
             let dialog = rfd::FileDialog::new().add_filter("Codes", &["ini", "txt"]);
             self.ask(move || dialog.pick_file(), |app, path| app.import_codes_file(&path, &path.display().to_string()));
         }
         for ini in codes::dolphin_game_inis() {
-            if item(ui, "Gecko codes from Dolphin").on_hover_text(ini.display().to_string()).clicked() {
+            if item(ui, "Gecko codes from Dolphin", &ini.display().to_string()) {
                 self.import_codes_file(&ini, "Dolphin");
             }
         }

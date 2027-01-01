@@ -59,9 +59,21 @@ pub(super) const PANEL_GAP: f32 = 12.0;
 /// Inside every panel.
 pub(super) const PANEL_PAD: Margin = Margin { left: 18, right: 18, top: 14, bottom: 14 };
 
+/// Around the rows of a menu.
+pub(super) const MENU_PAD: i8 = 6;
+
 /// The heading font: the game's own lettering.
 pub(super) fn display(size: f32) -> FontId {
     FontId::new(size, FontFamily::Name(art::MENU.into()))
+}
+
+/// How menus and drop-down lists look: close rows, as wide as the menu, with room beside their words.
+pub(super) fn menu_style(style: &mut egui::Style) {
+    egui::containers::menu::menu_style(style);
+    style.spacing.menu_margin = Margin::same(MENU_PAD);
+    style.spacing.button_padding = egui::vec2(10.0, 0.0);
+    style.spacing.interact_size.y = 30.0;
+    style.spacing.item_spacing.y = 1.0;
 }
 
 pub fn style(ctx: &egui::Context) {
@@ -139,6 +151,8 @@ pub fn style(ctx: &egui::Context) {
         style.spacing.icon_width = 18.0;
         style.spacing.icon_width_inner = 10.0;
         style.spacing.icon_spacing = 8.0;
+        // Of hints. Menus have their own.
+        style.spacing.menu_margin = Margin::symmetric(10, 8);
         for (text_style, size) in [
             (egui::TextStyle::Body, 15.0),
             (egui::TextStyle::Button, 15.0),

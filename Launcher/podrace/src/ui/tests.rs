@@ -127,9 +127,22 @@ fn replay_card_renders_full_run_metadata_without_overflow() {
     }
 }
 
-pub(super) fn rasterize_egui(
+pub(super) fn rasterize_egui(width: u32, height: u32, draw: impl FnMut(&mut egui::Ui)) -> image::RgbaImage {
+    rasterize_pointed(width, height, &[], draw)
+}
+
+/// What a preview's pointer does with the first of these words on the screen.
+#[derive(Clone, Copy)]
+pub(super) enum Point {
+    Click(&'static str),
+    Rest(&'static str),
+}
+
+/// The picture once the pointer has done all that, each a few frames after the one before.
+pub(super) fn rasterize_pointed(
     width: u32,
     height: u32,
+    points: &[Point],
     mut draw: impl FnMut(&mut egui::Ui),
 ) -> image::RgbaImage {
     use std::collections::HashMap;
@@ -148,8 +161,21 @@ pub(super) fn rasterize_egui(
     };
     let mut textures: HashMap<TextureId, (usize, usize, Vec<Color32>)> = HashMap::new();
     let mut shapes = Vec::new();
-    for _ in 0..3 {
-        let mut out = ctx.run_ui(raw.clone(), |ui| {
+    let mut events = Vec::new();
+    for frame in 0..3 * (points.len() + 1) {
+        if let Some(point) = (frame / 3).checked_sub(1).filter(|_| frame % 3 == 0).map(|i| points[i]) {
+            let (Point::Click(words) | Point::Rest(words)) = point;
+            let shown = shape_texts(&shapes).into_iter().find(|(text, _)| text == words);
+            let pos = shown.unwrap_or_else(|| panic!("{words:?} isn't on the screen")).1.center();
+            events.push(egui::Event::PointerMoved(pos));
+            if matches!(point, Point::Click(_)) {
+                let (button, modifiers) = (egui::PointerButton::Primary, Default::default());
+                events.extend([true, false].map(|pressed| egui::Event::PointerButton { pos, button, pressed, modifiers }));
+            }
+        }
+        // Long enough apart for hints.
+        let raw = egui::RawInput { time: Some(frame as f64), events: std::mem::take(&mut events), ..raw.clone() };
+        let mut out = ctx.run_ui(raw, |ui| {
             egui::CentralPanel::default()
                 .frame(egui::Frame::new().fill(BG))
                 .show(ui, |ui| draw(ui));

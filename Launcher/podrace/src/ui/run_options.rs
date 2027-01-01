@@ -98,7 +98,7 @@ impl App {
         ui.spacing_mut().interact_size.y = 34.0; // The box's, so the label is level with it.
         ui.horizontal(|ui| {
             ui.label("Start from");
-            let shown = egui::ComboBox::from_id_salt("start from")
+            let shown = drop_down("start from")
                 .selected_text(pick.label())
                 .width(ui.available_width())
                 .truncate()

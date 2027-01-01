@@ -177,6 +177,80 @@ pub(super) fn list_row(ui: &mut egui::Ui, label: &str, add: impl FnOnce(&mut egu
     });
 }
 
+/// A drop-down list that looks like the menus.
+pub(super) fn drop_down(id: impl egui::AsIdSalt) -> egui::ComboBox<'static> {
+    egui::ComboBox::from_id_salt(id).popup_style(egui::style::StyleModifier::new(menu_style))
+}
+
+/// A button that opens a menu under it, level with its right edge. The menu stays for what is switched or
+/// scrolled in it: `menu_item` closes it.
+pub(super) fn menu_button<R>(
+    ui: &mut egui::Ui,
+    button: egui::Button<'_>,
+    add: impl FnOnce(&mut egui::Ui) -> R,
+) -> (egui::Response, Option<R>) {
+    let button = ui.add(button);
+    let menu = egui::Popup::menu(&button)
+        .align(egui::RectAlign::BOTTOM_END)
+        .gap(4.0)
+        .style(menu_style)
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
+    let shown = menu.show(|ui| {
+        ui.set_min_width(170.0);
+        add(ui)
+    });
+    (button, shown.map(|shown| shown.inner))
+}
+
+/// One thing to do in a menu. True once it's picked, which closes the menu. `off`: why it can't be picked now,
+/// said where the hint would be.
+pub(super) fn menu_item(ui: &mut egui::Ui, text: impl Into<RichText>, hint: &str, off: Option<&str>) -> bool {
+    let item = ui.add_enabled(off.is_none(), egui::Button::new(text.into()));
+    menu_hint(&item, off.unwrap_or(hint));
+    if item.clicked() {
+        ui.close();
+    }
+    item.clicked()
+}
+
+/// Says more about a part of a menu, beside the menu so that it covers none of the rest.
+fn menu_hint(part: &egui::Response, hint: &str) {
+    if hint.is_empty() {
+        return;
+    }
+    let mut tip = if part.enabled() { egui::Tooltip::for_enabled(part) } else { egui::Tooltip::for_disabled(part) };
+    tip.popup = tip.popup.align(egui::RectAlign::RIGHT_START).align_alternatives(&[
+        egui::RectAlign::LEFT_START,
+        egui::RectAlign::RIGHT_END,
+        egui::RectAlign::LEFT_END,
+        egui::RectAlign::BOTTOM_START,
+    ]);
+    tip.gap(f32::from(MENU_PAD) + 6.0).width(300.0).show(|ui| ui.label(hint));
+}
+
+/// A switch in a menu. All of its row flips it.
+pub(super) fn menu_switch(ui: &mut egui::Ui, text: &str, on: &mut bool, hint: &str) -> egui::Response {
+    let was = *on;
+    let check = egui::Atom::paint(Vec2::splat(ui.spacing().icon_width), move |ui, at| {
+        let (fill, edge) = if was { (BOOTH, BOOTH) } else { (WELL, EDGE_CTRL) };
+        let p = ui.painter();
+        p.rect(at.rect, ROUND_CHECK, fill, Stroke::new(1.0, edge), egui::StrokeKind::Inside);
+        if was {
+            let mark = at.rect.shrink(4.0);
+            let points = vec![mark.left_center(), mark.center_bottom(), mark.right_top()];
+            p.add(egui::Shape::line(points, Stroke::new(2.2, INK)));
+        }
+    });
+    let mut row = ui.add(egui::Button::new((check, text)));
+    if row.clicked() {
+        *on = !was;
+        row.mark_changed();
+    }
+    row.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, ui.is_enabled(), *on, text));
+    menu_hint(&row, hint);
+    row
+}
+
 pub(super) fn combo<T: PartialEq + Clone>(
     ui: &mut egui::Ui,
     id: &str,
@@ -188,7 +262,7 @@ pub(super) fn combo<T: PartialEq + Clone>(
         .find(|(v, _)| v == value)
         .map(|(_, name)| name.clone())
         .unwrap_or_else(|| "Custom".into());
-    egui::ComboBox::from_id_salt(id)
+    drop_down(id)
         .selected_text(shown)
         .width(240.0)
         .show_ui(ui, |ui| {

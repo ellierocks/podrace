@@ -21,9 +21,6 @@ folder** and **Delete…**.
   minutes, before you finished a chapter. **Show** opens them, and each can be watched and saved like any other.
 - **Refresh** under **More** reads the replays folder again, for example after you put a file in it yourself.
 
-**Play** has your newest runs too, to **Watch** from there: **Last runs**, or only **Your last run** if there's no room for more.
-Runs of up to a minute without a finished chapter aren't in it.
-
 A recording that was cut short, by a crash for example, still plays up to that point.
 
 ### What counts as an attempt

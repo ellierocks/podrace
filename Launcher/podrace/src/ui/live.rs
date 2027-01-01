@@ -89,7 +89,7 @@ impl App {
         let Some(sharing) = &self.sharing else {
             text(ui, "Give people a code to watch your runs live in their own game.", WEAK);
             let width = ui.available_width();
-            egui::ComboBox::from_id_salt("watch delay").selected_text(delay_name(self.watch_delay)).width(width).show_ui(ui, |ui| {
+            drop_down("watch delay").selected_text(delay_name(self.watch_delay)).width(width).show_ui(ui, |ui| {
                 for (seconds, name) in DELAYS {
                     ui.selectable_value(&mut self.watch_delay, seconds, name);
                 }
