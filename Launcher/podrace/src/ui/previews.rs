@@ -230,6 +230,7 @@ pub(crate) fn attempts() -> Vec<crate::console_replays::Attempt> {
                 number,
                 start: from,
                 end: *start,
+                length: None,
                 chosen: from + 1100,
                 resets,
                 level,
@@ -349,6 +350,7 @@ pub(crate) fn console_runs() -> Vec<crate::console_replays::Run> {
                 started: 1_797_800_000 + u64::from(number) * 7_000,
                 number,
                 frames,
+                length: None,
                 resets,
                 level,
                 finished,
@@ -691,6 +693,7 @@ fn render_page_previews() {
             a.settings.copy_from_cards = false;
             add_card(a, false);
             a.cards[0].wii_app = crate::sd_cards::Recorder::Old;
+            a.open_resets = a.replays.iter().flatten().map(|r| r.path.clone()).collect();
         }),
         ("replays-wii", |a, _| {
             a.page = Page::Replays;

@@ -33,6 +33,9 @@ pub struct Attempt {
     /// The first step, and the one after the last.
     pub start: u32,
     pub end: u32,
+    /// How long it took by the console's clock, in milliseconds, if it says.
+    #[serde(default)]
+    pub length: Option<u32>,
     /// The step that chose New Game, or Load Game when a recording starts with that.
     pub chosen: u32,
     pub resets: u32,
@@ -232,6 +235,11 @@ impl Splitter {
     pub fn finish(mut self) -> Vec<Attempt> {
         if let Some(attempt) = self.attempts.last_mut() {
             attempt.end = self.left.unwrap_or(self.frames);
+        }
+        if !self.time.is_empty() {
+            for attempt in &mut self.attempts {
+                attempt.length = Some(self.time.between(attempt.start, attempt.end));
+            }
         }
         let runs = self.runs.map(Tracker::finish).unwrap_or_default();
         for (attempt, run) in self.attempts.iter_mut().zip(runs) {

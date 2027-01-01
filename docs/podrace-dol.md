@@ -40,8 +40,11 @@ If you turn the Wii off without stopping, you only lose the last moments, and th
 ## Get your runs
 
 Put the card back in your computer and open **Replays**. Podrace copies what is new and never changes the card by itself. If you turn
-off **Copy runs from a Wii** under **More**, the runs say **Only on the SD card**, and you can watch them from there. If the card isn't
-found, use **Import…** on the files in its `podrace/replays` folder.
+off **Copy runs from a Wii** under **More**, they stay in a box of their own, **Only on the SD card**, above those **On this computer**. You
+can watch them from there, and **Copy them here** copies all that are new. If the card isn't found, use **Import…** on the files in its
+`podrace/replays` folder.
+
+Dates are by the Wii's clock. One that is still to come says **Wii clock**: set the date in the Wii's settings.
 
 A run that is **Only on the SD card** has two more things under **…**. **Copy to this computer** keeps it with your replays and
 leaves the one on the card. **Delete from the SD card…** makes room on the card, and asks first, because that is the only copy.

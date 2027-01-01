@@ -80,12 +80,13 @@ impl App {
             let roots: Vec<_> = mounts.iter().map(|m| m.root.clone()).collect();
             let mut only_on_cards = console_replays::list(&roots, &root, &replays);
             only_on_cards.retain(|run| !run.copied);
+            let unreadable = console_replays::unreadable(&roots, &root);
             let combined = combined_runs::list(&root, combined_runs::Platform::Gc);
             let suggestions = combined_runs::detect_chains_from_gc(&replays, &combined);
             replays.extend(only_on_cards.iter().map(console_replays::Run::replay));
             replays::sort(&mut replays);
             let cards = sd_cards::cards(&mounts);
-            let list = ReplayList { replays, cards, only_on_cards, combined, suggestions, signature };
+            let list = ReplayList { replays, cards, only_on_cards, unreadable, combined, suggestions, signature };
             if events.send(Event::ReplaysListed(generation, list)).is_ok() {
                 wake();
             }
@@ -361,7 +362,7 @@ impl App {
     }
 
     /// Copies console recordings to this computer in the background.
-    pub(crate) fn copy_recordings(&mut self, runs: Vec<console_replays::Run>) {
+    pub(crate) fn copy_recordings(&mut self, mut runs: Vec<console_replays::Run>) {
         if runs.is_empty() {
             return;
         }
@@ -369,6 +370,8 @@ impl App {
             self.error = Some("Podrace is still copying recordings. Try again when it's done.".into());
             return;
         }
+        // Oldest first, as the list goes by when they were copied if the Wii's clock was wrong.
+        runs.sort_by_key(|run| (run.started, run.number));
         let root = replays::root(&self.dirs.data);
         let events = self.events_tx.clone();
         let wake = self.wake.clone();
@@ -548,6 +551,7 @@ impl App {
         if generation == self.replays_generation {
             self.replays = Some(list.replays);
             self.only_on_cards = list.only_on_cards;
+            self.unreadable_on_cards = list.unreadable;
             self.cards = list.cards;
             self.gc_combined = list.combined;
             self.gc_suggestions = list.suggestions;
