@@ -206,6 +206,14 @@ Extract the recording with mcopy, then import it through the launcher.
 The control logs loader edges for the first 3,800 steps with the scripted
 input hook but without journal writes. It is not an untouched disc baseline.
 
+`--test-loads` is the load test of Podrace for Wii ([load-test.h](load-test.h)) in this recorder, for the emulator only.
+It takes its blocks straight out of memory, as the script leaves no room for writing to an SD card, and takes about a minute:
+
+```sh
+Tools/podrace/dol/build.sh "$out" --test-loads
+python3 Tools/podrace/dol/test-loads.py "$ISO" "$out/podrace-test-loads.dol"
+```
+
 ### Emulator results
 
 The USA disc test makes a FILE_V6 save on the private card, soft-resets once as

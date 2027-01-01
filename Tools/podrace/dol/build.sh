@@ -10,12 +10,13 @@ fi
 image=docker.io/devkitpro/devkitppc@sha256:04bab308c032848c1ca5a09c02b4aaa4d505efd7996aab05b9a4eb15231b2868
 work=$(mktemp -d)
 trap 'rm -r "$work"' EXIT
-cp "$here/main.c" "$here/stage.c" "$here/../disc-timer/console.h" "$here"/{script.h,card.c,test-device.h,resident.c,resident.ld,journal.h} "$work"
+cp "$here/main.c" "$here/stage.c" "$here/../disc-timer/console.h" "$here"/{script.h,load-test.h,card.c,test-device.h,resident.c,resident.ld,journal.h} "$work"
 case "${2:-}" in
   "") flags=; name=podrace ;;
   --test-image) flags="-DMAILBOX -DSCRIPT"; name=podrace-test ;;
   --test-attempts) flags="-DMAILBOX -DSCRIPT -DATTEMPTS"; name=podrace-attempts ;;
   --control) flags="-DMAILBOX -DSCRIPT -DCONTROL_RUN"; name=podrace-control ;;
+  --test-loads) flags="-DMAILBOX -DDIRECT -DTEST_STARTS=MEM(0x800029f8) -DFIRST_PART=MEM(0x800029fc)"; name=podrace-test-loads ;;
   *) echo "Unknown build variant" >&2; exit 1 ;;
 esac
 volume="$work:/work"

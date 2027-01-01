@@ -174,6 +174,11 @@ impl Replay {
         console_replays::furthest(&self.attempts).map_or(self.run.as_ref(), |a| Some(&a.run))
     }
 
+    /// A Wii played it by itself to time loads. It isn't a run.
+    pub fn is_load_test(&self) -> bool {
+        self.meta.console.as_ref().is_some_and(|c| c.load_test)
+    }
+
     /// Whether the file has a copy of one attempt.
     pub fn is_copy(&self) -> bool {
         self.meta.console.as_ref().is_some_and(|c| c.attempt.is_some())
@@ -182,6 +187,9 @@ impl Replay {
     /// It has nothing past the first level: a New Game that was given up, or on a console a short recording
     /// without a finished chapter.
     pub fn is_reset(&self) -> bool {
+        if self.is_load_test() {
+            return false;
+        }
         if self.meta.console.is_some() {
             // One recording can have a whole evening of them, which isn't one to fold away.
             const SHORT: u32 = 5 * 60 * FPS;
@@ -642,6 +650,9 @@ pub fn load(path: &Path) -> Option<Replay> {
     let meta = held.meta.unwrap_or_default();
     let console_time = splitter.time.clone();
     let mut attempts = splitter.finish();
+    if meta.console.as_ref().is_some_and(|c| c.load_test) {
+        attempts.clear();
+    }
     if let Some(copy) = meta.console.as_ref().and_then(|c| c.attempt.as_ref()) {
         attempts.retain(|a| a.start == copy.start);
         for attempt in &mut attempts {

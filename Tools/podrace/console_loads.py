@@ -113,6 +113,17 @@ def codes(file):
     return names
 
 
+def load_test(header):
+    """What the header says of a load test (dol/load-test.h), or None when someone played. `shares`: for each
+    pass, the hundredths of short and long pauses that reads were held back by, which podrace.dol never does."""
+    if not header[51] & 64:
+        return None
+    starts, = struct.unpack_from(">I", header, 72)
+    parts = 4
+    count = min((starts + parts - 1) // parts, 20)
+    return dict(starts=starts, parts=parts, shares=[tuple(header[76 + 2 * i:78 + 2 * i]) for i in range(count)])
+
+
 def samples(file, *, partial=False):
     file = journal(file)
     header = file.read(512)

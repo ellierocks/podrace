@@ -3,7 +3,7 @@
 
 use super::{chapters, events, gci_count, half, word, Block, ConsoleSave, Run, ScanItem, Splitter};
 use crate::codes;
-use super::{CARD_FLAG_PROBED, LIMIT, MAX_CODE_SECTORS, MAX_SAVE_SECTORS, SECTOR};
+use super::{CARD_FLAG_LOAD_TEST, CARD_FLAG_PROBED, LIMIT, MAX_CODE_SECTORS, MAX_SAVE_SECTORS, SECTOR};
 use sha2::{Digest, Sha256};
 use std::{io, path::Path};
 
@@ -197,6 +197,7 @@ impl Receiver {
         (self.sectors, self.save_sectors, self.save_bytes) = (sectors, save_sectors, save_bytes);
         (self.code_sectors, self.code_bytes) = (code_sectors, code_bytes);
         self.probed = word(b, 48) & CARD_FLAG_PROBED != 0;
+        self.run.load_test = word(b, 48) & CARD_FLAG_LOAD_TEST != 0;
         self.run.started = word(b, 8).into();
         self.run.number = word(b, 4);
         self.run.card_mbits = card_mbits;
@@ -301,7 +302,7 @@ impl Receiver {
         self.run.path = path.into();
         self.run.id = format!("{:x}", self.hash.finalize());
         self.run.length = self.splitter.time.ms(self.run.frames);
-        self.run.attempts = self.splitter.finish();
+        self.run.attempts = if self.run.load_test { Vec::new() } else { self.splitter.finish() };
         Ok(self.run)
     }
 }

@@ -27,6 +27,8 @@ const MAX_SAVE_SECTORS: u32 = 1024;
 /// Far more than the game has room for.
 const MAX_CODE_SECTORS: u32 = 64;
 const CARD_FLAG_PROBED: u32 = 1;
+/// The recorder played it by itself to time loads (Tools/podrace/dol/load-test.h).
+const CARD_FLAG_LOAD_TEST: u32 = 64;
 pub(crate) const DENTRY_SIZE: usize = 64;
 pub(crate) const GC_BLOCK_SIZE: usize = 8192;
 const MAX_DIR_ENTRIES: usize = 127;
@@ -146,6 +148,10 @@ pub struct Info {
     /// because the game needs them to get to it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub attempt: Option<AttemptCopy>,
+    /// Nobody played it: the recorder went through the level loads by itself to time them. It is never a run,
+    /// so it has no attempts, and it can't be played back.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub load_test: bool,
 }
 
 /// The runs that a console's can be compared with.
@@ -186,6 +192,9 @@ pub struct Run {
     pub codes: bool,
     #[serde(default)]
     pub code_names: Vec<String>,
+    /// As in `Info`.
+    #[serde(default)]
+    pub load_test: bool,
 }
 
 pub fn save_badge(card_mbits: u16, save_count: u8) -> Option<String> {
@@ -210,6 +219,7 @@ impl Run {
                 card_mbits: self.card_mbits,
                 save_count: self.save_count,
                 attempt: None,
+                load_test: self.load_test,
             }),
             link_compat: Some(podrace_proto::LINK_COMPAT),
             started: self.started,
@@ -742,6 +752,31 @@ pub(crate) mod tests {
             let crc = crc32fast::hash(&b[..508]);
             b[508..].copy_from_slice(&crc.to_be_bytes());
             file.write_all(&b).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_load_test_is_not_a_run() {
+        let root = tempfile::tempdir().unwrap();
+        let file = root.path().join("test.podrace");
+        let write = |flags: u32| {
+            write_session(&file, &session(&[&[&NEW_GAME, &[(0, -1, IDLE), (6, -1, IDLE)]]]));
+            let mut bytes = fs::read(&file).unwrap();
+            bytes[48..52].copy_from_slice(&flags.to_be_bytes());
+            fs::write(&file, bytes).unwrap();
+            read(&file).unwrap()
+        };
+        let run = write(CARD_FLAG_PROBED);
+        assert!(!run.load_test && !run.attempts.is_empty() && !run.replay().is_load_test());
+
+        let test = write(CARD_FLAG_PROBED | CARD_FLAG_LOAD_TEST);
+        assert!(test.load_test && test.attempts.is_empty());
+        // The copy says so too.
+        let library = root.path().join("replays");
+        let copy = replays::load(&import(&test, &library).unwrap()).unwrap();
+        for replay in [test.replay(), copy] {
+            assert!(replay.is_load_test() && !replay.is_reset());
+            assert!(replay.attempts.is_empty() && replay.run().is_none() && replay.attempt().is_none());
         }
     }
 

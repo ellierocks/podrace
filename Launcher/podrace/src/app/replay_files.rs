@@ -147,7 +147,7 @@ impl App {
 
     /// Stores the moments of a new recording to jump to, once nothing else runs.
     pub(crate) fn prepare_replay(&mut self, path: std::path::PathBuf) {
-        let worth = replays::load(&path).is_some_and(|r| r.frames > 600);
+        let worth = replays::load(&path).is_some_and(|r| r.frames > 600 && !r.is_load_test());
         if worth && !self.to_check.contains(&path) {
             self.unasked.insert(path.clone());
             self.to_check.push_back(path);
