@@ -127,6 +127,8 @@ report, and reference replays, which wait for a good full run.
 - A connection test that uses the game's own link, and a checklist before a run.
 - A list of the exact sources (Qt, the submodules at their commits, the build scripts) beside each release.
 - Clip marks while watching a replay, quality presets and Intel's video encoder.
+- Watching a real Wii live on a PC without a capture card: Podrace plays the run from the recorder's data as it arrives. The receiving
+  side is written and tested (`receiver.rs` and `stream.rs` in `Launcher/podrace/src/console_replays`), but nothing sends to it yet.
 
 ## What a change may do
 
