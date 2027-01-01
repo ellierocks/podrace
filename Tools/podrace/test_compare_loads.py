@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 import unittest
 
-from paired_loads import DIFFERENT, FASTER, SAME, SLOWER, UNKNOWN, compare, judge, render, sign_test
+from compare_loads import DIFFERENT, FASTER, SAME, SLOWER, UNKNOWN, compare, judge, render, sign_test
 
 NAMES = [f"Load {n}" for n in range(1, 18)]
 BASE = {name: 100 + 10 * n for n, name in enumerate(NAMES)}
@@ -45,9 +45,20 @@ def recording(run, reads=None, rooms=()):
     return {"podrace": False, "music": False, "transitions": rows, "loads": loads}
 
 
-class PairedLoads(unittest.TestCase):
+class CompareLoads(unittest.TestCase):
     def test_the_same_thing_twice_is_the_same(self):
-        result = compare([video(run) for run in range(5)], [video(run) for run in range(5, 10)], NAMES)
+        reference, candidate = [video(run) for run in range(5)], [video(run) for run in range(5, 10)]
+        # As they are, the middle of each side is compared. More of one than of the other is fine.
+        result = compare(reference, candidate[:2], NAMES)
+        first = result["loads"][NAMES[0]]
+        self.assertEqual((first["reference"], first["candidate"], first["difference"], first["differences"]),
+                         ([97, 100, 103, 99, 102], [98, 101], -0.5, []))
+        self.assertEqual((result["verdict"], result["lean"], result["paired"]), (SAME, None, False))
+        self.assertIn("| Load | Reference | Candidate | Difference | Reference varies by |", render(result))
+        self.assertNotIn("pairs", render(result))
+
+        # Made in turns on one Wii, each pair's difference counts instead.
+        result = compare(reference, candidate, NAMES, paired=True)
         self.assertEqual({row["verdict"] for row in result["loads"].values()}, {SAME})
         # A load varies by 6 and a video is good to 1.
         first = result["loads"][NAMES[0]]
@@ -55,8 +66,9 @@ class PairedLoads(unittest.TestCase):
         sums = [total(run) for run in range(5)]
         self.assertEqual((result["total"]["band"], result["total"]["loads"], result["total"]["verdict"]),
                          (max(sums) - min(sums), 17, SAME))
-        self.assertEqual((result["verdict"], result["pairs"], result["sources"]), (SAME, 5, ["video"]))
+        self.assertEqual((result["verdict"], result["paired"], result["sources"]), (SAME, True, ["video"]))
         text = render(result, "Disc Channel", "Swiss")
+        self.assertIn("5 Disc Channel runs and 5 Swiss runs, in pairs, music off, from video.", text)
         self.assertIn("| Load 1 | 97-103 | 97-103 | +1 | 7 | 0 of 5 | same |", text)
         self.assertIn("**Verdict: same.**", text)
         self.assertIn("Rooms aren't timed from video.", text)
@@ -80,18 +92,21 @@ class PairedLoads(unittest.TestCase):
     def test_a_gain_under_what_a_run_varies_by_shows_in_six_pairs_that_agree(self):
         # Two loads a frame faster: two frames a run, where runs differ by five.
         less = {NAMES[2]: -1, NAMES[9]: -1}
-        result = compare([video(run) for run in range(6)], [video(run, less) for run in range(6)], NAMES)
+        reference, candidate = [video(run) for run in range(6)], [video(run, less) for run in range(6)]
+        result = compare(reference, candidate, NAMES, paired=True)
         self.assertEqual((result["total"]["difference"], result["total"]["verdict"]), (-2, SAME))
         lean = result["lean"]
         self.assertEqual((lean["faster"], lean["slower"], lean["chance"], lean["verdict"]), (6, 0, 2 / 64, FASTER))
         self.assertEqual(result["verdict"], FASTER)
         self.assertIn("faster in 6 pairs and slower in 0. That is unlikely by chance (0.031)", render(result))
+        # Runs that weren't made in pairs have no pairs to agree.
+        self.assertEqual(compare(reference, candidate, NAMES)["verdict"], SAME)
         # Five pairs could all go one way by chance too often.
-        result = compare([video(run) for run in range(5)], [video(run, less) for run in range(5)], NAMES)
+        result = compare(reference[:5], candidate[:5], NAMES, paired=True)
         self.assertEqual((result["lean"]["verdict"], result["verdict"]), (None, SAME))
         # As could six that don't agree.
         mixed = [video(run, less if run else {NAMES[2]: 1}) for run in range(6)]
-        result = compare([video(run) for run in range(6)], mixed, NAMES)
+        result = compare(reference, mixed, NAMES, paired=True)
         self.assertEqual((result["lean"]["faster"], result["lean"]["slower"], result["verdict"]), (5, 1, SAME))
 
     def test_one_load_that_differs_counts_and_one_odd_run_does_not(self):
@@ -99,10 +114,12 @@ class PairedLoads(unittest.TestCase):
         # One run in which one load took a second longer.
         odd = [video(run) for run in range(5)]
         odd[2]["loads"][NAMES[5]][0] += 60
-        result = compare(reference, odd, NAMES)
-        row = result["loads"][NAMES[5]]
-        self.assertEqual((row["verdict"], row["outside"], row["difference"]), (SAME, 1, 0))
-        self.assertEqual(result["verdict"], SAME)
+        for paired, difference in ((False, 1), (True, 0)):
+            result = compare(reference, odd, NAMES, paired=paired)
+            row = result["loads"][NAMES[5]]
+            # It moves the middle of five by a frame at most.
+            self.assertEqual((row["verdict"], row["outside"], row["difference"]), (SAME, 1, difference))
+            self.assertEqual(result["verdict"], SAME)
 
         # One load is always 20 frames faster, and the other 16 are as they were.
         result = compare(reference, [video(run, {NAMES[5]: -20}) for run in range(5)], NAMES)
@@ -116,18 +133,25 @@ class PairedLoads(unittest.TestCase):
 
     def test_too_little_to_tell(self):
         # Two reference runs don't show what a load varies by.
-        result = compare([video(0), video(1)], [video(0, -30), video(1, -30)], NAMES)
-        self.assertEqual({row["verdict"] for row in result["loads"].values()}, {UNKNOWN})
-        self.assertEqual((result["total"]["verdict"], result["lean"]["verdict"], result["verdict"]),
-                         (UNKNOWN, None, UNKNOWN))
+        for paired in (False, True):
+            result = compare([video(0), video(1)], [video(0, -30), video(1, -30)], NAMES, paired=paired)
+            self.assertEqual({row["verdict"] for row in result["loads"].values()}, {UNKNOWN})
+            self.assertEqual((result["total"]["verdict"], result["verdict"]), (UNKNOWN, UNKNOWN))
         self.assertIn("Under 3 reference runs", render(result))
 
         # A load that one run lacks is compared in the other pairs, and left out of the sums.
         reference = [video(run) for run in range(5)]
         candidate = [video(run, skip=NAMES[:1] if run == 1 else ()) for run in range(5)]
-        result = compare(reference, candidate, NAMES)
+        result = compare(reference, candidate, NAMES, paired=True)
         self.assertEqual((len(result["loads"][NAMES[0]]["differences"]), result["total"]["loads"]), (4, 16))
         self.assertEqual(result["verdict"], SAME)
+        # A run with only some of the loads is compared in those. Without a sum, the whole can't be told.
+        result = compare(reference, [video(0, -20, skip=NAMES[2:])], NAMES)
+        self.assertEqual([row["verdict"] for row in result["loads"].values()], [FASTER] * 2 + [UNKNOWN] * 15)
+        self.assertEqual((result["total"]["loads"], result["total"]["verdict"], result["verdict"]),
+                         (2, FASTER, FASTER))
+        result = compare(reference, [video(0, skip=NAMES[2:])], NAMES)
+        self.assertEqual((result["total"]["verdict"], result["verdict"]), (SAME, SAME))
         # One that too few reference runs have can't be told, and the rest still can.
         reference = [video(run, skip=NAMES[:1] if run < 3 else ()) for run in range(5)]
         result = compare(reference, [video(run) for run in range(5)], NAMES)
@@ -135,12 +159,13 @@ class PairedLoads(unittest.TestCase):
                          (UNKNOWN, SAME))
         self.assertEqual(result["verdict"], SAME)
         # Nothing to pair with.
-        self.assertEqual(judge([100, 101, 102], [None, None], 1)["verdict"], UNKNOWN)
-        self.assertEqual(judge([None, None, None], [100, 100, 100], 1)["band"], None)
+        self.assertEqual(judge([100, 101, 102], [None, None], 1, True)["verdict"], UNKNOWN)
+        self.assertEqual(judge([100, 101, 102], [None, None], 1, False)["verdict"], UNKNOWN)
+        self.assertEqual(judge([None, None, None], [100, 100, 100], 1, False)["band"], None)
 
     def test_only_the_reference_says_what_could_be_seen(self):
         result = compare([video(run) for run in range(5)], [], NAMES)
-        self.assertEqual((result["pairs"], result["verdict"], result["total"]["band"]), (0, UNKNOWN, 5))
+        self.assertEqual((result["verdict"], result["total"]["band"]), (UNKNOWN, 5))
         text = render(result)
         self.assertIn("| Load 1 | 97-103 |  |  | 7 |  | can't tell |", text)
         self.assertIn("runs differ by 5 frames (0.1 s)", text)

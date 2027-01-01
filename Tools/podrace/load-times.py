@@ -13,9 +13,9 @@ which is the frame "Please press START to begin" appears.
                                                   (--player coolestto for the ones to match)
   load-times.py frames DISC VIDEO wii1.json -o DIR
                                                   side by side images of both ends of every load
-  load-times.py pairs --reference a1.json a2.json a3.json --candidate b1.json b2.json b3.json
-                                                  two ways of running the disc on one Wii, from runs
-                                                  made in pairs (LSW1.md)
+  load-times.py compare --reference wii1.json wii2.json wii3.json --candidate new1.json
+                                                  another way of running the disc against Wii runs that
+                                                  are already timed (LSW1.md)
 
 Needs numpy, plus ffmpeg for videos and OpenCV for `frames`. Pass --jobs to use fewer cores.
 Podrace's numbers are emulated frames, so a busy machine slows a run down but doesn't change them.
@@ -293,17 +293,18 @@ def table(args):
           f"({total / 59.94:+.1f} s)")
 
 
-def pairs(args):
-    import paired_loads
+def compare(args):
+    import compare_loads
 
     def read(paths):
         return [json.loads(pathlib.Path(p).read_text()) for p in paths]
 
     try:
-        result = paired_loads.compare(read(args.reference), read(args.candidate), ROUTE, FOOTAGE_ERROR)
+        result = compare_loads.compare(read(args.reference), read(args.candidate), ROUTE, FOOTAGE_ERROR,
+                                       args.paired)
     except ValueError as error:
         raise SystemExit(str(error)) from error
-    print(paired_loads.render(result, *args.names), end="")
+    print(compare_loads.render(result, *args.names), end="")
 
 
 def frames(args):
@@ -402,15 +403,16 @@ def main():
     p.add_argument("results", nargs="+")
     p.add_argument("--player", help="compare with this player's videos only")
     p.set_defaults(run=table)
-    p = commands.add_parser("pairs")
+    p = commands.add_parser("compare")
     p.add_argument("--reference", nargs="+", required=True, metavar="JSON",
-                   help="runs the normal way, in the order they were made")
+                   help="one console's runs the normal way, which are already timed")
     p.add_argument("--candidate", nargs="*", default=[], metavar="JSON",
-                   help="runs the other way, each made next to the reference run in the same place. "
-                        "Without any: what the reference runs vary by")
+                   help="runs the other way. Without any: what the reference runs vary by")
+    p.add_argument("--paired", action="store_true",
+                   help="the nth of each were made one after the other on one Wii, so compare them pair by pair")
     p.add_argument("--names", nargs=2, default=["reference", "candidate"], metavar="NAME",
                    help="what to call the two in the table")
-    p.set_defaults(run=pairs)
+    p.set_defaults(run=compare)
     p = commands.add_parser("frames")
     p.add_argument("disc")
     p.add_argument("video")
