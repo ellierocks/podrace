@@ -233,12 +233,13 @@ timed. They are the reference, and no more of them are needed: the 13 filmed run
 and Ellie's `podrace.dol` recordings.
 
 ```sh
-python3 Tools/podrace/load-times.py compare --reference coolestto1.json coolestto2.json coolestto3.json   # what they vary by
-python3 Tools/podrace/load-times.py compare --reference coolestto*.json --candidate new1.json new2.json \
-    --names "the Disc Channel" "the new way"
+python3 Tools/podrace/load-times.py compare --reference Tools/podrace/wii-loads/coolestto-*.json   # what they vary by
+python3 Tools/podrace/load-times.py compare --reference Tools/podrace/wii-loads/coolestto-*.json \
+    --candidate new1.json new2.json --names "the Disc Channel" "the new way"
 ```
 
-The files are what `footage` and `console` write. For it to mean anything:
+The files are what `footage` and `console` write, and coolestto's eight filmed runs are in `Tools/podrace/wii-loads/`.
+For it to mean anything:
 
 - The reference is one console's runs, as consoles differ more than runs do. coolestto's eight are the ones to match.
 - Both sides are timed the same way. A video puts a load's ends a little elsewhere than a recording does, so a video

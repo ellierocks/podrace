@@ -1,0 +1,57 @@
+{
+ "podrace": false,
+ "player": "coolestto",
+ "loads": {
+  "Negotiations": [
+   160
+  ],
+  "Invasion of Naboo": [
+   165
+  ],
+  "Battle over Coruscant": [
+   57
+  ],
+  "Chancellor in Peril": [
+   232
+  ],
+  "General Grievous": [
+   88
+  ],
+  "Defense of Kashyyyk": [
+   102
+  ],
+  "Ruin of the Jedi": [
+   107
+  ],
+  "Darth Vader": [
+   93
+  ],
+  "Discovery on Kamino": [
+   146
+  ],
+  "Droid Factory": [
+   170
+  ],
+  "Jedi Battle": [
+   276
+  ],
+  "Gunship Cavalry": [
+   65
+  ],
+  "Count Dooku": [
+   167
+  ],
+  "Escape from Naboo": [
+   189
+  ],
+  "Mos Espa Pod Race": [
+   144
+  ],
+  "Retake Theed Palace": [
+   218
+  ],
+  "Darth Maul": [
+   174
+  ]
+ }
+}
