@@ -13,10 +13,42 @@ use serde::{Deserialize, Serialize};
 pub type Place = [i16; 2];
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(from = "Saved", into = "Saved")]
 pub struct Shape {
     pub rest: Place,
     /// The furthest it goes to the right, then on every 45° counterclockwise.
     pub ways: [Place; 8],
+}
+
+/// A `Shape` in the settings file.
+#[derive(Serialize, Deserialize)]
+struct Saved {
+    rest: Place,
+    ways: [Place; 8],
+    /// Its notches are where the stick stays when it's held in them. 1.1.10 and older didn't say.
+    #[serde(default)]
+    held: bool,
+}
+
+impl From<Shape> for Saved {
+    fn from(Shape { rest, ways }: Shape) -> Self {
+        Self { rest, ways, held: true }
+    }
+}
+
+impl From<Saved> for Shape {
+    /// Before 1.1.7 a notch was the furthest point around there, so a stick held straight came out at an angle. How
+    /// far it goes is still right, so only the angles are left out. Those were whole steps of the adapter, which
+    /// the middle of a hold hardly ever is all eight times.
+    fn from(Saved { rest, ways, held }: Saved) -> Self {
+        let whole = |v: i16| {
+            let steps = (f32::from(v) / 256.0).round();
+            // As the PC game's reader says a step, then as the emulator does.
+            [FULL / 128.0, 256.0].into_iter().any(|step| (steps * step).round() == f32::from(v))
+        };
+        let rolled = !held && ways.iter().flatten().all(|&v| whole(v));
+        Self { rest, ways: if rolled { around(unit(rest), unit(rest), ways) } else { ways } }
+    }
 }
 
 const FULL: f32 = 32767.0;
@@ -528,6 +560,36 @@ mod tests {
         let shape = held(rolling, places, &[[0.0; 2]]).shape;
         assert!(shape.ways[2][0].abs() < 10, "{shape:?}");
         assert_eq!(shape.ways[0], places[0]);
+    }
+
+    #[test]
+    fn a_calibration_from_before_the_holds_is_straightened_once() {
+        let load = |text: &str| serde_json::from_str::<Shape>(text).unwrap();
+        // Ellie's, in the PC game and the emulator. Held straight up, it sits straight above where it rests.
+        for old in [
+            "[25599,-2560],[17151,18175],[-2304,24575],[-19199,17663],\
+             [-26367,-256],[-20991,-18943],[-256,-26879],[21247,-20223]",
+            "[26112,-2048],[17408,18432],[-2560,24576],[-19968,17664],\
+             [-26368,-256],[-20992,-18688],[2816,-26112],[22016,-19968]",
+        ] {
+            let text = format!(r#"{{"rest":[-256,-256],"ways":[{old}]}}"#);
+            let was: Saved = serde_json::from_str(&text).unwrap();
+            let shape = load(&text);
+            assert!(shape.valid());
+            for (i, (way, was)) in shape.ways.into_iter().zip(was.ways).enumerate() {
+                let (far, angle) = polar(unit(shape.rest), unit(way));
+                assert!(turn(angle - i as f32 * 45.0).abs() < 0.01, "{i}: {angle}");
+                assert!((far - polar(unit(shape.rest), unit(was)).0).abs() < 0.001, "{i}: {far}");
+            }
+            assert_eq!(load(&serde_json::to_string(&shape).unwrap()), shape);
+        }
+        // One whose notches were held keeps them, whether or not it says so.
+        let mut ways = [[100, -10], [67, 71], [-9, 96], [-75, 69], [-103, -1], [-82, -74], [-1, -105], [83, -79]]
+            .map(|way: Place| way.map(|v| v * 256));
+        let shape = Shape { rest: [-256, -256], ways };
+        assert_eq!(load(&serde_json::to_string(&shape).unwrap()), shape);
+        ways[3][0] += 40;
+        assert_eq!(load(&format!(r#"{{"rest":[-256,-256],"ways":{ways:?}}}"#)).ways, ways);
     }
 
     #[test]
