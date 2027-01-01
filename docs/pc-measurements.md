@@ -442,7 +442,7 @@ samples, an adaptive 2.93 ms median lead missed 5 of 1,421 CPU deadlines against
 fixed 2 ms and 3 at 4 ms. This assumes perfect phase and excludes GPU and compositor delay.
 Keep the 60 Hz step timer independent of vblank for Wine immediate mode. Shortening the
 waitable timer's backup timeout gave 17.10 and 17.12 ms frame p99 and still had 35–37 ms
-stalls, so the timeout stayed unchanged.
+stalls, so the timeout stayed unchanged. [Later](#small-hitches-in-play) those turned out to be `wineserver`'s.
 
 **Recovery.** A diagnostic build forced exclusive creation to fail and retried in borderless
 mode. Both modes recovered from repeated simulated device loss during reset. Letting the
@@ -939,6 +939,52 @@ refresh. There is no removable-media timing for it yet.
 These changes cover replay handling on the launcher. The investigation did not establish a gain in
 chapter loads, co-op frame pacing, or controller latency on current Windows hardware. Those still
 require the game and display measurements in the [Windows check](pc-windows-check.md).
+
+## Small hitches in play
+
+1 January 2027, on Star (Ryzen 7 3700X, RTX 3070 Ti, Linux 7.4) with Proton 11.0-3, DXVK 3.2.1 and JP 1.0 in fullscreen on the hidden desktop,
+silent audio. The pads come from two solo runs Ellie played on 1.1.12, of 5 and 28 minutes, whose logs show the hitches she saw. With them the
+new build gives the same checksums as her recordings.
+
+**Crossing into the next part of a level** was the one she noticed. In recorded runs, replays and co-op the game loads a room on the step that
+asks for it, so that it comes on the same step every time, and that step's picture waited for it. Two crossings of the short run, in ms:
+
+| | The load | Saving the room it replaces | Time to the picture |
+|---|---|---|---|
+| In Ellie's run | | | 55.9, 44.4 |
+| 1.1.12, files not in memory yet | 37.1, 13.5 | 6.4, 8.6 | 61.9, 40.6 |
+| 1.1.12, files in memory | 23.8, 10.6 | 6.5, 5.0 | 48.9, 34.0 |
+| A faster search in the room's settings, and fewer questions about its memory | 20.7, 10.5 | 2.6, 2.3 | |
+| And its files read and its textures made ahead | 7.0, 5.9 | 2.7, 2.3 | 27.8, 26.5 |
+| And the step begun early | 6.8, 6.0 | 2.6, 2.3 | on time |
+
+- **In every room that has such a line,** 215 crossings with the files in memory: the mean load went from 13.8 to 6.1 ms, p95 from 23.2 to 10.0
+  and the longest from 38.6 to 17.4. All 1,670 checksums and all 279 pictures were the same with and without it.
+- **The step is begun early** when the players are about to cross, in the wait before it. Its picture is still shown at its own time. Begun early
+  on every 10th step, which is far more often than in play, 97.1% of 1,231 pictures were within 0.5 ms and the longest took 21.3 ms, against 96.1%
+  and 21.8 ms without. Held to a fixed time as on Windows, it was 99.4% and 19.0 ms against 99.8% and 19.4 ms.
+- **When a player joins,** the place between the players moves at once, which can be past a line. That was 5 of the 25 crossings in the long run,
+  each with a picture 7 to 9 ms late. The game waits up to two seconds for that player's character to come into sight, and steps begin early during
+  that wait if joining would cross the line. That leaves one of the 25, where the character was already in sight when START was pressed.
+- **Debug messages.** The game tells a debugger about each name it can't find, hundreds in some rooms. That was half of some loads: room 42 took
+  14 to 27 ms, and 4.6 to 6.3 ms without.
+
+**`wineserver`** is one thread for every program in the prefix, and the timer that paced the game belongs to it. About 28 s into every game it
+saves the registry, and nothing gets an answer for 13 to 40 ms. In Ellie's run a picture took 48 ms there. Waits now use the system's clock
+directly, and the longest picture around that save was between 17.0 and 19.6 ms in four runs, two of them with the save kept from happening.
+
+**Podrace's own runner** looked through the game's memory for its modules every 2 s at first and every 30 s later. On Wine the game's threads have
+to answer that, and a picture took 2 to 6 ms longer each time. The game keeps that list itself now.
+
+**What's left:**
+
+- A player who presses START with their character in sight joins on that same step. If that crosses a line, its picture is 7 to 9 ms late.
+- DXVK gives graphics memory back 20 s after it was last needed (`performTimedTasks`), which has no setting. That made one picture 5 ms late in
+  each run, and 2 to 3 ms with pictures held to a fixed time.
+- In one stretch of the short run, of about a second, the game's own step took 6 to 7.5 ms every third time in place of 3.
+
+**When a picture is late,** the log's `late picture` lines now say [where its time went](../Launcher/pc/README.md#the-log). Nightly jobs on the
+same PC held a test game up for 170 ms at a time, so time pictures on a quiet one.
 
 ## Which Wine on Linux
 

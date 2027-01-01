@@ -2,8 +2,7 @@
 # LINK_COMPAT (check-link-compat.sh). Add one only after a room between this build and the last release,
 # started as the launcher starts it (no YG_ settings), kept the same checksums. Say below what was run.
 
-# #460, the frame rate and ping mod: a room with 1.0.2 and that mod on, through loading and into the diner,
-# matched on all 59 checksums in 3,540 frames, and each version played the other's recording with all matching.
-168 e6be2b3e6f9f0bada6ef021a376a846c3818a234 Source/Core/Core/Orca/Games/Lsw1/GameMods.cpp
-168 852fc6545b0f7d6384860ffa805ddce07caffcd6 Source/Core/Core/Rollback/Harness.cpp
-168 416f172db6d5c5fed23e672b635224ffab11b80d Source/Core/Core/Rollback/Rollback.cpp
+# #541, what the repair tests change in a level, which no room does: the published 1.2.1 and a build of main kept
+# the same checksums with either as the host, for 4,200 steps of the tour and 10,800 through rooms 44 to 48, and each
+# version played the other's recordings with all matching.
+181 da990e5f37d3f05d274dc325d2120eefa03709c2 Launcher/pc/audit.c

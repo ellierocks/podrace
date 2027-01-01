@@ -5,6 +5,7 @@
 
 static BOOL trace;
 
+#include "ahead.h"
 #include "code.h"
 #include "crash.h"
 #include "link.h"
@@ -143,6 +144,13 @@ static BOOL log_errors(void) {
     return patch(0x64627c, (const BYTE *)&stock, (const BYTE *)&ours, sizeof(ours)); // Its import.
 }
 
+// The game tells a debugger about every name that it can't find, hundreds in some rooms, and that takes as long
+// when there is none. It made up half of some loads.
+static void WINAPI no_debugger(const char *text) { (void)text; }
+static BOOL skip_debug_text(void) {
+    return replace_import("kernel32.dll", "OutputDebugStringA", (void *)no_debugger) != NULL;
+}
+
 static int load_animation(const char *path, void *dst, int capacity) {
     if (!asset_path_has_prefix(path, "chars\\"))
         return load_buffer(path, dst, capacity);
@@ -172,6 +180,13 @@ static BOOL skip_file_exists_debug_write(void) {
     return patch(0x4fad24, debug_write, skip, sizeof(skip));
 }
 
+// A room's load searches its settings for a few hundred names, a third of its time.
+#include "find-text.h"
+static BOOL quick_search(void) {
+    const BYTE entry[] = {0x8b, 0x44, 0x24, 0x04, 0x80, 0x38, 0x00};
+    return jump(0x4cde30, entry, sizeof(entry), find_text);
+}
+
 static BOOL room_loads(void) {
     const BYTE entry[] = {0x55, 0x8b, 0xec, 0x83, 0xec, 0x08};
     load_buffer = wrap(0x4c1510, entry, sizeof(entry), load_asset);
@@ -194,6 +209,7 @@ static void load_now(Load load, Load done, void *data, DWORD size) {
     if (linked && link_retry())
         return;
     unsigned frame = linked ? link_current() : replay_current();
+    ahead_load_began();
     if (!linked)
         replay_leaving();
     replay_note(EVENT_LOAD, frame);
@@ -203,6 +219,7 @@ static void load_now(Load load, Load done, void *data, DWORD size) {
     load();
     if (done)
         done();
+    ahead_load_ended();
     crash_state(WATCH_LOAD, FALSE);
     if (video_on())
         video_loaded();
@@ -538,10 +555,15 @@ static int present(int a, int b) {
         present_clear_sample();
     }
     // A repair is sent at a real rate, and its frame would soon be too old for an unpaced game.
-    if (live_step && (!present_fast_pair() || repair_active()) && !replay_fast())
+    if (live_step && (!present_fast_pair() || repair_active()) && !replay_fast()) {
+        if (ahead_crossing() && !linked)
+            pacing_begin_early();
+        else // In co-op the partner's pads can want the time for a correction.
+            ahead_idle(pacing_left(), linked ? 1.0 : 3.0);
         pacing_wait_linked(linked ? link_wake_event() : NULL, linked ? link_arm_pre_correction : NULL);
-    else if (linked && !live_step && link_finish_pre_correction())
+    } else if (linked && !live_step && link_finish_pre_correction()) {
         pacing_resume_wait(link_wake_event(), link_arm_pre_correction);
+    }
     if (replay_playing())
         replay_pause_loop();
     if (linked && live_step)
@@ -853,7 +875,8 @@ static BOOL install(void) {
     }
     if (GetEnvironmentVariableW(L"PODRACE_PC_TEST_PLAIN_D3DX", NULL, 0) && !plain_d3dx())
         return FALSE;
-    if (!skip_file_exists_debug_write() || !log_errors() || !effects_fix_sounds(redirect))
+    if (!skip_file_exists_debug_write() || !skip_debug_text() || !quick_search() || !log_errors() ||
+        !effects_fix_sounds(redirect))
         return FALSE;
     char mode[2];
     linked = GetEnvironmentVariableA("PODRACE_PC_LINK", mode, sizeof(mode)) == 1 && mode[0] == '1';
@@ -902,6 +925,10 @@ static BOOL install(void) {
         return FALSE;
     if (!full_memory(steady))
         return FALSE;
+    if (steady && !ahead_install()) {
+        fprintf(stderr, "Podrace PC: the next rooms can't be made ready, so each takes longer to load\n");
+        fflush(stderr);
+    }
     // Only a readout: an unexpected exe still runs, without it.
     if (linked && !show_notices() && trace) {
         fprintf(stderr, "PC co-op notices unavailable\n");

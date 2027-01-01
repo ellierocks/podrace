@@ -4,7 +4,8 @@
 
 // All fields on the card are big endian. The first sector is a run descriptor.
 // Raise it with every change to podrace.dol. The launcher looks for it to tell an old one on a card
-// (sd_cards.rs), and each recording has it. Recordings from before it was kept have 0.
+// (sd_cards.rs), and each recording has it. Recordings from before it was kept have 0. Podrace for Wii
+// puts its own version there, from version 6 on. Before that it was always 1.
 #define RECORDER 1
 enum
 {

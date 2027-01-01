@@ -211,6 +211,11 @@ pub(super) fn rasterize_pointed(
         image::Rgba([BG.r(), BG.g(), BG.b(), 255]),
     );
     let mul = |a: u8, b: u8| ((a as u32 * b as u32 + 127) / 255) as u8;
+    // What round() and a clamp to a byte give, and floor() of what isn't negative, without a call for each pixel.
+    let round = |x: f32| {
+        let whole = x as i32;
+        (whole + i32::from(x - whole as f32 >= 0.5)).clamp(0, 255) as u8
+    };
     let sample = |tex: &(usize, usize, Vec<Color32>), u: f32, v: f32| -> Color32 {
         let (tw, th, ref px) = *tex;
         if tw == 0 || th == 0 {
@@ -218,28 +223,25 @@ pub(super) fn rasterize_pointed(
         }
         let x = (u * tw as f32 - 0.5).clamp(0.0, (tw - 1) as f32);
         let y = (v * th as f32 - 0.5).clamp(0.0, (th - 1) as f32);
-        let x0 = x.floor() as usize;
-        let y0 = y.floor() as usize;
+        let (x0, y0) = (x as usize, y as usize);
         let x1 = (x0 + 1).min(tw - 1);
         let y1 = (y0 + 1).min(th - 1);
         let fx = x - x0 as f32;
         let fy = y - y0 as f32;
-        let c00 = px[y0 * tw + x0];
-        let c10 = px[y0 * tw + x1];
-        let c01 = px[y1 * tw + x0];
-        let c11 = px[y1 * tw + x1];
-        let lerp = |a: u8, b: u8, c: u8, d: u8| {
-            let top = a as f32 + (b as f32 - a as f32) * fx;
-            let bot = c as f32 + (d as f32 - c as f32) * fx;
-            (top + (bot - top) * fy).round().clamp(0.0, 255.0) as u8
-        };
-        Color32::from_rgba_premultiplied(
-            lerp(c00.r(), c10.r(), c01.r(), c11.r()),
-            lerp(c00.g(), c10.g(), c01.g(), c11.g()),
-            lerp(c00.b(), c10.b(), c01.b(), c11.b()),
-            lerp(c00.a(), c10.a(), c01.a(), c11.a()),
-        )
+        let corners = [px[y0 * tw + x0], px[y0 * tw + x1], px[y1 * tw + x0], px[y1 * tw + x1]].map(|c| c.to_array());
+        // Most of the pixels around letters, and of pictures with one color.
+        if corners == [corners[0]; 4] {
+            return px[y0 * tw + x0];
+        }
+        let [a, b, c, d] = corners;
+        let [r, g, b, a] = std::array::from_fn(|i| {
+            let top = a[i] as f32 + (b[i] as f32 - a[i] as f32) * fx;
+            let bot = c[i] as f32 + (d[i] as f32 - c[i] as f32) * fx;
+            round(top + (bot - top) * fy)
+        });
+        Color32::from_rgba_premultiplied(r, g, b, a)
     };
+    let mut inside = vec![false; width as usize];
     for prim in clipped {
         let Primitive::Mesh(mesh) = prim.primitive else {
             continue;
@@ -251,9 +253,7 @@ pub(super) fn rasterize_pointed(
         let max_cx = (clip.max.x.ceil() as i32).clamp(0, width as i32);
         let max_cy = (clip.max.y.ceil() as i32).clamp(0, height as i32);
         for tri in mesh.indices.chunks_exact(3) {
-            let v0 = mesh.vertices[tri[0] as usize];
-            let v1 = mesh.vertices[tri[1] as usize];
-            let v2 = mesh.vertices[tri[2] as usize];
+            let [v0, v1, v2] = [0, 1, 2].map(|i| mesh.vertices[tri[i] as usize]);
             let min_x = (v0.pos.x.min(v1.pos.x).min(v2.pos.x).floor() as i32).max(min_cx);
             let max_x = (v0.pos.x.max(v1.pos.x).max(v2.pos.x).ceil() as i32).min(max_cx - 1);
             let min_y = (v0.pos.y.min(v1.pos.y).min(v2.pos.y).floor() as i32).max(min_cy);
@@ -267,47 +267,73 @@ pub(super) fn rasterize_pointed(
                 continue;
             }
             let inv_area = 1.0 / area;
+            // Nearly every triangle has one color, or the texture's white corner all over, so neither is worked
+            // out again for each pixel.
+            let colors = [v0, v1, v2].map(|v| v.color.to_array());
+            let one_color = (colors == [colors[0]; 3]).then_some(v0.color);
+            let one_texel = match tex {
+                None => Some(Color32::WHITE),
+                Some(t) => [v0, v1, v2].iter().all(|v| v.uv == Pos2::ZERO).then(|| sample(t, 0.0, 0.0)),
+            };
+            let times = |vc: Color32, tc: Color32| {
+                let (vc, tc) = (vc.to_array(), tc.to_array());
+                std::array::from_fn::<u8, 4, _>(|i| mul(vc[i], tc[i]))
+            };
+            let one_source = one_color.zip(one_texel).map(|(vc, tc)| times(vc, tc));
+            let solid = one_source.filter(|source| source[3] == 255);
             for y in min_y..=max_y {
                 let py = y as f32 + 0.5;
-                for x in min_x..=max_x {
+                let (y0, y1, y2) = (v0.pos.y - py, v1.pos.y - py, v2.pos.y - py);
+                let row = (y as usize * width as usize + min_x as usize) * 4;
+                let row = &mut fb.as_flat_samples_mut().samples[row..row + (max_x - min_x + 1) as usize * 4];
+                let weights = |x: i32| {
                     let px = x as f32 + 0.5;
-                    let w0 = ((v1.pos.x - px) * (v2.pos.y - py)
-                        - (v2.pos.x - px) * (v1.pos.y - py))
-                        * inv_area;
-                    let w1 = ((v2.pos.x - px) * (v0.pos.y - py)
-                        - (v0.pos.x - px) * (v2.pos.y - py))
-                        * inv_area;
-                    let w2 = 1.0 - w0 - w1;
-                    if w0 < -1e-4 || w1 < -1e-4 || w2 < -1e-4 {
+                    let (x0, x1, x2) = (v0.pos.x - px, v1.pos.x - px, v2.pos.x - px);
+                    let w0 = (x1 * y2 - x2 * y1) * inv_area;
+                    let w1 = (x2 * y0 - x0 * y2) * inv_area;
+                    (w0, w1, 1.0 - w0 - w1)
+                };
+                // By itself, so that the compiler does several pixels at once.
+                let inside = &mut inside[..row.len() / 4];
+                for (x, inside) in (min_x..).zip(inside.iter_mut()) {
+                    let (w0, w1, w2) = weights(x);
+                    *inside = (w0 >= -1e-4) & (w1 >= -1e-4) & (w2 >= -1e-4);
+                }
+                let mut next = 0;
+                while next < inside.len() {
+                    // Half of every rectangle is outside each of its triangles, so that is passed over quickly.
+                    if inside[next..].starts_with(&[false; 16]) {
+                        next += 16;
                         continue;
                     }
-                    let ch = |a: u8, b: u8, c: u8| {
-                        (w0 * a as f32 + w1 * b as f32 + w2 * c as f32)
-                            .round()
-                            .clamp(0.0, 255.0) as u8
-                    };
-                    let vc = Color32::from_rgba_premultiplied(
-                        ch(v0.color.r(), v1.color.r(), v2.color.r()),
-                        ch(v0.color.g(), v1.color.g(), v2.color.g()),
-                        ch(v0.color.b(), v1.color.b(), v2.color.b()),
-                        ch(v0.color.a(), v1.color.a(), v2.color.a()),
-                    );
-                    let tc = match tex {
-                        Some(t) => {
+                    let i = next;
+                    next += 1;
+                    if !inside[i] {
+                        continue;
+                    }
+                    let dst = &mut row[i * 4..i * 4 + 4];
+                    if let Some(solid) = &solid {
+                        dst.copy_from_slice(solid);
+                        continue;
+                    }
+                    let (w0, w1, w2) = weights(min_x + i as i32);
+                    let [sr, sg, sb, sa] = one_source.unwrap_or_else(|| {
+                        let vc = one_color.unwrap_or_else(|| {
+                            let [r, g, b, a] = std::array::from_fn(|i| {
+                                round(w0 * colors[0][i] as f32 + w1 * colors[1][i] as f32 + w2 * colors[2][i] as f32)
+                            });
+                            Color32::from_rgba_premultiplied(r, g, b, a)
+                        });
+                        let tc = one_texel.unwrap_or_else(|| {
                             let u = w0 * v0.uv.x + w1 * v1.uv.x + w2 * v2.uv.x;
                             let v = w0 * v0.uv.y + w1 * v1.uv.y + w2 * v2.uv.y;
-                            sample(t, u, v)
-                        }
-                        None => Color32::WHITE,
-                    };
-                    let sr = mul(vc.r(), tc.r());
-                    let sg = mul(vc.g(), tc.g());
-                    let sb = mul(vc.b(), tc.b());
-                    let sa = mul(vc.a(), tc.a());
+                            sample(tex.unwrap(), u, v)
+                        });
+                        times(vc, tc)
+                    });
                     if sa == 0 {
                         continue;
                     }
-                    let dst = fb.get_pixel_mut(x as u32, y as u32);
                     let inv_a = 255 - sa;
                     dst[0] = sr.saturating_add(mul(dst[0], inv_a));
                     dst[1] = sg.saturating_add(mul(dst[1], inv_a));

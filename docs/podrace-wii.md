@@ -39,7 +39,8 @@ Homebrew Channel. It remembers what you chose.
 
 - **Codes** are the Gecko codes that Podrace has, each off until you turn it on. The recording keeps the ones that were on,
   and Podrace names them with the run.
-- **Log for troubleshooting** writes `ndebug.log` on the SD card. Attach it when you report a problem.
+- **Log for troubleshooting** writes `ndebug.log` on the SD card, to attach when you report a problem. It's off until you turn
+  it on, as the game starts and resets a little slower with it.
 - **Load test** has the game go through its level loads by itself, to measure how long they take on your Wii: one pass in
   about 15 minutes, or ten in under 3 hours. Leave the Wii alone until it turns itself off. The test has a blank memory card
   of its own, so yours isn't touched. Podrace lists the recording as **Load test**, not as a run. It is off again the next
@@ -53,8 +54,10 @@ Put the card back in your computer and open **Replays**. The rest is as with `po
 ## If something goes wrong
 
 - **It says it can't write to the SD card:** check that the card's switch isn't on Lock, and try another card.
-- **The game doesn't start:** check that **Log for troubleshooting** is on in the menu and try once more. Then put the card
-  in your computer, and attach `ndebug.log` and the newest file in `podrace/replays` to an
+- **The bar turns red:** the SD card stopped taking the recording. What was saved until then is still on it, marked
+  **Cut off**. Try another card.
+- **The game doesn't start:** turn **Log for troubleshooting** on in the menu and try once more. Then put the card in your
+  computer, and attach `ndebug.log` and the newest file in `podrace/replays` to an
   [issue](https://github.com/ellierocks/podrace/issues).
 - **It doesn't match when it plays:** keep the file on the SD card and attach it to an issue. It has your LEGO Star Wars
   saves in it, but nothing else from your memory card.

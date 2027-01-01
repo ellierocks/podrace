@@ -2,6 +2,7 @@
 // The game's side of crash and freeze reports. See crash.h.
 #include "crash.h"
 #include "stock.h"
+#include <winternl.h>
 
 // How long a crashing game waits for the runner to write its report.
 #define REPORT_WAIT_MS 15000
@@ -99,6 +100,78 @@ static LPTOP_LEVEL_EXCEPTION_FILTER WINAPI set_filter(LPTOP_LEVEL_EXCEPTION_FILT
                                                                     (void *)filter);
 }
 
+// Changing it, or reading code that a module which is being unloaded takes with it.
+static SRWLOCK code_lock = SRWLOCK_INIT;
+
+static void forget_code(DWORD start, DWORD end) {
+    for (LONG i = 0; i < watch->code_count; ++i)
+        if (watch->code[i].start < end && watch->code[i].end > start)
+            watch->code[i].end = watch->code[i].start;
+}
+
+static void note_module(const UNICODE_STRING *path, const BYTE *base) {
+    const IMAGE_NT_HEADERS *nt = (const void *)(base + ((const IMAGE_DOS_HEADER *)base)->e_lfanew);
+    const IMAGE_SECTION_HEADER *part = IMAGE_FIRST_SECTION(nt);
+    WatchCode new = {.base = (DWORD)base};
+    const WCHAR *end = path->Buffer + path->Length / sizeof(WCHAR), *name = end;
+    while (name > path->Buffer && name[-1] != L'\\')
+        --name;
+    for (size_t i = 0; name < end && i + 1 < sizeof(new.name); ++i, ++name)
+        new.name[i] = *name > 0x20 && *name < 0x7f ? (char)*name : '?';
+    AcquireSRWLockExclusive(&code_lock);
+    forget_code(new.base, new.base + nt->OptionalHeader.SizeOfImage);
+    for (WORD i = 0; i < nt->FileHeader.NumberOfSections; ++i, ++part) {
+        if (!(part->Characteristics & IMAGE_SCN_MEM_EXECUTE))
+            continue;
+        new.start = new.base + part->VirtualAddress;
+        new.end = new.start + max(part->Misc.VirtualSize, part->SizeOfRawData);
+        LONG at = 0, count = watch->code_count;
+        while (at < count && watch->code[at].start != watch->code[at].end)
+            ++at;
+        if (at == WATCH_CODE)
+            break;
+        watch->code[at] = new;
+        if (at == count)
+            InterlockedIncrement(&watch->code_count);
+    }
+    ReleaseSRWLockExclusive(&code_lock);
+}
+
+typedef struct {
+    ULONG flags;
+    const UNICODE_STRING *path, *name;
+    const BYTE *base;
+    ULONG size;
+} ModuleNotice;
+
+static void CALLBACK module_changed(ULONG reason, const ModuleNotice *module, void *unused) {
+    (void)unused;
+    if (reason == 1) { // loaded, and none of it has run
+        note_module(module->path, module->base);
+    } else {
+        AcquireSRWLockExclusive(&code_lock);
+        forget_code((DWORD)module->base, (DWORD)module->base + module->size);
+        ReleaseSRWLockExclusive(&code_lock);
+    }
+}
+
+static void CALLBACK module_there(const LDR_DATA_TABLE_ENTRY *module, void *unused, BOOLEAN *stop) {
+    (void)unused;
+    (void)stop;
+    note_module(&module->FullDllName, module->DllBase);
+}
+
+static void follow_modules(void) {
+    typedef LONG(NTAPI * Follow)(ULONG, void *, void *, void **);
+    typedef LONG(NTAPI * List)(void *, void *, void *);
+    HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
+    Follow follow = (Follow)(void *)GetProcAddress(ntdll, "LdrRegisterDllNotification");
+    List list = (List)(void *)GetProcAddress(ntdll, "LdrEnumerateLoadedModules");
+    void *cookie;
+    if (follow && list && follow(0, module_changed, NULL, &cookie) >= 0)
+        list(NULL, module_there, NULL);
+}
+
 void crash_install(void) {
     WCHAR name[64];
     watch_name(name, GetCurrentProcessId(), L"watch");
@@ -115,9 +188,37 @@ void crash_install(void) {
         return;
     wine = on_wine();
     watch = view;
+    follow_modules();
     AddVectoredExceptionHandler(0, first_chance);
     game_filter = SetUnhandledExceptionFilter(unhandled);
     replace_import("kernel32.dll", "SetUnhandledExceptionFilter", (void *)set_filter);
+}
+
+BOOL crash_watched(void) { return watch != NULL; }
+
+void crash_calls(DWORD at, const DWORD *stack, DWORD words, uint32_t *calls, unsigned most) {
+    unsigned found = 0, row = 1;
+    AcquireSRWLockShared(&code_lock);
+    const WatchCode *in = watch_code(watch->code, watch->code_count, at);
+    DWORD module = in ? in->base : 0;
+    calls[found++] = at;
+    for (DWORD i = 0; i < words && found < most; ++i) {
+        in = watch_code(watch->code, watch->code_count, stack[i]);
+        if (!in || stack[i] - in->start < 7 || !watch_after_call((const BYTE *)stack[i] - 7))
+            continue;
+        row = in->base == module ? row + 1 : 1;
+        module = in->base;
+        if (row <= 2)
+            calls[found++] = stack[i];
+    }
+    ReleaseSRWLockShared(&code_lock);
+}
+
+const char *crash_place(DWORD address, char *out, size_t size) {
+    AcquireSRWLockShared(&code_lock);
+    watch_place(watch_code(watch->code, watch->code_count, address), address, out, size);
+    ReleaseSRWLockShared(&code_lock);
+    return out;
 }
 
 void crash_frame(BOOL shown) {

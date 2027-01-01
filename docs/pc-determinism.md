@@ -19,7 +19,7 @@ map in lsw1-decomp (`build/pc_analysis/pc_jp_symbols.tsv`). A list made from the
 | `QueryPerformanceCounter` | `53a0e0` (sound, and the frame timing replaced above), `53a8a0` (starting Direct3D), `53df10` (movies) | Not read by the game's logic |
 | Random numbers | Six seeds: `76b024`, `77a51c`, `77a624`, `789db0`, `798d5c`, `2c1b588` | Same start, and all saved for rollback |
 | Controllers | `read_pad` | Both games get the pads they agreed on. Direct key reads at `41e7b2` and `45dbc0` are off |
-| Loads in the background | One worker thread (`40120e`); `4188c5`, `41df4a`, `451c63`, `45382d` ask for files | Loaded on the frame that asks (`load_now`, `skip_worker`) |
+| Loads in the background | One worker thread (`40120e`); `4188c5`, `41df4a`, `451c63`, `45382d` ask for files | Loaded on the frame that asks (`load_now`, `skip_worker`). [`ahead.c`](../Launcher/pc/ahead.c) may have read the next room's files and made its textures by then. The game still does the whole load on that frame, from the same bytes, in less time |
 | Character animation bytes | `4f5480` calls `NuFileLoadBuffer` | Reuse complete loose-file reads by exact path for this game process. Each load still fills the game’s own buffer on the requesting frame. As with rollback, keep the installed assets unchanged during play. |
 | Whether a sound has loaded | `4e63e0` | Always yes (`stream_ready`). Level music stays closed in the simulation and plays as output |
 | Movies | `53cee1` | The opening one takes up to 300 steps with the pads of both players, so a skip is on the same step in both (`movie.c`). Podrace decodes the picture itself, for output only. The title screen's is skipped |
@@ -105,6 +105,9 @@ The rest are left out for these reasons:
 | `775aa0` | Whether the window is active; see above |
 | `3291400`–`3293aff`, `+30` of an entry | Where a collected stud flies to on the counter. It is worked out from the screen's size, so its last bits can differ between two PCs. Only drawing reads it |
 | `789da0`–`78afc0` apart from `789db0`, `33afce0` up | The C runtime |
+
+Between steps, `ahead.c` asks the game which part of a room the players are about to walk into (`4a9a40`), to begin a step with a load early.
+That search writes `775fb4`, `79bac0`–`79bad7` and `338fb00`–`338fc0f`, and `ahead.c` puts all three back.
 
 ## When they differ anyway
 

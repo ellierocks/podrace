@@ -368,7 +368,6 @@ fn needs_wine(runner: &Path) -> bool {
         .is_some_and(|e| e.eq_ignore_ascii_case("exe"))
 }
 
-#[allow(clippy::too_many_arguments)]
 fn configure_env(
     command: &mut Command,
     wine: bool,
@@ -547,7 +546,6 @@ pub fn pads_command(prefix: &Path, log: &Path) -> Result<Command, String> {
     Ok(command)
 }
 
-#[allow(clippy::too_many_arguments)]
 fn prepare_command(
     install: &Install,
     dir: &Path,
@@ -623,7 +621,6 @@ fn configure_solo_env(command: &mut Command, wine: bool, record: Option<&Path>, 
 /// Starts the game solo from its own folder, as its shortcut does, or from a folder made for it with the saves in
 /// `start`. `log` gets bounded output and
 /// the process exit status. `record` is a replay file already holding its META and SAVES.
-#[allow(clippy::too_many_arguments)]
 pub fn launch(
     install: &Install,
     start: Option<(PathBuf, crate::pc_saves::Saves)>,
@@ -725,7 +722,6 @@ fn spawn_solo(mut command: Command, log: &Path) -> Result<SoloGame, String> {
 
 /// Starts the game in link mode for a room run from `run_dir` with `saves`, the host's
 /// (crate::pc_saves), piping stdin/stdout to relay `lk` lines.
-#[allow(clippy::too_many_arguments)]
 pub fn launch_link(
     install: &Install,
     run_dir: &Path,
@@ -764,7 +760,6 @@ pub fn launch_link(
 
 /// Starts the PC game in replay playback mode from an isolated `playback_dir` holding only the
 /// replay's recorded saves, never touching the player's install or co-op saves.
-#[allow(clippy::too_many_arguments)]
 pub fn launch_replay(
     install: &Install,
     playback_dir: &Path,
@@ -786,7 +781,6 @@ pub fn launch_replay(
 }
 
 /// The same for a game that nobody sees (`pc_watch::Preparer`).
-#[allow(clippy::too_many_arguments)]
 pub fn launch_unseen(
     install: &Install,
     dir: &Path,
@@ -805,7 +799,6 @@ pub fn launch_unseen(
 }
 
 /// The same for one that plays a recording for a video (`pc_watch::Run::film`).
-#[allow(clippy::too_many_arguments)]
 pub fn launch_video(
     install: &Install,
     dir: &Path,
@@ -987,7 +980,6 @@ mod tests {
     use super::*;
     use sha2::{Digest, Sha256};
     use std::fs::File;
-    use std::time::Instant;
 
     const WINDOWED_768P: Display = Display {
         volume: None,
@@ -1424,7 +1416,7 @@ mod tests {
         assert!(text.contains("missing-component") && text.contains("exited with code 1"));
         let mut command = Command::new("/bin/sh");
         command.args(["-c", "echo stuck >&2; exec sleep 30"]);
-        let started = Instant::now();
+        let started = std::time::Instant::now();
         let why = init_wine(command, &log, Duration::from_millis(300)).unwrap_err();
         assert!(why.contains("too long") && why.contains(log.to_str().unwrap()));
         assert!(started.elapsed() < Duration::from_secs(10));
@@ -1776,9 +1768,9 @@ mod tests {
 
         let mut statuses = Vec::new();
         let mut exited = None;
-        let deadline = Instant::now() + Duration::from_secs(5);
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
         while exited.is_none() {
-            let left = deadline.saturating_duration_since(Instant::now());
+            let left = deadline.saturating_duration_since(std::time::Instant::now());
             match rx.recv_timeout(left).unwrap() {
                 Event::GameStatus(game::Kind::Link(9), s, d) => statuses.push((s, d)),
                 Event::GameExited(game::Kind::Link(9), code) => exited = Some(code),
@@ -1810,7 +1802,7 @@ mod tests {
         command.args(["-c", "printf 'err:d3d:device failed\\n' >&2; exit 2"]);
 
         let mut game = spawn_solo(command, &log).unwrap();
-        let start = Instant::now();
+        let start = std::time::Instant::now();
         let status = loop {
             if let Some(status) = game.try_wait().unwrap() {
                 break status;

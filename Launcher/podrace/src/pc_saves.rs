@@ -677,6 +677,13 @@ mod tests {
             .permissions()
             .readonly());
 
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(dir.join("binkw32.dll")).unwrap().permissions().mode();
+            assert_eq!(mode & 0o022, 0, "only its owner can write to it");
+        }
+
         // Even a symlink inside a subdirectory must never be traversed during clear().
         let external = tempfile::tempdir().unwrap();
         std::fs::write(external.path().join("precious.bin"), b"keep").unwrap();
