@@ -924,7 +924,11 @@ pub(crate) mod tests {
         let others: Vec<_> = [(0, 6), (7, 13), (14, 22), (23, 32), (33, 43), (52, 61), (62, 71), (72, 75), (76, 78), (79, 83),
             (86, 87), (88, 97), (98, 99), (100, 104), (105, 110)]
             .into_iter()
-            .flat_map(|(first, status)| [(first, -1, IDLE), (first, status, IDLE)])
+            .flat_map(|(first, status)| {
+                // A vehicle chapter that takes under 1800 frames was skipped. A step is 100.
+                let steps = if [23, 76, 86].contains(&first) { 20 } else { 1 };
+                std::iter::repeat_n((first, -1, IDLE), steps).chain([(first, status, IDLE)])
+            })
             .collect();
         let saved = &[(110, -1, 13), (110, -1, IDLE)];
         let attempts = attempts_of(&session(&[
@@ -935,10 +939,10 @@ pub(crate) mod tests {
         ]));
         let any = |a: &Attempt| a.run.time(runs::Category::AnyPercent);
         // From the New Game at 210 to the outro, over a reset. The clock wraps on the way.
-        let outro = (3 + 7 + 30 + 2 + 4 + 3) * 100 + 10;
+        let outro = (3 + 7 + 87 + 2 + 4 + 3) * 100 + 10;
         assert_eq!(any(&attempts[0]), Some((outro - 210) * 20));
         // Here Vader is last.
-        assert_eq!(any(&attempts[1]), Some((1 + 30 + 7 + 3) * 100 * 20));
+        assert_eq!(any(&attempts[1]), Some((1 + 87 + 7 + 3) * 100 * 20));
         assert_eq!(attempts[1].run.segments().len(), 17);
         assert_eq!((any(&attempts[2]), attempts[2].run.cleared()), (None, 1));
         assert_eq!(crate::attempts::furthest(&attempts).unwrap().number, 2);

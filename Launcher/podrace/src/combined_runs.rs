@@ -702,12 +702,16 @@ mod tests {
         payload
     }
 
-    /// Two episodes and all but the last chapter of the third, from `frame` on, in ten frames each.
+    /// Two episodes and all but the last chapter of the third, from `frame` on, in ten frames each. The three
+    /// vehicle chapters take 1800, as sooner would be a skip.
     fn chapters_before_maul(frame: u32) -> Vec<(u32, u32, i32, u8, u8, &'static str)> {
         [52, 62, 72, 76, 79, 86, 88, 98, 100, 105, 111, 0, 7, 14, 23, 33]
             .into_iter()
-            .zip(0..)
-            .map(|(level, i)| (frame + i * 10, frame + i * 10 + 10, level, 2, 1, "Chapter"))
+            .scan(frame, |next, level| {
+                let start = *next;
+                *next += if [23, 76, 86].contains(&level) { 1800 } else { 10 };
+                Some((start, *next, level, 2, 1, "Chapter"))
+            })
             .collect()
     }
 
@@ -879,14 +883,14 @@ mod tests {
         let seg1 = make_pc_segment(
             dir.path(),
             1_700_000_000,
-            600,
+            6000,
             0x01,
             Some(0x22), // Saved Episode II completion
             &[vec![(60, 0, 124, 3, 1, "New Game")], chapters_before_maul(120)].concat(),
         );
         let seg2 = make_pc_segment(
             dir.path(),
-            1_700_000_020, // 10s reset gap after seg1 ended at +10s
+            1_700_000_110, // 10s reset gap after seg1 ended at +100s
             900,
             0x22, // Exact SHA-256 match with seg1 ending save!
             Some(0x33),
@@ -900,19 +904,19 @@ mod tests {
 
         let suggestions = detect_chains(Platform::Pc, &[seg2.clone(), seg1.clone()], &[]);
         assert_eq!(suggestions.len(), 1);
-        // (600 - 60) + 810 = 1350 frames = 22.50 s
-        assert_eq!(suggestions[0].summary, "2 segments · Any% 0:22.50 · Save verified");
+        // (6000 - 60) + 810 = 6750 frames = 112.50 s
+        assert_eq!(suggestions[0].summary, "2 segments · Any% 1:52.50 · Save verified");
 
         let run = create(dir.path(), Platform::Pc, &[seg1.clone(), seg2.clone()], None).unwrap();
         assert_eq!(run.overall_continuity(), Continuity::SaveVerified);
         let ap = run.manifest.any_percent.as_ref().unwrap();
-        assert_eq!(ap.gameplay_frames, 1350);
-        // RTA: (1_700_000_020 + 810/60) - (1_700_000_000 + 60/60) = 32 s
-        assert_eq!(ap.rta_secs, Some(32));
+        assert_eq!(ap.gameplay_frames, 6750);
+        // RTA: (1_700_000_110 + 810/60) - (1_700_000_000 + 60/60) = 122 s
+        assert_eq!(ap.rta_secs, Some(122));
         assert_eq!(run.all_rooms().len(), 18);
         assert_eq!(run.all_rooms()[0].segment_index, 0);
         assert_eq!(run.all_rooms()[16].segment_index, 1);
-        assert_eq!(run.all_rooms()[16].run_frame, 540 + 100);
+        assert_eq!(run.all_rooms()[16].run_frame, 5940 + 100);
 
         // Once saved, detect_chains stops re-suggesting the same pair.
         assert!(detect_chains(Platform::Pc, &[seg1, seg2], &[run.clone()]).is_empty());
@@ -995,12 +999,12 @@ mod tests {
         let seg1 = make_gc_segment(
             dir.path(),
             1_700_100_000,
-            1200,
+            6600,
             &[vec![(120, 0, 124, 3, 1, "New Game")], chapters_before_maul(240)].concat(),
         );
         let seg2 = make_gc_segment(
             dir.path(),
-            1_700_100_035,
+            1_700_100_125,
             1500,
             &[
                 (60, 0, 123, 5, 0, "Continue"),
@@ -1011,13 +1015,13 @@ mod tests {
 
         let chains = detect_chains(Platform::Gc, &[seg1.clone(), seg2.clone()], &[]);
         assert_eq!(chains.len(), 1);
-        // 2400 frames, 59.94 a second.
-        assert_eq!(chains[0].summary, "2 segments · Any% 0:40.04 · Sequence checked");
+        // 7800 frames, 59.94 a second.
+        assert_eq!(chains[0].summary, "2 segments · Any% 2:10.13 · Sequence checked");
 
         let run = create(dir.path(), Platform::Gc, &[seg1, seg2], Some("GC Any%")).unwrap();
         assert_eq!(run.overall_continuity(), Continuity::MetadataChecked);
         let ap = run.manifest.any_percent.as_ref().unwrap();
-        assert_eq!(ap.gameplay_frames, (1200 - 120) + 1320);
+        assert_eq!(ap.gameplay_frames, (6600 - 120) + 1320);
         let exported = dir.path().join("shared.podrace-run");
         export(&run.path, &exported).unwrap();
 
