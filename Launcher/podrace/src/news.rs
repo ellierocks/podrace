@@ -1,14 +1,16 @@
 //! What changed in each release, from GitHub's release notes. A stable release has notes written for
 //! players in Markdown; a beta has GitHub's list of merged changes, titled `feat(gc): …`.
 
+use crate::replays;
 use crate::update::{parse_version, TAG_PREFIX};
 
-/// The kinds of change a player can notice. The others (docs, CI, tests) are left out.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// The kinds of change a player can notice, in the order they're listed. The others (docs, CI, tests) are
+/// left out.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Kind {
     New,
-    Fixed,
     Faster,
+    Fixed,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -43,7 +45,7 @@ pub enum Notes {
 pub struct Release {
     pub version: String,
     pub beta: bool,
-    /// The day it came out, as "29 December 2026".
+    /// The day it came out here, as "29 December 2026".
     pub date: String,
     pub page: String,
     pub notes: Notes,
@@ -85,21 +87,20 @@ fn release(json: &serde_json::Value, version: &str) -> Release {
     }
 }
 
-/// "2026-12-29T10:04:14Z" as "29 December 2026".
+/// "2026-12-29T10:04:14Z" as "29 December 2026", or the day it was here at that time.
 fn date(iso: &str) -> Option<String> {
     const MONTHS: [&str; 12] = [
         "January", "February", "March", "April", "May", "June", "July", "August", "September", "October",
         "November", "December",
     ];
-    let mut parts = iso.split('T').next()?.split('-');
-    let (year, month, day) = (parts.next()?, parts.next()?, parts.next()?);
-    let month = MONTHS.get(month.parse::<usize>().ok()?.checked_sub(1)?)?;
-    Some(format!("{} {month} {year}", day.parse::<u8>().ok()?))
+    let (year, month, day, ..) = replays::civil(replays::local(replays::from_iso(iso)?));
+    Some(format!("{day} {} {year}", MONTHS[month as usize - 1]))
 }
 
-/// GitHub's list: "* feat(gc): make nametags a mod by @someone in https://…".
+/// GitHub's list: "* feat(gc): make nametags a mod by @someone in https://…", in the order it was merged.
 fn changes(body: &str) -> Vec<Change> {
-    body.lines()
+    let mut found: Vec<_> = body
+        .lines()
         .filter_map(|line| line.trim().strip_prefix("* "))
         .filter_map(|line| {
             let title = line.rsplit_once(" by @").map_or(line, |(title, _)| title);
@@ -130,7 +131,9 @@ fn changes(body: &str) -> Vec<Change> {
             let first = letters.next()?;
             Some(Change { kind, part, text: first.to_uppercase().chain(letters).collect() })
         })
-        .collect()
+        .collect();
+    found.sort_by_key(|change| change.kind);
+    found
 }
 
 /// The Markdown that release notes use: headings, bullets, paragraphs, bold, code and links.
@@ -227,8 +230,9 @@ pub(crate) mod tests {
             one("0.9.9", true, "28", list("* fix(launcher): retry update checks by @a in https://example.org/1")),
             one("0.9.10", true, "29", list(
                 "* ci(server): stop releases when the room server is out of date by @a in https://example.org/2\n\
-                 * feat(pc): save solo runs as replays by default by @a in https://example.org/3\n\
-                 * perf(replays): prepare GameCube replays faster by @a in https://example.org/4")),
+                 * fix: show the right day by @a in https://example.org/7\n\
+                 * perf(replays): prepare GameCube replays faster by @a in https://example.org/4\n\
+                 * feat(pc): save solo runs as replays by default by @a in https://example.org/3")),
             one("0.9.8", true, "28", list("* docs: say more by @a in https://example.org/5")),
             one("0.9.0", false, "28", "**Better replays and a Mods page for both games.** GameCube and PC now \
                 share the same replay controls.\n\nYou and your partner both need 0.9.0.\n\n## Replays\n\n\
@@ -261,6 +265,7 @@ pub(crate) mod tests {
             Notes::Changes(vec![
                 Change { kind: Kind::New, part: Some("PC"), text: "Save solo runs as replays by default".into() },
                 Change { kind: Kind::Faster, part: Some("Replays"), text: "Prepare GameCube replays faster".into() },
+                Change { kind: Kind::Fixed, part: None, text: "Show the right day".into() },
             ])
         );
     }

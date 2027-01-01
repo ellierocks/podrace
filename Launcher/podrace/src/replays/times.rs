@@ -55,6 +55,26 @@ pub fn civil(secs: u64) -> (i64, u32, u32, u32, u32, u32) {
     )
 }
 
+/// "2026-12-29T10:04:14Z" as seconds since 1970, the other way round (his days_from_civil).
+pub fn from_iso(iso: &str) -> Option<u64> {
+    let (day, time) = iso.strip_suffix('Z')?.split_once('T')?;
+    let three = |text: &str, mark: char| -> Option<[i64; 3]> {
+        let parts: Result<Vec<i64>, _> = text.split(mark).map(str::parse).collect();
+        parts.ok()?.try_into().ok()
+    };
+    let [y, m, d] = three(day, '-')?;
+    let [h, mi, s] = three(time, ':')?;
+    if !(1..=12).contains(&m) || !(1..=31).contains(&d) {
+        return None;
+    }
+    let y = y - i64::from(m <= 2);
+    let era = y.div_euclid(400);
+    let yoe = y.rem_euclid(400);
+    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + d - 1;
+    let days = era * 146_097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719_468;
+    u64::try_from(days * 86_400 + h * 3600 + mi * 60 + s).ok()
+}
+
 /// Seconds since 1970 as a clock on the wall here shows them then, for `civil`.
 #[cfg(unix)]
 pub fn local(secs: u64) -> u64 {

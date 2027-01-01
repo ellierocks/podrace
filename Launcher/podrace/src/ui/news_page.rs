@@ -21,6 +21,11 @@ const STALE: std::time::Duration = std::time::Duration::from_secs(5 * 60);
 const BOX_STALE: std::time::Duration = std::time::Duration::from_secs(60 * 60);
 /// The least height that the box on a wide Play page is worth having.
 pub(super) const NEWS_LEAST: f32 = 220.0;
+/// With this much room a release's version goes beside its changes, in a column as wide as `VERSION_WIDTH`.
+const BESIDE: f32 = 760.0;
+const VERSION_WIDTH: f32 = 180.0;
+/// The widest that notes read well.
+const NOTES_WIDTH: f32 = 800.0;
 
 impl App {
     /// Whether this version's notes are still unread.
@@ -81,7 +86,7 @@ impl App {
         }
     }
 
-    /// The last few releases in two columns, down to `bottom`, on a wide Play page.
+    /// The last few releases, newest first, down to `bottom`, on a wide Play page.
     pub(super) fn news_box(&mut self, ui: &mut egui::Ui, bottom: f32) {
         const MOST: usize = 6;
         if !self.has_news() {
@@ -100,18 +105,13 @@ impl App {
             let since = &self.settings.news_read;
             let left = height - (ui.cursor().top() - top);
             egui::ScrollArea::vertical().id_salt("news box").max_height(left).auto_shrink([false, true]).show(ui, |ui| {
-                ui.spacing_mut().item_spacing.x = 2.0 * PANEL_PAD.leftf();
-                ui.columns(2, |cols| {
-                    for (i, release) in releases.iter().take(MOST).enumerate() {
-                        // By turns, so that a short one doesn't leave its column empty.
-                        let col = &mut cols[i % 2];
-                        col.spacing_mut().item_spacing = Vec2::new(8.0, 10.0);
-                        if i > 1 {
-                            col.add(egui::Separator::default().spacing(8.0));
-                        }
-                        col.with_layout(Layout::top_down(Align::Min), |ui| release_notes(ui, release, i == 0, ready, since));
+                ui.spacing_mut().item_spacing.y = 10.0;
+                for (i, release) in releases.iter().take(MOST).enumerate() {
+                    if i > 0 {
+                        ui.add(egui::Separator::default().spacing(8.0));
                     }
-                });
+                    release_notes(ui, release, i == 0, ready, since);
+                }
             });
             open
         });
@@ -187,21 +187,49 @@ fn loading(ui: &mut egui::Ui) {
 fn release_notes(ui: &mut egui::Ui, release: &Release, newest: bool, ready: Option<&str>, since: &str) {
     let version = update::parse_version(&release.version);
     let current = update::parse_version(VERSION);
-    ui.horizontal(|ui| {
-        heading(ui, &release.version);
-        if version == current {
-            status_text(ui, "This version", GOOD);
-        } else if version > current {
-            let text = if ready == Some(release.version.as_str()) { "Installs when you close Podrace" } else { "Not installed yet" };
-            status_text(ui, text, WEAK);
-        } else if version > update::parse_version(since) {
-            status_text(ui, "New to you", ACCENT);
-        }
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            let kind = if release.beta { "Beta  ·  " } else { "" };
-            ui.label(RichText::new(format!("{kind}{}", release.date)).small().color(WEAK));
+    let state = if version == current {
+        Some(("This version", GOOD))
+    } else if version > current {
+        let closing = ready == Some(release.version.as_str());
+        Some((if closing { "Installs when you close Podrace" } else { "Not installed yet" }, WEAK))
+    } else if version > update::parse_version(since) {
+        Some(("New to you", ACCENT))
+    } else {
+        None
+    };
+    let kind = if release.beta { "Beta  ·  " } else { "" };
+    let date = RichText::new(format!("{kind}{}", release.date)).small().color(WEAK);
+    let older = version < current;
+    if ui.available_width() < BESIDE {
+        ui.horizontal(|ui| {
+            heading(ui, &release.version);
+            if let Some((text, color)) = state {
+                status_text(ui, text, color);
+            }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| ui.label(date));
+        });
+        changes_in(ui, release, newest, older);
+        return;
+    }
+    ui.horizontal_top(|ui| {
+        ui.vertical(|ui| {
+            ui.set_width(VERSION_WIDTH);
+            ui.spacing_mut().item_spacing.y = 4.0;
+            heading(ui, &release.version);
+            if let Some((text, color)) = state {
+                ui.add(egui::Label::new(RichText::new(text).color(color)).wrap());
+            }
+            ui.label(date);
+        });
+        ui.vertical(|ui| {
+            ui.set_width(ui.available_width().min(NOTES_WIDTH));
+            changes_in(ui, release, newest, older);
         });
     });
+}
+
+/// What changed in a release. `older`: than this version.
+fn changes_in(ui: &mut egui::Ui, release: &Release, newest: bool, older: bool) {
     match &release.notes {
         Notes::Changes(changes) => {
             ui.spacing_mut().item_spacing.y = 6.0;
@@ -212,11 +240,20 @@ fn release_notes(ui: &mut egui::Ui, release: &Release, newest: bool, ready: Opti
             // A bold line of its own is a heading of the rest.
             let about = |(i, b): &(usize, &Block)| matches!(b, Block::Text(t) if *i == 0 || !matches!(t[..], [Span::Strong(_)]));
             let lead = blocks.iter().enumerate().take_while(about).count();
-            blocks[..lead].iter().for_each(|b| block(ui, b));
-            if lead < blocks.len() {
+            let (mut lead, mut rest) = (blocks[..lead].to_vec(), blocks[lead..].to_vec());
+            if let (true, [Block::Text(text), ..]) = (older, &mut lead[..]) {
+                // After its first sentence it says what updating to it takes, which is no longer so.
+                if let [Span::Strong(_), Span::Plain(after), ..] = &mut text[..] {
+                    *after = after.trim_start().into();
+                    let first = text.drain(..1).collect();
+                    rest.splice(..0, std::mem::replace(&mut lead, vec![Block::Text(first)]));
+                }
+            }
+            lead.iter().for_each(|b| block(ui, b));
+            if !rest.is_empty() {
                 egui::CollapsingHeader::new(format!("Everything in {}", release.version))
                     .default_open(newest)
-                    .show_unindented(ui, |ui| blocks[lead..].iter().for_each(|b| block(ui, b)));
+                    .show_unindented(ui, |ui| rest.iter().for_each(|b| block(ui, b)));
             }
         }
     }
@@ -339,5 +376,41 @@ mod tests {
             assert!(shown(&mut app, width), "missing at {width}");
         }
         assert!(app.news.tried_at.is_none(), "drawing it asks GitHub for nothing");
+    }
+
+    /// Two columns filled by turns read as 1.1.11, 1.1.9, 1.1.7 from the top.
+    #[test]
+    fn the_box_on_play_reads_from_the_newest_version_down() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = previews::app(dir.path(), true);
+        let sample = crate::news::tests::sample();
+        app.news.found = Some(Ok(crate::news::releases(&sample, "0.9.10", true)));
+        let texts = rendered_text(1480.0, 1200.0, |ui| app.news_box(ui, 1100.0));
+        let at = |text: &str| texts.iter().find(|(t, _)| t == text).unwrap_or_else(|| panic!("missing {text}")).1;
+        let places: Vec<Rect> = ["0.9.10", "0.9.9", "0.9.0", "0.8.1"].map(at).into();
+        assert!(places.windows(2).all(|two| two[0].left() == two[1].left() && two[0].bottom() < two[1].top()));
+        assert!(at("Retry update checks").left() > places[1].right(), "its changes are beside it");
+    }
+
+    #[test]
+    fn an_older_release_folds_away_what_updating_to_it_took() {
+        let release = |version: &str| Release {
+            version: version.into(),
+            beta: false,
+            date: String::new(),
+            page: String::new(),
+            notes: Notes::Written(vec![
+                Block::Text(vec![Span::Strong("It's faster.".into()), Span::Plain(" Both players need it.".into())]),
+                Block::Bullet(vec![Span::Plain("Much faster.".into())]),
+            ]),
+        };
+        let shown = |version: &str| -> Vec<String> {
+            let release = release(version);
+            rendered_text(1480.0, 600.0, |ui| release_notes(ui, &release, false, None, VERSION)).into_iter().map(|t| t.0).collect()
+        };
+        assert!(shown(VERSION).contains(&"It's faster. Both players need it.".to_owned()));
+        let older = shown("0.0.1");
+        assert!(older.contains(&"It's faster.".to_owned()) && !older.iter().any(|t| t.contains("Both players")));
+        assert!(older.contains(&"Everything in 0.0.1".to_owned()));
     }
 }
