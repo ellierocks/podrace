@@ -162,16 +162,20 @@ The launcher saves each link and solo run as a single compressed `.podrace` file
 `CODES` INI + zstd-compressed 1-second `FRAMES` blocks (XOR-delta transposed pads and RAM
 checksums) + `FOOTER` on clean close. Blocks are compressed and flushed on a background thread once
 per second, so even an abrupt close leaves a playable single-file replay. Recordings shorter than
-one second are dropped.
+one second are dropped unless the player reached the Diner or a chapter.
 
-When players start another **New Game** mid-session (`0x80409118` transitioning `0 -> != 0`,
-matching `ellierocks/autosplitters`), the recorder closes the finished run and starts a fresh
-`.podrace` file with a compressed `STATE` (`MachineImage`) chunk at that frame so multi-hour
-sessions stay split into one file per run while mid-run resets and save loads (All Episodes, 100%,
-NG+) stay in the same file.
+After play in the Diner or a chapter, the recorder keeps a state when the title screen comes up.
+If players choose **New Game**, the next file starts at that state, with the title screen and the
+press. The room tracker and recorder both look for level 124 requesting the Diner (123) without
+a card load. The first New Game stays in the boot file however long players waited. A save, reset
+and **Load Game** also stay together (`Tools/orca/inputs/lsw1-save-continue.txt`).
 
-A save, a soft reset and **Load Game** leave that flag alone, so they stay in one file
-(`Tools/orca/inputs/lsw1-save-continue.txt`). A session's memory card lives in memory. It starts blank, or
+The old file keeps the title frames too. In the next file's META, `lead_in` counts those frames
+and `session_ms` gives the time of its first frame since boot. Live viewers skip the repeat.
+After a minute on the title screen the recorder puts earlier frames in a temporary `.title` file
+beside the replay until the player chooses a game or leaves the menu.
+
+A session's memory card lives in memory. It starts blank, or
 with the saves in `ORCA_LINK_CARD`, and what the game saves is written to `ORCA_LINK_CARD_OUT`.
 
 `ORCA_LINK_REPLAY=<file.podrace>` (with `ORCA_SESSION=1`) plays a `.podrace` file directly (or a

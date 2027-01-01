@@ -268,6 +268,192 @@ TEST(PodraceReplayTest, SplitCreatesIndependentFileWithStateAndUpdatedTimestamp)
   EXPECT_NE(raw_second.find("[Gecko]\n$Nocuts\n"), std::string::npos);
 }
 
+TEST(PodraceReplayTest, EachNewGameKeepsTheTitleOnBothSidesOfTheSplit)
+{
+  using namespace Rollback::PodraceReplay;
+  TempDir tmp;
+  Writer writer;
+  std::vector<std::string> paths{(tmp.path / "boot.podrace").string()};
+  ASSERT_TRUE(writer.Open(paths.front()));
+  int captures = 0;
+  auto capture = [&](Rollback::MachineImage* image) {
+    image->state = {static_cast<u8>(++captures)};
+    image->mem1.assign(64, 1);
+    return true;
+  };
+  for (int frame = 0; frame < 2820; ++frame)
+  {
+    const bool title =
+        frame < 941 || (frame >= 1542 && frame < 1812) || (frame >= 2433 && frame < 2812);
+    const bool press = frame == 905 || frame == 1776 || frame == 2810;
+    Lsw1Progress sample{title ? 124 : 123, press ? 123 : -1};
+    sample.clock_us = frame * 17000;
+    if (frame == 1542)
+    {
+      writer.Sample(frame, sample, capture);
+      writer.Sample(frame + 1, sample, capture);
+      writer.DiscardFrom(frame);
+    }
+    writer.Sample(frame, sample, capture);
+    std::string next;
+    ASSERT_TRUE(writer.Commit(frame, MakePads(frame), frame + 1, frame == 1550, &next));
+    if (!next.empty())
+      paths.push_back(next);
+  }
+  ASSERT_TRUE(writer.Close());
+  ASSERT_EQ(paths.size(), 3u);
+  EXPECT_EQ(captures, 3);
+  const int starts[] = {0, 1542, 2433};
+  const int presses[] = {905, 1776, 2810};
+  const int ends[] = {1776, 2810, 2820};
+  for (int i = 0; i < 3; ++i)
+  {
+    const auto loaded = Load(paths[i]);
+    ASSERT_EQ(loaded.frames.size(), ends[i] - starts[i]);
+    const auto progress = LastProgress(paths[i]);
+    ASSERT_TRUE(progress && progress->first);
+    if (i != 0)
+    {
+      ASSERT_TRUE(loaded.initial_state);
+      EXPECT_EQ(loaded.initial_state->state, std::vector<u8>{static_cast<u8>(i + 1)});
+    }
+    std::vector<u32> games;
+    for (const auto& room : loaded.rooms)
+      if (room.kind == kRoomNewGame)
+        games.push_back(room.start_frame);
+    EXPECT_EQ(games, std::vector<u32>{static_cast<u32>(presses[i] - starts[i])});
+    for (int f = starts[i]; f < ends[i]; ++f)
+    {
+      EXPECT_EQ(loaded.frames[f - starts[i]].pads, MakePads(f));
+      EXPECT_EQ(loaded.frames[f - starts[i]].checksum, f + 1);
+    }
+    if (i < 2)
+    {
+      EXPECT_TRUE(std::any_of(loaded.markers.begin(), loaded.markers.end(), [&](const Marker& m) {
+        return m.kind == kMarkerLevel && m.value == 124 &&
+               m.frame == static_cast<u32>(starts[i + 1] - starts[i]);
+      }));
+    }
+    if (i == 1)
+    {
+      EXPECT_TRUE(std::any_of(loaded.markers.begin(), loaded.markers.end(), [](const Marker& m) {
+        return m.kind == kMarkerDesync && m.frame == 8;
+      }));
+    }
+  }
+}
+
+TEST(PodraceReplayTest, LongBootSaveResetAndLoadStayTogether)
+{
+  using namespace Rollback::PodraceReplay;
+  TempDir tmp;
+  Writer writer;
+  const auto path = (tmp.path / "boot.podrace").string();
+  ASSERT_TRUE(writer.Open(path));
+  int frame = 0;
+  int captures = 0;
+  auto step = [&](int level, int pending = -1, u32 card = 0) {
+    Lsw1Progress p{level, pending};
+    p.card = card;
+    writer.Sample(frame, p, [&](Rollback::MachineImage*) {
+      ++captures;
+      return true;
+    });
+    std::string next;
+    ASSERT_TRUE(writer.Commit(frame, MakePads(frame), 0, false, &next));
+    EXPECT_TRUE(next.empty());
+    ++frame;
+  };
+  step(0, 0);
+  for (int i = 0; i < 5000; ++i)
+    step(124);
+  step(124, 123);
+  step(123);
+  step(-1);
+  step(124);
+  step(124, -1, kLsw1CardLoad);
+  step(124, 123);
+  step(123);
+  step(124);
+  step(5);
+  ASSERT_TRUE(writer.Close());
+  EXPECT_EQ(captures, 2);
+  const auto loaded = Load(path);
+  EXPECT_EQ(loaded.frames.size(), frame);
+  std::vector<u8> choices;
+  for (const auto& room : loaded.rooms)
+    if (room.kind == kRoomNewGame || room.kind == kRoomContinue)
+      choices.push_back(room.kind);
+  EXPECT_EQ(choices, (std::vector<u8>{kRoomNewGame, kRoomContinue}));
+}
+
+TEST(PodraceReplayTest, LongTitleKeepsEveryFrameAndLeavesNoScratchFile)
+{
+  using namespace Rollback::PodraceReplay;
+  TempDir tmp;
+  Writer writer;
+  const auto path = (tmp.path / "boot.podrace").string();
+  ASSERT_TRUE(writer.Open(path));
+  std::string second;
+  for (int frame = 0; frame <= 10002; ++frame)
+  {
+    Lsw1Progress p{frame == 1 ? 123 : 124, frame == 10002 ? 123 : -1};
+    p.clock_us = frame * 17000;
+    writer.Sample(frame, p, [](Rollback::MachineImage* image) {
+      image->state = {1};
+      image->mem1.assign(64, 1);
+      return true;
+    });
+    ASSERT_TRUE(writer.Commit(frame, MakePads(frame), frame + 1, false, &second));
+  }
+  ASSERT_TRUE(writer.Close());
+  ASSERT_FALSE(second.empty());
+  EXPECT_FALSE(fs::exists(path + ".title"));
+  const auto loaded = Load(second);
+  ASSERT_EQ(loaded.frames.size(), 10001u);
+  for (int f = 0; f <= 10000; ++f)
+    EXPECT_EQ(loaded.frames[f].pads, MakePads(f + 2));
+  const auto chunks = ReadChunks(second);
+  ASSERT_FALSE(chunks.empty());
+  EXPECT_NE(chunks[0].body.find(R"("lead_in":10000)"), std::string::npos);
+  EXPECT_NE(chunks[0].body.find(R"("session_ms":34)"), std::string::npos);
+  EXPECT_TRUE(std::any_of(chunks.begin(), chunks.end(), [](const Chunk& chunk) {
+    u32 first = 0;
+    if (chunk.tag == kTagFrames && chunk.body.size() >= sizeof(first))
+      std::memcpy(&first, chunk.body.data(), sizeof(first));
+    return first == 10000;
+  }));
+}
+
+TEST(PodraceReplayTest, EvenShortAttemptsKeepTheReturnToTitleAndReset)
+{
+  using namespace Rollback::PodraceReplay;
+  TempDir tmp;
+  Writer writer;
+  const auto path = (tmp.path / "boot.podrace").string();
+  ASSERT_TRUE(writer.Open(path));
+  int frame = 0;
+  std::string second;
+  for (const Lsw1Progress& p :
+       {Lsw1Progress{124}, {124, 123}, {123}, {-1}, {124}, {124, 123}, {123}, {124}})
+  {
+    writer.Sample(frame, p, [](Rollback::MachineImage* image) {
+      image->state = {1};
+      image->mem1.assign(64, 1);
+      return true;
+    });
+    std::string next;
+    ASSERT_TRUE(writer.Commit(frame, MakePads(frame), 0, false, &next));
+    if (!next.empty())
+      second = next;
+    ++frame;
+  }
+  ASSERT_TRUE(writer.Close());
+  EXPECT_EQ(Load(path).frames.size(), 5u);
+  ASSERT_FALSE(second.empty());
+  EXPECT_EQ(Load(second).frames.size(), 4u);
+}
+
 TEST(PodraceReplayTest, CrashTruncatedTailStillLoadsCompleteChunks)
 {
   TempDir tmp;

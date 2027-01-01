@@ -349,12 +349,6 @@ struct Match
   // ORCA_LINK_RECORD=<file>: the run's final pads, for replaying it offline (Record).
   PodraceReplay::Writer record;
   int recorded = 0;
-  int replay_base = 0;
-  bool seen_new_game = false;
-  std::map<int, u32> new_game_samples;
-  // Each run frame's LSW1 progress, for the recording once the frame is final.
-  std::map<int, PodraceReplay::Lsw1Progress> progress_samples;
-  std::map<int, Rollback::MachineImage> pending_splits;
   // ORCA_LINK_WATCH=<ranges> with ORCA_LINK_WATCH_OUT=<file>: RAM the launcher splits replays by.
   RamWatch watch;
   Clock::time_point linked_logged{};
@@ -630,54 +624,24 @@ void Record(Match& match, bool flush_all = false)
     {
       break;
     }
-    if (auto split_it = match.pending_splits.find(match.recorded);
-        split_it != match.pending_splits.end())
-    {
-      Rollback::MachineImage image = std::move(split_it->second);
-      match.pending_splits.erase(split_it);
-      if (!match.seen_new_game && match.recorded < PodraceReplay::kFirstRunGraceFrames)
-      {
-        match.seen_new_game = true;
-        match.record.NoteNewGame();
-      }
-      else
-      {
-        match.seen_new_game = true;
-        const std::string next =
-            match.record.Split(PodraceReplay::NowUnix(), std::move(image));
-        if (!next.empty())
-        {
-          match.replay_base = match.recorded;
-          ReportReplay(next);
-        }
-      }
-    }
-    if (match.recorded == match.repaired_frame)
-      match.record.NoteRepair();
     const Orca::Net::Pads* pads = session.LoggedPads(match.recorded);
     if (!pads)
       break;
     const auto checksum = checksums.find(match.recorded);
-    if (const auto progress = match.progress_samples.find(match.recorded);
-        progress != match.progress_samples.end())
-    {
-      match.record.NoteProgress(progress->second);
-    }
-    if (!match.record.WriteFrame(match.recorded - match.replay_base, *pads,
-                                 checksum != checksums.end() ? checksum->second : 0))
+    std::string next;
+    if (!match.record.Commit(match.recorded, *pads,
+                             checksum != checksums.end() ? checksum->second : 0,
+                             match.recorded == match.repaired_frame, &next))
     {
       ERROR_LOG_FMT(ROLLBACK, "Link: couldn't write the run's recording; it stops at frame {}",
                     match.recorded);
       match.record.Close();
       return;
     }
+    if (!next.empty())
+      ReportReplay(next);
     ++match.recorded;
   }
-  const int keep_from = session.FinalFrame() - 1;
-  match.new_game_samples.erase(match.new_game_samples.begin(),
-                               match.new_game_samples.lower_bound(keep_from));
-  match.progress_samples.erase(match.progress_samples.begin(),
-                               match.progress_samples.lower_bound(match.recorded));
 }
 
 // The link's counters, for the run's log: written every LINK_LOG_EVERY during a match and at its
@@ -1181,12 +1145,7 @@ std::optional<int> OnBoundary(Core::System& system,
     }
     if (step.kind == Orca::Net::StepKind::Rollback)
     {
-      match.new_game_samples.erase(match.new_game_samples.lower_bound(step.frame),
-                                   match.new_game_samples.end());
-      match.pending_splits.erase(match.pending_splits.lower_bound(step.frame),
-                                 match.pending_splits.end());
-      match.progress_samples.erase(match.progress_samples.lower_bound(step.frame),
-                                   match.progress_samples.end());
+      match.record.DiscardFrom(step.frame);
     }
     if (step.kind == Orca::Net::StepKind::Run && !match.session->Resimulating())
       PublishLinkStats(match, 0);
@@ -1196,22 +1155,9 @@ std::optional<int> OnBoundary(Core::System& system,
       if (match.record.IsOpen())
       {
         if (const auto progress = PodraceReplay::ReadLsw1Progress(system))
-          match.progress_samples[step.frame] = *progress;
-        if (const auto ng = PodraceReplay::ReadLsw1NewGameFlag(system))
-        {
-          const auto prev = match.new_game_samples.find(step.frame - 1);
-          match.new_game_samples[step.frame] = *ng;
-          if (prev != match.new_game_samples.end() && prev->second == 0 && *ng != 0)
-          {
-            Rollback::MachineImage image;
-            if (PodraceReplay::CaptureState(system, &image))
-              match.pending_splits[step.frame] = std::move(image);
-          }
-          else
-          {
-            match.pending_splits.erase(step.frame);
-          }
-        }
+          match.record.Sample(step.frame, *progress, [&](MachineImage* image) {
+            return PodraceReplay::CaptureState(system, image);
+          });
       }
     }
     Record(match);

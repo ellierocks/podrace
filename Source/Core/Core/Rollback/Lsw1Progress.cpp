@@ -24,16 +24,12 @@ namespace Rollback::PodraceReplay
 {
 namespace
 {
-// Set to 1 only by choosing New Game on the title menu, cleared once the intro finishes
-// (ellierocks767/autosplitters, lsw1).
-constexpr u32 kLsw1NewGameAddress = 0x80409118;
 // The level-table index being played, the one loading (-1 when none), pause flag, and
 // room-split signals matching ellierocks767/autosplitters (lsw1).
 constexpr u32 kLsw1LevelAddress = 0x804093AC;
 constexpr u32 kLsw1PendingLevelAddress = 0x804093B0;
 constexpr u32 kLsw1PausedAddress = 0x8040912C;
 constexpr u32 kLsw1CardAddress = 0x8040a434;
-constexpr u32 kLsw1CardLoad = 12;
 constexpr u32 kLsw1FreePlayAddress = 0x804091F8;
 constexpr u32 kLsw1StatusSkipHookAddress = 0x800A170C;
 constexpr u32 kLsw1ScenePlayingAddress = 0x8040AFAC;
@@ -43,7 +39,6 @@ constexpr u32 kLsw1DoorAddress = 0x801DC964;
 constexpr u32 kLsw1ChaptersAddress = 0x803E03A8;
 constexpr size_t kLsw1ChapterStride = 8;
 constexpr s32 kLsw1Diner = 123;
-constexpr s32 kLsw1Title = 124;
 
 struct ChapterRange
 {
@@ -172,19 +167,6 @@ std::string DefaultRoomName(s32 level)
   return fmt::format("Level {}", level);
 }
 }  // namespace
-
-std::optional<u32> ReadLsw1NewGameFlag(Core::System& system)
-{
-  const Orca::Profile* profile = Orca::ActiveProfile();
-  if (!profile || profile->game_id != Orca::UX::Lsw1::GAME_ID)
-    return std::nullopt;
-  const std::span<u8> span = system.GetMemory().GetSpanForAddress(kLsw1NewGameAddress);
-  if (span.size() < 4)
-    return std::nullopt;
-  u32 be = 0;
-  std::memcpy(&be, span.data(), sizeof(be));
-  return Common::swap32(be);
-}
 
 std::optional<Lsw1Progress> ReadLsw1Progress(Core::System& system)
 {
@@ -344,6 +326,16 @@ void Lsw1RoomTracker::Reset()
   m_active_name.clear();
 }
 
+// New Game asks for the Diner at once. Load Game does once the card has been read.
+u8 Lsw1RoomTracker::TitleChoice(const Lsw1Progress& cur) const
+{
+  if (!m_has_prev || cur.level != kLsw1Title || m_prev.pending == kLsw1Diner ||
+      cur.pending != kLsw1Diner)
+    return 0;
+  return (m_prev.level == kLsw1Title && m_loaded) || cur.card == kLsw1CardLoad ? kRoomContinue :
+                                                                                 kRoomNewGame;
+}
+
 void Lsw1RoomTracker::Update(u32 frame, const Lsw1Progress& cur, std::vector<RoomSplit>* out)
 {
   if (!out)
@@ -365,6 +357,10 @@ void Lsw1RoomTracker::Update(u32 frame, const Lsw1Progress& cur, std::vector<Roo
     m_active_name = std::move(name);
   };
 
+  const u8 choice = TitleChoice(cur);
+  if (!m_has_prev || m_prev.level != kLsw1Title || cur.level != kLsw1Title)
+    m_loaded = false;
+  m_loaded |= cur.card == kLsw1CardLoad;
   if (!m_has_prev)
   {
     m_prev = cur;
@@ -387,13 +383,9 @@ void Lsw1RoomTracker::Update(u32 frame, const Lsw1Progress& cur, std::vector<Roo
       m_chapter_ended.reset();
   }
 
-  // New Game asks for the Diner at once. Load Game does once the card has been read.
-  if (cur.level != kLsw1Title || old.level != kLsw1Title)
-    m_loaded = false;
-  m_loaded |= cur.card == kLsw1CardLoad;
-  if (cur.level == kLsw1Title && old.pending != kLsw1Diner && cur.pending == kLsw1Diner)
+  if (choice)
   {
-    if (!m_loaded)
+    if (choice == kRoomNewGame)
     {
       m_run_ended = false;
       out->push_back(
