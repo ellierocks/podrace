@@ -2201,7 +2201,7 @@ dependencies = [
 
 [[package]]
 name = "podrace"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "crc32fast",
  "directories",
@@ -2233,7 +2233,7 @@ dependencies = [
 
 [[package]]
 name = "podrace-proto"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -2241,7 +2241,7 @@ dependencies = [
 
 [[package]]
 name = "podrace-server"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "fastrand",
  "futures-util",
