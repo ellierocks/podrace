@@ -14,14 +14,15 @@
 enum { PAGE = 4096, PROXIES = 8192, WORKSPACE = 0x1d000 };
 enum { TEXTURE, VERTICES, INDICES, KINDS };
 enum {
-    BUSY_LOCKS = 64, // Refilled this often, a buffer only lasts a frame and isn't worth keeping.
-    PICTURE = 255,   // The game's copy of the screen, which it goes on showing.
+    MOVES = 1024,  // More than the pieces that any buffer gets filled in.
+    UNDOABLE = 60, // More steps than can be gone back to without a moment.
 };
 
 typedef struct Proxy {
     void **methods;
     unsigned refs, asset;
-    BYTE kind, pool, levels, locks;
+    BYTE kind, pool, levels;
+    BYTE picture; // The game's copy of the screen, which it goes on showing.
     union {
         struct {
             WORD width, height;
@@ -52,7 +53,8 @@ static Fixed *fixed;
 // The real objects, which stay in this process.
 typedef struct {
     IUnknown *object; // Made or written by the game here. Those from kept contents are in `shared`.
-    unsigned bytes, stamp, moved, from; // from: one past its place in `shared`.
+    unsigned stamp, moved, from; // from: one past its place in `shared`.
+    unsigned until; // If nothing holds it: the step from which nothing can come back that does.
     BYTE own, kept, video, picture;
 } Asset;
 static Asset *assets;
@@ -60,7 +62,7 @@ static unsigned asset_room;
 static IDirect3DDevice9Vtbl real;
 static IDirect3DDevice9 *device;
 static GraphicsFind source;
-static unsigned missing, stamp, arrived; // arrived: the stamp of the last moment that was gone to.
+static unsigned missing, stamp;
 static BOOL resetting;
 static unsigned started_with; // The assets before the first moment.
 static unsigned own_number;   // The last one that only means something to this game, or 0 before there are any.
@@ -154,8 +156,8 @@ static IUnknown *blank(const Proxy *p) {
 
 // Whether its contents outlast the frame, and can be read back.
 static BOOL lasting(const Proxy *p) {
-    return p->locks == PICTURE || (p->pool != D3DPOOL_DEFAULT && p->locks != BUSY_LOCKS &&
-                                   !(p->usage & (D3DUSAGE_DYNAMIC | D3DUSAGE_RENDERTARGET)));
+    return p->picture ||
+           (p->pool != D3DPOOL_DEFAULT && !(p->usage & (D3DUSAGE_DYNAMIC | D3DUSAGE_RENDERTARGET)));
 }
 
 static unsigned pixel_bits(DWORD format) {
@@ -209,9 +211,9 @@ static BOOL copy_contents(const Proxy *p, IUnknown *object, GraphicsContent *c, 
     static BYTE *block;
     static unsigned room;
     unsigned size = 0, levels = 0, row, rows;
-    if (p->locks == PICTURE) {
+    if (p->picture) {
         Proxy plain = *p;
-        plain.usage = plain.locks = 0;
+        plain.usage = plain.picture = 0;
         plain.pool = D3DPOOL_SYSTEMMEM;
         IUnknown *memory = blank(&plain);
         BOOL good = memory && (write || through_memory((void *)object, (void *)memory, FALSE)) &&
@@ -358,10 +360,10 @@ static IUnknown *real_of(Proxy *p) {
     Asset *a = asset(p->asset);
     if (a->object)
         return a->object;
-    IUnknown *object = !lasting(p) ? NULL : p->locks == PICTURE ? picture_from_kept(p, a) : from_kept(p, a);
+    IUnknown *object = !lasting(p) ? NULL : p->picture ? picture_from_kept(p, a) : from_kept(p, a);
     if (object)
         return object;
-    for (unsigned next = a->moved, i = 0; next && i < BUSY_LOCKS; next = assets[next].moved, ++i)
+    for (unsigned next = a->moved, i = 0; next && i < MOVES; next = assets[next].moved, ++i)
         if (asset(next)->object)
             return assets[next].object;
     if (lasting(p) && !missing++)
@@ -369,7 +371,7 @@ static IUnknown *real_of(Proxy *p) {
     a = asset(p->asset);
     a->own = TRUE;
     a->video = p->pool == D3DPOOL_DEFAULT;
-    a->picture = p->locks == PICTURE;
+    a->picture = p->picture;
     return a->object = blank(p);
 }
 
@@ -431,13 +433,13 @@ static HRESULT adopt(HRESULT result, void **out, Proxy like, const void *caller)
         like.methods = p->methods;
         like.asset = p->asset;
         like.refs = 1;
-        like.locks = p->locks == PICTURE ? PICTURE : 0;
+        like.picture = p->picture;
         *p = like;
         drop_object(asset(p->asset));
         *asset(p->asset) = (Asset){.object = *out, .own = TRUE, .video = like.pool == D3DPOOL_DEFAULT,
-                                   .picture = like.locks == PICTURE, .stamp = stamp};
+                                   .picture = like.picture, .stamp = stamp};
         GraphicsContent c = {0};
-        if (like.locks == PICTURE && source && source(p->asset, &c, TRUE))
+        if (like.picture && source && source(p->asset, &c, TRUE))
             asset(p->asset)->kept = copy_contents(p, *out, &c, TRUE);
         *out = p;
         present_forget_state();
@@ -525,8 +527,10 @@ static ULONG WINAPI let_go(Proxy *p) {
         return object ? object->lpVtbl->Release(object) : 0;
     }
     unsigned at = p - R->proxies;
-    if (p->pool == D3DPOOL_DEFAULT)
+    if (p->pool == D3DPOOL_DEFAULT || replay_preparing())
         drop_object(asset(p->asset));
+    else
+        asset(p->asset)->until = replay_current() + UNDOABLE;
     if (resetting && p->pool == D3DPOOL_DEFAULT && parked_count < ARRAYSIZE(parked))
         parked[parked_count++] = at;
     else
@@ -554,7 +558,7 @@ static void renumber(Proxy *p, IUnknown *object) {
     assets[old].moved = next;
     drop_object(&assets[next]);
     assets[next] = (Asset){.object = object, .own = TRUE, .video = p->pool == D3DPOOL_DEFAULT,
-                           .picture = p->locks == PICTURE, .stamp = stamp};
+                           .picture = p->picture, .stamp = stamp};
     p->asset = next;
 }
 
@@ -567,7 +571,7 @@ static void picture(void) {
         p = NULL;
     if (p) {
         IUnknown *object = asset(p->asset)->object;
-        p->locks = PICTURE;
+        p->picture = TRUE;
         renumber(p, object ? object : blank(p));
     }
     copy_screen();
@@ -589,7 +593,7 @@ static int copy_mirror(void *from, void *whole, void *to, void *all, int filter)
 
 static BOOL copy_mirror_contents(GraphicsContent *c, BOOL write) {
     Proxy *p = proxy_of(*(void **)0x300a4ec), like = p && p->refs ? *p : (Proxy){0};
-    like.locks = PICTURE;
+    like.picture = TRUE;
     return like.refs && copy_contents(&like, real_of(p), c, write);
 }
 
@@ -607,7 +611,7 @@ BOOL replay_graphics_shiny(unsigned step) {
 
 static IUnknown *writable(Proxy *p, DWORD flags) {
     IUnknown *object = real_of(p);
-    if (renderer_object(p) || flags & D3DLOCK_READONLY || !lasting(p) || ++p->locks == BUSY_LOCKS)
+    if (renderer_object(p) || flags & D3DLOCK_READONLY || !lasting(p))
         return object;
     if (assets[p->asset].object != object) { // Others show the same one.
         GraphicsContent c = {0};
@@ -708,7 +712,10 @@ BOOL replay_graphics_install(void) {
         if (!redirect((BYTE *)sites[i], 0x528920, workspace))
             return FALSE;
     copy_screen = wrap(0x4559c0, (const BYTE[]){0x51, 0xa1, 0xa0, 0x9d, 0x78, 0x00}, 6, picture);
-    return copy_screen != NULL && redirect((BYTE *)0x51f17c, 0x527700, copy_mirror);
+    return copy_screen != NULL && redirect((BYTE *)0x51f17c, 0x527700, copy_mirror) &&
+           // Each time it draws water, the game asks to write in the room's buffer, but it only reads there.
+           patch(0x51e4ea, (const BYTE[]){0x6a, 0x00, 0x8d, 0x44, 0x24, 0x0c},
+                 (const BYTE[]){0x6a, D3DLOCK_READONLY, 0x8d, 0x44, 0x24, 0x0c}, 6);
 }
 
 static void hook(void **slot, void *with, void **original) {
@@ -773,30 +780,28 @@ void replay_graphics_forget(void) {
         }
 }
 
-// What the game itself made before a jump can be thousands of objects. Most aren't shown after it, and either can
-// come from what is kept or never come back, but letting go of them all takes longer than a picture should.
-static BOOL drop_unshown(double until) {
-    static unsigned next, done;
-    for (; done != stamp && next < asset_room; ++next) {
+// A room has a thousand objects or more, and letting go of them all at once takes longer than a picture should.
+static BOOL drop_left(double end) {
+    static unsigned next;
+    for (unsigned i = 0; i < 8192 && asset_room; ++i) {
+        next = next + 1 < asset_room ? next + 1 : 0;
         Asset *a = &assets[next];
-        BOOL over = next % 2 && a->stamp < arrived;
-        if (!a->object || !a->own || a->video || a->stamp == stamp ||
-            (!over && !source(next, &(GraphicsContent){0}, FALSE)))
+        if (!a->object || !a->until || a->until > replay_current())
             continue;
         drop_object(a);
-        if (pacing_now_ms() >= until)
+        if (pacing_now_ms() >= end)
             return TRUE;
     }
-    next = 0;
-    done = stamp;
     return FALSE;
 }
 
 BOOL replay_graphics_ahead(unsigned count, double ms) {
     static unsigned from = UINT_MAX, below, above;
-    double until = pacing_now_ms() + ms;
-    if (!device || drop_unshown(until))
+    double end = pacing_now_ms() + ms;
+    if (!device || drop_left(end))
         return device != NULL;
+    if (!count)
+        return FALSE;
     // Assets are numbered as the replay goes on, so the closest numbers are the closest moments.
     if (from != stamp) {
         from = stamp;
@@ -813,7 +818,7 @@ BOOL replay_graphics_ahead(unsigned count, double ms) {
         Shared *s = share(id, &c, &like);
         if (s)
             ((IDirect3DResource9 *)s->object)->lpVtbl->PreLoad((IDirect3DResource9 *)s->object);
-        if (pacing_now_ms() >= until)
+        if (pacing_now_ms() >= end)
             return TRUE;
     }
     return FALSE;
@@ -821,15 +826,22 @@ BOOL replay_graphics_ahead(unsigned count, double ms) {
 
 void replay_graphics_restored(BOOL moment) {
     ++stamp;
-    if (moment)
-        arrived = stamp;
     for (unsigned i = 0; i < R->top; ++i)
-        if (R->proxies[i].refs)
-            asset(R->proxies[i].asset)->stamp = stamp;
-    // What is in video memory can't stay past a reset, so only the game may hold any.
-    for (unsigned i = 0; i < asset_room; ++i)
-        if (assets[i].video && assets[i].stamp != stamp)
-            drop_object(&assets[i]);
+        if (R->proxies[i].refs) {
+            Asset *a = asset(R->proxies[i].asset);
+            a->stamp = stamp;
+            a->until = 0;
+        }
+    for (unsigned i = 0; i < asset_room; ++i) {
+        Asset *a = &assets[i];
+        if (!a->object || a->stamp == stamp)
+            continue;
+        // What is in video memory can't stay past a reset, so only the game may hold any.
+        if (a->video)
+            drop_object(a);
+        else if (moment || !a->until)
+            a->until = 1; // No earlier step has it, or can be gone back to.
+    }
     trim();
     present_forget_state();
 }
@@ -851,7 +863,6 @@ BOOL replay_graphics_keep(GraphicsKeep keep) {
         if (!keep(p->asset, &content))
             return FALSE;
         a->kept = TRUE;
-        a->bytes = content.size;
     }
     return TRUE;
 }

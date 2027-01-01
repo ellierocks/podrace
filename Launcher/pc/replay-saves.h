@@ -7,4 +7,6 @@
 BOOL replay_saves_install(void);
 BYTE *replay_saves(unsigned *size); // As they were last read.
 void replay_saves_read(void);
-void replay_saves_restored(void); // Those are another moment's now, so the files are to follow.
+// Around putting another moment's in their place. The files follow once something looks at them.
+void replay_saves_restoring(void);
+void replay_saves_restored(void);

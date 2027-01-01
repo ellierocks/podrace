@@ -12,7 +12,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 
-enum { PAGE = 4096, UNIT = 16, ZERO_PAGE = 1, FIRST = 4, LARGEST = 8 << 20 };
+enum { PAGE = 4096, UNIT = 16, ZERO_PAGE = 1, FIRST = 4, LARGEST = 8 << 20, MOST_CONTENT = 128 << 20 };
 
 // --- What a moment consists of --------------------------------------------------------------------
 
@@ -23,7 +23,8 @@ typedef struct {
 // In addition to snapshot.c's simulation ranges keep the room's material lists,
 // texture animation and loader globals. Leave the device, window, CRT, stream
 // thread, DirectSound manager and physical inputs where they are. In between, at 2ee21ac,
-// are the targets to go back to after drawing to a texture, which are only of use while that lasts.
+// are the targets to go back to after drawing to a texture, which are only of use while that lasts. At 300a020
+// and 300a060 is what a room's reflections and other effects go by.
 // The camera is the one thing that steps hand on to each other outside all of these, on the game's own heap:
 // each draws only as far as the step before it said.
 #define RANGE(a, b) {(BYTE *)(a), (b) - (a)}
@@ -311,7 +312,7 @@ static BOOL more(void *array, unsigned *room, unsigned need, size_t size) {
         return TRUE;
     unsigned next = *room ? *room : 4;
     while (next < need)
-        next *= 2;
+        next = next > UINT_MAX / 2 ? need : next * 2;
     void *grown = realloc(*(void **)array, next * size);
     if (!grown)
         return FALSE;
@@ -364,11 +365,25 @@ static BOOL add_state(const State *s, uint32_t size) {
     return TRUE;
 }
 
+// A few are larger than a view has room for. Those are read, and last until the next one.
+static const Content *look_content(uint32_t at, uint32_t size) {
+    static BYTE *block;
+    static unsigned room;
+    if (size <= LARGEST)
+        return look(at, size);
+    const uint64_t offset = (uint64_t)at * UNIT;
+    OVERLAPPED where = {.Offset = (DWORD)offset, .OffsetHigh = (DWORD)(offset >> 32)};
+    DWORD got;
+    BOOL good = offset + size <= (uint64_t)store->end * UNIT && more(&block, &room, size, 1) &&
+                ReadFile(store->file, block, size, &got, &where) && got == size;
+    return good ? (const Content *)block : NULL;
+}
+
 static BOOL find_content(uint32_t at, GraphicsContent *out, BOOL data) {
     static BYTE *block;
     static unsigned room;
     const Content *c = look(at, sizeof(*c));
-    if (!c)
+    if (!c || c->size > MOST_CONTENT || c->packed > pack_bound(c->size))
         return FALSE;
     Content about = *c;
     *out = (GraphicsContent){NULL, about.size, about.key, {0}};
@@ -376,7 +391,7 @@ static BOOL find_content(uint32_t at, GraphicsContent *out, BOOL data) {
     if (!data)
         return TRUE;
     if (!more(&block, &room, about.size, 1) ||
-        !(c = look(at, sizeof(*c) + about.packed)) ||
+        !(c = look_content(at, sizeof(*c) + about.packed)) ||
         !unpack((const BYTE *)(c + 1), about.packed, block, about.size))
         return FALSE;
     out->data = block;
@@ -464,6 +479,20 @@ static BOOL note_opening(unsigned frame) {
     return TRUE;
 }
 
+// Where every game so far has had its own. One can happen to be the same here as in the first file, and still
+// not be in those of the run's other parts.
+static const DWORD usual[][2] = {
+    {0x2c1b5e8, 0x2c1b694}, {0x2ee21c0, 0x2ee21c4}, {0x2ee2234, 0x2ee2238}, {0x3295680, 0x32956b4},
+    {0x32b74a0, 0x32b74a4}, {0x32ee274, 0x32ee280}, {0x3318760, 0x3318764}, {0x331f7b0, 0x331f804},
+};
+
+static BOOL usually_own(const void *at, unsigned size) {
+    for (unsigned i = 0; i < ARRAYSIZE(usual); ++i)
+        if ((DWORD)at < usual[i][1] && (DWORD)at + size > usual[i][0])
+            return TRUE;
+    return FALSE;
+}
+
 // Compares this game's opening with the file's.
 static BOOL compare_opening(void) {
     unsigned different = 0;
@@ -473,7 +502,7 @@ static BOOL compare_opening(void) {
     for (unsigned i = 0; i < count; ++i) {
         own_from[i] = own_count;
         uint32_t blob = version_at(i, 0), there[PAGE / 4];
-        if (blob_hash(blob, layout[i].size) == opening.hashes[i])
+        if (blob_hash(blob, layout[i].size) == opening.hashes[i] && !usually_own(layout[i].ptr, layout[i].size))
             continue;
         if (i < arena || i >= globals || !unpack_page(blob, (BYTE *)there, layout[i].size)) {
             if (!different++)
@@ -482,7 +511,7 @@ static BOOL compare_opening(void) {
         }
         const uint32_t *here = (const uint32_t *)(opening.globals + (i - arena) * PAGE);
         for (unsigned w = 0; w < layout[i].size / 4; ++w)
-            if (here[w] != there[w] && more(&owns, &own_room, own_count + 1, sizeof(*owns)) &&
+            if ((here[w] != there[w] || usually_own(layout[i].ptr + w * 4, 4)) && more(&owns, &own_room, own_count + 1, sizeof(*owns)) &&
                 more(&store->there, &store->there_room, own_count + 1, sizeof(*store->there))) {
                 store->there[own_count] = there[w];
                 owns[own_count++] = (Own){i, w, here[w]};
@@ -518,9 +547,31 @@ static void swap_own(unsigned page, BYTE *data, BOOL to_file) {
     }
 }
 
+// The moments in a file of this game's own have the addresses from before its first reset.
+static void learn_own(unsigned page, unsigned word, uint32_t was, uint32_t is) {
+    if (!own_from && !(own_from = calloc(count + 1, sizeof(*own_from))))
+        return;
+    unsigned i = own_from[page];
+    while (i < own_from[page + 1] && owns[i].word != word)
+        ++i;
+    if (i == own_from[page + 1]) {
+        if (!more(&owns, &own_room, own_count + 1, sizeof(*owns)) ||
+            !more(&store->there, &store->there_room, own_count + 1, sizeof(*store->there)))
+            return;
+        memmove(owns + i + 1, owns + i, (own_count - i) * sizeof(*owns));
+        memmove(store->there + i + 1, store->there + i, (own_count - i) * sizeof(*store->there));
+        store->there[i] = was;
+        ++own_count;
+        for (unsigned p = page + 1; p <= count; ++p)
+            ++own_from[p];
+    }
+    owns[i] = (Own){page, word, is};
+}
+
 void replay_cache_device_reset(BOOL done) {
     static BYTE *before;
-    if (!opening.frame || (!before && !(before = malloc((globals - arena) * PAGE))))
+    enum { ADDRESSES = 0x10000 }; // They start here.
+    if ((!opening.frame && !own_file) || (!before && !(before = malloc((globals - arena) * PAGE))))
         return;
     for (unsigned i = arena; i < globals; ++i) {
         uint32_t *was = (uint32_t *)(before + (i - arena) * PAGE);
@@ -529,6 +580,11 @@ void replay_cache_device_reset(BOOL done) {
             continue;
         }
         const uint32_t *is = (const uint32_t *)layout[i].ptr;
+        for (unsigned w = 0; own_file && w < layout[i].size / 4; ++w)
+            if (is[w] != was[w] && is[w] >= ADDRESSES && was[w] >= ADDRESSES)
+                learn_own(i, w, was[w], is[w]);
+        if (own_file)
+            continue;
         uint32_t *first = (uint32_t *)(opening.globals + (i - arena) * PAGE);
         for (unsigned w = 0; w < layout[i].size / 4; ++w)
             if (is[w] != was[w] && first[w] == was[w])
@@ -663,7 +719,7 @@ static uint32_t keep_page(unsigned page, const BYTE *data, unsigned size) {
 // Sets *at to where they are, or to 0 if they are too large to keep.
 static BOOL keep_content(const GraphicsContent *c, uint32_t *at) {
     *at = 0;
-    if (pack_bound(c->size) > LARGEST - sizeof(Content))
+    if (c->size > MOST_CONTENT)
         return TRUE;
     Place *place = place_of(&contents, c->key);
     if (place && place->at) {
@@ -759,10 +815,6 @@ static void save(unsigned frame, int flag) {
     BYTE *changes = snapshot_changes(), page[PAGE];
     if (!changes || (!changed && !(changed = malloc(count * sizeof(*changed)))))
         return;
-    if (store->end > (4000u << 20) / UNIT) {
-        stop_writing("it's full");
-        return;
-    }
     if (disk_is_full()) {
         stop_writing("the disk is almost full");
         return;
@@ -808,11 +860,18 @@ static void save(unsigned frame, int flag) {
     extend(0, &at); // Fills up the last unit.
     head = (Part *)part;
     *head = (Part){PART, part_size / UNIT, state - store->end, state_size};
+    if ((uint64_t)store->end * UNIT + part_size > 4000ull << 20) {
+        stop_writing("it's full");
+        return;
+    }
     if (!write_at(store->end, part, part_size)) {
         stop_writing("the disk is full");
         return;
     }
-    add_state((const State *)(part + (state - store->end) * UNIT), state_size);
+    if (!add_state((const State *)(part + (state - store->end) * UNIT), state_size)) {
+        stop_writing("out of memory");
+        return;
+    }
     store->end += part_size / UNIT;
     write_at(offsetof(Header, end) / UNIT, &(uint32_t[4]){store->end}, UNIT);
     for (unsigned i = 0; i < arena; ++i)
@@ -1080,8 +1139,8 @@ unsigned replay_cache_nearest_in(unsigned part, unsigned target) {
     return found ? found : stores[part].moments[0].frame;
 }
 
-void replay_cache_step(unsigned frame, int flag, BOOL room) {
-    if (!start() || !(room || frame % REPLAY_CACHE_EVERY == 0))
+void replay_cache_step(unsigned frame, int flag, BOOL needed) {
+    if (!start() || !(needed || frame % REPLAY_CACHE_EVERY == 0))
         return;
     if ((writing && !store->given_up) || !opening.frame || preparing)
         replay_saves_read();
@@ -1095,13 +1154,14 @@ void replay_cache_step(unsigned frame, int flag, BOOL room) {
             replay_stop_now();
         }
         read_on();
-        if (!store->moment_count)
+        if (!store->moment_count && !store->given_up)
             store->fit = FITS;
-        else if (store->moments[0].frame == frame && compare_opening()) {
+        else if (!store->given_up && store->moments[0].frame == frame && compare_opening()) {
             store->fit = FITS;
             learn_places();
         } else {
             // From another version, or damaged. Start over.
+            store->given_up = FALSE;
             close_file();
             DeleteFileW(store->path);
             if (!open_file(store->path, TRUE, 0)) {
@@ -1152,12 +1212,18 @@ static void put_back(unsigned from, unsigned to) {
 }
 
 static void put_back_others(void) {
-    GraphicsContent reflected;
-    uint32_t mirror = store->moments[trip.state].mirror;
     replay_saves_restored();
     replay_graphics_restored(TRUE);
-    if (mirror && find_content(mirror, &reflected, TRUE))
-        replay_graphics_put_mirror(store->moments[trip.state].frame, &reflected);
+}
+
+static BOOL put_back_mirror(void) {
+    const Moment *m = &store->moments[trip.state];
+    GraphicsContent reflected;
+    if (m->mirror && !find_content(m->mirror, &reflected, TRUE))
+        return FALSE;
+    if (m->mirror)
+        replay_graphics_put_mirror(m->frame, &reflected);
+    return TRUE;
 }
 
 BOOL replay_cache_load(unsigned frame, int *flag) {
@@ -1177,17 +1243,20 @@ BOOL replay_cache_load(unsigned frame, int *flag) {
     trip.changes = changes;
     trip.copied = trip.failed = 0;
     share_views();
+    replay_saves_restoring();
     crew_begin(put_back, globals);
     put_back(globals, count);
-    BOOL others = !trip.failed;
-    if (others)
+    BOOL others = !trip.failed, mirror = FALSE;
+    if (others) {
         put_back_others();
+        mirror = put_back_mirror();
+    }
     crew_finish();
     sharing = FALSE;
+    // There may not have been room for everything they looked at. One at a time needs little.
+    for (unsigned i = 0; (trip.failed || !mirror) && i < store_count; ++i)
+        close_views(&stores[i]);
     if (trip.failed) {
-        // There may not have been room for everything they looked at. One at a time needs little.
-        for (unsigned i = 0; i < store_count; ++i)
-            close_views(&stores[i]);
         trip.failed = FALSE;
         put_back(0, count);
     }
@@ -1198,6 +1267,8 @@ BOOL replay_cache_load(unsigned frame, int *flag) {
     }
     if (!others)
         put_back_others();
+    if (!mirror && !put_back_mirror())
+        fprintf(stderr, "Podrace PC: replay cache: can't read what frame %u reflects\n", frame);
     snapshot_put_back();
     *flag = store->moments[state].flag;
     replay_audio = store->moments[state].audio;
@@ -1212,7 +1283,7 @@ BOOL replay_cache_due(unsigned frame) {
 }
 
 BOOL replay_cache_ahead(double ms) {
-    return store && store->fit == FITS && !writing && replay_graphics_ahead(store->asset_room, ms);
+    return store && replay_graphics_ahead(store->fit == FITS && !writing ? store->asset_room : 0, ms);
 }
 
 void replay_cache_undone(void) {

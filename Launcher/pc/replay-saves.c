@@ -42,8 +42,13 @@ static void read_all(Saves *to) {
     }
 }
 
-static void write_all(void) {
+static SRWLOCK lock;
+static volatile LONG restored, written; // How many times.
+
+static BOOL write_all(void) {
     static Saves now;
+    static LONG told;
+    BOOL good = TRUE;
     read_all(&now);
     for (unsigned i = 0; i < FILES; ++i) {
         char name[24];
@@ -63,25 +68,29 @@ static void write_all(void) {
         HANDLE file = CreateFileA(name, GENERIC_WRITE, FILE_SHARE_READ, NULL, OPEN_ALWAYS, 0, NULL);
         DWORD done = 0;
         if (file == INVALID_HANDLE_VALUE || !WriteFile(file, saves.data + at, size, &done, NULL) || done != size ||
-            !SetEndOfFile(file))
-            fprintf(stderr, "Podrace PC: replay saves: couldn't put %s back (%lu)\n", name, GetLastError());
+            !SetEndOfFile(file)) {
+            if (told != restored)
+                fprintf(stderr, "Podrace PC: replay saves: couldn't put %s back (%lu)\n", name, GetLastError());
+            told = restored;
+            good = FALSE;
+        }
         if (file != INVALID_HANDLE_VALUE)
             CloseHandle(file);
     }
+    return good;
 }
 
 // Writing them takes longer than all the rest of going to a moment, and the game seldom looks at them. So they
 // wait until it's about to, which can be in its loading thread while the next moment is put back.
-static SRWLOCK lock;
-static volatile LONG restored, written; // How many times.
-
-static void catch_up(void) {
+static BOOL catch_up(void) {
     if (written == restored)
-        return;
+        return TRUE;
     AcquireSRWLockExclusive(&lock);
-    for (LONG at; (at = restored) != written; written = at)
-        write_all();
+    if (written != restored && write_all())
+        written = restored;
+    BOOL good = written == restored;
     ReleaseSRWLockExclusive(&lock);
+    return good;
 }
 
 static HANDLE WINAPI create_file(const char *name, DWORD access, DWORD share, SECURITY_ATTRIBUTES *security, DWORD how,
@@ -128,8 +137,12 @@ BYTE *replay_saves(unsigned *size) {
 }
 
 void replay_saves_read(void) {
-    catch_up();
-    read_all(&saves);
+    if (catch_up())
+        read_all(&saves);
 }
 
-void replay_saves_restored(void) { InterlockedIncrement(&restored); }
+void replay_saves_restoring(void) { AcquireSRWLockExclusive(&lock); }
+void replay_saves_restored(void) {
+    ++restored;
+    ReleaseSRWLockExclusive(&lock);
+}

@@ -318,6 +318,18 @@ static BOOL draw_movie(IDirect3DDevice9 *device, IDirect3DSurface9 *to, double m
     return TRUE;
 }
 
+// The full-size picture, for layout and paused redraws. A lost device takes it along.
+static IDirect3DSurface9 *frozen(IDirect3DDevice9 *device) {
+    IDirect3DSurface9 *real = replay_frozen ? NULL : real_back_buffer(device);
+    D3DSURFACE_DESC desc;
+    if (real && SUCCEEDED(real->lpVtbl->GetDesc(real, &desc)))
+        device->lpVtbl->CreateRenderTarget(device, desc.Width, desc.Height, desc.Format, D3DMULTISAMPLE_NONE, 0, FALSE,
+                                           &replay_frozen, NULL);
+    if (real)
+        real->lpVtbl->Release(real);
+    return replay_frozen;
+}
+
 static void keep_start(IDirect3DDevice9 *device) {
     IDirect3DSurface9 *real = real_back_buffer(device);
     if (real) {
@@ -405,12 +417,7 @@ static HRESULT WINAPI hooked_present(IDirect3DDevice9 *device, const RECT *sourc
         if (real) {
             D3DSURFACE_DESC desc;
             if (SUCCEEDED(real->lpVtbl->GetDesc(real, &desc))) {
-                // Preserve the full-size picture for layout and paused redraws.
-                if (!replay_frozen) {
-                    device->lpVtbl->CreateRenderTarget(device, desc.Width, desc.Height, desc.Format,
-                                                       D3DMULTISAMPLE_NONE, 0, FALSE, &replay_frozen, NULL);
-                }
-                if (replay_frozen)
+                if (frozen(device))
                     stock.StretchRect(device, real, NULL, replay_frozen, NULL, D3DTEXF_NONE);
                 IDirect3DSurface9 *prev_rt = NULL;
                 stock.GetRenderTarget(device, 0, &prev_rt);
@@ -574,12 +581,12 @@ void present_forget_state(void) { clear_known(); }
 BOOL present_has_start(void) { return start.last > 0; }
 
 void present_start(unsigned frame) {
-    if (display_device && replay_frozen && GetCurrentThreadId() == main_thread_id)
+    if (display_device && GetCurrentThreadId() == main_thread_id && frozen(display_device))
         start_show(display_device, replay_frozen, frame);
 }
 
 void present_start_movie(double ms, BOOL sound) {
-    if (display_device && replay_frozen && GetCurrentThreadId() == main_thread_id)
+    if (display_device && GetCurrentThreadId() == main_thread_id && frozen(display_device))
         draw_movie(display_device, replay_frozen, ms, sound);
 }
 

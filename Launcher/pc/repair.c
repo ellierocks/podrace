@@ -139,7 +139,7 @@ void repair_touch(unsigned page, const BYTE *before) {
 }
 
 void repair_device_word(unsigned page, unsigned word, DWORD before, DWORD now) {
-    if (epoch && ((DWORD *)base[page])[word] == before)
+    if (epoch && page < base_pages && ((DWORD *)base[page])[word] == before)
         ((DWORD *)base[page])[word] = now;
 }
 
