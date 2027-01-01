@@ -30,7 +30,7 @@ All of them are fixed.
 ### Still to try with people
 
 Players have confirmed these, as Ellie passed on on 1 January 2027: PC co-op between two homes on Windows connects and plays,
-a few pairs finished full co-op runs on PC and said it worked great, a whole run was saved as a video on Windows, and many
+a few people finished full co-op runs on PC and said it worked great, a whole run was saved as a video on Windows, and many
 people have updated Podrace on Windows.
 
 These are still open. The [Windows check](pc-windows-check.md) is the tester's list.
