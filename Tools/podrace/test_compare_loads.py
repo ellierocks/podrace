@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 import unittest
 
-from compare_loads import DIFFERENT, FASTER, SAME, SLOWER, UNKNOWN, compare, judge, render, sign_test
+from compare_loads import (DIFFERENT, FASTER, NO_FASTER, SAME, SLOWER, UNKNOWN, compare, judge, placed, render,
+                           sign_test)
 
 NAMES = [f"Load {n}" for n in range(1, 18)]
 BASE = {name: 100 + 10 * n for n, name in enumerate(NAMES)}
@@ -30,9 +31,10 @@ def video(run, shift=0, music=False, skip=()):
             "loads": {name: loads[name] for name in NAMES if name not in skip}}
 
 
-def recording(run, reads=None, rooms=()):
-    """A run timed from its recording, with the DVD counts if `reads` is given."""
-    loads = times(run, 0)
+def recording(run, reads=None, rooms=(), shift=0, work=()):
+    """A run timed from its recording, with the DVD counts if `reads` is given. `work`: (boot, DVD
+    requests, frames) of each time its disc queue was busy besides."""
+    loads = times(run, shift)
     rows = []
     for name in NAMES:
         row = {"kind": "opening", "status": name, "music": False, "frames": loads[name][0] - 1,
@@ -42,6 +44,8 @@ def recording(run, reads=None, rooms=()):
         rows.append(row)
     rows += [{"kind": "request", "status": "cleared", "level": level, "target": target, "frames": frames,
               "music": False} for level, target, frames in rooms]
+    rows += [{"kind": "queue", "status": "idle", "boot": boot, "level": 123, "target": 255, "frames": frames,
+              "music": False, "reads": count, "requested_bytes": count * 4096} for boot, count, frames in work]
     return {"podrace": False, "music": False, "transitions": rows, "loads": loads}
 
 
@@ -180,11 +184,25 @@ class CompareLoads(unittest.TestCase):
         on = [video(run, music=True) for run in range(5)]
         result = compare(on, on, NAMES)
         self.assertEqual((result["music"], result["verdict"]), (True, SAME))
-        # A recording's load ends where the game says so, and a video's where the prompt shows.
-        result = compare([video(run) for run in range(5)], [recording(run) for run in range(5)], NAMES)
-        self.assertEqual({row["verdict"] for row in result["loads"].values()}, {UNKNOWN})
-        self.assertEqual((result["verdict"], result["sources"]), (UNKNOWN, ["recording", "video"]))
-        self.assertIn("can't be compared", render(result))
+        # A recording's load ends where the game says so, and a video's where the prompt shows. So they
+        # can't be matched, and a recording slower than the videos says nothing.
+        filmed = [video(run) for run in range(5)]
+        for shift in (0, 30):
+            result = compare(filmed, [recording(run, shift=shift) for run in range(5)], NAMES)
+            self.assertEqual({row["verdict"] for row in result["loads"].values()}, {UNKNOWN})
+            self.assertEqual((result["verdict"], result["sources"]), (NO_FASTER, ["recording", "video"]))
+        self.assertIn("Of the 17 loads compared, none is under the fastest reference time.", render(result))
+        self.assertIn("**Verdict: no faster.**", render(result))
+        # But no load may be under the fastest time filmed, by more than the frame a video is good to.
+        result = compare(filmed, [recording(0, shift={NAMES[3]: -6})], NAMES)
+        self.assertEqual([row["verdict"] for row in result["loads"].values()].count(FASTER), 1)
+        self.assertEqual((result["loads"][NAMES[3]]["verdict"], result["verdict"]), (FASTER, FASTER))
+        self.assertIn("1 are under the fastest reference time: Load 4.", render(result))
+        result = compare(filmed, [recording(0, shift={NAMES[3]: -2})], NAMES)  # 126 against 127 to 133
+        self.assertEqual(result["verdict"], NO_FASTER)
+        # Two videos don't show a fastest time, and no shared load leaves nothing to say.
+        self.assertEqual(compare(filmed[:2], [recording(0, shift=-30)], NAMES)["verdict"], UNKNOWN)
+        self.assertEqual(compare(filmed, [], NAMES)["verdict"], UNKNOWN)
 
     def test_recordings_add_rooms_and_dvd_requests_where_they_have_them(self):
         rooms = [(0, 2, 40), (2, 4, 55)]
@@ -207,6 +225,62 @@ class CompareLoads(unittest.TestCase):
         result = compare(reference, [recording(run) for run in range(5)], NAMES)
         self.assertEqual(result["requests"], {})
         self.assertIn("No DVD request counts", render(result))
+
+    def test_recordings_compare_the_same_disc_work_start_by_start(self):
+        # Three recordings that each start the game twice: the title screen's 500 requests take 50 to 53
+        # frames, the Diner's 1000 take 170 to 175, and 60 requests are too few to time. A start takes 223
+        # to 225 in all.
+        usual = [(50, 175), (53, 170), (51, 173), (52, 172), (50, 174), (53, 171)]
+
+        def starts(pairs, first=0):
+            return [(boot, count, frames) for boot, (title, diner) in enumerate(pairs, first)
+                    for count, frames in ((500, title), (1000, diner), (60, 5 + boot))]
+
+        reference = [recording(run, 120, work=starts(usual[2 * run:2 * run + 2])) for run in range(3)]
+        result = compare(reference, [recording(3, 120, work=starts([(51, 173)]))], NAMES)
+        self.assertEqual(list(result["work"]), [(123, 255, 500, 500 * 4096), (123, 255, 1000, 1000 * 4096)])
+        title = result["work"][123, 255, 500, 500 * 4096]
+        self.assertEqual((len(title["reference"]), title["band"], title["verdict"]), (6, 3, SAME))
+        self.assertEqual((result["start"]["loads"], result["start"]["verdict"], result["verdict"]), (2, SAME, SAME))
+        text = render(result)
+        self.assertIn("| 123, -, 500, 2048000 | 50-53 | 51 | -0.5 | 3 | 0 of 1 | same |", text)
+        self.assertIn("Over the 2 pieces with 5 reference times", text)
+
+        # One piece that is faster counts, with every level load the same.
+        result = compare(reference, [recording(3, 120, work=starts([(51, 160)]))], NAMES)
+        self.assertEqual([row["verdict"] for row in result["work"].values()], [SAME, FASTER])
+        self.assertEqual(result["verdict"], FASTER)
+        # A little in each is within what one piece varies by and shows over the start.
+        result = compare(reference, [recording(3, 120, work=starts([(50, 170), (50, 170)]))], NAMES)
+        self.assertEqual([row["verdict"] for row in result["work"].values()], [SAME, SAME])
+        self.assertEqual((result["start"]["candidate"], result["start"]["verdict"], result["verdict"]),
+                         ([220, 220], FASTER, FASTER))
+        # Other requests are other work, and a start that lacks a piece is left out of the sum.
+        other = [(0, 500, 51), (0, 999, 100), (1, 500, 52), (1, 1000, 172)]
+        result = compare(reference, [recording(3, 120, work=other)], NAMES)
+        self.assertEqual((len(result["work"]), result["start"]["candidate"]), (2, [224]))
+        # Without counts there is no saying which work is the same.
+        result = compare(reference, [recording(3)], NAMES)
+        self.assertEqual((result["work"], result["start"]), ({}, None))
+        self.assertNotIn("Disc work", render(result))
+
+    def test_a_few_pooled_times_take_more_than_one_outside_them(self):
+        ours = [100, 101, 102, 103, 104, 105]
+        # Within them is the same. One time just outside them could be chance, so it says nothing.
+        self.assertEqual([placed(ours, [v])["verdict"] for v in (100, 105, 99, 106)], [SAME, SAME, UNKNOWN, UNKNOWN])
+        # Three that are all just outside are not chance (2 in 84), and two are (2 in 28).
+        self.assertEqual(placed(ours, [99, 99.5, 99])["verdict"], FASTER)
+        self.assertEqual(placed(ours, [106, 106])["verdict"], UNKNOWN)
+        # One far out is a difference by itself: further than the reference times are apart.
+        self.assertEqual([placed(ours, [v])["verdict"] for v in (94, 111, 95)], [FASTER, SLOWER, UNKNOWN])
+        # Times on both sides, and too few reference times, say nothing.
+        self.assertEqual(placed(ours, [90, 120, 120])["verdict"], UNKNOWN)
+        self.assertEqual(placed(ours[:4], [50])["verdict"], UNKNOWN)
+        # Reference times that are all alike still allow a frame.
+        self.assertEqual([placed([190] * 5, [v])["verdict"] for v in (190, 191, 194)], [SAME, UNKNOWN, SLOWER])
+        row = placed(ours, [99, 106])
+        self.assertEqual((row["band"], row["outside"], row["difference"]), (5, 2, 0))
+        self.assertEqual(placed([], [1])["band"], None)
 
     def test_sign_test(self):
         self.assertEqual(sign_test(0, 0), 1)

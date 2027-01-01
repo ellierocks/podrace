@@ -238,8 +238,8 @@ python3 Tools/podrace/load-times.py compare --reference Tools/podrace/wii-loads/
     --candidate new1.json new2.json --names "the Disc Channel" "the new way"
 ```
 
-The files are what `footage` and `console` write, and coolestto's eight filmed runs are in `Tools/podrace/wii-loads/`.
-For it to mean anything:
+The files are what `footage` and `console` write. `Tools/podrace/wii-loads/` keeps coolestto's eight filmed runs from
+the Disc Channel and Ellie's five recordings from Swiss. For it to mean anything:
 
 - The reference is one console's runs, as consoles differ more than runs do. coolestto's eight are the ones to match.
 - Both sides are timed the same way. A video puts a load's ends a little elsewhere than a recording does, so a video
@@ -254,7 +254,28 @@ For it to mean anything:
   of a few frames in every load hides in what one load varies by and shows here. coolestto's eight sums differ by 41
   frames (0.7 s), so a smaller gain than that over a run can't be seen this way.
 - **The verdict** is "faster", "slower" or "different" if any load or the sum says so. It is "can't tell" with under
-  three reference runs, with no sum, or with a video against a recording.
+  three reference runs or with no sum.
+- **A recording against video** can't be matched, since their loads end in different places. A load counts only when
+  it is more than a frame under the fastest time filmed, which is the rule Podrace's own loads keep. Without one the
+  verdict is "no faster".
+- **Two recordings that count their DVD requests** also compare every time the disc queue was busy for 100 requests
+  or more: the start of the game, the title screen, the Diner and each level. The same requests for the same bytes are
+  the same work, whoever played, and each start of the game counts by itself, so every recording adds to what is
+  known without a level being played. Five reference times make a verdict. One time outside them doesn't make a
+  difference; all of them on one side do, when there are enough that chance doesn't explain it or they are further out
+  than the reference times are apart. These count for the verdict, as does their sum over a start.
+
+**One command for a new way.** `verify` times recordings made the new way and compares them with both sets:
+
+```sh
+python3 Tools/podrace/load-times.py verify RUN.podrace [MORE.podrace ...]
+```
+
+It ends with an error if either comparison says "faster" or "different". Against Ellie's recordings from Swiss it
+covers the start of the game, the title screen and the Diner, which every recording has. Swiss starts differ by 11
+frames over those 545, so one start shows a difference of 5% or more and three starts one of about 3%; a smaller one
+takes more starts on both sides. Level loads have one to three Swiss times each, too few for a verdict except in
+Negotiations, so they are held to coolestto's fastest instead.
 
 With `--paired`, the nth file of each list were made one after the other on one Wii, and each pair's difference counts
 instead. Then a sum that is faster in nearly every pair counts too: six pairs that all go one way are the fewest that

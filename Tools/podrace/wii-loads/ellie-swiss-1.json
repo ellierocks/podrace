@@ -1,0 +1,143 @@
+{
+ "podrace": false,
+ "player": "Ellie",
+ "drive": null,
+ "ticks_60_fields": null,
+ "wii_mode": false,
+ "music": false,
+ "loads": {},
+ "transitions": [
+  {
+   "boot": 0,
+   "kind": "queue",
+   "start": 67,
+   "end": 257,
+   "level": 255,
+   "target": 255,
+   "busy": true,
+   "music": true,
+   "frames": 190.003,
+   "status": "idle"
+  },
+  {
+   "boot": 0,
+   "kind": "queue",
+   "start": 306,
+   "end": 364,
+   "level": 255,
+   "target": 255,
+   "busy": true,
+   "music": true,
+   "frames": 57.995,
+   "status": "idle"
+  },
+  {
+   "boot": 0,
+   "kind": "queue",
+   "start": 638,
+   "end": 646,
+   "level": 255,
+   "target": 255,
+   "busy": true,
+   "music": true,
+   "frames": 7.71,
+   "status": "idle"
+  },
+  {
+   "boot": 0,
+   "kind": "queue",
+   "start": 658,
+   "end": 659,
+   "level": 124,
+   "target": 255,
+   "busy": true,
+   "music": true,
+   "frames": 0.824,
+   "status": "idle"
+  },
+  {
+   "boot": 0,
+   "kind": "queue",
+   "start": 660,
+   "end": 709,
+   "level": 124,
+   "target": 255,
+   "busy": true,
+   "music": true,
+   "frames": 49.002,
+   "status": "idle"
+  },
+  {
+   "boot": 0,
+   "kind": "request",
+   "start": 1090,
+   "end": 1414,
+   "level": 124,
+   "target": 123,
+   "busy": false,
+   "music": true,
+   "frames": 310.657,
+   "status": "cleared"
+  },
+  {
+   "boot": 0,
+   "kind": "queue",
+   "start": 1126,
+   "end": 1201,
+   "level": 123,
+   "target": 123,
+   "busy": true,
+   "music": true,
+   "frames": 74.476,
+   "status": "idle"
+  },
+  {
+   "boot": 0,
+   "kind": "queue",
+   "start": 1220,
+   "end": 1413,
+   "level": 123,
+   "target": 123,
+   "busy": true,
+   "music": true,
+   "frames": 172.997,
+   "status": "idle"
+  },
+  {
+   "boot": 0,
+   "kind": "queue",
+   "start": 1416,
+   "end": 1467,
+   "level": 123,
+   "target": 255,
+   "busy": true,
+   "music": true,
+   "frames": 50.979,
+   "status": "idle"
+  },
+  {
+   "boot": 0,
+   "kind": "queue",
+   "start": 1469,
+   "end": 1474,
+   "level": 123,
+   "target": 255,
+   "busy": true,
+   "music": true,
+   "frames": 5.029,
+   "status": "idle"
+  },
+  {
+   "boot": 0,
+   "kind": "queue",
+   "start": 1476,
+   "end": 1480,
+   "level": 123,
+   "target": 255,
+   "busy": true,
+   "music": true,
+   "frames": 4.003,
+   "status": "idle"
+  }
+ ]
+}

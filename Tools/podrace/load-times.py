@@ -13,6 +13,7 @@ which is the frame "Please press START to begin" appears.
                                                   (--player coolestto for the ones to match)
   load-times.py frames DISC VIDEO wii1.json -o DIR
                                                   side by side images of both ends of every load
+  load-times.py verify RUN...                     recordings made another way, against the runs kept here
   load-times.py compare --reference wii1.json wii2.json wii3.json --candidate new1.json
                                                   another way of running the disc against Wii runs that
                                                   are already timed (LSW1.md)
@@ -37,6 +38,8 @@ import tempfile
 import numpy as np
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
+# Timed runs from real Wiis, to compare another way of running the disc with.
+WII_LOADS = ROOT / "Tools/podrace/wii-loads"
 
 # (name, level, areas to pass through, status screen, continued from the last status screen),
 # in the world record's order. Each part starts from boot and the Diner.
@@ -228,33 +231,72 @@ def footage(args):
                        "starts": {n: c[0] for n, c in timed.items()}})
 
 
-def console(args):
+def time_recording(path, partial, music, player=None, show=print):
     import console_loads
 
     try:
-        with open(args.recording, "rb") as file:
+        with open(path, "rb") as file:
             header = file.read(512)
             file.seek(0)
-            rows = console_loads.measure(console_loads.samples(file, partial=args.partial), LEVELS)
+            rows = console_loads.measure(console_loads.samples(file, partial=partial), LEVELS)
     except ValueError as error:
         raise SystemExit(str(error)) from error
     loads = {}
     for row in rows:
         target = "-" if row["target"] == 255 else row["target"]
         steps = row["end"] - row["start"]
-        if row["kind"] == "opening" and row["music"] == args.music:
+        if row["kind"] == "opening" and row["music"] == music:
             # Match run_podrace's inclusive count. Keep elapsed times in the trace.
             loads.setdefault(row["status"], []).append(round(row["frames"] + 1, 3))
-        print(f'{row["start"]:6} {row["kind"]:7} {row["level"]} -> {target} '
-              f'{steps} steps, {row["frames"]:.1f} frames, {row["status"]}'
-              + (f', {row["reads"]} DVD reads, {row["requested_bytes"]} bytes'
-                 if "reads" in row else "")
-              + (" (queue busy at request)" if row["kind"] == "request" and row["busy"] else ""))
-    print(f'{sum(map(len, loads.values()))} openings with music {"on" if args.music else "off"}')
-    save(args.output, {"podrace": False, "player": args.player or pathlib.Path(args.recording).stem,
-                       "drive": header[52:56].hex() if any(header[52:56]) else None,
-                       "ticks_60_fields": int.from_bytes(header[56:60], "big") or None,
-                       "music": args.music, "loads": loads, "transitions": rows})
+        show(f'{row["start"]:6} {row["kind"]:7} {row["level"]} -> {target} '
+             f'{steps} steps, {row["frames"]:.1f} frames, {row["status"]}'
+             + (f', {row["reads"]} DVD reads, {row["requested_bytes"]} bytes'
+                if "reads" in row else "")
+             + (" (queue busy at request)" if row["kind"] == "request" and row["busy"] else ""))
+    show(f'{sum(map(len, loads.values()))} openings with music {"on" if music else "off"}')
+    return {"podrace": False, "player": player or pathlib.Path(path).stem,
+            "drive": header[52:56].hex() if any(header[52:56]) else None,
+            "ticks_60_fields": int.from_bytes(header[56:60], "big") or None,
+            # Bit 3 of the header's card_flags: the game ran in Wii mode, from Podrace for Wii.
+            "wii_mode": bool(header[51] & 8),
+            "music": music, "loads": loads, "transitions": rows}
+
+
+def console(args):
+    save(args.output, time_recording(args.recording, args.partial, args.music, args.player))
+
+
+def verify(args):
+    """Recordings made another way, against the runs kept in wii-loads (LSW1.md, "Another way of running
+    the disc")."""
+    import compare_loads
+
+    runs = []
+    for path in args.recordings:
+        run = time_recording(path, True, args.music, show=lambda line: None)
+        runs.append(run)
+        if args.output:
+            save(pathlib.Path(args.output) / f"{pathlib.Path(path).stem}.json", run)
+        starts = len({row["boot"] for row in run["transitions"]})
+        print(f'{pathlib.Path(path).name}: {"Wii mode" if run["wii_mode"] else "GameCube mode"}, '
+              f'{starts} starts of the game, {sum(map(len, run["loads"].values()))} level loads with music '
+              f'{"on" if args.music else "off"}.')
+    print()
+    verdicts = []
+    for title, paths, name in (("The same Wii", args.same_wii, "Swiss"),
+                               ("The Disc Channel", args.disc_channel, "Disc Channel")):
+        print(f"## {title}\n")
+        try:
+            result = compare_loads.compare([json.loads(pathlib.Path(p).read_text()) for p in paths], runs,
+                                           ROUTE, FOOTAGE_ERROR)
+        except ValueError as error:
+            print(f"{error}\n")
+            verdicts.append(compare_loads.UNKNOWN)
+            continue
+        print(compare_loads.render(result, name, "new"))
+        verdicts.append(result["verdict"])
+    # Faster than either is what Podrace may not be. Slower, or not the same, is for a person to read.
+    raise SystemExit(int(compare_loads.FASTER in verdicts or compare_loads.DIFFERENT in verdicts))
 
 
 def table(args):
@@ -403,6 +445,15 @@ def main():
     p.add_argument("results", nargs="+")
     p.add_argument("--player", help="compare with this player's videos only")
     p.set_defaults(run=table)
+    p = commands.add_parser("verify")
+    p.add_argument("recordings", nargs="+", metavar="RECORDING")
+    p.add_argument("--music", action="store_true", help="time the openings that had the game's Music option on")
+    p.add_argument("--same-wii", nargs="+", metavar="JSON", default=sorted(WII_LOADS.glob("ellie-swiss-*.json")),
+                   help="recordings of the normal way on the Wii this one is from. Default: Ellie's, from Swiss")
+    p.add_argument("--disc-channel", nargs="+", metavar="JSON", default=sorted(WII_LOADS.glob("coolestto-*.json")),
+                   help="runs from the Disc Channel. Default: coolestto's eight, from video")
+    p.add_argument("-o", "--output", metavar="DIRECTORY", help="keep each recording's times here")
+    p.set_defaults(run=verify)
     p = commands.add_parser("compare")
     p.add_argument("--reference", nargs="+", required=True, metavar="JSON",
                    help="one console's runs the normal way, which are already timed")
