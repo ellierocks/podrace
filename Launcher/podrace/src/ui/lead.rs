@@ -124,7 +124,8 @@ impl Lead {
 
 /// The attempt that the last run is told by: one that finished, or else the last.
 fn told(attempts: &[Attempt]) -> Option<&Attempt> {
-    crate::attempts::furthest(attempts).filter(|a| !a.run.complete().is_empty()).or(attempts.last())
+    let last = || attempts.iter().rfind(|a| !a.deleted);
+    crate::attempts::furthest(attempts).filter(|a| !a.run.complete().is_empty()).or_else(last)
 }
 
 /// What a replay in the list says of the run that just ended.
@@ -528,6 +529,16 @@ mod tests {
 
     fn does(lead: &Lead) -> Vec<Do> {
         lead.buttons.iter().map(|b| b.does.clone()).chain(lead.links.iter().map(|(_, does)| does.clone())).collect()
+    }
+
+    #[test]
+    fn the_last_run_is_told_by_an_attempt_that_is_still_there() {
+        let mut attempts: Vec<_> = (1..=3).map(|number| Attempt { number, ..Attempt::default() }).collect();
+        assert_eq!(told(&attempts).unwrap().number, 3);
+        attempts[2].deleted = true;
+        assert_eq!(told(&attempts).unwrap().number, 2);
+        attempts.iter_mut().for_each(|a| a.deleted = true);
+        assert_eq!(told(&attempts), None);
     }
 
     #[test]

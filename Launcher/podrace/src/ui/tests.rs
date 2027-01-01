@@ -101,6 +101,7 @@ fn replay_card_renders_full_run_metadata_without_overflow() {
         code_names: Vec::new(),
         attempts: Vec::new(),
         check: None,
+        check_part: None,
         on_card: false,
     };
     let texts = rendered_text(600.0, 480.0, |ui| {
@@ -719,6 +720,7 @@ fn render_ui_previews() {
             code_names: Vec::new(),
             attempts: Vec::new(),
             check: None,
+            check_part: None,
             on_card: false,
         },
         replays::Replay {
@@ -741,6 +743,7 @@ fn render_ui_previews() {
             code_names: Vec::new(),
             attempts: Vec::new(),
             check: None,
+            check_part: None,
             on_card: false,
         },
         replays::Replay {
@@ -763,6 +766,7 @@ fn render_ui_previews() {
             code_names: Vec::new(),
             attempts: Vec::new(),
             check: None,
+            check_part: None,
             on_card: false,
         },
         replays::Replay {
@@ -781,6 +785,7 @@ fn render_ui_previews() {
             code_names: Vec::new(),
             attempts: Vec::new(),
             check: None,
+            check_part: None,
             on_card: false,
         },
     ];

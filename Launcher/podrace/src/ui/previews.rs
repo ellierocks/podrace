@@ -192,6 +192,7 @@ fn replay_list() -> Vec<replays::Replay> {
             code_names: if i == 0 { vec!["Nocuts Noships 4.0".into()] } else { Vec::new() },
             attempts: Vec::new(),
             check: None,
+            check_part: None,
             on_card: false,
         })
         .collect()

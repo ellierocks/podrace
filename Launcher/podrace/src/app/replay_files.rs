@@ -80,9 +80,7 @@ impl App {
             let mounts = sd_cards::mounts();
             let mut replays = replays::list(&root);
             let deleted = attempts::Deleted::load(&root);
-            for replay in &mut replays {
-                deleted.mark(&mut replay.attempts, |frame| (&replay.path, frame));
-            }
+            replays.iter_mut().for_each(|replay| replay.mark_deleted(&deleted));
             let roots: Vec<_> = mounts.iter().map(|m| m.root.clone()).collect();
             let mut only_on_cards = console_replays::list(&roots, &root, &replays);
             only_on_cards.retain(|run| !run.copied);
@@ -121,7 +119,8 @@ impl App {
             return;
         }
         let path = self.to_check.pop_front().unwrap();
-        let Some(replay) = replays::load(&path) else { return };
+        let Some(mut replay) = replays::load(&path) else { return };
+        replay.mark_deleted(&attempts::Deleted::load(path.parent().unwrap_or(&path)));
         let attempt = replay.to_check().cloned();
         let started = self.replay_plan(&replay, attempt, 0, false).and_then(|(plan, _)| {
             let (events, wake, of) = (self.events_tx.clone(), self.wake.clone(), path.clone());

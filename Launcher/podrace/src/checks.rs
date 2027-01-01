@@ -51,6 +51,10 @@ impl Check {
         Self { part, ..Default::default() }
     }
 
+    pub fn part(&self) -> Option<(u32, u32)> {
+        self.part
+    }
+
     /// Takes in what a line from the emulator says. `skipped`: the frames of the recording before the
     /// part that is played.
     pub fn add(&mut self, line: &serde_json::Value, skipped: u32) {

@@ -1664,6 +1664,8 @@ pub(super) struct RunCard<'a> {
     watch_for: Vec<String>,
     /// How many it's made of.
     files: usize,
+    /// How many of its recording's files go when it's deleted: none as long as other attempts are in them.
+    goes: usize,
     /// It can be played unseen to find out more, and that hasn't been done.
     can_check: bool,
     /// How far that is, or None while it waits.
@@ -1722,6 +1724,12 @@ fn video_clip(run: &RunCard<'_>) -> Result<pc_replays::Clip, ()> {
     }
 }
 
+/// How many of a recording's files go with this attempt, or with all of it. They stay for the others in them.
+fn goes(shown: Option<&Attempt>, attempts: &[Attempt], files: usize) -> usize {
+    let stay = shown.is_some_and(|shown| attempts.iter().any(|a| !a.deleted && a.number != shown.number));
+    if stay { 0 } else { files }
+}
+
 impl<'a> RunCard<'a> {
     /// `shown`: the attempt that has the card, or None for the whole recording.
     pub(super) fn gc(replay: &'a replays::Replay, shown: Option<&'a Attempt>, best: Option<&'a crate::runs::Best>) -> Self {
@@ -1755,7 +1763,7 @@ impl<'a> RunCard<'a> {
         let run = shown.map_or_else(|| replay.run(), |a| Some(&a.run));
         let check = replay.checked(shown);
         // Playing it only helps where it still plays as it was recorded.
-        let differed = matches!(replay.check, Some(crate::checks::Outcome::Differs(_)));
+        let differed = matches!(check, Some(crate::checks::Outcome::Differs(_)));
         let can_check = !replay.on_card
             && !differed
             && replay.warning().is_none()
@@ -1805,6 +1813,7 @@ impl<'a> RunCard<'a> {
             run: run.map(|run| Shown { run, check, best: best.filter(|_| !run.untimed), find_out }),
             watch_for: settings_to_check(m, codes),
             files: 1,
+            goes: goes(shown, &replay.attempts, 1),
             can_check,
             checking: None,
             filming: None,
@@ -1873,6 +1882,7 @@ impl<'a> RunCard<'a> {
             run: shown.map_or_else(|| replay.run(), |a| Some(&a.run)).map(|run| Shown { run, check: None, best, find_out: "" }),
             watch_for: replay.mods.iter().filter(|m| m.changes_game).map(|m| m.name.clone()).collect(),
             files,
+            goes: goes(shown, &replay.attempts, replay.parts.len().max(1)),
             can_check: false,
             checking: None,
             filming: None,
@@ -2093,7 +2103,7 @@ fn row_menu(
     if run.shown.is_some() {
         let hint = match others {
             0 => "With all of the title screen before and after it.".to_owned(),
-            _ => format!("All {} attempts in it, one after the other.", others + 1),
+            _ => format!("All {} attempts in it, one after the other.", run.attempts),
         };
         let can = blocked.is_none() && run.playable;
         item(ui, can, "Watch the whole recording", &hint, ReplayAction::Watch(index, run.title(), false, 0, None));
@@ -2342,13 +2352,12 @@ pub(super) fn replay_card(
                 });
             }
             Some(Confirming::Delete) => {
-                let others = run.others();
                 ui.horizontal(|ui| {
-                    let label = match run.files {
-                        _ if run.on_card && others > 0 => format!("Delete all {} attempts, on the SD card", others + 1),
+                    let label = match run.goes {
+                        _ if run.on_card && run.others() > 0 => format!("Delete all {} attempts, on the SD card", run.attempts),
                         _ if run.on_card => "Delete the only copy, on the SD card".into(),
-                        n if n > 1 && others == 0 => format!("Delete all {n} recordings"),
-                        _ => "Delete it".into(),
+                        0 | 1 => "Delete it".into(),
+                        n => format!("Delete all {n} recordings"),
                     };
                     if ui.button(RichText::new(label).color(BAD)).clicked() {
                         action = Some(ReplayAction::Delete(run.key()));
@@ -2357,7 +2366,7 @@ pub(super) fn replay_card(
                         action = Some(ReplayAction::Confirm(None));
                     }
                 });
-                if others > 0 && !run.on_card {
+                if run.goes == 0 && !run.on_card {
                     let text = "Its recording is also that of other attempts, and goes once those are deleted too.";
                     ui.add(egui::Label::new(RichText::new(text).small().color(WEAK)).wrap());
                 }
@@ -2834,6 +2843,12 @@ mod tests {
                 assert_eq!(left(&mut app), rest, "pc={pc}");
                 assert!(files.iter().all(|file| file.is_file()));
             }
+            // What goes with the last one is all there is.
+            app.confirm_delete = Some(RunKey { path: path.clone(), attempt: 1 });
+            let asked = texts(&mut app, |app: &mut App, ui: &mut egui::Ui| _ = app.replay_list(ui, true));
+            assert_eq!(count_of(&asked, if pc { "Delete all 2 recordings" } else { "Delete it" }), 1, "{asked:?}");
+            assert!(!asked.iter().any(|t| t.starts_with("Its recording is also")), "{asked:?}");
+            app.confirm_delete = None;
             delete(&mut app, 1);
             assert!(!files.iter().any(|file| file.exists()), "pc={pc}");
             assert_eq!(std::fs::read_dir(&root).unwrap().filter(|e| !e.as_ref().unwrap().path().is_dir()).count(), 0);

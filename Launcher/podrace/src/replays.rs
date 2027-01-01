@@ -137,8 +137,10 @@ pub struct Replay {
     pub code_names: Vec<String>,
     /// The attempts in it, oldest first. A file with a copy of one has only that.
     pub attempts: Vec<Attempt>,
-    /// What playing it unseen has shown (checks.rs).
+    /// What playing it unseen has shown (checks.rs), and the first and last frame of that, if it wasn't all.
     pub check: Option<Outcome>,
+    #[serde(default)]
+    pub check_part: Option<(u32, u32)>,
     /// It's only on an SD card.
     #[serde(default)]
     pub on_card: bool,
@@ -159,6 +161,10 @@ impl Replay {
         attempts::rows(&self.attempts, self.frames)
     }
 
+    pub fn mark_deleted(&mut self, deleted: &attempts::Deleted) {
+        deleted.mark(&mut self.attempts, |frame| (&self.path, frame));
+    }
+
     /// The attempt that a check plays: of a console recording with several the one that got furthest, as all of
     /// them can take hours. None for the whole file.
     pub fn to_check(&self) -> Option<&Attempt> {
@@ -177,7 +183,7 @@ impl Replay {
     /// What a check has shown of this attempt, or of the whole file.
     pub fn checked(&self, attempt: Option<&Attempt>) -> Option<Outcome> {
         let Some(attempt) = attempt else { return self.check };
-        if self.to_check().is_some_and(|checked| checked.number != attempt.number) {
+        if self.check_part.is_some_and(|(first, last)| !(first..=last).contains(&attempt.chosen)) {
             return None;
         }
         // Where a later one went another way says nothing of it.
@@ -693,7 +699,8 @@ pub fn load(path: &Path) -> Option<Replay> {
         progress: held.progress,
         code_names,
         attempts,
-        check: check.map(|c| c.outcome()),
+        check: check.as_ref().map(|c| c.outcome()),
+        check_part: check.and_then(|c| c.part()),
         meta,
         on_card: false,
     })
@@ -757,6 +764,7 @@ pub(crate) fn inspect_for_combine(path: &Path) -> io::Result<Option<(Replay, Vec
     let (_, rooms) = held.markers_and_rooms();
     let replay = Replay {
         check: None,
+        check_part: None,
         path: path.to_path_buf(),
         frames: held.frames,
         length: None,
@@ -962,6 +970,25 @@ mod tests {
         assert_eq!(numbers, [4, 3, 2, 1]);
         assert!(list[1].meta.date().starts_with("Wii clock: "));
         assert_eq!(list[3].meta.date(), wall_date(list[3].meta.started));
+    }
+
+    #[test]
+    fn a_check_counts_for_the_attempt_that_it_played() {
+        let attempt = |number: u32, start: u32, end: u32| Attempt { number, start, chosen: start + 100, end, ..Attempt::default() };
+        let all = [attempt(1, 0, 3000), attempt(2, 2900, 9000)];
+        let mut replay = Replay { frames: 9000, attempts: all.to_vec(), ..Replay::default() };
+        replay.meta.console = serde_json::from_str(r#"{"id": "a", "number": 1, "resets": 0, "level": -1, "finished": true}"#).unwrap();
+        assert_eq!(replay.to_check().unwrap().number, 2);
+        (replay.check, replay.check_part) = (Some(Outcome::Matched), Some((2900, 8999)));
+        let checked = |replay: &Replay| all.each_ref().map(|a| replay.checked(Some(a)));
+        assert_eq!(checked(&replay), [None, Some(Outcome::Matched)]);
+        // Once that one is deleted, the other still has to be played.
+        replay.attempts[1].deleted = true;
+        assert_eq!(replay.to_check().unwrap().number, 1);
+        assert_eq!(checked(&replay)[0], None);
+        // All of the file was played. What differs in the second says nothing of the first.
+        (replay.check, replay.check_part) = (Some(Outcome::Differs(4000)), None);
+        assert_eq!(checked(&replay), [Some(Outcome::Matched), Some(Outcome::Differs(4000))]);
     }
 
     #[test]

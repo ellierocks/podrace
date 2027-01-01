@@ -83,9 +83,9 @@ impl Attempt {
     }
 }
 
-/// The attempt that got furthest, or the fastest of those that finished.
+/// The attempt that got furthest, or the fastest of those that finished. Not one that was deleted.
 pub fn furthest(attempts: &[Attempt]) -> Option<&Attempt> {
-    attempts.iter().max_by_key(|a| a.progress())
+    attempts.iter().filter(|a| !a.deleted).max_by_key(|a| a.progress())
 }
 
 /// A row on the Replays page: a recording by its first file, or the attempt in it with this number. 0 is all of it.

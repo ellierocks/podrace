@@ -243,6 +243,7 @@ impl Run {
             code_names: self.code_names.clone(),
             attempts: self.attempts.clone(),
             check: None,
+            check_part: None,
             on_card: true,
         }
     }
@@ -479,6 +480,14 @@ fn contents(path: &Path, end: u32) -> io::Result<Contents> {
     Ok(found)
 }
 
+/// Leaves out a block's steps from `end` on.
+fn shorten(b: &mut Block, end: u32) -> Option<()> {
+    let count = word(b, 496).min(end.checked_sub(word(b, 12))?);
+    b[44] = events(b)?.iter().filter(|event| event.at < count as usize).count() as u8;
+    b[496..500].copy_from_slice(&count.to_be_bytes());
+    Some(())
+}
+
 /// Writes a replay of one attempt. If it needs what came before it to play, that is in there too, and
 /// the attempt's start is noted.
 pub fn cut(replay: &Replay, attempt: &Attempt, file: &mut File) -> io::Result<()> {
@@ -511,16 +520,13 @@ pub fn cut(replay: &Replay, attempt: &Attempt, file: &mut File) -> io::Result<()
         replays::write_chunk(&mut file, replays::TAG_CODES, codes.as_bytes())?;
     }
     let mut timeline = Timeline::default();
-    // A block never goes on over a reset, so only an attempt that ends without one loses its last few
-    // steps, on the title screen.
-    let mut kept = blocks
-        .into_iter()
-        .filter(|b| word(b, 12) >= skipped && word(b, 12) + word(b, 496) <= attempt.end)
-        .peekable();
+    let mut kept = blocks.into_iter().filter(|b| (skipped..attempt.end).contains(&word(b, 12))).peekable();
     let Some((seq, boot)) = kept.peek().map(|b| (word(b, 8), word(b, 16))) else {
         return Err(io::Error::other(CHANGED));
     };
     for mut b in kept {
+        // The last one goes on after the attempt's end.
+        shorten(&mut b, attempt.end).ok_or_else(|| io::Error::other(CHANGED))?;
         for (at, base) in [(8, seq), (12, skipped), (16, boot)] {
             let value = word(&b, at).checked_sub(base).ok_or_else(|| io::Error::other(CHANGED))?;
             b[at..at + 4].copy_from_slice(&value.to_be_bytes());
@@ -785,6 +791,7 @@ pub(crate) mod tests {
     pub(super) type Scene = (u32, i8, i8, u8);
     pub(super) const IDLE: u8 = 11;
     const SCENE: u8 = 0x80;
+    const TITLE_LEVEL: u8 = 124;
     pub(super) const NEW_GAME: [(i8, i8, u8); 3] = [(-1, -1, 1), (124, -1, IDLE), (124, 123, IDLE)];
     pub(super) const LOAD_GAME: [(i8, i8, u8); 4] =
         [(-1, -1, 1), (124, -1, IDLE), (124, -1, CARD_LOAD), (124, 123, IDLE)];
@@ -992,6 +999,37 @@ pub(crate) mod tests {
         assert!(save_attempt(&whole, &run.attempts[1], &whole.path).is_err());
         assert_eq!(fs::read(&path).unwrap(), original);
         assert_eq!(replays::load(&whole.path).unwrap().frames, 2100);
+    }
+
+    #[test]
+    fn an_attempt_is_cut_at_its_last_step_and_not_before_that_ones_block() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("session.podrace");
+        // The second goes back to the title screen and the third starts there, without a reset.
+        write_session(&path, &session(&[&[&NEW_GAME, EARLY], &[&NEW_GAME, EARLY, &NEW_GAME[1..], EARLY]]));
+        let run = read(&path).unwrap();
+        let whole = replays::load(&import(&run, &dir.path().join("Replays")).unwrap()).unwrap();
+        let places: Vec<_> = run.attempts.iter().map(|a| (a.start, a.chosen, a.end, a.boot)).collect();
+        assert_eq!(places, [(0, 210, 600, Some(0)), (600, 810, 1310, Some(600)), (1210, 1310, 1700, Some(600))]);
+        for (from, replay) in [("card", &run.replay()), ("copy", &whole)] {
+            let file = dir.path().join(format!("{from}.podrace"));
+            save_attempt(replay, &run.attempts[1], &file).unwrap();
+            let copy = replays::load(&file).unwrap();
+            let [second] = &copy.attempts[..] else { panic!("{:?}", copy.attempts) };
+            assert_eq!((copy.frames, second.start, second.chosen, second.end), (710, 0, 210, 710));
+            // It has the way back to the title screen.
+            let steps: Vec<_> = contents(&file, u32::MAX).unwrap().blocks.iter().flat_map(|b| {
+                assert_eq!(crc32fast::hash(&b[..508]), word(b, 508));
+                events(b).unwrap().into_iter().map(|e| (word(b, 12) + e.at as u32, e.step[0], e.step[1])).collect::<Vec<_>>()
+            }).collect();
+            assert_eq!(steps.last(), Some(&(700, TITLE_LEVEL, 0xff)));
+            assert!(!steps.iter().any(|&(at, _, target)| at > 210 + 100 && target == 123), "{steps:?}");
+            // Watching and filming it play the same.
+            let files = replays::PlaybackFiles::open(&replay.path, Some(&run.attempts[1])).unwrap();
+            assert_eq!((files.part, replays::load(&files.pads).unwrap().frames), (None, 710));
+            let files = replays::PlaybackFiles::open(&replay.path, Some(&run.attempts[2])).unwrap();
+            assert_eq!((files.part, replays::load(&files.pads).unwrap().frames), (Some((610, 1099)), 1100));
+        }
     }
 
     #[test]
