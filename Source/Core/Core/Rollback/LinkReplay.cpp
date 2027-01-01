@@ -1405,9 +1405,15 @@ std::optional<int> OnBoundary(Core::System& system,
     if (const auto progress = PodraceReplay::ReadLsw1Progress(system))
       player.clock.Start(progress->clock_us);
     // Go on where an earlier viewing left off.
-    if (player.cache.CompleteTo().value_or(-1) >= player.last || !player.cache.WritesFile())
+    if (player.cache.CompleteTo().value_or(-1) >= player.last)
     {
       End(system, player, "already prepared", false);
+      return std::nullopt;
+    }
+    // What it finds couldn't be kept. The launcher shows this after a check, as nothing has been played.
+    if (!player.cache.WritesFile())
+    {
+      End(system, player, "Podrace can't write to its cache. Your disk may be full.", false);
       return std::nullopt;
     }
     if (player.stretches.empty())

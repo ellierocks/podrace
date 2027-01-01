@@ -43,7 +43,8 @@ How they are kept is different:
 - **PC:** a recording goes from starting the game to closing it, so it can have several attempts. The game starts again on a
   reset, and Podrace puts those files together, with the resets and loads in real time. A run you come back to later goes on if it
   starts from the save that the last one ended with.
-- **Wii:** a recording has every attempt since the Wii was turned on. See [Recording on a Wii](podrace-dol.md).
+- **Wii:** a recording has every attempt since the Wii was turned on. See [Recording on a Wii](podrace-wii.md), or
+  [with Swiss](podrace-dol.md).
 
 If a recording has several, **Watch the whole recording** under **…** plays all of them. **Delete…** takes one attempt off the
 list, and the file goes with the last one. **Export…** on PC saves the whole file, because one attempt can't be cut out of it.

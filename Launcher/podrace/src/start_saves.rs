@@ -56,9 +56,13 @@ impl RunStart {
         }
     }
 
-    /// The save that came with Podrace, for a replay to name. Empty for the others.
+    /// What a replay names the save. Empty for the player's own and a new card.
     pub fn save(self) -> &'static str {
-        if self == Self::FreePlay { FREE_PLAY } else { "" }
+        match self {
+            Self::FreePlay => FREE_PLAY,
+            Self::LastRun => "Continued Free Play",
+            Self::Own | Self::Blank => "",
+        }
     }
 }
 

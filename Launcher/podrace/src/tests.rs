@@ -1024,6 +1024,28 @@ fn a_gamecube_room_starts_from_the_hosts_saves() {
 }
 
 #[test]
+fn a_replay_says_when_its_run_continued_another() {
+    use super::start_saves::{free_play_card, RunStart};
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = super::ui::previews::app(dir.path(), true);
+    // This program stands in for the emulator, and stops at options that it doesn't know.
+    app.settings.emulator = std::env::current_exe().ok();
+    app.settings.gc_mods.clear();
+    app.settings.gc_start = RunStart::FreePlay;
+    let saved = app.dirs.data.join("gc-saves/run.gci");
+    std::fs::create_dir_all(saved.parent().unwrap()).unwrap();
+    std::fs::write(saved, free_play_card().gci()).unwrap();
+    app.continues = true;
+    // Only the first continues it.
+    for start in ["Continued Free Play", "Free Play and Minikit Rush"] {
+        app.start_solo();
+        let solo = app.solo.take().unwrap_or_else(|| panic!("{:?}", app.error));
+        let (replay, named) = (std::fs::read(solo.replay.unwrap()).unwrap(), format!(r#""start":"{start}""#));
+        assert!(replay.windows(named.len()).any(|at| at == named.as_bytes()), "it doesn't say {start}");
+    }
+}
+
+#[test]
 fn both_players_run_a_mod_with_the_options_that_the_host_set() {
     use super::mod_options::Value;
     use super::RoomMode::GameCube;

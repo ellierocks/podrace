@@ -53,8 +53,9 @@ Put the card back in your computer and open **Replays**. The rest is as with `po
 ## If something goes wrong
 
 - **It says it can't write to the SD card:** check that the card's switch isn't on Lock, and try another card.
-- **The game doesn't start:** take the card out, turn the log on in the menu, try once more, and attach `ndebug.log` and the
-  newest file in `podrace/replays` to an [issue](https://github.com/ellierocks/podrace/issues).
+- **The game doesn't start:** check that **Log for troubleshooting** is on in the menu and try once more. Then put the card
+  in your computer, and attach `ndebug.log` and the newest file in `podrace/replays` to an
+  [issue](https://github.com/ellierocks/podrace/issues).
 - **It doesn't match when it plays:** keep the file on the SD card and attach it to an issue. It has your LEGO Star Wars
   saves in it, but nothing else from your memory card.
 

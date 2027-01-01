@@ -100,7 +100,7 @@ pub struct Meta {
     pub fast_loads: bool,
     /// The mods that were on.
     pub mods: Vec<crate::mods::Used>,
-    /// The save that came with Podrace that the run started from (start_saves.rs). Empty for the player's own.
+    /// The save that the run started from (`RunStart::save`). Empty for the player's own.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub start: String,
 }

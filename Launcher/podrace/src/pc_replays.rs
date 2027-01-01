@@ -70,7 +70,7 @@ pub struct PcMeta {
     /// Restarting the game (Ctrl+Shift+R) makes a new recording. This is when the first of them started, so they
     /// can be shown as one, or 0 in those from before 0.9.2.
     pub session: u64,
-    /// The save that came with Podrace that the run started from (start_saves.rs). Empty for the player's own.
+    /// The save that the run started from (`RunStart::save`). Empty for the player's own.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub start: String,
 }
