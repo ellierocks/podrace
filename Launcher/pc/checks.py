@@ -59,6 +59,7 @@ def quick(_):
     yield "door-p1", "--fast --tour --repair-test 1649 --door-test 0"
     yield ("replay", "--fast --tour --record SAVES/run.podrace-pc", "--play SAVES/run.podrace-pc --tour --untrusted",
            "--play SAVES/run.podrace-pc --tour --seeks 3000,500,2500 --expect 6")
+    yield "delay", "--frames 3000 --latency 10 --latency-change 900:140,1500:10"
     yield "door-p2", "--fast --tour --repair-test 1649 --door-test 1"
 
 

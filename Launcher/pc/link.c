@@ -443,8 +443,41 @@ static void begin_reconnect(DWORD now) {
 
 static void set_delay(const Packet *p, DWORD rtt) {
     BOOL rollback = local.rollback && p->rollback;
-    local.delay = !requested && rollback ? 1 : choose_delay(requested, rtt);
+    local.delay = choose_delay(requested, rtt, rollback ? WINDOW - 2 : 0);
     local.hold = rollback ? choose_hold(local.delay, rtt) : local.delay;
+}
+
+// Caller holds `lock`.
+static void report_delay(void) {
+    fprintf(stderr, "Podrace PC: input delay %u->%u, in loads %u->%u, from step %u, ping=%d steps to correct=%u,%u\n",
+            local.old_delay, local.delay, local.old_hold, local.hold, local.from, link_ping_ms(), local.reach,
+            peer.reach);
+    fflush(stderr);
+}
+
+// Game thread, holding the lock, for the step whose pad is about to go out: the host keeps both delays
+// fitting the link, which can get slower or faster long after it connected.
+static void follow_link(void) {
+    static Follow play, held;
+    int rtt = link_ping_ms();
+    if (seat || rtt < 0 || ((local.flags | peer.flags) & PKT_FLAG_RECONNECT)) {
+        play = held = (Follow){0};
+        return;
+    }
+    BOOL rollback = local.rollback && peer.rollback;
+    unsigned reach = !rollback ? 0 : local.reach < peer.reach ? local.reach : peer.reach;
+    double now = pacing_now_ms();
+    unsigned spare = (unsigned)rtt + SPARE_RTT_MS;
+    unsigned delay = follow(&play, local.delay, choose_delay(requested, rtt, reach),
+                            choose_delay(requested, spare, reach), now);
+    unsigned hold = !rollback ? delay
+                              : follow(&held, local.hold, choose_hold(delay, rtt), choose_hold(delay, spare), now);
+    if (hold < delay)
+        hold = delay;
+    if (!change_delay(&local, delay, hold))
+        return;
+    play = held = (Follow){0};
+    report_delay();
 }
 
 static void add_mapped(uint32_t ip, uint16_t port) {
@@ -564,15 +597,8 @@ static int receive(SOCKET from_socket, DWORD now) {
             endpoint = addr;
             report_path();
             DWORD rtt = (p->echo && now - p->echo < timeout_ms) ? now - p->echo : 0;
-            if (!local.delay) {
-                set_delay(p, rtt);
-                // The host timed a fresh echo. This one may be a resend that still
-                // carries it, so its age would inflate the delay for the whole run.
-                if (!requested)
-                    local.delay = p->delay;
-                if (p->hold >= local.delay)
-                    local.hold = p->hold;
-            }
+            // The host times the link, for both.
+            copy_delay(&local, p);
             local.path_id = p->path_id;
             local.flags &= ~PKT_FLAG_RECONNECT;
             reconnecting = FALSE;
@@ -614,6 +640,10 @@ static int receive(SOCKET from_socket, DWORD now) {
     }
     if (local.delay)
         stats_record_delay(local.delay, local.hold, local.rollback && p->rollback);
+    if (seat && local.delay && p->from > local.from) {
+        copy_delay(&local, p);
+        report_delay();
+    }
     stats_record_packet(peer.last, p->last, peer.path_id, p->path_id);
     peer = *p;
     SetEvent(changed);
@@ -873,8 +903,10 @@ static void choose_pads(unsigned frame) {
     BOOL held = !predictable();
     const uint32_t *previous = indices[(frame - 1) % HISTORY];
     uint32_t *index = indices[frame % HISTORY];
-    index[seat] = pad_index(&local, previous[seat], frame, held);
-    index[1 - seat] = pad_index(&remote, previous[1 - seat], frame, held);
+    EnterCriticalSection(&lock);
+    for (unsigned i = 0; i < 2; ++i)
+        index[i] = pad_index(&local, previous[i], frame, held);
+    LeaveCriticalSection(&lock);
 }
 
 static StepVerdict judge(const Packet *p, unsigned frame) {
@@ -914,7 +946,7 @@ static BOOL postpone(void) {
     unsigned wrong = before || depth || !predictable() ? 0 : correction_before(live);
     if (!wrong || live - wrong >= WINDOW - 1 || (live - wrong) * cost_per_step <= LATE_CORRECTION_MS)
         return FALSE;
-    uint32_t index = pad_index(&remote, partner_index(live - 1), live, FALSE);
+    uint32_t index = pad_index(&local, partner_index(live - 1), live, FALSE);
     if (!can_advance(&local, &remote, index, TRUE))
         return FALSE;
     if (trace)
@@ -1331,17 +1363,27 @@ void link_frame(PadWord pads[2]) {
             wait_packet();
         local.last = live;
         local.observed = peer.last;
+        local.reach = link_predicting() ? comfortable_steps(cost_per_step) : 0;
+        follow_link();
         // Avoid making one seat absorb the entire RTT after a load. Nudge
         // the faster clock toward the slower one with a one-frame deadband.
         if (link_predicting() && peer.rollback)
             pacing_follow_partner(lead(&local, &peer));
         local.input[live % HISTORY] = mask;
         SetEvent(transmit);
+        unsigned delay = local.delay;
         old_pads = postpone();
         if (!old_pads)
             remote = peer;
         choose_pads(live);
         LeaveCriticalSection(&lock);
+        static unsigned told;
+        if (told && told != delay) {
+            char message[64];
+            snprintf(message, sizeof(message), "%u frame delay, %d ms RTT", delay, link_ping_ms());
+            status_line("playing", message);
+        }
+        told = delay;
         if (trace && !(live % 60)) {
             fprintf(stderr, "PC rollback frame=%u corrected=%u tested=%u\n", live, corrected,
                     tested);
