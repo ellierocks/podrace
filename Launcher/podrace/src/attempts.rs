@@ -195,16 +195,18 @@ mod tests {
         assert_eq!((key(Some(&two[0])), key(Some(&two[1])), key(None)), (1, 0, 0));
     }
 
-    /// Prints the attempts in real recordings: PODRACE_REPLAYS=a.podrace:b.podrace-pc
+    /// Prints the attempts in real recordings, with those of PC put together as on the Replays page:
+    /// PODRACE_REPLAYS=a.podrace:b.podrace-pc
     #[test]
     #[ignore = "needs recordings"]
     fn attempts_of_real_recordings() {
-        for path in std::env::split_paths(&std::env::var_os("PODRACE_REPLAYS").unwrap()) {
-            let (frames, attempts) = match pc_replays::load(&path) {
-                Some(run) => (run.frames, run.attempts),
-                None => replays::load(&path).map(|replay| (replay.frames, replay.attempts)).unwrap_or_default(),
-            };
-            println!("{}: {frames} frames", path.display());
+        let paths: Vec<_> = std::env::split_paths(&std::env::var_os("PODRACE_REPLAYS").unwrap()).collect();
+        let mut pc: Vec<_> = paths.iter().filter_map(|path| pc_replays::load(path)).collect();
+        pc.sort_by_key(|run| std::cmp::Reverse(run.meta.started));
+        let gc = paths.iter().filter_map(|path| replays::load(path)).map(|run| (run.path, 1, run.frames, run.length, run.attempts));
+        let pc = pc_replays::together(pc).into_iter().map(|run| (run.path.clone(), run.paths().len(), run.frames, run.length(), run.attempts));
+        for (path, files, frames, length, attempts) in pc.chain(gc) {
+            println!("{}: {files} files, {frames} frames, {length:?} ms", path.display());
             for a in attempts {
                 let (start, ends) = (a.run.start.map(|at| at.frame), a.run.ends.iter().map(|e| e.chapter).collect::<Vec<_>>());
                 println!(

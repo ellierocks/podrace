@@ -851,6 +851,18 @@ mod tests {
     }
 
     #[test]
+    fn a_pc_run_that_is_loaded_again_after_a_long_break_is_another_run() {
+        // The game is closed ten seconds after 100.
+        for (back, runs) in [(110 + 20 * 60, vec![vec![100, 1310]]), (111 + 20 * 60, vec![vec![1311], vec![100]])] {
+            let data = tempfile::tempdir().unwrap();
+            let root = pc_replays::root(data.path());
+            make_pc_segment(&root, 100, 600, 1, Some(2), &[(10, 0, 124, 3, 0, "New Game")]);
+            make_pc_segment(&root, back, 600, 2, Some(3), &[(20, 0, 123, 5, 0, "Continue")]);
+            assert_eq!(listed(data.path()), runs);
+        }
+    }
+
+    #[test]
     fn a_crashed_pc_game_goes_on_only_from_the_saves_noted_here() {
         let data = tempfile::tempdir().unwrap();
         let root = pc_replays::root(data.path());

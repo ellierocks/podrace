@@ -7,8 +7,9 @@ use std::path::{Path, PathBuf};
 use crate::{pc, pc_replays, replays};
 use super::{compute_any_percent, evaluate_continuity, overall_continuity, CombinedRun, Continuity, Platform, SegmentInfo};
 
-/// Maximum idle gap between consecutive segments to suggest an automatic chain (20 minutes).
-const MAX_AUTO_CHAIN_GAP_SECS: u64 = 20 * 60;
+/// The longest break that a run goes on after in another recording (20 minutes). Podrace suggests combining
+/// those, and on PC it joins them by itself (`pc_replays::together`).
+pub const MAX_AUTO_CHAIN_GAP_SECS: u64 = 20 * 60;
 
 #[derive(Clone, Debug)]
 pub struct SuggestedChain {

@@ -38,8 +38,9 @@ How they are kept is different:
 
 - **GameCube:** each attempt has its own file. Before Podrace 1.2, one could have several.
 - **PC:** a recording goes from starting the game to closing it, so it can have several attempts. The game starts again on a
-  reset, and Podrace puts those files together, with the resets and loads in real time. A run you come back to later goes on if it
-  starts from the save that the last one ended with.
+  reset, and Podrace puts those files together, with the resets and loads in real time. If you save, close the game and come
+  back to that save within 20 minutes, the attempt goes on. After a longer break you get a new row, so the break isn't in
+  its time.
 - **Wii:** a recording has every attempt since the Wii was turned on. See [Recording on a Wii](podrace-wii.md), or
   [with Swiss](podrace-dol.md).
 
@@ -166,8 +167,8 @@ opens the version that recorded it, which still plays it. Recordings from a real
 ## Join a run made of several files
 
 On GameCube, a run that you saved, quit and came back to is several files. Podrace offers **Combine into run** when it sees one,
-or pick them yourself under **More → Combine…**. On PC you don't need to: one run already shows as one, and **Export…** saves it
-as one file.
+or pick them yourself under **More → Combine…**. On PC, a run already shows as one, and **Export…** saves it as one file. Only a
+run with a break of more than 20 minutes needs **Combine…**.
 
 A combined run is one `.podrace-run` file, with the splits and time of the whole run. **Rooms…** jumps to any room in it, and
 **Video…** saves it as one video.

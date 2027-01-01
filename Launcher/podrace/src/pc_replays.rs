@@ -23,6 +23,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::attempts::{self, Attempt, Deleted};
+use crate::combined_runs::MAX_AUTO_CHAIN_GAP_SECS;
 use crate::mods::Used;
 use crate::replays::RoomKind;
 use crate::runs::{self, Point, Run, What};
@@ -585,7 +586,7 @@ fn attempts_in(events: Vec<(Point, What)>, (frames, length): (u32, u32), loading
 }
 
 /// Whether `next` goes on with what was being played in `before`: the game was restarted, or the run was saved
-/// and loaded again later.
+/// and loaded again soon after. Later it's another sitting, and the break would count in the run's time.
 fn goes_on(before: &PcReplay, next: &PcReplay) -> bool {
     let (a, b) = (&before.meta, &next.meta);
     let who = |m: &PcMeta| (m.solo, m.seat, m.me.clone(), m.partner.clone(), m.game.clone());
@@ -605,11 +606,12 @@ fn goes_on(before: &PcReplay, next: &PcReplay) -> bool {
     }
     let (was, is) = (&before.seen, &next.seen);
     let saved = |(name, sum): (&String, &String)| name.ends_with("/LSW.BIN") && was.start_saves.get(name) != Some(sum);
-    if is.continues && !was.ended && was.end_saves == is.start_saves && was.end_saves.iter().any(saved) {
+    let closed = a.started + u64::from(was.length / 1000);
+    let soon = b.started <= closed + MAX_AUTO_CHAIN_GAP_SECS;
+    if soon && is.continues && !was.ended && was.end_saves == is.start_saves && was.end_saves.iter().any(saved) {
         return true;
     }
     // Those from before 0.9.2 don't say, but nothing else starts the game again that soon.
-    let closed = a.started + u64::from(was.length / 1000);
     b.session == 0 && !before.truncated && (closed.saturating_sub(2)..=closed + 12).contains(&b.started)
 }
 
