@@ -1,13 +1,13 @@
 //! The options that affect a run, whether launched solo or from a room.
 
 use super::*;
+use crate::start_saves::RunStart;
 
 impl App {
     pub(super) fn run_options(&mut self, ui: &mut egui::Ui) {
         let pc = self.settings.play_pc;
         let room = self.lobby.as_ref();
         let guest = room.is_some_and(|l| l.seat != 0);
-        let shared = room.filter(|_| guest).map(|l| &l.room_settings);
         ui.spacing_mut().item_spacing.y = 4.0;
         ui.spacing_mut().interact_size.y = 24.0;
         if room.is_some() {
@@ -19,9 +19,10 @@ impl App {
             small(ui, note);
         }
 
+        self.start_choice(ui, guest);
         let on = self.mods_on();
         if pc {
-            if room.is_none() {
+            if self.lobby.is_none() {
                 // What others watch is the recording.
                 let shares = self.sharing.is_some();
                 let recorded = shares || self.settings.pc_record_solo;
@@ -52,6 +53,8 @@ impl App {
             return;
         }
 
+        let room = self.lobby.as_ref();
+        let shared = room.filter(|_| guest).map(|l| &l.room_settings);
         let s = &mut self.settings;
         if room.is_none() {
             let gc_solo = s.gc_record_solo.get_or_insert(s.save_replays);
@@ -76,6 +79,42 @@ impl App {
                         "The dropped-out player watches live. Pressing Start to rejoin adds about one round trip of latency. The game can hitch on strats that automatically drop a player out for over 3 seconds and back in.");
                 }
             });
+    }
+}
+
+impl App {
+    /// What runs start from. A guest only sees what the host picked.
+    fn start_choice(&mut self, ui: &mut egui::Ui, guest: bool) {
+        let game = self.shown_game();
+        let start = self.next_start(game);
+        if guest {
+            if start != RunStart::Own {
+                ui.add(egui::Label::new(format!("Starts from: {}", start.label(game))).wrap());
+            }
+            return;
+        }
+        let pick = if game == RoomMode::Pc { &mut self.settings.pc_start } else { &mut self.settings.gc_start };
+        let height = ui.spacing().interact_size.y;
+        ui.spacing_mut().interact_size.y = 34.0; // The box's, so the label is level with it.
+        ui.horizontal(|ui| {
+            ui.label("Start from");
+            let shown = egui::ComboBox::from_id_salt("start from")
+                .selected_text(start.label(game))
+                .width(ui.available_width())
+                .truncate()
+                .show_ui(ui, |ui| {
+                    for start in RunStart::all(game) {
+                        ui.selectable_value(pick, *start, start.label(game));
+                    }
+                });
+            shown.response.on_hover_text(match (start, game) {
+                (RunStart::FreePlay, _) => "Every run starts from speedrun.com's save for these categories. What you save in the game isn't kept.",
+                (RunStart::Blank, _) => "Every run starts with a new memory card. What you save in the game isn't kept.",
+                (RunStart::Own, RoomMode::GameCube) => "What you save in the game is there in your next run, alone or in a room you host.",
+                (RunStart::Own, RoomMode::Pc) => "What you save in the game is there in your next run. Rooms you host have saves of their own.",
+            });
+        });
+        ui.spacing_mut().interact_size.y = height;
     }
 }
 

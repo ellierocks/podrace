@@ -1757,6 +1757,44 @@ TEST(PodraceReplayTest, ConsoleSaveChunkRoundTripsAndPopulatesInMemoryCard)
   EXPECT_EQ(exported->blocks[0].m_block, savefiles[0].blocks[0].m_block);
   EXPECT_EQ(exported->blocks[1].m_block, savefiles[0].blocks[1].m_block);
 
+  // What the game saves is kept once the card has settled, and starts the next run as it was.
+  const std::string kept = (tmp.path / "kept.raw").string();
+  {
+    MemoryCard session(ExpansionInterface::Slot::A, Memcard::MBIT_SIZE_MEMORY_CARD_251, mc_header,
+                       savefiles);
+    session.KeepIn(kept);
+    const auto frames = [&](int count) {
+      for (int i = 0; i < count; ++i)
+        session.KeepAtBoundary();
+    };
+    frames(MemoryCard::KEEP_AFTER_FRAMES * 2);
+    const u8 first = 0x5a, second = 0xa5;
+    const u32 at = Memcard::BLOCK_SIZE * Memcard::MC_FST_BLOCKS;
+    session.Write(at, 1, &first);
+    frames(MemoryCard::KEEP_AFTER_FRAMES);
+    session.Write(at, 1, &second);
+    frames(MemoryCard::KEEP_AFTER_FRAMES + 1);
+  }
+  std::string kept_bytes;
+  ASSERT_TRUE(File::ReadFileToString(kept, kept_bytes));
+  ASSERT_EQ(kept_bytes.size(), raw_bytes.size());
+  EXPECT_EQ(static_cast<u8>(kept_bytes[Memcard::BLOCK_SIZE * Memcard::MC_FST_BLOCKS]), 0xa5);
+  const auto [kept_error, kept_card] = Memcard::GCMemcard::Open(kept);
+  EXPECT_FALSE(kept_error.HasCriticalErrors());
+  ASSERT_TRUE(kept_card.has_value());
+  EXPECT_EQ(kept_card->GetNumFiles(), 1u);
+  {
+    // Closing the game in the middle of a save leaves the last whole one.
+    MemoryCard session(ExpansionInterface::Slot::A, Memcard::MBIT_SIZE_MEMORY_CARD_251, mc_header,
+                       savefiles);
+    session.KeepIn(kept);
+    session.ClearAll();
+    session.KeepAtBoundary();
+  }
+  std::string still_kept;
+  ASSERT_TRUE(File::ReadFileToString(kept, still_kept));
+  EXPECT_EQ(still_kept, kept_bytes);
+
   // No-card marker (card_mbits == 0, empty save stream) is valid.
   const std::array<u8, 4> no_card = {0, 0, 0, 0};
   const auto parsed_none = Rollback::ConsoleReplay::ParseStartingSave(no_card);

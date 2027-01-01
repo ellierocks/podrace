@@ -531,9 +531,9 @@ memory card. Ring snapshots keep all four out of full per-frame copies:
 These are forced in every session (`Source/Core/Core/Orca/Profile.cpp`). Each may matter for LSW1:
 
 - **Memory card.** The card slots are off by default. The LSW1 profile sets `MemoryCard = A`:
-  slot A gets a blank 59-block card that is built in memory the same way on both machines
+  slot A gets a 59-block card, blank or with the host's saves, that is built in memory the same way on both machines
   (formatted with the session's pinned RTC), never touches the player's own cards, and is saved
-  in every rollback snapshot. Runs start from New Game on it.
+  in every rollback snapshot.
 - **Wii disc timing on the GameCube disc** by default, with a pinned RTC on both machines.
   **Fast loads** can be enabled for a room or solo run to skip emulated disc delays and the
   loader's wait after each file (see "Loading screens").

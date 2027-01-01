@@ -52,8 +52,19 @@ To end a run, click **Stop** or close the game window. It's saved to [Replays](R
 
 ### Saving
 
-Every run starts on a blank memory card in slot A, solo and in a room. Your own Dolphin's cards are never touched. To save
-quickly, buy something in the Diner: the game opens its save menu after a purchase.
+What you save in the game is there in your next run, alone or in a room you host. It's on a memory card of Podrace's own,
+which starts out blank. Your own Dolphin's cards are never touched. To save quickly, buy something in the Diner: the game
+opens its save menu after a purchase. Once there is a save on the card, the title menu starts on **Load Game** instead of
+**New Game**.
+
+**Start from** under the run's options picks another start:
+
+- **New memory card** is blank in every run.
+- **Free Play and Minikit Rush** is [speedrun.com's save](https://www.speedrun.com/lsw/resources) for those categories. Load
+  it from the game's menu.
+
+What you save in a run from either of them isn't kept, and your own memory card stays as it was. In a room the host's
+choice counts.
 
 ### Loads
 

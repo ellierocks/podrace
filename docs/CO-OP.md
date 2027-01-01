@@ -33,7 +33,8 @@ and a PC player can't.
 | **Player 1** | The host, unless they click **Swap ports** | The host |
 | **Controls** | Each player's own | The host's Player 1 controls and the guest's Player 2 controls. A guest who only set up Player 1 plays with those |
 | **Display** | Each player's own | Each player's own |
-| **Saves** | A new, blank memory card that you share | The host's. The host keeps the progress |
+| **Saves** | The host's. The host keeps the progress | The host's. The host keeps the progress |
+| **Start from** | The host: their own saves, a new memory card, or the Free Play and Minikit Rush save | The host: their own saves, or the Free Play and Minikit Rush save |
 | **Options in the game's menus** | Shared, as you both see one game | The host's. Music plays by each player's own setting |
 
 For a mod that the host picks, you both need the same build of it. The room names one that doesn't match.

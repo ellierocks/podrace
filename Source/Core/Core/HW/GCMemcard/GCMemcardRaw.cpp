@@ -186,6 +186,37 @@ void MemoryCard::FlushThread()
   }
 }
 
+void MemoryCard::KeepIn(std::string path)
+{
+  m_keep_path = std::move(path);
+  m_dirty.Clear();
+  m_keeper.Reset("Session card keeper");
+}
+
+void MemoryCard::KeepAtBoundary()
+{
+  if (m_keep_path.empty())
+    return;
+  if (m_dirty.TestAndClear())
+  {
+    m_unkept_frames = 0;
+    return;
+  }
+  if (!m_unkept_frames || ++*m_unkept_frames < KEEP_AFTER_FRAMES)
+    return;
+  m_unkept_frames.reset();
+  // The disk can take longer than a frame has.
+  m_keeper.Push([path = m_keep_path,
+                 card = std::string(reinterpret_cast<char*>(m_memcard_data.get()),
+                                    m_memory_card_size)] {
+    const std::string temp = path + ".tmp";
+    if (File::WriteStringToFile(temp, card) && File::RenameSync(temp, path))
+      INFO_LOG_FMT(EXPANSIONINTERFACE, "Orca: kept the session card's saves");
+    else
+      ERROR_LOG_FMT(EXPANSIONINTERFACE, "Orca: couldn't keep the session card's saves in {}", path);
+  });
+}
+
 void MemoryCard::MakeDirty()
 {
   m_dirty.Set();
@@ -292,6 +323,8 @@ void MemoryCard::DoState(PointerWrap& p)
           std::memcpy(m_memcard_data.get(), bytes.data(), m_memory_card_size);
           m_rollback_hash = hash;
           restored = true;
+          if (!m_keep_path.empty())
+            MakeDirty();
           break;
         }
       }
@@ -306,5 +339,7 @@ void MemoryCard::DoState(PointerWrap& p)
   {
     m_rollback_versions.clear();
     m_rollback_hash = 0;
+    if (!m_keep_path.empty())
+      MakeDirty();
   }
 }

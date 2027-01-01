@@ -86,6 +86,8 @@ pub struct SoloGame {
     pub log: PathBuf,
     /// The replay file it's writing, for the launcher to finish once it closes.
     pub replay: Option<PathBuf>,
+    /// The folder it runs in, if that isn't the install.
+    pub dir: Option<PathBuf>,
     log_file: Arc<Mutex<Option<BoundedLog>>>,
     pipes_done: Vec<Receiver<()>>,
     logged_exit: bool,
@@ -137,6 +139,8 @@ pub struct LinkPlan {
     pub mods: Vec<Mod>,
     /// The `.podrace-pc` file to record this run in, when saving that kind of run is on.
     pub record: Option<PathBuf>,
+    /// The host's: what the game saves goes back to the saves it started from.
+    pub keeps_saves: bool,
     /// See `dxvk_passed`.
     pub dxvk_passed: bool,
 }
@@ -616,11 +620,13 @@ fn configure_solo_env(command: &mut Command, wine: bool, record: Option<&Path>, 
     }
 }
 
-/// Starts the game solo from its own folder, as its shortcut does. `log` gets bounded output and
+/// Starts the game solo from its own folder, as its shortcut does, or from a folder made for it with the saves in
+/// `start`. `log` gets bounded output and
 /// the process exit status. `record` is a replay file already holding its META and SAVES.
 #[allow(clippy::too_many_arguments)]
 pub fn launch(
     install: &Install,
+    start: Option<(PathBuf, crate::pc_saves::Saves)>,
     prefix: &Path,
     log: &Path,
     display: Display,
@@ -630,10 +636,14 @@ pub fn launch(
     skip_intro: bool,
     dxvk_passed: bool,
 ) -> Result<SoloGame, String> {
+    if let Some((dir, saves)) = &start {
+        crate::pc_saves::prepare(dir, install, saves)?;
+    }
+    let dir = start.map(|(dir, _)| dir);
     let log = &rotate_log(log);
     let mut command = prepare_command(
         install,
-        &install.root,
+        dir.as_deref().unwrap_or(&install.root),
         prefix,
         log,
         display,
@@ -656,6 +666,7 @@ pub fn launch(
     }
     let mut game = spawn_solo(command, log)?;
     game.replay = record;
+    game.dir = dir;
     Ok(game)
 }
 
@@ -703,6 +714,7 @@ fn spawn_solo(mut command: Command, log: &Path) -> Result<SoloGame, String> {
         child: Arc::new(Mutex::new(child)),
         log: log.to_path_buf(),
         replay: None,
+        dir: None,
         log_file,
         pipes_done,
         logged_exit: false,
@@ -739,7 +751,7 @@ pub fn launch_link(
         Some(plan),
         None,
     )?;
-    if plan.seat == 0 {
+    if plan.seat == 0 && plan.keeps_saves {
         crate::pc_saves::mark_host(run_dir)
             .map_err(|e| format!("Couldn't mark your co-op saves for recovery: {e}"))?;
     }
@@ -1150,6 +1162,7 @@ mod tests {
             names: ["Ada".into(), "Bo".into()],
             mods: vec![shipped("baby-menu"), shipped("other")],
             dxvk_passed: false,
+            keeps_saves: false,
             record: None,
         };
         let mut command = Command::new("/bin/sh");

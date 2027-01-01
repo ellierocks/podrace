@@ -234,6 +234,8 @@ impl App {
             "Close the game to end the run.".into()
         } else if let Some(why) = blocked {
             why.into()
+        } else if pc && self.settings.pc_start != Default::default() {
+            "Play from the Free Play save.".into()
         } else if pc {
             "Play on your own saves.".into()
         } else {

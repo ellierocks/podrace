@@ -70,6 +70,9 @@ pub struct PcMeta {
     /// Restarting the game (Ctrl+Shift+R) makes a new recording. This is when the first of them started, so they
     /// can be shown as one, or 0 in those from before 0.9.2.
     pub session: u64,
+    /// The save that came with Podrace that the run started from (start_saves.rs). Empty for the player's own.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub start: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -866,6 +869,7 @@ pub(crate) mod tests {
             delay: 2,
             exe_sha256: pc::JP_SHA256.into(),
             session: 0,
+            start: String::new(),
         }
     }
 
@@ -1306,7 +1310,7 @@ pub(crate) mod tests {
             solo: true,
             ..Default::default()
         };
-        let gc_path = replays::create(root.path(), &gc_meta, None).unwrap();
+        let gc_path = replays::create(root.path(), &gc_meta, None, &Default::default()).unwrap();
         // Opening it as a PC replay must fail with GameCubeReplay.
         assert!(matches!(
             open_for_playback(&gc_path),

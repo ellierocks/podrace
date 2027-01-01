@@ -137,7 +137,7 @@ fn virtual_path(local: &Path, install: &Path) -> Option<PathBuf> {
 }
 
 /// Writes through a temporary file, so a crash never leaves half a save.
-fn write_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+pub(crate) fn write_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let temp = path.with_extension("tmp");
     let write = || {
         let mut file = std::fs::File::create(&temp)?;
@@ -261,6 +261,18 @@ pub fn mark_host(dir: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
+/// Where a launcher runs a solo game that starts from a save that came with Podrace.
+pub fn solo_dir(data: &Path) -> PathBuf {
+    data.join("pc-solo")
+}
+
+/// `slots` with the game's options from `saves`.
+pub fn with_slots(mut saves: Saves, slots: Saves) -> Saves {
+    saves.retain(|name, _| name == OPTIONS);
+    saves.extend(slots);
+    saves
+}
+
 /// The saves the host's run starts from: its co-op story slots and the install's options.
 pub fn host(data: &Path, install: &Path) -> std::io::Result<Saves> {
     host_from(data, install, virtual_store(install).as_deref())
@@ -293,7 +305,8 @@ fn host_from(data: &Path, install: &Path, virtual_dir: Option<&Path>) -> std::io
     Ok(saves)
 }
 
-/// After the host's run: its story slots back to the co-op saves, its options to the install.
+/// After the host's run: its story slots back to the co-op saves, its options to the install. Only the options
+/// after one that started from a save of Podrace's, which `mark_host` didn't mark, or a solo run from one.
 pub fn keep(run_dir: &Path, data: &Path, install: &Path) -> std::io::Result<()> {
     keep_in(run_dir, data, install, virtual_store(install).as_deref())
 }
@@ -309,7 +322,11 @@ fn keep_in(
     let host_saves = host_dir(data);
     // Always keep the story slots first so a read-only install folder (Program Files (x86))
     // never drops the host's co-op progress.
-    write(&host_saves, &saves)?;
+    let marker = run_dir.join(PENDING);
+    let keeps_slots = marker.try_exists()?;
+    if keeps_slots {
+        write(&host_saves, &saves)?;
+    }
     if let Some(options) = options {
         // Where solo play reads them: Windows' own copy comes before the install's.
         let path = virtual_dir
@@ -331,7 +348,10 @@ fn keep_in(
             Err(err) => return Err(err),
         }
     }
-    std::fs::remove_file(run_dir.join(PENDING))
+    if keeps_slots {
+        std::fs::remove_file(marker)?;
+    }
+    Ok(())
 }
 
 impl AsciiLowerU16 for u16 {
@@ -490,6 +510,25 @@ mod tests {
         assert_eq!(next["lsw_0/LSW.BIN"], vec![9; 532]);
         assert_eq!(next[OPTIONS], vec![8; 512]);
         assert_eq!(read(install.path()).unwrap()[OPTIONS], vec![8; 512]);
+    }
+
+    #[test]
+    fn a_run_from_the_free_play_save_only_keeps_the_options() {
+        let install = tempfile::tempdir().unwrap();
+        let data = tempfile::tempdir().unwrap();
+        write(install.path(), &sample()).unwrap();
+        let mut saves = with_slots(solo(install.path()).unwrap(), crate::start_saves::free_play_slots());
+        assert_eq!(saves.keys().collect::<Vec<_>>(), [OPTIONS, "lsw_5/CODE.BIN", "lsw_5/LSW.BIN"]);
+
+        let run = tempfile::tempdir().unwrap();
+        saves.insert(OPTIONS.into(), vec![8; 512]);
+        saves.insert("lsw_5/LSW.BIN".into(), vec![9; 532]);
+        write(run.path(), &saves).unwrap();
+        keep(run.path(), data.path(), install.path()).unwrap();
+        assert!(!host_dir(data.path()).exists());
+        let mut kept = sample();
+        kept.insert(OPTIONS.into(), vec![8; 512]);
+        assert_eq!(read(install.path()).unwrap(), kept);
     }
 
     #[test]

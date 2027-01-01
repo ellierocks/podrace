@@ -78,7 +78,7 @@ If Steam Input or DS4Windows is running, a PlayStation controller can be listed 
 
 ## Play
 
-- **Alone:** click **Start a run** under **Solo**. It uses your own saves.
+- **Alone:** click **Start a run** under **Solo**. It uses your own saves, or those that **Start from** picks.
 - **Together:** open a room, or join one with a code. [Playing co-op](CO-OP.md) has the steps. In the diner, the guest
   presses Start to join.
 
@@ -86,6 +86,10 @@ If Steam Input or DS4Windows is running, a PlayStation controller can be listed 
 you.
 
 A co-op run uses the **host's** saves and game options, and the host keeps the progress. Your solo saves stay separate.
+
+**Start from: Free Play and Minikit Rush**, under the run's options, starts every run from
+[speedrun.com's save](https://www.speedrun.com/lsw/resources) for those categories. Load it from the game's menu. What you
+save in such a run isn't kept, and your own saves stay as they were. In a room the host's choice counts.
 
 **Ctrl+Shift+R** in the game restarts it. Online, both games restart together.
 

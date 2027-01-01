@@ -967,7 +967,7 @@ mod tests {
             me: "Ellie".into(),
             ..Default::default()
         };
-        let path = replays::create(dir, &meta, None).unwrap();
+        let path = replays::create(dir, &meta, None, &Default::default()).unwrap();
         let mut file = fs::OpenOptions::new().append(true).open(&path).unwrap();
         let mut write_chunk = |tag: u8, payload: &[u8]| {
             file.write_all(&[tag]).unwrap();

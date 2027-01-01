@@ -12,6 +12,7 @@ use serde_json::{json, Value};
 
 use crate::mod_options::{Options, Values};
 use crate::pc;
+use crate::start_saves::RunStart;
 use crate::RoomMode;
 
 /// Comes before the list in the DLL. `mods.py` has the same line.
@@ -267,6 +268,7 @@ pub fn used_in_room(game: RoomMode, shared: &[Mod], mine: &[Mod], seat: u8, thei
 
 const MESSAGE: &str = "pc_mods";
 const GAME: &str = "pc_mods_game";
+const START: &str = "start";
 
 /// What the partner said about their mods.
 #[derive(Debug, PartialEq, Eq)]
@@ -276,6 +278,8 @@ pub struct Told {
     /// The keys of those they have that a room can run, if they have changed since they joined. None
     /// from a Podrace that couldn't add mods.
     pub have: Option<Vec<String>>,
+    /// The host's: what its runs start from.
+    pub start: Option<RunStart>,
 }
 
 /// The keys of the mods in `all` that a room can run.
@@ -284,11 +288,12 @@ pub fn game_keys(game: RoomMode, all: &[Mod]) -> Vec<String> {
 }
 
 /// Tells the partner which mods change only what this player sees, and which ones for both players this
-/// player has now: one can be added while in a room.
-pub fn to_message(game: RoomMode, looks: &[Mod], all: &[Mod]) -> Value {
+/// player has now: one can be added while in a room. A host also says what its runs start from.
+pub fn to_message(game: RoomMode, looks: &[Mod], all: &[Mod], start: Option<RunStart>) -> Value {
     json!({
         MESSAGE: looks.iter().map(|m| Used::new(game, m, &[])).collect::<Vec<_>>(),
         GAME: game_keys(game, all),
+        START: start,
     })
 }
 
@@ -309,7 +314,9 @@ pub fn from_message(data: &Value) -> Option<Told> {
         changed: m.changed.into_iter().take(MAX_MOD_OPTIONS).map(cut).collect(),
     });
     let have = data.get(GAME).and_then(|keys| Vec::<String>::deserialize(keys).ok());
+    let start = data.get(START).and_then(|start| Option::<RunStart>::deserialize(start).ok()).flatten();
     Some(Told {
+        start,
         looks: mods.collect(),
         have: have.map(|keys| keys.into_iter().filter(|k| valid_mod_key(k)).take(MAX_MODS).collect()),
     })
@@ -478,7 +485,7 @@ mod tests {
     #[test]
     fn a_room_replay_lists_the_mods_of_both_players() {
         let all = list();
-        let told = from_message(&to_message(PC, &all[1..], &all)).unwrap();
+        let told = from_message(&to_message(PC, &all[1..], &all, None)).unwrap();
         assert_eq!(told.have, Some(vec!["baby-menu:0011".to_string()]));
         let theirs = told.looks;
         assert!(from_message(&json!({"ice": 1})).is_none());
@@ -520,7 +527,7 @@ mod tests {
         assert_eq!(match_up(PC, &all, &[&Used { options: set(500), ..used.clone() }]).unwrap().0, all[1..]);
 
         // The other player sees it with their own.
-        let theirs = from_message(&to_message(PC, &mine, &all)).unwrap().looks;
+        let theirs = from_message(&to_message(PC, &mine, &all, None)).unwrap().looks;
         assert_eq!((&theirs[0].options, &theirs[0].changed), (&used.options, &used.changed));
         let seats = |used: Vec<Used>| used.iter().map(|m| m.seats.clone()).collect::<Vec<_>>();
         assert_eq!(seats(used_in_room(PC, &[], &mine, 0, &theirs)), [vec![0, 1]]);
@@ -595,7 +602,7 @@ mod tests {
         let error = for_room(GC, &all, &looks, &partner(Some(&[]))).unwrap_err();
         assert!(error.starts_with("Bea doesn't have the mod Caf\u{e9} 1.2."), "{error}");
 
-        let told = from_message(&to_message(GC, &[], &all)).unwrap();
+        let told = from_message(&to_message(GC, &[], &all, None)).unwrap();
         assert_eq!((told.looks, told.have), (vec![], Some(game_keys(GC, &all))));
 
         let used = Used::new(GC, &all[1], &[0, 1]);

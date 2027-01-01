@@ -6,6 +6,7 @@
 #include <array>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 #include <utility>
 
@@ -84,6 +85,13 @@ std::span<u8> CEXIMemoryCard::SessionBytesForRepair(Core::System& system)
     });
   }
   return bytes;
+}
+
+void CEXIMemoryCard::KeepSessionSaves(Core::System& system)
+{
+  EventCompleteFindInstance(system, static_cast<u64>(Slot::A), [](CEXIMemoryCard* card) {
+    static_cast<MemoryCard&>(*card->m_memory_card).KeepAtBoundary();
+  });
 }
 
 void CEXIMemoryCard::CmdDoneCallback(Core::System& system, u64 userdata, s64)
@@ -254,11 +262,32 @@ void CEXIMemoryCard::SetupRawMemcard(u16 size_mb)
   m_memory_card = std::make_unique<MemoryCard>(filename, m_card_slot, size_mb);
 }
 
+// The saves that the session's card starts with: a replay's own, or those the launcher gives a run.
+static std::optional<Rollback::ConsoleReplay::StartingSave> StartingSaves()
+{
+  if (Rollback::LinkReplay::Enabled())
+    return Rollback::LinkReplay::StartingConsoleSave();
+  const std::string path = Orca::GetEnv("ORCA_LINK_CARD");
+  if (path.empty())
+    return std::nullopt;
+  std::string bytes;
+  if (File::ReadFileToString(path, bytes))
+  {
+    auto saves = Rollback::ConsoleReplay::ParseStartingSave(
+        {reinterpret_cast<const u8*>(bytes.data()), bytes.size()});
+    if (saves)
+      return saves;
+  }
+  ERROR_LOG_FMT(EXPANSIONINTERFACE, "Orca: couldn't read the starting saves in {}", path);
+  return std::nullopt;
+}
+
 // Orca: a card only the profile inserts (MemoryCard = A). Both players must boot the same card, so
-// it is blank, in memory only, the smallest size (59 blocks, which keeps snapshots small), and
-// formatted at the session's pinned clock instead of the host's. Console replay playback may
-// override the card size and import starting GL5E saves recorded from Slot A. The flash ID, RTC
-// bias and language come from the session SRAM, as header_data's do.
+// it is in memory only, the smallest size (59 blocks, which keeps snapshots small), and formatted
+// at the session's pinned clock instead of the host's. It is blank, or has the GL5E saves that the
+// launcher gives both games in ORCA_LINK_CARD, laid out as a replay's CONSOLE_SAVE chunk. Console
+// replay playback may override the card size. The flash ID, RTC bias and language come from the
+// session SRAM, as header_data's do.
 void CEXIMemoryCard::SetupSessionMemcard(const Memcard::HeaderData& header_data)
 {
   const auto& sram = m_system.GetSRAM();
@@ -266,10 +295,9 @@ void CEXIMemoryCard::SetupSessionMemcard(const Memcard::HeaderData& header_data)
                           ExpansionInterface::CEXIIPL::GC_EPOCH;
   u16 size_mbits = Memcard::MBIT_SIZE_MEMORY_CARD_59;
   std::vector<Memcard::Savefile> starting_saves;
-  if (m_card_slot == Slot::A && Rollback::LinkReplay::Enabled())
+  if (m_card_slot == Slot::A)
   {
-    if (const auto& starting = Rollback::LinkReplay::StartingConsoleSave();
-        starting && starting->card_mbits > 0)
+    if (const auto starting = StartingSaves(); starting && starting->card_mbits > 0)
     {
       size_mbits = Rollback::ConsoleReplay::ClampCardMbits(starting->card_mbits);
       starting_saves.reserve(starting->files.size());
@@ -290,10 +318,15 @@ void CEXIMemoryCard::SetupSessionMemcard(const Memcard::HeaderData& header_data)
   }
   Memcard::HeaderData session_header;
   Memcard::InitializeHeaderData(&session_header, sram.settings_ex.flash_id[Memcard::SLOT_A],
-                                size_mbits, header_data.m_encoding != 0,
-                                header_data.m_sram_bias, header_data.m_sram_language, format_time);
-  m_memory_card =
-      std::make_unique<MemoryCard>(m_card_slot, size_mbits, session_header, starting_saves);
+                                size_mbits, header_data.m_encoding != 0, header_data.m_sram_bias,
+                                header_data.m_sram_language, format_time);
+  auto card = std::make_unique<MemoryCard>(m_card_slot, size_mbits, session_header, starting_saves);
+  if (const std::string out = Orca::GetEnv("ORCA_LINK_CARD_OUT");
+      m_card_slot == Slot::A && !out.empty() && !Rollback::LinkReplay::Enabled())
+  {
+    card->KeepIn(out);
+  }
+  m_memory_card = std::move(card);
   if (starting_saves.empty())
   {
     INFO_LOG_FMT(EXPANSIONINTERFACE, "Orca: blank {}-Mbit session memory card in slot {}",

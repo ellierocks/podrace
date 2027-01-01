@@ -65,6 +65,9 @@ public:
   // The temporary slot A card only, while both games are held for a link repair.
   static std::span<u8> SessionBytesForRepair(Core::System& system);
 
+  // At each forward frame boundary of a session: writes what the game saved to ORCA_LINK_CARD_OUT.
+  static void KeepSessionSaves(Core::System& system);
+
   static std::pair<std::string /* path */, bool /* migrate */>
   GetGCIFolderPath(Slot card_slot, AllowMovieFolder allow_movie_folder, Movie::MovieManager& movie);
 
