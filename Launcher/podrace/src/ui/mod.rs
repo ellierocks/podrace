@@ -46,7 +46,7 @@ pub(crate) mod previews;
 #[cfg(test)]
 mod tests;
 
-use backdrop::{band, face, logo_band};
+use backdrop::{band, face, logo_band, FULL_UV};
 #[cfg(test)]
 use controls_page::*;
 #[cfg(test)]

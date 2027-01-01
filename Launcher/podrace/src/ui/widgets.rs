@@ -558,13 +558,15 @@ pub(super) fn version_line(ui: &mut egui::Ui, unread: bool, open: bool) -> egui:
     response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
-/// The top supporters by rank, in the sidebar. In one line if there's no room for a list, or not at all.
-pub(super) fn supporters(ui: &mut egui::Ui, names: &[&str]) {
+/// The top supporters by rank, in the sidebar, the first three with the studs that the leaderboards give those
+/// places. In one line if there's no room for a list, or not at all. The studs turn while `turning`.
+pub(super) fn supporters(ui: &mut egui::Ui, names: &[&str], turning: bool) {
     const TITLE: &str = "Top supporters";
     const HEAD: f32 = 26.0;
-    const ROW: f32 = 20.0;
+    const ROW: f32 = 22.0;
     const LINE: f32 = 18.0;
-    const RANK_GAP: f32 = 8.0;
+    const STUD: f32 = 20.0;
+    const GAP: f32 = 8.0;
     // Keeps clear of the links above.
     const ABOVE: f32 = 6.0;
     let room = ui.available_height() - ABOVE;
@@ -584,25 +586,53 @@ pub(super) fn supporters(ui: &mut egui::Ui, names: &[&str]) {
     let font = FontId::proportional(16.0);
     let rows: Vec<_> = names
         .iter()
-        .zip(1..)
-        .map(|(name, rank)| {
-            let rank = p.layout_no_wrap(rank.to_string(), font.clone(), ACCENT);
+        .map(|name| {
             let mut job = egui::text::LayoutJob::simple_singleline(name.to_string(), font.clone(), TEXT);
-            job.wrap = egui::text::TextWrapping::truncate_at_width(width - rank.size().x - RANK_GAP);
-            (rank, p.layout_job(job))
+            job.wrap = egui::text::TextWrapping::truncate_at_width(width - STUD - GAP);
+            p.layout_job(job)
         })
         .collect();
-    // The ranks line up, and the list as a whole is centred.
-    let widest = |sizes: &mut dyn Iterator<Item = f32>| sizes.fold(0.0, f32::max);
-    let ranks = widest(&mut rows.iter().map(|(rank, _)| rank.size().x));
-    let list = ranks + RANK_GAP + widest(&mut rows.iter().map(|(_, name)| name.size().x));
-    let left = rect.center().x - list / 2.0;
-    let mut y = rect.top() + HEAD;
-    for (rank, name) in rows {
-        p.galley(Pos2::new(left + ranks - rank.size().x, y), rank, ACCENT);
-        p.galley(Pos2::new(left + ranks + RANK_GAP, y), name, TEXT);
-        y += ROW;
+    // The list as a whole is centred.
+    let widest = rows.iter().map(|name| name.size().x).fold(0.0, f32::max);
+    let left = (rect.center().x - (STUD + GAP + widest) / 2.0).floor();
+    let game = crate::game_art::get(ui.ctx());
+    let turned = if game.is_some() { stud_turned(ui, turning) } else { 0 };
+    for (place, name) in rows.into_iter().enumerate() {
+        let y = rect.top() + HEAD + ROW * (place as f32 + 0.5);
+        let at = Rect::from_center_size(Pos2::new(left + STUD / 2.0, y), Vec2::splat(STUD));
+        if let Some(stud) = game.as_ref().and_then(|game| game.stud(place, turned)) {
+            p.image(stud, at, FULL_UV, Color32::WHITE);
+        } else {
+            // Where a stud would be, so that nothing moves when the art loads.
+            p.text(at.center(), Align2::CENTER_CENTER, place + 1, font.clone(), ACCENT);
+        }
+        p.galley(Pos2::new(at.right() + GAP, y - name.size().y / 2.0), name, TEXT);
     }
+}
+
+/// Pictures a second of a stud's turn. The game keeps each up for two of its sixty ticks (lego_data/Ats/coin.ats).
+const STUD_RATE: f64 = 30.0;
+
+/// How many pictures the studs have turned from facing the front. Has the next one drawn when it's due.
+fn stud_turned(ui: &egui::Ui, turning: bool) -> usize {
+    let id = egui::Id::unique("studs turning");
+    let now = ui.input(|i| i.time);
+    let since = stud_turn(ui.data(|d| d.get_temp::<Option<f64>>(id)).flatten(), now, turning);
+    ui.data_mut(|d| d.insert_temp(id, since));
+    let Some(since) = since else { return 0 };
+    let turned = (now - since) * STUD_RATE;
+    let next = (turned.floor() + 1.0 - turned) / STUD_RATE;
+    ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(next));
+    turned as usize
+}
+
+/// When the turn that the studs are in began, from when the last one did. None at rest. They set off facing
+/// the front, and finish their turn before they rest, as their edge alone would look odd.
+fn stud_turn(since: Option<f64>, now: f64, turning: bool) -> Option<f64> {
+    const TURN: f64 = crate::game_art::STUD_TURN as f64 / STUD_RATE;
+    let Some(since) = since else { return turning.then_some(now) };
+    let turns = ((now - since) / TURN).floor();
+    (turning || turns < 1.0).then_some(since + turns * TURN)
 }
 
 /// Whether something is ready, at the bottom of the sidebar.
@@ -649,5 +679,73 @@ mod tests {
         // Nothing keeps drawing once it's done.
         assert_eq!(menu_flash(0.61), (MENU_CHOSEN, None));
         assert_eq!(menu_flash(f64::MAX), (MENU_CHOSEN, None));
+    }
+
+    #[test]
+    fn the_studs_finish_their_turn_before_they_rest() {
+        assert_eq!(stud_turn(None, 5.0, false), None);
+        assert_eq!(stud_turn(None, 5.0, true), Some(5.0));
+        // A turn is 64 of the game's sixty ticks a second.
+        let turn = 64.0 / 60.0;
+        assert_eq!(stud_turn(Some(5.0), 6.0, true), Some(5.0));
+        assert!((stud_turn(Some(5.0), 5.0 + 2.5 * turn, true).unwrap() - (5.0 + 2.0 * turn)).abs() < 1e-9);
+        assert_eq!(stud_turn(Some(5.0), 6.0, false), Some(5.0));
+        assert_eq!(stud_turn(Some(5.0), 5.0 + 1.01 * turn, false), None);
+        // However long the window went without drawing.
+        assert_eq!(stud_turn(Some(5.0), 9000.0, false), None);
+    }
+
+    #[test]
+    fn the_first_three_supporters_have_studs_drawn_once_a_picture() {
+        let ctx = egui::Context::default();
+        style(&ctx);
+        // What is in front of each name, and how long until the next time this draws.
+        let draw = |now: f64, turning: bool| {
+            let raw = egui::RawInput {
+                time: Some(now),
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(200.0, 300.0))),
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(raw, |ui| supporters(ui, &["A", "B", "C", "D"], turning));
+            out.textures_delta.clear();
+            let game = crate::game_art::get(&ctx);
+            let stud = |id| {
+                let shows = |place| game.as_ref().is_some_and(|g| (0..32).any(|i| g.stud(place, i) == Some(id)));
+                (0..3).find(|&place| shows(place))
+            };
+            let ranks: Vec<String> = out
+                .shapes
+                .iter()
+                .filter_map(|clipped| match &clipped.shape {
+                    egui::Shape::Mesh(mesh) => stud(mesh.texture_id).map(|place| format!("stud {place}")),
+                    egui::Shape::Text(text) => Some(text.galley.text().to_string()).filter(|t| t.parse::<u8>().is_ok()),
+                    _ => None,
+                })
+                .collect();
+            (ranks, out.viewport_output[&egui::ViewportId::ROOT].repaint_delay.as_secs_f64())
+        };
+        // A new window draws a few times to settle.
+        (0..5).for_each(|i| _ = draw(0.01 * i as f64, true));
+        let (ranks, wait) = draw(0.1, true);
+        assert_eq!(ranks, ["1", "2", "3", "4"]);
+        assert!(wait > 1000.0, "without the art nothing turns: {wait}");
+
+        crate::game_art::load_blank(&ctx);
+        (0..5).for_each(|i| _ = draw(1.0 + 0.01 * i as f64, true));
+        assert_eq!(draw(1.1, true).0, ["stud 0", "stud 1", "stud 2", "4"]);
+        let mut now = 2.0;
+        let mut times = 0;
+        while now < 4.0 {
+            now += draw(now, true).1 + 0.0005;
+            times += 1;
+        }
+        assert!((58..=62).contains(&times), "{times} times in 2 seconds");
+        // They finish their turn, and then nothing draws.
+        let mut wait = 0.0;
+        while wait < 1000.0 {
+            now += wait + 0.0005;
+            assert!(now < 5.2, "they still turn");
+            wait = draw(now, false).1;
+        }
     }
 }

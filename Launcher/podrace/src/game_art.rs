@@ -1,5 +1,5 @@
-//! The launcher's game art: LEGO Star Wars' own title logo, character portraits and heart, read from the
-//! player's copy of the game each time Podrace opens. Podrace ships only the app icon's
+//! The launcher's game art: LEGO Star Wars' own title logo, character portraits, heart and studs, read from
+//! the player's copy of the game each time Podrace opens. Podrace ships only the app icon's
 //! portrait (Tools/podrace/make-app-icon.py). Without a readable
 //! copy the pages just go without.
 
@@ -34,9 +34,17 @@ const FACES: [(Face, usize, usize); 8] = [
     (Face::Anakin, 122, 122),
     (Face::JarJar, 108, 109),
 ];
-/// The heart of the health bar, in the same two files. Both games have it at the same size.
+/// The heart of the health bar, in the same two files.
 const HEART: (usize, usize) = (119, 119);
-const HEART_SIZE: usize = 32;
+/// Where the blue, gold and silver studs are in the PC game's file. Each has its turn there, a picture at a
+/// time. The GameCube game's are one place further on.
+const STUDS: [usize; 3] = [7, 71, 39];
+/// How many pictures a stud's turn has.
+pub const STUD_TURN: usize = 32;
+/// The one of them where it faces the front.
+const STUD_FRONT: usize = 23;
+/// The size both games have the heart and the studs in.
+const ICON: usize = 32;
 /// The sizes the two games have the faces in.
 const PC_FACE: usize = 128;
 const GC_FACE: usize = 64;
@@ -46,6 +54,7 @@ const LOGO: [usize; 2] = [1024, 512];
 pub struct GameArt {
     pub logo: TextureHandle,
     pub heart: TextureHandle,
+    studs: Vec<TextureHandle>,
     faces: Vec<TextureHandle>,
 }
 
@@ -53,11 +62,19 @@ impl GameArt {
     pub fn face(&self, face: Face) -> egui::TextureId {
         self.faces[face as usize].id()
     }
+
+    /// The stud for a place in a ranking, counted from 0, `turned` pictures on from facing the front: blue, gold
+    /// and then silver, as on the game's leaderboards. The places after those have none.
+    pub fn stud(&self, place: usize, turned: usize) -> Option<egui::TextureId> {
+        self.studs.chunks(STUD_TURN).nth(place).map(|turn| turn[turned % STUD_TURN].id())
+    }
 }
 
 struct Images {
     logo: ColorImage,
     heart: ColorImage,
+    /// Each stud's turn after the other's, from where it faces the front.
+    studs: Vec<ColorImage>,
     faces: Vec<ColorImage>,
 }
 
@@ -109,6 +126,20 @@ pub fn load_now(ctx: &egui::Context, source: Source) {
     ctx.data_mut(|d| d.insert_temp::<Slot>(slot(), (source, art)));
 }
 
+/// Blank art, for tests without a copy of the game.
+#[cfg(test)]
+pub fn load_blank(ctx: &egui::Context) {
+    let blank = |size, count| vec![ColorImage::filled(size, egui::Color32::WHITE); count];
+    let images = Images {
+        logo: blank(LOGO, 1).remove(0),
+        heart: blank([ICON; 2], 1).remove(0),
+        studs: blank([ICON; 2], STUDS.len() * STUD_TURN),
+        faces: blank([GC_FACE; 2], FACES.len()),
+    };
+    let art = Some(Arc::new(upload(ctx, images)));
+    ctx.data_mut(|d| d.insert_temp::<Slot>(slot(), (Source::default(), art)));
+}
+
 fn upload(ctx: &egui::Context, images: Images) -> GameArt {
     let options = egui::TextureOptions {
         mipmap_mode: Some(egui::TextureFilter::Linear),
@@ -117,12 +148,32 @@ fn upload(ctx: &egui::Context, images: Images) -> GameArt {
     GameArt {
         logo: ctx.load_texture("game-logo", images.logo, options),
         heart: ctx.load_texture("game-heart", images.heart, options),
+        studs: images
+            .studs
+            .into_iter()
+            .map(|stud| ctx.load_texture("game-stud", lit(stud), options))
+            .collect(),
         faces: images
             .faces
             .into_iter()
             .map(|face| ctx.load_texture("game-face", face, options))
             .collect(),
     }
+}
+
+/// A stud as bright as the replay controls' one (pc/replay-art.c). Unlit, they look dim this small.
+fn lit(mut stud: ColorImage) -> ColorImage {
+    for pixel in stud.pixels_mut() {
+        let [r, g, b, a] = pixel.to_array();
+        let part = |c: u8| (f32::from(c) * 1.6).min(a.into()) as u8;
+        *pixel = egui::Color32::from_rgba_premultiplied(part(r), part(g), part(b), a);
+    }
+    stud
+}
+
+/// Where every stud's pictures are in the PC game's file, each turn from facing the front.
+fn stud_pictures() -> impl Iterator<Item = usize> {
+    STUDS.into_iter().flat_map(|start| (0..STUD_TURN).map(move |i| start + (STUD_FRONT + i) % STUD_TURN))
 }
 
 /// The PC game's textures are the sharper ones, so they come first.
@@ -142,13 +193,16 @@ fn from_pc(game: &Path) -> Option<Images> {
     };
     let things = file(&["lego_data", "Stuff", "things.nup"])?;
     let titles = file(&["lego_data", "Levels", "Titles", "titles.nup"])?;
-    let portraits = dds_offsets(&things);
+    let textures = dds_offsets(&things);
     Some(Images {
         logo: dxt3(&titles, *dds_offsets(&titles).first()?, LOGO)?,
-        heart: dxt3(&things, *portraits.get(HEART.0)?, [HEART_SIZE; 2])?,
+        heart: dxt3(&things, *textures.get(HEART.0)?, [ICON; 2])?,
+        studs: stud_pictures()
+            .map(|at| dxt3(&things, *textures.get(at)?, [ICON; 2]))
+            .collect::<Option<_>>()?,
         faces: FACES
             .iter()
-            .map(|&(_, pc, _)| dxt3(&things, *portraits.get(pc)?, [PC_FACE; 2]))
+            .map(|&(_, pc, _)| dxt3(&things, *textures.get(pc)?, [PC_FACE; 2]))
             .collect::<Option<_>>()?,
     })
 }
@@ -172,7 +226,10 @@ fn from_disc(disc: &Path) -> Option<Images> {
     let titles = file("/Levels/Titles/titles.csc")?;
     Some(Images {
         logo: gx_texture(&titles, 0, LOGO)?,
-        heart: gx_texture(&things, HEART.1, [HEART_SIZE; 2])?,
+        heart: gx_texture(&things, HEART.1, [ICON; 2])?,
+        studs: stud_pictures()
+            .map(|at| gx_texture(&things, at + 1, [ICON; 2]))
+            .collect::<Option<_>>()?,
         faces: FACES
             .iter()
             .map(|&(_, _, gc)| gx_texture(&things, gc, [GC_FACE; 2]))
@@ -379,14 +436,16 @@ mod tests {
                 let started = std::time::Instant::now();
                 assert!(load(&source).is_some(), "{name}: {source:?}");
                 eprintln!("{name}: {:?}", started.elapsed());
-                // To look at: the heart's place in the files is only known from what's there.
+                // To look at: their places in the files are only known from what's there.
                 if let Some(out) = std::env::var_os("PODRACE_ART_OUT") {
-                    let heart = load(&source).unwrap().heart;
-                    let pixels = heart.pixels().iter().flat_map(|c| c.to_srgba_unmultiplied()).collect();
-                    image::RgbaImage::from_raw(32, 32, pixels)
-                        .unwrap()
-                        .save(PathBuf::from(out).join(format!("heart-{name}.png")))
-                        .unwrap();
+                    let art = load(&source).unwrap();
+                    for (i, icon) in std::iter::once(art.heart).chain(art.studs).enumerate() {
+                        let pixels = icon.pixels().iter().flat_map(|c| c.to_srgba_unmultiplied()).collect();
+                        image::RgbaImage::from_raw(32, 32, pixels)
+                            .unwrap()
+                            .save(PathBuf::from(&out).join(format!("icon-{name}-{i:02}.png")))
+                            .unwrap();
+                    }
                 }
             }
         }
