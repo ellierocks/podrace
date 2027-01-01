@@ -13,6 +13,7 @@
 
 #include <array>
 #include <chrono>
+#include <cstdlib>
 #include <mutex>
 #include <optional>
 #include <utility>
@@ -40,6 +41,7 @@ using namespace std::chrono_literals;
 #include "Core/System.h"
 #include "InputCommon/GCPadStatus.h"
 #include "InputCommon/LocalInput.h"
+#include "InputCommon/StickShape.h"
 
 #if GCADAPTER_USE_LIBUSB_IMPLEMENTATION
 #include "Common/ScopeGuard.h"
@@ -865,14 +867,19 @@ GCPadStatus Input(int chan)
 
   auto& pad_state = s_port_states[chan];
 
-  // Return the "origin" state for the first input on a new connection.
-  if (pad_state.is_new_connection)
-  {
-    pad_state.is_new_connection = false;
-    return pad_state.origin;
-  }
+  // What the launcher measured for each port's stick.
+  static const auto tunings = [] {
+    const char* const shapes = std::getenv("PODRACE_GC_STICKS");
+    const char* const dead_zones = std::getenv("PODRACE_GC_DEAD_ZONES");
+    return InputCommon::ReadStickTunings(shapes ? shapes : "", dead_zones ? dead_zones : "");
+  }();
 
-  return pad_state.status;
+  // Return the "origin" state for the first input on a new connection.
+  GCPadStatus pad = pad_state.is_new_connection ? pad_state.origin : pad_state.status;
+  pad_state.is_new_connection = false;
+  if (pad_state.controller_type != ControllerType::None)
+    InputCommon::TuneStick(tunings[chan], &pad.stickX, &pad.stickY);
+  return pad;
 }
 
 // Get ControllerType from first byte in input payload.

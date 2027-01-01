@@ -52,7 +52,12 @@ struct Saved {
 pub struct Controls {
     pub players: [Player; 2],
     pub sticks: std::collections::BTreeMap<u8, crate::pc_stick::Shape>,
+    /// Dead zones by the same numbers, in percent, where they aren't the usual one.
+    pub dead_zones: std::collections::BTreeMap<u8, u8>,
 }
+
+/// The PC game's usual dead zone, in percent of full tilt (pad_dead_zone in Launcher/pc/pad-reports.h).
+pub const USUAL_DEAD: u8 = 24;
 
 impl TryFrom<Saved> for Player {
     type Error = String;

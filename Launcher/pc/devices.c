@@ -610,6 +610,7 @@ static DWORD WINAPI sony_thread(void *unused) {
 
 static StickShape shapes[3 * SLOTS];
 static BOOL shaped[3 * SLOTS];
+static SHORT dead_zones[3 * SLOTS];
 
 static float cross(const float a[2], const float b[2]) {
     return a[0] * b[1] - a[1] * b[0];
@@ -684,6 +685,28 @@ bad:
     return FALSE;
 }
 
+BOOL device_dead_zones(const char *text) {
+    memset(dead_zones, 0, sizeof(dead_zones));
+    if (!*text)
+        return TRUE;
+    for (;;) {
+        char *end;
+        long device = strtol(text, &end, 10);
+        if (end == text || device < DEV_XINPUT || device > DEV_LAST || *end != ':')
+            break;
+        text = end + 1;
+        long percent = strtol(text, &end, 10);
+        if (end == text || percent < 1 || percent > 90 || (*end && *end != ','))
+            break;
+        dead_zones[device - DEV_XINPUT] = (SHORT)(percent * 32767 / 100);
+        if (!*end)
+            return TRUE;
+        text = end + 1;
+    }
+    memset(dead_zones, 0, sizeof(dead_zones));
+    return FALSE;
+}
+
 // --- Reading -------------------------------------------------------------------------------------
 
 void device_clear_latch(BYTE device) {
@@ -730,6 +753,7 @@ BOOL device_peek(BYTE device, Pad *pad, BOOL search) {
     BOOL connected = read_slot(device, slot, pad, search);
     if (connected && shaped[slot])
         stick_calibrate(&shapes[slot], pad->raw, pad->axis);
+    pad->dead = dead_zones[slot];
     return connected;
 }
 

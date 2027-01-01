@@ -68,13 +68,22 @@ pub struct Seen {
     pub error: Option<String>,
 }
 
+/// What a program says about the controllers, a line at a time.
+pub trait Reports: Clone + Default + Send + 'static {
+    /// Returns a stick's move, with its device.
+    fn read(&mut self, line: &str) -> Option<(u8, Place)>;
+    /// The program ended.
+    fn stopped(why: String) -> Self;
+}
+
 impl Seen {
     /// Another program has the adapter, and it isn't gc2sdl, whose controllers work here too.
     pub fn adapter_taken(&self) -> bool {
         self.adapter == Adapter::Busy && !self.pads.iter().flatten().any(|pad| pad.gamecube)
     }
+}
 
-    /// Returns a stick's move, with its device.
+impl Reports for Seen {
     fn read(&mut self, line: &str) -> Option<(u8, Place)> {
         let line = line.trim_end();
         if let Some(names) = line.strip_prefix("others") {
@@ -129,23 +138,27 @@ impl Seen {
         }
         None
     }
+
+    fn stopped(why: String) -> Self {
+        Self { error: Some(why), ..Self::default() }
+    }
 }
 
 /// More moves than this without anyone taking them aren't wanted.
 const MOVES: usize = 1000;
 
 #[derive(Default)]
-struct Shared {
-    seen: Seen,
+struct Shared<S> {
+    seen: S,
     moves: Vec<(u8, Place)>,
     child: Option<Child>,
     stopped: bool,
 }
 
 /// Watches the controllers until it's dropped.
-pub struct Watcher(Arc<Mutex<Shared>>);
+pub struct Watcher<S: Reports = Seen>(Arc<Mutex<Shared<S>>>);
 
-impl Watcher {
+impl<S: Reports> Watcher<S> {
     /// `command` makes the runner's command. It runs off the UI thread, since Wine's first setup
     /// is slow.
     pub fn start(
@@ -156,16 +169,13 @@ impl Watcher {
         let thread = shared.clone();
         std::thread::spawn(move || {
             let result = command().and_then(|command| watch(command, &thread, &wake));
-            thread.lock().unwrap().seen = Seen {
-                error: Some(result.err().unwrap_or_else(|| "the check stopped.".into())),
-                ..Seen::default()
-            };
+            thread.lock().unwrap().seen = S::stopped(result.err().unwrap_or_else(|| "the check stopped.".into()));
             wake();
         });
         Self(shared)
     }
 
-    pub fn seen(&self) -> Seen {
+    pub fn seen(&self) -> S {
         self.0.lock().unwrap().seen.clone()
     }
 
@@ -175,7 +185,7 @@ impl Watcher {
     }
 }
 
-impl Drop for Watcher {
+impl<S: Reports> Drop for Watcher<S> {
     fn drop(&mut self) {
         let mut shared = self.0.lock().unwrap();
         shared.stopped = true;
@@ -187,9 +197,9 @@ impl Drop for Watcher {
     }
 }
 
-fn watch(
+fn watch<S: Reports>(
     mut command: Command,
-    shared: &Mutex<Shared>,
+    shared: &Mutex<Shared<S>>,
     wake: &Arc<dyn Fn() + Send + Sync>,
 ) -> Result<(), String> {
     #[cfg(windows)]

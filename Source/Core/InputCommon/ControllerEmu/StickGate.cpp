@@ -298,8 +298,13 @@ ReshapableInput::ReshapeData ReshapableInput::Reshape(ControlState x, ControlSta
                                                       ControlState modifier,
                                                       ControlState clamp) const
 {
-  x -= m_center.x;
-  y -= m_center.y;
+  // Keys on the same port go all the way or not at all, and a stick's resting place would turn them.
+  const auto is_key = [](ControlState v) { return v == 0 || std::abs(v) == 1; };
+  if (!is_key(x) || !is_key(y))
+  {
+    x -= m_center.x;
+    y -= m_center.y;
+  }
 
   // We run this even if both x and y will be zero.
   // In that case, std::atan2(0, 0) returns a valid non-NaN value, but the exact value

@@ -590,11 +590,7 @@ fn rewrite_inputs(
         *line = format!("{k} = {}", kept.join(" | "));
     }
     if let (false, Some(new)) = (found, new) {
-        let end = body
-            .iter()
-            .rposition(|l| !l.trim().is_empty())
-            .map_or(body.len(), |n| n + 1);
-        body.insert(end, format!("{input} = {new}"));
+        add_line(body, format!("{input} = {new}"));
     }
 }
 
@@ -752,6 +748,62 @@ pub fn set_gamepad(user: &Path, port: u8, gamepad: u8) -> std::io::Result<()> {
     })
 }
 
+const DEAD_ZONE: &str = "Main Stick/Dead Zone";
+const CENTER: &str = "Main Stick/Center";
+const CALIBRATION: &str = "Main Stick/Calibration";
+
+/// What a port's gamepad stick is set to.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Stick {
+    pub calibrated: bool,
+    /// In percent of full tilt, with the game's own in it (gc_sticks::USUAL_DEAD).
+    pub dead: u8,
+}
+
+pub fn stick(user: &Path, port: u8) -> Stick {
+    let lines = read_pad(user);
+    let body = section(&lines, port).map(|r| &lines[r]).unwrap_or_default();
+    let of = |key| body.iter().find_map(|l| value(l, key)).filter(|v| !v.is_empty());
+    let more: f32 = of(DEAD_ZONE).and_then(|v| v.parse().ok()).unwrap_or(0.0);
+    let usual = f32::from(crate::gc_sticks::USUAL_DEAD);
+    Stick {
+        calibrated: of(CENTER).is_some() || of(CALIBRATION).is_some(),
+        // The game takes its own off what the emulator leaves.
+        dead: (usual + (100.0 - usual) * more / 100.0).round().clamp(usual, 100.0) as u8,
+    }
+}
+
+/// Calibrates a port's gamepad stick, or with None, takes that off.
+pub fn set_stick(user: &Path, port: u8, shape: Option<&crate::pc_stick::Shape>) -> std::io::Result<()> {
+    edit_port(user, port, |body| {
+        body.retain(|l| value(l, CENTER).is_none() && value(l, CALIBRATION).is_none());
+        if let Some(shape) = shape {
+            let [x, y] = shape.center();
+            add_line(body, format!("{CENTER} = {x:.2} {y:.2}"));
+            let gate = shape.gate().map(|r| format!("{:.2}", r * 100.0)).join(" ");
+            add_line(body, format!("{CALIBRATION} = {gate}"));
+        }
+    })
+}
+
+/// Sets a port's dead zone (`Stick::dead`), or with None, leaves only the game's own.
+pub fn set_dead_zone(user: &Path, port: u8, dead: Option<u8>) -> std::io::Result<()> {
+    edit_port(user, port, |body| {
+        body.retain(|l| value(l, DEAD_ZONE).is_none());
+        let usual = crate::gc_sticks::USUAL_DEAD;
+        if let Some(dead) = dead.filter(|&dead| dead > usual) {
+            let more = f32::from(dead - usual) / f32::from(100 - usual) * 100.0;
+            add_line(body, format!("{DEAD_ZONE} = {more:.2}"));
+        }
+    })
+}
+
+/// Adds a line after a port's last one, before the blank lines under it.
+fn add_line(body: &mut Vec<String>, line: String) {
+    let end = body.iter().rposition(|l| !l.trim().is_empty()).map_or(0, |n| n + 1);
+    body.insert(end, line);
+}
+
 /// Puts one port back to Podrace's default.
 pub fn reset_port(user: &Path, port: u8) -> std::io::Result<()> {
     edit_port(user, port, |body| {
@@ -846,6 +898,36 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_stick_is_set_on_its_own_port_and_taken_off_again() {
+        let user = temp_user("stick");
+        reset_defaults(&user).unwrap();
+        let before = read_pad(&user);
+        assert_eq!(stick(&user, 1), Stick { calibrated: false, dead: 15 });
+        let far = 32_767;
+        let shape = crate::pc_stick::Shape {
+            rest: [3277, -1638],
+            ways: [[far, 0], [far, far], [0, far], [-far, far], [-far, 0], [-far, -far], [0, -far], [far, -far]],
+        };
+        set_stick(&user, 2, Some(&shape)).unwrap();
+        assert_eq!(pad_line_in(&user, 2, CENTER), "Main Stick/Center = 10.00 -5.00");
+        // No way counts as further than a good stick's.
+        let line = pad_line_in(&user, 2, CALIBRATION);
+        assert!(line.starts_with("Main Stick/Calibration = 70.") && line.matches(' ').count() == 10, "{line}");
+        for dead in 15..=60 {
+            set_dead_zone(&user, 2, Some(dead)).unwrap();
+            assert_eq!(stick(&user, 2), Stick { calibrated: true, dead });
+        }
+        assert_eq!(stick(&user, 1), Stick { calibrated: false, dead: 15 });
+        // Its bindings don't change.
+        assert_eq!(port_bindings(&user, 2).device, PortDevice::Gamepad(1));
+        set_stick(&user, 2, None).unwrap();
+        assert_eq!(stick(&user, 2), Stick { calibrated: false, dead: 60 });
+        set_dead_zone(&user, 2, None).unwrap();
+        assert_eq!(read_pad(&user), before);
+        let _ = std::fs::remove_dir_all(&user);
     }
 
     #[test]

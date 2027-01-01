@@ -108,6 +108,8 @@ static void test_words(void) {
     assert(!pad_valid(pad_bytes(200, 90) | 1) && !pad_valid(pad_bytes(200, 90) | 1u << 20));
 }
 
+enum { USUAL_DEAD = XINPUT_GAMEPAD_LEFT_THUMB_DEADZONE };
+
 static void test_sticks(void) {
     // Every angle runs at full tilt, on a new stick and on a worn one, and keeps its heading.
     for (int degrees = 0; degrees < 360; ++degrees)
@@ -115,17 +117,17 @@ static void test_sticks(void) {
             double angle = degrees * 3.14159265358979 / 180, size = 32767 * reach / 100.0;
             SHORT axis[2] = {(SHORT)(cos(angle) * size), (SHORT)(sin(angle) * size)};
             float steps[2];
-            shape_stick(axis, steps);
+            shape_stick(axis, USUAL_DEAD, steps);
             float larger = fmaxf(fabsf(steps[0]), fabsf(steps[1]));
             assert(fabsf(larger - STICK_FULL) < 0.05f);
             assert(cos(atan2(steps[1], steps[0]) - angle) > 0.9999);
         }
     float steps[2];
-    shape_stick((SHORT[2]){5000, -5000}, steps);
+    shape_stick((SHORT[2]){5000, -5000}, USUAL_DEAD, steps);
     assert(!steps[0] && !steps[1]);
 
     // Half tilt stays a walk at every angle: below the game's 80%, above its dead zone.
-    shape_stick((SHORT[2]){11585, 11585}, steps);
+    shape_stick((SHORT[2]){11585, 11585}, USUAL_DEAD, steps);
     assert(steps[0] > 0.5f * STICK_FULL && steps[0] < 0.6f * STICK_FULL);
 
     const Bindings stick = {5, {16, 17, 18, 19}}, dpad = {5, {2, 3, 0, 1}}, flipped = {5, {23, 22, 25, 24}};
@@ -169,7 +171,7 @@ static void test_game_bytes(void) {
         for (int tilt = 40; tilt <= 100; tilt += 10) {
             SHORT axis[2] = {(SHORT)(327.67 * tilt * cos(angle)), (SHORT)(327.67 * tilt * sin(angle))};
             float steps[2];
-            shape_stick(axis, steps);
+            shape_stick(axis, USUAL_DEAD, steps);
             // Through the word the game gets it from, so the corner fix can't be lost on the way.
             unsigned x = 128, y = 128;
             int was[2] = {0};
@@ -183,6 +185,38 @@ static void test_game_bytes(void) {
         }
     }
     assert(walked > 40 && walked < 100);
+}
+
+static void test_dead_zones(void) {
+    for (int percent = 10; percent <= 60; percent += 5) {
+        Pad pad = {.dead = (SHORT)(percent * 32767 / 100)};
+        for (int degrees = 0; degrees < 360; degrees += 3)
+            for (int tilt = 1; tilt <= 100; ++tilt) {
+                double angle = degrees * 3.14159265358979 / 180;
+                SHORT axis[2] = {(SHORT)(327.67 * tilt * cos(angle)), (SHORT)(327.67 * tilt * sin(angle))};
+                float steps[2], usual[2];
+                shape_stick(axis, pad_dead_zone(&pad), steps);
+                shape_stick(axis, USUAL_DEAD, usual);
+                int speed = game_speed(128 + (int)lroundf(steps[0] * 127 / STICK_FULL),
+                                       128 + (int)lroundf(steps[1] * 127 / STICK_FULL));
+                // Nothing in it. Out of it, a walk at least, below the usual one too.
+                if (tilt < percent)
+                    assert(!speed);
+                if (tilt > percent && (percent < 24 || percent >= 35))
+                    assert(speed);
+                // Further out, it's the same as with any other.
+                if (tilt > percent && tilt >= 35)
+                    assert(steps[0] == usual[0] && steps[1] == usual[1]);
+            }
+    }
+    // A direction that is a button only counts past it too.
+    Pad pad = {.axis = {9000, 0}};
+    assert(pad_bits(&pad) == 1u << (CODE_LEFT_STICK + 1));
+    pad.dead = 10000;
+    assert(!pad_bits(&pad));
+    assert(device_dead_zones("1:12,5:30") && device_dead_zones("12:60") && device_dead_zones(""));
+    assert(!device_dead_zones("1") && !device_dead_zones("13:20") && !device_dead_zones("1:0") &&
+           !device_dead_zones("1:20;2:20") && !device_dead_zones("1:20,") && !device_dead_zones("1:99"));
 }
 
 static void test_switches(void) {
@@ -235,13 +269,13 @@ static void test_adapter(void) {
     skewed[1 + 3] = 138 - 85;
     assert(decode_adapter_origin(skewed, sizeof(skewed), 0, &origin, &pad));
     assert(pad.axis[1] == 0);
-    shape_stick(pad.axis, steps);
+    shape_stick(pad.axis, USUAL_DEAD, steps);
     assert(lroundf(steps[0]) == -STICK_FULL && lroundf(steps[1]) == 0);
 
     skewed[1 + 3] = 138 - 62;
     skewed[1 + 4] = 118 - 62;
     assert(decode_adapter_origin(skewed, sizeof(skewed), 0, &origin, &pad));
-    shape_stick(pad.axis, steps);
+    shape_stick(pad.axis, USUAL_DEAD, steps);
     assert(lroundf(steps[0]) == -STICK_FULL && lroundf(steps[1]) == -STICK_FULL);
 
     // Disconnect resets origin, and a stick held far off-center on connect falls back to 128.
@@ -309,7 +343,7 @@ static void test_calibration(void) {
         SHORT raw[2] = {(SHORT)(cos(angle) * 32767), (SHORT)(sin(angle) * 32767)};
         float steps[2];
         stick_calibrate(&square, raw, axis);
-        shape_stick(axis, steps);
+        shape_stick(axis, USUAL_DEAD, steps);
         assert(fmaxf(fabsf(steps[0]), fabsf(steps[1])) > 0.99f * STICK_FULL);
     }
 
@@ -989,6 +1023,7 @@ int main(void) {
     test_switches();
     test_adapter();
     test_calibration();
+    test_dead_zones();
     test_automatic();
     test_gc2sdl();
     test_playstation();

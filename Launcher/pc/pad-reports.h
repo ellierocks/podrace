@@ -7,9 +7,13 @@ static DWORD stick_bits(const SHORT *axis, SHORT dead) {
            (axis[1] < -dead ? 8u : 0);
 }
 
+SHORT pad_dead_zone(const Pad *pad) {
+    return pad->dead ? pad->dead : XINPUT_GAMEPAD_LEFT_THUMB_DEADZONE;
+}
+
 DWORD pad_bits(const Pad *pad) {
     return pad->buttons |
-           stick_bits(pad->axis, XINPUT_GAMEPAD_LEFT_THUMB_DEADZONE) << CODE_LEFT_STICK |
+           stick_bits(pad->axis, pad_dead_zone(pad)) << CODE_LEFT_STICK |
            stick_bits(pad->axis + 2, XINPUT_GAMEPAD_RIGHT_THUMB_DEADZONE) << CODE_RIGHT_STICK;
 }
 

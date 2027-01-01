@@ -18,7 +18,11 @@ typedef struct {
     DWORD buttons; // Codes 0 to 15, 20 and 21.
     SHORT axis[4]; // Left x and y, right x and y. Right and up are positive.
     SHORT raw[2];  // The left stick as the controller says it, for calibration.
+    SHORT dead;    // How far the left stick goes before it counts. 0 is the usual: pad_dead_zone().
 } Pad;
+
+// A player's own dead zone for the left stick, or Podrace's usual 24%.
+SHORT pad_dead_zone(const Pad *pad);
 
 // Every code held, sticks included.
 DWORD pad_bits(const Pad *pad);
@@ -40,6 +44,9 @@ typedef struct {
 // none of them, if it can't be read.
 BOOL device_sticks(const char *text);
 BOOL stick_shape_valid(const StickShape *shape);
+// Uses the dead zones in PODRACE_PC_DEAD_ZONES, as in "1:12,5:30": a device, then percent of full tilt. FALSE,
+// and none of them, if it can't be read.
+BOOL device_dead_zones(const char *text);
 // Where a stick without wear would be, which rests at 0 and goes 32767 each way.
 void stick_calibrate(const StickShape *shape, const SHORT raw[2], SHORT axis[2]);
 

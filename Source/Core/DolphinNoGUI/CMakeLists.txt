@@ -3,6 +3,8 @@ add_executable(dolphin-nogui
   Platform.h
   PlatformHeadless.cpp
   MainNoGUI.cpp
+  StickReport.cpp
+  StickReport.h
 )
 
 # The synchronous boot call owns scope guards that must unwind on allocation failure.

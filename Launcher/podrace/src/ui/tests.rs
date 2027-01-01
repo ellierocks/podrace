@@ -481,14 +481,20 @@ fn render_ui_previews() {
         rolling.feed([900 + (x * far) as i16, -600 + (y * far) as i16], began);
     }
     let shape = crate::pc_stick::Shape { rest: rolling.rest.unwrap(), ways: rolling.ways().map(Option::unwrap) };
-    let img = rasterize_egui(900, 780, |ui| {
+    let img = rasterize_egui(900, 1300, |ui| {
         page_body(ui, |ui| {
-            use super::stick_card::{stick_card, StickView};
-            stick_card(ui, &StickView { saved: None, another: false, rolling: None, now: Some([900, -600]) });
-            stick_card(ui, &StickView { saved: None, another: false, rolling: Some(&rolling), now: Some([21_000, 6_000]) });
-            for another in [false, true] {
-                stick_card(ui, &StickView { saved: Some(&shape), another, rolling: None, now: Some([900, -600]) });
-            }
+            use super::stick_card::{stick_card, DeadView, StickView};
+            let mut show = |saved, another, rolling, now, percent| {
+                let dead = DeadView { percent, usual: 24, least: 5, full: 0.7, about: "How far you push the stick before it counts." };
+                let keeps = "It stays with this controller's port.";
+                ui.push_id(ui.next_auto_id(), |ui| {
+                    stick_card(ui, &StickView { saved, another, rolling, now: Some(now), dead, keeps });
+                });
+            };
+            show(None, false, None, [900, -600], 24);
+            show(None, false, Some(&rolling), [21_000, 6_000], 24);
+            show(Some(&shape), false, None, [900, -600], 38);
+            show(Some(&shape), true, None, [900, -600], 24);
         });
     });
     img.save(dir.join("pc_stick.png")).unwrap();

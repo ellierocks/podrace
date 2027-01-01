@@ -7,6 +7,24 @@ use serde_json::{Map, Value};
 use crate::mod_options::Values;
 use crate::RoomMode;
 
+/// A dead zone, and the type of controller it was set on (pc_pads::Pad::model), where that's known.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct DeadZone {
+    pub percent: u8,
+    pub model: Option<[u16; 2]>,
+}
+
+/// A gamepad's stick for the GameCube game. The emulator has it from GCPadNew.ini, so this is for putting it back
+/// there when that gamepad is: another one doesn't get it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct GamepadStick {
+    pub gamepad: String,
+    pub shape: Option<crate::pc_stick::Shape>,
+    pub dead: Option<u8>,
+    /// It's in GCPadNew.ini now.
+    pub in_use: bool,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -123,6 +141,14 @@ pub struct Settings {
     pub pc_stick_models: std::collections::BTreeMap<u8, [u16; 2]>,
     /// The type last seen at each device number.
     pub pc_pad_models: std::collections::BTreeMap<u8, [u16; 2]>,
+    /// The dead zones players chose, or calibrations did, by the same numbers. The others have the usual one.
+    pub pc_dead_zones: std::collections::BTreeMap<u8, DeadZone>,
+    /// The sticks calibrated on the GameCube adapter, by its port.
+    pub gc_adapter_sticks: std::collections::BTreeMap<u8, crate::pc_stick::Shape>,
+    /// Dead zones there, in percent of full tilt with the game's own in it.
+    pub gc_adapter_dead_zones: std::collections::BTreeMap<u8, u8>,
+    /// What was set for the gamepad on port 1 and 2 of the GameCube game.
+    pub gc_gamepad_sticks: std::collections::BTreeMap<u8, GamepadStick>,
     pub pc_resolution: Option<(u16, u16)>,
     /// The PC game's refresh rate in fullscreen on Windows (pc::Display::refresh).
     pub pc_refresh: Option<u16>,
@@ -204,6 +230,10 @@ impl Default for Settings {
             pc_players: std::array::from_fn(crate::pc_input::defaults),
             pc_sticks: Default::default(),
             pc_stick_models: Default::default(),
+            pc_dead_zones: Default::default(),
+            gc_adapter_sticks: Default::default(),
+            gc_adapter_dead_zones: Default::default(),
+            gc_gamepad_sticks: Default::default(),
             pc_pad_models: Default::default(),
             pc_resolution: None,
             pc_refresh: None,
@@ -406,12 +436,30 @@ impl Settings {
         self.pc_sticks.contains_key(&n) && matches!(models, (Some(measured), Some(seen)) if measured != seen)
     }
 
+    /// The dead zone set for this number, in percent of full tilt. One for another type of controller doesn't count.
+    pub fn pc_dead_zone(&self, n: u8) -> Option<u8> {
+        let zone = self.pc_dead_zones.get(&n)?;
+        let another = matches!((zone.model, self.pc_pad_models.get(&n)), (Some(a), Some(b)) if a != *b);
+        (!another).then_some(zone.percent)
+    }
+
+    pub fn set_pc_dead_zone(&mut self, n: u8, percent: Option<u8>) {
+        match percent {
+            Some(percent) => {
+                let model = self.pc_pad_models.get(&n).copied();
+                self.pc_dead_zones.insert(n, DeadZone { percent, model });
+            }
+            None => _ = self.pc_dead_zones.remove(&n),
+        }
+    }
+
     /// What the game gets of these players' controls.
     pub fn pc_controls(&self, players: [crate::pc_input::Player; 2]) -> crate::pc_input::Controls {
         let gc2sdl = !crate::pc::WINE || crate::gc_adapter::gc2sdl_runs();
         let mut sticks = self.pc_sticks.clone();
         sticks.retain(|n, _| !self.calibrated_another(*n));
-        crate::pc_input::Controls { players: players.map(|p| p.on_adapter(gc2sdl)), sticks }
+        let dead_zones = self.pc_dead_zones.keys().filter_map(|n| Some((*n, self.pc_dead_zone(*n)?))).collect();
+        crate::pc_input::Controls { players: players.map(|p| p.on_adapter(gc2sdl)), sticks, dead_zones }
     }
 
     pub fn pc_display(&self) -> crate::pc::Display {

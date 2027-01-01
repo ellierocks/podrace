@@ -29,6 +29,7 @@ mod pad_art;
 mod pc;
 mod pc_input;
 mod pc_linux;
+mod gc_sticks;
 mod pc_pads;
 mod pc_stick;
 mod pc_replays;

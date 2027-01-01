@@ -188,7 +188,10 @@ impl App {
                         [Face::QuiGon, Face::ObiWan],
                     );
                     self.banners(ui);
-                    let main = |app: &mut Self, ui: &mut egui::Ui| app.controllers_section(ui);
+                    let main = |app: &mut Self, ui: &mut egui::Ui| {
+                        app.controllers_section(ui);
+                        app.gc_stick(ui);
+                    };
                     let hotkeys = |app: &mut Self, ui: &mut egui::Ui| {
                         // Dolphin writes alternatives as "R|SDL/0/*:Back": a key, or a gamepad's button.
                         let reset = controls::reset_binding(&app.dirs.user)
@@ -281,6 +284,8 @@ impl App {
                             .clicked()
                         {
                             self.binding = None;
+                            self.settings.gc_gamepad_sticks.clear();
+                            self.gc_sticks = None;
                             match controls::reset_defaults(&self.dirs.user) {
                                 Ok(()) => {
                                     self.notice = Some(self.controls_saved("Controls are back to Podrace's defaults."))
@@ -298,7 +303,7 @@ impl App {
                     });
                     ui.label(
                         RichText::new(
-                            "Analog triggers, dead zones and the rest are in Podrace Dolphin, which opens from \
+                            "Analog triggers, the C-stick's dead zone and the rest are in Podrace Dolphin, which opens from \
                              Settings: Controllers, then Configure for port 1 or 2.",
                         )
                         .small()
@@ -320,6 +325,8 @@ impl App {
     pub(super) fn import_controls(&mut self, dir: &std::path::Path) {
         self.binding = None;
         self.controls_port = 1;
+        self.settings.gc_gamepad_sticks.clear();
+        self.gc_sticks = None;
         match controls::import_from_dolphin(&self.dirs.user, dir) {
             Ok(note) => self.notice = Some(self.controls_saved(&note)),
             Err(e) => self.error = Some(format!("Couldn't copy them: {e}")),
@@ -332,8 +339,13 @@ impl App {
         let port = self.controls_port;
         let user = self.dirs.user.clone();
         let saved = |app: &mut Self, result: std::io::Result<()>, what: &str| match result {
-            Ok(()) if app.busy_for_update() => app.notice = Some(app.controls_saved("Saved.")),
-            Ok(()) => {}
+            Ok(()) => {
+                // It reads the mapping as it starts.
+                app.gc_sticks = None;
+                if app.busy_for_update() {
+                    app.notice = Some(app.controls_saved("Saved."));
+                }
+            }
             Err(e) => app.error = Some(format!("Couldn't save {what}: {e}")),
         };
         if let Some(input) = self.binding {
@@ -390,6 +402,8 @@ impl App {
             }
             Some(PortAction::Reset) => {
                 self.binding = None;
+                self.settings.gc_gamepad_sticks.remove(&port);
+                self.gc_sticks = None;
                 match controls::reset_port(&user, port) {
                     Ok(()) => self.notice = Some(self.controls_saved(&format!("Port {port} is back to Podrace's defaults."))),
                     Err(e) => self.error = Some(e.to_string()),

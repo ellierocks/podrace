@@ -24,4 +24,5 @@ add_subdirectory(Common)
 add_subdirectory(Core)
 add_subdirectory(VideoCommon)
 add_dolphin_test(LocalInputTest InputCommon/LocalInputTest.cpp)
+add_dolphin_test(StickShapeTest InputCommon/StickShapeTest.cpp)
 

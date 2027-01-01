@@ -827,6 +827,12 @@ static BOOL install(void) {
         fprintf(stderr, "PC stick calibration can't be read, so it's left out\n");
         fflush(stderr);
     }
+    char dead[128];
+    given = GetEnvironmentVariableA("PODRACE_PC_DEAD_ZONES", dead, sizeof(dead));
+    if (given && (given >= sizeof(dead) || !device_dead_zones(dead))) {
+        fprintf(stderr, "PC dead zones can't be read, so they're left out\n");
+        fflush(stderr);
+    }
     if (n && (n >= sizeof(input) || !parse_input(input)))
         return FALSE;
     char pads[2 * 4 * ACTIONS + 2];
