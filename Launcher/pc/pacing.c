@@ -760,6 +760,8 @@ double pacing_left(void) { return pace_sched.has_deadline ? pace_sched.deadline 
 
 void pacing_begin_early(void) { early = TRUE; }
 
+BOOL pacing_began_early(void) { return show_at > 0.0; }
+
 void pacing_wait_linked(HANDLE wake_event, BOOL (*try_pre_correct)(double slack_ms)) {
     init_pace_timer();
     has_saved_target = FALSE;

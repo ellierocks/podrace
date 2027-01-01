@@ -452,6 +452,8 @@ static HRESULT WINAPI hooked_present(IDirect3DDevice9 *device, const RECT *sourc
             hold_wake = pacing_sleep_until(hold);
         } else {
             drawn = hold_frame(hold, &missed, &copy_end, &hold_wake);
+            if (drawn == 0.0 && !missed && pacing_began_early()) // and the GPU can't say when it's done
+                hold_wake = pacing_sleep_until(hold);
             if (missed || drawn > hold)
                 InterlockedIncrement(&late_frames);
         }

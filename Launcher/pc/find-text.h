@@ -27,9 +27,10 @@ static const char *find_text(const char *text, const char *name) {
         __m128i here = _mm_load_si128((const __m128i *)block);
         unsigned end = (unsigned)_mm_movemask_epi8(_mm_cmpeq_epi8(here, none)) >> skip << skip;
         unsigned starts = (unsigned)_mm_movemask_epi8(_mm_or_si128(_mm_cmpeq_epi8(here, a), _mm_cmpeq_epi8(here, a2)));
-        if (second) // The next letter of the last one is in the next block.
-            starts &= (unsigned)_mm_movemask_epi8(_mm_or_si128(_mm_cmpeq_epi8(here, b), _mm_cmpeq_epi8(here, b2))) >> 1 |
-                      0x8000u;
+        if (second) { // The next letter of the last one is in the next block.
+            __m128i next = _mm_or_si128(_mm_cmpeq_epi8(here, b), _mm_cmpeq_epi8(here, b2));
+            starts &= (unsigned)_mm_movemask_epi8(next) >> 1 | 0x8000u;
+        }
         starts = starts >> skip << skip;
         if (end)
             starts &= (end & -end) - 1;

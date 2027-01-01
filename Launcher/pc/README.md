@@ -13,7 +13,7 @@ launcher starts the runner with environment variables and talks to it in lines o
 | `runner.c`, `game-start.c` | The runner: checks, the private copy, starting the game |
 | `hooks.c`, `code.c`, `stock.h` | The hooks in the game, and how they're put in |
 | `present.c`, `pacing.c`, `textures.c`, `smooth.c` | The picture: display modes, 60 fps, replaced textures, corrected places |
-| `ahead.c`, `asset-cache.h`, `find-text.h` | Loads: the next rooms ready before the game asks for them, files read once, a faster search in their settings |
+| `ahead.c`, `asset-cache.h`, `find-text.h` | Loads: the next rooms ready before the game asks for them, files kept for the next load, a faster search in their settings |
 | `input.h`, `pads.c`, `devices.c` | Controllers and keys |
 | `link.c`, `paths.h`, `priority.c`, `stun.h`, `lockstep.h` | The link between two games, and prediction |
 | `snapshot.c`, `audit.c`, `repair.c` | Saving and restoring the game, comparing it, and repairing a difference |
@@ -128,14 +128,15 @@ kept as `pc-game.N.log`, the highest N the newest. They hold no folder paths or 
   pictures and from input to picture, and intervals over 25 and 50 ms. Linked runs add the round trip, loss, delay, rollbacks,
   replayed steps, waits, reconnects, the desync frame, and `drift`: which part of the level first differed and when. `postponed`
   counts rollbacks put off until after a picture they would have made late.
-- **`late picture`**, for each of the eight latest in play: its time since the last one, and where that went: between the steps (`between`), in
-  the game's step (`game`), waiting for its time (`hold`) and in Direct3D (`present`). The `_late` ones are waits that ended late. While
-  a picture is late, `late.c` looks at the game's thread about every millisecond: `looks` counts that, and `moved` how often it had got
-  further since the look before. `at` is where it was seen most often, from the innermost call out, with the number of times. Long `ask_ms`
-  or `stop_ms` mean the whole PC or `wineserver` was busy.
+- **`late picture`**, for the eight in play that took longest: the time since the one before, and where that went: between the steps
+  (`between`), in the game's step (`game`), waiting for its time (`hold`) and in Direct3D (`present`). The `_late` ones are waits that ended
+  late. While a picture is late, `late.c` looks at the game's thread, every millisecond at first and then less often: `looks` counts that,
+  and `moved` how often it had got further since the look before. `at` is where it was seen most often, from the innermost call out, with the
+  number of times. Long `ask_ms` or `stop_ms` mean the whole PC or `wineserver` was busy.
 - **`streamed room=94 ms=6.66 files=11/11 textures=55/55`:** a room that was loaded during play, how long the game stood still for it, and how
   much of what it asked for was ready. The first room right after a level's start never is.
-- **`wait_timer`** in the startup line: `high-res` on Windows, and `wine` for waits that leave `wineserver` out.
+- **`wait_timer`**, in `stats` and `summary`: `high-res` on Windows, `wine` for waits that don't go through `wineserver`, and `Sleep` where
+  neither works. In co-op, waiting for the partner's next packet still goes through it on a Wine without `ntsync`, `fsync` or `esync`.
 - **The connection**, in linked runs: `path` is `lan`, `internet`, `vpn` (Tailscale, Hamachi or Radmin) or `same-pc`, and `adapter` is
   `wifi`, `cable`, `loopback` or `other`, which most VPNs are. Under Wine, `adapter` may be wrong. `rtt_ms` is the lowest round trip of each half second,
   which hides spikes. `echo_ms` is p50, p99 and worst of every one, with the up to one frame that the partner takes to answer.

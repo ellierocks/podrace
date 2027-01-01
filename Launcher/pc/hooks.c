@@ -147,7 +147,9 @@ static BOOL log_errors(void) {
 // The game tells a debugger about every name that it can't find, hundreds in some rooms, and that takes as long
 // when there is none. It made up half of some loads.
 static void WINAPI no_debugger(const char *text) { (void)text; }
-static BOOL skip_debug_text(void) { return replace_import("kernel32.dll", "OutputDebugStringA", (void *)no_debugger) != NULL; }
+static BOOL skip_debug_text(void) {
+    return replace_import("kernel32.dll", "OutputDebugStringA", (void *)no_debugger) != NULL;
+}
 
 static int load_animation(const char *path, void *dst, int capacity) {
     if (!asset_path_has_prefix(path, "chars\\"))

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // How a freeze or crash explains itself. The game (crash.c) only fills in memory it shares with
-// podrace-pc.exe. The runner (watch.c) reads the game from outside, finds the modules and writes the
+// podrace-pc.exe, with the list of its modules. The runner (watch.c) reads the game from outside and writes the
 // log, so a report never needs the game's heap, loader or CRT locks.
 #pragma once
 #include <stdint.h>

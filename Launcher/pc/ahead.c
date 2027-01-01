@@ -15,16 +15,14 @@ enum {
     ROOM_BYTES = 24 << 20,
     OTHERS = 64, // files from outside their room's folder
     SETTLED = 4, // frames in the same rooms, as a correction in co-op can go back to the one before
-    LEVEL_ROOMS = 127,
-    DINER = 123,
 };
 
 typedef struct {
     char path[120]; // in lower case, with backslashes
     uint32_t hash;
     DWORD size;
-    BOOL wanted;
-    const BYTE *data; // NULL when it's only known to be there
+    BOOL there, wanted;
+    const BYTE *data; // NULL when only its name is known
     const BYTE *at;   // where the game has it during a load
 } File;
 
@@ -59,6 +57,7 @@ typedef struct {
 } Room;
 
 static Room rooms[ROOMS];
+static BOOL hooked;
 static HANDLE wake;
 
 // What a load opened that isn't in its room's folder, such as a character. Ready from the second time on.
@@ -116,23 +115,34 @@ static void list_files(Room *r, const char *below) {
     snprintf(path, sizeof(path), "%s%s*", r->folder, below);
     HANDLE search = FindFirstFileA(path, &found);
     if (search == INVALID_HANDLE_VALUE) {
-        r->whole = r->whole && below[0]; // not every room has scripts
+        DWORD error = GetLastError();
+        if (!below[0] || (error != ERROR_FILE_NOT_FOUND && error != ERROR_PATH_NOT_FOUND))
+            r->whole = FALSE; // but not every room has scripts
         return;
     }
     do {
         if (found.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)
             continue;
-        File f = {.size = found.nFileSizeLow};
+        File f = {.size = found.nFileSizeLow, .there = TRUE};
         snprintf(path, sizeof(path), "%s%s%s", r->folder, below, found.cFileName);
         if (r->count == FILES || !asset_normalize_path(path, f.path, sizeof(f.path), &f.hash)) {
             r->whole = FALSE;
-            break;
+            FindClose(search);
+            return;
         }
         // Some folders also have the files of other rooms.
         f.wanted = below[0] || asset_path_has_prefix(found.cFileName, r->name);
         r->files[r->count++] = f;
     } while (FindNextFileA(search, &found));
+    if (GetLastError() != ERROR_NO_MORE_FILES)
+        r->whole = FALSE;
     FindClose(search);
+}
+
+// As the game does, to write as well. Then a file that it can't open isn't handed to it either.
+static HANDLE open_as_game(const char *path) {
+    return CreateFileA(path, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL,
+                       OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_SEQUENTIAL_SCAN, NULL);
 }
 
 static void read_room(Room *r) {
@@ -147,9 +157,11 @@ static void read_room(Room *r) {
         open[i] = INVALID_HANDLE_VALUE;
         if (!f->wanted || r->leave)
             continue;
-        open[i] = asset_open_shared(f->path);
-        if (i < first && open[i] != INVALID_HANDLE_VALUE)
+        open[i] = open_as_game(f->path);
+        if (i < first && open[i] != INVALID_HANDLE_VALUE) {
+            f->there = TRUE;
             f->size = GetFileSize(open[i], NULL);
+        }
         f->wanted = open[i] != INVALID_HANDLE_VALUE && f->size <= ROOM_BYTES - total;
         if (f->wanted)
             total += (f->size + 63) & ~63u;
@@ -178,11 +190,10 @@ static void read_room(Room *r) {
     }
 }
 
-static DWORD WINAPI reader(void *unused) {
-    (void)unused;
+static DWORD WINAPI reader(void *event) {
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
     for (;;) {
-        WaitForSingleObject(wake, INFINITE);
+        WaitForSingleObject(event, INFINITE);
         for (unsigned i = 0; i < ROOMS; ++i)
             if (InterlockedCompareExchange(&rooms[i].state, ASKED, ASKED) == ASKED) {
                 read_room(&rooms[i]);
@@ -191,32 +202,49 @@ static DWORD WINAPI reader(void *unused) {
     }
 }
 
+// Not while this DLL is still being loaded: if that fails, Windows takes the thread's code away again.
+static BOOL start_reader(void) {
+    static BOOL tried;
+    if (!hooked || tried)
+        return wake != NULL;
+    tried = TRUE;
+    HANDLE event = CreateEventW(NULL, FALSE, FALSE, NULL);
+    HANDLE thread = event ? CreateThread(NULL, 0, reader, event, 0, NULL) : NULL;
+    if (thread) {
+        CloseHandle(thread);
+        wake = event;
+    } else if (event) {
+        CloseHandle(event);
+    }
+    return wake != NULL;
+}
+
 // --- Which rooms ----------------------------------------------------------------------------------
 
 static const BYTE *room_entry(int room) { return (const BYTE *)0x76d0d8 + room * 0xa8; }
 
-// Most rooms ask for the one before or after. These are the other ones that the functions at 0x24 in the game's
-// room table can ask for.
-static const BYTE jumps[][2] = {{2, 4},   {4, 2},   {11, 13}, {20, 22}, {29, 27}, {41, 43}, {55, 58},
-                                {57, 59}, {58, 55}, {73, 75}, {81, 83}, {89, 94}, {94, 89}, {94, 88},
-                                {93, 95}, {120, 122}};
+// The rooms that ask for another as the players move, in the functions at 0x24 of the game's room table, and which
+// ones. The last of a level asks for its ending, or for its results in Free Play.
+static const BYTE asks[][1 + ROOMS] = {
+    {2, 3, 4},        {4, 5, 6, 2},     {9, 10, 8},       {10, 11, 9},      {11, 12, 13, 10}, {18, 19, 17},
+    {19, 20, 18},     {20, 21, 22, 19}, {29, 30, 27},     {37, 38, 36},     {38, 39, 37},     {39, 40, 38},
+    {40, 41, 39},     {41, 42, 43, 40}, {46, 47, 45},     {47, 48, 46},     {48, 49, 47},     {55, 56, 58},
+    {56, 55, 54},     {57, 59, 61, 58}, {58, 57, 55},     {66, 67, 65},     {67, 68, 66},     {68, 69, 67},
+    {69, 70, 68},     {70, 71, 69},     {73, 74, 75},     {81, 82, 83},     {89, 90, 94},     {90, 91, 89},
+    {91, 92, 90},     {92, 93, 91},     {93, 95, 97, 92}, {94, 89, 88},     {101, 102, 100},  {102, 103, 101},
+    {103, 104, 102},  {108, 109, 107},  {109, 110, 108},  {114, 115},       {120, 121, 122}};
 
-// The rooms that this one can ask for and that aren't there yet, the likeliest first.
+// Those of them that aren't there yet.
 static unsigned rooms_beside(const BYTE *world, int here, int loaded, int beside[ROOMS]) {
     const BYTE *level = *(const BYTE *const *)(world + 0x1ac);
-    int near_by[2 + ARRAYSIZE(jumps)] = {here + 1, here - 1};
-    unsigned count = 2, found = 0;
-    if (here < 0 || here == DINER || (level && level[0x32] & 8))
+    unsigned row = 0, found = 0;
+    while (row < ARRAYSIZE(asks) && asks[row][0] != here)
+        ++row;
+    if (row == ARRAYSIZE(asks) || (level && level[0x32] & 8))
         return 0;
-    for (unsigned i = 0; i < ARRAYSIZE(jumps); ++i)
-        if (jumps[i][0] == here)
-            near_by[count++] = jumps[i][1];
-    for (unsigned i = 0; i < count && found < ROOMS; ++i) {
-        int room = near_by[i];
-        if (room >= 0 && room < LEVEL_ROOMS && room != loaded &&
-            (signed char)room_entry(room)[0x44] == *(const int *)(world + 0x19c))
-            beside[found++] = room;
-    }
+    for (unsigned i = 1; i <= ROOMS && asks[row][i]; ++i)
+        if (asks[row][i] != loaded && (signed char)room_entry(asks[row][i])[0x44] == *(const int *)(world + 0x19c))
+            beside[found++] = asks[row][i];
     return found;
 }
 
@@ -327,8 +355,9 @@ static const struct {
     BYTE room, split;
     WORD parts;
     float below, above;
-} by_part[] = {{2, 255, 1 << 3 | 3 << 7, 0.0f, 0.0f}, {89, 2, 0xf << 5, 8.125f, 0.0f}, {90, 6, 1 << 5, 0.0f, 2.5f},
-               {92, 2, 0, 5.25f, 0.0f},               {109, 255, 0xf << 10, 0.0f, 0.0f}, {120, 255, 1 << 3, 0.0f, 0.0f}};
+} by_part[] = {{2, 255, 1 << 3 | 3 << 7, 0.0f, 0.0f}, {89, 2, 0xf << 5, 8.125f, 0.0f},
+               {90, 6, 1 << 5, 0.0f, 2.5f},           {92, 2, 0, 5.25f, 0.0f},
+               {109, 255, 0xf << 10, 0.0f, 0.0f},     {120, 255, 1 << 3, 0.0f, 0.0f}};
 
 static BOOL in_part(const BYTE *world, const float place[3]) {
     const int here = *(const int *)(world + 0x198);
@@ -350,6 +379,8 @@ static BOOL in_part(const BYTE *world, const float place[3]) {
     to = kept;
     for (unsigned w = 0; w < ARRAYSIZE(written); to += written[w++].size)
         memcpy(written[w].at, to, written[w].size);
+    if (found[1] == 0xff) // outside all of them
+        return FALSE;
     float along;
     memcpy(&along, found + 0x2c, sizeof(along));
     if (found[1] == by_part[i].split)
@@ -357,7 +388,9 @@ static BOOL in_part(const BYTE *world, const float place[3]) {
     return found[1] < 16 && by_part[i].parts >> found[1] & 1 && (here != 120 || found[0x2a] == 1);
 }
 
-static int side(const BYTE *world, const float place[3]) { return past_line(world, place) | in_part(world, place) << 1; }
+static int side(const BYTE *world, const float place[3]) {
+    return past_line(world, place) | in_part(world, place) << 1;
+}
 
 BOOL ahead_crossing(void) {
     static const BYTE *was_in;
@@ -423,7 +456,7 @@ static char report[160];
 void ahead_idle(double left_ms, double most_ms) {
     const double spare = 2.0;
     static double longest = 1.0;
-    if (!wake)
+    if (!start_reader())
         return;
     if (report[0] && left_ms > 5.0) {
         fputs(report, stderr);
@@ -614,7 +647,8 @@ static DWORD WINAPI attributes(const char *path) {
     char name[ASSET_CACHE_PATH_MAX];
     if (!in_load() || !loading)
         return GetFileAttributesA(path);
-    if (find(path, name, sizeof(name)))
+    const File *f = find(path, name, sizeof(name));
+    if (f && f->there)
         return FILE_ATTRIBUTE_NORMAL;
     size_t folder = strlen(loading->folder);
     if (loading->whole && !strncmp(name, loading->folder, folder)) {
@@ -644,11 +678,5 @@ BOOL ahead_install(void) {
         !patch(0x4fad68, call, ours_instead, sizeof(call)) || !redirect((BYTE *)0x53bf14, 0x527950, take_texture) ||
         !redirect((BYTE *)0x53bf64, 0x527950, take_texture) || !redirect((BYTE *)0x53b93e, 0x5260e0, take_vertices))
         return FALSE;
-    HANDLE event = CreateEventW(NULL, FALSE, FALSE, NULL);
-    HANDLE thread = event ? CreateThread(NULL, 0, reader, NULL, 0, NULL) : NULL;
-    if (thread) {
-        CloseHandle(thread);
-        wake = event;
-    }
-    return TRUE;
+    return hooked = TRUE;
 }
