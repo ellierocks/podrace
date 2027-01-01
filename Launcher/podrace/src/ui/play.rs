@@ -69,6 +69,10 @@ impl App {
             (!pc && self.dolphin_open(ui.ctx())).then_some("Close Podrace Dolphin first.")
         });
 
+        if !self.busy() {
+            // So that Replays opens with them, and new ones on a Wii's card are copied.
+            self.read_replays();
+        }
         let view = ui.available_height();
         egui::ScrollArea::vertical()
             .id_salt(("play", setting_up))
@@ -95,6 +99,7 @@ impl App {
                     self.banners(ui);
                     self.offer_shortcuts(ui);
                     self.bad_ending(ui);
+                    self.now_playing(ui);
                     if let Some(report) = report.as_ref().filter(|r| pc::WINE && r.ready) {
                         if linux_setup_banners(ui, report) {
                             self.check_linux_again();
@@ -107,24 +112,20 @@ impl App {
                         ], app);
                     };
                     let own_server = self.settings.server() != DEFAULT_SERVER;
-                    // Down to where the last runs can go without making the page scroll.
-                    let under = PAGE_BOTTOM + SETUP_LINE + PANEL_GAP + if own_server { 32.0 } else { 0.0 };
-                    let bottom = page + view - under;
                     self.refresh_news();
                     if has_side(ui) {
+                        // Down to where the news can go without making the page scroll.
+                        let under = PAGE_BOTTOM + SETUP_LINE + PANEL_GAP + if own_server { 32.0 } else { 0.0 };
                         let main = |app: &mut Self, ui: &mut egui::Ui| {
                             play(app, ui);
-                            let news = if app.has_news() { news_page::NEWS_LEAST + PANEL_GAP } else { 0.0 };
-                            app.last_runs(ui, bottom - news, true);
+                            app.news_box(ui, page + view - under);
                         };
                         side_column(ui, self, main, |app, ui| app.live_column(ui, named));
-                        self.news_box(ui, bottom);
                     } else {
                         play(self, ui);
                         // Before the rest, which a small window scrolls to.
                         self.news_brief(ui);
                         self.live_cards(ui, named);
-                        self.last_runs(ui, bottom, false);
                     }
                     if own_server {
                         ui.horizontal_wrapped(|ui| {
@@ -175,9 +176,8 @@ impl App {
             if !self.host_here {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     let more = egui::Button::new(RichText::new("More…").color(WEAK)).frame(false);
-                    egui::containers::menu::MenuButton::from_button(more).ui(ui, |ui| {
-                        host_here(ui, &mut self.host_here, self.settings.host_port);
-                    });
+                    let hint = host_hint(self.settings.host_port);
+                    menu_button(ui, more, |ui| menu_switch(ui, HOST_HERE, &mut self.host_here, &hint));
                 });
             }
         });
@@ -423,10 +423,16 @@ pub(super) fn card_title(ui: &mut egui::Ui, text: &str, players: &[Face]) {
     ui.label(RichText::new(text).font(display(title)).color(TEXT));
 }
 
-fn host_here(ui: &mut egui::Ui, enabled: &mut bool, port: u16) {
-    checkbox(ui, enabled, "Host on this computer").on_hover_text(format!(
+const HOST_HERE: &str = "Host on this computer";
+
+fn host_hint(port: u16) -> String {
+    format!(
         "Your partner enters your address as their room server. TCP port {port} must be open to them over the same network, a VPN like Tailscale or port forwarding."
-    ));
+    )
+}
+
+fn host_here(ui: &mut egui::Ui, enabled: &mut bool, port: u16) {
+    checkbox(ui, enabled, HOST_HERE).on_hover_text(host_hint(port));
     if *enabled && port != podrace_proto::DEFAULT_PORT {
         ui.label(RichText::new(format!("Port {port}")).color(WEAK));
     }

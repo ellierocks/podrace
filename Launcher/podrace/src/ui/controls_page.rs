@@ -1114,12 +1114,11 @@ fn pc_bindings(ui: &mut egui::Ui, view: &PcControls, action: &mut Option<PcContr
                         // Leave Enter and Space to the binding, not this button.
                         response.surrender_focus();
                     }
-                    response.context_menu(|ui| {
+                    egui::Popup::context_menu(&response).style(menu_style).show(|ui| {
                         egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
                             for (code, name) in choices(kind) {
-                                if ui.button(name).clicked() {
+                                if menu_item(ui, name, "", None) {
                                     *action = Some(PcControl::Bind(port, i, code));
-                                    ui.close();
                                 }
                             }
                         });
@@ -1280,7 +1279,7 @@ fn port_bindings(ui: &mut egui::Ui, view: &PortView, action: &mut Option<PortAct
     };
     ui.add_space(4.0);
     ui.horizontal(|ui| {
-        egui::ComboBox::from_id_salt(("port gamepad", port))
+        drop_down(("port gamepad", port))
             .selected_text(format!("Gamepad {}", gamepad + 1))
             .width(110.0)
             .show_ui(ui, |ui| {
@@ -1356,16 +1355,14 @@ fn port_bindings(ui: &mut egui::Ui, view: &PortView, action: &mut Option<PortAct
                             } else {
                                 RichText::new(buttons.join(" / ")).size(14.0).color(TEXT)
                             };
-                            let (response, _) = egui::containers::menu::MenuButton::from_button(
-                                egui::Button::new(text).min_size(Vec2::new(button, 28.0)).truncate(),
-                            )
-                            .ui(ui, |ui| {
+                            let bound = egui::Button::new(text).min_size(Vec2::new(button, 28.0)).truncate();
+                            let (response, _) = menu_button(ui, bound, |ui| {
                                 egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
-                                    if ui.button("None").clicked() {
+                                    if menu_item(ui, "None", "", None) {
                                         *action = Some(PortAction::Button(input.key, None));
                                     }
                                     for (control, _, long) in controls::GAMEPAD_CONTROLS {
-                                        if ui.button(*long).clicked() {
+                                        if menu_item(ui, *long, "", None) {
                                             *action = Some(PortAction::Button(input.key, Some(control)));
                                         }
                                     }

@@ -83,10 +83,8 @@ impl ReplayFilter {
 impl App {
     pub(super) fn replays_page(&mut self, ui: &mut egui::Ui) {
         let pc = self.settings.play_pc;
-        if pc {
-            self.load_pc_replays();
-        } else {
-            self.load_replays();
+        self.read_replays();
+        if !pc {
             self.poll_sd_cards(ui.ctx());
         }
         let installed = !pc || matches!(self.pc_install(), Some(Ok(_)));
@@ -214,9 +212,7 @@ impl App {
         };
         ui.horizontal(|ui| {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let menu = egui::containers::menu::MenuConfig::new()
-                    .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
-                egui::containers::menu::MenuButton::new("More").config(menu).ui(ui, |ui| self.replay_menu(ui));
+                menu_button(ui, egui::Button::new("More"), |ui| self.replay_menu(ui));
                 let hint = if pc {
                     "Add .podrace-pc replays or a .podrace-run archive."
                 } else {
@@ -273,15 +269,16 @@ impl App {
         let settings = &mut self.settings;
         // Until it's picked, GameCube solo follows the one switch that used to cover both.
         let gc_solo = settings.gc_record_solo.get_or_insert(settings.save_replays);
-        setting_switch(ui, "Save co-op runs", &mut settings.save_replays, "Save co-op runs as replays, in both games.");
+        menu_switch(ui, "Save co-op runs", &mut settings.save_replays, "Save co-op runs as replays, in both games.");
         if pc {
             ui.add_enabled_ui(!self.pc_starting && self.pc_game.is_none(), |ui| {
-                record_solo_checkbox(ui, &mut settings.pc_record_solo);
+                let hint = "Save PC solo runs as replays. Background loads finish at once and Skip intro is off while recording.";
+                menu_switch(ui, "Save solo runs", &mut settings.pc_record_solo, hint);
             });
         } else {
-            setting_switch(ui, "Save solo runs", gc_solo, "Save GameCube solo runs as replays.");
+            menu_switch(ui, "Save solo runs", gc_solo, "Save GameCube solo runs as replays.");
             let hint = "Copy what podrace.dol recorded as soon as its SD card is in. Nothing on the card changes.";
-            let switched = setting_switch(ui, "Copy runs from a Wii", &mut settings.copy_from_cards, hint).changed();
+            let switched = menu_switch(ui, "Copy runs from a Wii", &mut settings.copy_from_cards, hint).changed();
             if switched && settings.copy_from_cards {
                 self.copy_new_from_cards();
             }
@@ -289,8 +286,8 @@ impl App {
         ui.separator();
         let platform = if pc { combined_runs::Platform::Pc } else { combined_runs::Platform::Gc };
         let replays = if pc { self.pc_replays.as_ref().map_or(0, Vec::len) } else { self.replays.as_ref().map_or(0, Vec::len) };
-        let combine = ui.add_enabled(replays >= 2, egui::Button::new("Combine…"));
-        if combine.on_hover_text("Combine multi-segment save-and-reset replays into one run.").clicked() {
+        let few = (replays < 2).then_some("It takes at least two replays.");
+        if menu_item(ui, "Combine…", "Combine multi-segment save-and-reset replays into one run.", few) {
             let open = self.combine_picker.as_ref().is_some_and(|p| p.platform == platform);
             self.combine_picker = (!open).then(|| crate::CombinePicker {
                 platform,
@@ -298,16 +295,13 @@ impl App {
                 title: String::new(),
                 preview: None,
             });
-            ui.close();
         }
-        if ui.button("Refresh").clicked() {
+        if menu_item(ui, "Refresh", "", None) {
             self.refresh_replays();
-            ui.close();
         }
-        if ui.button("Open folder").clicked() {
+        if menu_item(ui, "Open folder", "", None) {
             let root = if pc { pc_replays::root } else { replays::root };
             open_path(&root(&self.dirs.data));
-            ui.close();
         }
     }
 
@@ -327,14 +321,22 @@ impl App {
         }
     }
 
+    /// Reads this game's replays in the background, unless they have been.
+    pub(super) fn read_replays(&mut self) {
+        if self.settings.play_pc {
+            self.load_pc_replays();
+        } else {
+            self.load_replays();
+        }
+    }
+
     fn refresh_replays(&mut self) {
         if self.settings.play_pc {
             self.invalidate_pc_replays();
-            self.load_pc_replays();
         } else {
             self.invalidate_replays();
-            self.load_replays();
         }
+        self.read_replays();
     }
 
     pub(super) fn now_playing(&mut self, ui: &mut egui::Ui) {
@@ -386,79 +388,6 @@ impl App {
             } else {
                 self.stop_pc_replay();
             }
-        }
-    }
-
-    /// The newest runs, to watch from Play: as many as fit above `bottom`, and always one. What's being
-    /// watched takes their place. `always`: says what goes here when there are no runs yet.
-    pub(super) fn last_runs(&mut self, ui: &mut egui::Ui, bottom: f32, always: bool) {
-        if self.playback.is_some() || self.pc_playback.is_some() {
-            self.now_playing(ui);
-            return;
-        }
-        let pc = self.settings.play_pc;
-        if !self.busy() {
-            if pc {
-                self.load_pc_replays();
-            } else {
-                self.load_replays();
-            }
-        }
-        const MOST: usize = 16;
-        const HEADING: f32 = 30.0;
-        const ROW: f32 = 38.0;
-        const LINE: f32 = 17.0;
-        let space = bottom - ui.cursor().top() - PANEL_PAD.sum().y - HEADING;
-        let fit = ((space / (ROW + LINE)) as usize).clamp(1, MOST);
-        // Not a reset, or the logos before one.
-        const SHORT: u32 = 60 * 60;
-        let newest = |run: &RunCard<'_>| {
-            let cleared = run.run.is_some_and(|shown| shown.run.cleared() > 0);
-            !run.on_card && !run.load_test && (run.frames > SHORT || cleared)
-        };
-        let runs: Vec<_> = self.cards().into_iter().filter(|(_, run)| newest(run)).take(fit).collect();
-        if runs.is_empty() {
-            let read = if pc { self.pc_replays.is_some() } else { self.replays.is_some() };
-            if always && read {
-                card(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    heading(ui, "Last runs");
-                    ui.label(RichText::new("Your runs show here once you've played with Save a replay on.").color(WEAK));
-                });
-            }
-            return;
-        }
-        let blocked = self.watch_blocked(true);
-        let mut action = None;
-        let mut all = false;
-        card(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.spacing_mut().item_spacing.y = 0.0;
-            // With room for only one, it says itself what it is.
-            let list = fit > 1;
-            if list {
-                ui.allocate_ui_with_layout(Vec2::new(ui.available_width(), HEADING), Layout::right_to_left(Align::Min), |ui| {
-                    ui.set_min_height(HEADING);
-                    all = ui.link("All replays").clicked();
-                    ui.with_layout(Layout::left_to_right(Align::Min), |ui| heading(ui, "Last runs"));
-                });
-            }
-            for (nth, (row, run)) in runs.iter().enumerate() {
-                if nth > 0 {
-                    ui.add(egui::Separator::default().spacing(LINE));
-                }
-                ui.push_id(nth, |ui| {
-                    if last_run(ui, run, list, blocked) {
-                        action = Some(ReplayAction::Watch(row.index, run.title(), false, 0, run.shown.cloned()));
-                    }
-                });
-            }
-        });
-        if let Some(action) = action {
-            self.replay_action(action);
-        }
-        if all {
-            self.page = Page::Replays;
         }
     }
 
@@ -1306,15 +1235,6 @@ fn video_dialog(name: &str) -> rfd::FileDialog {
     rfd::FileDialog::new().set_title("Save as video").set_file_name(format!("{name}.mp4")).add_filter("MP4 video", &["mp4"])
 }
 
-pub(super) fn record_solo_checkbox(ui: &mut egui::Ui, on: &mut bool) {
-    setting_switch(
-        ui,
-        "Save solo runs",
-        on,
-        "Save PC solo runs as replays. Background loads finish at once and Skip intro is off while recording.",
-    );
-}
-
 fn empty_replays(ui: &mut egui::Ui, s: &settings::Settings) {
     let solo = if s.play_pc { s.pc_record_solo } else { s.gc_records_solo() };
     let note = match (s.save_replays, solo) {
@@ -1351,51 +1271,6 @@ pub(super) enum Confirming {
 fn took(seconds: f64) -> String {
     let whole = seconds.round() as u64;
     if whole < 60 { format!("{whole} s") } else { format!("{}:{:02}", whole / 60, whole % 60) }
-}
-
-/// One of the newest runs on Play, in a list of them or alone. True once it's to be watched.
-fn last_run(ui: &mut egui::Ui, run: &RunCard<'_>, list: bool, blocked: Option<&str>) -> bool {
-    let complete = run.run.and_then(|s| s.run.complete().first().copied());
-    let (time, color) = match complete {
-        Some((_, ms)) => (replays::format_ms(ms), GOOD),
-        None => (run.length(), TEXT),
-    };
-    let reached = run.level.filter(|_| complete.is_none()).map(|level| format!("Reached {level}"));
-    let what = complete.map(|(category, _)| category.name().to_string());
-    let (title, about) = if list {
-        match what.or(reached) {
-            Some(what) => (what, format!("{}  ·  {}", run.date(), run.who())),
-            None => (run.who(), run.date()),
-        }
-    } else {
-        let title = what.map_or("Your last run".into(), |what| format!("Your last run, {what}"));
-        let about = reached.map_or(run.date(), |reached| format!("{}  ·  {reached}", run.date()));
-        (format!("{title} {}", run.who_after()), about)
-    };
-    let mut watch = false;
-    let size = Vec2::new(ui.available_width(), 38.0);
-    ui.allocate_ui_with_layout(size, Layout::right_to_left(Align::Center), |ui| {
-        let button = egui::Button::new("Watch").min_size(Vec2::new(88.0, 34.0));
-        let can = blocked.is_none() && run.playable;
-        let why = run.unplayable().or(blocked).unwrap_or_default();
-        watch = ui.add_enabled(can, button).on_disabled_hover_text(why).clicked();
-        ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-            let left = ui.cursor().left();
-            ui.label(RichText::new(time).font(display(26.0)).color(color));
-            if list {
-                // In line below each other, whatever the times.
-                ui.add_space((left + 124.0 - ui.cursor().left()).max(0.0));
-            }
-            ui.vertical(|ui| {
-                ui.add_space(1.0);
-                ui.spacing_mut().item_spacing.y = 0.0;
-                ui.spacing_mut().interact_size.y = 18.0;
-                ui.add(egui::Label::new(title).truncate());
-                ui.add(egui::Label::new(RichText::new(about).small().color(WEAK)).truncate());
-            });
-        });
-    });
-    watch
 }
 
 pub(super) enum ReplayAction {
@@ -1658,7 +1533,6 @@ pub(super) struct RunCard<'a> {
     attempts: usize,
     /// It was given up before anything was finished.
     reset: bool,
-    load_test: bool,
     run: Option<Shown<'a>>,
     /// What was on that the rules may not allow.
     watch_for: Vec<String>,
@@ -1809,7 +1683,6 @@ impl<'a> RunCard<'a> {
             shown,
             attempts: replay.attempts.len(),
             reset,
-            load_test: replay.is_load_test(),
             run: run.map(|run| Shown { run, check, best: best.filter(|_| !run.untimed), find_out }),
             watch_for: settings_to_check(m, codes),
             files: 1,
@@ -1878,7 +1751,6 @@ impl<'a> RunCard<'a> {
             shown,
             attempts: replay.attempts.len(),
             reset,
-            load_test: false,
             run: shown.map_or_else(|| replay.run(), |a| Some(&a.run)).map(|run| Shown { run, check: None, best, find_out: "" }),
             watch_for: replay.mods.iter().filter(|m| m.changes_game).map(|m| m.name.clone()).collect(),
             files,
@@ -2075,7 +1947,7 @@ fn row_note(run: &RunCard<'_>) -> Option<(String, Color32)> {
     })
 }
 
-/// What can be done with a recording besides watching it.
+/// What can be done with a recording besides watching it: what to see of it, then what to do with its file.
 fn row_menu(
     ui: &mut egui::Ui,
     run: &RunCard<'_>,
@@ -2085,10 +1957,9 @@ fn row_menu(
     open: bool,
 ) -> Option<ReplayAction> {
     let mut action = None;
-    let mut item = |ui: &mut egui::Ui, enabled: bool, label: &str, hint: &str, does: ReplayAction| {
-        if ui.add_enabled(enabled, egui::Button::new(label)).on_hover_text(hint).clicked() {
+    let mut item = |ui: &mut egui::Ui, off: Option<&str>, label: RichText, hint: &str, does: ReplayAction| {
+        if menu_item(ui, label, hint, off) {
             action = Some(does);
-            ui.close();
         }
     };
     let path = || run.path.to_owned();
@@ -2099,35 +1970,39 @@ fn row_menu(
         n => format!(" The {n} other attempts in its recording {more}."),
     };
     let label = if open { "Hide details" } else { "Splits and details" };
-    item(ui, true, label, "Every chapter and room with its time, to watch from there.", ReplayAction::Splits(run.key()));
+    item(ui, None, label.into(), "Every chapter and room with its time, to watch from there.", ReplayAction::Splits(run.key()));
     if run.shown.is_some() {
         let hint = match others {
             0 => "With all of the title screen before and after it.".to_owned(),
             _ => format!("All {} attempts in it, one after the other.", run.attempts),
         };
-        let can = blocked.is_none() && run.playable;
-        item(ui, can, "Watch the whole recording", &hint, ReplayAction::Watch(index, run.title(), false, 0, None));
+        let off = run.unplayable().or(blocked);
+        item(ui, off, "Watch the whole recording".into(), &hint, ReplayAction::Watch(index, run.title(), false, 0, None));
     }
     if run.can_check && run.checking.is_none() {
         let hint = "Play it unseen, to see whether it matches and find its times, minikits, True Jedi and rooms.";
-        item(ui, true, "Check", hint, ReplayAction::Check(path()));
+        item(ui, None, "Check".into(), hint, ReplayAction::Check(path()));
     }
     if run.asks {
         let hint = "Put the game back to the recording wherever it plays differently.";
-        item(ui, blocked.is_none(), "Watch with corrections…", hint, ReplayAction::ConfirmStates(Some(run.key())));
+        item(ui, blocked, "Watch with corrections…".into(), hint, ReplayAction::ConfirmStates(Some(run.key())));
     }
+    ui.separator();
     if run.on_card {
         let hint = format!("Keep it with your replays. The one on the card stays.{}", with("come too"));
-        item(ui, true, "Copy to this computer", &hint, ReplayAction::Copy(path()));
+        item(ui, None, "Copy to this computer".into(), &hint, ReplayAction::Copy(path()));
     }
     let hint = "Podrace plays it again out of sight and saves what you would see and hear as a video file.";
-    item(ui, run.playable && run.filming.is_none(), "Save as video…", hint, ReplayAction::Video(Some(run.key())));
+    let off = run.unplayable().or(run.filming.is_some().then_some("It's being saved as a video now."));
+    item(ui, off, "Save as video…".into(), hint, ReplayAction::Video(Some(run.key())));
     // Only a console's recording can have one cut out of it.
     let hint = format!("Save a copy to share.{}", if run.console { String::new() } else { with("come with it") });
-    item(ui, true, "Export…", &hint, ReplayAction::Export(run.key()));
-    item(ui, true, "Open folder", "Open this recording's folder.", ReplayAction::Folder(run.folder.to_path_buf()));
+    item(ui, None, "Export…".into(), &hint, ReplayAction::Export(run.key()));
+    item(ui, None, "Open folder".into(), "", ReplayAction::Folder(run.folder.to_path_buf()));
+    ui.separator();
     let label = if run.on_card { "Delete from the SD card…" } else { "Delete…" };
-    item(ui, can_delete, label, "", ReplayAction::Confirm(Some(run.key())));
+    let off = (!can_delete).then_some("Stop watching it first.");
+    item(ui, off, RichText::new(label).color(BAD), "", ReplayAction::Confirm(Some(run.key())));
     action
 }
 
@@ -2183,7 +2058,7 @@ pub(super) fn replay_card(
         ui.allocate_ui_with_layout(size, Layout::right_to_left(Align::Center), |ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
             let more = egui::Button::new("…").min_size(Vec2::new(36.0, 34.0));
-            let (more, _) = egui::containers::menu::MenuButton::from_button(more).ui(ui, |ui| {
+            let (more, _) = menu_button(ui, more, |ui| {
                 if let Some(clicked) = row_menu(ui, run, index, blocked, can_delete, open) {
                     action = Some(clicked);
                 }
@@ -2295,7 +2170,7 @@ pub(super) fn replay_card(
                         Times(..) => "From a time",
                     };
                     let mut pick = None;
-                    egui::ComboBox::from_id_salt((run.key(), "video part")).selected_text(chosen).show_ui(ui, |ui| {
+                    drop_down((run.key(), "video part")).selected_text(chosen).show_ui(ui, |ui| {
                         if ui.selectable_label(run.video_part == All, "All of it").clicked() {
                             pick = Some(All);
                         }

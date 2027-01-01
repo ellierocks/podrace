@@ -293,7 +293,7 @@ impl App {
         if in_room { lead } else { lead.link("Dismiss", Do::Dismiss) }
     }
 
-    /// Says on Play that the last run went wrong. A run that ended well is under it as the last run.
+    /// Says on Play that the last run went wrong. One that ended well needs no more than its replay.
     pub(super) fn bad_ending(&mut self, ui: &mut egui::Ui) {
         self.read_ended_replay();
         let pc = self.settings.play_pc;

@@ -2,7 +2,7 @@
 //!
 //! `Tools/podrace/preview-launcher-ui.sh OUT` writes them. They hold made-up players and files only.
 
-use super::tests::rasterize_egui;
+use super::tests::{rasterize_egui, rasterize_pointed, Point};
 use super::*;
 use crate::attempts::{Attempt, RunKey};
 use crate::mod_options::Value;
@@ -564,11 +564,6 @@ fn render_page_previews() {
             a.settings.emulator = std::env::current_exe().ok();
             add_news(a);
         }),
-        ("play-no-runs", |a, _| {
-            a.settings.emulator = std::env::current_exe().ok();
-            (a.replays, a.pc_replays) = (Some(Vec::new()), Some(Vec::new()));
-            add_news(a);
-        }),
         ("play-continue", |a, mode| {
             a.settings.emulator = std::env::current_exe().ok();
             let free_play = crate::start_saves::RunStart::FreePlay;
@@ -576,15 +571,14 @@ fn render_page_previews() {
             let run = a.dirs.data.join(if mode == RoomMode::Pc { "pc-free-play" } else { "gc-saves/run.gci" });
             std::fs::create_dir_all(run).unwrap();
         }),
-        ("play-runs", |a, mode| {
+        ("play-watching", |a, _| {
             a.settings.emulator = std::env::current_exe().ok();
-            finish_any_percent(a);
-            for _ in 0..3 {
-                match mode {
-                    RoomMode::GameCube => a.replays.as_mut().unwrap().extend(replay_list()),
-                    RoomMode::Pc => a.pc_replays.as_mut().unwrap().extend(pc_replay_list()),
-                }
-            }
+            a.pc_playback = Some(crate::PcPlayback {
+                title: "the PC run with Partner".into(),
+                status: "playing".into(),
+                ..Default::default()
+            });
+            add_news(a);
         }),
         ("first-run", |a, _| {
             a.pc_linux = Some(pc_linux::Monitor::fixed(pc_linux::SetupReport {
@@ -982,6 +976,50 @@ fn render_page_previews() {
             });
         }
     });
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Menus and drop-down lists, open and with a hint.
+#[test]
+#[ignore]
+fn render_menu_previews() {
+    use Point::{Click, Rest};
+    let out = std::env::var("PODRACE_UI_SNAPSHOT_DIR")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|_| std::env::temp_dir().join("podrace-ui-preview"));
+    std::fs::create_dir_all(&out).unwrap();
+    let dir = std::env::temp_dir().join(format!("podrace-ui-menus-{}", std::process::id()));
+    let (gc, pc) = (RoomMode::GameCube, RoomMode::Pc);
+    let shots: &[(&str, RoomMode, fn(&mut App), &[Point])] = &[
+        ("run", gc, |a| a.page = Page::Replays, &[Click("…"), Rest("Export…")]),
+        ("run_attempt", pc, |a| {
+            a.page = Page::Replays;
+            add_pc_attempts(a);
+        }, &[Click("…"), Rest("Watch the whole recording")]),
+        ("run_card", gc, |a| {
+            a.page = Page::Replays;
+            a.settings.copy_from_cards = false;
+            add_card(a, false);
+        }, &[Click("…"), Rest("Copy to this computer")]),
+        ("replays", gc, |a| a.page = Page::Replays, &[Click("More"), Rest("Copy runs from a Wii")]),
+        ("replays_none", pc, |a| {
+            a.page = Page::Replays;
+            a.pc_replays = Some(Vec::new());
+        }, &[Click("More"), Rest("Combine…")]),
+        ("play", pc, |_| {}, &[Click("More…"), Rest("Host on this computer")]),
+        ("play_start", pc, |_| {}, &[Click("My saves")]),
+        ("play_delay", gc, |_| {}, &[Click("No delay"), Rest("1 minute behind")]),
+        ("mods", gc, |a| a.page = Page::Mods, &[Click("Add"), Rest("Full mod from a file…")]),
+        ("controls", gc, |a| a.page = Page::Controls, &[Click("South"), Rest("None")]),
+    ];
+    for (name, mode, setup, points) in shots {
+        let mut app = app(&dir.join(name), true);
+        app.settings.play_pc = *mode == RoomMode::Pc;
+        app.settings.emulator = std::env::current_exe().ok();
+        setup(&mut app);
+        let img = rasterize_pointed(1000, 680, points, |ui| app.draw(ui));
+        img.save(out.join(format!("menu_{name}.png"))).unwrap();
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }
 

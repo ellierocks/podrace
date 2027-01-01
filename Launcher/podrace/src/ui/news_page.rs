@@ -20,7 +20,7 @@ const STALE: std::time::Duration = std::time::Duration::from_secs(5 * 60);
 /// The box on Play is always there, so it asks less often than the page.
 const BOX_STALE: std::time::Duration = std::time::Duration::from_secs(60 * 60);
 /// The least height that the box on a wide Play page is worth having.
-pub(super) const NEWS_LEAST: f32 = 220.0;
+const NEWS_LEAST: f32 = 220.0;
 /// With this much room a release's version goes beside its changes, in a column as wide as `VERSION_WIDTH`.
 const BESIDE: f32 = 760.0;
 const VERSION_WIDTH: f32 = 180.0;

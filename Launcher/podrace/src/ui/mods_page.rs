@@ -344,13 +344,13 @@ impl App {
         let button = big_button(text, true).min_size(Vec2::new(0.0, 34.0));
         let clicked = if gc {
             ui.add_enabled_ui(!in_run, |ui| {
-                let menu = egui::containers::menu::MenuButton::from_button(button).ui(ui, |ui| {
-                    let clicked = ui.button("Full mod from a file…").on_hover_text(TIP).clicked();
+                let menu = menu_button(ui, button, |ui| {
+                    let clicked = menu_item(ui, "Full mod from a file…", TIP, None);
                     ui.separator();
                     self.add_codes_menu(ui);
                     clicked
                 });
-                menu.1.is_some_and(|shown| shown.inner)
+                menu.1.unwrap_or_default()
             })
             .inner
         } else {
