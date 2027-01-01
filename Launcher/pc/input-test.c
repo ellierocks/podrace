@@ -504,7 +504,7 @@ static void test_key_event(void) {
 
     // WM_SYSKEYDOWN (e.g. F10) is caught by the hook without auto-repeat stretching.
     memset(pressed, 0, sizeof(pressed));
-    memset(unseen, 0, sizeof(unseen));
+    memset(reported, 0, sizeof(reported));
     assert(PostThreadMessageW(GetCurrentThreadId(), WM_SYSKEYDOWN, VK_F10, 1));
     assert(PeekMessageW(&msg, NULL, WM_SYSKEYDOWN, WM_SYSKEYUP, PM_REMOVE));
     assert(pressed[VK_F10] == 0x80);
@@ -515,16 +515,16 @@ static void test_key_event(void) {
     assert(PeekMessageW(&msg, NULL, WM_SYSKEYDOWN, WM_SYSKEYUP, PM_REMOVE));
     assert(pressed[VK_F10] == 0);
 
-    // A key already reported by GetAsyncKeyState (unseen=1) consumes its queued key-down
-    // without latching a second frame.
-    unseen['J'] = 1;
+    // A sample saw this press, and more samples and its release came before its message was taken.
     assert(PostThreadMessageW(GetCurrentThreadId(), WM_KEYDOWN, 'J', 1));
-    assert(PeekMessageW(&msg, NULL, WM_KEYDOWN, WM_KEYUP, PM_REMOVE));
-    assert(unseen['J'] == 0 && pressed['J'] == 0);
+    reported['J'] = GetTickCount() | 1;
+    Sleep(100);
+    answer_windows();
+    assert(pressed['J'] == 0);
 
-    // A second press after unseen was consumed latches normally.
+    // The next press is one of its own.
     assert(PostThreadMessageW(GetCurrentThreadId(), WM_KEYDOWN, 'J', 1));
-    assert(PeekMessageW(&msg, NULL, WM_KEYDOWN, WM_KEYUP, PM_REMOVE));
+    answer_windows();
     assert(pressed['J'] == 0x80);
 
     memset(pressed, 0, sizeof(pressed));

@@ -415,7 +415,10 @@ def pair_local(args, root):
             now = time.monotonic()
             if use_proxy and blackout_started is None and min(checked) >= args.blackout_frame:
                 with proxy.lock:
-                    proxy.blackout = True
+                    if args.blackout_seat is None:
+                        proxy.blackout = True
+                    else:
+                        proxy.mute = args.blackout_seat
                 blackout_started = now
                 print(
                     f"Simulated blackout started at checked={checked} "
@@ -435,6 +438,7 @@ def pair_local(args, root):
             ):
                 with proxy.lock:
                     proxy.blackout = False
+                    proxy.mute = None
                 blackout_lifted = True
                 print(
                     f"Simulated blackout lifted after {now - blackout_started:.2f}s",
@@ -931,6 +935,7 @@ def build_parser():
     parser.add_argument("--relay-listen")
     parser.add_argument("--relay-connect")
     parser.add_argument("--blackout-secs", type=float, default=0.0)
+    parser.add_argument("--blackout-seat", type=int, choices=(0, 1), help="only this seat's own packets go nowhere")
     parser.add_argument("--blackout-frame", type=int, default=1200)
     parser.add_argument("--address-change", action="store_true")
     parser.add_argument("--timeout-test", action="store_true")

@@ -22,33 +22,29 @@ static DWORD WINAPI worker(void *unused) {
     HMODULE library = LoadLibraryExW(L"qwave.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
     __typeof__(&QOSCreateHandle) create = library ? (void *)GetProcAddress(library, "QOSCreateHandle") : NULL;
     __typeof__(&QOSAddSocketToFlow) add = library ? (void *)GetProcAddress(library, "QOSAddSocketToFlow") : NULL;
-    __typeof__(&QOSRemoveSocketFromFlow) drop =
-        library ? (void *)GetProcAddress(library, "QOSRemoveSocketFromFlow") : NULL;
-    QOS_VERSION version = {1, 0};
+    __typeof__(&QOSCloseHandle) drop = library ? (void *)GetProcAddress(library, "QOSCloseHandle") : NULL;
     HANDLE qos = NULL;
-    DWORD error = ERROR_PROC_NOT_FOUND;
-    if (create && add && drop && !create(&version, &qos)) {
-        error = GetLastError();
-        qos = NULL;
-    }
-    QOS_FLOWID flow = 0;
-    SOCKET last = INVALID_SOCKET;
     for (BOOL said = FALSE;; said = TRUE) {
         WaitForSingleObject(wake, INFINITE);
         AcquireSRWLockExclusive(&guard);
         __typeof__(wanted) now = wanted;
         ReleaseSRWLockExclusive(&guard);
         BOOL done = FALSE;
-        if (qos) {
-            if (flow)
-                drop(qos, last, flow, 0);
-            flow = 0; // Has to be 0 to get a new flow.
-            last = now.socket;
-            // Not adaptive: Windows would send packets of its own to measure the connection.
-            done = add(qos, now.socket, (SOCKADDR *)&now.to, QOSTrafficTypeVoice, QOS_NON_ADAPTIVE_FLOW, &flow);
-            if (!done) {
+        DWORD error = ERROR_PROC_NOT_FOUND;
+        if (create && add && drop) {
+            // Standby ends a handle and everything marked with it, so each link gets a new one.
+            if (qos)
+                drop(qos);
+            QOS_VERSION version = {1, 0};
+            QOS_FLOWID flow = 0; // Has to be 0 to get a new flow.
+            if (!create(&version, &qos)) {
                 error = GetLastError();
-                flow = 0;
+                qos = NULL;
+            } else {
+                // Not adaptive: Windows would send packets of its own to measure the connection.
+                done = add(qos, now.socket, (SOCKADDR *)&now.to, QOSTrafficTypeVoice, QOS_NON_ADAPTIVE_FLOW, &flow);
+                if (!done)
+                    error = GetLastError();
             }
         }
         InterlockedExchange(&marked, done);
@@ -72,9 +68,7 @@ void priority_follow(SOCKET socket, const SOCKADDR *to, int length) {
         if (thread)
             CloseHandle(thread);
     }
-    // Reconnecting mostly finds the same address again.
-    if (wake && length <= (int)sizeof(wanted.to) &&
-        (wanted.socket != socket || wanted.length != length || memcmp(&wanted.to, to, length))) {
+    if (wake && length <= (int)sizeof(wanted.to)) {
         wanted.socket = socket;
         wanted.length = length;
         memcpy(&wanted.to, to, length);

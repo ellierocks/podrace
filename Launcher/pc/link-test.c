@@ -321,7 +321,7 @@ static void best_path(void) {
     for (uint32_t t = 0; t <= PATH_SETTLE_MS; t += 40) {
         path_heard(&paths, vpn, 10, start + t);
         if (t >= 200) {
-            path_heard(&paths, internet, t == 400 ? 30 : 55, start + t);
+            path_heard(&paths, internet, t == 800 ? 30 : 55, start + t);
             path_heard(&paths, other, 40, start + t);
         }
         const Path *path = path_choose(&paths, start + t, 0);
@@ -347,6 +347,18 @@ static void best_path(void) {
     path_heard(&paths, vpn, 0, start);
     path_heard(&paths, home, 1, start);
     assert(path_choose(&paths, start, 0)->at.port == home.port);
+
+    // One good moment is forgotten, whether the path was quiet since or not.
+    for (int quiet = 0; quiet < 2; ++quiet) {
+        paths = (Paths){0};
+        for (uint32_t t = 0; t <= PATH_SETTLE_MS; t += 40) {
+            path_heard(&paths, internet, 40, start + t);
+            if (t == 40 || t >= (quiet ? 640 : 80))
+                path_heard(&paths, other, t == 40 ? 10 : 400, start + t);
+        }
+        const Path *path = path_choose(&paths, start + PATH_SETTLE_MS, 0);
+        assert(path->at.port == internet.port && path->rtt == 40);
+    }
 
     // A full list gives up the one that has been quiet longest.
     paths = (Paths){0};
