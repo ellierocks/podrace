@@ -16,8 +16,8 @@ An x86-64 PC and a 64-bit Vulkan driver, which most desktops have. SteamOS, Bazz
 ## Podrace's Wine
 
 The first time you open **PC**, Podrace downloads Valve's Proton without Steam, in
-[Kron4ek's builds](https://github.com/Kron4ek/Wine-Builds): about 75 MB, and 1.2 GB on your disk. With **Check for updates** on, it
-looks for a newer one the first time you open **PC** after starting it, and takes it a week after it came out. A new version is set up and tried beside the one
+[Kron4ek's builds](https://github.com/Kron4ek/Wine-Builds): about 75 MB, and 1.2 GB on your disk. Each Podrace uses
+the version it was tested with, so a newer one comes with an update of Podrace. It's set up and tried beside the one
 you have, never while a game is open. If it doesn't work on your computer, you keep the one you had.
 
 It's in `~/.local/share/podrace/wine`, with a Wine prefix of its own. Podrace never changes the prefix your game is in. Your saves,

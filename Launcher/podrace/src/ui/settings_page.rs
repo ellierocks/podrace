@@ -173,7 +173,7 @@ impl App {
             if pc::WINE && pc::prefix_ready(&pc::prefix(&self.dirs.data)) {
                 let own = pc::own_wine::kept().then(|| pc::own_wine::current(&self.dirs.data, pc::own_wine::Kind::usual())).flatten();
                 let text = match own {
-                    Some((version, _)) => Some(format!("Podrace runs the game in a Wine it keeps up to date ({}).", pc::own_wine::name(&version))),
+                    Some((version, _)) => Some(format!("Podrace runs the game in the Wine it was tested with ({}).", pc::own_wine::name(&version))),
                     None => self.linux_report().and_then(|r| r.wine_version).map(|version| {
                         format!("Podrace runs the game in its own Wine prefix ({version}).")
                     }),

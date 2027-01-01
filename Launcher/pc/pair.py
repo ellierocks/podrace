@@ -87,6 +87,34 @@ def keep_shots(args, root):
         print(f"Picture {shot}", flush=True)
 
 
+def wine():
+    """The Wine that players get, where the launcher has put it. The system's can behave differently: only Proton's
+    called the launcher's pipe something else, and then no replay opened."""
+    data = Path(os.getenv("XDG_DATA_HOME") or Path.home() / ".local/share")
+    own = data / "podrace/wine/current/bin/wine"
+    return os.getenv("PODRACE_WINE") or (str(own) if own.exists() else "wine")
+
+
+def recorded_saves(path):
+    """Each save and options file a recording began with (docs/pc-replay-format.md, SAVES)."""
+    data, at = path.read_bytes(), 8
+    while at + 5 <= len(data):
+        tag, size = struct.unpack_from("<BI", data, at)
+        if tag == 2:
+            break
+        at += 9 + size
+    else:
+        return
+    at += 5
+    files, at = struct.unpack_from("<H", data, at)[0], at + 2
+    for _ in range(files):
+        length, at = struct.unpack_from("<H", data, at)[0], at + 2
+        name, at = data[at:at + length].decode(), at + length
+        size, at = struct.unpack_from("<I", data, at)[0], at + 4
+        yield name, data[at:at + size]
+        at += size
+
+
 def launch_seat(args, root, seat, run, me, peer, base_env, extra_env=None):
     folder = root / str(seat)
     folder.mkdir()
@@ -102,6 +130,10 @@ def launch_seat(args, root, seat, run, me, peer, base_env, extra_env=None):
         own = Path(args.options[seat]).resolve()
         shutil.copyfile(host, folder / "SWLEGO.BIN")
         extra_env = dict(extra_env or {}, PODRACE_PC_OPTIONS=str(own))
+    for name, data in recorded_saves(args.play) if args.play else ():
+        file = folder / name
+        file.parent.mkdir(exist_ok=True)
+        file.write_bytes(data)
     if args.resume:
         shutil.copytree(args.saves, folder, dirs_exist_ok=True)
         script = resume(seat)
@@ -150,7 +182,7 @@ def launch_seat(args, root, seat, run, me, peer, base_env, extra_env=None):
     if os.name == "nt":
         cmd = [str(args.runner)]
     else:
-        cmd = [os.getenv("PODRACE_WINE", "wine"), str(args.runner)]
+        cmd = [wine(), str(args.runner)]
     return subprocess.Popen(
         cmd,
         cwd=folder,
@@ -185,7 +217,7 @@ def silence(env):
 def prepare_env(args):
     if os.name == "nt":
         return dict(os.environ, PODRACE_PC_MODS=args.mods, PODRACE_PC_MOD_OPTIONS=args.mod_options)
-    wine = os.getenv("PODRACE_WINE", "wine")
+    program = wine()
     env = dict(
         os.environ,
         WINEPREFIX=str(args.prefix),
@@ -199,10 +231,10 @@ def prepare_env(args):
         SDL_HIDAPI_LIBUSB="0",
     )
     if not (args.prefix / "system.reg").exists():
-        subprocess.run([wine, "wineboot", "--init"], env=env, check=True, timeout=120)
+        subprocess.run([program, "wineboot", "--init"], env=env, check=True, timeout=120)
     silence(env)
     if args.no_sound:
-        driver = [wine, "reg", "{}", r"HKCU\Software\Wine\Drivers", "/v", "Audio", "/f"]
+        driver = [program, "reg", "{}", r"HKCU\Software\Wine\Drivers", "/v", "Audio", "/f"]
         driver_set = [a.format("add") for a in driver] + ["/d", ""]
         subprocess.run(driver_set, env=env, check=True, capture_output=True)
         atexit.register(subprocess.run, [a.format("delete") for a in driver], env=env, capture_output=True)
@@ -695,6 +727,8 @@ def play(args, root):
         "PODRACE_PC_ROOM_FRAMES": str(args.room_frames),
         "PODRACE_PC_TOUR": "3" if args.rooms else "2" if args.soak is not None else "1" if args.tour else "",
     }
+    if not args.live and os.name != "nt":
+        extra["PODRACE_PC_LOCAL_PIPE"] = "1"  # As the launcher does (prepare_command in podrace/src/pc.rs).
     if args.live:
         live = root / "live.podrace-pc"
         live.touch()

@@ -38,7 +38,8 @@ a second controller of the same kind. **Keyboard only** ignores controllers. **S
 **Reset player 1**, or **2**, puts that player's keys back to the defaults, or the buttons if you've picked a controller.
 
 If your stick drifts, or no longer goes all the way on one side, click **Calibrate** under **Stick** there: let go of the stick,
-roll it around its edge twice, then push it and let go five times. That also sets a dead zone that hides where your stick comes to
+roll it around its edge twice, then push it and let go five times. On the GameCube adapter it asks for each of the eight notches
+instead: hold the stick there for a moment, as you would in the game, and let go. That also sets a dead zone that hides where your stick comes to
 rest. You can change it with **Dead zone**: bigger if you move by yourself, smaller to start walking sooner. It's 24% at
 first, and running always takes the same push. If **Controls** then sees another type of controller at that number, it leaves the
 calibration out until the first type is back. Two controllers of the same type look alike, so calibrate again when you swap those.

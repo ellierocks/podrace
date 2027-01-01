@@ -481,7 +481,17 @@ fn render_ui_previews() {
         rolling.feed([900 + (x * far) as i16, -600 + (y * far) as i16], began);
     }
     let shape = crate::pc_stick::Shape { rest: rolling.rest.unwrap(), ways: rolling.ways().map(Option::unwrap) };
-    let img = rasterize_egui(900, 1300, |ui| {
+    // The same after another turn, when it asks for the first notch.
+    let mut notch = crate::pc_stick::Rolling::new(5, true);
+    for ms in (0..700).step_by(16) {
+        notch.feed([900, -600], began + std::time::Duration::from_millis(ms));
+    }
+    for degrees in 0..740 {
+        let (y, x) = (degrees as f32).to_radians().sin_cos();
+        let far = 21_000.0 / ((degrees as f32).rem_euclid(45.0) - 22.5).to_radians().cos();
+        notch.feed([900 + (x * far) as i16, -600 + (y * far) as i16], began);
+    }
+    let img = rasterize_egui(900, 1560, |ui| {
         page_body(ui, |ui| {
             use super::stick_card::{stick_card, DeadView, StickView};
             let mut show = |saved, another, rolling, now, percent| {
@@ -493,6 +503,7 @@ fn render_ui_previews() {
             };
             show(None, false, None, [900, -600], 24);
             show(None, false, Some(&rolling), [21_000, 6_000], 24);
+            show(None, false, Some(&notch), [900, 9_000], 24);
             show(Some(&shape), false, None, [900, -600], 38);
             show(Some(&shape), true, None, [900, -600], 24);
         });

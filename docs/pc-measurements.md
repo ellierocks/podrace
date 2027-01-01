@@ -942,6 +942,17 @@ differences say nothing.
 | 11.23, Kron4ek's WoW64 build | 1,094 of 1,131 | 16.65 / 17.71 | 1.41 / 2.73 |
 | Proton on its Wayland driver, no XWayland | 1,106 of 1,129 | 16.66 / 17.59 | 1.58 / 3.18 |
 
+The same again that day with the other builds Kron4ek makes, on his WoW64 ones only: three runs of 1,500 steps each, one at a time in changing order.
+
+| Wine | Within 1 ms, all three | Worst frame ms, each run | Replay, seeking, live and a linked tour |
+|---|---|---|---|
+| Proton 11.0-3 | 2,475 of 2,508 (98.7%) | 19.49, 20.06, 19.57 | Pass |
+| 11.23 | 2,434 of 2,507 (97.1%) | 34.77, 21.77, 40.63 | Pass |
+| 11.23 staging | 2,396 of 2,508 (95.5%) | 22.35, 35.57, 36.66 | Pass |
+| 12.0-rc2 | 2,433 of 2,508 (97.0%) | 20.71, 19.47, 21.37 | Pass |
+
+- **Proton stays,** and each Podrace names the version it was tested with. It used to take the newest by itself.
+- **Proton calls a pipe a character device** (`GetFileType`), where the others say pipe. Up to 1.1.6 no replay opened in it for that reason.
 - **Proton paces as well as the newest Wine,** so the one Podrace keeps was picked for what it needs: glibc 2.25, no 32-bit libraries, and a
   74 MB download. GE-Proton needs glibc 2.38, which Debian 12 and Ubuntu 22.04 don't have, and is 571 MB.
 - **A recording made on Wine 11.23 verified under Proton,** played without its stored states.

@@ -23,11 +23,11 @@ use super::{ensure_prefix, find_runner, needs_wine, prefix, prefix_ready, waylan
 use crate::update;
 
 const RELEASES: &str = "https://api.github.com/repos/Kron4ek/Wine-Builds/releases";
-/// Plain Wine changes its Wayland driver often, so this is the version the game was tried with: scaled desktops,
-/// and more than one screen (docs/pc-measurements.md). Try those again before changing it.
+/// The version each release of Podrace was tested with, so that no player gets one that nobody tried: replays didn't
+/// open in this one at first. Before changing it, run pc/checks.py on it and compare its pacing (docs/pc-measurements.md).
+const PROTON: &str = "11.0-3";
+/// The same for Wayland. Plain Wine changes that driver often, so try scaled desktops and more than one screen too.
 const FOR_WAYLAND: &str = "11.23";
-/// A version is taken this many days after it came out, so that one that is withdrawn never gets here.
-const SETTLED_DAYS: u64 = 7;
 const CURRENT: &str = "current";
 /// Names the last version that didn't work on this computer, which isn't tried again.
 const REFUSED: &str = "refused";
@@ -47,6 +47,14 @@ impl Kind {
     /// The one for everything here, other than a game that was asked to use Wayland.
     pub fn usual() -> Self {
         if wayland::alone() { Self::Wayland } else { Self::Proton }
+    }
+
+    /// What the releases' tags and files have before the version, and the version to use.
+    fn wanted(self) -> (&'static str, &'static str) {
+        match self {
+            Self::Proton => ("proton-", PROTON),
+            Self::Wayland => ("", FOR_WAYLAND),
+        }
     }
 
     fn folder(self, data: &Path) -> PathBuf {
@@ -144,35 +152,20 @@ pub(super) fn program_for(prefix: &Path) -> Option<PathBuf> {
     (prefix == prefix_of(build) && wine.is_file()).then_some(wine)
 }
 
-/// Looks for a newer version and downloads it. Gives `Downloaded` or `Current`. Off the UI thread.
+/// Downloads the version this Podrace wants, if it isn't here. Gives `Downloaded` or `Current`. Off the UI thread.
 pub fn look(data: &Path, kind: Kind, waits: &[Duration], step: impl Fn(Status)) -> Result<Status, String> {
-    step(Status::Checking);
-    let get = |url: &str| update::retry(waits, std::thread::sleep, || update::get(url));
+    let (prefix, wanted) = kind.wanted();
     let have = current(data, kind).map(|(version, _)| version);
-    let build = match kind {
-        Kind::Proton => {
-            let releases = get(&format!("{RELEASES}?per_page=100"))?;
-            newest(releases.as_array().map(Vec::as_slice).unwrap_or_default(), &days_ago(SETTLED_DAYS))
-        }
-        Kind::Wayland => {
-            if let Some(version) = have.filter(|v| v == FOR_WAYLAND) {
-                return Ok(Status::Current(version));
-            }
-            build_of(&get(&format!("{RELEASES}/tags/{FOR_WAYLAND}"))?, "")
-        }
-    };
-    let build = build.ok_or("GitHub lists no Wine for this system")?;
-    let have = current(data, kind).map(|(version, _)| version);
-    if let Some(version) = have.filter(|v| kind == Kind::Proton && number(v) >= number(&build.version)) {
+    if let Some(version) = have.clone().filter(|v| v == wanted) {
         return Ok(Status::Current(version));
     }
     let root = kind.folder(data);
-    if std::fs::read_to_string(root.join(REFUSED)).is_ok_and(|refused| refused.trim() == build.version) {
-        return match current(data, kind) {
-            Some((version, _)) => Ok(Status::Current(version)),
-            None => Err(format!("{} didn't work on this computer", name(&build.version))),
-        };
+    if std::fs::read_to_string(root.join(REFUSED)).is_ok_and(|refused| refused.trim() == wanted) {
+        return have.map(Status::Current).ok_or_else(|| format!("{} didn't work on this computer", name(wanted)));
     }
+    step(Status::Checking);
+    let release = update::retry(waits, std::thread::sleep, || update::get(&format!("{RELEASES}/tags/{prefix}{wanted}")))?;
+    let build = build_of(&release, prefix).ok_or("GitHub lists no Wine for this system")?;
     step(Status::Downloading(build.version.clone()));
     let downloads = root.join(DOWNLOADS);
     std::fs::create_dir_all(&downloads).map_err(|e| format!("couldn't make {}: {e}", downloads.display()))?;
@@ -312,16 +305,6 @@ fn number(version: &str) -> Option<[u32; 3]> {
     Some([major.parse().ok()?, minor.parse().ok()?, patch.parse().ok()?])
 }
 
-/// The newest Proton in GitHub's list that came out before `settled`, a time as GitHub writes it.
-fn newest(releases: &[serde_json::Value], settled: &str) -> Option<Build> {
-    releases
-        .iter()
-        .filter(|r| !r["draft"].as_bool().unwrap_or(false) && !r["prerelease"].as_bool().unwrap_or(false))
-        .filter(|r| r["published_at"].as_str().is_some_and(|at| at < settled))
-        .filter_map(|r| build_of(r, "proton-"))
-        .max_by_key(|build| number(&build.version))
-}
-
 /// What to download of a release whose tag is `prefix` and the version.
 fn build_of(release: &serde_json::Value, prefix: &str) -> Option<Build> {
     let version = release["tag_name"].as_str()?.strip_prefix(prefix)?;
@@ -333,27 +316,6 @@ fn build_of(release: &serde_json::Value, prefix: &str) -> Option<Build> {
         found["browser_download_url"].as_str().map(str::to_string)
     };
     Some(Build { version: version.into(), url: asset(&name)?, sums: asset("sha256sums.txt")?, name })
-}
-
-/// The time this many days ago, as GitHub writes it.
-fn days_ago(days: u64) -> String {
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
-    timestamp(now.as_secs().saturating_sub(days * 24 * 60 * 60))
-}
-
-fn timestamp(seconds: u64) -> String {
-    // Howard Hinnant's civil_from_days, for days since 1970.
-    let days = seconds / 86400 + 719_468;
-    let era = days / 146_097;
-    let of_era = days % 146_097;
-    let year = (of_era - of_era / 1460 + of_era / 36_524 - of_era / 146_096) / 365;
-    let of_year = of_era - (365 * year + year / 4 - year / 100);
-    let shifted = (5 * of_year + 2) / 153;
-    let day = of_year - (153 * shifted + 2) / 5 + 1;
-    let month = if shifted < 10 { shifted + 3 } else { shifted - 9 };
-    let year = year + era * 400 + u64::from(month <= 2);
-    let (h, m, s) = (seconds / 3600 % 24, seconds / 60 % 60, seconds % 60);
-    format!("{year:04}-{month:02}-{day:02}T{h:02}:{m:02}:{s:02}Z")
 }
 
 /// What only building programs against Wine needs, a seventh of it all.
@@ -412,29 +374,20 @@ mod tests {
     }
 
     #[test]
-    fn the_newest_settled_proton_is_taken() {
-        let of = |v: &str| format!("wine-proton-{v}-amd64-wow64.tar.xz");
-        let (a, b, c) = (of("11.0-3"), of("11.0-10"), of("11.0-11"));
-        let releases = [
-            release("12.0-rc2", "2026-12-01T00:00:00Z", &["wine-12.0-rc2-amd64-wow64.tar.xz", "sha256sums.txt"]),
-            release("proton-11.0-11", "2026-12-20T00:00:00Z", &[&c, "sha256sums.txt"]),
-            release("proton-11.0-3", "2026-11-25T12:01:28Z", &[&a, "sha256sums.txt"]),
-            release("proton-11.0-10", "2026-12-02T00:00:00Z", &[&b, "sha256sums.txt"]),
-            // Still being uploaded.
-            release("proton-12.0-1", "2026-12-03T00:00:00Z", &["sha256sums.txt"]),
-        ];
-        let build = newest(&releases, "2026-12-14T00:00:00Z").unwrap();
-        assert_eq!((build.version.as_str(), build.url), ("11.0-10", format!("https://x/{b}")));
-        assert_eq!(newest(&releases, "2026-12-21T00:00:00Z").unwrap().version, "11.0-11");
-        assert_eq!(newest(&releases, "2026-11-01T00:00:00Z"), None);
-    }
-
-    #[test]
-    fn times_are_written_as_github_does() {
-        assert_eq!(timestamp(0), "1970-01-01T00:00:00Z");
-        assert_eq!(timestamp(951_782_399), "2000-02-28T23:59:59Z");
-        assert_eq!(timestamp(951_782_400), "2000-02-29T00:00:00Z");
-        assert_eq!(timestamp(1_798_675_200), "2026-12-31T00:00:00Z");
+    fn the_version_this_podrace_wants_is_used() {
+        let data = tempfile::tempdir().unwrap();
+        let look = || look(data.path(), Kind::Proton, &[], |_| panic!("went online"));
+        let root = Kind::Proton.folder(data.path());
+        // One that doesn't work here isn't downloaded again, and the one from before stays.
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join(REFUSED), PROTON).unwrap();
+        assert!(look().unwrap_err().contains(PROTON));
+        fake(&root, "10.0-9");
+        switch(&root, "10.0-9").unwrap();
+        assert_eq!(look(), Ok(Status::Current("10.0-9".into())));
+        fake(&root, PROTON);
+        switch(&root, PROTON).unwrap();
+        assert_eq!(look(), Ok(Status::Current(PROTON.into())));
     }
 
     #[test]
@@ -511,7 +464,9 @@ mod tests {
     fn the_wine_for_wayland_is_one_version_with_a_folder_of_its_own() {
         let wine = release("11.23", "2026-11-29T18:23:06Z", &["wine-11.23-amd64-wow64.tar.xz", "sha256sums.txt"]);
         assert_eq!(build_of(&wine, "").unwrap().url, "https://x/wine-11.23-amd64-wow64.tar.xz");
-        assert_eq!(newest(&[wine], "2026-12-14T00:00:00Z"), None);
+        let file = "wine-proton-11.0-3-amd64-wow64.tar.xz";
+        let proton = release("proton-11.0-3", "2026-11-25T12:01:28Z", &[file, "sha256sums.txt"]);
+        assert_eq!(build_of(&proton, "proton-").unwrap().url, format!("https://x/{file}"));
         assert_eq!((name("11.23"), name("11.0-3")), ("Wine 11.23".into(), "Proton 11.0-3".into()));
 
         let data = tempfile::tempdir().unwrap();
@@ -531,7 +486,7 @@ mod tests {
     /// PODRACE_WINE_KIND: wayland, for that one. PODRACE_WINE_DATA: a data folder to fill. PODRACE_PC_RUNNER: podrace-pc.exe.
     #[test]
     #[ignore = "manual test that downloads Wine"]
-    fn gets_the_newest_wine() {
+    fn gets_the_wanted_wine() {
         let data = PathBuf::from(std::env::var_os("PODRACE_WINE_DATA").unwrap());
         let kind = if std::env::var_os("PODRACE_WINE_KIND").is_some() { Kind::Wayland } else { Kind::Proton };
         let started = Instant::now();
