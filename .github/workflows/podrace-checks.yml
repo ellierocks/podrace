@@ -236,6 +236,7 @@ jobs:
           python3 modkit.py check
           python3 runtime/build.py --check
           cd ../../Tools/podrace
+          sudo apt-get update -q && sudo apt-get install -qy --no-install-recommends python3-numpy
           python3 -m unittest test_console_loads test_compare_loads test_fit_loads
 
   pc:
