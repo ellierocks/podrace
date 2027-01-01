@@ -100,6 +100,8 @@ pub(crate) struct App {
     pub(crate) replays: Option<Vec<replays::Replay>>,
     /// The recordings that are only on an SD card. They're in `replays` too.
     pub(crate) only_on_cards: Vec<console_replays::Run>,
+    /// How many recordings on the cards couldn't be read.
+    pub(crate) unreadable_on_cards: usize,
     pub(crate) cards: Vec<sd_cards::Card>,
     /// The guide to recording on a Wii is open, and the card picked in it.
     pub(crate) wii_guide: bool,
@@ -345,6 +347,7 @@ impl App {
             dolphin: None,
             replays: None,
             only_on_cards: Vec::new(),
+            unreadable_on_cards: 0,
             cards: Vec::new(),
             wii_guide: false,
             card_picked: None,

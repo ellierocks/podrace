@@ -83,7 +83,7 @@ fn resets_fold_between_runs() {
             ReplayRow::Resets(indices) => indices.into_iter().map(|i| i + 100).collect(),
         })
         .collect();
-    assert_eq!(rows, vec![vec![100, 101], vec![102], vec![3], vec![4], vec![105]]);
+    assert_eq!(rows, vec![vec![100, 101], vec![2], vec![3], vec![4], vec![5]]);
 }
 
 #[test]

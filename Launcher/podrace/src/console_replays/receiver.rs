@@ -160,7 +160,7 @@ impl Receiver {
 
     fn fail<T>(&mut self, why: &'static str) -> io::Result<T> {
         self.stage = Stage::Failed(why);
-        Err(io::Error::other(why))
+        Err(io::Error::new(io::ErrorKind::InvalidData, why))
     }
 
     fn header(&mut self, b: &Block, visit: &mut impl FnMut(ScanItem<'_>) -> io::Result<()>) -> io::Result<()> {
@@ -294,10 +294,13 @@ impl Receiver {
             Stage::Blocks => {}
         }
         if self.run.frames == 0 {
-            return Err(io::Error::other("No intact console frames"));
+            // Something is there, or the console was stopped before the game's first step.
+            let kind = if self.ended.is_some() { io::ErrorKind::InvalidData } else { io::ErrorKind::UnexpectedEof };
+            return Err(io::Error::new(kind, "No intact console frames"));
         }
         self.run.path = path.into();
         self.run.id = format!("{:x}", self.hash.finalize());
+        self.run.length = self.splitter.time.ms(self.run.frames);
         self.run.attempts = self.splitter.finish();
         Ok(self.run)
     }

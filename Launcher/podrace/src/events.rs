@@ -9,6 +9,8 @@ pub struct ReplayList {
     pub(crate) replays: Vec<replays::Replay>,
     pub(crate) cards: Vec<sd_cards::Card>,
     pub(crate) only_on_cards: Vec<console_replays::Run>,
+    /// How many recordings on the cards couldn't be read.
+    pub(crate) unreadable: usize,
     pub(crate) combined: Vec<combined_runs::CombinedRun>,
     pub(crate) suggestions: Vec<combined_runs::SuggestedChain>,
     /// The cards' signature from just before they were read.

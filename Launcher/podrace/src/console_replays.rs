@@ -167,6 +167,9 @@ pub struct Run {
     pub started: u64,
     pub number: u32,
     pub frames: u32,
+    /// How long it is by the console's clock, in milliseconds, if it says.
+    #[serde(default)]
+    pub length: Option<u32>,
     pub resets: u32,
     pub level: i32,
     pub finished: bool,
@@ -223,7 +226,7 @@ impl Run {
             path: self.path.clone(),
             meta: self.meta(),
             frames: self.frames,
-            length: None,
+            length: self.length,
             size: fs::metadata(&self.path).map_or(0, |m| m.len()),
             progress: None,
             code_names: self.code_names.clone(),
@@ -676,6 +679,14 @@ fn signature_for(cards: &[PathBuf]) -> u64 {
     u64::from_le_bytes(hash.finalize()[..8].try_into().unwrap())
 }
 
+/// How many recordings on these cards `list` left out because they're damaged or the recorder is newer than
+/// this Podrace. One with nothing in it, as the Wii was stopped before the game ran, isn't missed.
+pub fn unreadable(cards: &[PathBuf], root: &Path) -> usize {
+    let known: HashSet<_> = on_cards(cards, root).into_iter().map(|run| run.path).collect();
+    let others = cards.iter().flat_map(|card| card_files(card)).filter(|file| !known.contains(file));
+    others.filter(|file| read(file).is_err_and(|e| e.kind() == io::ErrorKind::InvalidData)).count()
+}
+
 /// The recordings on these cards, and which of them are among the `local` ones already.
 pub fn list(cards: &[PathBuf], root: &Path, local: &[Replay]) -> Vec<Run> {
     let mut runs: Vec<_> = on_cards(cards, root);
@@ -832,6 +843,8 @@ pub(crate) mod tests {
             attempts_of(&session(&[&[title], &[&NEW_GAME, EARLY], &[title], &[&NEW_GAME, EARLY], &[title]]));
         let parts: Vec<_> = attempts.iter().map(|a| (a.start, a.end)).collect();
         assert_eq!(parts, [(200, 800), (1000, 1600)]);
+        // By the clock, which has 20 ms for each of these steps and not a frame's 16.7.
+        assert_eq!(attempts[0].length, Some(600 * 20));
         // A recording can start by loading a save. Going back to the title without a reset is no boot.
         let attempts = attempts_of(&session(&[&[&LOAD_GAME, EARLY, &NEW_GAME[1..], EARLY]]));
         let parts: Vec<_> = attempts.iter().map(|a| (a.start, a.end, a.alone)).collect();
@@ -1029,6 +1042,24 @@ pub(crate) mod tests {
         assert_eq!(stored["files"].as_object().unwrap().len(), 2);
         assert_eq!(on_cards(&cards, root.path()).len(), 2);
         assert_eq!(fs::read_to_string(root.path().join(SD_INDEX)).unwrap(), index);
+    }
+
+    #[test]
+    fn only_a_recording_with_something_in_it_is_unreadable() {
+        let (card, root) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let folder = card.path().join("podrace/replays/2026-12");
+        fs::create_dir_all(&folder).unwrap();
+        fixture(&folder.join("good.podrace"));
+        let whole = fs::read(folder.join("good.podrace")).unwrap();
+        let first = whole.chunks(SECTOR).position(|sector| &sector[..4] == b"PAD1").unwrap() * SECTOR;
+        // Stopped before the game ran.
+        fs::write(folder.join("empty.podrace"), &whole[..first]).unwrap();
+        let cards = [card.path().to_path_buf()];
+        assert_eq!((on_cards(&cards, root.path()).len(), unreadable(&cards, root.path())), (1, 0));
+        // Something that this Podrace doesn't know comes before the steps.
+        let newer = [&whole[..first], &[7; SECTOR], &whole[first..]].concat();
+        fs::write(folder.join("newer.podrace"), newer).unwrap();
+        assert_eq!((on_cards(&cards, root.path()).len(), unreadable(&cards, root.path())), (1, 1));
     }
 
     #[test]
