@@ -13,6 +13,12 @@ REPEATS = 3
 # A lean this unlikely by chance counts, whatever its size.
 CHANCE = 0.05
 SAME, FASTER, SLOWER, UNKNOWN = "same", "faster", "slower", "can't tell"
+# All a recording against video can say: nothing is under the fastest time filmed.
+NO_FASTER = "no faster"
+# Times pooled from a few recordings: fewer than this don't show where the fastest and slowest lie.
+MANY = 5
+# Disc work of fewer requests than this is over in a few frames, and a frame either way is most of it.
+WORK_READS = 100
 # Some loads one way and some the other.
 DIFFERENT = "different"
 
@@ -57,6 +63,32 @@ def judge(reference, candidate, error, paired):
     return row
 
 
+def placed(ours, theirs):
+    """Times of one thing, pooled: does the candidate lie where the reference does? A few times span less
+    than the next one may fall outside, so a difference takes more than being outside them: every
+    candidate time on one side, and either enough of them that chance doesn't explain it, or the middle
+    further out than the reference times are apart."""
+    row = dict(reference=ours, candidate=theirs, differences=[], band=None, difference=None, outside=0,
+               verdict=UNKNOWN)
+    if ours:
+        low, high = min(ours), max(ours)
+        row["band"] = high - low
+        row["outside"] = sum(not low <= v <= high for v in theirs)
+    if ours and theirs:
+        middle = statistics.median(theirs)
+        row["difference"] = middle - statistics.median(ours)
+        if len(ours) >= MANY:
+            if low <= middle <= high:
+                row["verdict"] = SAME
+            elif all(v < low for v in theirs) or all(v > high for v in theirs):
+                # How often the candidate's times would all be the lowest, or all the highest, by chance.
+                chance = 2 / math.comb(len(ours) + len(theirs), len(theirs))
+                far = low - middle if middle < low else middle - high
+                if chance < CHANCE or far > max(row["band"], 1):
+                    row["verdict"] = FASTER if middle < low else SLOWER
+    return row
+
+
 def openings(result, names):
     """{load: frames} for one run. A load it made more than once counts once."""
     return {name: statistics.median(result["loads"][name]) for name in names if result["loads"].get(name)}
@@ -81,6 +113,24 @@ def requests(result, names):
     return {name: tuple(statistics.median(column) for column in zip(*rows)) for name, rows in found.items()}
 
 
+def work(result):
+    """[{(level, target, DVD requests, bytes asked for): frames}] from a recording that counts its DVD
+    requests, one for each start of the game: every time the game's disc queue was busy. The same
+    requests for the same bytes are the same work, whoever played and whatever else they did."""
+    starts = {}
+    for row in result.get("transitions", []):
+        if row["kind"] == "queue" and row.get("reads", 0) >= WORK_READS:
+            key = row["level"], row["target"], row["reads"], row["requested_bytes"]
+            starts.setdefault(row.get("boot", 0), {}).setdefault(key, []).append(row["frames"])
+    return [{key: statistics.median(values) for key, values in start.items()} for start in starts.values()]
+
+
+def floor(row, error):
+    """Whether the middle of the candidate's times is under the fastest reference time."""
+    return (len(row["reference"]) >= REPEATS and bool(row["candidate"])
+            and statistics.median(row["candidate"]) < min(row["reference"]) - error)
+
+
 def compare(reference, candidate, names, footage_error=1, paired=False):
     """`reference` and `candidate`: results from load-times.py. `paired`: they are in the order the runs
     were made, and the nth of each were made one after the other on one Wii."""
@@ -99,7 +149,8 @@ def compare(reference, candidate, names, footage_error=1, paired=False):
             row = judge([run.get(key) for run in per_run[:len(reference)]],
                         [run.get(key) for run in per_run[len(reference):]], error, paired)
             if mixed:
-                row["verdict"] = UNKNOWN
+                # Their ends are in different places, so only a time under every reference time counts.
+                row["verdict"] = FASTER if floor(row, error) else UNKNOWN
             rows[key] = row
         return rows
 
@@ -112,7 +163,8 @@ def compare(reference, candidate, names, footage_error=1, paired=False):
     total = judge(totals[:len(reference)], totals[len(reference):], 0, paired)
     total["loads"] = len(common)
     if mixed:
-        total["verdict"] = UNKNOWN
+        # Each load can be off by `error` for being filmed, so their sum by that for each.
+        total["verdict"] = FASTER if floor(total, error * len(common)) else UNKNOWN
 
     # A small gain hides in what a run varies by, but not in which way each pair went. The loads of one
     # run can all be off together, so they don't count one by one here: only whole pairs do.
@@ -124,14 +176,33 @@ def compare(reference, candidate, names, footage_error=1, paired=False):
         if chance < CHANCE and not mixed:
             lean["verdict"] = FASTER if below > above else SLOWER
 
+    # Two recordings that count their DVD requests: the same disc work, each start of the game on its own,
+    # so a recording that starts the game three times gives three times for the title screen.
+    pieces, start = {}, None
+    if sources == {"recording"}:
+        ours = [s for r in reference for s in work(r)]
+        theirs = [s for r in candidate for s in work(r)]
+        for key in sorted(set().union(*ours) & set().union(*theirs)):
+            pieces[key] = placed([s[key] for s in ours if key in s], [s[key] for s in theirs if key in s])
+        # Over a start: the pieces with enough reference times, in the starts that have them all.
+        judged = [key for key, row in pieces.items() if len(row["reference"]) >= MANY]
+        if judged:
+            start = placed(*([sum(s[key] for key in judged) for s in side if all(key in s for key in judged)]
+                             for side in (ours, theirs)))
+            start["loads"] = len(judged)
+
     # Any load that differs counts, as does the sum or the lean, since each can show what the others hide.
-    found = {row["verdict"] for row in loads.values()} | {total["verdict"], lean and lean["verdict"]}
+    found = ({row["verdict"] for row in loads.values()} | {row["verdict"] for row in pieces.values()}
+             | {total["verdict"], lean and lean["verdict"], start and start["verdict"]})
+    compared = sum(bool(row["reference"] and row["candidate"]) for row in loads.values())
     if FASTER in found and SLOWER in found:
         verdict = DIFFERENT
     elif found & {FASTER, SLOWER}:
         verdict = FASTER if FASTER in found else SLOWER
+    elif mixed:
+        verdict = NO_FASTER if compared and len(reference) >= REPEATS else UNKNOWN
     else:
-        verdict = SAME if total["verdict"] == SAME else UNKNOWN
+        verdict = SAME if SAME in (total["verdict"], start and start["verdict"]) else UNKNOWN
 
     room_runs = [rooms(r) for r in runs]
     shared = sorted(set().union(*room_runs[:len(reference)]) & set().union(*room_runs[len(reference):]))
@@ -146,7 +217,7 @@ def compare(reference, candidate, names, footage_error=1, paired=False):
     return dict(music=bool(runs[0].get("music")), sources=sorted(sources), paired=paired,
                 reference_runs=len(reference), candidate_runs=len(candidate), loads=loads, total=total,
                 lean=lean, verdict=verdict, rooms=table(room_runs, shared) if sources == {"recording"} else {},
-                requests=counts)
+                requests=counts, work=pieces, start=start, compared=compared)
 
 
 def spread(values):
@@ -179,7 +250,7 @@ def render(result, reference="reference", candidate="candidate"):
              f'from {" and ".join(result["sources"])}. Frames.']
     if len(result["sources"]) > 1:
         lines.append("A video and a recording put a load's ends in different places, so these can't be "
-                     "compared. Measure both the same way.")
+                     f"matched. All that counts is a load under the fastest {reference} time.")
     if result["reference_runs"] < REPEATS:
         lines.append(f"Under {REPEATS} {reference} runs can't show how much a load varies by itself.")
 
@@ -214,6 +285,23 @@ def render(result, reference="reference", candidate="candidate"):
                         if lean["verdict"] else "Chance alone does that often enough. Six pairs that all go "
                                                 "one way are the fewest that count.")
                      if total["differences"] else "No pairs to compare.")
+    if len(result["sources"]) > 1 and result["reference_runs"] >= REPEATS:
+        under = [name for name, row in result["loads"].items() if row["verdict"] == FASTER]
+        lines.append(f'Of the {result["compared"]} loads compared, '
+                     + (f'{len(under)} are under the fastest {reference} time: {", ".join(under)}.' if under
+                        else f'none is under the fastest {reference} time.'))
+    if result["work"]:
+        table("Disc work: level, next level, DVD requests, bytes", result["work"],
+              lambda key: f'{key[0]}, {"-" if key[1] == 255 else key[1]}, {key[2]}, {key[3]}')
+        lines.append("")
+        lines.append("The same requests for the same bytes, each start of the game counted by itself. A verdict "
+                     f"takes {MANY} {reference} times. One time outside them doesn't make a difference: all of "
+                     "them on one side do, if there are enough or they are far out.")
+        start = result["start"]
+        if start and start["difference"] is not None:
+            lines.append(f'Over the {start["loads"]} pieces with {MANY} {reference} times, in the starts that have them all: '
+                         f'{signed(start["difference"])} frames ({seconds(start["difference"])} s), where '
+                         f'{reference} starts differ by {start["band"]:g}. {start["verdict"].capitalize()}.')
     lines.append(f'**Verdict: {result["verdict"]}.**')
     if result["rooms"]:
         table("Room, from level to level", result["rooms"], lambda key: f"{key[0]} to {key[1]}")
