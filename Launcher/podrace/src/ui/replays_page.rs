@@ -1709,7 +1709,7 @@ impl<'a> RunCard<'a> {
         let m = &replay.meta;
         let compat = replay.compatibility();
         let attempt = shown.or_else(|| furthest(&replay.attempts));
-        let run = attempt.map(|a| &a.run);
+        let run = shown.map_or_else(|| replay.run(), |a| Some(&a.run));
         let practice = run.is_some_and(|run| run.practice().is_some());
         let reset = !practice && attempt.is_some_and(Attempt::is_reset);
         let mut badges = Vec::new();
