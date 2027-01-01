@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 import unittest
+from unittest import mock
 
 import fit_loads
 
@@ -46,6 +47,15 @@ class FitLoads(unittest.TestCase):
         self.assertAlmostEqual(off, 0)
         self.assertIn("Best shares: 60 for short pauses and 20", fit_loads.render(found))
 
+    def test_rounding_does_not_rule_out_the_fastest_time(self):
+        line = fit_loads.line
+        for off in (-1e-12, 1e-12):
+            def rounded(samples):
+                slopes, apart = line(samples)
+                return (slopes[0] + off, *slopes[1:]), apart
+            with mock.patch.object(fit_loads, "line", rounded):
+                self.assertEqual(self.fit(SHARES, (60, 20))["best"], (60, 20))
+
     def test_noise_moves_it_little_and_shows(self):
         found = self.fit(SHARES, (60, 20), jitter=.5)
         self.assertLessEqual(abs(found["best"][0] - 60), 15)
@@ -55,7 +65,7 @@ class FitLoads(unittest.TestCase):
     def test_never_recommends_a_load_under_the_fastest(self):
         found = self.fit(SHARES, (60, 20), jitter=.5)
         for row in found["rows"].values():
-            self.assertGreaterEqual(fit_loads.at(row["line"][0], found["best"]), row["target"][0])
+            self.assertGreaterEqual(fit_loads.at(row["line"][0], found["best"]), row["target"][0] - fit_loads.ROUNDING)
 
     def test_one_pass_recommends_nothing(self):
         found = self.fit([(50, 10)], (60, 20))

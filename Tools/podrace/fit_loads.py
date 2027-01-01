@@ -17,6 +17,8 @@ USUAL = (50, 10)
 SHARES = range(0, 101, 5)
 # Shares this close to the best, in frames a load, are as good: the loads themselves vary by more.
 AS_GOOD = .25
+# How far under the fastest time still counts as on it, in frames: only what rounding can do.
+ROUNDING = 1e-6
 
 
 def passes(result):
@@ -104,7 +106,7 @@ def fit(results, disc_channel, same_wii, names):
         tried = []
         for shares in itertools.product(SHARES, SHARES):
             times = [(at(row["line"][0], shares), row["target"]) for row in judged]
-            if all(time >= least for time, (least, _, _) in times):
+            if all(time >= least - ROUNDING for time, (least, _, _) in times):
                 tried.append((statistics.mean((time - aim) ** 2 for time, (_, aim, _) in times) ** .5, shares))
         if tried:
             least, best = min(tried)
