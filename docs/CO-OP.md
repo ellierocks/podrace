@@ -13,7 +13,7 @@ stranger's room is like running a program they gave you.
 2. The panel at the top of the room always says what to do next, or what's in the way.
 3. **This run** lists what the next run has on. **Change** beside it opens the options. When the host changes one that
    counts for both of you, you both ready up again. **Save a replay** there is your own choice, and stays that way for later
-   co-op runs in both games.
+   co-op runs in both games. So is **Practice**, for a replay that [isn't a run](REPLAYS.md#practice).
 4. You both click **I'm ready**, and the host clicks **Start the run**.
 
 **Chat** on the right is for the two of you: type and press Enter. It also lists what happens in the room, such as a lost

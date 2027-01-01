@@ -120,6 +120,20 @@ pub struct Saved {
     minikit: Point,
 }
 
+/// The game went from the middle of one chapter to another that the story doesn't go on to, as Baby menu does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Jump {
+    pub from: usize,
+    pub to: usize,
+    pub at: Point,
+}
+
+impl Jump {
+    fn told(&self) -> String {
+        format!("It jumped from {} to {}, as Baby menu does.", chapters::NAMES[self.from], chapters::NAMES[self.to])
+    }
+}
+
 /// What an attempt did, and when.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Run {
@@ -130,6 +144,15 @@ pub struct Run {
     /// The vehicle chapters that a mod or code completed without playing them.
     #[serde(default)]
     pub skipped: Vec<usize>,
+    /// The player had Practice on.
+    #[serde(default)]
+    pub marked: bool,
+    /// The first jump to another chapter.
+    #[serde(default)]
+    pub jumped: Option<Jump>,
+    /// It starts from a save, outside Free Play, and there is nothing that it goes on from. Only PC's can say so.
+    #[serde(default)]
+    pub from_save: bool,
     /// The last chapter it went into, if it didn't finish that one.
     pub current: Option<(usize, Point)>,
     /// How often it loaded a save.
@@ -171,6 +194,8 @@ impl Category {
 pub enum Verdict {
     Complete,
     NotComplete(String),
+    /// No attempt at a run, and why.
+    Practice(String),
     CantTell(String),
 }
 
@@ -287,6 +312,9 @@ impl Run {
         if !self.complete().is_empty() {
             return Verdict::Complete;
         }
+        if let Some(why) = self.practice() {
+            return Verdict::Practice(why);
+        }
         if !self.seen {
             return Verdict::CantTell("This recording doesn't say which levels it played.".into());
         }
@@ -294,6 +322,17 @@ impl Run {
             return Verdict::CantTell(NO_NEW_GAME.into());
         }
         Verdict::NotComplete(self.missing())
+    }
+
+    /// How it's known to be practice, if it is. A run that was finished never is.
+    pub fn practice(&self) -> Option<String> {
+        let why = match self.jumped {
+            _ if self.marked => MARKED.into(),
+            Some(jump) => jump.told(),
+            None if self.from_save => FROM_SAVE.into(),
+            None => return None,
+        };
+        self.complete().is_empty().then_some(why)
     }
 
     /// What it lacks for Any%.
@@ -351,6 +390,11 @@ impl Run {
         }
         if self.free_play().is_some_and(|part| part[0].shown.is_none()) {
             lines.push(EARLY_START.into());
+        }
+        // The verdict says so of practice.
+        if !lines.is_empty() {
+            lines.extend(self.marked.then(|| MARKED.into()));
+            lines.extend(self.jumped.map(|jump| jump.told()));
         }
         if self.untimed && !self.ends.is_empty() {
             lines.push(UNTIMED.into());
@@ -618,6 +662,9 @@ impl Tracker {
             self.visit = None;
             return;
         };
+        if let Some((from, _, false)) = self.visit {
+            self.left_for(from, chapter, at);
+        }
         if let Some(ended) = ends_chapter(level) {
             self.visited(level);
             self.end(ended, at);
@@ -640,6 +687,18 @@ impl Tracker {
                 run.seen = true;
                 run.table = table;
             }
+        }
+    }
+
+    /// The story goes from a chapter to the next, or over a vehicle chapter that a mod skips. Anything else takes the
+    /// diner or the title screen, or Baby menu.
+    fn left_for(&mut self, from: usize, to: usize, at: Point) {
+        let skips = to == from + 2 && VEHICLES.contains(&(from + 1));
+        if to == from || to == from + 1 || skips {
+            return;
+        }
+        if let Some(run) = self.run() {
+            run.jumped.get_or_insert(Jump { from, to, at });
         }
     }
 
@@ -781,6 +840,10 @@ pub fn timeline_events(
 /// Said of an attempt that started from a save, or whose start isn't in the recording.
 pub const NO_NEW_GAME: &str = "It doesn't start with a New Game.";
 
+/// Said of practice: that the player had it on, or that it started from a save.
+const MARKED: &str = "The Practice option was on.";
+const FROM_SAVE: &str = "It starts from a save, not with New Game.";
+
 /// Said of a recording without the save table.
 pub const NOT_IN_IT: &str = "Minikits, True Jedi and Free Play aren't in this recording.";
 
@@ -800,11 +863,13 @@ pub struct Best {
 
 impl Best {
     pub fn add(&mut self, run: &Run) {
-        if run.untimed {
+        if run.untimed || (run.marked && run.practice().is_some()) {
             return;
         }
-        // Without a New Game the first chapter's time isn't one to compare with.
-        for segment in run.segments().iter().filter(|s| s.end.is_some() && run.start.is_some()) {
+        // Without a New Game the first chapter's time isn't one to compare with. Baby menu can go to the last room of a
+        // chapter, so nothing after that counts either.
+        let counts = |end: Point| run.start.is_some() && run.jumped.is_none_or(|jump| end.frame < jump.at.frame);
+        for segment in run.segments().iter().filter(|s| s.end.is_some_and(counts)) {
             let best = &mut self.times[segment.chapter];
             self.beaten[segment.chapter] |= best.is_some_and(|b| b != segment.ms);
             *best = Some(best.map_or(segment.ms, |b| b.min(segment.ms)));
@@ -1199,6 +1264,52 @@ pub(crate) mod tests {
         runs.iter().for_each(|r| best.add(r));
         assert_eq!(best.times[..3], [Some(10_000), Some(10_000), None]);
         assert_eq!((best.sum(0..2), best.any_percent()), (Some(20_000), None));
+    }
+
+    #[test]
+    fn a_jump_out_of_a_chapter_makes_it_practice() {
+        let level = |c: usize| What::Level(LEVELS[c].0);
+        // The story goes to the next chapter, or over a vehicle chapter that a mod skips. The diner has a door to any.
+        for (from, between, to) in [(1, None, 1), (1, None, 2), (2, None, 4), (8, None, 10), (10, None, 12), (1, Some(DINER), 8), (8, Some(TITLE), 1)] {
+            let mut script = Script::default();
+            script.new_game().add(level(from));
+            if let Some(between) = between {
+                script.add(What::Level(between));
+            }
+            assert_eq!(script.add(level(to)).run().jumped, None, "{from} to {to}");
+        }
+
+        let mut script = Script::default();
+        script.new_game().play([0]).add(level(1)).add(level(8)).add(level(3)).play([4]);
+        let why = format!("It jumped from {} to {}, as Baby menu does.", chapters::NAMES[1], chapters::NAMES[8]);
+        assert_eq!(script.run().verdict(), Verdict::Practice(why.clone()));
+        // It can go to the last room of a chapter, so only what was finished before it can be the best.
+        let mut best = Best::default();
+        best.add(&script.run());
+        assert_eq!(best.times.iter().flatten().count(), 1);
+        assert_eq!(best.times[0], Some(10_000));
+        // One that finishes is judged as any other, with that said.
+        let run = script.play(0..STORY).run();
+        assert_eq!((run.verdict(), run.practice()), (Verdict::Complete, None));
+        assert!(run.evidence().contains(&why));
+    }
+
+    #[test]
+    fn what_the_player_marked_is_practice_unless_it_was_finished() {
+        let mut run = Script::default().new_game().play(0..3).run();
+        assert!(matches!(run.verdict(), Verdict::NotComplete(_)));
+        run.marked = true;
+        let marked = Verdict::Practice(MARKED.into());
+        assert_eq!(run.verdict(), marked);
+        assert_eq!(Run { marked: true, ..Run::default() }.verdict(), marked);
+        let mut best = Best::default();
+        best.add(&run);
+        assert_eq!(best, Best::default());
+        let run = Run { marked: true, ..Script::default().new_game().play(0..STORY).run() };
+        assert_eq!(run.verdict(), Verdict::Complete);
+        assert!(run.evidence().contains(&MARKED.into()));
+        best.add(&run);
+        assert!(best.any_percent().is_some());
     }
 
     #[test]

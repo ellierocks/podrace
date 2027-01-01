@@ -75,10 +75,14 @@ pub(super) fn verdict_line(ui: &mut egui::Ui, shown: Shown<'_>, watch_for: &[Str
             (text, GOOD)
         }
         Verdict::NotComplete(why) => (format!("Not complete   ·   {why}"), WEAK),
+        Verdict::Practice(why) => (format!("Practice   ·   {why}"), WEAK),
         Verdict::CantTell(why) => (format!("Can't tell   ·   {why}"), ACCENT),
     };
     let label = ui.add(egui::Label::new(RichText::new(text).color(color)).wrap());
-    label.on_hover_text(evidence(shown).join("\n"));
+    let evidence = evidence(shown);
+    if !evidence.is_empty() {
+        label.on_hover_text(evidence.join("\n"));
+    }
     if !watch_for.is_empty() {
         let text = format!("Had {} on. Check that the rules allow it.", watch_for.join(", "));
         ui.add(egui::Label::new(RichText::new(text).small().color(ACCENT)).wrap());
@@ -99,7 +103,9 @@ fn evidence(shown: Shown<'_>) -> Vec<String> {
         )),
         None => {}
     }
-    lines.push("Moderators still judge the video: a replay can't see codes from the diner, or glitches.".into());
+    if shown.run.practice().is_none() {
+        lines.push("Moderators still judge the video: a replay can't see codes from the diner, or glitches.".into());
+    }
     lines
 }
 

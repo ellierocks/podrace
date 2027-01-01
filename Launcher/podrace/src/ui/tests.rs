@@ -81,6 +81,43 @@ fn resets_fold_between_runs() {
 }
 
 #[test]
+fn practice_on_gamecube_folds_by_sitting() {
+    use crate::{attempts::Attempt, runs::Run};
+    // Ten minutes each, but the first was given up at once.
+    let replay = |started: u64, practice: bool| replays::Replay {
+        meta: replays::Meta { started, solo: true, practice, ..Default::default() },
+        frames: 36_000,
+        length: Some(600_000),
+        attempts: previews::only(Run { marked: practice, ..previews::run(100, 0..1, 1, None) }, 36_000),
+        ..Default::default()
+    };
+    let mut list = [
+        replay(90_000, true),
+        replay(89_000, true),
+        replay(88_390, true),
+        // 20 minutes and a second between them.
+        replay(86_589, true),
+        replay(85_000, false),
+        replay(84_000, true),
+        replay(83_000, false),
+        replay(82_000, true),
+    ];
+    let reset = Attempt { end: 600, run: Run { marked: true, ..previews::run(100, [], 1, None) }, ..list[1].attempts[0].clone() };
+    list[1].attempts = vec![reset];
+    (list[6].attempts[0].run.ends, list[6].attempts[0].end) = (vec![], 600);
+    let folded = |list: &[replays::Replay]| -> Vec<Vec<usize>> {
+        let cards: Vec<_> = list.iter().enumerate().map(|(i, r)| (Row::new(i, None), RunCard::gc(r, None, None))).collect();
+        replay_rows(&cards).iter().map(|row| row.all().iter().map(|r| r.index).collect()).collect()
+    };
+    // The one just played has a row of its own, and practice isn't a reset however short it was.
+    assert_eq!(folded(&list), [vec![0], vec![1, 2], vec![3], vec![4], vec![5], vec![6], vec![7]]);
+
+    let group: Vec<_> = list[1..3].iter().map(|r| RunCard::gc(r, None, None)).collect();
+    let texts: Vec<_> = rendered_text(600.0, 200.0, |ui| _ = folded_card(ui, &group, false)).into_iter().map(|(t, _)| t).collect();
+    assert!(texts.contains(&"2 replays".into()) && texts.iter().any(|t| t.starts_with("Practice")), "{texts:?}");
+}
+
+#[test]
 fn replay_card_renders_full_run_metadata_without_overflow() {
     let replay = replays::Replay {
         path: std::path::PathBuf::from("/tmp/2026-12-07_012000.podrace"),
@@ -843,7 +880,7 @@ fn render_ui_previews() {
     ];
     let temp = tempfile::tempdir().unwrap();
     let mut app = previews::app(temp.path(), true);
-    app.open_resets.insert(sample_replays[1].path.clone().into());
+    app.open_folds.insert(sample_replays[1].path.clone().into());
     app.replays = Some(sample_replays);
     let img = rasterize_egui(860, 1050, |ui| app.replays_page(ui));
     img.save(dir.join("replays.png")).unwrap();
@@ -871,6 +908,7 @@ fn pc_replay_card_shows_incompatible_warning_and_fits_width() {
             commit: String::new(),
             session: 0,
             start: String::new(),
+            practice: false,
         },
         mods: vec![crate::mods::Used { id: crate::mods::BABY_MENU.into(), name: "Baby menu".into(), version: "1.0".into(), changes_game: true, seats: vec![0, 1], ..Default::default() }],
         frames: 60 * 95,

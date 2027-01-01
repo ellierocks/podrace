@@ -13,9 +13,11 @@ Below are all your runs, the newest first, and [every attempt](#what-counts-as-a
 one. Click a run for its splits and details. **…** beside it has the rest: **Check**, **Save as video…**, **Export…**, **Open
 folder** and **Delete…**.
 
-- **Find a run** by chapter, player, date or filename. **Finished only** hides the ones that no category counts as complete.
+- **Find a run** by chapter, player, date or filename, or type `practice`. **Finished only** hides the ones that no category
+  counts as complete.
 - **What's saved:** **More** has **Save co-op runs**, which counts for both games, and **Save solo runs**, which GameCube and
-  PC each have their own: switch games to set the other. Turn off the one you don't want before a practice run. **Save a replay** under **Solo** is the same switch as the second.
+  PC each have their own: switch games to set the other. **Save a replay** under **Solo** is the same switch as the second.
+  For practice, see [below](#practice).
 - **Share a run:** **Export…** saves its file, and another player adds it with **Import…**.
 - **Resets** between two runs share one row, for example **12 resets**. They are the attempts that you gave up within five
   minutes, before you finished a chapter. **Show** opens them, and each can be watched and saved like any other.
@@ -46,6 +48,26 @@ How they are kept is different:
 
 If a recording has several, **Watch the whole recording** under **…** plays all of them. **Delete…** takes one attempt off the
 list, and the file goes with the last one. **Export…** on PC saves the whole file, because one attempt can't be cut out of it.
+
+### Practice
+
+Turn on **Practice**, under **Save a replay** on **Play**, before you start the game. The replay then says **Practice** and isn't
+taken for a run:
+
+- **It's one replay** for as long as the game is open, and not a row for each attempt. On GameCube, **New Game** still starts
+  another file, and those of one sitting share a row, for example **4 replays**.
+- **Its chapters aren't your best times**, though you still see how they compare.
+- **It isn't joined with a run**, even if you load that run's save.
+
+It stays on until you turn it off or close Podrace. In a room it's under **Change** beside **This run**, and is only about your own
+replay.
+
+If you forget it, Podrace still sees two kinds of practice, also in the replays you already have:
+
+- **A jump** from the middle of a chapter to another one that doesn't come next, as the Baby menu mod does.
+- **A start from a save** (PC) that isn't the run you just played, and isn't Free Play.
+
+A run that finishes a category is **Complete** and has its own row, even with **Practice** on.
 
 ## Watch a replay
 
@@ -114,8 +136,8 @@ It uses the encoder of an NVIDIA or AMD graphics card if there is one, and the p
 
 ## Whether a run is complete
 
-A run you click says **Complete**, **Not complete** with what's missing, or **Can't tell** with the reason. It follows the
-categories on [speedrun.com](https://www.speedrun.com/lsw).
+A run you click says **Complete**, **Not complete** with what's missing, [**Practice**](#practice) with how Podrace knows, or
+**Can't tell** with the reason. It follows the categories on [speedrun.com](https://www.speedrun.com/lsw).
 
 | Category | Complete when |
 |---|---|

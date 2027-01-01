@@ -113,6 +113,7 @@ table says otherwise.
 | `delay` | Input delay asked for: 0 for Auto, else 1 to 6 frames |
 | `exe_sha256` | SHA-256 of the game's executable |
 | `start` | The save that the run started from: `Free Play and Minikit Rush`, which comes with Podrace, or `Continued Free Play`, what the game saved in the last run from it. Missing for the player's own |
+| `practice` | `true` when the player had **Practice** on. Missing otherwise |
 
 ### SAVES (2)
 

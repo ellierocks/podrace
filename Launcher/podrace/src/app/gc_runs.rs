@@ -258,6 +258,7 @@ impl App {
                 fast_loads,
                 mods: used_mods,
                 start: start.save().into(),
+                practice: self.practice,
             };
             match replays::create(&replays::root(&self.dirs.data), &meta, codes.as_deref(), &card) {
                 Ok(path) => Some(path),
@@ -491,6 +492,7 @@ impl App {
                 fast_loads: self.solo_fast_loads,
                 mods: used_mods,
                 start: self.my_start(RoomMode::GameCube).save().into(),
+                practice: self.practice,
                 ..Default::default()
             };
             match replays::create(&replays::root(&self.dirs.data), &meta, codes.as_deref(), &card) {

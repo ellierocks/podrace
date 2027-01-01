@@ -103,6 +103,9 @@ pub struct Meta {
     /// The save that the run started from (`RunStart::save`). Empty for the player's own.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub start: String,
+    /// The player had Practice on.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub practice: bool,
 }
 
 impl Meta {
@@ -691,6 +694,7 @@ pub fn load(path: &Path) -> Option<Replay> {
     if meta.console.is_none() {
         attempts = timeline.attempts(new_game, &clock, held.frames);
     }
+    attempts.iter_mut().for_each(|attempt| attempt.run.marked = meta.practice);
     Some(Replay {
         path: path.to_path_buf(),
         frames: held.frames,

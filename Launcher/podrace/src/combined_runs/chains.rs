@@ -33,6 +33,10 @@ struct ChainCandidate {
     version: String,
     link_compat: Option<u32>,
     extras: Vec<String>,
+    /// The player had Practice on.
+    practice: bool,
+    /// A chain can start with it.
+    starts: bool,
 }
 
 impl ChainCandidate {
@@ -40,6 +44,8 @@ impl ChainCandidate {
         let mut extras = replay.meta.mod_names();
         extras.extend(replay.code_names.iter().cloned());
         Self {
+            practice: replay.meta.practice,
+            starts: true,
             path: replay.path.clone(),
             started: replay.meta.started,
             frames: replay.frames,
@@ -60,6 +66,8 @@ impl ChainCandidate {
             .map(|m| m.label_in(replay.meta.solo))
             .collect();
         Self {
+            practice: replay.meta.practice,
+            starts: replay.has_run(),
             path: replay.path.clone(),
             started: replay.meta.started,
             frames: replay.frames,
@@ -111,7 +119,7 @@ fn load_candidate(platform: Platform, path: &Path) -> Option<ChainCandidate> {
 }
 
 fn can_auto_chain_meta(prev: &ChainCandidate, cur: &ChainCandidate) -> bool {
-    if prev.solo != cur.solo || prev.extras != cur.extras {
+    if prev.practice || cur.practice || prev.solo != cur.solo || prev.extras != cur.extras {
         return false;
     }
     if !prev.solo
@@ -189,6 +197,7 @@ fn detect_chains_from_candidates(
     candidates.sort_by_key(|c| c.started);
 
     let n = candidates.len();
+    let starts: Vec<bool> = candidates.iter().map(|c| c.starts).collect();
     let mut adj_ok = vec![false; n - 1];
     let mut need_inspect = vec![false; n];
     for k in 0..n - 1 {
@@ -284,7 +293,7 @@ fn detect_chains_from_candidates(
     let mut deferred: Vec<(Vec<usize>, Vec<PathBuf>, Vec<SegmentInfo>)> = Vec::new();
     let mut i = 0;
     while i < n {
-        if i + 1 >= n || !adj_ok[i] {
+        if i + 1 >= n || !adj_ok[i] || !starts[i] {
             i += 1;
             continue;
         }

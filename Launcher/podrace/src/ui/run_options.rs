@@ -34,6 +34,7 @@ impl App {
                     "Background loads finish at once, and Skip intro is off.",
                     "Saves each solo run on the Replays page. Loads that the game runs in the background finish at once, so the replay plays back reliably.",
                 );
+                practice_option(ui, &mut self.practice, recorded);
                 option(
                     ui,
                     "Skip intro",
@@ -61,6 +62,8 @@ impl App {
             // What others watch is the recording.
             let shares = self.sharing.is_some().then_some(true);
             option(ui, "Save a replay", gc_solo, shares, "Saves each solo run on the Replays page.", "It doesn't change how the game plays.");
+            let recorded = shares.unwrap_or(*gc_solo);
+            practice_option(ui, &mut self.practice, recorded);
         }
         let host_dual = shared.map(|r| r.dual_core);
         let host_pause = shared.map(|r| r.pause_rollback_on_dropout);
@@ -124,6 +127,18 @@ impl App {
                 "This is for one run. The next starts from speedrun.com's save again.");
         }
     }
+}
+
+/// Marks the next replays as practice. Without one there is nothing to mark.
+pub(super) fn practice_option(ui: &mut egui::Ui, on: &mut bool, recorded: bool) {
+    option(
+        ui,
+        "Practice",
+        on,
+        (!recorded).then_some(false),
+        if recorded { "Marks the replay as practice, so it isn't taken for a run." } else { "Only for a replay that is saved." },
+        "Its times don't count as your best. A run that you finish still shows as complete. This stays on until you turn it off or close Podrace.",
+    );
 }
 
 /// The names of what's on, and a link to the page where they are picked. True when it was clicked.
@@ -231,6 +246,47 @@ mod tests {
             assert_eq!(app.settings.dual_core, seat == 0);
             app.sync_host_room_settings();
             assert_eq!(app.lobby.as_ref().unwrap().room_settings.dual_core, seat == 0);
+        }
+    }
+
+    #[test]
+    fn practice_is_for_a_replay_that_is_saved() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = previews::app(dir.path(), true);
+        app.settings.emulator = std::env::current_exe().ok();
+        let ctx = egui::Context::default();
+        style(&ctx);
+        let click = |app: &mut App| {
+            let mut frame = |events| {
+                let mut out = ctx.run_ui(egui::RawInput { events, ..Default::default() }, |ui| app.run_options(ui));
+                out.textures_delta.clear();
+                shape_texts(&out.shapes)
+            };
+            frame(vec![]);
+            let pos = rect(&frame(vec![]), "Practice").center();
+            let button = |pressed| egui::Event::PointerButton { pos, pressed, button: egui::PointerButton::Primary, modifiers: egui::Modifiers::NONE };
+            for events in [vec![egui::Event::PointerMoved(pos), button(true)], vec![button(false)]] {
+                frame(events);
+            }
+        };
+        for pc in [false, true] {
+            app.settings.play_pc = pc;
+            for (recorded, practice) in [(true, true), (false, true), (true, false)] {
+                (app.settings.pc_record_solo, app.settings.gc_record_solo) = (recorded, Some(recorded));
+                click(&mut app);
+                assert_eq!(app.practice, practice, "pc={pc} recorded={recorded}");
+            }
+            // In a room it's each player's own, and it shows without opening the options.
+            let game = if pc { RoomMode::Pc } else { RoomMode::GameCube };
+            previews::enter_room(&mut app, game, 1, true);
+            for (saves, practice, says) in [(true, true, "saving a practice replay"), (true, false, "saving a replay"), (false, true, "no replay")] {
+                (app.settings.save_replays, app.practice) = (saves, practice);
+                let shown = render(&mut app, 820.0, false);
+                assert!(shown.iter().any(|(s, _)| s.to_lowercase().contains(says)), "{says}: {shown:?}");
+            }
+            app.room_options = true;
+            rect(&render(&mut app, 820.0, false), "Practice");
+            (app.room_options, app.practice, app.lobby) = (false, false, None);
         }
     }
 

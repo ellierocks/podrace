@@ -108,12 +108,18 @@ impl From<PathBuf> for RunKey {
     }
 }
 
+/// Whether all of a recording with these attempts is practice.
+pub fn practice(attempts: &[Attempt]) -> bool {
+    !attempts.is_empty() && attempts.iter().all(|a| !a.deleted && a.run.practice().is_some())
+}
+
 /// The rows of a recording this long with these attempts, newest first. None stands for all of it, as when it has
-/// one attempt and little else.
+/// one attempt and little else, or is practice.
 pub fn rows(attempts: &[Attempt], frames: u32) -> Vec<Option<&Attempt>> {
     match attempts {
         [] => vec![None],
         [only] if only.start == 0 && frames.saturating_sub(only.end) <= BOOT_IN => vec![None],
+        _ if practice(attempts) => vec![None],
         _ => attempts.iter().rev().filter(|a| !a.deleted).map(Some).collect(),
     }
 }
@@ -195,6 +201,20 @@ mod tests {
         assert_eq!((key(Some(&two[0])), key(Some(&two[1])), key(None)), (1, 0, 0));
     }
 
+    #[test]
+    fn practice_has_one_row_if_it_is_all_there_is() {
+        let marked = Run { marked: true, ..Run::default() };
+        let attempt = |number: u32| Attempt { number, start: number * 1000, end: number * 1000 + 900, run: marked.clone(), ..Attempt::default() };
+        let mut two = [attempt(1), attempt(2)];
+        assert_eq!(rows(&two, 9000), [None]);
+        assert_eq!(rows(&two[..1], 90_000), [None]);
+        two[1].run.marked = false;
+        assert_eq!(rows(&two, 9000), [Some(&two[1]), Some(&two[0])]);
+        // What was deleted stays so.
+        two[1] = Attempt { deleted: true, ..attempt(2) };
+        assert_eq!(rows(&two, 9000), [Some(&two[0])]);
+    }
+
     /// Prints the attempts in real recordings, with those of PC put together as on the Replays page:
     /// PODRACE_REPLAYS=a.podrace:b.podrace-pc
     #[test]
@@ -210,8 +230,8 @@ mod tests {
             for a in attempts {
                 let (start, ends) = (a.run.start.map(|at| at.frame), a.run.ends.iter().map(|e| e.chapter).collect::<Vec<_>>());
                 println!(
-                    "  {}: {}..{} chose {} ({start:?}) at {} s, {:?} ms, {} resets, {} loads, boot {:?}, reset {}, {} {ends:?}",
-                    a.number, a.start, a.end, a.chosen, a.began / 1000, a.length, a.resets, a.run.loads, a.boot, a.is_reset(), a.reached(),
+                    "  {}: {}..{} chose {} ({start:?}) at {} s, {:?} ms, {} resets, {} loads, boot {:?}, reset {}, {} {ends:?} {:?}",
+                    a.number, a.start, a.end, a.chosen, a.began / 1000, a.length, a.resets, a.run.loads, a.boot, a.is_reset(), a.reached(), a.run.verdict(),
                 );
             }
         }
