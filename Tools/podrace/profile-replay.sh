@@ -29,6 +29,7 @@ out=$(realpath "$out")
 mkdir "$out/user"
 
 # META (tag 1, JSON) and CODES (tag 2, Gecko ini) chunks: tag u8, length u32 LE, payload.
+fast_loads='' dual_core='' has_codes='' replay_version=''
 eval "$(python3 -I - "$replay" "$out/codes.ini" <<'PY'
 import json, struct, sys
 data = open(sys.argv[1], "rb").read()

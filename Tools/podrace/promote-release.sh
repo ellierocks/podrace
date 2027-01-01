@@ -14,7 +14,7 @@
 # --no-notes a release without that file keeps the list of changes GitHub made.
 set -euo pipefail
 repo=ellierocks/podrace
-unverified= no_notes= version=
+unverified='' no_notes='' version=''
 for arg; do
   case "$arg" in
     --unverified) unverified=1 ;;

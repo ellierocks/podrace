@@ -87,7 +87,6 @@ pub fn local(secs: u64) -> u64 {
         }
         tm.assume_init().tm_gmtoff
     };
-    #[allow(clippy::useless_conversion)]
     secs.saturating_add_signed(ahead.into())
 }
 

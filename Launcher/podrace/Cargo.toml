@@ -5,6 +5,9 @@ edition.workspace = true
 license.workspace = true
 description = "Podrace: rollback co-op for LEGO Star Wars: The Video Game"
 
+[lints]
+workspace = true
+
 [dependencies]
 podrace-proto = { path = "../proto" }
 podrace-server = { path = "../server" }
