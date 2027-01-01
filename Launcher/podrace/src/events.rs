@@ -41,7 +41,7 @@ pub enum Event {
     /// The SD cards' signature now, tagged with the replay list's generation when it was asked for.
     SdSignature(u64, u64),
     ConsoleCopied(Copied),
-    /// podrace.dol was put on a card, or why not.
+    /// A recorder was put on a card, or why not.
     RecorderInstalled(Result<(), String>),
     PcReplayFinalized(
         std::path::PathBuf,

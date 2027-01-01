@@ -294,6 +294,16 @@ jobs:
           path: ${{ runner.temp }}/dol/podrace.dol
           if-no-files-found: error
 
+      # Built in ellierocks/Nintendont, and pinned here by its hash.
+      - name: Fetch Podrace for Wii
+        run: Tools/podrace/fetch-wii-app.sh "$RUNNER_TEMP/wii-app"
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: podrace-wii
+          path: ${{ runner.temp }}/wii-app/wii
+          if-no-files-found: error
+
       # Its name tells find-packages.sh which version this run's packages are.
       - name: Note the version
         run: echo "${{ needs.prepare.outputs.version }}" > "$RUNNER_TEMP/version"
@@ -643,6 +653,7 @@ jobs:
           fi
           Tools/podrace/wait-artifact.sh parts podrace-pc "$RUNNER_TEMP/pc"
           Tools/podrace/wait-artifact.sh parts podrace-dol "$RUNNER_TEMP/pc"
+          Tools/podrace/wait-artifact.sh parts podrace-wii "$RUNNER_TEMP/pc/wii"
 
       - name: Package
         env:
@@ -727,6 +738,7 @@ jobs:
           fi
           Tools/podrace/wait-artifact.sh parts podrace-pc "$temp/pc"
           Tools/podrace/wait-artifact.sh parts podrace-dol "$temp/pc"
+          Tools/podrace/wait-artifact.sh parts podrace-wii "$temp/pc/wii"
 
       - name: Package
         run: |
@@ -744,6 +756,8 @@ jobs:
           $base = (Get-Item $pkg).FullName
           $emulator = @(Get-ChildItem $pkg -Recurse -File | ForEach-Object { $_.FullName.Substring($base.Length + 1) })
           Copy-Item "$env:RUNNER_TEMP\pc\podrace.dol" $pkg
+          Copy-Item -Recurse "$env:RUNNER_TEMP\pc\wii" "$pkg\wii"
+          foreach ($name in 'boot.dol', 'meta.xml', 'icon.png') { if (-not (Test-Path "$pkg\wii\$name")) { throw "no wii\$name" } }
           foreach ($name in 'podrace-pc.exe', 'podrace-pc.dll') {
             Copy-Item "$env:RUNNER_TEMP\pc\$name" $pkg
             if (-not (Test-Path "$pkg\$name")) { throw "no $name" }

@@ -2627,7 +2627,7 @@ mod tests {
 
     #[test]
     fn the_guide_goes_by_the_card() {
-        use crate::sd_cards::{Problem, Recorder};
+        use crate::sd_cards::{Problem, Recorder, Way};
         let dir = tempfile::tempdir().unwrap();
         let mut app = previews::app(dir.path(), true);
         let page = |app: &mut App, ui: &mut egui::Ui| {
@@ -2641,14 +2641,28 @@ mod tests {
             assert_eq!(count_of(&none, label), 1, "{label}: {none:?}");
         }
         app.cards = vec![previews::sd_card(Recorder::Missing)];
-        assert_eq!(count_of(&texts(&mut app, page), "Copy podrace.dol to the card"), 1);
-        app.cards[0].recorder = Recorder::Ready;
-        assert_eq!(count_of(&texts(&mut app, page), "podrace.dol is on the card."), 1);
-        app.cards[0].recorder = Recorder::Old;
+        assert_eq!(count_of(&texts(&mut app, page), "Copy Podrace for Wii to the card"), 1);
+        app.cards[0].wii_app = Recorder::Ready;
+        assert_eq!(count_of(&texts(&mut app, page), "Podrace for Wii is on the card."), 1);
+        app.cards[0].wii_app = Recorder::Old;
         let old = texts(&mut app, page);
-        assert_eq!((count_of(&old, "Update podrace.dol"), count_of(&old, "Update it")), (1, 0));
+        assert_eq!((count_of(&old, "Update Podrace for Wii"), count_of(&old, "Update it")), (1, 0));
+        // The other way has its own recorder, and only that one needs a card of 4 GB.
+        app.wii_way = Some(Way::Swiss);
+        app.cards[0].small = true;
+        let swiss = texts(&mut app, page);
+        assert_eq!(count_of(&swiss, "Copy podrace.dol to the card"), 1);
+        assert!(swiss.iter().any(|t| t.contains("too small")), "{swiss:?}");
+        app.wii_way = None;
+        assert!(!texts(&mut app, page).iter().any(|t| t.contains("too small")));
+        // A card that only has podrace.dol opens the guide on its way.
+        app.cards[0] = crate::sd_cards::Card { wii_app: Recorder::Missing, recorder: Recorder::Ready, small: false, ..app.cards[0].clone() };
+        assert_eq!(count_of(&texts(&mut app, page), "podrace.dol is on the card."), 1);
+        app.cards[0].wii_app = Recorder::Old;
         app.wii_guide = false;
-        assert_eq!(count_of(&texts(&mut app, page), "Update it"), 1);
+        let notes = texts(&mut app, page);
+        assert_eq!(count_of(&notes, "Update it"), 1);
+        assert_eq!(count_of(&notes, "The SD card has an older Podrace for Wii."), 1);
         // Nothing can be written to this one.
         app.cards[0].problem = Some(Problem::Locked);
         assert_eq!(count_of(&texts(&mut app, page), "Update it"), 0);

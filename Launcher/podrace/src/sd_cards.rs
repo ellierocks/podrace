@@ -1,4 +1,4 @@
-//! The SD cards in this computer, and podrace.dol on them.
+//! The SD cards in this computer, and Podrace's recorders on them.
 use sha2::{Digest, Sha256};
 use std::{
     fs,
@@ -7,12 +7,40 @@ use std::{
 };
 
 pub const RECORDER: &str = "podrace.dol";
+/// Podrace for Wii's folder on a card, where the Homebrew Channel looks for it.
+pub const WII_APP: &str = "apps/podrace";
+/// Its files: the program, then what the Homebrew Channel shows of it.
+const WII_FILES: [&str; 3] = ["boot.dol", "meta.xml", "icon.png"];
+/// Where it is published, for a Podrace that came without it.
+pub const WII_RELEASES: &str = "https://github.com/ellierocks/Nintendont/releases";
 /// What a full-length recording reserves, and a little for the folders (dol/card.c).
 const NEEDS: u64 = 17 << 20;
 /// Cards up to 2 GB are addressed in another way, which the recorder can't write.
 const SMALLEST: u64 = 2 << 30;
 /// Before the recorder's version in the file (dol/main.c). Those without it are version 0.
 const VERSION_MARK: &[u8] = b"podrace.dol version ";
+/// Before Podrace for Wii's version in its meta.xml.
+const WII_VERSION_MARK: &[u8] = b"<version>";
+
+/// How a Wii records a run.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Way {
+    /// Podrace for Wii, from the Homebrew Channel, onto the card in the Wii's own slot.
+    #[default]
+    Wii,
+    /// podrace.dol, from Swiss, onto a card in memory card slot B.
+    Swiss,
+}
+
+impl Way {
+    /// What goes on the card.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Wii => "Podrace for Wii",
+            Self::Swiss => "podrace.dol",
+        }
+    }
+}
 
 /// A mounted FAT, exFAT or NTFS file system.
 #[derive(Clone, Debug, Default)]
@@ -62,13 +90,40 @@ pub struct Card {
     pub root: PathBuf,
     pub name: String,
     pub free: Option<u64>,
+    /// What stops either way of recording on it.
     pub problem: Option<Problem>,
+    /// Too small for podrace.dol, which can only write to SDHC cards.
+    pub small: bool,
+    /// podrace.dol on it.
     pub recorder: Recorder,
-    /// The recorder has been on it, or recorded to it.
+    /// Podrace for Wii on it.
+    pub wii_app: Recorder,
+    /// A recorder has been on it, or recorded to it.
     pub used: bool,
 }
 
 impl Card {
+    pub fn has(&self, way: Way) -> Recorder {
+        match way {
+            Way::Wii => self.wii_app,
+            Way::Swiss => self.recorder,
+        }
+    }
+
+    /// Why it can't record this way as it is.
+    pub fn problem_for(&self, way: Way) -> Option<Problem> {
+        match self.problem {
+            Some(Problem::NotFat32) => self.problem,
+            _ if self.small && way == Way::Swiss => Some(Problem::TooSmall),
+            problem => problem,
+        }
+    }
+
+    /// The way it was set up for. Podrace for Wii when it wasn't.
+    pub fn way(&self) -> Way {
+        if self.wii_app == Recorder::Missing && self.recorder != Recorder::Missing { Way::Swiss } else { Way::Wii }
+    }
+
     pub fn label(&self) -> String {
         match self.free {
             Some(free) => format!("{} · {} free", self.name, crate::replays::format_size(free)),
@@ -77,89 +132,144 @@ impl Card {
     }
 }
 
-/// The recorder that came with Podrace.
-pub fn bundled() -> Option<PathBuf> {
-    let path = std::env::current_exe().ok()?.parent()?.join(RECORDER);
-    path.is_file().then_some(path)
+/// The recorder that came with Podrace: podrace.dol, or the folder of Podrace for Wii's files.
+pub fn bundled(way: Way) -> Option<PathBuf> {
+    let beside = std::env::current_exe().ok()?.parent()?.to_path_buf();
+    match way {
+        Way::Swiss => Some(beside.join(RECORDER)).filter(|path| path.is_file()),
+        Way::Wii => Some(beside.join("wii")).filter(|dir| WII_FILES.iter().all(|name| dir.join(name).is_file())),
+    }
 }
 
-fn version(dol: &[u8]) -> u32 {
-    let Some(at) = dol.windows(VERSION_MARK.len()).position(|w| w == VERSION_MARK) else { return 0 };
-    let digits = dol[at + VERSION_MARK.len()..].iter().take_while(|c| c.is_ascii_digit()).take(9);
+/// What came with Podrace, to tell an older one on a card by: podrace.dol, and Podrace for Wii's
+/// program and meta.xml.
+#[derive(Default)]
+struct Ours {
+    dol: Option<Vec<u8>>,
+    wii: Option<[Vec<u8>; 2]>,
+}
+
+/// The number that follows `mark`. Files without one are version 0.
+fn version(file: &[u8], mark: &[u8]) -> u32 {
+    let Some(at) = file.windows(mark.len()).position(|w| w == mark) else { return 0 };
+    let digits = file[at + mark.len()..].iter().take_while(|c| c.is_ascii_digit()).take(9);
     digits.fold(0, |n, c| n * 10 + u32::from(c - b'0'))
 }
 
 fn recorder(root: &Path, bundled: Option<&[u8]>) -> Recorder {
     let Ok(on_card) = fs::read(root.join(RECORDER)) else { return Recorder::Missing };
     match bundled {
-        Some(ours) if on_card != ours && version(&on_card) <= version(ours) => Recorder::Old,
+        Some(ours) if on_card != ours && version(&on_card, VERSION_MARK) <= version(ours, VERSION_MARK) => Recorder::Old,
+        _ => Recorder::Ready,
+    }
+}
+
+fn wii_app(root: &Path, bundled: Option<&[Vec<u8>; 2]>) -> Recorder {
+    let dir = root.join(WII_APP);
+    let Ok(program) = fs::read(dir.join(WII_FILES[0])) else { return Recorder::Missing };
+    let meta = fs::read(dir.join(WII_FILES[1])).unwrap_or_default();
+    match bundled {
+        Some([ours, ours_meta])
+            if (&program != ours || &meta != ours_meta)
+                && version(&meta, WII_VERSION_MARK) <= version(ours_meta, WII_VERSION_MARK) =>
+        {
+            Recorder::Old
+        }
         _ => Recorder::Ready,
     }
 }
 
 /// The cards among `mounts`, those that have been used for this first.
 pub fn cards(mounts: &[Mount]) -> Vec<Card> {
-    let ours = bundled().and_then(|path| fs::read(path).ok());
-    find(mounts, ours.as_deref(), space)
+    let wii = bundled(Way::Wii).and_then(|dir| Some([fs::read(dir.join(WII_FILES[0])).ok()?, fs::read(dir.join(WII_FILES[1])).ok()?]));
+    let ours = Ours { dol: bundled(Way::Swiss).and_then(|path| fs::read(path).ok()), wii };
+    find(mounts, &ours, space)
 }
 
-fn find(mounts: &[Mount], ours: Option<&[u8]>, space: impl Fn(&Path) -> Option<(u64, u64)>) -> Vec<Card> {
+fn find(mounts: &[Mount], ours: &Ours, space: impl Fn(&Path) -> Option<(u64, u64)>) -> Vec<Card> {
     let mut cards: Vec<Card> = mounts
         .iter()
         .filter_map(|mount| {
             let root = &mount.root;
-            let used = root.join(RECORDER).is_file() || root.join("podrace/replays").is_dir();
+            let recorder = recorder(root, ours.dol.as_deref());
+            let wii_app = wii_app(root, ours.wii.as_ref());
+            let used = [recorder, wii_app] != [Recorder::Missing; 2] || root.join("podrace/replays").is_dir();
             if !used && !mount.removable {
                 return None;
             }
             let space = space(root);
-            let recorder = recorder(root, ours);
             let problem = if !mount.fat {
                 Some(Problem::NotFat32)
-            } else if space.is_some_and(|(size, _)| size <= SMALLEST) {
-                Some(Problem::TooSmall)
             } else if mount.locked {
                 Some(Problem::Locked)
             } else {
                 space.is_some_and(|(_, free)| free < NEEDS).then_some(Problem::Full)
             };
+            let small = space.is_some_and(|(size, _)| size <= SMALLEST);
             let name = root.file_name().unwrap_or(root.as_os_str()).to_string_lossy();
             let name = name.trim_end_matches('\\').to_string();
-            Some(Card { root: root.clone(), name, free: space.map(|(_, free)| free), problem, recorder, used })
+            let free = space.map(|(_, free)| free);
+            Some(Card { root: root.clone(), name, free, problem, small, recorder, wii_app, used })
         })
         .collect();
     cards.sort_by(|a, b| b.used.cmp(&a.used).then_with(|| a.root.cmp(&b.root)));
     cards
 }
 
-/// Changes when a card is put in, taken out or locked, or its podrace.dol changes.
+/// Changes when a card is put in, taken out or locked, or a recorder on it changes.
 pub fn sign(mounts: &[Mount], hash: &mut Sha256) {
     let mut mounts: Vec<_> = mounts.iter().filter(|m| m.removable).collect();
     mounts.sort_by(|a, b| a.root.cmp(&b.root));
     for mount in mounts {
         hash.update(mount.root.as_os_str().as_encoded_bytes());
         hash.update([0, mount.fat.into(), mount.locked.into()]);
-        if let Ok(meta) = fs::metadata(mount.root.join(RECORDER)) {
-            let changed = meta.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok());
-            hash.update(meta.len().to_le_bytes());
-            hash.update(changed.map_or(0, |t| t.as_secs()).to_le_bytes());
+        let wii = Path::new(WII_APP);
+        for (which, file) in [RECORDER.into(), wii.join(WII_FILES[0]), wii.join(WII_FILES[1])].iter().enumerate() {
+            if let Ok(meta) = fs::metadata(mount.root.join(file)) {
+                let changed = meta.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok());
+                hash.update([which as u8]);
+                hash.update(meta.len().to_le_bytes());
+                hash.update(changed.map_or(0, |t| t.as_secs()).to_le_bytes());
+            }
         }
     }
 }
 
-/// Puts the recorder on a card, whole or not at all.
-pub fn install(src: &Path, root: &Path) -> io::Result<()> {
-    let data = fs::read(src)?;
-    let temp = root.join("podrace.dol.new");
+/// Puts a recorder on a card. `src` is what `bundled` gave for this way.
+pub fn install(way: Way, src: &Path, root: &Path) -> io::Result<()> {
+    // A card that was taken out leaves no folder to make others in.
+    if !root.is_dir() {
+        return Err(io::ErrorKind::NotFound.into());
+    }
+    match way {
+        Way::Swiss => put(&fs::read(src)?, &root.join(RECORDER)),
+        Way::Wii => {
+            // All read first, so a card is left as it was when Podrace's own copy is short of a file.
+            let files = WII_FILES.iter().map(|name| fs::read(src.join(name))).collect::<io::Result<Vec<_>>>()?;
+            let dir = root.join(WII_APP);
+            fs::create_dir_all(&dir)?;
+            // The program last: it is what says which version the card has.
+            WII_FILES.iter().zip(&files).rev().try_for_each(|(name, data)| put(data, &dir.join(name)))
+        }
+    }
+}
+
+/// Writes a file on a card, whole or not at all.
+fn put(data: &[u8], to: &Path) -> io::Result<()> {
+    let mut temp = to.as_os_str().to_owned();
+    temp.push(".new");
+    let temp = PathBuf::from(temp);
     let written = (|| {
         let mut file = fs::File::create(&temp)?;
-        file.write_all(&data)?;
+        file.write_all(data)?;
         file.sync_all()?;
         drop(file);
-        fs::rename(&temp, root.join(RECORDER))?;
+        fs::rename(&temp, to)?;
         // The new name is only in the folder. Windows can't open one, and doesn't hold it back.
         #[cfg(unix)]
-        fs::File::open(root)?.sync_all()?;
+        if let Some(folder) = to.parent() {
+            fs::File::open(folder)?.sync_all()?;
+        }
         Ok(())
     })();
     if written.is_err() {
@@ -316,6 +426,18 @@ mod tests {
         fs::write(at("used").join(RECORDER), b"made before versions").unwrap();
         fs::write(at("same").join(RECORDER), ours).unwrap();
         fs::write(at("later").join(RECORDER), b"podrace.dol version 10").unwrap();
+        // Podrace for Wii, by the version in its meta.xml.
+        let app = |name: &str, program: &[u8], version: &str| {
+            let dir = at(name).join(WII_APP);
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(dir.join("boot.dol"), program).unwrap();
+            fs::write(dir.join("meta.xml"), format!("<app version=\"1\"><version>{version}</version></app>")).unwrap();
+        };
+        app("used", b"an early one", "0.1");
+        app("same", b"program", "3");
+        app("later", b"another", "12");
+        let ours_wii = [b"program".to_vec(), b"<app version=\"1\"><version>3</version></app>".to_vec()];
+        let ours = Ours { dol: Some(ours.to_vec()), wii: Some(ours_wii) };
         let mounts = [
             mount("blank"),
             Mount { fat: false, locked: true, ..mount("exfat") },
@@ -332,8 +454,8 @@ mod tests {
             "full" => Some((32 << 30, 1 << 20)),
             _ => Some((32 << 30, 8 << 30)),
         };
-        let cards = find(&mounts, Some(ours), space);
-        let found: Vec<_> = cards.iter().map(|c| (c.name.as_str(), c.problem, c.recorder)).collect();
+        let cards = find(&mounts, &ours, space);
+        let found: Vec<_> = cards.iter().map(|c| (c.name.as_str(), c.problem_for(Way::Swiss), c.recorder)).collect();
         let missing = |name, problem| (name, Some(problem), Recorder::Missing);
         assert_eq!(found, [
             ("later", None, Recorder::Ready),
@@ -345,8 +467,18 @@ mod tests {
             missing("locked", Problem::Locked),
             missing("small", Problem::TooSmall),
         ]);
+        let apps: Vec<_> = cards.iter().take(4).map(|c| (c.wii_app, c.way())).collect();
+        let ready = (Recorder::Ready, Way::Wii);
+        assert_eq!(apps, [ready, ready, (Recorder::Old, Way::Wii), (Recorder::Missing, Way::Wii)]);
+        // Only podrace.dol needs an SDHC card.
+        let small = cards.iter().find(|c| c.name == "small").unwrap();
+        assert_eq!((small.problem_for(Way::Wii), small.problem), (None, None));
+        // A card that only has podrace.dol was set up for Swiss.
+        fs::remove_dir_all(at("same").join("apps")).unwrap();
+        assert_eq!(find(&mounts, &ours, space)[1].way(), Way::Swiss);
         // A Podrace that came without a recorder can't tell.
-        assert!(find(&mounts, None, space).iter().all(|c| c.recorder != Recorder::Old));
+        let none = find(&mounts, &Ours::default(), space);
+        assert!(none.iter().all(|c| c.recorder != Recorder::Old && c.wii_app != Recorder::Old));
     }
 
     #[test]
@@ -355,9 +487,34 @@ mod tests {
         let src = from.path().join("ours.dol");
         fs::write(&src, b"new").unwrap();
         fs::write(card.path().join(RECORDER), b"an old one").unwrap();
-        install(&src, card.path()).unwrap();
+        install(Way::Swiss, &src, card.path()).unwrap();
         assert_eq!(fs::read(card.path().join(RECORDER)).unwrap(), b"new");
         assert_eq!(fs::read_dir(card.path()).unwrap().count(), 1);
-        assert!(install(&src, &card.path().join("gone")).is_err());
+        assert!(install(Way::Swiss, &src, &card.path().join("gone")).is_err());
+    }
+
+    #[test]
+    fn podrace_for_wii_goes_where_the_homebrew_channel_looks() {
+        let (from, card) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        // Podrace's own copy is short of a file: the card stays as it was.
+        fs::write(from.path().join("boot.dol"), b"program").unwrap();
+        fs::write(from.path().join("meta.xml"), b"<version>2</version>").unwrap();
+        assert!(install(Way::Wii, from.path(), card.path()).is_err());
+        assert_eq!(fs::read_dir(card.path()).unwrap().count(), 0);
+        fs::write(from.path().join("icon.png"), b"picture").unwrap();
+        // Over an older one, and beside another app.
+        let app = card.path().join(WII_APP);
+        fs::create_dir_all(card.path().join("apps/other")).unwrap();
+        fs::create_dir_all(&app).unwrap();
+        fs::write(app.join("boot.dol"), b"an old one").unwrap();
+        install(Way::Wii, from.path(), card.path()).unwrap();
+        let mut names: Vec<_> = fs::read_dir(&app).unwrap().map(|e| e.unwrap().file_name()).collect();
+        names.sort();
+        assert_eq!(names, ["boot.dol", "icon.png", "meta.xml"]);
+        assert_eq!(fs::read(app.join("boot.dol")).unwrap(), b"program");
+        assert!(card.path().join("apps/other").is_dir());
+        // A card that was taken out gets no folders made in its place.
+        assert!(install(Way::Wii, from.path(), &card.path().join("gone")).is_err());
+        assert!(!card.path().join("gone").exists());
     }
 }

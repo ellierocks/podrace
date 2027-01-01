@@ -13,7 +13,7 @@ body:
       options:
         - GameCube
         - PC
-        - Recording on a Wii (podrace.dol)
+        - Recording on a Wii (Podrace for Wii or podrace.dol)
         - Neither, it's the launcher
     validations:
       required: true

@@ -10,7 +10,8 @@
 | [Co-op](CO-OP.md) | Rooms, who decides what, input delay, lost connections |
 | [Replays](REPLAYS.md) | Watching, splits, videos, complete runs, sharing |
 | [Streaming and watching live](STREAMING.md) | Letting people watch, OBS, the input window |
-| [Recording on a Wii](podrace-dol.md) | `podrace.dol`, from the SD card to your replays |
+| [Recording on a Wii](podrace-wii.md) | Podrace for Wii, from the Homebrew Channel to your replays |
+| [Recording on a Wii with Swiss](podrace-dol.md) | `podrace.dol`, for a Wii with Swiss and an SD card adapter |
 | [Troubleshooting](TROUBLESHOOTING.md) | What each message means, updates, reports, where files are |
 | [Hosting a room server](SELF-HOSTING.md) | On your computer, a server or Cloudflare |
 

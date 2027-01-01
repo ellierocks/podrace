@@ -23,6 +23,8 @@ in `COPYING`, `LICENSES` and `THIRD_PARTY`.
 
 - The emulator is built on [YG Dolphin](https://github.com/yougame-co/yg-dolphin), a rollback fork of
   [Dolphin](https://dolphin-emu.org).
+- `wii` is Podrace for Wii, which Podrace puts on an SD card. It is built on [Nintendont](https://github.com/FIX94/Nintendont)
+  under the GPL v2, and its source is at <https://github.com/ellierocks/Nintendont>.
 - Podrace Dolphin's window uses [Qt](https://www.qt.io) under the LGPL v3 (`LICENSES/LGPL-3.0-only.txt`), with its unmodified libraries.
 - On Windows, `hidusbf` by SweetLow comes unmodified, signed with Battle Beaver Customs' help. It isn't covered by Podrace's GPL: its
   folder has its readme and credits.
