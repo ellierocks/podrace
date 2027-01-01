@@ -89,7 +89,7 @@ impl App {
         let start = self.next_start(game);
         if guest {
             if start != RunStart::Own {
-                ui.add(egui::Label::new(format!("Starts from: {}", start.label(game))).wrap());
+                ui.add(egui::Label::new(format!("Starts from: {}", start.label())).wrap());
             }
             return;
         }
@@ -99,12 +99,12 @@ impl App {
         ui.horizontal(|ui| {
             ui.label("Start from");
             let shown = egui::ComboBox::from_id_salt("start from")
-                .selected_text(start.label(game))
+                .selected_text(start.label())
                 .width(ui.available_width())
                 .truncate()
                 .show_ui(ui, |ui| {
                     for start in RunStart::all(game) {
-                        ui.selectable_value(pick, *start, start.label(game));
+                        ui.selectable_value(pick, *start, start.label());
                     }
                 });
             shown.response.on_hover_text(match (start, game) {

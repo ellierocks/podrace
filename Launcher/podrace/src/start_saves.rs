@@ -34,9 +34,8 @@ impl RunStart {
         if game == RoomMode::Pc { &[Self::Own, Self::FreePlay] } else { &[Self::Own, Self::Blank, Self::FreePlay] }
     }
 
-    pub fn label(self, game: RoomMode) -> &'static str {
+    pub fn label(self) -> &'static str {
         match self {
-            Self::Own if game == RoomMode::GameCube => "My memory card",
             Self::Own => "My saves",
             Self::Blank => "New memory card",
             Self::FreePlay => FREE_PLAY,
