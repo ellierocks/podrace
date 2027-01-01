@@ -88,5 +88,3 @@ endif()
 if (DSPTOOL)
   add_subdirectory(DSPTool)
 endif()
-
-# TODO: Add DSPSpy. Preferably make it option() and cpack component

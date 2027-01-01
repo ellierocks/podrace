@@ -71,54 +71,9 @@ ImVec2 Add(ImVec2 a, ImVec2 b)
   return ImVec2(a.x + b.x, a.y + b.y);
 }
 
-void FillRounded(ImDrawList* dl, ImVec2 min, ImVec2 max, float radius, ImU32 top, ImU32 bottom,
-                 ImDrawFlags flags = ImDrawFlags_None)
-{
-  if (max.x <= min.x || max.y <= min.y)
-    return;
-  const int first = dl->VtxBuffer.Size;
-  dl->AddRectFilled(min, max, IM_COL32_WHITE, std::max(0.0f, radius), flags);
-  Recolour(dl, first, min.y, max.y, top, bottom);
-}
-
 float Snap(float v)
 {
   return std::floor(v + 0.5f);
-}
-
-// How a plate is painted: a rim lit from above, a dark inner line, a gradient body and a gloss over
-// the top half.
-struct Paint
-{
-  ImU32 top, bottom;          // body gradient
-  ImU32 rim_top, rim_bottom;  // rim gradient
-  ImU32 line;                 // between rim and body
-  float gloss;                // gloss alpha at the top
-};
-
-// A game-style button: soft shadow, lit rim, dark inner line, gradient body, top gloss.
-void Slab(ImDrawList* dl, ImVec2 min, ImVec2 max, float radius, float unit, const Paint& p,
-          float alpha)
-{
-  const float h = max.y - min.y;
-  const float rim = std::clamp(h * 0.11f, 1.0f, 0.55f * unit);
-  const float line = std::clamp(h * 0.05f, 1.0f, 0.3f * unit);
-  dl->AddRectFilled(ImVec2(min.x + 0.1f * unit, min.y + 0.35f * unit),
-                    ImVec2(max.x + 0.35f * unit, max.y + 0.55f * unit), Rgb(0, 0, 0, 0.34f * alpha),
-                    radius + 0.2f * unit);
-  FillRounded(dl, min, max, radius, Fade(p.rim_top, alpha), Fade(p.rim_bottom, alpha));
-  const ImVec2 lmin(min.x + rim, min.y + rim), lmax(max.x - rim, max.y - rim);
-  FillRounded(dl, lmin, lmax, std::max(0.0f, radius - rim), Fade(p.line, alpha),
-              Fade(p.line, alpha));
-  const ImVec2 bmin(lmin.x + line, lmin.y + line), bmax(lmax.x - line, lmax.y - line);
-  const float r = std::max(0.0f, radius - rim - line);
-  FillRounded(dl, bmin, bmax, r, Fade(p.top, alpha), Fade(p.bottom, alpha));
-  if (p.gloss > 0)
-  {
-    FillRounded(dl, bmin, ImVec2(bmax.x, bmin.y + (bmax.y - bmin.y) * 0.5f), r,
-                Rgb(255, 255, 255, p.gloss * alpha), Rgb(255, 255, 255, 0.13f * p.gloss * alpha),
-                ImDrawFlags_RoundCornersTop);
-  }
 }
 
 constexpr const char* FONT_NAME = "Podrace Roboto";
@@ -270,17 +225,6 @@ ImVec2 Text(ImDrawList* dl, ImVec2 pos, const TextLook& look, std::string_view t
   dl->AddText(font, px, pos, IM_COL32_WHITE, b, e);
   Recolour(dl, first, pos.y, pos.y + size.y, top, bottom);
   return size;
-}
-
-void Plate(ImDrawList* dl, ImVec2 min, ImVec2 max, float unit, float alpha)
-{
-  if (!(max.x > min.x && max.y > min.y) || alpha <= 0)
-    return;
-  const Paint paint{Rgb(182, 104, 110, 0.96f), Rgb(120, 56, 62, 0.96f), Rgb(252, 250, 250),
-                    Rgb(194, 188, 188), Rgb(18, 8, 8), 0.3f};
-  const float radius = std::clamp(std::min(max.y - min.y, max.x - min.x) * 0.3f, 0.5f * unit,
-                                  2.2f * unit);
-  Slab(dl, min, max, radius, unit, paint, alpha);
 }
 
 Box Title(ImDrawList* dl, ImVec2 pos, float unit, std::string_view text, float size, Align align,

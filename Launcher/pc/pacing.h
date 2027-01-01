@@ -452,10 +452,10 @@ BOOL pacing_ready(double ready_ms); // the frame is drawn and can be shown. Fals
 BOOL pacing_observed_fixed(void);
 void pacing_init(BOOL trace_enabled);
 double pacing_now_ms(void);
-void pacing_wait(BOOL (*try_pre_correct)(double slack_ms));
 // Waits for the next step's time. Before the last millisecond, and each time `wake_event` is set,
 // asks try_pre_correct whether to replay something in the time that's left. If so this returns at once, and the
 // caller calls pacing_resume_wait() after the replay to wait for that same time.
+// Without a partner, `wake_event` and try_pre_correct are NULL.
 void pacing_wait_linked(HANDLE wake_event, BOOL (*try_pre_correct)(double slack_ms));
 void pacing_resume_wait(HANDLE wake_event, BOOL (*try_pre_correct)(double slack_ms));
 // The frame being measured did more than its own work, so don't learn from how long it took.

@@ -36,8 +36,6 @@ TEST(OrcaKitDraw, EveryPrimitiveDrawsAtAnySize)
     EXPECT_GT(size.y, 0);
     EXPECT_FLOAT_EQ(Kit::Text(dl, ImVec2(10, 10), look, "ada and bo", 1, Kit::Align::Centre).x, size.x);
     EXPECT_TRUE(drew());
-    Kit::Plate(dl, ImVec2(10, 10), ImVec2(40 * u, 20 * u), u);
-    EXPECT_TRUE(drew());
     Kit::Title(dl, ImVec2(10, 10), u, "Waiting");
     EXPECT_TRUE(drew());
     Kit::Label(dl, ImVec2(10, 10), u, "for your friend");

@@ -23,6 +23,7 @@ pub const BUNDLED_VERSION: &str = "1.2.0.12";
 
 /// What the launcher knows about the adapter and how it's overclocked.
 #[derive(Clone, Debug, PartialEq)]
+#[allow(dead_code)] // Each system makes only its own.
 pub enum Status {
     Linux(Linux),
     Windows(Windows),
@@ -74,6 +75,7 @@ pub struct DriverFile {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(not(windows), allow(dead_code))]
 pub enum Service {
     #[default]
     Missing,
@@ -159,6 +161,7 @@ pub fn status() -> Status {
 
 /// What a change did.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(not(windows), allow(dead_code))]
 pub enum Applied {
     Done,
     /// Windows wants a restart before the adapter picks it up.

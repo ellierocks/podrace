@@ -653,9 +653,8 @@ void FifoManager::WaitForStreamCounter(const std::atomic<u64>& counter, u64 targ
   if (counter.load(std::memory_order_acquire) >= target)
     return;
   m_gpu_mainloop.Wakeup();
-  // A stall is logged after 2 s and again every 10 s, with where each thread is. Only a test rig
-  // gives up (ORCA_DUALCORE_STALL_GIVEUP=1): the CPU thread would then run on before the video
-  // thread is done, so the rig fails the run rather than counting it.
+  // A stall is logged after 2 s and again every 10 s, with where each thread is. The wait never
+  // gives up: the CPU thread would then run on before the video thread is done.
   constexpr auto REPORT_AFTER = std::chrono::seconds(2);
   constexpr auto REPORT_EVERY = std::chrono::seconds(10);
   const auto start = std::chrono::steady_clock::now();
@@ -670,20 +669,10 @@ void FifoManager::WaitForStreamCounter(const std::atomic<u64>& counter, u64 targ
     if (now < next_report)
       continue;
     const double waited_ms = std::chrono::duration<double, std::milli>(now - start).count();
-    const bool give_up = m_dualcore_stall_give_up && next_report > start + REPORT_AFTER;
     next_report = now + REPORT_EVERY;
     lock.unlock();
     ReportStreamStall(counter, target, what, waited_ms);
     m_gpu_mainloop.Wakeup();
-    if (give_up)
-    {
-      ++m_stream_stalls;
-      ERROR_LOG_FMT(VIDEO,
-                    "Next-gen dual core: gave up waiting for the {} after {:.0f} ms ({} so far); "
-                    "this run does not count",
-                    what, waited_ms, m_stream_stalls);
-      return;
-    }
     lock.lock();
   }
 }
@@ -871,9 +860,7 @@ void FifoManager::UpdateWantDeterminism(bool want)
   }
 
   gpu_thread = gpu_thread && m_system.IsDualCoreMode();
-  m_dualcore_ng = gpu_thread && Orca::SessionDualCoreNG();
-  m_dualcore_read_wait = m_dualcore_ng && Orca::DualCoreReadWait();
-  m_dualcore_stall_give_up = m_dualcore_ng && Orca::DualCoreStallGiveUp();
+  m_dualcore_ng = gpu_thread && Orca::SessionDualCore();
 
   if (m_use_deterministic_gpu_thread != gpu_thread)
   {

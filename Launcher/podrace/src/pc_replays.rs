@@ -22,7 +22,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::mods::{self, Used};
+use crate::mods::Used;
 use crate::runs::{self, Point, Run, What};
 use crate::console_replays::{self, Attempt};
 use crate::replays::RoomKind;
@@ -893,7 +893,7 @@ pub(crate) mod tests {
 
     fn sample_mods() -> Vec<Used> {
         vec![Used {
-            id: mods::BABY_MENU.into(),
+            id: crate::mods::BABY_MENU.into(),
             name: "Baby menu".into(),
             author: "Someone".into(),
             version: "1.0".into(),

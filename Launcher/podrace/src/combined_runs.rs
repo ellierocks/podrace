@@ -900,15 +900,15 @@ mod tests {
 
         let suggestions = detect_chains(Platform::Pc, &[seg2.clone(), seg1.clone()], &[]);
         assert_eq!(suggestions.len(), 1);
-        assert_eq!(suggestions[0].overall_continuity, Continuity::SaveVerified);
-        let ap = suggestions[0].any_percent.as_ref().unwrap();
         // (600 - 60) + 810 = 1350 frames = 22.50 s
-        assert_eq!(ap.gameplay_frames, 1350);
-        // RTA: (1_700_000_020 + 810/60) - (1_700_000_000 + 60/60) = 32 s
-        assert_eq!(ap.rta_secs, Some(32));
+        assert_eq!(suggestions[0].summary, "2 segments · Any% 0:22.50 · Save verified");
 
         let run = create(dir.path(), Platform::Pc, &[seg1.clone(), seg2.clone()], None).unwrap();
         assert_eq!(run.overall_continuity(), Continuity::SaveVerified);
+        let ap = run.manifest.any_percent.as_ref().unwrap();
+        assert_eq!(ap.gameplay_frames, 1350);
+        // RTA: (1_700_000_020 + 810/60) - (1_700_000_000 + 60/60) = 32 s
+        assert_eq!(ap.rta_secs, Some(32));
         assert_eq!(run.all_rooms().len(), 18);
         assert_eq!(run.all_rooms()[0].segment_index, 0);
         assert_eq!(run.all_rooms()[16].segment_index, 1);
@@ -1011,11 +1011,13 @@ mod tests {
 
         let chains = detect_chains(Platform::Gc, &[seg1.clone(), seg2.clone()], &[]);
         assert_eq!(chains.len(), 1);
-        assert_eq!(chains[0].overall_continuity, Continuity::MetadataChecked);
-        let ap = chains[0].any_percent.as_ref().unwrap();
-        assert_eq!(ap.gameplay_frames, (1200 - 120) + 1320);
+        // 2400 frames, 59.94 a second.
+        assert_eq!(chains[0].summary, "2 segments · Any% 0:40.04 · Sequence checked");
 
         let run = create(dir.path(), Platform::Gc, &[seg1, seg2], Some("GC Any%")).unwrap();
+        assert_eq!(run.overall_continuity(), Continuity::MetadataChecked);
+        let ap = run.manifest.any_percent.as_ref().unwrap();
+        assert_eq!(ap.gameplay_frames, (1200 - 120) + 1320);
         let exported = dir.path().join("shared.podrace-run");
         export(&run.path, &exported).unwrap();
 
@@ -1081,7 +1083,7 @@ mod tests {
         assert_eq!(gc_from_loaded.len(), 1);
         assert_eq!(gc_from_loaded[0].paths, gc_from_paths[0].paths);
         assert_eq!(gc_from_loaded[0].sha256s, gc_from_paths[0].sha256s);
-        assert_eq!(gc_from_loaded[0].any_percent, gc_from_paths[0].any_percent);
+        assert_eq!(gc_from_loaded[0].summary, gc_from_paths[0].summary);
 
         // PC: 3-segment save-verified chain + standalone + truncated tail SHA-256 check + existing dedup.
         let pc_dir = tempfile::tempdir().unwrap();
@@ -1140,7 +1142,7 @@ mod tests {
         assert_eq!(pc_from_loaded.len(), 1);
         assert_eq!(pc_from_loaded[0].paths, vec![pc_1.clone(), pc_2.clone(), pc_3.clone()]);
         assert_eq!(pc_from_loaded[0].sha256s, pc_from_paths[0].sha256s);
-        assert_eq!(pc_from_loaded[0].overall_continuity, Continuity::SaveVerified);
+        assert_eq!(pc_from_loaded[0].summary, "3 segments · 0:30 · Save verified");
 
         // If [pc_1, pc_2, pc_3] is already combined, non-empty `existing` dedup path suppresses it
         // cleanly and still matches `detect_chains`.
