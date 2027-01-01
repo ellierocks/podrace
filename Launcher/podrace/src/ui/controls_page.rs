@@ -284,7 +284,9 @@ impl App {
                             .clicked()
                         {
                             self.binding = None;
-                            self.settings.gc_gamepad_sticks.clear();
+                            for port in [1, 2] {
+                                self.forget_gc_stick(port);
+                            }
                             self.gc_sticks = None;
                             match controls::reset_defaults(&self.dirs.user) {
                                 Ok(()) => {
@@ -325,11 +327,18 @@ impl App {
     pub(super) fn import_controls(&mut self, dir: &std::path::Path) {
         self.binding = None;
         self.controls_port = 1;
-        self.settings.gc_gamepad_sticks.clear();
         self.gc_sticks = None;
+        let ports = [1, 2];
+        let before = ports.map(|port| controls::port_lines(&self.dirs.user, port));
         match controls::import_from_dolphin(&self.dirs.user, dir) {
             Ok(note) => self.notice = Some(self.controls_saved(&note)),
             Err(e) => self.error = Some(format!("Couldn't copy them: {e}")),
+        }
+        // What came from Dolphin is for whichever gamepad that port has, as it was there.
+        for (port, before) in ports.into_iter().zip(before) {
+            if controls::port_lines(&self.dirs.user, port) != before {
+                self.settings.gc_gamepad_sticks.remove(&port);
+            }
         }
     }
 
@@ -402,7 +411,7 @@ impl App {
             }
             Some(PortAction::Reset) => {
                 self.binding = None;
-                self.settings.gc_gamepad_sticks.remove(&port);
+                self.forget_gc_stick(port);
                 self.gc_sticks = None;
                 match controls::reset_port(&user, port) {
                     Ok(()) => self.notice = Some(self.controls_saved(&format!("Port {port} is back to Podrace's defaults."))),

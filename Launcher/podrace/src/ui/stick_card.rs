@@ -47,6 +47,9 @@ pub(super) fn feed(rolling: &mut Rolling, moves: Vec<(u8, Place)>, now: Place) {
     rolling.feed(now, at);
 }
 
+pub(super) const TOO_WORN: &str = "This stick comes to rest so far from the middle that no dead zone can hide it, so \
+                                  nothing was changed. It needs a repair.";
+
 pub(super) fn done(dead: u8, usual: u8) -> String {
     let zone = if dead > usual {
         format!("Its dead zone is {dead}%, which hides where it comes to rest.")
@@ -73,11 +76,14 @@ impl App {
         if let (Some(rolling), Some(now)) = (&mut self.pc_rolling, now) {
             feed(rolling, moves, now);
             if let Step::Done(found) = rolling.step() {
-                let dead = safe_dead_zone(found.off, USUAL_DEAD);
-                self.settings.calibrate(n, found.shape);
-                self.settings.set_pc_dead_zone(n, Some(dead).filter(|&dead| dead != USUAL_DEAD));
                 self.pc_rolling = None;
-                self.notice = Some(done(dead, USUAL_DEAD));
+                if let Some(dead) = safe_dead_zone(found.off, USUAL_DEAD) {
+                    self.settings.calibrate(n, found.shape);
+                    self.settings.set_pc_dead_zone(n, Some(dead).filter(|&dead| dead != USUAL_DEAD));
+                    self.notice = Some(done(dead, USUAL_DEAD));
+                } else {
+                    self.error = Some(TOO_WORN.into());
+                }
             }
         }
         let on_adapter = device(Some(n)).0 == Kind::GameCube;
@@ -149,6 +155,13 @@ pub(super) fn stick_card(ui: &mut egui::Ui, view: &StickView) -> Option<StickCon
                              side. That also sets a dead zone that is safe for it.",
                         );
                     }
+                }
+                if view.rolling.is_some_and(|rolling| rolling.restless) {
+                    say(
+                        ui,
+                        "It should have come to rest by now. If you aren't touching it, it's too worn to calibrate: \
+                         cancel, and choose a larger dead zone.",
+                    );
                 }
                 if view.rolling.is_some() || view.saved.is_some() {
                     small(ui, &format!("It reaches as far as a good stick, no further. {}", view.keeps));

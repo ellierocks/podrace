@@ -41,13 +41,37 @@ impl Shape {
     /// 100% of both axes in a corner. The edge there is where the circle is: with the corner itself, one that's
     /// only nearly as far would walk.
     pub fn encode(&self, device: u8) -> String {
-        let ways = self.ways.map(|way| {
-            let from = [0, 1].map(|i| f32::from(way[i]) - f32::from(self.rest[i]));
-            let past = (from[0].hypot(from[1]) / FULL).max(1.0);
-            [0, 1].map(|i| (f32::from(self.rest[i]) + from[i] / past).round() as i16)
-        });
+        let ways = self.edge().map(|from| [0, 1].map(|i| (f32::from(self.rest[i]) + from[i]).round() as i16));
         let numbers = std::iter::once(&self.rest).chain(&ways).flatten();
         format!("{device}:{}", numbers.map(i16::to_string).collect::<Vec<_>>().join(","))
+    }
+
+    /// How far each way goes from where it rests, and no further than a circle.
+    fn edge(&self) -> [[f32; 2]; 8] {
+        self.ways.map(|way| {
+            let from = [0, 1].map(|i| f32::from(way[i]) - f32::from(self.rest[i]));
+            let past = (from[0].hypot(from[1]) / FULL).max(1.0);
+            from.map(|v| v / past)
+        })
+    }
+
+    /// How far a stick at `place` is tilted for the game, where 1 is full tilt: what stick_calibrate
+    /// (Launcher/pc/devices.c) and StickShape.cpp make of it.
+    fn tilt(&self, place: [f32; 2]) -> f32 {
+        let cross = |a: [f32; 2], b: [f32; 2]| a[0] * b[1] - a[1] * b[0];
+        let edge = self.edge();
+        let at = [0, 1].map(|i| place[i] * FULL - f32::from(self.rest[i]));
+        for i in 0..8 {
+            let (a, b) = (edge[i], edge[(i + 1) % 8]);
+            // As so much of the one way and so much of the next.
+            let whole = cross(a, b);
+            let (one, two) = (cross(at, b) / whole, cross(a, at) / whole);
+            if one >= 0.0 && two >= 0.0 {
+                // Those are 45° apart.
+                return (one * one + two * two + one * two * std::f32::consts::SQRT_2).sqrt();
+            }
+        }
+        f32::INFINITY
     }
 
     /// How far it goes each way, where 1 is a whole axis.
@@ -71,15 +95,16 @@ impl Shape {
 }
 
 /// How far a GameCube controller's stick goes, of what its numbers could say (MAIN_STICK_GATE_RADIUS in Dolphin).
-pub const GATE: f32 = 0.7874016;
+pub const GATE: f32 = 0.7937125;
 
 /// The largest dead zone a player can choose, in percent of full tilt.
 pub const MOST_DEAD: u8 = 60;
 
 /// A dead zone that hides where a stick comes to rest, `off` being how far from the middle that is at the most, of
-/// full tilt. It leaves room for more wear, and is never below the `usual` one.
-pub fn safe_dead_zone(off: f32, usual: u8) -> u8 {
-    ((off * 1.25 + 0.04) * 100.0).ceil().clamp(f32::from(usual), f32::from(MOST_DEAD)) as u8
+/// full tilt. It leaves room for more wear, and is never below the `usual` one. None if the largest can't hide it.
+pub fn safe_dead_zone(off: f32, usual: u8) -> Option<u8> {
+    let most = f32::from(MOST_DEAD);
+    (off * 100.0 <= most - 2.0).then(|| ((off * 1.25 + 0.04) * 100.0).ceil().clamp(f32::from(usual), most) as u8)
 }
 
 /// For PODRACE_PC_DEAD_ZONES and PODRACE_GC_DEAD_ZONES: a device or port, then percent.
@@ -91,6 +116,10 @@ pub fn encode_dead_zones(zones: &std::collections::BTreeMap<u8, u8>) -> String {
 const STILL: Duration = Duration::from_millis(500);
 /// The same each time it's let go after that.
 const STILL_AGAIN: Duration = Duration::from_millis(250);
+/// Longer than this to come to rest, and it may never do so.
+const LONG: Duration = Duration::from_secs(5);
+/// Further than this isn't at rest.
+const PUSHED: f32 = 0.35;
 const TURNS: f32 = 2.0;
 /// How often it has to come back. A worn one rests somewhere else each time.
 pub const RETURNS: usize = 5;
@@ -112,13 +141,17 @@ pub struct Rolling {
     spots: Vec<([f32; 2], f32)>,
     /// It was pushed since it last came to rest.
     away: bool,
+    /// When it began to come to rest, until it has.
+    settling: Option<Instant>,
+    /// That takes too long.
+    pub restless: bool,
 }
 
 /// What a calibration found.
 #[derive(Debug, PartialEq)]
 pub struct Found {
     pub shape: Shape,
-    /// How far from `shape.rest` it came to rest at the most, of how far it goes.
+    /// The furthest tilt it came to rest at, once it's calibrated. 1 is full tilt.
     pub off: f32,
 }
 
@@ -148,16 +181,21 @@ impl Rolling {
             edge: None,
             spots: Vec::new(),
             away: false,
+            settling: None,
+            restless: false,
         }
     }
 
     /// Where it went, oldest first. Without a move it's still where it was, so say that place again.
     pub fn feed(&mut self, place: Place, now: Instant) {
+        // From the middle of its numbers, as where it comes to rest can be off to either side.
+        let pushed = polar([0.0; 2], unit(place)).0 > PUSHED;
         match (self.rest, self.edge) {
             (None, _) => {
-                let Some((middle, off)) = self.settle(unit(place), now, STILL) else { return };
-                self.rest = Some(middle.map(|v| (v * FULL).round() as i16));
-                self.spots.push((middle, off));
+                if let Some((middle, off)) = self.settle(unit(place), now, STILL) {
+                    self.rest = Some(middle.map(|v| (v * FULL).round() as i16));
+                    self.spots.push((middle, off));
+                }
             }
             (Some(rest), None) => {
                 self.roll(unit(rest), place);
@@ -168,8 +206,8 @@ impl Rolling {
                     self.away = true;
                 }
             }
-            (Some(rest), Some(_)) if self.spots.len() <= RETURNS => {
-                if polar(unit(rest), unit(place)).0 > 0.35 {
+            (Some(_), Some(_)) if self.spots.len() <= RETURNS => {
+                if pushed {
                     self.away = true;
                     self.recent.clear();
                 } else if self.away {
@@ -181,6 +219,9 @@ impl Rolling {
             }
             _ => {}
         }
+        let waits = self.rest.is_none() || (self.edge.is_some() && self.away && !pushed);
+        self.settling = waits.then(|| self.settling.unwrap_or(now));
+        self.restless = self.settling.is_some_and(|since| now.duration_since(since) > LONG);
     }
 
     /// Where it stayed for `long`, and how far it got from there meanwhile.
@@ -254,7 +295,9 @@ impl Rolling {
     }
 
     pub fn step(&self) -> Step {
-        let Some(first) = self.rest else { return Step::Rest };
+        if self.rest.is_none() {
+            return Step::Rest;
+        }
         let Some(ways) = self.edge else {
             return match self.rolled() {
                 Some(_) => Step::Short,
@@ -270,10 +313,10 @@ impl Rolling {
             let along = self.spots.iter().map(|(spot, _)| spot[i]);
             (along.clone().fold(f32::MAX, f32::min) + along.fold(f32::MIN, f32::max)) / 2.0
         });
-        let off = self.spots.iter().map(|(spot, off)| polar(middle, *spot).0 + off).fold(0.0, f32::max);
-        let least = Shape { rest: first, ways }.reach().into_iter().fold(f32::MAX, f32::min);
-        let rest = middle.map(|v| (v * FULL).round() as i16);
-        Step::Done(Found { shape: Shape { rest, ways }, off: off / least.min(1.0) })
+        let shape = Shape { rest: middle.map(|v| (v * FULL).round() as i16), ways };
+        let least = shape.reach().into_iter().fold(1.0, f32::min);
+        let off = self.spots.iter().map(|(spot, off)| shape.tilt(*spot) + off / least).fold(0.0, f32::max);
+        Step::Done(Found { shape, off })
     }
 }
 
@@ -331,7 +374,7 @@ mod tests {
         };
         let Found { shape, off } = returned(rolled(true, [0.05, -0.04], edge), &[[0.05, -0.04]; RETURNS]);
         assert!(off < 0.001);
-        assert_eq!(safe_dead_zone(off, 15), 15);
+        assert_eq!(safe_dead_zone(off, 15), Some(15));
         for (i, way) in shape.ways.into_iter().enumerate() {
             let (far, angle) = polar(unit(shape.rest), unit(way));
             assert!((far - 0.7).abs() < 0.01, "{i}: {far}");
@@ -357,13 +400,43 @@ mod tests {
         let Found { shape, off } = returned(rolled(false, [0.0; 2], |_| 1.0), &spots);
         let [x, y] = unit(shape.rest);
         assert!((x - 0.075).abs() < 0.001 && y.abs() < 0.001, "{x} {y}");
-        let dead = safe_dead_zone(off, 24);
+        let dead = safe_dead_zone(off, 24).unwrap();
         for spot in spots {
             assert!(polar([x, y], spot).0 * 100.0 < f32::from(dead) - 4.0, "{spot:?} {dead}");
         }
         assert!(dead > 24 && dead < 30, "{dead}");
-        assert_eq!(safe_dead_zone(0.0, 24), 24);
-        assert_eq!(safe_dead_zone(0.9, 24), MOST_DEAD);
+        assert_eq!(safe_dead_zone(0.0, 24), Some(24));
+        assert_eq!(safe_dead_zone(0.55, 24), Some(MOST_DEAD));
+        assert_eq!(safe_dead_zone(0.9, 24), None);
+    }
+
+    #[test]
+    fn a_dead_zone_is_measured_from_the_middle_it_ends_up_with() {
+        // On the adapter, worn to the right: 54 one way and 89 the other, and it comes back up to 36 to the right.
+        let edge = |degrees: f32| if degrees.to_radians().cos() > 0.9 { 54.0 / 128.0 } else { 89.0 / 128.0 };
+        let spots = [[36.0 / 128.0, 0.0], [0.0; 2], [0.0; 2], [0.0; 2], [0.0; 2]];
+        let Found { shape, off } = returned(rolled(true, [0.0; 2], edge), &spots);
+        // 18 of the 36 left on that side.
+        assert!(off > 0.49 && off < 0.53, "{off} {shape:?}");
+        assert!(f32::from(safe_dead_zone(off, 15).unwrap()) / 100.0 > off);
+    }
+
+    #[test]
+    fn it_can_come_back_to_the_other_side_of_the_middle() {
+        let spots = [[-0.2, 0.0], [0.2, 0.0], [-0.2, 0.0], [0.2, 0.0], [0.0, 0.0]];
+        let Found { shape, off } = returned(rolled(false, [0.2, 0.0], |_| 0.79), &spots);
+        assert!(shape.rest[0].abs() < 10 && off > 0.2, "{off} {shape:?}");
+    }
+
+    #[test]
+    fn a_stick_that_never_holds_still_is_restless() {
+        let mut rolling = Rolling::new(5, false);
+        let began = Instant::now();
+        for ms in (0..8000).step_by(16) {
+            rolling.feed(at(if ms / 16 % 2 == 0 { 0.1 } else { -0.1 }, 0.0), began + Duration::from_millis(ms));
+            assert_eq!(rolling.restless, ms > 5000, "{ms}");
+        }
+        assert_eq!(rolling.step(), Step::Rest);
     }
 
     #[test]

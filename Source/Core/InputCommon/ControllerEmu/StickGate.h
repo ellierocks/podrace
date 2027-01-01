@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include <atomic>
 #include <optional>
 #include <vector>
 
@@ -105,6 +106,9 @@ public:
   const ReshapeData& GetCenter() const;
   void SetCenter(ReshapeData center);
 
+  // Whether the calibration, center and dead zone count. They stay as they are either way.
+  void SetTuningUsed(bool used) { m_tuning_used = used; }
+
   static constexpr const char* X_INPUT_OVERRIDE = "X";
   static constexpr const char* Y_INPUT_OVERRIDE = "Y";
   static constexpr const char* Z_INPUT_OVERRIDE = "Z";
@@ -122,6 +126,7 @@ private:
   CalibrationData m_calibration;
   SettingValue<double> m_deadzone_setting;
   ReshapeData m_center;
+  std::atomic<bool> m_tuning_used = true;
 };
 
 }  // namespace ControllerEmu

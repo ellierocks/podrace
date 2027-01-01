@@ -89,8 +89,8 @@ with a stick straight to one side. So below 24%, `shape_stick` gives the game it
 player's dead zone. From there on, every dead zone gives the same.
 
 The GameCube game's Controls page asks the emulator where the sticks are (`--sticks`, `StickReport.h`). A gamepad's calibration
-goes into `GCPadNew.ini` as Dolphin's own, and the adapter's is passed in `PODRACE_GC_STICKS` and `PODRACE_GC_DEAD_ZONES`
-(`StickShape.h`).
+goes into `GCPadNew.ini` as Dolphin's own, and `PODRACE_GC_GAMEPADS` says which gamepad that was, so that the emulator leaves it
+out for another one. The adapter's is passed in `PODRACE_GC_STICKS` and `PODRACE_GC_DEAD_ZONES` (`StickShape.h`).
 
 ## Settings
 

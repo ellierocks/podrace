@@ -298,9 +298,10 @@ ReshapableInput::ReshapeData ReshapableInput::Reshape(ControlState x, ControlSta
                                                       ControlState modifier,
                                                       ControlState clamp) const
 {
+  const bool tuned = m_tuning_used;
   // Keys on the same port go all the way or not at all, and a stick's resting place would turn them.
   const auto is_key = [](ControlState v) { return v == 0 || std::abs(v) == 1; };
-  if (!is_key(x) || !is_key(y))
+  if (tuned && (!is_key(x) || !is_key(y)))
   {
     x -= m_center.x;
     y -= m_center.y;
@@ -313,7 +314,8 @@ ReshapableInput::ReshapeData ReshapableInput::Reshape(ControlState x, ControlSta
   // TODO: make the AtAngle functions work with negative angles:
   ControlState angle = std::atan2(y, x) + MathUtil::TAU;
 
-  const ControlState input_max_dist = GetInputRadiusAtAngle(angle);
+  const ControlState input_max_dist =
+      tuned ? GetInputRadiusAtAngle(angle) : GetDefaultInputRadiusAtAngle(angle);
   ControlState gate_max_dist = GetGateRadiusAtAngle(angle);
 
   // If input radius (from calibration) is zero apply no scaling to prevent division by zero.
@@ -337,7 +339,7 @@ ReshapableInput::ReshapeData ReshapableInput::Reshape(ControlState x, ControlSta
   }
 
   // Apply deadzone as a percentage of the user-defined calibration shape/size:
-  dist = ApplyDeadzone(dist, GetDeadzonePercentage());
+  dist = ApplyDeadzone(dist, tuned ? GetDeadzonePercentage() : 0.0);
 
   // Scale to the gate shape/radius:
   dist *= gate_max_dist;

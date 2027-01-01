@@ -98,7 +98,8 @@ then **Controllers**, and **Configure** for port 1 or 2.
   sets a dead zone that hides where your stick comes to rest.
 - **Dead zone** is how far you push the stick before it counts. The game has one of 15%, so yours can be bigger but not smaller.
 
-A calibration stays with that type of gamepad, or with that port of the adapter. Two controllers of the same type look alike, so
+A calibration stays with that type of gamepad, or with that port of the adapter. The game leaves it out while another type is
+connected. Two controllers of the same type look alike, so
 calibrate again when you swap those. Changes count from the next start of the game.
 
 ### GameCube adapter

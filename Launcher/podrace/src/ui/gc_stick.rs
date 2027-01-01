@@ -1,7 +1,7 @@
 //! The stick of the GameCube game's port 1 or 2, on its Controls page. A controller in the GameCube adapter plays a
 //! port before its gamepad does, so the card is about that one while it's plugged in.
 
-use super::stick_card::{done, feed, stick_card, DeadView, StickControl, StickView};
+use super::stick_card::{done, feed, stick_card, DeadView, StickControl, StickView, TOO_WORN};
 use super::*;
 use crate::gc_sticks::{self, ADAPTER, USUAL_DEAD};
 use crate::pc_stick::{safe_dead_zone, Rolling, Shape, Step, GATE};
@@ -33,9 +33,6 @@ impl App {
         }
         let Some(watcher) = &self.gc_sticks else { return };
         let (seen, moves) = (watcher.seen(), watcher.moves());
-        for port in [1, 2] {
-            self.follow_gamepad(port, &seen);
-        }
         let port = self.controls_port.clamp(1, 2);
         let slot = usize::from(port - 1);
         let gamepad = controls::port_bindings(&self.dirs.user, port).gamepad;
@@ -59,25 +56,31 @@ impl App {
                 // Full tilt is nearer on a gamepad (Shape::gate).
                 let least = |ways: [f32; 8]| ways.into_iter().fold(f32::MAX, f32::min);
                 let nearer = if on_adapter { 1.0 } else { least(found.shape.gate()) / least(found.shape.reach()).min(1.0) };
-                let dead = safe_dead_zone(found.off / nearer, USUAL_DEAD);
-                self.notice = Some(done(dead, USUAL_DEAD));
-                self.set_gc_stick(port, &source, Some(Some(found.shape)), Some(dead));
+                if let Some(dead) = safe_dead_zone(found.off / nearer, USUAL_DEAD) {
+                    self.notice = Some(done(dead, USUAL_DEAD));
+                    self.set_gc_stick(port, &source, Some(Some(found.shape)), Some(dead));
+                } else {
+                    self.error = Some(TOO_WORN.into());
+                }
             }
         }
-        let (saved, percent) = match &source {
+        let (saved, another, percent) = match &source {
             Source::Adapter => (
                 self.settings.gc_adapter_sticks.get(&port).copied(),
+                false,
                 self.settings.gc_adapter_dead_zones.get(&port).copied().unwrap_or(USUAL_DEAD),
             ),
-            Source::Gamepad(_) => {
+            Source::Gamepad(name) => {
                 let stick = controls::stick(&self.dirs.user, port);
-                let kept = self.settings.gc_gamepad_sticks.get(&port).and_then(|s| s.shape);
-                (kept.filter(|_| stick.calibrated), stick.dead)
+                let kept = self.settings.gc_gamepad_sticks.get(&port);
+                let another = kept.is_some_and(|kept| kept.gamepad != *name);
+                let saved = kept.and_then(|kept| kept.shape).filter(|_| stick.calibrated);
+                (saved, another, if another { USUAL_DEAD } else { stick.dead })
             }
         };
         let view = StickView {
             saved: saved.as_ref(),
-            another: false,
+            another,
             rolling: self.gc_rolling.as_ref(),
             now,
             dead: DeadView {
@@ -124,43 +127,43 @@ impl App {
             }
             return;
         };
-        let user = &self.dirs.user;
-        let saved = shape
-            .map_or(Ok(()), |shape| controls::set_stick(user, port, shape.as_ref()))
-            .and_then(|()| dead.map_or(Ok(()), |dead| controls::set_dead_zone(user, port, Some(dead))));
-        if let Err(e) = saved {
+        if let Err(e) = set_gamepad_stick(&mut self.settings, &self.dirs.user, port, gamepad, shape, dead) {
             self.error = Some(format!("Couldn't save the stick: {e}"));
-            return;
-        }
-        let stick = self.settings.gc_gamepad_sticks.entry(port).or_insert_with(|| GamepadStick {
-            gamepad: gamepad.clone(),
-            shape: None,
-            dead: None,
-            in_use: true,
-        });
-        if stick.gamepad != *gamepad {
-            *stick = GamepadStick { gamepad: gamepad.clone(), shape: None, dead: None, in_use: true };
-        }
-        stick.shape = shape.unwrap_or(stick.shape);
-        stick.dead = dead.or(stick.dead).filter(|&dead| dead != USUAL_DEAD);
-        if stick.shape.is_none() && stick.dead.is_none() {
-            self.settings.gc_gamepad_sticks.remove(&port);
         }
     }
 
-    /// Takes what was set for a port's gamepad off while another type is connected in its place, and puts it back with
-    /// the first one.
-    fn follow_gamepad(&mut self, port: u8, seen: &gc_sticks::Seen) {
-        let Some(stick) = self.settings.gc_gamepad_sticks.get_mut(&port) else { return };
-        let n = controls::port_bindings(&self.dirs.user, port).gamepad;
-        let Some(here) = seen.gamepad(n).map(|name| name == stick.gamepad).filter(|&here| here != stick.in_use) else {
-            return;
-        };
-        let (shape, dead) = if here { (stick.shape, stick.dead) } else { (None, None) };
-        let user = &self.dirs.user;
-        let saved = controls::set_stick(user, port, shape.as_ref()).and_then(|()| controls::set_dead_zone(user, port, dead));
-        if saved.is_ok() {
-            stick.in_use = here;
-        }
+    /// For a port that goes back to Podrace's defaults.
+    pub(super) fn forget_gc_stick(&mut self, port: u8) {
+        self.settings.gc_gamepad_sticks.remove(&port);
+        self.settings.gc_adapter_sticks.remove(&port);
+        self.settings.gc_adapter_dead_zones.remove(&port);
     }
+}
+
+/// A port has one gamepad's calibration and dead zone at a time, so setting either for another one replaces both.
+pub(super) fn set_gamepad_stick(
+    settings: &mut settings::Settings,
+    user: &std::path::Path,
+    port: u8,
+    gamepad: &str,
+    shape: Option<Option<Shape>>,
+    dead: Option<u8>,
+) -> std::io::Result<()> {
+    let old = settings.gc_gamepad_sticks.get(&port).cloned();
+    let another = old.as_ref().is_some_and(|old| old.gamepad != gamepad);
+    let (shape, dead) = if another { (Some(shape.flatten()), Some(dead.unwrap_or(USUAL_DEAD))) } else { (shape, dead) };
+    if let Some(shape) = &shape {
+        controls::set_stick(user, port, shape.as_ref())?;
+    }
+    if let Some(dead) = dead {
+        controls::set_dead_zone(user, port, Some(dead))?;
+    }
+    let now = controls::stick(user, port);
+    if now.calibrated || now.dead != USUAL_DEAD {
+        let shape = shape.unwrap_or_else(|| old.and_then(|old| old.shape));
+        settings.gc_gamepad_sticks.insert(port, GamepadStick { gamepad: gamepad.to_owned(), shape });
+    } else {
+        settings.gc_gamepad_sticks.remove(&port);
+    }
+    Ok(())
 }

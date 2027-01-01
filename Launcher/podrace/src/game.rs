@@ -168,6 +168,8 @@ impl PlayAhead {
             env(&mut command);
             command
                 .env("ORCA_LINK_REPLAY_PREPARE", "1")
+                // The adapter stays free for the Controls page and the next game.
+                .env("ORCA_NO_LOCAL_INPUT", "1")
                 .env("ORCA_LINK_REPLAY_CACHE", cache)
                 .env_remove("ORCA_LINK_REPLAY_VIEW")
                 .env_remove("ORCA_LINK_REPLAY_FOLLOW")
@@ -533,7 +535,7 @@ fn debug_logs(command: &mut Command, settings: &Settings, log: &Path) {
 
 fn emulator_command(emulator: &Path, settings: &Settings, user: &Path, fullscreen: bool) -> Command {
     let mut command = Command::new(emulator);
-    crate::gc_sticks::configure(&mut command, settings);
+    crate::gc_sticks::configure(&mut command, settings, user);
     command
         .env("PODRACE_LAUNCHER_CONFIG", "1")
         .env_remove("ORCA_GAME_MODS")

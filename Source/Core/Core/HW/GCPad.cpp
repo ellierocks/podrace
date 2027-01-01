@@ -3,15 +3,36 @@
 
 #include "Core/HW/GCPad.h"
 
+#include <cstdlib>
+
 #include "Common/Common.h"
 #include "Core/HW/GCPadEmu.h"
 #include "InputCommon/ControllerEmu/ControlGroup/ControlGroup.h"
+#include "InputCommon/ControllerEmu/StickGate.h"
+#include "InputCommon/ControllerInterface/ControllerInterface.h"
 #include "InputCommon/GCPadStatus.h"
 #include "InputCommon/InputConfig.h"
+#include "InputCommon/StickShape.h"
 
 namespace Pad
 {
 static InputConfig s_config("GCPadNew", _trans("Pad"), "GCPad", "Pad");
+static Common::EventHook s_gamepads_hook;
+
+// A port's calibration and dead zone aren't for another type of gamepad in the same place.
+static void FollowGamepads()
+{
+  const char* const gamepads = std::getenv("PODRACE_GC_GAMEPADS");
+  if (!gamepads)
+    return;
+  const auto devices = g_controller_interface.GetAllDeviceStrings();
+  for (int port = 0; port < s_config.GetControllerCount(); ++port)
+  {
+    static_cast<ControllerEmu::ReshapableInput*>(GetGroup(port, PadGroup::MainStick))
+        ->SetTuningUsed(!InputCommon::IsAnotherGamepad(gamepads, port, devices));
+  }
+}
+
 InputConfig* GetConfig()
 {
   return &s_config;
@@ -19,6 +40,7 @@ InputConfig* GetConfig()
 
 void Shutdown()
 {
+  s_gamepads_hook = {};
   s_config.UnregisterHotplugCallback();
 
   s_config.ClearControllers();
@@ -36,6 +58,9 @@ void Initialize()
 
   // Load the saved controller config
   s_config.LoadConfig();
+
+  s_gamepads_hook = g_controller_interface.RegisterDevicesChangedCallback(FollowGamepads);
+  FollowGamepads();
 }
 
 void LoadConfig()

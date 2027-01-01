@@ -173,7 +173,7 @@ static int settle(float value, int before) {
 static PadWord stick_direction(const Bindings *b, const Pad *pad, DWORD bits, int before[2]) {
     float stick[4];
     shape_stick(pad->axis, pad_dead_zone(pad), stick);
-    shape_stick(pad->axis + 2, XINPUT_GAMEPAD_RIGHT_THUMB_DEADZONE, stick + 2);
+    shape_stick(pad->axis + 2, XINPUT_GAMEPAD_LEFT_THUMB_DEADZONE, stick + 2);
     before[0] = settle(push(b->code[RIGHT], bits, stick) - push(b->code[LEFT], bits, stick), before[0]);
     before[1] = settle(push(b->code[DOWN], bits, stick) - push(b->code[UP], bits, stick), before[1]);
     return pad_fine(before[0], before[1]);
@@ -219,10 +219,13 @@ static LRESULT CALLBACK key_event(int code, WPARAM removed, LPARAM data) {
 
 // Windows takes a window for hung when its thread hasn't looked at its messages for 5 seconds. It then puts
 // a frozen copy in front, which also takes the focus and with it the controls. Only a look at every
-// message counts, not one for keys alone. Taking the keys lets key_event see a tap. The rest stays for
-// the game's own pump, and so do a replay's keys, which its controls take there.
+// message counts, not one for keys alone. And where nothing new has come since the last look at anything,
+// newer versions of Windows 11 don't count this one either, so one look comes before the keys too. Taking
+// the keys lets key_event see a tap. The rest stays for the game's own pump, and so do a replay's keys,
+// which its controls take there.
 static void answer_windows(void) {
     MSG msg;
+    PeekMessageW(&msg, NULL, 0, 0, PM_NOREMOVE);
     while (!replay_playing() && PeekMessageW(&msg, NULL, WM_KEYDOWN, WM_KEYUP, PM_REMOVE)) {
         if (msg.message == WM_QUIT) {
             PostQuitMessage((int)msg.wParam);

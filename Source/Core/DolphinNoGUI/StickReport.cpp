@@ -65,13 +65,15 @@ int ReportSticks()
     std::_Exit(0);
   }).detach();
 
-  // Only then is the adapter opened, whatever plays the ports otherwise.
-  for (int port = 0; port < 2; ++port)
+  // Only then is the adapter opened, whatever plays port 2 otherwise. A game doesn't play on it either
+  // when port 1 is set to something else (Rollback::UsesLocalGameCubeAdapter).
+  const bool uses_adapter = Config::GetBase(Config::GetInfoForSIDevice(0)) ==
+                            SerialInterface::SIDEVICE_WIIU_ADAPTER;
+  for (int port = 0; uses_adapter && port < 2; ++port)
   {
     Config::SetCurrent(Config::GetInfoForSIDevice(port),
                        SerialInterface::SIDEVICE_WIIU_ADAPTER);
   }
-  // No window, so no keyboard: only what a gamepad says counts.
   g_controller_interface.Initialize(WindowSystemInfo{});
   GCAdapter::Init();
   Pad::Initialize();
@@ -80,6 +82,16 @@ int ReportSticks()
   std::array<std::optional<Place>, 2> mapped, adapter;
   for (int tick = 0;; ++tick)
   {
+    // Only what a gamepad says counts. On Windows the keyboard is read without a window too, and comes
+    // back with every change of devices.
+    for (const std::string& name : g_controller_interface.GetAllDeviceStrings())
+    {
+      if (!name.ends_with("/Keyboard Mouse"))
+        continue;
+      g_controller_interface.RemoveDevice(
+          [](const auto* device) { return device->GetName() == "Keyboard Mouse"; });
+      break;
+    }
     if (std::string now = Gamepads(); now != gamepads)
     {
       gamepads = std::move(now);
@@ -102,7 +114,7 @@ int ReportSticks()
         mapped[port] = place;
         std::printf("port %d %d %d\n", port + 1, place[0], place[1]);
       }
-      if (GCAdapter::IsDetected(nullptr) && GCAdapter::DeviceConnected(port))
+      if (uses_adapter && GCAdapter::IsDetected(nullptr) && GCAdapter::DeviceConnected(port))
       {
         const GCPadStatus pad = GCAdapter::Input(port);
         place = {(pad.stickX - 128) * 256, (pad.stickY - 128) * 256};
