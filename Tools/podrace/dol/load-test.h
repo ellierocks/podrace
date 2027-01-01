@@ -63,6 +63,9 @@ static void load_test_ask(u32 level)
 // Once a step, after the step is recorded. `parts` is how many starts of the game the test takes.
 static void load_test_step(u32 parts)
 {
+  // The options menu's Music stays off, as in the filmed runs. The game takes it up at the title screen and
+  // whenever it starts a track.
+  *(volatile u8*)0x803e02a1 = 0;
   u32 boot = STATE->boot;
   if (test.boot != boot + 1)
   {
@@ -108,9 +111,7 @@ static void load_test_step(u32 parts)
   }
   else if (test.level == DINER)
   {
-    // No music: the filmed runs have it off. The Diner's introduction takes no level change for a while.
-    if (test.ready == 480)
-      *(volatile u32*)0x803e02a0 = 0x0a000000;
+    // Its introduction takes no level change for a while.
     wait = test.ready > 977 ? 0 : ~0u;
   }
   else if (test.level & OPENING)

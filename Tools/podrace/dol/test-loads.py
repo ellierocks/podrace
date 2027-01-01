@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Play the load test (load-test.h) in Linux Dolphin: its four parts side by side, and the
-first on through a reset to the first level of the next. Check that every level of the route loads, in order and with the music off.
+first on through a reset to the first level of the next. Check that every level of the route loads, in order, with
+the game's Music option off and no track playing that the option should have replaced.
 Keeps each part's recording.
 
   build.sh OUT --test-loads
@@ -25,6 +26,8 @@ LEVELS = {0: "Negotiations", 7: "Invasion of Naboo", 86: "Battle over Coruscant"
           52: "Discovery on Kamino", 62: "Droid Factory", 72: "Jedi Battle", 76: "Gunship Cavalry",
           79: "Count Dooku", 14: "Escape from Naboo", 23: "Mos Espa Pod Race", 33: "Retake Theed Palace",
           44: "Darth Maul"}
+# The tracks that the option replaces, from the game's own table of them and what it plays instead (0x801DD294).
+MUSIC = {4, 8, 14, 20, 22, 26, 32, 36, 42, 48, 50, 54, 56, 62, 68, 72, 76, 86, 92, 96, 102, 108, 112, 114}
 PARTS = [[0, 7], [86, 88, 98, 100, 105, 111], [52, 62, 72, 76, 79], [14, 23, 33, 44]]
 
 
@@ -47,6 +50,7 @@ def play(args, out, part):
         p = subprocess.Popen(command + ["-e", args.dol.resolve(strict=True)], stdout=log, stderr=subprocess.STDOUT)
     blocks = []
     resumed = False
+    tracks = {}
     try:
         memory = None
         start = shown = time.time()
@@ -77,6 +81,10 @@ def play(args, out, part):
                       f"level {words(0x4093ac, 2)}, loaded {words(0x4093e4, 1)[0]}, mailbox {op}, "
                       f"frame hook {words(0x25c0c, 1)[0]:x}", flush=True)
             produced, stopped = state[4], state[12]
+            # The game's stream: what it does, and its track. Nothing plays yet before the first step.
+            doing, _, _, track = struct.unpack(">4h", os.pread(memory, 8, 0x1bb44c))
+            if state[6] and doing > 0 and track > 0:
+                tracks.setdefault(track, (words(0x4093ac, 1)[0], state[6]))
             if state[14] == ~state[2] & 0xffffffff and len(blocks) < produced <= len(blocks) + 3:
                 block = os.pread(memory, 512, 0x2a00 + 512 * (len(blocks) % 3))
                 blocks.append(block)
@@ -105,7 +113,9 @@ def play(args, out, part):
     found = [[r for r in rows if r["kind"] == "opening" and r["boot"] == boot] for boot in range(starts)]
     print(f"part {part}: {len(blocks)} blocks, {samples[-1].frame} steps, starts {samples[-1].boot + 1}, "
           f"{time.time() - start:.0f} s", flush=True)
-    good = True
+    good = not MUSIC & set(tracks)
+    print("  tracks: " + ", ".join(f"{track}{' (music)' if track in MUSIC else ''} from level {level}, step {step}"
+                                 for track, (level, step) in tracks.items()))
     for boot, loads in enumerate(found):
         for r in loads:
             print(f"  {boot} {r['level']:3} {r['status']}: {r['frames'] + 1:.1f} frames, music {'on' if r['music'] else 'off'}, step {r['start']}, "

@@ -6,8 +6,8 @@
 #   Tools/podrace/fetch-wii-app.sh OUTDIR
 set -euo pipefail
 OUT="${1:?usage: fetch-wii-app.sh OUTDIR}"
-VERSION=4
-SHA256=19a9ba5180210dd2bc71d54e212197146e3f447184cd965695c3ec0554d60450
+VERSION=5
+SHA256=b0a3382b25012b4d11eba27698b16c72499677898dd474f04ec5d4d6f89fe95a
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 curl -fsSL --retry 3 -o "$TMP/podrace-wii.zip" \
