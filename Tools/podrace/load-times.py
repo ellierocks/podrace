@@ -14,6 +14,8 @@ which is the frame "Please press START to begin" appears.
   load-times.py frames DISC VIDEO wii1.json -o DIR
                                                   side by side images of both ends of every load
   load-times.py verify RUN...                     recordings made another way, against the runs kept here
+  load-times.py fit TEST...                       load tests by Podrace for Wii: what each setting does to
+                                                  every load, and the best settings
   load-times.py compare --reference wii1.json wii2.json wii3.json --candidate new1.json
                                                   another way of running the disc against Wii runs that
                                                   are already timed (LSW1.md)
@@ -241,6 +243,8 @@ def time_recording(path, partial, music, player=None, show=print):
             rows = console_loads.measure(console_loads.samples(file, partial=partial), LEVELS)
             file.seek(0)
             codes = console_loads.codes(file)
+            file.seek(0)
+            header = console_loads.journal(file).read(512)
     except ValueError as error:
         raise SystemExit(str(error)) from error
     loads = {}
@@ -264,6 +268,8 @@ def time_recording(path, partial, music, player=None, show=print):
             # Bit 4: its disc reads went through Nintendont's read thread. And the Gecko codes that were on.
             # Bit 5: the game showed each frame as soon as it was drawn, as Podrace's V-sync move has it.
             "slow_reads": bool(header[51] & 16), "codes": codes,
+            # Bit 6: nobody played, the recorder did, with these settings for each pass.
+            "load_test": console_loads.load_test(header),
             "music": music, "loads": loads, "transitions": rows}
 
 
@@ -287,6 +293,7 @@ def verify(args):
         print(f'{pathlib.Path(path).name}: {"Wii mode" if run["wii_mode"] else "GameCube mode"}, '
               f'{starts} starts of the game, {sum(map(len, run["loads"].values()))} level loads with music '
               f'{"on" if args.music else "off"}.'
+              + (" It is a load test." if run["load_test"] else "")
               + (" Disc reads through Nintendont." if run["slow_reads"] else ""))
         if run["codes"]:
             print(f'  Codes were on: {", ".join(run["codes"])}. They change what the game does, so its loads '
@@ -307,6 +314,29 @@ def verify(args):
         verdicts.append(result["verdict"])
     # Faster than either is what Podrace may not be. Slower, or not the same, is for a person to read.
     raise SystemExit(int(compare_loads.FASTER in verdicts or compare_loads.DIFFERENT in verdicts))
+
+
+def fit(args):
+    import fit_loads
+
+    tests = []
+    for path in args.recordings:
+        run = time_recording(path, True, False, show=lambda line: None)
+        if not run["load_test"] or not run["wii_mode"]:
+            raise SystemExit(f"{path} is not a load test by Podrace for Wii")
+        tests.append(run)
+        if args.output:
+            pathlib.Path(args.output).mkdir(parents=True, exist_ok=True)
+            save(pathlib.Path(args.output) / f"{pathlib.Path(path).stem}.json", run)
+        done = len({row["boot"] for row in run["transitions"]})
+        print(f'{pathlib.Path(path).name}: {done} of {run["load_test"]["starts"]} starts of the game, '
+              f'{sum(map(len, run["loads"].values()))} of {run["load_test"]["starts"] * len(ROUTE) // len(PARTS)} level loads.')
+    print()
+
+    def read(paths):
+        return [json.loads(pathlib.Path(p).read_text()) for p in paths]
+
+    print(fit_loads.render(fit_loads.fit(tests, read(args.disc_channel), read(args.same_wii), ROUTE)), end="")
 
 
 def table(args):
@@ -420,6 +450,13 @@ def crop_argument(text):
     return values
 
 
+def references(p):
+    p.add_argument("--same-wii", nargs="+", metavar="JSON", default=sorted(WII_LOADS.glob("ellie-swiss-*.json")),
+                   help="recordings of the normal way on the Wii this one is from. Default: Ellie's, from Swiss")
+    p.add_argument("--disc-channel", nargs="+", metavar="JSON", default=sorted(WII_LOADS.glob("coolestto-*.json")),
+                   help="runs from the Disc Channel. Default: coolestto's eight, from video")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -458,12 +495,14 @@ def main():
     p = commands.add_parser("verify")
     p.add_argument("recordings", nargs="+", metavar="RECORDING")
     p.add_argument("--music", action="store_true", help="time the openings that had the game's Music option on")
-    p.add_argument("--same-wii", nargs="+", metavar="JSON", default=sorted(WII_LOADS.glob("ellie-swiss-*.json")),
-                   help="recordings of the normal way on the Wii this one is from. Default: Ellie's, from Swiss")
-    p.add_argument("--disc-channel", nargs="+", metavar="JSON", default=sorted(WII_LOADS.glob("coolestto-*.json")),
-                   help="runs from the Disc Channel. Default: coolestto's eight, from video")
+    references(p)
     p.add_argument("-o", "--output", metavar="DIRECTORY", help="keep each recording's times here")
     p.set_defaults(run=verify)
+    p = commands.add_parser("fit")
+    p.add_argument("recordings", nargs="+", metavar="RECORDING")
+    references(p)
+    p.add_argument("-o", "--output", metavar="DIRECTORY", help="keep each recording's times here")
+    p.set_defaults(run=fit)
     p = commands.add_parser("compare")
     p.add_argument("--reference", nargs="+", required=True, metavar="JSON",
                    help="one console's runs the normal way, which are already timed")

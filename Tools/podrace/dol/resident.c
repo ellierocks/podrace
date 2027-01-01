@@ -30,12 +30,20 @@ static volatile u32* const exi = (volatile u32*)0x800029e0;
 #else
 static volatile u32* const exi = (volatile u32*)0xcc006814;
 #endif
+#ifndef DIRECT
 static void xfer(u32 value, u32 ctrl)
 {
   exi[4] = value;
   exi[3] = ctrl;
 }
+#endif
 
+#ifdef DIRECT
+// The load test in the emulator: test-loads.py takes the blocks out of memory.
+#define poll_card(s, library) (void)(s)
+#define finish_write(s) (void)(s)
+static u8 fault;
+#else
 // SPI uses CRC7 on the five command bytes and CRC16-CCITT on the data.
 static u32 command_crc(u32 sector)
 {
@@ -198,6 +206,8 @@ static void finish_write(State* s)
   }
 }
 
+#endif
+
 static u8 (*const raw)[12] = (void*)0x800029c0;
 #ifndef SCRIPT  // The scripted test has no picture, and needs the room.
 __attribute__((noinline)) static void draw_status(State* s)
@@ -258,6 +268,9 @@ enum
 #endif
 };
 #endif
+#ifdef TEST_STARTS
+#include "load-test.h"
+#endif
 static u32 pad_read(volatile u8* pads)
 {
   u32 result = PADRead(pads);
@@ -268,6 +281,9 @@ static u32 pad_read(volatile u8* pads)
   u32 f = STATE->frame + (STATE->boot ? 8900 - RESET : 0);
 #endif
 #include "script.h"
+#endif
+#ifdef TEST_STARTS
+  load_test_pads(pads);
 #endif
   for (int i = 0; i < 24; i++)
     ((u8*)raw)[i] = pads[i];
@@ -334,9 +350,12 @@ static void record(State* s, u32 rng)
     b->cost = s->cost;
     for (int i = 0; i < 2; i++)
     {
+#ifndef TEST_STARTS  // Nobody plays a load test back, and the script needs the room.
       u32 obj = MEM(0x801d5338 + 4 * i);
+#endif
       b->positions[i] = 0;
       b->hearts[i] = 255;
+#ifndef TEST_STARTS
       if (obj - 0x80003100u <= 0x017fbf00u && !(obj & 3))
       {
         b->positions[i] = MEM(obj + 0x6c) ^ MEM(obj + 0x70) ^ MEM(obj + 0x74);
@@ -344,6 +363,7 @@ static void record(State* s, u32 rng)
         if (owner - 0x80003100u <= 0x017fc700u && !(owner & 3))
           b->hearts[i] = *(volatile u8*)(owner + 0x7d7);
       }
+#endif
     }
   }
   Step next;
@@ -351,6 +371,14 @@ static void record(State* s, u32 rng)
   f->level = level;
   f->target = target;
   f->load = load;
+#ifdef TEST_STARTS
+  u32 published = 0;
+  for (int i = 0; i < 2; i++)
+    f->animations[i] = 0;
+  f->card = SDA(0x8040a434);
+  for (int i = 0; i < 8; i++)
+    f->pushes[i] = 0;
+#else
   // While the game goes on, the loader adds a model's texture animations, then the model of a
   // streamed character, and only then reports the job done.
   int streaming = SDA(0x8040907c);
@@ -368,6 +396,7 @@ static void record(State* s, u32 rng)
   f->card = SDA(0x8040a434);
   for (int i = 0; i < 8; i++)
     f->pushes[i] = ((volatile u8*)PUSHES)[i];
+#endif
   // Two threads show loading screens, so the count jumps about there and means nothing.
   if (busy || retraces > 3)
     retraces = busy ? 1 : 3;
@@ -394,6 +423,10 @@ static void record(State* s, u32 rng)
     f->pads[0][0] |= 0x40;
   ++s->frame;
   s->held = (f->pads[0][1] & 0x74) == 0x74 ? s->held + 1 : 0;
+#ifdef TEST_STARTS
+  if (test.finished)
+    s->held = 90;
+#endif
   if (s->held >= 90)
   {
     s->stopped = 1;
@@ -462,6 +495,9 @@ __attribute__((section(".text.start"))) void hook(void)
   State* s = STATE;
   asm("" : "+r"(s));  // Keep it in a register.
   record(s, rng);
+#ifdef TEST_STARTS
+  load_test_step(TEST_STARTS);
+#endif
   u32 elapsed = ticks() - start;
   if (elapsed > s->cost)
     s->cost = elapsed;
@@ -506,8 +542,10 @@ static const Patch patches[] = {
 #endif
     {0x800341b0, 0x4813acd9, (void (*)(void))pad_read},
     {0x80025c0c, 0x4800e4d5, hook},
+#ifndef TEST_STARTS
     {0x80129c48, 0x80c10430, pushes},
     {0x80129c68, 0x80c10430, pushes},
+#endif
     {0x8015f244, 0x3860001c, wrap},
     // The title screen's movie returns at once (blr), as in Podrace's own patches.
     {0x8010ca18, 0x9421ffc0, (void (*)(void))0x4e800020},
@@ -554,6 +592,7 @@ asm(".text\n.global wrap\nwrap:\n"
     "lwz 3,200(1)\n lis 4,0x8000\n stw 3,0x29bc(4)\n"
     "lis 3,finish_boot@ha\n addi 3,3,finish_boot@l\n stw 3,200(1)\n"
     "li 3,28\n blr");
+#ifndef TEST_STARTS
 // The game pushes apart characters that overlap, and reads which of them may move from a list on the
 // stack that it never fills in. So what an interrupt left there decides. Note which of the r4 words
 // are not zero. The caller has saved LR and needs only r1, r4 and r9 kept, and the list in r6.
@@ -562,6 +601,7 @@ asm(".global pushes\npushes:\n"
     "li 7,0\n li 8,0\n"
     "1: lwzu 0,-4(10)\n addic 0,0,-1\n adde 7,7,7\n adde 8,8,8\n bdnz 1b\n"
     "lis 10,0x8000\n stw 8,0x29d8(10)\n stw 7,0x29dc(10)\n blr");
+#endif
 __attribute__((section(".text.init"))) void setup(void)
 {
 #ifdef MAILBOX

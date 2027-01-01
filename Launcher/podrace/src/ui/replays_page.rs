@@ -423,7 +423,7 @@ impl App {
             list.filter(|(_, r)| newest(r.frames, r.run.as_ref())).take(fit).map(|(i, r)| (i, RunCard::pc(r, None))).collect()
         } else {
             let list = self.replays.iter().flatten().enumerate();
-            list.filter(|(_, r)| !r.on_card && newest(r.frames, r.run())).take(fit).map(|(i, r)| (i, RunCard::gc(r, None))).collect()
+            list.filter(|(_, r)| !r.on_card && !r.is_load_test() && newest(r.frames, r.run())).take(fit).map(|(i, r)| (i, RunCard::gc(r, None))).collect()
         };
         if runs.is_empty() {
             return;
@@ -537,7 +537,7 @@ impl App {
             self.replays
                 .iter()
                 .flatten()
-                .filter(|r| !r.on_card)
+                .filter(|r| !r.on_card && !r.is_load_test())
                 .map(|r| {
                     let lvl = r
                         .progress
@@ -1783,6 +1783,7 @@ impl<'a> RunCard<'a> {
         let m = &replay.meta;
         let mut badges = Vec::new();
         for (enabled, label) in [
+            (replay.is_load_test(), "Load test"),
             (replay.is_reset(), "Reset"),
             (m.dual_core, "Dual core"),
             (m.fast_loads, "Fast loads"),
@@ -1798,7 +1799,7 @@ impl<'a> RunCard<'a> {
             if !info.finished {
                 badges.push(("Cut off".into(), WEAK));
             }
-            if let Some(save) = console_replays::save_badge(info.card_mbits, info.save_count) {
+            if let Some(save) = console_replays::save_badge(info.card_mbits, info.save_count).filter(|_| !info.load_test) {
                 badges.push((save, WEAK));
             }
         }
@@ -1830,7 +1831,7 @@ impl<'a> RunCard<'a> {
             length: shown.map_or(replay.length, |a| a.length),
             size: replay.size,
             version: &m.version,
-            level: shown.map(Attempt::reached).or(m.console.as_ref().and_then(|c| crate::chapters::level_label(c.level)))
+            level: shown.map(Attempt::reached).or(m.console.as_ref().filter(|c| !c.load_test).and_then(|c| crate::chapters::level_label(c.level)))
                 .or_else(|| replay.progress.and_then(|p| crate::chapters::name(p.furthest))),
             badges,
             extras: [("Mods", &m.mod_names()), ("Gecko codes", codes)]
@@ -1841,8 +1842,12 @@ impl<'a> RunCard<'a> {
             pc: false,
             console: m.console.is_some(),
             on_card: replay.on_card,
-            playable: true,
-            warning: replay.warning(),
+            playable: !replay.is_load_test(),
+            warning: if replay.is_load_test() {
+                Some("The Wii played this by itself to time its loads, so there is nothing to watch.".into())
+            } else {
+                replay.warning()
+            },
             asks: false,
             shown,
             attempts: if replay.is_copy() { &[] } else { &replay.attempts },

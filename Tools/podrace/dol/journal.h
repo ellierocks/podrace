@@ -18,7 +18,13 @@ enum
   NO_MOVIE = 4,  // In a block's flags: the title screen's movie can't play.
   // From Podrace for Wii (https://github.com/ellierocks/Nintendont, podrace/journal.h), in card_flags.
   WII_MODE = 8,  // The game ran in Wii mode.
-  SLOW_READS = 16  // In Wii mode: disc reads went through Nintendont's read thread. Only its first builds could.
+  SLOW_READS = 16,  // In Wii mode: disc reads went through Nintendont's read thread. Only its first builds could.
+  LOAD_TEST = 64  // The recorder played this by itself to time loads (load-test.h). It is not a run.
+};
+enum
+{
+  TEST_PARTS = 4,  // Starts of the game that make a pass of the load test
+  MOST_PASSES = 20
 };
 typedef struct
 {
@@ -37,7 +43,12 @@ typedef struct
   uint16_t code_sectors;
   uint16_t unused;
   uint32_t code_bytes;
-  uint8_t reserved[440];
+  // Only with LOAD_TEST: how many starts of the game the test was to have, and for each pass of
+  // TEST_PARTS starts the share, in hundredths, that Podrace for Wii held reads back for of the game's
+  // time before them: of its first 100 ms, and of what a longer pause has over that.
+  uint32_t test_starts;
+  uint8_t test_shares[MOST_PASSES][2];
+  uint8_t reserved[396];
 } Header;
 _Static_assert(sizeof(Header) == 512, "header sector size");
 

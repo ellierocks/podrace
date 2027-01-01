@@ -291,6 +291,14 @@ in 160 and 166 frames, Battle over Coruscant in 62 and Invasion of Naboo in 174.
 Channel take 157 to 163, 57 to 60 and 160 to 174. None is faster than his fastest. It is another console, and a
 recording against video, so it says no more than that.
 
+**The load test.** Podrace for Wii can play the record route's 17 level loads by itself
+([load-test.h](Tools/podrace/dol/load-test.h), the script of `load-times.py podrace`), in passes that each hold disc reads
+back by other shares. `load-times.py fit TEST.podrace` says what each share does to every load and piece of disc work, how
+much passes with the same shares differ, and which shares come closest to the Disc Channel runs and the same Wii's Swiss
+ones without any load under its fastest time. `Tools/podrace/dol/test-loads.py` plays the script in the emulator and checks
+that every level loads. Its loads ask for the same reads and bytes as those in Ellie's recordings, for the three that are
+in both.
+
 **What it can't show.** Rooms and the Diner from video. The time of a whole run, since the play differs: the sum of
 the loads stands for it. Whether the game runs at the same speed between loads. And nothing about a way of starting the
 disc before runs of it exist.

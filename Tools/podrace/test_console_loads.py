@@ -4,7 +4,7 @@ import struct
 import unittest
 import zlib
 
-from console_loads import Sample, codes, measure, samples
+from console_loads import Sample, codes, load_test, measure, samples
 
 
 def journal():
@@ -40,6 +40,13 @@ class ConsoleLoads(unittest.TestCase):
         del parts[1]
         with self.assertRaisesRegex(ValueError, "header"):
             list(samples(io.BytesIO(b"PODR\2\0\0\0" + b"".join(parts))))
+
+    def test_a_load_test_says_its_passes(self):
+        header = journal()[:512]
+        self.assertIsNone(load_test(header))
+        header[51] = 1 | 8 | 64
+        struct.pack_into(">I4B", header, 72, 8, 50, 10, 30, 0)
+        self.assertEqual(load_test(header), dict(starts=8, parts=4, shares=[(50, 10), (30, 0)]))
 
     def test_codes_from_a_wii_come_after_the_saves(self):
         ini = b"[Gecko]\n$Fast [A]\n04000000 00000001\n$Other\n04000004 00000001\n[Gecko_Enabled]\n$Fast\n$Other\n"
