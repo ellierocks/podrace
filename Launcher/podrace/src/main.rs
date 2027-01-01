@@ -6,6 +6,7 @@
 mod adapter;
 mod app;
 mod art;
+mod attempts;
 mod capture;
 mod chapters;
 mod checks;

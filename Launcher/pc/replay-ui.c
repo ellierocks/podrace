@@ -167,14 +167,17 @@ static void fmt_split_time(uint32_t ms, char *out, size_t cap) {
         snprintf(out, cap, "%u:%02u.%02u", m, s, cs);
 }
 
-static uint32_t frame_for_x(float x, uint32_t total) {
-    if (total <= 1 || cur_layout.track_x1 <= cur_layout.track_x0)
-        return 1;
-    float frac = (x - cur_layout.track_x0) / (cur_layout.track_x1 - cur_layout.track_x0);
-    if (frac < 0.0f) frac = 0.0f;
-    if (frac > 1.0f) frac = 1.0f;
-    uint32_t f = 1 + (uint32_t)(frac * (float)(total - 1) + 0.5f);
-    return f > total ? total : f;
+static uint32_t frame_for_x(float x, const ReplayUiState *st) {
+    if (st->last <= st->first || cur_layout.track_x1 <= cur_layout.track_x0)
+        return st->first;
+    float frac = clamp((x - cur_layout.track_x0) / (cur_layout.track_x1 - cur_layout.track_x0), 0, 1);
+    return min(st->first + (uint32_t)(frac * (float)(st->last - st->first) + 0.5f), st->last);
+}
+
+// How long after the start of what is shown.
+static uint32_t since_start(const ReplayUiState *st, uint32_t ms) {
+    uint32_t start = replay_time(st->first);
+    return ms > start ? ms - start : 0;
 }
 
 void replay_ui_touch(void) {
@@ -202,12 +205,16 @@ static void find_chapters(const ReplayUiState *st) {
         const ReplayMarker *m = &st->markers[i];
         restarted |= m->kind == REPLAY_MARKER_RESTART;
         const char *name = m->kind == REPLAY_MARKER_LEVEL ? replay_level_name(m->value) : NULL;
-        if (!name || !m->frame || m->frame > st->total || (last && !restarted && !strcmp(last->name, name)))
+        if (!name || !m->frame || m->frame > st->last || (last && !restarted && !strcmp(last->name, name)))
             continue;
-        if (last)
-            last->to = m->frame;
+        // What is shown can start in the middle of one.
+        uint32_t from = max(m->frame, st->first);
+        if (last && last->from == from)
+            --chapter_count;
+        else if (last)
+            last->to = from;
         last = &chapters[chapter_count++];
-        *last = (Chapter){.from = m->frame, .to = st->total + 1, .name = name, .level = m->value};
+        *last = (Chapter){.from = from, .to = st->last + 1, .name = name, .level = m->value};
         restarted = FALSE;
     }
 }
@@ -253,8 +260,8 @@ static void draw_label(float x, float bottom, float left, float right, const Art
 }
 
 static void draw_track(const ReplayUiState *st, float x0, float x1, float y, uint32_t shown, const Chapter *pointed) {
-    const float span = (float)max(st->total - 1, 1), width = x1 - x0;
-#define AT(FRAME) (x0 + width * clamp(((float)(FRAME) - 1) / span, 0, 1))
+    const float span = (float)max(st->last - st->first, 1), width = x1 - x0;
+#define AT(FRAME) (x0 + width * clamp(((float)(FRAME) - (float)st->first) / span, 0, 1))
     float now = AT(shown);
     for (unsigned i = 0; i <= chapter_count; ++i) {
         // Before the first there can be a little that has no name.
@@ -271,7 +278,7 @@ static void draw_track(const ReplayUiState *st, float x0, float x1, float y, uin
     // Half of the room is for the rest, however much happened.
     for (uint32_t i = 0; i < st->room_count && vert_count < MAX_VERTS / 2; ++i) {
         const ReplayRoom *r = &st->rooms[i];
-        if (r->start_frame < 1 || r->start_frame > st->total)
+        if (r->start_frame < st->first || r->start_frame > st->last)
             continue;
         float x = AT(r->start_frame);
         if (r->kind == ROOM_KIND_NEW_GAME)
@@ -283,7 +290,7 @@ static void draw_track(const ReplayUiState *st, float x0, float x1, float y, uin
     }
     for (uint32_t i = 0; i < st->marker_count && vert_count < MAX_VERTS / 2; ++i) {
         const ReplayMarker *m = &st->markers[i];
-        if (m->frame < 1 || m->frame > st->total)
+        if (m->frame < st->first || m->frame > st->last)
             continue;
         float x = AT(m->frame);
         if (m->kind == REPLAY_MARKER_LOAD)
@@ -304,7 +311,7 @@ static void draw_track(const ReplayUiState *st, float x0, float x1, float y, uin
 static void describe_place(const ReplayUiState *st, uint32_t frame, float x, float bottom, float left, float right) {
     const Chapter *chapter = chapter_at(frame);
     char time[32], more[128] = "", duration[32];
-    fmt_time(replay_time(frame), time, sizeof(time));
+    fmt_time(since_start(st, replay_time(frame)), time, sizeof(time));
     const ReplayRoom *room = NULL;
     for (uint32_t i = 0; i < st->room_count; ++i) {
         const ReplayRoom *r = &st->rooms[i];
@@ -323,10 +330,11 @@ static void describe_place(const ReplayUiState *st, uint32_t frame, float x, flo
             snprintf(more, sizeof(more), "%s", name);
         }
     }
-    uint32_t near_frames = max(st->total / 80, 30);
+    uint32_t near_frames = max((st->last - st->first) / 80, 30);
     for (uint32_t i = 0; i < st->marker_count; ++i) {
         const ReplayMarker *m = &st->markers[i];
-        if (m->kind == REPLAY_MARKER_LEVEL || max(m->frame, frame) - min(m->frame, frame) > near_frames)
+        if (m->kind == REPLAY_MARKER_LEVEL || m->frame < st->first || m->frame > st->last ||
+            max(m->frame, frame) - min(m->frame, frame) > near_frames)
             continue;
         size_t used = strlen(more);
         snprintf(more + used, sizeof(more) - used, "%s%s", used ? "  " : "",
@@ -373,14 +381,14 @@ void replay_ui_draw(IDirect3DDevice9 *device, IDirect3DSurface9 *source, IDirect
     }
     ReplayUiState st;
     replay_ui_snapshot(&st);
-    if (!st.total)
+    if (!st.last)
         return;
 
     double now = pacing_now_ms();
     if (last_activity_ms == 0.0)
         last_activity_ms = now;
     BOOL pointed_at = ptr_inside && cur_layout.valid && nrect_hit(cur_layout.bar, ptr_x, ptr_y);
-    BOOL stays = st.paused || st.seeking || dragging || pointed_at || st.frame == st.total;
+    BOOL stays = st.paused || st.seeking || dragging || pointed_at || st.frame == st.last;
     float dt = last_draw_ms < 0.0 || now < last_draw_ms ? 0.016f : (float)((now - last_draw_ms) / 1000.0);
     dt = fminf(dt, 0.1f);
     last_draw_ms = now;
@@ -455,11 +463,11 @@ void replay_ui_draw(IDirect3DDevice9 *device, IDirect3DSurface9 *source, IDirect
     // Portraits where they fit, but always that of the chapter that is playing.
     const uint32_t shown = dragging && drag_frame >= 1 ? drag_frame : st.seeking ? st.target : st.frame;
     const Chapter *playing = chapter_at(shown);
-    const float span = (float)max(st.total - 1, 1), face = 40.0f;
-    float playing_at = playing ? left + bar * (playing->from - 1) / span : 0, free_from = left;
+    const float span = (float)max(st.last - st.first, 1), face = 40.0f;
+    float playing_at = playing ? left + bar * (playing->from - st.first) / span : 0, free_from = left;
     for (unsigned i = 0; i < chapter_count; ++i) {
         Chapter *c = &chapters[i];
-        float at = clamp(left + bar * (c->from - 1) / span, left, right - face);
+        float at = clamp(left + bar * (c->from - st.first) / span, left, right - face);
         if (!replay_art_face(c->level) || (c != playing && at < free_from) ||
             (playing && replay_art_face(playing->level) && c < playing && at + face > playing_at))
             continue;
@@ -473,7 +481,7 @@ void replay_ui_draw(IDirect3DDevice9 *device, IDirect3DSurface9 *source, IDirect
     const Chapter *on_face = ptr_inside && !dragging && !on_track ? face_under(ptr_x, ptr_y) : NULL;
     const uint32_t pointed = dragging && drag_frame >= 1 ? drag_frame
                              : on_face                   ? on_face->from
-                             : on_track                  ? frame_for_x(ptr_x, st.total)
+                             : on_track                  ? frame_for_x(ptr_x, &st)
                                                          : 0;
     vert_count = 0;
     draw_track(&st, left, right, track_y, shown, pointed ? chapter_at(pointed) : NULL);
@@ -483,33 +491,34 @@ void replay_ui_draw(IDirect3DDevice9 *device, IDirect3DSurface9 *source, IDirect
             push_middle(replay_art_face(c->level), (c->face.x0 + c->face.x1) / 2 * w, track_y - 30, c == on_face ? 46 : face,
                         WHITE, FALSE);
     }
-    push_middle(replay_art_piece(ART_STUD), left + bar * (shown > 1 ? (shown - 1) / span : 0), track_y,
+    push_middle(replay_art_piece(ART_STUD), left + bar * (shown > st.first ? (shown - st.first) / span : 0), track_y,
                 dragging || on_track ? 36 : 30, WHITE, FALSE);
 
     // The time and where that is.
     const float space = middles[PREVIOUS] - halves[PREVIOUS] - 10 - left;
     char time[32], more[48];
-    fmt_time(shown == st.frame ? st.ms : replay_time(shown), time, sizeof(time));
-    fmt_time(replay_time(st.total), more + 2, sizeof(more) - 2);
+    fmt_time(since_start(&st, shown == st.frame ? st.ms : replay_time(shown)), time, sizeof(time));
+    fmt_time(since_start(&st, replay_time(st.last)), more + 2, sizeof(more) - 2);
     memcpy(more, "/ ", 2);
     float end = push_text(left, row - 13, fitting(time, 32, space), WHITE, time) + 8;
     if (st.paused) {
         char exact[48];
-        snprintf(exact, sizeof(exact), "%s  Frame %u", more, shown);
+        const unsigned number = max(shown, st.first) - st.first + 1;
+        snprintf(exact, sizeof(exact), "%s  Frame %u", more, number);
         if (end + text_width(exact, 21) <= left + space)
             memcpy(more, exact, sizeof(more));
         else
-            snprintf(more, sizeof(more), "Frame %u", shown);
+            snprintf(more, sizeof(more), "Frame %u", number);
     }
     push_text(end, row - 10.5f, fitting(more, 21, left + space - end), GREY, more);
-    const char *where = st.frame == st.total && !st.seeking ? "End of replay" : playing ? playing->name : "";
+    const char *where = st.frame == st.last && !st.seeking ? "End of replay" : playing ? playing->name : "";
     end = push_text(left, row + 17, fitting(where, 24, space), GOLD, where) + 12;
     if (st.seeked && end + text_width("Unverified", 19) <= left + space)
         push_text(end, row + 18, 19, GREY, "Unverified");
 
     BOOL off[BUTTONS] = {[SLOWER] = st.speed_index <= 0, [FASTER] = st.speed_index >= 5};
-    off[PREVIOUS] = off[BACK] = off[STEP_BACK] = shown <= 1;
-    off[STEP] = off[FORWARD] = off[NEXT] = shown >= st.total;
+    off[PREVIOUS] = off[BACK] = off[STEP_BACK] = shown <= st.first;
+    off[STEP] = off[FORWARD] = off[NEXT] = shown >= st.last;
     for (int i = 0; i < BUTTONS; ++i) {
         const BOOL lit = i == button && !off[i];
         const float grow = lit ? 1.12f : 1.0f;
@@ -528,7 +537,7 @@ void replay_ui_draw(IDirect3DDevice9 *device, IDirect3DSurface9 *source, IDirect
     }
 
     if (pointed) {
-        describe_place(&st, pointed, left + bar * (pointed - 1) / span, top, left, right);
+        describe_place(&st, pointed, left + bar * (pointed - st.first) / span, top, left, right);
     } else if (button >= 0) {
         static const char *const does[BUTTONS][2] = {
             [PREVIOUS] = {"Previous room", "P"},
@@ -734,7 +743,7 @@ static LRESULT CALLBACK replay_wndproc(HWND hwnd, UINT msg, WPARAM wParam, LPARA
             if (dragging && cur_layout.valid) {
                 ReplayUiState st;
                 replay_ui_snapshot(&st);
-                uint32_t to = frame_for_x(nx, st.total);
+                uint32_t to = frame_for_x(nx, &st);
                 if (to != drag_frame) {
                     drag_frame = to;
                     last_drag_ms = pacing_now_ms();
@@ -759,7 +768,7 @@ static LRESULT CALLBACK replay_wndproc(HWND hwnd, UINT msg, WPARAM wParam, LPARA
                     ReplayUiState st;
                     replay_ui_snapshot(&st);
                     dragging = TRUE;
-                    drag_frame = frame_for_x(nx, st.total);
+                    drag_frame = frame_for_x(nx, &st);
                     drag_rested = TRUE;
                     SetCapture(hwnd);
                     replay_request_seek(drag_frame);
@@ -778,7 +787,7 @@ static LRESULT CALLBACK replay_wndproc(HWND hwnd, UINT msg, WPARAM wParam, LPARA
                 float nx = (float)GET_X_LPARAM(lParam) / (float)client.right;
                 ReplayUiState st;
                 replay_ui_snapshot(&st);
-                drag_frame = frame_for_x(nx, st.total);
+                drag_frame = frame_for_x(nx, &st);
             }
             replay_ui_touch();
             if (drag_frame >= 1)

@@ -53,7 +53,7 @@ typedef struct {
 typedef struct {
     uint32_t frame;
     uint32_t ms; // Since the run's recording began, as are all times here.
-    uint32_t total;
+    uint32_t first, last; // What is shown of the run.
     uint32_t target; // 0 when not seeking
     uint32_t ready[32][2]; // Where it can go at once.
     unsigned ready_count;

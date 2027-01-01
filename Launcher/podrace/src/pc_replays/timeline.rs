@@ -163,8 +163,8 @@ impl RunTimeline {
     }
 
     /// Writes what the game reads (Launcher/pc/replay.c). `parts`: each recording, and the file its moments are
-    /// kept in, both as the game has to name them.
-    pub fn write(&self, file: &Path, parts: &[(String, String)]) -> io::Result<()> {
+    /// kept in, both as the game has to name them. `view`: the first frame and the last that it shows, if not all.
+    pub fn write(&self, file: &Path, parts: &[(String, String)], view: Option<(u32, u32)>) -> io::Result<()> {
         let mut out = String::new();
         for (i, (recording, moments)) in parts.iter().enumerate() {
             if [recording, moments].iter().any(|name| name.contains(['\t', '\n', '\r'])) {
@@ -173,6 +173,9 @@ impl RunTimeline {
             let base = self.starts[i];
             let end = self.starts.get(i + 1).unwrap_or(&self.total);
             out.push_str(&format!("part {base} {}\t{recording}\t{moments}\n", end - base));
+        }
+        if let Some((first, last)) = view {
+            out.push_str(&format!("view {first} {last}\n"));
         }
         fs::write(file, [out.as_bytes(), &self.marks].concat())
     }

@@ -160,6 +160,8 @@ static uint32_t checked, skipped, differences, corrections;
 // Simulation and verification always use local frame numbers. Only the controls
 // and the launcher's position reports use the whole run's clock.
 static uint32_t run_total;
+// One attempt of several in the run, if only that is shown: its first frame and its last.
+static uint32_t view_first = 1, view_last;
 static BOOL apart;
 static uint32_t first_apart;
 static char first_what[200];
@@ -228,6 +230,9 @@ static DWORD WINAPI playback_commands(void *unused) {
         replay_stop_now();
     return 0;
 }
+
+// The last frame that is shown. A live run's moves on.
+static uint32_t view_end(void) { return view_last ? view_last : run_total; }
 
 static BOOL refuse(const char *why) {
     say("%s", why);
@@ -780,7 +785,7 @@ void replay_play_frame(PadWord out[2]) {
         return;
     }
     // A video's next part is another game's.
-    if (!restored && (++frame > rec->frame_count || frame == video_end))
+    if (!restored && (++frame > rec->frame_count || frame == video_end || rec->offset + frame > view_end()))
         finish();
     uint32_t words[STATE_WORDS], actual = game_state(words);
     check(words, actual);
@@ -815,7 +820,8 @@ void replay_play_frame(PadWord out[2]) {
         // Above 1x, skip presenting intermediate frames so VSync never caps fast playback.
         if (fast) {
             skip_render = TRUE;
-        } else if (spd > 1.0 && !paused_flag && frame != rec->frame_count && !seek_started) {
+        } else if (spd > 1.0 && !paused_flag && frame != rec->frame_count && rec->offset + frame != view_end() &&
+                   !seek_started) {
             unsigned stride = (unsigned)(spd + 0.5);
             skip_render = (frame % stride) != 0;
         } else {
@@ -881,7 +887,9 @@ void replay_pump_seek(void) {
 }
 
 static BOOL at_the_end(void) {
-    return (!live.on || live.over) && !opening.on && frame == rec->frame_count && next_part(rec - parts) == part_count;
+    if (opening.on || (live.on && !live.over))
+        return FALSE;
+    return rec->offset + frame == view_end() || (frame == rec->frame_count && next_part(rec - parts) == part_count);
 }
 
 void replay_pause_loop(void) {

@@ -13,7 +13,8 @@ const char *replay_live(void) {
 void replay_ui_snapshot(ReplayUiState *out) {
     out->frame = opening.on ? parts[opening.part].offset + opening.frame : rec->offset + frame;
     out->ms = opening.on ? (uint32_t)opening.ms : replay_time(out->frame);
-    out->total = run_total;
+    out->first = view_first;
+    out->last = view_end();
     out->target = seek_target ? parts[seek_part].offset + seek_target : 0;
     replay_cache_poll();
     out->ready_count = 0;
@@ -76,7 +77,7 @@ static uint32_t heading_for(void) {
 static void request_seek(uint32_t target, BOOL exact) {
     if (live.on || !rec || !rec->frame_count)
         return;
-    target = leave_empty(min(max(target, 1), run_total), FALSE);
+    target = leave_empty(min(max(target, view_first), view_end()), FALSE);
     unsigned part = part_at(target);
     uint32_t local = target - parts[part].offset;
     BOOL here = &parts[part] == rec;
@@ -103,11 +104,11 @@ void replay_request_drag(uint32_t target) { request_seek(target, FALSE); }
 
 void replay_request_relative(int delta_frames) {
     int64_t next = (int64_t)heading_for() + delta_frames;
-    next = leave_empty((uint32_t)min(max(next, 1), (int64_t)run_total), delta_frames < 0);
+    next = leave_empty((uint32_t)min(max(next, (int64_t)view_first), (int64_t)view_end()), delta_frames < 0);
     uint32_t to = landing((uint32_t)next);
     unsigned part = part_at((uint32_t)next);
     // Back past a restart, the part before it goes on from its end.
-    if (delta_frames < 0 && to > next && part)
+    if (delta_frames < 0 && to > next && parts[part].offset >= view_first)
         to = leave_empty(max(1, parts[part].offset - min(to - (uint32_t)next, parts[part].offset - 1)), TRUE);
     replay_request_seek(to);
 }
@@ -154,7 +155,7 @@ void replay_reset_speed(void) {
 }
 
 void replay_jump_level(int direction) {
-    uint32_t at = heading_for(), target = direction < 0 ? landing(1) : run_total;
+    uint32_t at = heading_for(), target = direction < 0 ? landing(view_first) : view_end();
     for (uint32_t i = 0; i < marker_count; ++i) {
         if (markers[i].kind != REPLAY_MARKER_LEVEL && markers[i].kind != REPLAY_MARKER_RESTART)
             continue;

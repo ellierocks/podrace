@@ -4,8 +4,16 @@ use crate::*;
 
 impl App {
     /// Plays PC recordings from their saves in a folder of their own. `trusted`: the player lets the files' own
-    /// game states in, though this PC may not have made them.
-    pub(crate) fn watch_pc(&mut self, source: pc_watch::Source, title: String, trusted: bool, from: pc_watch::Place) {
+    /// game states in, though this PC may not have made them. `view`: the first and the last of the run's frames to
+    /// show, for one attempt of several.
+    pub(crate) fn watch_pc(
+        &mut self,
+        source: pc_watch::Source,
+        title: String,
+        trusted: bool,
+        from: pc_watch::Place,
+        view: Option<(u32, u32)>,
+    ) {
         self.error = None;
         self.notice = None;
         if self.run.is_some() || self.lobby.is_some() {
@@ -45,7 +53,7 @@ impl App {
             pc_watch::Source::Archive(path) => path.clone(),
         };
         self.pc_playback = Some(PcPlayback { path, title, trusted, status: "starting".into(), ..Default::default() });
-        self.start_watching(setup, move |setup| pc_watch::Run::open(setup, &source, trusted, from).map(Box::new));
+        self.start_watching(setup, move |setup| pc_watch::Run::open(setup, &source, trusted, from, view).map(Box::new));
     }
 
     pub(crate) fn start_watching(

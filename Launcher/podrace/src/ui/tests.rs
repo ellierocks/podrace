@@ -49,41 +49,35 @@ pub(super) fn shape_texts(shapes: &[egui::epaint::ClippedShape]) -> Vec<(String,
 
 #[test]
 fn resets_fold_between_runs() {
-    let replay = |partner: &str, furthest: Option<i32>| replays::Replay {
-        path: std::path::PathBuf::new(),
-        meta: replays::Meta {
-            partner: partner.into(),
-            ..Default::default()
-        },
+    use crate::attempts::Attempt;
+    let replay = |partner: &str, chapters: &[usize]| replays::Replay {
+        meta: replays::Meta { partner: partner.into(), ..Default::default() },
         frames: 600,
-        length: None,
-        size: 1,
-        progress: furthest.map(|furthest| replays::Progress {
-            new_game: true,
-            furthest,
-        }),
-        code_names: Vec::new(),
-        attempts: Vec::new(),
-        check: None,
-        on_card: false,
-        run: None,
+        attempts: chapters.iter().zip(1..).map(|(&chapters, number)| Attempt {
+            number,
+            end: 600,
+            run: previews::run(100, 0..chapters, 1, None),
+            ..Default::default()
+        }).collect(),
+        ..Default::default()
     };
-    let list = vec![
-        replay("Alex", Some(2)),
-        replay("Alex", Some(-1)),
-        replay("Sam", Some(0)),
-        replay("Sam", Some(40)),
-        replay("Sam", None),
-        replay("Sam", Some(5)),
+    let list = [
+        replay("Alex", &[0]),
+        // Given up twice, then played for a chapter and given up twice more.
+        replay("Alex", &[0, 0, 1, 0, 0]),
+        replay("Sam", &[0]),
+        replay("Sam", &[2]),
+        replay("Sam", &[]),
+        replay("Sam", &[0]),
     ];
-    let rows: Vec<Vec<usize>> = replay_rows(&list)
-        .into_iter()
-        .map(|row| match row {
-            ReplayRow::Run(index) => vec![index],
-            ReplayRow::Resets(indices) => indices.into_iter().map(|i| i + 100).collect(),
-        })
-        .collect();
-    assert_eq!(rows, vec![vec![100, 101], vec![2], vec![3], vec![4], vec![5]]);
+    let cards: Vec<_> = list.iter().enumerate().flat_map(|(index, replay)| {
+        replay.rows().into_iter().map(move |a| (Row::new(index, a), RunCard::gc(replay, a, None)))
+    }).collect();
+    let rows: Vec<Vec<_>> = replay_rows(&cards).iter().map(|row| row.all().iter().map(|r| (r.index, r.attempt)).collect()).collect();
+    // The newest run is never folded away, and neither is one that is alone.
+    let expected: [&[(usize, u32)]; 9] =
+        [&[(0, 0)], &[(1, 5), (1, 4)], &[(1, 3)], &[(1, 2), (1, 1)], &[(2, 0)], &[(3, 0)], &[(4, 0)], &[(5, 0)], &[]];
+    assert_eq!(rows, expected[..8]);
 }
 
 #[test]
@@ -108,17 +102,16 @@ fn replay_card_renders_full_run_metadata_without_overflow() {
         attempts: Vec::new(),
         check: None,
         on_card: false,
-        run: None,
     };
     let texts = rendered_text(600.0, 480.0, |ui| {
         let mut open = crate::StartFrom {
-            path: replay.path.clone(),
+            key: replay.path.clone().into(),
             chapter: None,
             rooms: Vec::new(),
             room_times: Vec::new(),
             time_text: String::new(),
         };
-        replay_card(ui, &RunCard::gc(&replay, None), 0, None, true, None, Some(&mut open));
+        replay_card(ui, &RunCard::gc(&replay, None, None), 0, None, true, None, Some(&mut open));
     });
     assert!(texts.iter().any(|(t, _)| t == "With Alex"));
     assert!(texts.iter().any(|(t, _)| t == "Watch"));
@@ -727,7 +720,6 @@ fn render_ui_previews() {
             attempts: Vec::new(),
             check: None,
             on_card: false,
-        run: None,
         },
         replays::Replay {
             path: std::path::PathBuf::from("/tmp/2026-12-07_011900.podrace"),
@@ -750,7 +742,6 @@ fn render_ui_previews() {
             attempts: Vec::new(),
             check: None,
             on_card: false,
-        run: None,
         },
         replays::Replay {
             path: std::path::PathBuf::from("/tmp/2026-12-07_011730.podrace"),
@@ -773,7 +764,6 @@ fn render_ui_previews() {
             attempts: Vec::new(),
             check: None,
             on_card: false,
-        run: None,
         },
         replays::Replay {
             path: std::path::PathBuf::from("/tmp/2026-12-07_004500.podrace"),
@@ -792,12 +782,11 @@ fn render_ui_previews() {
             attempts: Vec::new(),
             check: None,
             on_card: false,
-        run: None,
         },
     ];
     let temp = tempfile::tempdir().unwrap();
     let mut app = previews::app(temp.path(), true);
-    app.open_resets.insert(sample_replays[1].path.clone());
+    app.open_resets.insert(sample_replays[1].path.clone().into());
     app.replays = Some(sample_replays);
     let img = rasterize_egui(860, 1050, |ui| app.replays_page(ui));
     img.save(dir.join("replays.png")).unwrap();
@@ -838,13 +827,13 @@ fn pc_replay_card_shows_incompatible_warning_and_fits_width() {
     };
     let texts = rendered_text(600.0, 480.0, |ui| {
         let mut open = crate::StartFrom {
-            path: incompatible.path.clone(),
+            key: incompatible.path.clone().into(),
             chapter: None,
             rooms: Vec::new(),
             room_times: Vec::new(),
             time_text: String::new(),
         };
-        replay_card(ui, &RunCard::pc(&incompatible, None), 0, None, true, None, Some(&mut open));
+        replay_card(ui, &RunCard::pc(&incompatible, None, None), 0, None, true, None, Some(&mut open));
     });
     assert!(texts.iter().any(|(t, _)| t.contains("Incompatible version")));
     assert!(texts.iter().any(|(t, _)| t.contains("Incomplete")));

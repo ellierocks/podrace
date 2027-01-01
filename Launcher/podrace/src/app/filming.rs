@@ -4,8 +4,8 @@ use crate::*;
 
 /// A run being saved as a video (video.rs).
 pub(crate) struct Filming {
-    /// The run's recording.
-    pub(crate) path: std::path::PathBuf,
+    /// Its row on the Replays page.
+    pub(crate) key: attempts::RunKey,
     pub(crate) wish: video::Wish,
     /// How many pictures a second it has, and how long it will be, in seconds.
     pub(crate) rate: f64,
@@ -110,8 +110,8 @@ pub enum VideoPart {
 
 /// A video that was saved.
 pub(crate) struct SavedVideo {
-    /// The run's recording.
-    pub(crate) path: std::path::PathBuf,
+    /// Its run's row on the Replays page.
+    pub(crate) key: attempts::RunKey,
     pub(crate) out: std::path::PathBuf,
     /// How long the video is and how long it took, in seconds.
     pub(crate) seconds: f64,
@@ -175,8 +175,8 @@ impl App {
     /// of the recording's frames that it has, if not all.
     pub(crate) fn save_video(
         &mut self,
-        path: std::path::PathBuf,
-        attempt: Option<console_replays::Attempt>,
+        key: attempts::RunKey,
+        attempt: Option<attempts::Attempt>,
         range: Option<(u32, u32)>,
         out: std::path::PathBuf,
     ) {
@@ -187,7 +187,7 @@ impl App {
             self.error = Some(why.into());
             return;
         }
-        let Some(replay) = replays::load(&path) else {
+        let Some(replay) = replays::load(&key.path) else {
             self.error = Some("Couldn't open that GameCube replay file.".into());
             return;
         };
@@ -214,7 +214,7 @@ impl App {
         // A GameCube shows 59.94 pictures a second.
         let rate = 60.0 / 1.001;
         let filming = Filming {
-            path,
+            key,
             wish,
             rate,
             seconds: f64::from(frames) / rate,
@@ -267,7 +267,7 @@ impl App {
         let wish = video::Wish { out, width: video::width(height, self.settings.aspect == 1), height };
         let rate = 60.0 / 1.001;
         let filming = Filming {
-            path: run,
+            key: run.into(),
             wish,
             rate,
             seconds: f64::from(frames) / rate,
@@ -283,7 +283,13 @@ impl App {
     }
 
     /// Saves a PC run as a video file: its recordings, one after the other.
-    pub(crate) fn save_pc_video(&mut self, source: pc_watch::Source, clip: pc_replays::Clip, out: std::path::PathBuf) {
+    pub(crate) fn save_pc_video(
+        &mut self,
+        key: attempts::RunKey,
+        source: pc_watch::Source,
+        clip: pc_replays::Clip,
+        out: std::path::PathBuf,
+    ) {
         self.error = None;
         self.confirm_video = None;
         self.video_saved = None;
@@ -313,10 +319,7 @@ impl App {
         let height = u32::from(self.settings.video_height);
         let wish = video::Wish { out, width: video::width(height, wide), height };
         let filming = Filming {
-            path: match &source {
-                pc_watch::Source::Files(paths) => paths.first().cloned().unwrap_or_default(),
-                pc_watch::Source::Archive(path) => path.clone(),
-            },
+            key,
             wish,
             rate: 60.0,
             // Until the recordings have been read.
@@ -534,7 +537,7 @@ impl App {
                     summary.took.saturating_sub(summary.joining).as_secs_f64(),
                     summary.joining.as_secs_f64(),
                 ));
-                self.video_saved = Some(SavedVideo { path: filming.path, out: summary.out, seconds: summary.seconds, took });
+                self.video_saved = Some(SavedVideo { key: filming.key, out: summary.out, seconds: summary.seconds, took });
             }
             video::State::Failed(why) => self.video_failed(&why),
             // The card says how far it is.
@@ -543,8 +546,8 @@ impl App {
     }
 
     /// How far the video of this run is, if one is being made.
-    pub(crate) fn video_progress(&self, path: &std::path::Path) -> Option<VideoStage> {
-        let filming = self.video.as_ref().filter(|filming| filming.path == path)?;
+    pub(crate) fn video_progress(&self, key: &attempts::RunKey) -> Option<VideoStage> {
+        let filming = self.video.as_ref().filter(|filming| filming.key == *key)?;
         let Some((job, _)) = &filming.made else { return Some(VideoStage::Starting) };
         match job.state() {
             video::State::Joining | video::State::Done(_) => Some(VideoStage::Joining),

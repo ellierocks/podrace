@@ -40,20 +40,39 @@ impl App {
         }
     }
 
-    pub(crate) fn open_splits(&mut self, path: std::path::PathBuf) {
+    pub(crate) fn open_splits(&mut self, key: attempts::RunKey) {
         let took = |r: &replays::RoomSplit| replays::frames_ms(r.duration_frames(), false);
+        let part = self.attempt(&key).map_or(0..u32::MAX, |a| a.start..a.end);
+        let path = &key.path;
         let (rooms, room_times) = if self.settings.play_pc {
-            let run = self.pc_replays.iter().flatten().find(|r| r.path == path);
+            let run = self.pc_replays.iter().flatten().find(|r| r.path == *path);
             let paths = run.map_or_else(|| vec![path.clone()], pc_replays::PcReplay::paths);
-            let rooms = pc_replays::rooms(&paths).unwrap_or_default();
+            let mut rooms = pc_replays::rooms(&paths).unwrap_or_default();
+            // They number the steps from one.
+            rooms.retain(|r| part.contains(&r.start_frame.saturating_sub(1)));
             let times = rooms.iter().map(took).collect();
             (rooms, times)
         } else {
-            let (rooms, clock) = replays::timed_rooms(&path).unwrap_or_default();
+            let (mut rooms, clock) = replays::timed_rooms(path).unwrap_or_default();
+            rooms.retain(|r| part.contains(&r.start_frame));
             let times = rooms.iter().map(|r| clock.between(r.start_frame, r.end_frame)).collect();
             (rooms, times)
         };
-        self.start_from = Some(StartFrom { path, chapter: None, rooms, room_times, time_text: String::new() });
+        self.start_from = Some(StartFrom { key, chapter: None, rooms, room_times, time_text: String::new() });
+    }
+
+    /// The attempts in a recording.
+    pub(crate) fn attempts_in(&self, path: &std::path::Path) -> &[attempts::Attempt] {
+        if self.settings.play_pc {
+            self.pc_replays.iter().flatten().find(|r| r.path == path).map_or(&[], |r| &r.attempts)
+        } else {
+            self.replays.iter().flatten().find(|r| r.path == path).map_or(&[], |r| &r.attempts)
+        }
+    }
+
+    /// The attempt that a row is of, if it isn't of a whole recording.
+    pub(crate) fn attempt(&self, key: &attempts::RunKey) -> Option<&attempts::Attempt> {
+        self.attempts_in(&key.path).iter().find(|a| a.number == key.attempt)
     }
 
     pub(crate) fn find_best(&mut self) {
@@ -62,11 +81,12 @@ impl App {
             let best = self.best.entry(of).or_default();
             runs.for_each(|run| best.add(run));
         };
+        let there = |a: &&attempts::Attempt| !a.deleted;
         for replay in self.replays.iter().flatten() {
-            add(replay.best_of(), &mut replay.attempts.iter().map(|a| &a.run).chain(&replay.run));
+            add(replay.best_of(), &mut replay.attempts.iter().filter(there).map(|a| &a.run));
         }
         for replay in self.pc_replays.iter().flatten() {
-            add(replay.best_of(), &mut replay.attempts.iter().map(|a| &a.run).chain(&replay.run));
+            add(replay.best_of(), &mut replay.attempts.iter().filter(there).map(|a| &a.run));
         }
     }
 

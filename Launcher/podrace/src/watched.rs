@@ -27,7 +27,7 @@ pub(crate) struct Watched {
 
 impl Watched {
     pub(crate) fn note(&mut self, status: String, detail: String) {
-        self.verified |= matches!(status.as_str(), "finished" | "ended") && detail == "end of the replay";
+        self.verified |= matches!(status.as_str(), "finished" | "ended") && whole(&detail);
         match status.as_str() {
             "failed" => self.mismatch = Some(detail.clone()),
             "finished" if self.verified => self.end = Some("end of the replay".to_string()),
@@ -52,6 +52,11 @@ impl Watched {
             None => "the emulator crashed".to_string(),
         }
     }
+}
+
+/// It matched from its first frame to the end of the recording, or of the attempt that starts it.
+pub(crate) fn whole(reason: &str) -> bool {
+    matches!(reason, "end of the replay" | "end of the clip")
 }
 
 /// The emulator's reasons for closing a replay that mean nothing went wrong. A viewing with jumps

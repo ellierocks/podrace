@@ -281,9 +281,9 @@ pub fn compute_any_percent(segments: &[SegmentInfo]) -> Option<AnyPercentTiming>
         base = base.saturating_add(segment.frames);
     }
     let first = segments.first()?;
-    let (start_frame, gameplay_frames) = runs::from_events(events, false)
+    let (start_frame, gameplay_frames) = runs::from_events(events, false, base)
         .iter()
-        .filter_map(|run| Some((run.start?.frame, run.time(Category::AnyPercent)?)))
+        .filter_map(|attempt| Some((attempt.run.start?.frame, attempt.run.time(Category::AnyPercent)?)))
         .filter(|(start, _)| *start < first.frames)
         .min_by_key(|(_, frames)| *frames)?;
     let end = start_frame + gameplay_frames;
@@ -820,7 +820,7 @@ mod tests {
         assert_eq!((run.frames, run.path == first), (1500, true));
         // The second attempt begins with the title screen after the reset, not at its New Game.
         let places: Vec<_> = run.attempts.iter().map(|a| (a.number, a.start, a.chosen, a.end)).collect();
-        assert_eq!(places, [(1, 0, 100, 600), (2, 600, 700, 1500)]);
+        assert_eq!(places, [(1, 0, 99, 600), (2, 600, 699, 1500)]);
         assert_eq!(run.paths_of(&run.attempts[0]), [first]);
         assert_eq!(run.paths_of(&run.attempts[1]), run.paths()[1..]);
         let rooms = pc_replays::rooms(&run.paths()).unwrap();
@@ -831,7 +831,7 @@ mod tests {
     fn a_pc_run_goes_on_from_the_save_it_made() {
         let data = tempfile::tempdir().unwrap();
         let root = pc_replays::root(data.path());
-        let resume = [(20, 0, 123, 5, 0, "Continue")];
+        let resume = [(5, 20, 124, 1, 0, "Title"), (20, 0, 123, 5, 0, "Continue"), (20, 600, 123, 1, 0, "Dexter's Diner")];
         make_pc_segment(&root, 100, 600, 1, Some(2), &[(10, 0, 124, 3, 0, "New Game")]);
         let second = make_pc_segment(&root, 200, 600, 2, Some(2), &resume);
         assert_eq!(listed(data.path()), [vec![100, 200]]);

@@ -9,15 +9,16 @@ versions share all of this, and the few differences are named.
 Your best finished run is at the top. It's the fastest Any%, or the first other category you've finished. Runs with fast
 loads, or with codes or mods that the rules may not allow, don't count for it.
 
-Below are all your runs, the newest first. **Watch** plays one. Click a run for its splits and details. **…** beside it has
-the rest: other attempts, **Check**, **Save as video…**, **Export…**, **Open folder** and **Delete…**.
+Below are all your runs, the newest first, and [every attempt](#what-counts-as-an-attempt) has a row of its own. **Watch** plays
+one. Click a run for its splits and details. **…** beside it has the rest: **Check**, **Save as video…**, **Export…**, **Open
+folder** and **Delete…**.
 
 - **Find a run** by chapter, player, date or filename. **Finished only** hides the ones that no category counts as complete.
 - **What's saved:** **More** has **Save co-op runs**, which counts for both games, and **Save solo runs**, which GameCube and
   PC each have their own: switch games to set the other. Turn off the one you don't want before a practice run. **Save a replay** under **Solo** is the same switch as the second.
 - **Share a run:** **Export…** saves its file, and another player adds it with **Import…**.
-- **Other attempts** in a run open a list of them. Those given up in the first chapter are left out, until you click **Show**
-  and their number at the bottom of the list.
+- **Resets** between two runs share one row, for example **12 resets**. They are the attempts that you gave up within five
+  minutes, before you finished a chapter. **Show** opens them, and each can be watched and saved like any other.
 - **Refresh** under **More** reads the replays folder again, for example after you put a file in it yourself.
 
 **Play** has your newest runs too, to **Watch** from there: **Last runs**, or only **Your last run** if there's no room for more.
@@ -25,15 +26,27 @@ Runs of up to a minute without a finished chapter aren't in it.
 
 A recording that was cut short, by a crash for example, still plays up to that point.
 
-### What counts as one run
+### What counts as an attempt
 
-- **GameCube:** a new file starts at **New Game**. Resets and loaded saves before the next one stay in it.
-- **PC:** the game starts again on a reset, so each reset makes a new file. The page shows them as one run, from starting the
-  game to closing it, with the time and splits of the attempt that got furthest. **Watch** plays that attempt and **Watch it
-  all** the whole sitting, resets and loads included, in real time. A run you come back to later goes on if it starts from the
-  save that the last one ended with.
-- **Wii:** a recording has every attempt since the Wii was turned on. The page shows the best one. See
-  [Recording on a Wii](podrace-dol.md).
+**New Game** starts an attempt, and going back to the title screen ends it. Podrace goes by the same steps of the game as the
+[autosplitter](https://github.com/ellierocks/autosplitters/tree/main/lsw1).
+
+- **Its start:** up to 10 seconds of the title screen before **New Game**, which is where speedrun.com starts the time. If you
+  chose it within a minute of starting the game, the attempt has all of that.
+- **Its end:** 5 seconds of the title screen after you go back to it, or until you choose **New Game** again. Nothing of another
+  attempt is in it.
+- **Save, reset and Load Game** go on in the same attempt. A save from another run starts one of its own.
+
+How they are kept is different:
+
+- **GameCube:** each attempt has its own file. Before Podrace 1.2, one could have several.
+- **PC:** a recording goes from starting the game to closing it, so it can have several attempts. The game starts again on a
+  reset, and Podrace puts those files together, with the resets and loads in real time. A run you come back to later goes on if it
+  starts from the save that the last one ended with.
+- **Wii:** a recording has every attempt since the Wii was turned on. See [Recording on a Wii](podrace-dol.md).
+
+If a recording has several, **Watch the whole recording** under **…** plays all of them. **Delete…** takes one attempt off the
+list, and the file goes with the last one. **Export…** on PC saves the whole file, because one attempt can't be cut out of it.
 
 ## Watch a replay
 
@@ -77,7 +90,7 @@ with or without fast loads.
 ## Save it as a video
 
 **Save as video…** under **…** makes an MP4 of a run, so nobody has to record while they play. It works for both games and
-needs nothing installed.
+needs nothing installed. The video has that attempt only, from the title screen before its **New Game**.
 
 1. Pick how sharp it should be, from 480p to 4K.
 2. Pick what to save: **All of it**, one chapter, or **From a time** to another.

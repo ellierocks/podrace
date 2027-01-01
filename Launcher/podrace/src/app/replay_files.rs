@@ -16,7 +16,9 @@ impl App {
             let recordings = pc_replays::recordings(&data);
             let combined = combined_runs::list(&pc_replays::root(&data), combined_runs::Platform::Pc);
             let mut suggestions = combined_runs::detect_chains_from_pc(&recordings, &combined);
-            let list = pc_replays::together(recordings);
+            let mut list = pc_replays::together(recordings);
+            let deleted = attempts::Deleted::load(&pc_replays::root(&data));
+            list.iter_mut().for_each(|run| run.mark_deleted(&deleted));
             // Those that are one run already need nothing.
             suggestions.retain(|chain| {
                 let whole = |run: &pc_replays::PcReplay| {
@@ -77,6 +79,10 @@ impl App {
             let signature = console_replays::sd_signature();
             let mounts = sd_cards::mounts();
             let mut replays = replays::list(&root);
+            let deleted = attempts::Deleted::load(&root);
+            for replay in &mut replays {
+                deleted.mark(&mut replay.attempts, |frame| (&replay.path, frame));
+            }
             let roots: Vec<_> = mounts.iter().map(|m| m.root.clone()).collect();
             let mut only_on_cards = console_replays::list(&roots, &root, &replays);
             only_on_cards.retain(|run| !run.copied);
@@ -96,7 +102,7 @@ impl App {
     /// Finds the best chapters, after a list was read.
     pub(crate) fn replays_changed(&mut self) {
         self.find_best();
-        let gone = |s: &StartFrom| !s.path.is_file();
+        let gone = |s: &StartFrom| !s.key.path.is_file();
         if self.start_from.as_ref().is_some_and(gone) {
             self.start_from = None;
         }
@@ -116,7 +122,7 @@ impl App {
         }
         let path = self.to_check.pop_front().unwrap();
         let Some(replay) = replays::load(&path) else { return };
-        let attempt = replay.attempt().cloned();
+        let attempt = replay.to_check().cloned();
         let started = self.replay_plan(&replay, attempt, 0, false).and_then(|(plan, _)| {
             let (events, wake, of) = (self.events_tx.clone(), self.wake.clone(), path.clone());
             let progress = move |fraction| {
@@ -221,6 +227,33 @@ impl App {
         if let Some(Ok(setup)) = self.pc_setup() {
             self.pc_preparer.start(&setup, &self.events_tx, &self.wake);
         }
+    }
+
+    /// Deletes an attempt of a recording that has others, which its files stay for. They go with the last of them.
+    pub(crate) fn delete_attempt(&mut self, key: &attempts::RunKey) -> std::io::Result<()> {
+        let folder = key.path.parent().unwrap_or(&key.path).to_owned();
+        let mut deleted = attempts::Deleted::load(&folder);
+        let pc = self.settings.play_pc;
+        let (attempts, files) = if pc {
+            let Some(run) = self.pc_replays.iter().flatten().find(|run| run.path == key.path) else { return Ok(()) };
+            (&run.attempts, run.paths())
+        } else {
+            let Some(replay) = self.replays.iter().flatten().find(|replay| replay.path == key.path) else { return Ok(()) };
+            (&replay.attempts, vec![replay.path.clone()])
+        };
+        let Some(attempt) = attempts.iter().find(|a| a.number == key.attempt) else { return Ok(()) };
+        if attempts.iter().all(|a| a.deleted || a.number == key.attempt) {
+            if pc {
+                self.delete_pc_run(&files)?;
+            } else {
+                files.iter().try_for_each(|path| replays::delete(path))?;
+            }
+        } else {
+            let run = self.pc_replays.iter().flatten().find(|run| pc && run.path == key.path);
+            let (file, chosen) = run.map_or((&*key.path, attempt.chosen), |run| run.place(attempt.chosen));
+            deleted.add(file, chosen);
+        }
+        deleted.save(&folder)
     }
 
     /// Everything that there is of a recorded run.
@@ -440,7 +473,7 @@ impl App {
     pub(crate) fn export_attempt(
         &mut self,
         replay: &replays::Replay,
-        attempt: &console_replays::Attempt,
+        attempt: &attempts::Attempt,
         dst: &std::path::Path,
     ) {
         self.error = None;

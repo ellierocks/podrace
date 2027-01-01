@@ -1,14 +1,15 @@
 //! Read-only SD journal reader. All writes go to a private tempfile or the local library.
 
-mod attempts;
 mod receiver;
+mod splitter;
 #[cfg(test)]
 mod stream;
 
-pub use attempts::*;
 use receiver::Receiver;
+pub use splitter::*;
 
 use crate::{
+    attempts::Attempt,
     chapters,
     replays::{self, Meta, Replay},
     sd_cards,
@@ -242,7 +243,6 @@ impl Run {
             code_names: self.code_names.clone(),
             attempts: self.attempts.clone(),
             check: None,
-            run: None,
             on_card: true,
         }
     }
@@ -484,7 +484,7 @@ fn contents(path: &Path, end: u32) -> io::Result<Contents> {
 pub fn cut(replay: &Replay, attempt: &Attempt, file: &mut File) -> io::Result<()> {
     let mut meta = replay.meta.clone();
     let info = meta.console.as_mut().ok_or_else(|| io::Error::other("Not a console replay"))?;
-    let skipped = if attempt.alone { attempt.start } else { 0 };
+    let skipped = attempt.boot.unwrap_or(0);
     // The console's clock doesn't run in the file. Steps are close enough to sort by.
     meta.started += u64::from(skipped / replays::FPS);
     info.attempt = Some(AttemptCopy {
@@ -776,7 +776,7 @@ pub(crate) mod tests {
         let copy = replays::load(&import(&test, &library).unwrap()).unwrap();
         for replay in [test.replay(), copy] {
             assert!(replay.is_load_test() && !replay.is_reset());
-            assert!(replay.attempts.is_empty() && replay.run().is_none() && replay.attempt().is_none());
+            assert!(replay.attempts.is_empty() && replay.run().is_none() && replay.to_check().is_none());
         }
     }
 
@@ -802,8 +802,11 @@ pub(crate) mod tests {
         let bytes = fs::read(path).unwrap();
         let mut file = File::create(path).unwrap();
         file.write_all(&bytes[..SECTOR]).unwrap();
-        let mut before = (-1, -1, 1);
+        let (mut before, mut booted) = ((-1, -1, 1), 0);
         for (seq, &(boot, level, target, card)) in (0u32..).zip(scenes) {
+            if std::mem::replace(&mut booted, boot) != boot {
+                before = (-1, -1, 1);
+            }
             let mut b: Block = bytes[SECTOR..2 * SECTOR].try_into().unwrap();
             let last = seq as usize + 1 == scenes.len();
             for (at, value) in [(8, seq), (12, seq * 100), (16, boot), (496, 100)] {
@@ -861,13 +864,13 @@ pub(crate) mod tests {
             &[&NEW_GAME, dooku_only],
         ]);
         let attempts = attempts_of(&scenes);
-        let parts: Vec<_> = attempts.iter().map(|a| (a.start, a.end, a.resets, a.cleared())).collect();
+        let parts: Vec<_> = attempts.iter().map(|a| (a.start, a.end, a.resets, a.run.cleared())).collect();
         assert_eq!(parts, [(0, 600, 0, 0), (600, 2100, 1, 2), (2100, 2500, 0, 0)]);
         assert_eq!(attempts[1].chosen, 810);
         assert_eq!(attempts[1].reached(), "Discovery on Kamino");
         // The save was after the second one started.
-        assert_eq!(attempts.iter().map(|a| a.alone).collect::<Vec<_>>(), [true, true, false]);
-        assert_eq!(furthest(&attempts).unwrap().number, 2);
+        assert_eq!(attempts.iter().map(|a| a.boot).collect::<Vec<_>>(), [Some(0), Some(600), None]);
+        assert_eq!(crate::attempts::furthest(&attempts).unwrap().number, 2);
     }
 
     #[test]
@@ -880,10 +883,11 @@ pub(crate) mod tests {
         assert_eq!(parts, [(200, 800), (1000, 1600)]);
         // By the clock, which has 20 ms for each of these steps and not a frame's 16.7.
         assert_eq!(attempts[0].length, Some(600 * 20));
-        // A recording can start by loading a save. Going back to the title without a reset is no boot.
+        // A recording can start by loading a save. Going back to the title without a reset is no boot, and both
+        // attempts show it.
         let attempts = attempts_of(&session(&[&[&LOAD_GAME, EARLY, &NEW_GAME[1..], EARLY]]));
-        let parts: Vec<_> = attempts.iter().map(|a| (a.start, a.end, a.alone)).collect();
-        assert_eq!(parts, [(0, 810, true), (810, 1200, false)]);
+        let parts: Vec<_> = attempts.iter().map(|a| (a.start, a.chosen, a.end, a.boot)).collect();
+        assert_eq!(parts, [(0, 310, 810, Some(0)), (710, 810, 1200, Some(0))]);
         // Nor does a recording need a game in it.
         assert!(attempts_of(&session(&[&[title]])).is_empty());
     }
@@ -929,13 +933,13 @@ pub(crate) mod tests {
         // Here Vader is last.
         assert_eq!(any(&attempts[1]), Some((1 + 30 + 7 + 3) * 100 * 20));
         assert_eq!(attempts[1].run.segments().len(), 17);
-        assert_eq!((any(&attempts[2]), attempts[2].cleared()), (None, 1));
-        assert_eq!(furthest(&attempts).unwrap().number, 2);
+        assert_eq!((any(&attempts[2]), attempts[2].run.cleared()), (None, 1));
+        assert_eq!(crate::attempts::furthest(&attempts).unwrap().number, 2);
 
-        // A save from before the attempt isn't part of it, and a recording that starts with one has no
-        // New Game to count from.
+        // A save from before the attempt is another's, and has no New Game to count from.
         let other = attempts_of(&session(&[&[&NEW_GAME, EARLY], &[&LOAD_GAME, &others, maul, vader]]));
-        assert_eq!((other.len(), any(&other[0]), other[0].run.foreign), (1, None, true));
+        assert_eq!(other.iter().map(|a| (a.run.start.is_some(), a.run.cleared())).collect::<Vec<_>>(), [(true, 0), (false, 17)]);
+        assert!(other.iter().all(|a| any(a).is_none()));
         let resumed = attempts_of(&session(&[&[&LOAD_GAME, &others, maul, vader]]));
         assert_eq!((resumed.len(), any(&resumed[0]), resumed[0].run.start), (1, None, None));
     }
@@ -950,7 +954,8 @@ pub(crate) mod tests {
         let root = dir.path().join("Replays");
         let whole = replays::load(&import(&run, &root).unwrap()).unwrap();
         assert_eq!(whole.attempts, run.attempts);
-        assert_eq!(whole.attempt().unwrap().number, 2);
+        assert_eq!(whole.to_check().unwrap().number, 2);
+        assert_eq!(whole.rows().iter().map(|a| a.unwrap().number).collect::<Vec<_>>(), [3, 2, 1]);
 
         // From the card or from the copy of all of it, an attempt is the same but for when it was made.
         for replay in [&run.replay(), &whole] {
@@ -958,7 +963,7 @@ pub(crate) mod tests {
             save_attempt(replay, &run.attempts[1], &second).unwrap();
             let copy = replays::load(&second).unwrap();
             assert_eq!((copy.frames, copy.attempts.len(), copy.attempts[0].number), (900, 1, 2));
-            assert!(copy.is_copy() && copy.attempt().is_none() && copy.attempts[0].alone);
+            assert!(copy.is_copy() && copy.rows() == [None] && copy.to_check().is_none() && copy.attempts[0].boot == Some(0));
             let info = copy.meta.console.as_ref().unwrap();
             assert_eq!((info.resets, info.level, info.finished), (0, 111, true));
             assert_eq!(copy.meta.started, run.started + 10);
@@ -972,7 +977,8 @@ pub(crate) mod tests {
             save_attempt(replay, &run.attempts[2], &third).unwrap();
             let copy = replays::load(&third).unwrap();
             assert_eq!((copy.frames, copy.attempts.len()), (2100, 1));
-            let shown = copy.attempt().unwrap();
+            let [Some(shown)] = copy.rows()[..] else { panic!("one attempt") };
+            assert_eq!(copy.to_check(), Some(shown));
             assert_eq!((shown.number, shown.start, shown.end), (3, 1500, 2100));
             let files = replays::PlaybackFiles::open(&third, Some(shown)).unwrap();
             assert_eq!((files.skipped, files.part), (0, Some((1500, 2099))));
@@ -1374,7 +1380,7 @@ pub(crate) mod tests {
             let dest = path.with_extension(format!("attempt{}.podrace", attempt.number));
             save_attempt(&replay, attempt, &dest).unwrap();
             let copy = replays::load(&dest).unwrap();
-            println!("{} {} frames, shows {:?}, from {attempt:?}", dest.display(), copy.frames, copy.attempt());
+            println!("{} {} frames, shows {:?}, from {attempt:?}", dest.display(), copy.frames, copy.rows());
         }
     }
 }
