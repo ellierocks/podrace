@@ -20,7 +20,7 @@ pub const PROTOCOL: u32 = 1;
 /// send the same number can run together whatever their versions, so a release that leaves co-op
 /// as it was keeps playing with the one before it. Tools/podrace/publish-beta.sh raises it just before
 /// a release that changes any of those, so leave it alone in other changes.
-pub const LINK_COMPAT: u32 = 176;
+pub const LINK_COMPAT: u32 = 177;
 
 /// How long a room server holds the seat of a player whose connection dropped mid-run.
 pub const SEAT_HOLD_SECS: u64 = 120;
