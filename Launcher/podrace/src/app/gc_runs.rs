@@ -122,6 +122,7 @@ impl App {
         self.adapter_applying = true;
         // The controllers' watcher holds the adapter open.
         self.pc_pads = None;
+        self.gc_sticks = None;
         self.pc_binding = None;
         self.pc_rolling = None;
         let tx = self.events_tx.clone();
@@ -249,6 +250,8 @@ impl App {
         };
         let names = game::seat_names(port, &self.settings.name, &peer.player.name);
         let _ = controls::ensure_defaults(&self.dirs.user);
+        // The game needs the adapter, and a minimised window doesn't draw the page that frees it.
+        self.gc_sticks = None;
         // It writes to the same cache.
         self.shader_prep = None;
         shaders::merge(&self.dirs.data, &self.dirs.user);
@@ -428,6 +431,8 @@ impl App {
             None
         };
         let _ = controls::ensure_defaults(&self.dirs.user);
+        // The game needs the adapter, and a minimised window doesn't draw the page that frees it.
+        self.gc_sticks = None;
         // It writes to the same cache.
         self.shader_prep = None;
         shaders::merge(&self.dirs.data, &self.dirs.user);

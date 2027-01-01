@@ -219,6 +219,11 @@ pub(crate) struct App {
     pub(crate) pc_binding: Option<ui::PcBinding>,
     /// The stick calibration under way.
     pub(crate) pc_rolling: Option<pc_stick::Rolling>,
+    /// Reads the sticks while the GameCube game's Controls page is shown.
+    pub(crate) gc_sticks: Option<pc_pads::Watcher<gc_sticks::Seen>>,
+    pub(crate) gc_rolling: Option<pc_stick::Rolling>,
+    /// The GameCube game's sticks were drawn this frame.
+    pub(crate) gc_sticks_shown: bool,
     /// The PC controls were drawn this frame.
     pub(crate) pc_controls_shown: bool,
     /// Linux setup checks and common-prefix game folder discovery for the PC tab.
@@ -411,6 +416,9 @@ impl App {
             input_preview: Default::default(),
             pc_binding: None,
             pc_rolling: None,
+            gc_sticks: None,
+            gc_rolling: None,
+            gc_sticks_shown: false,
             pc_controls_shown: false,
             pc_linux: None,
             own_wine: None,

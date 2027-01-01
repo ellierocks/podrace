@@ -86,8 +86,20 @@ a Dolphin you use. In a room you always play with your own Port 1, whichever pla
 - **Reset all controls** puts both ports and the hotkeys back to Podrace's defaults.
 - **Open the config folder** opens the folder with the files that hold your controls.
 
-Analog triggers and dead zones are set in Podrace Dolphin: click *Settings → Advanced → Open Podrace Dolphin*, then
-**Controllers**, and **Configure** for port 1 or 2.
+Analog triggers and the C-stick's dead zone are set in Podrace Dolphin: click *Settings → Advanced → Open Podrace Dolphin*,
+then **Controllers**, and **Configure** for port 1 or 2.
+
+### Stick calibration and dead zone
+
+**Stick** on the **Controls** page is for the controller on the port you picked, a gamepad or one in the GameCube adapter.
+
+- **Calibrate** if your stick drifts, or no longer goes all the way on one side. Let go of it, roll it around its edge twice,
+  then push it and let go five times. Podrace then has it rest in the middle and reach as far as a good stick, no further, and
+  sets a dead zone that hides where your stick comes to rest.
+- **Dead zone** is how far you push the stick before it counts. The game has one of 15%, so yours can be bigger but not smaller.
+
+A calibration stays with that type of gamepad, or with that port of the adapter. Two controllers of the same type look alike, so
+calibrate again when you swap those. Changes count from the next start of the game.
 
 ### GameCube adapter
 

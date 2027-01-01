@@ -84,6 +84,14 @@ axis on a diagonal, so a full push there walks. Podrace stretches the circle to 
 Stick calibration comes before that. Where a corner was measured past the circle, the launcher gives the game the circle's edge instead
 (`Shape::encode` in `../podrace/src/pc_stick.rs`), or a calibration made with another tool or range would bring the walk back.
 
+The left stick's dead zone is 24% of the tilt, or the player's own (`PODRACE_PC_DEAD_ZONES`). The game has one too, up to about 30%
+with a stick straight to one side. So below 24%, `shape_stick` gives the game its slowest walk as soon as the stick leaves the
+player's dead zone. From there on, every dead zone gives the same.
+
+The GameCube game's Controls page asks the emulator where the sticks are (`--sticks`, `StickReport.h`). A gamepad's calibration
+goes into `GCPadNew.ini` as Dolphin's own, and the adapter's is passed in `PODRACE_GC_STICKS` and `PODRACE_GC_DEAD_ZONES`
+(`StickShape.h`).
+
 ## Settings
 
 The launcher sets these. By hand they're for finding a problem.

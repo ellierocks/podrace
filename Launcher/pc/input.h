@@ -128,13 +128,19 @@ static PadWord actions(const Bindings *b, DWORD bits, const BYTE keys[256]) {
 // Full speed also starts a little inside the rim, for a worn stick that no longer reaches it.
 // The result is how far each axis is pushed, up to STICK_FULL: the game reads a byte for each, so that
 // is as fine as it can take.
-static void shape_stick(const SHORT *axis, float steps[2]) {
+// The game has a dead zone of its own, up to about 30% of the tilt. With one below Podrace's usual, the
+// slowest walk starts where that ends, or the setting would do nothing.
+static void shape_stick(const SHORT *axis, SHORT dead, float steps[2]) {
+    enum { USUAL = XINPUT_GAMEPAD_LEFT_THUMB_DEADZONE };
+    static const float slowest = 0.35f;
     float x = axis[0], y = axis[1], tilt = sqrtf(x * x + y * y);
     float larger = fabsf(x) > fabsf(y) ? fabsf(x) : fabsf(y);
     steps[0] = steps[1] = 0;
-    if (tilt <= XINPUT_GAMEPAD_LEFT_THUMB_DEADZONE)
+    if (tilt <= dead)
         return;
     tilt /= 0.9f * 32767;
+    if (dead < USUAL && tilt < slowest)
+        tilt = slowest;
     float scale = (tilt < 1 ? tilt : 1) * STICK_FULL / larger;
     steps[0] = x * scale;
     steps[1] = y * scale;
@@ -166,8 +172,8 @@ static int settle(float value, int before) {
 
 static PadWord stick_direction(const Bindings *b, const Pad *pad, DWORD bits, int before[2]) {
     float stick[4];
-    shape_stick(pad->axis, stick);
-    shape_stick(pad->axis + 2, stick + 2);
+    shape_stick(pad->axis, pad_dead_zone(pad), stick);
+    shape_stick(pad->axis + 2, XINPUT_GAMEPAD_RIGHT_THUMB_DEADZONE, stick + 2);
     before[0] = settle(push(b->code[RIGHT], bits, stick) - push(b->code[LEFT], bits, stick), before[0]);
     before[1] = settle(push(b->code[DOWN], bits, stick) - push(b->code[UP], bits, stick), before[1]);
     return pad_fine(before[0], before[1]);

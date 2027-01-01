@@ -10,6 +10,8 @@ add_library(inputcommon
   InputProfile.cpp
   InputProfile.h
   LocalInput.h
+  StickShape.cpp
+  StickShape.h
   ControllerEmu/ControllerEmu.cpp
   ControllerEmu/ControllerEmu.h
   ControllerEmu/StickGate.cpp

@@ -533,6 +533,7 @@ fn debug_logs(command: &mut Command, settings: &Settings, log: &Path) {
 
 fn emulator_command(emulator: &Path, settings: &Settings, user: &Path, fullscreen: bool) -> Command {
     let mut command = Command::new(emulator);
+    crate::gc_sticks::configure(&mut command, settings);
     command
         .env("PODRACE_LAUNCHER_CONFIG", "1")
         .env_remove("ORCA_GAME_MODS")

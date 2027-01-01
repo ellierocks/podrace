@@ -36,6 +36,7 @@ mod settings_page;
 mod setup;
 mod shell;
 mod splits;
+mod gc_stick;
 mod stick_card;
 mod theme;
 mod widgets;
@@ -165,6 +166,7 @@ impl App {
                 }
             });
         self.pc_controls_shown = false;
+        self.gc_sticks_shown = false;
         egui::CentralPanel::default()
             .frame(egui::Frame::new())
             .show(ui, |ui| {
@@ -184,6 +186,10 @@ impl App {
             self.pc_pads = None;
             self.pc_binding = None;
             self.pc_rolling = None;
+        }
+        if !self.gc_sticks_shown {
+            self.gc_sticks = None;
+            self.gc_rolling = None;
         }
     }
 }

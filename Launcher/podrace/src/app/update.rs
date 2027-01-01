@@ -182,6 +182,7 @@ impl App {
         };
         // They run programs that the update replaces.
         self.pc_pads = None;
+        self.gc_sticks = None;
         self.shader_prep = None;
         match update::apply(&self.install, &ready, &exe, true) {
             Ok(()) => {
@@ -198,6 +199,7 @@ impl App {
     /// On closing: installs an update that's ready, for the next start.
     pub(crate) fn update_on_exit(&mut self) {
         self.pc_pads = None;
+        self.gc_sticks = None;
         self.finish_pc_games();
         for (_, worker) in self.pc_replay_finalizers.drain() {
             let _ = worker.join();

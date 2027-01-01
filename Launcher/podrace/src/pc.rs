@@ -404,7 +404,7 @@ fn configure_env(
         None => command.env_remove("PODRACE_PC_VOLUME"),
     };
     command.env_remove("PODRACE_PC_RESOLUTION");
-    for var in ["PODRACE_PC_INPUT", "PODRACE_PC_PADS", "PODRACE_PC_STICKS"] {
+    for var in ["PODRACE_PC_INPUT", "PODRACE_PC_PADS", "PODRACE_PC_STICKS", "PODRACE_PC_DEAD_ZONES"] {
         command.env_remove(var);
     }
     if let Some(controls) = controls {
@@ -413,6 +413,9 @@ fn configure_env(
         if !controls.sticks.is_empty() {
             let sticks: Vec<_> = controls.sticks.iter().map(|(device, shape)| shape.encode(*device)).collect();
             command.env("PODRACE_PC_STICKS", sticks.join(";"));
+        }
+        if !controls.dead_zones.is_empty() {
+            command.env("PODRACE_PC_DEAD_ZONES", crate::pc_stick::encode_dead_zones(&controls.dead_zones));
         }
     }
     if !WINE {
@@ -1045,7 +1048,7 @@ mod tests {
     #[test]
     fn solo_env_clears_link_vars_and_keeps_display_and_input() {
         let players = std::array::from_fn(crate::pc_input::defaults);
-        let controls = crate::pc_input::Controls { players, sticks: Default::default() };
+        let controls = crate::pc_input::Controls { players, sticks: Default::default(), dead_zones: Default::default() };
         let mut command = Command::new("podrace-pc.exe");
         let mut mods = [shipped("baby-menu"), shipped("moon")];
         mods[1].file = Some("moon.zip".into());
@@ -1137,7 +1140,7 @@ mod tests {
         .unwrap();
 
         let players = std::array::from_fn(crate::pc_input::defaults);
-        let controls = crate::pc_input::Controls { players, sticks: Default::default() };
+        let controls = crate::pc_input::Controls { players, sticks: Default::default(), dead_zones: Default::default() };
         let plan = LinkPlan {
             seat: 1,
             run: "run-42".into(),
@@ -1677,6 +1680,18 @@ mod tests {
         assert_eq!(env(&settings), Some(shape.encode(1)));
         settings.remove_calibration(1);
         assert!(settings.pc_stick_models.is_empty() && env(&settings).is_none());
+
+        // Nor does a dead zone follow another type of controller.
+        settings.set_pc_dead_zone(1, Some(35));
+        settings.set_pc_dead_zone(5, Some(12));
+        let zones = |settings: &crate::settings::Settings| {
+            crate::pc_stick::encode_dead_zones(&settings.pc_controls(settings.pc_players).dead_zones)
+        };
+        assert_eq!(zones(&settings), "1:35,5:12");
+        settings.saw_pads(&[pad(1)]);
+        assert_eq!((settings.pc_dead_zone(1), zones(&settings)), (None, "5:12".into()));
+        settings.set_pc_dead_zone(5, None);
+        assert_eq!(zones(&settings), "");
     }
 
     #[cfg(unix)]

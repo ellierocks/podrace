@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include "DolphinNoGUI/Platform.h"
+#include "DolphinNoGUI/StickReport.h"
 
 #include <OptionParser.h>
 #include <atomic>
@@ -349,6 +350,7 @@ static int Run(const int argc, char* argv[])
                 "win32"
 #endif
       });
+  parser->add_option("--sticks").action("store_true").help("Print where the control sticks are");
 
   optparse::Values& options = CommandLineParse::ParseArguments(parser.get(), argc, argv);
   Orca::BootPhase::Mark(Orca::BootPhase::Phase::Main);
@@ -368,6 +370,13 @@ static int Run(const int argc, char* argv[])
   std::string user_directory;
   if (options.is_set("user"))
     user_directory = static_cast<const char*>(options.get("user"));
+
+  if (options.is_set("sticks"))
+  {
+    UICommon::SetUserDirectory(user_directory);
+    UICommon::Init();
+    return ReportSticks();
+  }
 
   std::unique_ptr<BootParameters> boot;
   bool game_specified = false;
