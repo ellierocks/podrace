@@ -249,14 +249,16 @@ impl Jumps {
         let root = gc_root(user);
         // Only when there is anything to look for, as what follows can take a moment.
         builds(&root).find(|build| entries(build).next().is_some())?;
+        // One on a console's card is played from a copy of another size, which would have to be made again to know it.
+        if crate::console_replays::journal(recording) {
+            return None;
+        }
         let mut sizes = vec![fs::metadata(recording).ok()?.len()];
         // The emulator gets an attempt from a console as a recording of its own.
-        if !crate::console_replays::journal(recording) {
-            let replay = replays::load(recording).filter(|replay| replay.meta.console.is_some());
-            for attempt in replay.iter().flat_map(|r| &r.attempts).filter(|a| a.boot.is_some_and(|at| at > 0)) {
-                let cut = replays::PlaybackFiles::open(recording, Some(attempt)).ok();
-                sizes.extend(cut.and_then(|cut| fs::metadata(&cut.pads).ok()).map(|about| about.len()));
-            }
+        let replay = replays::load(recording).filter(|replay| replay.meta.console.is_some());
+        for attempt in replay.iter().flat_map(|r| &r.attempts).filter(|a| a.boot.is_some_and(|at| at > 0)) {
+            let cut = replays::PlaybackFiles::open(recording, Some(attempt)).ok();
+            sizes.extend(cut.and_then(|cut| fs::metadata(&cut.pads).ok()).map(|about| about.len()));
         }
         Some(Self { root, by: By::Gc(sizes, recording.file_stem()?.to_str()?.into()) })
     }
@@ -539,6 +541,15 @@ pub(crate) mod tests {
         fs::remove_file(&recording).unwrap();
         jumps.delete().join().unwrap();
         assert_eq!(there(&files.each_ref()), [false, false, false, false, true, true]);
+    }
+
+    /// The emulator plays a copy of it, so what was made for this size is another recording's.
+    #[test]
+    fn a_recording_on_a_consoles_card_takes_no_files_with_it() {
+        let f = Folders::new();
+        let journal = put(&f.data.join("card/run"), &[b"PRG1".as_slice(), &[1; 496]].concat());
+        f.gc(&format!("{OWN}/0a.seekcache"), 500);
+        assert!(Jumps::gc(&f.user, &journal).is_none());
     }
 
     #[test]

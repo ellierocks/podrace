@@ -717,7 +717,8 @@ eight days of play and 20 or so updates. A file to jump with opens only in the b
 | PC | 33 files, 3,017 MB (28 of them, 1,735 MB, in a format that no game opens any more) | 0 |
 | GameCube | 43 files, 2,147 MB, from 23 builds | 0 |
 
-The files of this release's own build stay. What is watched, or next to be, is stored again: here that was 1.3 GB of the 5.2.
+The first start also deletes what the current build stored before its files had a folder of their own. From then on they stay until the next
+update. What is watched, or next to be, is stored again: here that was 1.3 GB of the 5.2.
 
 | Median of five, load 4 | Before | After |
 |---|---|---|

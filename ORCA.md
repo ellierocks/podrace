@@ -202,7 +202,7 @@ After a change to seeking, to its states or to what is drawn on the way, run
 [pull request's check](Launcher/README.md#building) built, for example. It jumps to 38 places in a small recording,
 in play, pauses and wipes, and compares each picture with the one that playing there shows.
 
-A solo run stores a state at every level change while it records, in `recorded-<replay>.seekcache`. A replay's
+A solo run stores a state at every level change while it records, in `recorded-<replay>.seekcache` beside those. A replay's
 hash is only known at its end, so the first viewing takes that file over.
 
 Such a state (`SeekCapture.h`) keeps the memories that seldom change (FakeVMEM, ARAM and the memory cards)
