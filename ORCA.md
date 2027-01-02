@@ -199,7 +199,7 @@ for one build, one replay and one set of mods, and is never part of a replay.
 
 After a change to seeking, to its states or to what is drawn on the way, run
 `Tools/podrace/check-gc-seeking.py EMULATOR DISC`, with the emulator that the
-[pull request's check](Launcher/README.md#building) built, for example. It jumps to 32 places in a small recording,
+[pull request's check](Launcher/README.md#building) built, for example. It jumps to 38 places in a small recording,
 in play, pauses and wipes, and compares each picture with the one that playing there shows.
 
 A solo run stores a state at every level change while it records, in `recorded-<replay>.seekcache`. A replay's

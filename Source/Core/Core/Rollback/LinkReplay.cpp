@@ -193,9 +193,13 @@ struct Player
   bool landed = false;
   // The frame before this one was drawn.
   bool drawn = false;
-  // The pause or load whose picture was kept in this viewing (PodraceReplay::KeptPictureMarker).
-  // -1: none was, or a wrong one, as it came on a frame that wasn't drawn.
+  // The pause, load or wipe whose picture was kept in this viewing
+  // (PodraceReplay::KeptPictureMarker). -1: none was, or a wrong one, as it came on a frame that
+  // wasn't drawn.
   int kept_picture = -1;
+  bool last_shows_kept_picture = false;
+  // Where wipes within a level begin. The timeline doesn't show those.
+  std::vector<PodraceReplay::Marker> wipes;
   // A seek first goes to this one, for its picture. -1: it doesn't.
   int fetching = -1;
   bool retried = false;
@@ -317,8 +321,14 @@ void PollCache(Player& player)
 {
   player.next_poll_ms = NowMs() + POLL_CACHE_EVERY_MS;
   player.cache.Poll();
+  player.wipes.clear();
   for (const auto& m : player.cache.Markers())
-    AddMarkerSorted(m);
+  {
+    if (m.kind == PodraceReplay::kMarkerKeptPicture)
+      player.wipes.push_back(m);
+    else
+      AddMarkerSorted(m);
+  }
   if (!player.has_rooms)
   {
     if (auto rooms = player.cache.Rooms(); !rooms.empty())
@@ -363,8 +373,11 @@ void ReportFound(const Player& player)
 {
   for (const auto& m : player.cache.Markers())
   {
-    if (m.kind != PodraceReplay::kMarkerSeen && m.kind != PodraceReplay::kMarkerStretch)
+    if (m.kind != PodraceReplay::kMarkerSeen && m.kind != PodraceReplay::kMarkerStretch &&
+        m.kind != PodraceReplay::kMarkerKeptPicture)
+    {
       Report(m);
+    }
   }
   for (const auto& room : player.cache.Rooms())
     Report(room);
@@ -705,6 +718,7 @@ void SampleLiveMarkers(Core::System& system, Player& player, int frame, bool* le
     player.last_level = prog->level;
     player.last_loading = loading;
     player.last_paused = prog->paused;
+    player.last_shows_kept_picture = prog->shows_kept_picture;
     return;
   }
   if (prog->level >= 0 && prog->level != player.last_level)
@@ -743,6 +757,17 @@ void SampleLiveMarkers(Core::System& system, Player& player, int frame, bool* le
       if (!player.OnlyForward())
         player.cache.StoreMarker(m);
     }
+  }
+  // On the way to another level, the picture is the one from when its load began.
+  const bool leaving = loading && prog->pending != prog->level;
+  if (!std::exchange(player.last_shows_kept_picture, prog->shows_kept_picture) &&
+      prog->shows_kept_picture && !leaving && !prog->paused)
+  {
+    player.kept_picture = player.drawn ? frame : -1;
+    const PodraceReplay::Marker m{static_cast<u32>(frame), PodraceReplay::kMarkerKeptPicture, 0, 0};
+    player.wipes.push_back(m);
+    if (!player.OnlyForward())
+      player.cache.StoreMarker(m);
   }
 }
 
@@ -820,11 +845,14 @@ void Redraw()
 }
 
 // The marker of the last picture that the game kept up to `frame`, or -1.
-int KeptPictureAt(int frame)
+int KeptPictureAt(const Player& player, int frame)
 {
+  const auto last = [&](std::span<const PodraceReplay::Marker> markers) {
+    const auto marker = PodraceReplay::KeptPictureMarker(markers, static_cast<u32>(frame));
+    return marker ? static_cast<int>(*marker) : -1;
+  };
   std::lock_guard lock(s_ui_mutex);
-  const auto marker = PodraceReplay::KeptPictureMarker(s_markers, static_cast<u32>(frame));
-  return marker ? static_cast<int>(*marker) : -1;
+  return std::max(last(s_markers), last(player.wipes));
 }
 
 void UpdateSeek(Player& player, int frame, bool new_target)
@@ -879,10 +907,10 @@ void UpdateSeek(Player& player, int frame, bool new_target)
   }
   if (TheSettings()->prepare)
     return;
-  if (frame > player.target - ARRIVE_FRAMES || KeptPictureAt(frame + 1) >= frame)
+  if (frame > player.target - ARRIVE_FRAMES || KeptPictureAt(player, frame + 1) >= frame)
   {
     // The picture that stays on screen builds on the ones before it. The one that the game keeps
-    // when a pause or a load begins is drawn over the frame before that and the first one of it.
+    // when a pause, a load or a wipe begins is drawn over the frame before that and its first one.
     s_show_seek_preview = true;
   }
   else if (now >= player.next_preview_ms)
@@ -935,7 +963,7 @@ bool Jump(Core::System& system, Player& player, int limit, int* frame)
 int MissingPicture(Core::System& system, const Player& player, int frame)
 {
   const auto progress = PodraceReplay::ReadLsw1Progress(system);
-  const int marker = progress && progress->shows_kept_picture ? KeptPictureAt(frame) : -1;
+  const int marker = progress && progress->shows_kept_picture ? KeptPictureAt(player, frame) : -1;
   return marker > 0 && marker != player.kept_picture ? marker : -1;
 }
 
