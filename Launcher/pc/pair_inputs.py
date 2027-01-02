@@ -80,6 +80,12 @@ def tour(seat):
             yield from pause(start)
             yield from menu(start + 26)
             yield from pause(start + 60)
+        # Three menus, each so soon after the one before that it's still in the picture behind the next.
+        for start in (2985, 2997, 3126, 3193):
+            yield from pause(start)
+    else:
+        yield from pause(3000)
+        yield from pause(3123)
     for start in (3200, 3500, 3800):
         for i in range(6):
             frame = start + 42 * i + seat * 5
@@ -171,17 +177,21 @@ def soak(seat, seed, frames, analog=False):
         yield end, 0
 
 
-def visit(seat, seed, rooms, room_frames=ROOM_FRAMES):
-    # Random pads in one room after another, let go while each door opens.
+def visit(seat, seed, rooms, room_frames=ROOM_FRAMES, pauses=False):
+    # Random pads in one room after another, let go while each door opens. Player 1 may pause once in each.
     for frame, mask in walk(seat):
         if frame >= 1360:
             break
         yield frame, mask
     rng = random.Random(2 * seed + seat)
     for i in range(len(rooms)):
-        frame = FIRST_ROOM + room_frames * i + 50
-        end = frame + room_frames - 80
+        begins = FIRST_ROOM + room_frames * i
+        frame, end = begins + 50, begins + room_frames - 30
+        pause = begins + room_frames * 2 // 5 if pauses and not seat else end
         while frame < end:
+            if pause <= frame < end - 60:
+                yield from ((frame, 256), (frame + 4, 0), (frame + 40, 256), (frame + 44, 0))
+                frame, pause = frame + 60, end
             # Hold a direction for a while: short steps only shuffle on the spot.
             yield frame, rng.choice((1, 2, 4, 8, 5, 6, 9, 10)) | rng.choice((0, 0, 16, 32, 32, 64, 128))
             frame += rng.randint(5, 40)

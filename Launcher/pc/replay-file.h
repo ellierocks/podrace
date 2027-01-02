@@ -12,6 +12,7 @@ typedef struct {
 typedef struct {
     StateHead head;
     const uint8_t *data; // Points into file_data.
+    BOOL unfit;          // It isn't what the game had at that step, so it isn't used.
 } State;
 
 // A run is one recording for each time the game was started.
@@ -290,7 +291,7 @@ static int load_chunks(PodpReader *r) {
         } else if (podp_state(&c, &head)) {
             if (!grow(&rec->states, &rec->states_room, rec->state_count + 1, sizeof(*rec->states)))
                 return STOPS_EARLY;
-            rec->states[rec->state_count++] = (State){head, c.data};
+            rec->states[rec->state_count++] = (State){head, c.data, FALSE};
         }
     }
     return r->damaged ? DAMAGED : STOPS_EARLY;

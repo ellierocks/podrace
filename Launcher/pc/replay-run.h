@@ -26,13 +26,11 @@ static unsigned part_at(uint32_t at) {
 
 // All of the run, from the launcher: each part's place, length and files, what to show of them if not all, then the
 // markers and rooms. These are only positions and labels, never the game's state.
-static BOOL load_timeline(FILE *file) {
-    static char line[9000];
+static BOOL load_timeline(char *text) {
     marker_count = room_split_count = tick_count = 0;
-    while (fgets(line, sizeof(line), file)) {
+    for (char *line, *rest = text; (line = strtok_s(rest, "\r\n", &rest));) {
         unsigned at, kind, end, flags;
         int level, name = 0;
-        line[strcspn(line, "\r\n")] = 0;
         if (!strncmp(line, "part ", 5)) {
             char *path = strchr(line, '\t'), *cache = path ? strchr(path + 1, '\t') : NULL;
             if (!cache || sscanf(line, "part %u %u", &at, &end) != 2 || at != run_total || !end || end > INT32_MAX - at)
@@ -70,26 +68,16 @@ static BOOL load_timeline(FILE *file) {
             return FALSE;
         }
     }
-    return part_count && !ferror(file);
+    return part_count != 0;
 }
 
 static const char *read_recording(PodpReader *r) {
-    // The launcher deletes what it unpacked for this game when it stops it, which may be now.
-    HANDLE file = CreateFileW(rec->path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, NULL, OPEN_EXISTING,
-                              FILE_ATTRIBUTE_NORMAL, NULL);
-    if (file == INVALID_HANDLE_VALUE)
-        return "Could not open the replay file";
-    LARGE_INTEGER size;
-    DWORD got = 0;
-    BOOL good = GetFileSizeEx(file, &size) && size.QuadPart >= PODP_HEADER_SIZE && size.QuadPart <= 1 << 30 &&
-                (rec->file_data = malloc((size_t)size.QuadPart)) &&
-                ReadFile(file, rec->file_data, (DWORD)size.QuadPart, &got, NULL) && got == size.QuadPart;
-    CloseHandle(file);
-    if (!good)
-        return "Replay file is invalid or empty";
+    uint32_t size = 0;
+    if (!(rec->file_data = memory_file_all(rec->path, 1 << 30, &size)) || size < PODP_HEADER_SIZE)
+        return "Could not read the replay";
     if (!memcmp(rec->file_data, "PODR", 4))
         return "This is a GameCube replay, not a PC replay";
-    if (!podp_open(r, rec->file_data, got))
+    if (!podp_open(r, rec->file_data, size))
         return r->version > PODP_VERSION ? "This replay needs a newer Podrace" : "Unsupported PC replay format";
     return NULL;
 }

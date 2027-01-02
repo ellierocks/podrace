@@ -19,6 +19,8 @@ static BOOL save(IDirect3DDevice9 *device, IDirect3DSurface9 *shown, unsigned fr
         SUCCEEDED(copy->lpVtbl->LockRect(copy, &bits, NULL, D3DLOCK_READONLY))) {
         char name[32];
         snprintf(name, sizeof(name), "shot-%u.bmp", frame);
+        for (unsigned i = 2; GetFileAttributesA(name) != INVALID_FILE_ATTRIBUTES; ++i)
+            snprintf(name, sizeof(name), "shot-%u-%u.bmp", frame, i);
         FILE *file = fopen(name, "wb");
         if (file) {
             unsigned row = desc.Width * 4;

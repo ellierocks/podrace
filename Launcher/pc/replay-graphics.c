@@ -56,7 +56,9 @@ typedef struct {
     IUnknown *object; // Made or written by the game here. Those from kept contents are in `shared`.
     unsigned stamp, moved, from; // from: one past its place in `shared`.
     unsigned until; // If nothing holds it: the step from which nothing can come back that does.
+    unsigned froze; // The step at which the game froze this picture, unless that came from what is kept.
     BYTE own, kept, video, picture;
+    BYTE wrong; // That picture wasn't kept, or what shines in it reflects something else.
 } Asset;
 static Asset *assets;
 static unsigned asset_room;
@@ -372,7 +374,7 @@ static IUnknown *real_of(Proxy *p) {
     a = asset(p->asset);
     a->own = TRUE;
     a->video = p->pool == D3DPOOL_DEFAULT;
-    a->picture = p->picture;
+    a->picture = a->wrong = p->picture;
     return a->object = blank(p);
 }
 
@@ -550,12 +552,17 @@ static HRESULT WINAPI query(Proxy *p, const GUID *id, void **out) {
     return result;
 }
 
-// From here on this is another asset, so that what an earlier state shows stays as it was.
+// From here on this is another asset, so that what an earlier state shows stays as it was. Another object leaves that
+// one its own.
 static void renumber(Proxy *p, IUnknown *object) {
     unsigned old = p->asset, next = next_number();
     asset(next);
-    assets[old].object = NULL;
-    assets[old].own = assets[old].video = assets[old].picture = FALSE;
+    if (assets[old].object && assets[old].object != object) {
+        assets[old].until = replay_current() + UNDOABLE;
+    } else {
+        assets[old].object = NULL;
+        assets[old].own = assets[old].video = assets[old].picture = FALSE;
+    }
     assets[old].moved = next;
     drop_object(&assets[next]);
     assets[next] = (Asset){.object = object, .own = TRUE, .video = p->pool == D3DPOOL_DEFAULT,
@@ -563,26 +570,42 @@ static void renumber(Proxy *p, IUnknown *object) {
     p->asset = next;
 }
 
+// Lets go of the pictures that something else took the place of, once nothing can go back to them.
+static void drop_replaced(BOOL all) {
+    for (unsigned i = 0; i < asset_room; ++i)
+        if (assets[i].video && assets[i].until && (all || assets[i].until <= replay_current()))
+            drop_object(&assets[i]);
+}
+
+static Proxy *frozen_screen(void) {
+    int at = *(const int *)0x7995a0;
+    Proxy *p = at ? proxy_of(*(void **)(0x32ee1c4 + (at - 1) * 0x30)) : NULL;
+    return p && p->refs ? p : NULL;
+}
+
 // As a pause or a wipe begins, the game draws the screen into a texture and shows only that from then on.
 static void (*copy_screen)(void);
 static void picture(void) {
-    int at = *(const int *)0x7995a0;
-    Proxy *p = at ? proxy_of(*(void **)(0x32ee1c4 + (at - 1) * 0x30)) : NULL;
-    if (p && !p->refs)
-        p = NULL;
+    Proxy *p = frozen_screen();
     if (p) {
-        IUnknown *object = asset(p->asset)->object;
+        // A step back can lead to where the game still shows what it froze before.
+        IUnknown *object = asset(p->asset)->object, *another = object && replay_preparing() ? NULL : blank(p);
+        drop_replaced(FALSE);
         p->picture = TRUE;
-        renumber(p, object ? object : blank(p));
+        renumber(p, another ? another : object);
+        asset(p->asset)->froze = replay_current();
+        present_forget_state(); // The device may still have the other one.
     }
     copy_screen();
-    // A game that is on its way somewhere didn't draw the steps before this one, and what shines in it reflects the
-    // last of them. The game that prepares did, so its picture is used.
+    if (!p)
+        return;
     GraphicsContent c = {0};
-    if (p && replay_preparing() && copy_contents(p, real_of(p), &c, FALSE))
-        replay_cache_freeze(replay_current(), &c);
-    else if (p && replay_skip_render() && replay_cache_frozen(replay_current(), &c))
-        copy_contents(p, real_of(p), &c, TRUE);
+    if (replay_preparing())
+        replay_cache_freeze(replay_current());
+    else if (replay_makes_picture())
+        replay_cache_made(replay_current(), copy_contents(p, real_of(p), &c, FALSE) ? &c : NULL);
+    else if (replay_skip_render() && !replay_reflected())
+        assets[p->asset].wrong = TRUE; // A game that is on its way somewhere didn't draw it.
 }
 
 // Behind a menu, as it wipes from there to the next room, or in between.
@@ -590,10 +613,49 @@ BOOL replay_graphics_frozen(void) {
     return *(const DWORD *)0x799598 || *(const DWORD *)0x7995a4 || *(const float *)0x799584 < 0;
 }
 
+unsigned replay_graphics_shows(BOOL *right) {
+    const Proxy *p = replay_graphics_frozen() ? frozen_screen() : NULL;
+    const Asset *a = p ? asset(p->asset) : NULL;
+    GraphicsContent c;
+    *right = !a || (a->object ? !a->wrong : source && source(p->asset, &c, FALSE));
+    return p ? p->asset : 0;
+}
+
+unsigned replay_graphics_froze(void) {
+    const Proxy *p = frozen_screen();
+    const unsigned froze = p ? asset(p->asset)->froze : 0;
+    return froze || !p ? froze : replay_cache_asset_froze(p->asset);
+}
+
+BOOL replay_graphics_put_frozen(const GraphicsContent *c) {
+    Proxy *p = frozen_screen();
+    GraphicsContent from = *c;
+    if (!p || !copy_contents(p, real_of(p), &from, TRUE))
+        return FALSE;
+    assets[p->asset].wrong = FALSE;
+    return TRUE;
+}
+
+void replay_graphics_hopped(void) {
+    Proxy *p = frozen_screen();
+    if (!p)
+        return;
+    p->picture = TRUE;
+    renumber(p, blank(p));
+    assets[p->asset].wrong = TRUE;
+    present_forget_state();
+}
+
 // A step that draws a shiny character ends with a small copy of the screen, and the next shows that on it.
 static unsigned mirrored;   // The step that the last one was made for.
+static unsigned mirrors;    // How many steps in a row made one before that, up to what can be seen.
 static uint64_t mirror_key; // What a moment put there, until the game makes another.
 static int copy_mirror(void *from, void *whole, void *to, void *all, int filter) {
+    mirrors = mirrored == replay_current() ? min(mirrors + 1, REPLAY_REFLECTED) : 0;
+    // By now the game has frozen this step's picture, if it does.
+    Proxy *p = frozen_screen();
+    if (p && mirrors < REPLAY_REFLECTED && asset(p->asset)->froze == replay_current())
+        assets[p->asset].wrong = TRUE;
     mirrored = replay_current() + 1;
     mirror_key = 0;
     return ((int (*)(void *, void *, void *, void *, int))0x527700)(from, whole, to, all, filter);
@@ -608,11 +670,13 @@ static BOOL copy_mirror_contents(GraphicsContent *c, BOOL write) {
 unsigned replay_graphics_mirrored(void) { return mirrored; }
 BOOL replay_graphics_mirror(GraphicsContent *c) { return copy_mirror_contents(c, FALSE); }
 
+// Step 0: nothing was reflected yet.
 BOOL replay_graphics_put_mirror(unsigned step, GraphicsContent *c) {
-    if ((!mirror_key || mirror_key != c->key) && !copy_mirror_contents(c, TRUE))
+    if (step && (!mirror_key || mirror_key != c->key) && !copy_mirror_contents(c, TRUE))
         return FALSE;
     mirrored = step;
-    mirror_key = c->key;
+    mirrors = step ? REPLAY_REFLECTED : 0; // It's from a game that drew them all.
+    mirror_key = step ? c->key : 0;
     return TRUE;
 }
 
@@ -624,7 +688,7 @@ BOOL replay_graphics_shiny(unsigned step) {
 // In rooms with HDR, such as the podrace's, the game adapts to the light like an eye does: it shows each picture with
 // an exposure between the last one's and what this one needs (4cd720). So each comes from all before it, and only the
 // graphics card has it. The latest stay in a strip, for going back a few steps, and moments keep that.
-enum { EXPOSURES = 64 }; // More than there are steps from one moment to the next.
+enum { EXPOSURES = 128 }; // More than there are steps from one moment to the next.
 static struct {
     IDirect3DTexture9 *texture;
     unsigned last, count; // Each has its number, counted from the start, and is at that in the strip.
@@ -691,7 +755,7 @@ static void forget_last_pictures(void) {
     if (strip.texture)
         strip.texture->lpVtbl->Release(strip.texture);
     memset(&strip, 0, sizeof(strip));
-    exposed = 0;
+    exposed = mirrored = mirrors = 0;
     mirror_key = 0;
 }
 
@@ -856,6 +920,7 @@ void replay_graphics_reset(BOOL done) {
     if (!done) {
         note_held();
         forget_last_pictures();
+        drop_replaced(TRUE); // A reset fails while anything is left in video memory.
     }
     for (unsigned i = 0; done && i < parked_count; ++i)
         if (!R->proxies[parked[i]].refs)
@@ -937,11 +1002,11 @@ void replay_graphics_restored(BOOL moment) {
         Asset *a = &assets[i];
         if (!a->object || a->stamp == stamp)
             continue;
-        // What is in video memory can't stay past a reset, so only the game may hold any.
-        if (a->video)
+        if (!moment && a->until && !(a->video && a->froze > replay_current())) // What it froze after that is over.
+            continue;
+        a->until = 1; // No earlier step has it, or can be gone back to.
+        if (a->video) // There is less room for these.
             drop_object(a);
-        else if (moment || !a->until)
-            a->until = 1; // No earlier step has it, or can be gone back to.
     }
     trim();
     present_forget_state();
@@ -956,14 +1021,25 @@ BOOL replay_graphics_keep(GraphicsKeep keep) {
         if (a->kept || !a->own || !a->object)
             continue;
         GraphicsContent content = {0};
+        if (p->picture) { // It has to be made again. Not every one is known to come from a step.
+            if (!keep(p->asset, NULL, a->froze))
+                return FALSE;
+            a->kept = TRUE;
+            continue;
+        }
         if (!copy_contents(p, a->object, &content, FALSE)) {
             fprintf(stderr, "Podrace PC: can't keep replay graphics of kind %u, format %#lx\n", p->kind, p->format);
             a->kept = TRUE;
             continue;
         }
-        if (!keep(p->asset, &content))
+        if (!keep(p->asset, &content, 0))
             return FALSE;
         a->kept = TRUE;
     }
     return TRUE;
+}
+
+void replay_graphics_keep_again(void) {
+    for (unsigned i = 0; i < asset_room; ++i)
+        assets[i].kept = FALSE;
 }
