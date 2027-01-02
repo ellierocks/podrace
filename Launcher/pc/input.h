@@ -283,6 +283,12 @@ static PadWord both(PadWord keys, PadWord pad) {
     return ((keys | pad) & PAD_BUTTONS) | (direction & ~PAD_BUTTONS);
 }
 
+// The game shows F2 for the second player to join with, as in the original. A guest plays with their own Player 1's
+// keys, where F2 is nothing, so it's Start for them too. 0 if they have it on something, or no keyboard.
+static BYTE join_key(const Bindings *b, BOOL guest) {
+    return guest && !b->device && !memchr(b->code, VK_F2, ACTIONS) ? VK_F2 : 0;
+}
+
 static void sample(void) {
     present_note_sample();
     static HHOOK events;
@@ -315,9 +321,10 @@ static void sample(void) {
         static int stick[2][2];
         // GetKeyboardState only knows the messages pumped so far. Ask for the
         // keys as they are now; the hook still catches taps between frames.
+        const BYTE join = join_key(b, linked && p);
         if (focused && !b->device)
-            for (int i = 0; i < ACTIONS; ++i) {
-                BYTE key = b->code[i], down = GetAsyncKeyState(key) & 0x8000 ? 0x80 : 0;
+            for (int i = 0; i < ACTIONS + (join != 0); ++i) {
+                BYTE key = i < ACTIONS ? b->code[i] : join, down = GetAsyncKeyState(key) & 0x8000 ? 0x80 : 0;
                 keys[key] = down | pressed[key];
                 if (down && !held[key])
                     reported[key] = GetTickCount() | 1;
@@ -345,6 +352,8 @@ static void sample(void) {
             }
         }
         PadWord mask = actions(b, bits, keys);
+        if (join && (keys[join] & 0x80))
+            mask |= action_bit(START);
         if (b->device)
             mask = (mask & PAD_BUTTONS) | stick_direction(b, &pad, bits, stick[p]);
         if (automatic[p].on)
