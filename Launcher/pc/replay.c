@@ -876,7 +876,7 @@ void replay_play_frame(PadWord out[2]) {
         landed = TRUE;
         seek_target = 0;
         // A drag can land many times. Leave audio quiet until release.
-        if (!replay_ui_dragging())
+        if (!replay_ui_dragging() && !paused_flag)
             replay_audio_resume();
         pacing_reanchor();
     }
@@ -1001,12 +1001,15 @@ void replay_pause_loop(void) {
         InterlockedDecrement(&req_step_fwd);
         return;
     }
-    if (!paused_flag && !replay_ui_dragging())
-        return;
     if (seek_target > 0 || InterlockedCompareExchange(&req_seek, 0, 0) > 0)
         return;
+    if (!paused_flag && !replay_ui_dragging()) {
+        replay_audio_resume(); // If the pointer was let go just as the picture landed.
+        return;
+    }
 
     movie_quiet();
+    replay_audio_pause();
     present_replay_redraw();
     double last_draw = pacing_now_ms();
     double last_beat = last_draw;
@@ -1040,9 +1043,9 @@ void replay_pause_loop(void) {
         MsgWaitForMultipleObjects(0, NULL, FALSE, replay_cache_ahead(2) ? 0 : 4, QS_ALLINPUT);
     }
     pacing_reanchor();
-    if (!req_seek)
-        replay_audio_resume();
-    if (!req_seek && !paused_flag)
+    if (req_seek || paused_flag)
+        return;
+    replay_audio_resume();
     if (InterlockedCompareExchange(&req_step_fwd, 0, 0) > 0)
         InterlockedDecrement(&req_step_fwd);
 }
