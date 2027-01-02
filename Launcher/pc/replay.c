@@ -207,6 +207,7 @@ enum { ADAPTED = 720 };
 // needs none of them (replayed.c).
 enum { VIDEO_LEAD = 60 };
 static uint32_t video_first = 1, video_end = UINT32_MAX;
+static uint32_t video_pause; // The last pause from before then, or 0. Its picture stays behind the menu.
 static unsigned own_part; // The one this game started with.
 static BOOL started; // Past its first screens, to where playback can go.
 static uint32_t start_end; // The frame that was at.
@@ -333,6 +334,10 @@ static BOOL init_playback(const WCHAR *path) {
             video_first = min(max(strtoul(text, NULL, 10), 1ul), (unsigned long)rec->frame_count);
         if (GetEnvironmentVariableA("PODRACE_PC_VIDEO_TO", text, sizeof(text)) && strtoul(text, NULL, 10) > video_first)
             video_end = strtoul(text, NULL, 10);
+        for (uint32_t i = 0; i < marker_count; ++i)
+            if (markers[i].kind == REPLAY_MARKER_PAUSE && markers[i].frame > rec->offset &&
+                markers[i].frame < rec->offset + video_first)
+                video_pause = markers[i].frame - rec->offset;
         video_from(replay_time(rec->offset + video_first));
     }
     DWORD length = GetEnvironmentVariableA("PODRACE_PC_TEST_SEEKS", test_seeks, sizeof(test_seeks));
@@ -866,6 +871,11 @@ static BOOL handle_seek_request(unsigned part, uint32_t target) {
     return FALSE;
 }
 
+// Whether the picture of step `at` needs this step's.
+static BOOL leads_to(uint32_t at) {
+    return frame <= at && frame + (replay_graphics_adapts() ? ADAPTED : VIDEO_LEAD) >= at;
+}
+
 void replay_play_frame(PadWord out[2]) {
     if (!playing)
         return;
@@ -958,7 +968,7 @@ void replay_play_frame(PadWord out[2]) {
             crash_other_picture();
         if (video_on()) {
             // A movie is read a picture at a time, so it is drawn.
-            skip_render = frame + (replay_graphics_adapts() ? ADAPTED : VIDEO_LEAD) < video_first && !movie_on();
+            skip_render = frame < video_first && !leads_to(video_first) && !leads_to(video_pause) && !movie_on();
             video_step(replay_time(rec->offset + frame), frame_until(frame));
         }
         // The picture of a place that was jumped to comes first.
