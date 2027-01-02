@@ -16,6 +16,7 @@ import bisect
 import itertools
 import os
 import queue
+import random
 import shlex
 import shutil
 import signal
@@ -127,6 +128,17 @@ def repairs(only):
                        f"--repair-seat {seat}")
 
 
+def pictures(only):
+    """A replay of each room, gone through in no order: as the room begins, in the middle of it, and by its end."""
+    for part in groups(only, 6):
+        listed = ",".join(map(str, part))
+        places = [3250 + 1500 * i + into for i in range(len(part)) for into in (20, 700, 1480)]
+        random.Random(len(places)).shuffle(places)
+        yield (f"pictures:{listed}", f"--rooms {listed} --roam --fast --record SAVES/run.podrace-pc",
+               f"--rooms {listed} --roam --play SAVES/run.podrace-pc --expect 6 --pictures "
+               f"--seeks {','.join(map(str, places))}")
+
+
 SETS = {"quick": (quick, "the tour with the sync test, and that a wrong hash, a drift and repairs are noticed")}
 SETS["saves"] = (saves, "a save, going on from it, and repairs around both")
 SETS["cuts"] = (cuts, "a connection that stops one way, both ways, or moves to another address, as played")
@@ -135,6 +147,7 @@ for number, numbers in EPISODES.items():
     SETS[f"rooms{number}"] = (rooms, f"every room of Episode {number}, with its opponents fought", numbers)
     SETS[f"ends{number}"] = (ends, f"leaving each room of Episode {number}, and what comes after it", numbers)
     SETS[f"repairs{number}"] = (repairs, f"a repair in each room of Episode {number}, from each seat", numbers)
+    SETS[f"pictures{number}"] = (pictures, f"a replay of each room of Episode {number} shows the same after a jump", numbers)
 
 
 def chosen(args):

@@ -235,9 +235,10 @@ python3 pc/checks.py --list
 ```
 
 On Star it needs nothing around it: it takes one `heavy` slot and a hidden desktop by itself. `quick`
-takes about QUICKTIME and also checks that a wrong hash, a drift and repairs are still noticed, and that a replay
-shows the same after a jump as when it's played to there. `rooms1`,
-`ends1` and `repairs1` go through Episode I, and 2 and 3 through the others. After a fix, add `--rooms 40-43`
+takes about two minutes and also checks that a wrong hash, a drift and repairs are still noticed, and that a replay
+shows the same after a jump as when it's played to there. `rooms1`, `ends1`, `repairs1` and `pictures1` go through
+Episode I, and 2 and 3 through the others. `pictures1` is that last check of a replay, for a recording of each room.
+After a fix, add `--rooms 40-43`
 to rerun only the rooms it touches, and `--seed` for other random pads. `cuts` and `soaks` run at the game's pace,
 about 8 and 30 minutes, so leave them for a release.
 
@@ -263,7 +264,8 @@ in the current room, each game restores eight steps back and verifies every inte
 hash against the original inputs before applying corrections. It runs the game's draw and
 swap code for RNG and pad state while skipping redundant GPU draws and presentation.
 The one replayed step that is drawn is one whose picture the game keeps, such as the one behind the pause menu. After a
-jump in a replay, so are the last one to three before the place itself, as some of what it shows comes from them.
+jump in a replay, so is the last one before the place itself, or the last four near something shiny, as some of what it
+shows comes from them.
 Replayed frames also put off device state until the next shown frame, which
 `PODRACE_PC_STATE_FILTER=0` turns off to check a wrong picture.
 The check covers both RNG streams, room and mode flags, and each player's position, flags, action and

@@ -499,19 +499,22 @@ was filled in. Each time is from asking for a place until its picture was on the
 | | Places | Median | 90% within | Slowest |
 |---|---:|---:|---:|---:|
 | All over the run, before | 329 | 50.5 ms | 66.1 ms | 101.6 ms |
-| The same places, now | 329 | TBD ms | TBD ms | TBD ms |
+| The same places, now | 329 | 10.6 ms | 12.3 ms | 30.7 ms |
 | The pointer dragged from end to end in 2.3 s at 1280 × 960, now | 151 | 5.3 ms | 8.0 ms | 16.7 ms |
 
-**The pictures.** TBD places were compared, pixel by pixel, with playing straight to them: TBD in that run, which has most
-graphics effects off, and TBD in every room of the three episodes with the default settings. All were identical. Before, TBD.
+**The pictures.** 1,284 places were compared, pixel by pixel, with playing straight to them: 329 in that run, which has most
+graphics effects off, and 955 in every room of the three episodes with the default settings. All were identical. Of another 180
+just before and after something shiny came into view, two weren't: about a hundred pixels of a droid's reflection.
 
-**Going on from there.** From each of that run's TBD moments the game played on until the next, and the state matched the
+**Going on from there.** From each of that run's 1,770 moments the game played on until the next, and the state matched the
 recording's each time. The music was compared once a second after six jumps and two pauses, and was never more than a
 quarter of a second off.
 
-**Filling it in** took the hidden game 44 s and 410 MiB for that run, TBD.
+**Filling it in** took the hidden game 43 s and 410 MiB for that run. For every room of Episode I, II and III, 23, 15 and 13 minutes
+with the default settings, it took 39, 21 and 19 s, and 289, 202 and 213 MiB.
 
-`checks.py quick` repeats the pictures for the tour's three rooms. For any other recording, this compares the places listed:
+`checks.py quick` repeats the pictures for the tour's three rooms, and `pictures1` to `pictures3` for every room. Each makes the
+recording it needs. For any other recording, this compares the places listed:
 
 ```sh
 python3 pc/pair.py /path/to/LegoStarwars.exe target/debug --play run.podrace-pc --expect 6 --pictures --seeks 3000,500,2500 --no-sound
