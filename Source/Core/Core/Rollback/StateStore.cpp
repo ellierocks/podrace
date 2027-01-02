@@ -56,9 +56,12 @@ constexpr u32 kMaxChunks = kMaxImageBytes / kMinChunk + 8;
 constexpr u32 kMinDiscCopy = 32;
 // A list of pieces builds on the one before it, but for every this many.
 constexpr size_t kListsPerFull = 16;
-// What lies between two parts of the disc is read too if it is shorter than this.
-constexpr u64 kDiscGap = 32 << 10;
-constexpr u64 kDiscRun = 1 << 20;
+// A hard disk reads a megabyte in a row in the time it takes to go elsewhere. So what lies between
+// two parts of the disc is read too if it is no longer than that. Parts that come to less than this
+// in such a run are kept in the file instead, or a jump would take seconds from there.
+constexpr u64 kDiscGap = 1 << 20;
+constexpr u64 kDiscRun = 8 << 20;
+constexpr size_t kMinDiscRun = 128 << 10;
 
 struct Packing
 {
@@ -320,8 +323,11 @@ bool StateStore::OpenWriter(const std::string& path, const Identity& identity, s
   }
   Open(path, identity);
   m_budget = budget;
+  // Both start over. If it was only damaged, the states in it weren't wrong.
   const bool distrusted = File::Exists(DistrustPath(path));
-  if (m_reader.IsOpen() && (distrusted || !m_complete_to) && !KnowPieces())
+  const bool damaged = m_reader.IsOpen() && (distrusted || !m_complete_to) && !IsUndamaged();
+  const bool wrong = m_reader.IsOpen() && distrusted && !damaged;
+  if (wrong || damaged)
   {
     std::scoped_lock lock(m_mutex, m_data_mutex);
     ClearIndex();
@@ -333,13 +339,14 @@ bool StateStore::OpenWriter(const std::string& path, const Identity& identity, s
     // What another process was writing when it stopped may end in half a record.
     if (!m_writer.Resize(end) || !m_writer.Seek(static_cast<s64>(end), File::SeekOrigin::Begin))
       return false;
-    m_writes = true;
-    if (distrusted && !AppendDistrust())
-      return false;
+    for (u32 id = 0; id < m_chunks.size(); ++id)
+      m_known.emplace(m_chunks[id].hash, id);
   }
   else
   {
-    const std::vector<u8> header = MakeHeader(identity);
+    std::vector<u8> header = MakeHeader(identity);
+    if (wrong)
+      PutRecord(&header, kRecordDistrust, 0);
     if (!m_writer.Resize(0) || !m_writer.WriteBytes(header.data(), header.size()) ||
         !m_writer.Flush())
     {
@@ -436,15 +443,12 @@ bool StateStore::IndexPieces(std::span<const u8> record, size_t length, u64 at)
   {
     return false;
   }
-  // Each piece's size, in how many parts it is on the disc, each of those, and a check of the
-  // pieces that have any.
+  // Each piece's size, in how many parts it is on the disc, each of those, and the hashes.
   const size_t parts_at = size_t{count} * 4;
-  const size_t checks_at = parts_at + size_t{part_count} * 8;
-  std::vector<u8> table(checks_at + size_t{count} * 4);
-  const size_t unpacked = ZSTD_decompress(table.data(), table.size(), rest.data(), table_size);
-  if (ZSTD_isError(unpacked) || unpacked < checks_at || unpacked % 4 != 0)
+  const size_t hashes_at = parts_at + size_t{part_count} * 8;
+  std::vector<u8> table(hashes_at + size_t{count} * 8);
+  if (!Decompress(rest.first(table_size), table))
     return false;
-  const size_t check_count = (unpacked - checks_at) / 4;
 
   const size_t first_chunk = m_chunks.size();
   const size_t first_part = m_disc_parts.size();
@@ -456,11 +460,13 @@ bool StateStore::IndexPieces(std::span<const u8> record, size_t length, u64 at)
   const u32 block = static_cast<u32>(m_blocks.size()) - (starts_block ? 0 : 1);
   u32 offset = base;
   size_t part = 0;
-  size_t check = 0;
   u32 disc = 0;
   for (u32 i = 0; i < count; ++i)
   {
-    Chunk chunk{block, offset, 0, GetU16(table.data() + i * 2), 0, 0};
+    Chunk chunk{.hash = GetU64(table.data() + hashes_at + size_t{i} * 8),
+                .block = block,
+                .offset = offset,
+                .size = GetU16(table.data() + i * 2)};
     const u16 parts = GetU16(table.data() + size_t{count} * 2 + i * 2);
     if (chunk.size == 0 || chunk.size > kMaxChunk)
       return give_up();
@@ -472,7 +478,7 @@ bool StateStore::IndexPieces(std::span<const u8> record, size_t length, u64 at)
     }
     else if (parts != 0)
     {
-      if (parts > part_count - part || check == check_count)
+      if (parts > part_count - part)
         return give_up();
       chunk.first_part = static_cast<u32>(m_disc_parts.size());
       chunk.parts = parts;
@@ -489,7 +495,6 @@ bool StateStore::IndexPieces(std::span<const u8> record, size_t length, u64 at)
         left -= found.size;
         m_disc_parts.push_back(found);
       }
-      m_disc_parts.push_back({GetU32(table.data() + checks_at + check++ * 4), 0, 0});
     }
     if (left > base + raw - offset)
       return give_up();
@@ -508,7 +513,7 @@ bool StateStore::IndexPieces(std::span<const u8> record, size_t length, u64 at)
 }
 
 // With m_mutex held
-bool StateStore::IndexState(std::span<const u8> record, u64 at)
+bool StateStore::IndexState(std::span<const u8> record)
 {
   if (record.size() < kStateFixedSize)
     return false;
@@ -529,8 +534,9 @@ bool StateStore::IndexState(std::span<const u8> record, u64 at)
   {
     return false;
   }
-  m_lists.push_back(
-      {at + kStateFixedSize, static_cast<u32>(record.size() - kStateFixedSize), state.count, full});
+  // Kept here, as they are small and all over the file.
+  const auto list = record.subspan(kStateFixedSize);
+  m_lists.push_back({{list.begin(), list.end()}, state.count, full});
   m_states[frame] = state;
   return true;
 }
@@ -539,11 +545,27 @@ void StateStore::ReadRecords()
 {
   const u64 file_size = m_reader.GetSize();
   std::vector<u8> data;
+  // Read from start to end, packed pieces and all. Going from table to table takes a hard disk far
+  // longer, and this way the system has the file in memory for the jumps.
+  std::vector<u8> window;
+  u64 window_at = 0;
   const auto read = [&](u64 offset, size_t size) {
-    data.resize(size);
-    m_reader.ClearError();
-    return m_reader.Seek(static_cast<s64>(offset), File::SeekOrigin::Begin) &&
-           m_reader.ReadBytes(data.data(), size);
+    if (offset < window_at || offset + size > window_at + window.size())
+    {
+      window.resize(std::min<u64>(std::max<u64>(size, 1 << 20), file_size - offset));
+      window_at = offset;
+      m_reader.ClearError();
+      if (size > window.size() ||
+          !m_reader.Seek(static_cast<s64>(offset), File::SeekOrigin::Begin) ||
+          !m_reader.ReadBytes(window.data(), window.size()))
+      {
+        window.clear();
+        return false;
+      }
+    }
+    const auto from = window.begin() + (offset - window_at);
+    data.assign(from, from + size);
+    return true;
   };
   u64 end = m_end;
   while (end + kRecordHeaderSize <= file_size && read(end, kRecordHeaderSize))
@@ -557,7 +579,7 @@ void StateStore::ReadRecords()
     const bool pieces = type == kRecordPieces && length >= kPiecesFixedSize;
     if (pieces)
     {
-      // Leave what is packed until it is needed.
+      // What is packed waits until it is needed.
       if (!read(body, kPiecesFixedSize))
         break;
       const size_t needed = kPiecesFixedSize + size_t{GetU32(data.data() + 13)};
@@ -595,7 +617,7 @@ void StateStore::ReadRecords()
       m_was_distrusted = true;
     }
     else if (!(pieces && IndexPieces(data, length, body)) &&
-             !(type == kRecordState && IndexState(data, body)))
+             !(type == kRecordState && IndexState(data)))
     {
       break;
     }
@@ -610,13 +632,20 @@ bool StateStore::ReadAt(u64 offset, u8* out, size_t size)
   std::lock_guard lock(m_data_mutex);
   if (m_in_memory)
   {
-    const auto next = m_memory.upper_bound(offset);
-    if (next == m_memory.begin())
-      return false;
-    const auto& [start, data] = *std::prev(next);
-    if (offset - start + size > data.size())
-      return false;
-    std::memcpy(out, data.data() + (offset - start), size);
+    while (size != 0)
+    {
+      const auto next = m_memory.upper_bound(offset);
+      if (next == m_memory.begin())
+        return false;
+      const auto& [start, data] = *std::prev(next);
+      if (offset - start >= data.size())
+        return false;
+      const size_t here = std::min<size_t>(size, data.size() - (offset - start));
+      std::memcpy(out, data.data() + (offset - start), here);
+      offset += here;
+      out += here;
+      size -= here;
+    }
     return true;
   }
   m_reader.ClearError();
@@ -806,8 +835,38 @@ bool StateStore::Pack(std::span<const u8> bytes, bool starts_block, std::vector<
   return true;
 }
 
+// Whether a jump would read both in one go: what it reads from `begin` to `end`, and another part.
+static bool IsInRun(u64 begin, u64 end, u64 disc, u64 size)
+{
+  return disc <= end + kDiscGap && disc + size - begin <= kDiscRun;
+}
+
+// Drops the copies on the disc that it would take a hard disk longer to go to than to have in the
+// file.
+static void DropScattered(std::vector<DiscRefs::Ref>* refs)
+{
+  std::ranges::sort(*refs, {}, &DiscRefs::Ref::disc_offset);
+  auto kept = refs->begin();
+  for (auto it = refs->begin(); it != refs->end();)
+  {
+    const auto first = it;
+    u64 end = first->disc_offset;
+    size_t used = 0;
+    for (; it != refs->end() && IsInRun(first->disc_offset, end, it->disc_offset, it->length); ++it)
+    {
+      end = std::max(end, it->disc_offset + it->length);
+      used += it->length;
+    }
+    if (used >= kMinDiscRun)
+      kept = std::move(first, it, kept);
+  }
+  refs->erase(kept, refs->end());
+  std::ranges::sort(*refs, {}, &DiscRefs::Ref::image_offset);
+}
+
 // Records of the pieces, each of which goes on with the block before it or begins one.
-bool StateStore::PutPieces(const std::vector<std::span<const u8>>& pieces, std::vector<u8>* data)
+bool StateStore::PutPieces(const std::vector<std::span<const u8>>& pieces,
+                           const std::vector<u64>& hashes, std::vector<u8>* data)
 {
   // Of what the disc has, where it is.
   std::vector<std::vector<DiscPart>> on_disc(pieces.size());
@@ -820,13 +879,15 @@ bool StateStore::PutPieces(const std::vector<std::span<const u8>>& pieces, std::
   }
   if (const auto index = m_tight && m_disc.index ? m_disc.index() : nullptr)
   {
-    for (const DiscRefs::Ref& ref : index->Find(all.data(), all.size(), 0, kMinDiscCopy))
+    auto refs = index->Find(all.data(), all.size(), 0, kMinDiscCopy);
+    std::erase_if(
+        refs, [](const DiscRefs::Ref& ref) { return ref.disc_offset + ref.length > 0xffffffff; });
+    DropScattered(&refs);
+    for (const DiscRefs::Ref& ref : refs)
     {
       // It may go on in the next pieces.
       size_t at = ref.image_offset;
       const size_t end = at + ref.length;
-      if (ref.disc_offset + ref.length > 0xffffffff)
-        continue;
       for (size_t i = std::ranges::upper_bound(starts, at) - starts.begin() - 1; at < end; ++i)
       {
         const size_t stop = std::min(end, starts[i] + pieces[i].size());
@@ -849,7 +910,7 @@ bool StateStore::PutPieces(const std::vector<std::span<const u8>>& pieces, std::
     if (starts_block)
       m_block_raw = 0;
     m_block_full = false;
-    std::vector<u8> sizes, counts, discs, ats, lengths, checks;
+    std::vector<u8> sizes, counts, discs, ats, lengths, table_hashes;
     u32 disc = 0;
     u32 part_count = 0;
     rest.clear();
@@ -867,6 +928,7 @@ bool StateStore::PutPieces(const std::vector<std::span<const u8>>& pieces, std::
         break;
       PutU16(&sizes, static_cast<u16>(piece.size()));
       PutU16(&counts, zeros ? kZeros : static_cast<u16>(on_disc[last].size()));
+      PutU64(&table_hashes, hashes[last]);
       if (zeros)
         continue;
       size_t at = 0;
@@ -881,8 +943,6 @@ bool StateStore::PutPieces(const std::vector<std::span<const u8>>& pieces, std::
         ++part_count;
       }
       rest.insert(rest.end(), piece.begin() + at, piece.end());
-      if (!on_disc[last].empty())
-        PutU32(&checks, static_cast<u32>(XXH3_64bits(piece.data(), piece.size())));
     }
     if (last == first)
     {
@@ -890,7 +950,7 @@ bool StateStore::PutPieces(const std::vector<std::span<const u8>>& pieces, std::
       m_block_full = true;
       continue;
     }
-    for (const auto* more : {&counts, &discs, &ats, &lengths, &checks})
+    for (const auto* more : {&counts, &discs, &ats, &lengths, &table_hashes})
       sizes.insert(sizes.end(), more->begin(), more->end());
     packed.clear();
     if (!Compress(sizes, m_tight ? kTight.level : kQuick.level, &packed))
@@ -929,12 +989,11 @@ bool StateStore::Append(int frame, const SeekChange& change, bool start)
   auto pages = std::exchange(m_last_pages, {});
   if (!change.whole && pages[1].empty())
     return false;
-  std::vector<Hash> added_hashes;
+  std::vector<u64> added_hashes;
   std::vector<std::span<const u8>> added;
   const u32 first_id = static_cast<u32>(m_chunks.size());
   const auto add = [&](std::span<const u8> data) {
-    const XXH128_hash_t h = XXH3_128bits(data.data(), data.size());
-    const Hash hash{h.low64, h.high64};
+    const u64 hash = XXH3_64bits(data.data(), data.size());
     const auto [it, is_new] = m_known.try_emplace(hash, first_id + static_cast<u32>(added.size()));
     if (is_new)
     {
@@ -984,7 +1043,7 @@ bool StateStore::Append(int frame, const SeekChange& change, bool start)
     ids.insert(ids.end(), section.begin(), section.end());
 
   std::vector<u8> data;
-  ok = ok && PutPieces(added, &data);
+  ok = ok && PutPieces(added, added_hashes, &data);
 
   // The list of pieces: how many are the same as in the list before, one that isn't, and so on.
   const bool full = m_lists_since_full >= kListsPerFull;
@@ -1021,7 +1080,7 @@ bool StateStore::Append(int frame, const SeekChange& change, bool start)
   const u64 base = m_end;
   if (!ok || !Write(data))
   {
-    for (const Hash& hash : added_hashes)
+    for (const u64 hash : added_hashes)
       m_known.erase(hash);
     // The packer is ahead of what was written.
     m_block_full = true;
@@ -1043,43 +1102,30 @@ bool StateStore::Append(int frame, const SeekChange& change, bool start)
     if (data[at] == kRecordPieces)
       IndexPieces(record, length, place);
     else
-      IndexState(record, place);
+      IndexState(record);
     at += kRecordHeaderSize + length;
   }
   return true;
 }
 
-// Writer: finds out what the pieces in the file are, to go on from there. Reads all of it. False if
-// it is damaged.
-bool StateStore::KnowPieces()
+// Writer, before it goes on with the file: whether what is packed in it is as it was written. That
+// reads the file from start to end, which is quick, and needs neither the disc nor unpacking.
+bool StateStore::IsUndamaged()
 {
-  Unpacked unpacked;
-  std::vector<u8> bytes;
-  for (u32 id = 0; id < m_chunks.size(); ++id)
+  std::vector<u8> packed;
+  for (const Block& block : m_blocks)
   {
-    const Chunk chunk = m_chunks[id];
-    bytes.assign(chunk.size, 0);
-    if (!chunk.zeros)
+    for (const Packed& piece : block.pieces)
     {
-      if (!Unpack(chunk.block, m_blocks[chunk.block], m_blocks[chunk.block].raw, &unpacked))
-        return false;
-      PlacePiece(chunk, m_disc_parts, unpacked.bytes.data() + chunk.offset, bytes.data());
-      for (u32 i = 0; i < chunk.parts; ++i)
+      packed.resize(piece.size);
+      if (!ReadAt(piece.offset, packed.data(), packed.size()) ||
+          XXH3_64bits(packed.data(), packed.size()) != piece.hash)
       {
-        const DiscPart& part = m_disc_parts[chunk.first_part + i];
-        if (!m_disc.reader || !m_disc.reader->Read(part.disc, part.size, bytes.data() + part.at))
-          return false;
-      }
-      if (!IsPiece(chunk, m_disc_parts, bytes.data()))
         return false;
+      }
     }
-    const XXH128_hash_t h = XXH3_128bits(bytes.data(), bytes.size());
-    m_known.emplace(Hash{h.low64, h.high64}, id);
   }
-  // The first state is never dropped for being wrong.
-  Loaded loaded;
-  const auto first = m_states.find(0);
-  return first == m_states.end() || ReadIds(first->second, &loaded);
+  return true;
 }
 
 std::vector<int> StateStore::Frames() const
@@ -1205,20 +1251,19 @@ bool StateStore::ReadIds(const State& state, Loaded* loaded)
     lists.assign(m_lists.begin() + from, m_lists.begin() + state.list + 1);
   }
   std::vector<u32>& ids = loaded->list_ids;
-  std::vector<u8> body;
   std::vector<u8> raw;
   for (const List& list : lists)
   {
     if (list.full)
       ids.clear();
-    body.resize(list.size);
-    if (body.size() < 4 || !ReadAt(list.offset, body.data(), body.size()))
+    const std::span<const u8> body = list.data;
+    if (body.size() < 4)
       return false;
     // Two numbers of at most five bytes for each.
     if (GetU32(body.data()) > size_t{list.count} * 10)
       return false;
     raw.resize(GetU32(body.data()));
-    if (!Decompress(std::span(body).subspan(4), raw))
+    if (!Decompress(body.subspan(4), raw))
       return false;
     const size_t had = ids.size();
     ids.resize(list.count);
@@ -1279,8 +1324,25 @@ const Rollback::MachineImage* StateStore::Load(int frame, Loaded* loaded)
   return nullptr;
 }
 
-// Unpacks a block at least as far as `end`.
-bool StateStore::Unpack(u32 number, const Block& block, u32 end, Unpacked* to)
+// The bytes of the file that Unpack needs to go on from where `to` is.
+std::pair<u64, size_t> StateStore::PackedPlace(const Block& block, u32 end, size_t from)
+{
+  size_t last = from;
+  for (u32 done = from == 0 ? 0 : block.pieces[from - 1].end; done < end; ++last)
+  {
+    if (last >= block.pieces.size())
+      return {};
+    done = block.pieces[last].end;
+  }
+  if (last == from)
+    return {};
+  const u64 begin = block.pieces[from].offset;
+  return {begin, block.pieces[last - 1].offset + block.pieces[last - 1].size - begin};
+}
+
+// Unpacks a block at least as far as `end`. `packed`: what is at PackedPlace, which is at `place`.
+bool StateStore::Unpack(u32 number, const Block& block, u32 end, std::span<const u8> packed,
+                        u64 place, Unpacked* to)
 {
   if (!to->zstd)
     to->zstd.reset(ZSTD_createDCtx());
@@ -1294,7 +1356,6 @@ bool StateStore::Unpack(u32 number, const Block& block, u32 end, Unpacked* to)
     ZSTD_DCtx_setParameter(to->zstd.get(), ZSTD_d_stableOutBuffer, 1);
   }
   ZSTD_outBuffer out{to->bytes.data(), to->bytes.size(), to->done};
-  std::vector<u8> packed;
   bool ok = true;
   for (; ok && to->done < end; ++to->pieces)
   {
@@ -1304,10 +1365,15 @@ bool StateStore::Unpack(u32 number, const Block& block, u32 end, Unpacked* to)
       break;
     }
     const Packed& piece = block.pieces[to->pieces];
-    packed.resize(piece.size);
-    ok = ReadAt(piece.offset, packed.data(), packed.size()) &&
-         XXH3_64bits(packed.data(), packed.size()) == piece.hash;
-    ZSTD_inBuffer in{packed.data(), packed.size(), 0};
+    const u64 at = piece.offset - place;
+    if (piece.offset < place || at > packed.size() || piece.size > packed.size() - at)
+    {
+      ok = false;
+      break;
+    }
+    const auto bytes = packed.subspan(at, piece.size);
+    ok = XXH3_64bits(bytes.data(), bytes.size()) == piece.hash;
+    ZSTD_inBuffer in{bytes.data(), bytes.size(), 0};
     while (ok && (in.pos < in.size || out.pos < piece.end))
     {
       const size_t before = in.pos + out.pos;
@@ -1338,10 +1404,9 @@ void StateStore::PlacePiece(const Chunk& chunk, const std::vector<DiscPart>& par
 }
 
 // Whether the disc gave what it did when this was stored.
-bool StateStore::IsPiece(const Chunk& chunk, const std::vector<DiscPart>& parts, const u8* bytes)
+bool StateStore::IsPiece(const Chunk& chunk, const u8* bytes)
 {
-  return chunk.parts == 0 || static_cast<u32>(XXH3_64bits(bytes, chunk.size)) ==
-                                 parts[chunk.first_part + chunk.parts].disc;
+  return chunk.parts == 0 || XXH3_64bits(bytes, chunk.size) == chunk.hash;
 }
 
 bool StateStore::Assemble(const State& state, Loaded* loaded)
@@ -1424,8 +1489,9 @@ bool StateStore::Assemble(const State& state, Loaded* loaded)
   return Fill(std::move(missing), loaded);
 }
 
-// Gets the pieces that are missing, from the blocks they are in and from the disc, on a few threads
-// if there is much to do.
+// Gets the pieces that are missing, from the blocks they are in and from the disc. This thread
+// reads, in order, as a hard disk can't do two things at once. A few others unpack if there is much
+// to do.
 bool StateStore::Fill(std::vector<std::pair<u32, u8*>> missing, Loaded* loaded)
 {
   // A block up to its last piece that is needed.
@@ -1436,6 +1502,10 @@ bool StateStore::Fill(std::vector<std::pair<u32, u8*>> missing, Loaded* loaded)
     size_t first;
     size_t last;
     Block block;
+    // Who unpacked some of it already, if anyone.
+    size_t whose = 0;
+    u64 place = 0;
+    std::vector<u8> packed;
   };
   // A part of the disc, and which of `wanted` it has.
   struct Run
@@ -1475,7 +1545,7 @@ bool StateStore::Fill(std::vector<std::pair<u32, u8*>> missing, Loaded* loaded)
     {
       const auto from = m_disc_parts.begin() + chunk.first_part;
       chunk.first_part = static_cast<u32>(parts.size());
-      parts.insert(parts.end(), from, from + chunk.parts + 1);
+      parts.insert(parts.end(), from, from + chunk.parts);
     }
     for (u32 j = 0; j < chunk.parts; ++j)
     {
@@ -1494,8 +1564,8 @@ bool StateStore::Fill(std::vector<std::pair<u32, u8*>> missing, Loaded* loaded)
   for (size_t i = 0; i < wanted.size(); ++i)
   {
     const u64 end = wanted[i].disc + wanted[i].size;
-    if (runs.empty() || wanted[i].disc > runs.back().end + kDiscGap ||
-        end - runs.back().offset > kDiscRun)
+    if (runs.empty() ||
+        !IsInRun(runs.back().offset, runs.back().end, wanted[i].disc, wanted[i].size))
     {
       runs.push_back({wanted[i].disc, end, i, i});
     }
@@ -1507,57 +1577,79 @@ bool StateStore::Fill(std::vector<std::pair<u32, u8*>> missing, Loaded* loaded)
     return false;
   lock.unlock();
 
-  // First what a thread has unpacked already, then the longest.
+  constexpr int READ = 1;
+  constexpr int FAILED = 2;
+  auto& unpacked = loaded->unpacked;
+  std::vector<std::atomic<int>> states(work.size());
   std::vector<std::atomic<bool>> taken(work.size());
-  std::ranges::sort(work, std::greater{}, &Work::end);
-  std::atomic<size_t> next_run{0};
+  std::vector<std::pair<u64, size_t>> places;
+  for (Work& w : work)
+  {
+    w.whose = std::ranges::find(unpacked, w.number, &Unpacked::block) - unpacked.begin();
+    places.push_back(
+        PackedPlace(w.block, w.end, w.whose < unpacked.size() ? unpacked[w.whose].pieces : 0));
+  }
   std::atomic<bool> ok{true};
-  const auto place = [&](const Work& w, const std::vector<u8>& bytes) {
-    for (size_t i = w.first; i < w.last; ++i)
+  const auto help = [&](size_t me) {
+    for (const size_t whose : {me, unpacked.size()})
     {
-      if (!chunks[i].zeros)
-        PlacePiece(chunks[i], parts, bytes.data() + chunks[i].offset, missing[i].second);
-    }
-  };
-  const auto help = [&](Unpacked* unpacked) {
-    for (const bool mine : {true, false})
-    {
-      for (size_t i = 0; i < work.size() && ok; ++i)
+      for (size_t i = 0; i < work.size(); ++i)
       {
-        if ((mine && unpacked->block != work[i].number) || taken[i].exchange(true))
+        Work& w = work[i];
+        if (w.whose != whose || taken[i].exchange(true))
           continue;
-        if (Unpack(work[i].number, work[i].block, work[i].end, unpacked))
-          place(work[i], unpacked->bytes);
-        else
+        states[i].wait(0);
+        if (!ok || states[i] == FAILED ||
+            !Unpack(w.number, w.block, w.end, w.packed, w.place, &unpacked[me]))
+        {
           ok = false;
+          continue;
+        }
+        w.packed = {};
+        for (size_t j = w.first; j < w.last; ++j)
+        {
+          if (!chunks[j].zeros)
+          {
+            PlacePiece(chunks[j], parts, unpacked[me].bytes.data() + chunks[j].offset,
+                       missing[j].second);
+          }
+        }
       }
-    }
-    std::vector<u8> bytes;
-    for (size_t i; ok && (i = next_run.fetch_add(1)) < runs.size();)
-    {
-      const Run& run = runs[i];
-      bytes.resize(run.end - run.offset);
-      if (!m_disc.reader->Read(run.offset, bytes.size(), bytes.data()))
-      {
-        ok = false;
-        break;
-      }
-      for (size_t j = run.first; j < run.last; ++j)
-        std::memcpy(wanted[j].to, bytes.data() + (wanted[j].disc - run.offset), wanted[j].size);
     }
   };
   std::vector<std::future<void>> helpers;
-  const size_t count = unpack_bytes < (1u << 20) ? 1 : loaded->unpacked.size();
-  for (size_t i = 1; i < std::min(count, work.size() + runs.size()); ++i)
-    helpers.push_back(std::async(std::launch::async, help, &loaded->unpacked[i]));
-  help(&loaded->unpacked[0]);
+  const bool many = unpack_bytes >= 1u << 20;
+  for (size_t i = 0; many && i < unpacked.size(); ++i)
+    helpers.push_back(std::async(std::launch::async, help, i));
+  for (size_t i = 0; i < work.size(); ++i)
+  {
+    work[i].place = places[i].first;
+    work[i].packed.resize(places[i].second);
+    const bool read = ReadAt(places[i].first, work[i].packed.data(), work[i].packed.size());
+    states[i] = read ? READ : FAILED;
+    states[i].notify_all();
+  }
+  std::vector<u8> bytes;
+  for (const Run& run : runs)
+  {
+    bytes.resize(run.end - run.offset);
+    if (!ok || !m_disc.reader->Read(run.offset, bytes.size(), bytes.data()))
+    {
+      ok = false;
+      break;
+    }
+    for (size_t j = run.first; j < run.last; ++j)
+      std::memcpy(wanted[j].to, bytes.data() + (wanted[j].disc - run.offset), wanted[j].size);
+  }
+  for (size_t i = 0; !many && i < unpacked.size(); ++i)
+    help(i);
   for (auto& helper : helpers)
     helper.get();
   if (!ok)
     return false;
   for (size_t i = 0; i < missing.size(); ++i)
   {
-    if (!IsPiece(chunks[i], parts, missing[i].second))
+    if (!IsPiece(chunks[i], missing[i].second))
       return false;
   }
   return true;

@@ -1829,7 +1829,7 @@ TEST(PodraceReplayTest, ReplayStateSizesThatWrapAroundAreRefused)
       for (int i = 0; i < bytes; ++i)
         out.push_back(static_cast<char>(v >> (i * 8)));
     };
-    std::vector<u8> table(size_t{count} * 4);
+    std::vector<u8> table(size_t{count} * 12);
     for (u32 i = 0; i < count; ++i)
       table[i * 2 + 1] = 16384 >> 8;
     std::vector<u8> packed(ZSTD_compressBound(table.size()));
@@ -1869,12 +1869,11 @@ TEST(PodraceReplayTest, ReplayStateSizesThatWrapAroundAreRefused)
     viewer.Init(f.replay, f.dir, 1, ReplayCache::Role::Follow);
     EXPECT_EQ(viewer.Markers().size(), count == 1 ? 1u : 0u);
     f.ExpectAll(viewer, 4);
-    // The one that writes goes on from the last good record, or starts over if there is one that it
-    // can't read.
+    // The one that writes goes on from the last good record.
     ReplayCache cache;
     cache.Init(f.replay, f.dir, 1);
-    EXPECT_EQ(cache.Count(), count == 1 ? 0u : 4u);
-    f.Store(cache, count == 1 ? 0 : 4, 8);
+    EXPECT_EQ(cache.Count(), 4u);
+    f.Store(cache, 4, 8);
     f.ExpectAll(cache, 8);
   }
 }
@@ -1911,10 +1910,10 @@ TEST(PodraceReplayTest, WrongReplayStatesAreNotTrustedAgain)
     ReplayCache ahead;
     ahead.Init(f.replay, f.dir, 1);
     ASSERT_TRUE(ahead.WritesFile());
-    EXPECT_EQ(ahead.Count(), 1u);
+    EXPECT_EQ(ahead.Count(), 0u);
     EXPECT_EQ(ahead.CompleteTo(), std::nullopt);
     EXPECT_TRUE(ahead.WasDistrusted());
-    f.Store(ahead, 1, 5);
+    f.Store(ahead, 0, 5);
     EXPECT_TRUE(viewer.Poll());
     f.ExpectAll(viewer, 5);
 

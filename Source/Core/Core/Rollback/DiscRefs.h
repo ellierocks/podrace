@@ -90,10 +90,9 @@ public:
 private:
   Reader() = default;
 
-  std::string m_path;
   u64 m_hash = 0;
   std::mutex m_mutex;
-  std::vector<std::unique_ptr<DiscIO::Volume>> m_free;
+  std::unique_ptr<DiscIO::Volume> m_volume;
 };
 
 // Fills each ref's bytes in `image` from the disc at `disc_path`. False if the disc can't be read.

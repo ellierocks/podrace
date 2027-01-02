@@ -47,7 +47,7 @@ namespace Rollback::LinkReplay
 //                 Pieces are numbered in the order they are stored.
 //       Table:    count * u16 size, count * u16 parts on the disc (0xffff: it is all zeros),
 //                 parts * u32 disc offset from the end of the part before, parts * u16 place in the
-//                 piece, parts * u16 size, and a u32 of the hash of each piece that has any.
+//                 piece, parts * u16 size, count * u64 hash of the piece.
 //                 The block has what isn't on the disc, one piece after the other.
 //     4 State:    u32 frame + u32 section sizes[5] + u8 flags (1: the list doesn't build on the one
 //                 before it, 2: it leaves out memory, see UnusedMemory.h) + u64 GameHash, or 0 if
@@ -194,12 +194,6 @@ public:
   const Rollback::MachineImage* Load(int frame, Loaded* loaded);
 
 private:
-  struct Hash
-  {
-    u64 low = 0;
-    u64 high = 0;
-    bool operator==(const Hash&) const = default;
-  };
   // What one record adds to a block. `end`: how much is unpacked after it.
   struct Packed
   {
@@ -221,18 +215,17 @@ private:
   };
   struct Chunk
   {
+    u64 hash = 0;
     u32 block = 0;
     u32 offset = 0;
-    // In m_disc_parts. After the last one comes one whose `disc` is a hash of the piece.
-    u32 first_part = 0;
+    u32 first_part = 0;  // In m_disc_parts
     u16 size = 0;
     u16 parts = 0;
     bool zeros = false;
   };
   struct List
   {
-    u64 offset = 0;
-    u32 size = 0;
+    std::vector<u8> data;
     u32 count = 0;
     bool full = false;
   };
@@ -245,11 +238,6 @@ private:
     u32 list = 0;
     bool leaves_out = false;
   };
-  struct HashOfHash
-  {
-    size_t operator()(const Hash& hash) const { return static_cast<size_t>(hash.low); }
-  };
-
   void Open(const std::string& path, const Identity& identity);
   void ForgetIndexed();  // With m_mutex held
   void ClearIndex();     // The same
@@ -258,14 +246,17 @@ private:
   bool ReadAt(u64 offset, u8* out, size_t size);
   bool Write(const std::vector<u8>& data);
   bool IndexPieces(std::span<const u8> record, size_t length, u64 at);
-  bool IndexState(std::span<const u8> record, u64 at);
+  bool IndexState(std::span<const u8> record);
   bool Pack(std::span<const u8> bytes, bool starts_block, std::vector<u8>* out);
-  bool PutPieces(const std::vector<std::span<const u8>>& pieces, std::vector<u8>* data);
-  bool KnowPieces();
-  bool Unpack(u32 number, const Block& block, u32 end, Unpacked* to);
+  bool PutPieces(const std::vector<std::span<const u8>>& pieces, const std::vector<u64>& hashes,
+                 std::vector<u8>* data);
+  bool IsUndamaged();
+  static std::pair<u64, size_t> PackedPlace(const Block& block, u32 end, size_t from);
+  static bool Unpack(u32 number, const Block& block, u32 end, std::span<const u8> packed, u64 place,
+                     Unpacked* to);
   static void PlacePiece(const Chunk& chunk, const std::vector<DiscPart>& parts, const u8* from,
                          u8* to);
-  static bool IsPiece(const Chunk& chunk, const std::vector<DiscPart>& parts, const u8* bytes);
+  static bool IsPiece(const Chunk& chunk, const u8* bytes);
   bool ReadIds(const State& state, Loaded* loaded);
   bool Assemble(const State& state, Loaded* loaded);
   bool Fill(std::vector<std::pair<u32, u8*>> missing, Loaded* loaded);
@@ -284,7 +275,7 @@ private:
   std::vector<PodraceReplay::RoomSplit> m_rooms;
   std::optional<int> m_complete_to;
   // Which chunk has these bytes. For a writer only, on its thread once open.
-  std::unordered_map<Hash, u32, HashOfHash> m_known;
+  std::unordered_map<u64, u32> m_known;
   // Writer thread: which chunk each page of memory was in the last state, by section. Empty if the
   // next state must be whole.
   std::array<std::vector<u32>, SEEK_SECTIONS> m_last_pages;
@@ -322,7 +313,7 @@ private:
 class ReplayCache
 {
 public:
-  static constexpr size_t kDefaultRamBudget = 512ull << 20;  // 512 MiB
+  static constexpr size_t kDefaultRamBudget = 512ull << 20;   // 512 MiB
   static constexpr size_t kDefaultDiskBudget = 512ull << 20;  // 512 MiB
   // For the states of a run while it is recorded. They take more room, until it is prepared.
   static constexpr size_t kRecordingBudget = 512ull << 20;
@@ -349,8 +340,8 @@ public:
   void Init(const std::string& replay_path, const std::string& cache_dir, u64 compat_hash,
             Role role = Role::Write, size_t ram_budget = kDefaultRamBudget,
             size_t disk_budget = kDefaultDiskBudget, int helper = 0);
-  // For a run while it is recorded, whose file has only this metadata so far. Init finds these states
-  // when that replay is first played.
+  // For a run while it is recorded, whose file has only this metadata so far. Init finds these
+  // states when that replay is first played.
   void InitRecording(const std::string& replay_path, const std::string& meta,
                      const std::string& cache_dir, u64 compat_hash,
                      size_t disk_budget = kDefaultDiskBudget);
