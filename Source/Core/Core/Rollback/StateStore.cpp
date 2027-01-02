@@ -251,6 +251,22 @@ void StateStore::Close()
   m_memory = {};
 }
 
+void StateStore::CloseAndDeleteDamaged()
+{
+  const std::string path = m_path;
+  const u64 damaged = std::exchange(m_damaged, 0);
+  Close();
+  if (damaged == 0 || IsBeingWritten(path))
+    return;
+  // Another process may have made it again by now.
+  u64 number;
+  File::IOFile file(path, "rb", File::SharedAccess::ReadWrite);
+  const bool same = HasHeader(file, m_identity, &number) && number == damaged;
+  file.Close();
+  if (same)
+    File::Delete(path, File::IfAbsentBehavior::NoConsoleWarning);
+}
+
 void StateStore::ClearIndex()
 {
   static std::atomic<u64> s_index_number{0};
@@ -1135,6 +1151,7 @@ void StateStore::Forget(int frame)
 {
   std::lock_guard lock(m_mutex);
   m_states.erase(frame);
+  m_damaged = m_file_number;
 }
 
 void StateStore::ForgetAll()
@@ -1576,7 +1593,8 @@ bool StateStore::Fill(std::vector<std::pair<u32, u8*>> missing, Loaded* loaded)
   {
     work[i].place = places[i].first;
     work[i].packed.resize(places[i].second);
-    const bool read = ReadAt(places[i].first, work[i].packed.data(), work[i].packed.size());
+    const bool read = work[i].packed.empty() ||
+                      ReadAt(places[i].first, work[i].packed.data(), work[i].packed.size());
     states[i] = read ? READ : FAILED;
     states[i].notify_all();
   }

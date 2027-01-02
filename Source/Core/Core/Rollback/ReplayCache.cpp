@@ -213,17 +213,14 @@ void ReplayCache::Close()
     m_cv.notify_all();
     m_worker.join();
   }
-  // Whoever is the last to close them can delete them on Windows too.
   const bool prepared = m_files[0].CompleteTo().has_value();
-  for (size_t i = 0; i < m_files.size(); ++i)
+  for (StateStore& file : m_files)
   {
-    m_files[i].Close();
-    m_files[i].UseDisc({});
-    // One that can't be read is made again the next time.
-    if (std::exchange(m_damaged[i], false) && !StateStore::IsBeingWritten(m_paths[i]))
-      File::Delete(m_paths[i], File::IfAbsentBehavior::NoConsoleWarning);
+    file.CloseAndDeleteDamaged();
+    file.UseDisc({});
   }
-  if (prepared && !m_paths[kStart].empty())
+  // Whoever is the last to close them can delete them on Windows too.
+  if (prepared && !m_paths[kStart].empty() && File::Exists(m_paths[0]))
     DeleteStarts();
   m_memory.Close();
   m_disc_index = {};
@@ -511,8 +508,6 @@ const Rollback::MachineImage* ReplayCache::Load(int frame)
       return image;
     WARN_LOG_FMT(ROLLBACK, "ReplayCache: the state at frame {} is damaged", frame);
     store.Forget(frame);
-    if (&store != &m_memory)
-      m_damaged[&store - m_files.data()] = true;
     return nullptr;
   };
   for (const bool whole : {true, false})

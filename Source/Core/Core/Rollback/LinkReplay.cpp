@@ -1411,8 +1411,9 @@ void StoreState(Core::System& system, Player& player, int frame, bool level_chan
     return;
   SeekChange change = player.cache.TakeSpare();
   const int last_whole = std::max(player.last_whole, player.cache.NearestWhole(frame).value_or(0));
-  const bool leave_out =
-      frame > 0 && frame - last_whole < WHOLE_STATE_EVERY && !player.cache.WasDistrusted();
+  const bool whole =
+      player.whole && (player.cache.WasDistrusted() || frame - last_whole >= WHOLE_STATE_EVERY);
+  const bool leave_out = frame > 0 && !whole;
   if (!leave_out)
     player.last_whole = frame;
   if (!s.prepare)

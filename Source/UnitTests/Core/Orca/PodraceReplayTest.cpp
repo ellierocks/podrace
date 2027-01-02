@@ -1710,8 +1710,9 @@ TEST(PodraceReplayTest, DamagedReplayStatesAreNotAddedTo)
     ReplayCache viewer;
     viewer.Init(f.replay, f.dir, 1, ReplayCache::Role::Follow);
     EXPECT_EQ(viewer.Count(), 4u);
+    const std::string path = f.File().string();
     std::string data;
-    ASSERT_TRUE(File::ReadFileToString(f.File().string(), data));
+    ASSERT_TRUE(File::ReadFileToString(path, data));
     size_t end = 0;
     u32 length = 0;
     for (size_t at = 40; at < data.size(); at += 5 + length)
@@ -1721,10 +1722,12 @@ TEST(PodraceReplayTest, DamagedReplayStatesAreNotAddedTo)
         end = at + 5 + length;
     }
     {
-      File::IOFile file(f.File().string(), "r+b");
+      File::IOFile file(path, "r+b");
       ASSERT_TRUE(file.Seek(static_cast<s64>(end) - 6, File::SeekOrigin::Begin));
       ASSERT_TRUE(file.WriteString("damage"));
     }
+    // It read the lists when it opened the file.
+    EXPECT_EQ(viewer.Load(720) == nullptr, type == 3);
     ReplayCache cache;
     cache.Init(f.replay, f.dir, 1);
     ASSERT_TRUE(cache.WritesFile());
@@ -1735,6 +1738,10 @@ TEST(PodraceReplayTest, DamagedReplayStatesAreNotAddedTo)
     EXPECT_TRUE(viewer.Poll());
     f.ExpectAll(viewer, 8);
     EXPECT_FALSE(cache.WasDistrusted());
+    // That one isn't damaged.
+    cache.Close();
+    viewer.Close();
+    EXPECT_TRUE(File::Exists(path));
   }
 }
 

@@ -137,6 +137,8 @@ public:
   // Reads `path` as another process writes it. It doesn't have to exist yet: see Poll.
   void OpenReader(const std::string& path, const Identity& identity);
   void Close();
+  // Closes it, and deletes the file if it had something damaged in it, to be made again.
+  void CloseAndDeleteDamaged();
   // Turns the closed file at `from` into one at `to` for another identity, without its states
   // changing. False, with both as they were, if `from` isn't there or isn't for `identity`.
   static bool Adopt(const std::string& from, const Identity& identity, const std::string& to,
@@ -165,6 +167,7 @@ public:
   std::optional<int> NearestWhole(int target) const;
   bool LeavesOut(int frame) const;
   std::optional<u64> Check(int frame) const;
+  // For one that is damaged.
   void Forget(int frame);
   // Every state but the one at frame 0.
   void ForgetAll();
@@ -280,8 +283,9 @@ private:
   bool m_tight = false;
   // Another one each time the index starts over.
   u64 m_index_number = 0;
-  // Another one each time the file does.
+  // Another one each time the file does, and the one that had something damaged in it.
   u64 m_file_number = 0;
+  u64 m_damaged = 0;
   Identity m_identity;
   std::string m_path;
   std::atomic<size_t> m_budget{0};
@@ -416,8 +420,6 @@ private:
   static constexpr size_t kStart = 1 + kMaxHelpers;
   std::array<StateStore, 2 + kMaxHelpers> m_files;
   std::array<std::string, 2 + kMaxHelpers> m_paths;
-  // A state in it couldn't be read.
-  std::array<bool, 2 + kMaxHelpers> m_damaged{};
   std::shared_future<std::shared_ptr<const DiscRefs::Index>> m_disc_index;
   StateStore m_memory;  // This process's own, when it doesn't write a file
   StateStore* m_own = &m_memory;
