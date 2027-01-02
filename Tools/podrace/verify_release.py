@@ -411,12 +411,12 @@ class Run:
         tools = self.dir / "pair"
         if not tools.is_dir():
             tools.mkdir()
-            names = [f"Launcher/pc/{name}.py" for name in ("pair", "pair_inputs", "pair_net")]
-            archive = subprocess.run(["git", "-C", str(HERE.parent.parent), "archive", self.tag, *names], capture_output=True)
+            files = ":(glob)Launcher/pc/pair*.py"  # Which ones it needs differs from release to release.
+            archive = subprocess.run(["git", "-C", str(HERE.parent.parent), "archive", self.tag, files], capture_output=True)
             if archive.returncode:
                 subprocess.run(["git", "-C", str(HERE.parent.parent), "fetch", "-q", "origin", f"refs/tags/{self.tag}:refs/tags/{self.tag}"],
                                check=True, capture_output=True)
-                archive = subprocess.run(["git", "-C", str(HERE.parent.parent), "archive", self.tag, *names], capture_output=True, check=True)
+                archive = subprocess.run(["git", "-C", str(HERE.parent.parent), "archive", self.tag, files], capture_output=True, check=True)
             subprocess.run(["tar", "-x", "-C", str(tools), "--strip-components=2"], input=archive.stdout, check=True)
         command = [sys.executable, tools / "pair.py", PC_GAME / "LegoStarwars.exe", self.linux,
                    "--prefix", self.wine / "prefix", *args]
