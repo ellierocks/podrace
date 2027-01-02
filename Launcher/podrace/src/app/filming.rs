@@ -204,8 +204,9 @@ impl App {
                         return Err("That part isn't in the run.".into());
                     }
                     let encoder = video::choose_encoder(&ffmpeg, &wanted)?;
-                    let at_once = video::at_once(&ffmpeg, &encoder, &wanted, jobs.min(parts));
-                    Ok((encoder, at_once, ffmpeg, run))
+                    let maker = if run.is_some() { video::Maker::Pc } else { video::Maker::GameCube };
+                    let at_once = video::at_once(&ffmpeg, &encoder, &wanted, maker, jobs.min(parts));
+                    Ok((encoder.for_games(at_once, &wanted, maker), at_once, ffmpeg, run))
                 });
             let _ = events.send(Event::VideoReady(number, found));
             wake();
@@ -379,7 +380,6 @@ impl App {
         let by = if encoder.hardware { "the graphics card" } else { "the processor" };
         self.log.push(format!("Video: {} by {}, encoded by {by} ({}).", filming.wish.width, filming.wish.height, encoder.name));
         let parts = filming.parts.min(at_once);
-        let encoder = encoder.for_games(parts);
         let wake = self.wake.clone();
         let (wish, number) = (filming.wish.clone(), self.video_number);
         let started = match (filming.plan.take(), run) {

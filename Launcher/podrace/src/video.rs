@@ -140,11 +140,11 @@ pub fn encoders() -> Vec<Encoder> {
 
 impl Encoder {
     /// The same encoder for a video that this many games play for at once. A graphics card encodes only so
-    /// many pictures a second however many games send them, and NVIDIA's take a quarter more of them in the
+    /// many pictures a second however many games send them, and NVIDIA's take up to a quarter more of them in the
     /// plainer kind of H.264, for files an eighth larger that look the same. With fewer games the card isn't
     /// what they wait for.
-    pub fn for_games(mut self, games: usize) -> Encoder {
-        if self.name == "NVIDIA" && games >= 3 {
+    pub fn for_games(mut self, games: usize, wish: &Wish, maker: Maker) -> Encoder {
+        if self.name == "NVIDIA" && games >= enough_for_a_card(wish, maker).min(3) {
             self.args.extend(words("-profile:v baseline"));
         }
         self
@@ -302,14 +302,31 @@ pub fn work_order(costs: impl Iterator<Item = u32>) -> std::collections::VecDequ
     jobs.into_iter().map(|(index, _)| index).collect()
 }
 
-/// How many videos this encoder makes at the same time here, up to `MOST_AT_ONCE`. A graphics card's driver
-/// may allow two or three, and something else may be using them.
-pub fn at_once(ffmpeg: &Path, encoder: &Encoder, wish: &Wish, wanted: usize) -> usize {
+/// What plays a run for a video, and about how many pictures a second one of it makes where nothing holds it up
+/// (docs/pc-measurements.md).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Maker {
+    Pc = 500,
+    GameCube = 250,
+}
+
+/// How many games keep a graphics card's encoder busy with pictures of this size, and one more for when another loads.
+/// Any after that would only wait for the encoder, each with a game's memory.
+fn enough_for_a_card(wish: &Wish, maker: Maker) -> usize {
+    // What NVIDIA's takes a second, however large the pictures are.
+    const PIXELS: u32 = 1_750_000_000;
+    (PIXELS / (wish.width * wish.height)).div_ceil(maker as u32) as usize + 1
+}
+
+/// How many videos this encoder makes at the same time here, as far as `wanted` and as far as it helps. A graphics
+/// card's driver may allow two or three, and something else may be using them.
+pub fn at_once(ffmpeg: &Path, encoder: &Encoder, wish: &Wish, maker: Maker, wanted: usize) -> usize {
     // choose_encoder already proved that one session works.
     let wanted = wanted.clamp(1, MOST_AT_ONCE);
     if wanted == 1 || !encoder.hardware {
         return wanted;
     }
+    let wanted = wanted.min(enough_for_a_card(wish, maker));
     let black = stream::black(wish.width, wish.height);
     let started = (0..wanted).filter_map(|_| {
         let mut command = quiet(ffmpeg);
@@ -1663,6 +1680,14 @@ mod tests {
     }
 
     #[test]
+    fn larger_pictures_need_fewer_games_for_a_graphics_card() {
+        let sizes = [(960, 720), (1440, 1080), (1920, 1080), (1920, 1440), (2560, 1440), (3840, 2160)];
+        let enough = |maker| sizes.map(|(width, height)| enough_for_a_card(&Wish { out: PathBuf::new(), width, height }, maker));
+        assert_eq!(enough(Maker::Pc), [7, 4, 3, 3, 2, 2]);
+        assert_eq!(enough(Maker::GameCube), [12, 6, 5, 4, 3, 2]);
+    }
+
+    #[test]
     fn a_games_place_and_its_shared_memory_are_told_apart() {
         assert_eq!(env_parts("5000:1920x1080"), ("5000:1920x1080", None));
         assert_eq!(env_parts("5000:64x48@/dev/shm/x-1"), ("5000:64x48", Some(Path::new("/dev/shm/x-1"))));
@@ -1714,7 +1739,7 @@ mod tests {
     fn the_processor_encodes_as_many_videos_at_once_as_asked() {
         let Some(ffmpeg) = find_ffmpeg() else { return };
         let wish = Wish { out: PathBuf::new(), width: 64, height: 48 };
-        assert_eq!(at_once(&maker(&ffmpeg), &encoders().pop().unwrap(), &wish, 2), 2);
+        assert_eq!(at_once(&maker(&ffmpeg), &encoders().pop().unwrap(), &wish, Maker::Pc, 2), 2);
     }
 
     /// A combined run's recordings each count from their own start. The video has one after the other.
