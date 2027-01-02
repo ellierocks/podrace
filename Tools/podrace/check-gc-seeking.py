@@ -17,11 +17,16 @@ viewings jump to these places, and each picture has to be the one that was playe
   pause  just after a pause begins, and two seconds into it
   wipe   while one room wipes to the next, or to another place in the same one
 
+Then, out of sight, both recordings below are played from each of their stored states to the next one, and the
+whole machine has to be the same there as when it was played from the start. States leave out some memory that
+the game is done with (UnusedMemory.h). It is filled with garbage first, so this shows that nothing reads it.
+That is done twice with different garbage, and each picture has to be the same both times.
+
 gc-seeking/repaired.podrace is the guest's side of a co-op run with a desync that was put right, and has to
 play to its end. rollback-benchmark.py --test-repair (LSW1.md) makes such a run: give its ORCA_LINK_RECORD a
 name that ends in .podrace for a file this small.
 
-Takes about a minute and a half and 700 MB in ~/.cache, without a window or sound. Needs numpy and Pillow.
+Takes about two minutes and 700 MB in ~/.cache, without a window or sound. Needs numpy and Pillow.
 """
 import argparse
 import concurrent.futures
@@ -53,6 +58,8 @@ WIPES_WITHIN = [10235, 13720]
 NEXT_LEVEL, WIPE = "804093B0", "80408F00"
 # A stored state every this many frames (MIN_STATE_GAP in LinkReplay.cpp).
 STATE_EVERY = 60
+DUMP = ["-C", "Dolphin.Movie.DumpFrames=True", "-C", "Dolphin.Movie.DumpFramesSilent=True",
+        "-C", "Graphics.Settings.DumpFormat=framemd5", "-C", "Graphics.Settings.DumpPixelFormat=rgb24"]
 # PodraceReplay.h
 MARKERS, LOAD, PAUSE = 8, 2, 3
 
@@ -100,7 +107,7 @@ def places():
     return dict(sorted(found.items()))
 
 
-def run(args, name, script=(), video="Null", **settings):
+def run(args, name, script=(), video="Null", options=(), **settings):
     """Runs the emulator in a directory of its own. Returns its log."""
     directory = args.output / name
     directory.mkdir(parents=True)
@@ -113,7 +120,7 @@ def run(args, name, script=(), video="Null", **settings):
     command = [args.emulator, "-p", "headless", "-u", directory, "-v", video,
                "-C", "Dolphin.DSP.Backend=No Audio Output", "-C", "Logger.Logs.ROLLBACK=True",
                "-C", "Logger.Options.Verbosity=4", "-C", "Logger.Options.WriteToConsole=True",
-               "-e", args.disc]
+               *options, "-e", args.disc]
     # Preparing stops when its stdin closes.
     with (directory / "log.txt").open("wb") as log, \
             subprocess.Popen(command, env=env, stdin=subprocess.PIPE, stdout=log, stderr=log) as child:
@@ -155,18 +162,39 @@ def how_it_ended(log):
     return match[2] if match else "the emulator stopped"
 
 
+def compare_states(args, recording, script=()):
+    """Plays a prepared recording from each stored state to the next, with two kinds of garbage. Returns how that
+    ended, what differs, and how many pictures there were."""
+    def once(garbage):
+        name = f"{recording.stem}-states-{garbage}"
+        # A line with a hash for each picture.
+        log = run(args, name, script, "Vulkan", DUMP, ORCA_LINK_REPLAY=recording, ORCA_LINK_REPLAY_PREPARE=1,
+                  ORCA_LINK_REPLAY_CHECK=garbage)
+        pictures = [line.split(",")[-1].strip() for path in sorted((args.output / name).rglob("*.framemd5"))
+                    for line in path.read_text().splitlines() if not line.startswith("#")]
+        return how_it_ended(log), re.findall(r"Check: (?:different|couldn't).*", log), pictures
+    (ended, different, pictures), (_, different_too, others) = once(1), once(2)
+    different += different_too
+    if not pictures or len(pictures) != len(others):
+        different.append(f"{len(pictures)} and {len(others)} pictures")
+    different += [f"picture {n} has garbage in it" for n, (a, b) in enumerate(zip(pictures, others)) if a != b]
+    return ended, different, len(pictures)
+
+
 def check(args):
     spots = places()
     faults = []
-    # One more than the jumps, for the run that is played meanwhile.
-    with concurrent.futures.ThreadPoolExecutor(args.jobs + 1) as pool:
+    # Two more than the jumps, for the run that is played meanwhile and the states.
+    with concurrent.futures.ThreadPoolExecutor(args.jobs + 2) as pool:
         played = pool.submit(watch, args, "played", spots, YG_EXIT_AFTER=END)
         repaired = pool.submit(run, args, "repaired", ORCA_LINK_REPLAY=REPAIRED, ORCA_LINK_REPLAY_PREPARE=1)
+        states = {REPAIRED: pool.submit(lambda: repaired.result() and compare_states(args, REPAIRED))}
         end = how_it_ended(run(args, "prepared", level_changes(), ORCA_LINK_REPLAY=ROOMS,
                                ORCA_LINK_REPLAY_PREPARE=1))
         if not end.startswith("end of the replay"):
             raise SystemExit(f"{ROOMS.name} doesn't play to its end: {end}. If the emulator was changed to play the "
                              "same inputs another way, make it again with --record.")
+        states[ROOMS] = pool.submit(compare_states, args, ROOMS, level_changes())
         jumps = dict(zip(spots, pool.map(lambda frame: jump(args, frame), spots)))
         _, right = played.result()
     for kind in ("play", "exact", "pause", "wipe"):
@@ -189,6 +217,12 @@ def check(args):
     else:
         faults.append(REPAIRED.name)
         print(f"{REPAIRED.name} doesn't play to its end: {end}")
+    for recording, result in states.items():
+        ended, different, pictures = result.result()
+        print(f"{recording.name}: {ended}, {pictures} pictures")
+        if different or not re.match(r"compared [1-9]\d* stored states, 0 differ", ended):
+            faults += different or [recording.name]
+            print(*different[:10], sep="\n")
     times = [ms for _, ms, _ in jumps.values()]
     print(f"a jump took {statistics.median(times):.0f} ms, at most {max(times)}")
     if faults:

@@ -34,6 +34,8 @@ class System;
 //                                 It says what happened in the run as "lk" lines too: "seen" is a
 //                                 marker and "room" a room split (PodraceReplay.h), also those that
 //                                 an earlier viewing found
+//   ORCA_LINK_REPLAY_CHECK=1      with that, for a replay that was prepared: play from each stored
+//                                 state to the next and compare them (StateCheck.h). Or 2
 //   ORCA_LINK_REPLAY_HELPERS=<n>  with that: this many more may share the work. If the run was
 //                                 recorded with states in it, "helpers" in an "lk" line says how
 //                                 many to start

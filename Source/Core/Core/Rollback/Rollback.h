@@ -19,6 +19,7 @@
 
 #include "Common/Buffer.h"
 #include "Common/CommonTypes.h"
+#include "Core/Rollback/UnusedMemory.h"
 #include "InputCommon/GCPadStatus.h"
 
 class PointerWrap;
@@ -87,6 +88,8 @@ struct MachineImage
   std::vector<u8> beside;
   // In order. Only known while the state is captured.
   std::vector<HostOnly> host_only;
+  // The same, of `mem1`: what isn't in it, but zeros instead (UnusedMemory.h).
+  std::vector<MemoryRange> left_out;
 };
 
 // A memory that a state to seek to keeps beside its savestate, as it seldom changes.

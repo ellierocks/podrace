@@ -14,6 +14,8 @@
 
 #include <fmt/format.h>
 #include <gtest/gtest.h>
+#include <xxh3.h>
+#include <zstd.h>
 
 #include "Common/CommonPaths.h"
 #include "Common/FileUtil.h"
@@ -1578,6 +1580,16 @@ TEST(PodraceReplayTest, StatesStoredWhileRecordingAreUsedForTheReplay)
     EXPECT_EQ(again.Rooms()[0].end_frame, room.end_frame);
     if (build == 1)
       ExpectSameImage(*again.Load(480), f.images[2]);
+    EXPECT_EQ(again.Nearest(900), build == 1 ? std::optional<int>(720) : std::nullopt);
+    EXPECT_EQ(again.NearestPrepared(900), std::nullopt);
+    again.MarkComplete(1300);
+    again.Close();
+
+    // Those of the recording itself go once it is prepared.
+    ReplayCache viewer;
+    viewer.Init(f.replay, f.dir, build, ReplayCache::Role::Follow);
+    EXPECT_EQ(viewer.Count(), 2u);
+    EXPECT_TRUE(viewer.Starts().empty());
   }
 }
 
@@ -1622,65 +1634,224 @@ TEST(PodraceReplayTest, ReplayStatesCutShortAreStoredAgain)
 
 TEST(PodraceReplayTest, DamagedReplayStatesAreNeverRestored)
 {
+  for (const int part : {0, 1, 2, 3})
+  {
+    SCOPED_TRACE(part);
+    const CacheFixture f;
+    {
+      ReplayCache cache;
+      cache.Init(f.replay, f.dir, 1);
+      f.Store(cache, 0, 8);
+      cache.MarkComplete(1700);
+    }
+    const u64 size = fs::file_size(f.File());
+    {
+      File::IOFile file(f.File().string(), "r+b");
+      const u64 at = std::array<u64, 4>{20, 5000, size / 2, size - 3000}[part];
+      ASSERT_TRUE(file.Seek(static_cast<s64>(at), File::SeekOrigin::Begin));
+      ASSERT_TRUE(file.WriteString(std::string(64, 'x')));
+    }
+    {
+      ReplayCache cache;
+      cache.Init(f.replay, f.dir, 1, ReplayCache::Role::Follow);
+      size_t good = 0;
+      for (size_t i = 0; i < 8; ++i)
+      {
+        const auto* image = cache.Load(static_cast<int>(i) * 240);
+        if (!image)
+        {
+          // It is gone, so the search for a state goes on before it.
+          EXPECT_FALSE(cache.Has(static_cast<int>(i) * 240));
+          continue;
+        }
+        ++good;
+        ExpectSameImage(*image, f.images[i]);
+      }
+      EXPECT_LT(good, 8u);
+    }
+    // Whoever prepares the replay next stores them again.
+    ReplayCache cache;
+    cache.Init(f.replay, f.dir, 1);
+    EXPECT_EQ(cache.CompleteTo(), std::nullopt);
+    f.Store(cache, 0, 8);
+    f.ExpectAll(cache, 8);
+  }
+}
+
+// Whoever goes on with a file that was being written has to know what is in it.
+TEST(PodraceReplayTest, DamagedReplayStatesAreNotAddedTo)
+{
   const CacheFixture f;
   {
     ReplayCache cache;
     cache.Init(f.replay, f.dir, 1);
-    f.Store(cache, 0, 8);
+    f.Store(cache, 0, 4);
   }
-  const u64 size = fs::file_size(f.File());
-  for (const u64 at : {u64{5000}, size / 2, size - 3000})
+  ReplayCache viewer;
+  viewer.Init(f.replay, f.dir, 1, ReplayCache::Role::Follow);
+  EXPECT_EQ(viewer.Count(), 4u);
   {
-    SCOPED_TRACE(at);
-    {
-      File::IOFile file(f.File().string(), "r+b");
-      ASSERT_TRUE(file.Seek(static_cast<s64>(at), File::SeekOrigin::Begin));
-      ASSERT_TRUE(file.WriteString(std::string(64, 'x')));
-    }
+    File::IOFile file(f.File().string(), "r+b");
+    ASSERT_TRUE(file.Seek(200000, File::SeekOrigin::Begin));
+    ASSERT_TRUE(file.WriteString("damage"));
+  }
+  ReplayCache cache;
+  cache.Init(f.replay, f.dir, 1);
+  ASSERT_TRUE(cache.WritesFile());
+  EXPECT_EQ(cache.Count(), 0u);
+  EXPECT_TRUE(viewer.Poll());
+  f.Store(cache, 0, 8);
+  EXPECT_TRUE(viewer.Poll());
+  f.ExpectAll(viewer, 8);
+}
+
+TEST(PodraceReplayTest, WhatStatesLeaveOutIsKeptForGoingOn)
+{
+  const CacheFixture f;
+  auto image = f.images[1];
+  image.left_out = {{4096, 100}, {8192, 5000}};
+  Rollback::SeekChange change = Whole(image);
+  for (size_t i = 0; i < 5100; ++i)
+    change.left_out.push_back(static_cast<u8>(i * 7));
+  {
     ReplayCache cache;
     cache.Init(f.replay, f.dir, 1);
-    size_t good = 0;
-    for (size_t i = 0; i < 8; ++i)
-    {
-      const auto* image = cache.Load(static_cast<int>(i) * 240);
-      if (!image)
-      {
-        // It is gone, so the search for a state goes on before it.
-        EXPECT_FALSE(cache.Has(static_cast<int>(i) * 240));
-        continue;
-      }
-      ++good;
-      ExpectSameImage(*image, f.images[i]);
-    }
-    EXPECT_LT(good, 8u);
+    cache.Store(0, Whole(f.images[0]));
+    cache.Store(240, change);
+    cache.Store(480, change);
+    cache.StoreCheck(300, 0x123456789abcdef0);
+    ASSERT_NE(cache.Load(480), nullptr);
+    EXPECT_FALSE(cache.LeavesOut(0));
+    EXPECT_TRUE(cache.LeavesOut(240));
+    EXPECT_EQ(cache.Nearest(1000), std::optional<int>(480));
+    EXPECT_EQ(cache.NearestWhole(1000), std::optional<int>(0));
   }
+  {
+    ReplayCache cache;
+    cache.Init(f.replay, f.dir, 1);
+    EXPECT_EQ(cache.Check(300), std::optional<u64>(0x123456789abcdef0));
+    EXPECT_EQ(cache.Check(301), std::nullopt);
+    EXPECT_EQ(cache.NearestWhole(1000), std::optional<int>(480));
+    EXPECT_EQ(cache.NearestWhole(479), std::optional<int>(0));
+    EXPECT_FALSE(cache.Rest(240));
+    const auto rest = cache.Rest(480);
+    ASSERT_TRUE(rest);
+    EXPECT_EQ(rest->ranges, image.left_out);
+    EXPECT_EQ(rest->bytes, change.left_out);
+    cache.Store(720, change);
+    cache.MarkComplete(1000);
+  }
+  // Nobody goes on from a replay that is prepared.
+  ReplayCache cache;
+  cache.Init(f.replay, f.dir, 1);
+  EXPECT_EQ(cache.CompleteTo(), std::optional<int>(1000));
+  EXPECT_FALSE(cache.Rest(720));
+}
+
+namespace
+{
+// A disc that the disc reader accepts, with random data.
+std::vector<u8> TestDisc(u32 seed)
+{
+  std::vector<u8> disc = RandomBytes(8 << 20, seed);
+  std::memset(disc.data(), 0, 0x440);
+  std::memcpy(disc.data(), "GTSE01", 6);
+  std::memcpy(disc.data() + 0x1C, "\xc2\x33\x9f\x3d", 4);
+  return disc;
+}
+}  // namespace
+
+TEST(PodraceReplayTest, ReplayStatesLeaveToTheDiscWhatIsOnIt)
+{
+  CacheFixture f;
+  const std::string old_user = File::GetUserPath(D_USER_IDX);
+  Common::ScopeGuard restore_user([&] { File::SetUserPath(D_USER_IDX, old_user); });
+  File::SetUserPath(D_USER_IDX, (f.tmp.path / "User").string() + DIR_SEP);
+  const std::string iso = (f.tmp.path / "test.iso").string();
+  const auto insert = [&](u32 seed) {
+    const auto disc = TestDisc(seed);
+    File::IOFile file(iso, "wb");
+    ASSERT_TRUE(file.WriteBytes(disc.data(), disc.size()));
+    Rollback::DiscRefs::SetBootDisc(iso);
+  };
+  Common::ScopeGuard no_disc([] { Rollback::DiscRefs::SetBootDisc(""); });
+  insert(5);
+  const auto disc = TestDisc(5);
+  for (size_t i = 0; i < f.images.size(); ++i)
+  {
+    // Over the edges of pages, with a change in the middle, and elsewhere in every state.
+    auto& mem1 = f.images[i].mem1;
+    std::copy_n(disc.begin() + 0x10001 + i * 0x80000, 400000, mem1.begin() + 5000);
+    mem1[200000 + i] ^= 0xff;
+    std::fill_n(mem1.begin() + 600000, 100000, u8{0});
+    std::copy_n(disc.begin() + 0x3000, 200000, f.images[i].state.begin() + 1000);
+  }
+  {
+    ReplayCache cache;
+    cache.Init(f.replay, f.dir, 1);
+    f.Store(cache, 0, 8);
+    f.ExpectAll(cache, 8);
+  }
+  // 3.2 MB of it is on the disc.
+  EXPECT_LT(fs::file_size(f.File()), 1600u << 10);
+  {
+    // Going on with it.
+    ReplayCache cache;
+    cache.Init(f.replay, f.dir, 1);
+    EXPECT_EQ(cache.Count(), 8u);
+    const u64 before = fs::file_size(f.File());
+    cache.StoreAsync(5000, f.images[3]);
+    ASSERT_NE(cache.Load(5000), nullptr);
+    EXPECT_LT(fs::file_size(f.File()), before + 20000);
+    f.ExpectAll(cache, 8);
+  }
+  // Another disc that looks like the same gives no wrong memory.
+  insert(6);
+  ReplayCache viewer;
+  viewer.Init(f.replay, f.dir, 1, ReplayCache::Role::Follow);
+  EXPECT_EQ(viewer.Count(), 9u);
+  EXPECT_EQ(viewer.Load(240), nullptr);
+  viewer.Close();
+  ReplayCache cache;
+  cache.Init(f.replay, f.dir, 1);
+  f.Store(cache, 1, 3);
+  const auto* image = cache.Load(480);
+  ASSERT_NE(image, nullptr);
+  ExpectSameImage(*image, f.images[2]);
 }
 
 TEST(PodraceReplayTest, ReplayStateSizesThatWrapAroundAreRefused)
 {
-  // A block of 16 KB whose table lists `count` pieces of 16 KB, then a marker.
+  // 16 KB of a block that `count` pieces of 16 KB each are said to be in, then a marker.
   const auto crafted = [](u32 count) {
     std::string out;
-    const auto u32le = [&](u32 v) {
-      for (int i = 0; i < 4; ++i)
+    const auto put = [&](u64 v, int bytes) {
+      for (int i = 0; i < bytes; ++i)
         out.push_back(static_cast<char>(v >> (i * 8)));
     };
-    out.push_back(3);
-    u32le(8 + count * 20 + 1);
-    u32le(count);
-    u32le(16384);
+    std::vector<u8> table(size_t{count} * 4);
     for (u32 i = 0; i < count; ++i)
-    {
-      out.append(16, 'h');
-      u32le(16384);
-    }
+      table[i * 2 + 1] = 16384 >> 8;
+    std::vector<u8> packed(ZSTD_compressBound(table.size()));
+    packed.resize(ZSTD_compress(packed.data(), packed.size(), table.data(), table.size(), 1));
+    put(3, 1);
+    put(33 + packed.size() + 1, 4);
+    put(1, 1);
+    put(count, 4);
+    put(16384, 4);
+    put(0, 4);
+    put(packed.size(), 4);
+    put(XXH3_64bits(packed.data(), packed.size()), 8);
+    put(XXH3_64bits("z", 1), 8);
+    out.append(packed.begin(), packed.end());
     out.push_back('z');
-    out.push_back(2);
-    u32le(12);
-    out.append(12, '\0');
+    put(2, 1);
+    put(12, 4);
+    put(0, 8);
+    put(0, 4);
     return out;
   };
-  // One piece fits. 2^18 + 1 of them add up to the same in 32 bits.
+  // One piece fits. More don't, not even as many as would add up to the same in 32 bits.
   for (const u32 count : {1u, 2u, (1u << 18) + 1})
   {
     SCOPED_TRACE(count);
@@ -1698,10 +1869,12 @@ TEST(PodraceReplayTest, ReplayStateSizesThatWrapAroundAreRefused)
     viewer.Init(f.replay, f.dir, 1, ReplayCache::Role::Follow);
     EXPECT_EQ(viewer.Markers().size(), count == 1 ? 1u : 0u);
     f.ExpectAll(viewer, 4);
-    // The one that writes goes on from the last good record.
+    // The one that writes goes on from the last good record, or starts over if there is one that it
+    // can't read.
     ReplayCache cache;
     cache.Init(f.replay, f.dir, 1);
-    f.Store(cache, 4, 8);
+    EXPECT_EQ(cache.Count(), count == 1 ? 0u : 4u);
+    f.Store(cache, count == 1 ? 0 : 4, 8);
     f.ExpectAll(cache, 8);
   }
 }

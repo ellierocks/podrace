@@ -192,18 +192,34 @@ game's state.
 
 Seeking restores the nearest stored state and plays the rest unseen. The states are in
 `<user>/Cache/ReplaySeek/<replay hash>.seekcache` (`ReplayCache.h`), which keeps each different piece of
-memory once. The launcher starts a second, hidden emulator (`ORCA_LINK_REPLAY_PREPARE=1`, Null video,
+memory once. What is on the disc is read from there (`DiscRefs.h`), and the rest is packed in blocks of 8 MB that
+are written as they grow, so a viewer can follow along. The launcher starts a second, hidden emulator (`ORCA_LINK_REPLAY_PREPARE=1`, Null video,
 no sound, low priority) that plays the replay ahead and stores them, and the watched one
 (`ORCA_LINK_REPLAY_VIEW=hold`, `ORCA_LINK_REPLAY_FOLLOW=1`) uses them as they appear. The file is made
-for one build, one replay and one set of mods, and is never part of a replay.
+for one build, one replay, one disc and one set of mods, and is never part of a replay.
+
+**What a state leaves out.** More than half of what changes from one state to the next is what the game tells the
+graphics chip: the ring of commands at `0x80229420`, and a stream in two halves that it fills in turn, a frame
+each. At the end of a frame the chip has drawn both, and the game writes them again before it reads
+them. So a state has zeros there (`UnusedMemory.h`). If commands are still waiting, as right after a level
+change, those stay and so does the stream. Another game keeps everything.
+
+A run that goes on from such a state differs from the recorded one in what nobody has overwritten yet, so the
+recorded checksums of all memory don't fit it. Preparing always has all of the memory. Where a checksum matched, it
+also stores a hash of the memory without those parts (`UsedRamHash`), and a viewer that came from a stored state
+compares with that. It does so later for frames that preparing hasn't got to yet. Where preparing is stopped it
+keeps what its last state left out, to go on from there the next time. A video made before its replay is fully
+prepared starts only from states that have everything.
 
 After a change to seeking, to its states or to what is drawn on the way, run
 `Tools/podrace/check-gc-seeking.py EMULATOR DISC`, with the emulator that the
 [pull request's check](Launcher/README.md#building) built, for example. It jumps to 38 places in a small recording,
-in play, pauses and wipes, and compares each picture with the one that playing there shows.
+in play, pauses and wipes, and compares each picture with the one that playing there shows. It also fills what each
+stored state leaves out with garbage, plays to the next state, and compares the whole machine.
 
 A solo run stores a state at every level change while it records, in `recorded-<replay>.seekcache`. A replay's
-hash is only known at its end, so the first viewing takes that file over.
+hash is only known at its end, so the first viewing renames that file to `<replay hash>.start.seekcache`. These states
+have all of the memory and are packed lightly, as someone is playing. The file goes once the replay is prepared.
 
 Such a state (`SeekCapture.h`) keeps the memories that seldom change (FakeVMEM, ARAM and the memory cards)
 beside the savestate. So preparing follows what is written to memory with the write protection that rollback

@@ -9,6 +9,7 @@
 #include <deque>
 #include <mutex>
 #include <optional>
+#include <span>
 
 #include "Common/BlockingLoop.h"
 #include "Common/CommonTypes.h"
@@ -123,6 +124,12 @@ public:
   void ExitGpuLoop();
   void EmulatorState(bool running);
   void ResetVideoBuffer();
+  // Single core: what was read from the FIFO and is no whole command yet.
+  std::span<const u8> Undecoded() const
+  {
+    return {m_video_buffer_read_ptr, static_cast<std::size_t>(m_video_buffer_write_ptr.load() -
+                                                              m_video_buffer_read_ptr)};
+  }
 
 private:
   void RefreshConfig();

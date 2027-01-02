@@ -9,6 +9,7 @@
 #include <thread>
 
 #include <fmt/format.h>
+#include <xxh3.h>
 
 #include "Common/CommonPaths.h"
 #include "Common/FileUtil.h"
@@ -325,6 +326,46 @@ std::vector<Ref> Index::Find(const u8* data, size_t size, u64 base, u32 min_leng
     ++p;
   }
   return refs;
+}
+
+Reader::~Reader() = default;
+
+std::shared_ptr<Reader> Reader::Open(const std::string& path)
+{
+  if (path.empty())
+    return nullptr;
+  auto volume = DiscIO::CreateVolume(path);
+  if (!volume || !volume->GetPartitions().empty())
+    return nullptr;
+  std::shared_ptr<Reader> reader(new Reader);
+  reader->m_path = path;
+  const auto files = volume->GetSyncHash();
+  reader->m_hash = XXH3_64bits_withSeed(files.data(), files.size(), volume->GetDataSize());
+  reader->m_free.push_back(std::move(volume));
+  return reader;
+}
+
+bool Reader::Read(u64 offset, size_t size, u8* out)
+{
+  std::unique_ptr<DiscIO::Volume> volume;
+  {
+    std::lock_guard lock(m_mutex);
+    if (!m_free.empty())
+    {
+      volume = std::move(m_free.back());
+      m_free.pop_back();
+    }
+  }
+  if (!volume)
+    volume = DiscIO::CreateVolume(m_path);
+  if (!volume)
+    return false;
+  const u64 end = volume->GetDataSize();
+  const bool ok = offset <= end && size <= end - offset &&
+                  volume->Read(offset, size, out, DiscIO::PARTITION_NONE);
+  std::lock_guard lock(m_mutex);
+  m_free.push_back(std::move(volume));
+  return ok;
 }
 
 bool Restore(const std::string& disc_path, const std::vector<Ref>& refs, u8* image,

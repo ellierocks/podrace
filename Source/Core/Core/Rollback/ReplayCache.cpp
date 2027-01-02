@@ -3,6 +3,7 @@
 #include "Core/Rollback/ReplayCache.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cstring>
 #include <filesystem>
 #include <iterator>
@@ -72,9 +73,34 @@ u64 ReplayCache::HashReplayFile(const std::string& path, u64* out_size)
   return XXH3_64bits(data.data(), data.size());
 }
 
-std::array<const StateStore*, 2 + ReplayCache::kMaxHelpers> ReplayCache::All() const
+std::array<const StateStore*, 3 + ReplayCache::kMaxHelpers> ReplayCache::All() const
 {
-  return {&m_files[0], &m_files[1], &m_files[2], &m_files[3], &m_memory};
+  return {&m_files[0], &m_files[1], &m_files[2], &m_files[3], &m_files[4], &m_memory};
+}
+
+StateStore::Disc ReplayCache::OpenDisc(bool finds)
+{
+  StateStore::Disc disc;
+  const std::string path = DiscRefs::BootDisc();
+  disc.reader = DiscRefs::Reader::Open(path);
+  if (!finds || !disc.reader)
+    return disc;
+  m_disc_index = std::async(std::launch::async, [path] {
+                   return std::shared_ptr<const DiscRefs::Index>(DiscRefs::Index::Open(path));
+                 }).share();
+  disc.index = [index = m_disc_index, waited = false]() mutable -> const DiscRefs::Index* {
+    // Making it takes longer, but that happens once for each disc. Those states are then larger.
+    const auto limit = std::chrono::milliseconds(std::exchange(waited, true) ? 0 : 1000);
+    return index.wait_for(limit) == std::future_status::ready ? index.get().get() : nullptr;
+  };
+  return disc;
+}
+
+// They are of no more use once all of the replay has been prepared.
+void ReplayCache::DeleteStarts() const
+{
+  for (const std::string& path : {m_paths[kStart], StateStore::DistrustPath(m_paths[kStart])})
+    File::Delete(path, File::IfAbsentBehavior::NoConsoleWarning);
 }
 
 void ReplayCache::Init(const std::string& replay_path, const std::string& cache_dir,
@@ -92,28 +118,38 @@ void ReplayCache::Init(const std::string& replay_path, const std::string& cache_
     m_paths[0] = base + ".seekcache";
     for (int i = 1; i <= kMaxHelpers; ++i)
       m_paths[i] = fmt::format("{}.part{}.seekcache", base, i);
+    m_paths[kStart] = base + ".start.seekcache";
     const std::string& path = m_paths[0];
-    if (!File::Exists(path) &&
+    if (!File::Exists(path) && !File::Exists(m_paths[kStart]) &&
         StateStore::Adopt(RecordedPath(cache_dir, replay_path),
-                          RecordedIdentity(compat_hash, PodraceReplay::ReadMeta(replay_path)), path,
-                          identity))
+                          RecordedIdentity(compat_hash, PodraceReplay::ReadMeta(replay_path)),
+                          m_paths[kStart], identity))
     {
       NOTICE_LOG_FMT(ROLLBACK, "ReplayCache: using the states stored during the run");
     }
+    const StateStore::Disc disc = OpenDisc(role != Role::Follow);
+    for (StateStore& file : m_files)
+      file.UseDisc(disc);
     if (role == Role::Write)
     {
       PruneCacheDirectory(cache_dir, path, disk_budget);
       m_disk_budget = disk_budget;
-      m_writes_file = m_files[0].OpenWriter(path, identity, disk_budget);
+      m_writes_file = m_files[0].OpenWriter(path, identity, disk_budget, true);
+      if (m_writes_file && (m_files[0].CompleteTo() ||
+                            File::Exists(StateStore::DistrustPath(m_paths[kStart]))))
+      {
+        DeleteStarts();
+      }
       MakeRoomForHelpers(false);
     }
     else if (role == Role::Help && helper >= 1 && helper <= kMaxHelpers)
     {
       m_writes_file =
-          m_files[helper].OpenWriter(m_paths[helper], identity, disk_budget / kHelperShare);
+          m_files[helper].OpenWriter(m_paths[helper], identity, disk_budget / kHelperShare, true);
     }
     if (m_writes_file)
       m_own = &m_files[role == Role::Help ? helper : 0];
+    m_keep_rest = m_writes_file;
     for (size_t i = 0; i < m_files.size(); ++i)
     {
       if (!m_writes_file || m_own != &m_files[i])
@@ -134,8 +170,8 @@ void ReplayCache::InitRecording(const std::string& replay_path, const std::strin
   m_paths[0] = RecordedPath(cache_dir, replay_path);
   File::Delete(m_paths[0], File::IfAbsentBehavior::NoConsoleWarning);
   PruneCacheDirectory(cache_dir, m_paths[0], disk_budget);
-  m_writes_file =
-      m_files[0].OpenWriter(m_paths[0], RecordedIdentity(compat_hash, meta), disk_budget / 4);
+  m_writes_file = m_files[0].OpenWriter(m_paths[0], RecordedIdentity(compat_hash, meta),
+                                        kRecordingBudget, false);
   if (!m_writes_file)
     return;
   m_own = &m_files[0];
@@ -172,9 +208,21 @@ void ReplayCache::Close()
     m_cv.notify_all();
     m_worker.join();
   }
-  for (StateStore& file : m_files)
-    file.Close();
+  if (std::exchange(m_keep_rest, false) && !m_own->CompleteTo())
+    m_own->AppendRest();
+  const bool prepared = m_writes_file && m_own == &m_files[0] && m_files[0].CompleteTo();
+  for (size_t i = 0; i < m_files.size(); ++i)
+  {
+    m_files[i].Close();
+    m_files[i].UseDisc({});
+    // Made again the next time.
+    if (std::exchange(m_damaged[i], false) && File::Exists(m_paths[i]))
+      File::CreateEmptyFile(StateStore::DistrustPath(m_paths[i]));
+  }
+  if (prepared && !m_paths[kStart].empty())
+    DeleteStarts();
   m_memory.Close();
+  m_disc_index = {};
   m_paths = {};
   m_own = &m_memory;
   m_writes_file = m_recording = false;
@@ -186,6 +234,8 @@ void ReplayCache::Close()
 static std::string CacheGroup(const std::filesystem::path& path)
 {
   std::string name = PathToString(path.stem());
+  if (name.ends_with(".start"))
+    name.resize(name.size() - 6);
   if (const auto part = name.rfind(".part"); part != std::string::npos && part + 6 == name.size())
     name.resize(part);
   return name;
@@ -342,6 +392,20 @@ void ReplayCache::MarkComplete(int last_frame)
   m_cv.notify_one();
 }
 
+void ReplayCache::StoreCheck(int frame, u64 hash)
+{
+  std::lock_guard lock(m_mutex);
+  if (!m_running)
+    return;
+  m_queue.push_back([this, frame, hash] { m_own->AppendCheck(frame, hash); });
+  m_cv.notify_one();
+}
+
+void ReplayCache::KeepNoRest()
+{
+  m_keep_rest = false;
+}
+
 bool ReplayCache::Poll()
 {
   if (m_distrusted)
@@ -394,6 +458,61 @@ std::optional<int> ReplayCache::Nearest(int target) const
   return best;
 }
 
+std::optional<int> ReplayCache::NearestPrepared(int target) const
+{
+  std::optional<int> best;
+  {
+    std::lock_guard lock(m_mutex);
+    if (const auto it = m_queued_frames.upper_bound(target); it != m_queued_frames.begin())
+      best = std::prev(it)->first;
+  }
+  for (const StateStore* store : All())
+  {
+    if (store != &m_files[kStart])
+      best = std::max(best, store->Nearest(target));
+  }
+  return best;
+}
+
+std::optional<int> ReplayCache::NearestWhole(int target) const
+{
+  std::optional<int> best;
+  for (const StateStore* store : All())
+    best = std::max(best, store->NearestWhole(target));
+  return best;
+}
+
+bool ReplayCache::LeavesOut(int frame) const
+{
+  // As Load takes the first that has it.
+  for (const StateStore* store : All())
+  {
+    if (store->Has(frame))
+      return store->LeavesOut(frame);
+  }
+  return false;
+}
+
+std::optional<StateStore::LeftOut> ReplayCache::Rest(int frame)
+{
+  for (StateStore& file : m_files)
+  {
+    if (file.Has(frame))
+      return file.Rest(frame);
+  }
+  return std::nullopt;
+}
+
+std::optional<u64> ReplayCache::Check(int frame) const
+{
+  for (const StateStore* store : All())
+  {
+    if (const auto hash = store->Check(frame))
+      return hash;
+  }
+  return std::nullopt;
+}
+
 const Rollback::MachineImage* ReplayCache::Load(int frame)
 {
   {
@@ -407,6 +526,8 @@ const Rollback::MachineImage* ReplayCache::Load(int frame)
       return image;
     WARN_LOG_FMT(ROLLBACK, "ReplayCache: the state at frame {} is damaged", frame);
     store.Forget(frame);
+    if (&store != &m_memory)
+      m_damaged[&store - m_files.data()] = true;
     return nullptr;
   };
   for (StateStore& file : m_files)
@@ -477,7 +598,8 @@ void ReplayCache::ForgetClaims(bool more_to_come) const
 
 bool ReplayCache::HasHelper() const
 {
-  return std::any_of(m_paths.begin() + 1, m_paths.end(), StateStore::IsBeingWritten);
+  return std::any_of(m_paths.begin() + 1, m_paths.begin() + kStart,
+                     StateStore::IsBeingWritten);
 }
 
 std::vector<std::pair<int, int>> ReplayCache::Unseen(int end) const
