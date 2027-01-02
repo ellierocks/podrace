@@ -1278,6 +1278,19 @@ asks for it, so that it comes on the same step every time, and that step's pictu
 saves the registry, and nothing gets an answer for 13 to 40 ms. In Ellie's run a picture took 48 ms there. Waits now use the system's clock
 directly, and the longest picture around that save was between 17.0 and 19.6 ms in four runs, two of them with the save kept from happening.
 
+That wasn't all of it: the game also asks `wineserver` about the keyboard and its window in every step. In Ellie's first long run with those waits,
+59 minutes on 1.2.1, the longest picture was there again, 45.9 ms at 28.5 s with 30.6 in the game's step. What changes the registry is the
+start itself, such as the list of sound devices. In a run of 3.6 minutes nothing changed after the first 2.4 s, and the save came 28 s later.
+So 10 s after the start the launcher takes away the right to make files in the prefix, which is how Wine saves (`pc/registry.rs`). Wine then
+saves after the game. `Launcher/pc/wine-stall.c` only asks `wineserver` something every millisecond for 40 s. In copies of both Wines it waited at most:
+
+| | Saving as usual | Kept for later |
+|---|---|---|
+| Wine 11.23, for Wayland | 22.2, 22.8 ms, at 29 s | 0.2, 1.2 ms |
+| Proton 11.0-3 | 4.9, 7.5 ms | 3.5, 1.7 ms |
+
+Both had saved by the time that Wine ended. This hasn't been measured in the game itself.
+
 **Podrace's own runner** looked through the game's memory for its modules every 2 s at first and every 30 s later. On Wine the game's threads have
 to answer that, and a picture took 2 to 6 ms longer each time. The game keeps that list itself now.
 
