@@ -179,7 +179,7 @@ impl<S: Reports> Watcher<S> {
         self.0.lock().unwrap().seen.clone()
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "linux"))]
     pub fn running(&self) -> bool {
         self.0.lock().unwrap().child.is_some()
     }
