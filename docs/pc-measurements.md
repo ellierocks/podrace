@@ -513,6 +513,19 @@ than a quarter of a second off.
 **Filling it in** took the hidden game 43 s and 410 MiB for that run. For every room of Episode I, II and III, 23, 15 and 13 minutes
 with the default settings, it took 39, 21 and 19 s, and 289, 202 and 213 MiB.
 
+**Before it's filled in**, a jump has to play everything up to its place undrawn. To 26:36 right after opening, with nothing else
+running, that took 34.9 s and now takes 31.7 s (one run each). From the 10th to the 16th second of playing that run unseen, 17% of
+the time went to the English menus mod, which compared every text with all of its 350 labels on every step. It now stops at the
+first letter that differs and takes 1%. For every text in the game, the two gave the same translation. Most of the rest is
+the game's own code, spread out as [below](#an-imported-pc-replay). Drawing a picture of the way every 0.2 s took no measurable
+time, and the two places compared after such a jump were identical to playing straight to them.
+
+**After an update** the launcher, opened on Replays, had that run filled in after 44 s, before anyone watched it. Watched right
+away instead, with the hidden game beside it, a jump to 22:34 took 10.7 s.
+
+`pair.py --play run.podrace-pc --profile 10-16` prints where the time goes, with Podrace's own functions by name. Give it the mods
+that the run used with `--mods`.
+
 `checks.py quick` repeats the pictures for the tour's three rooms, and `pictures1` to `pictures3` for every room. Each makes the
 recording it needs. For any other recording, this compares the places listed:
 

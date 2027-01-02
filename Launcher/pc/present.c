@@ -402,7 +402,8 @@ static HRESULT WINAPI hooked_present(IDirect3DDevice9 *device, const RECT *sourc
         shown = NULL;
     }
     // A replay's are compared with each other, so they leave out how the picture fits the window.
-    if (is_main && cfg_shots && (shown = replay_playing() ? output_picture(device) : real_back_buffer(device))) {
+    if (is_main && cfg_shots && !replay_on_the_way() &&
+        (shown = replay_playing() ? output_picture(device) : real_back_buffer(device))) {
         shot_take(device, shown, replay_playing() ? replay_current() : link_current());
         shown->lpVtbl->Release(shown);
     }

@@ -2,9 +2,9 @@
 
 use super::splits::{self, main_time, Shown, SplitsAction};
 use super::*;
-use crate::pc_watch::{Place, Source};
+use crate::pc_watch::{worth_preparing_ahead, Job, Place, Source};
 use crate::attempts::{furthest, Attempt, RunKey};
-use crate::{combined_runs, console_replays};
+use crate::{combined_runs, console_replays, Event};
 use std::path::{Path, PathBuf};
 
 fn quiet(text: &str) -> egui::Button<'_> {
@@ -89,6 +89,9 @@ impl App {
             self.poll_sd_cards(ui.ctx());
         }
         let installed = !pc || matches!(self.pc_install(), Some(Ok(_)));
+        if pc && installed {
+            self.prepare_pc_ahead();
+        }
         egui::ScrollArea::vertical().id_salt(("replays", pc)).auto_shrink([false, false]).show(ui, |ui| {
             page_body(ui, |ui| {
                 let subtitle = if pc {
@@ -144,8 +147,25 @@ impl App {
         cards
     }
 
+    /// Prepares the runs that someone may watch now that they see the list: the best one, then the newest.
+    fn prepare_pc_ahead(&mut self) {
+        let generation = Some(self.pc_replays_generation);
+        let Some(runs) = self.pc_replays.as_ref().filter(|_| self.pc_ahead != generation) else { return };
+        let best = self.find_best_run().and_then(|(index, ..)| runs.get(index));
+        let others = runs.iter().filter(|run| best.is_none_or(|best| best.path != run.path));
+        let paths = worth_preparing_ahead(best.into_iter().chain(others));
+        self.pc_ahead = generation;
+        let (data, events, wake) = (self.dirs.data.clone(), self.events_tx.clone(), self.wake.clone());
+        std::thread::spawn(move || {
+            let jobs = paths.into_iter().map(|path| Job::new(&data, path)).collect();
+            if events.send(Event::PcPrepareAhead(jobs)).is_ok() {
+                wake();
+            }
+        });
+    }
+
     /// The fastest finished run, with nothing on that the rules may not allow.
-    fn best_run(&mut self, ui: &mut egui::Ui, installed: bool) -> Option<ReplayAction> {
+    fn find_best_run(&self) -> Option<(usize, RunCard<'_>, crate::runs::Category, u32)> {
         use crate::runs::Category;
         let mut found: Option<(usize, RunCard<'_>, Category, u32)> = None;
         // The first of these that has been finished.
@@ -162,7 +182,11 @@ impl App {
                 found = Some((index, card, category, ms));
             }
         }
-        let (index, run, category, ms) = found?;
+        found
+    }
+
+    fn best_run(&mut self, ui: &mut egui::Ui, installed: bool) -> Option<ReplayAction> {
+        let (index, run, category, ms) = self.find_best_run()?;
         let blocked = self.watch_blocked(installed);
         let art = crate::game_art::get(ui.ctx()).is_some();
         let mut action = None;

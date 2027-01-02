@@ -134,6 +134,8 @@ pub(crate) struct App {
     pub(crate) combined_playback: Option<CombinedPlayback>,
     /// Plays PC recordings unseen, for jumps.
     pub(crate) pc_preparer: pc_watch::Preparer,
+    /// The generation of the list that it has looked at for what someone may open next.
+    pub(crate) pc_ahead: Option<u64>,
     /// When the solo PC run being played was started, across its resets.
     pub(crate) pc_session: u64,
     /// The next run continues the last one from the Free Play save (run_starts.rs).
@@ -376,6 +378,7 @@ impl App {
             pc_playback: None,
             combined_playback: None,
             pc_preparer: Default::default(),
+            pc_ahead: None,
             pc_session: 0,
             continues: false,
             practice: false,

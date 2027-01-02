@@ -262,7 +262,8 @@ static void draw_label(float x, float bottom, float left, float right, const Art
 static void draw_track(const ReplayUiState *st, float x0, float x1, float y, uint32_t shown, const Chapter *pointed) {
     const float span = (float)max(st->last - st->first, 1), width = x1 - x0;
 #define AT(FRAME) (x0 + width * clamp(((float)(FRAME) - (float)st->first) / span, 0, 1))
-    float now = AT(shown);
+    // On the way to a place it fills up towards the stud, which is there already.
+    float now = AT(dragging ? shown : min(st->frame, shown));
     for (unsigned i = 0; i <= chapter_count; ++i) {
         // Before the first there can be a little that has no name.
         const Chapter *c = i ? &chapters[i - 1] : NULL;
@@ -302,9 +303,6 @@ static void draw_track(const ReplayUiState *st, float x0, float x1, float y, uin
         else if (m->kind == REPLAY_MARKER_DESYNC)
             push_rect(x - 1.5f, y - 10, x + 1.5f, y + 10, RED, 1);
     }
-    // How far a seek has come on its way there.
-    if (st->seeking && !dragging && st->frame < shown)
-        push_rect(AT(st->frame) - 1, y - 8, AT(st->frame) + 1, y + 8, WHITE, 1);
 #undef AT
 }
 
@@ -501,7 +499,9 @@ void replay_ui_draw(IDirect3DDevice9 *device, IDirect3DSurface9 *source, IDirect
     fmt_time(since_start(&st, replay_time(st.last)), more + 2, sizeof(more) - 2);
     memcpy(more, "/ ", 2);
     float end = push_text(left, row - 13, fitting(time, 32, space), WHITE, time) + 8;
-    if (st.paused) {
+    if (st.percent >= 0 && !dragging) {
+        snprintf(more, sizeof(more), "%d%%", st.percent);
+    } else if (st.paused) {
         char exact[48];
         const unsigned number = max(shown, st.first) - st.first + 1;
         snprintf(exact, sizeof(exact), "%s  Frame %u", more, number);

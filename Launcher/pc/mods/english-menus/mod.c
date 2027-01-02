@@ -7,6 +7,14 @@
 
 enum { STRING_TABLE = 0x3289a80, BUF_SIZE = 1024 };
 
+// How long LABEL is if TEXT starts with it, or 0.
+static size_t starts_with(const char *text, const char *label) {
+    size_t n = 0;
+    while (label[n] && label[n] == text[n])
+        ++n;
+    return label[n] ? 0 : n;
+}
+
 // Non-ASCII characters are stored in the game's strings as 0x08 followed by a 16-bit codepoint.
 // Any pure-ASCII string (numbers, debug menu, already-English labels, or text already translated
 // by an outer hook) returns immediately without scanning the table.
@@ -22,16 +30,10 @@ static const char *translate(const char *src, char *buf, size_t size) {
             return entries[i].text;
     }
 
-    // 2. Exact byte-string match (covers copies such as ExtraItems[].name and NuStrUpr buffers).
-    for (size_t i = 0; i < ENTRY_COUNT; ++i) {
-        const char *jp = table[entries[i].id];
-        if (jp && !strcmp(jp, src))
-            return entries[i].text;
-    }
-
-    // 3. Labels put together, such as "Auto-Save: On", "Chapter 1" and "9s - Restore previous display":
-    // the longest label at each place. If anything Japanese is left over it's a hint or a story crawl
-    // that only mentions a label, so it stays as it was.
+    // 2. Copies of a label, such as ExtraItems[].name and NuStrUpr buffers, and labels put together, such as
+    // "Auto-Save: On", "Chapter 1" and "9s - Restore previous display": the longest label at each place. If
+    // anything Japanese is left over it's a hint or a story crawl that only mentions a label, so it stays as it was.
+    // This runs for every text on every step, so look no further into a label than where it stops matching.
     size_t out = 0;
     const char *p = src;
     while (*p) {
@@ -39,8 +41,8 @@ static const char *translate(const char *src, char *buf, size_t size) {
         const char *best_en = NULL;
         for (size_t i = 0; i < ENTRY_COUNT; ++i) {
             const char *jp = table[entries[i].id];
-            size_t len = jp ? strlen(jp) : 0;
-            if (len > best_len && !strncmp(p, jp, len)) {
+            size_t len = jp ? starts_with(p, jp) : 0;
+            if (len > best_len) {
                 best_len = len;
                 best_en = entries[i].text;
             }

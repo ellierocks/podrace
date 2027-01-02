@@ -98,9 +98,12 @@ Point at it to see the time, room and split, or drag it to see the run go by. Lo
 line is New Game, gold the end of the run, white a restart and red a desync.
 
 **Jumping** is instant on PC and takes about a tenth of a second on GameCube, wherever the timeline is filled in. Podrace fills
-it in once for each recording, by playing it unseen after a run, after an import or while you watch. An hour of a PC run takes
-a minute or two and an hour of a GameCube run six to eight. Before that, a jump ahead can take a while. This uses up to 2 GB of
-disk for GameCube and 6 GB for PC, and makes room by itself.
+it in by playing the recording unseen after a run, after an import or while you watch. An hour of a PC run takes a minute or two
+and an hour of a GameCube run six to eight. An update to Podrace starts that over. On PC it then begins when you open **Replays**,
+with your best run and the newest ones. This uses up to 2 GB of disk for GameCube and 6 GB for PC, and makes room by itself.
+
+Where the timeline isn't filled in yet, a jump ahead first plays everything up to there, as fast as it can. You see pictures from
+the way, and the timeline's blue part and a percentage show how far it is.
 
 ## Splits
 
