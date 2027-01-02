@@ -226,8 +226,9 @@ fn detect_chains_from_candidates(
         .map(|cand| details.remove(&cand.path).map(|found| (cand.path.clone(), cand.into_segment(found))))
         .collect();
 
-    let existing_sets: HashSet<Vec<String>> =
-        existing.iter().map(CombinedRun::segment_hashes).collect();
+    // Not by their checksums, as a recording may have been packed since it was combined.
+    let which = |segments: &[SegmentInfo]| segments.iter().map(|s| (s.started, s.frames, s.me.clone())).collect::<Vec<_>>();
+    let existing: HashSet<_> = existing.iter().map(|run| which(&run.manifest.segments)).collect();
 
     let build_suggestion = |chain_paths: Vec<PathBuf>,
                             chain_segs: &[SegmentInfo],
@@ -329,8 +330,8 @@ fn detect_chains_from_candidates(
                 r.kind == replays::RoomKind::NewGame || (r.is_room() && r.level >= 0 && r.level < 123)
             });
             if has_save_verified || (first_has_story && has_continue_or_end) {
-                let hashes: Vec<String> = chain_segs.iter().map(|s| s.sha256.clone()).collect();
-                if !existing_sets.contains(&hashes) {
+                if !existing.contains(&which(&chain_segs)) {
+                    let hashes = chain_segs.iter().map(|s| s.sha256.clone()).collect();
                     chains.push(build_suggestion(chain_paths, &chain_segs, hashes));
                     i = j;
                     continue;
