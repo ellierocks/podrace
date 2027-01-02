@@ -76,6 +76,28 @@ private:
 // The disc's id as the replay stores it ("GL5E4F rev 0, <size> bytes").
 std::string DiscIdOf(const DiscIO::Volume& volume);
 
+// Reads a disc, with its own copy of the file open.
+class Reader
+{
+public:
+  ~Reader();
+  // Null if it can't be read, or is no GameCube disc.
+  static std::shared_ptr<Reader> Open(const std::string& path);
+  bool Read(u64 offset, size_t size, u8* out);
+  // Of what says which files are on it, and its size. The same for every format that it is kept in.
+  u64 Hash() const { return m_hash; }
+
+private:
+  Reader() = default;
+
+  u64 m_hash = 0;
+  std::mutex m_mutex;
+  std::unique_ptr<DiscIO::Volume> m_volume;
+};
+
+// One for the disc that was booted. Opened once, as Hash reads a few megabytes of it.
+std::shared_ptr<Reader> BootReader();
+
 // Fills each ref's bytes in `image` from the disc at `disc_path`. False if the disc can't be read.
 bool Restore(const std::string& disc_path, const std::vector<Ref>& refs, u8* image,
              size_t image_size);

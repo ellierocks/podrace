@@ -49,9 +49,11 @@ struct SeekChange
 };
 
 // Captures the whole machine at the current frame boundary. `scratch`, kept between captures, saves
-// making room for the savestate every time.
+// making room for the savestate every time. `leave_out`: without the memory that the game has no
+// more use for (UnusedMemory.h). A run that goes on from such a state is the same, but for that
+// memory, so its RamChecksum is another.
 bool CaptureSeekImage(Core::System& system, MachineImage* image,
-                      Common::UniqueBuffer<u8>* scratch = nullptr);
+                      Common::UniqueBuffer<u8>* scratch = nullptr, bool leave_out = false);
 
 // Captures states one after the other for a process that only plays ahead. It write-protects RAM to
 // see what changes, as a link run's rollback does (Cow.h), so no SnapshotRing may do that
@@ -59,16 +61,20 @@ bool CaptureSeekImage(Core::System& system, MachineImage* image,
 class SeekTracker
 {
 public:
-  bool Capture(Core::System& system, SeekChange* change);
+  // `leave_out`: see CaptureSeekImage.
+  bool Capture(Core::System& system, SeekChange* change, bool leave_out);
   // The next one is whole. Call it before a state is loaded.
   void Reset(Core::System& system);
 
 private:
-  bool CaptureChange(Core::System& system, SeekChange* change);
+  bool CaptureChange(Core::System& system, const std::vector<MemoryRange>& before,
+                     SeekChange* change);
   void Snapshot(Core::System& system);
 
   Common::UniqueBuffer<u8> m_scratch;
   SeekLayout m_layout;
+  // What the last state left out.
+  std::vector<MemoryRange> m_left_out;
   u64 m_cow_id = 0;
   u64 m_aram_id = 0;
   // Memory that nothing tracks, as it was last captured. Its regions in `m_layout`, one after the
