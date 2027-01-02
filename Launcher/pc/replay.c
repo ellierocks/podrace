@@ -616,7 +616,7 @@ static BOOL can_undo(uint32_t target) {
 
 // How many of the steps before one that is shown have to be drawn. Shiny characters reflect the last step's picture,
 // where they reflect the one before it. Further back than this it's too small to see.
-static unsigned reflections(unsigned at) { return replay_graphics_shiny(at) ? 3 : 1; }
+static unsigned reflections(unsigned at) { return replay_graphics_shiny(at) || replay_cache_shiny(at) ? 4 : 1; }
 
 enum { MAX_PAST_END = 3600 };
 static unsigned steps_past_end;

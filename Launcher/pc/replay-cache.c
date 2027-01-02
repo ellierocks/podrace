@@ -1249,6 +1249,12 @@ BOOL replay_cache_exposures(unsigned frame, GraphicsContent *c) {
     return last && find_content(store->moments[min(moment_from(frame), last - 1)].exposures, c, TRUE);
 }
 
+BOOL replay_cache_shiny(unsigned frame) {
+    unsigned at = moment_from(frame);
+    return store && store->fit == FITS &&
+           ((at && store->moments[at - 1].mirror) || (at < store->moment_count && store->moments[at].mirror));
+}
+
 BOOL replay_cache_load(unsigned frame, int *flag) {
     unsigned state = moment_from(frame);
     BYTE *changes = snapshot_changes();
