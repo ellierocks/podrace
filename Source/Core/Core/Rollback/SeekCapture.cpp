@@ -259,8 +259,7 @@ bool SeekTracker::CaptureChange(Core::System& system, const std::vector<MemoryRa
         for (const MemoryRange& unused : now)
         {
           const std::size_t from = std::max<std::size_t>(unused.offset, at);
-          const std::size_t to =
-              std::min(std::size_t{unused.offset} + unused.size, at + SEEK_PAGE);
+          const std::size_t to = std::min(std::size_t{unused.offset} + unused.size, at + SEEK_PAGE);
           if (from < to)
             std::fill(page.begin() + (from - at), page.begin() + (to - at), u8{0});
         }

@@ -441,8 +441,7 @@ bool StateStore::IndexPieces(std::span<const u8> record, size_t length, u64 at)
   const size_t parts_at = size_t{count} * 4;
   const size_t checks_at = parts_at + size_t{part_count} * 8;
   std::vector<u8> table(checks_at + size_t{count} * 4);
-  const size_t unpacked =
-      ZSTD_decompress(table.data(), table.size(), rest.data(), table_size);
+  const size_t unpacked = ZSTD_decompress(table.data(), table.size(), rest.data(), table_size);
   if (ZSTD_isError(unpacked) || unpacked < checks_at || unpacked % 4 != 0)
     return false;
   const size_t check_count = (unpacked - checks_at) / 4;
@@ -502,9 +501,9 @@ bool StateStore::IndexPieces(std::span<const u8> record, size_t length, u64 at)
   if (starts_block)
     m_blocks.emplace_back();
   m_blocks.back().raw = offset;
-  m_blocks.back().pieces.push_back(
-      {at + kPiecesFixedSize + table_size,
-       static_cast<u32>(length - kPiecesFixedSize - table_size), offset, packed_hash});
+  m_blocks.back().pieces.push_back({at + kPiecesFixedSize + table_size,
+                                    static_cast<u32>(length - kPiecesFixedSize - table_size),
+                                    offset, packed_hash});
   return true;
 }
 
@@ -526,13 +525,12 @@ bool StateStore::IndexState(std::span<const u8> record, u64 at)
   state.list = static_cast<u32>(m_lists.size());
   const bool full = (flags & kStateFullList) != 0;
   const u64 total = std::accumulate(state.sizes.begin(), state.sizes.end(), u64{0});
-  if (frame < 0 || total > kMaxImageBytes || state.count > kMaxChunks ||
-      (m_lists.empty() && !full))
+  if (frame < 0 || total > kMaxImageBytes || state.count > kMaxChunks || (m_lists.empty() && !full))
   {
     return false;
   }
-  m_lists.push_back({at + kStateFixedSize, static_cast<u32>(record.size() - kStateFixedSize),
-                     state.count, full});
+  m_lists.push_back(
+      {at + kStateFixedSize, static_cast<u32>(record.size() - kStateFixedSize), state.count, full});
   m_states[frame] = state;
   return true;
 }

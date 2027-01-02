@@ -115,8 +115,8 @@ public:
     u32 offset = desc.low.PosMatIdx ? 1 : 0;
     for (const auto index : desc.low.TexMatIdx)
       offset += index ? 1 : 0;
-    const auto component = [&](CPArray array, VertexComponentFormat format, u32 size,
-                               u32 read_size, u32 indexes = 1) {
+    const auto component = [&](CPArray array, VertexComponentFormat format, u32 size, u32 read_size,
+                               u32 indexes = 1) {
       if (IsIndexed(format) && num_vertices != 0)
       {
         const u32 index_size = format == VertexComponentFormat::Index16 ? 2 : 1;
@@ -235,8 +235,7 @@ void Join(std::vector<MemoryRange>* ranges)
       continue;
     }
     MemoryRange& before = joined.back();
-    before.size =
-        std::max(before.offset + before.size, range.offset + range.size) - before.offset;
+    before.size = std::max(before.offset + before.size, range.offset + range.size) - before.offset;
   }
   *ranges = std::move(joined);
 }
@@ -324,11 +323,13 @@ std::vector<MemoryRange> UnusedMemory(Core::System& system, bool drawn)
     if (drawn && !KeepWhatIsDrawnNext(system, *ring, &ranges))
       ranges.clear();
   }
-  const u32 write = ring->base + (ring->read - ring->base + ring->waiting) % (ring->end - ring->base);
+  const u32 write =
+      ring->base + (ring->read - ring->base + ring->waiting) % (ring->end - ring->base);
   if (ring->waiting == 0)
     ranges.push_back({ring->base, ring->end - ring->base});
   else if (write > ring->read)
-    ranges.insert(ranges.end(), {{ring->base, ring->read - ring->base}, {write, ring->end - write}});
+    ranges.insert(ranges.end(),
+                  {{ring->base, ring->read - ring->base}, {write, ring->end - write}});
   else
     ranges.push_back({write, ring->read - write});
 

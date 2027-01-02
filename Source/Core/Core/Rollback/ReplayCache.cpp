@@ -136,8 +136,8 @@ void ReplayCache::Init(const std::string& replay_path, const std::string& cache_
       PruneCacheDirectory(cache_dir, path, disk_budget);
       m_disk_budget = disk_budget;
       m_writes_file = m_files[0].OpenWriter(path, identity, disk_budget, true);
-      if (m_writes_file && (m_files[0].CompleteTo() ||
-                            File::Exists(StateStore::DistrustPath(m_paths[kStart]))))
+      if (m_writes_file &&
+          (m_files[0].CompleteTo() || File::Exists(StateStore::DistrustPath(m_paths[kStart]))))
       {
         DeleteStarts();
       }
@@ -605,8 +605,7 @@ void ReplayCache::ForgetClaims(bool more_to_come) const
 
 bool ReplayCache::HasHelper() const
 {
-  return std::any_of(m_paths.begin() + 1, m_paths.begin() + kStart,
-                     StateStore::IsBeingWritten);
+  return std::any_of(m_paths.begin() + 1, m_paths.begin() + kStart, StateStore::IsBeingWritten);
 }
 
 std::vector<std::pair<int, int>> ReplayCache::Unseen(int end) const

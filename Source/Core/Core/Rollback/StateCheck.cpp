@@ -101,8 +101,8 @@ void StateCheck::Compare(Core::System& system, int frame, const MachineImage& st
         }
       }
     }
-    found += fmt::format(" {}: {} bytes ({} and {} long)", NAMES[s], count, a[s]->size(),
-                         b[s]->size());
+    found +=
+        fmt::format(" {}: {} bytes ({} and {} long)", NAMES[s], count, a[s]->size(), b[s]->size());
     int shown = 0;
     for (const auto& [place, bytes] : places)
     {

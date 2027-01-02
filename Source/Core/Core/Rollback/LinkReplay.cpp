@@ -939,8 +939,9 @@ void UpdateSeek(Player& player, int frame, bool new_target)
 std::optional<int> Nearest(const Player& player, int target)
 {
   // Whoever prepares has to check all of the memory. So does a video, unless all was prepared.
-  const bool whole = TheSettings()->prepare ||
-                     (VideoExport::Wanted() && player.cache.CompleteTo().value_or(-1) < player.last);
+  const bool whole =
+      TheSettings()->prepare ||
+      (VideoExport::Wanted() && player.cache.CompleteTo().value_or(-1) < player.last);
   return whole ? player.cache.NearestWhole(target) : player.cache.Nearest(target);
 }
 
@@ -1280,8 +1281,8 @@ void Hold(Core::System& system, Player& player)
   }
 }
 
-// Whether the frames that were played since a jump are as they were when the run was prepared, as far
-// as that has got.
+// Whether the frames that were played since a jump are as they were when the run was prepared, as
+// far as that has got.
 bool MatchesPrepared(Player& player, std::string* why)
 {
   for (auto it = player.unchecked_frames.begin(); it != player.unchecked_frames.end();)
@@ -1462,10 +1463,9 @@ u64 CacheCompatHash(Core::System& system, bool has_initial_state)
   // States have parts of the disc that they came from.
   const auto disc = DiscRefs::Reader::Open(DiscRefs::BootDisc());
   const std::string key = fmt::format(
-      "v5|{}|disc={:016x}|dc={}|fl={}|init={}|{}|{}|codes={:016x}{}",
-      Common::GetScmRevGitStr(), disc ? disc->Hash() : 0, system.IsDualCoreMode() ? 1 : 0,
-      Orca::FastLoads() ? 1 : 0, has_initial_state ? 1 : 0,
-      Orca::GetEnv("ORCA_NAME_P1"), Orca::GetEnv("ORCA_NAME_P2"),
+      "v5|{}|disc={:016x}|dc={}|fl={}|init={}|{}|{}|codes={:016x}{}", Common::GetScmRevGitStr(),
+      disc ? disc->Hash() : 0, system.IsDualCoreMode() ? 1 : 0, Orca::FastLoads() ? 1 : 0,
+      has_initial_state ? 1 : 0, Orca::GetEnv("ORCA_NAME_P1"), Orca::GetEnv("ORCA_NAME_P2"),
       XXH3_64bits(codes.data(), codes.size()), Orca::Lsw1::GameMods::Key());
   return XXH3_64bits(key.data(), key.size());
 }

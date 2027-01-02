@@ -51,9 +51,9 @@ struct SeekChange
 };
 
 // Captures the whole machine at the current frame boundary. `scratch`, kept between captures, saves
-// making room for the savestate every time. `leave_out`: without the memory that the game has no more
-// use for (UnusedMemory.h). A run that goes on from such a state is the same, but for that memory,
-// so its RamChecksum is another.
+// making room for the savestate every time. `leave_out`: without the memory that the game has no
+// more use for (UnusedMemory.h). A run that goes on from such a state is the same, but for that
+// memory, so its RamChecksum is another.
 bool CaptureSeekImage(Core::System& system, MachineImage* image,
                       Common::UniqueBuffer<u8>* scratch = nullptr, bool leave_out = false);
 

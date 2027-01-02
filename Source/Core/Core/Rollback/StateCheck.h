@@ -17,10 +17,10 @@ namespace Rollback::LinkReplay
 {
 class ReplayCache;
 
-// For Tools/podrace/check-gc-seeking.py (ORCA_LINK_REPLAY_CHECK=1): shows that a replay goes on from
-// each of its stored states as it did when it was played from the start. From every state it fills
-// the memory that states leave out (UnusedMemory.h) with garbage, plays to the next state, and
-// compares the whole machine with that one. With ORCA_LINK_REPLAY_CHECK=2 the garbage is other
+// For Tools/podrace/check-gc-seeking.py (ORCA_LINK_REPLAY_CHECK=1): shows that a replay goes on
+// from each of its stored states as it did when it was played from the start. From every state it
+// fills the memory that states leave out (UnusedMemory.h) with garbage, plays to the next state,
+// and compares the whole machine with that one. With ORCA_LINK_REPLAY_CHECK=2 the garbage is other
 // bytes, so pictures that differ between the two have some of it in them.
 class StateCheck
 {

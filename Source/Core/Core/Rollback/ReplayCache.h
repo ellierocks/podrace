@@ -60,8 +60,8 @@ namespace Rollback::LinkReplay
 //     6 Distrust: nothing. The states so far, but for the one at frame 0, turned out wrong.
 //     8 Check:    u32 frame + u64 UsedRamHash there, when the whole memory matched the recording.
 //     9 Rest:     u32 frame + u32 size + u64 hash + zstd(what the state at that frame leaves out:
-//                 u32 count + count * (u32 offset + u32 size) + the bytes). Where preparing stopped,
-//                 so that it can go on from there and check the whole memory.
+//                 u32 count + count * (u32 offset + u32 size) + the bytes). Where preparing
+//                 stopped, so that it can go on from there and check the whole memory.
 //
 // One process may append to a file while another reads it.
 class StateStore
@@ -132,8 +132,8 @@ public:
   // Keeps everything in memory, up to `budget` bytes.
   void OpenMemory(size_t budget);
   // Appends to `path`, keeping what is there if it is for this replay and starting over if not.
-  // False if it can't be written, or another process is writing it. `tight`: take the time to make it
-  // small, which nobody has to spare while they play.
+  // False if it can't be written, or another process is writing it. `tight`: take the time to make
+  // it small, which nobody has to spare while they play.
   bool OpenWriter(const std::string& path, const Identity& identity, size_t budget, bool tight);
   // Before it is opened.
   void UseDisc(Disc disc) { m_disc = std::move(disc); }
@@ -389,7 +389,8 @@ public:
   bool Has(int frame) const;
   // The last state at or before `target`, or nullopt.
   std::optional<int> Nearest(int target) const;
-  // The same without those that were stored while the run was recorded, which go once it is prepared.
+  // The same without those that were stored while the run was recorded, which go once it is
+  // prepared.
   std::optional<int> NearestPrepared(int target) const;
   // Or only one that leaves nothing out, or has the Rest of it.
   std::optional<int> NearestWhole(int target) const;

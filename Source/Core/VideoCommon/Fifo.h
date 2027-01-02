@@ -127,8 +127,8 @@ public:
   // Single core: what was read from the FIFO and is no whole command yet.
   std::span<const u8> Undecoded() const
   {
-    return {m_video_buffer_read_ptr, static_cast<std::size_t>(m_video_buffer_write_ptr.load() -
-                                                              m_video_buffer_read_ptr)};
+    return {m_video_buffer_read_ptr,
+            static_cast<std::size_t>(m_video_buffer_write_ptr.load() - m_video_buffer_read_ptr)};
   }
 
 private:
