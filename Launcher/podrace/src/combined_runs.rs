@@ -686,6 +686,7 @@ mod tests {
     use super::*;
     use crate::pc;
     use crate::pc_saves;
+    use std::io::Write;
 
     fn encode_rooms(entries: &[(u32, u32, i32, u8, u8, &str)]) -> Vec<u8> {
         let mut payload = Vec::new();
@@ -1242,5 +1243,165 @@ mod tests {
             after_paths.iter().map(|c| &c.sha256s).collect::<Vec<_>>(),
             after_loaded.iter().map(|c| &c.sha256s).collect::<Vec<_>>()
         );
+    }
+
+    fn rooms_without_names(mut rooms: Vec<replays::RoomSplit>) -> Vec<replays::RoomSplit> {
+        for room in &mut rooms {
+            room.name.clear();
+        }
+        rooms
+    }
+
+    fn same_chains(a: &[SuggestedChain], b: &[SuggestedChain]) {
+        assert_eq!(a.len(), b.len());
+        for (left, right) in a.iter().zip(b) {
+            assert_eq!(left.paths, right.paths);
+            assert_eq!(left.sha256s, right.sha256s);
+            assert_eq!(left.title, right.title);
+            assert_eq!(left.summary, right.summary);
+        }
+    }
+
+    /// Suggestions from the index must match opening each recording again.
+    #[test]
+    fn stored_chain_details_match_reading_the_files_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let gc_a = make_gc_segment(
+            dir.path(),
+            1_700_200_000,
+            1200,
+            &[(60, 0, 124, 3, 1, "New Game"), (120, 900, 2, 1, 1, "Neg")],
+        );
+        let gc_b = make_gc_segment(
+            dir.path(),
+            1_700_200_030,
+            1200,
+            &[
+                (30, 0, 123, 5, 0, "Continue"),
+                (1000, 0, 49, 4, 3, "Darth Maul (Any% End)"),
+            ],
+        );
+        let gc_practice = {
+            let meta = replays::Meta {
+                version: "0.8.7".into(),
+                link_compat: Some(101),
+                started: 1_700_200_060,
+                solo: true,
+                me: "Ellie".into(),
+                practice: true,
+                ..Default::default()
+            };
+            let path = replays::create(dir.path(), &meta, None, &Default::default()).unwrap();
+            let mut file = fs::OpenOptions::new().append(true).open(&path).unwrap();
+            let mut fp = Vec::new();
+            fp.extend_from_slice(&0u32.to_le_bytes());
+            fp.extend_from_slice(&600u16.to_le_bytes());
+            fp.extend_from_slice(&[2, 0]);
+            file.write_all(&[0x03]).unwrap();
+            file.write_all(&(fp.len() as u32).to_le_bytes()).unwrap();
+            file.write_all(&fp).unwrap();
+            path
+        };
+
+        let gc_cut = dir.path().join("cut.podrace");
+        let mut cut = fs::read(&gc_a).unwrap();
+        cut.truncate(cut.len() / 2);
+        fs::write(&gc_cut, &cut).unwrap();
+        let gc_junk = dir.path().join("junk.podrace");
+        fs::write(&gc_junk, b"NOT_A_REPLAY").unwrap();
+
+        let listed = replays::list(dir.path());
+        for replay in &listed {
+            let from_file = rooms_without_names(replays::rooms(&replay.path).unwrap_or_default());
+            assert_eq!(replay.chain_rooms, from_file, "{}", replay.path.display());
+            assert_eq!(replay.sha256, pc::sha256_file(&replay.path).unwrap());
+        }
+        same_chains(
+            &detect_chains(Platform::Gc, &[gc_a.clone(), gc_b.clone(), gc_practice.clone()], &[]),
+            &detect_chains_from_gc(&listed, &[]),
+        );
+
+        // A replaced recording is read again, and the suggestion follows the new file.
+        let replacement = make_gc_segment(
+            dir.path(),
+            1_700_300_000,
+            1200,
+            &[(60, 0, 124, 3, 1, "New Game")],
+        );
+        fs::copy(&replacement, &gc_b).unwrap();
+        let listed = replays::list(dir.path());
+        same_chains(
+            &detect_chains(Platform::Gc, &[gc_a, gc_b, gc_practice], &[]),
+            &detect_chains_from_gc(&listed, &[]),
+        );
+
+        let pc_dir = tempfile::tempdir().unwrap();
+        let data = pc_dir.path();
+        let root = pc_replays::root(data);
+        fs::create_dir_all(&root).unwrap();
+        let pc_1 = make_pc_segment(
+            &root,
+            1_700_400_000,
+            600,
+            0x01,
+            Some(0x11),
+            &[(60, 0, 124, 3, 1, "New Game"), (120, 500, 52, 1, 1, "Kamino")],
+        );
+        let pc_2 = make_pc_segment(
+            &root,
+            1_700_400_020,
+            600,
+            0x11,
+            None,
+            &[(30, 0, 123, 5, 0, "Continue"), (100, 500, 2, 1, 1, "Neg")],
+        );
+        let pc_practice = make_pc_with(
+            &root,
+            pc_replays::PcMeta {
+                started: 1_700_400_040,
+                practice: true,
+                solo: true,
+                me: "Ellie".into(),
+                ..Default::default()
+            },
+            None,
+            600,
+            0x11,
+            Some(0x22),
+            &[(30, 0, 123, 5, 0, "Continue")],
+        );
+        let pc_cut = root.join("cut.podrace-pc");
+        let mut cut = fs::read(&pc_1).unwrap();
+        cut.truncate(cut.len().saturating_sub(20));
+        fs::write(&pc_cut, cut).unwrap();
+        fs::write(root.join("junk.podrace-pc"), b"NOT_A_REPLAY").unwrap();
+
+        // Cut the footer off so the list treats it as crashed, then note the saves this PC found.
+        let mut cut_end = fs::read(&pc_2).unwrap();
+        cut_end.truncate(cut_end.len().saturating_sub(21));
+        fs::write(&pc_2, cut_end).unwrap();
+        pc_replays::remember(data, &pc_2).unwrap();
+        let mut saves = pc_saves::Saves::new();
+        saves.insert("lsw_0/LSW.BIN".into(), vec![0x11; 532]);
+        pc_replays::remember_saves(data, &pc_2, &saves).unwrap();
+
+        let loaded = pc_replays::recordings(data);
+        let noted = loaded.iter().find(|r| r.path == pc_2).unwrap();
+        assert!(noted.truncated, "cut-off recording should be truncated");
+        // Suggestions went by the file, not by a note filled in after a crash.
+        assert!(noted.chain_end_saves.is_empty());
+        for replay in &loaded {
+            let details = pc_replays::chain_details(&replay.path).unwrap();
+            assert_eq!(replay.chain_rooms, rooms_without_names(details.rooms));
+            assert_eq!(replay.chain_start_saves, details.start_saves);
+            assert_eq!(replay.chain_end_saves, details.end_saves);
+            assert_eq!(replay.sha256, pc::sha256_file(&replay.path).unwrap());
+        }
+        let paths: Vec<_> = loaded.iter().map(|r| r.path.clone()).collect();
+        same_chains(
+            &detect_chains(Platform::Pc, &paths, &[]),
+            &detect_chains_from_pc(&loaded, &[]),
+        );
+        let _ = pc_practice;
     }
 }

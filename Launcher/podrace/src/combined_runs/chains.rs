@@ -37,6 +37,10 @@ struct ChainCandidate {
     practice: bool,
     /// A chain can start with it.
     starts: bool,
+    rooms: Vec<replays::RoomSplit>,
+    start_saves: BTreeMap<String, String>,
+    end_saves: BTreeMap<String, String>,
+    sha256: String,
 }
 
 impl ChainCandidate {
@@ -56,6 +60,10 @@ impl ChainCandidate {
             version: replay.meta.version.clone(),
             link_compat: replay.meta.link_compat,
             extras,
+            rooms: replay.chain_rooms.clone(),
+            start_saves: BTreeMap::new(),
+            end_saves: BTreeMap::new(),
+            sha256: replay.sha256.clone(),
         }
     }
 
@@ -78,6 +86,11 @@ impl ChainCandidate {
             version: replay.meta.version.clone(),
             link_compat: replay.meta.link_compat,
             extras,
+            rooms: replay.chain_rooms.clone(),
+            // The file's own saves, not those `noted_saves` may fill in after a crash.
+            start_saves: replay.chain_start_saves.clone(),
+            end_saves: replay.chain_end_saves.clone(),
+            sha256: replay.sha256.clone(),
         }
     }
 
@@ -169,6 +182,8 @@ pub fn detect_chains(
     detect_chains_from_candidates(platform, candidates, existing)
 }
 
+/// What the old list did: open the recording again for rooms and save hashes.
+#[cfg(test)]
 fn inspect_candidate_details(
     platform: Platform,
     path: &Path,
@@ -213,23 +228,25 @@ fn detect_chains_from_candidates(
         return Vec::new();
     }
 
-    // Only read rooms and save hashes for replays that have a time-adjacent compatible neighbor.
-    let details = crate::index::in_parallel(&inspect_indices, |&idx| {
-        inspect_candidate_details(platform, &candidates[idx].path)
-    });
-
+    // Rooms, save hashes and SHA-256 were kept when the recording was read for the index.
     let mut inspected: Vec<Option<(PathBuf, SegmentInfo)>> = vec![None; n];
     let mut cand_slots: Vec<Option<ChainCandidate>> = candidates.into_iter().map(Some).collect();
-    for (idx, (rooms, start_saves, end_saves)) in inspect_indices.into_iter().zip(details) {
+    let mut sha_cache: Vec<Option<String>> = vec![None; n];
+    for idx in inspect_indices {
         if let Some(cand) = cand_slots[idx].take() {
             let path = cand.path.clone();
+            let rooms = cand.rooms.clone();
+            let start_saves = cand.start_saves.clone();
+            let end_saves = cand.end_saves.clone();
+            if !cand.sha256.is_empty() {
+                sha_cache[idx] = Some(cand.sha256.clone());
+            }
             inspected[idx] = Some((path, cand.into_segment(rooms, start_saves, end_saves)));
         }
     }
 
     let existing_sets: HashSet<Vec<String>> =
         existing.iter().map(CombinedRun::segment_hashes).collect();
-    let mut sha_cache: Vec<Option<String>> = vec![None; n];
 
     let hash_indices = |indices: &[usize],
                         inspected: &[Option<(PathBuf, SegmentInfo)>],

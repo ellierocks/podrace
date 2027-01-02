@@ -140,6 +140,7 @@ fn replay_card_renders_full_run_metadata_without_overflow() {
         check: None,
         check_part: None,
         on_card: false,
+        ..Default::default()
     };
     let texts = rendered_text(600.0, 480.0, |ui| {
         let mut open = crate::StartFrom {
@@ -811,6 +812,7 @@ fn render_ui_previews() {
             check: None,
             check_part: None,
             on_card: false,
+            ..Default::default()
         },
         replays::Replay {
             path: std::path::PathBuf::from("/tmp/2026-12-07_011900.podrace"),
@@ -834,6 +836,7 @@ fn render_ui_previews() {
             check: None,
             check_part: None,
             on_card: false,
+            ..Default::default()
         },
         replays::Replay {
             path: std::path::PathBuf::from("/tmp/2026-12-07_011730.podrace"),
@@ -857,6 +860,7 @@ fn render_ui_previews() {
             check: None,
             check_part: None,
             on_card: false,
+            ..Default::default()
         },
         replays::Replay {
             path: std::path::PathBuf::from("/tmp/2026-12-07_004500.podrace"),
@@ -876,6 +880,7 @@ fn render_ui_previews() {
             check: None,
             check_part: None,
             on_card: false,
+            ..Default::default()
         },
     ];
     let temp = tempfile::tempdir().unwrap();

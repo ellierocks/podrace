@@ -147,6 +147,12 @@ pub struct Replay {
     /// It's only on an SD card.
     #[serde(default)]
     pub on_card: bool,
+    /// Rooms used to see whether this recording carries on from another. Names are left out.
+    #[serde(default)]
+    pub chain_rooms: Vec<RoomSplit>,
+    /// SHA-256 of the file, for a combined-run suggestion.
+    #[serde(default)]
+    pub sha256: String,
 }
 
 /// The last PROGRESS chunk in a replay.
@@ -673,6 +679,7 @@ pub fn load(path: &Path) -> Option<Replay> {
     let mut timeline = Timeline::default();
     held.timeline.iter().for_each(|(tag, data)| timeline.add(*tag, data));
 
+    let chain_rooms = chain_rooms_for_list(&held, check.as_ref());
     let meta = held.meta.unwrap_or_default();
     let console_time = splitter.time.clone();
     let mut attempts = splitter.finish();
@@ -704,10 +711,27 @@ pub fn load(path: &Path) -> Option<Replay> {
         code_names,
         attempts,
         check: check.as_ref().map(|c| c.outcome()),
-        check_part: check.and_then(|c| c.part()),
+        check_part: check.as_ref().and_then(|c| c.part()),
         meta,
         on_card: false,
+        chain_rooms,
+        sha256: crate::pc::sha256_file(path).unwrap_or_default(),
     })
+}
+
+/// The rooms `rooms()` would return, without names: chain detection never reads them.
+fn chain_rooms_for_list(held: &Contents, check: Option<&crate::checks::Check>) -> Vec<RoomSplit> {
+    let (_, mut rooms) = held.markers_and_rooms();
+    let split = rooms.iter().any(|r| r.kind != RoomKind::Split);
+    if let Some(check) = check {
+        if !split && !check.rooms().is_empty() {
+            rooms = check.rooms().to_vec();
+        }
+    }
+    for room in &mut rooms {
+        room.name.clear();
+    }
+    rooms
 }
 
 /// Reads both timeline markers (`TAG_MARKERS`) and per-room splits (`TAG_ROOMS`, falling back to
@@ -778,6 +802,8 @@ pub(crate) fn inspect_for_combine(path: &Path) -> io::Result<Option<(Replay, Vec
         meta: held.meta.unwrap_or_default(),
         attempts: Vec::new(),
         on_card: false,
+        chain_rooms: Vec::new(),
+        sha256: String::new(),
     };
     Ok(Some((replay, rooms, sha256)))
 }
