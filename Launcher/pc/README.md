@@ -229,7 +229,8 @@ python3 pc/checks.py --list
 ```
 
 On Star it needs nothing around it: it takes one `heavy` slot and a hidden desktop by itself. `quick`
-takes under a minute and also checks that a wrong hash, a drift and repairs are still noticed. `rooms1`,
+takes about QUICKTIME and also checks that a wrong hash, a drift and repairs are still noticed, and that a replay
+shows the same after a jump as when it's played to there. `rooms1`,
 `ends1` and `repairs1` go through Episode I, and 2 and 3 through the others. After a fix, add `--rooms 40-43`
 to rerun only the rooms it touches, and `--seed` for other random pads. `cuts` and `soaks` run at the game's pace,
 about 8 and 30 minutes, so leave them for a release.
@@ -255,7 +256,8 @@ only the guest's packets, so that the guest still hears the host.
 in the current room, each game restores eight steps back and verifies every intermediate
 hash against the original inputs before applying corrections. It runs the game's draw and
 swap code for RNG and pad state while skipping redundant GPU draws and presentation.
-The one replayed step that is drawn is one whose picture the game keeps, such as the one behind the pause menu.
+The one replayed step that is drawn is one whose picture the game keeps, such as the one behind the pause menu. After a
+jump in a replay, so are the last one to three before the place itself, as some of what it shows comes from them.
 Replayed frames also put off device state until the next shown frame, which
 `PODRACE_PC_STATE_FILTER=0` turns off to check a wrong picture.
 The check covers both RNG streams, room and mode flags, and each player's position, flags, action and
@@ -281,6 +283,9 @@ game ever reads back a smoothed position.
 | `--saves DIR` | Checks that both games wrote the same saves and keeps them in `DIR`. If it has some already, the games continue from them |
 | `--mods IDS`, `--guest-mods IDS` | Those mods in both games, or only in Player 2's. For testing a mod, `modkit.py` runs all this ([guide](../../docs/pc-modding.md)) |
 | `--shots 1400,3300 --shots-to DIR` | Pictures of both games at those frames |
+| `--play FILE` | Plays a recording from `--record FILE` to its end and checks it. `--expect` is the exit code it must end with, and `--untrusted` leaves out its states |
+| `--play FILE --seeks 3000,500 --pictures` | Jumps to those frames and compares each picture with the one from playing to there |
+| `--play FILE --watch --repair-test 1000,3000` | Changes the game at those frames while it's watched, which the recording has to put right |
 | `--desync-test` | Turns repairs off and sends one wrong hash, which has to be noticed |
 | `--drift-test` | Changes every part of the level for Player 2, which both logs have to say |
 | `--lose-device FRAMES` | Loses both Direct3D devices that often, as leaving fullscreen does on Windows, and twice more while the game recovers |
