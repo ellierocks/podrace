@@ -39,7 +39,7 @@ host.
 - **Alone:** click **Start a run** under **Solo**. There is no added input delay. A second player can join with F2, or with
   Start on a second controller.
 - **Together:** open a room, or join one with a code. [Playing co-op](CO-OP.md) has the steps. In the diner, the guest
-  presses Start to join.
+  presses Start to join, or Esc on the keyboard.
 
 **Windows asks about the firewall the first time you play online.** Allow `LegoStarwars.exe`, or your partner can't reach
 you.
@@ -83,8 +83,8 @@ A complete run's replay also shows its [time without loads](REPLAYS.md#whether-a
 ## Controls
 
 [Controls](CONTROLS.md) has the default buttons and keys of both players, how to change them, and how to set up a
-[GameCube adapter](CONTROLS.md#gamecube-adapter) and make it faster. Online, the host plays with their **Player 1** controls and
-the guest with their **Player 2** controls, [or Player 1's if they only set up those](CONTROLS.md#which-controls-you-play-with).
+[GameCube adapter](CONTROLS.md#gamecube-adapter) and make it faster. Online you both play with your own **Player 1** controls. A
+guest who has changed **Player 2**'s [plays with those](CONTROLS.md#which-controls-you-play-with).
 
 If your stick drifts or is worn, [calibrate it](CONTROLS.md#stick-calibration-and-dead-zone).
 

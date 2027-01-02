@@ -40,12 +40,15 @@ If one is missing on Linux, see [Troubleshooting](TROUBLESHOOTING.md#controller-
 | Keyboard | GameCube version | PC, Player 1 | PC, Player 2 |
 |---|---|---|---|
 | Move | Arrow keys, Shift to walk | W, A, S, D | Arrow keys |
-| Jump, confirm | X | J | Numpad 1 |
-| Attack | Z | K | Numpad 2 |
+| Jump, confirm | X | K | Numpad 1 |
+| Attack | Z | J | Numpad 2 |
 | Force, special | C | L | Numpad 3 |
 | Tag | S | I | Numpad 5 |
 | Pause, join | Enter | Esc | F2 |
 | Switch character in Free Play | Q, W | Q, E | Numpad 4, Numpad 6 |
+
+On PC, **K** jumps and **J** attacks, as the game's own hints say. Before January 2027 it was the other way round, and if you
+played then, your keys are still like that. **Reset player 1** on the **Controls** page gives you these.
 
 **Ctrl+Shift+R** resets the GameCube game and restarts the PC game, for both players in a room. **Alt+Enter** switches the
 GameCube game between a window and the whole screen.
@@ -54,8 +57,8 @@ GameCube game between a window and the whole screen.
 
 - **GameCube:** always your own **Port 1**, alone and in a room, whichever player you are. **Port 2** is for a second player at
   your computer, in solo.
-- **PC:** **Player 1** alone and when you host. As a guest you play with **Player 2**, or with Player 1 if that's the only one you
-  ever set up. The room shows which.
+- **PC:** **Player 1** alone, when you host and as a guest. To have other controls as a guest, change something of **Player 2**:
+  from then on you play with those. Alone, Player 2 is for a second player at your computer.
 
 ## Change them
 
