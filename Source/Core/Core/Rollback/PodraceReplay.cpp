@@ -105,7 +105,8 @@ std::optional<u32> KeptPictureMarker(std::span<const Marker> markers, u32 frame)
   std::optional<u32> last;
   for (const Marker& m : markers)
   {
-    const bool begins = m.kind == kMarkerPause || (m.kind == kMarkerLoad && m.flags != 0);
+    const bool begins = m.kind == kMarkerPause || (m.kind == kMarkerLoad && m.flags != 0) ||
+                        m.kind == kMarkerKeptPicture;
     if (begins && m.frame <= frame && m.frame >= last.value_or(0))
       last = m.frame;
   }

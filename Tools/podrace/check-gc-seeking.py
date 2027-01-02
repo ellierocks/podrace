@@ -15,7 +15,7 @@ viewings jump to these places, and each picture has to be the one that was playe
   play   in the middle of a room
   exact  on a frame that has a stored state
   pause  just after a pause begins, and two seconds into it
-  wipe   while one room wipes to the next
+  wipe   while one room wipes to the next, or to another place in the same one
 
 gc-seeking/repaired.podrace is the guest's side of a co-op run with a desync that was put right, and has to
 play to its end. rollback-benchmark.py --test-repair (LSW1.md) makes such a run: give its ORCA_LINK_RECORD a
@@ -47,6 +47,8 @@ LEVELS = [2, 3, 4, 10, 18, 24, 38, 46, 54, 65, 77, 90, 102, 108, 112, 120]
 FIRST, EVERY = 2100, 780
 STARTS = [FIRST + EVERY * n for n in range(len(LEVELS))]
 END = FIRST + EVERY * len(LEVELS)
+# Wipes within a level. The recording has no marker for those.
+WIPES_WITHIN = [10235, 13720]
 # The game's own words: the level to load next, and how far a wipe has come.
 NEXT_LEVEL, WIPE = "804093B0", "80408F00"
 # A stored state every this many frames (MIN_STATE_GAP in LinkReplay.cpp).
@@ -92,9 +94,9 @@ def places():
     seen = markers(ROOMS)
     for frame in [frame for frame, kind, _ in seen if kind == PAUSE][::3]:
         found |= {frame + 2: "pause", frame + 122: "pause"}
-    for frame, kind, begins in seen:
-        if kind == LOAD and begins and frame > FIRST and frame not in STARTS:
-            found |= {frame + after: "wipe" for after in (3, 18, 33)}
+    wipes = [frame for frame, kind, begins in seen if kind == LOAD and begins and frame > FIRST]
+    for frame in [frame for frame in wipes if frame not in STARTS] + WIPES_WITHIN:
+        found |= {frame + after: "wipe" for after in (3, 18, 33)}
     return dict(sorted(found.items()))
 
 

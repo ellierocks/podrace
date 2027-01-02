@@ -101,6 +101,9 @@ constexpr u8 kMarkerClock = 8;
 // Only in a cache of states (ReplayCache.h): a part of the run, from `frame` to `value`, was played
 // on its own. flags: 1 if it led to exactly the state that the next part began from, 0 if not.
 constexpr u8 kMarkerStretch = 9;
+// Only in a cache of states: the game keeps a picture here for a wipe within a level, where no load
+// begins (KeptPictureMarker).
+constexpr u8 kMarkerKeptPicture = 10;
 
 constexpr u8 kRoomSplit = 1;
 constexpr u8 kRoomChapterEnd = 2;
@@ -126,6 +129,7 @@ bool IsRepairedAfter(std::span<const u32> repairs, u32 frame);
 
 // When a pause or a load begins, the game keeps a picture of the frame before. It shows that behind
 // its menu, or as the old room while it wipes to the next one (Lsw1Progress::shows_kept_picture).
+// Some wipes stay in the level, as when play goes on from a checkpoint (kMarkerKeptPicture).
 // Only the graphics card has it. This is the frame of the marker that the picture at `frame` came
 // with.
 std::optional<u32> KeptPictureMarker(std::span<const Marker> markers, u32 frame);
