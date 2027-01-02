@@ -1451,3 +1451,80 @@ fn closing_podrace_finishes_pc_coop_saves_replay_and_playback_cleanup() {
     app.update_on_exit();
     assert!(!playback_dir.join("marker.tmp").exists());
 }
+
+#[cfg(unix)]
+#[test]
+fn closing_podrace_right_after_solo_pc_run_keeps_saves_replay_and_log() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = super::ui::previews::app(dir.path(), true);
+    let install_dir = dir.path().join("install");
+    std::fs::create_dir_all(&install_dir).unwrap();
+    app.settings.pc_game = Some(install_dir.clone());
+    app.pc_check = Some((
+        install_dir.clone(),
+        Ok(super::pc::Install {
+            root: install_dir.clone(),
+            exe: install_dir.join(super::pc::EXE_NAME),
+        }),
+    ));
+
+    let solo_dir = super::pc_saves::solo_dir(&app.dirs.data);
+    let slot_bytes = vec![0x5a; 532];
+    let code_bytes = vec![0x3c; 4];
+    let opts_bytes = vec![0xa5; 512];
+    std::fs::create_dir_all(solo_dir.join("lsw_5")).unwrap();
+    std::fs::write(solo_dir.join("lsw_5/LSW.BIN"), &slot_bytes).unwrap();
+    std::fs::write(solo_dir.join("lsw_5/CODE.BIN"), &code_bytes).unwrap();
+    std::fs::write(solo_dir.join(super::pc_saves::OPTIONS), &opts_bytes).unwrap();
+    super::pc_saves::mark(&solo_dir, super::start_saves::Kept::Run).unwrap();
+
+    let replay_root = super::pc_replays::root(&app.dirs.data);
+    let meta = super::pc_replays::PcMeta {
+        game: podrace_proto::PC_JP_1_0.into(),
+        version: super::VERSION.into(),
+        link_compat: Some(podrace_proto::LINK_COMPAT),
+        started: 1_796_481_846,
+        me: "Alice".into(),
+        solo: true,
+        exe_sha256: super::pc::JP_SHA256.into(),
+        ..Default::default()
+    };
+    let replay_path = super::pc_replays::create(
+        &replay_root,
+        &meta,
+        &[],
+        &super::pc_saves::Saves::new(),
+    )
+    .unwrap();
+    super::pc_replays::tests::append_frames_chunk(
+        &replay_path,
+        1,
+        &[(0, 0); 60],
+        &[(1, 0x1234)],
+    );
+
+    let log_path = app.dirs.data.join("pc-game.log");
+    let mut cmd = std::process::Command::new("/bin/sh");
+    cmd.args(["-c", "echo 'Podrace PC: game exited'; sleep 0.25 & exit 0"]);
+    let mut game = super::pc::spawn_solo(cmd, &log_path).unwrap();
+    game.replay = Some(replay_path.clone());
+    game.dir = Some(solo_dir);
+    app.pc_game = Some(game);
+
+    // Wait for the runner to exit while its background child is still holding the pipes open,
+    // then close Podrace before Event::PcSoloExited is handled.
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    app.update_on_exit();
+
+    assert!(app.pc_game.is_none());
+    let log_text = std::fs::read_to_string(&log_path).unwrap();
+    assert!(log_text.contains("Podrace PC: game exited"), "{log_text}");
+    assert!(log_text.contains("[Podrace] process exited with code 0"), "{log_text}");
+    assert!(super::pc_replays::recorded_here(&app.dirs.data, &replay_path));
+    assert_eq!(
+        std::fs::read(install_dir.join(super::pc_saves::OPTIONS)).unwrap(),
+        opts_bytes
+    );
+    let kept = super::pc_saves::last_run(&app.dirs.data).unwrap().unwrap();
+    assert_eq!(kept["lsw_5/LSW.BIN"], slot_bytes);
+}

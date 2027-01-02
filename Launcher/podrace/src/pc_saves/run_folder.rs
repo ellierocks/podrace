@@ -4,7 +4,7 @@
 use std::path::{Path, PathBuf};
 
 use crate::pc::Install;
-use super::{write, Saves};
+use super::{write_throwaway, Saves};
 
 /// Where a launcher runs the linked game from.
 pub fn run_dir(data: &Path) -> PathBuf {
@@ -318,5 +318,5 @@ pub fn prepare(dir: &Path, install: &Install, saves: &Saves) -> Result<(), Strin
             clear_readonly(&target);
         }
     }
-    write(dir, saves).map_err(|e| fail("write the saves", e))
+    write_throwaway(dir, saves).map_err(|e| fail("write the saves", e))
 }
