@@ -1,0 +1,85 @@
+# Every place in the game that a mod or Gecko code of Podrace's changes, and what players notice of it.
+# Tools/podrace/check-game-changes.py fails a pull request that changes another place, or other lines of a Gecko code.
+#
+# Don't add or change a line without asking Ellie. Say what players will see or feel, also with the options off, not
+# what the code does. "Status screens count up at once" would have been enough to stop that one.
+# Status screens can't be listed at all: they stay as the stock game has them.
+#
+# version | mod or code | place, or the hash of a Gecko code's lines | what players notice
+
+pc | baby-menu | 0x41cd00 | Every cutscene can be paused.
+pc | baby-menu | 0x45ecc4 | The debug menu opens from the pause menu.
+pc | baby-menu | 0x45eda9 | The pause menu always lists the debug menu.
+pc | baby-menu | 0x45edbe | The name of that entry.
+
+pc | english-menus | 0x4f29d0 | Text is drawn in English. The game runs the same.
+pc | english-menus | 0x4f2f00 | Text is drawn in English. The game runs the same.
+pc | english-menus | 0x4f2950 | Text is drawn in English. The game runs the same.
+
+pc | hide-scenes | 0x45c960 | The debug menu's Go To Scene leaves out cutscenes and status screens.
+pc | hide-scenes | 0x45d740 | The debug menu's Go To Scene leaves out cutscenes and status screens.
+pc | hide-scenes | 0x45d800 | The debug menu's Go To Scene leaves out cutscenes and status screens.
+
+pc | input-display | 0x480b31 | Draws the inputs in the corners. The game runs the same.
+
+pc | nocuts-noships | 0x41d35c | Cutscenes end at once.
+pc | nocuts-noships | 0x458c8b | Intros and outros are passed over. With Skip status screens on, so are Story's status screens.
+pc | nocuts-noships | 0x431724 | The camera can't drop Player 2 while a room is about to load.
+pc | nocuts-noships | 0x44c048 | Jedi Battle's arena picks the same droids each time.
+pc | nocuts-noships | 0x492ba0 | After an episode's last status screen and the bonus level's comes the diner, not the ending or the credits.
+
+pc | room-retry | 0x456fa1 | Holding the buttons and pressing Pause starts the room again. Without them nothing is different.
+pc | room-retry | 0x450bdd | Holding the buttons and pressing Pause starts the room again. Without them nothing is different.
+pc | room-retry | 0x458d43 | Holding the buttons and pressing Pause starts the room again. Without them nothing is different.
+pc | room-retry | 0x458d6d | Holding the buttons and pressing Pause starts the room again. Without them nothing is different.
+pc | room-retry | 0x458d8e | Holding the buttons and pressing Pause starts the room again. Without them nothing is different.
+pc | room-retry | 0x45842a | Holding the buttons and pressing Pause starts the room again. Without them nothing is different.
+pc | room-retry | 0x458f91 | Holding the buttons and pressing Pause starts the room again. Without them nothing is different.
+pc | room-retry | 0x45120c | Holding the buttons and pressing Pause starts the room again. Without them nothing is different.
+
+pc | room-timer | 0x458bb3 | Draws the times. The game runs the same.
+pc | room-timer | 0x4803c0 | Draws the times. The game runs the same.
+
+gc | hide-scenes | 0x800b2fd8 | The debug menu's Go To Scene leaves out cutscenes and status screens.
+gc | hide-scenes | 0x800b1b74 | The debug menu's Go To Scene leaves out cutscenes and status screens.
+gc | hide-scenes | 0x800b1ca4 | The debug menu's Go To Scene leaves out cutscenes and status screens.
+
+gc | input-display | 0x800d85c4 | Draws the inputs in the corners. The game runs the same.
+
+gc | nametags | 0x800d806c | Draws the names over the players. The game runs the same.
+
+gc | room-retry | 0x8009f9fc | Holding the buttons and pressing Pause starts the room again. Without them nothing is different.
+gc | room-retry | 0x800a1aa8 | Holding the buttons and pressing Pause starts the room again. Without them nothing is different.
+gc | room-retry | 0x800a0e30 | Holding the buttons and pressing Pause starts the room again. Without them nothing is different.
+gc | room-retry | 0x800a0f48 | Holding the buttons and pressing Pause starts the room again. Without them nothing is different.
+gc | room-retry | 0x800c992c | Holding the buttons and pressing Pause starts the room again. Without them nothing is different.
+
+gc | room-timer | 0x800a1618 | Draws the times. The game runs the same.
+gc | room-timer | 0x800d8b70 | Draws the times. The game runs the same.
+
+gc | Baby Menu | 0x801a0354 | The name of that entry.
+gc | Baby Menu | 0x801a0358 | The name of that entry.
+gc | Baby Menu | 0x801a035c | The name of that entry.
+gc | Baby Menu | 0x804090f0 | The pause menu lists the debug menu.
+gc | Baby Menu | code-7170f1a96280 | The whole code as it was last looked at.
+
+gc | Cutscene Pausing | 0x8040afac | Every cutscene can be paused.
+gc | Cutscene Pausing | code-d124e41b41f1 | The whole code as it was last looked at.
+
+gc | No Title Movie | 0x804090ec | The title menu never starts the movie by itself.
+gc | No Title Movie | code-cd9e856c4d1d | The whole code as it was last looked at.
+
+gc | Nocuts Noships | 0x800a170c | With Skip Status Screens on, Story's status screens are passed over. After Episode I you start between the Episode II and III doors.
+gc | Nocuts Noships | 0x800df120 | After the bonus level's status screen comes the diner, not the credits.
+gc | Nocuts Noships | 0x800df180 | After an episode's last status screen comes the diner, not the ending.
+gc | Nocuts Noships | 0x800df184 | After an episode's last status screen comes the diner, not the ending.
+gc | Nocuts Noships | 0x8011de34 | Cutscenes end at once.
+gc | Nocuts Noships | 0x80134684 | Count Dooku only throws the barrel.
+gc | Nocuts Noships | 0x801dcfc4 | With 0 studs, A works on the first status screen of a new game, as it does on every later one.
+gc | Nocuts Noships | code-7630a9da3d43 | The whole code as it was last looked at.
+
+gc | Only Barrel | 0x80134684 | Whoever throws an object with the Force throws the barrel.
+gc | Only Barrel | code-924d131411d4 | The whole code as it was last looked at.
+
+gc | Skip Status Screens | 0x807d0f98 | Story's status screens are passed over, with Nocuts Noships on.
+gc | Skip Status Screens | code-64f1f43a9dd9 | The whole code as it was last looked at.
