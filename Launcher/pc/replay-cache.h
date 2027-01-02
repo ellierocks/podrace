@@ -30,7 +30,7 @@ void replay_cache_freeze(unsigned step, const GraphicsContent *content);
 BOOL replay_cache_frozen(unsigned step, GraphicsContent *content);
 // What replay_graphics_exposures() had at the first moment from this step on, or at the last one.
 BOOL replay_cache_exposures(unsigned step, GraphicsContent *content);
-BOOL replay_cache_shiny(unsigned step); // Something shiny was in view at the moment before it, or at the one after.
+void replay_cache_shiny(unsigned step, BOOL *before, BOOL *after); // Something was in view at the moments around it.
 // Spends this long on getting ready to go elsewhere. FALSE once there is nothing more to do.
 BOOL replay_cache_ahead(double ms);
 void replay_cache_undone(void);                 // snapshot.c has gone back.

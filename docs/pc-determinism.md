@@ -109,6 +109,30 @@ The rest are left out for these reasons:
 Between steps, `ahead.c` asks the game which part of a room the players are about to walk into (`4a9a40`), to begin a step with a load early.
 That search writes `775fb4`, `79bac0`–`79bad7` and `338fb00`–`338fc0f`, and `ahead.c` puts all three back.
 
+### What a picture needs besides
+
+Rollback only has to put back what the next steps go by. A jump in a PC replay shows one picture right away, and that
+goes by more. Comparing pictures after a jump with the same ones played straight through, in every room, gave this list.
+A replay's moments have all of it ([`replay-cache.c`](../Launcher/pc/replay-cache.c),
+[`replay-graphics.c`](../Launcher/pc/replay-graphics.c)):
+
+| What | Where | Without it |
+|---|---|---|
+| Material lists, texture animation, and what an earlier picture left in the queue of things to draw | `extra[]` in `replay-cache.c` | Wrong textures, and walls that don't show in the floor |
+| How a room is lit, and what it reflects | `300a020`, `300a060`–`300a0c3`, `300a508` | No reflections or shadows, or light that blooms where it shouldn't |
+| The camera | 104 bytes on the game's heap, from `32b74a0` | Things far away are missing, as each step draws only as far as the one before said |
+| Textures, meshes and shaders | Direct3D. In a replay, the game has stand-ins for them that never change | Empty rooms |
+| What shiny characters reflect | `300a4ec`, a small copy of the last picture that had one | A silver droid reflects another place |
+| The exposure in rooms with HDR, such as the podrace | `2c1b684`, two pictures of a single pixel | Up to 90 levels too bright. Each step goes only 3% of the way |
+| The picture behind a pause menu or a wipe | The texture that `4559c0` copies the screen to | Another place behind the menu |
+| The camera and texture filter of an opening text | Direct3D. The text sets them once, before its first step | Blurred letters in the wrong place |
+
+A lost device takes with it what only the graphics card has. A replay then goes back to the last moment and comes to the
+same step again.
+
+If a picture is wrong only after a jump, and right again a step later, it shows something of the step before. If it stays
+wrong, the moment lacks something that belongs in this list.
+
 ## When they differ anyway
 
 [Repairing a desync](../Launcher/pc/README.md#repairing-a-desync) covers how. In short: a difference in a room

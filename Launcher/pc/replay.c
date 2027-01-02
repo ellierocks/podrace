@@ -625,7 +625,11 @@ static BOOL can_undo(uint32_t target) {
 
 // How many of the steps before one that is shown have to be drawn. Shiny characters reflect the last step's picture,
 // where they reflect the one before it. Further back than this it's too small to see.
-static unsigned reflections(unsigned at) { return replay_graphics_shiny(at) || replay_cache_shiny(at) ? 4 : 1; }
+static unsigned reflections(unsigned at) {
+    BOOL before, after;
+    replay_cache_shiny(at, &before, &after);
+    return before || after || replay_graphics_shiny(at) ? 4 : 1;
+}
 
 enum { MAX_PAST_END = 3600 };
 static unsigned steps_past_end;
@@ -757,9 +761,12 @@ static BOOL handle_seek_request(unsigned part, uint32_t target) {
     seek_part = part;
     pacing_reanchor();
     BOOL here = &parts[part] == rec;
-    // The first step after a jump has none before it here to reflect, but the moment does.
+    // The first step after a jump has none before it here to reflect, but the moment does. It also has what the first
+    // one with something shiny reflects, which is a picture from long before.
     uint32_t before = min(reflections(target), target);
-    BOOL reflects = before == 1 || can_undo(target - before) || !replay_cache_nearest(target);
+    BOOL shiny, later;
+    replay_cache_shiny(target, &shiny, &later);
+    BOOL reflects = before == 1 || (shiny && can_undo(target - before)) || !replay_cache_nearest(target);
     if (here && target <= frame && !new_history && snapshot_allowed(step_flag) && can_undo(target) && reflects) {
         uint32_t from = target - before;
         while (!can_undo(from))
@@ -1134,7 +1141,7 @@ BOOL replay_reflected(void) {
         if (seek_target == frame + i || replay_cache_due(frame + i))
             return TRUE;
     // The next may be one whose picture the game keeps, and that isn't known before it.
-    if (preparing && replay_graphics_mirror(frame, NULL))
+    if (preparing && replay_graphics_mirrored() == frame)
         return TRUE;
     // A moment has the exposures of the steps before it. Past the last moment, those of so many steps are enough.
     return replay_graphics_adapts() && !video_on() &&

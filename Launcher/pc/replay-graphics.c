@@ -586,9 +586,11 @@ static void picture(void) {
 }
 
 // A step that draws a shiny character ends with a small copy of the screen, and the next shows that on it.
-static unsigned mirrored; // The step that the last one was made for.
+static unsigned mirrored;   // The step that the last one was made for.
+static uint64_t mirror_key; // What a moment put there, until the game makes another.
 static int copy_mirror(void *from, void *whole, void *to, void *all, int filter) {
     mirrored = replay_current() + 1;
+    mirror_key = 0;
     return ((int (*)(void *, void *, void *, void *, int))0x527700)(from, whole, to, all, filter);
 }
 
@@ -598,12 +600,14 @@ static BOOL copy_mirror_contents(GraphicsContent *c, BOOL write) {
     return like.refs && copy_contents(&like, real_of(p), c, write);
 }
 
-BOOL replay_graphics_mirror(unsigned step, GraphicsContent *c) { return mirrored == step && (!c || copy_mirror_contents(c, FALSE)); }
+unsigned replay_graphics_mirrored(void) { return mirrored; }
+BOOL replay_graphics_mirror(GraphicsContent *c) { return copy_mirror_contents(c, FALSE); }
 
 BOOL replay_graphics_put_mirror(unsigned step, GraphicsContent *c) {
-    if (!copy_mirror_contents(c, TRUE))
+    if ((!mirror_key || mirror_key != c->key) && !copy_mirror_contents(c, TRUE))
         return FALSE;
     mirrored = step;
+    mirror_key = c->key;
     return TRUE;
 }
 
@@ -681,11 +685,12 @@ static void expose(int flag) {
     strip.last = exposed;
 }
 
-static void forget_exposures(void) {
+static void forget_last_pictures(void) {
     if (strip.texture)
         strip.texture->lpVtbl->Release(strip.texture);
     memset(&strip, 0, sizeof(strip));
     exposed = 0;
+    mirror_key = 0;
 }
 
 BOOL replay_graphics_exposures(GraphicsContent *c) {
@@ -848,7 +853,7 @@ void replay_graphics_reset(BOOL done) {
     resetting = !done;
     if (!done) {
         note_held();
-        forget_exposures();
+        forget_last_pictures();
     }
     for (unsigned i = 0; done && i < parked_count; ++i)
         if (!R->proxies[parked[i]].refs)
@@ -871,7 +876,7 @@ void replay_graphics_forget(void) {
             drop_object(&assets[i]);
             assets[i] = (Asset){0};
         }
-    forget_exposures();
+    forget_last_pictures();
 }
 
 // A room has a thousand objects or more, and letting go of them all at once takes longer than a picture should.

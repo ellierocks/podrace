@@ -153,7 +153,7 @@ typedef struct {
 } Header;
 _Static_assert(sizeof(Header) == FIRST * UNIT, "The first part follows the header");
 static const char magic[] = "PODRSEEK";
-enum { VERSION = 3, PART = 0x54524150 };
+enum { VERSION = 4, PART = 0x54524150 };
 extern IMAGE_DOS_HEADER __ImageBase;
 
 typedef struct {
@@ -170,7 +170,7 @@ typedef struct {
 } Part; // Then everything new, and a State.
 typedef struct {
     uint32_t frame, pages, assets, pictures;
-    uint32_t mirror, exposures; // Where the contents of these are, or 0.
+    uint32_t mirrored, mirror, exposures; // The step that the mirror is for, and where the contents are, or 0.
     int32_t flag;
     ReplayAudio audio;
     ReplayText text;
@@ -187,7 +187,7 @@ typedef struct {
     uint32_t count, room;
 } Versions;
 typedef struct {
-    uint32_t frame, mirror, exposures;
+    uint32_t frame, mirrored, mirror, exposures;
     int32_t flag;
     ReplayAudio audio;
     ReplayText text;
@@ -365,7 +365,7 @@ static BOOL add_state(const State *s, uint32_t size) {
     }
     for (unsigned i = 0; i < s->pictures; ++i, ++change)
         store->pictures[store->picture_count++] = *change;
-    store->moments[store->moment_count++] = (Moment){s->frame, s->mirror, s->exposures, s->flag, s->audio, s->text};
+    store->moments[store->moment_count++] = (Moment){s->frame, s->mirrored, s->mirror, s->exposures, s->flag, s->audio, s->text};
     return TRUE;
 }
 
@@ -828,10 +828,12 @@ static void save(unsigned frame, int flag) {
     kept_count = 0;
     Part *head = (Part *)extend(sizeof(*head), &at);
     unsigned n = 0;
-    uint32_t mirror = 0, exposures = store->moment_count ? store->moments[store->moment_count - 1].exposures : 0;
+    // Most are as at the last moment.
+    Moment last = store->moment_count ? store->moments[store->moment_count - 1] : (Moment){0};
+    uint32_t mirrored = replay_graphics_mirrored(), mirror = last.mirror, exposures = last.exposures;
     GraphicsContent c;
     BOOL good = head && replay_graphics_keep(keep_asset) &&
-                (!replay_graphics_mirror(frame, &c) || keep_content(&c, &mirror)) &&
+                ((mirror && last.mirrored == mirrored) || !replay_graphics_mirror(&c) || keep_content(&c, &mirror)) &&
                 (!replay_graphics_exposures(&c) || keep_content(&c, &exposures));
     unsigned assets = kept_count;
     while (frozen_count) {
@@ -858,7 +860,7 @@ static void save(unsigned frame, int flag) {
         stop_writing("out of memory");
         return;
     }
-    *s = (State){frame, n, assets, kept_count - assets, mirror, exposures, flag, replay_audio, replay_text};
+    *s = (State){frame, n, assets, kept_count - assets, mirrored, mirror, exposures, flag, replay_audio, replay_text};
     memcpy(s + 1, changed, n * sizeof(Change));
     memcpy((Change *)(s + 1) + n, kept, kept_count * sizeof(Change));
     unsigned state = at, state_size = part_size - (at - store->end) * UNIT;
@@ -1224,7 +1226,7 @@ static void put_back_others(void) {
 static BOOL put_back_mirror(void) {
     const Moment *m = &store->moments[trip.state];
     GraphicsContent reflected;
-    return !m->mirror || (find_content(m->mirror, &reflected, TRUE) && replay_graphics_put_mirror(m->frame, &reflected));
+    return !m->mirror || (find_content(m->mirror, &reflected, TRUE) && replay_graphics_put_mirror(m->mirrored, &reflected));
 }
 
 // The first moment from there on.
@@ -1245,10 +1247,12 @@ BOOL replay_cache_exposures(unsigned frame, GraphicsContent *c) {
     return last && find_content(store->moments[min(moment_from(frame), last - 1)].exposures, c, TRUE);
 }
 
-BOOL replay_cache_shiny(unsigned frame) {
+static BOOL shiny_at(unsigned at) { return at < store->moment_count && store->moments[at].mirrored == store->moments[at].frame; }
+void replay_cache_shiny(unsigned frame, BOOL *before, BOOL *after) {
     unsigned at = moment_from(frame);
-    return store && store->fit == FITS &&
-           ((at && store->moments[at - 1].mirror) || (at < store->moment_count && store->moments[at].mirror));
+    BOOL fits = store && store->fit == FITS;
+    *before = fits && at && shiny_at(at - 1);
+    *after = fits && shiny_at(at);
 }
 
 BOOL replay_cache_load(unsigned frame, int *flag) {
