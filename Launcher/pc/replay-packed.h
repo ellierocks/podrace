@@ -403,24 +403,25 @@ static inline int packed_content(const PackedContent *c, uint32_t strip, ZSTD_DC
 typedef struct {
     uint32_t page, whole, since; // The whole one it goes by, or UINT32_MAX for zeros, and the first moment after it became that.
     uint32_t next;               // Another that goes by the same, one past its place, or 0.
+    uint32_t at;                 // Which of the pages that are put together it is, or UINT32_MAX if that whole one is all of it.
     volatile uint32_t left;      // How many parts are still to come. It changes for who has `busy`.
     volatile uint32_t busy, begun;
 } PackedWant;
 typedef struct {
     const Packed *packed;
-    uint32_t moment, wants, jobs;
+    uint32_t moment, wants, jobs, mixed; // `mixed`: how many pages have to be put together.
     PackedWant *want;
     uint32_t *place;     // For each of the game's pages, one past its place in `want`, or 0.
     uint32_t *wanted;    // For each whole one, the same.
     uint32_t *job;       // Which pack.
     uint32_t *job_step;  // The moment that a step is of.
-    uint8_t *data;       // The pages.
+    uint8_t *data;       // Room for the mixed ones.
     void (*done)(uint32_t page, uint8_t *data); // Or NULL.
 } PackedTrip;
 
 static inline void packed_want(PackedTrip *t, uint32_t page, uint32_t whole, uint32_t since) {
     PackedWant *w = &t->want[t->wants++];
-    *w = (PackedWant){page, whole, since, 0, whole != UINT32_MAX, 0, 0};
+    *w = (PackedWant){page, whole, since, 0, UINT32_MAX, whole != UINT32_MAX, 0, 0};
     t->place[page] = t->wants;
     if (whole != UINT32_MAX) {
         w->next = t->wanted[whole];
@@ -428,7 +429,8 @@ static inline void packed_want(PackedTrip *t, uint32_t page, uint32_t whole, uin
     }
 }
 
-// Lists the jobs, once all that is wanted is known. `changed`: whether any of it isn't a whole one.
+// Lists the jobs, once all that is wanted is known, and how many pages it takes to put together. `changed`: whether any
+// of it isn't a whole one.
 static inline void packed_plan(PackedTrip *t, int changed) {
     const Packed *p = t->packed;
     t->jobs = 0;
@@ -454,13 +456,16 @@ static inline void packed_plan(PackedTrip *t, int changed) {
                 t->job[t->jobs++] = pack;
             }
         }
+    t->mixed = 0;
+    for (uint32_t i = 0; i < t->wants; ++i)
+        if (t->want[i].whole == UINT32_MAX || t->want[i].left > 1 || t->want[i].next)
+            t->want[i].at = t->mixed++;
 }
 
-static inline void packed_add(PackedTrip *t, uint32_t place, const uint8_t *data) {
-    PackedWant *w = &t->want[place];
+static inline void packed_add(PackedTrip *t, PackedWant *w, const uint8_t *data) {
     while (__atomic_exchange_n(&w->busy, 1, __ATOMIC_ACQUIRE))
         _mm_pause();
-    uint8_t *to = t->data + (size_t)place * PACKED_PAGE;
+    uint8_t *to = t->data + (size_t)w->at * PACKED_PAGE;
     if (w->begun)
         packed_xor(to, data, PACKED_PAGE);
     else
@@ -484,7 +489,7 @@ static inline int packed_job(PackedTrip *t, uint32_t job, ZSTD_DCtx *z, const ui
         for (uint32_t j = 0; j < k->pages; ++j) {
             uint32_t place = t->place[p->step_pages[k->first + j]];
             if (place && t->want[place - 1].since <= step)
-                packed_add(t, place - 1, work + j * PACKED_PAGE);
+                packed_add(t, &t->want[place - 1], work + j * PACKED_PAGE);
         }
         return 1;
     }
@@ -496,13 +501,14 @@ static inline int packed_job(PackedTrip *t, uint32_t job, ZSTD_DCtx *z, const ui
             PackedWant *w = &t->want[place - 1];
             if (pack_hash(work + j * PACKED_PAGE, size_of(w->page)).low != p->whole_hash[k->first + j])
                 return 0;
-            if (t->done && !w->next && w->left == 1 && !w->begun) { // All of it is here, as with most.
-                w->begun = 1;
-                w->left = 0;
-                t->done(w->page, work + j * PACKED_PAGE);
-            } else {
-                packed_add(t, place - 1, work + j * PACKED_PAGE);
+            if (w->at != UINT32_MAX) {
+                packed_add(t, w, work + j * PACKED_PAGE);
+                continue;
             }
+            w->begun = 1;
+            w->left = 0;
+            if (t->done)
+                t->done(w->page, work + j * PACKED_PAGE);
         }
     return 1;
 }

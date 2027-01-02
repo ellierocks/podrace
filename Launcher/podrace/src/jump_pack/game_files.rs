@@ -79,7 +79,9 @@ impl GameFiles {
     /// All that can have a part of a room in them.
     pub fn list(game: &Path) -> Self {
         let mut files = Vec::new();
-        let mut folders = vec![FOLDER.to_owned()];
+        // In upper case it has the disc's names.
+        let folder = crate::pc::entry(game, FOLDER).and_then(|path| Some(path.file_name()?.to_str()?.to_owned()));
+        let mut folders = Vec::from_iter(folder);
         while let Some(folder) = folders.pop() {
             for entry in fs::read_dir(game.join(&folder)).into_iter().flatten().filter_map(Result::ok) {
                 let Some(name) = entry.file_name().to_str().map(|name| format!("{folder}/{name}")) else { continue };
@@ -171,16 +173,12 @@ pub struct Index {
 const PLACE_BITS: u32 = 40;
 
 impl Index {
-    /// None if `stop` says so.
-    pub fn new(game: GameFiles, noted: &Noted, stop: &dyn Fn() -> bool) -> Option<Self> {
+    pub fn new(game: GameFiles, noted: &Noted) -> Self {
         // Each has two places at most, and a third of the table stays free.
         let mut places = vec![0u64; (noted.count * 3).next_power_of_two().clamp(1 << 10, 1 << 24)];
         let (mask, mut left) = (places.len() - 1, places.len() / 4 * 3);
         let (mut starts, mut start, mut data) = (Vec::new(), 0, Vec::new());
         for file in &game.files {
-            if stop() {
-                return None;
-            }
             starts.push(start);
             data.clear();
             let whole = File::open(file.path(&game.game)).and_then(|f| f.take(LARGEST).read_to_end(&mut data));
@@ -203,7 +201,7 @@ impl Index {
             }
             start += u64::from(file.size);
         }
-        Some(Self { game, starts, places })
+        Self { game, starts, places }
     }
 
     /// Finds the runs of `data` that game files have.

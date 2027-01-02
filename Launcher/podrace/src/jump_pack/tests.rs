@@ -231,6 +231,17 @@ fn a_packed_file_has_all_of_the_other() {
     }
 }
 
+/// The disc's names are in upper case, and Linux is strict.
+#[test]
+fn a_game_that_is_as_on_its_disc_has_what_a_room_needs() {
+    let folder = tempfile::tempdir().unwrap();
+    let moments = make(folder.path(), 2);
+    fs::rename(folder.path().join("lego_data"), folder.path().join("LEGO_DATA")).unwrap();
+    pack(&moments, folder.path()).unwrap();
+    assert_eq!(packed::game_files(&packed_path(&moments)).unwrap().len(), 1);
+    assert!(ready(&moments, folder.path()));
+}
+
 /// What goes wrong leaves the file as it was, and nothing beside it.
 #[test]
 fn a_damaged_file_is_not_packed() {
@@ -280,6 +291,7 @@ fn a_changed_game_file_makes_it_useless() {
     pack(&moments, folder.path()).unwrap();
     fs::remove_file(folder.path().join("lego_data/Levels/quiet.wgt")).unwrap();
     assert!(ready(&moments, folder.path()), "nothing of that one was in it");
+    assert!(!ready(&moments, &folder.path().join("away")) && packed_path(&moments).exists(), "its drive may come back");
     let bytes = fs::read(&room).unwrap();
     flip(&room, 100);
     File::options().append(true).open(&room).unwrap().set_modified(std::time::SystemTime::UNIX_EPOCH).unwrap();

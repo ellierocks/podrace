@@ -41,14 +41,17 @@ pub fn packed_path(moments: &Path) -> PathBuf {
 /// it fit again.
 pub fn ready(moments: &Path, game: &Path) -> bool {
     let path = packed_path(moments);
-    match packed::game_files(&path) {
-        Ok(files) if files.iter().all(|file| file.unchanged(game)) => true,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => false,
-        _ => {
-            let _ = fs::remove_file(path);
-            false
-        }
+    let fits = match packed::game_files(&path) {
+        Ok(files) => files.iter().all(|file| file.unchanged(game)),
+        // There is none, or something else has it for now.
+        Err(e) if e.raw_os_error().is_some() => return false,
+        Err(_) => false,
+    };
+    // The game's drive may only be away.
+    if !fits && game.exists() {
+        let _ = fs::remove_file(path);
     }
+    fits
 }
 
 /// Whether this is a whole file of moments that can be packed.
@@ -56,13 +59,22 @@ pub fn packable(moments: &Path) -> bool {
     Old::open(moments).is_ok()
 }
 
-/// Removes what one that was stopped has left in this folder.
+/// Removes what one that was killed has left in this folder.
 pub fn clean(folder: &Path) {
+    remove(folder, PACKING);
+}
+
+fn remove(folder: &Path, prefix: &str) {
     for entry in fs::read_dir(folder).into_iter().flatten().filter_map(Result::ok) {
-        if entry.file_name().to_string_lossy().starts_with(PACKING) {
+        if entry.file_name().to_string_lossy().starts_with(prefix) {
             let _ = fs::remove_file(entry.path());
         }
     }
+}
+
+/// How this process begins the name of its own.
+fn own() -> String {
+    format!("{PACKING}{}-", std::process::id())
 }
 
 /// One that is being packed.
@@ -124,8 +136,10 @@ fn run(game: &Path, moments: &Path) -> bool {
         libc::setpriority(libc::PRIO_PROCESS, 0, 19);
     }
     // Then the launcher has closed, or the computer is needed for something else.
-    std::thread::spawn(|| {
+    let folder = folder(moments).to_owned();
+    std::thread::spawn(move || {
         let _ = io::stdin().read(&mut [0]);
+        remove(&folder, &own());
         std::process::exit(1);
     });
     let began = std::time::Instant::now();
@@ -137,6 +151,10 @@ fn run(game: &Path, moments: &Path) -> bool {
     packed.is_ok()
 }
 
+fn folder(moments: &Path) -> &Path {
+    moments.parent().unwrap_or(Path::new("."))
+}
+
 /// Makes the packed one beside it, and looks at all of that. The caller removes the other. Returns how large they are.
 pub fn pack(moments: &Path, game: &Path) -> io::Result<(u64, u64)> {
     let mut old = Old::open(moments)?;
@@ -145,11 +163,11 @@ pub fn pack(moments: &Path, game: &Path) -> io::Result<(u64, u64)> {
         noted.note(data);
         Ok(())
     })?;
-    let index = Index::new(GameFiles::list(game), &noted, &|| false).ok_or(io::ErrorKind::Interrupted)?;
+    let index = Index::new(GameFiles::list(game), &noted);
     drop(noted);
-    let folder = moments.parent().unwrap_or(Path::new("."));
+    let folder = folder(moments);
     let new = |path: &Path| File::options().read(true).write(true).create_new(true).open(path);
-    let (file, part) = tempfile::Builder::new().prefix(PACKING).suffix(".part").make_in(folder, new)?.into_parts();
+    let (file, part) = tempfile::Builder::new().prefix(&own()).suffix(".part").make_in(folder, new)?.into_parts();
     let mut runs = Vec::new();
     each(&mut old, |data| {
         runs.push(index.find(data)?);

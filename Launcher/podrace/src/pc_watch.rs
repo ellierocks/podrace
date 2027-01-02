@@ -744,7 +744,11 @@ impl Preparer {
             }
             // That was compared with this one before it got its name.
             if jump_pack::ready(&moments, game) {
-                let _ = fs::remove_file(moments);
+                if fs::remove_file(moments).is_err() {
+                    // Something else has it open, like a virus scanner.
+                    self.all_packed = false;
+                    self.packs_from = Some(Instant::now() + Duration::from_secs(10));
+                }
                 continue;
             }
             if !jump_pack::packable(&moments) {
@@ -794,7 +798,7 @@ impl Preparer {
     }
 
     pub fn busy(&self) -> bool {
-        !self.running.is_empty()
+        self.games() > 0
     }
 
     pub fn has_room(&self) -> bool {

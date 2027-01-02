@@ -472,7 +472,7 @@ static int compare_stretches(const void *a, const void *b) {
 }
 
 static volatile LONG going; // To a moment, which goes before anything that isn't needed yet.
-static BOOL has_gone;
+static volatile BOOL has_gone;
 
 static BOOL give_way(const Store *s, double ms) {
     Sleep((DWORD)ms);
@@ -1619,7 +1619,7 @@ static void place_fetched(uint32_t page, uint8_t *data) { place_page(page, versi
 // one that reads in order. So once a read has been slow, one thread does that, and the others wait for it.
 static struct {
     SRWLOCK lock;
-    BOOL expected, done;
+    volatile BOOL expected, done;
 } ordered;
 
 static void order_reads(void) {
@@ -1680,16 +1680,16 @@ static BOOL want_pages(void) {
         packed_want(&fetched, i, whole && whole->blob != ZERO_PAGE ? packed_whole(whole->blob) : UINT32_MAX, whole ? whole->state + 1 : 0);
         changed |= v != whole;
     }
-    if (fetched.wants > room) {
+    packed_plan(&fetched, changed);
+    if (fetched.mixed > room) {
         if (fetched.data)
             VirtualFree(fetched.data, 0, MEM_RELEASE);
-        room = min(fetched.wants + fetched.wants / 2, count);
+        room = min(fetched.mixed + fetched.mixed / 2, count);
         if (!(fetched.data = VirtualAlloc(NULL, room * PAGE, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE))) {
             room = 0;
             return FALSE;
         }
     }
-    packed_plan(&fetched, changed);
     return TRUE;
 }
 
@@ -1844,7 +1844,7 @@ BOOL replay_cache_load(unsigned frame, int *flag) {
         trip.failed = FALSE;
         put_back(0, count);
     }
-    if (!others && !trip.failed)
+    if (!others && fetchable && !trip.failed)
         put_back_others();
     if (!fetchable || trip.failed || (!mirror && !put_back_mirror())) {
         // Part of it is in place already, so there is no way back from here.
