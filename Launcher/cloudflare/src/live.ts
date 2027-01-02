@@ -59,6 +59,8 @@ interface Seat {
   from?: string;
   /** Normalized watch code from the request URL. */
   code?: string;
+  /** It asked to watch, and the answer waits for the "guesses" object. */
+  joining?: boolean;
   id?: number;
 }
 
@@ -178,7 +180,7 @@ export class Live extends DurableObject<LiveEnv> {
   }
 
   async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): Promise<void> {
-    const { id } = seat(ws);
+    const { id, joining } = seat(ws);
     if (this.tooMany(ws, id === 0 ? PLAYER_RATE : WATCHER_RATE)) return drop(ws, 1008);
     if (typeof message !== "string") {
       if (id !== 0 || message.byteLength <= PIECE_HEAD || message.byteLength > MAX_PIECE) return drop(ws, 1008);
@@ -192,6 +194,8 @@ export class Live extends DurableObject<LiveEnv> {
     const msg = message.length <= MAX_TEXT ? parse(message) : null;
     if (!msg) return drop(ws, 1003);
     if (id === undefined) {
+      // One connection is one watcher.
+      if (joining) return unseat(ws);
       if (msg.protocol !== PROTOCOL) return refuse(ws, "The room server has another version of live watching. Update Podrace.");
       if (msg.t === "open") return this.open(ws, msg);
       if (msg.t === "watch") return this.watch(ws, msg);
@@ -281,7 +285,13 @@ export class Live extends DurableObject<LiveEnv> {
     } else {
       // Guessing codes is slowed down: guesses.ts says what counts.
       const { from, code } = seat(ws);
-      if (from !== undefined && (await this.guesser().guessRefused(from))) return refuse(ws, TOO_MANY_WATCH);
+      if (from !== undefined) {
+        ws.serializeAttachment({ ...seat(ws), joining: true } satisfies Seat);
+        const refused = await this.guesser().guessRefused(from);
+        // It closed meanwhile, or was closed.
+        if (!seat(ws).joining) return;
+        if (refused) return refuse(ws, TOO_MANY_WATCH);
+      }
       run = this.run;
       if (!run) {
         if (from !== undefined && code) await this.guesser().guessWrong(from, code);

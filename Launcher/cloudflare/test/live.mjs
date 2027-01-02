@@ -201,6 +201,23 @@ const tests = {
     player.send({ t: "close" });
   },
 
+  async "a connection takes one place, and none once it has closed"() {
+    if (!DEV) return "needs --dev";
+    const { code, player } = await share();
+    // The server looks the address up before it gives a place. Meanwhile these ask again, or leave.
+    const hello = { t: "watch", protocol: 1, name: "Many" };
+    const [many, gone] = [new Client(code, undefined, address()), new Client(code, undefined, address())];
+    await Promise.all([many, gone].map((c) => new Promise((resolve) => (c.ws.onopen = resolve))));
+    for (let i = 0; i < 5; i++) many.send(hello);
+    gone.send(hello);
+    await gone.close();
+    const closed = await Promise.race([many.closed.then(() => true), new Promise((r) => setTimeout(r, 1000))]);
+    assert.ok(closed, "it took more than one place");
+    const ada = await watch(code, "Ada", undefined, address());
+    assert.equal(ada.joined.id, 1);
+    player.send({ t: "close" });
+  },
+
   async "too many wrong watch codes are refused for a while"() {
     if (!DEV) return "needs --dev";
     const [home, other] = [address(), address()];
