@@ -6,7 +6,7 @@ use std::io;
 use std::path::Path;
 
 use crate::replays::RoomSplit;
-use crate::replays;
+use crate::{replays, video_chapters};
 use super::{open_contents, playback_data, PcPlaybackData};
 
 /// The most of the time between two sittings that a video of a run shows.
@@ -32,6 +32,8 @@ pub struct RunTimeline {
     marks: Vec<u8>,
     // The same sparse clock sent to replay_time in replay-run.h, only needed for video cuts.
     video_ticks: Vec<(u32, u32)>,
+    /// When it went into each level, for a video's chapters.
+    levels: Vec<(u32, i32)>,
 }
 
 impl RunTimeline {
@@ -102,6 +104,9 @@ impl RunTimeline {
             if paths.len() > 1 {
                 add(format!("{} 5 -1", base + 1));
             }
+            if most_closed.is_some() {
+                run.levels.extend(found.rooms.iter().map(|room| (base + room.start_frame, room.level)));
+            }
             for marker in found.markers.iter().filter(|m| (1..=found.frames).contains(&m.frame)) {
                 let kind = match marker.kind {
                     replays::MarkerKind::Level => 1,
@@ -126,6 +131,15 @@ impl RunTimeline {
         let (at, ms) = self.video_ticks[..next].last().copied().unwrap_or_default();
         let time = ms.saturating_add(replays::frames_ms(frame - at, false));
         self.video_ticks.get(next).map_or(time, |&(_, limit)| time.min(limit))
+    }
+
+    /// The chapters of a video with these frames, or with all of them.
+    pub fn video_chapters(&self, range: Option<(u32, u32)>) -> Vec<video_chapters::Mark> {
+        let (first, last) = range.unwrap_or((0, self.total));
+        let begins = range.map_or(0, |_| self.video_ms(first));
+        let seconds = |frame| f64::from(self.video_ms(frame).saturating_sub(begins)) / 1000.0;
+        let marks = video_chapters::entered(self.levels.clone(), first, last);
+        marks.into_iter().map(|(frame, name)| (video_chapters::At::Seconds(seconds(frame)), name)).collect()
     }
 
     /// First game step at or after the cut. A load or a closed game may span many video frames
@@ -216,5 +230,21 @@ mod tests {
         assert!(times((1, 600), 30000, 31000).is_err());
         let chapter = Clip::Chapter { bounds: (301, 600), entered: 361, end: 401 };
         assert_eq!(run.clip(chapter).unwrap(), Some((301, 580)));
+    }
+
+    #[test]
+    fn a_videos_chapters_count_loads_and_start_where_it_does() {
+        let run = RunTimeline {
+            total: 3600,
+            // Frame 601 comes after a wait of 30 seconds.
+            video_ticks: vec![(1, 0), (601, 40_000)],
+            levels: vec![(1, 124), (301, 0), (601, 7), (1801, 14), (2401, 23)],
+            ..Default::default()
+        };
+        let said = |range, seconds| video_chapters::text(&run.video_chapters(range), &[0.0], seconds);
+        let all = "0:00 Negotiations\n0:40 Invasion of Naboo\n1:00 Escape from Naboo\n1:10 Mos Espa Podrace";
+        assert_eq!(said(None, 90.0).unwrap(), all);
+        let part = "0:00 Invasion of Naboo\n0:20 Escape from Naboo\n0:30 Mos Espa Podrace";
+        assert_eq!(said(Some((601, 3600)), 50.0).unwrap(), part);
     }
 }

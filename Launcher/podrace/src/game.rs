@@ -300,7 +300,7 @@ pub fn video_parts(frames: u32) -> usize {
 }
 
 /// The frames that each of `parts` emulators plays of the `first` to `last` of a recording, both included.
-fn split(first: u32, last: u32, parts: usize) -> Vec<(u32, u32)> {
+pub fn split(first: u32, last: u32, parts: usize) -> Vec<(u32, u32)> {
     let (frames, parts) = (u64::from(last - first) + 1, parts as u64);
     let at = |part: u64| first + (frames * part / parts) as u32;
     (0..parts).map(|part| (at(part), at(part + 1) - 1)).collect()

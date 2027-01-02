@@ -39,7 +39,7 @@ Runners submit a video to [speedrun.com](https://www.speedrun.com/lsw), as they 
 a replay.
 
 - Done: the size and the disk space needed are shown before saving, with a question when there isn't enough.
-- **Copy YouTube chapters**.
+- Done: **Copy YouTube chapters**, beside a video that was saved.
 - A choice for smaller files.
 - Tests for cancelling, a missing source, a failed encoder and a full disk.
 - Faster exports. A change to what the games run raises `LINK_COMPAT`, so those go in together.

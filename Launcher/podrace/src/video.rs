@@ -371,6 +371,8 @@ pub struct Summary {
     /// Whichever is larger is what a faster computer would have to be faster at.
     pub for_games: Duration,
     pub for_encoders: Duration,
+    /// When each part begins in it, in seconds.
+    pub starts: Vec<f64>,
 }
 
 struct Shared {
@@ -1068,9 +1070,11 @@ fn encode_sound(shared: &Shared, sound: &Sound) -> Result<Option<PathBuf>, Strin
 
 /// Joins the parts' pictures as they are and encodes the sound beside them. Gives back the frames it added
 /// between parts.
-fn join(shared: &Shared, parts: &[Part]) -> Result<u64, String> {
+/// How many black pictures that took, and the picture that each part begins with.
+fn join(shared: &Shared, parts: &[Part]) -> Result<(u64, Vec<u64>), String> {
     let list = shared.dir.join("parts.txt");
     let (mut names, mut sound, mut added) = (String::new(), Sound { pieces: Vec::new() }, 0);
+    let (mut starts, mut pictures) = (Vec::new(), 0);
     for (index, part) in parts.iter().enumerate() {
         if part.header.rate != parts[0].header.rate {
             return Err("Two parts of the run don't fit: they have different numbers of pictures a second.".into());
@@ -1080,6 +1084,8 @@ fn join(shared: &Shared, parts: &[Part]) -> Result<u64, String> {
             names += &listed(&black(shared, index, frames, part.header.rate)?);
             added += frames;
         }
+        starts.push(pictures + frames);
+        pictures += frames + part.frames;
         sound.pieces.push((samples, None));
         let path = shared.part(index, "pcm");
         let length = std::fs::metadata(&path).map_err(|e| format!("Couldn't read {}: {e}", path.display()))?.len();
@@ -1132,7 +1138,7 @@ fn join(shared: &Shared, parts: &[Part]) -> Result<u64, String> {
         mux(None)?;
     }
     std::fs::rename(&whole, &shared.wish.out).map_err(|e| unwritten(&shared.wish.out, &e))?;
-    Ok(added)
+    Ok((added, starts))
 }
 
 /// A video being made. Dropping it stops the work and removes what was written so far.
@@ -1240,11 +1246,14 @@ impl Job {
                 (work.wake)();
                 let rate = parts[0].header.rate;
                 let joining = Instant::now();
-                let frames = parts.iter().map(|p| p.frames).sum::<u64>() + join(&work, &parts)?;
+                let (added, starts) = join(&work, &parts)?;
+                let frames = parts.iter().map(|p| p.frames).sum::<u64>() + added;
+                let seconds = |frames: u64| frames as f64 * f64::from(rate.1) / f64::from(rate.0);
                 Ok(Summary {
                     out: work.wish.out.clone(),
                     frames,
-                    seconds: frames as f64 * f64::from(rate.1) / f64::from(rate.0),
+                    seconds: seconds(frames),
+                    starts: starts.into_iter().map(seconds).collect(),
                     took: began.elapsed(),
                     joining: joining.elapsed(),
                     held: parts.iter().map(|p| p.held).sum(),
@@ -1774,7 +1783,7 @@ mod tests {
         let State::Done(summary) = wait(&job) else {
             panic!("{:?}", job.state());
         };
-        assert_eq!((summary.frames, summary.seconds), (240, 4.0));
+        assert_eq!((summary.frames, summary.seconds, summary.starts), (240, 4.0, vec![0.0, 1.5]));
         assert_eq!(probe(&ffmpeg, &wish.out, "stream=codec_name,nb_read_frames").split_once(' ').unwrap().0, "h264,240");
     }
 
