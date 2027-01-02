@@ -670,6 +670,8 @@ add_library(core
   Rollback/ShowInput.h
   Rollback/SoloRun.cpp
   Rollback/SoloRun.h
+  Rollback/StateCheck.cpp
+  Rollback/StateCheck.h
   Rollback/StateStore.cpp
   Rollback/RamWatch.cpp
   Rollback/RamWatch.h
@@ -680,6 +682,8 @@ add_library(core
   Rollback/Rollback.h
   Rollback/SeekCapture.cpp
   Rollback/SeekCapture.h
+  Rollback/UnusedMemory.cpp
+  Rollback/UnusedMemory.h
   Rollback/SessionPort.cpp
   Rollback/Nv12.h
   Rollback/VideoExport.cpp
