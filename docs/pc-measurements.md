@@ -692,7 +692,7 @@ makes the check for DXVK, which took the game 0.3 s. `starts_the_game` in `pc/he
 check to the game: 2.93 s, where a start without it took 3.12 in the same runs.
 
 **What it costs while it waits:** 105 to 113 MB in 11 programs, and 5 ms of processor time a second. Wine's controller driver wakes 1,000 times
-a second for it, which SDL does without a window of its own. So it ends after 5 minutes without input, or one behind another window.
+a second meanwhile. So it ends after 5 minutes without input, or one behind another window.
 
 **What a game in there gets:** the same files in every program, the same window, and its own sound device. `checks.py quick` passes.
 

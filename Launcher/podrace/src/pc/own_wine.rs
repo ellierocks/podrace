@@ -17,6 +17,8 @@
 
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use super::{ensure_prefix, find_runner, needs_wine, prefix, prefix_ready, wayland, wine_command};
@@ -33,6 +35,8 @@ const CURRENT: &str = "current";
 const REFUSED: &str = "refused";
 const DOWNLOADS: &str = ".download";
 const UNPACKING: &str = ".unpack-";
+/// In a prefix that shares its files with the Wine it belongs to.
+const SHARED: &str = ".podrace-shared";
 /// Wine's first start sets itself up before the check runs, and a slow disk makes that long.
 const TRIAL_LIMIT: Duration = Duration::from_secs(90);
 
@@ -193,6 +197,9 @@ pub fn set_up(data: &Path, kind: Kind, build: &Build, log: &Path) -> Result<Stat
 fn try_out(data: &Path, kind: Kind, build: &Path, log: &Path) -> Result<(), String> {
     let new = prefix_of(build);
     ensure_prefix(&new, log)?;
+    if let Err(e) = share_files(build, &AtomicBool::new(false)) {
+        eprintln!("Podrace: {} takes twice the room: {e}", build.display());
+    }
     let runner = find_runner()?;
     if !needs_wine(&runner) {
         return Ok(());
@@ -280,6 +287,95 @@ fn clean_up_kind(data: &Path, kind: Kind, wanted: bool) {
             remove(&entry.path());
         }
     }
+}
+
+/// Stops when it's dropped.
+pub struct Sharing(Arc<AtomicBool>);
+
+impl Sharing {
+    /// Nothing may start in those prefixes meanwhile.
+    pub fn working(&self) -> bool {
+        Arc::strong_count(&self.0) > 1
+    }
+}
+
+impl Drop for Sharing {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+}
+
+/// Does `share_files` in the background for what an older Podrace set up. None if there is nothing to do.
+pub fn share(data: &Path) -> Option<Sharing> {
+    let builds = [Kind::Proton, Kind::Wayland].into_iter().filter_map(|kind| Some(current(data, kind)?.1));
+    let builds: Vec<_> = builds.filter(|build| !prefix_of(build).join(SHARED).exists()).collect();
+    if !kept() || builds.is_empty() {
+        return None;
+    }
+    let sharing = Sharing(Arc::default());
+    let stop = sharing.0.clone();
+    std::thread::spawn(move || {
+        for build in builds.iter().filter(|build| !in_use(build)) {
+            if let Err(e) = share_files(build, &stop) {
+                eprintln!("Podrace: {} still takes twice the room: {e}", build.display());
+            }
+        }
+    });
+    Some(sharing)
+}
+
+/// A new prefix has copies of most of Wine's own files. This makes each of them another name of the one in `lib`,
+/// which saves half the room. Nobody may write to a shared file, or Wine would spoil its own when it updates the
+/// prefix. What it can't write to it replaces.
+#[cfg(target_os = "linux")]
+fn share_files(build: &Path, stop: &AtomicBool) -> std::io::Result<()> {
+    use std::os::unix::fs::MetadataExt;
+    /// What a new name ends in until it takes the copy's place.
+    const SHARING: &str = ".podrace-sharing";
+    if unsafe { libc::geteuid() } == 0 {
+        // Root may write to any file.
+        return Ok(());
+    }
+    let files = |folder: &str| -> std::io::Result<Vec<_>> {
+        let (folder, mut found) = (build.join(folder), Vec::new());
+        update::collect(&folder, Path::new(""), &mut found)?;
+        let files = found.into_iter().map(|path| (folder.join(&path), path.file_name().map(|name| name.to_ascii_lowercase())));
+        Ok(files.filter(|(path, _)| !path.is_symlink()).collect())
+    };
+    let own = files("lib")?;
+    for (copy, name) in files("prefix/drive_c/windows")? {
+        // There may be one for 32 bits and one for 64.
+        for (file, _) in own.iter().filter(|(_, own)| *own == name) {
+            if stop.load(Ordering::Relaxed) {
+                return Ok(());
+            }
+            let about = file.metadata()?;
+            let shared = about.ino() == copy.metadata()?.ino();
+            if !shared && !update::same(file, &copy)? {
+                continue;
+            }
+            let mut rights = about.permissions();
+            rights.set_readonly(true);
+            std::fs::set_permissions(file, rights)?;
+            if !file.metadata()?.permissions().readonly() {
+                return Err(std::io::Error::other("files can't be protected on this disk"));
+            }
+            if !shared {
+                let mut new = copy.clone().into_os_string();
+                new.push(SHARING);
+                let _ = std::fs::remove_file(&new);
+                std::fs::hard_link(file, &new)?;
+                std::fs::rename(&new, &copy)?;
+            }
+            break;
+        }
+    }
+    std::fs::write(prefix_of(build).join(SHARED), "")
+}
+
+#[cfg(not(target_os = "linux"))]
+fn share_files(_: &Path, _: &AtomicBool) -> std::io::Result<()> {
+    Ok(())
 }
 
 /// Whether a program from this folder is running.
@@ -481,6 +577,45 @@ mod tests {
         clean_up(data.path(), false);
         assert!(a.is_dir() && !b.exists());
         assert_eq!(current(data.path(), Kind::Wayland), None);
+    }
+
+    #[test]
+    fn a_prefix_shares_the_files_that_wine_copied_into_it() {
+        use std::os::unix::fs::MetadataExt;
+        let data = tempfile::tempdir().unwrap();
+        let build = fake(data.path(), "11.0-3");
+        let prefix = prefix_of(&build);
+        for (path, text) in [
+            ("lib/wine/i386-windows/user32.dll", "for 32 bits"),
+            ("lib/wine/x86_64-windows/user32.dll", "for 64 bits"),
+            ("lib/wine/x86_64-windows/d3d9.dll", "Wine's"),
+            ("prefix/drive_c/windows/syswow64/user32.dll", "for 32 bits"),
+            ("prefix/drive_c/windows/system32/User32.dll", "for 64 bits"),
+            ("prefix/drive_c/windows/system32/d3d9.dll", "DXVK's"),
+            ("prefix/drive_c/windows/system32/User32.dll.podrace-sharing", "left by one that was killed"),
+            ("prefix/drive_c/game/user32.dll", "for 64 bits"),
+        ] {
+            std::fs::create_dir_all(build.join(path).parent().unwrap()).unwrap();
+            std::fs::write(build.join(path), text).unwrap();
+        }
+        std::os::unix::fs::symlink("nowhere", prefix.join("drive_c/windows/user32.dll")).unwrap();
+        let file = |path: &str| std::fs::metadata(build.join(path)).unwrap().ino();
+
+        share_files(&build, &AtomicBool::new(true)).unwrap();
+        assert!(!prefix.join(SHARED).exists());
+        for _ in 0..2 {
+            share_files(&build, &AtomicBool::new(false)).unwrap();
+            assert!(std::fs::metadata(build.join("lib/wine/i386-windows/user32.dll")).unwrap().permissions().readonly());
+            assert!(prefix.join(SHARED).exists());
+            assert_eq!(file("prefix/drive_c/windows/syswow64/user32.dll"), file("lib/wine/i386-windows/user32.dll"));
+            assert_eq!(file("prefix/drive_c/windows/system32/User32.dll"), file("lib/wine/x86_64-windows/user32.dll"));
+            assert_eq!(std::fs::read(prefix.join("drive_c/windows/system32/d3d9.dll")).unwrap(), b"DXVK's");
+            assert_ne!(file("prefix/drive_c/game/user32.dll"), file("lib/wine/x86_64-windows/user32.dll"));
+            assert!(!prefix.join("drive_c/windows/system32/User32.dll.podrace-sharing").exists());
+        }
+        // Wine can't write to its own file through the prefix, and it can all be deleted.
+        assert!(std::fs::write(prefix.join("drive_c/windows/syswow64/user32.dll"), "").is_err());
+        std::fs::remove_dir_all(&build).unwrap();
     }
 
     /// PODRACE_WINE_KIND: wayland, for that one. PODRACE_WINE_DATA: a data folder to fill. PODRACE_PC_RUNNER: podrace-pc.exe.

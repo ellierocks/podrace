@@ -165,7 +165,8 @@ impl App {
         }
         // None before the first look.
         let settled = self.own_wine.as_ref().is_some_and(|s| s.doing().is_none())
-            && self.wayland_wine.as_ref().is_none_or(|s| s.doing().is_none());
+            && self.wayland_wine.as_ref().is_none_or(|s| s.doing().is_none())
+            && self.wine_sharing.as_ref().is_none_or(|s| !s.working());
         let prefix = pc::game_prefix(&self.dirs.data, &self.settings.pc_display());
         (settled && pc::held::can_hold(&prefix)).then_some(prefix)
     }
