@@ -21,9 +21,8 @@ Before proposing or building a feature, read what is [out of scope](docs/ROADMAP
 - A check you had to build to find a fault goes into the PR with its recordings, so the next thread starts with it.
 - Don't hold a PR for in-game checks: Ellie tests in a beta. Put what she should try, and what you couldn't check, under
   `## To try` in its description, which `publish-beta.sh` collects.
-- Replays are tiny, last forever, play back perfectly and jump anywhere at once. All four, in both versions. The recording is all
-  that a replay may leave on the disk: nothing beside it, such as the saved states of 1.0 to 1.2 that took gigabytes for
-  megabytes of recordings. Later versions still play every recording.
+- A replay is one small file. It plays back perfectly, jumps anywhere at once and still plays in every later version, with no other
+  files made for it, hidden or temporary.
 - What Ellie asked for is the whole of it. If it seems to need a trade-off (disk, memory, waiting, quality, an older file that stops
   working), stop before building it and give her the cost in numbers. A cost in a guide, a PR or a commit isn't telling her.
 - Anything new that Podrace keeps on a player's disk needs Ellie's yes, and the launcher shows its size. A size given to her or to
