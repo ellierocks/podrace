@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
+#include "device-table.h"
 #include "link.h"
 
 // D3D objects never enter the simulation image. Replaying the game's draw
@@ -482,17 +483,17 @@ static HRESULT WINAPI create_block(IDirect3DDevice9 *d, D3DSTATEBLOCKTYPE type,
     return watch_block(stock.CreateStateBlock(d, type, block), block);
 }
 
+static HRESULT WINAPI end_block(IDirect3DDevice9 *d, IDirect3DStateBlock9 **block) {
+    recording = FALSE;
+    return watch_block(table_end_block(d, stock.EndStateBlock, block), block);
+}
+
 // What is set while recording goes to the block, not the device.
 static HRESULT WINAPI begin_block(IDirect3DDevice9 *d) {
     if (!unfiltered(d) && deferred)
         flush(d);
     recording = TRUE;
-    return stock.BeginStateBlock(d);
-}
-
-static HRESULT WINAPI end_block(IDirect3DDevice9 *d, IDirect3DStateBlock9 **block) {
-    recording = FALSE;
-    return watch_block(stock.EndStateBlock(d, block), block);
+    return table_begin_block(d, stock.BeginStateBlock, stock.EndStateBlock, end_block);
 }
 
 // D3DX's effects only set device state in a pass, so without draws there is nothing to set it
