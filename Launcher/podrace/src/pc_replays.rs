@@ -167,8 +167,6 @@ pub struct Seen {
     began: Option<u64>,
     /// It loads a save, and starts no New Game before that.
     continues: bool,
-    /// A run ends in it.
-    ended: bool,
     start_saves: BTreeMap<String, String>,
     end_saves: BTreeMap<String, String>,
     /// When its first frame was, and when it loaded (`Clock::loading`).
@@ -644,7 +642,9 @@ fn goes_on(group: &[PcReplay], next: &PcReplay) -> bool {
     let saved = |(name, sum): (&String, &String)| name.ends_with("/LSW.BIN") && was.start_saves.get(name) != Some(sum);
     let closed = a.started + u64::from(was.length / 1000);
     let soon = b.started <= closed + MAX_AUTO_CHAIN_GAP_SECS && group.iter().any(PcReplay::has_run);
-    if soon && is.continues && !was.ended && was.end_saves == is.start_saves && was.end_saves.iter().any(saved) {
+    // What comes after a whole run isn't part of it. An episode's end isn't that, as runs take them in any order.
+    let over = || merge(group.to_vec()).attempts.last().is_some_and(|attempt| attempt.run.is_over());
+    if soon && is.continues && was.end_saves == is.start_saves && was.end_saves.iter().any(saved) && !over() {
         return true;
     }
     // Those from before 0.9.2 don't say, but nothing else starts the game again that soon.
@@ -729,7 +729,6 @@ fn load_whole(path: &Path) -> Result<(PcReplay, Contents), OpenError> {
         length: found.clock.ms(found.frames),
         began: found.began,
         continues: first == Some(RoomKind::Continue),
-        ended: found.rooms.iter().any(|r| r.kind == RoomKind::RunEnd),
         start_saves: found.start_saves.clone(),
         end_saves: found.end_saves.clone(),
         first: found.clock.ms(1),

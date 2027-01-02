@@ -324,6 +324,12 @@ impl Run {
         Verdict::NotComplete(self.missing())
     }
 
+    /// Nothing of it is left to play: it completes a category, or all of the story but what a mod skips.
+    pub fn is_over(&self) -> bool {
+        let done = |chapter: usize| self.skipped.contains(&chapter) || self.story().iter().any(|end| end.chapter == chapter);
+        !self.complete().is_empty() || self.start.is_some() && (0..STORY).all(done)
+    }
+
     /// How it's known to be practice, if it is. A run that was finished never is.
     pub fn practice(&self) -> Option<String> {
         let why = match self.jumped {
