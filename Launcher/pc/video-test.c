@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // A picture that the graphics card makes NV12 is the one that the processor makes, and what the game had set on
-// its device is as it was.
+// its device is as it was. So is the device's table of functions, where Podrace's own are in the game.
 #include <assert.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -109,51 +109,6 @@ static void check(IDirect3DDevice9 *d, const IDirect3DDevice9Vtbl *own, int widt
     free(made);
 }
 
-// TEMPORARY: which of the device's functions are others after each step.
-static IDirect3DDevice9Vtbl was;
-static void look(IDirect3DDevice9 *d, const char *step) {
-    void **now = (void **)d->lpVtbl, **then = (void **)&was;
-    printf("TABLE %s (table at %p):", step, (void *)d->lpVtbl);
-    for (unsigned i = 0; i < sizeof(was) / sizeof(void *); ++i)
-        if (now[i] != then[i])
-            printf(" %u", i);
-    printf("\n");
-    was = *d->lpVtbl;
-}
-static void explore(IDirect3DDevice9 *d) {
-    IDirect3DStateBlock9 *block = NULL;
-    DWORD value = 0;
-    was = *d->lpVtbl;
-    look(d, "start");
-    void(STDMETHODCALLTYPE * volatile old)(void) = (void *)d->lpVtbl->SetRenderState;
-    d->lpVtbl->SetRenderState(d, D3DRS_CULLMODE, D3DCULL_CCW);
-    look(d, "set");
-    d->lpVtbl->BeginStateBlock(d);
-    look(d, "begin");
-    ((HRESULT(STDMETHODCALLTYPE *)(IDirect3DDevice9 *, D3DRENDERSTATETYPE, DWORD))old)(d, D3DRS_CULLMODE, D3DCULL_NONE);
-    d->lpVtbl->SetRenderState(d, D3DRS_ZENABLE, D3DZB_FALSE);
-    d->lpVtbl->EndStateBlock(d, &block);
-    look(d, "end");
-    d->lpVtbl->GetRenderState(d, D3DRS_CULLMODE, &value);
-    printf("TABLE a setting through the old function while recording: %s\n", value == D3DCULL_NONE ? "at once" : "recorded");
-    block->lpVtbl->Capture(block);
-    look(d, "capture");
-    block->lpVtbl->Apply(block);
-    look(d, "apply");
-    block->lpVtbl->Release(block);
-    d->lpVtbl->CreateStateBlock(d, D3DSBT_ALL, &block);
-    look(d, "create all");
-    block->lpVtbl->Capture(block);
-    look(d, "capture all");
-    block->lpVtbl->Apply(block);
-    look(d, "apply all");
-    block->lpVtbl->Release(block);
-    d->lpVtbl->SetFVF(d, D3DFVF_XYZRHW | D3DFVF_TEX4);
-    d->lpVtbl->SetVertexShader(d, NULL);
-    look(d, "format");
-    d->lpVtbl->SetFVF(d, D3DFVF_XYZ);
-}
-
 int main(void) {
     static const int sizes[][2] = {{640, 480}, {854, 480}, {960, 720}, {1920, 1440}, {2560, 1440}, {18, 16}};
     setvbuf(stdout, NULL, _IONBF, 0);
@@ -162,7 +117,6 @@ int main(void) {
     IDirect3DVertexBuffer9 *stream;
     if (!d)
         return 0;
-    explore(d);
     // As in the game, where only what presentation.h has hooks for is there.
     static IDirect3DDevice9Vtbl own;
 #define OWN(name) own.name = d->lpVtbl->name
@@ -178,8 +132,10 @@ int main(void) {
     OK(d->lpVtbl->SetSamplerState(d, 0, D3DSAMP_MAGFILTER, D3DTEXF_ANISOTROPIC));
     OK(d->lpVtbl->SetViewport(d, &(D3DVIEWPORT9){3, 4, 21, 22, 0.25f, 0.75f}));
     OK(d->lpVtbl->SetScissorRect(d, &(RECT){5, 6, 27, 28}));
+    const IDirect3DDevice9Vtbl table = *d->lpVtbl;
     for (unsigned i = 0; i < ARRAYSIZE(sizes); ++i)
         check(d, &own, sizes[i][0], sizes[i][1]);
+    assert(!memcmp(&table, d->lpVtbl, sizeof(table)));
     puts("ok");
     return 0;
 }

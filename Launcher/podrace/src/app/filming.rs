@@ -614,6 +614,12 @@ impl App {
         let Some(film) = self.pc_film(number) else { return };
         match status.as_str() {
             "ended" => _ = film.said.insert(part, detail),
+            // Where Wine may choose its threads' priorities, it has raised them since the game was found.
+            #[cfg(target_os = "linux")]
+            "playing" => {
+                let to = video::env_parts(&film.to[part]).0.to_owned();
+                std::thread::spawn(move || crate::background::game_gives_way(pc::EXE_NAME, "PODRACE_VIDEO", &to));
+            }
             // The rest would be filmed for nothing: a video shows a run as it was played.
             "mismatch" => {
                 let start = film.run.run_frame(film.pieces[part].recording, 0);
