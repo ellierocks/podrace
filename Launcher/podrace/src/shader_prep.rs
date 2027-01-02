@@ -156,21 +156,8 @@ fn compile(key: &Key, data: &Path, user: &Path, shared: &Mutex<Shared>) -> std::
 }
 
 fn command(key: &Key, user: &Path) -> Command {
-    // Behind everything else on the PC, the launcher too.
-    let mut command = if cfg!(unix) {
-        let mut nice = Command::new("nice");
-        nice.args(["-n", "10"]).arg(&key.emulator);
-        nice
-    } else {
-        Command::new(&key.emulator)
-    };
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        const BELOW_NORMAL_PRIORITY_CLASS: u32 = 0x4000;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        command.creation_flags(BELOW_NORMAL_PRIORITY_CLASS | CREATE_NO_WINDOW);
-    }
+    let mut command = Command::new(&key.emulator);
+    crate::background::gives_way(&mut command);
     for (var, _) in std::env::vars_os() {
         if var.to_str().is_some_and(|var| var.starts_with("ORCA_LINK")) {
             command.env_remove(var);

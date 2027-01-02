@@ -99,6 +99,9 @@ pub enum Reads {
     /// it is only told which slot to read. `copies`: it makes a copy of each picture first, for an encoder
     /// that keeps pictures for longer than a game has slots to spare.
     Memory { copies: bool },
+    /// From the memory too, but an NVIDIA card fetches the pictures from there itself. Its encoder otherwise
+    /// has the processor copy each one, into memory that is slow to write.
+    Card,
 }
 
 fn words(text: &str) -> Vec<String> {
@@ -137,11 +140,11 @@ pub fn encoders() -> Vec<Encoder> {
 
 impl Encoder {
     /// The same encoder for a video that this many games play for at once. A graphics card encodes only so
-    /// many pictures a second however many games send them, and NVIDIA's take a quarter more of them in the
+    /// many pictures a second however many games send them, and NVIDIA's take up to a quarter more of them in the
     /// plainer kind of H.264, for files an eighth larger that look the same. With fewer games the card isn't
     /// what they wait for.
-    pub fn for_games(mut self, games: usize) -> Encoder {
-        if self.name == "NVIDIA" && games >= 3 {
+    pub fn for_games(mut self, games: usize, wish: &Wish, maker: Maker) -> Encoder {
+        if self.name == "NVIDIA" && games >= enough_for_a_card(wish, maker).min(3) {
             self.args.extend(words("-profile:v baseline"));
         }
         self
@@ -162,12 +165,7 @@ pub fn find_ffmpeg() -> Option<PathBuf> {
 fn quiet(ffmpeg: &Path) -> Command {
     let mut command = Command::new(ffmpeg);
     command.args(["-hide_banner", "-loglevel", "error", "-nostdin", "-y"]);
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        command.creation_flags(CREATE_NO_WINDOW);
-    }
+    crate::background::gives_way(&mut command);
     command
 }
 
@@ -184,14 +182,19 @@ fn picture_input(command: &mut Command, wish: &Wish, rate: (u32, u32)) {
         .args(["-framerate", &format!("{}/{}", rate.0, rate.1), "-i", "pipe:0"]);
 }
 
-/// The same pictures read from the shared memory at `ring`, by an FFmpeg that can (`Reads::Memory`).
-fn memory_input(command: &mut Command, wish: &Wish, rate: (u32, u32), ring: &Path, copies: bool) {
+/// The same pictures read from the shared memory at `ring`, by an FFmpeg that can (`Reads::Memory` and `Reads::Card`).
+fn memory_input(command: &mut Command, wish: &Wish, rate: (u32, u32), ring: &Path, reads: Reads) {
     command
         // It would read pictures ahead to learn what it is told here, and a picture read ahead is a slot kept.
         .args(["-nofind_stream_info", "-f", "podrace_ring"])
         .args(words(COLOUR))
         .args(["-video_size", &format!("{}x{}", wish.width, wish.height)])
-        .args(["-framerate", &format!("{}/{}", rate.0, rate.1), "-ring_copy", if copies { "1" } else { "0" }])
+        .args(["-framerate", &format!("{}/{}", rate.0, rate.1)])
+        .args(match reads {
+            Reads::Memory { copies: true } => &["-ring_copy", "1"][..],
+            Reads::Card => &["-ring_card", "1"],
+            _ => &[],
+        })
         .arg("-ring")
         .arg(ring)
         .args(["-i", "pipe:0"]);
@@ -220,11 +223,12 @@ const KEEPS_AFTER: Duration = Duration::from_secs(3);
 /// Tries the encoder on a few pictures in shared memory, which says whether it works here at all and how it
 /// is to read: None if it doesn't that way. It is told of three and has to give the first back before it
 /// hears that no more come. One that doesn't would leave a game without a slot to write in, so it gets copies.
-fn try_memory(ffmpeg: &Path, encoder: &Encoder, wish: &Wish) -> Option<Reads> {
+/// `reads`: how it is tried. What a card fetches is a copy already.
+fn try_memory(ffmpeg: &Path, encoder: &Encoder, wish: &Wish, reads: Reads) -> Option<Reads> {
     static TRIES: AtomicU64 = AtomicU64::new(0);
     let ring = Ring::create(&format!("try-{}", TRIES.fetch_add(1, Ordering::Relaxed)), wish.width, wish.height)?;
     let mut command = quiet(ffmpeg);
-    memory_input(&mut command, wish, (60, 1), ring.path(), false);
+    memory_input(&mut command, wish, (60, 1), ring.path(), reads);
     command.args(&encoder.args).args(["-f", "null", "-"]);
     command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
     let mut child = command.spawn().ok()?;
@@ -241,19 +245,21 @@ fn try_memory(ffmpeg: &Path, encoder: &Encoder, wish: &Wish) -> Option<Reads> {
     let worked = child.wait().is_ok_and(|status| status.success());
     let _ = reader.join();
     let all = usize::from(soon) + frees.try_iter().count() == 3;
-    (told && worked && all).then_some(Reads::Memory { copies: !soon })
+    (told && worked && all).then_some(if soon || reads == Reads::Card { reads } else { Reads::Memory { copies: true } })
 }
 
 /// The first encoder that works on this computer at this size. It encodes a few black pictures with each.
 pub fn choose_encoder(ffmpeg: &Path, wish: &Wish) -> Result<Encoder, String> {
     let black = stream::black(wish.width, wish.height);
     let mut last = String::new();
-    // For comparing the ways in a test: "pipe", or "copy" for the memory with a copy of each picture.
+    // For comparing the ways in a test: "pipe", "memory", or "copy" for the memory with a copy of each picture.
     let only = if cfg!(test) { std::env::var("PODRACE_TEST_VIDEO_READS").ok() } else { None };
     let memory = only.as_deref() != Some("pipe") && reads_memory(ffmpeg);
     for encoder in encoders() {
         // From the memory where that works: it is the quicker way, and shows that the encoder works too.
-        if let Some(reads) = memory.then(|| try_memory(ffmpeg, &encoder, wish)).flatten() {
+        let card = only.is_none() && encoder.name == "NVIDIA";
+        let ways = [card.then_some(Reads::Card), Some(Reads::Memory { copies: false })].into_iter().flatten();
+        if let Some(reads) = ways.filter(|_| memory).find_map(|reads| try_memory(ffmpeg, &encoder, wish, reads)) {
             let reads = if only.as_deref() == Some("copy") { Reads::Memory { copies: true } } else { reads };
             return Ok(Encoder { reads, ..encoder });
         }
@@ -296,14 +302,31 @@ pub fn work_order(costs: impl Iterator<Item = u32>) -> std::collections::VecDequ
     jobs.into_iter().map(|(index, _)| index).collect()
 }
 
-/// How many videos this encoder makes at the same time here, up to `MOST_AT_ONCE`. A graphics card's driver
-/// may allow two or three, and something else may be using them.
-pub fn at_once(ffmpeg: &Path, encoder: &Encoder, wish: &Wish, wanted: usize) -> usize {
+/// What plays a run for a video, and about how many pictures a second one of it makes where nothing holds it up
+/// (docs/pc-measurements.md).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Maker {
+    Pc = 500,
+    GameCube = 250,
+}
+
+/// How many games keep a graphics card's encoder busy with pictures of this size, and one more for when another loads.
+/// Any after that would only wait for the encoder, each with a game's memory.
+fn enough_for_a_card(wish: &Wish, maker: Maker) -> usize {
+    // What NVIDIA's takes a second, however large the pictures are.
+    const PIXELS: u32 = 1_750_000_000;
+    (PIXELS / (wish.width * wish.height)).div_ceil(maker as u32) as usize + 1
+}
+
+/// How many videos this encoder makes at the same time here, as far as `wanted` and as far as it helps. A graphics
+/// card's driver may allow two or three, and something else may be using them.
+pub fn at_once(ffmpeg: &Path, encoder: &Encoder, wish: &Wish, maker: Maker, wanted: usize) -> usize {
     // choose_encoder already proved that one session works.
     let wanted = wanted.clamp(1, MOST_AT_ONCE);
     if wanted == 1 || !encoder.hardware {
         return wanted;
     }
+    let wanted = wanted.min(enough_for_a_card(wish, maker));
     let black = stream::black(wish.width, wish.height);
     let started = (0..wanted).filter_map(|_| {
         let mut command = quiet(ffmpeg);
@@ -682,12 +705,9 @@ fn write_pictures(
             Some(Step::Show { pixels, repeat_last }) => {
                 if encoder.is_none() {
                     let mut command = quiet(&shared.ffmpeg);
-                    let memory = match (shared.encoder.reads, ring) {
-                        (Reads::Memory { copies }, Some(ring)) => Some((ring, copies)),
-                        _ => None,
-                    };
+                    let memory = ring.filter(|_| shared.encoder.reads != Reads::Pipe);
                     match memory {
-                        Some((ring, copies)) => memory_input(&mut command, &shared.wish, header.rate, ring.path(), copies),
+                        Some(ring) => memory_input(&mut command, &shared.wish, header.rate, ring.path(), shared.encoder.reads),
                         None => picture_input(&mut command, &shared.wish, header.rate),
                     }
                     command
@@ -1430,7 +1450,7 @@ mod tests {
             return;
         };
         let sizes = [(64, 48), (854, 480)];
-        for ((width, height), encoder) in sizes.into_iter().flat_map(|size| ways(&maker(&ffmpeg)).into_iter().map(move |way| (size, way))) {
+        for ((width, height), encoder) in sizes.into_iter().flat_map(|size| ways(&maker(&ffmpeg), size).into_iter().map(move |way| (size, way))) {
             let reads = encoder.reads;
             let dir = tempfile::tempdir().unwrap();
             let wish = Wish { out: dir.path().join("run.mp4"), width, height };
@@ -1471,16 +1491,16 @@ mod tests {
         let can = reads_memory(&maker(&ffmpeg)) && Ring::create("test-can", 64, 48).is_some();
         // Where the test is run to see that way work, it mustn't pass for not having tried.
         assert!(can || std::env::var_os("PODRACE_TEST_VIDEO_MEMORY").is_none(), "this FFmpeg doesn't read from shared memory");
-        let tried = try_memory(&maker(&ffmpeg), &software(), &wish);
-        assert_eq!(tried, can.then_some(Reads::Memory { copies: false }));
+        let memory = Reads::Memory { copies: false };
+        assert_eq!(try_memory(&maker(&ffmpeg), &software(), &wish, memory), can.then_some(memory));
         if std::env::var_os("PODRACE_TEST_VIDEO_READS").is_none() {
             let chosen = choose_encoder(&maker(&ffmpeg), &wish).unwrap();
-            assert_eq!(matches!(chosen.reads, Reads::Memory { .. }), can, "{chosen:?}");
+            assert_eq!(chosen.reads != Reads::Pipe, can, "{chosen:?}");
         }
         // One that doesn't work isn't taken for one that keeps its pictures.
         let none = Encoder { args: words("-c:v no_such_encoder"), ..software() };
         let began = Instant::now();
-        assert_eq!(try_memory(&maker(&ffmpeg), &none, &wish), None);
+        assert_eq!(try_memory(&maker(&ffmpeg), &none, &wish, memory), None);
         assert!(began.elapsed() < KEEPS_AFTER);
     }
 
@@ -1507,11 +1527,15 @@ mod tests {
         std::env::var_os("PODRACE_TEST_VIDEO_FFMPEG").map_or_else(|| checks.to_owned(), PathBuf::from)
     }
 
-    /// The same in every way that this FFmpeg can be given pictures.
-    fn ways(ffmpeg: &Path) -> Vec<Encoder> {
+    /// An encoder for every way that this FFmpeg can be given pictures of this size here. For the one in which an
+    /// NVIDIA card fetches them itself, it's that card's.
+    fn ways(ffmpeg: &Path, (width, height): (u32, u32)) -> Vec<Encoder> {
+        let wish = Wish { out: PathBuf::new(), width, height };
+        let card = encoders().into_iter().find(|encoder| encoder.name == "NVIDIA").map(|encoder| Encoder { reads: Reads::Card, ..encoder });
+        let card = card.filter(|encoder| reads_memory(ffmpeg) && try_memory(ffmpeg, encoder, &wish, Reads::Card).is_some());
         let memory = [false, true].map(|copies| Encoder { reads: Reads::Memory { copies }, ..software() });
         let memory = memory.into_iter().filter(|_| reads_memory(ffmpeg));
-        std::iter::once(software()).chain(memory).collect()
+        std::iter::once(software()).chain(memory).chain(card).collect()
     }
 
     fn probe(ffmpeg: &Path, out: &Path, entries: &str) -> String {
@@ -1656,6 +1680,14 @@ mod tests {
     }
 
     #[test]
+    fn larger_pictures_need_fewer_games_for_a_graphics_card() {
+        let sizes = [(960, 720), (1440, 1080), (1920, 1080), (1920, 1440), (2560, 1440), (3840, 2160)];
+        let enough = |maker| sizes.map(|(width, height)| enough_for_a_card(&Wish { out: PathBuf::new(), width, height }, maker));
+        assert_eq!(enough(Maker::Pc), [7, 4, 3, 3, 2, 2]);
+        assert_eq!(enough(Maker::GameCube), [12, 6, 5, 4, 3, 2]);
+    }
+
+    #[test]
     fn a_games_place_and_its_shared_memory_are_told_apart() {
         assert_eq!(env_parts("5000:1920x1080"), ("5000:1920x1080", None));
         assert_eq!(env_parts("5000:64x48@/dev/shm/x-1"), ("5000:64x48", Some(Path::new("/dev/shm/x-1"))));
@@ -1707,7 +1739,7 @@ mod tests {
     fn the_processor_encodes_as_many_videos_at_once_as_asked() {
         let Some(ffmpeg) = find_ffmpeg() else { return };
         let wish = Wish { out: PathBuf::new(), width: 64, height: 48 };
-        assert_eq!(at_once(&maker(&ffmpeg), &encoders().pop().unwrap(), &wish, 2), 2);
+        assert_eq!(at_once(&maker(&ffmpeg), &encoders().pop().unwrap(), &wish, Maker::Pc, 2), 2);
     }
 
     /// A combined run's recordings each count from their own start. The video has one after the other.
