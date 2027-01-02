@@ -9,12 +9,14 @@
 //! differs from GameCube's `PODR` (`replays.rs`), so neither kind can be opened as the other.
 
 mod format;
+mod old;
 mod packed;
 mod recorded;
 mod timeline;
 
 pub use format::*;
-pub use packed::{as_recorded, open_unpacked, pack, ForGame};
+pub use old::OldOnes;
+pub use packed::{as_recorded, keep_still, open_unpacked, pack, ForGame};
 pub use recorded::*;
 pub use timeline::*;
 
@@ -567,6 +569,7 @@ pub(crate) fn finalize(
 }
 
 pub fn delete(path: &Path) -> io::Result<()> {
+    let _still = keep_still();
     fs::remove_file(path)
 }
 
@@ -764,8 +767,9 @@ pub fn load(path: &Path) -> Option<PcReplay> {
 
 /// Every saved PC recording, newest first, with the ones this PC made marked.
 pub fn recordings(data: &Path) -> Vec<PcReplay> {
-    let recorded_sizes: HashSet<u64> = recorded(data).into_iter().map(|(_, size)| size).collect();
     let mut replays = list(&root(data));
+    // Read after them, as a packed file is noted before it takes its recording's place.
+    let recorded_sizes: HashSet<u64> = recorded(data).unwrap_or_default().into_iter().map(|(_, size)| size).collect();
     for replay in &mut replays {
         replay.own = recorded_sizes.contains(&replay.size);
         if replay.truncated && replay.own {
@@ -908,7 +912,10 @@ pub(crate) fn copy_whole(src: &Path, dst: &Path) -> io::Result<()> {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use std::collections::BTreeSet;
     use std::io::{Read, Seek, SeekFrom, Write};
+    use std::sync::atomic::AtomicBool;
+    use std::time::{Duration, Instant};
 
     fn sample_meta() -> PcMeta {
         PcMeta {
@@ -1528,8 +1535,12 @@ pub(crate) mod tests {
     }
 
     /// A recording with states in it that are much alike, as the game's are.
-    fn with_states(root: &Path, footer: bool) -> PathBuf {
-        let path = create(root, &sample_meta(), &sample_mods(), &sample_saves()).unwrap();
+    pub(crate) fn with_states(root: &Path, footer: bool) -> PathBuf {
+        with_states_by(root, &sample_meta(), footer)
+    }
+
+    fn with_states_by(root: &Path, meta: &PcMeta, footer: bool) -> PathBuf {
+        let path = create(root, meta, &sample_mods(), &sample_saves()).unwrap();
         for part in 0..4u32 {
             let values = part * 5_000..part * 5_000 + 25_000;
             let state: Vec<u8> = values.flat_map(|n| n.wrapping_mul(0x9e37_79b9).to_le_bytes()).collect();
@@ -1684,6 +1695,120 @@ pub(crate) mod tests {
         let before = fs::read(&small).unwrap();
         pack(&small).unwrap();
         assert_eq!(fs::read(&small).unwrap(), before);
+    }
+
+    fn now(data: &Path) {
+        old::work(data, &AtomicBool::new(true));
+    }
+
+    #[test]
+    fn old_recordings_get_packed_and_what_is_not_whole_stays() {
+        let data = tempfile::tempdir().unwrap();
+        let root = root(data.path());
+        let own = with_states(&root, true);
+        remember(data.path(), &own).unwrap();
+        let theirs = with_states(&root, false);
+        append_footer(&theirs, 240, 3);
+
+        let cut_off = with_states(&root, false);
+        let damaged = with_states(&root, true);
+        let mut bytes = fs::read(&damaged).unwrap();
+        let middle = bytes.len() / 2;
+        bytes[middle] ^= 0x40;
+        fs::write(&damaged, bytes).unwrap();
+        let older = as_version(&own, FORMAT_DESYNCED);
+        // Only the Podrace that made it plays this one.
+        let before_1_0 = PcMeta { link_compat: Some(FIRST_PLAYABLE_COMPAT - 1), ..sample_meta() };
+        let before_1_0 = with_states_by(&root, &before_1_0, true);
+        let begun = begin(data.path(), &sample_meta(), &sample_mods(), &sample_saves()).unwrap();
+        append_frames_chunk(&begun, 1, &[(1, 2); 600], &[(1, 1)]);
+        append_footer(&begun, 600, 1);
+        let locked = with_states(&root, true);
+        let read_only = |on| {
+            let mut may = fs::metadata(&locked).unwrap().permissions();
+            may.set_readonly(on);
+            fs::set_permissions(&locked, may).unwrap();
+        };
+        read_only(true);
+
+        let id = |path: &Path| crate::jump_files::pc_recording(File::open(path).unwrap()).unwrap().0;
+        let about = |path: &Path| (fs::metadata(path).unwrap().modified().unwrap(), id(path), recorded_here(data.path(), path));
+        let all = [&own, &theirs, &cut_off, &damaged, &older, &before_1_0, &begun, &locked];
+        let before = all.map(|path| (path, fs::read(path).unwrap(), about(path)));
+        assert!(before[0].2 .2 && !before[1].2 .2);
+        now(data.path());
+        for (path, bytes, was) in &before {
+            let found = fs::read(path).unwrap();
+            if *path == &own || *path == &theirs {
+                assert!(found.len() * 2 < bytes.len(), "{} of {}", found.len(), bytes.len());
+                assert_eq!(fs::read(ForGame::open(path).unwrap()).unwrap(), *bytes);
+            } else {
+                assert_eq!(found, *bytes);
+            }
+            assert_eq!(about(path), *was);
+        }
+        // Nothing is left over, and the list knows the new files already.
+        let files: BTreeSet<_> = fs::read_dir(&root).unwrap().map(|file| file.unwrap().path()).collect();
+        let expected = all.into_iter().cloned().chain([root.join(replays::INDEX)]).collect();
+        assert_eq!(files, expected);
+        let index = fs::read_to_string(root.join(replays::INDEX)).unwrap();
+        assert!(index.contains(&format!("\"size\":{}", fs::metadata(&own).unwrap().len())));
+        // There is nothing to look for after that.
+        let later = with_states(&root, true);
+        let size = fs::metadata(&later).unwrap().len();
+        now(data.path());
+        assert_eq!(fs::metadata(&later).unwrap().len(), size);
+        read_only(false);
+    }
+
+    #[test]
+    fn a_recording_stays_while_something_needs_it() {
+        let data = tempfile::tempdir().unwrap();
+        let root = root(data.path());
+        let path = with_states(&root, true);
+        let whole = fs::read(&path).unwrap();
+        // The game opens it by its name.
+        let game = ForGame::open(&path).unwrap();
+        now(data.path());
+        assert_eq!(fs::read(game.as_ref()).unwrap(), whole);
+        drop(game);
+
+        // Something wrote to it since.
+        let part = || packed::pack_beside(&path, &whole).unwrap().unwrap();
+        assert!(packed::replace(&path, part(), |_| false).is_err());
+        // Nobody can tell whether it's this PC's.
+        remember(data.path(), &path).unwrap();
+        let list = data.path().join("pc-recorded.txt");
+        let noted = fs::read_to_string(&list).unwrap();
+        fs::write(&list, b"\xff").unwrap();
+        now(data.path());
+        assert_eq!(fs::read(&path).unwrap(), whole);
+        // A power cut left the last line without its end.
+        fs::write(&list, noted.trim_end()).unwrap();
+
+        // Someone copies it, or opens it a second time.
+        let still = keep_still();
+        let old = OldOnes::pack(data.path());
+        old.may_work(true);
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(fs::read(&path).unwrap(), whole);
+        drop(still);
+        let until = Instant::now() + Duration::from_secs(20);
+        while fs::read(&path).unwrap() == whole && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(fs::read(ForGame::open(&path).unwrap()).unwrap(), whole);
+        assert!(fs::metadata(&path).unwrap().len() * 2 < whole.len() as u64);
+        assert!(recorded_here(data.path(), &path));
+
+        // One that was deleted doesn't come back.
+        fs::write(&path, &whole).unwrap();
+        assert!(recorded_here(data.path(), &path));
+        let part = part();
+        delete(&path).unwrap();
+        assert_eq!(packed::replace(&path, part, |_| true).unwrap_err().kind(), io::ErrorKind::NotFound);
+        let left = |file: io::Result<fs::DirEntry>| file.unwrap().file_name().to_string_lossy().starts_with(packed::PACKING);
+        assert!(!path.exists() && !fs::read_dir(&root).unwrap().any(left));
     }
 
     /// How small real recordings get, and what that takes: PODRACE_PC_REPLAYS=a.podrace-pc:b.podrace-pc

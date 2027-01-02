@@ -15,12 +15,12 @@ This page is the specification. The code is
 - A chunk's tag never changes its meaning, and its fields never move. New information gets a new
   tag. A reader skips tags it doesn't know.
 - The version rises only when the framing below changes.
-- An update never deletes or rewrites a replay.
+- An update never deletes a replay or changes what is in it. [Packing](#packed) one keeps every byte.
 
 Opening a file and playing it back exactly are different things. Playback runs the game with today's
 Podrace, so a change to how Podrace runs the game can make an old run differ. The states in the file
 then carry playback past the difference. The file names the release that made it, and that release
-plays it exactly.
+plays it exactly, unless a later one has [packed](#packed) it since.
 
 ## Framing
 
@@ -63,7 +63,9 @@ desynced.
 ## Packed
 
 The game writes version 4. Once the run is over, the launcher packs the file in its place, to about a
-quarter of its [size](#size). Recordings from before it did that stay as they are.
+quarter of its [size](#size). 1.2.2 was the first to do that. Recordings from 1.0.0 to 1.2.1 are packed once
+nothing else runs, but for those that are cut off, damaged or read-only. What is packed has to give back every
+byte before it takes the recording's place.
 
 | Bytes | Packed file |
 |---|---|

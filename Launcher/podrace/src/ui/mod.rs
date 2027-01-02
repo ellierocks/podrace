@@ -80,6 +80,7 @@ impl eframe::App for App {
         if self.busy_for_update() {
             self.wine_sharing = None;
         }
+        self.pack_old_pc_replays();
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {

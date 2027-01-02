@@ -256,6 +256,21 @@ impl App {
         }
     }
 
+    /// Older PC recordings are packed for as long as nothing else has to do with recordings or runs a game.
+    pub(crate) fn pack_old_pc_replays(&mut self) {
+        let busy = self.busy()
+            || !self.pc_replay_finalizers.is_empty()
+            || self.pc_replays_loading
+            || self.pc_preparer.busy()
+            || self.check.is_some()
+            || self.shader_prep.is_some()
+            || self.sharing.is_some()
+            || self.console_copy.is_some();
+        if let Some(old) = &self.old_pc_replays {
+            old.may_work(!busy);
+        }
+    }
+
     /// Deletes an attempt of a recording that has others, which its files stay for. They go with the last of them.
     pub(crate) fn delete_attempt(&mut self, key: &attempts::RunKey) -> std::io::Result<()> {
         let folder = key.path.parent().unwrap_or(&key.path).to_owned();

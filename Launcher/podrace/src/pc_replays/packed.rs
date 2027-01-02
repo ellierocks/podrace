@@ -5,7 +5,7 @@
 use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, Cursor, Read, Seek, Write};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use tempfile::TempPath;
 use zstd::stream::raw::CParameter;
@@ -65,18 +65,18 @@ pub fn as_recorded(file: File) -> io::Result<Box<dyn Read>> {
     Ok(Box::new(BufReader::with_capacity(64 << 10, Cursor::new(first).chain(UpToDamage(rest)).take(MOST))))
 }
 
-fn is_packed(mut file: &File) -> io::Result<bool> {
+fn is_version(mut file: &File, version: u16) -> io::Result<bool> {
     let mut first = Vec::new();
     file.take(HEADER_SIZE as u64).read_to_end(&mut first)?;
     file.rewind()?;
-    Ok(first == header(FORMAT_PACKED))
+    Ok(first == header(version))
 }
 
 /// Opens a recording to read as the game writes it or wrote it. What that unpacks goes once it's closed.
 pub fn open_unpacked(path: &Path) -> io::Result<File> {
     // Opened only once, as it may be packed at any moment after its game has closed.
     let file = File::open(path)?;
-    if !is_packed(&file)? {
+    if !is_version(&file, FORMAT_PACKED)? {
         return Ok(file);
     }
     let mut unpacked = tempfile::tempfile()?;
@@ -85,20 +85,42 @@ pub fn open_unpacked(path: &Path) -> io::Result<File> {
     Ok(unpacked)
 }
 
+/// The recordings that games have as they are, and not a copy of.
+static WITH_GAMES: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+
+/// No recording is replaced by a packed one for as long as this is held. It's for whoever opens one twice.
+pub fn keep_still() -> MutexGuard<'static, Vec<PathBuf>> {
+    WITH_GAMES.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Whether the recording is as the game writes it, and so could be packed.
+pub(super) fn is_unpacked(path: &Path) -> io::Result<bool> {
+    let file = File::open(path)?;
+    Ok(is_version(&file, FORMAT_VERSION)? && file.metadata()?.len() <= MOST)
+}
+
 /// Packs a recording that is over, in its place. One that is packed or that wouldn't get smaller stays as it is, and
 /// so does one that couldn't be packed.
 pub fn pack(path: &Path) -> io::Result<()> {
-    let whole = fs::read(path)?;
-    if !whole.starts_with(&header(FORMAT_VERSION)) || whole.len() as u64 > MOST {
+    if !is_unpacked(path)? {
         return Ok(());
     }
+    let whole = fs::read(path)?;
+    match pack_beside(path, &whole)? {
+        Some(part) => replace(path, part, |now| now.len() == whole.len() as u64),
+        None => Ok(()),
+    }
+}
+
+/// Packs this recording, all of which is `whole`, to a file beside it. None if that wouldn't be smaller.
+pub(super) fn pack_beside(path: &Path, whole: &[u8]) -> io::Result<Option<TempPath>> {
     let first = unpacked_part(&mut &whole[..])?;
     let mut packer = zstd::bulk::Compressor::new(LEVEL)?;
     packer.set_parameter(CParameter::WindowLog(WINDOW_LOG))?;
     packer.set_parameter(CParameter::ChecksumFlag(true))?;
     let packed = packer.compress(&whole[first.len()..])?;
     if first.len() + packed.len() >= whole.len() {
-        return Ok(());
+        return Ok(None);
     }
     // A name of its own, so that nothing else can write to it before it takes the recording's place.
     let folder = path.parent().unwrap_or(Path::new("."));
@@ -108,22 +130,44 @@ pub fn pack(path: &Path) -> io::Result<()> {
     part.write_all(&first[HEADER_SIZE..])?;
     part.write_all(&packed)?;
     // The run is as old as this, not the packing.
-    part.as_file().set_modified(fs::metadata(path)?.modified()?)?;
+    let about = fs::metadata(path)?;
+    part.as_file().set_permissions(about.permissions())?;
+    part.as_file().set_modified(about.modified()?)?;
     part.as_file().sync_all()?;
     // Closed, as Windows renames no open file.
     let part = part.into_temp_path();
     // The recording goes for good, so what is on the disk now has to have all of it.
-    let mut again = Vec::with_capacity(whole.len());
-    as_recorded(File::open(&part)?)?.read_to_end(&mut again)?;
-    if again != whole {
+    if !is_all_of(as_recorded(File::open(&part)?)?, whole)? {
         return Err(io::Error::new(io::ErrorKind::InvalidData, "it came out different"));
     }
-    if fs::metadata(path)?.len() != whole.len() as u64 {
-        return Err(io::Error::other("something still writes to it"));
+    Ok(Some(part))
+}
+
+fn is_all_of(mut read: impl Read, mut whole: &[u8]) -> io::Result<bool> {
+    let mut some = [0; 64 << 10];
+    loop {
+        let found = match read.read(&mut some)? {
+            0 => return Ok(whole.is_empty()),
+            size => &some[..size],
+        };
+        match whole.strip_prefix(found) {
+            Some(rest) => whole = rest,
+            None => return Ok(false),
+        }
     }
-    update::rename(&part, path)?;
+}
+
+/// Puts a packed file in the place of its recording, if that is still the `same`.
+pub(super) fn replace(path: &Path, part: TempPath, same: impl Fn(&fs::Metadata) -> bool) -> io::Result<()> {
+    update::once_free(|| {
+        let with_games = keep_still();
+        if with_games.iter().any(|used| used == path) || !same(&fs::metadata(path)?) {
+            return Err(io::Error::other("something still uses it"));
+        }
+        fs::rename(&part, path)
+    })?;
     // Before its new checksum is noted, or a power cut could leave the old file with that.
-    update::sync_folder(folder);
+    update::sync_folder(path.parent().unwrap_or(Path::new(".")));
     Ok(())
 }
 
@@ -131,19 +175,38 @@ pub fn pack(path: &Path) -> io::Result<()> {
 #[derive(Clone)]
 pub struct ForGame {
     path: PathBuf,
-    _unpacked: Option<Arc<TempPath>>,
+    _until_over: Arc<UntilOver>,
+}
+
+enum UntilOver {
+    Unpacked { _goes: TempPath },
+    AsItIs(PathBuf),
 }
 
 impl ForGame {
     pub fn open(path: &Path) -> io::Result<Self> {
+        let mut with_games = keep_still();
         let file = File::open(path)?;
-        if !is_packed(&file)? {
-            return Ok(Self { path: path.to_owned(), _unpacked: None });
+        if !is_version(&file, FORMAT_PACKED)? {
+            with_games.push(path.to_owned());
+            return Ok(Self { path: path.to_owned(), _until_over: Arc::new(UntilOver::AsItIs(path.to_owned())) });
         }
+        drop(with_games);
         let mut unpacked = tempfile::Builder::new().prefix("podrace-").suffix(&format!(".{EXTENSION}")).tempfile()?;
         io::copy(&mut as_recorded(file)?, &mut unpacked)?;
         let unpacked = unpacked.into_temp_path();
-        Ok(Self { path: unpacked.to_path_buf(), _unpacked: Some(Arc::new(unpacked)) })
+        Ok(Self { path: unpacked.to_path_buf(), _until_over: Arc::new(UntilOver::Unpacked { _goes: unpacked }) })
+    }
+}
+
+impl Drop for UntilOver {
+    fn drop(&mut self) {
+        if let Self::AsItIs(path) = self {
+            let mut with_games = keep_still();
+            if let Some(at) = with_games.iter().position(|used| used == path) {
+                with_games.swap_remove(at);
+            }
+        }
     }
 }
 

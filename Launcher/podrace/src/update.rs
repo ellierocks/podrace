@@ -960,12 +960,17 @@ pub(crate) const SHARING_VIOLATION: i32 = 32;
 
 /// A virus scanner may hold a file that was just written for a moment.
 pub(crate) fn rename(from: &Path, to: &Path) -> std::io::Result<()> {
+    once_free(|| fs::rename(from, to))
+}
+
+/// On Windows, tries again for up to a second while something else holds a file.
+pub(crate) fn once_free(work: impl Fn() -> std::io::Result<()>) -> std::io::Result<()> {
     let held = |e: &std::io::Error| {
         e.kind() == std::io::ErrorKind::PermissionDenied || e.raw_os_error() == Some(SHARING_VIOLATION)
     };
     let mut tries = if cfg!(windows) { 20 } else { 0 };
     loop {
-        match fs::rename(from, to) {
+        match work() {
             Err(e) if tries > 0 && held(&e) => tries -= 1,
             done => return done,
         }
