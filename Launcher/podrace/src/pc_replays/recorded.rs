@@ -205,6 +205,7 @@ pub(super) fn noted_saves(data: &Path, path: &Path, end_saves: &mut BTreeMap<Str
 }
 
 /// Whether this PC recorded this file and it hasn't changed since.
+#[cfg(test)]
 pub fn recorded_here(data: &Path, path: &Path) -> bool {
     is_noted(data, path).unwrap_or(false)
 }

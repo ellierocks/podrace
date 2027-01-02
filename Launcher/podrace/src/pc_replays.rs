@@ -16,7 +16,9 @@ mod timeline;
 
 pub use format::*;
 pub use old::OldOnes;
-pub use packed::{as_recorded, keep_still, pack, ForGame, Recorded};
+pub use packed::{keep_still, pack, ForGame, Recorded};
+#[cfg(test)]
+use packed::as_recorded;
 pub use recorded::*;
 pub use timeline::*;
 
