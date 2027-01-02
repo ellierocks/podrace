@@ -117,7 +117,7 @@ pub fn wait_until_over(path: &Path) {
     }
 }
 
-pub(super) fn has_end(path: &Path) -> io::Result<bool> {
+fn has_end(path: &Path) -> io::Result<bool> {
     let (mut file, mut end) = (File::open(path)?, *FOOTER_MAGIC);
     file.seek(SeekFrom::End(-((end.len() + CHECKSUM_SIZE) as i64)))?;
     file.read_exact(&mut end)?;

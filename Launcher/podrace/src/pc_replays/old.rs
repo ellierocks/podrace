@@ -9,8 +9,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::thread::{self, Thread};
 
-use super::format::open_contents;
-use super::recorded::{has_end, is_noted, remember, unfinished};
+use sha2::{Digest, Sha256};
+
+use super::format::{open_contents, OpenError};
+use super::recorded::{is_noted, recorded, remember, unfinished};
 use super::{packed, recordings, root, EXTENSION};
 
 pub struct OldOnes {
@@ -50,8 +52,9 @@ pub(super) fn work(data: &Path, idle: &AtomicBool) {
     if done(data).exists() || tempfile::tempfile_in(root(data)).is_err() {
         return;
     }
+    let Ok(found) = find(data) else { return };
     let mut all = true;
-    for path in find(data) {
+    for path in found {
         wait();
         // The disk may be too full for this one and not for a smaller one, which makes room.
         if let Err(e) = pack(data, &path) {
@@ -67,42 +70,45 @@ pub(super) fn work(data: &Path, idle: &AtomicBool) {
     recordings(data);
 }
 
-/// Those that aren't packed, the largest first. One that the player has made read-only stays as it is, and so does one
+/// Recordings that are over, the largest first. One that the player has made read-only stays as it is, and so does one
 /// with another name somewhere, which would only take more space.
-fn find(data: &Path) -> Vec<PathBuf> {
+fn find(data: &Path) -> io::Result<Vec<PathBuf>> {
     let mut found: Vec<(u64, PathBuf)> = Vec::new();
-    for entry in fs::read_dir(root(data)).into_iter().flatten().flatten() {
+    for entry in fs::read_dir(root(data))? {
+        let entry = entry?;
         let path = entry.path();
         // This says what a link is, and not what it leads to.
-        let Ok(about) = entry.metadata() else { continue };
+        let about = entry.metadata()?;
         #[cfg(unix)]
         if std::os::unix::fs::MetadataExt::nlink(&about) > 1 {
             continue;
         }
-        let whole = path.extension().is_some_and(|e| e == EXTENSION)
+        let over = path.extension().is_some_and(|e| e == EXTENSION)
             && about.is_file()
             && !about.permissions().readonly()
-            && !unfinished(data).join(entry.file_name()).exists()
-            && packed::is_unpacked(&path).unwrap_or(false)
-            && has_end(&path).unwrap_or(false);
-        if whole {
+            && !unfinished(data).join(entry.file_name()).exists();
+        if over {
             found.push((about.len(), path));
         }
     }
     found.sort_by_key(|(size, _)| Reverse(*size));
-    found.into_iter().map(|(_, path)| path).collect()
+    Ok(found.into_iter().map(|(_, path)| path).collect())
 }
 
 fn pack(data: &Path, path: &Path) -> io::Result<()> {
-    // What can still be read of a damaged one isn't worth a risk.
-    if !open_contents(path).is_ok_and(|found| found.complete) {
+    if !packed::is_unpacked(path)? {
         return Ok(());
     }
-    let about = fs::metadata(path)?;
-    let (own, whole) = (is_noted(data, path)?, fs::read(path)?);
+    let (about, whole) = (fs::metadata(path)?, fs::read(path)?);
+    // What can still be read of a damaged one isn't worth a risk.
+    match open_contents(path) {
+        Ok(found) if found.complete => {}
+        Err(OpenError::Io(e)) => return Err(e),
+        _ => return Ok(()),
+    }
     let Some(part) = packed::pack_beside(path, &whole)? else { return Ok(()) };
     // The packed one is as much this PC's. It's noted first, as a note of one that isn't there harms nobody.
-    if own {
+    if recorded(data)?.contains(&(format!("{:x}", Sha256::digest(&whole)), about.len())) {
         remember(data, &part)?;
         if !is_noted(data, &part)? {
             return Err(io::Error::other("it couldn't be noted"));
