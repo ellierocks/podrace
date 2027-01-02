@@ -75,7 +75,7 @@ constexpr int LEVEL_STATE_GAP = 30;
 constexpr int MIN_STRETCH = 60 * 10;
 // Restoring a state takes about as long as replaying this many frames.
 constexpr int JUMP_WORTH = 30;
-// A whole picture is worth replaying this many frames for, which takes under a second.
+// A right picture is worth replaying this many frames for, which takes under a second.
 constexpr int GO_BACK_WORTH = 60 * 5;
 // A part of a video plays this many frames before its first one and after its last one, unseen, for
 // the sound that goes with them (VideoExport.h).
@@ -191,6 +191,13 @@ struct Player
   bool jumped = false;
   // The last frame looked at isn't the one before this.
   bool landed = false;
+  // The frame before this one was drawn.
+  bool drawn = false;
+  // The pause or load whose picture was kept in this viewing (PodraceReplay::KeptPictureMarker).
+  // -1: none was, or a wrong one, as it came on a frame that wasn't drawn.
+  int kept_picture = -1;
+  // A seek first goes to this one, for its picture. -1: it doesn't.
+  int fetching = -1;
   bool retried = false;
   // Preparing: the parts that are still to be played, each from a state to another.
   std::vector<std::pair<int, int>> holes;
@@ -717,6 +724,7 @@ void SampleLiveMarkers(Core::System& system, Player& player, int frame, bool* le
     player.last_loading = loading;
     if (loading)
     {
+      player.kept_picture = player.drawn ? frame : -1;
       const PodraceReplay::Marker m{static_cast<u32>(frame), PodraceReplay::kMarkerLoad, 1,
                                     prog->pending};
       AddMarkerSorted(m);
@@ -729,6 +737,7 @@ void SampleLiveMarkers(Core::System& system, Player& player, int frame, bool* le
     player.last_paused = prog->paused;
     if (prog->paused)
     {
+      player.kept_picture = player.drawn ? frame : -1;
       const PodraceReplay::Marker m{static_cast<u32>(frame), PodraceReplay::kMarkerPause, 1, 0};
       AddMarkerSorted(m);
       if (!player.OnlyForward())
@@ -810,6 +819,14 @@ void Redraw()
   });
 }
 
+// The marker of the last picture that the game kept up to `frame`, or -1.
+int KeptPictureAt(int frame)
+{
+  std::lock_guard lock(s_ui_mutex);
+  const auto marker = PodraceReplay::KeptPictureMarker(s_markers, static_cast<u32>(frame));
+  return marker ? static_cast<int>(*marker) : -1;
+}
+
 void UpdateSeek(Player& player, int frame, bool new_target)
 {
   const s64 now = NowMs();
@@ -862,9 +879,10 @@ void UpdateSeek(Player& player, int frame, bool new_target)
   }
   if (TheSettings()->prepare)
     return;
-  if (frame > player.target - ARRIVE_FRAMES)
+  if (frame > player.target - ARRIVE_FRAMES || KeptPictureAt(frame + 1) >= frame)
   {
-    // The picture that stays on screen builds on the ones before it.
+    // The picture that stays on screen builds on the ones before it. The one that the game keeps
+    // when a pause or a load begins is drawn over the frame before that and the first one of it.
     s_show_seek_preview = true;
   }
   else if (now >= player.next_preview_ms)
@@ -911,6 +929,28 @@ bool Jump(Core::System& system, Player& player, int limit, int* frame)
     return true;
   }
   return false;
+}
+
+// The marker of the kept picture that the game shows at `frame` when it isn't there, or -1.
+int MissingPicture(Core::System& system, const Player& player, int frame)
+{
+  const auto progress = PodraceReplay::ReadLsw1Progress(system);
+  const int marker = progress && progress->shows_kept_picture ? KeptPictureAt(frame) : -1;
+  return marker > 0 && marker != player.kept_picture ? marker : -1;
+}
+
+// A jump into a pause or a wipe leaves out the frame whose picture the game shows there, so goes to
+// that first. OnBoundary goes on with the seek once it's drawn. True if it moved.
+bool FetchPicture(Core::System& system, Player& player, int* frame)
+{
+  const int marker = MissingPicture(system, player, *frame);
+  if (marker < 0)
+    return false;
+  const auto before = player.cache.Nearest(marker - 1);
+  if (!before || marker - *before > GO_BACK_WORTH || !Jump(system, player, marker - 1, frame))
+    return false;
+  player.fetching = marker;
+  return true;
 }
 
 // Goes to the start of the next part to play. True if it is elsewhere.
@@ -1033,9 +1073,11 @@ void EndStretch(Core::System& system, Player& player, int frame, bool matches)
 bool Seek(Core::System& system, Player& player, int requested, int* frame, bool* moved)
 {
   s_stage.store(Stage::Playing, std::memory_order_relaxed);
+  player.fetching = -1;
   // Already on screen, unless the seek before this one was still on its way.
   if (requested == player.running && *frame == player.running + 1 &&
-      player.target <= player.running)
+      player.target <= player.running &&
+      (player.rough || MissingPicture(system, player, *frame) < 0))
   {
     player.target = requested;
     return true;
@@ -1070,15 +1112,20 @@ bool Seek(Core::System& system, Player& player, int requested, int* frame, bool*
     player.landed = true;
     player.last_checked_frame = -1;
     *frame = kept;
+    FetchPicture(system, player, frame);
     *moved = true;
     return true;
   }
   // Forcing an undo window before a paused click can skip the only state in a level.
   const auto best = player.cache.Nearest(limit);
   if (requested >= *frame && (!best || *best <= *frame + JUMP_WORTH))
+  {
+    *moved = FetchPicture(system, player, frame) || *moved;
     return true;
+  }
   if (Jump(system, player, limit, frame))
   {
+    FetchPicture(system, player, frame);
     *moved = true;
     return true;
   }
@@ -1450,6 +1497,7 @@ std::optional<int> OnBoundary(Core::System& system,
            player.cache.Nearest(JumpLimit(player)).value_or(0) > JUMP_WORTH)
   {
     moved = Jump(system, player, JumpLimit(player), &frame) || moved;
+    FetchPicture(system, player, &frame);
   }
 
   PollControllerShortcuts(player);
@@ -1491,6 +1539,15 @@ std::optional<int> OnBoundary(Core::System& system,
         End(system, player, "couldn't restore a stored state", true);
         return std::nullopt;
       }
+    }
+
+    if (player.fetching >= 0 && frame > player.fetching)
+    {
+      // Its picture is there now.
+      player.fetching = -1;
+      const int limit = JumpLimit(player);
+      if (player.cache.Nearest(limit).value_or(0) > frame)
+        moved = Jump(system, player, limit, &frame) || moved;
     }
 
     if (!player.stretches.empty() &&
@@ -1671,11 +1728,14 @@ std::optional<int> OnBoundary(Core::System& system,
 
     // The process playing ahead may have got further than this seek.
     if (frame + JUMP_WORTH * 2 < player.target && frame % JUMP_WORTH == 0 && !s.prepare &&
-        !player.OnlyForward() &&
+        !player.OnlyForward() && player.fetching < 0 &&
         player.cache.Nearest(JumpLimit(player)).value_or(0) > frame + JUMP_WORTH * 2)
     {
       if (Jump(system, player, JumpLimit(player), &frame))
+      {
+        FetchPicture(system, player, &frame);
         moved = true;
+      }
     }
     break;
   }
@@ -1690,6 +1750,7 @@ std::optional<int> OnBoundary(Core::System& system,
   s_frame.store(frame, std::memory_order_relaxed);
   ApplySpeed(system, player);
   UpdateSeek(player, frame, new_target);
+  player.drawn = player.seeking ? s_show_seek_preview : !s_skip_render_frame;
   if (s.prepare && player.cache.Has(frame))
     NoteSeen(player, frame);
   if (VideoExport::Wanted() && !player.seeking)

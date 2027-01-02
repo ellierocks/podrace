@@ -29,6 +29,10 @@ namespace
 constexpr u32 kLsw1LevelAddress = 0x804093AC;
 constexpr u32 kLsw1PendingLevelAddress = 0x804093B0;
 constexpr u32 kLsw1PausedAddress = 0x8040912C;
+// The game draws a picture that it kept behind a menu or a load, or wipes from it to the next room
+// (fn_8009E8B4).
+constexpr u32 kLsw1KeptPictureAddress = 0x80408F20;
+constexpr u32 kLsw1WipeAddress = 0x80408F14;
 constexpr u32 kLsw1CardAddress = 0x8040a434;
 constexpr u32 kLsw1FreePlayAddress = 0x804091F8;
 constexpr u32 kLsw1StatusSkipHookAddress = 0x800A170C;
@@ -197,6 +201,8 @@ std::optional<Lsw1Progress> ReadLsw1Progress(Core::System& system)
   out.level = static_cast<s32>(*level);
   out.pending = static_cast<s32>(*pending);
   out.paused = read_u32(kLsw1PausedAddress).value_or(0) != 0;
+  out.shows_kept_picture = read_u32(kLsw1KeptPictureAddress).value_or(0) != 0 ||
+                           read_u32(kLsw1WipeAddress).value_or(0) != 0;
   out.card = read_u32(kLsw1CardAddress).value_or(0);
   out.free_play = read_u32(kLsw1FreePlayAddress).value_or(0);
   out.status_skip = (read_u32(kLsw1StatusSkipHookAddress).value_or(0) >> 26) == 18;
