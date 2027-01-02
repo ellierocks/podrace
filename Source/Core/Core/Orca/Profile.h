@@ -78,6 +78,9 @@ enum class LatencyThread
   Room,         // the link's network threads
 };
 void PrioritizeThread(LatencyThread thread);
+// Has the GPU do what other programs ask for first, where the system can (Windows): for a game that
+// nobody sees.
+void GiveWayOnGpu();
 
 // Test-only overrides for harness runs, honoured only inside a session.
 //   ORCA_TEST_SKIP_RENDER=1  skip host rendering for the whole run

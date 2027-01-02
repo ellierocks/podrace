@@ -5,6 +5,7 @@
 #include <array>
 #include <atomic>
 #include <cstdio>
+#include <cstring>
 #include <deque>
 #include <memory>
 #include <mutex>
@@ -388,7 +389,7 @@ void End(u64 ticks, bool whole)
   }
 }
 
-void Picture(const u8* rgba, int width, int height, int stride, u64 ticks)
+void Picture(const u8* data, int width, int height, int stride, bool nv12, u64 ticks)
 {
   if (const u64 quiet = s_quiet_ticks.load(); quiet && ticks >= quiet)
     return;
@@ -397,6 +398,16 @@ void Picture(const u8* rgba, int width, int height, int stride, u64 ticks)
   height &= ~1;
   const std::array<u32, 2> size{static_cast<u32>(width), static_cast<u32>(height)};
   const std::size_t bytes = static_cast<std::size_t>(width) * height * 3 / 2;
+  const auto write = [&](u8* to) {
+    if (!nv12)
+    {
+      Nv12::From(data, stride, width, height, 0, 2, to);
+      return;
+    }
+    const u8* from = data;
+    for (int row = 0; row < height / 2 * 3; ++row, from += stride, to += width)
+      std::memcpy(to, from, width);
+  };
   std::shared_ptr<Connection> connection;
   {
     std::lock_guard lock(s_mutex);
@@ -419,7 +430,7 @@ void Picture(const u8* rgba, int width, int height, int stride, u64 ticks)
       }
     }
     const u32 slot = static_cast<u32>(connection->sent % slots);
-    Nv12::From(rgba, stride, width, height, 0, 2, s_ring.Slot(slot));
+    write(s_ring.Slot(slot));
     ++connection->sent;
     std::vector<u8> record = Head(PICTURE, IN_RING, sizeof(size) + sizeof(slot), ticks);
     Put(&record, size.data(), sizeof(size));
@@ -430,7 +441,7 @@ void Picture(const u8* rgba, int width, int height, int stride, u64 ticks)
   }
   static std::vector<u8> s_nv12;
   s_nv12.resize(bytes);
-  Nv12::From(rgba, stride, width, height, 0, 2, s_nv12.data());
+  write(s_nv12.data());
   std::vector<u8> head = Head(PICTURE, NV12, sizeof(size) + s_nv12.size(), ticks);
   Put(&head, size.data(), sizeof(size));
   std::lock_guard lock(s_mutex);
