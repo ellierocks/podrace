@@ -225,8 +225,7 @@ opens the version that recorded it, which still plays it. Recordings from a real
 
 On GameCube, a run that you saved, quit and came back to is several files. Podrace offers **Combine into run** when it sees one,
 or pick them yourself under **More → Combine…**. On PC, a run already shows as one, and **Export…** saves it as one file. Only a
-run with a break of more than 20 minutes needs **Combine…**. Opening **Replays** uses what it already read from each recording, so
-a long evening of runs does not wait on those files again.
+run with a break of more than 20 minutes needs **Combine…**.
 
 A combined run is one `.podrace-run` file, with the splits and time of the whole run. **Rooms…** jumps to any room in it, and
 **Video…** saves it as one video.

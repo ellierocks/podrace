@@ -194,7 +194,6 @@ fn replay_list() -> Vec<replays::Replay> {
             check: None,
             check_part: None,
             on_card: false,
-            ..Default::default()
         })
         .collect()
 }

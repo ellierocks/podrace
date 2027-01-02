@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 //! Finding replays that carry on from each other, to suggest as a combined run.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
 
 use crate::{pc, pc_replays, replays};
 use super::{compute_any_percent, evaluate_continuity, overall_continuity, CombinedRun, Continuity, Platform, SegmentInfo};
@@ -11,6 +13,9 @@ use super::{compute_any_percent, evaluate_continuity, overall_continuity, Combin
 /// those, and on PC it joins them by itself (`pc_replays::together`).
 pub const MAX_AUTO_CHAIN_GAP_SECS: u64 = 20 * 60;
 
+/// The `index` of what tells whether recordings carry on from each other, in their folder.
+const INDEX: &str = ".index-chains.json";
+
 #[derive(Clone, Debug)]
 pub struct SuggestedChain {
     pub platform: Platform,
@@ -18,6 +23,29 @@ pub struct SuggestedChain {
     pub sha256s: Vec<String>,
     pub title: String,
     pub summary: String,
+}
+
+/// What tells whether a recording carries on from another, and the SHA-256 that a combined run knows it by.
+#[derive(Clone, Serialize, Deserialize)]
+struct Details {
+    path: PathBuf,
+    rooms: Vec<replays::RoomSplit>,
+    start_saves: BTreeMap<String, String>,
+    end_saves: BTreeMap<String, String>,
+    sha256: String,
+}
+
+impl Details {
+    fn read(platform: Platform, path: &Path) -> Option<Self> {
+        let (rooms, start_saves, end_saves) = match platform {
+            Platform::Gc => (replays::rooms(path).ok()?, BTreeMap::new(), BTreeMap::new()),
+            Platform::Pc => {
+                let found = pc_replays::chain_details(path).ok()?;
+                (found.rooms, found.start_saves, found.end_saves)
+            }
+        };
+        Some(Self { path: path.into(), rooms, start_saves, end_saves, sha256: pc::sha256_file(path).ok()? })
+    }
 }
 
 /// Lightweight metadata extracted from an already-loaded replay (or fast header/chunk scan) used
@@ -37,10 +65,6 @@ struct ChainCandidate {
     practice: bool,
     /// A chain can start with it.
     starts: bool,
-    rooms: Vec<replays::RoomSplit>,
-    start_saves: BTreeMap<String, String>,
-    end_saves: BTreeMap<String, String>,
-    sha256: String,
 }
 
 impl ChainCandidate {
@@ -60,10 +84,6 @@ impl ChainCandidate {
             version: replay.meta.version.clone(),
             link_compat: replay.meta.link_compat,
             extras,
-            rooms: replay.chain_rooms.clone(),
-            start_saves: BTreeMap::new(),
-            end_saves: BTreeMap::new(),
-            sha256: replay.sha256.clone(),
         }
     }
 
@@ -86,25 +106,15 @@ impl ChainCandidate {
             version: replay.meta.version.clone(),
             link_compat: replay.meta.link_compat,
             extras,
-            rooms: replay.chain_rooms.clone(),
-            // The file's own saves, not those `noted_saves` may fill in after a crash.
-            start_saves: replay.chain_start_saves.clone(),
-            end_saves: replay.chain_end_saves.clone(),
-            sha256: replay.sha256.clone(),
         }
     }
 
-    fn into_segment(
-        self,
-        rooms: Vec<replays::RoomSplit>,
-        start_saves: BTreeMap<String, String>,
-        end_saves: BTreeMap<String, String>,
-    ) -> SegmentInfo {
+    fn into_segment(self, details: Details) -> SegmentInfo {
         SegmentInfo {
             index: 0,
             entry: String::new(),
             original_name: String::new(),
-            sha256: String::new(),
+            sha256: details.sha256,
             started: self.started,
             frames: self.frames,
             size: self.size,
@@ -114,9 +124,9 @@ impl ChainCandidate {
             version: self.version,
             link_compat: self.link_compat,
             extras: self.extras,
-            rooms,
-            start_saves,
-            end_saves,
+            rooms: details.rooms,
+            start_saves: details.start_saves,
+            end_saves: details.end_saves,
             continuity: Continuity::Start,
             continuity_note: "First segment".into(),
         }
@@ -150,25 +160,27 @@ fn can_auto_chain_meta(prev: &ChainCandidate, cur: &ChainCandidate) -> bool {
 }
 
 /// Fast auto-chain detection using already-loaded GameCube replays (skips extra I/O and SHA-256
-/// for replays without a time-adjacent compatible neighbor).
+/// for replays without a time-adjacent compatible neighbor). `root` is their folder.
 pub fn detect_chains_from_gc(
+    root: &Path,
     replays: &[replays::Replay],
     existing: &[CombinedRun],
 ) -> Vec<SuggestedChain> {
     let candidates: Vec<ChainCandidate> =
         // A copy of one attempt overlaps the recording it's from.
         replays.iter().filter(|r| !r.is_copy() && !r.is_load_test()).map(ChainCandidate::from_gc).collect();
-    detect_chains_from_candidates(Platform::Gc, candidates, existing)
+    detect_chains_from_candidates(Platform::Gc, root, candidates, existing)
 }
 
 /// Fast auto-chain detection using already-loaded PC replays (skips extra I/O and SHA-256 for
-/// replays without a time-adjacent compatible neighbor).
+/// replays without a time-adjacent compatible neighbor). `root` is their folder.
 pub fn detect_chains_from_pc(
+    root: &Path,
     replays: &[pc_replays::PcReplay],
     existing: &[CombinedRun],
 ) -> Vec<SuggestedChain> {
     let candidates: Vec<ChainCandidate> = replays.iter().map(ChainCandidate::from_pc).collect();
-    detect_chains_from_candidates(Platform::Pc, candidates, existing)
+    detect_chains_from_candidates(Platform::Pc, root, candidates, existing)
 }
 
 /// Scans chronological replays and suggests uncombined save-and-reset chains.
@@ -179,30 +191,12 @@ pub fn detect_chains(
     existing: &[CombinedRun],
 ) -> Vec<SuggestedChain> {
     let candidates = replay_paths.iter().filter_map(|p| load_candidate(platform, p)).collect();
-    detect_chains_from_candidates(platform, candidates, existing)
-}
-
-/// What the old list did: open the recording again for rooms and save hashes.
-#[cfg(test)]
-fn inspect_candidate_details(
-    platform: Platform,
-    path: &Path,
-) -> (Vec<replays::RoomSplit>, BTreeMap<String, String>, BTreeMap<String, String>) {
-    match platform {
-        Platform::Gc => (
-            replays::rooms(path).unwrap_or_default(),
-            BTreeMap::new(),
-            BTreeMap::new(),
-        ),
-        Platform::Pc => match pc_replays::chain_details(path) {
-            Ok(d) => (d.rooms, d.start_saves, d.end_saves),
-            Err(_) => (Vec::new(), BTreeMap::new(), BTreeMap::new()),
-        },
-    }
+    detect_chains_from_candidates(platform, replay_paths[0].parent().unwrap(), candidates, existing)
 }
 
 fn detect_chains_from_candidates(
     platform: Platform,
+    root: &Path,
     mut candidates: Vec<ChainCandidate>,
     existing: &[CombinedRun],
 ) -> Vec<SuggestedChain> {
@@ -223,46 +217,17 @@ fn detect_chains_from_candidates(
         }
     }
 
-    let inspect_indices: Vec<usize> = (0..n).filter(|&k| need_inspect[k]).collect();
-    if inspect_indices.is_empty() {
-        return Vec::new();
-    }
-
-    // Rooms, save hashes and SHA-256 were kept when the recording was read for the index.
-    let mut inspected: Vec<Option<(PathBuf, SegmentInfo)>> = vec![None; n];
-    let mut cand_slots: Vec<Option<ChainCandidate>> = candidates.into_iter().map(Some).collect();
-    let mut sha_cache: Vec<Option<String>> = vec![None; n];
-    for idx in inspect_indices {
-        if let Some(cand) = cand_slots[idx].take() {
-            let path = cand.path.clone();
-            let rooms = cand.rooms.clone();
-            let start_saves = cand.start_saves.clone();
-            let end_saves = cand.end_saves.clone();
-            if !cand.sha256.is_empty() {
-                sha_cache[idx] = Some(cand.sha256.clone());
-            }
-            inspected[idx] = Some((path, cand.into_segment(rooms, start_saves, end_saves)));
-        }
-    }
+    // Only read those that have a time-adjacent compatible neighbor, and each of them once.
+    let paths = (0..n).filter(|&k| need_inspect[k]).map(|k| candidates[k].path.clone()).collect();
+    let details = crate::index::read_all(&root.join(INDEX), paths, crate::checks::path, |p| Details::read(platform, p));
+    let mut details: HashMap<PathBuf, Details> = details.into_iter().map(|d| (d.path.clone(), d)).collect();
+    let inspected: Vec<Option<(PathBuf, SegmentInfo)>> = candidates
+        .into_iter()
+        .map(|cand| details.remove(&cand.path).map(|found| (cand.path.clone(), cand.into_segment(found))))
+        .collect();
 
     let existing_sets: HashSet<Vec<String>> =
         existing.iter().map(CombinedRun::segment_hashes).collect();
-
-    let hash_indices = |indices: &[usize],
-                        inspected: &[Option<(PathBuf, SegmentInfo)>],
-                        sha_cache: &mut [Option<String>]| {
-        let missing: Vec<usize> = indices
-            .iter()
-            .copied()
-            .filter(|&idx| sha_cache[idx].is_none())
-            .collect();
-        let hashes = crate::index::in_parallel(&missing, |&idx| {
-            inspected[idx].as_ref().and_then(|(path, _)| pc::sha256_file(path).ok())
-        });
-        for (idx, hash) in missing.into_iter().zip(hashes) {
-            sha_cache[idx] = hash;
-        }
-    };
 
     let build_suggestion = |chain_paths: Vec<PathBuf>,
                             chain_segs: &[SegmentInfo],
@@ -307,7 +272,6 @@ fn detect_chains_from_candidates(
     };
 
     let mut chains = Vec::new();
-    let mut deferred: Vec<(Vec<usize>, Vec<PathBuf>, Vec<SegmentInfo>)> = Vec::new();
     let mut i = 0;
     while i < n {
         if i + 1 >= n || !adj_ok[i] || !starts[i] {
@@ -318,7 +282,6 @@ fn detect_chains_from_candidates(
             i += 1;
             continue;
         };
-        let mut chain_indices = vec![i];
         let mut chain_paths = vec![first_path.clone()];
         let mut chain_segs = vec![first_seg.clone()];
         let mut j = i + 1;
@@ -345,7 +308,6 @@ fn detect_chains_from_candidates(
             next.index = chain_segs.len();
             next.continuity = status;
             next.continuity_note = note;
-            chain_indices.push(j);
             chain_paths.push(cand_path.clone());
             chain_segs.push(next);
             j += 1;
@@ -367,26 +329,8 @@ fn detect_chains_from_candidates(
                 r.kind == replays::RoomKind::NewGame || (r.is_room() && r.level >= 0 && r.level < 123)
             });
             if has_save_verified || (first_has_story && has_continue_or_end) {
-                if existing_sets.is_empty() {
-                    // Nothing to deduplicate against: defer SHA-256 so all accepted chains can be
-                    // hashed together in parallel at the end.
-                    deferred.push((chain_indices, chain_paths, chain_segs));
-                    i = j;
-                    continue;
-                }
-                hash_indices(&chain_indices, &inspected, &mut sha_cache);
-                let mut hashes = Vec::with_capacity(chain_indices.len());
-                let mut hash_ok = true;
-                for &seg_idx in &chain_indices {
-                    match &sha_cache[seg_idx] {
-                        Some(h) => hashes.push(h.clone()),
-                        None => {
-                            hash_ok = false;
-                            break;
-                        }
-                    }
-                }
-                if hash_ok && !existing_sets.contains(&hashes) {
+                let hashes: Vec<String> = chain_segs.iter().map(|s| s.sha256.clone()).collect();
+                if !existing_sets.contains(&hashes) {
                     chains.push(build_suggestion(chain_paths, &chain_segs, hashes));
                     i = j;
                     continue;
@@ -394,32 +338,6 @@ fn detect_chains_from_candidates(
             }
         }
         i += 1;
-    }
-
-    if !deferred.is_empty() {
-        let mut all_indices: Vec<usize> = deferred
-            .iter()
-            .flat_map(|(idxs, _, _)| idxs.iter().copied())
-            .collect();
-        all_indices.sort_unstable();
-        all_indices.dedup();
-        hash_indices(&all_indices, &inspected, &mut sha_cache);
-        for (chain_indices, chain_paths, chain_segs) in deferred {
-            let mut hashes = Vec::with_capacity(chain_indices.len());
-            let mut hash_ok = true;
-            for &seg_idx in &chain_indices {
-                match &sha_cache[seg_idx] {
-                    Some(h) => hashes.push(h.clone()),
-                    None => {
-                        hash_ok = false;
-                        break;
-                    }
-                }
-            }
-            if hash_ok {
-                chains.push(build_suggestion(chain_paths, &chain_segs, hashes));
-            }
-        }
     }
     chains
 }

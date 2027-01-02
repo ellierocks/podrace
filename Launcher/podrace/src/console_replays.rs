@@ -245,8 +245,6 @@ impl Run {
             check: None,
             check_part: None,
             on_card: true,
-            chain_rooms: Vec::new(),
-            sha256: String::new(),
         }
     }
 

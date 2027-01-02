@@ -202,17 +202,6 @@ pub struct PcReplay {
     /// The attempts in it, oldest first. Their frames count from 0, over all of its files.
     #[serde(skip)]
     pub attempts: Vec<Attempt>,
-    /// Rooms used to see whether this recording carries on from another. Names are left out.
-    #[serde(default)]
-    pub chain_rooms: Vec<replays::RoomSplit>,
-    /// SHA-256 of the file, for a combined-run suggestion.
-    #[serde(default)]
-    pub sha256: String,
-    /// Save hashes from the file itself. `seen.end_saves` may later be filled from a note.
-    #[serde(default)]
-    pub chain_start_saves: BTreeMap<String, String>,
-    #[serde(default)]
-    pub chain_end_saves: BTreeMap<String, String>,
 }
 
 /// The commit this Podrace was built from, where the build knows it.
@@ -747,10 +736,6 @@ fn load_whole(path: &Path) -> Result<(PcReplay, Contents), OpenError> {
         events,
     };
     let meta = found.meta.take().unwrap_or_default();
-    let mut chain_rooms = found.rooms.clone();
-    for room in &mut chain_rooms {
-        room.name.clear();
-    }
     let replay = PcReplay {
         attempts: attempts_in(seen.events.clone(), (found.frames, seen.length), seen.loading.as_deref(), &meta),
         seen,
@@ -766,10 +751,6 @@ fn load_whole(path: &Path) -> Result<(PcReplay, Contents), OpenError> {
         desynced: found.desynced,
         repairs: found.repairs,
         own: false,
-        chain_rooms,
-        sha256: crate::pc::sha256_file(path).unwrap_or_default(),
-        chain_start_saves: found.start_saves.clone(),
-        chain_end_saves: found.end_saves.clone(),
     };
     Ok((replay, found))
 }
