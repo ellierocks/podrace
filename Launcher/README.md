@@ -57,6 +57,9 @@ and the emulator's sync tests in [LSW1.md](../LSW1.md#running).
 Pull requests to `main` run `.github/workflows/podrace-checks.yml` before they can merge:
 
 - the launcher's tests on Linux and Windows, and the PC runner's and the mod kits' tests;
+- `Tools/podrace/check-game-changes.py`, which fails if a mod or Gecko code changes a place in the game that
+  [game-changes.txt](game-changes.txt) doesn't list, or anything about status screens. It can't read what a mod's own code then
+  writes to the game's memory, so changes to Nocuts Noships also get `pc/status-test.py`;
 - `Tools/podrace/lint.sh`, which looks for mistakes and unused code in the launcher and the scripts, and leaves style alone;
 - both room servers' tests, when either changed;
 - a Linux build of the emulator and its unit tests, when its sources changed.

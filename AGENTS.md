@@ -12,6 +12,12 @@ Before proposing or building a feature, read what is [out of scope](docs/ROADMAP
 - Ship in slices. Open the PR as soon as what was asked for is fixed and checked, and carry on in a new PR from `main`
   once it merges. A bug that was already in `main`, and anything Ellie asks for after the PR is open, is a later PR too.
   Don't keep finished work in a branch while you look for more to fix.
+- A mod or code changes what Ellie asked for and nothing else. With an option off, the game is the stock one there. If more
+  would change how the game plays or feels, even faster, ask her first, and don't leave it to a README: say it in the PR's
+  first lines. `Tools/podrace/check-game-changes.py` fails on any place in the game that isn't in
+  `Launcher/game-changes.txt`, and only Ellie says yes to a new line there.
+- A change to Nocuts Noships is compared with the stock game before its PR: `Launcher/pc/status-test.py` for PC, and the
+  same by hand for GameCube.
 - A check you had to build to find a fault goes into the PR with its recordings, so the next thread starts with it.
 - Don't hold a PR for in-game checks: Ellie tests in a beta. Put what she should try, and what you couldn't check, under
   `## To try` in its description, which `publish-beta.sh` collects.
