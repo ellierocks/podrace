@@ -81,7 +81,7 @@ std::array<const StateStore*, 3 + ReplayCache::kMaxHelpers> ReplayCache::All() c
 StateStore::Disc ReplayCache::OpenDisc()
 {
   StateStore::Disc disc;
-  disc.reader = DiscRefs::Reader::Open(DiscRefs::BootDisc());
+  disc.reader = DiscRefs::BootReader();
   disc.index = [this, waited = false]() mutable -> const DiscRefs::Index* {
     if (!m_disc_index.valid())
       return nullptr;
@@ -155,7 +155,6 @@ void ReplayCache::Init(const std::string& replay_path, const std::string& cache_
                        }).share();
       }
     }
-    m_keep_rest = m_writes_file;
     for (size_t i = 0; i < m_files.size(); ++i)
     {
       if (!m_writes_file || m_own != &m_files[i])
@@ -214,16 +213,15 @@ void ReplayCache::Close()
     m_cv.notify_all();
     m_worker.join();
   }
-  if (std::exchange(m_keep_rest, false) && !m_own->CompleteTo())
-    m_own->AppendRest();
-  const bool prepared = m_writes_file && m_own == &m_files[0] && m_files[0].CompleteTo();
+  // Whoever is the last to close them can delete them on Windows too.
+  const bool prepared = m_files[0].CompleteTo().has_value();
   for (size_t i = 0; i < m_files.size(); ++i)
   {
     m_files[i].Close();
     m_files[i].UseDisc({});
-    // Made again the next time.
-    if (std::exchange(m_damaged[i], false) && File::Exists(m_paths[i]))
-      File::CreateEmptyFile(StateStore::DistrustPath(m_paths[i]));
+    // One that can't be read is made again the next time.
+    if (std::exchange(m_damaged[i], false) && !StateStore::IsBeingWritten(m_paths[i]))
+      File::Delete(m_paths[i], File::IfAbsentBehavior::NoConsoleWarning);
   }
   if (prepared && !m_paths[kStart].empty())
     DeleteStarts();
@@ -407,11 +405,6 @@ void ReplayCache::StoreCheck(int frame, u64 hash)
   m_cv.notify_one();
 }
 
-void ReplayCache::KeepNoRest()
-{
-  m_keep_rest = false;
-}
-
 bool ReplayCache::Poll()
 {
   if (m_distrusted)
@@ -490,23 +483,9 @@ std::optional<int> ReplayCache::NearestWhole(int target) const
 
 bool ReplayCache::LeavesOut(int frame) const
 {
-  // As Load takes the first that has it.
-  for (const StateStore* store : All())
-  {
-    if (store->Has(frame))
-      return store->LeavesOut(frame);
-  }
-  return false;
-}
-
-std::optional<StateStore::LeftOut> ReplayCache::Rest(int frame)
-{
-  for (StateStore& file : m_files)
-  {
-    if (file.Has(frame))
-      return file.Rest(frame);
-  }
-  return std::nullopt;
+  return std::ranges::none_of(All(), [frame](const StateStore* store) {
+    return store->Has(frame) && !store->LeavesOut(frame);
+  });
 }
 
 std::optional<u64> ReplayCache::Check(int frame) const
@@ -525,8 +504,8 @@ const Rollback::MachineImage* ReplayCache::Load(int frame)
     std::unique_lock lock(m_mutex);
     m_done_cv.wait(lock, [&] { return !m_queued_frames.contains(frame); });
   }
-  const auto load = [&](StateStore& store) -> const Rollback::MachineImage* {
-    if (!store.Has(frame))
+  const auto load = [&](StateStore& store, bool whole) -> const Rollback::MachineImage* {
+    if (!store.Has(frame) || store.LeavesOut(frame) == whole)
       return nullptr;
     if (const auto* image = store.Load(frame, &m_loaded))
       return image;
@@ -536,12 +515,17 @@ const Rollback::MachineImage* ReplayCache::Load(int frame)
       m_damaged[&store - m_files.data()] = true;
     return nullptr;
   };
-  for (StateStore& file : m_files)
+  for (const bool whole : {true, false})
   {
-    if (const auto* image = load(file))
+    for (StateStore& file : m_files)
+    {
+      if (const auto* image = load(file, whole))
+        return image;
+    }
+    if (const auto* image = load(m_memory, whole))
       return image;
   }
-  return load(m_memory);
+  return nullptr;
 }
 
 void ReplayCache::Distrust()

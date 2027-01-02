@@ -63,6 +63,9 @@ std::optional<Ring> CommandRing(Core::System& system, bool drawn)
   ring.read = ring.base;
   if (!drawn)
     return ring;
+  // Otherwise the game is writing commands to somewhere else.
+  if (fifo.bFF_GPLinkEnable.load(std::memory_order_relaxed) == 0)
+    return std::nullopt;
   ring.waiting = fifo.CPReadWriteDistance.load(std::memory_order_relaxed);
   if (ring.waiting == 0)
     return ring;
@@ -82,6 +85,8 @@ public:
   {
     for (u32 unit = 0; unit < 8; ++unit)
       Texture(bpmem.tex.GetUnit(unit).texImage3.hex);
+    Texture(bpmem.tmem_config.tlut_src);
+    Texture(bpmem.tmem_config.preload_addr);
   }
 
   // False if it isn't known what all of them read.
@@ -267,10 +272,13 @@ std::vector<MemoryRange> Without(const std::vector<MemoryRange>& ranges,
 // Takes out of the stream what the chip has yet to read there. False if that isn't known.
 bool KeepWhatIsDrawnNext(Core::System& system, const Ring& ring, std::vector<MemoryRange>* stream)
 {
-  // With a video thread the chip has read everything (Fifo::SyncGPU), or it isn't known how far it
-  // got.
-  if (system.IsDualCoreMode())
-    return ring.waiting == 0;
+  // With a video thread the chip has read all of the ring (Fifo::SyncGPU), or it isn't known how
+  // far it got.
+  if (system.IsDualCoreMode() &&
+      (ring.waiting != 0 || !system.GetFifo().UseDeterministicGPUThread()))
+  {
+    return false;
+  }
   auto& memory = system.GetMemory();
   const std::span<const u8> ram{memory.GetRAM(), memory.GetRamSizeReal()};
   const auto begun = system.GetFifo().Undecoded();

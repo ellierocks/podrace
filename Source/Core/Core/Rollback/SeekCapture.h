@@ -46,8 +46,6 @@ struct SeekChange
   std::vector<Page> pages;
   // The contents of `pages`, one after the other.
   std::vector<u8> bytes;
-  // What `image.left_out` lists, one after the other.
-  std::vector<u8> left_out;
 };
 
 // Captures the whole machine at the current frame boundary. `scratch`, kept between captures, saves

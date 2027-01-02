@@ -1582,13 +1582,29 @@ TEST(PodraceReplayTest, StatesStoredWhileRecordingAreUsedForTheReplay)
       ExpectSameImage(*again.Load(480), f.images[2]);
     EXPECT_EQ(again.Nearest(900), build == 1 ? std::optional<int>(720) : std::nullopt);
     EXPECT_EQ(again.NearestPrepared(900), std::nullopt);
+    if (build == 1)
+    {
+      // Preparing stores one at the same frame that leaves memory out. Who needs all of the memory
+      // gets the other.
+      auto image = f.images[2];
+      image.left_out = {{4096, 100}};
+      std::fill_n(image.mem1.begin() + 4096, 100, u8{0});
+      again.Store(480, Whole(image));
+      const auto* const whole = again.Load(480);
+      ASSERT_NE(whole, nullptr);
+      ExpectSameImage(*whole, f.images[2]);
+      EXPECT_FALSE(again.LeavesOut(480));
+      EXPECT_EQ(again.NearestWhole(500), std::optional<int>(480));
+    }
     again.MarkComplete(1300);
     again.Close();
 
     // Those of the recording itself go once it is prepared.
     ReplayCache viewer;
     viewer.Init(f.replay, f.dir, build, ReplayCache::Role::Follow);
-    EXPECT_EQ(viewer.Count(), 2u);
+    EXPECT_EQ(viewer.Count(), build == 1 ? 3u : 2u);
+    if (build == 1)
+      EXPECT_TRUE(viewer.LeavesOut(480));
     EXPECT_TRUE(viewer.Starts().empty());
   }
 }
@@ -1681,71 +1697,71 @@ TEST(PodraceReplayTest, DamagedReplayStatesAreNeverRestored)
 // Whoever goes on with a file that was being written has to know what is in it.
 TEST(PodraceReplayTest, DamagedReplayStatesAreNotAddedTo)
 {
-  const CacheFixture f;
+  // The end of the last memory that was packed, and of the last list of what a state has.
+  for (const char type : {3, 4})
   {
+    SCOPED_TRACE(int{type});
+    const CacheFixture f;
+    {
+      ReplayCache cache;
+      cache.Init(f.replay, f.dir, 1);
+      f.Store(cache, 0, 4);
+    }
+    ReplayCache viewer;
+    viewer.Init(f.replay, f.dir, 1, ReplayCache::Role::Follow);
+    EXPECT_EQ(viewer.Count(), 4u);
+    std::string data;
+    ASSERT_TRUE(File::ReadFileToString(f.File().string(), data));
+    size_t end = 0;
+    u32 length = 0;
+    for (size_t at = 40; at < data.size(); at += 5 + length)
+    {
+      std::memcpy(&length, data.data() + at + 1, sizeof(length));
+      if (data[at] == type)
+        end = at + 5 + length;
+    }
+    {
+      File::IOFile file(f.File().string(), "r+b");
+      ASSERT_TRUE(file.Seek(static_cast<s64>(end) - 6, File::SeekOrigin::Begin));
+      ASSERT_TRUE(file.WriteString("damage"));
+    }
     ReplayCache cache;
     cache.Init(f.replay, f.dir, 1);
-    f.Store(cache, 0, 4);
+    ASSERT_TRUE(cache.WritesFile());
+    EXPECT_EQ(cache.Count(), 0u);
+    // By the time that the viewer looks, the file is longer than it was.
+    f.Store(cache, 0, 8);
+    EXPECT_TRUE(viewer.Poll());
+    EXPECT_TRUE(viewer.Poll());
+    f.ExpectAll(viewer, 8);
+    EXPECT_FALSE(cache.WasDistrusted());
   }
-  ReplayCache viewer;
-  viewer.Init(f.replay, f.dir, 1, ReplayCache::Role::Follow);
-  EXPECT_EQ(viewer.Count(), 4u);
-  {
-    File::IOFile file(f.File().string(), "r+b");
-    ASSERT_TRUE(file.Seek(200000, File::SeekOrigin::Begin));
-    ASSERT_TRUE(file.WriteString("damage"));
-  }
-  ReplayCache cache;
-  cache.Init(f.replay, f.dir, 1);
-  ASSERT_TRUE(cache.WritesFile());
-  EXPECT_EQ(cache.Count(), 0u);
-  EXPECT_TRUE(viewer.Poll());
-  f.Store(cache, 0, 8);
-  EXPECT_TRUE(viewer.Poll());
-  f.ExpectAll(viewer, 8);
 }
 
-TEST(PodraceReplayTest, WhatStatesLeaveOutIsKeptForGoingOn)
+TEST(PodraceReplayTest, PreparingOnlyGoesOnFromStatesThatLeaveNothingOut)
 {
   const CacheFixture f;
   auto image = f.images[1];
   image.left_out = {{4096, 100}, {8192, 5000}};
-  Rollback::SeekChange change = Whole(image);
-  for (size_t i = 0; i < 5100; ++i)
-    change.left_out.push_back(static_cast<u8>(i * 7));
   {
     ReplayCache cache;
     cache.Init(f.replay, f.dir, 1);
     cache.Store(0, Whole(f.images[0]));
-    cache.Store(240, change);
-    cache.Store(480, change);
+    cache.Store(240, Whole(image));
+    cache.Store(480, Whole(f.images[2]));
+    cache.Store(720, Whole(image));
     cache.StoreCheck(300, 0x123456789abcdef0);
-    ASSERT_NE(cache.Load(480), nullptr);
-    EXPECT_FALSE(cache.LeavesOut(0));
-    EXPECT_TRUE(cache.LeavesOut(240));
-    EXPECT_EQ(cache.Nearest(1000), std::optional<int>(480));
-    EXPECT_EQ(cache.NearestWhole(1000), std::optional<int>(0));
   }
-  {
-    ReplayCache cache;
-    cache.Init(f.replay, f.dir, 1);
-    EXPECT_EQ(cache.Check(300), std::optional<u64>(0x123456789abcdef0));
-    EXPECT_EQ(cache.Check(301), std::nullopt);
-    EXPECT_EQ(cache.NearestWhole(1000), std::optional<int>(480));
-    EXPECT_EQ(cache.NearestWhole(479), std::optional<int>(0));
-    EXPECT_FALSE(cache.Rest(240));
-    const auto rest = cache.Rest(480);
-    ASSERT_TRUE(rest);
-    EXPECT_EQ(rest->ranges, image.left_out);
-    EXPECT_EQ(rest->bytes, change.left_out);
-    cache.Store(720, change);
-    cache.MarkComplete(1000);
-  }
-  // Nobody goes on from a replay that is prepared.
   ReplayCache cache;
   cache.Init(f.replay, f.dir, 1);
-  EXPECT_EQ(cache.CompleteTo(), std::optional<int>(1000));
-  EXPECT_FALSE(cache.Rest(720));
+  EXPECT_EQ(cache.Check(300), std::optional<u64>(0x123456789abcdef0));
+  EXPECT_EQ(cache.Check(301), std::nullopt);
+  EXPECT_FALSE(cache.LeavesOut(0));
+  EXPECT_TRUE(cache.LeavesOut(240));
+  EXPECT_FALSE(cache.LeavesOut(480));
+  EXPECT_EQ(cache.Nearest(1000), std::optional<int>(720));
+  EXPECT_EQ(cache.NearestWhole(1000), std::optional<int>(480));
+  EXPECT_EQ(cache.NearestWhole(479), std::optional<int>(0));
 }
 
 namespace
@@ -1787,6 +1803,8 @@ TEST(PodraceReplayTest, ReplayStatesLeaveToTheDiscWhatIsOnIt)
     std::copy_n(disc.begin() + 0x3000, 200000, f.images[i].state.begin() + 1000);
     // More in a row than is read at once.
     f.images[i].beside.assign(disc.begin() + (4 << 20), disc.end());
+    // Too little to go that far for.
+    std::copy_n(disc.begin() + 0x280000, 60000, mem1.begin() + 800000);
   }
   {
     ReplayCache cache;
@@ -1807,6 +1825,16 @@ TEST(PodraceReplayTest, ReplayStatesLeaveToTheDiscWhatIsOnIt)
     EXPECT_LT(fs::file_size(f.File()), before + 20000);
     f.ExpectAll(cache, 8);
   }
+  {
+    // So that isn't read from there.
+    File::IOFile file(iso, "r+b");
+    ASSERT_TRUE(file.Seek(0x280000, File::SeekOrigin::Begin));
+    ASSERT_TRUE(file.WriteString(std::string(60000, 'x')));
+    ASSERT_TRUE(file.Close());
+    ReplayCache viewer;
+    viewer.Init(f.replay, f.dir, 1, ReplayCache::Role::Follow);
+    f.ExpectAll(viewer, 8);
+  }
   // Another disc that looks like the same gives no wrong memory.
   insert(6);
   ReplayCache viewer;
@@ -1814,8 +1842,11 @@ TEST(PodraceReplayTest, ReplayStatesLeaveToTheDiscWhatIsOnIt)
   EXPECT_EQ(viewer.Count(), 9u);
   EXPECT_EQ(viewer.Load(240), nullptr);
   viewer.Close();
+  // The states weren't wrong, so those that replace them may leave memory out again.
   ReplayCache cache;
   cache.Init(f.replay, f.dir, 1);
+  EXPECT_EQ(cache.Count(), 0u);
+  EXPECT_FALSE(cache.WasDistrusted());
   f.Store(cache, 1, 3);
   const auto* image = cache.Load(480);
   ASSERT_NE(image, nullptr);

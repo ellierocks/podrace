@@ -73,6 +73,9 @@ constexpr int MIN_STATE_GAP = 60;
 constexpr int MAX_STATE_GAP = 60 * 20;
 constexpr int MAX_STATES = 8000;
 constexpr int LEVEL_STATE_GAP = 30;
+// The launcher ends preparing at any moment, and it only goes on from a state that leaves nothing
+// out. One a minute takes 2 to 8% more room.
+constexpr int WHOLE_STATE_EVERY = 60 * 60;
 // Shorter parts of a run aren't worth another process's time to get there.
 constexpr int MIN_STRETCH = 60 * 10;
 // Restoring a state takes about as long as replaying this many frames.
@@ -171,6 +174,8 @@ struct Player
   // (UnusedMemory.h). The run's checksums can't be used then, so the rest of the memory is compared
   // with what it was when the run was prepared, which did check all of it.
   bool whole = true;
+  // The last state that was stored or gone to with all of the memory.
+  int last_whole = 0;
   // What to compare once the process playing ahead has got there: UsedRamHash by frame.
   std::map<int, u64> unchecked_frames;
   int state_gap = MIN_STATE_GAP;
@@ -935,14 +940,17 @@ void UpdateSeek(Player& player, int frame, bool new_target)
   }
 }
 
+// Whoever prepares has to check all of the memory. So does a video, unless all was prepared.
+bool NeedsWhole(const Player& player)
+{
+  return TheSettings()->prepare ||
+         (VideoExport::Wanted() && player.cache.CompleteTo().value_or(-1) < player.last);
+}
+
 // The last state at or before `target` that this process may go on from.
 std::optional<int> Nearest(const Player& player, int target)
 {
-  // Whoever prepares has to check all of the memory. So does a video, unless all was prepared.
-  const bool whole =
-      TheSettings()->prepare ||
-      (VideoExport::Wanted() && player.cache.CompleteTo().value_or(-1) < player.last);
-  return whole ? player.cache.NearestWhole(target) : player.cache.Nearest(target);
+  return NeedsWhole(player) ? player.cache.NearestWhole(target) : player.cache.Nearest(target);
 }
 
 // The latest state worth jumping to on the way to the target. From one at the target itself, the
@@ -957,20 +965,6 @@ int JumpLimit(const Player& player)
   return there - Nearest(player, limit).value_or(0) > GO_BACK_WORTH ? there : limit;
 }
 
-// Puts back what a state leaves out.
-void PutBack(Core::System& system, const StateStore::LeftOut& rest)
-{
-  auto& memory = system.GetMemory();
-  size_t at = 0;
-  for (const MemoryRange& range : rest.ranges)
-  {
-    if (range.offset > memory.GetRamSize() || range.size > memory.GetRamSize() - range.offset)
-      return;
-    std::memcpy(memory.GetRAM() + range.offset, rest.bytes.data() + at, range.size);
-    at += range.size;
-  }
-}
-
 // Goes to the last usable state at or before `limit`. False if there is none.
 bool Jump(Core::System& system, Player& player, int limit, int* frame)
 {
@@ -979,21 +973,16 @@ bool Jump(Core::System& system, Player& player, int limit, int* frame)
   while (const auto best = Nearest(player, limit))
   {
     const Rollback::MachineImage* image = player.cache.Load(*best);
-    if (!image)
+    const bool whole = !player.cache.LeavesOut(*best);
+    // If it is damaged, it is forgotten now.
+    if (!image || (!whole && NeedsWhole(player)))
       continue;
-    std::optional<StateStore::LeftOut> rest;
-    if (player.cache.LeavesOut(*best))
-    {
-      rest = player.cache.Rest(*best);
-      if (!rest && TheSettings()->prepare)
-        return false;
-    }
     player.ring_running = false;
     if (!player.ring.RestoreImage(system, *image))
       return false;
-    player.whole = !player.cache.LeavesOut(*best) || rest;
-    if (rest)
-      PutBack(system, *rest);
+    player.whole = whole;
+    if (whole)
+      player.last_whole = *best;
     *frame = *best;
     player.last_checked_frame = -1;
     player.jumped = player.landed = true;
@@ -1421,8 +1410,11 @@ void StoreState(Core::System& system, Player& player, int frame, bool level_chan
   if (nearest && frame - *nearest < gap)
     return;
   SeekChange change = player.cache.TakeSpare();
-  // The start has all of its memory, so that it can always be played again from there.
-  const bool leave_out = frame > 0 && !player.cache.WasDistrusted();
+  const int last_whole = std::max(player.last_whole, player.cache.NearestWhole(frame).value_or(0));
+  const bool leave_out =
+      frame > 0 && frame - last_whole < WHOLE_STATE_EVERY && !player.cache.WasDistrusted();
+  if (!leave_out)
+    player.last_whole = frame;
   if (!s.prepare)
   {
     if (CaptureSeekImage(system, &change.image, nullptr, leave_out))
@@ -1461,7 +1453,7 @@ u64 CacheCompatHash(Core::System& system, bool has_initial_state)
   if (const std::string file = Orca::LinkCodesFile(); !file.empty())
     File::ReadFileToString(file, codes);
   // States have parts of the disc that they came from.
-  const auto disc = DiscRefs::Reader::Open(DiscRefs::BootDisc());
+  const auto disc = DiscRefs::BootReader();
   const std::string key = fmt::format(
       "v5|{}|disc={:016x}|dc={}|fl={}|init={}|{}|{}|codes={:016x}{}", Common::GetScmRevGitStr(),
       disc ? disc->Hash() : 0, system.IsDualCoreMode() ? 1 : 0, Orca::FastLoads() ? 1 : 0,
@@ -1705,7 +1697,6 @@ std::optional<int> OnBoundary(Core::System& system,
         moved = true;
       if (next == Next::Leave || (next == Next::Failed && s.helper))
       {
-        player.cache.KeepNoRest();
         End(system, player, "the other processes do the rest", false);
         return std::nullopt;
       }

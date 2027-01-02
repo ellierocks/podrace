@@ -49,15 +49,6 @@ bool CaptureState(Core::System& system, Common::UniqueBuffer<u8>* scratch, Machi
   return true;
 }
 
-// Keeps what `image->left_out` lists in `left_out`.
-void CopyLeftOut(Core::System& system, const MachineImage& image, std::vector<u8>* left_out)
-{
-  left_out->clear();
-  const u8* const ram = system.GetMemory().GetRAM();
-  for (const MemoryRange& range : image.left_out)
-    left_out->insert(left_out->end(), ram + range.offset, ram + range.offset + range.size);
-}
-
 void CopyMemories(Core::System& system, const std::vector<BesideRegion>& beside, MachineImage* image)
 {
   auto& memory = system.GetMemory();
@@ -150,7 +141,6 @@ bool SeekTracker::Capture(Core::System& system, SeekChange* change, bool leave_o
   if (!CaptureState(system, &m_scratch, &change->image, &m_layout))
     return false;
   change->image.left_out = leave_out ? UnusedMemory(system, true) : std::vector<MemoryRange>{};
-  CopyLeftOut(system, change->image, &change->left_out);
   const std::vector<MemoryRange> left_out = std::exchange(m_left_out, change->image.left_out);
   change->whole =
       m_cow_id == 0 || before != m_layout.beside || !CaptureChange(system, left_out, change);

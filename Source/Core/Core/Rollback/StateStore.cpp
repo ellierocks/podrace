@@ -5,10 +5,12 @@
 #include "Core/Rollback/ReplayCache.h"
 
 #include <algorithm>
+#include <cstdio>
 #include <cstring>
 #include <future>
 #include <iterator>
 #include <numeric>
+#include <random>
 #include <span>
 
 #ifndef _WIN32
@@ -28,7 +30,7 @@ namespace
 {
 constexpr char kMagic[4] = {'P', 'R', 'S', 'C'};
 constexpr u32 kVersion = 4;
-constexpr size_t kHeaderSize = 32;
+constexpr size_t kHeaderSize = 40;
 constexpr size_t kRecordHeaderSize = 5;
 constexpr u8 kRecordMarker = 2;
 constexpr u8 kRecordPieces = 3;
@@ -37,7 +39,6 @@ constexpr u8 kRecordComplete = 5;
 constexpr u8 kRecordDistrust = 6;
 constexpr u8 kRecordRooms = 7;
 constexpr u8 kRecordCheck = 8;
-constexpr u8 kRecordRest = 9;
 constexpr size_t kMarkerSize = 12;
 constexpr size_t kCheckSize = 12;
 constexpr size_t kPiecesFixedSize = 33;
@@ -201,11 +202,18 @@ static std::vector<u8> MakeHeader(const StateStore::Identity& identity)
   return header;
 }
 
-static bool HasHeader(File::IOFile& file, const StateStore::Identity& identity)
+// After that comes a number that is another one each time the file is started over.
+static bool HasHeader(File::IOFile& file, const StateStore::Identity& identity, u64* number)
 {
   std::vector<u8> header(kHeaderSize);
-  return file.IsOpen() && file.ReadBytes(header.data(), header.size()) &&
-         header == MakeHeader(identity);
+  const std::vector<u8> expected = MakeHeader(identity);
+  if (!file.IsOpen() || !file.ReadBytes(header.data(), header.size()) ||
+      !std::ranges::equal(expected, std::span(header).first(expected.size())))
+  {
+    return false;
+  }
+  *number = GetU64(header.data() + expected.size());
+  return true;
 }
 
 std::string StateStore::DistrustPath(const std::string& path)
@@ -235,7 +243,6 @@ void StateStore::Close()
   std::scoped_lock lock(m_mutex, m_data_mutex);
   ClearIndex();
   m_last_pages = {};
-  m_rest = {};
   m_path.clear();
   m_in_memory = m_writes = false;
   m_end = 0;
@@ -254,7 +261,6 @@ void StateStore::ClearIndex()
   m_lists.clear();
   m_states.clear();
   m_checks.clear();
-  m_rests.clear();
   m_markers.clear();
   m_rooms.clear();
   m_complete_to.reset();
@@ -323,10 +329,10 @@ bool StateStore::OpenWriter(const std::string& path, const Identity& identity, s
   }
   Open(path, identity);
   m_budget = budget;
-  // Both start over. If it was only damaged, the states in it weren't wrong.
+  // Both start over.
   const bool distrusted = File::Exists(DistrustPath(path));
-  const bool damaged = m_reader.IsOpen() && (distrusted || !m_complete_to) && !IsUndamaged();
-  const bool wrong = m_reader.IsOpen() && distrusted && !damaged;
+  const bool wrong = m_reader.IsOpen() && distrusted;
+  const bool damaged = m_reader.IsOpen() && !wrong && !m_complete_to && !IsUndamaged();
   if (wrong || damaged)
   {
     std::scoped_lock lock(m_mutex, m_data_mutex);
@@ -345,6 +351,9 @@ bool StateStore::OpenWriter(const std::string& path, const Identity& identity, s
   else
   {
     std::vector<u8> header = MakeHeader(identity);
+    std::random_device random;
+    PutU32(&header, random());
+    PutU32(&header, random());
     if (wrong)
       PutRecord(&header, kRecordDistrust, 0);
     if (!m_writer.Resize(0) || !m_writer.WriteBytes(header.data(), header.size()) ||
@@ -368,7 +377,8 @@ bool StateStore::Adopt(const std::string& from, const Identity& identity, const 
   {
     File::IOFile file(from, "r+b");
     const std::vector<u8> header = MakeHeader(new_identity);
-    if (!HasHeader(file, identity) || !file.Seek(0, File::SeekOrigin::Begin) ||
+    u64 number;
+    if (!HasHeader(file, identity, &number) || !file.Seek(0, File::SeekOrigin::Begin) ||
         !file.WriteBytes(header.data(), header.size()) || !file.Flush())
     {
       return false;
@@ -380,7 +390,10 @@ bool StateStore::Adopt(const std::string& from, const Identity& identity, const 
 bool StateStore::ReadHeader()
 {
   m_reader.Open(m_path, "rb", File::SharedAccess::ReadWrite);
-  if (HasHeader(m_reader, m_identity))
+  // What was read before may be something else by now.
+  if (m_reader.IsOpen())
+    std::setvbuf(m_reader.GetHandle(), nullptr, _IONBF, 0);
+  if (HasHeader(m_reader, m_identity, &m_file_number))
   {
     m_end = kHeaderSize;
     return true;
@@ -388,6 +401,15 @@ bool StateStore::ReadHeader()
   m_reader.Close();
   m_reader.ClearError();
   return false;
+}
+
+// Whether the file is still the one that was read until now.
+bool StateStore::IsSameFile()
+{
+  u64 number;
+  m_reader.ClearError();
+  return m_reader.GetSize() >= m_end && m_reader.Seek(0, File::SeekOrigin::Begin) &&
+         HasHeader(m_reader, m_identity, &number) && number == m_file_number;
 }
 
 bool StateStore::Poll()
@@ -401,17 +423,9 @@ bool StateStore::Poll()
     if ((!writer && File::Exists(DistrustPath(m_path))) || !ReadHeader())
       return false;
   }
-  else if (!m_writer.IsOpen() && File::Exists(DistrustPath(m_path)))
+  else if (!m_writer.IsOpen() && (File::Exists(DistrustPath(m_path)) || !IsSameFile()))
   {
-    // It is read again once whoever writes it has dropped them.
-    ClearIndex();
-    m_reader.Close();
-    m_end = 0;
-    return true;
-  }
-  else if (!m_writer.IsOpen() && m_reader.GetSize() < m_end)
-  {
-    // Whoever writes it had to start over.
+    // Whoever writes it has to start over, or already did. It is read again after that.
     ClearIndex();
     m_reader.Close();
     m_end = 0;
@@ -607,10 +621,6 @@ void StateStore::ReadRecords()
     {
       m_checks[static_cast<s32>(GetU32(data.data()))] = GetU64(data.data() + 4);
     }
-    else if (type == kRecordRest && length > 4)
-    {
-      m_rests[static_cast<s32>(GetU32(data.data()))] = {body + 4, length - 4};
-    }
     else if (type == kRecordDistrust && length == 0)
     {
       ForgetIndexed();
@@ -721,71 +731,6 @@ void StateStore::AppendCheck(int frame, u64 hash)
     return;
   std::lock_guard lock(m_mutex);
   m_checks[frame] = hash;
-}
-
-void StateStore::AppendRest()
-{
-  const LeftOut rest = std::exchange(m_rest, {});
-  if (rest.ranges.empty())
-    return;
-  std::vector<u8> raw;
-  PutU32(&raw, static_cast<u32>(rest.ranges.size()));
-  for (const MemoryRange& range : rest.ranges)
-  {
-    PutU32(&raw, range.offset);
-    PutU32(&raw, range.size);
-  }
-  raw.insert(raw.end(), rest.bytes.begin(), rest.bytes.end());
-  std::vector<u8> body;
-  PutU32(&body, static_cast<u32>(raw.size()));
-  PutU64(&body, XXH3_64bits(raw.data(), raw.size()));
-  if (!Compress(raw, kTight.level, &body))
-    return;
-  std::vector<u8> data;
-  PutRecord(&data, kRecordRest, 4 + body.size());
-  PutU32(&data, static_cast<u32>(m_rest_frame));
-  const u64 at = m_end + data.size();
-  data.insert(data.end(), body.begin(), body.end());
-  if (!Write(data))
-    return;
-  std::lock_guard lock(m_mutex);
-  m_rests[m_rest_frame] = {at, static_cast<u32>(body.size())};
-}
-
-std::optional<StateStore::LeftOut> StateStore::Rest(int frame)
-{
-  std::pair<u64, u32> place;
-  {
-    std::lock_guard lock(m_mutex);
-    const auto it = m_rests.find(frame);
-    if (it == m_rests.end())
-      return std::nullopt;
-    place = it->second;
-  }
-  std::vector<u8> body(place.second);
-  if (body.size() < 12 || !ReadAt(place.first, body.data(), body.size()))
-    return std::nullopt;
-  const u32 size = GetU32(body.data());
-  if (size < 4 || size > kMaxImageBytes)
-    return std::nullopt;
-  std::vector<u8> raw(size);
-  if (!Decompress(std::span(body).subspan(12), raw) ||
-      XXH3_64bits(raw.data(), raw.size()) != GetU64(body.data() + 4))
-  {
-    return std::nullopt;
-  }
-  LeftOut rest;
-  size_t at = 4 + size_t{GetU32(raw.data())} * 8;
-  size_t total = at;
-  for (size_t i = 4; i < at && at <= raw.size(); i += 8)
-  {
-    rest.ranges.push_back({GetU32(raw.data() + i), GetU32(raw.data() + i + 4)});
-    total += rest.ranges.back().size;
-  }
-  if (total != raw.size())
-    return std::nullopt;
-  rest.bytes.assign(raw.begin() + at, raw.end());
-  return rest;
 }
 
 bool StateStore::AppendDistrust()
@@ -1093,8 +1038,6 @@ bool StateStore::Append(int frame, const SeekChange& change, bool start)
   m_last_sizes = sizes;
   m_last_ids = std::move(ids);
   m_lists_since_full = full ? 1 : m_lists_since_full + 1;
-  m_rest = {change.image.left_out, change.left_out};
-  m_rest_frame = frame;
   std::lock_guard lock(m_mutex);
   for (size_t at = 0; at < data.size();)
   {
@@ -1110,10 +1053,17 @@ bool StateStore::Append(int frame, const SeekChange& change, bool start)
   return true;
 }
 
-// Writer, before it goes on with the file: whether what is packed in it is as it was written. That
-// reads the file from start to end, which is quick, and needs neither the disc nor unpacking.
+// Writer, before it goes on with the file: whether it is as it was written. That reads the file
+// from start to end, which is quick, and needs neither the disc nor what is packed.
 bool StateStore::IsUndamaged()
 {
+  Loaded loaded;
+  loaded.index_number = m_index_number;
+  for (const auto& [frame, state] : m_states)
+  {
+    if (!ReadIds(state, &loaded))
+      return false;
+  }
   std::vector<u8> packed;
   for (const Block& block : m_blocks)
   {
@@ -1161,7 +1111,7 @@ std::optional<int> StateStore::NearestWhole(int target) const
   for (auto it = m_states.upper_bound(target); it != m_states.begin();)
   {
     --it;
-    if (!it->second.leaves_out || m_rests.contains(it->first))
+    if (!it->second.leaves_out)
       return it->first;
   }
   return std::nullopt;
@@ -1200,7 +1150,6 @@ void StateStore::ForgetIndexed()
     return m.kind == PodraceReplay::kMarkerSeen || m.kind == PodraceReplay::kMarkerStretch;
   });
   m_checks.clear();
-  m_rests.clear();
   m_complete_to.reset();
 }
 

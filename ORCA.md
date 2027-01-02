@@ -210,10 +210,10 @@ decoding them. If one can't be decoded, all of the stream stays. Another game ke
 A run that goes on from such a state differs from the recorded one in what nobody has overwritten yet, so the
 recorded checksums of all memory don't fit it. Preparing always has all of the memory. Where a checksum matched, it
 also stores a hash of the memory without those parts (`UsedRamHash`), and a viewer that came from a stored state
-compares with that. It does so later for frames that preparing hasn't got to yet. Where preparing is stopped it
-keeps what its last state left out, to go on from there the next time. A video made before its replay is fully
-prepared starts only from states that have everything. And if a viewer ever finds that a stored state was wrong, the
-states that replace that replay's leave nothing out.
+compares with that. It does so later for frames that preparing hasn't got to yet. The launcher ends preparing at any
+moment, and it can only go on from a state that has everything. So one a minute does, which takes 2 to 8% more room. A
+video made before its replay is fully prepared starts only from those too. And if a viewer ever finds that a stored state
+was wrong, the states that replace that replay's leave nothing out.
 
 After a change to seeking, to its states or to what is drawn on the way, run
 `Tools/podrace/check-gc-seeking.py EMULATOR DISC`, with the emulator that the

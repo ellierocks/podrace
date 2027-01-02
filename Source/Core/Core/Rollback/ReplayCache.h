@@ -38,7 +38,8 @@ namespace Rollback::LinkReplay
 // states before it brought. A solo run takes some 5 to 8 MB a minute, a co-op one 2 and a console
 // one 1. The data is a list of records that only grows, in a file or in memory:
 //
-//   Header (32 bytes): "PRSC" + u32 version + u64 compat + u64 replay hash + u64 replay size
+//   Header (40 bytes): "PRSC" + u32 version + u64 compat + u64 replay hash + u64 replay size + u64
+//                      random number, so that a reader sees when the file was started over
 //   Records:           u8 type + u32 length + payload
 //     2 Marker:   u32 frame + u8 kind + u8 flags + u16 reserved + s32 value
 //     3 Pieces:   u8 whether they begin a block + u32 count + u32 bytes of them in the block +
@@ -59,9 +60,6 @@ namespace Rollback::LinkReplay
 //     7 Rooms:    a ROOMS chunk's payload (PodraceReplay.h), for a replay that has none itself.
 //     6 Distrust: nothing. The states so far, but for the one at frame 0, turned out wrong.
 //     8 Check:    u32 frame + u64 UsedRamHash there, when the whole memory matched the recording.
-//     9 Rest:     u32 frame + u32 size + u64 hash + zstd(what the state at that frame leaves out:
-//                 u32 count + count * (u32 offset + u32 size) + the bytes). Where preparing
-//                 stopped, so that it can go on from there and check the whole memory.
 //
 // One process may append to a file while another reads it.
 class StateStore
@@ -99,12 +97,6 @@ public:
   };
   static size_t FreeZstd(ZSTD_DCtx_s* zstd);
   static size_t FreeZstd(ZSTD_CCtx_s* zstd);
-  // What a state leaves out of main memory.
-  struct LeftOut
-  {
-    std::vector<MemoryRange> ranges;
-    std::vector<u8> bytes;
-  };
   // The state that was put together last. The next one, from whichever file, is made by changing
   // it.
   struct Loaded
@@ -161,9 +153,6 @@ public:
   void AppendRoom(const PodraceReplay::RoomSplit& room);
   void AppendComplete(int last_frame);
   void AppendCheck(int frame, u64 hash);
-  // Keeps what the last state leaves out.
-  void AppendRest();
-  void ForgetRest() { m_rest = {}; }
   // Makes every reader forget the states so far, now and later.
   bool AppendDistrust();
   // Whether states in it have ever turned out wrong.
@@ -172,10 +161,9 @@ public:
   std::vector<int> Frames() const;
   bool Has(int frame) const;
   std::optional<int> Nearest(int target) const;
-  // The same, but one that has all of its memory, here or with Rest.
+  // The same, but one that leaves nothing out.
   std::optional<int> NearestWhole(int target) const;
   bool LeavesOut(int frame) const;
-  std::optional<LeftOut> Rest(int frame);
   std::optional<u64> Check(int frame) const;
   void Forget(int frame);
   // Every state but the one at frame 0.
@@ -242,6 +230,7 @@ private:
   void ForgetIndexed();  // With m_mutex held
   void ClearIndex();     // The same
   bool ReadHeader();
+  bool IsSameFile();
   void ReadRecords();
   bool ReadAt(u64 offset, u8* out, size_t size);
   bool Write(const std::vector<u8>& data);
@@ -270,7 +259,6 @@ private:
   std::vector<List> m_lists;
   std::map<int, State> m_states;
   std::unordered_map<int, u64> m_checks;
-  std::unordered_map<int, std::pair<u64, u32>> m_rests;  // Where they are, and how long
   std::vector<PodraceReplay::Marker> m_markers;
   std::vector<PodraceReplay::RoomSplit> m_rooms;
   std::optional<int> m_complete_to;
@@ -287,13 +275,13 @@ private:
   std::unique_ptr<ZSTD_CCtx_s, size_t (*)(ZSTD_CCtx_s*)> m_packer{nullptr, FreeZstd};
   size_t m_block_raw = 0;
   bool m_block_full = true;
-  LeftOut m_rest;
-  int m_rest_frame = 0;
 
   Disc m_disc;
   bool m_tight = false;
   // Another one each time the index starts over.
   u64 m_index_number = 0;
+  // Another one each time the file does.
+  u64 m_file_number = 0;
   Identity m_identity;
   std::string m_path;
   std::atomic<size_t> m_budget{0};
@@ -365,9 +353,6 @@ public:
   void MarkComplete(int last_frame);
   // That the run was right at `frame`, with the UsedRamHash there.
   void StoreCheck(int frame, u64 hash);
-  // Nobody will go on from the last state that was stored here. Otherwise Close keeps what that
-  // leaves out, unless all was prepared.
-  void KeepNoRest();
 
   // Takes in what the other process stored since. True if there is anything new.
   bool Poll();
@@ -383,10 +368,9 @@ public:
   // The same without those that were stored while the run was recorded, which go once it is
   // prepared.
   std::optional<int> NearestPrepared(int target) const;
-  // Or only one that leaves nothing out, or has the Rest of it.
+  // Or only one that leaves nothing out. Load gives that one if others have the same frame.
   std::optional<int> NearestWhole(int target) const;
   bool LeavesOut(int frame) const;
-  std::optional<StateStore::LeftOut> Rest(int frame);
   // What StoreCheck was told, here or by another process.
   std::optional<u64> Check(int frame) const;
   // The state at `frame`, waiting for it if it is still queued. Null if it is missing or damaged;
@@ -440,7 +424,6 @@ private:
   std::array<const StateStore*, 3 + kMaxHelpers> All() const;
   bool m_writes_file = false;
   bool m_recording = false;
-  bool m_keep_rest = false;
   size_t m_disk_budget = 0;
   bool m_distrusted = false;
 

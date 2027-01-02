@@ -95,6 +95,9 @@ private:
   std::unique_ptr<DiscIO::Volume> m_volume;
 };
 
+// One for the disc that was booted. Opened once, as Hash reads a few megabytes of it.
+std::shared_ptr<Reader> BootReader();
+
 // Fills each ref's bytes in `image` from the disc at `disc_path`. False if the disc can't be read.
 bool Restore(const std::string& disc_path, const std::vector<Ref>& refs, u8* image,
              size_t image_size);
