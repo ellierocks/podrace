@@ -542,9 +542,12 @@ static BOOL come_again(void) {
     return TRUE;
 }
 
+// Whether everything that this step starts from is in a moment.
+static BOOL movable(void) { return replay_text.on ? room_flag != NULL : snapshot_allowed(step_flag); }
+
 // The game recovers a lost device between two steps, and nothing else does while the replay is paused.
 static void recover(void) {
-    if (!come_again() && snapshot_allowed(step_flag))
+    if (!come_again() && movable())
         ((void (*)(void))0x521700)();
 }
 
@@ -574,9 +577,6 @@ static void begin_room(void) {
         }
     }
 }
-
-// Whether everything that this step starts from is in a moment.
-static BOOL movable(void) { return replay_text.on ? room_flag != NULL : snapshot_allowed(step_flag); }
 
 static void capture_local_checkpoints(void) {
     // A video's game never goes back, so it keeps neither moments nor the steps to undo.
@@ -801,9 +801,6 @@ static BOOL handle_seek_request(unsigned part, uint32_t target) {
     steps_past_end = 0;
     if (jump && movable() && (here || enter_part(part)) && replay_cache_load(best, room_flag)) {
         step_flag = replay_text.on ? NULL : room_flag;
-        // The game gives the device its camera at each step of a room (4b2be0), but only once for a text.
-        ((void (*)(DWORD, DWORD))0x527540)(D3DTS_VIEW, 0x7a0ac0);
-        ((void (*)(DWORD, DWORD))0x527540)(D3DTS_PROJECTION, 0x7a0b00);
         leave_history();
         advancing = FALSE;
         frame = best;

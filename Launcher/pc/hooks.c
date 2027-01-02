@@ -353,10 +353,12 @@ __attribute__((noreturn)) static void go_to_text(void) {
     __builtin_unreachable();
 }
 
-// Reads the pads for a step of the text. They are there already after go_to_text().
+// Where the text reads the pads for a step. They are there already after go_to_text().
 static void text_step(void) {
     DWORD *stack = (DWORD *)__builtin_frame_address(0) + 2; // Where the text has it.
     if (!sampled) {
+        // The main loop recovers a lost device before each step, but the text never does.
+        ((void (*)(void))0x521700)();
         replay_text = (ReplayText){TRUE, stack[4], stack[5], stack[9]};
         sample_frame();
         if (!replay_text.on)
@@ -365,6 +367,12 @@ static void text_step(void) {
     stack[4] = replay_text.skipped;
     stack[5] = replay_text.prompt;
     stack[9] = replay_text.volume;
+    // The text only gives the device its camera before the first step (4b2be0), and its letters go by the mipmaps that
+    // the last step drawn left off (53d77d). After a jump or a reset both can be different.
+    ((void (*)(DWORD, DWORD))0x527540)(D3DTS_VIEW, 0x7a0ac0);
+    ((void (*)(DWORD, DWORD))0x527540)(D3DTS_PROJECTION, 0x7a0b00);
+    for (DWORD i = 0; i < 8; ++i)
+        ((void (*)(DWORD, DWORD, DWORD))0x5273a0)(i, D3DSAMP_MIPFILTER, D3DTEXF_NONE);
     ((void (*)(void))0x456830)();
 }
 
