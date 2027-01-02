@@ -38,7 +38,10 @@ std::optional<Settings> SettingsFromEnv()
   s.view = !view.empty();
   s.hold = s.view && view != "close";
   s.follow = s.view && Orca::GetEnv("ORCA_LINK_REPLAY_FOLLOW") == "1";
-  s.cache_dir = Orca::GetEnv("ORCA_LINK_REPLAY_CACHE");
+  s.places = ReplayPlaces::Parse(Orca::GetEnv("ORCA_LINK_REPLAY_STATES"));
+  s.use_recorded = Orca::GetEnv("ORCA_LINK_REPLAY_USE_RECORDED") == "1";
+  if (s.prepare && !s.helper)
+    s.recorded_out = Orca::GetEnv("ORCA_LINK_REPLAY_STATES_OUT");
   return s;
 }
 }  // namespace

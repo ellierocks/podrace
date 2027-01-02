@@ -19,7 +19,7 @@ void replay_ui_snapshot(ReplayUiState *out) {
     replay_cache_poll();
     out->ready_count = 0;
     for (unsigned i = 0; i < part_count && out->ready_count < ARRAYSIZE(out->ready); ++i) {
-        unsigned last = replay_cache_nearest_in(i, UINT_MAX);
+        unsigned last = replay_cache_nearest(i, FILL, UINT32_MAX);
         // One bar for those that follow each other.
         uint32_t *before = out->ready_count ? out->ready[out->ready_count - 1] : NULL;
         if (last && before && before[1] + REPLAY_CACHE_EVERY * 2 >= parts[i].offset)
@@ -66,7 +66,7 @@ static uint32_t landing(uint32_t at) {
     unsigned part = part_at(at);
     if (in_opening(part, at - parts[part].offset))
         return at;
-    return max(at, parts[part].offset + replay_cache_nearest_in(part, 1));
+    return max(at, parts[part].offset + replay_cache_first(part));
 }
 
 static uint32_t heading_for(void) {
@@ -86,7 +86,7 @@ static void request_seek(uint32_t target, BOOL exact) {
     BOOL here = &parts[part] == rec;
     if (replay_ui_dragging() && !exact && !in_opening(part, local)) {
         // While the pointer moves, the closest kept picture is there at once. The exact one follows as it rests.
-        uint32_t kept = replay_cache_nearest_in(part, local);
+        uint32_t kept = max(max(replay_cache_nearest(part, FILL, local), replay_cache_nearest(part, ROOMS, local)), replay_cache_first(part));
         if (here && local >= frame && kept <= frame)
             kept = min(local, frame + DRAG_STEPS); // Playing on from here is closer.
         if (!kept)

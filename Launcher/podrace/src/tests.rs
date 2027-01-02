@@ -5,8 +5,7 @@
 /// PODRACE_TEST_VIDEO_OUT, and the disc in PODRACE_TEST_DISC or the PC game's folder in
 /// PODRACE_TEST_PC_GAME. PODRACE_TEST_VIDEO_HEIGHT is how sharp, if not 1080, and PODRACE_TEST_VIDEO_4_3 makes a PC
 /// video 4:3, as for a player whose game is. PODRACE_TEST_VIDEO_DATA is a
-/// folder to keep the game's prefix and moments in for the next time, and PODRACE_TEST_VIDEO_STORED is for how
-/// many seconds at most those of a PC run are stored before it is filmed, as the launcher does after a run.
+/// folder to keep the game's prefix in for the next time.
 /// To see what a player reads on a drive that runs full, write it to one that is too small. This needs no root:
 /// `unshare --user --map-current-user --mount --keep-caps sh -c 'mount -t tmpfs -o size=12M tmpfs DIR && ...'`
 #[test]
@@ -56,23 +55,6 @@ fn saves_a_real_run_as_a_video() {
     if pc {
         app.settings.pc_game = std::env::var_os("PODRACE_TEST_PC_GAME").map(Into::into);
         app.pc_check = None;
-        if let Ok(most) = std::env::var("PODRACE_TEST_VIDEO_STORED") {
-            let most: f64 = most.parse().expect("seconds");
-            let began = std::time::Instant::now();
-            app.load_mods(super::RoomMode::Pc);
-            paths.iter().for_each(|path| app.pc_preparer.imported(&app.dirs.data, path.clone()));
-            app.prepare_pc_replays();
-            while !app.pc_preparer.idle() && began.elapsed().as_secs_f64() < most {
-                while let Ok(event) = app.events_rx.try_recv() {
-                    app.handle(event);
-                }
-                app.prepare_pc_replays();
-                std::thread::sleep(std::time::Duration::from_millis(50));
-            }
-            let all = if app.pc_preparer.idle() { "all" } else { "some" };
-            println!("stored {all} of its moments in {:.1} s", began.elapsed().as_secs_f64());
-            app.pc_preparer.pause();
-        }
         let source = match combined {
             Some(run) => super::pc_watch::Source::Archive(run.path),
             None => super::pc_watch::Source::Files(paths),
@@ -1153,7 +1135,7 @@ fn a_replay_needs_the_gamecube_mods_it_was_recorded_with() {
         let mut file = std::fs::OpenOptions::new().append(true).open(&path).unwrap();
         std::io::Write::write_all(&mut file, &[3, 8, 0, 0, 0, 0, 0, 0, 0, 60, 0, 1, 0]).unwrap();
         assert_eq!(super::replays::load(&path).unwrap().meta.mods, meta.mods);
-        app.play_gc_file(&path, "a run".into(), 0, true, None);
+        app.play_gc_file(crate::replays::load(&path), None, "a run".into(), 0, true, None);
         app.error.take().unwrap()
     };
     let gone = used(&app, Some("ffff"));
@@ -1224,16 +1206,32 @@ fn a_copy_that_fails_says_so_and_is_not_tried_again() {
 }
 
 #[test]
-fn an_imported_pc_replay_is_prepared_before_anyone_watches_it() {
+fn an_imported_pc_replay_is_one_file() {
     let (dir, from) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     let mut app = super::ui::previews::app(dir.path(), true);
     let meta = super::pc_replays::PcMeta { game: podrace_proto::PC_JP_1_0.into(), ..Default::default() };
     let path = super::pc_replays::create(from.path(), &meta, &[], &Default::default()).unwrap();
     super::pc_replays::tests::append_frames_chunk(&path, 1, &[(0, 0); 601], &[]);
-    assert!(!app.pc_preparer.has_room());
+    let files = |folder: &std::path::Path| {
+        let mut left = vec![folder.to_owned()];
+        let mut files = std::collections::BTreeSet::new();
+        while let Some(folder) = left.pop() {
+            for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
+                match entry.path() {
+                    path if path.is_dir() => left.push(path),
+                    path => _ = files.insert(path),
+                }
+            }
+        }
+        files
+    };
+    let before = files(dir.path());
     app.import_any_replay(&path);
     assert!(app.error.is_none());
-    assert!(app.pc_preparer.has_room());
+    app.prepare_pc_replays();
+    assert!(!app.pc_preparer.has_room());
+    let new: Vec<_> = files(dir.path()).difference(&before).cloned().collect();
+    assert_eq!(new, [super::pc_replays::root(&app.dirs.data).join(path.file_name().unwrap())]);
 }
 
 #[test]
@@ -1326,7 +1324,7 @@ fn a_pc_game_that_played_on_after_podrace_closed_has_its_replay_finished() {
     #[cfg(windows)]
     drop(game);
     finish(&playing);
-    assert!(app.pc_preparer.has_room() && app.notice.is_none());
+    assert!(app.notice.is_none());
 }
 
 #[test]
@@ -1522,4 +1520,109 @@ fn old_pc_recordings_are_packed_once_nothing_else_runs() {
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
     assert!(size() * 2 < before);
+}
+
+/// Watches recordings as the Replays page does, with the real game, for `Tools/podrace/check-replay-files.py`, which looks at
+/// every file that this leaves. PODRACE_TEST_LEFT: the recordings, which are imported first. PODRACE_TEST_LEFT_DATA: where
+/// Podrace keeps everything. The game is in PODRACE_TEST_DISC or PODRACE_TEST_PC_GAME. With PODRACE_TEST_LEFT_CRASH it
+/// stays in the middle of a viewing, to be killed there.
+#[test]
+#[ignore = "starts the real game"]
+fn watches_recordings_for_what_is_left() {
+    use crate::{combined_runs, pc_replays, pc_watch, replays, App};
+    let var = |name: &str| std::env::var_os(name).map(std::path::PathBuf::from);
+    let Some(recordings) = std::env::var_os("PODRACE_TEST_LEFT") else { return };
+    let data = var("PODRACE_TEST_LEFT_DATA").expect("where to keep everything");
+    let crash = var("PODRACE_TEST_LEFT_CRASH").is_some();
+    let mut app = crate::ui::previews::app(&data, true);
+    // As the window does when it opens.
+    crate::game::clean_up_folders();
+    crate::jump_files::clean_up(&app.dirs).join().unwrap();
+    // These are examples there.
+    (app.replays, app.pc_replays) = (None, None);
+    // A number of this check's own, which stays the same as its settings do.
+    app.settings.recordings_key = "left".into();
+    app.settings.disc = var("PODRACE_TEST_DISC");
+    app.settings.pc_game = var("PODRACE_TEST_PC_GAME");
+    app.pc_runner = crate::pc::find_runner;
+    app.pc_check = None;
+    fn until(app: &mut App, what: &str, mut done: impl FnMut(&mut App) -> bool) {
+        let began = Instant::now();
+        while !done(app) {
+            while let Ok(event) = app.events_rx.try_recv() {
+                app.handle(event);
+            }
+            app.run_checks();
+            app.prepare_pc_replays();
+            assert_eq!(app.error, None, "{what}");
+            assert!(began.elapsed() < Duration::from_secs(400), "{what} took too long");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        println!("{what}: {:.1} s", began.elapsed().as_secs_f32());
+    }
+    let (gc, pc) = (replays::root(&app.dirs.data), pc_replays::root(&app.dirs.data));
+    for file in std::env::split_paths(&recordings) {
+        let platform = if replays::is_replay(&file) { combined_runs::Platform::Gc } else { combined_runs::Platform::Pc };
+        let is_gc = platform == combined_runs::Platform::Gc;
+        app.settings.play_pc = !is_gc;
+        let here = match is_gc {
+            true => replays::import(&file, &gc).unwrap(),
+            false => pc_replays::import(&file, &pc).map_err(|_| "it couldn't be imported").unwrap(),
+        };
+        let frames = match is_gc {
+            true => replays::load(&here).unwrap().frames,
+            false => pc_replays::load(&here).unwrap().frames,
+        };
+        let watch = |app: &mut App, from: u32| {
+            if is_gc {
+                app.combined_playback = None;
+                app.play_gc_file(replays::load(&here), None, "a run".into(), from, true, None);
+            } else {
+                let source = pc_watch::Source::Files(vec![here.clone()]);
+                app.watch_pc(source, "a run".into(), false, pc_watch::Place::Run(from), None);
+            }
+            until(app, "the picture", |app| match is_gc {
+                true => app.playback.as_ref().is_some_and(|p| ["playing", "paused", "finished"].contains(&p.watched.status.as_str())),
+                false => app.pc_playback.as_ref().is_some_and(|p| ["playing", "paused", "finished"].contains(&p.status.as_str())),
+            });
+            std::thread::sleep(Duration::from_secs(2));
+        };
+        let close = |app: &mut App| {
+            match &mut app.playback {
+                Some(playback) => {
+                    playback.stopping = true;
+                    playback.game.kill();
+                }
+                None => app.stop_pc_replay(),
+            }
+            until(app, "closing", |app| app.playback.is_none() && app.pc_playback.is_none());
+        };
+        // From the start, and closed before much of it was seen. Then it is checked on its own, which GameCube's are once.
+        watch(&mut app, 0);
+        close(&mut app);
+        until(&mut app, "checking", |app| app.check.is_none() && app.to_check.is_empty());
+        // A jump.
+        watch(&mut app, frames / 2);
+        if crash {
+            println!("ready to be killed");
+            loop {
+                std::thread::sleep(Duration::from_secs(1));
+            }
+        }
+        close(&mut app);
+        until(&mut app, "checking again", |app| app.check.is_none() && app.to_check.is_empty());
+        let copy = data.join(format!("exported-{}", file.file_name().unwrap().to_string_lossy()));
+        match is_gc {
+            true => replays::export(&here, &copy).unwrap(),
+            false => pc_replays::export(&here, &copy).unwrap(),
+        }
+        // A combined run is played from its own file.
+        let run = combined_runs::create(if is_gc { &gc } else { &pc }, platform, &[here.clone(), copy.clone()], Some("left"));
+        if let (Ok(run), true) = (run, is_gc) {
+            app.play_combined_run(&run.path, None, 0);
+            until(&mut app, "the combined run", |app| app.playback.as_ref().is_some_and(|p| p.watched.status == "playing"));
+            close(&mut app);
+        }
+    }
+    println!("done");
 }

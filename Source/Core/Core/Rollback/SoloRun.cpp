@@ -9,11 +9,13 @@
 #include <span>
 #include <string>
 #include <utility>
+#include <vector>
 
 #include <fmt/format.h>
 #include <picojson.h>
 
 #include "Common/Logging/Log.h"
+#include "Common/StringUtil.h"
 #include "Core/HW/GCPad.h"
 #include "Core/HW/Memmap.h"
 #include "Core/Orca/Profile.h"
@@ -49,7 +51,9 @@ struct Run
   Common::UniqueBuffer<u8> scratch;
   RamWatch watch;
   // Where to keep states of the run as it goes, so its replay can jump to any level at once.
-  std::string cache_dir;
+  // One for each recording of the run, in turn.
+  std::vector<std::string> state_places;
+  size_t recordings = 0;
   LinkReplay::ReplayCache states;
   bool split = false;
   s32 level = -1;
@@ -72,13 +76,14 @@ Run& TheRun()
 
 void OpenStates(Run& run, Core::System& system)
 {
-  if (run.cache_dir.empty())
+  if (run.state_places.empty())
     return;
   // The first copy makes room for the others, which takes longer. Do that before anything plays.
   Rollback::SeekChange spare = run.states.TakeSpare();
   if (spare.image.mem1.empty())
     CaptureSeekImage(system, &spare.image, &run.scratch);
-  run.states.InitRecording(run.record.CurrentPath(), run.record.CurrentMeta(), run.cache_dir,
+  run.states.InitRecording(run.record.CurrentMeta(),
+                           run.state_places[run.recordings++ % run.state_places.size()],
                            LinkReplay::CacheCompatHash(system, run.split));
   run.states.KeepSpare(std::move(spare));
 }
@@ -86,7 +91,7 @@ void OpenStates(Run& run, Core::System& system)
 // Keeps a state where a level starts. The copy takes a few milliseconds, right after a load.
 void StoreState(Run& run, Core::System& system, s32 level)
 {
-  if (level < 0 || std::exchange(run.level, level) == level || !run.states.WritesFile())
+  if (level < 0 || std::exchange(run.level, level) == level || !run.states.Shares())
     return;
   const auto start = std::chrono::steady_clock::now();
   Rollback::MachineImage image = run.states.TakeSpare().image;
@@ -106,7 +111,8 @@ void Start(Run& run, Core::System& system)
     if (run.record.Open(record))
     {
       NOTICE_LOG_FMT(ROLLBACK, "Solo: recording the run to {}", record);
-      run.cache_dir = Orca::GetEnv("ORCA_LINK_REPLAY_CACHE");
+      if (const std::string places = Orca::GetEnv("ORCA_LINK_RECORD_STATES"); !places.empty())
+        run.state_places = SplitString(places, '|');
       OpenStates(run, system);
     }
     else

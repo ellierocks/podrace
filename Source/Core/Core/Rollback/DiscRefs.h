@@ -98,6 +98,21 @@ private:
 // One for the disc that was booted. Opened once, as Hash reads a few megabytes of it.
 std::shared_ptr<Reader> BootReader();
 
+// Whether both are read in one go: what is read already from `begin` to `end`, and another part.
+bool IsInRun(u64 begin, u64 end, u64 disc, u64 size);
+
+// Drops the copies that it would take a hard disk longer to go to than to have beside the rest.
+void DropScattered(std::vector<Ref>* refs);
+
+struct Part
+{
+  u64 disc_offset = 0;
+  size_t size = 0;
+  u8* to = nullptr;
+};
+// Reads each to its place, with as little going to and fro as there can be.
+bool ReadParts(Reader& reader, std::vector<Part> parts);
+
 // Fills each ref's bytes in `image` from the disc at `disc_path`. False if the disc can't be read.
 bool Restore(const std::string& disc_path, const std::vector<Ref>& refs, u8* image,
              size_t image_size);

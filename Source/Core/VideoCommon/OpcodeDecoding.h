@@ -3,6 +3,8 @@
 
 #pragma once
 
+#include <atomic>
+
 #include <concepts>
 
 #include "Common/Assert.h"
@@ -20,6 +22,10 @@ namespace OpcodeDecoder
 {
 // Global flag to signal if FifoRecorder is active.
 extern bool g_record_fifo_data;
+
+// Orca: set by every primitive, also on a skipped frame, as soon as the CPU thread has passed it where
+// that thread reads the commands first. LinkReplay clears it to see which frames draw nothing.
+extern std::atomic<bool> g_drew_anything;
 
 enum class Opcode
 {

@@ -33,6 +33,44 @@ pub(super) fn recorded(data: &Path) -> io::Result<Vec<(String, u64)>> {
     Ok(lines.filter_map(|(sum, size)| Some((sum.to_string(), size.parse().ok()?))).collect())
 }
 
+/// Whether a game may load the states saved in a recording, which go straight into its memory.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Trust {
+    /// This PC recorded it, or played it through and its states were what the game had then. But for those of these
+    /// frames, which aren't to be used.
+    Yes(Vec<u32>),
+    No,
+}
+
+/// How the lines in that list go on for recordings of other PCs that were played through on this one. An older Podrace
+/// takes no notice of them.
+const CHECKED: &str = " checked";
+
+/// `sum` is only asked for if there is one of that size.
+pub(super) fn trust(data: &Path, size: u64, sum: impl FnOnce() -> io::Result<String>) -> io::Result<Trust> {
+    let list = fs::read_to_string(recorded_list(data)).unwrap_or_default();
+    let noted = |line: &'_ str| -> Option<(String, Vec<u32>)> {
+        let (sum, rest) = line.split_once(' ')?;
+        let (noted, unfit) = rest.split_once(CHECKED).unwrap_or((rest, ""));
+        let unfit = unfit.split_whitespace().map(str::parse).collect::<Result<_, _>>().ok()?;
+        (noted.parse() == Ok(size)).then(|| (sum.to_owned(), unfit))
+    };
+    let all: Vec<_> = list.lines().filter_map(noted).collect();
+    if all.is_empty() {
+        return Ok(Trust::No);
+    }
+    let sum = sum()?;
+    // One that this PC recorded has no frames that can't be used.
+    let found = all.into_iter().filter(|(noted, _)| *noted == sum).map(|(_, unfit)| unfit).min_by_key(Vec::len);
+    Ok(found.map_or(Trust::No, Trust::Yes))
+}
+
+/// Notes that a recording of another PC played as recorded, with its states as the game had them but for these frames.
+pub(super) fn remember_checked(data: &Path, sum: &str, size: u64, unfit: &[u32]) -> io::Result<()> {
+    let unfit: String = unfit.iter().map(|frame| format!(" {frame}")).collect();
+    add_line(data, format!("{sum} {size}{CHECKED}{unfit}\n"))
+}
+
 /// A file's SHA-256 and size.
 fn line(path: &Path) -> io::Result<String> {
     Ok(format!("{} {}\n", pc::sha256_file(path)?, fs::metadata(path)?.len()))
@@ -40,7 +78,10 @@ fn line(path: &Path) -> io::Result<String> {
 
 /// Notes a finished recording as made on this PC.
 pub fn remember(data: &Path, path: &Path) -> io::Result<()> {
-    let mut line = line(path)?;
+    add_line(data, line(path)?)
+}
+
+fn add_line(data: &Path, mut line: String) -> io::Result<()> {
     let list = recorded_list(data);
     // A power cut may have left the last one without its end.
     if fs::read(&list).is_ok_and(|noted| noted.last().is_some_and(|end| *end != b'\n')) {
@@ -164,6 +205,7 @@ pub(super) fn noted_saves(data: &Path, path: &Path, end_saves: &mut BTreeMap<Str
 }
 
 /// Whether this PC recorded this file and it hasn't changed since.
+#[cfg(test)]
 pub fn recorded_here(data: &Path, path: &Path) -> bool {
     is_noted(data, path).unwrap_or(false)
 }

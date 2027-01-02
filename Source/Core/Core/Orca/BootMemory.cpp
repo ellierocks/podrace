@@ -37,6 +37,27 @@ void FirstFrame()
   s_first_frame.store(true, std::memory_order_relaxed);
 }
 
+unsigned long long Available()
+{
+#ifdef _WIN32
+  MEMORYSTATUSEX memory{};
+  memory.dwLength = sizeof(memory);
+  return GlobalMemoryStatusEx(&memory) ? memory.ullAvailPhys : 0;
+#else
+  unsigned long long available = 0;
+  if (std::FILE* const file = std::fopen("/proc/meminfo", "r"))
+  {
+    char line[256];
+    while (std::fgets(line, sizeof(line), file) &&
+           std::sscanf(line, "MemAvailable: %llu kB", &available) != 1)
+    {
+    }
+    std::fclose(file);
+  }
+  return available * 1024;
+#endif
+}
+
 void LogMemory()
 {
   constexpr u64 MB = 1024 * 1024;

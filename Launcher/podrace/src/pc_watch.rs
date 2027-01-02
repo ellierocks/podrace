@@ -1,21 +1,17 @@
-//! Watching PC recordings. All the files of a run play on one timeline, in one game. Others play them through
-//! unseen beforehand and keep a picture of the game every second (Launcher/pc/replay-cache.c), so that the
-//! one being watched can go anywhere at once, and each game of a video can start where its piece does.
+//! Watching PC recordings. All the files of a run play on one timeline, in one game. Others play them through unseen
+//! meanwhile and keep moments of the game (Launcher/pc/replay-cache.c), so that the one being watched can go anywhere at
+//! once. Those, and whatever else is made for it, are in memory and go when the replay is closed.
 
-use std::collections::{HashMap, HashSet, VecDeque};
-use std::fs::{self, File};
-use std::io::Read;
+use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
-use std::sync::Arc;
-use std::time::{Duration, Instant, SystemTime};
+use std::sync::{Arc, Mutex, PoisonError};
 
-use sha2::Digest;
-
-use crate::jump_files::{self, PC_EXTENSION as EXTENSION};
+use crate::memory_file::MemoryFile;
 use crate::mods::{self, Mod};
-use crate::pc_replays::{self, ForGame, RunTimeline};
-use crate::{combined_runs, game, jump_pack, pc, pc_saves, Event, RoomMode};
+use crate::pc_replays::{self, ForGame, RunTimeline, Trust};
+use crate::{combined_runs, game, pc, pc_saves, Event, RoomMode};
 
 /// What it takes to start the game, on any thread.
 #[derive(Clone)]
@@ -43,63 +39,77 @@ pub enum Place {
 }
 
 /// A recording, and how its game has to start.
-#[derive(Clone)]
 struct Part {
+    /// Or the archive's, and its name there.
     path: PathBuf,
     file: ForGame,
     names: [String; 2],
     mods: Vec<Mod>,
-    states: bool,
+    trust: Trust,
     saves: pc_saves::Saves,
-    /// The file for what the unseen game keeps.
-    moments: PathBuf,
+    /// What the unseen game keeps, which the others go by.
+    moments: MemoryFile,
+    /// How much that may be, in MiB.
+    memory: u32,
+    /// An unseen game has started on it, which happens once.
+    begun: AtomicBool,
+}
+
+/// A computer's memory is for more than this, and a game takes about 600 MB itself.
+const MOST_MEMORY: u64 = 2 << 30;
+const FOR_GAMES: u64 = 1400 << 20;
+/// With less than this only the one that is watched keeps anything.
+const LEAST_MEMORY: u32 = 64;
+
+/// How many MiB the moments of a whole run may take, by what the computer has free.
+fn memory_for_moments(free: u64) -> u32 {
+    (free.saturating_sub(FOR_GAMES) / 2).min(MOST_MEMORY).wrapping_shr(20) as u32
 }
 
 impl Part {
     /// `trusted`: the game may load the states saved in the file, though this PC may not have made it.
     fn open(
         setup: &Setup,
-        path: &Path,
-        file: ForGame,
+        (path, file): (PathBuf, ForGame),
         trusted: bool,
         opened: pc_replays::PcPlaybackData,
+        memory: u32,
     ) -> Result<(Self, Option<String>), String> {
         let all = setup.mods.as_deref().map_err(Clone::clone);
         let (mods, note) = mods::for_playback(RoomMode::Pc, all, &opened.mods, opened.meta.seat)?;
         let names = game::seat_names(opened.meta.seat, &opened.meta.me, &opened.meta.partner);
-        let states = trusted || pc_replays::recorded_here(&setup.data, path);
-        // All that decides what is in the game's memory.
-        let (recording, mut sum) = File::open(&file).and_then(jump_files::pc_recording).map_err(|e| e.to_string())?;
-        let mut add = |bytes: &[u8]| {
-            sum.update((bytes.len() as u64).to_le_bytes());
-            sum.update(bytes);
-        };
-        mods.iter().for_each(|m| add(format!("{} {} {:?}", m.id, m.hash, m.set).as_bytes()));
-        names.iter().for_each(|name| add(name.as_bytes()));
-        add(format!("{states} {:?}", setup.display.resolution).as_bytes());
-        // `jump_files` finds those of one recording by how the names begin.
-        let name = format!("{recording}-{}-{}.{EXTENSION}", u8::from(states), jump_files::name(sum));
-        let moments = jump_files::pc_folder(&setup.data)?.join(name);
-        Ok((Self { path: path.into(), file, names, mods, states, saves: opened.saves, moments }, note))
+        let trust = if trusted { Trust::Yes(Vec::new()) } else { file.trust(&setup.data) };
+        // On Windows it can't grow past this.
+        let moments = MemoryFile::new(u64::from(memory.max(LEAST_MEMORY)) << 20).map_err(|e| e.to_string())?;
+        let begun = AtomicBool::new(false);
+        Ok((Self { path, file, names, mods, trust, saves: opened.saves, moments, memory, begun }, note))
+    }
+
+    fn states(&self) -> bool {
+        matches!(self.trust, Trust::Yes(_))
     }
 
     /// Whether a game that started as `self` did can go on with `other`.
     fn like(&self, other: &Self) -> bool {
         let of = |p: &Self| p.mods.iter().map(|m| (m.id.clone(), m.hash.clone(), m.set.clone())).collect::<Vec<_>>();
-        self.names == other.names && self.states == other.states && of(self) == of(other)
+        self.names == other.names && self.states() == other.states() && of(self) == of(other)
     }
 
-    /// The file that a game which shows it reads: the packed one, if there is.
-    fn stored(&self, setup: &Setup) -> PathBuf {
-        let packed = jump_pack::ready(&self.moments, &setup.install.root);
-        let path = if packed { jump_pack::packed_path(&self.moments) } else { self.moments.clone() };
-        used(&path);
-        path
+    /// As the game has to name it.
+    fn place(&self) -> Result<String, String> {
+        pc::game_path(&self.file.place())
+    }
+
+    fn unfit(&self) -> &[u32] {
+        match &self.trust {
+            Trust::Yes(unfit) => unfit,
+            Trust::No => &[],
+        }
     }
 
     fn plan(&self, shown: pc::Shown) -> pc::ReplayPlan {
-        let (path, names, mods) = (self.file.as_ref().to_owned(), self.names.clone(), self.mods.clone());
-        pc::ReplayPlan { path, names, mods, states: self.states, shown }
+        let (path, names, mods) = (self.file.place(), self.names.clone(), self.mods.clone());
+        pc::ReplayPlan { path, names, mods, states: self.states(), memory: self.memory.max(LEAST_MEMORY), shown }
     }
 }
 
@@ -111,12 +121,12 @@ pub struct Video {
 
 /// A run being watched.
 pub struct Run {
-    parts: Vec<Part>,
+    parts: Vec<Arc<Part>>,
     timeline: RunTimeline,
     /// The first frame and the last of what to show, if not all of it.
     view: Option<(u32, u32)>,
-    /// The timeline's file, and those of an archive. They go when this does.
-    temp: tempfile::TempDir,
+    /// The timelines that its games read as they start.
+    timelines: Mutex<Vec<MemoryFile>>,
     /// The part that is playing, and where to start in it.
     current: usize,
     from: u32,
@@ -159,23 +169,33 @@ impl Run {
         view: Option<(u32, u32)>,
         video: bool,
     ) -> Result<Self, String> {
-        let (temp, paths, mismatch) = match source {
-            Source::Files(paths) => (tempfile::tempdir().map_err(|e| e.to_string())?, paths.clone(), false),
+        let (files, mismatch) = match source {
+            Source::Files(paths) => {
+                let open = |path: &PathBuf| Ok((path.clone(), ForGame::open(path).map_err(|e| e.to_string())?));
+                (paths.iter().map(open).collect::<Result<Vec<_>, String>>()?, false)
+            }
             Source::Archive(path) => {
-                let (manifest, temp, paths) = combined_runs::extract_for_playback(path)
-                    .map_err(|e| format!("Couldn't open the combined run: {e}"))?;
+                let mut files = Vec::new();
+                let manifest = combined_runs::read_segments(path, |name, bytes| {
+                    files.push((path.join(name), ForGame::from_bytes(bytes)?));
+                    Ok(())
+                })
+                .map_err(|e| format!("Couldn't open the combined run: {e}"))?;
                 let saves = combined_runs::overall_continuity(&manifest.segments);
-                (temp, paths, saves == combined_runs::Continuity::Mismatch)
+                (files, saves == combined_runs::Continuity::Mismatch)
             }
         };
         let mut note = None;
         let mut parts = Vec::new();
-        let files = paths.iter().map(|path| ForGame::open(path)).collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())?;
-        let (timeline, recordings) = if video { RunTimeline::open_for_video(&files)? } else { RunTimeline::open(&files)? };
-        for ((path, file), recording) in paths.iter().zip(files).zip(recordings) {
-            let (part, about) = Part::open(setup, path, file, trusted, recording)?;
+        let only: Vec<_> = files.iter().map(|(_, file)| file.clone()).collect();
+        let (timeline, recordings) = if video { RunTimeline::open_for_video(&only)? } else { RunTimeline::open(&only)? };
+        let memory = memory_for_moments(crate::memory_file::free());
+        for (i, (file, recording)) in files.into_iter().zip(recordings).enumerate() {
+            let frames = timeline.starts.get(i + 1).unwrap_or(&timeline.total) - timeline.starts[i];
+            let memory = u64::from(memory) * u64::from(frames) / u64::from(timeline.total.max(1));
+            let (part, about) = Part::open(setup, file, trusted, recording, memory as u32)?;
             note = note.or(about);
-            parts.push(part);
+            parts.push(Arc::new(part));
         }
         if view.is_some_and(|(first, last)| first == 0 || first > last || last > timeline.total) {
             return Err("That attempt isn't in the run.".into());
@@ -200,7 +220,8 @@ impl Run {
         let current = (current..parts.len()).find(|&part| from > 0 || !timeline.empty[part]).unwrap_or(current);
         let exact = current == 0 && from == 0;
         let (speed, paused, hidden) = (None, false, false);
-        Ok(Self { parts, timeline, view, temp, current, from, speed, paused, hidden, note, mismatch, exact })
+        let timelines = Mutex::default();
+        Ok(Self { parts, timeline, view, timelines, current, from, speed, paused, hidden, note, mismatch, exact })
     }
 
     /// Starts the game that shows it.
@@ -211,15 +232,8 @@ impl Run {
         wake: Arc<dyn Fn() + Send + Sync>,
     ) -> Result<pc::ReplayGame, String> {
         let part = &self.parts[self.current];
-        let mut files = Vec::new();
-        for other in &self.parts {
-            // One that needs other mods gets a game of its own.
-            let moments = other.stored(setup);
-            let moments = if part.like(other) { pc::game_path(&moments)? } else { String::new() };
-            files.push((pc::game_path(other.file.as_ref())?, moments));
-        }
-        let timeline = self.temp.path().join("timeline.txt");
-        self.timeline.write(&timeline, &files, self.view).map_err(|e| format!("Couldn't write the run's timeline: {e}"))?;
+        // One that needs other mods gets a game of its own.
+        let timeline = self.timeline_for(|_, other| part.like(other))?;
         let (from, speed, paused, hidden) = (self.from, self.speed, self.paused, self.hidden);
         let plan = part.plan(pc::Shown::Run { timeline, part: self.current, from, speed, paused, hidden });
         let data = &setup.data;
@@ -236,6 +250,22 @@ impl Run {
         )
     }
 
+    /// What a game of it reads as it starts. `goes`: whether that one can go to the moments of this part.
+    fn timeline_for(&self, goes: impl Fn(usize, &Part) -> bool) -> Result<PathBuf, String> {
+        let mut files = Vec::new();
+        let mut unfit = Vec::new();
+        for (i, part) in self.parts.iter().enumerate() {
+            let moments = if goes(i, part) { pc::game_path(part.moments.place().as_ref())? } else { String::new() };
+            files.push((part.place()?, moments));
+            unfit.extend(part.unfit().iter().map(|frame| self.timeline.starts[i] + frame));
+        }
+        let timeline = self.timeline.for_game(&files, &unfit, self.view);
+        let timeline = timeline.map_err(|e| format!("Couldn't make the run's timeline: {e}"))?;
+        let place = timeline.place().into();
+        self.timelines.lock().unwrap_or_else(PoisonError::into_inner).push(timeline);
+        Ok(place)
+    }
+
     /// How many recordings it is made of.
     pub fn recordings(&self) -> usize {
         self.parts.len()
@@ -250,8 +280,8 @@ impl Run {
     /// video leaves nothing out, and the long ones shared between them. `range`: the first and the last of the
     /// run's frames that the video has, if not all.
     pub fn pieces(&self, games: usize, range: Option<(u32, u32)>) -> Vec<Piece> {
-        let stored = |part: &Part| complete(&part.moments) || complete(&jump_pack::packed_path(&part.moments));
-        let stored: Vec<bool> = self.parts.iter().map(stored).collect();
+        // A game gets to its piece at once by the recording's own states.
+        let stored: Vec<bool> = self.parts.iter().map(|part| part.states()).collect();
         pieces(&spans(&self.timeline.starts, self.timeline.total, range), &stored, games)
     }
 
@@ -292,15 +322,8 @@ impl Run {
         wake: Arc<dyn Fn() + Send + Sync>,
     ) -> Result<pc::ReplayGame, String> {
         let recording = self.parts.get(piece.recording).ok_or("That part isn't in the run.")?;
-        let mut files = Vec::new();
-        for (i, other) in self.parts.iter().enumerate() {
-            // It goes nowhere but to the start of its piece. With only some moments stored it plays on from the last.
-            let goes = i == piece.recording;
-            files.push((pc::game_path(other.file.as_ref())?, if goes { pc::game_path(&other.stored(setup))? } else { String::new() }));
-        }
-        // One for each game: another may be reading its own while this is written.
-        let timeline = self.temp.path().join(format!("timeline-video-{part}.txt"));
-        self.timeline.write(&timeline, &files, None).map_err(|e| format!("Couldn't write the run's timeline: {e}"))?;
+        // It goes nowhere but to the start of its piece, by the recording's own states.
+        let timeline = self.timeline_for(|_, _| false)?;
         let data = &setup.data;
         let dir = video_folder(data, number, part);
         let display = pc::Display {
@@ -326,7 +349,7 @@ impl Run {
     }
 
     pub fn trusted(&self) -> bool {
-        self.parts[self.current].states
+        self.parts[self.current].states()
     }
 
     /// The game went on to this part by itself.
@@ -365,11 +388,7 @@ impl Run {
     /// What to play unseen for it, the most wanted first.
     pub fn jobs(&self) -> Vec<Job> {
         let order = (self.current..self.parts.len()).chain((0..self.current).rev());
-        let job = |i: usize| {
-            let part = &self.parts[i];
-            Job { path: part.path.clone(), trusted: part.states, _temp: None, watched: true }
-        };
-        order.filter(|&i| !self.timeline.empty[i]).map(job).collect()
+        order.filter(|&i| !self.timeline.empty[i]).map(|i| Job(self.parts[i].clone())).collect()
     }
 
     pub fn has(&self, path: &Path) -> bool {
@@ -389,7 +408,7 @@ pub fn play_live(
     let all = setup.mods.as_deref().map_err(Clone::clone);
     let (mods, _) = mods::for_playback(RoomMode::Pc, all, &opened.mods, opened.meta.seat)?;
     let names = game::seat_names(opened.meta.seat, &opened.meta.me, &opened.meta.partner);
-    let plan = pc::ReplayPlan { path: path.into(), names, mods, states: false, shown: pc::Shown::Live };
+    let plan = pc::ReplayPlan { path: path.into(), names, mods, states: false, memory: LEAST_MEMORY, shown: pc::Shown::Live };
     let data = &setup.data;
     pc::launch_replay(
         &setup.install,
@@ -404,79 +423,13 @@ pub fn play_live(
     )
 }
 
-/// Half an hour takes about 100 MB once it's packed.
-const MOST_BYTES: u64 = 1536 << 20;
-/// How many times larger one is that hasn't been packed. It counts as if it had been: a run that is watched as soon
-/// as it ends may have several, and none of it should go for that.
-const UNPACKED: u64 = 4;
-
-/// `prune` goes by when it was used.
-fn used(moments: &Path) {
-    if let Ok(file) = File::options().append(true).open(moments) {
-        let _ = file.set_modified(SystemTime::now());
-    }
-}
-
-/// Whether the game that wrote this file got to the end of the replay, and nothing is cut off.
-fn complete(moments: &Path) -> bool {
-    let mut head = [0; 40];
-    let read = File::open(moments).and_then(|mut file| {
-        file.read_exact(&mut head)?;
-        file.metadata()
-    });
-    let number = |at: usize| u32::from_le_bytes([head[at], head[at + 1], head[at + 2], head[at + 3]]);
-    head.starts_with(b"PODRSEEK") && number(36) != 0 && read.is_ok_and(|file| file.len() >= u64::from(number(32)) * 16)
-}
-
-/// The files with this ending, with when each was used and how large it is, and the one used last at the end.
-fn stored(folder: &Path, extension: &str) -> Vec<(SystemTime, u64, PathBuf)> {
-    let found = fs::read_dir(folder).into_iter().flatten().filter_map(Result::ok);
-    let mut files: Vec<_> = found
-        .filter(|e| e.path().extension().is_some_and(|ext| ext == extension))
-        .filter_map(|e| Some((e.metadata().ok()?, e.path())))
-        .filter_map(|(meta, path)| Some((meta.modified().ok()?, meta.len(), path)))
-        .collect();
-    files.sort();
-    files
-}
-
-/// Deletes those that were watched or made longest ago.
-fn prune(folder: &Path, most: u64) {
-    let mut files = stored(folder, EXTENSION);
-    files.iter_mut().for_each(|(_, size, _)| *size /= UNPACKED);
-    files.extend(stored(folder, jump_pack::EXTENSION));
-    files.sort();
-    let mut total = 0;
-    for (_, size, path) in files.into_iter().rev() {
-        total += size;
-        if total > most {
-            let _ = fs::remove_file(path);
-        }
-    }
-}
-
-/// A recording to play unseen.
-#[derive(Clone, Debug)]
-pub struct Job {
-    path: PathBuf,
-    trusted: bool,
-    /// The folder it was extracted to, which goes with the last job for it.
-    _temp: Option<Arc<tempfile::TempDir>>,
-    /// Someone is watching it.
-    watched: bool,
-}
-
-impl Job {
-    /// One that nobody watches yet. This reads all of it, as its game states are only for the PC that recorded it.
-    pub fn new(data: &Path, path: PathBuf) -> Self {
-        let trusted = pc_replays::recorded_here(data, &path);
-        Self { path, trusted, _temp: None, watched: false }
-    }
-}
+/// A recording to play unseen, for the one who is watching it.
+#[derive(Clone)]
+pub struct Job(Arc<Part>);
 
 impl PartialEq for Job {
     fn eq(&self, other: &Self) -> bool {
-        self.path == other.path && self.trusted == other.trusted
+        Arc::ptr_eq(&self.0, &other.0)
     }
 }
 
@@ -491,9 +444,11 @@ struct Running {
     /// How it ended, in the game's words.
     ended: String,
     corrected: bool,
+    /// The steps whose states in the recording weren't what the game had.
+    unfit: Vec<u32>,
 }
 
-/// Plays recordings through unseen, a few at a time.
+/// Plays the recordings of the run that is being watched through unseen, one or two at a time.
 #[derive(Default)]
 pub struct Preparer {
     waiting: VecDeque<Job>,
@@ -501,42 +456,6 @@ pub struct Preparer {
     last_id: u64,
     /// Whether each one that it played matched the recording from start to end.
     exact: HashMap<PathBuf, bool>,
-    /// They couldn't start for someone watching. One that failed before that gets another chance, as it may
-    /// have needed a mod that has been added since.
-    failed: HashSet<PathBuf>,
-    /// Those that it has begun. One that had to stop is waiting again.
-    begun: HashSet<PathBuf>,
-    /// The file of moments that is being packed, which takes the place of a game.
-    packing: Option<jump_pack::Work>,
-    /// There was nothing left to pack, and there is nothing new since.
-    all_packed: bool,
-    /// Not before this.
-    packs_from: Option<Instant>,
-    /// These couldn't be. They stay as they are until Podrace starts again.
-    unpackable: HashSet<PathBuf>,
-}
-
-/// Short recordings are only the logos before a reset.
-pub fn worth_preparing(frames: u32) -> bool {
-    frames > 600
-}
-
-/// The recordings that someone may open next, from `runs` with the most likely first. Podrace needs new moments after
-/// an update, so without this the first jumps in all of them would be slow. They take a game or two a few minutes, and
-/// about 400 MB once they're packed. What a short run has is there soon enough without.
-pub fn worth_preparing_ahead<'a>(runs: impl Iterator<Item = &'a pc_replays::PcReplay>) -> Vec<PathBuf> {
-    const MINUTE: u32 = 60 * 60;
-    let mut frames = 0;
-    let runs = runs.filter(|run| run.can_play() && run.frames >= 2 * MINUTE).take_while(|run| {
-        let more = frames < 2 * 60 * MINUTE;
-        frames += run.frames;
-        more
-    });
-    let long = |run: &pc_replays::PcReplay| match run.parts.as_slice() {
-        [] => vec![run.path.clone()],
-        parts => parts.iter().filter(|part| worth_preparing(part.frames)).map(|part| part.path.clone()).collect(),
-    };
-    runs.flat_map(long).collect()
 }
 
 /// What one game of a video plays: a recording, or its `frames` from the first of them to before the second.
@@ -634,71 +553,21 @@ fn most_at_once() -> usize {
     1 + usize::from(std::thread::available_parallelism().is_ok_and(|cores| cores.get() >= 8))
 }
 
-/// A game that plays a recording unseen, and what it reads.
+/// A game that plays a recording unseen, and the timeline it reads.
 pub struct Unseen {
     game: pc::ReplayGame,
-    _recording: ForGame,
-    moments: PathBuf,
+    _timeline: MemoryFile,
 }
 
-/// `Preparer::start`'s answer: None if there was nothing to do.
-pub type Started = Result<Option<Unseen>, String>;
+/// `Preparer::start`'s answer.
+pub type Started = Result<Unseen, String>;
 
 impl Preparer {
-    /// These before anything else, and in this order.
+    /// These and nothing else, in this order. Each is played once for as long as its run is open.
     pub fn now(&mut self, jobs: Vec<Job>) {
-        self.waiting.retain(|job| !jobs.contains(job));
-        for job in jobs.iter().rev().filter(|job| !self.failed.contains(&job.path)) {
-            if !self.running.iter().any(|r| r.job == *job && !r.stopping) {
-                self.waiting.push_front(job.clone());
-            }
-        }
         self.stop_if(|running| !jobs.contains(&running.job));
-    }
-
-    /// A new recording, once nothing else is going on.
-    pub fn later(&mut self, path: PathBuf) {
-        self.add(Job { path, trusted: true, _temp: None, watched: false });
-    }
-
-    /// One that was just imported. Its game states are only for the PC that recorded it.
-    pub fn imported(&mut self, data: &Path, path: PathBuf) {
-        self.add_imported(data, path, None);
-    }
-
-    /// The recordings of an imported archive, extracted to `temp`. The first is played first.
-    pub fn imported_run(&mut self, data: &Path, temp: tempfile::TempDir, paths: Vec<PathBuf>) {
-        let temp = Some(Arc::new(temp));
-        paths.into_iter().rev().for_each(|path| self.add_imported(data, path, temp.clone()));
-    }
-
-    fn add_imported(&mut self, data: &Path, path: PathBuf, temp: Option<Arc<tempfile::TempDir>>) {
-        if pc_replays::load(&path).is_some_and(|replay| worth_preparing(replay.frames)) {
-            self.add(Job { _temp: temp, ..Job::new(data, path) });
-        }
-    }
-
-    /// `worth_preparing_ahead`'s, after everything that was asked for. Once each, as most are ready already.
-    pub fn ahead(&mut self, jobs: Vec<Job>) {
-        for job in jobs {
-            if !self.begun.contains(&job.path) && !self.waiting.contains(&job) {
-                self.waiting.push_back(job);
-            }
-        }
-    }
-
-    fn add(&mut self, job: Job) {
-        self.waiting.push_front(job);
-        self.waiting.truncate(100);
-    }
-
-    pub fn forget(&mut self, path: &Path) {
-        self.waiting.retain(|job| job.path != path);
-        self.stop_if(|running| running.job.path == path);
-        self.waiting.retain(|job| job.path != path);
-        // What it kept goes next, and nothing may have that open.
-        self.stop_packing();
-        self.packs_from = Some(Instant::now() + Duration::from_secs(10));
+        let waits = |job: &Job| job.0.memory >= LEAST_MEMORY && !job.0.begun.load(Ordering::Relaxed);
+        self.waiting = jobs.into_iter().filter(waits).collect();
     }
 
     /// Whether these all matched their recordings, if that is known.
@@ -707,84 +576,10 @@ impl Preparer {
         parts.map(|(part, _)| self.exact.get(&part.path)).try_fold(true, |all, one| Some(all && *one?))
     }
 
-    /// It goes on from there later.
-    pub fn pause(&mut self) {
+    /// The run was closed. What was kept of it goes with the last of its games.
+    pub fn stop(&mut self) {
+        self.waiting.clear();
         self.stop_if(|_| true);
-        self.stop_packing();
-    }
-
-    fn stop_packing(&mut self) {
-        self.packing = None;
-        self.all_packed = false;
-    }
-
-    /// Packs what the games have kept, one file at a time and the one used last first. That goes before preparing more
-    /// that nobody is watching. `places`: the folder they are in, and the game's. `quiet`: no game shows or films a
-    /// recording, so that none has one of these open. Returns what there is to say about one that couldn't be packed.
-    pub fn pack(&mut self, places: Option<(&Path, &Path)>, quiet: bool, wake: &Arc<dyn Fn() + Send + Sync>) -> Option<String> {
-        if !quiet {
-            self.stop_packing();
-            return None;
-        }
-        if let Some(done) = self.packing.as_ref().map(jump_pack::Work::done) {
-            let failed = done?.clone().err();
-            let moments = self.packing.take()?.moments;
-            self.all_packed = false;
-            if let Some(why) = failed {
-                self.unpackable.insert(moments);
-                wake(); // For the next one.
-                return Some(why);
-            }
-        }
-        if !self.may_pack() {
-            return None;
-        }
-        // Looked at again once there is something new.
-        self.all_packed = true;
-        let (folder, game) = places?;
-        jump_pack::clean(folder);
-        for (_, _, moments) in stored(folder, EXTENSION).into_iter().rev() {
-            if !complete(&moments) || self.unpackable.contains(&moments) {
-                continue;
-            }
-            // That was compared with this one before it got its name.
-            if jump_pack::ready(&moments, game) {
-                if fs::remove_file(moments).is_err() {
-                    // Something else has it open, like a virus scanner.
-                    self.all_packed = false;
-                    self.packs_from = Some(Instant::now() + Duration::from_secs(10));
-                }
-                continue;
-            }
-            if !jump_pack::packable(&moments) {
-                continue;
-            }
-            match jump_pack::Work::start(&moments, game, wake.clone()) {
-                Ok(work) => self.packing = Some(work),
-                Err(e) => {
-                    self.all_packed = false;
-                    self.unpackable.insert(moments);
-                    wake();
-                    return Some(e.to_string());
-                }
-            }
-            return None;
-        }
-        None
-    }
-
-    /// Whether `pack` would look for one now, which takes knowing the `places`.
-    pub fn may_pack(&self) -> bool {
-        let ready = match &self.packing {
-            Some(work) => work.done().is_some(),
-            None => !self.all_packed && self.games() < most_at_once(),
-        };
-        ready && self.packs_from.is_none_or(|from| Instant::now() >= from)
-    }
-
-    /// How many are at work, with the one that packs.
-    fn games(&self) -> usize {
-        self.running.len() + usize::from(self.packing.is_some())
     }
 
     fn stop_if(&mut self, which: impl Fn(&Running) -> bool) {
@@ -793,39 +588,39 @@ impl Preparer {
             if let Some(unseen) = &running.game {
                 unseen.game.stop("stopped");
             }
-            self.waiting.push_back(running.job.clone());
         }
     }
 
-    #[cfg(test)]
-    pub fn idle(&self) -> bool {
-        self.waiting.is_empty() && self.running.is_empty() && self.packing.is_none() && self.all_packed
-    }
-
     pub fn busy(&self) -> bool {
-        self.games() > 0
+        !self.running.is_empty()
     }
 
     pub fn has_room(&self) -> bool {
-        !self.waiting.is_empty() && self.games() < most_at_once()
+        !self.waiting.is_empty() && self.running.len() < most_at_once()
     }
 
     /// Starts what there is room for.
     pub fn start(&mut self, setup: &Setup, events: &Sender<Event>, wake: &Arc<dyn Fn() + Send + Sync>) {
         let most = most_at_once();
-        while self.games() < most {
+        while self.running.len() < most {
+            let Some(job) = self.waiting.pop_front() else { return };
+            job.0.begun.store(true, Ordering::Relaxed);
             let slot = (0..most).find(|slot| self.running.iter().all(|r| r.slot != *slot)).unwrap_or(0);
-            // The same one may still be closing.
-            let ready = |job: &Job| !self.running.iter().any(|r| r.job.path == job.path);
-            let Some(job) = self.waiting.iter().position(ready).and_then(|i| self.waiting.remove(i)) else { return };
-            self.begun.insert(job.path.clone());
             self.last_id += 1;
             let id = self.last_id;
-            let (ended, corrected) = (String::new(), false);
-            self.running.push(Running { id, job: job.clone(), slot, game: None, stopping: false, ended, corrected });
+            self.running.push(Running {
+                id,
+                job: job.clone(),
+                slot,
+                game: None,
+                stopping: false,
+                ended: String::new(),
+                corrected: false,
+                unfit: Vec::new(),
+            });
             let (setup, events, wake) = (setup.clone(), events.clone(), wake.clone());
             std::thread::spawn(move || {
-                let started = launch(&setup, &job, slot, id, &events, &wake);
+                let started = launch(&setup, &job.0, slot, id, &events, &wake);
                 let _ = events.send(Event::PcPrepareStarted(id, started));
                 wake();
             });
@@ -835,18 +630,13 @@ impl Preparer {
     pub fn started(&mut self, id: u64, result: Started) {
         let Some(at) = self.running.iter().position(|r| r.id == id) else { return };
         match result {
-            Ok(Some(unseen)) => {
+            Ok(unseen) => {
                 if self.running[at].stopping {
                     unseen.game.stop("stopped");
                 }
                 self.running[at].game = Some(unseen);
             }
-            result => {
-                let running = self.running.remove(at);
-                if result.is_err() && !running.stopping && running.job.watched {
-                    self.failed.insert(running.job.path);
-                }
-            }
+            Err(_) => _ = self.running.remove(at),
         }
     }
 
@@ -856,7 +646,8 @@ impl Preparer {
         match status {
             "ended" => running.ended = detail,
             "corrected" => running.corrected = true,
-            "mismatch" => return Some(running.job.path.clone()),
+            "unfit" => running.unfit.extend(detail.parse::<u32>()),
+            "mismatch" => return Some(running.job.0.path.clone()),
             _ => {}
         }
         None
@@ -866,29 +657,26 @@ impl Preparer {
         let Some(at) = self.running.iter().position(|r| r.id == id) else { return };
         let running = self.running.remove(at);
         pc_saves::cleanup(&run_folder(data, running.slot));
-        let moments = running.game.map(|unseen| unseen.moments);
         if running.stopping {
-            // It was deleted, which may have been before this game began to write.
-            if let Some(moments) = moments.filter(|_| !running.job.path.exists()) {
-                jump_files::forget(data, &moments);
-            }
             return;
         }
-        self.exact.insert(running.job.path, running.ended == "Verified" && !running.corrected);
-        self.all_packed = false;
-        if let Some(moments) = moments {
+        let part = running.job.0;
+        let exact = running.ended == "Verified" && !running.corrected;
+        self.exact.insert(part.path.clone(), exact);
+        // Its states are what the game has at those steps, so the next time it can go by them.
+        if exact && !part.states() {
+            let data = data.to_owned();
             std::thread::spawn(move || {
-                if complete(&moments) {
-                    jump_files::keep_only(&moments);
+                if let Err(e) = part.file.remember_checked(&data, &running.unfit) {
+                    eprintln!("Podrace: couldn't note that a recording was checked: {e}");
                 }
-                moments.parent().inspect(|folder| prune(folder, MOST_BYTES));
             });
         }
     }
 
     /// As Podrace closes.
     pub fn close(&mut self, data: &Path) {
-        self.pause();
+        self.stop();
         for running in self.running.drain(..) {
             if running.game.is_some_and(|unseen| unseen.game.wait_for_exit()) {
                 pc_saves::cleanup(&run_folder(data, running.slot));
@@ -909,27 +697,17 @@ pub fn video_folder(data: &Path, number: u64, part: usize) -> PathBuf {
 
 fn launch(
     setup: &Setup,
-    job: &Job,
+    part: &Part,
     slot: usize,
     id: u64,
     events: &Sender<Event>,
     wake: &Arc<dyn Fn() + Send + Sync>,
 ) -> Started {
     let data = &setup.data;
-    let recording = ForGame::open(&job.path).map_err(|e| e.to_string())?;
-    let (clock, mut opened) = RunTimeline::open(std::slice::from_ref(&recording))?;
-    let (part, _) = Part::open(setup, &job.path, recording, job.trusted, opened.remove(0))?;
-    // In this order, as the first goes once there is the other.
-    if complete(&part.moments) || jump_pack::ready(&part.moments, &setup.install.root) {
-        jump_files::keep_only(&part.moments);
-        return Ok(None);
-    }
-    part.moments.parent().map_or(Ok(()), fs::create_dir_all).map_err(|e| e.to_string())?;
+    let (clock, _) = RunTimeline::open(std::slice::from_ref(&part.file))?;
     let dir = run_folder(data, slot);
-    // A video's sound goes by the recording's clock, so what its games go on from has to as well.
-    let timeline = dir.with_extension("txt");
-    let file = (pc::game_path(part.file.as_ref())?, pc::game_path(&part.moments)?);
-    clock.write(&timeline, &[file], None).map_err(|e| format!("Couldn't write the recording's timeline: {e}"))?;
+    let file = (part.place()?, pc::game_path(part.moments.place().as_ref())?);
+    let timeline = clock.for_game(&[file], part.unfit(), None).map_err(|e| format!("Couldn't make the recording's timeline: {e}"))?;
     let display = pc::Display { windowed: true, obs_capture: false, mangosplit: false, vsync: false, ..setup.display };
     pc::launch_unseen(
         &setup.install,
@@ -938,12 +716,12 @@ fn launch(
         &pc::prefix(data),
         &dir.with_extension("log"),
         display,
-        &part.plan(pc::Shown::Unseen(timeline)),
+        &part.plan(pc::Shown::Unseen(timeline.place().into())),
         id,
         events.clone(),
         wake.clone(),
     )
-    .map(|game| Some(Unseen { game, _recording: part.file, moments: part.moments }))
+    .map(|game| Unseen { game, _timeline: timeline })
 }
 
 #[cfg(test)]
@@ -991,23 +769,35 @@ mod tests {
         assert_eq!(with(&[false, true], &[3_000, 6_000], 3, None), [whole(0), stored(1, 1, 3_001), stored(1, 3_001, 6_001)]);
     }
 
-    fn job(name: &str) -> Job {
-        Job { path: name.into(), trusted: true, _temp: None, watched: true }
+    fn part(name: &str) -> Arc<Part> {
+        Arc::new(Part {
+            path: name.into(),
+            file: ForGame::from_bytes(name.into()).unwrap(),
+            names: Default::default(),
+            mods: Vec::new(),
+            trust: Trust::No,
+            saves: Default::default(),
+            moments: MemoryFile::new(1 << 20).unwrap(),
+            memory: 100,
+            begun: AtomicBool::new(false),
+        })
     }
 
-    fn running(id: u64, name: &str) -> Running {
-        let ended = String::new();
-        Running { id, job: job(name), slot: id as usize, game: None, stopping: false, ended, corrected: false }
+    fn running(id: u64, job: &Job) -> Running {
+        job.0.begun.store(true, Ordering::Relaxed);
+        let (ended, unfit) = (String::new(), Vec::new());
+        Running { id, job: job.clone(), slot: id as usize, game: None, stopping: false, ended, corrected: false, unfit }
     }
 
+    /// Only the run that is open is played unseen, each part of it once, and nothing is left of it after that.
     #[test]
-    fn what_is_watched_goes_first() {
+    fn what_is_kept_goes_with_the_run() {
         let data = tempfile::tempdir().unwrap();
-        let mut preparer = Preparer::default();
-        preparer.later("old".into());
-        preparer.running = vec![running(1, "other"), running(2, "b")];
-        preparer.now(vec![job("a"), job("b"), job("c")]);
-        assert_eq!(preparer.waiting, [job("a"), job("c"), job("old"), job("other")]);
+        let [a, b, c, other] = ["a", "b", "c", "other"].map(|name| Job(part(name)));
+        let mut preparer = Preparer { running: vec![running(1, &other), running(2, &b)], ..Default::default() };
+        preparer.now(vec![a.clone(), b.clone(), c.clone()]);
+        let waiting = |preparer: &Preparer| preparer.waiting.iter().map(|job| job.0.path.clone()).collect::<Vec<_>>();
+        assert_eq!(waiting(&preparer), [Path::new("a"), Path::new("c")]);
         assert_eq!(preparer.running.iter().map(|r| r.stopping).collect::<Vec<_>>(), [true, false]);
         // It was stopped, so nothing is known about it.
         preparer.exited(1, data.path());
@@ -1016,170 +806,18 @@ mod tests {
         preparer.status(2, "ended", "Verified".into());
         preparer.exited(2, data.path());
         assert_eq!(preparer.exact.get(Path::new("b")), Some(&true));
-        preparer.forget(Path::new("a"));
-        assert!(!preparer.waiting.contains(&job("a")));
+        // The viewer goes on in another game, which has all of what was kept.
+        preparer.now(vec![c.clone(), b.clone(), a.clone()]);
+        assert_eq!(waiting(&preparer), [Path::new("c"), Path::new("a")]);
+        preparer.stop();
+        assert!(!preparer.busy() && !preparer.has_room());
+        let memory = Arc::downgrade(&a.0);
+        drop(a);
+        assert!(memory.upgrade().is_none());
     }
 
     #[test]
-    fn imported_recordings_are_queued_without_trust() {
-        let data = tempfile::tempdir().unwrap();
-        let temp = tempfile::tempdir().unwrap();
-        let folder = temp.path().to_owned();
-        let recording = |frames: usize| {
-            let meta = pc_replays::PcMeta { game: podrace_proto::PC_JP_1_0.into(), ..Default::default() };
-            let path = pc_replays::create(&folder, &meta, &[], &Default::default()).unwrap();
-            pc_replays::tests::append_frames_chunk(&path, 1, &vec![(0, 0); frames], &[]);
-            path
-        };
-        let paths = vec![recording(601), recording(600), recording(700)];
-        let mut preparer = Preparer::default();
-        preparer.imported_run(data.path(), temp, paths.clone());
-        let queued: Vec<_> = preparer.waiting.iter().map(|job| (job.path.clone(), job.trusted)).collect();
-        assert_eq!(queued, [(paths[0].clone(), false), (paths[2].clone(), false)]);
-        // The files stay until the last of them has been played.
-        preparer.waiting.pop_front();
-        assert!(paths[2].exists());
-        preparer.waiting.clear();
-        assert!(!folder.exists());
-    }
-
-    #[test]
-    fn what_someone_may_open_next_waits_for_everything_else() {
-        let mut preparer = Preparer::default();
-        preparer.later("new".into());
-        preparer.begun.insert("ready".into());
-        preparer.ahead(vec![job("best"), job("ready"), job("new"), job("second")]);
-        preparer.ahead(vec![job("best")]);
-        preparer.later("newer".into());
-        assert_eq!(preparer.waiting, [job("newer"), job("new"), job("best"), job("second")]);
-    }
-
-    #[test]
-    fn two_hours_of_runs_are_prepared_ahead() {
-        const MINUTE: u32 = 60 * 60;
-        let run = |name: &str, minutes: u32| {
-            let meta = pc_replays::PcMeta { game: podrace_proto::PC_JP_1_0.into(), ..Default::default() };
-            let format_version = pc_replays::FORMAT_VERSION;
-            pc_replays::PcReplay { path: name.into(), meta, frames: minutes * MINUTE, format_version, ..Default::default() }
-        };
-        let mut resets = run("first", 30);
-        resets.parts = [("first", 600), ("second", 601)].map(|(path, frames)| pc_replays::Part { path: path.into(), frames }).into();
-        let runs = [run("best", 90), run("short", 1), resets, run("third", 20), run("too much", 20)];
-        assert_eq!(worth_preparing_ahead(runs.iter()), ["best", "second"].map(PathBuf::from));
-        assert_eq!(worth_preparing_ahead(runs[3..].iter()), ["third", "too much"].map(PathBuf::from));
-        let unknown = pc_replays::PcReplay { format_version: u16::MAX, ..run("from the future", 30) };
-        assert!(worth_preparing_ahead([unknown].iter()).is_empty());
-    }
-
-    #[test]
-    fn a_failed_start_is_not_tried_again() {
-        let mut preparer = Preparer { running: vec![running(1, "a")], ..Default::default() };
-        preparer.started(1, Err("no".into()));
-        preparer.now(vec![job("a")]);
-        assert!(!preparer.has_room());
-    }
-
-    #[test]
-    fn one_that_failed_before_anyone_watched_is_tried_again() {
-        let mut preparer = Preparer { running: vec![running(1, "a")], ..Default::default() };
-        preparer.running[0].job.watched = false;
-        preparer.started(1, Err("a mod is missing".into()));
-        assert!(!preparer.has_room());
-        preparer.now(vec![job("a")]);
-        assert!(preparer.has_room());
-    }
-
-    #[test]
-    fn the_oldest_moments_go_first() {
-        let dir = tempfile::tempdir().unwrap();
-        let name = |i: u32| dir.path().join(format!("{i}.{EXTENSION}"));
-        for i in 0..4 {
-            fs::write(name(i), [0; 100]).unwrap();
-            let file = File::options().append(true).open(name(i)).unwrap();
-            file.set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(1000 - u64::from(i))).unwrap();
-        }
-        fs::write(dir.path().join("notes.txt"), [0; 900]).unwrap();
-        prune(dir.path(), 250 / UNPACKED);
-        assert_eq!([0, 1, 2, 3].map(|i| name(i).exists()), [true, true, false, false]);
-        assert!(dir.path().join("notes.txt").exists());
-    }
-
-    /// One that hasn't been packed counts as it will be then.
-    #[test]
-    fn a_run_that_was_just_played_keeps_all_of_its_moments() {
-        let dir = tempfile::tempdir().unwrap();
-        let name = |i: u32, extension| dir.path().join(format!("{i}.{extension}"));
-        let file = |path: PathBuf, size: usize, age: u64| {
-            fs::write(&path, vec![0; size]).unwrap();
-            let file = File::options().append(true).open(&path).unwrap();
-            file.set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(1000 - age)).unwrap();
-            path
-        };
-        let new = [file(name(0, EXTENSION), 400, 0), file(name(1, EXTENSION), 400, 1)];
-        let packed = [file(name(2, jump_pack::EXTENSION), 100, 2), file(name(3, jump_pack::EXTENSION), 100, 3)];
-        prune(dir.path(), 300);
-        assert_eq!([&new[0], &new[1], &packed[0], &packed[1]].map(|path| path.exists()), [true, true, true, false]);
-    }
-
-    #[test]
-    fn what_was_kept_is_packed_while_nobody_watches() {
-        let data = tempfile::tempdir().unwrap();
-        let game = tempfile::tempdir().unwrap();
-        let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(|| {});
-        let moments = data.path().join("one").with_extension(EXTENSION);
-        // As the app does.
-        let pack = |preparer: &mut Preparer, quiet| {
-            let places = (quiet && preparer.may_pack()).then_some((data.path(), game.path()));
-            preparer.pack(places, quiet, &wake)
-        };
-        fs::copy(jump_pack::tests::make(game.path(), 4), &moments).unwrap();
-        let other = moments.with_file_name("other").with_extension(EXTENSION);
-        let damaged = fs::read(&moments).unwrap();
-        fs::write(&other, [&damaged[..damaged.len() / 2], &[7; 64], &damaged[damaged.len() / 2 + 64..]].concat()).unwrap();
-        fs::write(moments.with_file_name(".packing-old.part"), [0; 9]).unwrap();
-
-        let mut preparer = Preparer { running: (0..8).map(|id| running(id, "busy")).collect(), ..Default::default() };
-        assert_eq!(pack(&mut preparer, true), None);
-        assert!(preparer.packing.is_none());
-        preparer.running.clear();
-        // Nor while something is being deleted.
-        preparer.forget(Path::new("deleted"));
-        assert_eq!(pack(&mut preparer, true), None);
-        assert!(preparer.packing.is_none() && !preparer.idle());
-        preparer.packs_from = Some(Instant::now());
-        // Someone opens a run, so it stops. Afterwards it starts again.
-        assert_eq!(pack(&mut preparer, true), None);
-        assert!(preparer.packing.is_some());
-        assert_eq!(pack(&mut preparer, false), None);
-        assert!(preparer.packing.is_none() && moments.exists());
-        let (mut said, began) = (Vec::new(), Instant::now());
-        while !preparer.idle() {
-            assert!(began.elapsed().as_secs() < 60);
-            said.extend(pack(&mut preparer, true));
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        assert!(!moments.with_file_name(".packing-old.part").exists());
-        // The damaged one stays as it was.
-        assert_eq!(said.len(), 1, "{said:?}");
-        let packed = jump_pack::packed_path(&moments);
-        assert!(complete(&packed) && !moments.exists() && other.exists() && !jump_pack::packed_path(&other).exists());
-        assert!(jump_pack::ready(&moments, game.path()));
-    }
-
-    #[test]
-    fn only_a_finished_file_is_complete() {
-        let file = tempfile::NamedTempFile::new().unwrap();
-        let mut head = [0; 64];
-        head[..8].copy_from_slice(b"PODRSEEK");
-        fs::write(file.path(), head).unwrap();
-        assert!(!complete(file.path()));
-        head[32] = 4; // It ends after four times 16 bytes.
-        head[36] = 1;
-        fs::write(file.path(), head).unwrap();
-        assert!(complete(file.path()));
-        fs::write(file.path(), &head[..60]).unwrap();
-        assert!(!complete(file.path()));
-        fs::write(file.path(), &head[..38]).unwrap();
-        assert!(!complete(file.path()));
+    fn moments_leave_memory_for_everything_else() {
+        assert_eq!([0, 1, 2, 4, 8, 64].map(|gb| memory_for_moments(gb << 30)), [0, 0, 324, 1348, 2048, 2048]);
     }
 }

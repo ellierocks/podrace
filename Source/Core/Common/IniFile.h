@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include <istream>
 #include <list>
 #include <map>
 #include <string>
@@ -90,6 +91,8 @@ public:
    * user-specified) and should eventually be replaced with a less stupid system.
    */
   bool Load(const std::string& filename, bool keep_current_data = false);
+  // Adds what an INI says that isn't in a file.
+  bool Parse(std::istream& in);
 
   bool Save(const std::string& filename);
 

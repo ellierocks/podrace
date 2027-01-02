@@ -1,7 +1,8 @@
 //! What playing a recording unseen has shown of the run in it. A Wii recording only has the levels it was
-//! in, and the game's save table and rooms come from playing it. The findings are kept beside the
-//! recording, in a folder of their own.
+//! in, and the game's save table and rooms come from playing it. The findings are kept at the end of the
+//! recording (kept.rs).
 use crate::clock::Record;
+use crate::kept;
 use crate::replays::{RoomKind, RoomSplit, Timeline};
 use crate::runs::What;
 use serde::{Deserialize, Serialize};
@@ -124,13 +125,10 @@ impl Check {
         &self.rooms
     }
 
-    pub fn save(&self, replay: &Path) -> io::Result<()> {
-        let path = path(replay);
-        let dir = path.parent().unwrap();
-        fs::create_dir_all(dir)?;
-        let mut temp = tempfile::NamedTempFile::new_in(dir)?;
-        serde_json::to_writer(&mut temp, self)?;
-        temp.persist(path).map_err(|e| e.error)?;
+    /// Puts it in the recording, with the emulator's states for what was played from the frame `boot` on.
+    pub fn keep(&self, replay: &Path, key: &kept::Key, states: Option<(u32, &[u8])>) -> io::Result<()> {
+        kept::keep(replay, key, states, Some(&serde_json::to_vec(self)?))?;
+        let _ = fs::remove_file(path(replay));
         Ok(())
     }
 }
@@ -157,7 +155,7 @@ fn read_room(room: &serde_json::Value, skipped: u32) -> Option<RoomSplit> {
     })
 }
 
-/// Where the check of a replay is, if there is one.
+/// Where Podrace 1.2 and older kept the check of a replay, beside it.
 pub fn path(replay: &Path) -> PathBuf {
     let mut name = replay.file_name().unwrap_or_default().to_owned();
     name.push(".json");
@@ -165,7 +163,34 @@ pub fn path(replay: &Path) -> PathBuf {
 }
 
 pub fn load(replay: &Path) -> Option<Check> {
+    kept::check(replay).and_then(|check| serde_json::from_slice(&check).ok()).or_else(|| load_old(replay))
+}
+
+pub fn load_old(replay: &Path) -> Option<Check> {
     serde_json::from_slice(&fs::read(path(replay)).ok()?).ok()
+}
+
+/// Puts the checks that are still beside recordings into them.
+pub fn take_in_old(root: &Path, key: &kept::Key) {
+    let folder = root.join(".checks");
+    for entry in fs::read_dir(&folder).into_iter().flatten().filter_map(Result::ok) {
+        let beside = entry.path();
+        let replay = root.join(beside.file_stem().unwrap_or_default());
+        if beside.extension().is_none_or(|ext| ext != "json") || path(&replay) != beside {
+            continue;
+        }
+        match load_old(&replay) {
+            // A recording that has one has a newer one.
+            Some(check) if crate::replays::is_replay(&replay) && kept::check(&replay).is_none() => {
+                let _ = check.keep(&replay, key, None);
+            }
+            _ => {
+                let _ = fs::remove_file(&beside);
+            }
+        }
+    }
+    // Only if nothing is left in there.
+    let _ = fs::remove_dir(folder);
 }
 
 #[cfg(test)]
@@ -173,7 +198,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn keeps_what_the_emulator_saw_beside_the_replay() {
+    fn keeps_what_the_emulator_saw_in_the_replay() {
         let dir = tempfile::tempdir().unwrap();
         let replay = dir.path().join("run.podrace");
         assert_eq!(load(&replay), None);
@@ -194,8 +219,10 @@ mod tests {
         assert_eq!(check.table(), [(100, What::FreePlay(false)), (105, What::Table(7, 2571))]);
         assert_eq!(check.outcome(), Outcome::Matched);
         assert_eq!(check.clock(), &[Record { frame: 109, ms: 4000, refreshes: 1 }]);
-        check.save(&replay).unwrap();
+        fs::write(&replay, b"PODR\x02\0\0\0").unwrap();
+        check.keep(&replay, &[7; 32], None).unwrap();
         assert_eq!(load(&replay), Some(check.clone()));
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
 
         // Nothing after a difference counts.
         check.add(&serde_json::from_str(r#"{"seen":{"frame":3,"kind":4,"flags":0,"value":0}}"#).unwrap(), 100);

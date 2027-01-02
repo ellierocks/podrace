@@ -175,7 +175,7 @@ mod tests {
                 let recorded = Recorded::new(vec![(frames, levels, clock)], 0, frames - 1);
                 (recorded.in_parts(&recorded.apart()), seconds)
             } else {
-                let (run, _) = crate::pc_replays::RunTimeline::open_for_video(&[&path]).unwrap();
+                let (run, _) = crate::pc_replays::RunTimeline::open_for_video(std::slice::from_ref(&path)).unwrap();
                 (run.video_chapters(None), f64::from(run.length_ms) / 1000.0)
             };
             println!("{} ({seconds:.1} s)\n{}\n", path.display(), text(&marks, &[0.0], seconds).unwrap_or("none".into()));

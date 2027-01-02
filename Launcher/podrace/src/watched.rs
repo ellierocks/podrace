@@ -197,8 +197,7 @@ pub(crate) fn correction_time(place: &str) -> String {
 pub(crate) struct CombinedPlayback {
     pub(crate) run_path: std::path::PathBuf,
     pub(crate) title: String,
-    pub(crate) _temp: tempfile::TempDir,
-    pub(crate) segment_paths: Vec<std::path::PathBuf>,
+    pub(crate) segments: Vec<combined_runs::Segment>,
     pub(crate) current: usize,
     pub(crate) single_segment: bool,
     pub(crate) all_verified: bool,

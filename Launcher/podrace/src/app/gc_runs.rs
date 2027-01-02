@@ -592,6 +592,7 @@ impl App {
                 false,
             ));
             if let Some(path) = solo.replay {
+                self.recorded_states = solo.game.states.clone().map(|states| (path.clone(), states));
                 self.finish_replay(path);
             }
         }

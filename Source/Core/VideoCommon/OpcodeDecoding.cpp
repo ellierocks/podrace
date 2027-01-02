@@ -14,6 +14,8 @@
 
 #include "VideoCommon/OpcodeDecoding.h"
 
+#include <atomic>
+
 #include "Common/Assert.h"
 #include "Common/Logging/Log.h"
 #include "Core/FifoPlayer/FifoRecorder.h"
@@ -35,6 +37,7 @@
 namespace OpcodeDecoder
 {
 bool g_record_fifo_data = false;
+std::atomic<bool> g_drew_anything = false;
 
 template <bool is_preprocess>
 class RunCallback final : public Callback
@@ -136,6 +139,12 @@ public:
   OPCODE_CALLBACK(void OnPrimitiveCommand(OpcodeDecoder::Primitive primitive, u8 vat,
                                           u32 vertex_size, u16 num_vertices, const u8* vertex_data))
   {
+    if (!g_drew_anything.load(std::memory_order_relaxed) &&
+        (is_preprocess || !Core::System::GetInstance().GetFifo().UseDeterministicGPUThread()))
+    {
+      g_drew_anything.store(true, std::memory_order_relaxed);
+    }
+
     // load vertices
     const u32 size = vertex_size * num_vertices;
 

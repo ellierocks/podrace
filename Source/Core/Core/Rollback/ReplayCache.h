@@ -21,11 +21,11 @@
 #include <vector>
 
 #include "Common/CommonTypes.h"
-#include "Common/IOFile.h"
 #include "Core/Rollback/DiscRefs.h"
 #include "Core/Rollback/PodraceReplay.h"
 #include "Core/Rollback/Rollback.h"
 #include "Core/Rollback/SeekCapture.h"
+#include "Core/Rollback/SharedFile.h"
 
 struct ZSTD_CCtx_s;
 struct ZSTD_DCtx_s;
@@ -36,7 +36,7 @@ namespace Rollback::LinkReplay
 // a few seconds apart share nearly everything. A piece that is on the disc is read from there, and
 // the rest is packed in large blocks, so that what a state brings is packed along with what the
 // states before it brought. A solo run takes some 5 to 8 MB a minute, a co-op one 2 and a console
-// one 1. The data is a list of records that only grows, in a file or in memory:
+// one 1. The data is a list of records that only grows, in memory:
 //
 //   Header (40 bytes): "PRSC" + u32 version + u64 compat + u64 replay hash + u64 replay size + u64
 //                      random number, so that a reader sees when the file was started over
@@ -52,8 +52,9 @@ namespace Rollback::LinkReplay
 //                 The block has what isn't on the disc, one piece after the other.
 //     4 State:    u32 frame + u32 section sizes[5] + u8 flags (1: the list doesn't build on the one
 //                 before it, 2: it leaves out memory, see UnusedMemory.h) + u64 GameHash, or 0 if
-//                 nobody asked for it + u64 hash of the piece numbers and the sizes + u32 count +
-//                 u32 list size + zstd(list)
+//                 nobody asked for it + u64 hash of the piece numbers and the sizes + u32 cost +
+//                 u16 how many host-only parts + u32 count + u32 offset and u32 size of each such
+//                 part + u32 list size + zstd(list)
 //       List:     how many pieces are the same as in the list before, then the number of one that
 //                 isn't, from the last such number. Both again until none differ.
 //     5 Complete: u32 last frame. The states cover the whole replay.
@@ -129,28 +130,20 @@ public:
   bool OpenWriter(const std::string& path, const Identity& identity, size_t budget, bool tight);
   // Before it is opened.
   void UseDisc(Disc disc) { m_disc = std::move(disc); }
-  static bool IsBeingWritten(const std::string& path);
-  // This file exists while the states in the one at `path` are known to be wrong. Whoever writes
-  // that next drops them; until then nobody reads it. A file of its own, as only one process may
-  // write `path`.
-  static std::string DistrustPath(const std::string& path);
+  // `wrong`: a number that isn't 0 while the states at the writer's path are known to be wrong.
+  // Whoever writes there next drops them, and until then nobody reads them.
+  void UseFlag(std::atomic<u32>* wrong) { m_wrong = wrong; }
   // Reads `path` as another process writes it. It doesn't have to exist yet: see Poll.
   void OpenReader(const std::string& path, const Identity& identity);
   void Close();
-  // Closes it, and deletes the file if it had something damaged in it, to be made again.
-  void CloseAndDeleteDamaged();
-  // Turns the closed file at `from` into one at `to` for another identity, without its states
-  // changing. False, with both as they were, if `from` isn't there or isn't for `identity`.
-  static bool Adopt(const std::string& from, const Identity& identity, const std::string& to,
-                    const Identity& new_identity);
 
   // Reader: takes in what was appended since. True if there is anything new.
   bool Poll();
 
   // Writer thread only. A change is one since the state that was appended before it, so all must
-  // arrive in order; after one that couldn't be stored, it waits for a whole state. `start`: note
-  // the GameHash too.
-  bool Append(int frame, const SeekChange& change, bool start = false);
+  // arrive in order; after one that couldn't be stored, it waits for a whole state. `game`: its
+  // GameHash, if that is to be noted too.
+  bool Append(int frame, const SeekChange& change, u64 game = 0);
   void AppendMarker(const PodraceReplay::Marker& marker);
   void AppendRoom(const PodraceReplay::RoomSplit& room);
   void AppendComplete(int last_frame);
@@ -167,6 +160,7 @@ public:
   std::optional<int> NearestWhole(int target) const;
   bool LeavesOut(int frame) const;
   std::optional<u64> Check(int frame) const;
+  std::map<int, u64> Checks() const;
   // For one that is damaged.
   void Forget(int frame);
   // Every state but the one at frame 0.
@@ -174,6 +168,8 @@ public:
   std::vector<PodraceReplay::Marker> Markers() const;
   std::vector<PodraceReplay::RoomSplit> Rooms() const;
   std::optional<int> CompleteTo() const;
+  // SeekChange::cost
+  u32 Cost(int frame) const;
   // The states that have a GameHash, with it.
   std::vector<std::pair<int, u64>> Starts() const;
   size_t Bytes() const { return m_end.load(std::memory_order_relaxed); }
@@ -225,15 +221,18 @@ private:
     std::array<u32, SEEK_SECTIONS> sizes{};
     u64 hash = 0;
     u64 game = 0;
+    u32 cost = 0;
     u32 count = 0;
     u32 list = 0;
     bool leaves_out = false;
+    std::vector<MachineImage::HostOnly> host_only;
   };
   void Open(const std::string& path, const Identity& identity);
   void ForgetIndexed();  // With m_mutex held
   void ClearIndex();     // The same
   bool ReadHeader();
   bool IsSameFile();
+  bool IsDistrusted() const { return m_wrong && m_wrong->load() != 0; }
   void ReadRecords();
   bool ReadAt(u64 offset, u8* out, size_t size);
   bool Write(const std::vector<u8>& data);
@@ -261,7 +260,7 @@ private:
   bool m_was_distrusted = false;
   std::vector<List> m_lists;
   std::map<int, State> m_states;
-  std::unordered_map<int, u64> m_checks;
+  std::map<int, u64> m_checks;
   std::vector<PodraceReplay::Marker> m_markers;
   std::vector<PodraceReplay::RoomSplit> m_rooms;
   std::optional<int> m_complete_to;
@@ -283,9 +282,9 @@ private:
   bool m_tight = false;
   // Another one each time the index starts over.
   u64 m_index_number = 0;
-  // Another one each time the file does, and the one that had something damaged in it.
+  // Another one each time the file does.
   u64 m_file_number = 0;
-  u64 m_damaged = 0;
+  std::atomic<u32>* m_wrong = nullptr;
   Identity m_identity;
   std::string m_path;
   std::atomic<size_t> m_budget{0};
@@ -293,55 +292,76 @@ private:
   bool m_writes = false;
   std::atomic<u64> m_end{0};
   std::mutex m_data_mutex;  // The data itself. Taken after m_mutex when both are needed.
-  File::IOFile m_reader;
-  File::IOFile m_writer;
+  SharedFile m_reader;
+  SharedFile m_writer;
   std::map<u64, std::vector<u8>> m_memory;  // Offset -> what was appended there
 };
 
-// The states a GameCube replay can jump to. Compression and file access for new states run on a
-// worker thread, so storing one never stalls the game. Only states made on this PC are ever read
-// back: the file sits in this user's cache folder, and one for another replay, build or setting is
-// ignored.
+// Where the processes of one replay share its states: the launcher makes these (SharedFile.h).
+struct ReplayPlaces
+{
+  static constexpr int kMaxHelpers = 3;
+  // The main process's, the helpers', and the states to start from.
+  static constexpr size_t kStart = 1 + kMaxHelpers;
+  std::array<std::string, 2 + kMaxHelpers> stores;
+  std::string numbers;
+
+  // ORCA_LINK_REPLAY_STATES: the stores and then the numbers, with a | between. Nullopt if it has
+  // something else.
+  static std::optional<ReplayPlaces> Parse(const std::string& list);
+};
+
+// The states a GameCube replay can jump to, all in memory. Compression runs on a worker thread, so
+// storing one never stalls the game. They are only ever those of this viewing, of the run that was
+// just recorded here, or of the recording itself once the launcher has found that this PC put them
+// there (RecordedStates.h).
 class ReplayCache
 {
 public:
-  static constexpr size_t kDefaultRamBudget = 512ull << 20;   // 512 MiB
-  static constexpr size_t kDefaultDiskBudget = 512ull << 20;  // 512 MiB
-  // For the states of a run while it is recorded. They take more room, until it is prepared.
-  static constexpr size_t kRecordingBudget = 512ull << 20;
+  // For this process alone.
+  static constexpr size_t kOwnBudget = 128ull << 20;
+  // For all the others together, and less where little memory is free.
+  static constexpr size_t kSharedBudget = 512ull << 20;
+  // For the states of a run while it is recorded.
+  static constexpr size_t kRecordingBudget = 256ull << 20;
 
   enum class Role
   {
-    // Writes the file. If another process already does, or there is no `cache_dir`, keeps new
-    // states in memory.
+    // Stores what others follow. If another process already does, keeps new states to itself.
     Write,
-    // Another process plays the replay ahead and writes the file (LinkReplay's Preparing). Its
-    // states are used as they appear, and this process keeps its own in memory.
+    // Another process plays the replay ahead (LinkReplay's Preparing). Its states are used as they
+    // appear, and this process keeps its own to itself.
     Follow,
-    // Plays a part of the replay for the one that writes (LinkReplay's Preparing), into a file of
+    // Plays a part of the replay for the one that writes (LinkReplay's Preparing), into a store of
     // its own. Everybody else reads that too.
     Help,
   };
-  static constexpr int kMaxHelpers = 3;
+  static constexpr int kMaxHelpers = ReplayPlaces::kMaxHelpers;
 
   ReplayCache() = default;
   ~ReplayCache();
   ReplayCache(const ReplayCache&) = delete;
   ReplayCache& operator=(const ReplayCache&) = delete;
 
-  void Init(const std::string& replay_path, const std::string& cache_dir, u64 compat_hash,
-            Role role = Role::Write, size_t ram_budget = kDefaultRamBudget,
-            size_t disk_budget = kDefaultDiskBudget, int helper = 0);
-  // For a run while it is recorded, whose file has only this metadata so far. Init finds these
-  // states when that replay is first played.
-  void InitRecording(const std::string& replay_path, const std::string& meta,
-                     const std::string& cache_dir, u64 compat_hash,
-                     size_t disk_budget = kDefaultDiskBudget);
+  // Without `places`, all stays with this process.
+  void Init(const std::string& replay_path, const std::optional<ReplayPlaces>& places,
+            u64 compat_hash, Role role = Role::Write, size_t shared_budget = kSharedBudget,
+            int helper = 0);
+  // For a run while it is recorded, whose file has only this metadata so far. They go to `place`,
+  // which is where Init finds the states to start from when that replay is first played.
+  void InitRecording(const std::string& meta, const std::string& place, u64 compat_hash);
   // Finishes queued work and joins the worker thread.
   void Close();
-  // Whether new states go to the file.
-  bool WritesFile() const { return m_writes_file; }
-  // Leaves room on the disk for what helpers have stored, or may if there is more to come.
+  // Whether others see new states.
+  bool Shares() const { return m_shares; }
+  // Whoever watches says when the first picture is there.
+  void SetWatching();
+  bool Watching() const;
+  // Nobody else waits for the states to start from after this.
+  void GiveUpStart();
+  // Opens the store of the states to start from, for this process to fill. Null if another did.
+  StateStore* OpenStart();
+  // Leaves room for what helpers have stored, or may if there is more to come.
   void MakeRoomForHelpers(bool more_to_come);
 
   // Queues `image` for storing. Dropped if the worker is too far behind.
@@ -355,6 +375,8 @@ public:
   void StoreMarker(const PodraceReplay::Marker& marker);
   void StoreRoom(const PodraceReplay::RoomSplit& room);
   void MarkComplete(int last_frame);
+  // Waits until all that was queued is stored.
+  void Flush();
   // That the run was right at `frame`, with the UsedRamHash there.
   void StoreCheck(int frame, u64 hash);
 
@@ -369,19 +391,20 @@ public:
   bool Has(int frame) const;
   // The last state at or before `target`, or nullopt.
   std::optional<int> Nearest(int target) const;
-  // The same without those that were stored while the run was recorded, which go once it is
-  // prepared.
+  // The same without the states to start from.
   std::optional<int> NearestPrepared(int target) const;
   // Or only one that leaves nothing out. Load gives that one if others have the same frame.
   std::optional<int> NearestWhole(int target) const;
   bool LeavesOut(int frame) const;
   // What StoreCheck was told, here or by another process.
   std::optional<u64> Check(int frame) const;
+  // All of those.
+  std::map<int, u64> Checks() const;
   // The state at `frame`, waiting for it if it is still queued. Null if it is missing or damaged;
   // it is then forgotten. Valid until the next call.
   const Rollback::MachineImage* Load(int frame);
-  // Forgets every state but the one at frame 0, after they turned out wrong. Another process's file
-  // isn't read again, and the next viewing doesn't trust what is in it now either.
+  // Forgets every state but the one at frame 0, after they turned out wrong. Another process's
+  // aren't read again either, until it starts over.
   void Distrust();
   // Whether that ever happened for this replay. Then states should leave nothing out, in case that
   // was why.
@@ -389,44 +412,50 @@ public:
 
   size_t Count() const;
   std::optional<int> CompleteTo() const;
-  // States that were stored while the run was recorded, with their GameHash.
-  std::vector<std::pair<int, u64>> Starts() const { return m_files[kStart].Starts(); }
-  size_t FileBytes() const { return m_own->Bytes(); }
-  size_t FileBudget() const { return m_own->Budget(); }
+  // The states to start from, with their GameHash.
+  std::vector<std::pair<int, u64>> Starts() const { return m_stores[kStart].Starts(); }
+  // Whether they can't be used, which whoever should fill them in also says by this.
+  bool NoStarts() const;
+  // If those came from the recording, they were stored when all of it was checked up to here.
+  std::optional<int> CheckedTo() const { return m_stores[kStart].CompleteTo(); }
+  // SeekChange::cost of the state at `frame`.
+  u32 Cost(int frame) const;
+  size_t OwnBytes() const { return m_own->Bytes(); }
+  size_t OwnBudget() const { return m_own->Budget(); }
 
   // For sharing the work of preparing a replay. True for the first process that asks for `frame`.
-  bool Claim(int frame) const;
+  bool Claim(int frame);
   // Without `more_to_come`, nothing can be claimed any more.
-  void ForgetClaims(bool more_to_come) const;
+  void ForgetClaims(bool more_to_come);
   // Whether a helper is at work.
   bool HasHelper() const;
   // The parts of the replay whose frames are at most `reach` past a state, in order.
   std::vector<std::pair<int, int>> Covered(int reach) const;
 
-  // Identity of a replay file (size, head and tail) for naming its cache.
-  static u64 HashReplayFile(const std::string& path, u64* out_size = nullptr);
-
 private:
   void WorkerLoop();
-  void PruneCacheDirectory(const std::string& dir, const std::string& keep, size_t budget) const;
   void StartWorker();
   void Queue(int frame, SeekChange change);  // With m_mutex held
 
   StateStore::Disc OpenDisc();
-  void DeleteStarts() const;
+  // In m_numbers: for each store, whether it is known to be wrong, then whether anything can be
+  // claimed, whether someone is watching, then what was claimed.
+  static constexpr size_t kClaimsOpen = 2 + kMaxHelpers;
+  static constexpr size_t kWatching = kClaimsOpen + 1;
+  static constexpr size_t kClaims = kWatching + 1;
 
-  // On disk, each written here or by another process: the main one, the helpers', and what was
-  // stored while the run was recorded.
-  static constexpr size_t kStart = 1 + kMaxHelpers;
-  std::array<StateStore, 2 + kMaxHelpers> m_files;
-  std::array<std::string, 2 + kMaxHelpers> m_paths;
+  static constexpr size_t kStart = ReplayPlaces::kStart;
+  SharedNumbers m_numbers;
+  std::array<StateStore, 2 + kMaxHelpers> m_stores;
+  std::optional<ReplayPlaces> m_places;
+  StateStore::Identity m_identity;
   std::shared_future<std::shared_ptr<const DiscRefs::Index>> m_disc_index;
-  StateStore m_memory;  // This process's own, when it doesn't write a file
+  StateStore m_memory;  // This process's own, when it doesn't share them
   StateStore* m_own = &m_memory;
   std::array<const StateStore*, 3 + kMaxHelpers> All() const;
-  bool m_writes_file = false;
+  bool m_shares = false;
   bool m_recording = false;
-  size_t m_disk_budget = 0;
+  size_t m_shared_budget = 0;
   bool m_distrusted = false;
 
   mutable std::mutex m_mutex;

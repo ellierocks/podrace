@@ -20,12 +20,13 @@ impl App {
             return;
         };
         self.combined_playback = None;
-        self.play_gc_file(&path, title, from_frame, true, attempt);
+        self.play_gc_file(replays::load(&path), None, title, from_frame, true, attempt);
     }
 
     pub(crate) fn play_gc_file(
         &mut self,
-        path: &std::path::Path,
+        replay: Option<replays::Replay>,
+        part: Option<Arc<Vec<u8>>>,
         title: String,
         from_frame: u32,
         hold: bool,
@@ -44,14 +45,14 @@ impl App {
         if self.playback.is_some() || self.pc_playback.is_some() {
             return false;
         }
-        let Some(replay) = replays::load(path) else {
+        let Some(replay) = replay else {
             self.error = Some("Couldn't open that GameCube replay file.".into());
             return false;
         };
         match self.replay_plan(&replay, attempt, from_frame, hold) {
             Ok((plan, note)) => {
                 self.notice = note;
-                self.start_playback(plan, title);
+                self.start_playback(game::ReplayPlan { part, ..plan }, title);
                 self.playback.is_some()
             }
             Err(why) => {
@@ -84,6 +85,9 @@ impl App {
             from_frame: from_frame.min(replay.frames.saturating_sub(1)),
             hold,
             live: false,
+            keep: replay.path.parent() == Some(&replays::root(&self.dirs.data)) && !console_replays::journal(&replay.path),
+            recorded_with: self.recorded_states.as_ref().filter(|(path, _)| *path == replay.path).map(|(_, states)| states.clone()),
+            part: None,
         };
         Ok((plan, note))
     }
@@ -170,7 +174,7 @@ impl App {
     ) {
         self.error = None;
         self.notice = None;
-        let (manifest, temp, segment_paths) = match combined_runs::extract_for_playback(run_path) {
+        let (manifest, segments) = match combined_runs::recordings(run_path) {
             Ok(extracted) => extracted,
             Err(e) => {
                 self.error = Some(format!("Couldn't open combined run: {e}"));
@@ -178,22 +182,21 @@ impl App {
             }
         };
         let start_seg = segment_index.unwrap_or(0);
-        let Some(seg_path) = segment_paths.get(start_seg).cloned() else {
+        let Some(segment) = segments.get(start_seg).cloned() else {
             self.error = Some("That segment wasn't found in the combined run.".into());
             return;
         };
-        let total_segs = segment_paths.len();
+        let total_segs = segments.len();
         let single_segment = segment_index.is_some();
         let continuity_mismatch =
             combined_runs::overall_continuity(&manifest.segments) == combined_runs::Continuity::Mismatch;
         let seg_title = format!("{} (Segment {}/{})", manifest.title, start_seg + 1, total_segs);
         let hold = single_segment || start_seg + 1 == total_segs;
-        if self.play_gc_file(&seg_path, seg_title, from_frame, hold, None) {
+        if self.play_gc_file(segment.replay(), Some(segment.bytes), seg_title, from_frame, hold, None) {
             self.combined_playback = Some(CombinedPlayback {
                 run_path: run_path.to_path_buf(),
                 title: manifest.title,
-                _temp: temp,
-                segment_paths,
+                segments,
                 current: start_seg,
                 single_segment,
                 all_verified: segment_index.is_none() && from_frame == 0,
@@ -219,7 +222,7 @@ impl App {
                 "{} (Segment {}/{}) stopped: {reason}. Log: {}",
                 cp.title,
                 cp.current + 1,
-                cp.segment_paths.len(),
+                cp.segments.len(),
                 log_path.display()
             ));
             return true;
@@ -229,17 +232,17 @@ impl App {
         }
         cp.all_verified &= reason == "end of the replay";
         let next = cp.current + 1;
-        if next < cp.segment_paths.len() {
-            let next_path = cp.segment_paths[next].clone();
-            let seg_title = format!("{} (Segment {}/{})", cp.title, next + 1, cp.segment_paths.len());
+        if next < cp.segments.len() {
+            let segment = cp.segments[next].clone();
+            let seg_title = format!("{} (Segment {}/{})", cp.title, next + 1, cp.segments.len());
             cp.current = next;
-            let hold = next + 1 == cp.segment_paths.len();
-            if self.play_gc_file(&next_path, seg_title, 0, hold, None) {
+            let hold = next + 1 == cp.segments.len();
+            if self.play_gc_file(segment.replay(), Some(segment.bytes), seg_title, 0, hold, None) {
                 self.combined_playback = Some(cp);
             }
             return true;
         }
-        let n = cp.segment_paths.len();
+        let n = cp.segments.len();
         if cp.continuity_mismatch {
             self.error = Some(format!(
                 "Watched {} ({n} segments). Continuity check flagged a mismatch between segments.",
@@ -314,6 +317,10 @@ impl App {
 
     pub(crate) fn replay_exited(&mut self, code: Option<i32>) {
         if let Some(playback) = self.playback.take() {
+            // One that had no states yet was filled in while it was open, or was closed before that was done.
+            if playback.plan.keep {
+                self.prepare_replay(playback.plan.path.clone());
+            }
             let finished = playback.watched.verified && playback.watched.status != "ended";
             if playback.stopping {
                 self.combined_playback = None;

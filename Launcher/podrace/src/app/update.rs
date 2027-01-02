@@ -175,7 +175,7 @@ impl App {
     /// the controllers as they were.
     pub(crate) fn wine_for_game(&mut self, prefix: &std::path::Path, again: bool) -> pc::held::ForGame {
         // Those that play replays unseen would keep an older one up.
-        self.pc_preparer.pause();
+        self.pc_preparer.stop();
         let stale = self.held_wine.take_if(|held| !again && (held.stale() || !held.up())).is_some();
         // What films the game or draws on it can keep DXVK from working, and wasn't there for the check.
         let display = self.settings.pc_display();

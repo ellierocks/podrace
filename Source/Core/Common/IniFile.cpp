@@ -240,14 +240,17 @@ bool IniFile::Load(const std::string& filename, bool keep_current_data)
 {
   if (!keep_current_data)
     sections.clear();
-  // first section consists of the comments before the first real section
 
   // Open file
   std::ifstream in;
   File::OpenFStream(in, filename, std::ios::in);
 
-  if (in.fail())
-    return false;
+  return !in.fail() && Parse(in);
+}
+
+bool IniFile::Parse(std::istream& in)
+{
+  // first section consists of the comments before the first real section
 
   Section* current_section = nullptr;
   bool first_line = true;
@@ -269,11 +272,9 @@ bool IniFile::Load(const std::string& filename, bool keep_current_data)
       line.remove_prefix(3);
     first_line = false;
 
-#ifndef _WIN32
     // Check for CRLF eol and convert it to LF
     if (!line.empty() && line.back() == '\r')
       line.remove_suffix(1);
-#endif
 
     if (!line.empty())
     {
@@ -312,7 +313,6 @@ bool IniFile::Load(const std::string& filename, bool keep_current_data)
     }
   }
 
-  in.close();
   return true;
 }
 

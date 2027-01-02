@@ -13,6 +13,7 @@
 #include <mutex>
 #include <optional>
 #include <span>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -36,6 +37,7 @@
 #include "Core/Orca/Profile.h"
 #include "Core/PowerPC/MMU.h"
 #include "Core/PowerPC/PowerPC.h"
+#include "Core/Rollback/SharedFile.h"
 #include "Core/System.h"
 #include "VideoCommon/OnScreenDisplay.h"
 
@@ -205,8 +207,12 @@ void LoadPatches()
     // Gecko or Action Replay codes, which would write RAM on one machine only.
     Common::IniFile codes;
     const std::string file = Orca::LinkCodesFile();
-    if (!file.empty())
-      codes.Load(file);
+    // A replay's are in memory.
+    if (const auto text = Rollback::SharedFile::ReadAll(file))
+    {
+      std::istringstream in(std::string{text->begin(), text->end()});
+      codes.Parse(in);
+    }
     Gecko::SetActiveCodes(Gecko::LoadCodes(Common::IniFile(), codes), sconfig.GetGameID(),
                           sconfig.GetRevision());
     ActionReplay::LoadAndApplyCodes(Common::IniFile(), Common::IniFile(), sconfig.GetGameID(),

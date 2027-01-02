@@ -13,6 +13,8 @@ void BeginBoot();
 void FirstFrame();
 // Machine memory, normal log only. No protocol output.
 void LogMemory();
+// How many bytes programs can still take without others having to give some back. 0: unknown.
+unsigned long long Available();
 // Reports a boot allocation failure; false once the first frame has happened.
 bool AllocationFailed();
 

@@ -409,7 +409,7 @@ impl<W: Write> Chunks<W> {
     }
 }
 
-pub fn convert(run: &Run, file: &mut File) -> io::Result<()> {
+pub fn convert(run: &Run, file: &mut impl Write) -> io::Result<()> {
     let mut file = BufWriter::with_capacity(64 << 10, file);
     start_file(&mut file, &run.meta())?;
     let mut chunks = Chunks::new(file)?;
@@ -490,7 +490,7 @@ fn shorten(b: &mut Block, end: u32) -> Option<()> {
 
 /// Writes a replay of one attempt. If it needs what came before it to play, that is in there too, and
 /// the attempt's start is noted.
-pub fn cut(replay: &Replay, attempt: &Attempt, file: &mut File) -> io::Result<()> {
+pub fn cut(replay: &Replay, attempt: &Attempt, file: &mut impl Write) -> io::Result<()> {
     let mut meta = replay.meta.clone();
     let info = meta.console.as_mut().ok_or_else(|| io::Error::other("Not a console replay"))?;
     let skipped = attempt.boot.unwrap_or(0);
@@ -1060,12 +1060,12 @@ pub(crate) mod tests {
             let [Some(shown)] = copy.rows()[..] else { panic!("one attempt") };
             assert_eq!(copy.to_check(), Some(shown));
             assert_eq!((shown.number, shown.start, shown.end), (3, 1500, 2100));
-            let files = replays::PlaybackFiles::open(&third, Some(shown)).unwrap();
+            let files = replays::PlaybackFiles::open(&third, Some(shown), &[7; 32]).unwrap();
             assert_eq!((files.skipped, files.part), (0, Some((1500, 2099))));
         }
-        let files = replays::PlaybackFiles::open(&path, Some(&run.attempts[1])).unwrap();
+        let files = replays::PlaybackFiles::open(&path, Some(&run.attempts[1]), &[7; 32]).unwrap();
         assert_eq!((files.skipped, files.part), (600, None));
-        assert_eq!(replays::load(&files.pads).unwrap().frames, 900);
+        assert_eq!(replays::tests::for_the_emulator(&files).frames, 900);
 
         // A whole recording is never written over.
         assert!(save_attempt(&run.replay(), &run.attempts[1], &path).is_err());
@@ -1098,10 +1098,10 @@ pub(crate) mod tests {
             assert_eq!(steps.last(), Some(&(700, TITLE_LEVEL, 0xff)));
             assert!(!steps.iter().any(|&(at, _, target)| at > 210 + 100 && target == 123), "{steps:?}");
             // Watching and filming it play the same.
-            let files = replays::PlaybackFiles::open(&replay.path, Some(&run.attempts[1])).unwrap();
-            assert_eq!((files.part, replays::load(&files.pads).unwrap().frames), (None, 710));
-            let files = replays::PlaybackFiles::open(&replay.path, Some(&run.attempts[2])).unwrap();
-            assert_eq!((files.part, replays::load(&files.pads).unwrap().frames), (Some((610, 1099)), 1100));
+            let files = replays::PlaybackFiles::open(&replay.path, Some(&run.attempts[1]), &[7; 32]).unwrap();
+            assert_eq!((files.part, replays::tests::for_the_emulator(&files).frames), (None, 710));
+            let files = replays::PlaybackFiles::open(&replay.path, Some(&run.attempts[2]), &[7; 32]).unwrap();
+            assert_eq!((files.part, replays::tests::for_the_emulator(&files).frames), (Some((610, 1099)), 1100));
         }
     }
 
@@ -1130,7 +1130,7 @@ pub(crate) mod tests {
         assert_eq!(imported.warning(), None);
         imported.meta.link_compat = Some(replays::FIRST_PLAYABLE_COMPAT - 1);
         assert_eq!(imported.warning(), None, "it says when it was copied, not when it was played");
-        let playback = replays::PlaybackFiles::open(&path, None).unwrap();
+        let playback = replays::PlaybackFiles::open(&path, None, &[7; 32]).unwrap();
         assert_eq!(fs::read(playback.pads).unwrap(), fs::read(&dest).unwrap());
         // Nothing the card has of the run is lost: the copy can be put together as it was.
         for file in [&path, &dest] {
@@ -1460,10 +1460,10 @@ pub(crate) mod tests {
         assert_eq!(copy.code_names, ["Fast"]);
         // From the card and from the copy, the emulator gets the codes as a file.
         for from in [&path, &converted] {
-            let files = replays::PlaybackFiles::open(from, None).unwrap();
+            let files = replays::PlaybackFiles::open(from, None, &[7; 32]).unwrap();
             assert_eq!(fs::read_to_string(files.codes.as_ref().unwrap()).unwrap(), INI);
         }
-        assert!(replays::PlaybackFiles::open(&plain, None).unwrap().codes.is_none());
+        assert!(replays::PlaybackFiles::open(&plain, None, &[7; 32]).unwrap().codes.is_none());
 
         // A length that doesn't fit its sectors, and text that isn't text.
         let mut bytes = fs::read(&path).unwrap();

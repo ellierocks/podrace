@@ -12,6 +12,7 @@ typedef struct {
 typedef struct {
     StateHead head;
     const uint8_t *data; // Points into file_data.
+    BOOL unfit;          // It isn't what the game had at that step, so it isn't used.
 } State;
 
 // A run is one recording for each time the game was started.
@@ -25,6 +26,7 @@ typedef struct {
     const uint8_t **rooms;
     uint32_t frame_count, check_count, state_count, room_count;
     uint32_t pads_room, checks_room, states_room, rooms_room;
+    uint32_t *unfit, unfit_count, unfit_room; // The steps of states that aren't used.
     uint32_t desyncs[MAX_DESYNCS][DESYNC_WORDS];
     unsigned desync_count;
     char note[200];
@@ -290,7 +292,7 @@ static int load_chunks(PodpReader *r) {
         } else if (podp_state(&c, &head)) {
             if (!grow(&rec->states, &rec->states_room, rec->state_count + 1, sizeof(*rec->states)))
                 return STOPS_EARLY;
-            rec->states[rec->state_count++] = (State){head, c.data};
+            rec->states[rec->state_count++] = (State){head, c.data, FALSE};
         }
     }
     return r->damaged ? DAMAGED : STOPS_EARLY;

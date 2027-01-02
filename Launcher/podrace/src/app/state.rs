@@ -135,8 +135,6 @@ pub(crate) struct App {
     pub(crate) combined_playback: Option<CombinedPlayback>,
     /// Plays PC recordings unseen, for jumps.
     pub(crate) pc_preparer: pc_watch::Preparer,
-    /// The generation of the list that it has looked at for what someone may open next.
-    pub(crate) pc_ahead: Option<u64>,
     /// When the solo PC run being played was started, across its resets.
     pub(crate) pc_session: u64,
     /// The next run continues the last one from the Free Play save (run_starts.rs).
@@ -173,6 +171,8 @@ pub(crate) struct App {
     pub(crate) to_check: std::collections::VecDeque<std::path::PathBuf>,
     /// The ones among them nobody asked for: they play unseen so that jumps are quick from the start.
     pub(crate) unasked: std::collections::HashSet<std::path::PathBuf>,
+    /// The last solo run that was recorded, and the states it was recorded with, until the recording has its own.
+    pub(crate) recorded_states: Option<(std::path::PathBuf, std::sync::Arc<crate::memory_file::MemoryFile>)>,
     /// The run whose card asks how sharp its video should be.
     pub(crate) confirm_video: Option<RunKey>,
     /// What of that run the video is to have.
@@ -279,7 +279,11 @@ impl App {
 
     pub(crate) fn new(cc: &eframe::CreationContext<'_>, dirs: Dirs) -> Self {
         ui::style(&cc.egui_ctx);
-        let settings = Settings::load(&dirs);
+        let mut settings = Settings::load(&dirs);
+        if settings.recordings_key.is_empty() {
+            settings.recordings_key = crate::kept::new_key();
+            settings.save(&dirs);
+        }
         let codes = Codes::load(&dirs);
         let _ = controls::ensure_defaults(&dirs.user);
         let (events_tx, events_rx) = std::sync::mpsc::channel();
@@ -305,9 +309,11 @@ impl App {
         app.wine_sharing = pc::own_wine::share(&app.dirs.data);
         app.finish_left_pc_replays();
         app.old_pc_replays = Some(pc_replays::OldOnes::pack(&app.dirs.data));
-        jump_files::clean_up(&app.dirs, game::find_emulator(&app.settings));
-        let data = app.dirs.data.clone();
+        jump_files::clean_up(&app.dirs);
+        let (data, key) = (app.dirs.data.clone(), crate::kept::key(&app.settings.recordings_key));
         std::thread::spawn(move || {
+            checks::take_in_old(&replays::root(&data), &key);
+            game::clean_up_folders();
             video::clean_up(&data);
             video_ring::clean_up();
         });
@@ -394,7 +400,6 @@ impl App {
             pc_playback: None,
             combined_playback: None,
             pc_preparer: Default::default(),
-            pc_ahead: None,
             pc_session: 0,
             continues: false,
             practice: false,
@@ -415,6 +420,7 @@ impl App {
             check: None,
             to_check: Default::default(),
             unasked: Default::default(),
+            recorded_states: None,
             confirm_video: None,
             video_part: VideoPart::All,
             video: None,

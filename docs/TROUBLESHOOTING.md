@@ -435,10 +435,9 @@ In the second one:
 | `pc-host-saves` | The saves for PC rooms that you host, apart from your solo saves |
 | `pc-game.log`, `pc-run.log`, `pc-replay.log` | The PC game's logs: solo, co-op and replays. Older ones have a number, and the highest is the newest |
 | `pc-video.log`, `pc-prepare-N.log`, `pc-wineboot.log` | Logs of saving a video, of filling in a replay's timeline, and of setting up Wine on Linux |
-| `pc-seek` | What makes jumps in PC replays instant: up to 1.5 GB. You can delete it, and Podrace fills it in again |
 | `pc-link`, `pc-solo`, `pc-replay`, `pc-recording`, `pc-prepare-N`, `pc-video-N-M` | What a PC game runs from: links to your game's files, and that run's saves. They take almost nothing |
 | `Shaders` | GameCube shaders that Podrace fetched, if you turned that on |
-| `User` | The emulator's folder: controller setup, shader cache and logs. `User/Cache/ReplaySeek` is what makes jumps in GameCube replays quick: up to 512 MB, and as much again while a solo run is played. `User/Cache/PodraceDiscIndex` is about 20 MB for each disc file. You can delete both |
+| `User` | The emulator's folder: controller setup, shader cache and logs. `User/Cache/PodraceDiscIndex` is about 20 MB for each disc file, made once and for all your recordings together. It keeps them small. You can delete it |
 | `Updates`, `github` | An update that is being downloaded, and GitHub's last answers about new versions. You can delete both |
 | `wine` | Linux: the Wine that Podrace keeps for the PC game. It downloads it again if you delete it |
 | `wine-wayland` | Linux: the other Wine, for [**Native Wayland**](PC-LINUX.md#native-wayland) |

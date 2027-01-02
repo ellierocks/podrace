@@ -42,7 +42,6 @@ impl App {
             }
             Event::PcPrepareStatus(id, status, detail) => self.pc_prepare_status(id, status, detail),
             Event::PcPrepareExited(id) => self.pc_preparer.exited(id, &self.dirs.data),
-            Event::PcPrepareAhead(jobs) => self.pc_preparer.ahead(jobs),
             // Other runs may have changed the saves since.
             Event::PcReplayLeft(path) => self.finalize_pc_replay(path, false, None),
             Event::PcReplayFinalized(path, closed, result) => self.pc_replay_finalized(path, closed, result),

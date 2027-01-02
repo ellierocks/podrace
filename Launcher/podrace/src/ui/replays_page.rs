@@ -2,9 +2,9 @@
 
 use super::splits::{self, main_time, Shown, SplitsAction};
 use super::*;
-use crate::pc_watch::{worth_preparing_ahead, Job, Place, Source};
+use crate::pc_watch::{Place, Source};
 use crate::attempts::{furthest, Attempt, RunKey};
-use crate::{combined_runs, console_replays, Event};
+use crate::{combined_runs, console_replays};
 use std::path::{Path, PathBuf};
 
 fn quiet(text: &str) -> egui::Button<'_> {
@@ -88,9 +88,6 @@ impl App {
             self.poll_sd_cards(ui.ctx());
         }
         let installed = !pc || matches!(self.pc_install(), Some(Ok(_)));
-        if pc && installed {
-            self.prepare_pc_ahead();
-        }
         egui::ScrollArea::vertical().id_salt(("replays", pc)).auto_shrink([false, false]).show(ui, |ui| {
             page_body(ui, |ui| {
                 let subtitle = if pc {
@@ -173,27 +170,6 @@ impl App {
             self.replays_shown = Some(ReplaysShown { of, rows, best });
         }
         self.replays_shown.as_ref().unwrap()
-    }
-
-    /// Prepares the runs that someone may watch now that they see the list: the best one, then the newest.
-    fn prepare_pc_ahead(&mut self) {
-        let generation = Some(self.pc_replays_generation);
-        if self.pc_ahead == generation {
-            return;
-        }
-        let best = self.shown().best.map(|(row, ..)| row.index);
-        let Some(runs) = &self.pc_replays else { return };
-        let best = best.and_then(|index| runs.get(index));
-        let others = runs.iter().filter(|run| best.is_none_or(|best| best.path != run.path));
-        let paths = worth_preparing_ahead(best.into_iter().chain(others));
-        self.pc_ahead = generation;
-        let (data, events, wake) = (self.dirs.data.clone(), self.events_tx.clone(), self.wake.clone());
-        std::thread::spawn(move || {
-            let jobs = paths.into_iter().map(|path| Job::new(&data, path)).collect();
-            if events.send(Event::PcPrepareAhead(jobs)).is_ok() {
-                wake();
-            }
-        });
     }
 
     fn best_run(&mut self, ui: &mut egui::Ui, installed: bool) -> Option<ReplayAction> {
@@ -3077,8 +3053,6 @@ mod tests {
                 replay.path.clone()
             };
             let files = app.pc_run_files(&path);
-            // What a game keeps of it to jump to, and of another one.
-            let (jumps, others) = crate::jump_files::tests::some(&app.dirs, &path, pc);
             let left = |app: &mut App| {
                 // As when the list is read again.
                 let deleted = attempts::Deleted::load(&root);
@@ -3100,7 +3074,6 @@ mod tests {
                 delete(&mut app, attempt);
                 assert_eq!(left(&mut app), rest, "pc={pc}");
                 assert!(files.iter().all(|file| file.is_file()));
-                assert!(jumps.exists());
             }
             // What goes with the last one is all there is.
             app.confirm_delete = Some(RunKey { path: path.clone(), attempt: 1 });
@@ -3110,12 +3083,6 @@ mod tests {
             app.confirm_delete = None;
             delete(&mut app, 1);
             assert!(!files.iter().any(|file| file.exists()), "pc={pc}");
-            // That goes on another thread.
-            let asked = std::time::Instant::now();
-            while jumps.exists() && asked.elapsed().as_secs() < 20 {
-                std::thread::sleep(std::time::Duration::from_millis(10));
-            }
-            assert!(!jumps.exists() && others.exists(), "pc={pc}");
             assert_eq!(std::fs::read_dir(&root).unwrap().filter(|e| !e.as_ref().unwrap().path().is_dir()).count(), 0);
         }
     }

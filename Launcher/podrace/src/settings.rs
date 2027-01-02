@@ -27,6 +27,8 @@ pub struct GamepadStick {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
+    /// Signs what Podrace adds to recordings on this computer (kept.rs). Made when it first starts.
+    pub recordings_key: String,
     pub name: String,
     pub disc: Option<PathBuf>,
     /// The room server, ws:// or wss://.
@@ -177,6 +179,7 @@ pub const DEFAULT_SERVER: &str = "podrace.podrace-room-server.workers.dev";
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            recordings_key: String::new(),
             name: String::new(),
             disc: None,
             server: String::new(),

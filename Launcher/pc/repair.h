@@ -78,6 +78,7 @@ BOOL state_capture_pending(void);
 BOOL state_build(unsigned frame, uint32_t reason, uint32_t level, uint32_t hash, uint8_t **data,
                  uint32_t *size);
 // The frame saved last becomes that state. FALSE, with the reason, before anything has changed.
+uint32_t state_differs(const StateHead *head, const uint8_t *data);
 BOOL state_apply(const StateHead *head, const uint8_t *data, const char **why);
 // Names the words of a state that differ.
 void repair_cause_text(uint32_t mask, char *out, unsigned size);

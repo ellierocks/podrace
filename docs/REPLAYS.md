@@ -99,18 +99,20 @@ A PC replay takes the keyboard, the mouse and the first Xbox controller, but not
 Point at it to see the time, room and split, or drag it to see the run go by. Loads are gold and pauses purple. A tall green
 line is New Game, gold the end of the run, white a restart and red a desync.
 
-**Jumping** is instant on PC and takes about a tenth of a second on GameCube, wherever the timeline is filled in. Podrace fills
-it in by playing the recording unseen after a run, after an import or while you watch. An hour of a PC run takes a minute or two
-and an hour of a GameCube run six to eight. An update to Podrace starts that over. On PC it then begins when you open **Replays**,
-with your best run and the newest ones. This uses up to half a gigabyte of disk for GameCube and 1.5 GB for PC, and makes room by itself.
-Half an hour of a PC run takes about 400 MB at first. Once you close the replay, Podrace packs that to about 100 MB, which
-takes half a minute.
-When Podrace starts, it deletes what other versions of it stored, and with a recording goes what was stored for that. On PC
-a recording keeps this for one resolution and one version of its mods: after a change there, it plays unseen once more. Your recordings
-are never touched by this.
+**A replay is one file.** All that Podrace needs to play a recording and to jump in it is in the recording itself, and it makes
+no others, not even for as long as you watch. The first version with this deletes the files that older ones made for jumps, and never
+a recording.
 
-Where the timeline isn't filled in yet, a jump ahead first plays everything up to there, as fast as it can. You see pictures from
-the way, and the timeline's blue part and a percentage show how far it is.
+**Jumping** is instant on PC and takes about a tenth of a second on GameCube, wherever the timeline is filled in. Podrace fills it
+in while you watch, by playing the recording unseen in the background, and keeps that in memory until you close the replay. Until
+then the first jump to somewhere far away takes a few seconds: it goes to the nearest place that it knows and plays from there.
+You see pictures from the way, and the timeline's blue part and a percentage show how far it is.
+
+A GameCube recording gets those places once, after the run or an import, when nothing else runs: Podrace plays all of it unseen, which
+takes three to six minutes for an hour, and adds one for each half minute, or for each 20 seconds of a Dual Core run. That makes
+an hour some 7 to 35 MB larger. They are for your computer only, so a copy that you export is as small as the run was, and a recording
+from someone else gets its own on yours. A recording that has none yet, such as one from an older Podrace, plays and jumps
+all the same, only slower at first.
 
 ## Splits
 
