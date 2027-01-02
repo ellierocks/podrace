@@ -636,6 +636,98 @@ static void begin_room(void) {
     }
 }
 
+// Experiment. Two clocks that only pictures go by, for animated textures, aren't in the recording's states. Each step adds
+// a tenth to one (51e2b0) and a sixtieth to the other (518cb0), but for those that are paused and the one that the pause
+// begins in. Done one by one, as the sums are rounded each time.
+static void move_clocks(uint32_t from, uint32_t to) {
+    volatile float *drawn = (float *)0x77c0d4, *shown = (float *)0x2fc94fc;
+    const float tenth = *(const float *)0x77c0d0, sixtieth = *(const float *)0x32956a4;
+    uint32_t c = 0;
+    BOOL before = FALSE, after = FALSE;
+    for (uint32_t at = from; at < to; ++at) {
+        for (; c < rec->check_count && rec->checks[c].frame <= at + 1; ++c)
+            after = rec->checks[c].words && get_u32(rec->checks[c].words + 3 * 4);
+        if (!after && !(before && at > from)) {
+            *drawn += tenth;
+            *shown += sixtieth;
+        }
+        before = after;
+    }
+}
+
+// Experiment: goes on by the recording's own states, from the start of each room.
+static void hop(void) {
+    static int on = -1;
+    static double began, last;
+    if (on < 0)
+        on = env_flag(L"PODRACE_PC_HOP");
+    if (!on || !trusted || !snapshot_allowed(step_flag) || seek_target <= frame || state_base() != frame)
+        return;
+    double now = pacing_now_ms();
+    if (!began)
+        began = last = now;
+    const State *best = NULL;
+    for (uint32_t i = 0; i < rec->state_count; ++i) {
+        const StateHead *h = &rec->states[i].head;
+        if (h->base == frame && h->frame > frame && h->frame <= seek_target)
+            best = &rec->states[i];
+    }
+    if (!best)
+        return;
+    const char *why = NULL;
+    uint32_t from = frame;
+    if (!snapshot_save(frame, *step_flag))
+        return;
+    if (!state_apply(&best->head, best->data + sizeof(best->head), &why)) {
+        snapshot_load(frame, step_flag);
+        say("hop %u failed: %s", frame, why);
+        return;
+    }
+    frame = best->head.frame;
+    move_clocks(from, frame);
+    *step_flag = (int)best->head.flag;
+    snapshot_save(frame, *step_flag);
+    undo_start = undo_end = 0;
+    reset_cursors_to(frame);
+    uint32_t words[STATE_WORDS];
+    step_hash = game_state(words);
+    double done = pacing_now_ms();
+    say("hop %u -> %u at %.0f ms, %.1f since the last, %.1f to put in", from, frame, done - began, now - last, done - now);
+    last = done;
+}
+
+// Experiment: what snapshot.c doesn't have, at each of the places in PODRACE_PC_TEST_DUMP.
+static void dump_rest(void) {
+    static char places[8192];
+    static int on = -1;
+    if (on < 0)
+        on = GetEnvironmentVariableA("PODRACE_PC_TEST_DUMP", places, sizeof(places)) > 0;
+    char key[16], name[32];
+    if (!on || !frame)
+        return;
+    static float c1, c2;
+    static unsigned was = 99;
+    static DWORD p;
+    unsigned moved = (*(float *)0x77c0d4 != c1) | (unsigned)(*(float *)0x2fc94fc != c2) << 1;
+    if (moved != was || p != *(DWORD *)0x78b348)
+        say("clocks: step %u moved %u, paused %lu -> %lu, %lx %lx %lx %lx", frame - 1, moved, p, *(DWORD *)0x78b348, *(DWORD *)0x799540,
+            *(DWORD *)0x77b248, *(DWORD *)0x32a02e8, *(DWORD *)0x79959c);
+    was = moved, p = *(DWORD *)0x78b348, c1 = *(float *)0x77c0d4, c2 = *(float *)0x2fc94fc;
+    snprintf(key, sizeof(key), ",%u,", frame);
+    if (!strstr(places, key))
+        return;
+    unsigned size = replay_cache_rest(NULL, FALSE);
+    BYTE *rest = malloc(size);
+    replay_cache_rest(rest, FALSE);
+    snprintf(name, sizeof(name), "rest-%u.bin", frame);
+    FILE *f = fopen(name, "wb");
+    if (f) {
+        fwrite(rest, 1, size, f);
+        fclose(f);
+    }
+    free(rest);
+}
+
 static void capture_local_checkpoints(void) {
     // A video's game never goes back, so it keeps neither moments nor the steps to undo.
     if ((fast && !preparing) || live.on || (video_on() && !video_waits) || !movable() ||
@@ -1003,6 +1095,8 @@ void replay_play_frame(PadWord out[2]) {
         again.frame = 0;
     }
     begin_room();
+    hop();
+    dump_rest();
     capture_local_checkpoints();
     tour_step(frame);
     // Update seek & render-skip state.
