@@ -30,6 +30,7 @@
 #include "Core/Rollback/DiscRefsHash.h"
 #include "Core/Rollback/Loopback.h"
 #include "Core/Rollback/PodraceReplay.h"
+#include "Core/Rollback/RecordedStates.h"
 #include "Core/Rollback/ReplayCache.h"
 #include "Core/Rollback/SeekCapture.h"
 
@@ -1954,6 +1955,117 @@ TEST(PodraceReplayTest, ReplayStatesInMemoryKeepToTheirBudget)
   cache.Distrust();
   EXPECT_EQ(cache.Count(), 1u);
   EXPECT_EQ(cache.Nearest(9000), std::optional<int>(0));
+}
+
+TEST(PodraceReplayTest, RecordedStatesAreSpreadByWhatItTakesToPlayToThem)
+{
+  using Rollback::LinkReplay::RecordedStates::Choose;
+  // Each with what it takes from the one before. The second half is ten times as slow.
+  std::vector<std::pair<int, u32>> states;
+  for (int i = 0; i < 40; ++i)
+    states.emplace_back(i * 60, i == 0 ? 0 : i < 20 ? 10 : 100);
+  const auto chosen = Choose(states, 10);
+  ASSERT_FALSE(chosen.empty());
+  EXPECT_LE(chosen.size(), 10u);
+  EXPECT_EQ(chosen[0], 0);
+  EXPECT_TRUE(std::ranges::is_sorted(chosen));
+  // Most are where it is slow, and nothing takes more than a little over its share of it all.
+  EXPECT_GE(std::ranges::count_if(chosen, [](int frame) { return frame >= 20 * 60; }), 7);
+  u32 longest = 0;
+  u32 since = 0;
+  for (const auto& [frame, cost] : states)
+  {
+    since += cost;
+    longest = std::max(longest, since);
+    if (std::ranges::find(chosen, frame) != chosen.end())
+      since = 0;
+  }
+  EXPECT_LE(longest, 300u);
+  EXPECT_EQ(Choose(states, 100).size(), 40u);
+  EXPECT_EQ(Choose({}, 10), std::vector<int>{});
+}
+
+TEST(PodraceReplayTest, ARecordingsOwnStatesComeBackTheSame)
+{
+  using namespace Rollback::LinkReplay;
+  CacheFixture f;
+  ReplayCache cache;
+  cache.Init(f.replay, f.places, 1);
+  // All but the first one leave something out, as only those are for a recording.
+  for (size_t i = 0; i < f.images.size(); ++i)
+  {
+    auto& image = f.images[i];
+    image.host_only = {{static_cast<u32>(100 + i), 20}};
+    if (i != 0)
+    {
+      image.left_out = {{4096, 100}};
+      std::fill_n(image.mem1.begin() + 4096, 100, u8{0});
+    }
+    auto whole = Whole(image);
+    whole.cost = 5;
+    cache.Store(static_cast<int>(i) * 1800, std::move(whole));
+  }
+  const int last = static_cast<int>(f.images.size()) * 1800;
+  cache.StoreMarker({600, Rollback::PodraceReplay::kMarkerLevel, 0, 2});
+  cache.StoreMarker({600, Rollback::PodraceReplay::kMarkerSeen, 0, 700});
+  cache.StoreCheck(660, 0x123456789abcdef0);
+  cache.Flush();
+  const auto packed = RecordedStates::Pack(cache, 1, last, false);
+  ASSERT_FALSE(packed.empty());
+  EXPECT_EQ(RecordedStates::FirstHash(packed, 1),
+            std::optional<u64>(Rollback::GameHash(f.images[0])));
+  EXPECT_EQ(RecordedStates::FirstHash(packed, 2), std::nullopt);
+
+  const auto expect_all = [&](StateStore& store) {
+    ASSERT_EQ(store.Frames().size(), f.images.size());
+    StateStore::Loaded loaded;
+    for (size_t i = 0; i < f.images.size(); ++i)
+    {
+      SCOPED_TRACE(i);
+      const auto* image = store.Load(static_cast<int>(i) * 1800, &loaded);
+      ASSERT_NE(image, nullptr);
+      EXPECT_EQ(Rollback::GameHash(*image), Rollback::GameHash(f.images[i]));
+      EXPECT_EQ(image->mem1, f.images[i].mem1);
+      EXPECT_EQ(image->state, f.images[i].state);
+      EXPECT_EQ(store.LeavesOut(static_cast<int>(i) * 1800), i != 0);
+    }
+  };
+  // Whichever one is wanted first, and wherever that is.
+  for (const int wanted : {-1, 0, 1799, 1800, 5000, last, last + 9000})
+  {
+    SCOPED_TRACE(wanted);
+    StateStore store;
+    store.OpenMemory(64 << 20);
+    ASSERT_TRUE(RecordedStates::Unpack(packed, &store, wanted));
+    EXPECT_EQ(store.CompleteTo(), std::optional<int>(last));
+    EXPECT_EQ(store.Check(660), std::optional<u64>(0x123456789abcdef0));
+    // What only says how far someone looked isn't kept.
+    EXPECT_EQ(store.Markers().size(), 1u);
+    expect_all(store);
+  }
+
+  // Anything else than that is never taken for a whole set, and doesn't crash.
+  for (size_t at = 0; at < packed.size(); at += packed.size() / 60 + 1)
+  {
+    SCOPED_TRACE(at);
+    auto damaged = packed;
+    damaged[at] ^= 0x40;
+    for (const auto& bytes : {damaged, std::vector<u8>(packed.begin(), packed.begin() + at)})
+    {
+      for (const int wanted : {-1, 5000})
+      {
+        StateStore store;
+        store.OpenMemory(64 << 20);
+        if (!RecordedStates::FirstHash(bytes, 1) ||
+            !RecordedStates::Unpack(bytes, &store, wanted))
+        {
+          continue;
+        }
+        // The checksums in it may not cover every byte, such as those of a length of time.
+        expect_all(store);
+      }
+    }
+  }
 }
 
 TEST(PodraceReplayTest, ConsoleTimingRequiresContiguousIntactSamples)
