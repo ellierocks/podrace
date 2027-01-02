@@ -277,9 +277,12 @@ bool KeepWhatIsDrawnNext(Core::System& system, const Ring& ring, std::vector<Mem
   const auto gathered = system.GetGPFifo().Gathered();
   const u32 to_end = std::min(ring.waiting, ring.end - ring.read);
   std::vector<u8> commands(begun.begin(), begun.end());
-  commands.insert_range(commands.end(), ram.subspan(ring.read, to_end));
-  commands.insert_range(commands.end(), ram.subspan(ring.base, ring.waiting - to_end));
-  commands.insert_range(commands.end(), gathered);
+  const auto add = [&](std::span<const u8> bytes) {
+    commands.insert(commands.end(), bytes.begin(), bytes.end());
+  };
+  add(ram.subspan(ring.read, to_end));
+  add(ram.subspan(ring.base, ring.waiting - to_end));
+  add(gathered);
   WaitingCommands waiting(ram, *stream);
   if (!waiting.Run(commands))
     return false;
