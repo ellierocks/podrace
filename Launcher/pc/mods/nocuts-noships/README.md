@@ -11,9 +11,9 @@ this does what version 4.0 of that code does, apart from what is listed below.
   and 70,000 for each of the others, once. The game has no Free Play for them.
 - After *Darth Maul*, *Count Dooku* and *Darth Vader* the status screen leads to the diner, without the ending. After *Darth
   Maul* you always start between the Episode II and III doors, even if you had been in the diner since *Negotiations*.
-- Status screens that show count up at the game's own pace and skip only when you hold Jump, and the save menu after them
-  opens when it always does. One thing differs: the first status screen of a new game, *Negotiations*', can't be skipped
-  through in the game. Here it can if you collected no studs there.
+- Status screens that show count up at the game's own pace, each tap of Jump finishes one entry, and the save menu after
+  them opens when it always does. One thing differs: the game ignores Jump on the first status screen of a new game,
+  *Negotiations*'. Here it works there too if you collected no studs.
 - *Jedi Battle*'s arena picks the same droids each time, in both of its phases, however you came in.
 - The camera can't drop Player 2 while a room is about to load.
 - Rooms that load the next one as you walk show the game's own "Loading" text.
@@ -37,7 +37,7 @@ Ported from [`nocuts.s`](../../../podrace/assets/nocuts.s), which explains each 
 - The PC game goes to the credits after the bonus level each time, not only the first. This always goes to the diner.
 - Count Dooku throws whichever object he picks, as he always does. On GameCube he only ever throws the barrel. The fight is
   otherwise the normal one in both, and only its scenes are skipped.
-- The GameCube code still speeds up the status screens that show, as if A was held. This did up to 2.1.
+- The GameCube code still speeds up the status screens that show, as if A was tapped in every frame. This did up to 2.1.
 - After the bonus level you start in front of the diner's doors, not at the level's own.
 
 The seeding of the pick, the guard for Player 2 and the minikits of skipped chapters come from Joeyfordayz and
@@ -88,7 +88,7 @@ match there, so the code was read in the PC version.
 | Status exit, `fn_800DF0D0` | `0x492ba0` | read | Its argument is 0 for Continue Story and 1 for the diner. Sets the target to the next chapter's first room, to the diner (`0x7b`), or after the bonus level to the credits (`0x7d`). |
 | Credits flags | `0x799590`, `0x799594` | read | Set by the exit only on the way to the credits, and read by the switch and the title. |
 | Chapter table | `0x7728b8` | read | `0x68` bytes for each. The flags are at `+0x32`, so `0x7728ea` for the first, and 4 marks the endings of the episodes. |
-| Status update, `fn_800DA478` | `0x492c40` | read | At `0x492e0a` it starts to check for the first screen of the game, where Jump can't skip, and for Jump held. At `0x493c37` it sets the wait after the menu, a float at `0x79b0b8`, to 1 second. 2.1 changes both: if the first-time flag is 0 it goes to `0x492e40`, where a held Jump goes, and it waits 0 seconds. |
+| Status update, `fn_800DA478` | `0x492c40` | read | At `0x492e0a` it starts to check for the first screen of the game, where Jump does nothing, and for Jump pressed: bit 0x40 of `+8` in the player's pad (`0x3293f88`), which has new presses, where `+4` has what is down. A press finishes the entry that is showing, and `0x48f2d0` goes to the next. At `0x493c37` it sets the wait after the menu, a float at `0x79b0b8`, to 1 second. 2.1 changes both: if the first-time flag is 0 it goes to `0x492e40`, where a press goes, and it waits 0 seconds. |
 | Progress, `lbl_803E0298` | `0x329c120` | read | The save. `0x329c122`, a byte, is in how many chapters you are a True Jedi. |
 | Which diner start | `0x329c123` | read | In the save, a byte. The diner's init (`0x452fb0`) starts you between the Episode II and III doors and sets it to 1 if it's 0 and *Negotiations* is completed. The mod clears it after *Darth Maul*. |
 | Chapter records | `0x329c230` | read | 8 bytes for each of 19: open, completed, True Jedi (`0x329c232` for the first) and all minikits, each 0 or 1, then how many minikits at `+4`. The byte at `+8` is the next chapter's first. |

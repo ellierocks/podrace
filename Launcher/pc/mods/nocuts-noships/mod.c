@@ -234,8 +234,8 @@ static void step(const ModStep *now) {
     else if (TARGET == DOGFIGHT_STATUS)
         complete_vehicle(DOGFIGHT);
 
-    // The game doesn't let Jump skip through the first status screen of a new game, Negotiations'. With no studs
-    // to count it can, as in Joeyfordayz's NoCut 1.6. Nothing is skipped until a player holds it.
+    // Each tap of Jump finishes one entry of a status screen, but the game ignores it on the first screen of a new
+    // game, Negotiations', while this flag is set. With no studs to count it's cleared, as in Joeyfordayz's NoCut 1.6.
     if (MOD_VALUE(uint8_t, 0x79b075) || MOD_VALUE(float, 0x79b0c4) == 0)
         MOD_VALUE(uint8_t, 0x79b0d8) = 0;
 
@@ -255,8 +255,8 @@ static const ModChange changes[] = {
     MOD_CALL(0x44c048, 0x4c3ad0, arena_random),
     MOD_WRAP(0x492ba0, status_exit, &status_exit_original, 0x0f, 0xbf, 0x05, 0x7e, 0xb0, 0x79, 0x00),
 #if NOCUTS_VERSION < 22
-    // Status screens went by as if Jump was held: a jump over the checks for it. Don't bring this back: it felt
-    // like another game to play. Since 2.2 they only skip when a player holds Jump.
+    // Status screens went by as if Jump was tapped in every step: a jump over the checks for it. Don't bring this
+    // back: it felt like another game to play. Since 2.2 only a player's own taps advance them.
     MOD_BYTES(0x492e0a, (0x74, 0x08), (0x74, 0x34)), // Only if step() cleared the flag that turns it off.
     // The save menu after one opened at once: a wait of 0 seconds, not 1.
     MOD_BYTES(0x493c37, (0xc7, 0x05, 0xb8, 0xb0, 0x79, 0x00, 0x00, 0x00, 0x80, 0x3f),
