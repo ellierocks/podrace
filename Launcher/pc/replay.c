@@ -167,6 +167,7 @@ static uint32_t run_total;
 static uint32_t view_first = 1, view_last;
 static BOOL apart;
 static uint32_t first_apart;
+static uint32_t matched; // The last step that was checked before that, and was as recorded.
 static char first_what[200];
 static int *step_flag, *room_flag; // The same one, except that the first is NULL outside Update.
 ReplayText replay_text;
@@ -421,6 +422,7 @@ static void differs(uint32_t expected, uint32_t actual, const char *what) {
 }
 
 static void reset_cursors_to(uint32_t f) {
+    matched = 0;
     next_check = 0;
     while (next_check < rec->check_count && rec->checks[next_check].frame < f)
         ++next_check;
@@ -446,8 +448,12 @@ static void check(const uint32_t words[STATE_WORDS], uint32_t actual) {
         return;
     }
     ++checked;
-    if (actual == c->hash || apart)
+    if (apart)
         return;
+    if (actual == c->hash) {
+        matched = frame;
+        return;
+    }
     uint32_t mask = 0;
     for (unsigned i = 0; c->words && i < STATE_WORDS; ++i)
         mask |= (uint32_t)(get_u32(c->words + i * 4) != words[i]) << i;
@@ -505,7 +511,7 @@ static uint32_t use_states(const uint32_t now[STATE_WORDS], uint32_t actual) {
             why = "the game is loading";
         else if (now[WORD_LEVEL] != h->level)
             why = "the game is in another level";
-        else if (state_base() != h->base)
+        else if (state_base() != h->base || (apart && matched < h->base)) // A state only has what changed since then.
             why = "its room began differently";
         else if (!snapshot_save(frame, *step_flag))
             why = "out of memory";
