@@ -87,11 +87,12 @@ fn with_switches(saved: &[u8], pairs: &[[u8; 2]]) -> Result<Codes, String> {
     Ok(codes)
 }
 
+/// What new players get. K jumps and J attacks, as in the game without Podrace and in its own hints.
 pub fn defaults(port: usize) -> Player {
     Player {
         controller: None,
         keys: if port == 0 {
-            [b'A', b'D', b'W', b'S', b'J', b'K', b'L', b'I', 27, b'Q', b'E']
+            [b'A', b'D', b'W', b'S', b'K', b'J', b'L', b'I', 27, b'Q', b'E']
         } else {
             [37, 39, 38, 40, 97, 98, 99, 101, 113, 100, 102]
         },
@@ -490,7 +491,7 @@ mod tests {
     #[test]
     fn bindings_survive_device_changes_and_reload() {
         let mut s: crate::settings::Settings = serde_json::from_str("{}").unwrap();
-        assert_eq!(s.pc_players[0].encode(), "00414457534a4b4c491b5145");
+        assert_eq!(s.pc_players[0].encode(), "00414457534b4a4c491b5145");
         s.pc_players[1].keys[0] = b'Q';
         s.pc_players[1].controller = Some(2);
         s.pc_players[1].buttons.swap(4, 5);
@@ -507,8 +508,9 @@ mod tests {
         let load = |keys: [u8; 9], buttons: [u8; 9]| -> Player {
             serde_json::from_value(serde_json::json!({"controller": 6, "keys": keys, "buttons": buttons})).unwrap()
         };
+        // Podrace's first keys, where J jumped and K attacked. They stay for those who have them.
         let old = load([65, 68, 87, 83, 74, 75, 76, 73, 27], [16, 17, 18, 19, 12, 13, 14, 15, 4]);
-        assert_eq!(old.keys, defaults(0).keys);
+        assert_eq!(old.keys, *b"ADWSJKLI\x1bQE");
         assert_eq!(old.buttons, default_buttons(Kind::GameCube));
         // Whoever already uses those keeps them, and gets the next free pair.
         let mine = load([65, 68, 87, 83, 74, 81, 76, 73, 27], [16, 17, 18, 19, 12, 9, 14, 21, 4]);

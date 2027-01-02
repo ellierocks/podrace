@@ -35,7 +35,7 @@ and a PC player can't.
 | **Mods** | The host, all of them | The host picks those that change the game. Each player picks their own that only change how it looks |
 | **Gecko codes and Fast loads** | The host | Not in the PC version |
 | **Player 1** | The host, unless they click **Swap ports** | The host |
-| **Controls** | Each player's own | The host's Player 1 controls and the guest's Player 2 controls. A guest who only set up Player 1 plays with those |
+| **Controls** | Each player's own | Each player's own Player 1 controls. A guest who has changed their Player 2 controls plays with those |
 | **Display** | Each player's own | Each player's own |
 | **Saves** | The host's. The host keeps the progress | The host's. The host keeps the progress |
 | **Start from** | The host: their own saves, a new memory card, or the Free Play and Minikit Rush save | The host: their own saves, or the Free Play and Minikit Rush save |

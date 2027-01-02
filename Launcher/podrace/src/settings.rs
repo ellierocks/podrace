@@ -396,10 +396,10 @@ impl Settings {
         if pc { &mut self.setup_pc } else { &mut self.setup_gc }
     }
 
-    /// The setup is for Player 1, and a guest is Player 2. Without this their controller did nothing.
+    /// The setup is for Player 1, and a guest is Player 2. They play with what they have alone until they change
+    /// something of Player 2's.
     pub fn guest_plays_player_1(&self) -> bool {
-        use crate::pc_input::defaults;
-        self.pc_players[1] == defaults(1) && self.pc_players[0] != defaults(0)
+        self.pc_players[1] == crate::pc_input::defaults(1)
     }
 
     /// The controls for a room's PC run, where the host plays the first and the guest the second.
@@ -764,9 +764,9 @@ mod tests {
     }
 
     #[test]
-    fn a_guest_who_only_set_up_player_1_plays_with_that() {
+    fn a_guest_plays_with_player_1_until_they_change_player_2() {
         let mut s = Settings::default();
-        assert_eq!(s.pc_link_players(), s.pc_players);
+        assert_eq!(s.pc_link_players(), [s.pc_players[0]; 2]);
         s.pc_players[0].choose(Some(1));
         assert_eq!(s.pc_link_players(), [s.pc_players[0]; 2]);
         s.pc_players[1].choose(Some(5));

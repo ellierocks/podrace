@@ -214,7 +214,7 @@ impl App {
         });
     }
 
-    /// A guest plays Player 2's controls, or Player 1's if only those were ever set up.
+    /// A guest plays Player 1's controls until they change Player 2's.
     fn my_pc_controls(&self) -> usize {
         let host = self.lobby.as_ref().is_some_and(|l| l.seat == 0);
         usize::from(!host && !self.settings.guest_plays_player_1())
