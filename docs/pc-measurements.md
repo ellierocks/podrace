@@ -506,9 +506,9 @@ was filled in. Each time is from asking for a place until its picture was on the
 graphics effects off, and 955 in every room of the three episodes with the default settings. All were identical. Of another 180
 just before and after something shiny came into view, two weren't: about a hundred pixels of a droid's reflection.
 
-**Going on from there.** From each of that run's 1,770 moments the game played on until the next, and the state matched the
-recording's each time. The music was compared once a second after six jumps and two pauses, and was never more than a
-quarter of a second off.
+**Going on from there.** The game jumped to 1,762 of that run's 1,770 moments and played on from each until the next. The state
+matched the recording's each time. The music was compared once a second after six jumps and two pauses, and was never more
+than a quarter of a second off.
 
 **Filling it in** took the hidden game 43 s and 410 MiB for that run. For every room of Episode I, II and III, 23, 15 and 13 minutes
 with the default settings, it took 39, 21 and 19 s, and 289, 202 and 213 MiB.
