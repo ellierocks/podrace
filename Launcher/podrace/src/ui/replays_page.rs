@@ -2601,13 +2601,17 @@ mod tests {
             app.replay_filters[usize::from(pc)].complete = true;
             assert!(rows(&mut app) < app.cards().len());
             app.replay_filters[usize::from(pc)].complete = false;
-            // It is read again, as after a run or a deletion.
-            let (gc, pcs) = (app.replays.clone(), app.pc_replays.clone());
-            app.invalidate_replays();
-            app.invalidate_pc_replays();
-            assert_eq!(rows(&mut app), 0);
-            (app.replays, app.pc_replays) = (gc, pcs);
-            assert_eq!(rows(&mut app), app.cards().len());
+            // It is read again, as after a run or a deletion, with the page open and then with another one open.
+            for open in [true, false] {
+                let all = rows(&mut app);
+                let (mut gc, mut pcs) = (app.replays.clone(), app.pc_replays.clone());
+                if pc { pcs.as_mut().unwrap().pop(); } else { gc.as_mut().unwrap().pop(); }
+                app.invalidate_replays();
+                app.invalidate_pc_replays();
+                assert!(!open || rows(&mut app) == 0);
+                (app.replays, app.pc_replays) = (gc, pcs);
+                assert!(rows(&mut app) < all && rows(&mut app) == app.cards().len());
+            }
         }
     }
 
