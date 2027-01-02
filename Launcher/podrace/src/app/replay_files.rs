@@ -15,10 +15,11 @@ impl App {
         let wake = self.wake.clone();
         std::thread::spawn(move || {
             let recordings = pc_replays::recordings(&data);
-            let combined = combined_runs::list(&pc_replays::root(&data), combined_runs::Platform::Pc);
-            let mut suggestions = combined_runs::detect_chains_from_pc(&recordings, &combined);
+            let root = pc_replays::root(&data);
+            let combined = combined_runs::list(&root, combined_runs::Platform::Pc);
+            let mut suggestions = combined_runs::detect_chains_from_pc(&root, &recordings, &combined);
             let mut list = pc_replays::together(recordings);
-            let deleted = attempts::Deleted::load(&pc_replays::root(&data));
+            let deleted = attempts::Deleted::load(&root);
             list.iter_mut().for_each(|run| run.mark_deleted(&deleted));
             // Those that are one run already need nothing.
             suggestions.retain(|chain| {
@@ -108,7 +109,7 @@ impl App {
             let (mut only_on_cards, unreadable) = console_replays::list_with_unreadable(&roots, &root, &replays);
             only_on_cards.retain(|run| !run.copied);
             let combined = combined_runs::list(&root, combined_runs::Platform::Gc);
-            let suggestions = combined_runs::detect_chains_from_gc(&replays, &combined);
+            let suggestions = combined_runs::detect_chains_from_gc(&root, &replays, &combined);
             replays.extend(only_on_cards.iter().map(console_replays::Run::replay));
             replays::sort(&mut replays);
             let cards = sd_cards::cards(&mounts);
