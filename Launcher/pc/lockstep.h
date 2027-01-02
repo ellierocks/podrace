@@ -12,7 +12,8 @@ enum {
     MAX_DELAY = 6,
     MAX_HOLD = 12,
     HISTORY = 64,
-    PACKET_MAGIC = 0x37435050,
+    PACKET_MAGIC = 0x38435050,
+    MAX_PACKET = 1024, // Before it's sealed, and a repair's too.
     PKT_FLAG_RECONNECT = 1,
     // A change of delay is for this many steps after the last pad in the packet that first tells of it.
     // Without that packet the other game can't run more than MAX_HOLD + WINDOW steps past the pad before.
@@ -22,8 +23,6 @@ enum {
 };
 typedef struct Packet {
     uint32_t magic;
-    char run[16];
-    uint32_t token[2];
     uint32_t sent, echo, last, delay, hold, rollback, confirmed, checked, observed;
     uint32_t path_id, flags;
     // `delay` and `hold` count from step `from`, and these before it. The host picks them for both.
@@ -33,7 +32,7 @@ typedef struct Packet {
     uint32_t hash[HISTORY];
     uint16_t audit[HISTORY];
 } Packet;
-_Static_assert(sizeof(Packet) == 728, "Packet layout must stay packed across platforms");
+_Static_assert(sizeof(Packet) == 704, "Packet layout must stay packed across platforms");
 
 // One-way transit in steps at 60 Hz, rounded up with a little jitter allowance.
 static unsigned transit_steps(uint32_t rtt) {
@@ -155,14 +154,11 @@ static uint32_t longest_hold(const Packet *a, const Packet *b) {
     return b->from && b->old_hold > hold ? b->old_hold : hold;
 }
 
-static int accept_packet(const Packet *p, const Packet *local, const Packet *peer,
-                         const uint32_t token[2]) {
+static int accept_packet(const Packet *p, const Packet *local, const Packet *peer) {
     if (!valid_delay(p, peer))
         return 0;
     uint32_t hold = longest_hold(p, local);
-    if (p->magic != local->magic || memcmp(p->run, local->run, sizeof(p->run)) ||
-        memcmp(p->token, token, sizeof(p->token)) ||
-        (p->flags & ~PKT_FLAG_RECONNECT) || p->path_id < peer->path_id ||
+    if (p->magic != local->magic || (p->flags & ~PKT_FLAG_RECONNECT) || p->path_id < peer->path_id ||
         (p->last && !p->delay) || p->rollback > 1 ||
         (peer->delay && p->rollback != peer->rollback) || p->confirmed > p->last ||
         p->confirmed < peer->confirmed || p->confirmed > local->last + hold + 1 ||

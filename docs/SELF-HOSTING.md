@@ -37,8 +37,8 @@ The partner has to reach that port on the host's computer:
 - **Over the internet:** forward TCP port 47800 on the host's router and give the partner its
   public IP address. Allow the port through the host's firewall too.
 
-The room closes when the host closes the launcher. This connection isn't encrypted, so
-prefer a VPN to an open port.
+The room closes when the host closes the launcher. This connection isn't encrypted, and the
+two games make the keys for their link over it, so prefer a VPN to an open port.
 
 ## Run podrace-server
 
@@ -62,9 +62,9 @@ sent. Players don't get near either.
 
 ### Put it behind TLS
 
-The link's key exchange passes through the room server, so a server other players reach over the
-internet should be behind a TLS proxy. Players then enter a domain name, and the launcher
-connects over `wss://`.
+The two games encrypt their link, with keys that they make through the room server. Anyone who can
+listen in on that gets the keys, and could read or fake what the games send. So a server that other
+players reach over the internet should be behind a TLS proxy.
 
 With [Caddy](https://caddyserver.com), which gets the certificate itself and passes WebSockets
 through, the whole `Caddyfile` is:
@@ -75,7 +75,8 @@ rooms.example.org {
 }
 ```
 
-Run `podrace-server 127.0.0.1:47800` beside it, and players enter `rooms.example.org`.
+Run `podrace-server 127.0.0.1:47800` beside it, and players enter `wss://rooms.example.org`. With the
+name alone, a launcher that can't connect over TLS would [try without](#what-players-enter).
 nginx and other proxies work too, as long as they pass the WebSocket upgrade.
 
 Behind a proxy on the same machine, `podrace-server` sees the proxy's address for every player, so it can't tell who

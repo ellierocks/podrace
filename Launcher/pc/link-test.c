@@ -11,23 +11,18 @@ static void history(void) {
     assert(choose_delay(0, 60, 0) == 2);
     assert(choose_delay(0, 500, 0) == 6);
     assert(choose_delay(3, 500, 0) == 3 && choose_delay(3, 500, 6) == 3);
-    Packet local = {.magic = 1, .run = "0123456789abcde", .delay = 6, .hold = 6};
+    Packet local = {.magic = PACKET_MAGIC, .delay = 6, .hold = 6};
     Packet peer = {0}, sent = local;
-    const uint32_t key[] = {123, 456};
-    memcpy(sent.token, key, sizeof(key));
     sent.delay = sent.hold = 2;
-    assert(accept_packet(&sent, &local, &peer, key));
-    ++sent.run[3];
-    assert(!accept_packet(&sent, &local, &peer, key));
-    --sent.run[3];
-    ++sent.token[1];
-    assert(!accept_packet(&sent, &local, &peer, key));
-    --sent.token[1];
+    assert(accept_packet(&sent, &local, &peer));
+    ++sent.magic;
+    assert(!accept_packet(&sent, &local, &peer));
+    --sent.magic;
     sent.last = 8;
-    assert(!accept_packet(&sent, &local, &peer, key));
+    assert(!accept_packet(&sent, &local, &peer));
     sent.last = 0;
     sent.input[0] = 0xfe0f; // Past the stick's grid.
-    assert(!accept_packet(&sent, &local, &peer, key));
+    assert(!accept_packet(&sent, &local, &peer));
     sent.input[0] = 0;
     peer = sent;
     for (unsigned f = 1; f < 1000; ++f) {
@@ -37,10 +32,10 @@ static void history(void) {
         if (!(f % 4)) {
             // Two lost packets must stall the third frame until it arrives.
             assert(!ready(&peer, f - 2));
-            assert(accept_packet(&sent, &local, &peer, key));
+            assert(accept_packet(&sent, &local, &peer));
             Packet old = peer;
             peer = sent;
-            assert(!accept_packet(&old, &local, &peer, key));
+            assert(!accept_packet(&old, &local, &peer));
         } else if ((f % 4) == 1) {
             peer = sent;
         }
@@ -66,17 +61,17 @@ static void maximum_lead(void) {
         sent.input[f % HISTORY] = f;
         sent.hash[f % HISTORY] = f * 11;
     }
-    assert(accept_packet(&sent, &local, &peer, local.token));
+    assert(accept_packet(&sent, &local, &peer));
     assert(ready(&sent, needed));
     assert(pad_at(&sent, needed, needed) == needed);
     assert(sent.hash[needed % HISTORY] == needed * 11);
     ++sent.last;
-    assert(!accept_packet(&sent, &local, &peer, local.token));
+    assert(!accept_packet(&sent, &local, &peer));
     sent = peer;
     sent.hold = MAX_HOLD + 1;
-    assert(!accept_packet(&sent, &local, &peer, local.token));
+    assert(!accept_packet(&sent, &local, &peer));
     sent.hold = MAX_DELAY - 1;
-    assert(!accept_packet(&sent, &local, &peer, local.token));
+    assert(!accept_packet(&sent, &local, &peer));
 }
 
 static void prediction(void) {
@@ -99,20 +94,20 @@ static void prediction(void) {
     Packet sent = peer;
     sent.last = 150 + 1 + WINDOW + 1;
     sent.input[150 % HISTORY] = 16;
-    assert(accept_packet(&sent, &local, &peer, local.token));
+    assert(accept_packet(&sent, &local, &peer));
     assert(predict(&sent, 149, 150) == 16 && predict(&peer, 149, 150) == 32);
     ++sent.last;
-    assert(!accept_packet(&sent, &local, &peer, local.token));
+    assert(!accept_packet(&sent, &local, &peer));
     sent = peer;
     sent.input[149 % HISTORY] = 0;
-    assert(!accept_packet(&sent, &local, &peer, local.token));
+    assert(!accept_packet(&sent, &local, &peer));
     sent = peer;
     sent.confirmed = sent.checked = 147;
-    assert(!accept_packet(&sent, &local, &peer, local.token));
+    assert(!accept_packet(&sent, &local, &peer));
     sent.checked = 146;
-    assert(accept_packet(&sent, &local, &peer, local.token));
+    assert(accept_packet(&sent, &local, &peer));
     sent.rollback = 0;
-    assert(!accept_packet(&sent, &local, &peer, local.token));
+    assert(!accept_packet(&sent, &local, &peer));
 }
 
 // Steps after CONFIRMED ran on predicted pads.
@@ -141,25 +136,25 @@ static void early_correction(void) {
     Packet sent = partner;
     sent.last = 101;
     sent.input[99 % HISTORY] = sent.input[100 % HISTORY] = sent.input[101 % HISTORY] = 16;
-    assert(accept_packet(&sent, &local, &partner, local.token));
+    assert(accept_packet(&sent, &local, &partner));
     partner = sent;
     assert(!first_wrong(CONFIRMED, LIVE + 1, judge, &right) && right == 102);
     // The step just shown is checked too, though not until it has run.
     sent.last = 103;
     sent.input[102 % HISTORY] = 16;
     sent.input[103 % HISTORY] = 32;
-    assert(accept_packet(&sent, &local, &partner, local.token));
+    assert(accept_packet(&sent, &local, &partner));
     partner = sent;
     assert(!first_wrong(CONFIRMED, LIVE, judge, &right) && right == LIVE - 1);
     assert(first_wrong(CONFIRMED, LIVE + 1, judge, &right) == LIVE && right == LIVE - 1);
     // Whatever arrives before the game goes back, that step stays wrong, and nothing after it counts.
     sent.input[103 % HISTORY] = 16;
-    assert(!accept_packet(&sent, &local, &partner, local.token));
+    assert(!accept_packet(&sent, &local, &partner));
     for (unsigned f = 104; f <= 108; ++f) {
         sent = partner;
         sent.last = f;
         sent.input[f % HISTORY] = f % 2 ? 16 : 32;
-        assert(accept_packet(&sent, &local, &partner, local.token));
+        assert(accept_packet(&sent, &local, &partner));
         partner = sent;
         assert(first_wrong(CONFIRMED, LIVE + 1, judge, &right) == LIVE && right == LIVE - 1);
     }
@@ -270,7 +265,7 @@ static void changing_delays(void) {
                 const Packet *p = &sent[other][arrived[other]++ % FLIGHT];
                 if (random_below(100) < loss)
                     continue;
-                assert(accept_packet(p, &own[s], &seen[s], own[s].token));
+                assert(accept_packet(p, &own[s], &seen[s]));
                 if (s && p->from > own[1].from) {
                     assert(p->from > live[1]); // In time for the step it's for.
                     copy_delay(&own[1], p);
@@ -284,15 +279,15 @@ static void changing_delays(void) {
 
     Packet host = {.delay = 1, .hold = 3, .last = 50}, guest = host;
     assert(!change_delay(&host, 1, 3) && change_delay(&host, 2, 6) && host.from == 50 + CHANGE_LEAD);
-    assert(accept_packet(&host, &guest, &guest, guest.token));
+    assert(accept_packet(&host, &guest, &guest));
     // Not without a step that it's for, nor back again.
     Packet wrong = host;
     wrong.from = 0;
-    assert(!accept_packet(&wrong, &guest, &guest, guest.token));
-    assert(!accept_packet(&guest, &host, &host, guest.token));
+    assert(!accept_packet(&wrong, &guest, &guest));
+    assert(!accept_packet(&guest, &host, &host));
     wrong = host;
     wrong.old_hold = MAX_HOLD + 1;
-    assert(!accept_packet(&wrong, &guest, &guest, guest.token));
+    assert(!accept_packet(&wrong, &guest, &guest));
     // One at a time.
     host.last = host.from + CHANGE_APART - 1;
     assert(!change_delay(&host, 1, 3));
@@ -331,14 +326,12 @@ static void reconnect_protocol(void) {
     assert(!fresh_echo(0xffffffe0u, 0xfffffff0u, 0x00000020u, 30000));
 
     // Monotonic path_id, reconnect flag, and stalled-frame resume without desync.
-    Packet local = {.magic = PACKET_MAGIC, .run = "0123456789abcde", .delay = 2, .hold = 2, .last = 100, .path_id = 1};
-    Packet peer = {.magic = PACKET_MAGIC, .run = "0123456789abcde", .delay = 2, .hold = 2, .last = 98, .path_id = 1};
-    const uint32_t key[] = {7, 9};
-    memcpy(peer.token, key, sizeof(key));
+    Packet local = {.magic = PACKET_MAGIC, .delay = 2, .hold = 2, .last = 100, .path_id = 1};
+    Packet peer = {.magic = PACKET_MAGIC, .delay = 2, .hold = 2, .last = 98, .path_id = 1};
 
     Packet probe = peer;
     probe.flags = PKT_FLAG_RECONNECT;
-    assert(accept_packet(&probe, &local, &peer, key));
+    assert(accept_packet(&probe, &local, &peer));
     assert(!can_advance(&local, &probe, 98, 1));
     assert(!can_advance(&probe, &local, 98, 1));
     assert(can_advance(&local, &peer, 98 + WINDOW, 1));
@@ -347,7 +340,7 @@ static void reconnect_protocol(void) {
 
     // Unknown flags must be rejected.
     probe.flags = 2;
-    assert(!accept_packet(&probe, &local, &peer, key));
+    assert(!accept_packet(&probe, &local, &peer));
     probe.flags = 0;
 
     // Higher path_id advances peer; stale lower path_id is then rejected.
@@ -355,10 +348,10 @@ static void reconnect_protocol(void) {
     probe.last = 99;
     probe.input[99 % HISTORY] = 0x12;
     probe.hash[99 % HISTORY] = 0xdeadbeefu;
-    assert(accept_packet(&probe, &local, &peer, key));
+    assert(accept_packet(&probe, &local, &peer));
     peer = probe;
     probe.path_id = 1;
-    assert(!accept_packet(&probe, &local, &peer, key));
+    assert(!accept_packet(&probe, &local, &peer));
 
     // After resuming on path_id = 2, frame 101 consumes frame 99 cleanly.
     assert(!can_advance(&local, &peer, 99, 1));

@@ -9,7 +9,7 @@
 #include <string.h>
 
 enum {
-    REPAIR_MAGIC = 0x31525050,
+    REPAIR_MAGIC = 0x32525050,
     REPAIR_CHUNK = 900,
     REPAIR_MAX = 1 << 20, // Largest message.
     REPAIR_CHUNKS = (REPAIR_MAX + REPAIR_CHUNK - 1) / REPAIR_CHUNK,
@@ -21,10 +21,7 @@ enum {
 
 enum { REPAIR_DATA = 1, REPAIR_REPORT, REPAIR_ANSWER };
 typedef struct {
-    uint32_t magic;
-    char run[16];
-    uint32_t token[2];
-    uint32_t kind, seq;
+    uint32_t magic, kind, seq;
 } RepairHead;
 typedef struct {
     RepairHead head;
@@ -47,8 +44,8 @@ typedef struct {
     RepairHead head;
     uint32_t reason;
 } RepairAnswer;
-_Static_assert(sizeof(RepairData) == 36 + 16 + REPAIR_CHUNK, "Repair packets must have no padding");
-_Static_assert(sizeof(RepairReport) == 36 + 20 + (REPAIR_CHUNKS + 7) / 8 + 2,
+_Static_assert(sizeof(RepairData) == 12 + 16 + REPAIR_CHUNK, "Repair packets must have no padding");
+_Static_assert(sizeof(RepairReport) == 12 + 20 + (REPAIR_CHUNKS + 7) / 8 + 2,
                "Repair packets must have no padding");
 
 static uint32_t repair_hash(const void *data, uint32_t size) {
