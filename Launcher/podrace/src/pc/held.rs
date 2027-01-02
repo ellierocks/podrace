@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-//! Wine kept running while the launcher is open, so that the PC game starts in one that is up. Starting Wine is half of
+//! Wine kept running while the launcher is open, for players who turn on **Faster resets**, so that the PC game starts in one that is up. Starting Wine is half of
 //! the wait for the first picture (docs/pc-measurements.md).
 //!
 //! `podrace-pc.exe --hold` (Launcher/pc/runner.c) waits in the prefix of the next game, and checks meanwhile whether
@@ -297,6 +297,7 @@ mod tests {
             app.pc_runner = pc::find_runner;
             app.settings.pc_game = Some(var("_GAME").expect("an install").into());
             app.settings.play_pc = true;
+            app.settings.pc_hold_wine = true;
             app.pc_check = None;
             app.own_wine = Some(own_wine::Status::Current("held".into()));
             app

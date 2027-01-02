@@ -129,7 +129,7 @@ impl App {
         }
     }
 
-    /// Keeps Wine running in the prefix of the next PC game, while one may be started soon.
+    /// Keeps Wine running in the prefix of the next PC game, while one may be started soon and the player chose it.
     pub(crate) fn hold_wine(&mut self, ctx: &egui::Context) {
         if !pc::WINE {
             return;
@@ -160,7 +160,7 @@ impl App {
 
     /// The prefix that the PC game would start in, if it can and nothing is being done to its Wine.
     fn prefix_to_hold(&mut self) -> Option<std::path::PathBuf> {
-        if !self.settings.play_pc || !matches!(self.pc_install(), Some(Ok(_))) {
+        if !self.settings.pc_hold_wine || !self.settings.play_pc || !matches!(self.pc_install(), Some(Ok(_))) {
             return None;
         }
         // None before the first look.
