@@ -691,8 +691,7 @@ impl Preparer {
         self.waiting.is_empty() && self.running.is_empty()
     }
 
-    /// Its games are running.
-    pub fn playing(&self) -> bool {
+    pub fn busy(&self) -> bool {
         !self.running.is_empty()
     }
 

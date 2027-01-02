@@ -24,12 +24,13 @@ fn recorded_list(data: &Path) -> PathBuf {
     data.join("pc-recorded.txt")
 }
 
-pub(super) fn recorded(data: &Path) -> Vec<(String, u64)> {
-    let list = fs::read_to_string(recorded_list(data)).unwrap_or_default();
-    list.lines()
-        .filter_map(|line| line.split_once(' '))
-        .filter_map(|(sum, size)| Some((sum.to_string(), size.parse().ok()?)))
-        .collect()
+pub(super) fn recorded(data: &Path) -> io::Result<Vec<(String, u64)>> {
+    let list = match fs::read_to_string(recorded_list(data)) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => String::new(),
+        list => list?,
+    };
+    let lines = list.lines().filter_map(|line| line.split_once(' '));
+    Ok(lines.filter_map(|(sum, size)| Some((sum.to_string(), size.parse().ok()?))).collect())
 }
 
 /// A file's SHA-256 and size.
@@ -39,14 +40,20 @@ fn line(path: &Path) -> io::Result<String> {
 
 /// Notes a finished recording as made on this PC.
 pub fn remember(data: &Path, path: &Path) -> io::Result<()> {
-    let line = line(path)?;
-    let mut list = File::options().create(true).append(true).open(recorded_list(data))?;
-    list.write_all(line.as_bytes())
+    let mut line = line(path)?;
+    let list = recorded_list(data);
+    // A power cut may have left the last one without its end.
+    if fs::read(&list).is_ok_and(|noted| noted.last().is_some_and(|end| *end != b'\n')) {
+        line.insert(0, '\n');
+    }
+    let mut list = File::options().create(true).append(true).open(list)?;
+    list.write_all(line.as_bytes())?;
+    list.sync_all()
 }
 
 /// The recordings that aren't finished yet: for each, a file of its name with the `line` of what it began with. It is
 /// outside the replays for the same reason.
-fn unfinished(data: &Path) -> PathBuf {
+pub(super) fn unfinished(data: &Path) -> PathBuf {
     data.join("pc-recording")
 }
 
@@ -158,10 +165,17 @@ pub(super) fn noted_saves(data: &Path, path: &Path, end_saves: &mut BTreeMap<Str
 
 /// Whether this PC recorded this file and it hasn't changed since.
 pub fn recorded_here(data: &Path, path: &Path) -> bool {
-    let Ok(size) = fs::metadata(path).map(|m| m.len()) else {
-        return false;
-    };
-    let mut sums = recorded(data).into_iter().filter(|(_, s)| *s == size).peekable();
-    sums.peek().is_some()
-        && pc::sha256_file(path).is_ok_and(|found| sums.any(|(sum, _)| sum == found))
+    is_noted(data, path).unwrap_or(false)
+}
+
+pub(super) fn is_noted(data: &Path, path: &Path) -> io::Result<bool> {
+    // Opened once, and before the list, as a packed file is noted before it takes its recording's place.
+    let file = File::open(path)?;
+    let size = file.metadata()?.len();
+    let mut sums = recorded(data)?.into_iter().filter(|(_, s)| *s == size).peekable();
+    if sums.peek().is_none() {
+        return Ok(false);
+    }
+    let found = pc::sha256_of(file)?;
+    Ok(sums.any(|(sum, _)| sum == found))
 }

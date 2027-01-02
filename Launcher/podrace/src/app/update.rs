@@ -148,7 +148,7 @@ impl App {
         };
         let fits = self.held_wine.as_mut().is_some_and(|held| held.fits(&prefix) && !held.stale_by(now));
         // Another program that is in there keeps Wine up as it is.
-        let others = self.in_game() || self.video.is_some() || self.pc_pads.is_some() || self.pc_preparer.playing();
+        let others = self.in_game() || self.video.is_some() || self.pc_pads.is_some() || self.pc_preparer.busy();
         if !fits && !others {
             self.held_wine = None;
             self.held_wine = Some(pc::held::Held::start(&prefix));

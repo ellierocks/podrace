@@ -81,6 +81,7 @@ impl eframe::App for App {
             self.wine_sharing = None;
         }
         self.hold_wine(ctx);
+        self.pack_old_pc_replays();
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {

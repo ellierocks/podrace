@@ -129,6 +129,7 @@ pub(crate) struct App {
     pub(crate) pc_replays_generation: u64,
     /// Stopped games whose recordings are still being validated and registered.
     pub(crate) pc_replay_finalizers: std::collections::HashMap<std::path::PathBuf, std::thread::JoinHandle<()>>,
+    pub(crate) old_pc_replays: Option<pc_replays::OldOnes>,
     pub(crate) pc_playback: Option<PcPlayback>,
     /// Active multi-segment `.podrace-run` playback sequence.
     pub(crate) combined_playback: Option<CombinedPlayback>,
@@ -307,6 +308,7 @@ impl App {
         pc::own_wine::clean_up(&app.dirs.data, app.settings.pc_wayland);
         app.wine_sharing = pc::own_wine::share(&app.dirs.data);
         app.finish_left_pc_replays();
+        app.old_pc_replays = Some(pc_replays::OldOnes::pack(&app.dirs.data));
         jump_files::clean_up(&app.dirs, game::find_emulator(&app.settings));
         match recovered {
             Ok(true) => app.notice = Some("The last update was interrupted, so Podrace went back to the version before it.".into()),
@@ -387,6 +389,7 @@ impl App {
             pc_replays_loading: false,
             pc_replays_generation: 0,
             pc_replay_finalizers: Default::default(),
+            old_pc_replays: None,
             pc_playback: None,
             combined_playback: None,
             pc_preparer: Default::default(),
