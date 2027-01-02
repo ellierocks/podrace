@@ -6,7 +6,7 @@
 //! places that have one of those samples are remembered.
 
 use std::cell::RefCell;
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::fs::{self, File};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
@@ -26,6 +26,9 @@ const COMPARED: usize = 8;
 const LARGEST: u64 = 64 << 20;
 const OPEN: usize = 64;
 const NOTED_BITS: u32 = 27;
+/// So much of a game file has to be used in one place, without a gap of more than the other.
+const TOGETHER: u32 = if cfg!(test) { 4 << 10 } else { 256 << 10 };
+const NEAR: u32 = 32 << 10;
 const FOLDER: &str = "lego_data";
 
 /// Blocks of something that are in a game file.
@@ -203,8 +206,8 @@ impl Index {
         Some(Self { game, starts, places })
     }
 
-    /// Finds the runs of `data` that game files have, and takes what those have from it.
-    pub fn take(&self, data: &mut [u8]) -> io::Result<Vec<Run>> {
+    /// Finds the runs of `data` that game files have.
+    pub fn find(&self, data: &[u8]) -> io::Result<Vec<Run>> {
         let mut runs: Vec<Run> = Vec::new();
         // The place of a file that the last block was from: which, and where `data` would begin in it.
         let mut last: Option<(u32, i64)> = None;
@@ -275,7 +278,30 @@ impl Index {
                 }
             }
         }
-        self.game.refer(data, &runs)?;
         Ok(runs)
     }
+}
+
+/// Leaves out what is on its own in a game file. A hard disk needs as long to get to a place as to read a megabyte, and
+/// a jump would go to hundreds of them. This way it's about as many as in the file that isn't packed.
+pub fn keep_together(all: &mut [Vec<Run>]) {
+    let end = |run: &Run| run.offset + run.length * BLOCK as u32;
+    let mut runs: Vec<(&Run, usize)> = all.iter().enumerate().flat_map(|(i, runs)| runs.iter().map(move |run| (run, i))).collect();
+    runs.sort_by_key(|(run, _)| (run.file, run.offset));
+    let near = |to: u32, run: &Run| run.offset <= to.saturating_add(NEAR);
+    let mut alone = HashSet::new();
+    let mut from = 0;
+    while from < runs.len() {
+        let (mut next, mut to, mut covers) = (from, runs[from].0.offset, 0);
+        while let Some((run, _)) = runs.get(next).filter(|(run, _)| run.file == runs[from].0.file && near(to, run)) {
+            covers += end(run).saturating_sub(run.offset.max(to));
+            to = to.max(end(run));
+            next += 1;
+        }
+        if covers < TOGETHER {
+            alone.extend(runs[from..next].iter().map(|(run, _)| (run.file, run.offset)));
+        }
+        from = next;
+    }
+    all.iter_mut().for_each(|runs| runs.retain(|run| !alone.contains(&(run.file, run.offset))));
 }

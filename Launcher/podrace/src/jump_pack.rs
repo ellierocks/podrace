@@ -13,7 +13,7 @@ mod packed;
 #[cfg(test)]
 pub mod tests;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs::{self, File};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
@@ -21,7 +21,7 @@ use std::process::{ChildStdin, Command, Stdio};
 use std::sync::{Arc, OnceLock};
 
 use blocks::{bad, predict, xor, PAGE, ROWS};
-use game_files::{GameFiles, Index, Noted};
+use game_files::{GameFiles, Index, Noted, Run};
 use old::{Blob, Content, Moment, Old, Page, PLACES, ZERO};
 use packed::{Packed, What, Writer, KEY, PAGES, WIDEST};
 
@@ -141,14 +141,23 @@ fn run(game: &Path, moments: &Path) -> bool {
 pub fn pack(moments: &Path, game: &Path) -> io::Result<(u64, u64)> {
     let mut old = Old::open(moments)?;
     let mut noted = Noted::new();
-    note(&mut old, &mut noted)?;
+    each(&mut old, |data| {
+        noted.note(data);
+        Ok(())
+    })?;
     let index = Index::new(GameFiles::list(game), &noted, &|| false).ok_or(io::ErrorKind::Interrupted)?;
     drop(noted);
     let folder = moments.parent().unwrap_or(Path::new("."));
     let new = |path: &Path| File::options().read(true).write(true).create_new(true).open(path);
     let (file, part) = tempfile::Builder::new().prefix(PACKING).suffix(".part").make_in(folder, new)?.into_parts();
+    let mut runs = Vec::new();
+    each(&mut old, |data| {
+        runs.push(index.find(data)?);
+        Ok(())
+    })?;
+    game_files::keep_together(&mut runs);
     old.rewind();
-    let file = write(&mut old, &index, file)?;
+    let file = write(&mut old, &index.game, runs.into(), file)?;
     file.sync_all()?;
     // The moments were kept then, which is what goes first when there are too many.
     file.set_modified(fs::metadata(moments)?.modified()?)?;
@@ -184,9 +193,11 @@ fn places(moment: &Moment) -> impl Iterator<Item = u32> + '_ {
     listed.chain(PLACES.iter().map(|place| moment.state[*place])).filter(|at| *at != 0)
 }
 
-fn note(old: &mut Old, noted: &mut Noted) -> io::Result<()> {
-    let mut seen = std::collections::HashSet::new();
-    let mut pages = Vec::with_capacity(PAGES * PAGE);
+/// Everything that the game's files can have, each part once, in the order that `write` comes to it.
+fn each(old: &mut Old, mut of: impl FnMut(&[u8]) -> io::Result<()>) -> io::Result<()> {
+    let mut seen = HashSet::new();
+    let mut pages = Vec::new();
+    old.rewind();
     while let Some(moment) = old.moment()? {
         for (_, at) in &moment.pages {
             if *at != ZERO && seen.insert(*at) {
@@ -196,13 +207,12 @@ fn note(old: &mut Old, noted: &mut Noted) -> io::Result<()> {
                 }
             }
         }
-        // Together, as one sample can be in two pages.
-        noted.note(&pages);
+        pages.chunks(PAGES * PAGE).try_for_each(&mut of)?;
         pages.clear();
         for at in places(&moment).filter(|at| seen.insert(*at)) {
             let content = old.content(at)?;
             if !screen(&content) {
-                noted.note(&content.data);
+                of(&content.data)?;
             }
         }
     }
@@ -238,9 +248,10 @@ impl Pages {
     }
 }
 
-fn write(old: &mut Old, index: &Index, file: File) -> io::Result<File> {
+/// `runs`: what the game's files have of each part, in the order of `each`.
+fn write(old: &mut Old, game: &GameFiles, mut runs: VecDeque<Vec<Run>>, file: File) -> io::Result<File> {
     let mut writer = Writer::new(file)?;
-    writer.directory.files.clone_from(&index.game.files);
+    writer.directory.files.clone_from(&game.files);
     let mut pages = Pages::new(old.pages);
     let (mut wholes, mut contents) = (HashMap::new(), HashMap::new());
     let mut batch = Vec::with_capacity(PAGES * PAGE);
@@ -269,11 +280,11 @@ fn write(old: &mut Old, index: &Index, file: File) -> io::Result<File> {
             };
             changes.push((page, what));
             if batch.len() == PAGES * PAGE {
-                write_wholes(&mut writer, index, &mut batch)?;
+                write_wholes(&mut writer, game, &mut runs, &mut batch)?;
             }
         }
         if !batch.is_empty() {
-            write_wholes(&mut writer, index, &mut batch)?;
+            write_wholes(&mut writer, game, &mut runs, &mut batch)?;
         }
         if key {
             step.clear();
@@ -292,7 +303,7 @@ fn write(old: &mut Old, index: &Index, file: File) -> io::Result<File> {
             if let Some(number) = contents.get(&at) {
                 return Ok(*number);
             }
-            let number = write_content(&mut writer, index, old.content(at)?)?;
+            let number = write_content(&mut writer, game, &mut runs, old.content(at)?)?;
             contents.insert(at, number);
             Ok(number)
         };
@@ -312,16 +323,23 @@ fn write(old: &mut Old, index: &Index, file: File) -> io::Result<File> {
     writer.finish(old.header)
 }
 
-fn write_wholes(writer: &mut Writer, index: &Index, batch: &mut Vec<u8>) -> io::Result<()> {
-    let runs = index.take(batch)?;
+/// Takes what the game's files have from `data`, which is the next part.
+fn take(game: &GameFiles, runs: &mut VecDeque<Vec<Run>>, data: &mut [u8]) -> io::Result<Vec<Run>> {
+    let runs = runs.pop_front().ok_or(bad("more than was looked at"))?;
+    game.refer(data, &runs)?;
+    Ok(runs)
+}
+
+fn write_wholes(writer: &mut Writer, game: &GameFiles, runs: &mut VecDeque<Vec<Run>>, batch: &mut Vec<u8>) -> io::Result<()> {
+    let runs = take(game, runs, batch)?;
     writer.pack(batch, false, runs)?;
     batch.clear();
     Ok(())
 }
 
-fn write_content(writer: &mut Writer, index: &Index, mut content: Content) -> io::Result<u32> {
+fn write_content(writer: &mut Writer, game: &GameFiles, runs: &mut VecDeque<Vec<Run>>, mut content: Content) -> io::Result<u32> {
     if !screen(&content) {
-        let runs = index.take(&mut content.data)?;
+        let runs = take(game, runs, &mut content.data)?;
         let packed = writer.compress(&content.data)?;
         return writer.content(&content, &packed, 0, runs);
     }

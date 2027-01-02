@@ -520,6 +520,28 @@ first letter that differs and takes 1%. For every text in the game, the two gave
 the game's own code, spread out as [below](#an-imported-pc-replay). Drawing a picture of the way every 0.2 s took no measurable
 time, and the two places compared after such a jump were identical to playing straight to them.
 
+**The file it jumps with** is packed once the run is filled in and nobody watches it ([how](pc-replay-format.md#seeking-and-continuing-a-run)).
+Measured on Star on 2 January 2027 with Wine 11.0 in the same run, each alternating with the version before, in half of an
+8-core processor:
+
+| | Before | Packed |
+|---|---:|---:|
+| The file for that run | 432 MB | 97 MB |
+| Five files, of runs between 2:39 and 64:12 | 1,282 MB | 302 MB |
+| A jump, 3 × 299 places: median, 90% and 99% within, slowest | 13.1, 20.8, 28.4, 36.2 ms | 16.4, 24.6, 34, 41.9 ms |
+| With only two processor threads, 149 places | 17.6, 26.8, 39.9, 51.4 ms | 24.4, 35.7, 48.8, 53.2 ms |
+| The first 11 jumps when nothing of the files is in memory yet, three times: median, slowest | 16.0, 31.3 ms | 23.2, 48.8 ms |
+| From starting the game to its first jump | no difference | no difference |
+| The game's memory after 300 jumps | 1,041 MiB | 801 to 848 MiB |
+
+Packing that run takes 25 s of one processor thread at the lowest priority and 190 MiB, and the longest 29 s. Meanwhile both files are
+there. The bytes that the game unpacks for a jump are about the same, but zstd takes longer for them than LZ4. What was found
+on the way:
+
+- Mapping the game's own files for each room made one jump in ten take 18 ms longer on Wine. They're opened once, and read.
+- Of the packed file for 28 minutes, 41 MB are pictures of the screen for pauses and wipes, and 32 MB are changed pages.
+- A moment every 120 frames in place of 60 makes a jump take 18 ms in place of 14, and every 240 takes 25.
+
 **After an update** the launcher, opened on Replays, had that run filled in after 44 s, before anyone watched it. Watched right
 away instead, with the hidden game beside it, a jump to 22:34 took 10.7 s.
 

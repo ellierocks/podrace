@@ -314,3 +314,21 @@ fn a_picture_comes_back_from_its_guesses() {
         assert_eq!(blocks::restore(&predict(&bytes, width * 4), width * 4), bytes);
     }
 }
+
+/// One place that is used enough stays whole, with its gaps and however many parts use it. The rest goes.
+#[test]
+fn what_is_alone_in_a_game_file_is_kept_instead() {
+    let run = |start, length, file, blocks: u32| Run { start, length, file, offset: blocks * 256 };
+    // 16 blocks are enough here, and 128 are too far to go on from.
+    let mut all = [
+        vec![run(0, 9, 1, 100), run(20, 4, 1, 5_000), run(30, 15, 2, 100)],
+        vec![run(0, 9, 1, 100), run(9, 7, 1, 230), run(40, 4, 1, 5_004)],
+        vec![run(7, 8, 1, 5_136), run(0, 15, 2, 100)],
+    ];
+    game_files::keep_together(&mut all);
+    assert_eq!(all, [
+        vec![run(0, 9, 1, 100), run(20, 4, 1, 5_000)],
+        vec![run(0, 9, 1, 100), run(9, 7, 1, 230), run(40, 4, 1, 5_004)],
+        vec![run(7, 8, 1, 5_136)],
+    ]);
+}

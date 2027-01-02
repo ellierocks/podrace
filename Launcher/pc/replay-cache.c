@@ -454,13 +454,25 @@ static DWORD WINAPI open_games(void *of) {
     return 0;
 }
 
+// How long the longest read took that this jump waited for, in milliseconds.
+static volatile LONG slowest_read;
+
+static void read_took(double ms) {
+    LONG took = (LONG)ms;
+    if (took > slowest_read)
+        slowest_read = took; // Another thread's may get lost. There will be more.
+}
+
 // The launcher looked at whether these had changed. If one has even so, the pages from it won't be as they should.
 static const uint8_t *look_game(void *worker, uint32_t file, uint32_t offset, uint32_t size) {
     BYTE *to = ((Worker *)worker)->work + WORK;
     HANDLE game = open_game(store, file);
     OVERLAPPED where = {.Offset = offset};
     DWORD got;
-    return game && ReadFile(game, to, size, &got, &where) && got == size ? to : NULL;
+    double began = pacing_now_ms();
+    BOOL good = game && ReadFile(game, to, size, &got, &where) && got == size;
+    read_took(pacing_now_ms() - began);
+    return good ? to : NULL;
 }
 
 static struct {
@@ -1513,11 +1525,81 @@ static void place_page(unsigned i, uint32_t blob, BYTE *page) {
 
 static void place_fetched(uint32_t page, uint8_t *data) { place_page(page, version_at(page, trip.state), data); }
 
+// Part of a game file, or of the packed one, which comes after those.
+typedef struct {
+    uint32_t file, from, to;
+} Stretch;
+
+static int compare_stretches(const void *a, const void *b) {
+    const Stretch *x = a, *y = b;
+    return x->file != y->file ? (x->file < y->file ? -1 : 1) : x->from < y->from ? -1 : x->from > y->from;
+}
+
+// Reads all that the jobs need, in the order it has on the disk, and leaves it to the system to keep. Gaps are read too
+// where that takes less time than going past them.
+static void read_in_order(uint32_t gap) {
+    enum { MOST = 1 << 20 };
+    static BYTE *block;
+    static Stretch *all;
+    static unsigned room;
+    const Packed *p = fetched.packed;
+    unsigned count = 0;
+    if (!block && !(block = malloc(MOST)))
+        return;
+    for (unsigned i = 0; i < fetched.jobs; ++i) {
+        const Pack *k = &p->pack[fetched.job[i]];
+        if (!more(&all, &room, count + k->runs + 1, sizeof(*all)))
+            return;
+        all[count++] = (Stretch){p->files, k->at * UNIT, k->at * UNIT + k->size};
+        for (const PackedRun *run = p->run + k->run; run < p->run + k->run + k->runs; ++run)
+            all[count++] = (Stretch){run->file, run->offset, min(run->offset + run->length * PACKED_BLOCK, p->sizes[run->file])};
+    }
+    qsort(all, count, sizeof(*all), compare_stretches);
+    for (unsigned i = 0; i < count;) {
+        Stretch one = all[i++];
+        for (; i < count && all[i].file == one.file && all[i].from <= (uint64_t)one.to + gap; ++i)
+            one.to = max(one.to, all[i].to);
+        HANDLE from = one.file == p->files ? store->file : open_game(store, one.file);
+        for (DWORD got = 1; from && one.from < one.to && got; one.from += got) {
+            OVERLAPPED where = {.Offset = one.from};
+            if (!ReadFile(from, block, min(one.to - one.from, MOST), &got, &where))
+                break;
+        }
+    }
+}
+
+// Many threads that each wait for a hard disk keep its arm going back and forth, which takes several times as long as
+// one that reads in order. So once a read has been slow, one thread does that, and the others wait for it.
+static struct {
+    SRWLOCK lock;
+    BOOL expected, done;
+} ordered;
+
+static void order_reads(void) {
+    if (ordered.done || (!ordered.expected && slowest_read < 2))
+        return;
+    AcquireSRWLockExclusive(&ordered.lock);
+    if (!ordered.done) {
+        double began = pacing_now_ms();
+        // A hard disk gets to another place in the time it takes to read half a megabyte or more, and a memory card in
+        // that of a few pages.
+        read_in_order(ordered.expected || slowest_read >= 5 ? 512 << 10 : 64 << 10);
+        ordered.expected = pacing_now_ms() - began > 100;
+        ordered.done = TRUE;
+    }
+    ReleaseSRWLockExclusive(&ordered.lock);
+}
+
 static void fetch_packs(unsigned from, unsigned to) {
     Worker *w = take_worker();
     for (unsigned i = from; i < to; ++i) {
         const Pack *k = &fetched.packed->pack[fetched.job[i]];
+        order_reads();
+        double began = pacing_now_ms();
         const BYTE *pack = w && !trip.failed ? look(k->at, k->size) : NULL;
+        for (uint32_t at = 0; pack && at < k->size; at += PAGE)
+            (void)*(const volatile BYTE *)(pack + at);
+        read_took(pacing_now_ms() - began);
         if (!pack || !packed_job(&fetched, i, w->z, pack, w->work, page_size, look_game, w))
             trip.failed = TRUE;
     }
@@ -1562,6 +1644,8 @@ static BOOL want_pages(void) {
 static BOOL fetch(void) {
     fetched.done = trip.only_read ? NULL : place_fetched;
     trip.failed = !want_pages();
+    slowest_read = 0;
+    ordered.done = FALSE;
     if (!trip.failed) {
         share_views();
         crew_begin(fetch_packs, fetched.jobs, 1);
