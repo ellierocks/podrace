@@ -672,7 +672,7 @@ GameCube game is gone in 0.34 s. A PC room took 8.3 s until both played.
 
 ## A PC game in Wine that is already up
 
-Main before the change against the change, 2 January 2027, on Star (Ryzen 7 3700X, RTX 3070 Ti, Linux), load 3 to 7, with Proton 11.0-3.
+Main before the change against the change, 2 January 2027, on Star (Ryzen 7 3700X, RTX 3070 Ti, Linux), load 2 to 13, with Proton 11.0-3.
 Seconds from the launcher's own start of the game to its first picture, both ways in turn. Median, and the lowest and highest.
 
 | PC game on Linux | Before | After |
