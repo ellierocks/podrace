@@ -359,157 +359,60 @@ fn unpack(_: &Path, _: &Path) -> Result<(), String> {
     Err("Podrace keeps a Wine only on Linux".into())
 }
 
+/// A one-time background pass sharing duplicate DLLs in already-installed Podrace Wines. Dropping it stops the pass.
 #[cfg(target_os = "linux")]
-const SHARE_RUNNING: u8 = 0;
-#[cfg(target_os = "linux")]
-const SHARE_DONE: u8 = 1;
-#[cfg(target_os = "linux")]
-const SHARE_PAUSED: u8 = 2;
-#[cfg(target_os = "linux")]
-const SHARE_SETTLE: Duration = Duration::from_millis(500);
-#[cfg(target_os = "linux")]
-const SHARE_RETRY: Duration = Duration::from_secs(15);
-
-/// One-time background pass that hard-links duplicate DLLs in already-installed Podrace Wine folders.
-#[cfg(target_os = "linux")]
-#[derive(Default)]
-pub struct SharePass {
-    state: ShareState,
-}
+pub struct Sharing(std::sync::Arc<std::sync::atomic::AtomicBool>);
 
 #[cfg(target_os = "linux")]
-#[derive(Default)]
-enum ShareState {
-    #[default]
-    Unchecked,
-    Pending { after: Option<Instant> },
-    Running {
-        stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
-        outcome: std::sync::Arc<std::sync::atomic::AtomicU8>,
-    },
-    Done,
-}
-
-#[cfg(target_os = "linux")]
-impl SharePass {
-    /// Starts, stops or checks the background pass. Returns how long to wait before polling again, if anything waits.
-    pub fn poll(
-        &mut self,
-        data: &Path,
-        opened: Instant,
-        busy: bool,
-        wake: &std::sync::Arc<dyn Fn() + Send + Sync>,
-    ) -> Option<Duration> {
-        self.poll_with(data, opened, busy, wake, kept())
-    }
-
-    fn poll_with(
-        &mut self,
-        data: &Path,
-        opened: Instant,
-        busy: bool,
-        wake: &std::sync::Arc<dyn Fn() + Send + Sync>,
-        enabled: bool,
-    ) -> Option<Duration> {
-        use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
-        use std::sync::Arc;
-
-        if matches!(self.state, ShareState::Unchecked) {
-            if !enabled || !any_needs_linking(data) {
-                self.state = ShareState::Done;
-                return None;
-            }
-            self.state = ShareState::Pending { after: None };
-        }
-
-        match &mut self.state {
-            ShareState::Unchecked | ShareState::Done => None,
-            ShareState::Pending { after } => {
-                if busy {
-                    return None;
-                }
-                let settle_left = SHARE_SETTLE.checked_sub(opened.elapsed()).filter(|d| !d.is_zero());
-                let retry_left = after.and_then(|t| t.checked_duration_since(Instant::now())).filter(|d| !d.is_zero());
-                if let Some(wait) = settle_left.into_iter().chain(retry_left).max() {
-                    return Some(wait);
-                }
-                if !any_needs_linking(data) {
-                    self.state = ShareState::Done;
-                    return None;
-                }
-                let stop = Arc::new(AtomicBool::new(false));
-                let outcome = Arc::new(AtomicU8::new(SHARE_RUNNING));
-                let (s, o, d, w) = (stop.clone(), outcome.clone(), data.to_path_buf(), wake.clone());
-                std::thread::spawn(move || {
-                    // On Linux, PRIO_PROCESS with pid 0 lowers only this thread's priority.
-                    unsafe { libc::setpriority(libc::PRIO_PROCESS, 0, 10) };
-                    let finished = share_existing(&d, &|| s.load(Ordering::Relaxed));
-                    o.store(if finished { SHARE_DONE } else { SHARE_PAUSED }, Ordering::Release);
-                    if !finished {
-                        w();
-                    }
-                });
-                self.state = ShareState::Running { stop, outcome };
-                None
-            }
-            ShareState::Running { stop, outcome } => match outcome.load(Ordering::Acquire) {
-                SHARE_DONE => {
-                    self.state = ShareState::Done;
-                    None
-                }
-                SHARE_PAUSED => {
-                    let paused_by_busy = stop.load(Ordering::Relaxed);
-                    let after = (!paused_by_busy).then(|| Instant::now() + SHARE_RETRY);
-                    self.state = ShareState::Pending { after };
-                    if !paused_by_busy {
-                        Some(SHARE_RETRY)
-                    } else if !busy {
-                        Some(Duration::ZERO)
-                    } else {
-                        None
-                    }
-                }
-                _ => {
-                    if busy {
-                        stop.store(true, Ordering::Relaxed);
-                    }
-                    None
-                }
-            },
-        }
-    }
-
-    pub fn stop(&self) {
-        if let ShareState::Running { stop, .. } = &self.state {
-            stop.store(true, std::sync::atomic::Ordering::Relaxed);
-        }
-    }
-}
-
-#[cfg(target_os = "linux")]
-impl Drop for SharePass {
+impl Drop for Sharing {
     fn drop(&mut self) {
-        self.stop();
+        self.0.store(true, std::sync::atomic::Ordering::Relaxed);
     }
 }
 
-#[cfg(not(target_os = "linux"))]
-#[derive(Default)]
-pub struct SharePass;
-
-#[cfg(not(target_os = "linux"))]
-impl SharePass {
-    pub fn poll(
-        &mut self,
-        _: &Path,
-        _: Instant,
-        _: bool,
-        _: &std::sync::Arc<dyn Fn() + Send + Sync>,
-    ) -> Option<Duration> {
-        None
+/// Starts one low-priority thread to hard-link duplicate DLLs in existing Podrace Wines that haven't been linked yet.
+#[cfg(target_os = "linux")]
+pub fn share(data: &Path) -> Option<Sharing> {
+    if !kept() {
+        return None;
     }
+    share_in(data)
+}
 
-    pub fn stop(&self) {}
+#[cfg(target_os = "linux")]
+fn share_in(data: &Path) -> Option<Sharing> {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+
+    // Root ignores read-only permissions, so Wine's prefix update would still truncate linked `lib` files.
+    if unsafe { libc::geteuid() } == 0 || !any_needs_linking(data) {
+        return None;
+    }
+    let stop = Arc::new(AtomicBool::new(false));
+    let (flag, data) = (stop.clone(), data.to_path_buf());
+    std::thread::spawn(move || {
+        // On Linux, PRIO_PROCESS with pid 0 lowers only this thread's priority.
+        unsafe { libc::setpriority(libc::PRIO_PROCESS, 0, 10) };
+        for kind in [Kind::Proton, Kind::Wayland] {
+            if flag.load(Ordering::Relaxed) {
+                break;
+            }
+            let Some((_, build)) = current(&data, kind) else { continue };
+            if !needs_linking(&build) || in_use(&build) {
+                continue;
+            }
+            share_prefix_files(&build, &|| flag.load(Ordering::Relaxed));
+        }
+    });
+    Some(Sharing(stop))
+}
+
+#[cfg(not(target_os = "linux"))]
+pub struct Sharing;
+
+#[cfg(not(target_os = "linux"))]
+pub fn share(_: &Path) -> Option<Sharing> {
+    None
 }
 
 #[cfg(target_os = "linux")]
@@ -524,41 +427,6 @@ fn any_needs_linking(data: &Path) -> bool {
         .into_iter()
         .filter_map(|kind| current(data, kind))
         .any(|(_, build)| needs_linking(&build))
-}
-
-#[cfg(target_os = "linux")]
-fn share_existing(data: &Path, stop: &dyn Fn() -> bool) -> bool {
-    let mut all_done = true;
-    for kind in [Kind::Proton, Kind::Wayland] {
-        if stop() {
-            return false;
-        }
-        let Some((_, build)) = current(data, kind) else { continue };
-        if !needs_linking(&build) {
-            continue;
-        }
-        if in_use(&build) {
-            all_done = false;
-            continue;
-        }
-        let checked = std::cell::Cell::new(Instant::now());
-        let halted = || {
-            if stop() {
-                return true;
-            }
-            if checked.get().elapsed() >= Duration::from_millis(250) {
-                checked.set(Instant::now());
-                if in_use(&build) {
-                    return true;
-                }
-            }
-            false
-        };
-        if !share_prefix_files(&build, &halted) {
-            all_done = false;
-        }
-    }
-    all_done
 }
 
 #[cfg(target_os = "linux")]
@@ -583,6 +451,11 @@ fn share_prefix_files(build: &Path, stop: &dyn Fn() -> bool) -> bool {
     use std::collections::HashMap;
     use std::os::unix::ffi::OsStrExt;
     use std::os::unix::fs::MetadataExt;
+
+    // Root ignores read-only permissions, so Wine's prefix update would still truncate linked `lib` files.
+    if unsafe { libc::geteuid() } == 0 {
+        return true;
+    }
 
     let prefix = prefix_of(build);
     let lib = build.join("lib");
@@ -1023,9 +896,8 @@ mod tests {
     }
 
     #[test]
-    fn background_share_pass_waits_for_idle_and_skips_in_use_wine() {
+    fn stopped_share_pass_writes_no_marker_and_the_next_one_finishes() {
         use std::os::unix::fs::MetadataExt;
-        use std::sync::Arc;
 
         let data = tempfile::tempdir().unwrap();
         let root = Kind::Proton.folder(data.path());
@@ -1045,48 +917,16 @@ mod tests {
         std::fs::write(data.path().join("pc-wine/.podrace-ready"), b"").unwrap();
         std::fs::write(pc_wine.join("d.dll"), b"delta").unwrap();
 
-        let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(|| {});
-        let settled = Instant::now() - Duration::from_secs(5);
-        let mut pass = SharePass::default();
-
-        // Busy: does not start.
-        assert_eq!(pass.poll_with(data.path(), settled, true, &wake, true), None);
-        assert!(matches!(pass.state, ShareState::Pending { .. }));
+        // A pass cut short leaves no marker.
+        assert!(!share_prefix_files(&build, &|| true));
         assert!(!prefix_of(&build).join(LINKED).exists());
 
-        // A process running from this Wine: pauses and asks to retry later without linking.
-        std::fs::copy("/bin/sleep", build.join("bin/server")).unwrap();
-        let mut running = std::process::Command::new(build.join("bin/server")).arg("30").spawn().unwrap();
-        let exe = format!("/proc/{}/exe", running.id());
-        for _ in 0..1000 {
-            if std::fs::read_link(&exe).is_ok_and(|p| p.ends_with("bin/server")) {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(1));
-        }
-        assert_eq!(pass.poll_with(data.path(), settled, false, &wake, true), None);
+        // The next background pass links it and writes the marker, leaving pc-wine alone.
+        let _sharing = share_in(data.path()).expect("needs linking");
         let until = Instant::now() + Duration::from_secs(5);
-        while Instant::now() < until {
-            if let Some(wait) = pass.poll_with(data.path(), settled, false, &wake, true) {
-                assert_eq!(wait, SHARE_RETRY);
-                break;
-            }
+        while !prefix_of(&build).join(LINKED).is_file() && Instant::now() < until {
             std::thread::sleep(Duration::from_millis(10));
         }
-        assert!(matches!(pass.state, ShareState::Pending { after: Some(_) }));
-        assert!(!prefix_of(&build).join(LINKED).exists());
-        running.kill().unwrap();
-        running.wait().unwrap();
-
-        // Idle and unused: links in the background and finishes.
-        let mut pass = SharePass::default();
-        assert_eq!(pass.poll_with(data.path(), settled, false, &wake, true), None);
-        let until = Instant::now() + Duration::from_secs(5);
-        while !matches!(pass.state, ShareState::Done) && Instant::now() < until {
-            pass.poll_with(data.path(), settled, false, &wake, true);
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        assert!(matches!(pass.state, ShareState::Done));
         assert!(prefix_of(&build).join(LINKED).is_file());
         assert_eq!(
             std::fs::symlink_metadata(sys32.join("d.dll")).unwrap().ino(),
@@ -1095,10 +935,8 @@ mod tests {
         assert_eq!(std::fs::symlink_metadata(pc_wine.join("d.dll")).unwrap().nlink(), 1);
         assert!(!data.path().join("pc-wine").join(LINKED).exists());
 
-        // Later starts see the marker and finish immediately without spawning anything.
-        let mut next_start = SharePass::default();
-        assert_eq!(next_start.poll_with(data.path(), Instant::now(), false, &wake, true), None);
-        assert!(matches!(next_start.state, ShareState::Done));
+        // Later starts see the marker and spawn nothing.
+        assert!(share_in(data.path()).is_none());
     }
 
     /// PODRACE_WINE_KIND: wayland, for that one. PODRACE_WINE_DATA: a data folder to fill. PODRACE_PC_RUNNER: podrace-pc.exe.
