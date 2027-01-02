@@ -108,8 +108,15 @@ impl App {
     pub(super) fn look_for_pads(&mut self) {
         let prefix = pc::prefix(&self.dirs.data);
         let log = self.dirs.data.join("pc-game.log");
+        // A Wine from before a controller came may number them in another way than the game's.
+        let stale = self.held_wine.take_if(|held| held.stale()).is_some();
         self.pc_pads = Some(crate::pc_pads::Watcher::start(
-            move || pc::pads_command(&prefix, &log),
+            move || {
+                if stale {
+                    pc::held::wait_until_over(&prefix);
+                }
+                pc::pads_command(&prefix, &log)
+            },
             self.wake.clone(),
         ));
     }

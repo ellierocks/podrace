@@ -34,6 +34,10 @@ you have, never while a game is open. If it doesn't work on your computer, you k
 It's in `~/.local/share/podrace/wine`, with a Wine prefix of its own. Podrace never changes the prefix your game is in. Your saves,
 settings and replays aren't in it, so you can delete the folder while Podrace is closed.
 
+While Podrace is open with the PC version picked, it keeps this Wine running, so that the game starts sooner. That is a
+`podrace-pc.exe` and a few programs of Wine's in your task manager. They end when you close Podrace, and after
+5 minutes in which you didn't use it, or one behind another window. They come back when you do.
+
 Until it's there, or if the download fails, Podrace uses the Wine you have installed, in `~/.local/share/podrace/pc-wine`. That needs
 **Wine 10.1 or newer** with 32-bit support, or the game runs on Wine's own slower Direct3D. **Play** says what's missing. Once Podrace has
 its own Wine, you can delete `pc-wine`.

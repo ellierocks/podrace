@@ -80,6 +80,7 @@ impl eframe::App for App {
         if self.busy_for_update() {
             self.wine_sharing = None;
         }
+        self.hold_wine(ctx);
         self.pack_old_pc_replays();
     }
 

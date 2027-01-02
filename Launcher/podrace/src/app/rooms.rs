@@ -774,6 +774,9 @@ impl App {
                 lobby.run_over = Some(std::time::Instant::now());
             }
             let log = run.game.as_ref().map(|game| game.log().to_path_buf());
+            if pc_run {
+                self.check_dxvk_again(code);
+            }
             let ending = Ending::of_room(&run, code, log.unwrap_or_else(|| {
                 self.dirs.data.join(if pc_run { "pc-run.log" } else { "podrace-run.log" })
             }));

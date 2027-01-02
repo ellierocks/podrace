@@ -705,14 +705,58 @@ settings; every other start is the last one. The build takes about 8 s here, fro
 launcher opens, and 1.3 s with little to compile. A start 3 s into it took 5.3 s, at a load of 12.
 
 **Tried and left out.** Making the PC game's Wine folder ahead of the first start: 8.39 s to the game's
-window before, 12.26 s after. Keeping Wine running between PC games: 4.44 and 2.29 s before, 1.57 and
-1.94 s after. Only the first pair showed much, and its first run also had cold files, and a Wine update
-meanwhile would break the next start.
+window before, 12.26 s after. Keeping Wine running between PC games was left out here too, after two pairs of
+runs, and is [done since](#a-pc-game-in-wine-that-is-already-up).
 
 **Other waits in 0.9.13.** The launcher's window opens in 0.10 to 0.17 s. After closing the window, the
 GameCube game is gone in 0.34 s. A PC room took 8.3 s until both played.
 
 **Not measured:** Windows, slower GPUs, and other makes of GPU.
+
+## A PC game in Wine that is already up
+
+Main before the change against the change, 2 January 2027, on Star (Ryzen 7 3700X, RTX 3070 Ti, Linux), load 2 to 13, with Proton 11.0-3.
+Seconds from the launcher's own start of the game to its first picture, both ways in turn. Median, and the lowest and highest.
+The rows below the first three are from before the Wines shared their files, other than the one for two threads.
+
+| PC game on Linux | Before | After |
+|---|---|---|
+| Solo, 5 each | 2.60 (2.58–3.19) | 1.12 (1.10–1.12), 2.3× |
+| Solo, an earlier version of the change, 6 each | 2.66 (2.58–2.74) | 1.14 (1.12–1.19), 2.3× |
+| The same in a busier moment, 3 each | 3.31 (2.98–3.49) | 1.63 (1.37–1.81), 2.0× |
+| Solo, before the Wines shared their files, 6 each | 2.57 (2.56–2.68) | 1.04 (1.02–1.05), 2.5× |
+| Both games of a room, on one computer, 4 each | 3.23 (3.17–3.64) | 1.54 (1.47–1.60), 2.1× |
+| A quick reset, by ending the game and starting it again, 4 each | 2.31 (2.23–2.69) | 1.03 (0.99–1.06), 2.2× |
+| In the Wine for Wayland, 4 each | 2.40 (2.32–2.64) | 1.07 (1.04–1.20), 2.2× |
+| Two threads of one core, 4 each | 2.82 (2.81–2.86) | 1.24 (1.22–1.25), 2.3× |
+| Game and Wine not in memory, 3 each | 2.66 (2.64–2.69) | 1.06 (1.04–1.22), 2.5× |
+
+The launcher keeps a small program running in the game's Wine (`podrace-pc.exe --hold`), so Wine and its desktop are up. That program also
+makes the check for DXVK, which took the game 0.3 s. `starts_the_game` in `pc/held.rs` takes these numbers again.
+
+**Play pressed while that program is still starting,** which takes 1.6 s: 2.55 s at once, 2.27 after 0.4 s, 1.55 after 1 s, and 1.05 after
+1.8 s, where one without that program took 2.62 (4 each). On two threads of one core the two checks for DXVK get in each other's way: 3.04 s
+at once (2.74–4.39), where one without took 2.82 (10 each).
+
+**What it costs while it waits:** 105 to 113 MB in 11 programs, and 5 ms of processor time a second. Wine's controller driver wakes 1,000 times
+a second meanwhile. So it ends after 5 minutes without input, or one behind another window.
+
+**What a game in there gets:** the same files in every program, the same window, and its own sound device. `checks.py quick` passes.
+
+**What Wine looks at only when it starts** made a difference in two cases, so the launcher starts that Wine over when the input devices or the
+screens change. A game that starts just then gets a Wine of its own, as before.
+
+- **Controllers:** Wine numbers them in the system's order as it starts, and after that as they come. Of two Xbox pads (virtual ones), one that
+  was away when Wine started and then came back was second there, and first in a Wine that starts then.
+- **The main screen:** after a change from 1280x720 to 1600x900 the game drew 960x720 in that Wine, and 1200x900 in one that starts then.
+
+**Wine saves its registry 30 s after it starts,** which has made one picture late in some runs. That now comes 30 s after Wine is up instead of 30 s
+into the game. Neither way had a late picture at that moment in two runs each.
+
+**Left out before, on two pairs of runs:** 4.44 and 2.29 s before, 1.57 and 1.94 s after, the first with cold files. An update of Wine would
+also have broken the next start. Each version has had a folder of its own since.
+
+**Not measured:** real controllers, a laptop's battery, and other graphics cards.
 
 ## Preparing GameCube replays
 
