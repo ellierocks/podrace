@@ -16,7 +16,7 @@ const PREFIX: &str = "memory:";
 #[cfg(windows)]
 const DATA_AT: usize = 64 << 10;
 
-pub use system::MemoryFile;
+pub use system::{free, MemoryFile};
 
 impl MemoryFile {
     pub fn with(bytes: &[u8]) -> io::Result<Self> {
@@ -50,6 +50,13 @@ mod system {
     use std::io::{self, Write};
     use std::os::fd::{AsRawFd, FromRawFd};
     use std::os::unix::fs::FileExt;
+
+    /// How much of the computer's memory programs can still get without others losing theirs.
+    pub fn free() -> u64 {
+        let about = std::fs::read_to_string("/proc/meminfo").unwrap_or_default();
+        let free = about.lines().find_map(|line| line.strip_prefix("MemAvailable:")?.trim().strip_suffix(" kB")?.parse::<u64>().ok());
+        free.unwrap_or(0) << 10
+    }
 
     #[derive(Debug)]
     pub struct MemoryFile(File);
@@ -99,7 +106,18 @@ mod system {
         MEMORY_MAPPED_VIEW_ADDRESS, PAGE_READWRITE, SEC_RESERVE,
     };
 
+    use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+
     use super::{DATA_AT, PREFIX};
+
+    pub fn free() -> u64 {
+        let mut about = MEMORYSTATUSEX { dwLength: size_of::<MEMORYSTATUSEX>() as u32, ..Default::default() };
+        // SAFETY: it's as long as it says.
+        if unsafe { GlobalMemoryStatusEx(&mut about) } == 0 {
+            return 0;
+        }
+        about.ullAvailPhys
+    }
 
     pub struct MemoryFile {
         mapping: HANDLE,

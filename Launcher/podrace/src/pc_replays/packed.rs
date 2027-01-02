@@ -5,14 +5,17 @@
 use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, Cursor, Read, Seek, Write};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
+use sha2::{Digest, Sha256};
 use tempfile::TempPath;
 use zstd::stream::raw::CParameter;
 
 use super::format::{word, CHECKSUM_SIZE, CHUNK_HEADER_SIZE, FORMAT_PACKED, FORMAT_VERSION, HEADER_SIZE, MAGIC, MAX_CHUNK};
-use super::EXTENSION;
-use crate::update;
+use super::format::{OpenError, Reader, Source};
+use super::recorded::{self, Trust};
+use crate::memory_file::MemoryFile;
+use crate::{pc, update};
 
 /// Half an hour of play takes half a second. The highest takes ten times that, for files a fourteenth smaller.
 const LEVEL: i32 = 12;
@@ -54,7 +57,7 @@ fn unpacked_part(file: &mut impl BufRead) -> io::Result<Vec<u8>> {
 }
 
 /// A recording as the game wrote it, whether it's packed or not.
-pub fn as_recorded(file: File) -> io::Result<Box<dyn Read>> {
+pub fn as_recorded(file: impl Read + 'static) -> io::Result<Box<dyn Read>> {
     let mut file = BufReader::with_capacity(64 << 10, file);
     if !file.fill_buf()?.starts_with(&header(FORMAT_PACKED)) {
         return Ok(Box::new(file));
@@ -72,17 +75,52 @@ fn is_version(mut file: &File, version: u16) -> io::Result<bool> {
     Ok(first == header(version))
 }
 
-/// Opens a recording to read as the game writes it or wrote it. What that unpacks goes once it's closed.
-pub fn open_unpacked(path: &Path) -> io::Result<File> {
-    // Opened only once, as it may be packed at any moment after its game has closed.
-    let file = File::open(path)?;
-    if !is_version(&file, FORMAT_PACKED)? {
-        return Ok(file);
+/// A recording as the game writes it or wrote it, to read from any place. What had to be unpacked is in memory.
+pub enum Recorded {
+    File(File),
+    Memory(Cursor<Vec<u8>>),
+}
+
+impl Recorded {
+    pub fn open(path: &Path) -> io::Result<Self> {
+        // Opened only once, as it may be packed at any moment after its game has closed.
+        let file = File::open(path)?;
+        if !is_version(&file, FORMAT_PACKED)? {
+            return Ok(Self::File(file));
+        }
+        Ok(Self::Memory(Cursor::new(unpack(file)?)))
     }
-    let mut unpacked = tempfile::tempfile()?;
-    io::copy(&mut as_recorded(file)?, &mut unpacked)?;
-    unpacked.rewind()?;
-    Ok(unpacked)
+
+    pub fn len(&self) -> io::Result<u64> {
+        match self {
+            Self::File(file) => Ok(file.metadata()?.len()),
+            Self::Memory(bytes) => Ok(bytes.get_ref().len() as u64),
+        }
+    }
+}
+
+impl Read for Recorded {
+    fn read(&mut self, to: &mut [u8]) -> io::Result<usize> {
+        match self {
+            Self::File(file) => file.read(to),
+            Self::Memory(bytes) => bytes.read(to),
+        }
+    }
+}
+
+impl Seek for Recorded {
+    fn seek(&mut self, to: io::SeekFrom) -> io::Result<u64> {
+        match self {
+            Self::File(file) => file.seek(to),
+            Self::Memory(bytes) => bytes.seek(to),
+        }
+    }
+}
+
+fn unpack(from: impl Read + 'static) -> io::Result<Vec<u8>> {
+    let mut whole = Vec::new();
+    as_recorded(from)?.read_to_end(&mut whole)?;
+    Ok(whole)
 }
 
 /// The recordings that games have as they are, and not a copy of.
@@ -171,15 +209,22 @@ pub(super) fn replace(path: &Path, part: TempPath, same: impl Fn(&fs::Metadata) 
     Ok(())
 }
 
-/// A recording's file as the game reads it: its own, or one with what is packed in it, which goes when this does.
+/// A recording as the game reads it: its own file, or memory with what is packed in that, which goes when this does.
 #[derive(Clone)]
 pub struct ForGame {
-    path: PathBuf,
-    _until_over: Arc<UntilOver>,
+    holds: Arc<UntilOver>,
+    /// The SHA-256 and the size of what it's from, as it's stored.
+    stored: Arc<Stored>,
+}
+
+struct Stored {
+    path: Option<PathBuf>,
+    size: u64,
+    sum: OnceLock<String>,
 }
 
 enum UntilOver {
-    Unpacked { _goes: TempPath },
+    Memory(MemoryFile),
     AsItIs(PathBuf),
 }
 
@@ -187,15 +232,63 @@ impl ForGame {
     pub fn open(path: &Path) -> io::Result<Self> {
         let mut with_games = keep_still();
         let file = File::open(path)?;
+        let stored = Stored { path: Some(path.to_owned()), size: file.metadata()?.len(), sum: OnceLock::new() };
         if !is_version(&file, FORMAT_PACKED)? {
             with_games.push(path.to_owned());
-            return Ok(Self { path: path.to_owned(), _until_over: Arc::new(UntilOver::AsItIs(path.to_owned())) });
+            return Ok(Self { holds: Arc::new(UntilOver::AsItIs(path.to_owned())), stored: Arc::new(stored) });
         }
         drop(with_games);
-        let mut unpacked = tempfile::Builder::new().prefix("podrace-").suffix(&format!(".{EXTENSION}")).tempfile()?;
-        io::copy(&mut as_recorded(file)?, &mut unpacked)?;
-        let unpacked = unpacked.into_temp_path();
-        Ok(Self { path: unpacked.to_path_buf(), _until_over: Arc::new(UntilOver::Unpacked { _goes: unpacked }) })
+        Ok(Self { holds: Arc::new(UntilOver::Memory(MemoryFile::with(&unpack(file)?)?)), stored: Arc::new(stored) })
+    }
+
+    /// One that isn't in a file of its own.
+    pub fn from_bytes(bytes: Vec<u8>) -> io::Result<Self> {
+        let sum = format!("{:x}", Sha256::digest(&bytes)).into();
+        let stored = Stored { path: None, size: bytes.len() as u64, sum };
+        let whole = if bytes.starts_with(&header(FORMAT_PACKED)) { unpack(Cursor::new(bytes))? } else { bytes };
+        Ok(Self { holds: Arc::new(UntilOver::Memory(MemoryFile::with(&whole)?)), stored: Arc::new(stored) })
+    }
+
+    fn sum(&self) -> io::Result<String> {
+        if let Some(sum) = self.stored.sum.get() {
+            return Ok(sum.clone());
+        }
+        let sum = pc::sha256_file(self.stored.path.as_deref().unwrap_or(Path::new("")))?;
+        Ok(self.stored.sum.get_or_init(|| sum).clone())
+    }
+
+    pub fn trust(&self, data: &Path) -> Trust {
+        recorded::trust(data, self.stored.size, || self.sum()).unwrap_or(Trust::No)
+    }
+
+    pub fn remember_checked(&self, data: &Path, unfit: &[u32]) -> io::Result<()> {
+        recorded::remember_checked(data, &self.sum()?, self.stored.size, unfit)
+    }
+
+    /// What a game opens (`pc::game_path`).
+    pub fn place(&self) -> PathBuf {
+        match &*self.holds {
+            UntilOver::Memory(memory) => memory.place().into(),
+            UntilOver::AsItIs(path) => path.clone(),
+        }
+    }
+
+    #[cfg(test)]
+    pub fn read(&self) -> Vec<u8> {
+        match &*self.holds {
+            UntilOver::Memory(memory) => memory.read().unwrap(),
+            UntilOver::AsItIs(path) => fs::read(path).unwrap(),
+        }
+    }
+}
+
+impl Source for ForGame {
+    #[allow(private_interfaces)]
+    fn reader(&self) -> Result<Reader, OpenError> {
+        match &*self.holds {
+            UntilOver::Memory(memory) => Reader::of(Cursor::new(memory.read()?), memory.len()?),
+            UntilOver::AsItIs(path) => Reader::open(path),
+        }
     }
 }
 
@@ -207,11 +300,5 @@ impl Drop for UntilOver {
                 with_games.swap_remove(at);
             }
         }
-    }
-}
-
-impl AsRef<Path> for ForGame {
-    fn as_ref(&self) -> &Path {
-        &self.path
     }
 }

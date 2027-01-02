@@ -502,9 +502,6 @@ impl App {
                 if let Some(error) = replay.pack_error {
                     self.log.push(format!("Couldn't make the PC replay smaller, so it stays as it was: {error}"));
                 }
-                if pc_watch::worth_preparing(replay.frames) {
-                    self.pc_preparer.later(path);
-                }
                 if closed && replay.truncated {
                     self.notice = Some(format!(
                         "The replay of that run stops at {}, as Podrace couldn't write the rest. Check \

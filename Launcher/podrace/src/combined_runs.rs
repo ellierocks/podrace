@@ -19,6 +19,7 @@ use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -31,6 +32,8 @@ use crate::{kept, pc_replays, replays};
 pub const EXTENSION: &str = "podrace-run";
 pub const FORMAT_VERSION: u32 = 1;
 const MANIFEST_ENTRY: &str = "manifest.json";
+/// Twenty hours of play. A segment that has more in it was made to fill a computer.
+const MOST_SEGMENT: u64 = 1 << 30;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -574,9 +577,20 @@ pub fn list(root: &Path, platform: Platform) -> Vec<CombinedRun> {
     runs
 }
 
-/// Extracts all segments of a `.podrace-run` archive into a temporary directory, verifying every
-/// segment's SHA-256 against the manifest.
+/// Extracts all segments of a `.podrace-run` archive into a temporary directory.
 pub fn extract_for_playback(path: &Path) -> io::Result<(Manifest, tempfile::TempDir, Vec<PathBuf>)> {
+    let temp = tempfile::tempdir()?;
+    let mut paths = Vec::new();
+    let manifest = read_segments(path, |name, bytes| {
+        paths.push(temp.path().join(name));
+        fs::write(&paths[paths.len() - 1], bytes)
+    })?;
+    Ok((manifest, temp, paths))
+}
+
+/// Reads every segment of a `.podrace-run` archive, verifying its SHA-256 against the manifest. `each` gets its name, which
+/// no other segment of that archive has, and all of it.
+pub fn read_segments(path: &Path, mut each: impl FnMut(String, Vec<u8>) -> io::Result<()>) -> io::Result<Manifest> {
     let file = File::open(path)?;
     let mut archive = ZipArchive::new(file)
         .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, format!("Corrupt run archive: {e}")))?;
@@ -595,8 +609,6 @@ pub fn extract_for_playback(path: &Path) -> io::Result<(Manifest, tempfile::Temp
             format!("Unsupported .podrace-run format version {}", manifest.format_version),
         ));
     }
-    let temp = tempfile::tempdir()?;
-    let mut out_paths = Vec::with_capacity(manifest.segments.len());
     for seg in &manifest.segments {
         if seg.entry.contains("..") || seg.entry.starts_with('/') || seg.entry.starts_with('\\') {
             return Err(io::Error::new(
@@ -610,30 +622,21 @@ pub fn extract_for_playback(path: &Path) -> io::Result<(Manifest, tempfile::Temp
                 format!("Missing segment {} in run archive.", seg.entry),
             )
         })?;
-        let filename = format!("{:02}_{}", seg.index + 1, sanitize_name(Path::new(&seg.original_name), "seg"));
-        let dst = temp.path().join(filename);
-        let mut out = File::create(&dst)?;
-        let mut hasher = Sha256::new();
-        let mut buf = [0u8; 65536];
-        loop {
-            let n = entry.read(&mut buf)?;
-            if n == 0 {
-                break;
-            }
-            hasher.update(&buf[..n]);
-            out.write_all(&buf[..n])?;
+        let mut bytes = Vec::new();
+        entry.by_ref().take(MOST_SEGMENT + 1).read_to_end(&mut bytes)?;
+        if bytes.len() as u64 > MOST_SEGMENT {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, format!("Segment {} is too large.", seg.index + 1)));
         }
-        out.flush()?;
-        let got = format!("{:x}", hasher.finalize());
+        let got = format!("{:x}", Sha256::digest(&bytes));
         if !seg.sha256.is_empty() && got != seg.sha256 {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 format!("Segment {} failed SHA-256 check (file modified or corrupt).", seg.index + 1),
             ));
         }
-        out_paths.push(dst);
+        each(format!("{:02}_{}", seg.index + 1, sanitize_name(Path::new(&seg.original_name), "seg")), bytes)?;
     }
-    Ok((manifest, temp, out_paths))
+    Ok(manifest)
 }
 
 /// A GameCube recording of a combined run.
@@ -660,13 +663,8 @@ pub fn recordings(path: &Path) -> io::Result<(Manifest, Vec<Segment>)> {
 }
 
 /// Validates and copies an external `.podrace-run` archive into the appropriate replays folder.
-/// Also gives back its recordings, extracted.
-pub fn import(
-    src: &Path,
-    gc_root: &Path,
-    pc_root: &Path,
-) -> io::Result<(CombinedRun, tempfile::TempDir, Vec<PathBuf>)> {
-    let (manifest, temp, paths) = extract_for_playback(src)?;
+pub fn import(src: &Path, gc_root: &Path, pc_root: &Path) -> io::Result<CombinedRun> {
+    let manifest = read_segments(src, |_, _| Ok(()))?;
     let root = match manifest.platform {
         Platform::Gc => gc_root,
         Platform::Pc => pc_root,
@@ -684,10 +682,9 @@ pub fn import(
         n += 1;
     }
     pc_replays::copy_whole(src, &dst)?;
-    let run = load(&dst).ok_or_else(|| {
+    load(&dst).ok_or_else(|| {
         io::Error::new(io::ErrorKind::InvalidData, "Imported run archive could not be reopened.")
-    })?;
-    Ok((run, temp, paths))
+    })
 }
 
 pub fn export(src: &Path, dst: &Path) -> io::Result<()> {
@@ -1143,9 +1140,7 @@ mod tests {
 
         let gc_dst = tempfile::tempdir().unwrap();
         let pc_dst = tempfile::tempdir().unwrap();
-        let (imported, temp, paths) = import(&exported, gc_dst.path(), pc_dst.path()).unwrap();
-        assert_eq!(paths.len(), imported.manifest.segments.len());
-        assert!(paths.iter().all(|path| path.starts_with(temp.path()) && path.exists()));
+        let imported = import(&exported, gc_dst.path(), pc_dst.path()).unwrap();
         assert_eq!(imported.manifest.title, "GC Any%");
         assert_eq!(list(gc_dst.path(), Platform::Gc).len(), 1);
         assert!(list(pc_dst.path(), Platform::Pc).is_empty());

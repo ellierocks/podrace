@@ -84,7 +84,7 @@ struct Tail {
     game: Game,
     /// Those the game will write next, or has begun to.
     next: Vec<PathBuf>,
-    file: Option<File>,
+    file: Option<pc_replays::Recorded>,
     at: u64,
     /// GameCube: a New Game starts another file in the same game. Watchers play on through it, so its
     /// frames and times go on from these.
@@ -110,7 +110,7 @@ impl Tail {
                 }
                 continue;
             };
-            let left = file.metadata()?.len().saturating_sub(self.at);
+            let left = file.len()?.saturating_sub(self.at);
             let mut head = [0; CHUNK_HEAD as usize];
             if left >= CHUNK_HEAD {
                 file.seek(SeekFrom::Start(self.at))?;
@@ -122,7 +122,7 @@ impl Tail {
                 // The game has only gone on to another file once it was done with this one, so look at
                 // this one again after seeing that.
                 let began = next_began(&self.next);
-                if began && file.metadata()?.len().saturating_sub(self.at) == left {
+                if began && file.len()?.saturating_sub(self.at) == left {
                     self.file = None;
                     continue;
                 }
@@ -148,7 +148,7 @@ impl Tail {
             return Ok(false);
         }
         // A PC recording that was over before this got to it may be packed.
-        let mut file = pc_replays::open_unpacked(&self.next.remove(0))?;
+        let mut file = pc_replays::Recorded::open(&self.next.remove(0))?;
         let mut magic = [0; 4];
         file.read_exact(&mut magic)?;
         let expected = if self.game == Game::Pc { b"PODP" } else { b"PODR" };

@@ -24,13 +24,20 @@ void replay_graphics_restored(BOOL moment);              // That memory is a mom
 // Makes what was kept before something shows it, for a few milliseconds, up to this asset. FALSE once all is there.
 BOOL replay_graphics_ahead(unsigned count, double ms);
 // Calls back for each object in use whose contents haven't been kept. FALSE from it tries again later.
-typedef BOOL (*GraphicsKeep)(unsigned asset, const GraphicsContent *content);
+// `froze`: the step at which the game froze it, or 0 for one with contents.
+typedef BOOL (*GraphicsKeep)(unsigned asset, const GraphicsContent *content, unsigned froze);
 BOOL replay_graphics_keep(GraphicsKeep keep);
+void replay_graphics_keep_again(void); // Nothing has been kept in the place where it goes from now on.
 // Finds what was kept: only its key, or with `data` all of it, which lasts until the next call.
 typedef BOOL (*GraphicsFind)(unsigned asset, GraphicsContent *content, BOOL data);
 void replay_graphics_source(GraphicsFind find);
 void replay_graphics_started(BOOL prepares); // The first moment is here. Only the game that prepares adds to them.
 BOOL replay_graphics_frozen(void); // The game shows a picture that it froze, as it does behind a menu.
+// The number of that picture, or 0. `right`: it's there, and as the game draws it for someone who plays.
+unsigned replay_graphics_shows(BOOL *right);
+unsigned replay_graphics_froze(void); // The step at which it did, or 0 if that isn't known.
+BOOL replay_graphics_put_frozen(const GraphicsContent *content); // That picture, as it should be.
+void replay_graphics_hopped(void); // The game went on without playing. What it froze meanwhile isn't here.
 // What shiny characters reflect next: the picture of the last step that had any. That was the one before this one.
 unsigned replay_graphics_mirrored(void);
 BOOL replay_graphics_mirror(GraphicsContent *content);

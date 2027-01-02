@@ -34,8 +34,7 @@ pub enum VideoStage {
 
 pub(crate) enum FilmPlan {
     Gc(game::ReplayPlan),
-    /// A combined GameCube run: each of its recordings with how many frames it has, and the folder they were
-    /// taken out to.
+    /// A combined GameCube run: each of its recordings with how many frames it has.
     GcRun(Vec<(game::ReplayPlan, u32)>),
     Pc(pc_watch::Setup),
 }
@@ -60,7 +59,6 @@ pub(crate) struct GcRunFilm {
     pub(crate) waiting: std::collections::VecDeque<usize>,
     /// The recordings whose emulators run. Dropping one stops it.
     pub(crate) running: Vec<(usize, game::Filming)>,
-    pub(crate) _files: tempfile::TempDir,
 }
 
 /// The PC games that play a run for a video: one for each of its recordings, or several for a long one, a
@@ -413,7 +411,6 @@ impl App {
                         number,
                         most: parts,
                         running: Vec::new(),
-                        _files: files,
                     };
                     (job, FilmGames::GcRun(film))
                 })

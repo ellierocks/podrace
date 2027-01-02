@@ -16,7 +16,7 @@ mod timeline;
 
 pub use format::*;
 pub use old::OldOnes;
-pub use packed::{as_recorded, keep_still, open_unpacked, pack, ForGame};
+pub use packed::{as_recorded, keep_still, pack, ForGame, Recorded};
 pub use recorded::*;
 pub use timeline::*;
 
@@ -1309,16 +1309,15 @@ pub(crate) mod tests {
         assert_eq!(run.locate(31), Some((1, 1)));
         assert_eq!(run.locate(60), Some((1, 30)));
         assert_eq!(run.locate(61), None);
-        let file = dir.path().join("timeline.txt");
+        let text = |made: crate::memory_file::MemoryFile| String::from_utf8(made.read().unwrap()).unwrap();
         let parts = [("a".into(), "b".into()), ("c d".into(), String::new())];
         for (view, line) in [(None, ""), (Some((21, 45)), "view 21 45\n")] {
-            run.write(&file, &parts, view).unwrap();
             assert_eq!(
-                fs::read_to_string(&file).unwrap(),
-                format!("part 0 30\ta\tb\npart 30 30\tc d\t\n{line}clock 1 16\n1 5 -1\nclock 31 516\n31 5 -1\n")
+                text(run.for_game(&parts, &[7, 45], view).unwrap()),
+                format!("part 0 30\ta\tb\npart 30 30\tc d\t\nunfit 7\nunfit 45\n{line}clock 1 16\n1 5 -1\nclock 31 516\n31 5 -1\n")
             );
         }
-        assert!(run.write(&file, &[("a\nb".into(), String::new())], None).is_err());
+        assert!(run.for_game(&[("a\nb".into(), String::new())], &[], None).is_err());
     }
 
     #[test]
@@ -1339,9 +1338,8 @@ pub(crate) mod tests {
         // The second game was closed during its movie, and the third is from before replays had it.
         let paths = [made("a", 1_000_000, &skipped), made("b", 1_010_000, &skipped[..1]), made("c", 1_020_000, &[])];
         let (run, _) = RunTimeline::open(&paths).unwrap();
-        let file = dir.path().join("timeline.txt");
-        run.write(&file, &[("a".into(), String::new()), ("b".into(), String::new()), ("c".into(), String::new())], None).unwrap();
-        let text = fs::read_to_string(&file).unwrap();
+        let made = run.for_game(&[("a".into(), String::new()), ("b".into(), String::new()), ("c".into(), String::new())], &[], None);
+        let text = String::from_utf8(made.unwrap().read().unwrap()).unwrap();
         let lines = |of: &str| text.lines().filter_map(|l| l.strip_prefix(of)).map(str::to_owned).collect::<Vec<_>>();
         assert_eq!(lines("movie "), ["60 90", "180 241"]);
         assert_eq!(lines("clock "), ["1 800", "60 5000", "121 10800", "180 15000", "241 20800", "300 25000"]);
@@ -1363,9 +1361,8 @@ pub(crate) mod tests {
         // Restarted after a minute, carried on an hour later, and restarted again.
         let paths = [made("a", 1_000_000, 7), made("b", 1_060_000, 7), made("c", 4_660_000, 9), made("d", 4_700_000, 9)];
         let clocks = |run: RunTimeline| {
-            let file = dir.path().join("timeline.txt");
-            run.write(&file, &["a", "b", "c", "d"].map(|name| (name.to_owned(), String::new())), None).unwrap();
-            let text = fs::read_to_string(&file).unwrap();
+            let made = run.for_game(&["a", "b", "c", "d"].map(|name| (name.to_owned(), String::new())), &[], None);
+            let text = String::from_utf8(made.unwrap().read().unwrap()).unwrap();
             text.lines().filter_map(|l| l.strip_prefix("clock ")).map(str::to_owned).collect::<Vec<_>>()
         };
         let (watched, _) = RunTimeline::open(&paths).unwrap();
@@ -1565,7 +1562,7 @@ pub(crate) mod tests {
             }
             let (before, listed) = (fs::read(&path).unwrap(), load(&path).unwrap());
             let (opened, changed) = (open_for_playback(&path).unwrap(), fs::metadata(&path).unwrap().modified().unwrap());
-            assert_eq!(ForGame::open(&path).unwrap().as_ref(), path);
+            assert_eq!(ForGame::open(&path).unwrap().place(), path);
 
             let done = finalize(data.path(), &path, None).unwrap().unwrap();
             assert_eq!((done.frames, done.truncated, done.pack_error.is_none()), (240, !footer, true));
@@ -1581,11 +1578,14 @@ pub(crate) mod tests {
             assert_eq!(packed[8..17 + meta.len()], before[8..17 + meta.len()]);
 
             let game = ForGame::open(&path).unwrap();
-            assert_eq!(fs::read(&game).unwrap(), before);
-            let unpacked = game.as_ref().to_owned();
-            assert_ne!(unpacked, path);
+            assert_eq!(game.read(), before);
+            // In memory, and there for as long as something has it.
+            assert_eq!(fs::read_dir(&root).unwrap().count(), 1);
+            let place = game.place();
+            #[cfg(target_os = "linux")]
+            assert!(place.starts_with("/proc") && fs::read(&place).unwrap() == before);
             drop(game);
-            assert!(!unpacked.exists());
+            assert!(place != path && !place.exists());
             let again = load(&path).unwrap();
             assert_eq!((again.frames, again.hashes, again.truncated), (listed.frames, listed.hashes, listed.truncated));
             assert_eq!((again.meta, again.mods, again.seen.length), (listed.meta, listed.mods, listed.seen.length));
@@ -1648,7 +1648,7 @@ pub(crate) mod tests {
             fs::write(&path, bytes).unwrap();
             let frames = playable(&path);
             // Not every bit matters.
-            let whole = fs::read(ForGame::open(&path).unwrap()).unwrap() == before;
+            let whole = ForGame::open(&path).unwrap().read() == before;
             assert!(load(&path).is_none_or(|replay| replay.truncated != whole && replay.frames == frames));
             frames
         };
@@ -1659,7 +1659,7 @@ pub(crate) mod tests {
         };
         let cut = |at: usize| {
             let frames = check(&packed[..at]);
-            assert!(before.starts_with(&fs::read(ForGame::open(&path).unwrap()).unwrap()), "{at}");
+            assert!(before.starts_with(&ForGame::open(&path).unwrap().read()), "{at}");
             frames
         };
         // Its first state takes the most room, and sixty frames come before that.
@@ -1674,7 +1674,7 @@ pub(crate) mod tests {
         // A later Podrace may pack it in several pieces, and what isn't one ends it.
         let pieces = before[first..].chunks(before.len() / 3).map(|piece| zstd::bulk::compress(piece, 3).unwrap());
         fs::write(&path, [packed[..first].to_vec(), pieces.collect::<Vec<_>>().concat(), b"PODP".to_vec()].concat()).unwrap();
-        assert_eq!(fs::read(ForGame::open(&path).unwrap()).unwrap(), before);
+        assert_eq!(ForGame::open(&path).unwrap().read(), before);
     }
 
     #[test]
@@ -1731,7 +1731,11 @@ pub(crate) mod tests {
         };
         read_only(true);
 
-        let id = |path: &Path| crate::jump_files::pc_recording(File::open(path).unwrap()).unwrap().0;
+        let id = |path: &Path| {
+            let mut sum = sha2::Sha256::default();
+            std::io::copy(&mut as_recorded(File::open(path).unwrap()).unwrap(), &mut sum).unwrap();
+            format!("{:x}", sha2::Digest::finalize(sum))
+        };
         let about = |path: &Path| (fs::metadata(path).unwrap().modified().unwrap(), id(path), recorded_here(data.path(), path));
         let all = [&own, &theirs, &cut_off, &damaged, &older, &before_1_0, &begun, &locked];
         let before = all.map(|path| (path, fs::read(path).unwrap(), about(path)));
@@ -1741,7 +1745,7 @@ pub(crate) mod tests {
             let found = fs::read(path).unwrap();
             if *path == &own || *path == &theirs {
                 assert!(found.len() * 2 < bytes.len(), "{} of {}", found.len(), bytes.len());
-                assert_eq!(fs::read(ForGame::open(path).unwrap()).unwrap(), *bytes);
+                assert_eq!(ForGame::open(path).unwrap().read(), *bytes);
             } else {
                 assert_eq!(found, *bytes);
             }
@@ -1770,7 +1774,7 @@ pub(crate) mod tests {
         // The game opens it by its name.
         let game = ForGame::open(&path).unwrap();
         now(data.path());
-        assert_eq!(fs::read(game.as_ref()).unwrap(), whole);
+        assert_eq!(game.read(), whole);
         drop(game);
 
         // Something wrote to it since.
@@ -1797,7 +1801,7 @@ pub(crate) mod tests {
         while fs::read(&path).unwrap() == whole && Instant::now() < until {
             std::thread::sleep(Duration::from_millis(5));
         }
-        assert_eq!(fs::read(ForGame::open(&path).unwrap()).unwrap(), whole);
+        assert_eq!(ForGame::open(&path).unwrap().read(), whole);
         assert!(fs::metadata(&path).unwrap().len() * 2 < whole.len() as u64);
         assert!(recorded_here(data.path(), &path));
 
@@ -1822,12 +1826,12 @@ pub(crate) mod tests {
         let root = tempfile::tempdir().unwrap();
         for path in std::env::split_paths(&std::env::var_os("PODRACE_PC_REPLAYS").expect("recordings")) {
             let copy = root.path().join("copy.podrace-pc");
-            fs::copy(ForGame::open(&path).unwrap(), &copy).unwrap();
+            fs::write(&copy, ForGame::open(&path).unwrap().read()).unwrap();
             let (whole, (before, read)) = (fs::read(&copy).unwrap(), timed(|| load(&copy).unwrap()));
             let ((), packing) = timed(|| pack(&copy).unwrap());
             let (game, unpacking) = timed(|| ForGame::open(&copy).unwrap());
             let (after, read_packed) = timed(|| load(&copy).unwrap());
-            assert!(fs::read(game).unwrap() == whole);
+            assert!(game.read() == whole);
             assert_eq!((after.frames, after.seen.length), (before.frames, before.seen.length));
             let (was, is) = (before.size as f64 / 1e6, after.size as f64 / 1e6);
             println!(

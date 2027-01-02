@@ -188,8 +188,13 @@ impl Reader {
     pub(super) fn open(path: &Path) -> Result<Self, OpenError> {
         let file = File::open(path)?;
         let len = file.metadata()?.len();
+        Self::of(file, len)
+    }
+
+    /// `len`: how long that is.
+    pub(super) fn of(from: impl Read + 'static, len: u64) -> Result<Self, OpenError> {
         let mut header = [0; HEADER_SIZE];
-        let mut reader = Self { file: as_recorded(file)?, version: 0, len, sum: 0 };
+        let mut reader = Self { file: as_recorded(from)?, version: 0, len, sum: 0 };
         let whole = reader.fill(&mut header)?;
         if whole && &header[0..4] == GAMECUBE_MAGIC {
             return Err(OpenError::GameCubeReplay);
@@ -538,8 +543,24 @@ pub(super) fn hash_saves(saves: &pc_saves::Saves) -> BTreeMap<String, String> {
     slots.map(|(name, bytes)| (name.clone(), format!("{:x}", Sha256::digest(bytes)))).collect()
 }
 
+/// Whatever a recording can be read from.
+pub trait Source {
+    #[allow(private_interfaces)]
+    fn reader(&self) -> Result<Reader, OpenError>;
+}
+
+impl Source for std::path::PathBuf {
+    #[allow(private_interfaces)]
+    fn reader(&self) -> Result<Reader, OpenError> {
+        Reader::open(self)
+    }
+}
+
 pub(super) fn open_contents(path: &Path) -> Result<Contents, OpenError> {
-    let mut reader = Reader::open(path)?;
+    contents_of(Reader::open(path)?)
+}
+
+pub(super) fn contents_of(mut reader: Reader) -> Result<Contents, OpenError> {
     if !readable(reader.version) {
         return Err(OpenError::UnsupportedFormat(reader.version));
     }

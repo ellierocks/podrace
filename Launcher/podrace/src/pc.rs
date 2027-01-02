@@ -173,6 +173,8 @@ pub struct ReplayPlan {
     /// Let the game load the states saved in the file. They write to its memory, so only for a file
     /// the player trusts.
     pub states: bool,
+    /// How many MiB the moments that a game keeps may take, in the launcher's memory or its own.
+    pub memory: u32,
     pub shown: Shown,
 }
 
@@ -356,6 +358,10 @@ pub fn game_path(path: &Path) -> Result<String, String> {
 }
 
 fn env_path(path: &Path, wine: bool) -> OsString {
+    // Memory has the name that it has (memory_file.rs).
+    if path.to_str().is_some_and(|name| name.starts_with("memory:")) {
+        return path.into();
+    }
     let abs = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
     if wine {
         if let Some(text) = abs.to_str() {
@@ -506,6 +512,7 @@ fn configure_env(
         }
     } else if let Some(plan) = replay {
         command.env("PODRACE_PC_REPLAY", env_path(&plan.path, wine));
+        command.env("PODRACE_PC_REPLAY_MEMORY", plan.memory.to_string());
         if plan.states {
             command.env("PODRACE_PC_REPLAY_STATES", "1");
         }
@@ -1308,6 +1315,7 @@ mod tests {
             names: ["Ada".into(), "Bo".into()],
             mods: vec![shipped("baby-menu"), shipped("other")],
             states: false,
+            memory: 64,
             shown: Shown::Unseen("/tmp/a.txt".into()),
         };
         let configure = |command: &mut Command, plan: &ReplayPlan| {
@@ -1669,6 +1677,7 @@ mod tests {
             names: Default::default(),
             mods: Vec::new(),
             states: false,
+            memory: 64,
             shown: Shown::Unseen("run.txt".into()),
         };
         configure_env(&mut command, false, fullscreen, None, &[], None, None, Some(&plan));

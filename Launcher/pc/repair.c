@@ -849,6 +849,17 @@ BOOL state_build(unsigned frame, uint32_t reason, uint32_t level, uint32_t hash,
     return ok;
 }
 
+// What only the drawing of a step writes, and every game draws others: how much room its buffers have left, where a text
+// goes and two cameras. A state of a file leaves these alone, so that they needn't be trusted.
+static BOOL only_drawn(uint32_t place) {
+    static const uint32_t places[][2] = {{0x779514, 0x779528}, {0x79cc18, 0x79cc50}, {0x7a0b40, 0x7a0b80},
+                                         {PLACE_ARENA + 0x17b60, PLACE_ARENA + 0x17b70}, {PLACE_ARENA + 0x1a280, PLACE_ARENA + 0x1a288}};
+    for (unsigned i = 0; i < ARRAYSIZE(places); ++i)
+        if (place >= places[i][0] && place < places[i][1])
+            return TRUE;
+    return FALSE;
+}
+
 #ifndef REPAIR_TEST
 typedef struct {
     uint32_t lasting[MAX_BLOCKS];
@@ -890,7 +901,9 @@ static BOOL read_state(PlaybackPages *pages, const StateHead *head, const uint32
     for (uint32_t i = 0; i < head->runs;) {
         uint32_t at = words[i++], count = words[i++];
         for (uint32_t n = 0; n < count; ++n, ++i)
-            if (from_file(pages, at + n * 4, &place))
+            if (only_drawn(at + n * 4))
+                continue;
+            else if (from_file(pages, at + n * 4, &place))
                 repair_change(runs, &run, place, words[i]);
             else if (at + n * 4 >= IMAGE_END)
                 return FALSE; // A global this build leaves alone is all that may be missing.
@@ -916,6 +929,68 @@ static BOOL read_state(PlaybackPages *pages, const StateHead *head, const uint32
         fixes[(*fix_count)++] = fix;
     }
     return !runs->full;
+}
+
+// How many words of the game's memory a state would change, where it is from this very step. UINT32_MAX if it doesn't fit.
+uint32_t state_differs(const StateHead *head, const uint8_t *data) {
+    PlaybackPages pages;
+    if (state_base() != head->base || snapshot_pages() != base_pages || base_pages - arena_pages > MAX_BLOCKS ||
+        head->arena != page_start(0) || head->arena_size != arena_pages * PAGE || head->layout != playback_layout(&pages))
+        return UINT32_MAX;
+    uint32_t bytes = (head->runs + head->fixes * STATE_FIX_WORDS) * 4, fix_count = 0, different = 0;
+    uint32_t *words = malloc(bytes + 4);
+    RepairFix *fixes = malloc((head->fixes + 1) * sizeof(*fixes));
+    DWORD *values = malloc((head->fixes + 1) * sizeof(*values));
+    DWORD **want = calloc(base_pages, sizeof(*want)); // What it makes of each page that it has something of.
+    RepairWords runs = {0};
+    BOOL ok = words && fixes && values && want;
+    if (ok) {
+        memcpy(words, data, bytes);
+        memset(&region, 0, sizeof(region));
+        ok = read_state(&pages, head, words, &runs, fixes, &fix_count) && match_fixes(fixes, fix_count, values);
+    }
+    for (unsigned page = 0; ok && page < base_pages; ++page)
+        if (base[page] && (ok = (want[page] = malloc(PAGE)) != NULL))
+            memcpy(want[page], base[page], page_size(page));
+    for (uint32_t i = 0; ok && i < fix_count; ++i)
+        if (fixes[i].kind == FIX_ALIAS) {
+            const unsigned page = fixes[i].from / REPAIR_WORDS;
+            values[i] = (want[page] ? want[page] : (DWORD *)page_start(page))[fixes[i].from % REPAIR_WORDS];
+        }
+    for (uint32_t i = 0, fix = 0; ok && (i < runs.used || fix < fix_count);) {
+        uint32_t place, count = 1;
+        const DWORD *from = &values[fix];
+        if (i < runs.used) {
+            place = runs.words[i] >> 7;
+            count = (runs.words[i++] & 127) + 1;
+            from = (const DWORD *)runs.words + i;
+            i += count;
+        } else {
+            place = fixes[fix++].place;
+        }
+        for (; ok && count--; ++place, ++from) {
+            const unsigned page = place / REPAIR_WORDS;
+            if (!want[page] && (ok = (want[page] = malloc(PAGE)) != NULL))
+                memcpy(want[page], (void *)page_start(page), page_size(page));
+            if (ok)
+                want[page][place % REPAIR_WORDS] = *from;
+        }
+    }
+    for (unsigned page = 0; want && page < base_pages; ++page) {
+        const DWORD *live = (const DWORD *)page_start(page);
+        for (unsigned i = 0; ok && want[page] && i < page_size(page) / 4; ++i)
+            if (want[page][i] != live[i] && !console((DWORD)(live + i)) && !only_drawn(page < arena_pages ? PLACE_ARENA + page * PAGE + i * 4 : (DWORD)(live + i))) {
+                if (!different++)
+                    fprintf(stderr, "Podrace PC: the state at frame %u has %08lx at %p, not %08lx\n", head->frame, want[page][i], live + i, live[i]);
+            }
+        free(want[page]);
+    }
+    free(want);
+    free(runs.words);
+    free(values);
+    free(fixes);
+    free(words);
+    return ok ? different : UINT32_MAX;
 }
 
 BOOL state_apply(const StateHead *head, const uint8_t *data, const char **why) {

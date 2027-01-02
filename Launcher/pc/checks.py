@@ -62,13 +62,16 @@ def quick(_):
     yield ("replay", "--fast --tour --record SAVES/run.podrace-pc", "--play SAVES/run.podrace-pc --tour --untrusted",
            "--play SAVES/run.podrace-pc --tour --seeks 3000,500,2500 --expect 6",
            "--play SAVES/run.podrace-pc --tour --watch --repair-test 1000,3000 --expect 6",
+           # At 3000 and 3500, shortly after a pause began, the picture from before it is still there for a step back.
+           "--play SAVES/run.podrace-pc --tour --watch --lose-device 500",
            # A room that begins differently after a jump, which a state of the recording would make a mix of.
            "--play SAVES/run.podrace-pc --tour --seeks 2500,2000 --repair-test 2764 --expect 6",
            # In each room, its pauses and wipes, and a step or a few on and back from there.
            "--play SAVES/run.podrace-pc --tour --expect 6 --pictures --seeks "
            "3300,1570,4060,700,1600,3470,2704,2703,2710,1650,3250,1449,1452,4150,2735,1445,3495,1100,4062,3488,2000",
-           # Parts of a video, some of which begin in a pause or a wipe.
-           "--play SAVES/run.podrace-pc --tour --films 1100-1140,1452-1492,2710-2750,3495-3535,4062-4102")
+           # Parts of a video, some of which begin in a pause or a wipe. Two begin so late in one that it froze before the
+           # steps which lead to them.
+           "--play SAVES/run.podrace-pc --tour --films 1100-1140,1452-1492,2710-2750,2826-2850,3189-3215,3495-3535,4062-4102")
     yield "delay", "--frames 3000 --latency 10 --latency-change 900:140,1500:10"
     yield "door-p2", "--fast --tour --repair-test 1649 --door-test 1"
 
@@ -133,12 +136,14 @@ def repairs(only):
 
 
 def pictures(only):
-    """A replay of each room, gone through in no order: as the room begins, in the middle of it, and by its end."""
+    """A replay of each room, gone through in no order: as the room begins, in the middle of it, by its end, and around
+    its pause and wipe."""
     for part in groups(only, 6):
         listed = ",".join(map(str, part))
         places = [3250 + 1500 * i + into for i in range(len(part)) for into in (20, 700, 1480)]
         random.Random(len(places)).shuffle(places)
-        yield (f"pictures:{listed}", f"--rooms {listed} --roam --fast --record SAVES/run.podrace-pc",
+        # With other random pads, the pauses can end in a crash of the game's own, or a room is never reached.
+        yield (f"pictures:{listed}", f"--rooms {listed} --roam --pauses --soak 2 --fast --record SAVES/run.podrace-pc",
                f"--rooms {listed} --roam --play SAVES/run.podrace-pc --expect 6 --pictures "
                f"--seeks {','.join(map(str, places))}")
 
