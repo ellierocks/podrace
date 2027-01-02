@@ -2,7 +2,7 @@
 //! (Launcher/cloudflare/src/live.ts). What is said is in podrace_proto::live.
 
 use std::collections::BTreeMap;
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::time::{Duration, Instant};
 
 use futures_util::{SinkExt, StreamExt};
@@ -15,7 +15,7 @@ use tokio_tungstenite::tungstenite::http::Uri;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::WebSocketStream;
 
-use super::{random_string, Shared, HELLO_TIMEOUT, PING_EVERY};
+use super::{guesses, random_string, Shared, HELLO_TIMEOUT, PING_EVERY};
 
 /// Messages waiting for one connection. One that falls this far behind is dropped, comes back and asks for the
 /// rest, so a slow watcher holds up nobody and takes no memory.
@@ -88,8 +88,16 @@ impl Run {
     }
 }
 
-/// Who a connection is, or why it can't be.
-fn enter(state: &Shared, code: &str, hello: ToServer, tx: Sender<Message>) -> Result<(u32, u64), String> {
+/// Who a connection is, or why it can't be. `from` is what the client's address is counted under
+/// (guesses.rs), or None for one that is never limited.
+fn enter(
+    state: &Shared,
+    code: &str,
+    hello: ToServer,
+    tx: Sender<Message>,
+    from: Option<IpAddr>,
+    now: Instant,
+) -> Result<(u32, u64), String> {
     let mut s = state.lock().unwrap();
     s.next_conn += 1;
     let conn = s.next_conn;
@@ -116,21 +124,35 @@ fn enter(state: &Shared, code: &str, hello: ToServer, tx: Sender<Message>) -> Re
             Ok((0, conn))
         }
         ToServer::Watch { name, token, .. } => {
-            let run = s.live.get_mut(code).ok_or("Nobody is sharing a run with that code.")?;
             let id = if let Some(token) = token {
+                let gone = || "You're no longer in this run.".to_string();
+                let run = s.live.get_mut(code).ok_or_else(gone)?;
                 let known = run.seats.iter().find(|(&id, seat)| id != 0 && seat.token == token);
-                *known.ok_or("You're no longer in this run.")?.0
-            } else if run.started {
-                return Err("It's too late to join: this run has started. You can watch the next one.".into());
-            } else if run.seats.len() > MAX_WATCHERS {
-                return Err("Too many people are watching this run.".into());
+                *known.ok_or_else(gone)?.0
             } else {
-                let id = (1..).find(|id| !run.seats.contains_key(id)).unwrap();
-                let name = name.trim().chars().take(24).collect();
-                let token = random_string(b"0123456789abcdef", 32);
-                run.seats.insert(id, Seat { tx: None, conn, token, name, ready: false });
-                id
+                // Guessing codes is slowed down: guesses.rs says what counts.
+                if from.is_some_and(|from| s.live_guesses.refused(from, now)) {
+                    return Err(guesses::TOO_MANY_WATCH.into());
+                }
+                let Some(run) = s.live.get_mut(code) else {
+                    if let Some(from) = from {
+                        s.live_guesses.wrong(from, code, now);
+                    }
+                    return Err("Nobody is sharing a run with that code.".into());
+                };
+                if run.started {
+                    return Err("It's too late to join: this run has started. You can watch the next one.".into());
+                } else if run.seats.len() > MAX_WATCHERS {
+                    return Err("Too many people are watching this run.".into());
+                } else {
+                    let id = (1..).find(|id| !run.seats.contains_key(id)).unwrap();
+                    let name = name.trim().chars().take(24).collect();
+                    let token = random_string(b"0123456789abcdef", 32);
+                    run.seats.insert(id, Seat { tx: None, conn, token, name, ready: false });
+                    id
+                }
             };
+            let run = s.live.get_mut(code).unwrap();
             let player = run.seats[&0].tx.is_some();
             let seat = run.seats.get_mut(&id).unwrap();
             (seat.tx, seat.conn) = (Some(tx), conn);
@@ -238,7 +260,8 @@ pub async fn connection(ws: WebSocketStream<TcpStream>, addr: SocketAddr, state:
     };
     let Some(hello) = hello.filter(|_| !code.is_empty()) else { return };
     let (tx, mut rx): (_, Receiver<Message>) = channel(QUEUE);
-    let (id, conn) = match enter(state, &code, hello, tx) {
+    let from = guesses::key(addr.ip());
+    let (id, conn) = match enter(state, &code, hello, tx, from, Instant::now()) {
         Ok(entered) => entered,
         Err(why) => {
             if !why.is_empty() {
@@ -283,4 +306,190 @@ pub async fn connection(ws: WebSocketStream<TcpStream>, addr: SocketAddr, state:
     }
     let _ = sink.close().await;
     left(state, &code, id, conn);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use podrace_proto::CODE_ALPHABET;
+    use tokio::net::TcpListener;
+
+    fn from(address: &str) -> Option<IpAddr> {
+        guesses::key(address.parse().unwrap())
+    }
+
+    fn wrong_codes(n: usize) -> Vec<String> {
+        let letters = || CODE_ALPHABET.iter().map(|&b| b as char);
+        letters().flat_map(|a| letters().map(move |b| format!("ZZZ{a}{b}"))).take(n).collect()
+    }
+
+    fn open_run(state: &Shared, code: &str, from: Option<IpAddr>, token: Option<String>, now: Instant) -> (Result<(u32, u64), String>, Receiver<Message>) {
+        let (tx, rx) = channel(QUEUE);
+        let hello = ToServer::Open { protocol: PROTOCOL, token, about: About::default() };
+        (enter(state, code, hello, tx, from, now), rx)
+    }
+
+    fn try_watch(state: &Shared, code: &str, token: Option<String>, from: Option<IpAddr>, now: Instant) -> (Result<(u32, u64), String>, Receiver<Message>) {
+        let (tx, rx) = channel(QUEUE);
+        let hello = ToServer::Watch { protocol: PROTOCOL, name: "Ada".into(), token };
+        (enter(state, code, hello, tx, from, now), rx)
+    }
+
+    fn opened_token(rx: &mut Receiver<Message>) -> String {
+        let Message::Text(text) = rx.try_recv().unwrap() else { panic!("expected text") };
+        let FromServer::Opened { token } = serde_json::from_str(&text).unwrap() else { panic!("{text}") };
+        token
+    }
+
+    fn watching_token(rx: &mut Receiver<Message>) -> String {
+        let Message::Text(text) = rx.try_recv().unwrap() else { panic!("expected text") };
+        let FromServer::Watching { token, .. } = serde_json::from_str(&text).unwrap() else { panic!("{text}") };
+        token
+    }
+
+    #[test]
+    fn too_many_wrong_watch_codes_are_refused_for_a_while() {
+        let state = Shared::default();
+        let (home, other) = (from("203.0.113.5"), from("203.0.113.6"));
+        let start = Instant::now();
+        let secs = |n: u64| start + Duration::from_secs(n);
+        let wrong = wrong_codes(guesses::MAX_WRONG_CODES + 1);
+        let no_run = || Err("Nobody is sharing a run with that code.".to_string());
+        let too_many = || Err(guesses::TOO_MANY_WATCH.to_string());
+        let gone = || Err("You're no longer in this run.".to_string());
+
+        let (res, mut player_rx) = open_run(&state, "KDRTW", home, None, secs(0));
+        assert!(res.is_ok());
+        let player_token = opened_token(&mut player_rx);
+
+        // Mistyping a few times still lets a watcher in.
+        for code in &wrong[..3] {
+            assert_eq!(try_watch(&state, code, None, home, secs(1)).0, no_run());
+        }
+        let (res, mut watcher_rx) = try_watch(&state, "KDRTW", None, home, secs(2));
+        let (wid, wconn) = res.unwrap();
+        let watcher_token = watching_token(&mut watcher_rx);
+
+        // The tenth different wrong code is answered; afterwards joins by code are refused.
+        for code in &wrong[3..guesses::MAX_WRONG_CODES] {
+            assert_eq!(try_watch(&state, code, None, home, secs(3)).0, no_run());
+        }
+        for code in ["KDRTW", wrong[10].as_str(), wrong[0].as_str()] {
+            assert_eq!(try_watch(&state, code, None, home, secs(4)).0, too_many());
+        }
+        assert_eq!(try_watch(&state, "KDRTW", None, home, secs(62)).0, too_many());
+
+        // Player's own launcher and reconnecting watchers are never locked out.
+        assert!(open_run(&state, "KDRTW", home, Some(player_token), secs(5)).0.is_ok());
+        assert!(open_run(&state, "MNPQR", home, None, secs(5)).0.is_ok());
+        assert!(try_watch(&state, "KDRTW", Some(watcher_token), home, secs(5)).0.is_ok());
+        // A wrong token answers the same whether the run exists or not.
+        assert_eq!(try_watch(&state, "KDRTW", Some("0".repeat(32)), home, secs(5)).0, gone());
+        assert_eq!(try_watch(&state, &wrong[0], Some("0".repeat(32)), home, secs(5)).0, gone());
+        // Everyone else gets in.
+        assert!(try_watch(&state, "KDRTW", None, other, secs(5)).0.is_ok());
+
+        // A minute after the tenth wrong code, the block is over.
+        left(&state, "KDRTW", wid, wconn);
+        assert!(try_watch(&state, "KDRTW", None, home, secs(63)).0.is_ok());
+        assert_eq!(try_watch(&state, &wrong[0], None, home, secs(64)).0, no_run());
+    }
+
+    #[test]
+    fn only_different_wrong_watch_codes_count() {
+        let state = Shared::default();
+        let (home, other) = (from("2001:db8:1:2::5"), from("2001:db8:1:3::5"));
+        let now = Instant::now();
+        let wrong = wrong_codes(guesses::MAX_WRONG_CODES);
+        let no_run = || Err("Nobody is sharing a run with that code.".to_string());
+        let too_many = || Err(guesses::TOO_MANY_WATCH.to_string());
+
+        assert!(open_run(&state, "START", other, None, now).0.is_ok());
+        state.lock().unwrap().live.get_mut("START").unwrap().started = true;
+        assert!(open_run(&state, "OPENS", other, None, now).0.is_ok());
+
+        for code in &wrong[..guesses::MAX_WRONG_CODES - 1] {
+            assert_eq!(try_watch(&state, code, None, home, now).0, no_run());
+        }
+        // Repeats, a started run, and getting in don't count; getting in doesn't clear the count.
+        for _ in 0..guesses::MAX_WRONG_CODES {
+            assert_eq!(try_watch(&state, &wrong[0], None, home, now).0, no_run());
+            assert_eq!(
+                try_watch(&state, "START", None, home, now).0,
+                Err("It's too late to join: this run has started. You can watch the next one.".into())
+            );
+        }
+        let (wid, wconn) = try_watch(&state, "OPENS", None, home, now).0.unwrap();
+        left(&state, "OPENS", wid, wconn);
+
+        let last = &wrong[guesses::MAX_WRONG_CODES - 1];
+        assert_eq!(try_watch(&state, last, None, home, now).0, no_run());
+        assert_eq!(try_watch(&state, "OPENS", None, home, now).0, too_many());
+        // Same IPv6 /64 is refused; next /64 is not.
+        assert_eq!(try_watch(&state, "OPENS", None, from("2001:db8:1:2:9::1"), now).0, too_many());
+        assert!(try_watch(&state, "OPENS", None, from("2001:db8:1:3:9::1"), now).0.is_ok());
+        // Loopback is never limited.
+        for code in wrong_codes(guesses::MAX_WRONG_CODES * 2) {
+            assert_eq!(try_watch(&state, &code, None, None, now).0, no_run());
+        }
+    }
+
+    async fn connect_live(
+        listener: &TcpListener,
+        state: &Shared,
+        code: &str,
+        from: &str,
+        hello: serde_json::Value,
+    ) -> WebSocketStream<TcpStream> {
+        let address = listener.local_addr().unwrap();
+        let tcp = TcpStream::connect(address).await.unwrap();
+        let (stream, _) = listener.accept().await.unwrap();
+        let (state, from) = (state.clone(), SocketAddr::new(from.parse().unwrap(), 4000));
+        tokio::spawn(async move { super::super::connection(stream, from, &state).await });
+        let (mut ws, _) = tokio_tungstenite::client_async(format!("ws://{address}/live?code={code}"), tcp)
+            .await
+            .unwrap();
+        ws.send(Message::text(hello.to_string())).await.unwrap();
+        ws
+    }
+
+    async fn next_json(ws: &mut WebSocketStream<TcpStream>) -> serde_json::Value {
+        let Message::Text(text) =
+            tokio::time::timeout(Duration::from_secs(5), ws.next()).await.unwrap().unwrap().unwrap()
+        else {
+            panic!("expected text");
+        };
+        serde_json::from_str(&text).unwrap()
+    }
+
+    #[tokio::test]
+    async fn live_connections_are_limited_by_their_address() {
+        use serde_json::json;
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let state = Shared::default();
+
+        let mut host =
+            connect_live(&listener, &state, "KDRTW", "203.0.113.5", json!({ "t": "open", "protocol": PROTOCOL, "about": {} }))
+                .await;
+        assert_eq!(next_json(&mut host).await["t"], "opened");
+        let wrong = wrong_codes(guesses::MAX_WRONG_CODES);
+        for (i, code) in wrong.iter().enumerate() {
+            for from in [format!("2001:db8:1:2::{i:x}"), "203.0.113.5".into(), "127.0.0.1".into(), "::1".into()] {
+                let mut ws =
+                    connect_live(&listener, &state, code, &from, json!({ "t": "watch", "protocol": PROTOCOL, "name": "G" })).await;
+                assert_eq!(next_json(&mut ws).await["message"], "Nobody is sharing a run with that code.");
+            }
+        }
+        for from in ["2001:db8:1:2:ffff::1", "203.0.113.5", "::ffff:203.0.113.5"] {
+            let mut ws =
+                connect_live(&listener, &state, "KDRTW", from, json!({ "t": "watch", "protocol": PROTOCOL, "name": "G" })).await;
+            assert_eq!(next_json(&mut ws).await["message"], guesses::TOO_MANY_WATCH);
+        }
+        // Other addresses still get in.
+        for from in ["2001:db8:1:3::1", "127.0.0.1"] {
+            let mut ws =
+                connect_live(&listener, &state, "KDRTW", from, json!({ "t": "watch", "protocol": PROTOCOL, "name": "Bo" })).await;
+            assert_eq!(next_json(&mut ws).await["t"], "watching");
+        }
+    }
 }

@@ -35,6 +35,7 @@ pub(crate) const BLOCK: Duration = Duration::from_secs(60);
 /// Addresses remembered at once. More than these, and the one that had least time left goes.
 pub(crate) const MAX_ADDRESSES: usize = 4096;
 pub(crate) const TOO_MANY: &str = "Too many wrong room codes. Wait a minute and try again.";
+pub(crate) const TOO_MANY_WATCH: &str = "Too many wrong watch codes. Wait a minute and try again.";
 
 struct Entry {
     /// When this is forgotten: the end of the window, or of the refusals.

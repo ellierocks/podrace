@@ -1135,39 +1135,209 @@ fn join(shared: &Shared, parts: &[Part]) -> Result<u64, String> {
     Ok(added)
 }
 
+/// Prefix of the temporary working folder created beside an exported video.
+const WORK_PREFIX: &str = ".podrace-video-";
+/// Subfolder in Podrace's data directory where active export working folders are remembered.
+const WORK_DIR: &str = "video-work";
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Remembered {
+    path: PathBuf,
+    /// On Unix, the device ID of the folder's filesystem when created, so an unmounted mountpoint
+    /// is told apart from a folder that was already deleted.
+    #[serde(default)]
+    #[cfg_attr(not(unix), allow(dead_code))]
+    dev: Option<u64>,
+}
+
+/// Record of an active export's working folder in Podrace's data directory. The lock on `record`
+/// stays held until the export finishes or the process ends, so another Podrace won't delete it.
+struct WorkRecord {
+    record: PathBuf,
+    folder: PathBuf,
+    lock: Option<std::fs::File>,
+}
+
+fn remember_work(data: &Path, dir: &Path) -> Option<WorkRecord> {
+    let folder = std::path::absolute(dir).unwrap_or_else(|_| dir.to_path_buf());
+    let work = data.join(WORK_DIR);
+    std::fs::create_dir_all(&work).ok()?;
+    let (record, mut file) = (0..16).find_map(|_| {
+        let path = work.join(format!("{:016x}.json", fastrand::u64(..)));
+        let file = std::fs::File::options().read(true).write(true).create_new(true).open(&path).ok()?;
+        Some((path, file))
+    })?;
+    if file.try_lock().is_err() {
+        drop(file);
+        let _ = std::fs::remove_file(&record);
+        return None;
+    }
+    #[cfg(unix)]
+    let dev = {
+        use std::os::unix::fs::MetadataExt;
+        std::fs::symlink_metadata(&folder).ok().map(|meta| meta.dev())
+    };
+    #[cfg(not(unix))]
+    let dev = None;
+    let Ok(bytes) = serde_json::to_vec(&Remembered { path: folder.clone(), dev }) else {
+        drop(file);
+        let _ = std::fs::remove_file(&record);
+        return None;
+    };
+    if file.write_all(&bytes).is_err() {
+        drop(file);
+        let _ = std::fs::remove_file(&record);
+        return None;
+    }
+    let _ = file.flush();
+    Some(WorkRecord { record, folder, lock: Some(file) })
+}
+
+fn is_link(meta: &std::fs::Metadata) -> bool {
+    if meta.file_type().is_symlink() {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+        if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return true;
+        }
+    }
+    false
+}
+
+/// Whether the drive and parent folder of a remembered export are present, so a missing working
+/// folder means it was already deleted rather than on an unplugged drive.
+fn drive_present(remembered: &Remembered) -> bool {
+    let Some(parent) = remembered.path.parent() else {
+        return false;
+    };
+    let Ok(meta) = std::fs::metadata(parent) else {
+        return false;
+    };
+    if !meta.is_dir() {
+        return false;
+    }
+    #[cfg(unix)]
+    if let Some(dev) = remembered.dev {
+        use std::os::unix::fs::MetadataExt;
+        if meta.dev() != dev {
+            return false;
+        }
+    }
+    true
+}
+
+fn clean_up_record(record_path: &Path) {
+    if record_path.extension().and_then(|e| e.to_str()) != Some("json") {
+        return;
+    }
+    let Ok(mut file) = std::fs::File::options().read(true).write(true).open(record_path) else {
+        return;
+    };
+    // Still held by a running export (or lockable state couldn't be confirmed): leave alone.
+    if file.try_lock().is_err() {
+        return;
+    }
+    let mut text = String::new();
+    let remembered: Remembered = match file.read_to_string(&mut text).ok().and_then(|_| serde_json::from_str(&text).ok()) {
+        Some(remembered) => remembered,
+        None => {
+            drop(file);
+            let _ = std::fs::remove_file(record_path);
+            return;
+        }
+    };
+    let valid_name = remembered
+        .path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| name.starts_with(WORK_PREFIX));
+    if !valid_name {
+        drop(file);
+        let _ = std::fs::remove_file(record_path);
+        return;
+    }
+    match std::fs::symlink_metadata(&remembered.path) {
+        Ok(meta) => {
+            if is_link(&meta) || !meta.file_type().is_dir() {
+                drop(file);
+                let _ = std::fs::remove_file(record_path);
+                return;
+            }
+            match std::fs::remove_dir_all(&remembered.path) {
+                Ok(()) => {
+                    drop(file);
+                    let _ = std::fs::remove_file(record_path);
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    drop(file);
+                    let _ = std::fs::remove_file(record_path);
+                }
+                Err(_) => {}
+            }
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            if drive_present(&remembered) {
+                drop(file);
+                let _ = std::fs::remove_file(record_path);
+            }
+        }
+        Err(_) => {}
+    }
+}
+
+/// Removes working folders left beside videos by exports that were cut off. Only remembered
+/// folders in `data` with `.podrace-video-` names, that aren't links and aren't running in another
+/// Podrace, are removed. Folders on drives that aren't plugged in are tried again at a later start.
+pub fn clean_up(data: &Path) {
+    let Ok(entries) = std::fs::read_dir(data.join(WORK_DIR)) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        clean_up_record(&entry.path());
+    }
+}
+
 /// A video being made. Dropping it stops the work and removes what was written so far.
 pub struct Job {
     shared: Arc<Shared>,
     ports: Vec<u16>,
-    _dir: tempfile::TempDir,
+    dir: Option<tempfile::TempDir>,
+    record: Option<WorkRecord>,
 }
 
 impl Job {
     /// Waits for `parts` games, which are to be started with `ports` after this. `wake` is called when
     /// `state` has something new.
     pub fn start(
+        data: &Path,
         ffmpeg: PathBuf,
         encoder: Encoder,
         wish: Wish,
         parts: usize,
         wake: impl Fn() + Send + Sync + 'static,
     ) -> Result<Job, String> {
-        Self::begin(ffmpeg, encoder, wish, parts, false, SOUND_SHARE, wake)
+        Self::begin(data, ffmpeg, encoder, wish, parts, false, SOUND_SHARE, wake)
     }
 
     /// The same for a run whose parts are recordings of their own, such as a combined GameCube run: each is
     /// timed from its own start, and the video has them one after the other with nothing between.
     pub fn start_apart(
+        data: &Path,
         ffmpeg: PathBuf,
         encoder: Encoder,
         wish: Wish,
         parts: usize,
         wake: impl Fn() + Send + Sync + 'static,
     ) -> Result<Job, String> {
-        Self::begin(ffmpeg, encoder, wish, parts, true, SOUND_SHARE, wake)
+        Self::begin(data, ffmpeg, encoder, wish, parts, true, SOUND_SHARE, wake)
     }
 
     fn begin(
+        data: &Path,
         ffmpeg: PathBuf,
         encoder: Encoder,
         wish: Wish,
@@ -1178,7 +1348,7 @@ impl Job {
     ) -> Result<Job, String> {
         let folder = wish.out.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
         let dir = tempfile::Builder::new()
-            .prefix(".podrace-video-")
+            .prefix(WORK_PREFIX)
             .tempdir_in(folder)
             .map_err(|e| match e.kind() {
                 std::io::ErrorKind::StorageFull => FULL.into(),
@@ -1193,6 +1363,7 @@ impl Job {
             .map(|l| l.local_addr().map(|a| a.port()))
             .collect::<Result<_, _>>()
             .map_err(|e| e.to_string())?;
+        let record = remember_work(data, dir.path());
         static VIDEOS: AtomicU64 = AtomicU64::new(0);
         let video = VIDEOS.fetch_add(1, Ordering::Relaxed);
         let rings = (0..listeners.len()).map(|part| Ring::create(&format!("{video}-{part}"), wish.width, wish.height)).collect();
@@ -1261,7 +1432,7 @@ impl Job {
                 Err(why) => work.fail(why),
             }
         });
-        Ok(Job { shared, ports, _dir: dir })
+        Ok(Job { shared, ports, dir: Some(dir), record })
     }
 
     /// Where each part's game sends to (`PODRACE_VIDEO`).
@@ -1331,6 +1502,13 @@ impl Drop for Job {
         self.shared.halt();
         for child in self.shared.children.lock().unwrap().iter_mut() {
             let _ = child.wait();
+        }
+        let removed = self.dir.take().is_none_or(|dir| dir.close().is_ok());
+        if let Some(mut record) = self.record.take() {
+            record.lock.take();
+            if removed || !record.folder.exists() {
+                let _ = std::fs::remove_file(&record.record);
+            }
         }
     }
 }
@@ -1453,8 +1631,9 @@ mod tests {
         for ((width, height), encoder) in sizes.into_iter().flat_map(|size| ways(&maker(&ffmpeg), size).into_iter().map(move |way| (size, way))) {
             let reads = encoder.reads;
             let dir = tempfile::tempdir().unwrap();
+            let data = tempfile::tempdir().unwrap();
             let wish = Wish { out: dir.path().join("run.mp4"), width, height };
-            let job = Job::start(maker(&ffmpeg), encoder, wish.clone(), 2, || {}).unwrap();
+            let job = Job::start(data.path(), maker(&ffmpeg), encoder, wish.clone(), 2, || {}).unwrap();
             if env_parts(&job.env(0)).1.is_none() {
                 eprintln!("no shared memory here: skipped");
                 return;
@@ -1557,12 +1736,13 @@ mod tests {
             return;
         };
         let dir = tempfile::tempdir().unwrap();
+        let data = tempfile::tempdir().unwrap();
         let wish = Wish {
             out: dir.path().join("run.mp4"),
             width: 64,
             height: 48,
         };
-        let job = Job::start(maker(&ffmpeg), software(), wish.clone(), 2, || {}).unwrap();
+        let job = Job::start(data.path(), maker(&ffmpeg), software(), wish.clone(), 2, || {}).unwrap();
         let cut = 90 * 1_000_000_000 / 60;
         let games: Vec<_> = [(0, 0, 90), (1, cut, 150)]
             .into_iter()
@@ -1621,13 +1801,14 @@ mod tests {
             return;
         };
         let dir = tempfile::tempdir().unwrap();
+        let data = tempfile::tempdir().unwrap();
         let wish = Wish {
             out: dir.path().join("run.mp4"),
             width: 64,
             height: 48,
         };
         // Shares of a second and a bit, which don't end where the parts do.
-        let job = Job::begin(maker(&ffmpeg), software(), wish.clone(), 2, false, 50_000, || {}).unwrap();
+        let job = Job::begin(data.path(), maker(&ffmpeg), software(), wish.clone(), 2, false, 50_000, || {}).unwrap();
         let cut = 250 * 1_000_000_000 / 60;
         play(job.ports()[0], &wish, 0, 250, true);
         play(job.ports()[1], &wish, cut, 230, true);
@@ -1701,12 +1882,13 @@ mod tests {
             return;
         };
         let dir = tempfile::tempdir().unwrap();
+        let data = tempfile::tempdir().unwrap();
         let wish = Wish {
             out: dir.path().join("run.mp4"),
             width: 64,
             height: 48,
         };
-        let job = Job::start(maker(&ffmpeg), software(), wish.clone(), 2, || {}).unwrap();
+        let job = Job::start(data.path(), maker(&ffmpeg), software(), wish.clone(), 2, || {}).unwrap();
         // The first ends at half a second, and the second begins a tenth of one later.
         play(job.ports()[0], &wish, 0, 30, true);
         play(job.ports()[1], &wish, 600_000_000, 30, true);
@@ -1761,12 +1943,13 @@ mod tests {
             return;
         };
         let dir = tempfile::tempdir().unwrap();
+        let data = tempfile::tempdir().unwrap();
         let wish = Wish {
             out: dir.path().join("run.mp4"),
             width: 64,
             height: 48,
         };
-        let job = Job::start_apart(maker(&ffmpeg), software(), wish.clone(), 2, || {}).unwrap();
+        let job = Job::start_apart(data.path(), maker(&ffmpeg), software(), wish.clone(), 2, || {}).unwrap();
         for (part, frames) in [(0, 90), (1, 150)] {
             let (port, wish) = (job.ports()[part], wish.clone());
             std::thread::spawn(move || play(port, &wish, 0, frames, true)).join().unwrap();
@@ -1785,12 +1968,13 @@ mod tests {
             return;
         };
         let dir = tempfile::tempdir().unwrap();
+        let data = tempfile::tempdir().unwrap();
         let wish = Wish {
             out: dir.path().join("run.mp4"),
             width: 64,
             height: 48,
         };
-        let job = Job::start(maker(&ffmpeg), software(), wish.clone(), 2, || {}).unwrap();
+        let job = Job::start(data.path(), maker(&ffmpeg), software(), wish.clone(), 2, || {}).unwrap();
         play(job.ports()[0], &wish, 0, 30, true);
         play(job.ports()[1], &wish, 400_000_000, 30, true);
         assert!(matches!(wait(&job), State::Failed(why) if why.contains("don't fit")));
@@ -1804,12 +1988,13 @@ mod tests {
             return;
         };
         let dir = tempfile::tempdir().unwrap();
+        let data = tempfile::tempdir().unwrap();
         let wish = Wish {
             out: dir.path().join("run.mp4"),
             width: 64,
             height: 48,
         };
-        let job = Job::start(maker(&ffmpeg), software(), wish.clone(), 1, || {}).unwrap();
+        let job = Job::start(data.path(), maker(&ffmpeg), software(), wish.clone(), 1, || {}).unwrap();
         play(job.ports()[0], &wish, 0, 30, false);
         assert_eq!(wait(&job), State::Failed(NOT_AS_RECORDED.into()));
         assert!(!wish.out.exists());
@@ -1822,12 +2007,13 @@ mod tests {
             return;
         };
         let dir = tempfile::tempdir().unwrap();
+        let data = tempfile::tempdir().unwrap();
         let wish = Wish {
             out: dir.path().join("run.mp4"),
             width: 64,
             height: 48,
         };
-        let job = Job::start(maker(&ffmpeg), software(), wish.clone(), 1, || {}).unwrap();
+        let job = Job::start(data.path(), maker(&ffmpeg), software(), wish.clone(), 1, || {}).unwrap();
         drop(TcpStream::connect((Ipv4Addr::LOCALHOST, job.ports()[0])).unwrap());
         assert!(matches!(wait(&job), State::Failed(why) if why.contains("stopped sending")));
         assert!(!wish.out.exists());
@@ -1837,12 +2023,13 @@ mod tests {
     #[test]
     fn a_game_that_closes_before_it_connects_fails_the_video() {
         let dir = tempfile::tempdir().unwrap();
+        let data = tempfile::tempdir().unwrap();
         let wish = Wish {
             out: dir.path().join("run.mp4"),
             width: 64,
             height: 48,
         };
-        let job = Job::start("ffmpeg".into(), software(), wish.clone(), 2, || {}).unwrap();
+        let job = Job::start(data.path(), "ffmpeg".into(), software(), wish.clone(), 2, || {}).unwrap();
         job.games().closed(1, "couldn't find the disc");
         assert_eq!(wait(&job), State::Failed("The game closed before it showed anything. couldn't find the disc".into()));
         assert!(!wish.out.exists());
@@ -1853,9 +2040,10 @@ mod tests {
     #[test]
     fn an_encoder_that_stops_says_why_itself() {
         let dir = tempfile::tempdir().unwrap();
+        let data = tempfile::tempdir().unwrap();
         // More than the pipe holds.
         let wish = Wish { out: dir.path().join("run.mp4"), width: 640, height: 480 };
-        let job = Job::start("false".into(), software(), wish.clone(), 1, || {}).unwrap();
+        let job = Job::start(data.path(), "false".into(), software(), wish.clone(), 1, || {}).unwrap();
         let (port, game) = (job.ports()[0], wish.clone());
         let game = std::thread::spawn(move || play(port, &game, 0, 60, true));
         assert_eq!(wait(&job), State::Failed("The encoder stopped.".into()));
@@ -1888,5 +2076,113 @@ mod tests {
         let all = encoders();
         assert!(!all.last().unwrap().hardware);
         assert!(all[..all.len() - 1].iter().all(|e| e.hardware));
+    }
+
+    #[test]
+    fn clean_up_removes_only_remembered_stopped_work_folders() {
+        let data = tempfile::tempdir().unwrap();
+        let out = tempfile::tempdir().unwrap();
+
+        // A running export's working folder is remembered and locked, so clean_up leaves it alone.
+        let wish = Wish { out: out.path().join("run.mp4"), width: 64, height: 48 };
+        let running = Job::start(data.path(), "ffmpeg".into(), software(), wish, 1, || {}).unwrap();
+        let running_dir = running.shared.dir.clone();
+        assert!(running_dir.is_dir());
+
+        // A cut-off export: remembered folder exists, lock was released when its process died.
+        let leftover = out.path().join(format!("{WORK_PREFIX}leftover"));
+        std::fs::create_dir(&leftover).unwrap();
+        std::fs::write(leftover.join("0.pcm"), b"big").unwrap();
+        let record = remember_work(data.path(), &leftover).unwrap();
+        drop(record); // Lock released, folder stays (like a crash or power cut).
+
+        // An unremembered folder with the same prefix beside the video is never searched or touched.
+        let stranger = out.path().join(format!("{WORK_PREFIX}unremembered"));
+        std::fs::create_dir(&stranger).unwrap();
+
+        // A remembered path without the prefix is refused and its folder is left alone.
+        let wrong_name = out.path().join("not-our-folder");
+        std::fs::create_dir(&wrong_name).unwrap();
+        let wrong_record = remember_work(data.path(), &wrong_name).unwrap();
+        drop(wrong_record);
+
+        // A remembered folder on a drive that isn't plugged in stays remembered for a later start.
+        let drive = out.path().join("removable");
+        let on_drive = drive.join(format!("{WORK_PREFIX}drive"));
+        std::fs::create_dir_all(&on_drive).unwrap();
+        let drive_record = remember_work(data.path(), &on_drive).unwrap();
+        let drive_record_path = drive_record.record.clone();
+        drop(drive_record);
+        // Simulate unplugging the drive by moving its mount point away.
+        let unplugged = out.path().join("unplugged");
+        std::fs::rename(&drive, &unplugged).unwrap();
+
+        clean_up(data.path());
+
+        assert!(running_dir.is_dir(), "running export must stay");
+        assert!(!leftover.exists(), "cut-off export's folder must be removed");
+        assert!(stranger.is_dir(), "unremembered folder must never be touched");
+        assert!(wrong_name.is_dir(), "folder without prefix must never be deleted");
+        assert!(drive_record_path.is_file(), "unplugged drive must stay remembered");
+
+        // Plug the drive back in and start Podrace again: now the leftover goes.
+        std::fs::rename(&unplugged, &drive).unwrap();
+        clean_up(data.path());
+        assert!(!on_drive.exists(), "replugged drive's leftover must be removed");
+        assert!(!drive_record_path.exists(), "record goes once folder is removed");
+
+        // Stopping the running job cleanly removes its folder and its record too.
+        drop(running);
+        assert!(!running_dir.exists());
+        assert_eq!(std::fs::read_dir(data.path().join(WORK_DIR)).unwrap().count(), 0);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn clean_up_never_deletes_a_symlink_or_its_target() {
+        let data = tempfile::tempdir().unwrap();
+        let out = tempfile::tempdir().unwrap();
+        let target = out.path().join("keep-me");
+        std::fs::create_dir(&target).unwrap();
+        std::fs::write(target.join("important.txt"), b"keep").unwrap();
+
+        let link = out.path().join(format!("{WORK_PREFIX}link"));
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        let record = remember_work(data.path(), &link).unwrap();
+        let record_path = record.record.clone();
+        drop(record);
+
+        clean_up(data.path());
+
+        assert!(link.is_symlink(), "symlink itself must not be removed");
+        assert!(target.join("important.txt").is_file(), "symlink target must stay intact");
+        assert!(!record_path.exists(), "bad record is forgotten");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn clean_up_keeps_record_when_mountpoint_has_different_device() {
+        let data = tempfile::tempdir().unwrap();
+        let out = tempfile::tempdir().unwrap();
+        let mountpoint = out.path().join("mnt");
+        std::fs::create_dir(&mountpoint).unwrap();
+        let missing = mountpoint.join(format!("{WORK_PREFIX}unmounted"));
+        let work = data.path().join(WORK_DIR);
+        std::fs::create_dir_all(&work).unwrap();
+        let record_path = work.join("unmounted.json");
+        use std::os::unix::fs::MetadataExt;
+        let other_dev = std::fs::metadata(&mountpoint).unwrap().dev().wrapping_add(1);
+        let bytes = serde_json::to_vec(&Remembered { path: missing.clone(), dev: Some(other_dev) }).unwrap();
+        std::fs::write(&record_path, bytes).unwrap();
+
+        // Mountpoint exists on root fs, not the export's device: keep the record.
+        clean_up(data.path());
+        assert!(record_path.is_file());
+
+        // Once the folder reappears (drive mounted again), clean_up deletes it.
+        std::fs::create_dir(&missing).unwrap();
+        clean_up(data.path());
+        assert!(!missing.exists());
+        assert!(!record_path.exists());
     }
 }

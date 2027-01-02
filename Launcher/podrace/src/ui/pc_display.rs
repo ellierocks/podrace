@@ -94,18 +94,11 @@ pub(super) fn pc_display_options(
     });
     if let Some(effect) = wayland {
         use pc::wayland::Effect;
-        let about = match effect {
-            Effect::Sharper => {
-                "Your desktop stretches X11 games, so they look blocky. With this on, the game draws at your screen's \
-                 full resolution."
-            }
-            _ => "Runs the game without XWayland. On this desktop it should look and feel the same.",
-        };
         setting_switch(
             ui,
             "Native Wayland",
             &mut s.pc_wayland,
-            &format!("{about} It needs another Wine, about 75 MB to download."),
+            &wayland_description(effect),
         );
         if effect == Effect::SizeMayBeWrong && !s.pc_windowed {
             let warning = "Your screens have different sizes, so in fullscreen the picture may be too small or cut off. \
@@ -142,5 +135,29 @@ pub(super) fn pc_display_options(
                  its position here.",
             );
         });
+    }
+}
+
+fn wayland_description(effect: pc::wayland::Effect) -> String {
+    let about = match effect {
+        pc::wayland::Effect::Sharper => {
+            "Your desktop stretches X11 games, so they look blocky. With this on, the game draws at your screen's \
+             full resolution."
+        }
+        _ => "Runs the game without XWayland. On this desktop it should look and feel the same.",
+    };
+    format!("{about} It needs another Wine, about 75 MB to download and 700 MB on your disk.")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wayland_option_says_both_download_and_disk_size() {
+        for effect in [pc::wayland::Effect::Sharper, pc::wayland::Effect::Same, pc::wayland::Effect::SizeMayBeWrong] {
+            let text = wayland_description(effect);
+            assert!(text.contains("75 MB") && text.contains("700 MB"), "{text}");
+        }
     }
 }
