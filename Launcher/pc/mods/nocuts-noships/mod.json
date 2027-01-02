@@ -1,7 +1,7 @@
 {
   "name": "Nocuts Noships",
   "author": "coolestto, ellierocks",
-  "version": "2.1",
+  "version": "2.2",
   "about": "Skips cutscenes, intros and the three vehicle chapters. You still get their studs, unlocks and progress.",
   "changes_game": true,
   "options": [

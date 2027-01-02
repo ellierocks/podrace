@@ -2,7 +2,7 @@
 
 coolestto's Nocuts Noships for the PC game: LEGO Star Wars without its cutscenes and without its three vehicle
 chapters. **It skips parts of the game on purpose.** Podrace has had it for the GameCube version for a while, and
-this does what version 4.0 of that code does, apart from what is listed below.
+this does what version 4.1 of that code does, apart from what is listed below.
 
 - Cutscenes end at once. The game puts everyone where the scene would have left them and carries on.
 - The opening crawl and the intros of the chapters are never loaded.
@@ -11,8 +11,9 @@ this does what version 4.0 of that code does, apart from what is listed below.
   and 70,000 for each of the others, once. The game has no Free Play for them.
 - After *Darth Maul*, *Count Dooku* and *Darth Vader* the status screen leads to the diner, without the ending. After *Darth
   Maul* you always start between the Episode II and III doors, even if you had been in the diner since *Negotiations*.
-- Status screens count up at once. The one exception is the game's: the first status screen of a new game, *Negotiations*',
-  can't be skipped through if you collected studs there. With 0 studs it goes by like the others.
+- Status screens that show count up at the game's own pace, each tap of Jump finishes one entry, and the save menu after
+  them opens when it always does. One thing differs: the game ignores Jump on the first status screen of a new game,
+  *Negotiations*'. Here it works there too if you collected no studs.
 - *Jedi Battle*'s arena picks the same droids each time, in both of its phases, however you came in.
 - The camera can't drop Player 2 while a room is about to load.
 - Rooms that load the next one as you walk show the game's own "Loading" text.
@@ -35,8 +36,7 @@ Ported from [`nocuts.s`](../../../podrace/assets/nocuts.s), which explains each 
   order. Don't expect the same fight as on GameCube.
 - The PC game goes to the credits after the bonus level each time, not only the first. This always goes to the diner.
 - Count Dooku throws whichever object he picks, as he always does. On GameCube he only ever throws the barrel. The fight is
-  otherwise the normal one in both, and only its scenes are skipped. Up to 1.2 this restarted his room, which left him
-  without phases and falling after ten hits, and the GameCube code did up to 3.9.
+  otherwise the normal one in both, and only its scenes are skipped.
 - After the bonus level you start in front of the diner's doors, not at the level's own.
 
 The seeding of the pick, the guard for Player 2 and the minikits of skipped chapters come from Joeyfordayz and
@@ -45,10 +45,11 @@ Sonic7's NoCut for the western PC game.
 ## Versions
 
 The version is that of [Joeyfordayz's NoCut](https://github.com/Joeyfordayz/Joeys-LSW1-Mod-Launcher), so that the same
-number skips the same things in the western and the Japanese game. Change both together. That's why 2.1 follows 1.3 here.
+number skips the same things in the western and the Japanese game. Change both together. Up to 2.1, and
+up to 4.0 on GameCube, status screens went by almost at once.
 
-Podrace 1.0.0 also built 1.1 to 1.3 from this `mod.c`, with `NOCUTS_VERSION`, for older replays. Nothing does now, but
-removing those lines changes the mod's hash, and replays then say they used another build. Do it with the next version.
+`mods.py` also builds 2.1 from this `mod.c`, with `NOCUTS_VERSION`, and the launcher picks it for replays that were
+recorded with it. Without its faster status screens their inputs wouldn't fit. It isn't on the Mods page.
 
 ## Evidence
 
@@ -69,8 +70,6 @@ match there, so the code was read in the PC version.
 | Previous area | `0x77243c` | read | The room before this one. |
 | Next area | `0x772440` | read | The room this one leads to, from its level data (`+0x46`), or -1. |
 | Chapter | `0x7731a8` | read | From the level table, for the room in area. -1 for none. The switch keeps the old one, and the diner puts you at that chapter's door. |
-| `lbl_8040913C` | `0x76b028` | confirmed | The door to restart the room from, or -1. |
-| `lbl_8040912C` | `0x78b348` | confirmed | 0 when the game isn't paused. |
 | Free Play | `0x7992f8` | read | 0 in Story, 1 in Free Play. The diner sets it when a chapter is picked, before the switch. |
 | Status init, `fn_800D9BB8` | `0x48f300` | read | Takes the chapter and 0. Writes the chapter's progress, opens the next one and lists the steps of the screen. The switch calls it at `0x458d1d` for rooms that are status screens. |
 | Status state, `lbl_801DCF5C` | `0x79b070` | read | Players, a byte, 0 if there are fewer than two. The rows below are parts of it. |
@@ -88,7 +87,7 @@ match there, so the code was read in the PC version.
 | Status exit, `fn_800DF0D0` | `0x492ba0` | read | Its argument is 0 for Continue Story and 1 for the diner. Sets the target to the next chapter's first room, to the diner (`0x7b`), or after the bonus level to the credits (`0x7d`). |
 | Credits flags | `0x799590`, `0x799594` | read | Set by the exit only on the way to the credits, and read by the switch and the title. |
 | Chapter table | `0x7728b8` | read | `0x68` bytes for each. The flags are at `+0x32`, so `0x7728ea` for the first, and 4 marks the endings of the episodes. |
-| Status update, `fn_800DA478` | `0x492c40` | read | At `0x492e0a` it starts to check for the first screen of the game, where Jump can't skip, and for Jump held. If the flag below is 0, the change goes from there to `0x492e40`, where a held Jump goes. At `0x493c37` it sets the wait after the menu, a float at `0x79b0b8`, to 1 second. |
+| Status update, `fn_800DA478` | `0x492c40` | read | At `0x492e0a` it starts to check for the first screen of the game, where Jump does nothing, and for Jump pressed: bit 0x40 of `+8` in the player's pad (`0x3293f88`), which has new presses, where `+4` has what is down. A press finishes the entry that is showing, and `0x48f2d0` goes to the next. At `0x493c37` it sets the wait after the menu, a float at `0x79b0b8`, to 1 second. 2.1 changes both: if the first-time flag is 0 it goes to `0x492e40`, where a press goes, and it waits 0 seconds. |
 | Progress, `lbl_803E0298` | `0x329c120` | read | The save. `0x329c122`, a byte, is in how many chapters you are a True Jedi. |
 | Which diner start | `0x329c123` | read | In the save, a byte. The diner's init (`0x452fb0`) starts you between the Episode II and III doors and sets it to 1 if it's 0 and *Negotiations* is completed. The mod clears it after *Darth Maul*. |
 | Chapter records | `0x329c230` | read | 8 bytes for each of 19: open, completed, True Jedi (`0x329c232` for the first) and all minikits, each 0 or 1, then how many minikits at `+4`. The byte at `+8` is the next chapter's first. |

@@ -154,17 +154,23 @@ def symbol_of(folder):
     return "mod_" + folder.name.replace("-", "_")
 
 
-def compile_mod(folder, out, options=()):
+# Versions of nocuts-noships that replays were recorded with, and what its mod.c calls each. The launcher asks for
+# them by the hash in the replay (NOCUTS_BEFORE in podrace/src/mods.rs).
+NOCUTS_BEFORE = {"2.1": 21}
+
+
+def compile_mod(folder, out, options=(), *, before=None):
     """Its object in `out`. A mod with options gets its options.h."""
-    symbol = symbol_of(folder)
+    symbol = symbol_of(folder) + (f"_{before}" if before else "")
     includes = ["-I", str(HERE)]
     if mod_options.real(options):
         made = out / f"{symbol}.options"
         made.mkdir(exist_ok=True)
         (made / "options.h").write_text(mod_options.header(options), encoding="utf-8")
         includes += ["-I", str(made), f"-Dmod_options=options_of_{symbol}"]
+    defines = [f"-DNOCUTS_VERSION={before}"] if before else []
     obj = out / f"{symbol}.o"
-    result = subprocess.run([COMPILER, *FLAGS, f"-Dmod={symbol}", *includes, "-c", str(folder / "mod.c"),
+    result = subprocess.run([COMPILER, *FLAGS, *defines, f"-Dmod={symbol}", *includes, "-c", str(folder / "mod.c"),
                              "-o", str(obj)], check=False)
     if result.returncode:
         raise Wrong("it doesn't compile")
@@ -209,6 +215,13 @@ def build(out):
         if (folder / "mod.c").is_file():
             try:
                 compile_mod(folder, out, manifest["options"])
+                # Only for replays, so not in the list that the launcher shows.
+                for version, before in NOCUTS_BEFORE.items() if folder.name == "nocuts-noships" else ():
+                    compile_mod(folder, out, manifest["options"], before=before)
+                    declared.append(f"extern const Mod {symbol}_{before};\n"
+                                    f"extern const void *options_of_{symbol}_{before};\n")
+                    entries.append(f'    {{&{symbol}_{before}, "nocuts-noships:{version}", "Nocuts Noships {version}", '
+                                   f"1, 0, 0, &options_of_{symbol}_{before}, {options}}},\n")
             except Wrong as error:
                 sys.exit(f"The mod {folder.name}: {error}")
             declared.append(f"extern const Mod {symbol};\n")

@@ -42,7 +42,7 @@ come from the host, so the guest doesn't need to have them.
 
 ## Gecko codes (GameCube)
 
-Podrace comes with Baby Menu, Cutscene Pausing, No Title Movie, Nocuts Noships 4.0, Only Barrel and Skip Status Screens.
+Podrace comes with Baby Menu, Cutscene Pausing, No Title Movie, Nocuts Noships 4.1, Only Barrel and Skip Status Screens.
 **Add** takes your own: write or paste them, pick a file, or take the ones your Dolphin has for the game.
 
 A code that sets values, such as studs or characters, is the safe kind. One that rewrites the game's own code while you play can
@@ -54,8 +54,10 @@ It skips the cutscenes, the intros and the three vehicle chapters: *Mos Espa Pod
 Coruscant*. After Episode I you always start between the Episode II and III doors in the diner. Such a run
 [isn't complete](REPLAYS.md#whether-a-run-is-complete) in any category.
 
-It shows the status screen after each chapter. To go straight to the next chapter in Story, turn on the code **Skip Status
-Screens** as well on GameCube, or **Skip status screens** under **Options** on PC. You still get what the screens give.
+It shows the status screen after each chapter, at the game's own pace, and you tap Jump to advance through it (A on
+GameCube). That also works on the first one of a new game if you got 0 studs in *Negotiations*, where the game itself
+doesn't allow it. To go straight to the next chapter in Story, turn on the code **Skip Status Screens** as well on
+GameCube, or **Skip status screens** under **Options** on PC. You still get what the screens give.
 
 On GameCube, Count Dooku's fight has all its phases, and he only ever throws the barrel, so you don't need **Only Barrel** for it.
 

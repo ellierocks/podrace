@@ -242,6 +242,9 @@ check of a replay, for a recording of each room. After a fix, add `--rooms 40-43
 and `--seed` for other random pads. `cuts` and `soaks` run at the game's pace, about 8 and 30 minutes, so leave them
 for a release.
 
+`pc/status-test.py` compares every step of the status screens with and without Nocuts Noships, when nobody presses anything and
+when Player 1 taps. It needs a build with `PODRACE_PC_MOD_FOLDERS=pc/test-mods`, and its first lines say how to run it.
+
 ### The rollback test
 
 Use the stock Japanese 1.0 executable. The tour starts a new game,
