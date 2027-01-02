@@ -722,11 +722,7 @@ impl App {
         let mut video_path: Option<(PathBuf, f64)> = None;
         let mut video_did: Option<ReplayAction> = None;
         let filming = self.video.as_ref().and_then(|v| Some((v.key.path.clone(), self.video_progress(&v.key)?)));
-        let saved = self.video_saved.as_ref().map(|saved| {
-            let speed = saved.seconds / saved.took.max(0.001);
-            let how = format!("Saved as a video in {}, {speed:.1} times as fast as it was played.", took(saved.took));
-            (saved.key.path.clone(), (saved.out.clone(), how))
-        });
+        let saved = self.video_saved.as_ref().map(|saved| (saved.key.path.clone(), VideoDone::of(saved)));
         let tight = self.video_tight.as_ref().map(|tight| (tight.key.path.clone(), (tight.free, tight.needs)));
         let video_rate = self.video_bytes(pc, 1.0) as f64;
 
@@ -1026,11 +1022,7 @@ impl App {
         let checking = running.chain(self.to_check.iter().map(|p| (p.clone(), None)));
         let checking: Vec<_> = checking.filter(|(path, _)| !self.unasked.contains(path)).collect();
         let filming = self.video.as_ref().and_then(|v| Some((v.key.clone(), self.video_progress(&v.key)?)));
-        let saved = self.video_saved.as_ref().map(|saved| {
-            let speed = saved.seconds / saved.took.max(0.001);
-            let how = format!("Saved as a video in {}, {speed:.1} times as fast as it was played.", took(saved.took));
-            (saved.key.clone(), saved.out.clone(), how)
-        });
+        let saved = self.video_saved.as_ref().map(|saved| (saved.key.clone(), VideoDone::of(saved)));
         let tight = self.video_tight.as_ref().map(|tight| (tight.key.clone(), (tight.free, tight.needs)));
         let video_rate = self.video_bytes(pc, 1.0) as f64;
         let mut show = |ui: &mut egui::Ui, index, mut run: RunCard<'_>| {
@@ -1049,7 +1041,7 @@ impl App {
             let checks = checking.iter().filter(|_| run.can_check || run.shown.is_none());
             run.checking = checks.clone().find(|(p, _)| p == run.path).map(|(_, fraction)| *fraction);
             run.filming = filming.as_ref().filter(|(of, _)| Some(of) == key.as_ref()).map(|(_, progress)| *progress);
-            run.video = saved.clone().filter(|(of, ..)| Some(of) == key.as_ref()).map(|(_, out, how)| (out, how));
+            run.video = saved.clone().filter(|(of, _)| Some(of) == key.as_ref()).map(|(_, video)| video);
             run.video_tight = tight.clone().filter(|(of, _)| Some(of) == key.as_ref()).map(|(_, room)| room);
             if matches!(confirming, Some(Confirming::Video(_))) {
                 run.video_part = self.video_part.clone();
@@ -1213,6 +1205,7 @@ impl App {
                 }
             }
             ReplayAction::StopVideo => self.video = None,
+            ReplayAction::ChaptersCopied => _ = self.video_saved.as_mut().map(|video| video.copied = true),
             ReplayAction::VideoShown => self.video_saved = None,
             ReplayAction::Delete(key) => {
                 let path = &key.path;
@@ -1365,6 +1358,8 @@ pub(super) enum ReplayAction {
     /// Saves it on a drive that may be too small for it, or doesn't.
     SaveTight(bool),
     StopVideo,
+    /// The saved video's chapters are on the clipboard.
+    ChaptersCopied,
     /// The note about the saved video has been read.
     VideoShown,
 }
@@ -1649,7 +1644,7 @@ pub(super) struct RunCard<'a> {
     /// shows pictures.
     filming: Option<crate::VideoStage>,
     /// The video of it that was saved, and how that went.
-    video: Option<(PathBuf, String)>,
+    video: Option<VideoDone>,
     /// What of it a video is to have, while that is asked.
     video_part: crate::VideoPart,
     /// How many bytes a second of it takes, about.
@@ -1986,11 +1981,33 @@ fn progress_line(ui: &mut egui::Ui, text: String, done: Option<f32>) {
     });
 }
 
+/// A run's video that was saved, and how that went.
+#[derive(Clone)]
+struct VideoDone {
+    out: PathBuf,
+    how: String,
+    /// What to paste on YouTube for its chapters, and whether it was copied.
+    chapters: Option<String>,
+    copied: bool,
+}
+
+impl VideoDone {
+    fn of(saved: &crate::SavedVideo) -> Self {
+        let speed = saved.seconds / saved.took.max(0.001);
+        Self {
+            out: saved.out.clone(),
+            how: format!("Saved as a video in {}, {speed:.1} times as fast as it was played.", took(saved.took)),
+            chapters: saved.chapters.clone(),
+            copied: saved.copied,
+        }
+    }
+}
+
 /// How far a run's video is, with **Stop** beside it, and where it is once it has been saved.
 fn video_lines(
     ui: &mut egui::Ui,
     filming: Option<crate::VideoStage>,
-    video: Option<&(PathBuf, String)>,
+    video: Option<&VideoDone>,
     tight: Option<(u64, u64)>,
 ) -> Option<ReplayAction> {
     let mut action = None;
@@ -2026,14 +2043,23 @@ fn video_lines(
             });
         });
     }
-    if let Some((out, how)) = video {
+    if let Some(video) = video {
+        let out = &video.out;
         ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new(how).color(GOOD));
+            ui.label(RichText::new(&video.how).color(GOOD));
             if ui.button("Play video").clicked() {
                 crate::open_in_system(out);
             }
             if ui.button("Show in folder").clicked() {
                 open_path(out.parent().unwrap_or(out.as_path()));
+            }
+            if let Some(text) = &video.chapters {
+                let label = if video.copied { "Copied" } else { "Copy YouTube chapters" };
+                let hint = "Copies when each chapter begins. Paste it into the video's description on YouTube.";
+                if ui.button(label).on_hover_text(hint).clicked() {
+                    ui.ctx().copy_text(text.clone());
+                    action = Some(ReplayAction::ChaptersCopied);
+                }
             }
             if ui.add(quiet("OK")).clicked() {
                 action = Some(ReplayAction::VideoShown);
@@ -2667,6 +2693,32 @@ mod tests {
             app.confirm_video = None;
             assert_eq!(size(&mut app, crate::VideoPart::All), None);
         }
+    }
+
+    #[test]
+    fn a_saved_video_offers_its_chapters_if_it_has_enough() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = previews::app(dir.path(), true);
+        app.settings.play_pc = true;
+        let key: RunKey = app.pc_replays.as_ref().unwrap()[0].path.clone().into();
+        let saved = |chapters: Option<&str>| {
+            let chapters = chapters.map(str::to_owned);
+            Some(crate::SavedVideo { key: key.clone(), out: "/run.mp4".into(), seconds: 60.0, took: 10.0, chapters, copied: false })
+        };
+        let page = |app: &mut App, ui: &mut egui::Ui| {
+            if let Some(action) = app.replay_list(ui, true) {
+                app.replay_action(action);
+            }
+        };
+        let count = |app: &mut App, label: &str| {
+            rendered_text(624.0, 3000.0, |ui| page(app, ui)).iter().filter(|(text, _)| text == label).count()
+        };
+        app.video_saved = saved(None);
+        assert_eq!((count(&mut app, "Play video"), count(&mut app, "Copy YouTube chapters")), (1, 0));
+        app.video_saved = saved(Some("0:00 Start"));
+        after_click(&mut app, "Copy YouTube chapters", page);
+        assert!(app.video_saved.as_ref().unwrap().copied);
+        assert_eq!((count(&mut app, "Copied"), count(&mut app, "Copy YouTube chapters")), (1, 0));
     }
 
     #[test]

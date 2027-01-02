@@ -65,6 +65,7 @@ mod ui;
 mod news;
 mod update;
 mod video;
+mod video_chapters;
 mod video_ring;
 mod video_stream;
 mod watched;
