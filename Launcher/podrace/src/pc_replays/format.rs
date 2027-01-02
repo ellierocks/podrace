@@ -30,7 +30,7 @@ pub(super) const HEADER_SIZE: usize = 8;
 pub(super) const CHUNK_HEADER_SIZE: usize = 5;
 pub(super) const CHECKSUM_SIZE: usize = 4;
 /// The most that a chunk has in it.
-const MAX_CHUNK: u32 = 64 << 20;
+pub(super) const MAX_CHUNK: u32 = 64 << 20;
 pub(super) const FOOTER_MAGIC: &[u8; 4] = b"ENDP";
 
 pub const TAG_META: u8 = 0x01;

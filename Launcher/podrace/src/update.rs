@@ -795,7 +795,7 @@ fn write_journal(dir: &Path, running: &str, changes: &[Change]) -> std::io::Resu
 }
 
 /// Windows orders these changes itself.
-fn sync_folder(_dir: &Path) {
+pub(crate) fn sync_folder(_dir: &Path) {
     #[cfg(unix)]
     let _ = fs::File::open(_dir).and_then(|dir| dir.sync_all());
 }
@@ -808,10 +808,14 @@ fn sync_folders(dir: &Path, changes: &[Change]) {
 
 /// A virus scanner may hold a file that was just written for a moment.
 pub(crate) fn rename(from: &Path, to: &Path) -> std::io::Result<()> {
+    const SHARING_VIOLATION: i32 = 32;
+    let held = |e: &std::io::Error| {
+        e.kind() == std::io::ErrorKind::PermissionDenied || e.raw_os_error() == Some(SHARING_VIOLATION)
+    };
     let mut tries = if cfg!(windows) { 20 } else { 0 };
     loop {
         match fs::rename(from, to) {
-            Err(e) if tries > 0 && e.kind() == std::io::ErrorKind::PermissionDenied => tries -= 1,
+            Err(e) if tries > 0 && held(&e) => tries -= 1,
             done => return done,
         }
         std::thread::sleep(Duration::from_millis(50));

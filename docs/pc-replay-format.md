@@ -69,12 +69,12 @@ quarter of its [size](#size). Recordings from before it did that stay as they ar
 |---|---|
 | 8 | The header, with version 5 |
 | 9 + length | The first chunk, META, as it was |
-| the rest | Everything after it, as one [zstd](https://www.rfc-editor.org/rfc/rfc8878) frame with a checksum and a window of 16 MB |
+| the rest | Everything after it, in [zstd](https://www.rfc-editor.org/rfc/rfc8878) frames with a window of up to 16 MB. Podrace writes one, with a checksum |
 
-To read one, unpack that frame, put it after META and set the version to 4. That is the file the game
-wrote, byte for byte, so its checksums count from a header with version 4. Podrace does this each time
-the game plays the file. META isn't packed, so a program that can't unpack the rest can still say whose run
-it is.
+To read one, unpack the frames, put what they hold after META and set the version to 4. That is the file
+the game wrote, byte for byte, so its checksums count from a header with version 4. Podrace does this each
+time the game plays the file. META isn't packed, so a program that can't unpack the rest can still say whose
+run it is.
 
 What comes before damage is still good, as in a file that isn't packed. Where one was cut off, up to
 128 KB of the recording before that is gone as well.

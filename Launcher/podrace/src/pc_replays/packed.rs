@@ -3,15 +3,16 @@
 //! and plays them as they are, so a recording is packed once the game has closed, and unpacked for it again.
 
 use std::fs::{self, File};
-use std::io::{self, BufRead, BufReader, Cursor, Read, Write};
+use std::io::{self, BufRead, BufReader, Cursor, Read, Seek, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use tempfile::TempPath;
 use zstd::stream::raw::CParameter;
 
-use super::format::{word, CHECKSUM_SIZE, CHUNK_HEADER_SIZE, FORMAT_PACKED, FORMAT_VERSION, HEADER_SIZE, MAGIC};
+use super::format::{word, CHECKSUM_SIZE, CHUNK_HEADER_SIZE, FORMAT_PACKED, FORMAT_VERSION, HEADER_SIZE, MAGIC, MAX_CHUNK};
 use super::EXTENSION;
+use crate::update;
 
 /// Half an hour of play takes half a second. The highest takes ten times that, for files a fourteenth smaller.
 const LEVEL: i32 = 12;
@@ -44,7 +45,7 @@ fn unpacked_part(file: &mut impl BufRead) -> io::Result<Vec<u8>> {
     let mut bytes = Vec::new();
     file.take((HEADER_SIZE + CHUNK_HEADER_SIZE) as u64).read_to_end(&mut bytes)?;
     if bytes.len() == HEADER_SIZE + CHUNK_HEADER_SIZE {
-        let rest = word(&bytes, HEADER_SIZE + 1) as u64 + CHECKSUM_SIZE as u64;
+        let rest = u64::from(word(&bytes, HEADER_SIZE + 1).min(MAX_CHUNK)) + CHECKSUM_SIZE as u64;
         file.take(rest).read_to_end(&mut bytes)?;
     }
     Ok(bytes)
@@ -58,8 +59,28 @@ pub(super) fn as_recorded(file: File) -> io::Result<Box<dyn Read>> {
     }
     let mut first = unpacked_part(&mut file)?;
     first[..HEADER_SIZE].copy_from_slice(&header(FORMAT_VERSION));
-    let rest = zstd::stream::read::Decoder::with_buffer(file)?.single_frame();
+    let rest = zstd::stream::read::Decoder::with_buffer(file)?;
     Ok(Box::new(BufReader::with_capacity(64 << 10, Cursor::new(first).chain(UpToDamage(rest)).take(MOST))))
+}
+
+fn is_packed(mut file: &File) -> io::Result<bool> {
+    let mut first = Vec::new();
+    file.take(HEADER_SIZE as u64).read_to_end(&mut first)?;
+    file.rewind()?;
+    Ok(first == header(FORMAT_PACKED))
+}
+
+/// Opens a recording to read as the game writes it or wrote it. What that unpacks goes once it's closed.
+pub fn open_unpacked(path: &Path) -> io::Result<File> {
+    // Opened only once, as it may be packed at any moment after its game has closed.
+    let file = File::open(path)?;
+    if !is_packed(&file)? {
+        return Ok(file);
+    }
+    let mut unpacked = tempfile::tempfile()?;
+    io::copy(&mut as_recorded(file)?, &mut unpacked)?;
+    unpacked.rewind()?;
+    Ok(unpacked)
 }
 
 /// Packs a recording that is over, in its place. One that is packed or that wouldn't get smaller stays as it is, and
@@ -98,7 +119,10 @@ pub fn pack(path: &Path) -> io::Result<()> {
     if fs::metadata(path)?.len() != whole.len() as u64 {
         return Err(io::Error::other("something still writes to it"));
     }
-    crate::update::rename(&part, path)
+    update::rename(&part, path)?;
+    // Before its new checksum is noted, or a power cut could leave the old file with that.
+    update::sync_folder(folder);
+    Ok(())
 }
 
 /// A recording's file as the game reads it: its own, or one with what is packed in it, which goes when this does.
@@ -110,13 +134,12 @@ pub struct ForGame {
 
 impl ForGame {
     pub fn open(path: &Path) -> io::Result<Self> {
-        let mut first = Vec::new();
-        File::open(path)?.take(HEADER_SIZE as u64).read_to_end(&mut first)?;
-        if first != header(FORMAT_PACKED) {
+        let file = File::open(path)?;
+        if !is_packed(&file)? {
             return Ok(Self { path: path.to_owned(), _unpacked: None });
         }
         let mut unpacked = tempfile::Builder::new().prefix("podrace-").suffix(&format!(".{EXTENSION}")).tempfile()?;
-        io::copy(&mut as_recorded(File::open(path)?)?, &mut unpacked)?;
+        io::copy(&mut as_recorded(file)?, &mut unpacked)?;
         let unpacked = unpacked.into_temp_path();
         Ok(Self { path: unpacked.to_path_buf(), _unpacked: Some(Arc::new(unpacked)) })
     }

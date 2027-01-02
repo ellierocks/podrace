@@ -74,7 +74,9 @@ static BOOL load_timeline(FILE *file) {
 }
 
 static const char *read_recording(PodpReader *r) {
-    HANDLE file = CreateFileW(rec->path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    // The launcher deletes what it unpacked for this game when it stops it, which may be now.
+    HANDLE file = CreateFileW(rec->path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, NULL, OPEN_EXISTING,
+                              FILE_ATTRIBUTE_NORMAL, NULL);
     if (file == INVALID_HANDLE_VALUE)
         return "Could not open the replay file";
     LARGE_INTEGER size;

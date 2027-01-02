@@ -15,7 +15,7 @@ use zstd::stream::raw::{CParameter, DParameter, Decoder, Encoder, InBuffer, Oper
 
 use crate::console_replays::TAG_CONSOLE_SAVE;
 use crate::gc_saves::Card;
-use crate::pc_replays::{self, ForGame};
+use crate::pc_replays;
 use crate::replays;
 
 /// A new recording starts. Its payload is `Game`'s number. No replay has this tag.
@@ -148,7 +148,7 @@ impl Tail {
             return Ok(false);
         }
         // A PC recording that was over before this got to it may be packed.
-        let mut file = File::open(ForGame::open(&self.next.remove(0))?)?;
+        let mut file = pc_replays::open_unpacked(&self.next.remove(0))?;
         let mut magic = [0; 4];
         file.read_exact(&mut magic)?;
         let expected = if self.game == Game::Pc { b"PODP" } else { b"PODR" };

@@ -14,7 +14,7 @@ mod recorded;
 mod timeline;
 
 pub use format::*;
-pub use packed::{pack, ForGame};
+pub use packed::{open_unpacked, pack, ForGame};
 pub use recorded::*;
 pub use timeline::*;
 
@@ -1619,8 +1619,9 @@ pub(crate) mod tests {
         }
         cut(first - 1);
         cut(9);
-        // A second frame after the first isn't this recording's.
-        fs::write(&path, [&packed[..], &packed[first..]].concat()).unwrap();
+        // A later Podrace may pack it in several pieces, and what isn't one ends it.
+        let pieces = before[first..].chunks(before.len() / 3).map(|piece| zstd::bulk::compress(piece, 3).unwrap());
+        fs::write(&path, [packed[..first].to_vec(), pieces.collect::<Vec<_>>().concat(), b"PODP".to_vec()].concat()).unwrap();
         assert_eq!(fs::read(ForGame::open(&path).unwrap()).unwrap(), before);
     }
 
