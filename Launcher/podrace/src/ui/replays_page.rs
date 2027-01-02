@@ -34,13 +34,12 @@ impl ReplayFilter {
         }
     }
 
-    fn rows(&self, app: &App) -> Vec<ReplayRow> {
+    fn rows(&self, cards: &[(Row, RunCard<'_>)]) -> Vec<ReplayRow> {
         let query = self.query.trim().to_lowercase();
-        let cards = app.cards();
         // Unfold them during search so the matching run is visible even when the rest of its group
         // didn't match.
         if query.is_empty() && !self.complete {
-            return replay_rows(&cards);
+            return replay_rows(cards);
         }
         let has = |text: &str| text.to_lowercase().contains(&query);
         let chapter = |i: usize| crate::chapters::NAMES.get(i).is_some_and(|name| has(name));
@@ -147,11 +146,44 @@ impl App {
         cards
     }
 
+    fn card(&self, row: &Row) -> Option<RunCard<'_>> {
+        if self.settings.play_pc {
+            let replay = self.pc_replays.as_ref()?.get(row.index)?;
+            return Some(RunCard::pc(replay, row.of(&replay.attempts), self.best.get(&replay.best_of())));
+        }
+        let replay = self.replays.as_ref()?.get(row.index)?;
+        Some(RunCard::gc(replay, row.of(&replay.attempts), self.best.get(&replay.best_of())))
+    }
+
+    /// The rows and the best run. They stay from the last frame until the list, which is only ever replaced whole and
+    /// under a new number, or the filter is another.
+    fn shown(&mut self) -> &ReplaysShown {
+        let pc = self.settings.play_pc;
+        let filter = &self.replay_filters[usize::from(pc)];
+        let (number, there) = match pc {
+            true => (self.pc_replays_generation, self.pc_replays.is_some()),
+            false => (self.replays_generation, self.replays.is_some()),
+        };
+        let of = (pc, number, there, filter.query.clone(), filter.complete);
+        if self.replays_shown.as_ref().is_none_or(|shown| shown.of != of) {
+            let (rows, best) = {
+                let cards = self.cards();
+                (filter.rows(&cards), best_run(&cards))
+            };
+            self.replays_shown = Some(ReplaysShown { of, rows, best });
+        }
+        self.replays_shown.as_ref().unwrap()
+    }
+
     /// Prepares the runs that someone may watch now that they see the list: the best one, then the newest.
     fn prepare_pc_ahead(&mut self) {
         let generation = Some(self.pc_replays_generation);
-        let Some(runs) = self.pc_replays.as_ref().filter(|_| self.pc_ahead != generation) else { return };
-        let best = self.find_best_run().and_then(|(index, ..)| runs.get(index));
+        if self.pc_ahead == generation {
+            return;
+        }
+        let best = self.shown().best.map(|(row, ..)| row.index);
+        let Some(runs) = &self.pc_replays else { return };
+        let best = best.and_then(|index| runs.get(index));
         let others = runs.iter().filter(|run| best.is_none_or(|best| best.path != run.path));
         let paths = worth_preparing_ahead(best.into_iter().chain(others));
         self.pc_ahead = generation;
@@ -164,29 +196,9 @@ impl App {
         });
     }
 
-    /// The fastest finished run, with nothing on that the rules may not allow.
-    fn find_best_run(&self) -> Option<(usize, RunCard<'_>, crate::runs::Category, u32)> {
-        use crate::runs::Category;
-        let mut found: Option<(usize, RunCard<'_>, Category, u32)> = None;
-        // The first of these that has been finished.
-        let order = [Category::AnyPercent, Category::AllLevels, Category::AllMinikits, Category::Hundred, Category::FreePlay];
-        let place = |category| order.iter().position(|c| *c == category);
-        for (Row { index, .. }, card) in self.cards() {
-            let Some(run) = card.run.map(|s| s.run) else { continue };
-            if card.by.is_some() || !card.watch_for.is_empty() || run.untimed {
-                continue;
-            }
-            let mine = run.complete().into_iter().min_by_key(|(category, _)| place(*category));
-            let Some((category, ms)) = mine else { continue };
-            if found.as_ref().is_none_or(|(_, _, c, best)| (place(category), ms) < (place(*c), *best)) {
-                found = Some((index, card, category, ms));
-            }
-        }
-        found
-    }
-
     fn best_run(&mut self, ui: &mut egui::Ui, installed: bool) -> Option<ReplayAction> {
-        let (index, run, category, ms) = self.find_best_run()?;
+        let (row, category, ms) = self.shown().best?;
+        let (index, run) = (row.index, self.card(&row)?);
         let blocked = self.watch_blocked(installed);
         let art = crate::game_art::get(ui.ctx()).is_some();
         let mut action = None;
@@ -972,7 +984,8 @@ impl App {
         }
         let platform = usize::from(pc);
         let top = ui.cursor().min;
-        let rows = self.replay_filters[platform].rows(self);
+        self.shown();
+        let rows = &self.replays_shown.as_ref()?.rows;
         let filter = &mut self.replay_filters[platform];
         let pages = rows.len().div_ceil(PAGE_SIZE);
         filter.page = filter.page.min(pages.saturating_sub(1));
@@ -1418,6 +1431,14 @@ pub(super) enum ReplayRow {
     Folded(Vec<Row>),
 }
 
+/// What the Replays page shows of a list, as working that out takes too long for every frame with thousands of runs.
+pub(crate) struct ReplaysShown {
+    /// The version of the game, its list's number, whether that is there yet, and the filter.
+    of: (bool, u64, bool, String, bool),
+    rows: Vec<ReplayRow>,
+    best: Option<(Row, crate::runs::Category, u32)>,
+}
+
 impl ReplayRow {
     pub(super) fn all(&self) -> &[Row] {
         match self {
@@ -1448,6 +1469,27 @@ fn in_order(list: &[replays::Replay]) -> Vec<usize> {
     on_card.sort_by_key(|&i| std::cmp::Reverse(list[i].meta.console.as_ref().map_or(0, |c| c.number)));
     on_card.extend(here);
     on_card
+}
+
+/// The fastest finished run, with nothing on that the rules may not allow.
+fn best_run(cards: &[(Row, RunCard<'_>)]) -> Option<(Row, crate::runs::Category, u32)> {
+    use crate::runs::Category;
+    let mut found: Option<(Row, Category, u32)> = None;
+    // The first of these that has been finished.
+    let order = [Category::AnyPercent, Category::AllLevels, Category::AllMinikits, Category::Hundred, Category::FreePlay];
+    let place = |category| order.iter().position(|c| *c == category);
+    for (row, card) in cards {
+        let Some(run) = card.run.map(|s| s.run) else { continue };
+        if card.by.is_some() || !card.watch_for.is_empty() || run.untimed {
+            continue;
+        }
+        let mine = run.complete().into_iter().min_by_key(|(category, _)| place(*category));
+        let Some((category, ms)) = mine else { continue };
+        if found.is_none_or(|(_, c, best)| (place(category), ms) < (place(c), best)) {
+            found = Some((*row, category, ms));
+        }
+    }
+    found
 }
 
 /// The Replays page's rows: each run on its own, and each stretch of resets folded into one row. So is practice on
@@ -2446,41 +2488,63 @@ mod tests {
         assert_eq!(gc_video_frame(3610), 216_384);
     }
     use crate::ui::tests::rendered_text;
+    /// The best run and the list, as the page draws them: `cargo test --release library_probe -- --ignored --nocapture`.
+    /// PODRACE_DATA: a data folder whose recordings to show, as the samples have no attempts in them.
     #[test]
     #[ignore = "manual replay list layout measurement"]
     fn library_probe() {
         let dir = tempfile::tempdir().unwrap();
-        let mut app = previews::app(dir.path(), true);
-        for pc in [true, false] {
+        let data = std::env::var_os("PODRACE_DATA").map(PathBuf::from);
+        let counts = if data.is_some() { vec![0] } else { vec![30, 300, 1000, 5000] };
+        for (pc, count) in [true, false].into_iter().flat_map(|pc| counts.iter().map(move |count| (pc, *count))) {
+            let mut app = previews::app(dir.path(), true);
             app.settings.play_pc = pc;
             macro_rules! expand {
                 ($list:expr) => {{
                     let list = $list.as_mut().unwrap();
-                    let sample = list[0].clone();
-                    *list = (0..300).map(|i| {
-                        let mut replay = sample.clone();
+                    let samples = list.clone();
+                    *list = (0..count).map(|i| {
+                        let mut replay = samples[i % samples.len()].clone();
                         replay.path = format!("run-{i}").into();
                         replay
                     }).collect();
                 }}
             }
-            if pc { expand!(app.pc_replays); } else { expand!(app.replays); }
+            match &data {
+                Some(data) => {
+                    app.pc_replays = Some(pc_replays::together(pc_replays::recordings(data)));
+                    app.replays = Some(replays::list(&replays::root(data)));
+                }
+                None if pc => expand!(app.pc_replays),
+                None => expand!(app.replays),
+            }
+            let cards = app.cards().len();
+            if cards == 0 {
+                continue;
+            }
             let ctx = egui::Context::default();
             let raw = egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(860., 720.))),
                 ..Default::default()
             };
-            let mut times = vec![];
-            for i in 0..9 {
-                let start = std::time::Instant::now();
-                let mut output = ctx.run_ui(raw.clone(), |ui| {
-                    egui::ScrollArea::vertical().show(ui, |ui| { app.replay_list(ui, true); });
-                });
-                output.textures_delta.clear();
-                if i >= 2 { times.push(start.elapsed().as_micros()); }
+            // Typing is another search in every frame.
+            for (what, queries) in [("at rest", ["", ""]), ("searched", ["1", "1"]), ("typing", ["1", "12"])] {
+                let mut times = vec![];
+                for i in 0..23 {
+                    app.replay_filters[usize::from(pc)].query = queries[i % 2].into();
+                    let start = std::time::Instant::now();
+                    let mut output = ctx.run_ui(raw.clone(), |ui| {
+                        egui::ScrollArea::vertical().show(ui, |ui| {
+                            app.best_run(ui, true);
+                            app.replay_list(ui, true);
+                        });
+                    });
+                    output.textures_delta.clear();
+                    if i >= 2 { times.push(start.elapsed().as_micros()); }
+                }
+                times.sort();
+                eprintln!("PC={pc} {cards} {what}: {} us ({} to {})", times[times.len() / 2], times[0], times[times.len() - 1]);
             }
-            times.sort();
-            eprintln!("PC={pc} {times:?} us");
         }
     }
 
@@ -2499,7 +2563,7 @@ mod tests {
                 let replay = &mut app.replays.as_mut().unwrap()[3];
                 replay.attempts = previews::only(complete, replay.frames);
             }
-            let found = |filter: &ReplayFilter, app: &App| match filter.rows(app)[..] {
+            let found = |filter: &ReplayFilter, app: &App| match filter.rows(&app.cards())[..] {
                 [ReplayRow::Run(row)] => row,
                 ref rows => panic!("{} rows", rows.len()),
             };
@@ -2513,7 +2577,41 @@ mod tests {
             filter.query.clear();
             assert_eq!(found(&filter, &app), fourth);
             filter.query = "missing".into();
-            assert!(filter.rows(&app).is_empty());
+            assert!(filter.rows(&app.cards()).is_empty());
+        }
+    }
+
+    #[test]
+    fn what_is_shown_stays_until_the_list_or_the_filter_is_another() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = previews::app(dir.path(), true);
+        for pc in [false, true] {
+            app.settings.play_pc = pc;
+            let rows = |app: &mut App| app.shown().rows.iter().map(|row| row.all().len()).sum::<usize>();
+            let all = rows(&mut app);
+            assert!(all > 1 && all == app.cards().len());
+            // Only to show that nothing is worked out again: Podrace never changes a list in place.
+            if pc { app.pc_replays.as_mut().unwrap().pop(); } else { app.replays.as_mut().unwrap().pop(); }
+            assert_eq!(rows(&mut app), all);
+            app.replay_filters[usize::from(pc)].query = "missing".into();
+            assert_eq!(rows(&mut app), 0);
+            app.replay_filters[usize::from(pc)].query.clear();
+            assert_eq!(rows(&mut app), app.cards().len());
+            assert!(app.cards().len() < all);
+            app.replay_filters[usize::from(pc)].complete = true;
+            assert!(rows(&mut app) < app.cards().len());
+            app.replay_filters[usize::from(pc)].complete = false;
+            // It is read again, as after a run or a deletion, with the page open and then with another one open.
+            for open in [true, false] {
+                let all = rows(&mut app);
+                let (mut gc, mut pcs) = (app.replays.clone(), app.pc_replays.clone());
+                if pc { pcs.as_mut().unwrap().pop(); } else { gc.as_mut().unwrap().pop(); }
+                app.invalidate_replays();
+                app.invalidate_pc_replays();
+                assert!(!open || rows(&mut app) == 0);
+                (app.replays, app.pc_replays) = (gc, pcs);
+                assert!(rows(&mut app) < all && rows(&mut app) == app.cards().len());
+            }
         }
     }
 
@@ -2536,6 +2634,7 @@ mod tests {
         app.replay_filters[1].page = 1;
         assert_eq!(watch_count(&mut app), 1);
         app.pc_replays.as_mut().unwrap().pop();
+        app.pc_replays_generation += 1;
         assert_eq!(watch_count(&mut app), PAGE_SIZE);
         assert_eq!(app.replay_filters[1].page, 0);
     }
@@ -2632,6 +2731,7 @@ mod tests {
 
     /// The texts once the first `label` is clicked, all within a window of the smallest width.
     fn after_click(app: &mut App, label: &str, mut show: impl FnMut(&mut App, &mut egui::Ui)) -> Vec<String> {
+        app.replays_shown = None; // As in `texts`.
         let ctx = egui::Context::default();
         style(&ctx);
         let mut frame = |events: Vec<egui::Event>| {
@@ -2729,6 +2829,8 @@ mod tests {
     /// The texts on the page's lists, which must fit a window of the smallest width.
     fn texts(app: &mut App, show: impl FnMut(&mut App, &mut egui::Ui)) -> Vec<String> {
         let mut show = show;
+        // The tests change a list in place, which Podrace never does.
+        app.replays_shown = None;
         let texts = rendered_text(624.0, 3000.0, |ui| show(app, ui));
         for (label, rect) in &texts {
             assert!(rect.right() <= 584.0, "{label} overflowed: {rect:?}");
