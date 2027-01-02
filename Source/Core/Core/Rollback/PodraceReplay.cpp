@@ -219,10 +219,15 @@ std::vector<u8> ReadStates(const std::string& path)
     pos += kChunkHeaderSize;
     if (length > size - pos)
       break;
-    if (head[0] == kTagStates)
+    // The launcher's signature, and the frame at which the console was turned on. This file begins
+    // there, so others are for a later part of it, which the launcher would have cut out.
+    constexpr u32 kSignature = 32;
+    u8 boot[4]{};
+    if (head[0] == kTagStates && length > kSignature + sizeof(boot) &&
+        file.Seek(pos + kSignature) && file.ReadBytes(boot, sizeof(boot)) && ReadU32(boot) == 0)
     {
-      states.resize(length);
-      if (!file.ReadBytes(states.data(), length))
+      states.resize(length - kSignature - sizeof(boot));
+      if (!file.ReadBytes(states.data(), states.size()))
         return {};
     }
     pos += length;

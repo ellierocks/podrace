@@ -11,7 +11,8 @@ use std::time::Duration;
 
 use crate::checks::{Check, Outcome};
 use crate::attempts::Attempt;
-use crate::jump_files::gc_folder;
+use crate::kept;
+use crate::memory_file::MemoryFile;
 use crate::replays;
 use crate::settings::Settings;
 use crate::Event;
@@ -55,7 +56,38 @@ pub struct ReplayPlan {
     pub hold: bool,
     /// Someone else's run, which is still going: the file grows until its end.
     pub live: bool,
+    /// What is found by playing it may be added to the file (kept.rs). Not to one on a card, or in a combined run.
+    pub keep: bool,
+    /// The states that the run was recorded with, if that was just now.
+    pub recorded_with: Option<Arc<MemoryFile>>,
 }
+
+/// Where the emulators of one replay share its states, in memory: `ReplayPlaces` in ReplayCache.h.
+struct States {
+    /// The first emulator's, its helpers', and those to start from.
+    stores: Vec<Arc<MemoryFile>>,
+    numbers: MemoryFile,
+    /// Where the ones for the recording itself go.
+    made: MemoryFile,
+}
+
+impl States {
+    fn new(recorded_with: Option<Arc<MemoryFile>>) -> std::io::Result<Arc<Self>> {
+        let mut stores = (0..=HELPERS).map(|_| MemoryFile::new(STATES_MOST).map(Arc::new)).collect::<Result<Vec<_>, _>>()?;
+        stores.push(recorded_with.map_or_else(|| MemoryFile::new(STATES_MOST).map(Arc::new), Ok)?);
+        // SharedNumbers::kBytes.
+        let (numbers, made) = (MemoryFile::new(64 << 10)?, MemoryFile::new(STATES_MOST)?);
+        Ok(Arc::new(Self { stores, numbers, made }))
+    }
+
+    fn env(&self, command: &mut Command) {
+        let places: Vec<String> = self.stores.iter().map(|s| s.place()).chain([self.numbers.place()]).collect();
+        command.env("ORCA_LINK_REPLAY_STATES", places.join("|"));
+    }
+}
+
+/// None of them gets larger than this (kSharedBudget and kRecordingBudget in ReplayCache.h).
+const STATES_MOST: u64 = 512 << 20;
 
 /// The most characters of a name the game shows, as the room servers cut them.
 const NAME_CHARS: usize = 24;
@@ -113,10 +145,12 @@ pub struct Game {
     child: Arc<Mutex<Child>>,
     stdin: Arc<Mutex<Option<ChildStdin>>>,
     pub log: PathBuf,
+    /// Where it keeps states of a run while it records that (SoloRun.cpp).
+    pub states: Option<Arc<MemoryFile>>,
 }
 
 /// Plays a replay ahead of the window that is watched, unseen and silent, and stores its states in
-/// that window's cache, so jumps are quick on a first viewing too (LinkReplay.h).
+/// that window's reach, so jumps are quick on a first viewing too (LinkReplay.h).
 struct PlayAhead {
     command: Command,
     /// More of the same, for a run that can be split. The first says how many it wants.
@@ -129,6 +163,11 @@ struct PlayAhead {
     skipped: u32,
     /// Told what it has seen, once it has played all of it, or why it couldn't.
     done: Option<Done>,
+    states: Arc<States>,
+    /// Where to add what it finds, and for which boot of the console. The recording may have states already, which
+    /// are only made again if they are no longer right.
+    keep: Option<(PathBuf, kept::Key, u32)>,
+    had_states: bool,
     progress: Option<Box<dyn Fn(f32) + Send>>,
 }
 
@@ -143,8 +182,9 @@ impl PlayAhead {
     fn new(
         emulator: &Path,
         settings: &Settings,
-        cache: &Path,
+        states: &Arc<States>,
         disc: &Path,
+        plan: &ReplayPlan,
         files: &replays::PlaybackFiles,
         helpers: usize,
         done: impl FnOnce(Result<Check, String>) + Send + 'static,
@@ -154,7 +194,8 @@ impl PlayAhead {
             backend: "Null".into(),
             ..settings.clone()
         };
-        let users: Vec<_> = (0..=helpers).map(|_| tempfile::tempdir().ok()).collect::<Option<_>>()?;
+        let keep = plan.keep.then(|| (plan.path.clone(), kept::key(&settings.recordings_key), files.skipped));
+        let users: Vec<_> = (0..=helpers).map(|_| emulator_folder().ok()).collect::<Option<_>>()?;
         let mut commands = users.iter().enumerate().map(|(i, user)| {
             let mut command = emulator_command(emulator, &settings, user.path(), false);
             command
@@ -170,14 +211,16 @@ impl PlayAhead {
                 .env("ORCA_LINK_REPLAY_PREPARE", "1")
                 // The adapter stays free for the Controls page and the next game.
                 .env("ORCA_NO_LOCAL_INPUT", "1")
-                .env("ORCA_LINK_REPLAY_CACHE", cache)
                 .env_remove("ORCA_LINK_REPLAY_VIEW")
                 .env_remove("ORCA_LINK_REPLAY_FOLLOW")
                 .env_remove("ORCA_LINK_REPLAY_FROM")
                 .env_remove("ORCA_LINK_REPLAY_HELPER")
                 .env("ORCA_LINK_REPLAY_HELPERS", helpers.to_string());
+            states.env(&mut command);
             if i > 0 {
                 command.env("ORCA_LINK_REPLAY_HELPER", i.to_string());
+            } else if keep.is_some() {
+                command.env("ORCA_LINK_REPLAY_STATES_OUT", states.made.place());
             }
             no_console(&mut command);
             command
@@ -192,6 +235,9 @@ impl PlayAhead {
             part: files.part.map(|(first, last)| (first + files.skipped, last + files.skipped)),
             skipped: files.skipped,
             done: Some(Box::new(done)),
+            states: states.clone(),
+            keep,
+            had_states: files.states,
             progress: None,
         })
     }
@@ -208,6 +254,8 @@ impl PlayAhead {
         *self.children.lock().unwrap() = Some(vec![child]);
         let (children, mut helpers) = (self.children.clone(), std::mem::take(&mut self.helpers).into_iter());
         let (skipped, progress) = (self.skipped, self.progress.take());
+        let (states, keep, had_states) = (self.states.clone(), self.keep.take(), self.had_states);
+        let mut made = false;
         let mut check = Check::of(self.part.or((skipped > 0).then_some((skipped, u32::MAX))));
         std::thread::spawn(move || {
             for line in BufReader::new(stdout).lines().map_while(Result::ok) {
@@ -215,6 +263,7 @@ impl PlayAhead {
                     continue;
                 };
                 check.add(&line, skipped);
+                made |= line.get("recorded_states").and_then(|s| s.as_str()) == Some("made");
                 if let Some(wanted) = line.get("helpers").and_then(|n| n.as_u64()) {
                     if let Some(children) = children.lock().unwrap().as_mut() {
                         // Without them it only takes longer.
@@ -232,8 +281,18 @@ impl PlayAhead {
                     ("ended", detail) => {
                         let whole = detail.starts_with("end of the ") || detail == "already prepared";
                         let differs = check.outcome() != Outcome::Matched;
-                        done(if whole || differs { Ok(check) } else { Err(detail.to_owned()) });
-                        return;
+                        if !whole && !differs {
+                            return done(Err(detail.to_owned()));
+                        }
+                        // With its own states, it only fills in the rest, and nothing new was found.
+                        if let Some((path, key, boot)) = keep.filter(|_| made || !had_states) {
+                            let states = made.then(|| states.made.read()).transpose();
+                            let kept = states.and_then(|made| check.keep(&path, &key, made.as_deref().map(|m| (boot, m))));
+                            if let Err(e) = kept {
+                                return done(Err(format!("Couldn't add to the recording: {e}")));
+                            }
+                        }
+                        return done(Ok(check));
                     }
                     _ => {}
                 }
@@ -243,8 +302,7 @@ impl PlayAhead {
     }
 }
 
-/// Plays a replay unseen on its own, to find out what is in it (checks.rs). Dropping it stops that, and
-/// the next one goes on from there.
+/// Plays a replay unseen on its own, to find out what is in it (checks.rs). Dropping it stops that.
 pub struct Checker {
     _ahead: PlayAhead,
     _files: replays::PlaybackFiles,
@@ -253,18 +311,19 @@ pub struct Checker {
 impl Checker {
     pub fn start(
         settings: &Settings,
-        user: &Path,
         plan: &ReplayPlan,
         progress: impl Fn(f32) + Send + 'static,
         done: impl FnOnce(Result<Check, String>) + Send + 'static,
     ) -> Result<Checker, String> {
         let emulator = find_emulator(settings).ok_or("The emulator isn't beside Podrace.")?;
         let disc = settings.disc.as_ref().ok_or("Choose your game disc first.")?;
-        let files = replays::PlaybackFiles::open(&plan.path, plan.attempt.as_ref())
+        let files = replays::PlaybackFiles::open(&plan.path, plan.attempt.as_ref(), &kept::key(&settings.recordings_key))
             .map_err(|error| format!("Couldn't open the replay: {error}"))?;
-        let cache = gc_folder(user, &emulator);
-        let mut ahead = PlayAhead::new(&emulator, settings, &cache, disc, &files, HELPERS, done, |command| {
-            replay_env(command, plan, &files, &plan.seat_names)
+        let states = States::new(plan.recorded_with.clone()).map_err(|e| format!("Couldn't get the memory for it: {e}"))?;
+        let mut ahead = PlayAhead::new(&emulator, settings, &states, disc, plan, &files, HELPERS, done, |command| {
+            replay_env(command, plan, &files, &plan.seat_names);
+            // All of it is played, whatever is known already.
+            command.env_remove("ORCA_LINK_REPLAY_USE_RECORDED");
         })
         .ok_or("Couldn't make a folder for the check.")?;
         ahead.progress = Some(Box::new(progress));
@@ -279,6 +338,7 @@ pub struct Filming {
     children: Vec<Child>,
     _users: Vec<tempfile::TempDir>,
     _files: replays::PlaybackFiles,
+    _states: Arc<States>,
 }
 
 /// How many times a console's 480 lines the game is drawn at for a video this tall, so that it is never
@@ -309,7 +369,7 @@ fn split(first: u32, last: u32, parts: usize) -> Vec<(u32, u32)> {
 impl Filming {
     /// `frames`: how many the run has. `range`: the first and the last of them that the video has, if not all.
     /// `to`: where each emulator sends to (`video::Job::env`). They share the run between them, in that order. One that doesn't start with the run first plays up to its part
-    /// unseen, from the nearest state that the run was stored with or that a check stored since, which takes
+    /// unseen, from the nearest state that the recording has, which takes
     /// a moment or a while. `said` is told as long as that lasts, with None, and when an emulator has gone,
     /// with what it said last.
     pub fn start(
@@ -323,8 +383,9 @@ impl Filming {
     ) -> Result<Filming, String> {
         let emulator = find_emulator(settings).ok_or("The emulator isn't beside Podrace.")?;
         let disc = settings.disc.as_ref().ok_or("Choose your game disc first.")?;
-        let files = replays::PlaybackFiles::open(&plan.path, plan.attempt.as_ref())
+        let files = replays::PlaybackFiles::open(&plan.path, plan.attempt.as_ref(), &kept::key(&settings.recordings_key))
             .map_err(|error| format!("Couldn't open the replay: {error}"))?;
+        let states = States::new(plan.recorded_with.clone()).map_err(|e| format!("Couldn't get the memory for it: {e}"))?;
         // Every picture has to be right, so nothing is drawn before its shader is ready.
         let settings = Settings {
             resolution: video_scale(height),
@@ -338,6 +399,7 @@ impl Filming {
             children: Vec::new(),
             _users: Vec::new(),
             _files: files,
+            _states: states.clone(),
         };
         // The run may be one attempt in a longer recording, and the video one chapter of it.
         let skipped = filming._files.skipped;
@@ -347,7 +409,7 @@ impl Filming {
         let (first, last) = part.unwrap_or((0, frames.saturating_sub(1)));
         let parts = split(first, last.max(first), to.len().max(1));
         for (index, (to, &(first, last))) in to.iter().zip(&parts).enumerate() {
-            let own = tempfile::tempdir().map_err(|e| format!("Couldn't make a folder for the video: {e}"))?;
+            let own = emulator_folder().map_err(|e| format!("Couldn't make a folder for the video: {e}"))?;
             // Without them it only starts more slowly.
             let _ = crate::shader_prep::lend(&dirs.user, own.path());
             crate::shaders::merge(&dirs.data, own.path());
@@ -368,9 +430,8 @@ impl Filming {
             if let Some(ring) = ring {
                 command.env("PODRACE_VIDEO_RING", ring);
             }
+            states.env(&mut command);
             command
-                // The states that a check stored let a part start in the middle of the run.
-                .env("ORCA_LINK_REPLAY_CACHE", gc_folder(&dirs.user, &emulator))
                 .env_remove("ORCA_LINK_REPLAY_FOLLOW")
                 .env_remove("ORCA_LINK_REPLAY_VIEW")
                 .env_remove("ORCA_LINK_REPLAY_PREPARE")
@@ -439,6 +500,25 @@ fn no_console(command: &mut Command) {
     let _ = command;
 }
 
+/// A folder for the settings of an emulator that nobody sees. It has nothing of the recording.
+fn emulator_folder() -> std::io::Result<tempfile::TempDir> {
+    tempfile::Builder::new().prefix(EMULATOR_FOLDER).tempdir()
+}
+
+const EMULATOR_FOLDER: &str = "podrace-emulator-";
+
+/// Deletes the folders of emulators that were ended along with a Podrace that couldn't do it any more.
+pub fn clean_up_folders() {
+    const OLD: Duration = Duration::from_secs(24 * 60 * 60);
+    for entry in std::fs::read_dir(std::env::temp_dir()).into_iter().flatten().filter_map(Result::ok) {
+        let ours = entry.file_name().to_str().is_some_and(|name| name.starts_with(EMULATOR_FOLDER));
+        let old = || entry.metadata().is_ok_and(|m| m.is_dir() && m.modified().is_ok_and(|t| t.elapsed().is_ok_and(|t| t > OLD)));
+        if ours && old() {
+            let _ = std::fs::remove_dir_all(entry.path());
+        }
+    }
+}
+
 /// What a replay and the process playing it ahead must both have, or their states would differ.
 fn replay_env(command: &mut Command, plan: &ReplayPlan, files: &replays::PlaybackFiles, names: &[String; 2]) {
     command
@@ -446,7 +526,7 @@ fn replay_env(command: &mut Command, plan: &ReplayPlan, files: &replays::Playbac
         .env("ORCA_NAME_P1", names[0].trim())
         .env("ORCA_NAME_P2", names[1].trim())
         .env("ORCA_LINK_REPLAY", &files.pads);
-    for name in ["ORCA_LINK", "ORCA_LINK_GECKO", "PODRACE_FAST_LOADS", "YG_DUAL_CORE"] {
+    for name in ["ORCA_LINK", "ORCA_LINK_GECKO", "PODRACE_FAST_LOADS", "YG_DUAL_CORE", "ORCA_LINK_REPLAY_USE_RECORDED", "ORCA_LINK_REPLAY_STATES_OUT"] {
         command.env_remove(name);
     }
     if let Some((start, last)) = files.part {
@@ -459,6 +539,9 @@ fn replay_env(command: &mut Command, plan: &ReplayPlan, files: &replays::Playbac
     }
     if let Some(codes) = &files.codes {
         command.env("ORCA_LINK_GECKO", codes);
+    }
+    if files.states {
+        command.env("ORCA_LINK_REPLAY_USE_RECORDED", "1");
     }
     if plan.fast_loads {
         command.env("PODRACE_FAST_LOADS", "1");
@@ -710,7 +793,10 @@ impl Game {
             .env_remove("ORCA_LINK_REPLAY_LIVE")
             .env_remove("ORCA_LINK_REPLAY_PREPARE")
             .env_remove("ORCA_LINK_REPLAY_FOLLOW")
-            .env_remove("ORCA_LINK_REPLAY_CACHE")
+            .env_remove("ORCA_LINK_REPLAY_STATES")
+            .env_remove("ORCA_LINK_REPLAY_STATES_OUT")
+            .env_remove("ORCA_LINK_REPLAY_USE_RECORDED")
+            .env_remove("ORCA_LINK_RECORD_STATES")
             .env_remove("ORCA_LINK_REPLAY_FROM")
             .env_remove("ORCA_LINK_REPLAY_START")
             .env_remove("ORCA_LINK_REPLAY_TO")
@@ -738,6 +824,7 @@ impl Game {
             command.env("ORCA_LINK_CARD_OUT", path);
         }
         let mut replay_files = None;
+        let mut run_states = None;
         let mut play_ahead = None;
         match launch {
             Launch::Link(plan) => {
@@ -791,22 +878,25 @@ impl Game {
                 }
                 if let Some(path) = record {
                     command.env("ORCA_LINK_RECORD", path);
-                    // It keeps a state at each level, to jump to as soon as the replay opens.
-                    command.env("ORCA_LINK_REPLAY_CACHE", gc_folder(user, emulator));
+                    // It keeps a state at each level, so that several emulators can prepare the replay after that.
+                    run_states = MemoryFile::new(STATES_MOST).map(Arc::new).ok();
+                    if let Some(states) = &run_states {
+                        command.env("ORCA_LINK_RECORD_STATES", states.place());
+                    }
                 }
             }
             Launch::Replay(plan) if plan.live => {
-                let files = replays::PlaybackFiles::open(&plan.path, None)
+                let files = replays::PlaybackFiles::open(&plan.path, None, &kept::key(&settings.recordings_key))
                     .map_err(|error| format!("Couldn't open the run: {error}"))?;
                 command
                     .args(["-C", "Dolphin.Interface.CursorVisibility=1"])
                     .env("ORCA_LINK_REPLAY_ART", disc)
                     .env("ORCA_LINK_REPLAY_LIVE", "1");
                 replay_env(&mut command, plan, &files, names);
-                replay_files = Some(files);
+                replay_files = Some((files, None));
             }
             Launch::Replay(plan) => {
-                let files = replays::PlaybackFiles::open(&plan.path, plan.attempt.as_ref())
+                let files = replays::PlaybackFiles::open(&plan.path, plan.attempt.as_ref(), &kept::key(&settings.recordings_key))
                     .map_err(|error| format!("Couldn't open the replay: {error}"))?;
                 command
                     .args(["-C", "Dolphin.Interface.CursorVisibility=1"])
@@ -818,7 +908,7 @@ impl Game {
                 if from > 0 {
                     command.env("ORCA_LINK_REPLAY_FROM", from.to_string());
                 }
-                let cache = gc_folder(user, emulator);
+                let states = States::new(plan.recorded_with.clone()).map_err(|e| format!("Couldn't get the memory for the replay: {e}"))?;
                 let (replay, events, wake) = (plan.path.clone(), events.clone(), wake.clone());
                 let seen = move |result: Result<Check, String>| {
                     // Closing the window stops it halfway, which is no matter.
@@ -827,14 +917,14 @@ impl Game {
                         wake();
                     }
                 };
-                play_ahead = PlayAhead::new(emulator, settings, &cache, disc, &files, HELPERS_WATCHING, seen, |command| {
+                play_ahead = PlayAhead::new(emulator, settings, &states, disc, plan, &files, HELPERS_WATCHING, seen, |command| {
                     replay_env(command, plan, &files, names)
                 });
-                command.env("ORCA_LINK_REPLAY_CACHE", &cache);
+                states.env(&mut command);
                 if play_ahead.is_some() {
                     command.env("ORCA_LINK_REPLAY_FOLLOW", "1");
                 }
-                replay_files = Some(files);
+                replay_files = Some((files, Some(states)));
             }
         }
         no_console(&mut command);
@@ -936,7 +1026,7 @@ impl Game {
                 wake();
             });
         }
-        Ok(Game { child, stdin, log })
+        Ok(Game { child, stdin, log, states: run_states })
     }
 
     /// Hands the game a signal from the other player's game.
@@ -1030,19 +1120,20 @@ mod tests {
                 from_frame: 0,
                 hold: false,
                 live: false,
+                keep: false,
+                recorded_with: None,
             };
             let (tx, rx) = std::sync::mpsc::channel();
             let began = std::time::Instant::now();
             let done = move |result| tx.send(result).unwrap();
-            let _checker = super::Checker::start(&settings, dir.path(), &plan, |_| (), done).unwrap();
+            let _checker = super::Checker::start(&settings, &plan, |_| (), done).unwrap();
             let check = rx.recv_timeout(std::time::Duration::from_secs(600)).unwrap();
             println!("{} ({:.0} s) {note:?}", path.display(), began.elapsed().as_secs_f32());
             match check {
                 Ok(check) => {
-                    check.save(&copy).unwrap();
+                    check.keep(&copy, &[7; 32], None).unwrap();
                     if let Some(keep) = std::env::var_os("PODRACE_KEEP") {
-                        let name = crate::checks::path(&path);
-                        std::fs::copy(crate::checks::path(&copy), Path::new(&keep).join(name.file_name().unwrap())).unwrap();
+                        std::fs::copy(&copy, Path::new(&keep).join(copy.file_name().unwrap())).unwrap();
                     }
                 }
                 Err(why) => {
@@ -1329,6 +1420,8 @@ mod tests {
             from_frame: 0,
             hold: true,
             live: false,
+            keep: false,
+            recorded_with: None,
         };
         let out = run(&settings, Launch::Replay(&replay_sc));
         assert!(out.contains(&with_mods), "got:\n{out}");

@@ -17,10 +17,16 @@ viewings jump to these places, and each picture has to be the one that was playe
   pause  just after a pause begins, and two seconds into it
   wipe   while one room wipes to the next, or to another place in the same one
 
+All of that is done twice: with what was prepared, as in a viewing that has filled in, and with only the states
+that the recording itself gets (RecordedStates.h), as in one that was just opened.
+
 Then, out of sight, both recordings below are played from each of their stored states to the next one, and the
 whole machine has to be the same there as when it was played from the start. States leave out some memory that
-the game is done with (UnusedMemory.h). It is filled with garbage first, so this shows that nothing reads it.
-That is done twice with different garbage, and each picture has to be the same both times.
+the game is done with (UnusedMemory.h). That is filled with garbage first, so this shows that nothing reads it.
+That is done twice with different garbage, and each picture has to be the same both times. The recording's own
+states are checked in the same way.
+
+Nothing but the recordings may be left on the disk, and no file that has states may ever have been there.
 
 gc-seeking/repaired.podrace is the guest's side of a co-op run with a desync that was put right, and has to
 play to its end. rollback-benchmark.py --test-repair (LSW1.md) makes such a run: give its ORCA_LINK_RECORD a
@@ -61,13 +67,29 @@ STATE_EVERY = 60
 DUMP = ["-C", "Dolphin.Movie.DumpFrames=True", "-C", "Dolphin.Movie.DumpFramesSilent=True",
         "-C", "Graphics.Settings.DumpFormat=framemd5", "-C", "Graphics.Settings.DumpPixelFormat=rgb24"]
 # PodraceReplay.h
-MARKERS, LOAD, PAUSE = 8, 2, 3
+MARKERS, STATES, LEVEL, LOAD, PAUSE = 8, 10, 1, 2, 3
 
 
 def level_changes():
     """The recording doesn't have them, as they aren't inputs."""
     return [line for start, level in zip(STARTS, LEVELS)
             for line in (f"poke {start} 0x{NEXT_LEVEL} {level}", f"poke {start} 0x{WIPE} 0x3F800000")]
+
+
+class States:
+    """Where the processes of one viewing share its states, in memory, as the launcher makes it (ReplayCache.h)."""
+
+    def __init__(self):
+        self.files = [os.memfd_create("podrace") for _ in range(6)]
+        self.env = {"ORCA_LINK_REPLAY_STATES": "|".join(map(place, self.files))}
+
+    def __del__(self):
+        for file in self.files:
+            os.close(file)
+
+
+def place(file):
+    return f"/proc/{os.getpid()}/fd/{file}"
 
 
 def inputs():
@@ -104,6 +126,12 @@ def places():
     wipes = [frame for frame, kind, begins in seen if kind == LOAD and begins and frame > FIRST]
     for frame in [frame for frame in wipes if frame not in STARTS] + WIPES_WITHIN:
         found |= {frame + after: "wipe" for after in (3, 18, 33)}
+    # Nothing is drawn from when a level starts until it's ready, so what came before stays on screen.
+    for start in [frame for frame, kind, _ in seen if kind == LEVEL and frame > FIRST]:
+        ready = next((frame for frame, kind, begins in seen if kind == LOAD and not begins and frame >= start), 0)
+        # A quick load has none.
+        if ready - start > 250:
+            found |= {start + 1: "load", (start + ready) // 2: "load", ready - 2: "load"}
     return dict(sorted(found.items()))
 
 
@@ -112,7 +140,7 @@ def run(args, name, script=(), video="Null", options=(), **settings):
     directory = args.output / name
     directory.mkdir(parents=True)
     env = {k: v for k, v in os.environ.items() if not k.startswith(("ORCA_", "YG_", "PODRACE_"))}
-    env |= {"ORCA_SESSION": "1", "ORCA_NO_LOCAL_INPUT": "1", "ORCA_LINK_REPLAY_CACHE": str(args.output / "states")}
+    env |= {"ORCA_SESSION": "1", "ORCA_NO_LOCAL_INPUT": "1", "TMPDIR": str(directory)}
     env |= {key: str(value) for key, value in settings.items()}
     if script:
         (directory / "script.txt").write_text("\n".join(script) + "\n")
@@ -132,6 +160,20 @@ def run(args, name, script=(), video="Null", options=(), **settings):
     return (directory / "log.txt").read_text(errors="replace")
 
 
+def with_own_states(args, recording, script, states):
+    """Prepares a recording, and makes one that has the states for it in itself. Returns that, and how it ended."""
+    made = os.memfd_create("podrace")
+    log = run(args, f"{recording.stem}-prepared", script, ORCA_LINK_REPLAY=recording, ORCA_LINK_REPLAY_PREPARE=1,
+              ORCA_LINK_REPLAY_STATES_OUT=place(made), **states.env)
+    chunk = os.pread(made, os.fstat(made).st_size, 0)
+    os.close(made)
+    own = args.output / f"{recording.stem}-own.podrace"
+    # The launcher puts a signature and a frame before them (kept.rs).
+    chunk = bytes(36) + chunk
+    own.write_bytes(recording.read_bytes() + struct.pack("<BI", STATES, len(chunk)) + chunk)
+    return own, how_it_ended(log)
+
+
 def record(args):
     run(args, "recorded", inputs() + level_changes(), ORCA_SOLO=1, ORCA_LINK_RECORD=args.output / "rooms.podrace",
         YG_EXIT_AFTER=END + 20)
@@ -139,18 +181,24 @@ def record(args):
     print(f"{ROOMS}: {ROOMS.stat().st_size} bytes, places {places()}")
 
 
-def watch(args, name, shots, **settings):
+def watch(args, name, recording, shots, **settings):
     """Watches the rooms. Returns the log and {frame: picture}."""
-    log = run(args, name, level_changes(), "Vulkan", ORCA_LINK_REPLAY=ROOMS, ORCA_LINK_REPLAY_VIEW="close",
+    log = run(args, name, level_changes(), "Vulkan", ORCA_LINK_REPLAY=recording, ORCA_LINK_REPLAY_VIEW="close",
               ORCA_LINK_REPLAY_FOLLOW=1, YG_SHOT_AT=",".join(map(str, shots)), **settings)
     return log, {int(path.stem[1:]): path for path in (args.output / name).glob("ScreenShots/*/f*.png")}
 
 
-def jump(args, frame):
-    """Jumps to a frame. Returns its picture, the milliseconds that took and how many frames were replayed."""
+def jump(args, recording, frame, kind, states=None):
+    """Jumps to a frame, first to another room for a load, so that the picture there is another one, without `states` from the recording's own. Returns its picture, the milliseconds that took and how many frames were replayed."""
     # The test hook calls the first frame that a viewing lands on 0.
-    for name, shot in ((f"jump-{frame}", frame), (f"jump-{frame}-first", 0)):
-        log, pictures = watch(args, name, [shot], ORCA_LINK_REPLAY_FROM=frame, YG_EXIT_AFTER=frame + 6)
+    settings = states.env if states else {"ORCA_LINK_REPLAY_USE_RECORDED": 1}
+    for name, shot in ((f"{recording.stem}-{frame}", frame), (f"{recording.stem}-{frame}-first", 0)):
+        here = states or States()
+        log, pictures = watch(args, name, recording, [shot], YG_EXIT_AFTER=frame + 6, **here.env | settings |
+                              ({"ORCA_LINK_REPLAY_FROM": frame - 1500, "YG_REPLAY_THEN": frame} if kind == "load" else
+                               {"ORCA_LINK_REPLAY_FROM": frame}))
+        if not states and "states from the recording" not in log:
+            raise SystemExit(f"{recording.name}: its own states weren't used")
         if shot in pictures:
             landed = re.search(rf"Replay: at frame {frame} in (\d+) ms, (\d+) of them replayed", log)
             return pictures[shot], int(landed[1]), int(landed[2])
@@ -188,14 +236,16 @@ def same_pictures(ones, others):
     return compared, wrong
 
 
-def compare_states(args, recording, script=()):
+def compare_states(args, recording, script=(), states=None):
     """Plays a prepared recording from each stored state to the next, with two kinds of garbage. Returns how that
     ended, what differs, and how many pictures there were."""
     def once(garbage):
         name = f"{recording.stem}-states-{garbage}"
         # A line with a hash for each picture.
+        here = states or States()
+        settings = here.env | ({} if states else {"ORCA_LINK_REPLAY_USE_RECORDED": 1})
         log = run(args, name, script, "Vulkan", DUMP, ORCA_LINK_REPLAY=recording, ORCA_LINK_REPLAY_PREPARE=1,
-                  ORCA_LINK_REPLAY_CHECK=garbage)
+                  ORCA_LINK_REPLAY_CHECK=garbage, **settings)
         # A new list begins wherever it went to a state, as time goes back there.
         pictures = []
         for path in sorted((args.output / name).rglob("*.framemd5")):
@@ -219,45 +269,53 @@ def check(args):
     faults = []
     # Two more than the jumps, for the run that is played meanwhile and the states.
     with concurrent.futures.ThreadPoolExecutor(args.jobs + 2) as pool:
-        played = pool.submit(watch, args, "played", spots, YG_EXIT_AFTER=END)
-        repaired = pool.submit(run, args, "repaired", ORCA_LINK_REPLAY=REPAIRED, ORCA_LINK_REPLAY_PREPARE=1)
-        states = {REPAIRED: pool.submit(lambda: repaired.result() and compare_states(args, REPAIRED))}
-        end = how_it_ended(run(args, "prepared", level_changes(), ORCA_LINK_REPLAY=ROOMS,
-                               ORCA_LINK_REPLAY_PREPARE=1))
-        if not end.startswith("end of the replay"):
-            raise SystemExit(f"{ROOMS.name} doesn't play to its end: {end}. If the emulator was changed to play the "
-                             "same inputs another way, make it again with --record.")
-        states[ROOMS] = pool.submit(compare_states, args, ROOMS, level_changes())
-        jumps = dict(zip(spots, pool.map(lambda frame: jump(args, frame), spots)))
+        played = pool.submit(watch, args, "played", ROOMS, spots, YG_EXIT_AFTER=END)
+        scripts = {ROOMS: level_changes(), REPAIRED: ()}
+        filled = {recording: States() for recording in scripts}
+        made = {recording: pool.submit(with_own_states, args, recording, script, filled[recording])
+                for recording, script in scripts.items()}
+        for recording, result in made.items():
+            end = result.result()[1]
+            if not end.startswith("end of the replay"):
+                raise SystemExit(f"{recording.name} doesn't play to its end: {end}. If the emulator was changed to play "
+                                 "the same inputs another way, make it again with --record.")
+            print(f"{recording.name} plays to its end")
+        states = []
+        for recording, script in scripts.items():
+            states += [(recording, pool.submit(compare_states, args, recording, script, filled[recording])),
+                       (made[recording].result()[0], pool.submit(compare_states, args, made[recording].result()[0], script))]
+        own = made[ROOMS].result()[0]
+        jumps = {"filled in": dict(zip(spots, pool.map(lambda frame: jump(args, ROOMS, frame, spots[frame], filled[ROOMS]), spots))),
+                 "just opened": dict(zip(spots, pool.map(lambda frame: jump(args, own, frame, spots[frame]), spots)))}
         _, right = played.result()
-    for kind in ("play", "exact", "pause", "wipe"):
-        frames = [frame for frame, what in spots.items() if what == kind]
-        wrong = []
-        for frame in frames:
-            picture, _, replayed = jumps[frame]
-            a, b = (np.asarray(Image.open(path).convert("RGB")) for path in (right[frame], picture))
-            share = (a != b).any(axis=2).mean()
-            if share:
-                wrong.append(f"  {frame}: {share:.1%} of the picture differs")
-                Image.fromarray(np.hstack((a, b))).save(args.output / f"{kind}-{frame}.png")
-            if kind == "exact" and replayed % STATE_EVERY:
-                wrong.append(f"  {frame}: no state is stored there any more, so this checks nothing")
-        print(f"{kind:5} {len(frames) - len(wrong)} of {len(frames)} the same", *wrong, sep="\n")
-        faults += wrong
-    end = how_it_ended(repaired.result())
-    if end.startswith("end of the replay"):
-        print(f"{REPAIRED.name} plays to its end")
-    else:
-        faults.append(REPAIRED.name)
-        print(f"{REPAIRED.name} doesn't play to its end: {end}")
-    for recording, result in states.items():
+    for when, landed in jumps.items():
+        print(f"{when}:")
+        for kind in ("play", "exact", "pause", "wipe", "load"):
+            frames = [frame for frame, what in spots.items() if what == kind]
+            wrong = []
+            for frame in frames:
+                picture, _, replayed = landed[frame]
+                a, b = (np.asarray(Image.open(path).convert("RGB")) for path in (right[frame], picture))
+                share = (a != b).any(axis=2).mean()
+                if share:
+                    wrong.append(f"  {frame}: {share:.1%} of the picture differs")
+                    Image.fromarray(np.hstack((a, b))).save(args.output / f"{kind}-{frame}-{when[:4]}.png")
+                if when == "filled in" and kind == "exact" and replayed % STATE_EVERY:
+                    wrong.append(f"  {frame}: no state is stored there any more, so this checks nothing")
+            print(f"  {kind:5} {len(frames) - len(wrong)} of {len(frames)} the same", *wrong, sep="\n")
+            faults += wrong
+        times = [ms for _, ms, _ in landed.values()]
+        print(f"  a jump took {statistics.median(times):.0f} ms, at most {max(times)}")
+    for recording, result in states:
         ended, different, pictures = result.result()
         print(f"{recording.name}: {ended}, {pictures} pictures")
         if different or not re.match(r"compared [1-9]\d* stored states, 0 differ", ended):
             faults += different or [recording.name]
             print(*different[:10], sep="\n")
-    times = [ms for _, ms, _ in jumps.values()]
-    print(f"a jump took {statistics.median(times):.0f} ms, at most {max(times)}")
+    left = [path for path in args.output.rglob("*") if path.is_file() and path.read_bytes()[:4] == b"PRSC"
+            or "seekcache" in path.name.lower() or "replayseek" in path.name.lower()]
+    print("no states on the disk" if not left else f"on the disk: {left}")
+    faults += left
     if faults:
         raise SystemExit(f"{len(faults)} faults" + (f", with pictures in {args.output}" if args.kept else ""))
 

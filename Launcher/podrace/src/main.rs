@@ -42,6 +42,7 @@ mod index;
 mod input_window;
 mod jump_files;
 mod jump_pack;
+mod kept;
 mod memory_file;
 mod live;
 mod live_net;

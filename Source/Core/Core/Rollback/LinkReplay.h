@@ -42,7 +42,12 @@ class System;
 //                                 many to start
 //   ORCA_LINK_REPLAY_HELPER=<k>   one of those, from 1. It plays parts until none are left
 //   ORCA_LINK_REPLAY_FOLLOW=1     another process prepares this replay; use its states as they come
-//   ORCA_LINK_REPLAY_CACHE=<dir>  where the states are (default: ReplaySeek in the user's cache)
+//   ORCA_LINK_REPLAY_STATES=<places> where its processes share the states, in memory that the
+//                                 launcher made (ReplayPlaces in ReplayCache.h). Without it none
+//                                 are kept
+//   ORCA_LINK_REPLAY_USE_RECORDED=1  the recording's own states may be used (RecordedStates.h).
+//                                 The launcher says so only for states that were made here
+//   ORCA_LINK_REPLAY_STATES_OUT=<place>  with _PREPARE: put states for the recording there
 //   ORCA_LINK_REPLAY_LIVE=1       the run is still going and the file grows: play it a little
 //   behind
 //                                 what is there, without controls or stored states, until its

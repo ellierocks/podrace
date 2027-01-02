@@ -84,6 +84,8 @@ impl App {
             from_frame: from_frame.min(replay.frames.saturating_sub(1)),
             hold,
             live: false,
+            keep: replay.path.parent() == Some(&replays::root(&self.dirs.data)) && !console_replays::journal(&replay.path),
+            recorded_with: self.recorded_states.as_ref().filter(|(path, _)| *path == replay.path).map(|(_, states)| states.clone()),
         };
         Ok((plan, note))
     }
@@ -314,6 +316,10 @@ impl App {
 
     pub(crate) fn replay_exited(&mut self, code: Option<i32>) {
         if let Some(playback) = self.playback.take() {
+            // One that had no states yet was filled in while it was open, or was closed before that was done.
+            if playback.plan.keep {
+                self.prepare_replay(playback.plan.path.clone());
+            }
             let finished = playback.watched.verified && playback.watched.status != "ended";
             if playback.stopping {
                 self.combined_playback = None;

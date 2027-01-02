@@ -129,8 +129,7 @@ impl App {
         }
     }
 
-    /// Starts the next check when nothing else runs, and stops one when something does. It goes on from
-    /// there later.
+    /// Starts the next check when nothing else runs, and stops one when something does. It starts over later.
     pub(crate) fn run_checks(&mut self) {
         if self.busy() {
             if let Some(check) = self.check.take() {
@@ -156,7 +155,7 @@ impl App {
                 let _ = events.send(Event::Checked(of, result));
                 wake();
             };
-            game::Checker::start(&self.settings, &self.dirs.user, &plan, progress, done)
+            game::Checker::start(&self.settings, &plan, progress, done)
         });
         match started {
             Ok(checker) => self.check = Some(RunningCheck { path, fraction: 0.0, _checker: checker }),
@@ -173,9 +172,11 @@ impl App {
         }
     }
 
-    /// Stores the moments of a new recording to jump to, once nothing else runs.
+    /// Checks a recording that has no states to jump to yet, and puts some in it, once nothing else runs.
     pub(crate) fn prepare_replay(&mut self, path: std::path::PathBuf) {
-        if replays::load(&path).is_some_and(|r| r.frames > 600 && !r.is_load_test()) {
+        let Some(replay) = replays::load(&path).filter(|r| r.frames > 600 && !r.is_load_test()) else { return };
+        let boot = replay.to_check().and_then(|a| a.boot).unwrap_or(0);
+        if kept::states(&path, &kept::key(&self.settings.recordings_key), boot).is_none() {
             self.queue_prepare(path);
         }
     }
@@ -310,12 +311,8 @@ impl App {
         deleted.save(&folder)
     }
 
-    /// A GameCube recording, its check and the file for jumps.
     pub(crate) fn delete_gc_replay(&self, path: &std::path::Path) -> std::io::Result<()> {
-        let jumps = Jumps::gc(&self.dirs.user, path);
-        replays::delete(path)?;
-        drop(jumps.map(Jumps::delete));
-        Ok(())
+        replays::delete(path)
     }
 
     /// Everything that there is of a recorded run.
@@ -673,8 +670,12 @@ impl App {
         if path.parent() != Some(&replays::root(&self.dirs.data)) || !path.is_file() {
             return;
         }
-        match result.and_then(|check| check.save(&path).map_err(|e| e.to_string())) {
-            Ok(()) => {
+        if self.recorded_states.as_ref().is_some_and(|(of, _)| *of == path) && result.is_ok() {
+            self.recorded_states = None;
+        }
+        match result {
+            // It's in the recording now.
+            Ok(_) => {
                 self.invalidate_replays();
                 if self.shows_sd_replays() {
                     self.load_replays();

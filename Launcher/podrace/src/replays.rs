@@ -18,21 +18,22 @@ pub use rooms::*;
 pub use times::*;
 
 use std::fs::{self, File};
-use std::io::{self, BufRead, BufReader, Read, Write};
+use std::io::{self, BufRead, BufReader, Cursor, Read, Seek, Write};
 use std::path::{Path, PathBuf};
 
 use crate::attempts::{self, Attempt};
-use crate::checks::Outcome;
+use crate::checks::{Check, Outcome};
 use crate::clock::{Clock, Record};
 use crate::console_replays;
 use crate::gc_saves::Card;
+use crate::kept;
+use crate::memory_file::MemoryFile;
 use crate::runs::{self, Point, Run, What};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 const BUF_CAPACITY: usize = 64 << 10;
 
-pub const CODES: &str = "codes.ini";
 pub const EXTENSION: &str = "podrace";
 
 const MAGIC: &[u8; 4] = b"PODR";
@@ -40,7 +41,7 @@ const V2_VERSION: u16 = 2;
 /// v3 adds DISC_STATE (a starting state stored as disc references) and PROGRESS chunks.
 const V3_VERSION: u16 = 3;
 const HEADER_SIZE: u64 = 8;
-const CHUNK_HEADER_SIZE: u64 = 5;
+pub(crate) const CHUNK_HEADER_SIZE: u64 = 5;
 const FOOTER_MAGIC: &[u8; 4] = b"ENDR";
 
 /// What `list` has read (index.rs).
@@ -243,42 +244,64 @@ impl Replay {
     }
 }
 
+/// What the emulator gets to play a recording. Only the recording itself is on the disk.
 pub struct PlaybackFiles {
+    /// Where the emulator finds the inputs.
     pub pads: PathBuf,
-    pub codes: Option<PathBuf>,
+    pub codes: Option<String>,
     /// The frames that the file lacks from the start of the recording.
     pub skipped: u32,
     /// The part to show, if not all: the first frame, and the last.
     pub part: Option<(u32, u32)>,
-    // Keep any extracted files alive until the emulator process has exited.
-    _temp: Option<tempfile::TempDir>,
+    /// The recording has states to jump to, made here.
+    pub states: bool,
+    // The emulator has to have opened them before they go, so they stay until it has exited.
+    _memory: Vec<MemoryFile>,
 }
 
 impl PlaybackFiles {
     /// `attempt`: only that one.
-    pub fn open(path: &Path, attempt: Option<&Attempt>) -> io::Result<Self> {
+    pub fn open(path: &Path, attempt: Option<&Attempt>, key: &kept::Key) -> io::Result<Self> {
         if let Some((attempt, skipped)) = attempt.and_then(|a| Some((a, a.boot.filter(|at| *at > 0)?))) {
             let replay = load(path).ok_or_else(|| io::Error::other("The recording is damaged"))?;
-            let temp = tempfile::tempdir()?;
-            let pads = temp.path().join("attempt.podrace");
-            console_replays::cut(&replay, attempt, &mut File::create(&pads)?)?;
-            let codes = extract_codes(&pads, temp.path())?;
+            let mut bytes = Vec::new();
+            console_replays::cut(&replay, attempt, &mut bytes)?;
+            let mut states = kept::states(path, key, skipped);
+            if let Some(states) = &mut states {
+                // What the emulator gets begins at that boot.
+                states[kept::BOOT].fill(0);
+                write_chunk(&mut bytes, kept::TAG_STATES, states)?;
+            }
             let part = (attempt.start > skipped).then(|| (attempt.start - skipped, attempt.end - 1 - skipped));
-            return Ok(Self { pads, codes, skipped, part, _temp: Some(temp) });
+            return Self::in_memory(&bytes, skipped, part, states.is_some());
         }
-        let mut files = Self::open_whole(path)?;
+        let mut files = Self::open_whole(path, key)?;
         files.part = attempt.map(|a| (a.start, a.end - 1));
         Ok(files)
     }
 
-    fn open_whole(path: &Path) -> io::Result<Self> {
+    fn in_memory(bytes: &[u8], skipped: u32, part: Option<(u32, u32)>, states: bool) -> io::Result<Self> {
+        let pads = MemoryFile::with(bytes)?;
+        let mut files =
+            Self { pads: pads.place().into(), codes: None, skipped, part, states, _memory: vec![pads] };
+        files.add_codes(Chunks::new(Cursor::new(bytes), bytes.len() as u64)?.map_or(Ok(None), codes_in)?)?;
+        Ok(files)
+    }
+
+    fn add_codes(&mut self, codes: Option<String>) -> io::Result<()> {
+        if let Some(codes) = codes {
+            let codes = MemoryFile::with(codes.as_bytes())?;
+            self.codes = Some(codes.place());
+            self._memory.push(codes);
+        }
+        Ok(())
+    }
+
+    fn open_whole(path: &Path, key: &kept::Key) -> io::Result<Self> {
         if crate::console_replays::journal(path) {
-            let run = crate::console_replays::read(path)?;
-            let temp = tempfile::tempdir()?;
-            let pads = temp.path().join("console.podrace");
-            crate::console_replays::convert(&run, &mut File::create(&pads)?)?;
-            let codes = extract_codes(&pads, temp.path())?;
-            return Ok(Self { pads, codes, skipped: 0, part: None, _temp: Some(temp) });
+            let mut bytes = Vec::new();
+            crate::console_replays::convert(&crate::console_replays::read(path)?, &mut bytes)?;
+            return Self::in_memory(&bytes, 0, None, false);
         }
         if is_pc_replay(path)? {
             return Err(io::Error::new(
@@ -292,24 +315,17 @@ impl PlaybackFiles {
                 "not a supported .podrace replay file",
             ));
         }
-        // The emulator reads PODR v2 directly; only extract Gecko codes if present.
-        let codes_text = read_codes(path)?;
-        let (codes, temp) = match codes_text {
-            Some(text) => {
-                let temp = tempfile::tempdir()?;
-                let codes_path = temp.path().join(CODES);
-                fs::write(&codes_path, text)?;
-                (Some(codes_path), Some(temp))
-            }
-            None => (None, None),
-        };
-        Ok(Self {
+        // The emulator reads PODR v2 directly, and only needs the Gecko codes by themselves.
+        let mut files = Self {
             pads: path.to_path_buf(),
-            codes,
+            codes: None,
             skipped: 0,
             part: None,
-            _temp: temp,
-        })
+            states: kept::states(path, key, 0).is_some(),
+            _memory: Vec::new(),
+        };
+        files.add_codes(read_codes(path)?)?;
+        Ok(files)
     }
 }
 
@@ -487,6 +503,8 @@ struct Contents {
     timeline: Vec<(u8, Vec<u8>)>,
     /// What the console's recorder wrote, block by block.
     console: Vec<console_replays::Block>,
+    /// What a check found.
+    check: Option<Check>,
 }
 
 impl Contents {
@@ -530,6 +548,7 @@ impl Contents {
                 }
             }
             console_replays::TAG_CONSOLE if chunk.len == 512 => self.console.push(chunks.start(chunk, skip)?),
+            kept::TAG_CHECK => self.check = serde_json::from_slice(&chunks.read(chunk)?).ok(),
             TAG_ROOMS | TAG_MARKERS => self.timeline.push((chunk.tag, chunks.read(chunk)?)),
             _ => skip(&mut chunks.reader, chunk.len).ok()?,
         }
@@ -560,22 +579,17 @@ impl Contents {
     }
 }
 
-/// The Gecko codes in a replay that was just made in `dir`, as a file beside it for the emulator.
-fn extract_codes(replay: &Path, dir: &Path) -> io::Result<Option<PathBuf>> {
-    let Some(text) = read_codes(replay)? else { return Ok(None) };
-    let path = dir.join(CODES);
-    fs::write(&path, text)?;
-    Ok(Some(path))
+fn read_codes(path: &Path) -> io::Result<Option<String>> {
+    open_chunks(path)?.map_or(Ok(None), codes_in)
 }
 
-fn read_codes(path: &Path) -> io::Result<Option<String>> {
-    let Some(mut chunks) = open_chunks(path)? else { return Ok(None) };
+fn codes_in<R: BufRead + Seek>(mut chunks: Chunks<R>) -> io::Result<Option<String>> {
     while let Some(chunk) = chunks.next() {
         match chunk.tag {
             TAG_CODES => return Ok(chunks.read(chunk).and_then(|text| String::from_utf8(text).ok())),
             // It is always before these.
             TAG_FRAMES | TAG_STATE | TAG_DISC_STATE => break,
-            _ => seek_skip(&mut chunks.reader, chunk.len)?,
+            _ => _ = chunks.reader.seek(io::SeekFrom::Current(chunk.len as i64))?,
         }
     }
     Ok(None)
@@ -667,7 +681,7 @@ pub fn load(path: &Path) -> Option<Replay> {
         return None;
     }
     let code_names = held.code_names();
-    let check = crate::checks::load(path);
+    let check = held.check.clone().or_else(|| crate::checks::load_old(path));
     let mut splitter = console_replays::Splitter::with(check.as_ref().map(|c| c.table()).unwrap_or_default());
     held.console.iter().for_each(|block| splitter.add(block));
     let mut timeline = Timeline::default();
@@ -891,20 +905,20 @@ pub fn import(src: &Path, root: &Path) -> io::Result<PathBuf> {
     fs::create_dir_all(root)?;
     let dest = root.join(src.file_name().ok_or_else(|| io::Error::other("The file has no name"))?);
     let mut temp = tempfile::NamedTempFile::new_in(root)?;
-    io::copy(&mut File::open(src)?, temp.as_file_mut())?;
+    kept::copy_recording(src, temp.as_file_mut())?;
     temp.as_file_mut().sync_all()?;
     temp.persist_noclobber(&dest).map_err(|e| e.error)?;
     Ok(dest)
 }
 
-/// Saves a copy to share, whole or not at all.
+/// Saves a copy to share, whole or not at all. What Podrace added for this computer stays here.
 pub fn export(src: &Path, dst: &Path) -> io::Result<()> {
     if matches!((fs::canonicalize(src), fs::canonicalize(dst)), (Ok(a), Ok(b)) if a == b) {
         return Err(io::Error::other("That's the replay itself. Choose another place."));
     }
     let dir = dst.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
     let mut temp = tempfile::NamedTempFile::new_in(dir)?;
-    io::copy(&mut File::open(src)?, temp.as_file_mut())?;
+    kept::copy_recording(src, temp.as_file_mut())?;
     temp.as_file_mut().sync_all()?;
     temp.persist(dst).map_err(|e| e.error)?;
     Ok(())
@@ -916,8 +930,16 @@ pub fn delete(path: &Path) -> io::Result<()> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+
+    /// The recording that the emulator gets, from a disk.
+    pub(crate) fn for_the_emulator(files: &PlaybackFiles) -> Replay {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.podrace");
+        fs::copy(&files.pads, &path).unwrap();
+        load(&path).unwrap()
+    }
     use std::io::{Seek, SeekFrom};
 
     fn append_fake_frames_chunk(path: &Path, first: u32, count: u16) {
@@ -1053,13 +1075,10 @@ mod tests {
         assert!(loaded[0].meta.fast_loads);
         assert!(loaded[0].meta.solo && loaded[0].meta.codes && loaded[0].meta.dual_core);
 
-        let files = PlaybackFiles::open(&path, None).unwrap();
+        let files = PlaybackFiles::open(&path, None, &[7; 32]).unwrap();
         // v2 passes the single .podrace file directly without copying frames.
         assert_eq!(files.pads, path);
-        let extracted_codes = files.codes.as_ref().unwrap().clone();
-        assert_eq!(fs::read_to_string(&extracted_codes).unwrap(), ini);
-        drop(files);
-        assert!(!extracted_codes.exists());
+        assert_eq!(fs::read_to_string(files.codes.as_ref().unwrap()).unwrap(), ini);
     }
 
     #[test]
@@ -1081,7 +1100,7 @@ mod tests {
         let replay = load(&path).unwrap();
         assert_eq!(replay.frames, 120);
         assert_eq!(replay.meta.started, 100);
-        assert!(PlaybackFiles::open(&path, None).unwrap().codes.is_none());
+        assert!(PlaybackFiles::open(&path, None, &[7; 32]).unwrap().codes.is_none());
     }
 
     fn append_progress(path: &Path, new_game: bool, furthest: i32) {
@@ -1123,7 +1142,7 @@ mod tests {
             })
         );
         assert!(replay.is_reset());
-        assert!(PlaybackFiles::open(&path, None).unwrap().codes.is_none());
+        assert!(PlaybackFiles::open(&path, None, &[7; 32]).unwrap().codes.is_none());
 
         // Reaching Negotiations' status screen makes it a run; the last PROGRESS chunk counts.
         append_progress(&path, true, FIRST_LEVEL_CLEARED);
