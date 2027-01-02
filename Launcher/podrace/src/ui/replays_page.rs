@@ -2489,11 +2489,14 @@ mod tests {
     }
     use crate::ui::tests::rendered_text;
     /// The best run and the list, as the page draws them: `cargo test --release library_probe -- --ignored --nocapture`.
+    /// PODRACE_DATA: a data folder whose recordings to show, as the samples have no attempts in them.
     #[test]
     #[ignore = "manual replay list layout measurement"]
     fn library_probe() {
         let dir = tempfile::tempdir().unwrap();
-        for (pc, count) in [true, false].into_iter().flat_map(|pc| [30, 300, 1000, 5000].map(|count| (pc, count))) {
+        let data = std::env::var_os("PODRACE_DATA").map(PathBuf::from);
+        let counts = if data.is_some() { vec![0] } else { vec![30, 300, 1000, 5000] };
+        for (pc, count) in [true, false].into_iter().flat_map(|pc| counts.iter().map(move |count| (pc, *count))) {
             let mut app = previews::app(dir.path(), true);
             app.settings.play_pc = pc;
             macro_rules! expand {
@@ -2507,14 +2510,25 @@ mod tests {
                     }).collect();
                 }}
             }
-            if pc { expand!(app.pc_replays); } else { expand!(app.replays); }
+            match &data {
+                Some(data) => {
+                    app.pc_replays = Some(pc_replays::together(pc_replays::recordings(data)));
+                    app.replays = Some(replays::list(&replays::root(data)));
+                }
+                None if pc => expand!(app.pc_replays),
+                None => expand!(app.replays),
+            }
+            let cards = app.cards().len();
+            if cards == 0 {
+                continue;
+            }
             let ctx = egui::Context::default();
             let raw = egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(860., 720.))),
                 ..Default::default()
             };
             // Typing is another search in every frame.
-            for (what, queries) in [("at rest", ["", ""]), ("searched", ["run-1", "run-1"]), ("typing", ["run-1", "run-2"])] {
+            for (what, queries) in [("at rest", ["", ""]), ("searched", ["1", "1"]), ("typing", ["1", "12"])] {
                 let mut times = vec![];
                 for i in 0..23 {
                     app.replay_filters[usize::from(pc)].query = queries[i % 2].into();
@@ -2529,7 +2543,7 @@ mod tests {
                     if i >= 2 { times.push(start.elapsed().as_micros()); }
                 }
                 times.sort();
-                eprintln!("PC={pc} {count} {what}: {} us ({} to {})", times[times.len() / 2], times[0], times[times.len() - 1]);
+                eprintln!("PC={pc} {cards} {what}: {} us ({} to {})", times[times.len() / 2], times[0], times[times.len() - 1]);
             }
         }
     }
