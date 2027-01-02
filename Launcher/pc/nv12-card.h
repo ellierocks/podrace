@@ -51,21 +51,43 @@ typedef struct {
     IDirect3DTexture9 *picture;
     IDirect3DSurface9 *target;
     IDirect3DPixelShader9 *light, *colour;
-    IDirect3DStateBlock9 *ours, *theirs; // What drawing it sets, and the same as the game has it.
+    IDirect3DStateBlock9 *theirs; // What the game has set while a picture is drawn.
 } Nv12Card;
 
 static void nv12_card_close(Nv12Card *c) {
     IUnknown *all[] = {(IUnknown *)c->picture, (IUnknown *)c->target, (IUnknown *)c->light, (IUnknown *)c->colour,
-                       (IUnknown *)c->ours, (IUnknown *)c->theirs};
+                       (IUnknown *)c->theirs};
     for (unsigned i = 0; i < ARRAYSIZE(all); ++i)
         if (all[i])
             all[i]->lpVtbl->Release(all[i]);
     memset(c, 0, sizeof(*c));
 }
 
+// Makes `picture`, which pictures this large are put in, and what draws them into `target`. FALSE if this card can't.
 // `own`: the device's own functions, for those that the game calls through others, which remember what it set
 // (presentation.h). The rest aren't in it.
-static IDirect3DStateBlock9 *nv12_card_state(IDirect3DDevice9 *device, const IDirect3DDevice9Vtbl *own, Nv12Card *c) {
+static BOOL nv12_card_open(Nv12Card *c, IDirect3DDevice9 *device, const IDirect3DDevice9Vtbl *own, UINT width, UINT height) {
+    D3DCAPS9 caps;
+    if (c->theirs)
+        return TRUE;
+    if (FAILED(device->lpVtbl->GetDeviceCaps(device, &caps)) || (caps.PixelShaderVersion & 0xffff) < 0x0200 ||
+        caps.MaxTextureWidth < width || caps.MaxTextureHeight < height * 3 / 2 ||
+        FAILED(device->lpVtbl->CreateTexture(device, width, height, 1, D3DUSAGE_RENDERTARGET, D3DFMT_X8R8G8B8,
+                                             D3DPOOL_DEFAULT, &c->picture, NULL)) ||
+        FAILED(device->lpVtbl->CreateRenderTarget(device, (width + 3) / 4, height * 3 / 2, D3DFMT_A8R8G8B8,
+                                                  D3DMULTISAMPLE_NONE, 0, FALSE, &c->target, NULL)) ||
+        FAILED(device->lpVtbl->CreatePixelShader(device, nv12_light_shader, &c->light)) ||
+        FAILED(device->lpVtbl->CreatePixelShader(device, nv12_colour_shader, &c->colour)) ||
+        FAILED(own->CreateStateBlock(device, D3DSBT_ALL, &c->theirs))) {
+        nv12_card_close(c);
+        return FALSE;
+    }
+    return TRUE;
+}
+
+// Sets what drawing it needs. Not through a block that remembers these: Windows has other functions in the device's
+// table while one is recorded, so `own` would set them at once, and what the game calls through would be lost.
+static void nv12_card_set(const Nv12Card *c, IDirect3DDevice9 *device, const IDirect3DDevice9Vtbl *own, UINT width, UINT height) {
     static const DWORD render[][2] = {
         {D3DRS_ZENABLE, D3DZB_FALSE},      {D3DRS_FILLMODE, D3DFILL_SOLID},        {D3DRS_CULLMODE, D3DCULL_NONE},
         {D3DRS_ALPHABLENDENABLE, FALSE},   {D3DRS_ALPHATESTENABLE, FALSE},         {D3DRS_STENCILENABLE, FALSE},
@@ -79,10 +101,6 @@ static IDirect3DStateBlock9 *nv12_card_state(IDirect3DDevice9 *device, const IDi
         {D3DSAMP_MAGFILTER, D3DTEXF_POINT},    {D3DSAMP_MIPFILTER, D3DTEXF_NONE},     {D3DSAMP_MAXMIPLEVEL, 0},
         {D3DSAMP_SRGBTEXTURE, FALSE},
     };
-    IDirect3DStateBlock9 *block = NULL;
-    D3DSURFACE_DESC size;
-    if (FAILED(c->target->lpVtbl->GetDesc(c->target, &size)) || FAILED(own->BeginStateBlock(device)))
-        return NULL;
     for (unsigned i = 0; i < ARRAYSIZE(render); ++i)
         own->SetRenderState(device, render[i][0], render[i][1]);
     for (unsigned i = 0; i < ARRAYSIZE(sampler); ++i)
@@ -91,29 +109,7 @@ static IDirect3DStateBlock9 *nv12_card_state(IDirect3DDevice9 *device, const IDi
     own->SetVertexShader(device, NULL);
     own->SetPixelShader(device, c->light);
     own->SetFVF(device, D3DFVF_XYZRHW | D3DFVF_TEX4);
-    own->SetViewport(device, &(D3DVIEWPORT9){0, 0, size.Width, size.Height, 0.0f, 1.0f});
-    device->lpVtbl->SetScissorRect(device, &(RECT){0, 0, (LONG)size.Width, (LONG)size.Height});
-    return SUCCEEDED(own->EndStateBlock(device, &block)) ? block : NULL;
-}
-
-// Makes `picture`, which pictures this large are put in, and what draws them into `target`. FALSE if this card can't.
-static BOOL nv12_card_open(Nv12Card *c, IDirect3DDevice9 *device, const IDirect3DDevice9Vtbl *own, UINT width, UINT height) {
-    D3DCAPS9 caps;
-    if (c->theirs)
-        return TRUE;
-    if (FAILED(device->lpVtbl->GetDeviceCaps(device, &caps)) || (caps.PixelShaderVersion & 0xffff) < 0x0200 ||
-        caps.MaxTextureWidth < width || caps.MaxTextureHeight < height * 3 / 2 ||
-        FAILED(device->lpVtbl->CreateTexture(device, width, height, 1, D3DUSAGE_RENDERTARGET, D3DFMT_X8R8G8B8,
-                                             D3DPOOL_DEFAULT, &c->picture, NULL)) ||
-        FAILED(device->lpVtbl->CreateRenderTarget(device, (width + 3) / 4, height * 3 / 2, D3DFMT_A8R8G8B8,
-                                                  D3DMULTISAMPLE_NONE, 0, FALSE, &c->target, NULL)) ||
-        FAILED(device->lpVtbl->CreatePixelShader(device, nv12_light_shader, &c->light)) ||
-        FAILED(device->lpVtbl->CreatePixelShader(device, nv12_colour_shader, &c->colour)) ||
-        !(c->ours = nv12_card_state(device, own, c)) || !(c->theirs = nv12_card_state(device, own, c))) {
-        nv12_card_close(c);
-        return FALSE;
-    }
-    return TRUE;
+    own->SetViewport(device, &(D3DVIEWPORT9){0, 0, (width + 3) / 4, height * 3 / 2, 0.0f, 1.0f});
 }
 
 // Draws what is in `picture` into `target`. The game's device is as it was afterwards.
@@ -149,8 +145,7 @@ static HRESULT nv12_card_draw(const Nv12Card *c, IDirect3DDevice9 *device, const
     c->theirs->lpVtbl->Capture(c->theirs);
     own->SetDepthStencilSurface(device, NULL);
     result = own->SetRenderTarget(device, 0, c->target);
-    if (SUCCEEDED(result))
-        result = c->ours->lpVtbl->Apply(c->ours);
+    nv12_card_set(c, device, own, width, height);
     if (SUCCEEDED(result) && SUCCEEDED(result = own->BeginScene(device))) {
         result = own->DrawPrimitiveUP(device, D3DPT_TRIANGLESTRIP, 2, light, sizeof(Corner));
         own->SetPixelShader(device, c->colour);
