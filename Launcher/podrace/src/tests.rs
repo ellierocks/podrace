@@ -3,7 +3,9 @@
 /// Saves a real run as a video the way the Replays page does, with the real game. It needs that game, so
 /// it is for a person or an agent to run: the recordings in PODRACE_TEST_VIDEO, the file to write in
 /// PODRACE_TEST_VIDEO_OUT, and the disc in PODRACE_TEST_DISC or the PC game's folder in
-/// PODRACE_TEST_PC_GAME. PODRACE_TEST_VIDEO_HEIGHT is how sharp, if not 1080.
+/// PODRACE_TEST_PC_GAME. PODRACE_TEST_VIDEO_HEIGHT is how sharp, if not 1080. PODRACE_TEST_VIDEO_DATA is a
+/// folder to keep the game's prefix and moments in for the next time, and PODRACE_TEST_VIDEO_STORED is for how
+/// many seconds at most those of a PC run are stored before it is filmed, as the launcher does after a run.
 #[test]
 #[ignore]
 fn saves_a_real_run_as_a_video() {
@@ -11,7 +13,8 @@ fn saves_a_real_run_as_a_video() {
     let paths: Vec<std::path::PathBuf> = std::env::split_paths(&recordings).collect();
     let out = std::path::PathBuf::from(std::env::var_os("PODRACE_TEST_VIDEO_OUT").expect("where to save it"));
     let dir = tempfile::tempdir().unwrap();
-    let mut app = crate::ui::previews::app(dir.path(), true);
+    let data = std::env::var_os("PODRACE_TEST_VIDEO_DATA").map_or_else(|| dir.path().to_owned(), Into::into);
+    let mut app = crate::ui::previews::app(&data, true);
     if let Some(height) = std::env::var("PODRACE_TEST_VIDEO_HEIGHT").ok().and_then(|h| h.parse().ok()) {
         app.settings.video_height = height;
     }
@@ -47,6 +50,23 @@ fn saves_a_real_run_as_a_video() {
     if pc {
         app.settings.pc_game = std::env::var_os("PODRACE_TEST_PC_GAME").map(Into::into);
         app.pc_check = None;
+        if let Ok(most) = std::env::var("PODRACE_TEST_VIDEO_STORED") {
+            let most: f64 = most.parse().expect("seconds");
+            let began = std::time::Instant::now();
+            app.load_mods(super::RoomMode::Pc);
+            paths.iter().for_each(|path| app.pc_preparer.imported(&app.dirs.data, path.clone()));
+            app.prepare_pc_replays();
+            while !app.pc_preparer.idle() && began.elapsed().as_secs_f64() < most {
+                while let Ok(event) = app.events_rx.try_recv() {
+                    app.handle(event);
+                }
+                app.prepare_pc_replays();
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            let all = if app.pc_preparer.idle() { "all" } else { "some" };
+            println!("stored {all} of its moments in {:.1} s", began.elapsed().as_secs_f64());
+            app.pc_preparer.pause();
+        }
         let source = match combined {
             Some(run) => super::pc_watch::Source::Archive(run.path),
             None => super::pc_watch::Source::Files(paths),

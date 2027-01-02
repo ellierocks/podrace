@@ -8,6 +8,7 @@
 #include "replay-saves.h"
 #include "replay.h"
 #include "snapshot.h"
+#include "soft-sound.h"
 #include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -153,7 +154,7 @@ typedef struct {
 } Header;
 _Static_assert(sizeof(Header) == FIRST * UNIT, "The first part follows the header");
 static const char magic[] = "PODRSEEK";
-enum { VERSION = 5, PART = 0x54524150 };
+enum { VERSION = 6, PART = 0x54524150 };
 extern IMAGE_DOS_HEADER __ImageBase;
 
 typedef struct {
@@ -171,7 +172,7 @@ typedef struct {
 } Part; // Then everything new, and a State.
 typedef struct {
     uint32_t frame, hash, pages, assets, pictures; // hash: the game's state, as a recording has it.
-    uint32_t mirrored, mirror, exposures; // The step that the mirror is for, and where the contents are, or 0.
+    uint32_t mirrored, mirror, exposures, sound; // The step that the mirror is for, and where the contents are, or 0.
     int32_t flag;
     ReplayAudio audio;
     ReplayText text;
@@ -188,7 +189,7 @@ typedef struct {
     uint32_t count, room;
 } Versions;
 typedef struct {
-    uint32_t frame, hash, mirrored, mirror, exposures;
+    uint32_t frame, hash, mirrored, mirror, exposures, sound;
     int32_t flag;
     ReplayAudio audio;
     ReplayText text;
@@ -224,7 +225,8 @@ typedef struct {
 } Store;
 static Store *stores, *store, *home; // store: the one in use.
 static unsigned store_count;
-static BOOL writing, preparing, own_file;
+static BOOL writing, own_file;
+static CacheUse use;
 
 static unsigned visits, most_views;
 static BOOL sharing; // Several threads are looking, so none can be closed.
@@ -366,7 +368,7 @@ static BOOL add_state(const State *s, uint32_t size) {
     }
     for (unsigned i = 0; i < s->pictures; ++i, ++change)
         store->pictures[store->picture_count++] = *change;
-    store->moments[store->moment_count++] = (Moment){s->frame, s->hash, s->mirrored, s->mirror, s->exposures, s->flag, s->audio, s->text};
+    store->moments[store->moment_count++] = (Moment){s->frame, s->hash, s->mirrored, s->mirror, s->exposures, s->sound, s->flag, s->audio, s->text};
     return TRUE;
 }
 
@@ -495,7 +497,7 @@ static BOOL note_opening(unsigned frame) {
     for (unsigned i = arena; i < globals; ++i)
         memcpy(opening.globals + (i - arena) * PAGE, layout[i].ptr, layout[i].size);
     opening.frame = frame;
-    replay_graphics_started(preparing);
+    replay_graphics_started(use == CACHE_PREPARE);
     return TRUE;
 }
 
@@ -524,12 +526,16 @@ static BOOL compare_opening(void) {
         uint32_t blob = version_at(i, 0), there[PAGE / 4];
         if (blob_hash(blob, layout[i].size) == opening.hashes[i] && !usually_own(layout[i].ptr, layout[i].size))
             continue;
-        if (i < arena || i >= globals || !unpack_page(blob, (BYTE *)there, layout[i].size)) {
+        const uint32_t *here = (const uint32_t *)layout[i].ptr;
+        // A video's pictures can be of another size, which is in a few more places. Its game is still at the opening.
+        BOOL known_place = i >= arena && i < globals;
+        if (known_place)
+            here = (const uint32_t *)(opening.globals + (i - arena) * PAGE);
+        if ((!known_place && use != CACHE_FILM) || !unpack_page(blob, (BYTE *)there, layout[i].size)) {
             if (!different++)
                 fprintf(stderr, "Podrace PC: replay cache: %p isn't the same here\n", layout[i].ptr);
             continue;
         }
-        const uint32_t *here = (const uint32_t *)(opening.globals + (i - arena) * PAGE);
         for (unsigned w = 0; w < layout[i].size / 4; ++w)
             if ((here[w] != there[w] || usually_own(layout[i].ptr + w * 4, 4)) && more(&owns, &own_room, own_count + 1, sizeof(*owns)) &&
                 more(&store->there, &store->there_room, own_count + 1, sizeof(*store->there))) {
@@ -803,6 +809,14 @@ BOOL replay_cache_frozen(unsigned step, GraphicsContent *c) {
     return FALSE;
 }
 
+unsigned replay_cache_froze(unsigned step) {
+    unsigned last = 0;
+    for (unsigned i = 0; store && store->fit == FITS && i < store->picture_count; ++i)
+        if (store->pictures[i].what <= step)
+            last = max(last, store->pictures[i].what);
+    return last;
+}
+
 static BOOL write_at(uint32_t at, const void *data, unsigned size) {
     uint64_t offset = (uint64_t)at * UNIT;
     OVERLAPPED where = {.Offset = (DWORD)offset, .OffsetHigh = (DWORD)(offset >> 32)};
@@ -847,13 +861,19 @@ static void save(unsigned frame, int flag, uint32_t hash) {
     unsigned n = 0;
     // Most are as at the last moment.
     Moment last = store->moment_count ? store->moments[store->moment_count - 1] : (Moment){0};
-    uint32_t mirrored = replay_graphics_mirrored(), mirror = last.mirror, exposures = last.exposures;
+    uint32_t mirrored = replay_graphics_mirrored(), mirror = last.mirror, exposures = last.exposures, sound = 0;
     GraphicsContent c;
     BOOL good = head && replay_graphics_keep(keep_asset);
     if (last.mirrored != mirrored)
         mirror = 0; // So if this one can't be read, the next moment tries again.
     good = good && (mirror || !replay_graphics_mirror(&c) || keep_content(&c, &mirror)) &&
            (!replay_graphics_exposures(&c) || keep_content(&c, &exposures));
+    if (good && soft_sound_on()) {
+        c = (GraphicsContent){0};
+        c.data = replay_audio_keep(&c.size);
+        c.key = pack_hash(c.data, c.size).low | 1;
+        good = keep_content(&c, &sound);
+    }
     unsigned assets = kept_count;
     while (frozen_count) {
         Frozen *f = &frozen[--frozen_count];
@@ -879,7 +899,8 @@ static void save(unsigned frame, int flag, uint32_t hash) {
         stop_writing("out of memory");
         return;
     }
-    *s = (State){frame, hash, n, assets, kept_count - assets, mirrored, mirror, exposures, flag, replay_audio, replay_text};
+    *s = (State){frame, hash, n, assets, kept_count - assets, mirrored, mirror, exposures, sound, flag,
+                 replay_audio, replay_text};
     memcpy(s + 1, changed, n * sizeof(Change));
     memcpy((Change *)(s + 1) + n, kept, kept_count * sizeof(Change));
     unsigned state = at, state_size = part_size - (at - store->end) * UNIT;
@@ -961,6 +982,10 @@ static BOOL open_file(const WCHAR *name, BOOL write, DWORD flags) {
 static void open_own(void) {
     WCHAR folder[MAX_PATH], name[MAX_PATH];
     close_file();
+    if (use == CACHE_FILM) {
+        store->given_up = TRUE;
+        return;
+    }
     own_file = TRUE;
     owns_known = FALSE;
     replay_graphics_started(FALSE);
@@ -1009,11 +1034,11 @@ BOOL replay_cache_add(const WCHAR *path, unsigned frames) {
     return TRUE;
 }
 
-BOOL replay_cache_install(unsigned part, BOOL prepare) {
+BOOL replay_cache_install(unsigned part, CacheUse how) {
     if (part >= store_count)
         return FALSE;
     store = home = &stores[part];
-    preparing = prepare;
+    use = how;
     replay_graphics_source(find_asset);
     return replay_graphics_install() && replay_saves_install();
 }
@@ -1035,8 +1060,8 @@ static BOOL start(void) {
     GetSystemInfo(&system);
     // A view takes 24 MiB of addresses, of which the game usually has 4 GiB, and 2 GiB if its file couldn't be
     // changed (game-start.c).
-    most_views = (DWORD)system.lpMaximumApplicationAddress >= 0xc0000000 ? 40 : 10;
-    if (!preparing)
+    most_views = use != CACHE_FILM && (DWORD)system.lpMaximumApplicationAddress >= 0xc0000000 ? 40 : 10;
+    if (use != CACHE_PREPARE)
         crew_install();
     if (!home->path)
         open_own();
@@ -1074,7 +1099,7 @@ static void follow(void) {
         if (!alone_since)
             alone_since = now;
         // The one that prepares opens it first, unless there is none.
-        if (store == home && now - alone_since > 5000) {
+        if (store == home && (now - alone_since > 5000 || use == CACHE_FILM)) {
             fprintf(stderr, "Podrace PC: replay cache: no other game is preparing it\n");
             open_own();
         }
@@ -1095,7 +1120,7 @@ static void follow(void) {
         fit_since = pacing_now_ms();
         if (store->fit == DIFFERS) {
             // Unless a game is adding to it, it's from other graphics or an accident, and would never fit.
-            if (store->header->complete)
+            if (store->header->complete && use != CACHE_FILM)
                 DeleteFileW(store->path);
             open_own();
         }
@@ -1174,13 +1199,13 @@ unsigned replay_cache_nearest_in(unsigned part, unsigned target) {
 void replay_cache_step(unsigned frame, int flag, uint32_t hash, BOOL needed) {
     if (!start() || !(needed || frame % REPLAY_CACHE_EVERY == 0))
         return;
-    if ((writing && !store->given_up) || !opening.frame || preparing)
+    if ((writing && !store->given_up) || !opening.frame || use == CACHE_PREPARE)
         replay_saves_read();
     if (!opening.frame && !own_file && !note_opening(frame)) {
         store->given_up = TRUE;
         return;
     }
-    if (preparing && store->file == INVALID_HANDLE_VALUE && !store->given_up && !own_file) {
+    if (use == CACHE_PREPARE && store->file == INVALID_HANDLE_VALUE && !store->given_up && !own_file) {
         if (!open_file(store->path, TRUE, 0)) {
             fprintf(stderr, "Podrace PC: replay cache: another game is preparing it\n");
             replay_stop_now();
@@ -1214,6 +1239,7 @@ void replay_cache_step(unsigned frame, int flag, uint32_t hash, BOOL needed) {
 static struct {
     unsigned state;
     BYTE *changes;
+    BOOL only_read;
     volatile LONG copied, failed;
 } trip;
 
@@ -1228,8 +1254,9 @@ static void put_back(unsigned from, unsigned to) {
             trip.failed = TRUE;
             continue;
         }
-        if (i >= arena && i < globals)
-            swap_own(i, page, FALSE);
+        if (trip.only_read)
+            continue;
+        swap_own(i, page, FALSE);
         known[i] = blob;
         if (memcmp(layout[i].ptr, page, layout[i].size)) {
             memcpy(layout[i].ptr, page, layout[i].size);
@@ -1283,6 +1310,30 @@ void replay_cache_shiny(unsigned frame, BOOL *before, BOOL *after) {
     BOOL fits = store && store->fit == FITS;
     *before = fits && at && shiny_at(at - 1);
     *after = fits && shiny_at(at);
+}
+
+BOOL replay_cache_whole(unsigned frame) {
+    GraphicsContent c;
+    trip.state = moment_from(frame);
+    trip.changes = snapshot_changes();
+    if (store->fit != FITS || trip.state == store->moment_count || !trip.changes)
+        return FALSE;
+    trip.failed = FALSE;
+    trip.only_read = TRUE;
+    share_views();
+    crew_begin(put_back, count);
+    crew_finish();
+    sharing = trip.only_read = FALSE;
+    const uint32_t mirror = store->moments[trip.state].mirror;
+    BOOL good = !trip.failed && (!mirror || find_content(mirror, &c, TRUE)) && replay_cache_sound(&c);
+    if (!good)
+        discard();
+    return good;
+}
+
+BOOL replay_cache_sound(GraphicsContent *c) {
+    const uint32_t at = store->moments[trip.state].sound;
+    return at && find_content(at, c, TRUE);
 }
 
 uint32_t replay_cache_hash(unsigned frame) {

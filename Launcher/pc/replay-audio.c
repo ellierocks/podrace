@@ -3,11 +3,13 @@
 #include "code.h"
 #include "effects.h"
 #include "replay.h"
+#include "soft-sound.h"
 #include <dsound.h>
+#include <stddef.h>
 #include <string.h>
 
 ReplayAudio replay_audio;
-static BOOL silent, never;
+static BOOL silent;
 
 // The game's table of everything else that is playing.
 typedef struct {
@@ -25,9 +27,21 @@ typedef struct { // As the DirectX SDK's CWaveFile has it.
     HMMIO file;
     DWORD id, left;
 } Track;
-static Track **const tracks = (Track **)0x2ee0ea4;
-static IDirectSoundBuffer **const streams = (IDirectSoundBuffer **)0x2ee0eac;
-static BYTE *const starts = (BYTE *)0x2ee171f;
+typedef struct {
+    DWORD part[STREAMS]; // How much of a buffer is refilled at once: a third.
+    Track *track[STREAMS];
+    IDirectSoundBuffer *buffer[STREAMS];
+    char name[STREAMS][0x400];
+    float seconds[STREAMS];
+    DSBUFFERDESC about[STREAMS];
+    DWORD at[STREAMS], read[STREAMS], since[STREAMS]; // Where the next part goes, and how much has been read.
+    BYTE unknown[3], starts[STREAMS], more[7];
+    DWORD volume[STREAMS], flags;
+    float opened[STREAMS]; // When.
+    BYTE loops[STREAMS], rest[6];
+} Streams;
+_Static_assert(sizeof(Streams) == 0x8a8, "As the game has it");
+static Streams *const streams = (Streams *)0x2ee0e9c;
 static CRITICAL_SECTION *const streaming = (CRITICAL_SECTION *)0x2c1c028;
 
 static struct {
@@ -38,7 +52,7 @@ static struct {
 
 static void open_track(const DWORD *a) {
     typedef void (*Open)(DWORD, DWORD, DWORD, DWORD, DWORD, DWORD, DWORD, DWORD, DWORD, DWORD, DWORD);
-    Track *last = a[1] < STREAMS ? tracks[a[1]] : NULL;
+    Track *last = a[1] < STREAMS ? streams->track[a[1]] : NULL;
     EnterCriticalSection(streaming);
     if (last && last->file) { // The game leaves it open.
         mmioClose(last->file, 0);
@@ -149,9 +163,10 @@ static BOOL playback_output(BYTE *site, DWORD target, void *coop) {
     return redirect(site, target, hook);
 }
 
-BOOL replay_audio_install(void) { return effects_install_output(playback_output); }
-
-void replay_audio_never(void) { silent = never = TRUE; }
+static void __attribute__((fastcall)) refill(Streams *s, void *edx, DWORD id);
+BOOL replay_audio_install(void) {
+    return effects_install_output(playback_output) && (!soft_sound_on() || redirect((BYTE *)0x4e681e, 0x4e5b00, refill));
+}
 
 static void close_streams(void) {
     for (DWORD id = 0; id < STREAMS; ++id)
@@ -182,8 +197,8 @@ void replay_audio_pause(void) {
         paused.voices[i] = stop_playing(voices[i].buffer);
     EnterCriticalSection(streaming);
     for (DWORD id = 0; id < STREAMS; ++id) {
-        paused.streams[id] = stop_playing(streams[id]) || (streams[id] && starts[id]);
-        starts[id] = FALSE;
+        paused.streams[id] = stop_playing(streams->buffer[id]) || (streams->buffer[id] && streams->starts[id]);
+        streams->starts[id] = FALSE;
     }
     LeaveCriticalSection(streaming);
     pin_fpu();
@@ -194,19 +209,18 @@ void replay_audio_pause(void) {
 
 // The game plays a track from its start. This goes to where it would be by now, before the game's thread reads any.
 static void skip(DWORD id, uint32_t steps) {
-    Track *t = tracks[id];
+    Track *t = streams->track[id];
     if (!t || !t->format || !t->file || !t->left || !t->format->nBlockAlign)
         return;
-    BOOL loops = *(const BYTE *)(0x2ee173c + id);
     uint64_t at = (uint64_t)steps * t->format->nAvgBytesPerSec / 60;
-    at = loops ? at % t->left : min(at, t->left);
+    at = streams->loops[id] ? at % t->left : min(at, t->left);
     at -= at % t->format->nBlockAlign;
     if (mmioSeek(t->file, (LONG)at, SEEK_CUR) != -1)
         t->left -= (DWORD)at;
 }
 
 void replay_audio_resume(void) {
-    if (!silent || never)
+    if (!silent)
         return;
     silent = FALSE;
     for (unsigned i = 0; paused.on && i < VOICES; ++i)
@@ -220,8 +234,8 @@ void replay_audio_resume(void) {
         close_streams();
     for (DWORD id = 0; id < STREAMS; ++id) {
         ReplayStream *s = &replay_audio.slots[id];
-        if (same && paused.streams[id] && streams[id])
-            IDirectSoundBuffer_Play(streams[id], 0, 0, DSBPLAY_LOOPING);
+        if (same && paused.streams[id] && streams->buffer[id])
+            IDirectSoundBuffer_Play(streams->buffer[id], 0, 0, DSBPLAY_LOOPING);
         if (same || !s->args[0])
             continue;
         *last_option(s->args) = s->stopped ? WAITS : NOTHING;
@@ -233,4 +247,158 @@ void replay_audio_resume(void) {
         LeaveCriticalSection(streaming);
     }
     pin_fpu();
+}
+
+// --- To go on in another game ---------------------------------------------------------------------
+
+// The game's table of sounds. Each voice says which of them it is a copy of. One that a room had loaded can still be
+// heard many rooms later, until the game drops all of them at once.
+typedef struct {
+    IDirectSoundBuffer *buffer;
+    BYTE unknown[0x404], loaded, rest[3];
+} Sample;
+enum { SAMPLES = 800, BITS = 16 };
+_Static_assert(sizeof(Sample) == 0x40c, "As the game has it");
+static Sample *const samples = (Sample *)0x2e1691c;
+
+// What a part of a stream's buffer was filled from.
+typedef struct {
+    LONG place; // In its file, or 0 if there is none.
+    DWORD left, read, at;
+} Filled;
+enum { PARTS = 3 }; // So many fill it, or one that is twice as long and one more.
+static Filled filled[STREAMS][PARTS];
+
+typedef struct {
+    DWORD at;
+    Voice voice;
+    SoftPlaying playing;
+} KeptVoice;
+typedef struct {
+    SoftClock clock;
+    Streams streams; // Without what only one process has, but for whether there is a buffer.
+    SoftPlaying playing[STREAMS];
+    Filled filled[STREAMS][PARTS], next[STREAMS];
+    WORD loaded[SAMPLES / BITS];
+    DWORD count;
+    KeptVoice voices[VOICES];
+} Kept;
+
+static Filled place_of(DWORD id) {
+    const Track *t = streams->track[id];
+    return (Filled){t && t->file ? mmioSeek(t->file, 0, SEEK_CUR) : 0, t ? t->left : 0, streams->read[id], streams->at[id]};
+}
+
+static void go_to_place(DWORD id, const Filled *to) {
+    Track *t = streams->track[id];
+    if (t && t->file)
+        mmioSeek(t->file, to->place, SEEK_SET);
+    if (t)
+        t->left = to->left;
+    streams->read[id] = to->read;
+    streams->at[id] = to->at;
+}
+
+static void __attribute__((fastcall)) refill(Streams *s, void *edx, DWORD id) {
+    if (!s->read[id])
+        memset(filled[id], 0, sizeof(filled[id]));
+    memmove(filled[id], filled[id] + 1, sizeof(filled[id]) - sizeof(filled[id][0]));
+    filled[id][PARTS - 1] = place_of(id);
+    ((void(__attribute__((fastcall)) *)(Streams *, void *, DWORD))0x4e5b00)(s, edx, id);
+}
+
+const void *replay_audio_keep(unsigned *size) {
+    static Kept k;
+    k = (Kept){.clock = soft_sound_clock(), .streams = *streams};
+    for (DWORD id = 0; id < STREAMS; ++id) {
+        if (streams->buffer[id]) {
+            k.playing[id] = soft_sound_playing(streams->buffer[id]);
+            if (streams->read[id])
+                memcpy(k.filled[id], filled[id], sizeof(filled[id]));
+            k.next[id] = place_of(id);
+            k.streams.buffer[id] = (void *)TRUE;
+        }
+        k.streams.track[id] = NULL;
+        k.streams.about[id].lpwfxFormat = NULL;
+        k.streams.opened[id] = 0;
+        memset(k.streams.name[id], 0, sizeof(k.streams.name[id]));
+    }
+    for (unsigned i = 0; i < SAMPLES; ++i)
+        k.loaded[i / BITS] |= (samples[i].loaded != 0) << i % BITS;
+    for (unsigned i = 0; i < VOICES; ++i) {
+        if (!voices[i].buffer)
+            continue;
+        KeptVoice *v = &k.voices[k.count++];
+        *v = (KeptVoice){i, voices[i], soft_sound_playing(voices[i].buffer)};
+        v->voice.buffer = NULL;
+    }
+    *size = offsetof(Kept, voices) + k.count * sizeof(k.voices[0]);
+    return &k;
+}
+
+// Loads these and no others, as if they were what the room asks for.
+static void load_samples(const WORD wanted[SAMPLES / BITS]) {
+    WORD *const room = *(WORD **)0x2e14cd4, own[SAMPLES / BITS];
+    const unsigned size = min(*(const DWORD *)0x2e14cd0 + BITS - 1, SAMPLES) / BITS * sizeof(*own);
+    memcpy(own, room, size);
+    memcpy(room, wanted, size);
+    ((void(__attribute__((thiscall)) *)(void *))0x4e6180)((void *)0x2e14cf0); // Drops all.
+    ((void (*)(void))0x4e7110)();
+    memcpy(room, own, size);
+}
+
+// The game makes a copy of a sample each time that it plays it.
+static IDirectSoundBuffer *copy_sample(const Sample *sample) {
+    IDirectSoundBuffer *copy = NULL;
+    IDirectSound *sound = *(IDirectSound **)0x2ee1750;
+    return sample->buffer && SUCCEEDED(IDirectSound_DuplicateSoundBuffer(sound, sample->buffer, &copy)) ? copy : NULL;
+}
+
+BOOL replay_audio_go_on(const void *kept, unsigned size) {
+    const Kept *k = kept;
+    if (size < offsetof(Kept, voices) || k->count > VOICES || size != offsetof(Kept, voices) + k->count * sizeof(k->voices[0]))
+        return FALSE;
+    BOOL good = TRUE;
+    ((void (*)(void))0x4e7120)();
+    close_streams();
+    load_samples(k->loaded);
+    for (const KeptVoice *v = k->voices; v < k->voices + k->count; ++v) {
+        IDirectSoundBuffer *buffer = v->at < VOICES ? copy_sample(v->voice.sample) : NULL;
+        if (!buffer) {
+            good = FALSE;
+            continue;
+        }
+        voices[v->at] = v->voice;
+        voices[v->at].buffer = buffer;
+        soft_sound_play_on(buffer, v->playing);
+        ++*(DWORD *)0x2ee1744; // How many there are.
+    }
+    for (DWORD id = 0; id < STREAMS; ++id) {
+        if (!k->streams.buffer[id])
+            continue;
+        open_track(replay_audio.slots[id].args);
+        if (!streams->buffer[id]) {
+            good = FALSE;
+            continue;
+        }
+        for (unsigned i = 0; i < PARTS; ++i)
+            if (k->filled[id][i].place) {
+                go_to_place(id, &k->filled[id][i]);
+                refill(streams, NULL, id);
+            }
+        go_to_place(id, &k->next[id]);
+        soft_sound_play_on(streams->buffer[id], k->playing[id]);
+    }
+    const Streams own = *streams;
+    *streams = k->streams;
+    for (DWORD id = 0; id < STREAMS; ++id) {
+        streams->track[id] = own.track[id];
+        streams->buffer[id] = own.buffer[id];
+        streams->about[id].lpwfxFormat = own.about[id].lpwfxFormat;
+        streams->opened[id] = own.opened[id];
+        memcpy(streams->name[id], own.name[id], sizeof(own.name[id]));
+    }
+    soft_sound_set_clock(k->clock);
+    pin_fpu();
+    return good;
 }

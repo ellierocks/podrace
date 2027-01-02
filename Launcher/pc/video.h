@@ -12,10 +12,10 @@ BOOL video_on(void);
 // Another game films the recording until the step at `ms`, and this one from there. It plays what comes before
 // all the same, for the sound to be where it would be.
 void video_from(uint32_t ms);
-// The step that begins at `ms`, and the one after it at `next`. The first one starts the video.
+// The step that begins at `ms`, and the one after it at `next`. The first one starts the video. Without one, only the
+// sound goes on, for a game that keeps what is playing (replay-audio.c).
 void video_step(uint32_t ms, uint32_t next);
-void video_loading(void);
-void video_loaded(void); // Whatever time is left until the next step went to that load.
+void video_loading(BOOL now);
 // What a step or a loading screen shows. `from` is a surface of any size without samples.
 void video_picture(IDirect3DDevice9 *device, IDirect3DSurface9 *from, BOOL main);
 void video_lost(void); // Before the device is reset.

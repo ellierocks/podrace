@@ -25,7 +25,8 @@ typedef struct Buffer {
     WAVEFORMATEX format;
     DWORD caps, rate;
     Samples *samples;
-    double at; // In samples of its own.
+    DWORD at, part; // The next of its samples, and how far it is past that in parts of SOFT_RATE. Whole numbers, so that
+                    // it comes to the same however much is mixed at once.
     BOOL playing, looping;
     BOOL waiting; // To play once the load it began in has been heard.
     LONG volume, pan;
@@ -34,7 +35,9 @@ typedef struct Buffer {
 
 static CRITICAL_SECTION lock;
 static Buffer *buffers;
-static BOOL created, loading;
+static BOOL installed, created, loading, begun;
+static uint64_t start, next_step; // Of the recording, and the step after this one.
+static SoftClock until;
 static struct {
     int16_t (*samples)[2];
     unsigned count, rate;
@@ -96,7 +99,7 @@ static HRESULT WINAPI buffer_position(IDirectSoundBuffer8 *com, DWORD *play, DWO
     Buffer *b = of(com);
     DWORD all = length(b);
     EnterCriticalSection(&lock);
-    DWORD at = all ? (DWORD)b->at % all : 0;
+    DWORD at = all ? b->at : 0;
     if (play)
         *play = at * b->format.nBlockAlign;
     if (write)
@@ -189,6 +192,7 @@ static HRESULT WINAPI buffer_set_position(IDirectSoundBuffer8 *com, DWORD at) {
     Buffer *b = of(com);
     EnterCriticalSection(&lock);
     b->at = length(b) ? at / b->format.nBlockAlign % length(b) : 0;
+    b->part = 0;
     LeaveCriticalSection(&lock);
     return DS_OK;
 }
@@ -262,7 +266,7 @@ static Buffer *add_buffer(const Buffer *like, Samples *samples) {
     b->refs = 1;
     b->samples = samples;
     b->playing = b->looping = b->waiting = FALSE;
-    b->at = 0;
+    b->at = b->part = 0;
     set_gain(b);
     EnterCriticalSection(&lock);
     b->next = buffers;
@@ -409,8 +413,11 @@ BOOL soft_sound_install(void) {
     BYTE call[sizeof(stock)] = {0xff, 0x15};
     memcpy(call + 2, &to, sizeof(to));
     InitializeCriticalSection(&lock);
-    return redirect((BYTE *)0x4e6930, 0x630700, create_sound) && patch(0x4e69d7, stock, call, sizeof(call));
+    installed = redirect((BYTE *)0x4e6930, 0x630700, create_sound) && patch(0x4e69d7, stock, call, sizeof(call));
+    return installed;
 }
+
+BOOL soft_sound_on(void) { return installed; }
 
 static float sample(const Buffer *b, DWORD at, unsigned channel) {
     const BYTE *data = b->samples->data + at * b->format.nBlockAlign;
@@ -425,61 +432,132 @@ static float between(const float s[4], float t) {
     return ((a * t + b) * t + 0.5f * (s[2] - s[0])) * t + s[1];
 }
 
-static void add_playing(Buffer *b, float (*sum)[2], unsigned count) {
-    DWORD all = length(b);
-    double step = (double)b->rate / SOFT_RATE;
+// Parts of a sample that are summed, so that the sum is the same in any order. 200 sounds at once fit.
+enum { LOUD = 256 };
+typedef int32_t Sum[2];
+
+static void add_playing(Buffer *b, Sum *sum, unsigned count) {
+    DWORD all = length(b), step = b->rate / SOFT_RATE, step_part = b->rate % SOFT_RATE;
     BOOL stereo = b->format.nChannels == 2;
     for (unsigned i = 0; i < count; ++i) {
-        DWORD at = (DWORD)b->at;
-        float t = (float)(b->at - at), near_by[2][4];
+        float t = b->part * (1.0f / SOFT_RATE), near_by[2][4];
         for (int n = 0; n < 4; ++n) {
-            int64_t from = (int64_t)at + n - 1;
+            int64_t from = (int64_t)b->at + n - 1;
             BOOL there = b->looping || (from >= 0 && from < all);
             DWORD place = (DWORD)((from + all) % all);
             near_by[0][n] = there ? sample(b, place, 0) : 0.0f;
             near_by[1][n] = there && stereo ? sample(b, place, 1) : near_by[0][n];
         }
-        sum[i][0] += between(near_by[0], t) * b->left;
-        sum[i][1] += between(near_by[1], t) * b->right;
+        sum[i][0] += lrintf(between(near_by[0], t) * b->left * LOUD);
+        sum[i][1] += lrintf(between(near_by[1], t) * b->right * LOUD);
         b->at += step;
+        if ((b->part += step_part) >= SOFT_RATE) {
+            b->part -= SOFT_RATE;
+            ++b->at;
+        }
         if (b->at < all)
             continue;
         if (!b->looping) {
-            b->at = 0;
+            b->at = b->part = 0;
             b->playing = FALSE;
             return;
         }
-        b->at = fmod(b->at, all);
+        b->at %= all;
     }
 }
 
-static void add_movie(float (*sum)[2], unsigned count) {
+// The same without its sound.
+static void pass(Buffer *b, unsigned count) {
+    uint64_t at = (uint64_t)b->at * SOFT_RATE + b->part + (uint64_t)b->rate * count;
+    uint64_t all = (uint64_t)length(b) * SOFT_RATE;
+    b->playing = b->looping || at < all;
+    at = b->playing ? at % all : 0;
+    b->at = (DWORD)(at / SOFT_RATE);
+    b->part = (DWORD)(at % SOFT_RATE);
+}
+
+static void add_movie(Sum *sum, unsigned count) {
     for (unsigned i = 0; i < count && movie.at + 1 < movie.count; ++i) {
         unsigned at = (unsigned)movie.at;
         float t = (float)(movie.at - at);
         for (int c = 0; c < 2; ++c)
-            sum[i][c] += movie.samples[at][c] * (1.0f - t) + movie.samples[at + 1][c] * t;
+            sum[i][c] += lrintf((movie.samples[at][c] * (1.0f - t) + movie.samples[at + 1][c] * t) * LOUD);
         movie.at += (double)movie.rate / SOFT_RATE;
     }
 }
 
-void soft_sound_mix(int16_t *out, unsigned count) {
-    float sum[SOFT_BLOCK][2] = {{0}};
+// The next `count` pairs of samples, into `out` if there is one.
+static void mix(int16_t (*out)[2], unsigned count) {
+    Sum sum[SOFT_BLOCK] = {{0}};
     // Half of its music's buffer is refilled as soon as it has played.
     if (created)
         ((void(__attribute__((fastcall)) *)(void *))0x4e66f0)((void *)0x2ee0e9c);
     EnterCriticalSection(&lock);
     for (Buffer *b = buffers; b; b = b->next)
-        if (b->playing && b->samples)
+        if (b->playing && b->samples && out)
             add_playing(b, sum, count);
+        else if (b->playing && b->samples)
+            pass(b, count);
     add_movie(sum, count);
     LeaveCriticalSection(&lock);
-    for (unsigned i = 0; i < count; ++i)
+    for (unsigned i = 0; out && i < count; ++i)
         for (int c = 0; c < 2; ++c)
-            out[i * 2 + c] = (int16_t)lrintf(fmaxf(-32768.0f, fminf(sum[i][c], 32767.0f)));
+            out[i][c] = (int16_t)max(-32768, min((sum[i][c] + LOUD / 2) >> 8, 32767));
 }
 
-void soft_sound_loading(BOOL now) {
+void soft_sound_until(uint64_t ns, SoftSound to) {
+    int16_t samples[SOFT_BLOCK][2];
+    if (!begun) {
+        begun = TRUE;
+        start = until.now = ns;
+    }
+    while (until.now < ns) {
+        uint64_t due = (ns - start) * SOFT_RATE / 1000000000;
+        unsigned count = due > until.samples ? (unsigned)min(due - until.samples, (uint64_t)SOFT_BLOCK) : 0;
+        if (!count)
+            break;
+        mix(to ? samples : NULL, count);
+        if (to)
+            to(samples[0], count, start + until.samples * 1000000000 / SOFT_RATE);
+        until.samples += count;
+    }
+    until.now = max(until.now, ns);
+}
+
+void soft_sound_step(uint64_t ns, uint64_t next, SoftSound to) {
+    soft_sound_until(ns, to);
+    next_step = max(ns, next);
+}
+
+uint64_t soft_sound_now(void) { return until.now; }
+uint64_t soft_sound_next(void) { return next_step; }
+// From the recording's start, which in a run of several is at another time.
+SoftClock soft_sound_clock(void) { return (SoftClock){until.now - start, until.samples}; }
+void soft_sound_set_clock(SoftClock clock) { until = (SoftClock){start + clock.now, clock.samples}; }
+
+SoftPlaying soft_sound_playing(IDirectSoundBuffer *buffer) {
+    const Buffer *b = (const Buffer *)buffer;
+    return (SoftPlaying){b->at, b->part, b->rate, b->volume, b->pan, b->playing, b->looping, b->waiting};
+}
+
+void soft_sound_play_on(IDirectSoundBuffer *buffer, SoftPlaying from) {
+    Buffer *b = (Buffer *)buffer;
+    EnterCriticalSection(&lock);
+    b->at = from.at < length(b) ? from.at : 0;
+    b->part = from.part % SOFT_RATE;
+    b->rate = from.rate;
+    b->volume = from.volume;
+    b->pan = from.pan;
+    b->playing = from.playing;
+    b->looping = from.looping;
+    b->waiting = from.waiting;
+    set_gain(b);
+    LeaveCriticalSection(&lock);
+}
+
+void soft_sound_loading(BOOL now, SoftSound to) {
+    if (!now && next_step > until.now + SOFT_STEP)
+        soft_sound_until(next_step - SOFT_STEP, to);
     EnterCriticalSection(&lock);
     loading = now;
     for (Buffer *b = buffers; b && !now; b = b->next) {
