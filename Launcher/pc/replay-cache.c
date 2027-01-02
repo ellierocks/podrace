@@ -904,6 +904,9 @@ static void learn_own(unsigned page, unsigned word, uint32_t was, uint32_t is) {
 void replay_cache_device_reset(BOOL done) {
     static BYTE *before;
     enum { ADDRESSES = 0x10000 }; // They start here.
+    for (unsigned i = 0; i < ARRAYSIZE(again); ++i)
+        if (!again[i].content.data)
+            again[i].step = 0; // It may only have failed because the device was lost.
     if ((!opening.frame && !own_file) || (!before && !(before = malloc((globals - arena) * PAGE))))
         return;
     for (unsigned i = arena; i < globals; ++i) {

@@ -462,8 +462,8 @@ launcher [packs it](../Launcher/podrace/src/jump_pack.rs) to about an eighth in 
 - Pages that change are kept as the difference from the moment before, and in full for that at every 32nd moment.
 - Other pictures, such as what shiny characters reflect, are kept as the difference from a guess by the pixels around each.
 - The picture that the game froze for a pause or a wipe takes as much as ten moments, so it isn't kept. The file only says at which
-  frame that was, and the moments say when it was gone again. A jump to a place in between first goes to the last moment before
-  that frame, where the game makes the picture again, and then on to the place. In a room with HDR, where each picture depends on
+  frame that was, and at which frames something frozen may be in view. A jump to one of those first goes to the last moment before
+  the picture's frame, where the game makes it again, and then on to the place. In a room with HDR, where each picture depends on
   all before it, they're kept.
 - All of that is in zstd, up to 64 pages together.
 
