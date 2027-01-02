@@ -714,15 +714,9 @@ impl Preparer {
     }
 
     /// Packs what the games have kept, one file at a time and the one used last first. That goes before preparing more
-    /// that nobody is watching. `folder`: where they are. `quiet`: no game shows or films a recording, so that none has
-    /// one of these open. Returns what there is to say about one that couldn't be packed.
-    pub fn pack(
-        &mut self,
-        folder: impl FnOnce() -> Option<PathBuf>,
-        game: Option<&Path>,
-        quiet: bool,
-        wake: &Arc<dyn Fn() + Send + Sync>,
-    ) -> Option<String> {
+    /// that nobody is watching. `places`: the folder they are in, and the game's. `quiet`: no game shows or films a
+    /// recording, so that none has one of these open. Returns what there is to say about one that couldn't be packed.
+    pub fn pack(&mut self, places: Option<(&Path, &Path)>, quiet: bool, wake: &Arc<dyn Fn() + Send + Sync>) -> Option<String> {
         if !quiet {
             self.stop_packing();
             return None;
@@ -733,15 +727,18 @@ impl Preparer {
             self.all_packed = false;
             if let Some(why) = failed {
                 self.unpackable.insert(moments);
+                wake(); // For the next one.
                 return Some(why);
             }
         }
-        if self.all_packed || self.games() >= most_at_once() || self.packs_from.is_some_and(|from| Instant::now() < from) {
+        if !self.may_pack() {
             return None;
         }
-        let (game, folder) = (game?, folder().unwrap_or_default());
-        jump_pack::clean(&folder);
-        for (_, _, moments) in stored(&folder, EXTENSION).into_iter().rev() {
+        // Looked at again once there is something new.
+        self.all_packed = true;
+        let (folder, game) = places?;
+        jump_pack::clean(folder);
+        for (_, _, moments) in stored(folder, EXTENSION).into_iter().rev() {
             if !complete(&moments) || self.unpackable.contains(&moments) {
                 continue;
             }
@@ -756,14 +753,24 @@ impl Preparer {
             match jump_pack::Work::start(&moments, game, wake.clone()) {
                 Ok(work) => self.packing = Some(work),
                 Err(e) => {
+                    self.all_packed = false;
                     self.unpackable.insert(moments);
+                    wake();
                     return Some(e.to_string());
                 }
             }
             return None;
         }
-        self.all_packed = true;
         None
+    }
+
+    /// Whether `pack` would look for one now, which takes knowing the `places`.
+    pub fn may_pack(&self) -> bool {
+        let ready = match &self.packing {
+            Some(work) => work.done().is_some(),
+            None => !self.all_packed && self.games() < most_at_once(),
+        };
+        ready && self.packs_from.is_none_or(|from| Instant::now() >= from)
     }
 
     /// How many are at work, with the one that packs.
@@ -1107,7 +1114,11 @@ mod tests {
         let game = tempfile::tempdir().unwrap();
         let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(|| {});
         let moments = data.path().join("one").with_extension(EXTENSION);
-        let folder = || Some(data.path().to_owned());
+        // As the app does.
+        let pack = |preparer: &mut Preparer, quiet| {
+            let places = (quiet && preparer.may_pack()).then_some((data.path(), game.path()));
+            preparer.pack(places, quiet, &wake)
+        };
         fs::copy(jump_pack::tests::make(game.path(), 4), &moments).unwrap();
         let other = moments.with_file_name("other").with_extension(EXTENSION);
         let damaged = fs::read(&moments).unwrap();
@@ -1115,23 +1126,23 @@ mod tests {
         fs::write(moments.with_file_name(".packing-old.part"), [0; 9]).unwrap();
 
         let mut preparer = Preparer { running: (0..8).map(|id| running(id, "busy")).collect(), ..Default::default() };
-        assert_eq!(preparer.pack(folder, Some(game.path()), true, &wake), None);
+        assert_eq!(pack(&mut preparer, true), None);
         assert!(preparer.packing.is_none());
         preparer.running.clear();
         // Nor while something is being deleted.
         preparer.forget(Path::new("deleted"));
-        assert_eq!(preparer.pack(folder, Some(game.path()), true, &wake), None);
+        assert_eq!(pack(&mut preparer, true), None);
         assert!(preparer.packing.is_none() && !preparer.idle());
         preparer.packs_from = Some(Instant::now());
         // Someone opens a run, so it stops. Afterwards it starts again.
-        assert_eq!(preparer.pack(folder, Some(game.path()), true, &wake), None);
+        assert_eq!(pack(&mut preparer, true), None);
         assert!(preparer.packing.is_some());
-        assert_eq!(preparer.pack(folder, Some(game.path()), false, &wake), None);
+        assert_eq!(pack(&mut preparer, false), None);
         assert!(preparer.packing.is_none() && moments.exists());
         let (mut said, began) = (Vec::new(), Instant::now());
         while !preparer.idle() {
             assert!(began.elapsed().as_secs() < 60);
-            said.extend(preparer.pack(folder, Some(game.path()), true, &wake));
+            said.extend(pack(&mut preparer, true));
             std::thread::sleep(Duration::from_millis(5));
         }
         assert!(!moments.with_file_name(".packing-old.part").exists());
