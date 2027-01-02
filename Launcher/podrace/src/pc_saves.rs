@@ -158,6 +158,10 @@ pub(crate) fn write_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 
 /// Writes `saves` into the game folder `dir`.
 pub fn write(dir: &Path, saves: &Saves) -> std::io::Result<()> {
+    write_by(write_file, dir, saves)
+}
+
+fn write_by(write: fn(&Path, &[u8]) -> std::io::Result<()>, dir: &Path, saves: &Saves) -> std::io::Result<()> {
     std::fs::create_dir_all(dir)?;
     for (name, bytes) in saves {
         if size_of(name).is_none() {
@@ -167,7 +171,7 @@ pub fn write(dir: &Path, saves: &Saves) -> std::io::Result<()> {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        write_file(&path, bytes)?;
+        write(&path, bytes)?;
     }
     Ok(())
 }
@@ -619,7 +623,7 @@ mod tests {
         assert!(clear(&link).is_err());
         assert!(open_room(data.path()).is_err());
         let install = Install { root, exe };
-        assert!(prepare(&install.root, &install, &Saves::new()).is_err());
+        assert!(prepare(&install.root, &install, &Saves::new(), true).is_err());
         assert_eq!(std::fs::read(&install.exe).unwrap(), b"original");
     }
 
@@ -637,9 +641,11 @@ mod tests {
         };
         let data = tempfile::tempdir().unwrap();
         let dir = run_dir(data.path());
-        prepare(&dir, &install, &sample()).unwrap();
-        assert_eq!(read(&dir).unwrap(), sample());
-        prepare(&dir, &install, &Saves::new()).unwrap();
+        for kept in [true, false] {
+            prepare(&dir, &install, &sample(), kept).unwrap();
+            assert_eq!(read(&dir).unwrap(), sample());
+        }
+        prepare(&dir, &install, &Saves::new(), false).unwrap();
         assert_eq!(std::fs::read(dir.join("LEGO_DATA/a.dat")).unwrap(), b"data");
         assert_eq!(std::fs::read(dir.join("binkw32.dll")).unwrap(), b"bink");
         assert!(read(&dir).unwrap().is_empty());
@@ -667,7 +673,7 @@ mod tests {
         };
         let data = tempfile::tempdir().unwrap();
         let dir = run_dir(data.path());
-        prepare(&dir, &install, &Saves::new()).unwrap();
+        prepare(&dir, &install, &Saves::new(), true).unwrap();
         assert!(!std::fs::metadata(dir.join(crate::pc::EXE_NAME))
             .unwrap()
             .permissions()
@@ -691,7 +697,7 @@ mod tests {
         std::fs::create_dir_all(&nested).unwrap();
         link_dir(external.path(), &nested.join("escape")).unwrap();
 
-        prepare(&dir, &install, &Saves::new()).unwrap();
+        prepare(&dir, &install, &Saves::new(), true).unwrap();
         assert!(external.path().join("precious.bin").exists());
         assert!(root.join("lego_data/a.dat").exists());
 
@@ -859,7 +865,7 @@ mod tests {
             exe: install_link.join(crate::pc::EXE_NAME),
         };
         let dir = run_dir(&data_link);
-        prepare(&dir, &install, &host_saves).unwrap();
+        prepare(&dir, &install, &host_saves, true).unwrap();
         assert_eq!(std::fs::read(dir.join("lego_data/a.dat")).unwrap(), b"game-data");
         assert_eq!(read(&dir).unwrap(), host_saves);
 

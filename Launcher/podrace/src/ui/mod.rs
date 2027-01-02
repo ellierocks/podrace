@@ -61,7 +61,7 @@ pub(crate) use dialogs::Asked;
 pub(crate) use news_page::News;
 pub(crate) use settings_page::SettingsTab;
 pub use theme::style;
-pub(crate) use replays_page::ReplayFilter;
+pub(crate) use replays_page::{ReplayFilter, ReplaysShown};
 pub(crate) use setup::Setup;
 
 impl eframe::App for App {
