@@ -30,6 +30,7 @@ export const BLOCK_MS = 60_000;
 /** Addresses remembered at once. More than these, and the one that had least time left goes. */
 export const MAX_ADDRESSES = 4096;
 export const TOO_MANY = "Too many wrong room codes. Wait a minute and try again.";
+export const TOO_MANY_WATCH = "Too many wrong watch codes. Wait a minute and try again.";
 
 interface Entry {
   /** When this is forgotten: the end of the window, or of the refusals. */

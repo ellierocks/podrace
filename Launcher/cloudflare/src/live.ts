@@ -7,6 +7,7 @@
 // stores is who may be here, in a row written when someone joins, gets ready or leaves.
 
 import { DurableObject } from "cloudflare:workers";
+import { addressKey, Guesses, TOO_MANY_WATCH } from "./guesses";
 
 const PROTOCOL = 1;
 const CODE = /^[ABCDEFGHJKLMNPQRSTUVWXYZ]{4,6}$/;
@@ -54,6 +55,12 @@ interface Run {
 /** A socket's state. Watcher 0 is the player. */
 interface Seat {
   opened: number;
+  /** What the client's address is counted under (guesses.ts). Left out for a client that is never limited. */
+  from?: string;
+  /** Normalized watch code from the request URL. */
+  code?: string;
+  /** It asked to watch, and the answer waits for the "guesses" object. */
+  joining?: boolean;
   id?: number;
 }
 
@@ -71,6 +78,8 @@ export class Live extends DurableObject<LiveEnv> {
   private run: Run | undefined;
   /** Messages in the current 10 seconds. Forgotten when the object sleeps, which takes as long. */
   private rates = new WeakMap<WebSocket, { from: number; count: number }>();
+  /** Wrong watch codes by address, on the "guesses" object. In memory only, as in Rooms. */
+  private guesses = new Guesses();
 
   constructor(ctx: DurableObjectState, env: LiveEnv) {
     super(ctx, env);
@@ -89,13 +98,25 @@ export class Live extends DurableObject<LiveEnv> {
     return true;
   }
 
-  async fetch(_request: Request): Promise<Response> {
+  /** On the "guesses" object: whether joins by code from `address` are refused. */
+  async guessRefused(address: string): Promise<boolean> {
+    return this.guesses.refused(address, Date.now());
+  }
+
+  /** On the "guesses" object: `address` tried to watch `code`, and there is no such run. */
+  async guessWrong(address: string, code: string): Promise<void> {
+    this.guesses.wrong(address, code, Date.now());
+  }
+
+  async fetch(request: Request): Promise<Response> {
     if (this.ctx.getWebSockets().length >= MAX_WATCHERS + 20) {
       return new Response("Too many people are watching.", { status: 503 });
     }
     const pair = new WebSocketPair();
     this.ctx.acceptWebSocket(pair[1]);
-    pair[1].serializeAttachment({ opened: Date.now() } satisfies Seat);
+    const from = addressKey(request.headers.get("CF-Connecting-IP"));
+    const code = (new URL(request.url).searchParams.get("code") ?? "").toUpperCase();
+    pair[1].serializeAttachment({ opened: Date.now(), code, ...(from === null ? {} : { from }) } satisfies Seat);
     await this.alarmBy(Date.now() + HELLO_TIMEOUT_MS);
     return new Response(null, { status: 101, webSocket: pair[0] });
   }
@@ -139,6 +160,10 @@ export class Live extends DurableObject<LiveEnv> {
     return this.env.LIVE.getByName("hours");
   }
 
+  private guesser(): DurableObjectStub<Live> {
+    return this.env.LIVE.getByName("guesses");
+  }
+
   private async save(): Promise<void> {
     await this.ctx.storage.put("run", this.run!);
   }
@@ -155,7 +180,7 @@ export class Live extends DurableObject<LiveEnv> {
   }
 
   async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): Promise<void> {
-    const { id } = seat(ws);
+    const { id, joining } = seat(ws);
     if (this.tooMany(ws, id === 0 ? PLAYER_RATE : WATCHER_RATE)) return drop(ws, 1008);
     if (typeof message !== "string") {
       if (id !== 0 || message.byteLength <= PIECE_HEAD || message.byteLength > MAX_PIECE) return drop(ws, 1008);
@@ -169,6 +194,8 @@ export class Live extends DurableObject<LiveEnv> {
     const msg = message.length <= MAX_TEXT ? parse(message) : null;
     if (!msg) return drop(ws, 1003);
     if (id === undefined) {
+      // One connection is one watcher.
+      if (joining) return unseat(ws);
       if (msg.protocol !== PROTOCOL) return refuse(ws, "The room server has another version of live watching. Update Podrace.");
       if (msg.t === "open") return this.open(ws, msg);
       if (msg.t === "watch") return this.watch(ws, msg);
@@ -245,15 +272,31 @@ export class Live extends DurableObject<LiveEnv> {
   }
 
   private async watch(ws: WebSocket, msg: Msg): Promise<void> {
-    const run = this.run;
-    if (!run) return refuse(ws, "Nobody is sharing a run with that code.");
+    if (msg.token !== undefined && msg.token !== null && typeof msg.token !== "string") return drop(ws, 1003);
+    let run: Run | undefined;
     let id: number | undefined;
     if (typeof msg.token === "string") {
-      id = Object.keys(run.watchers).map(Number).find((key) => run.watchers[key].token === msg.token);
+      run = this.run;
+      if (!run) return refuse(ws, "You're no longer in this run.");
+      id = Object.keys(run.watchers).map(Number).find((key) => run!.watchers[key].token === msg.token);
       if (id === undefined) return refuse(ws, "You're no longer in this run.");
       const old = this.socket(id);
       if (old) unseat(old);
     } else {
+      // Guessing codes is slowed down: guesses.ts says what counts.
+      const { from, code } = seat(ws);
+      if (from !== undefined) {
+        ws.serializeAttachment({ ...seat(ws), joining: true } satisfies Seat);
+        const refused = await this.guesser().guessRefused(from);
+        // It closed meanwhile, or was closed.
+        if (!seat(ws).joining) return;
+        if (refused) return refuse(ws, TOO_MANY_WATCH);
+      }
+      run = this.run;
+      if (!run) {
+        if (from !== undefined && code) await this.guesser().guessWrong(from, code);
+        return refuse(ws, "Nobody is sharing a run with that code.");
+      }
       if (run.started) return refuse(ws, "It's too late to join: this run has started. You can watch the next one.");
       const taken = Object.keys(run.watchers).map(Number);
       if (taken.length >= MAX_WATCHERS) return refuse(ws, "Too many people are watching this run.");

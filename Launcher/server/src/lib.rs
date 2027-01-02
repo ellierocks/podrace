@@ -143,6 +143,8 @@ struct State {
     live: HashMap<String, live::Run>,
     /// Wrong room codes by address.
     guesses: guesses::Guesses,
+    /// Wrong live-watch codes by address.
+    live_guesses: guesses::Guesses,
 }
 
 type Shared = Arc<Mutex<State>>;
