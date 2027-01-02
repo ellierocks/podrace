@@ -392,7 +392,7 @@ pub(crate) mod tests {
         foreign.push(put(&gc.join("other.seek"), b"PODRSEEK"));
         // Folders that don't have a build's name, and what is further down.
         foreign.push(f.pc("backup/a.seek"));
-        foreign.push(f.pc("FFEEDDCCBBAA9988/a.seek"));
+        foreign.push(f.pc("AABBCCDDEEFF0011/a.seek"));
         foreign.push(f.pc(&format!("{OTHER}/{OTHER}/a.seek")));
         keep_own(&f);
         let missing: Vec<_> = foreign.iter().filter(|path| !path.exists()).collect();
