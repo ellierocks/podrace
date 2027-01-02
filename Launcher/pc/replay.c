@@ -218,7 +218,8 @@ enum { ADAPTED = 720 };
 // needs none of them (replayed.c).
 enum { VIDEO_LEAD = 60 };
 static uint32_t video_first = 1, video_end = UINT32_MAX;
-static uint32_t video_pause; // The last pause from before then, or 0. Its picture stays behind the menu.
+// The steps before then at which the game froze what the part shows, such as the picture behind a menu. 0 for none.
+static uint32_t video_froze[8];
 static BOOL video_waits;     // It may still go to a moment before that.
 static unsigned own_part; // The one this game started with.
 static BOOL started; // Past its first screens, to where playback can go.
@@ -349,7 +350,7 @@ static BOOL init_playback(const WCHAR *path) {
         for (uint32_t i = 0; i < marker_count; ++i)
             if (markers[i].kind == REPLAY_MARKER_PAUSE && markers[i].frame > rec->offset &&
                 markers[i].frame < rec->offset + video_first)
-                video_pause = markers[i].frame - rec->offset;
+                video_froze[0] = markers[i].frame - rec->offset;
         video_from(replay_time(rec->offset + video_first));
         video_waits = parts[part].cache && *parts[part].cache;
     }
@@ -924,6 +925,13 @@ static BOOL leads_to(uint32_t at) {
     return frame <= at && frame + (replay_graphics_adapts() ? ADAPTED : VIDEO_LEAD) >= at;
 }
 
+static BOOL leads_to_video(void) {
+    for (unsigned i = 0; i < ARRAYSIZE(video_froze); ++i)
+        if (leads_to(video_froze[i]))
+            return TRUE;
+    return leads_to(video_first);
+}
+
 // Where the steps that step `at` needs begin. Moments have the pictures from before, but of the size that the replay
 // is watched at.
 static uint32_t lead_to(uint32_t at) {
@@ -941,16 +949,19 @@ static BOOL skip_to_video(void) {
     while (best != at && (at || best > frame + 30) && replay_cache_whole(best) && load_moment(best, room_flag)) {
         at = best;
         uint32_t from = lead_to(video_first);
-        if (replay_graphics_frozen() && (video_pause = replay_cache_froze(at)))
-            from = min(from, lead_to(video_pause));
+        // What the game froze before that and shows in the video is made again, in the video's size. So is what it froze
+        // earlier and that is in one of those.
+        memset(video_froze, 0, sizeof(video_froze));
+        uint32_t until = min(video_end, rec->frame_count);
+        for (unsigned i = 0; i < ARRAYSIZE(video_froze) && (video_froze[i] = replay_cache_shows(from, until)); ++i) {
+            until = video_froze[i];
+            from = min(from, lead_to(until));
+        }
         best = min(best, replay_cache_nearest(from));
     }
     GraphicsContent sound;
     if (!at)
         return FALSE;
-    const uint32_t froze = replay_cache_froze(video_first);
-    if (froze > at && replay_cache_redraws(froze))
-        video_pause = froze;
     if (!replay_cache_sound(&sound) || !replay_audio_go_on(sound.data, sound.size))
         say("a sound is missing at frame %u", at);
     step_flag = replay_text.on ? NULL : room_flag;
@@ -986,7 +997,7 @@ void replay_play_frame(PadWord out[2]) {
     unsigned part = req_part;
     if (live.on)
         live_step();
-    if (!live.on && !pending_seek && &parts[seek_part] == rec && seek_target > frame + 120) {
+    if (!live.on && !pending_seek && !making.last && &parts[seek_part] == rec && seek_target > frame + 120) {
         // Another game may have got closer by now than this one has.
         replay_cache_poll();
         if (replay_cache_nearest(seek_target) > frame + 120)
@@ -1075,7 +1086,7 @@ void replay_play_frame(PadWord out[2]) {
             crash_other_picture();
         // A movie is read a picture at a time, so it is drawn.
         if (video_on())
-            skip_render = frame < video_first && !leads_to(video_first) && !leads_to(video_pause) && !movie_on();
+            skip_render = frame < video_first && !leads_to_video() && !movie_on();
         if (video_on() || preparing)
             video_step(replay_time(rec->offset + frame), frame_until(frame));
         // The picture of a place that was jumped to comes first.

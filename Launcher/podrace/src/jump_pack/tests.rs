@@ -201,10 +201,12 @@ pub fn make(folder: &Path, seed: u32) -> PathBuf {
         if m == 36 {
             exposures = game.content([2 << 8 | 1 << 16, 0, 0, 114, 0], &[9; 256]);
         }
-        let (why, thawed) = (u32::from(m % 9 == 0), m as u32 / 9 * 540 + 50);
-        state.extend([m as u32 / 5 * 300, mirror, exposures, sound, why, thawed, random.below(2) as u32]);
+        state.extend([m as u32 / 5 * 300, mirror, exposures, sound, u32::from(m % 9 == 0)]);
+        // What was in view before it.
+        state.extend([[u32::MAX >> 10, 0, 0, 0], [0; 4]][usize::from(m % 9 != 0)]);
+        state.push(random.below(2) as u32);
         state.extend((0..36).map(|i| if i % 9 == 0 { random.next() % 50 } else { i }));
-        assert_eq!(state.len(), 48);
+        assert_eq!(state.len(), 51);
         let bytes: Vec<u8> = state.iter().copied().chain(list.iter().chain(&assets).chain(&pictures).flat_map(|(a, b)| [*a, *b])).flat_map(u32::to_le_bytes).collect();
         let at = game.add(&bytes) - (game.file.len() / 16) as u32;
         game.part.resize(game.part.len().next_multiple_of(16), 0);

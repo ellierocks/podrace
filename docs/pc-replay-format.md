@@ -454,7 +454,7 @@ A game that makes a part of a video starts at one of these moments too, with the
 as an exact play: every hash in its part still has to match, or the video is given up.
 
 The hidden game writes the file in a hurry, as the viewer reads along. Once it's complete and nobody watches or plays, the
-launcher [packs it](../Launcher/podrace/src/jump_pack.rs) to about a sixth in a process of its own at the lowest priority:
+launcher [packs it](../Launcher/podrace/src/jump_pack.rs) to about an eighth in a process of its own at the lowest priority:
 
 - What is in the game's own files is only referred to, by file and place, where at least 128 KB of a file is used together. A
   hard disk would need too long to go to hundreds of smaller places. Those files have to keep their size and time, or the

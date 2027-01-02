@@ -562,24 +562,28 @@ What was found on the way:
   game's files once in the meantime.
 - Of the packed file for 28 minutes, 41 MB were pictures of the screen for pauses and wipes, and 32 MB were changed pages.
 
-**Half as many moments, and no short pauses.** Later that day the hidden game kept a moment every 120 frames in place of 60, and the
-packer left out pauses and wipes of up to 120 frames. In the same run, both versions in turns:
+**Half as many moments, and no pictures.** Later that day the hidden game kept a moment every 120 frames in place of 60, and the
+packer left out the pictures that the game froze for pauses and wipes. In the same run, both versions in turns:
 
 | | Before | After |
 |---|---:|---:|
-| The file for that run | 104 MB | 61 MB |
-| The run of 64:12 | 165 MB | 90 MB |
-| Those two and eight shorter ones, the shortest of them hardly smaller | 335 MB | 207 MB |
-| A jump, 2 × 299 places: median, 90% and 99% within, slowest | 17.2, 25.4, 34.9, 42.7 ms | 23.5, 38.4, 56.5, 62.9 ms |
-| Into pauses that are left out, 299 places | 16.7, 25.0, 32.9, 41.8 ms | 25.7, 40.6, 58.3, 60.4 ms |
-| To places that have a moment, as while dragging, 2 × 252 places | 11.1, 13.2, 16.4, 17.7 ms | 11.1, 13.1, 16.1, 17.1 ms |
-| With only two processor threads, 149 places | 31.6, 42.4, 56.9, 61.8 ms | 36.9, 55.0, 77.4, 81.5 ms |
+| The file for that run | 104 MB | 46 MB |
+| The run of 64:12 | 165 MB | 77 MB |
+| Those two and eight shorter ones | 335 MB | 167 MB |
+| A jump, 2 × 299 places: median, 90% and 99% within, slowest | 18, 27, 35, 45 ms | 25, 39, 55, 61 ms |
+| To places behind a menu or in a wipe, 176 places | 17, 25, 37, 39 ms | 36, 54, 91, 239 ms |
+| To where a room starts, 100 places | 11, 13, 18, 18 ms | 40, 63, 227, 227 ms |
+| To places that have a moment, as while dragging, 252 places | 11, 14, 16, 20 ms | 12, 26, 44, 56 ms |
+| With only two processor threads, 149 places | 32, 42, 57, 70 ms | 41, 62, 87, 92 ms |
 
-- The older files of five runs, packed in each way: 324 MB as before, 261 with half the moments, 253 without the short pauses, 197 with both.
+- In that run the game froze 199 pictures and showed them for a sixth of the time. 101 of those pauses and wipes went into another room.
+- The older files of five runs, packed in each way: 324 MB as before, 261 with half the moments.
 - Of a jump, 8 ms are for loading the moment and 6 for drawing. Each frame on the way to the place takes 0.2 ms, or 0.1 to 0.35
-  depending on the room. Most of that is the game's own code.
-- The file for that run now has 24 MB of changed pages, 11 of whole pages, 17 of pictures for the 75 pauses that stay, and 8 of other contents.
-- Leaving out pauses of up to 240 frames would take another 4 MB off the five.
+  depending on the room. Most of that is the game's own code. One that makes a picture first loads two moments and draws in two places.
+- The slowest went to rooms that weren't visited yet. To draw the end of the room before, the game also loads that one's textures.
+- The game can freeze the screen at several steps in a row, six in the tour of `pair.py`. All of those are made on one way, as a way
+  for each took about 10 ms longer.
+- The file for that run now has 23 MB of changed pages, 13 of whole pages and 10 of everything else.
 - A third of the changed pages is the game's pool of particles. Nearly all of what changes there are new ones that are still in view.
 - Sorting the bytes of each number by their place made 14 of 5,062 blocks smaller.
 

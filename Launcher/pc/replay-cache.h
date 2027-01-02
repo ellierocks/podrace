@@ -40,11 +40,11 @@ BOOL replay_cache_sound(GraphicsContent *content);
 void replay_cache_freeze(unsigned step, const GraphicsContent *content);
 BOOL replay_cache_frozen(unsigned step, GraphicsContent *content);
 // A packed file has no picture of it. Then the game makes it again on the way to a place that shows it.
-BOOL replay_cache_redraws(unsigned step); // It did at that step, and the picture isn't there.
-unsigned replay_cache_lacks(unsigned part, unsigned step); // When it froze what has to be made before this step is shown, or 0.
+unsigned replay_cache_lacks(unsigned part, unsigned step); // The step that froze what has to be made for this one, or 0.
 void replay_cache_made(unsigned step, const GraphicsContent *content); // NULL if that can't be.
 BOOL replay_cache_starts(unsigned part, unsigned after, unsigned until); // A room, or something put right.
-unsigned replay_cache_froze(unsigned step); // The last one up to this step at which it did, or 0.
+// The last step before `from` at which it did, if it may show that at any step from there to `until`. 0 if not.
+unsigned replay_cache_shows(unsigned from, unsigned until);
 // What replay_graphics_exposures() had at the first moment from this step on, or at the last one.
 BOOL replay_cache_exposures(unsigned step, GraphicsContent *content);
 void replay_cache_shiny(unsigned step, BOOL *before, BOOL *after); // Something was in view at the moments around it.

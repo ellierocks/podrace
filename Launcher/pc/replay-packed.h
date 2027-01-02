@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-// Reads a file of moments that the launcher has packed (jump_pack.rs), a sixth as large as what replay-cache.c
+// Reads a file of moments that the launcher has packed (jump_pack.rs), an eighth as large as what replay-cache.c
 // writes. What the game's own files have is only referred to, and a page that changes is kept as the difference from
 // what it was at the moment before. Nothing here knows of Windows, so that replay-packed-test.c runs anywhere.
 //
@@ -25,7 +25,7 @@ enum {
     PACKED_BLOCK = 256, // What a run counts in.
     PACKED_ROWS = 64,
     PACKED_READ = 64 * 1024, // The most of a game file that is asked for at once.
-    PACKED_STATE = 45, // Words of a State, without its three counts.
+    PACKED_STATE = 48, // Words of a State, without its three counts.
     PACKED_CONTENT = 14,
     PACKED_COUNTS = 10,
 };
