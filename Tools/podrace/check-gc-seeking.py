@@ -162,6 +162,32 @@ def how_it_ended(log):
     return match[2] if match else "the emulator stopped"
 
 
+def same_pictures(ones, others):
+    """Compares the pictures from each stored state on. Returns how many, and where they differ."""
+    def same(a, b):
+        # The last ones before the next state may not have been drawn yet.
+        return all(x[1] == y[1] for x, y in zip(a, b))
+    ones, others = list(ones), list(others)
+    compared, wrong = 0, []
+    while ones and others:
+        a, b = ones[0], others[0]
+        if not same(a, b):
+            # Nor the only one or two, as where a level loads.
+            if len(a) < 3 and len(ones) > 1 and same(ones[1], b):
+                ones.pop(0)
+                continue
+            if len(b) < 3 and len(others) > 1 and same(a, others[1]):
+                others.pop(0)
+                continue
+            wrong.append(f"pictures after {compared} that are the same have garbage in them")
+        compared += min(len(a), len(b))
+        ones.pop(0)
+        others.pop(0)
+    if sum(map(len, ones + others)) > 2:
+        wrong.append("one run has more pictures")
+    return compared, wrong
+
+
 def compare_states(args, recording, script=()):
     """Plays a prepared recording from each stored state to the next, with two kinds of garbage. Returns how that
     ended, what differs, and how many pictures there were."""
@@ -182,12 +208,10 @@ def compare_states(args, recording, script=()):
         return how_it_ended(log), re.findall(r"Check: (?:different|couldn't).*", log), pictures
     (ended, different, pictures), (_, different_too, others) = once(1), once(2)
     different += different_too
-    # The last ones before a jump may not have been drawn yet.
-    pairs = [pair for a, b in zip(pictures, others) for pair in zip(a, b)]
-    if not pairs or len(pictures) != len(others):
-        different.append(f"pictures from {len(pictures)} and {len(others)} places")
-    different += [f"picture {n} has garbage in it" for n, (a, b) in enumerate(pairs) if a[1] != b[1]]
-    return ended, different, len(pairs)
+    pairs, wrong = same_pictures(pictures, others)
+    if not pairs:
+        different.append("no pictures")
+    return ended, different + wrong, pairs
 
 
 def check(args):
