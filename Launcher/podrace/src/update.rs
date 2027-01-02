@@ -50,6 +50,8 @@ const CUT_OFF_WAITS: [Duration; 3] = if cfg!(test) {
 };
 /// What a package's name ends in until all of it is there and checked.
 const PART: &str = ".part";
+/// A part that hasn't grown for this long goes, so that no server can hold an update up for good by refusing the rest.
+const PART_KEPT: Duration = Duration::from_secs(3 * 24 * 60 * 60);
 /// Where GitHub's last answers are kept.
 static ANSWERS: OnceLock<PathBuf> = OnceLock::new();
 /// In each package: the emulator part's files and their SHA-256s, in `sha256sum`'s format.
@@ -132,7 +134,9 @@ fn clear(downloads: &Path, wanted: impl Fn(&str) -> bool) {
     }
     for path in fs::read_dir(downloads).into_iter().flatten().flatten().map(|entry| entry.path()) {
         let package = path.file_name().and_then(|name| name.to_str()?.strip_suffix(PART));
-        if !(path.is_file() && package.is_some_and(&wanted)) {
+        let recent = |at: std::time::SystemTime| at.elapsed().is_ok_and(|ago| ago < PART_KEPT);
+        let usable = fs::symlink_metadata(&path).is_ok_and(|part| part.is_file() && part.modified().is_ok_and(recent));
+        if !(usable && package.is_some_and(&wanted)) {
             let _ = if path.is_dir() { fs::remove_dir_all(&path) } else { fs::remove_file(&path) };
         }
     }
@@ -335,7 +339,8 @@ fn get_kept(url: &str, folder: Option<&Path>) -> Result<serde_json::Value, Strin
     if let (304, Some((_, json))) = (answer.status().as_u16(), before) {
         return Ok(json);
     }
-    let tag = answer.headers().get("etag").and_then(|tag| tag.to_str().ok()).map(str::to_owned);
+    let whole = answer.status().as_u16() == 200;
+    let tag = answer.headers().get("etag").filter(|_| whole).and_then(|tag| tag.to_str().ok()).map(str::to_owned);
     let text = answer
         .body_mut()
         .read_to_string()
@@ -1455,6 +1460,11 @@ mod tests {
         assert_eq!(there(), [Path::new("new.zip.part"), Path::new("old.zip.part")]);
         clear(dir.path(), |name| name == "new.zip");
         assert_eq!(there(), [Path::new("new.zip.part")]);
+        // Its rest doesn't seem to come.
+        let part = fs::File::options().write(true).open(dir.path().join("new.zip.part")).unwrap();
+        part.set_modified(std::time::SystemTime::now() - PART_KEPT).unwrap();
+        clear(dir.path(), |name| name == "new.zip");
+        assert!(there().is_empty());
     }
 
     #[cfg(unix)]
@@ -1467,6 +1477,11 @@ mod tests {
         std::os::unix::fs::symlink(&other, &link).unwrap();
         clean_up(&Install::Manual("".into()), &link);
         assert!(other.join("holiday.jpg").exists() && !link.is_symlink());
+        // Nor does one in place of a part.
+        fs::create_dir(&link).unwrap();
+        std::os::unix::fs::symlink(other.join("holiday.jpg"), link.join("new.zip.part")).unwrap();
+        clean_up(&Install::Manual("".into()), &link);
+        assert!(other.join("holiday.jpg").exists() && !link.join("new.zip.part").is_symlink());
     }
 
     #[test]
