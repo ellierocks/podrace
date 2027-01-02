@@ -15,7 +15,7 @@ launcher starts the runner with environment variables and talks to it in lines o
 | `present.c`, `pacing.c`, `textures.c`, `smooth.c` | The picture: display modes, 60 fps, replaced textures, corrected places |
 | `ahead.c`, `asset-cache.h`, `find-text.h` | Loads: the next rooms ready before the game asks for them, files kept for the next load, a faster search in their settings |
 | `input.h`, `pads.c`, `devices.c` | Controllers and keys |
-| `link.c`, `paths.h`, `priority.c`, `stun.h`, `lockstep.h` | The link between two games, and prediction |
+| `link.c`, `seal.c`, `paths.h`, `priority.c`, `stun.h`, `lockstep.h` | The link between two games, and prediction |
 | `snapshot.c`, `audit.c`, `repair.c` | Saving and restoring the game, comparing it, and repairing a difference |
 | `replay*.c`, `replayed.c`, `video.c` | Recording, playback, its controls, and saving as a video |
 | `mods.c`, `mod.h`, `mods/` | Mods |
@@ -57,8 +57,12 @@ inputs. **Auto** is one frame, plus whatever part of the trip the slower PC can'
 (`follow()` in `lockstep.h`). Each packet carries the delays and the step they count from, which is further ahead than the other
 game can get without that packet, so both change on the same step. The log says `input delay 1->2, in loads 4->9, from step 1832`.
 
-The link is UDP over IPv4, with STUN, and IPv6, each on a socket of its own, with hole punching and no relay. It isn't encrypted,
-unlike GameCube's: a packet counts only with the random number that this game gave its partner through the room. Of IPv6 only the
+Every packet is sealed with ChaCha20-Poly1305 (`seal.c`), so nobody else can read, change or fake one, and a copy doesn't count.
+For each run, both games draw 32 random bytes and send them to each other through the room, with their addresses. HKDF-SHA256 over
+both gives a key for each direction. It works like GameCube's, with the same library, Mbed TLS. Whoever can read what goes through
+the room server has the keys too, so one on the internet [needs TLS](../../docs/SELF-HOSTING.md#put-it-behind-tls).
+
+The link is UDP over IPv4, with STUN, and IPv6, each on a socket of its own, with hole punching and no relay. Of IPv6 only the
 address that the PC reaches the internet from is offered, as routers don't change it. The host times every address that answers for a
 second and takes the one with the lowest ping. The addresses of Tailscale, Hamachi and Radmin VPN only count after two seconds without another, as on GameCube
 they were seen to connect and then lose packets. An answer within 2 ms ends the wait. The first connection waits up to two minutes, for Wine's setup
@@ -178,11 +182,12 @@ Put LLVM-MinGW on `PATH` (`Tools/podrace/fetch-llvm-mingw.sh DIR` gets it) and r
 
 ### Without a game
 
-These test the packets, STUN, repairs, replay files, snapshots, input, pacing, statistics, mods and the crash and freeze
-reports. The pull request's `pc` check runs them.
+These test the packets and their encryption, STUN, repairs, replay files, snapshots, input, pacing, statistics, mods
+and the crash and freeze reports. The pull request's `pc` check runs them.
 
 ```sh
 cc -O2 -Wall -Wextra -Werror pc/link-test.c -o target/link-test && target/link-test
+cc -O2 -Wall -Wextra -Werror -I../Externals/mbedtls/include pc/seal-test.c -o target/seal-test && target/seal-test
 cc -O2 -Wall -Wextra -Werror pc/repair-test.c -o target/repair-test && target/repair-test
 cc -O2 -Wall -Wextra -Werror pc/pacing-test.c -lm -o target/pacing-test && target/pacing-test
 cc -O2 -Wall -Wextra -Werror pc/stats-test.c -lm -o target/stats-test && target/stats-test
@@ -196,6 +201,7 @@ i686-w64-mingw32-clang -O2 -Wall -Wextra -Werror pc/pacing-test.c pc/pacing.c pc
 # build.sh makes these.
 wine target/debug/game-start-test.exe
 wine target/debug/snapshot-test.exe
+wine target/debug/seal-test.exe
 wine target/debug/soft-sound-test.exe
 wine target/debug/input-test.exe
 wine target/debug/watch-test.exe

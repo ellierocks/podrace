@@ -2,7 +2,7 @@
 """Writes the licence texts the packages carry, into Launcher/licenses/.
 
   rust-crates.txt          every crate linked into podrace and podrace-server, on Linux and Windows
-  emulator-libraries.txt   the libraries in Externals/ that the emulator links
+  emulator-libraries.txt   the libraries in Externals/ that the emulator links, and podrace-pc.dll a part of one
 
 Run it after changing Launcher/Cargo.lock or a library in Externals/, with the crates downloaded
 (cargo fetch) and the submodules there (Tools/podrace/fetch-submodules.sh). --check only compares
@@ -120,8 +120,9 @@ def emulator():
         else:
             print(f"no licence file in Externals/{folder.name}", file=sys.stderr)
     write("emulator-libraries.txt", """
-Podrace's emulator (podrace-emu and podrace-dolphin) links these libraries. THIRD_PARTY.md, or
-THIRD_PARTY/licenses.md on Linux, says where each comes from.
+Podrace's emulator (podrace-emu and podrace-dolphin) links these libraries, and the PC version's
+podrace-pc.dll a part of mbedtls. THIRD_PARTY.md, or THIRD_PARTY/licenses.md on Linux, says where
+each comes from.
 """, entries)
 
 

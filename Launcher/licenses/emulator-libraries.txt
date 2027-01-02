@@ -1,5 +1,6 @@
-Podrace's emulator (podrace-emu and podrace-dolphin) links these libraries. THIRD_PARTY.md, or
-THIRD_PARTY/licenses.md on Linux, says where each comes from.
+Podrace's emulator (podrace-emu and podrace-dolphin) links these libraries, and the PC version's
+podrace-pc.dll a part of mbedtls. THIRD_PARTY.md, or THIRD_PARTY/licenses.md on Linux, says where
+each comes from.
 
 ================================================================================
 FatFs

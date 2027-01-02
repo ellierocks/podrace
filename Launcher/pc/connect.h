@@ -23,30 +23,42 @@ static int public_six(const uint8_t *six) {
     return six[0] >> 5 == 1 && memcmp(six, teredo, 4) && !(six[0] == 0x20 && six[1] == 0x02);
 }
 
+// Two digits a byte.
+static void write_hex(char *text, const uint8_t *bytes, unsigned count) {
+    for (unsigned i = 0; i < count; ++i)
+        snprintf(text + 2 * i, 3, "%02x", bytes[i]);
+}
+
+static int read_hex(const char *text, uint8_t *bytes, unsigned count) {
+    unsigned value;
+    if (strlen(text) != 2 * count)
+        return 0;
+    for (unsigned i = 0; i < count; ++i) {
+        if (sscanf(text + 2 * i, "%2x", &value) != 1)
+            return 0;
+        bytes[i] = (uint8_t)value;
+    }
+    return 1;
+}
+
 // In a signal to the partner, 8 digits are an IPv4 address and 32 an IPv6 one.
 static void write_address(char text[33], const Address *at) {
     if (at->ip)
         snprintf(text, 33, "%08x", (unsigned)at->ip);
-    for (unsigned i = 0; !at->ip && i < sizeof(at->six); ++i)
-        snprintf(text + 2 * i, 3, "%02x", at->six[i]);
+    else
+        write_hex(text, at->six, sizeof(at->six));
 }
 
 static int read_address(const char *text, Address *at) {
-    size_t digits = strlen(text);
     unsigned value;
-    if (digits == 8) {
+    if (strlen(text) == 8) {
         if (sscanf(text, "%8x", &value) != 1)
             return 0;
         at->ip = value;
         return value && value < 0xe0000000u;
     }
     at->ip = 0;
-    for (unsigned i = 0; digits == 32 && i < sizeof(at->six); ++i) {
-        if (sscanf(text + 2 * i, "%2x", &value) != 1)
-            return 0;
-        at->six[i] = (uint8_t)value;
-    }
-    return digits == 32 && public_six(at->six);
+    return read_hex(text, at->six, sizeof(at->six)) && public_six(at->six);
 }
 
 typedef struct Attempt {

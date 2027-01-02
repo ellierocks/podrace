@@ -50,12 +50,12 @@ class NatProxy:
         return max(0.0, latency + rng.uniform(-jitter, jitter))
 
     def rewrite_signal(self, from_seat, msg):
-        """Intercept pc1 signals so only the proxy's loopback port is offered to the peer."""
+        """Intercept pc2 signals so only the proxy's loopback port is offered to the peer."""
         sig = msg.get("signal")
         if not isinstance(sig, str):
             return None
         parts = sig.split()
-        if len(parts) != 7 or parts[0] != "pc1":
+        if len(parts) != 7 or parts[0] != "pc2":
             return None
         if parts[5].lower() != "7f000001":
             return None
@@ -69,7 +69,7 @@ class NatProxy:
     def rewrite_remote(self, from_seat, msg, game_host, proxy_host):
         """Like rewrite_signal, for games on two machines. Drops STUN offers, which would go around."""
         parts = msg["signal"].split()
-        if len(parts) != 7 or parts[0] != "pc1" or ipaddress.ip_address(int(parts[5], 16)).is_global:
+        if len(parts) != 7 or parts[0] != "pc2" or ipaddress.ip_address(int(parts[5], 16)).is_global:
             return None
         with self.lock:
             self.real_addr[from_seat] = (game_host, int(parts[6]))

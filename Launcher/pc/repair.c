@@ -960,6 +960,7 @@ BOOL state_apply(const StateHead *head, const uint8_t *data, const char **why) {
 
 // Shared with the network thread, under the link's lock.
 static enum { IDLE, WANTED, SENDING, WAITING, REPLAYING, OVER } phase;
+_Static_assert(sizeof(RepairData) <= MAX_PACKET, "link.c sends these");
 static RepairSender sender;
 static RepairReceiver receiver;
 static RepairReport report; // The guest's, repeated until the host has finished with it.
@@ -1005,8 +1006,6 @@ void repair_alone(void) {
 
 static void fill_head(RepairHead *head, unsigned kind, unsigned number) {
     head->magic = REPAIR_MAGIC;
-    memcpy(head->run, game.local->run, sizeof(head->run));
-    memcpy(head->token, game.local->token, sizeof(head->token));
     head->kind = kind;
     head->seq = number;
 }
@@ -1078,13 +1077,10 @@ static void receive_report(const RepairReport *r) {
     }
 }
 
-BOOL repair_receive(const void *packet, unsigned size, const uint32_t token[2]) {
+BOOL repair_receive(const void *packet, unsigned size) {
     const RepairHead *head = packet;
     if (size < sizeof(*head) || head->magic != REPAIR_MAGIC)
         return FALSE;
-    if (memcmp(head->run, game.local->run, sizeof(head->run)) ||
-        memcmp(head->token, token, sizeof(head->token)))
-        return TRUE;
     if (game.seat && head->kind == REPAIR_DATA)
         receive_data(packet, size);
     else if (game.seat && head->kind == REPAIR_ANSWER && size == sizeof(RepairAnswer))
