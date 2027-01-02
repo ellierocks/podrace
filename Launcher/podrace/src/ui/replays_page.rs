@@ -35,6 +35,7 @@ impl ReplayFilter {
         }
     }
 
+    #[cfg(test)]
     fn rows(&self, app: &App) -> Vec<ReplayRow> {
         app.replay_rows_now(self)
     }
@@ -106,6 +107,7 @@ impl App {
     }
 
     /// Every run with a row of its own, in the list's order. Attempts in one recording go newest first too.
+    #[cfg(test)]
     fn cards(&self) -> Vec<(Row, RunCard<'_>)> {
         let mut cards = Vec::new();
         if self.settings.play_pc {
@@ -142,6 +144,7 @@ impl App {
         self.replay_view.as_ref().unwrap()
     }
 
+    #[cfg(test)]
     fn replay_rows_now(&self, filter: &ReplayFilter) -> Vec<ReplayRow> {
         replay_rows_now(&self.listed(), filter)
     }
@@ -224,6 +227,7 @@ impl App {
     }
 
     /// The fastest finished run, with nothing on that the rules may not allow.
+    #[cfg(test)]
     fn find_best_run(&self) -> Option<(usize, RunCard<'_>, crate::runs::Category, u32)> {
         let (row, category, ms) = best_of(&self.listed())?;
         let card = self.card_of(&row)?;
@@ -1739,6 +1743,7 @@ fn hash_pc_replay(replay: &pc_replays::PcReplay, hasher: &mut impl Hasher) {
 
 /// The Replays page's rows: each run on its own, and each stretch of resets folded into one row. So is practice on
 /// GameCube, where New Game begins another file. The newest run keeps a row of its own, as the one that was just played.
+#[cfg(test)]
 pub(super) fn replay_rows(cards: &[(Row, RunCard<'_>)]) -> Vec<ReplayRow> {
     let mut rows = Vec::new();
     let mut before = None::<&RunCard<'_>>;
@@ -1849,6 +1854,7 @@ pub(super) fn pc_playback_status(playback: &crate::PcPlayback) -> String {
 pub(super) struct RunCard<'a> {
     path: &'a Path,
     folder: &'a Path,
+    #[cfg_attr(not(test), allow(dead_code))]
     me: &'a str,
     /// Who recorded it, if that may not be this player.
     by: Option<&'a str>,
@@ -1877,6 +1883,7 @@ pub(super) struct RunCard<'a> {
     shown: Option<&'a Attempt>,
     attempts: usize,
     /// It was given up before anything was finished.
+    #[cfg_attr(not(test), allow(dead_code))]
     reset: bool,
     practice: bool,
     run: Option<Shown<'a>>,
@@ -2169,6 +2176,7 @@ impl RunCard<'_> {
     }
 
     /// Whether the one that was played next began soon after it.
+    #[cfg(test)]
     fn same_sitting(&self, next: &RunCard<'_>) -> bool {
         next.started <= self.started + u64::from(self.ms() / 1000) + combined_runs::MAX_AUTO_CHAIN_GAP_SECS
     }
