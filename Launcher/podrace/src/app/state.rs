@@ -306,6 +306,7 @@ impl App {
             Ok(false) => {}
             Err(why) => app.error = Some(format!("The last update was interrupted. {why}.")),
         }
+        update::keep_answers(app.dirs.data.join("github"));
         if app.settings.check_updates {
             app.check_for_update(&cc.egui_ctx, UPDATE_RETRIES);
             app.load_news();
