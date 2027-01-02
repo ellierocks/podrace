@@ -30,7 +30,7 @@ steps, 60 a second, from 1. Time in **ms** is real time since recording began.
 | Bytes | Header |
 |---|---|
 | 4 | `PODP` (a GameCube replay starts with `PODR`) |
-| 2 | Version, now 4 |
+| 2 | Version: 4 as the game writes it, 5 once it's [packed](#packed) |
 | 2 | Flags, 0 |
 
 Chunks follow until the end of the file:
@@ -59,6 +59,25 @@ The smallest whole file, with metadata of `{}` and no frames:
 
 Versions 1 to 3 have no checksums and only tags 1 to 5. Version 3 is version 2 for a run whose games
 desynced.
+
+## Packed
+
+The game writes version 4. Once the run is over, the launcher packs the file in its place, to about a
+quarter of its [size](#size). Recordings from before it did that stay as they are.
+
+| Bytes | Packed file |
+|---|---|
+| 8 | The header, with version 5 |
+| 9 + length | The first chunk, META, as it was |
+| the rest | Everything after it, in [zstd](https://www.rfc-editor.org/rfc/rfc8878) frames with a window of up to 16 MB. Podrace writes one, with a checksum |
+
+To read one, unpack the frames, put what they hold after META and set the version to 4. That is the file
+the game wrote, byte for byte, so its checksums count from a header with version 4. Podrace does this each
+time the game plays the file. META isn't packed, so a program that can't unpack the rest can still say whose
+run it is.
+
+What comes before damage is still good, as in a file that isn't packed. Where one was cut off, up to
+128 KB of the recording before that is gone as well.
 
 ## Order and endings
 
@@ -452,5 +471,5 @@ of it. Each segment verifies separately and the gap remains unverified.
 
 ## Size
 
-A 50-second solo run takes 183 KB. A 70-second co-op tour of three rooms with seven states takes 0.6 to
-0.73 MB. Nearly all of it is states, so expect roughly 10 to 20 MB an hour.
+An hour of play takes about 10 MB, [packed](#packed). The game writes about 40 to 55 MB, nearly all of it
+states. Runs that change rooms more often take more. [Measurements](pc-measurements.md#packed-recordings)

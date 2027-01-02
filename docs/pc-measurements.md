@@ -546,6 +546,33 @@ recording: a stored moment holds what differs from that game's own memory, and t
 differs in hundreds to thousands of its pages, so a game that starts in the middle doesn't arrive at the
 memory of one that played there.
 
+### Packed recordings
+
+1 January 2027, on Star. The launcher [packs](pc-replay-format.md#packed) a PC recording once its run is over, and unpacks it
+into a temporary file whenever the game plays it.
+
+| Recording | As the game wrote it | Packed | Packing | Unpacking |
+|---|---:|---:|---:|---:|
+| A run of 64 minutes | 40.1 MB | 8.7 MB | 1.1 s | 58 ms |
+| One of 28 minutes | 24.9 MB | 5.9 MB | 0.7 s | 32 ms |
+| One of 5 minutes | 5.6 MB | 1.1 MB | 0.2 s | 7 ms |
+| Every room of Episode I, 23 minutes | 16.8 MB | 3.5 MB | 0.5 s | 25 ms |
+| Of Episode II, 15 minutes | 16.6 MB | 3.2 MB | 0.4 s | 24 ms |
+| Of Episode III, 13 minutes | 17.4 MB | 4.9 MB | 0.7 s | 30 ms |
+
+States are 92 to 95% of what the game writes, and much alike. zstd at level 12 finds what they share in the 16 MB before.
+The Replays page reads a recording once, and then remembers what was in it. For the 28 minutes that takes 24 ms instead of 9.
+
+**The same video.** From a packed recording and from the one that the game wrote, 30 s of the 28 minutes were the same file
+to the byte. So were 30 s from moments that were stored from a packed one, and 73 s across two of them in one run.
+
+**What else was tried** on the 28 minutes. Level 19 makes it 5.6 MB in 5.4 s, which the Replays page would wait for. Storing how
+each state differs from the one before, and then deflate, takes 5.9 MB for the states alone, and xz 4.5 MB. Packing only the
+states, so that older versions of Podrace could still open the file, takes 22% more.
+
+`PODRACE_PC_REPLAYS=a.podrace-pc:b.podrace-pc cargo test --release packs_real_recordings -- --ignored --nocapture` measures this
+for copies of any recordings.
+
 ## PC character animation loads
 
 JP 1.0, Wine 11.23 with DXVK on Star, 640×480 windowed, silent audio. One paced
@@ -926,7 +953,7 @@ and four games.
 compared with one game that played on from the start: every picture was the same to the bit, and the sound to the sample.
 So were 41 parts at 1920×1080 from moments stored at 640×480, and 59 from moments stored at 2560×1440. The launcher's own
 video of those 183.8 s has the same sound to the sample, and pictures that differ as two encodings of one do (46.6 dB at
-least).
+least). So has its video of all 1,674.8 s: 100,486 pictures, 48.7 dB at least when compared at half the size.
 
 **Pieces.** Games that start where they film have equal pieces, of 30 s or more instead of a minute. More pieces than
 games made those 183.8 s slower (28.8 s with two pieces, 32.2 s with four and 35.5 s with six, with an FFmpeg that reads

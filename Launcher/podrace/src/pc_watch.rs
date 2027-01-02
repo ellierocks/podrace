@@ -13,7 +13,7 @@ use std::time::SystemTime;
 use sha2::{Digest, Sha256};
 
 use crate::mods::{self, Mod};
-use crate::pc_replays::{self, RunTimeline};
+use crate::pc_replays::{self, ForGame, RunTimeline};
 use crate::{combined_runs, game, pc, pc_saves, Event, RoomMode};
 
 /// What it takes to start the game, on any thread.
@@ -45,6 +45,7 @@ pub enum Place {
 #[derive(Clone)]
 struct Part {
     path: PathBuf,
+    file: ForGame,
     names: [String; 2],
     mods: Vec<Mod>,
     states: bool,
@@ -58,6 +59,7 @@ impl Part {
     fn open(
         setup: &Setup,
         path: &Path,
+        file: ForGame,
         trusted: bool,
         opened: pc_replays::PcPlaybackData,
     ) -> Result<(Self, Option<String>), String> {
@@ -66,7 +68,7 @@ impl Part {
         let names = game::seat_names(opened.meta.seat, &opened.meta.me, &opened.meta.partner);
         let states = trusted || pc_replays::recorded_here(&setup.data, path);
         // All that decides what is in the game's memory.
-        let mut recording = File::open(path).map_err(|e| e.to_string())?;
+        let mut recording = File::open(&file).map_err(|e| e.to_string())?;
         let len = recording.metadata().map_err(|e| e.to_string())?.len();
         let mut sum = Sha256::new();
         sum.update(len.to_le_bytes());
@@ -84,7 +86,7 @@ impl Part {
         add(format!("{states} {:?}", setup.display.resolution).as_bytes());
         let name: String = sum.finalize().iter().take(16).map(|b| format!("{b:02x}")).collect();
         let moments = folder(&setup.data).join(format!("{name}.{EXTENSION}"));
-        Ok((Self { path: path.into(), names, mods, states, saves: opened.saves, moments }, note))
+        Ok((Self { path: path.into(), file, names, mods, states, saves: opened.saves, moments }, note))
     }
 
     /// Whether a game that started as `self` did can go on with `other`.
@@ -94,7 +96,7 @@ impl Part {
     }
 
     fn plan(&self, shown: pc::Shown) -> pc::ReplayPlan {
-        let (path, names, mods) = (self.path.clone(), self.names.clone(), self.mods.clone());
+        let (path, names, mods) = (self.file.as_ref().to_owned(), self.names.clone(), self.mods.clone());
         pc::ReplayPlan { path, names, mods, states: self.states, shown }
     }
 }
@@ -166,9 +168,10 @@ impl Run {
         };
         let mut note = None;
         let mut parts = Vec::new();
-        let (timeline, recordings) = if video { RunTimeline::open_for_video(&paths)? } else { RunTimeline::open(&paths)? };
-        for (path, recording) in paths.iter().zip(recordings) {
-            let (part, about) = Part::open(setup, path, trusted, recording)?;
+        let files = paths.iter().map(|path| ForGame::open(path)).collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())?;
+        let (timeline, recordings) = if video { RunTimeline::open_for_video(&files)? } else { RunTimeline::open(&files)? };
+        for ((path, file), recording) in paths.iter().zip(files).zip(recordings) {
+            let (part, about) = Part::open(setup, path, file, trusted, recording)?;
             note = note.or(about);
             parts.push(part);
         }
@@ -210,7 +213,7 @@ impl Run {
         for other in &self.parts {
             // One that needs other mods gets a game of its own.
             let moments = if part.like(other) { pc::game_path(&other.moments)? } else { String::new() };
-            files.push((pc::game_path(&other.path)?, moments));
+            files.push((pc::game_path(other.file.as_ref())?, moments));
             used(&other.moments);
         }
         let timeline = self.temp.path().join("timeline.txt");
@@ -285,7 +288,7 @@ impl Run {
         for (i, other) in self.parts.iter().enumerate() {
             // It goes nowhere but to the start of its piece. With only some moments stored it plays on from the last.
             let goes = i == piece.recording;
-            files.push((pc::game_path(&other.path)?, if goes { pc::game_path(&other.moments)? } else { String::new() }));
+            files.push((pc::game_path(other.file.as_ref())?, if goes { pc::game_path(&other.moments)? } else { String::new() }));
         }
         used(&recording.moments);
         // One for each game: another may be reading its own while this is written.
@@ -461,7 +464,7 @@ struct Running {
     /// The folder it runs in, `pc-prepare-0` and so on.
     slot: usize,
     /// None until it has started.
-    game: Option<pc::ReplayGame>,
+    game: Option<Unseen>,
     stopping: bool,
     /// How it ended, in the game's words.
     ended: String,
@@ -581,8 +584,14 @@ fn most_at_once() -> usize {
     1 + usize::from(std::thread::available_parallelism().is_ok_and(|cores| cores.get() >= 8))
 }
 
+/// A game that plays a recording unseen, and what it reads.
+pub struct Unseen {
+    game: pc::ReplayGame,
+    _recording: ForGame,
+}
+
 /// `Preparer::start`'s answer: None if there was nothing to do.
-pub type Started = Result<Option<pc::ReplayGame>, String>;
+pub type Started = Result<Option<Unseen>, String>;
 
 impl Preparer {
     /// These before anything else, and in this order.
@@ -644,8 +653,8 @@ impl Preparer {
     fn stop_if(&mut self, which: impl Fn(&Running) -> bool) {
         for running in self.running.iter_mut().filter(|r| !r.stopping && which(r)) {
             running.stopping = true;
-            if let Some(game) = &running.game {
-                game.stop("stopped");
+            if let Some(unseen) = &running.game {
+                unseen.game.stop("stopped");
             }
             self.waiting.push_back(running.job.clone());
         }
@@ -684,11 +693,11 @@ impl Preparer {
     pub fn started(&mut self, id: u64, result: Started) {
         let Some(at) = self.running.iter().position(|r| r.id == id) else { return };
         match result {
-            Ok(Some(game)) => {
+            Ok(Some(unseen)) => {
                 if self.running[at].stopping {
-                    game.stop("stopped");
+                    unseen.game.stop("stopped");
                 }
-                self.running[at].game = Some(game);
+                self.running[at].game = Some(unseen);
             }
             result => {
                 let running = self.running.remove(at);
@@ -726,7 +735,7 @@ impl Preparer {
     pub fn close(&mut self, data: &Path) {
         self.pause();
         for running in self.running.drain(..) {
-            if running.game.is_some_and(|game| game.wait_for_exit()) {
+            if running.game.is_some_and(|unseen| unseen.game.wait_for_exit()) {
                 pc_saves::cleanup(&run_folder(data, running.slot));
             }
         }
@@ -752,8 +761,9 @@ fn launch(
     wake: &Arc<dyn Fn() + Send + Sync>,
 ) -> Started {
     let data = &setup.data;
-    let (clock, mut opened) = RunTimeline::open(std::slice::from_ref(&job.path))?;
-    let (part, _) = Part::open(setup, &job.path, job.trusted, opened.remove(0))?;
+    let recording = ForGame::open(&job.path).map_err(|e| e.to_string())?;
+    let (clock, mut opened) = RunTimeline::open(std::slice::from_ref(&recording))?;
+    let (part, _) = Part::open(setup, &job.path, recording, job.trusted, opened.remove(0))?;
     if complete(&part.moments) {
         return Ok(None);
     }
@@ -761,7 +771,7 @@ fn launch(
     let dir = run_folder(data, slot);
     // A video's sound goes by the recording's clock, so what its games go on from has to as well.
     let timeline = dir.with_extension("txt");
-    let file = (pc::game_path(&part.path)?, pc::game_path(&part.moments)?);
+    let file = (pc::game_path(part.file.as_ref())?, pc::game_path(&part.moments)?);
     clock.write(&timeline, &[file], None).map_err(|e| format!("Couldn't write the recording's timeline: {e}"))?;
     let display = pc::Display { windowed: true, obs_capture: false, mangosplit: false, vsync: false, ..setup.display };
     pc::launch_unseen(
@@ -776,7 +786,7 @@ fn launch(
         events.clone(),
         wake.clone(),
     )
-    .map(Some)
+    .map(|game| Some(Unseen { game, _recording: part.file }))
 }
 
 #[cfg(test)]

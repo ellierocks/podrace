@@ -115,6 +115,18 @@ def recorded_saves(path):
         at += size
 
 
+def for_game(path, root):
+    """A recording as the game reads it. Podrace packs its own once they're over: docs/pc-replay-format.md#packed."""
+    data = path.read_bytes()
+    if data[:8] != b"PODP\5\0\0\0":
+        return path
+    from compression import zstd  # Python 3.14
+
+    meta = 17 + struct.unpack_from("<I", data, 9)[0]
+    (unpacked := root / path.name).write_bytes(b"PODP\4\0\0\0" + data[8:meta] + zstd.decompress(data[meta:]))
+    return unpacked
+
+
 def launch_seat(args, root, seat, run, me, peer, base_env, extra_env=None):
     folder = root / str(seat)
     folder.mkdir()
@@ -1286,6 +1298,7 @@ def main(argv=None):
         args.prefix = (args.prefix or Path(temp) / "wine").resolve()
         try:
             if args.play:
+                args.play = for_game(args.play, Path(temp))
                 (same_pictures if args.pictures else same_films if args.films else play)(args, Path(temp))
             elif args.connect_test:
                 connect_test(args, Path(temp))
