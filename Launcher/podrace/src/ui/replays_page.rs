@@ -2713,6 +2713,7 @@ mod tests {
 
     /// The texts once the first `label` is clicked, all within a window of the smallest width.
     fn after_click(app: &mut App, label: &str, mut show: impl FnMut(&mut App, &mut egui::Ui)) -> Vec<String> {
+        app.replays_shown = None; // As in `texts`.
         let ctx = egui::Context::default();
         style(&ctx);
         let mut frame = |events: Vec<egui::Event>| {
