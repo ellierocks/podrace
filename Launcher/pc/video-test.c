@@ -62,13 +62,13 @@ static void note(IDirect3DDevice9 *d, __typeof__(&before) to) {
     OK(d->lpVtbl->GetScissorRect(d, &to->scissor));
 }
 
-static void check(IDirect3DDevice9 *d, int width, int height) {
+static void check(IDirect3DDevice9 *d, const IDirect3DDevice9Vtbl *own, int width, int height) {
     Nv12Card card = {0};
     IDirect3DSurface9 *level, *from, *back;
     D3DLOCKED_RECT bits;
     size_t size = (size_t)width * height * 3 / 2;
     uint8_t *wanted = malloc(size), *made = malloc(size);
-    assert(wanted && made && nv12_card_open(&card, d, d->lpVtbl, width, height));
+    assert(wanted && made && nv12_card_open(&card, d, own, width, height));
     OK(card.picture->lpVtbl->GetSurfaceLevel(card.picture, 0, &level));
     OK(d->lpVtbl->CreateOffscreenPlainSurface(d, width, height, D3DFMT_X8R8G8B8, D3DPOOL_SYSTEMMEM, &from, NULL));
     OK(d->lpVtbl->CreateOffscreenPlainSurface(d, (width + 3) / 4, height * 3 / 2, D3DFMT_A8R8G8B8, D3DPOOL_SYSTEMMEM,
@@ -85,7 +85,7 @@ static void check(IDirect3DDevice9 *d, int width, int height) {
     OK(from->lpVtbl->UnlockRect(from));
     OK(d->lpVtbl->UpdateSurface(d, from, NULL, level, NULL));
     note(d, &before);
-    OK(nv12_card_draw(&card, d, d->lpVtbl, width, height));
+    OK(nv12_card_draw(&card, d, own, width, height));
     note(d, &after);
     assert(!memcmp(&before, &after, sizeof(before)));
     OK(d->lpVtbl->GetRenderTargetData(d, card.target, back));
@@ -117,6 +117,12 @@ int main(void) {
     IDirect3DVertexBuffer9 *stream;
     if (!d)
         return 0;
+    // As in the game, where only what presentation.h has hooks for is there.
+    static IDirect3DDevice9Vtbl own;
+#define OWN(name) own.name = d->lpVtbl->name
+    OWN(BeginScene), OWN(EndScene), OWN(BeginStateBlock), OWN(EndStateBlock), OWN(DrawPrimitiveUP), OWN(SetFVF);
+    OWN(GetRenderTarget), OWN(SetRenderTarget), OWN(GetDepthStencilSurface), OWN(SetDepthStencilSurface), OWN(SetViewport);
+    OWN(SetRenderState), OWN(SetSamplerState), OWN(SetTexture), OWN(SetStreamSource), OWN(SetPixelShader), OWN(SetVertexShader);
     OK(d->lpVtbl->CreateTexture(d, 16, 16, 1, 0, D3DFMT_A8R8G8B8, D3DPOOL_MANAGED, &texture, NULL));
     OK(d->lpVtbl->CreateVertexBuffer(d, 4096, 0, D3DFVF_XYZ, D3DPOOL_MANAGED, &stream, NULL));
     OK(d->lpVtbl->SetTexture(d, 0, (IDirect3DBaseTexture9 *)texture));
@@ -127,7 +133,7 @@ int main(void) {
     OK(d->lpVtbl->SetViewport(d, &(D3DVIEWPORT9){3, 4, 21, 22, 0.25f, 0.75f}));
     OK(d->lpVtbl->SetScissorRect(d, &(RECT){5, 6, 27, 28}));
     for (unsigned i = 0; i < ARRAYSIZE(sizes); ++i)
-        check(d, sizes[i][0], sizes[i][1]);
+        check(d, &own, sizes[i][0], sizes[i][1]);
     puts("ok");
     return 0;
 }

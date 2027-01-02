@@ -4,7 +4,9 @@
 // pixel is four bytes of NV12: the rows of light, then below them the rows of colour.
 #pragma once
 #include <d3d9.h>
+#include <emmintrin.h>
 #include <stddef.h>
+#include <stdint.h>
 #include <string.h>
 
 // Direct3D 9's shader code, as its assembler writes it for what is in the comments.
@@ -61,7 +63,8 @@ static void nv12_card_close(Nv12Card *c) {
     memset(c, 0, sizeof(*c));
 }
 
-// `own`: the device's own functions. What the game sets goes through others, which remember it (presentation.h).
+// `own`: the device's own functions, for those that the game calls through others, which remember what it set
+// (presentation.h). The rest aren't in it.
 static IDirect3DStateBlock9 *nv12_card_state(IDirect3DDevice9 *device, const IDirect3DDevice9Vtbl *own, Nv12Card *c) {
     static const DWORD render[][2] = {
         {D3DRS_ZENABLE, D3DZB_FALSE},      {D3DRS_FILLMODE, D3DFILL_SOLID},        {D3DRS_CULLMODE, D3DCULL_NONE},
@@ -142,7 +145,7 @@ static HRESULT nv12_card_draw(const Nv12Card *c, IDirect3DDevice9 *device, const
     if (FAILED(own->GetDepthStencilSurface(device, &depth)))
         depth = NULL;
     // Drawing from memory lets go of the first stream, and a state block leaves out where in it the game was.
-    own->GetStreamSource(device, 0, &stream, &offset, &stride);
+    device->lpVtbl->GetStreamSource(device, 0, &stream, &offset, &stride);
     c->theirs->lpVtbl->Capture(c->theirs);
     own->SetDepthStencilSurface(device, NULL);
     result = own->SetRenderTarget(device, 0, c->target);
@@ -170,12 +173,22 @@ static HRESULT nv12_card_draw(const Nv12Card *c, IDirect3DDevice9 *device, const
     return result;
 }
 
+// Copies past the processor's cache, which a picture doesn't fit in. It takes half as long: what was at `to` isn't
+// read first.
+static void nv12_card_pass(const uint8_t *from, size_t size, uint8_t *to) {
+    size_t i = min(size, -(uintptr_t)to & 15);
+    memcpy(to, from, i);
+    for (; i + 16 <= size; i += 16)
+        _mm_stream_si128((__m128i *)(to + i), _mm_loadu_si128((const __m128i *)(from + i)));
+    memcpy(to + i, from + i, size - i);
+}
+
 // What the card made, as NV12: rows of exactly `width` bytes.
 static void nv12_card_copy(const uint8_t *from, int stride, int width, int height, uint8_t *to) {
-    if (stride == width) {
-        memcpy(to, from, (size_t)width * height * 3 / 2);
-        return;
-    }
-    for (int y = 0; y < height * 3 / 2; ++y)
-        memcpy(to + (size_t)y * width, from + (ptrdiff_t)y * stride, width);
+    if (stride == width)
+        nv12_card_pass(from, (size_t)width * height * 3 / 2, to);
+    else
+        for (int y = 0; y < height * 3 / 2; ++y)
+            nv12_card_pass(from + (ptrdiff_t)y * stride, width, to + (size_t)y * width);
+    _mm_sfence(); // All of it is there before anyone hears of it.
 }

@@ -56,3 +56,34 @@ pub fn game_gives_way(exe: &str, variable: &str, value: &str) -> bool {
     }
     found
 }
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_program_gives_way_from_its_start_or_once_it_is_found() {
+        let nice = |pid: u32| unsafe { libc::getpriority(libc::PRIO_PROCESS, pid) };
+        let started = |mark: &str, first: bool| {
+            let mut command = Command::new("sleep");
+            command.arg("60").env("PODRACE_TEST_MARK", mark);
+            if first {
+                gives_way(&mut command);
+            }
+            command.spawn().unwrap()
+        };
+        let mark = format!("{}:", std::process::id());
+        let mut all = [started("another", true), started(&mark, false), started(&format!("{mark}1"), false)];
+        let [low, found, other] = [0, 1, 2].map(|i| all[i].id());
+        let before = nice(other);
+        assert_eq!(nice(low), NICE);
+        assert!(!game_gives_way("sleeper.exe", "PODRACE_TEST_MARK", "nobody"));
+        assert!(!game_gives_way("other.exe", "PODRACE_TEST_MARK", &mark));
+        assert!(game_gives_way("Sleeper.exe", "PODRACE_TEST_MARK", &mark));
+        assert_eq!((nice(found), nice(other)), (NICE, before));
+        for child in &mut all {
+            child.kill().unwrap();
+            child.wait().unwrap();
+        }
+    }
+}

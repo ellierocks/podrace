@@ -5,7 +5,6 @@
 #include <array>
 #include <atomic>
 #include <cstdio>
-#include <cstring>
 #include <deque>
 #include <memory>
 #include <mutex>
@@ -399,14 +398,10 @@ void Picture(const u8* data, int width, int height, int stride, bool nv12, u64 t
   const std::array<u32, 2> size{static_cast<u32>(width), static_cast<u32>(height)};
   const std::size_t bytes = static_cast<std::size_t>(width) * height * 3 / 2;
   const auto write = [&](u8* to) {
-    if (!nv12)
-    {
+    if (nv12)
+      Nv12::Copy(data, stride, width, height, to);
+    else
       Nv12::From(data, stride, width, height, 0, 2, to);
-      return;
-    }
-    const u8* from = data;
-    for (int row = 0; row < height / 2 * 3; ++row, from += stride, to += width)
-      std::memcpy(to, from, width);
   };
   std::shared_ptr<Connection> connection;
   {
