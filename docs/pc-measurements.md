@@ -719,12 +719,12 @@ eight days of play and 20 or so updates. A file to jump with opens only in the b
 
 The files of this release's own build stay. What is watched, or next to be, is stored again: here that was 1.3 GB of the 5.2.
 
-| Median of five, load 7 to 9 | Before | After |
+| Median of five, load 4 | Before | After |
 |---|---|---|
-| Launcher's start to its first picture, folders empty | 136 ms (129–150) | 131 ms (126–138) |
-| – with the folder above | 129 ms (126–140) | 133 ms (127–145), and the files are gone after 157 ms |
-| – with 5,000 files of 4 KB | 141 ms (135–149) | 146 ms (133–148), gone after 329 ms |
-| – the folder above on half a processor, emulator not in memory (three runs, emulated) | 151 ms (151–153) | 172 ms (152–175), gone after 236 ms |
+| Launcher's start to its first picture, folders empty | 134 ms (127–185) | 134 ms (133–155) |
+| – with the folder above | 136 ms (128–147) | 140 ms (127–152), and the files are gone after 142 ms |
+| – with 5,000 files of 4 KB | 136 ms (121–158) | 142 ms (140–177), gone after 301 ms |
+| – the folder above on half a processor, emulator not in memory (three runs, emulated, load 6) | 160 ms (147–185) | 198 ms (192–223), gone after 211 ms |
 | PC: 50 jumps in one viewing of 2:39 | 13 ms, slowest 3.8 s | 13 ms, slowest 3.9 s |
 | GameCube: 50 jumps, each in a viewing of its own | 357 ms, slowest 742 | 348 ms, slowest 765 |
 
@@ -732,7 +732,7 @@ The slowest PC jump is the first, which waits for the game to start. The game an
 
 To know its build, the launcher reads the emulator once (27 MB on Linux), on a thread of its own and only if there are files for it. That takes an old
 PC with a slow disk a few tenths of a second. If a GameCube game starts before that, the start reads it, and the emulator then finds
-it in memory. On a disk that takes 20 ms for each step the first picture came after 137 ms.
+it in memory. On a disk that takes 20 ms for each step the first picture came after 124 ms.
 
 **Tried on purpose:** a folder that can't be written, a file held open, Podrace killed halfway, links in the folder and out of it, and other
 files with the same endings. Podrace opened each time, left what it has to leave, and did the rest at the next start.
