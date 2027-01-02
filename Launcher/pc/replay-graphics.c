@@ -527,7 +527,7 @@ static ULONG WINAPI let_go(Proxy *p) {
         return object ? object->lpVtbl->Release(object) : 0;
     }
     unsigned at = p - R->proxies;
-    if (p->pool == D3DPOOL_DEFAULT || replay_preparing())
+    if (p->pool == D3DPOOL_DEFAULT || replay_unseen()) // That never goes back.
         drop_object(asset(p->asset));
     else
         asset(p->asset)->until = replay_current() + UNDOABLE;
