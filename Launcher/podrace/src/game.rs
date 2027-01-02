@@ -296,7 +296,7 @@ fn video_backend(chosen: &str) -> &str {
 pub fn video_parts(frames: u32) -> usize {
     // Each takes a moment to start.
     const WORTH: u32 = 30 * 60;
-    crate::video::games_here().min((frames / WORTH).max(1) as usize)
+    crate::video::games_here(crate::video::Maker::GameCube).min((frames / WORTH).max(1) as usize)
 }
 
 /// The frames that each of `parts` emulators plays of the `first` to `last` of a recording, both included.
