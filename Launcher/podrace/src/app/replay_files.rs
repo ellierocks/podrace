@@ -239,11 +239,23 @@ impl App {
         self.prepare_replay(path);
     }
 
-    /// Plays recordings unseen while nothing else runs, or alongside the one being watched.
+    /// Plays recordings unseen while nothing else runs, or alongside the one being watched. Packs what that kept, too.
     pub(crate) fn prepare_pc_replays(&mut self) {
         if self.pc_playback.is_none() && self.busy() {
             self.pc_preparer.pause();
             return;
+        }
+        let quiet = self.pc_playback.is_none();
+        let (mut folder, mut root) = (None, None);
+        // Most players have nothing in there, so the game needn't be looked at.
+        if quiet && self.pc_preparer.may_pack() {
+            folder = crate::jump_files::pc_folder(&self.dirs.data).ok().filter(|folder| folder.is_dir());
+            if folder.is_some() {
+                root = self.pc_install().and_then(|install| install.as_ref().ok()).map(|install| install.root.clone());
+            }
+        }
+        if let Some(why) = self.pc_preparer.pack(folder.as_deref().zip(root.as_deref()), quiet, &self.wake) {
+            self.log.push(format!("Couldn't pack what a PC replay needs for jumps: {why}"));
         }
         if !self.pc_preparer.has_room() {
             return;

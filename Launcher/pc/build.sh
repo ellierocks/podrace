@@ -23,6 +23,10 @@ if [ -n "$sha" ]; then
   ver="${ver:+$ver-}$sha$dirty"
 fi
 : "${ver:=unknown}"
+# For unzstd.h. Two builds may start at once.
+if [ ! -f ../../Externals/zstd/zstd/lib/zstd.h ]; then
+  flock "$(git rev-parse --git-dir)" ../../Tools/podrace/fetch-submodules.sh --only Externals/zstd/zstd >&2
+fi
 cc=i686-w64-mingw32-clang
 flags=(-O2 -Wall -Wextra -Werror)
 # Every file is compiled once, several at a time, and the DLL and the test programs are linked from the same

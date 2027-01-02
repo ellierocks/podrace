@@ -11,19 +11,20 @@ use std::time::{Duration, SystemTime};
 use sha2::{Digest, Sha256};
 
 use crate::settings::Dirs;
-use crate::{pc, pc_replays, replays};
+use crate::{jump_pack, pc, pc_replays, replays};
 
 /// What the files of one version of the game are like.
 struct Kind {
-    extension: &'static str,
+    extensions: &'static [&'static str],
     magic: &'static [u8],
 }
 
 pub const PC_EXTENSION: &str = "seek";
-/// `Launcher/pc/replay-cache.c` writes them.
-const PC: Kind = Kind { extension: PC_EXTENSION, magic: b"PODRSEEK" };
+/// `Launcher/pc/replay-cache.c` writes them, and `jump_pack` packs them, with the same beginning.
+const PC: Kind = Kind { extensions: &[PC_EXTENSION, jump_pack::EXTENSION], magic: b"PODRSEEK" };
+const GC_EXTENSION: &str = "seekcache";
 /// `StateStore.cpp` writes them.
-const GC: Kind = Kind { extension: "seekcache", magic: b"PRSC" };
+const GC: Kind = Kind { extensions: &[GC_EXTENSION], magic: b"PRSC" };
 /// The emulator leaves an empty file with this at the end of its name beside one that it no longer trusts.
 const DISTRUSTED: &str = ".seekcache.distrusted";
 
@@ -133,6 +134,7 @@ fn keep_build(root: &Path, kind: &Kind, keep: &Path) {
         remove(&entry.path(), kind);
     }
     for build in builds(root).filter(|build| build != keep) {
+        jump_pack::clean(&build);
         for entry in entries(&build) {
             remove(&entry.path(), kind);
         }
@@ -144,8 +146,9 @@ fn keep_build(root: &Path, kind: &Kind, keep: &Path) {
 /// Deletes this file if it is one of ours and no game has it open. Says whether it is gone.
 fn remove(path: &Path, kind: &Kind) -> bool {
     let Some(name) = path.file_name().and_then(|name| name.to_str()) else { return false };
-    let marker = kind.extension == GC.extension && name.ends_with(DISTRUSTED);
-    if !marker && path.extension().is_none_or(|ext| ext != kind.extension) {
+    let gc = kind.extensions == GC.extensions;
+    let marker = gc && name.ends_with(DISTRUSTED);
+    if !marker && path.extension().is_none_or(|ext| !kind.extensions.iter().any(|ours| ext == *ours)) {
         return false;
     }
     // Of a link this is about the link itself.
@@ -158,7 +161,7 @@ fn remove(path: &Path, kind: &Kind) -> bool {
     let mut head = Vec::new();
     let read = file.take(kind.magic.len() as u64).read_to_end(&mut head).is_ok();
     let gone = read && (head.is_empty() || (!marker && head == kind.magic)) && fs::remove_file(path).is_ok();
-    if gone && !marker && kind.extension == GC.extension {
+    if gone && !marker && gc {
         remove(&path.with_file_name(format!("{name}.distrusted")), kind);
     }
     gone
@@ -215,7 +218,7 @@ pub fn keep_only(moments: &Path) {
     let group = |path: &Path| Some(path.file_name()?.to_str()?.rsplit_once('-')?.0.to_owned());
     let (Some(own), Some(folder)) = (group(moments), moments.parent()) else { return };
     for path in entries(folder).map(|e| e.path()) {
-        if path != moments && group(&path).as_ref() == Some(&own) {
+        if path.file_stem() != moments.file_stem() && group(&path).as_ref() == Some(&own) {
             remove(&path, &PC);
         }
     }
@@ -361,6 +364,8 @@ pub(crate) mod tests {
         let old = [
             f.pc("0123.seek"),
             f.pc(&format!("{OTHER}/a-1-b.seek")),
+            f.pc(&format!("{OTHER}/a-1-c.packed")),
+            put(&pc_root(&f.data).join(OTHER).join(".packing-123.part"), &[0; 9]),
             f.gc("0123.seekcache", 1),
             f.gc("0123.part1.seekcache", 1),
             f.gc("recorded-a.seekcache", 0),
@@ -372,7 +377,7 @@ pub(crate) mod tests {
         ];
         keep_own(&f);
         assert_eq!(there(&own.each_ref()), [true; 3]);
-        assert_eq!(there(&old.each_ref()), [false; 9]);
+        assert_eq!(there(&old.each_ref()), [false; 11]);
         // The other build's folders were empty after that.
         assert!(!pc_root(&f.data).join(OTHER).exists() && !gc_root(&f.user).join(OTHER).exists());
         // One that was stopped halfway is done by the next, and a folder that isn't there is fine.
@@ -485,7 +490,7 @@ pub(crate) mod tests {
         let (a, b) = (id(&recording), id(&other));
         let files = [
             f.pc(&format!("{OWN}/{a}-1-{OTHER}.seek")),
-            f.pc(&format!("{OWN}/{a}-0-{OTHER}.seek")),
+            f.pc(&format!("{OWN}/{a}-0-{OTHER}.packed")),
             f.pc(&format!("{OWN}/{b}-1-{OTHER}.seek")),
         ];
         let jumps = Jumps::pc(&f.data, &recording).unwrap();
@@ -555,10 +560,11 @@ pub(crate) mod tests {
     #[test]
     fn one_file_stays_for_each_recording() {
         let f = Folders::new();
-        let files = ["a-1-new", "a-1-old", "a-1-older", "a-0-old", "b-1-old"].map(|name| f.pc(&format!("{OWN}/{name}.seek")));
+        let names = ["a-1-new.seek", "a-1-old.seek", "a-1-older.packed", "a-0-old.packed", "b-1-old.seek", "a-1-new.packed"];
+        let files = names.map(|name| f.pc(&format!("{OWN}/{name}")));
         let foreign = put(&pc_root(&f.data).join(OWN).join("a-1-notes.seek"), b"notes");
         keep_only(&files[0]);
-        assert_eq!(there(&files.each_ref()), [true, false, false, true, true]);
+        assert_eq!(there(&files.each_ref()), [true, false, false, true, true, true]);
         assert!(foreign.exists());
     }
 

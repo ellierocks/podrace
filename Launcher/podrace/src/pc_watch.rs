@@ -8,14 +8,14 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::Sender;
 use std::sync::Arc;
-use std::time::SystemTime;
+use std::time::{Duration, Instant, SystemTime};
 
 use sha2::Digest;
 
 use crate::jump_files::{self, PC_EXTENSION as EXTENSION};
 use crate::mods::{self, Mod};
 use crate::pc_replays::{self, ForGame, RunTimeline};
-use crate::{combined_runs, game, pc, pc_saves, Event, RoomMode};
+use crate::{combined_runs, game, jump_pack, pc, pc_saves, Event, RoomMode};
 
 /// What it takes to start the game, on any thread.
 #[derive(Clone)]
@@ -87,6 +87,14 @@ impl Part {
     fn like(&self, other: &Self) -> bool {
         let of = |p: &Self| p.mods.iter().map(|m| (m.id.clone(), m.hash.clone(), m.set.clone())).collect::<Vec<_>>();
         self.names == other.names && self.states == other.states && of(self) == of(other)
+    }
+
+    /// The file that a game which shows it reads: the packed one, if there is.
+    fn stored(&self, setup: &Setup) -> PathBuf {
+        let packed = jump_pack::ready(&self.moments, &setup.install.root);
+        let path = if packed { jump_pack::packed_path(&self.moments) } else { self.moments.clone() };
+        used(&path);
+        path
     }
 
     fn plan(&self, shown: pc::Shown) -> pc::ReplayPlan {
@@ -206,9 +214,9 @@ impl Run {
         let mut files = Vec::new();
         for other in &self.parts {
             // One that needs other mods gets a game of its own.
-            let moments = if part.like(other) { pc::game_path(&other.moments)? } else { String::new() };
+            let moments = other.stored(setup);
+            let moments = if part.like(other) { pc::game_path(&moments)? } else { String::new() };
             files.push((pc::game_path(other.file.as_ref())?, moments));
-            used(&other.moments);
         }
         let timeline = self.temp.path().join("timeline.txt");
         self.timeline.write(&timeline, &files, self.view).map_err(|e| format!("Couldn't write the run's timeline: {e}"))?;
@@ -242,7 +250,8 @@ impl Run {
     /// video leaves nothing out, and the long ones shared between them. `range`: the first and the last of the
     /// run's frames that the video has, if not all.
     pub fn pieces(&self, games: usize, range: Option<(u32, u32)>) -> Vec<Piece> {
-        let stored: Vec<bool> = self.parts.iter().map(|part| complete(&part.moments)).collect();
+        let stored = |part: &Part| complete(&part.moments) || complete(&jump_pack::packed_path(&part.moments));
+        let stored: Vec<bool> = self.parts.iter().map(stored).collect();
         pieces(&spans(&self.timeline.starts, self.timeline.total, range), &stored, games)
     }
 
@@ -282,9 +291,8 @@ impl Run {
         for (i, other) in self.parts.iter().enumerate() {
             // It goes nowhere but to the start of its piece. With only some moments stored it plays on from the last.
             let goes = i == piece.recording;
-            files.push((pc::game_path(other.file.as_ref())?, if goes { pc::game_path(&other.moments)? } else { String::new() }));
+            files.push((pc::game_path(other.file.as_ref())?, if goes { pc::game_path(&other.stored(setup))? } else { String::new() }));
         }
-        used(&recording.moments);
         // One for each game: another may be reading its own while this is written.
         let timeline = self.temp.path().join(format!("timeline-video-{part}.txt"));
         self.timeline.write(&timeline, &files, None).map_err(|e| format!("Couldn't write the run's timeline: {e}"))?;
@@ -391,8 +399,11 @@ pub fn play_live(
     )
 }
 
-/// Half an hour takes about 400 MB.
-const MOST_BYTES: u64 = 6 << 30;
+/// Half an hour takes about 100 MB once it's packed.
+const MOST_BYTES: u64 = 1536 << 20;
+/// How many times larger one is that hasn't been packed. It counts as if it had been: a run that is watched as soon
+/// as it ends may have several, and none of it should go for that.
+const UNPACKED: u64 = 4;
 
 /// `prune` goes by when it was used.
 fn used(moments: &Path) {
@@ -412,14 +423,23 @@ fn complete(moments: &Path) -> bool {
     head.starts_with(b"PODRSEEK") && number(36) != 0 && read.is_ok_and(|file| file.len() >= u64::from(number(32)) * 16)
 }
 
-/// Deletes those that were watched or made longest ago.
-fn prune(folder: &Path, most: u64) {
+/// The files with this ending, with when each was used and how large it is, and the one used last at the end.
+fn stored(folder: &Path, extension: &str) -> Vec<(SystemTime, u64, PathBuf)> {
     let found = fs::read_dir(folder).into_iter().flatten().filter_map(Result::ok);
     let mut files: Vec<_> = found
-        .filter(|e| e.path().extension().is_some_and(|ext| ext == EXTENSION))
+        .filter(|e| e.path().extension().is_some_and(|ext| ext == extension))
         .filter_map(|e| Some((e.metadata().ok()?, e.path())))
         .filter_map(|(meta, path)| Some((meta.modified().ok()?, meta.len(), path)))
         .collect();
+    files.sort();
+    files
+}
+
+/// Deletes those that were watched or made longest ago.
+fn prune(folder: &Path, most: u64) {
+    let mut files = stored(folder, EXTENSION);
+    files.iter_mut().for_each(|(_, size, _)| *size /= UNPACKED);
+    files.extend(stored(folder, jump_pack::EXTENSION));
     files.sort();
     let mut total = 0;
     for (_, size, path) in files.into_iter().rev() {
@@ -481,6 +501,14 @@ pub struct Preparer {
     failed: HashSet<PathBuf>,
     /// Those that it has begun. One that had to stop is waiting again.
     begun: HashSet<PathBuf>,
+    /// The file of moments that is being packed, which takes the place of a game.
+    packing: Option<jump_pack::Work>,
+    /// There was nothing left to pack, and there is nothing new since.
+    all_packed: bool,
+    /// Not before this.
+    packs_from: Option<Instant>,
+    /// These couldn't be. They stay as they are until Podrace starts again.
+    unpackable: HashSet<PathBuf>,
 }
 
 /// Short recordings are only the logos before a reset.
@@ -489,8 +517,8 @@ pub fn worth_preparing(frames: u32) -> bool {
 }
 
 /// The recordings that someone may open next, from `runs` with the most likely first. Podrace needs new moments after
-/// an update, so without this the first jumps in all of them would be slow. They take a game or two a few minutes and
-/// up to 2 GB. What a short run has is there soon enough without.
+/// an update, so without this the first jumps in all of them would be slow. They take a game or two a few minutes, and
+/// about 400 MB once they're packed. What a short run has is there soon enough without.
 pub fn worth_preparing_ahead<'a>(runs: impl Iterator<Item = &'a pc_replays::PcReplay>) -> Vec<PathBuf> {
     const MINUTE: u32 = 60 * 60;
     let mut frames = 0;
@@ -663,6 +691,9 @@ impl Preparer {
         self.waiting.retain(|job| job.path != path);
         self.stop_if(|running| running.job.path == path);
         self.waiting.retain(|job| job.path != path);
+        // What it kept goes next, and nothing may have that open.
+        self.stop_packing();
+        self.packs_from = Some(Instant::now() + Duration::from_secs(10));
     }
 
     /// Whether these all matched their recordings, if that is known.
@@ -674,6 +705,81 @@ impl Preparer {
     /// It goes on from there later.
     pub fn pause(&mut self) {
         self.stop_if(|_| true);
+        self.stop_packing();
+    }
+
+    fn stop_packing(&mut self) {
+        self.packing = None;
+        self.all_packed = false;
+    }
+
+    /// Packs what the games have kept, one file at a time and the one used last first. That goes before preparing more
+    /// that nobody is watching. `places`: the folder they are in, and the game's. `quiet`: no game shows or films a
+    /// recording, so that none has one of these open. Returns what there is to say about one that couldn't be packed.
+    pub fn pack(&mut self, places: Option<(&Path, &Path)>, quiet: bool, wake: &Arc<dyn Fn() + Send + Sync>) -> Option<String> {
+        if !quiet {
+            self.stop_packing();
+            return None;
+        }
+        if let Some(done) = self.packing.as_ref().map(jump_pack::Work::done) {
+            let failed = done?.clone().err();
+            let moments = self.packing.take()?.moments;
+            self.all_packed = false;
+            if let Some(why) = failed {
+                self.unpackable.insert(moments);
+                wake(); // For the next one.
+                return Some(why);
+            }
+        }
+        if !self.may_pack() {
+            return None;
+        }
+        // Looked at again once there is something new.
+        self.all_packed = true;
+        let (folder, game) = places?;
+        jump_pack::clean(folder);
+        for (_, _, moments) in stored(folder, EXTENSION).into_iter().rev() {
+            if !complete(&moments) || self.unpackable.contains(&moments) {
+                continue;
+            }
+            // That was compared with this one before it got its name.
+            if jump_pack::ready(&moments, game) {
+                if fs::remove_file(moments).is_err() {
+                    // Something else has it open, like a virus scanner.
+                    self.all_packed = false;
+                    self.packs_from = Some(Instant::now() + Duration::from_secs(10));
+                }
+                continue;
+            }
+            if !jump_pack::packable(&moments) {
+                continue;
+            }
+            match jump_pack::Work::start(&moments, game, wake.clone()) {
+                Ok(work) => self.packing = Some(work),
+                Err(e) => {
+                    self.all_packed = false;
+                    self.unpackable.insert(moments);
+                    wake();
+                    return Some(e.to_string());
+                }
+            }
+            return None;
+        }
+        None
+    }
+
+    /// Whether `pack` would look for one now, which takes knowing the `places`.
+    pub fn may_pack(&self) -> bool {
+        let ready = match &self.packing {
+            Some(work) => work.done().is_some(),
+            None => !self.all_packed && self.games() < most_at_once(),
+        };
+        ready && self.packs_from.is_none_or(|from| Instant::now() >= from)
+    }
+
+    /// How many are at work, with the one that packs.
+    fn games(&self) -> usize {
+        self.running.len() + usize::from(self.packing.is_some())
     }
 
     fn stop_if(&mut self, which: impl Fn(&Running) -> bool) {
@@ -688,21 +794,21 @@ impl Preparer {
 
     #[cfg(test)]
     pub fn idle(&self) -> bool {
-        self.waiting.is_empty() && self.running.is_empty()
+        self.waiting.is_empty() && self.running.is_empty() && self.packing.is_none() && self.all_packed
     }
 
     pub fn busy(&self) -> bool {
-        !self.running.is_empty()
+        self.games() > 0
     }
 
     pub fn has_room(&self) -> bool {
-        !self.waiting.is_empty() && self.running.len() < most_at_once()
+        !self.waiting.is_empty() && self.games() < most_at_once()
     }
 
     /// Starts what there is room for.
     pub fn start(&mut self, setup: &Setup, events: &Sender<Event>, wake: &Arc<dyn Fn() + Send + Sync>) {
         let most = most_at_once();
-        while self.running.len() < most {
+        while self.games() < most {
             let slot = (0..most).find(|slot| self.running.iter().all(|r| r.slot != *slot)).unwrap_or(0);
             // The same one may still be closing.
             let ready = |job: &Job| !self.running.iter().any(|r| r.job.path == job.path);
@@ -764,6 +870,7 @@ impl Preparer {
             return;
         }
         self.exact.insert(running.job.path, running.ended == "Verified" && !running.corrected);
+        self.all_packed = false;
         if let Some(moments) = moments {
             std::thread::spawn(move || {
                 if complete(&moments) {
@@ -807,7 +914,8 @@ fn launch(
     let recording = ForGame::open(&job.path).map_err(|e| e.to_string())?;
     let (clock, mut opened) = RunTimeline::open(std::slice::from_ref(&recording))?;
     let (part, _) = Part::open(setup, &job.path, recording, job.trusted, opened.remove(0))?;
-    if complete(&part.moments) {
+    // In this order, as the first goes once there is the other.
+    if complete(&part.moments) || jump_pack::ready(&part.moments, &setup.install.root) {
         jump_files::keep_only(&part.moments);
         return Ok(None);
     }
@@ -836,7 +944,6 @@ fn launch(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::Duration;
 
     /// A long recording is shared between the games that run at once. Short ones keep a game each.
     #[test]
@@ -987,9 +1094,71 @@ mod tests {
             file.set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(1000 - u64::from(i))).unwrap();
         }
         fs::write(dir.path().join("notes.txt"), [0; 900]).unwrap();
-        prune(dir.path(), 250);
+        prune(dir.path(), 250 / UNPACKED);
         assert_eq!([0, 1, 2, 3].map(|i| name(i).exists()), [true, true, false, false]);
         assert!(dir.path().join("notes.txt").exists());
+    }
+
+    /// One that hasn't been packed counts as it will be then.
+    #[test]
+    fn a_run_that_was_just_played_keeps_all_of_its_moments() {
+        let dir = tempfile::tempdir().unwrap();
+        let name = |i: u32, extension| dir.path().join(format!("{i}.{extension}"));
+        let file = |path: PathBuf, size: usize, age: u64| {
+            fs::write(&path, vec![0; size]).unwrap();
+            let file = File::options().append(true).open(&path).unwrap();
+            file.set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(1000 - age)).unwrap();
+            path
+        };
+        let new = [file(name(0, EXTENSION), 400, 0), file(name(1, EXTENSION), 400, 1)];
+        let packed = [file(name(2, jump_pack::EXTENSION), 100, 2), file(name(3, jump_pack::EXTENSION), 100, 3)];
+        prune(dir.path(), 300);
+        assert_eq!([&new[0], &new[1], &packed[0], &packed[1]].map(|path| path.exists()), [true, true, true, false]);
+    }
+
+    #[test]
+    fn what_was_kept_is_packed_while_nobody_watches() {
+        let data = tempfile::tempdir().unwrap();
+        let game = tempfile::tempdir().unwrap();
+        let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(|| {});
+        let moments = data.path().join("one").with_extension(EXTENSION);
+        // As the app does.
+        let pack = |preparer: &mut Preparer, quiet| {
+            let places = (quiet && preparer.may_pack()).then_some((data.path(), game.path()));
+            preparer.pack(places, quiet, &wake)
+        };
+        fs::copy(jump_pack::tests::make(game.path(), 4), &moments).unwrap();
+        let other = moments.with_file_name("other").with_extension(EXTENSION);
+        let damaged = fs::read(&moments).unwrap();
+        fs::write(&other, [&damaged[..damaged.len() / 2], &[7; 64], &damaged[damaged.len() / 2 + 64..]].concat()).unwrap();
+        fs::write(moments.with_file_name(".packing-old.part"), [0; 9]).unwrap();
+
+        let mut preparer = Preparer { running: (0..8).map(|id| running(id, "busy")).collect(), ..Default::default() };
+        assert_eq!(pack(&mut preparer, true), None);
+        assert!(preparer.packing.is_none());
+        preparer.running.clear();
+        // Nor while something is being deleted.
+        preparer.forget(Path::new("deleted"));
+        assert_eq!(pack(&mut preparer, true), None);
+        assert!(preparer.packing.is_none() && !preparer.idle());
+        preparer.packs_from = Some(Instant::now());
+        // Someone opens a run, so it stops. Afterwards it starts again.
+        assert_eq!(pack(&mut preparer, true), None);
+        assert!(preparer.packing.is_some());
+        assert_eq!(pack(&mut preparer, false), None);
+        assert!(preparer.packing.is_none() && moments.exists());
+        let (mut said, began) = (Vec::new(), Instant::now());
+        while !preparer.idle() {
+            assert!(began.elapsed().as_secs() < 60);
+            said.extend(pack(&mut preparer, true));
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(!moments.with_file_name(".packing-old.part").exists());
+        // The damaged one stays as it was.
+        assert_eq!(said.len(), 1, "{said:?}");
+        let packed = jump_pack::packed_path(&moments);
+        assert!(complete(&packed) && !moments.exists() && other.exists() && !jump_pack::packed_path(&other).exists());
+        assert!(jump_pack::ready(&moments, game.path()));
     }
 
     #[test]
