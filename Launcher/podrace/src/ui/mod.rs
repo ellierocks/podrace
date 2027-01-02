@@ -77,6 +77,7 @@ impl eframe::App for App {
         self.follow_video(ctx);
         self.prepare_pc_replays();
         self.prepare_shaders(ctx);
+        self.hold_wine(ctx);
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {

@@ -6,6 +6,7 @@
 //! the system's in `<data>/pc-wine`, never in a prefix the game is installed in, as Cantina does for The Complete
 //! Saga. Nothing here writes into the install.
 
+pub mod held;
 mod install;
 mod logs;
 pub mod own_wine;
@@ -92,6 +93,20 @@ pub struct SoloGame {
     pipes_done: Vec<Receiver<()>>,
     logged_exit: bool,
     ended: Arc<Mutex<Option<String>>>,
+}
+
+#[cfg(test)]
+impl SoloGame {
+    pub fn kill(&self) {
+        end(&self.child);
+    }
+}
+
+#[cfg(test)]
+impl LinkedGame {
+    pub fn kill(&self) {
+        end(&self.child);
+    }
 }
 
 impl SoloGame {
@@ -272,6 +287,10 @@ fn wait_for_stop(child: &Mutex<Child>, sleep: impl Fn(Duration)) {
         }
         sleep(Duration::from_millis(100));
     }
+    end(child);
+}
+
+fn end(child: &Mutex<Child>) {
     let mut child = child.lock().unwrap();
     let _ = child.kill();
     let _ = child.wait();
@@ -322,7 +341,8 @@ fn test_only(var: &str) -> bool {
         )
 }
 
-/// Whether the game that wrote this log could use DXVK. Asking takes a third of a second, so a reset doesn't ask again.
+/// Whether the game that wrote this log could use DXVK. Asking takes a third of a second, so a reset doesn't ask again,
+/// and held.rs asks before the first start.
 pub fn dxvk_passed(log: &Path) -> bool {
     std::fs::read(log).is_ok_and(|text| String::from_utf8_lossy(&text).contains("DXVK check passed"))
 }

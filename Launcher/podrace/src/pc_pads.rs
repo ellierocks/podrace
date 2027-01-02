@@ -3,7 +3,7 @@
 //! (`podrace-pc.exe --pads`, Launcher/pc/pads.c), so on Linux they're the ones Wine gives the game,
 //! in the same slots.
 
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Write};
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
 
@@ -177,6 +177,21 @@ impl<S: Reports> Watcher<S> {
 
     pub fn seen(&self) -> S {
         self.0.lock().unwrap().seen.clone()
+    }
+
+    #[cfg(test)]
+    pub fn running(&self) -> bool {
+        self.0.lock().unwrap().child.is_some()
+    }
+
+    /// Writes to the program. Without one yet, none is started any more, and this is false.
+    pub fn tell(&self, line: &str) -> bool {
+        let mut shared = self.0.lock().unwrap();
+        let Some(child) = &mut shared.child else {
+            shared.stopped = true;
+            return false;
+        };
+        child.stdin.as_mut().is_some_and(|stdin| stdin.write_all(line.as_bytes()).and_then(|_| stdin.flush()).is_ok())
     }
 
     /// Every place the sticks have been since this was last asked, so that none is missed between two frames.

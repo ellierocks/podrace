@@ -701,6 +701,11 @@ impl Preparer {
         self.waiting.is_empty() && self.running.is_empty()
     }
 
+    /// Its games are running.
+    pub fn playing(&self) -> bool {
+        !self.running.is_empty()
+    }
+
     pub fn has_room(&self) -> bool {
         !self.waiting.is_empty() && self.running.len() < most_at_once()
     }

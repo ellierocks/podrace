@@ -10,6 +10,7 @@
 #include "watch.h"
 
 int watch_pads(void);
+DWORD WINAPI launcher_gone(void *unused);
 
 // Kept distinct from ordinary game exits and fast reset in pc.rs, on Windows too.
 enum { CRASHED = 125, START_FAILED = 126 };
@@ -48,27 +49,38 @@ static int dxvk_probe(void) {
     return 11;
 }
 
-// Leaves the game on system Direct3D (PODRACE_PC_DXVK=0) unless DXVK works on this PC.
-static void check_dxvk(void) {
+// Whether the game would use DXVK, and where its log goes.
+static BOOL uses_dxvk(void) {
     WCHAR path[4096];
     if (!dxvk_wanted() ||
         !beside(path, ARRAYSIZE(path), L"podrace-dxvk.dll") ||
         GetFileAttributesW(path) == INVALID_FILE_ATTRIBUTES)
-        return;
+        return FALSE;
     // By default DXVK writes its log into the game folder.
     if (!GetEnvironmentVariableA("DXVK_LOG_PATH", NULL, 0))
         SetEnvironmentVariableA("DXVK_LOG_PATH", "none");
-    if (GetEnvironmentVariableA("PODRACE_PC_DXVK_PASSED", NULL, 0)) {
-        fputs("Podrace PC: DXVK check passed before this reset\n", stderr); // The launcher looks for this.
-        return;
-    }
+    return TRUE;
+}
+
+// For hold_wine: a game starts now, and makes the check itself.
+static volatile LONG game_starts;
+
+// 0 if DXVK works on this PC. With a job, the check ends with it.
+static DWORD run_probe(HANDLE job) {
+    WCHAR path[4096];
     STARTUPINFOW startup = {.cb = sizeof(startup)};
     PROCESS_INFORMATION probe;
     WCHAR command[] = L"podrace-pc.exe --dxvk-probe";
-    DWORD code = 12, begin = GetTickCount();
+    DWORD code = 12;
     DWORD size = GetModuleFileNameW(NULL, path, ARRAYSIZE(path));
     if (size && size < ARRAYSIZE(path) &&
-        CreateProcessW(path, command, NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, NULL, &startup, &probe)) {
+        CreateProcessW(path, command, NULL, NULL, FALSE, CREATE_NO_WINDOW | CREATE_SUSPENDED, NULL, NULL, &startup,
+                       &probe)) {
+        if (job)
+            AssignProcessToJobObject(job, probe.hProcess);
+        if (game_starts)
+            TerminateProcess(probe.hProcess, 14);
+        ResumeThread(probe.hThread);
         if (WaitForSingleObject(probe.hProcess, 30000) == WAIT_OBJECT_0)
             GetExitCodeProcess(probe.hProcess, &code);
         else
@@ -76,11 +88,54 @@ static void check_dxvk(void) {
         CloseHandle(probe.hThread);
         CloseHandle(probe.hProcess);
     }
+    return code;
+}
+
+// Leaves the game on system Direct3D (PODRACE_PC_DXVK=0) unless DXVK works on this PC.
+static void check_dxvk(void) {
+    if (!uses_dxvk())
+        return;
+    if (GetEnvironmentVariableA("PODRACE_PC_DXVK_PASSED", NULL, 0)) {
+        fputs("Podrace PC: DXVK check passed before this start\n", stderr); // The launcher looks for this.
+        return;
+    }
+    DWORD begin = GetTickCount(), code = run_probe(NULL);
     fprintf(stderr, "Podrace PC: DXVK check %s (0x%lx, %lu ms)\n", code ? "failed, using system Direct3D" : "passed",
             code, GetTickCount() - begin);
     fflush(stderr);
     if (code)
         SetEnvironmentVariableA("PODRACE_PC_DXVK", "0");
+}
+
+static DWORD WINAPI hear_launcher(void *job) {
+    char byte;
+    DWORD size;
+    if (ReadFile(GetStdHandle(STD_INPUT_HANDLE), &byte, 1, &size, NULL) && size) {
+        InterlockedExchange(&game_starts, 1);
+        TerminateJobObject(job, 14);
+    }
+    return launcher_gone(NULL);
+}
+
+// `podrace-pc.exe --hold`: keeps Wine running while the launcher is open, so that a game starts in one that is up
+// (pc/held.rs). Says `dxvk passed` if it did, and ends with the launcher. A line from the launcher ends the check, so
+// that a game which starts meanwhile has the processor to itself.
+static int hold_wine(void) {
+    HANDLE job = CreateJobObjectW(NULL, NULL);
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION policy = {0};
+    policy.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+    if (!job || !SetInformationJobObject(job, JobObjectExtendedLimitInformation, &policy, sizeof(policy)))
+        return 1;
+    HANDLE launcher = CreateThread(NULL, 0, hear_launcher, job, 0, NULL);
+    if (!launcher)
+        return 1;
+    GetDesktopWindow(); // starts Wine's desktop and its display driver, outside the job
+    if (!game_starts && uses_dxvk() && !run_probe(job)) {
+        puts("dxvk passed");
+        fflush(stdout);
+    }
+    WaitForSingleObject(launcher, INFINITE);
+    return 0;
 }
 
 static BOOL load_hooks(HANDLE game) {
@@ -146,6 +201,8 @@ int wmain(int argc, WCHAR **argv) {
         return dxvk_probe();
     if (argc == 2 && !wcscmp(argv[1], L"--pads"))
         return watch_pads();
+    if (argc == 2 && !wcscmp(argv[1], L"--hold"))
+        return hold_wine();
     STARTUPINFOW startup = {.cb = sizeof(startup)};
     // Give the GUI child the launcher's handles explicitly so both linked `lk`
     // pipes and solo log redirection work on native Windows as well as Wine.
