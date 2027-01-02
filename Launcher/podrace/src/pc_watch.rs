@@ -69,8 +69,7 @@ impl Part {
         let names = game::seat_names(opened.meta.seat, &opened.meta.me, &opened.meta.partner);
         let states = trusted || pc_replays::recorded_here(&setup.data, path);
         // All that decides what is in the game's memory.
-        let mut recording = File::open(&file).map_err(|e| e.to_string())?;
-        let (recording, mut sum) = jump_files::pc_recording(&mut recording).map_err(|e| e.to_string())?;
+        let (recording, mut sum) = File::open(&file).and_then(jump_files::pc_recording).map_err(|e| e.to_string())?;
         let mut add = |bytes: &[u8]| {
             sum.update((bytes.len() as u64).to_le_bytes());
             sum.update(bytes);

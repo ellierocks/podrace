@@ -3,7 +3,7 @@
 //! Podrace starts. What is deleted here can always be made again. Everything else in these folders stays.
 
 use std::fs::{self, File};
-use std::io::{self, Read, Seek};
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, SystemTime};
@@ -11,7 +11,7 @@ use std::time::{Duration, SystemTime};
 use sha2::{Digest, Sha256};
 
 use crate::settings::Dirs;
-use crate::{pc, replays};
+use crate::{pc, pc_replays, replays};
 
 /// What the files of one version of the game are like.
 struct Kind {
@@ -40,10 +40,11 @@ pub fn name(sum: Sha256) -> String {
     sum.finalize().iter().take(8).map(|b| format!("{b:02x}")).collect()
 }
 
-fn sum_of(file: &mut File) -> io::Result<Sha256> {
+/// Of what this has and then how much that is, as what follows in the sum mustn't pass for more of it.
+fn sum_of(mut of: impl Read) -> io::Result<Sha256> {
     let mut sum = Sha256::new();
-    sum.update(file.metadata()?.len().to_le_bytes());
-    io::copy(file, &mut sum)?;
+    let len = io::copy(&mut of, &mut sum)?;
+    sum.update(len.to_le_bytes());
     Ok(sum)
 }
 
@@ -51,7 +52,7 @@ fn sum_of(file: &mut File) -> io::Result<Sha256> {
 pub fn pc_folder(data: &Path) -> Result<PathBuf, String> {
     let runner = pc::find_runner()?;
     let code = File::open(runner.with_extension("dll")).or_else(|_| File::open(&runner));
-    let sum = code.and_then(|mut code| sum_of(&mut code)).map_err(|e| e.to_string())?;
+    let sum = code.and_then(sum_of).map_err(|e| e.to_string())?;
     Ok(pc_root(data).join(name(sum)))
 }
 
@@ -63,7 +64,8 @@ pub fn gc_folder(user: &Path, emulator: &Path) -> PathBuf {
 
 fn gc_build(emulator: &Path) -> io::Result<String> {
     type Known = (PathBuf, u64, SystemTime, String);
-    // It is large, and a game's start shouldn't wait for it again.
+    // It is large, and a game's start shouldn't wait for it again. A checksum does, which costs an old processor
+    // nothing either: what the emulator finds in a file says too which build that is for.
     static KNOWN: Mutex<Option<Known>> = Mutex::new(None);
     let mut known = KNOWN.lock().unwrap_or_else(|e| e.into_inner());
     let mut file = File::open(emulator)?;
@@ -72,16 +74,25 @@ fn gc_build(emulator: &Path) -> io::Result<String> {
     if let Some((_, _, _, build)) = known.as_ref().filter(|k| (k.0.as_path(), k.1, k.2) == (emulator, size, time)) {
         return Ok(build.clone());
     }
-    let build = name(sum_of(&mut file)?);
+    let mut sum = crc32fast::Hasher::new();
+    let mut part = vec![0; 256 << 10];
+    loop {
+        match file.read(&mut part)? {
+            0 => break,
+            read => sum.update(&part[..read]),
+        }
+    }
+    let build = format!("{:08x}{:08x}", size as u32, sum.finalize());
     *known = Some((emulator.into(), size, time, build.clone()));
     Ok(build)
 }
 
-/// What a PC recording's files begin with, and the sum to go on from. Reads all of it.
-pub fn pc_recording(file: &mut File) -> io::Result<(String, Sha256)> {
-    file.rewind()?;
-    let sum = sum_of(file)?;
-    if file.stream_position()? != file.metadata()?.len() {
+/// What a PC recording's files begin with, and the sum to go on from. Reads all of it, as its game wrote it: it is
+/// the same once the recording is packed.
+pub fn pc_recording(file: File) -> io::Result<(String, Sha256)> {
+    let (same, before) = (file.try_clone()?, file.metadata()?.len());
+    let sum = sum_of(pc_replays::as_recorded(file)?)?;
+    if same.metadata()?.len() != before {
         return Err(io::Error::other("The recording changed while it was opening."));
     }
     Ok((name(sum.clone()), sum))
@@ -253,9 +264,8 @@ impl Jumps {
     /// Unseen, as it reads a PC recording again.
     pub fn delete(self) -> std::thread::JoinHandle<()> {
         std::thread::spawn(move || match self.by {
-            By::Pc(mut file) => {
-                let Ok((recording, _)) = pc_recording(&mut file) else { return };
-                drop(file);
+            By::Pc(file) => {
+                let Ok((recording, _)) = pc_recording(file) else { return };
                 let starts = format!("{recording}-");
                 let named = |path: &Path| path.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with(&starts));
                 remove_soon(&self.root, &PC, named);
@@ -330,7 +340,7 @@ pub(crate) mod tests {
             true => put(&pc_root(&dirs.data).join(OWN).join(format!("{id}-1-{OTHER}.seek")), b"PODRSEEK"),
             false => put(&gc_root(&dirs.user).join(OWN).join(format!("{id}.seekcache")), &header(size)),
         };
-        (at(&pc_recording(&mut File::open(recording).unwrap()).unwrap().0, size), at(OTHER, size + 1))
+        (at(&pc_recording(File::open(recording).unwrap()).unwrap().0, size), at(OTHER, size + 1))
     }
 
     fn there(paths: &[&PathBuf]) -> Vec<bool> {
@@ -469,7 +479,7 @@ pub(crate) mod tests {
         let f = Folders::new();
         let recording = put(&f.data.join("Replays/PC/a.podrace-pc"), b"a recording");
         let other = put(&f.data.join("Replays/PC/b.podrace-pc"), b"another one");
-        let id = |path: &Path| pc_recording(&mut File::open(path).unwrap()).unwrap().0;
+        let id = |path: &Path| pc_recording(File::open(path).unwrap()).unwrap().0;
         let (a, b) = (id(&recording), id(&other));
         let files = [
             f.pc(&format!("{OWN}/{a}-1-{OTHER}.seek")),
@@ -481,6 +491,36 @@ pub(crate) mod tests {
         jumps.delete().join().unwrap();
         assert_eq!(there(&files.each_ref()), [false, false, true]);
         assert!(other.exists());
+    }
+
+    /// Every recording is packed once its game has closed, so that is what there is to delete.
+    #[test]
+    fn a_packed_recordings_files_go_with_it() {
+        let f = Folders::new();
+        let meta = pc_replays::PcMeta { game: podrace_proto::PC_JP_1_0.into(), ..Default::default() };
+        let parts = [700, 800].map(|frames| {
+            let path = pc_replays::create(&pc_replays::root(&f.data), &meta, &[], &Default::default()).unwrap();
+            pc_replays::tests::append_frames_chunk(&path, 1, &vec![(0, 0); frames], &[]);
+            path
+        });
+        let id = |path: &Path| pc_recording(File::open(path).unwrap()).unwrap().0;
+        let files = parts.each_ref().map(|path| f.pc(&format!("{OWN}/{}-1-{OTHER}.seek", id(path))));
+        assert_ne!(files[0], files[1]);
+        for path in &parts {
+            let (raw, before) = (fs::read(path).unwrap(), id(path));
+            pc_replays::pack(path).unwrap();
+            assert_ne!(fs::read(path).unwrap(), raw);
+            assert_eq!(id(path), before);
+            // That's how its game gets it.
+            assert_eq!(id(pc_replays::ForGame::open(path).unwrap().as_ref()), before);
+        }
+        // One part of the run, and then the other.
+        for (i, path) in parts.iter().enumerate() {
+            let jumps = Jumps::pc(&f.data, path).unwrap();
+            fs::remove_file(path).unwrap();
+            jumps.delete().join().unwrap();
+            assert_eq!(there(&files.each_ref()), [false, i == 0]);
+        }
     }
 
     #[test]
@@ -515,7 +555,7 @@ pub(crate) mod tests {
     #[test]
     fn names_follow_the_bytes() {
         let dir = tempfile::tempdir().unwrap();
-        let id = |data: &[u8]| pc_recording(&mut File::open(put(&dir.path().join("a"), data)).unwrap()).unwrap().0;
+        let id = |data: &[u8]| pc_recording(File::open(put(&dir.path().join("a"), data)).unwrap()).unwrap().0;
         assert_eq!(id(b"one"), id(b"one"));
         assert_ne!(id(b"one"), id(b"two"));
         assert_eq!(id(b"").len(), 16);
