@@ -167,6 +167,7 @@ static uint32_t run_total;
 static uint32_t view_first = 1, view_last;
 static BOOL apart;
 static uint32_t first_apart;
+static uint32_t matched; // The last step that was checked before that, and was as recorded.
 static char first_what[200];
 static int *step_flag, *room_flag; // The same one, except that the first is NULL outside Update.
 ReplayText replay_text;
@@ -207,6 +208,7 @@ enum { ADAPTED = 720 };
 // needs none of them (replayed.c).
 enum { VIDEO_LEAD = 60 };
 static uint32_t video_first = 1, video_end = UINT32_MAX;
+static uint32_t video_pause; // The last pause from before then, or 0. Its picture stays behind the menu.
 static unsigned own_part; // The one this game started with.
 static BOOL started; // Past its first screens, to where playback can go.
 static uint32_t start_end; // The frame that was at.
@@ -333,6 +335,10 @@ static BOOL init_playback(const WCHAR *path) {
             video_first = min(max(strtoul(text, NULL, 10), 1ul), (unsigned long)rec->frame_count);
         if (GetEnvironmentVariableA("PODRACE_PC_VIDEO_TO", text, sizeof(text)) && strtoul(text, NULL, 10) > video_first)
             video_end = strtoul(text, NULL, 10);
+        for (uint32_t i = 0; i < marker_count; ++i)
+            if (markers[i].kind == REPLAY_MARKER_PAUSE && markers[i].frame > rec->offset &&
+                markers[i].frame < rec->offset + video_first)
+                video_pause = markers[i].frame - rec->offset;
         video_from(replay_time(rec->offset + video_first));
     }
     DWORD length = GetEnvironmentVariableA("PODRACE_PC_TEST_SEEKS", test_seeks, sizeof(test_seeks));
@@ -416,6 +422,7 @@ static void differs(uint32_t expected, uint32_t actual, const char *what) {
 }
 
 static void reset_cursors_to(uint32_t f) {
+    matched = 0;
     next_check = 0;
     while (next_check < rec->check_count && rec->checks[next_check].frame < f)
         ++next_check;
@@ -441,8 +448,12 @@ static void check(const uint32_t words[STATE_WORDS], uint32_t actual) {
         return;
     }
     ++checked;
-    if (actual == c->hash || apart)
+    if (apart)
         return;
+    if (actual == c->hash) {
+        matched = frame;
+        return;
+    }
     uint32_t mask = 0;
     for (unsigned i = 0; c->words && i < STATE_WORDS; ++i)
         mask |= (uint32_t)(get_u32(c->words + i * 4) != words[i]) << i;
@@ -500,7 +511,7 @@ static uint32_t use_states(const uint32_t now[STATE_WORDS], uint32_t actual) {
             why = "the game is loading";
         else if (now[WORD_LEVEL] != h->level)
             why = "the game is in another level";
-        else if (state_base() != h->base)
+        else if (state_base() != h->base || (apart && matched < h->base)) // A state only has what changed since then.
             why = "its room began differently";
         else if (!snapshot_save(frame, *step_flag))
             why = "out of memory";
@@ -866,6 +877,11 @@ static BOOL handle_seek_request(unsigned part, uint32_t target) {
     return FALSE;
 }
 
+// Whether the picture of step `at` needs this step's.
+static BOOL leads_to(uint32_t at) {
+    return frame <= at && frame + (replay_graphics_adapts() ? ADAPTED : VIDEO_LEAD) >= at;
+}
+
 void replay_play_frame(PadWord out[2]) {
     if (!playing)
         return;
@@ -958,7 +974,7 @@ void replay_play_frame(PadWord out[2]) {
             crash_other_picture();
         if (video_on()) {
             // A movie is read a picture at a time, so it is drawn.
-            skip_render = frame + (replay_graphics_adapts() ? ADAPTED : VIDEO_LEAD) < video_first && !movie_on();
+            skip_render = frame < video_first && !leads_to(video_first) && !leads_to(video_pause) && !movie_on();
             video_step(replay_time(rec->offset + frame), frame_until(frame));
         }
         // The picture of a place that was jumped to comes first.

@@ -707,8 +707,10 @@ a socket, through a pipe). One encoder alone takes 410 pictures a second at 1080
 
 **Several games for one PC recording.** A PC recording of two minutes or more is shared between the games that
 run at once, in pieces of a minute or more (equal ones when this was measured). Each game plays what comes before its piece without drawing it, at
-some 2,200 frames a second, and films from there. It draws the last 60 of those steps, so that its first picture
-has what the ones before it leave on the screen, and it draws all of a movie, which is read a picture at a time.
+some 2,200 frames a second, and films from there. It draws the last 60 of those steps, or 720 in a room whose light
+adapts, so that its first picture has what the ones before it leave on the screen. It does the same before the last
+pause, as the picture behind the menu stays until the pause ends, and it draws all of a movie, which is read a picture
+at a time.
 On the steps that it doesn't draw it still hands every sound its volume and place, which the game otherwise
 leaves out with the drawing: without that, sounds that began there were a little off for 2 to 5 s into the
 piece. With it, the videos by one, two and three games have the same sound to the sample (two recordings, 93 s
@@ -879,6 +881,28 @@ already 8 GB.
 **Not checked:** Windows (the shared memory and the emulator's waiting frames are untested there), AMD's and
 Intel's encoders and x264 with more than two games, a GameCube run with stored states, and the FFmpeg that
 comes with Podrace on Windows.
+
+### A run of 28 minutes
+
+1 January 2027, on the same PC, with half of the processor (6 threads) and other agents' jobs on the rest. A PC recording
+of 99,787 frames, which is 27:55 of video, at 1920×1080 with NVIDIA's encoder and three games at once. It took 197.8 s,
+8.5 times as fast as played, and the file is 4.2 GB.
+
+| | Took |
+|---|---|
+| Starting | 1.3 s |
+| The games, until the last was done | 182.5 s. While all three filmed they made 600 to 630 pictures a second together |
+| The sound, with six encoders at once | about 8 s |
+| Joining | about 6 s |
+
+The second game's first picture came after 27 s and the third's after 48 s: each plays up to its piece unseen, at about
+1,550 steps a second here. That was an eighth of what the three did in all. They waited for the encoder for 5 s together.
+
+**The index at the front.** An MP4 has an index of where each picture and sound is, and with it at the front a player can
+begin before it has the whole file. FFmpeg got it there by writing the file and then all of it once more. Podrace now
+has it keep room from the start, for any run long enough that its sound is encoded in shares. Joining this one took 3.1 to
+3.2 s instead of 5.3 to 6.1 s, on an NVMe drive and with the parts still in memory. The pictures and sound in it are the
+same to the byte, and the file is 0.1% larger. Not measured: a slower disk, where writing it twice costs more.
 
 ## Waits on the Replays page
 

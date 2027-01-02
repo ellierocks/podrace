@@ -1033,6 +1033,9 @@ fn join(shared: &Shared, parts: &[Part]) -> Result<u64, String> {
     std::fs::write(&list, names).map_err(|e| format!("Couldn't write {}: {e}", list.display()))?;
     let whole = shared.dir.join("whole.mp4");
     let log = shared.dir.join("join.log");
+    // The file's index goes at its front, so that a player can begin before it has all of it. It takes at most 41
+    // bytes for a picture and 24 for a frame of the sound, of which there are fewer, and a few thousand for the rest.
+    let room = (parts.iter().map(|part| part.frames).sum::<u64>() + added + 1024) * 64;
     let mux = |encoded: Option<&Path>| -> Result<(), String> {
         let mut command = quiet(&shared.ffmpeg);
         command.args(["-f", "concat", "-safe", "0", "-i"]).arg(&list);
@@ -1042,14 +1045,16 @@ fn join(shared: &Shared, parts: &[Part]) -> Result<u64, String> {
                 // the sound begins that much before the pictures.
                 let before = format!("-{:.6}", SOUND_FRAME as f64 / stream::SOUND_RATE as f64);
                 command.args(["-itsoffset", &before, "-f", "aac", "-i"]).arg(encoded);
-                command.args(["-map", "0:v", "-map", "1:a", "-c", "copy"]);
+                command.args(["-map", "0:v", "-map", "1:a", "-c", "copy", "-moov_size", &room.to_string()]);
             }
             None => {
                 command.args(["-f", "s16le", "-ar", &stream::SOUND_RATE.to_string(), "-ac", "2", "-i", "pipe:0"]);
                 command.args(["-map", "0:v", "-map", "1:a", "-c:v", "copy", "-c:a", "aac", "-b:a", "192k"]);
+                // It's moved there afterwards, which writes the whole file once more.
+                command.args(["-movflags", "+faststart"]);
             }
         }
-        command.args(["-movflags", "+faststart", "-f", "mp4"]).arg(&whole);
+        command.args(["-f", "mp4"]).arg(&whole);
         let (at, mut stdin, _) = shared.encoder(command, &log, false)?;
         if encoded.is_none() {
             sound.write(0, sound.samples(), &mut stdin)?;

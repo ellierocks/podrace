@@ -211,7 +211,8 @@ Places don't depend on where a process put its memory:
 | From `0x80000000` | Collision memory. Each block has `0x01000000`, in order |
 
 Loading a state needs the game to have loaded the same room first. If the shape of its memory is
-different, playback carries on without it.
+different, playback carries on without it. It also does if it already differed when the room began: a state only
+has what changed since then, and on top of a different start it can crash the game.
 
 ### ROOM (7)
 
