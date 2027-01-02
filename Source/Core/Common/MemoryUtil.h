@@ -28,6 +28,10 @@ struct ScopedJITPageWriteAndNoExecute
 };
 void* AllocateMemoryPages(size_t size);
 bool FreeMemoryPages(void* ptr, size_t size);
+// Empties pages that one of the two functions above allocated: they stay usable and read as zeros,
+// but take no memory until they are written again. False if the contents were left as they were: the
+// range isn't whole pages, or this system has no such call.
+bool DiscardMemoryPages(void* ptr, size_t size, bool executable);
 void* AllocateAlignedMemory(size_t size, size_t alignment);
 void FreeAlignedMemory(void* ptr);
 bool ReadProtectMemory(void* ptr, size_t size);
