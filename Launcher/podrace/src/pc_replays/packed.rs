@@ -158,13 +158,14 @@ fn is_all_of(mut read: impl Read, mut whole: &[u8]) -> io::Result<bool> {
 }
 
 /// Puts a packed file in the place of its recording, if that is still the `same`.
-pub(super) fn replace(path: &Path, part: TempPath, same: impl FnOnce(&fs::Metadata) -> bool) -> io::Result<()> {
-    let with_games = keep_still();
-    if with_games.iter().any(|used| used == path) || !same(&fs::metadata(path)?) {
-        return Err(io::Error::other("something still uses it"));
-    }
-    update::rename(&part, path)?;
-    drop(with_games);
+pub(super) fn replace(path: &Path, part: TempPath, same: impl Fn(&fs::Metadata) -> bool) -> io::Result<()> {
+    update::once_free(|| {
+        let with_games = keep_still();
+        if with_games.iter().any(|used| used == path) || !same(&fs::metadata(path)?) {
+            return Err(io::Error::other("something still uses it"));
+        }
+        fs::rename(&part, path)
+    })?;
     // Before its new checksum is noted, or a power cut could leave the old file with that.
     update::sync_folder(path.parent().unwrap_or(Path::new(".")));
     Ok(())

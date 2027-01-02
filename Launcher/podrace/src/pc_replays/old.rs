@@ -11,9 +11,8 @@ use std::thread::{self, Thread};
 
 use sha2::{Digest, Sha256};
 
-use super::format::{open_contents, OpenError};
 use super::recorded::{is_noted, recorded, remember, unfinished};
-use super::{packed, recordings, root, EXTENSION};
+use super::{load_checked, packed, recordings, root, OpenError, EXTENSION};
 
 pub struct OldOnes {
     idle: Arc<AtomicBool>,
@@ -53,21 +52,26 @@ pub(super) fn work(data: &Path, idle: &AtomicBool) {
         return;
     }
     let Ok(found) = find(data) else { return };
-    let mut all = true;
+    let (mut all, mut any) = (true, false);
     for path in found {
         wait();
-        // The disk may be too full for this one and not for a smaller one, which makes room.
-        if let Err(e) = pack(data, &path) {
-            eprintln!("Podrace: couldn't pack an old recording: {e}");
-            all = false;
+        match pack(data, &path) {
+            Ok(packed) => any |= packed,
+            // The disk may be too full for this one and not for a smaller one, which makes room.
+            Err(e) => {
+                eprintln!("Podrace: couldn't pack an old recording: {e}");
+                all = false;
+            }
         }
     }
     if all {
         let _ = fs::write(done(data), "");
     }
-    // Or the list would have to read them all again when someone wants to see it.
-    wait();
-    recordings(data);
+    // Or the list would have to read them again when someone wants to see it.
+    if any {
+        wait();
+        recordings(data);
+    }
 }
 
 /// Recordings that are over, the largest first. One that the player has made read-only stays as it is, and so does one
@@ -77,17 +81,16 @@ fn find(data: &Path) -> io::Result<Vec<PathBuf>> {
     for entry in fs::read_dir(root(data))? {
         let entry = entry?;
         let path = entry.path();
+        if path.extension().is_none_or(|e| e != EXTENSION) {
+            continue;
+        }
         // This says what a link is, and not what it leads to.
         let about = entry.metadata()?;
         #[cfg(unix)]
         if std::os::unix::fs::MetadataExt::nlink(&about) > 1 {
             continue;
         }
-        let over = path.extension().is_some_and(|e| e == EXTENSION)
-            && about.is_file()
-            && !about.permissions().readonly()
-            && !unfinished(data).join(entry.file_name()).exists();
-        if over {
+        if about.is_file() && !about.permissions().readonly() && !unfinished(data).join(entry.file_name()).exists() {
             found.push((about.len(), path));
         }
     }
@@ -95,18 +98,20 @@ fn find(data: &Path) -> io::Result<Vec<PathBuf>> {
     Ok(found.into_iter().map(|(_, path)| path).collect())
 }
 
-fn pack(data: &Path, path: &Path) -> io::Result<()> {
+/// False if it stays as it is.
+fn pack(data: &Path, path: &Path) -> io::Result<bool> {
     if !packed::is_unpacked(path)? {
-        return Ok(());
+        return Ok(false);
     }
     let (about, whole) = (fs::metadata(path)?, fs::read(path)?);
-    // What can still be read of a damaged one isn't worth a risk.
-    match open_contents(path) {
-        Ok(found) if found.complete => {}
+    match load_checked(path) {
+        // One from before 1.0 only plays in the Podrace that made it, which can't read a packed one.
+        Ok(replay) if !replay.truncated && replay.compatibility().is_compatible() => {}
         Err(OpenError::Io(e)) => return Err(e),
-        _ => return Ok(()),
+        // What can still be read of a damaged one isn't worth a risk.
+        _ => return Ok(false),
     }
-    let Some(part) = packed::pack_beside(path, &whole)? else { return Ok(()) };
+    let Some(part) = packed::pack_beside(path, &whole)? else { return Ok(false) };
     // The packed one is as much this PC's. It's noted first, as a note of one that isn't there harms nobody.
     if recorded(data)?.contains(&(format!("{:x}", Sha256::digest(&whole)), about.len())) {
         remember(data, &part)?;
@@ -115,5 +120,6 @@ fn pack(data: &Path, path: &Path) -> io::Result<()> {
         }
     }
     let written = about.modified()?;
-    packed::replace(path, part, |now| now.len() == about.len() && now.modified().is_ok_and(|at| at == written))
+    packed::replace(path, part, |now| now.len() == about.len() && now.modified().is_ok_and(|at| at == written))?;
+    Ok(true)
 }

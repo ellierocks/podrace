@@ -53,7 +53,10 @@ impl std::fmt::Display for InstallError {
 
 /// Lower-case SHA-256 of a file.
 pub fn sha256_file(path: &Path) -> std::io::Result<String> {
-    let mut file = File::open(path)?;
+    sha256_of(File::open(path)?)
+}
+
+pub fn sha256_of(mut file: File) -> std::io::Result<String> {
     let mut hasher = Sha256::new();
     let mut buf = [0u8; 64 * 1024];
     loop {

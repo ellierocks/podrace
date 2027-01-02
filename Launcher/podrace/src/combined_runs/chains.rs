@@ -227,7 +227,7 @@ fn detect_chains_from_candidates(
         .collect();
 
     // Not by their checksums, as a recording may have been packed since it was combined.
-    let which = |segments: &[SegmentInfo]| segments.iter().map(|s| (s.started, s.frames)).collect::<Vec<_>>();
+    let which = |segments: &[SegmentInfo]| segments.iter().map(|s| (s.started, s.frames, s.me.clone())).collect::<Vec<_>>();
     let existing: HashSet<_> = existing.iter().map(|run| which(&run.manifest.segments)).collect();
 
     let build_suggestion = |chain_paths: Vec<PathBuf>,

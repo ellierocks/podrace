@@ -169,11 +169,13 @@ pub fn recorded_here(data: &Path, path: &Path) -> bool {
 }
 
 pub(super) fn is_noted(data: &Path, path: &Path) -> io::Result<bool> {
-    let size = fs::metadata(path)?.len();
+    // Opened once, and before the list, as a packed file is noted before it takes its recording's place.
+    let file = File::open(path)?;
+    let size = file.metadata()?.len();
     let mut sums = recorded(data)?.into_iter().filter(|(_, s)| *s == size).peekable();
     if sums.peek().is_none() {
         return Ok(false);
     }
-    let found = pc::sha256_file(path)?;
+    let found = pc::sha256_of(file)?;
     Ok(sums.any(|(sum, _)| sum == found))
 }

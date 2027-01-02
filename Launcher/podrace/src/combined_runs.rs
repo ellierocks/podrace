@@ -1005,7 +1005,12 @@ mod tests {
         let size = fs::metadata(&seg1).unwrap().len();
         pc_replays::pack(&seg1).unwrap();
         assert!(fs::metadata(&seg1).unwrap().len() < size);
-        assert!(detect_chains(Platform::Pc, &[seg1, seg2], &[run.clone()]).is_empty());
+        let pair = [seg1, seg2];
+        assert!(detect_chains(Platform::Pc, &pair, &[run.clone()]).is_empty());
+        // A partner's recordings of the same rooms aren't these.
+        let mut theirs = run.clone();
+        theirs.manifest.segments.iter_mut().for_each(|segment| segment.me = "Partner".into());
+        assert_eq!(detect_chains(Platform::Pc, &pair, &[theirs]).len(), 1);
 
         // Reload and extract verify SHA-256 cleanly.
         let reloaded = load(&run.path).unwrap();

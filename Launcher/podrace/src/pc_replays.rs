@@ -767,8 +767,9 @@ pub fn load(path: &Path) -> Option<PcReplay> {
 
 /// Every saved PC recording, newest first, with the ones this PC made marked.
 pub fn recordings(data: &Path) -> Vec<PcReplay> {
-    let recorded_sizes: HashSet<u64> = recorded(data).unwrap_or_default().into_iter().map(|(_, size)| size).collect();
     let mut replays = list(&root(data));
+    // Read after them, as a packed file is noted before it takes its recording's place.
+    let recorded_sizes: HashSet<u64> = recorded(data).unwrap_or_default().into_iter().map(|(_, size)| size).collect();
     for replay in &mut replays {
         replay.own = recorded_sizes.contains(&replay.size);
         if replay.truncated && replay.own {
@@ -1535,7 +1536,11 @@ pub(crate) mod tests {
 
     /// A recording with states in it that are much alike, as the game's are.
     pub(crate) fn with_states(root: &Path, footer: bool) -> PathBuf {
-        let path = create(root, &sample_meta(), &sample_mods(), &sample_saves()).unwrap();
+        with_states_by(root, &sample_meta(), footer)
+    }
+
+    fn with_states_by(root: &Path, meta: &PcMeta, footer: bool) -> PathBuf {
+        let path = create(root, meta, &sample_mods(), &sample_saves()).unwrap();
         for part in 0..4u32 {
             let values = part * 5_000..part * 5_000 + 25_000;
             let state: Vec<u8> = values.flat_map(|n| n.wrapping_mul(0x9e37_79b9).to_le_bytes()).collect();
@@ -1712,6 +1717,9 @@ pub(crate) mod tests {
         bytes[middle] ^= 0x40;
         fs::write(&damaged, bytes).unwrap();
         let older = as_version(&own, FORMAT_DESYNCED);
+        // Only the Podrace that made it plays this one.
+        let before_1_0 = PcMeta { link_compat: Some(FIRST_PLAYABLE_COMPAT - 1), ..sample_meta() };
+        let before_1_0 = with_states_by(&root, &before_1_0, true);
         let begun = begin(data.path(), &sample_meta(), &sample_mods(), &sample_saves()).unwrap();
         append_frames_chunk(&begun, 1, &[(1, 2); 600], &[(1, 1)]);
         append_footer(&begun, 600, 1);
@@ -1725,7 +1733,7 @@ pub(crate) mod tests {
 
         let id = |path: &Path| crate::jump_files::pc_recording(File::open(path).unwrap()).unwrap().0;
         let about = |path: &Path| (fs::metadata(path).unwrap().modified().unwrap(), id(path), recorded_here(data.path(), path));
-        let all = [&own, &theirs, &cut_off, &damaged, &older, &begun, &locked];
+        let all = [&own, &theirs, &cut_off, &damaged, &older, &before_1_0, &begun, &locked];
         let before = all.map(|path| (path, fs::read(path).unwrap(), about(path)));
         assert!(before[0].2 .2 && !before[1].2 .2);
         now(data.path());
@@ -1799,7 +1807,8 @@ pub(crate) mod tests {
         let part = part();
         delete(&path).unwrap();
         assert_eq!(packed::replace(&path, part, |_| true).unwrap_err().kind(), io::ErrorKind::NotFound);
-        assert_eq!(fs::read_dir(&root).unwrap().filter(|file| file.as_ref().unwrap().file_name() != replays::INDEX).count(), 0);
+        let left = |file: io::Result<fs::DirEntry>| file.unwrap().file_name().to_string_lossy().starts_with(packed::PACKING);
+        assert!(!path.exists() && !fs::read_dir(&root).unwrap().any(left));
     }
 
     /// How small real recordings get, and what that takes: PODRACE_PC_REPLAYS=a.podrace-pc:b.podrace-pc
