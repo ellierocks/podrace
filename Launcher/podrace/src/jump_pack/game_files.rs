@@ -27,7 +27,7 @@ const LARGEST: u64 = 64 << 20;
 const OPEN: usize = 64;
 const NOTED_BITS: u32 = 27;
 /// So much of a game file has to be used in one place, without a gap of more than the other.
-const TOGETHER: u32 = if cfg!(test) { 4 << 10 } else { 256 << 10 };
+const TOGETHER: u32 = if cfg!(test) { 4 << 10 } else { 128 << 10 };
 const NEAR: u32 = 32 << 10;
 const FOLDER: &str = "lego_data";
 

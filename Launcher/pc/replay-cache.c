@@ -447,10 +447,93 @@ static HANDLE open_game(Store *of, uint32_t file) {
     return *to;
 }
 
+// Part of a game file, or of the packed one, which comes after those.
+typedef struct {
+    uint32_t file, from, to;
+} Stretch;
+typedef struct {
+    Stretch *all;
+    unsigned count, room;
+} Stretches;
+
+// A pack or a content, and what it refers to.
+static BOOL add_stretches(Stretches *to, const Packed *p, uint32_t at, uint32_t size, uint32_t run, uint32_t runs) {
+    if (!more(&to->all, &to->room, to->count + runs + 1, sizeof(*to->all)))
+        return FALSE;
+    to->all[to->count++] = (Stretch){p->files, at * UNIT, at * UNIT + size};
+    for (const PackedRun *r = p->run + run; runs--; ++r)
+        to->all[to->count++] = (Stretch){r->file, r->offset, min(r->offset + r->length * PACKED_BLOCK, p->sizes[r->file])};
+    return TRUE;
+}
+
+static int compare_stretches(const void *a, const void *b) {
+    const Stretch *x = a, *y = b;
+    return x->file != y->file ? (x->file < y->file ? -1 : 1) : x->from < y->from ? -1 : x->from > y->from;
+}
+
+static volatile LONG going; // To a moment, which goes before anything that isn't needed yet.
+static BOOL has_gone;
+
+static BOOL give_way(const Store *s, double ms) {
+    Sleep((DWORD)ms);
+    while (going && !s->closing)
+        Sleep(2);
+    return !s->closing;
+}
+
+// Reads these in the order they have on the disk, and leaves it to the system to keep them. Gaps are read too where that
+// takes less time than going past them. What the system has already is only looked at here and there. `gently`: takes
+// half of the disk's time, and none while the game goes to a moment.
+static void read_in_order(Store *s, Stretches *l, uint32_t gap, BOOL gently) {
+    enum { MOST = 1 << 20, STEP = 256 << 10 };
+    BYTE *block = malloc(MOST);
+    if (l->count)
+        qsort(l->all, l->count, sizeof(*l->all), compare_stretches);
+    for (unsigned i = 0; block && i < l->count;) {
+        Stretch one = l->all[i++];
+        for (; i < l->count && l->all[i].file == one.file && l->all[i].from <= (uint64_t)one.to + gap; ++i)
+            one.to = max(one.to, l->all[i].to);
+        HANDLE from = one.file == s->packed->files ? s->file : open_game(s, one.file);
+        BOOL slow = FALSE;
+        double took = 0;
+        while (from && one.from < one.to && (!gently || give_way(s, took))) {
+            OVERLAPPED where = {.Offset = one.from};
+            DWORD got;
+            double began = pacing_now_ms();
+            if (!ReadFile(from, block, min(one.to - one.from, slow ? MOST : PAGE), &got, &where) || !got)
+                break;
+            took = pacing_now_ms() - began;
+            slow = slow || took > 0.3;
+            one.from += slow ? got : min(one.to - one.from, STEP);
+        }
+        if (s->closing)
+            break;
+    }
+    free(block);
+}
+
+// What takes the time on a slow disk is the game's own files, as those aren't packed. So all that this recording has in
+// them is read once while it is watched. Nothing is where the disk is quick.
 static DWORD WINAPI open_games(void *of) {
     Store *s = of;
-    for (uint32_t i = 0; i < s->packed->files && !s->closing; ++i)
+    const Packed *p = s->packed;
+    for (uint32_t i = 0; i < p->files && !s->closing; ++i)
         open_game(s, i);
+    MEMORYSTATUSEX memory = {.dwLength = sizeof(memory)};
+    if (use != CACHE_WATCH || !GlobalMemoryStatusEx(&memory) || memory.ullAvailPhys < 2ull << 30)
+        return 0;
+    // The game starts first, and goes to where it was asked to.
+    for (unsigned i = 0; i < 300 && !has_gone && !s->closing; ++i)
+        Sleep(10);
+    Stretches l = {0};
+    BOOL good = TRUE;
+    for (uint32_t i = 0; good && i < p->packs; ++i)
+        good = add_stretches(&l, p, p->pack[i].at, p->pack[i].size, p->pack[i].run, p->pack[i].runs);
+    for (uint32_t i = 0; good && i < p->contents; ++i)
+        good = add_stretches(&l, p, p->content[i].at, p->content[i].packed, p->content[i].run, p->content[i].runs);
+    if (good)
+        read_in_order(s, &l, 512 << 10, TRUE);
+    free(l.all);
     return 0;
 }
 
@@ -1525,49 +1608,6 @@ static void place_page(unsigned i, uint32_t blob, BYTE *page) {
 
 static void place_fetched(uint32_t page, uint8_t *data) { place_page(page, version_at(page, trip.state), data); }
 
-// Part of a game file, or of the packed one, which comes after those.
-typedef struct {
-    uint32_t file, from, to;
-} Stretch;
-
-static int compare_stretches(const void *a, const void *b) {
-    const Stretch *x = a, *y = b;
-    return x->file != y->file ? (x->file < y->file ? -1 : 1) : x->from < y->from ? -1 : x->from > y->from;
-}
-
-// Reads all that the jobs need, in the order it has on the disk, and leaves it to the system to keep. Gaps are read too
-// where that takes less time than going past them.
-static void read_in_order(uint32_t gap) {
-    enum { MOST = 1 << 20 };
-    static BYTE *block;
-    static Stretch *all;
-    static unsigned room;
-    const Packed *p = fetched.packed;
-    unsigned count = 0;
-    if (!block && !(block = malloc(MOST)))
-        return;
-    for (unsigned i = 0; i < fetched.jobs; ++i) {
-        const Pack *k = &p->pack[fetched.job[i]];
-        if (!more(&all, &room, count + k->runs + 1, sizeof(*all)))
-            return;
-        all[count++] = (Stretch){p->files, k->at * UNIT, k->at * UNIT + k->size};
-        for (const PackedRun *run = p->run + k->run; run < p->run + k->run + k->runs; ++run)
-            all[count++] = (Stretch){run->file, run->offset, min(run->offset + run->length * PACKED_BLOCK, p->sizes[run->file])};
-    }
-    qsort(all, count, sizeof(*all), compare_stretches);
-    for (unsigned i = 0; i < count;) {
-        Stretch one = all[i++];
-        for (; i < count && all[i].file == one.file && all[i].from <= (uint64_t)one.to + gap; ++i)
-            one.to = max(one.to, all[i].to);
-        HANDLE from = one.file == p->files ? store->file : open_game(store, one.file);
-        for (DWORD got = 1; from && one.from < one.to && got; one.from += got) {
-            OVERLAPPED where = {.Offset = one.from};
-            if (!ReadFile(from, block, min(one.to - one.from, MOST), &got, &where))
-                break;
-        }
-    }
-}
-
 // Many threads that each wait for a hard disk keep its arm going back and forth, which takes several times as long as
 // one that reads in order. So once a read has been slow, one thread does that, and the others wait for it.
 static struct {
@@ -1581,9 +1621,16 @@ static void order_reads(void) {
     AcquireSRWLockExclusive(&ordered.lock);
     if (!ordered.done) {
         double began = pacing_now_ms();
+        static Stretches l;
+        l.count = 0;
+        for (unsigned i = 0; i < fetched.jobs; ++i) {
+            const Pack *k = &fetched.packed->pack[fetched.job[i]];
+            if (!add_stretches(&l, fetched.packed, k->at, k->size, k->run, k->runs))
+                break;
+        }
         // A hard disk gets to another place in the time it takes to read half a megabyte or more, and a memory card in
         // that of a few pages.
-        read_in_order(ordered.expected || slowest_read >= 5 ? 512 << 10 : 64 << 10);
+        read_in_order(store, &l, ordered.expected || slowest_read >= 5 ? 512 << 10 : 64 << 10, FALSE);
         ordered.expected = pacing_now_ms() - began > 100;
         ordered.done = TRUE;
     }
@@ -1646,6 +1693,7 @@ static BOOL fetch(void) {
     trip.failed = !want_pages();
     slowest_read = 0;
     ordered.done = FALSE;
+    going = TRUE;
     if (!trip.failed) {
         share_views();
         crew_begin(fetch_packs, fetched.jobs, 1);
@@ -1665,6 +1713,8 @@ static BOOL fetch(void) {
         }
     }
     packed_done(&fetched);
+    going = FALSE;
+    has_gone = TRUE;
     return !trip.failed;
 }
 
