@@ -7,7 +7,8 @@
     python3 pc/checks.py --list
 
 Two pairs run at once. With agent-computer and heavy installed, as on Star, they run on a hidden desktop in one
-heavy slot. Each failure comes with the command that repeats it, and only its log is kept, in ~/.cache/podrace-checks.
+heavy slot. Each failure comes with the command that repeats it, and only its log and the pictures that were wrong
+are kept, in ~/.cache/podrace-checks.
 """
 
 import argparse
@@ -167,7 +168,8 @@ def run(args, checks):
             shutil.rmtree(folder, ignore_errors=True)
             folder.mkdir()
             commands = [[sys.executable, str(HERE / "pair.py"), str(args.exe), str(args.build), "--timeout", "150",
-                         *(word.replace("SAVES", str(folder)) for word in step.split())] for step in steps]
+                         "--shots-to", str(KEEP), *(word.replace("SAVES", str(folder)) for word in step.split())]
+                        for step in steps]
             for command in commands:
                 with log.open("w") as out:
                     code = subprocess.run([*command, "--prefix", str(KEEP / f"prefix{number}")],
