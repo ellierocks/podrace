@@ -1753,7 +1753,7 @@ namespace
 // A disc that the disc reader accepts, with random data.
 std::vector<u8> TestDisc(u32 seed)
 {
-  std::vector<u8> disc = RandomBytes(8 << 20, seed);
+  std::vector<u8> disc = RandomBytes(13 << 20, seed);
   std::memset(disc.data(), 0, 0x440);
   std::memcpy(disc.data(), "GTSE01", 6);
   std::memcpy(disc.data() + 0x1C, "\xc2\x33\x9f\x3d", 4);
@@ -1785,6 +1785,8 @@ TEST(PodraceReplayTest, ReplayStatesLeaveToTheDiscWhatIsOnIt)
     mem1[200000 + i] ^= 0xff;
     std::fill_n(mem1.begin() + 600000, 100000, u8{0});
     std::copy_n(disc.begin() + 0x3000, 200000, f.images[i].state.begin() + 1000);
+    // More in a row than is read at once.
+    f.images[i].beside.assign(disc.begin() + (4 << 20), disc.end());
   }
   {
     ReplayCache cache;
@@ -1792,7 +1794,7 @@ TEST(PodraceReplayTest, ReplayStatesLeaveToTheDiscWhatIsOnIt)
     f.Store(cache, 0, 8);
     f.ExpectAll(cache, 8);
   }
-  // 3.2 MB of it is on the disc.
+  // 12 MB of it is on the disc.
   EXPECT_LT(fs::file_size(f.File()), 1600u << 10);
   {
     // Going on with it.

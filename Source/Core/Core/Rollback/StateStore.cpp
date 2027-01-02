@@ -852,11 +852,13 @@ static void DropScattered(std::vector<DiscRefs::Ref>* refs)
     const auto first = it;
     u64 end = first->disc_offset;
     size_t used = 0;
-    for (; it != refs->end() && IsInRun(first->disc_offset, end, it->disc_offset, it->length); ++it)
+    // One that is longer than a run is one by itself.
+    do
     {
       end = std::max(end, it->disc_offset + it->length);
       used += it->length;
-    }
+      ++it;
+    } while (it != refs->end() && IsInRun(first->disc_offset, end, it->disc_offset, it->length));
     if (used >= kMinDiscRun)
       kept = std::move(first, it, kept);
   }
