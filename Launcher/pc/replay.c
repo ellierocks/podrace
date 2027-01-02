@@ -13,6 +13,7 @@
 #include "replay-cache.h"
 #include "replay-graphics.h"
 #include "replay-audio.h"
+#include "replayed.h"
 #include "snapshot.h"
 #include "tour.h"
 #include "video.h"
@@ -962,6 +963,7 @@ void replay_pump_seek(void) {
         TranslateMessage(&msg);
         DispatchMessageA(&msg);
     }
+    window_answered();
     replay_ui_poll_pad();
     replay_ui_poll_drag();
 }
@@ -1025,6 +1027,7 @@ void replay_pause_loop(void) {
             TranslateMessage(&msg);
             DispatchMessageA(&msg);
         }
+        window_answered();
         replay_ui_poll_pad();
         replay_ui_poll_drag();
         double now = pacing_now_ms();
