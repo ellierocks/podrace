@@ -726,7 +726,7 @@ def go_on(recording, path, speed, game):
 
 
 def play(args, root, more=None, expect=None):
-    """Play a replay to its end, and report what the game said of it."""
+    """Play a replay to its end, and report what the game said of it. Returns how often it went to a stored moment."""
     expect = args.expect if expect is None else expect
     extra = {
         "PODRACE_PC_REPLAY": str(args.play.resolve()),
@@ -775,11 +775,11 @@ def play(args, root, more=None, expect=None):
             text = line.decode(errors="replace").strip()
             if '"status":"playing"' not in text:
                 print(text, flush=True)
+            if text.startswith("Podrace PC: restored frame "):
+                restored += 1
             if jumps:
                 if match := re.match(r"Podrace PC: replay reached frame (\d+)", text):
                     reached.append(int(match[1]))
-                if text.startswith("Podrace PC: restored frame "):
-                    restored += 1
                 if text.startswith("Podrace PC: replay seeked "):
                     clean = " mismatches=0 " in text and " hashes=0 " not in text
             if kind == "stdout" and text.startswith("lk ") and '"status":"ended"' in text:
@@ -796,6 +796,7 @@ def play(args, root, more=None, expect=None):
     if jumps and (reached != args.seeks or not clean or not restored):
         raise RuntimeError(f"Seek check failed: reached={reached}, restored={restored}, clean={clean}")
     print(f"Replay ended: {ended.get('detail')}", flush=True)
+    return restored
 
 
 def same_pictures(args, root):
@@ -821,6 +822,59 @@ def same_pictures(args, root):
     if wrong:
         raise RuntimeError(f"These don't show the same after a jump (pictures in {args.shots_to}): {wrong}")
     print(f"All {len(args.seeks)} places show the same after a jump", flush=True)
+
+
+def film(args, root, more):
+    """Play a replay as a game does that makes a part of a video (video.h). Returns its pictures by their time, where
+    its sound begins, that sound, and how often it went to a stored moment."""
+    pictures, begins, sound = {}, [], bytearray()
+
+    def take(listener):
+        with listener, listener.accept()[0] as launcher, launcher.makefile("rb") as data:
+            data.read(24)
+            while len(head := data.read(16)) == 16:
+                kind, size, ns = struct.unpack("<BxxxIQ", head)
+                body = data.read(size)
+                if kind == 1:
+                    pictures.setdefault(ns, []).append(hashlib.sha256(body).hexdigest())
+                elif kind == 2:
+                    begins.append(ns)
+                    sound.extend(body[8:])
+                else:
+                    break
+            launcher.shutdown(socket.SHUT_RDWR)
+
+    root.mkdir()
+    listener = socket.create_server(("127.0.0.1", 0))
+    taking = threading.Thread(target=take, args=(listener,), daemon=True)
+    taking.start()
+    restored = play(args, root, more | {"PODRACE_VIDEO": f"{listener.getsockname()[1]}:640x480"}, 0)
+    taking.join(10)
+    return pictures, round(begins[0] * 48000 / 10**9) if begins else 0, bytes(sound), restored
+
+
+def same_films(args, root):
+    """Make parts of a video with games that start at a stored moment, once a hidden game has prepared the replay. Each has
+    to be the same as in a video by one game that plays all of it."""
+    whole, whole_begins, whole_sound, _ = film(args, root / "whole", {})
+    cache = {"PODRACE_PC_REPLAY_CACHE": str(root / "cache.seek")}
+    (root / "prepared").mkdir()
+    play(args, root / "prepared", cache | {"PODRACE_PC_REPLAY_PREPARE": "1"}, 0)
+    wrong = []
+    for first, end in args.films:
+        part = {"PODRACE_PC_VIDEO_FROM": str(first), "PODRACE_PC_VIDEO_TO": str(end)}
+        pictures, begins, sound, restored = film(args, root / str(first), cache | part)
+        if not restored or not pictures:
+            raise RuntimeError(f"The part from {first} didn't start at a stored moment")
+        there = {ns: shown for ns, shown in whole.items() if min(pictures) <= ns <= max(pictures)}
+        different = sum(there.get(ns) != pictures.get(ns) for ns in there.keys() | pictures.keys())
+        at = (begins - whole_begins) * 4
+        heard = bool(sound) and sound == whole_sound[at:at + len(sound)]
+        if different or not heard:
+            wrong.append(f"{first}-{end}: {different} of {len(there)} pictures" + ("" if heard else ", and the sound"))
+    if wrong:
+        raise RuntimeError(f"These differ in a video whose games start at a stored moment: {'; '.join(wrong)}")
+    print(f"All {len(args.films)} parts of a video are the same from a stored moment", flush=True)
 
 
 def solo(args, root):
@@ -1138,6 +1192,9 @@ def build_parser():
     parser.add_argument("--pictures", action="store_true",
                         help="with --seeks, compare each place's picture with the one from playing to there. Any that "
                              "differ go to --shots-to")
+    parser.add_argument("--films", type=lambda text: [tuple(map(int, part.split("-"))) for part in text.split(",")],
+                        metavar="FIRST-END,...", help="with --play, make these parts of a video from stored moments, and "
+                                                      "compare them with one that is played from the start")
     parser.add_argument("--shots", type=lambda text: [int(frame) for frame in text.split(",")], metavar="FRAMES",
                         help="save a picture of both games at these frames, such as 1400,1590,3300")
     parser.add_argument("--shots-to", type=Path, default=Path("."), metavar="DIR", help="where --shots puts them")
@@ -1149,6 +1206,8 @@ def validate_args(parser, args):
         parser.error("--seeks needs --play --expect 6 and at least two frames after the first")
     if args.pictures and not args.seeks:
         parser.error("--pictures needs --seeks")
+    if args.films and (not args.play or args.seeks or args.watch or args.live):
+        parser.error("--films needs --play, without --seeks, --watch or --live")
     if args.live and (not args.play or args.seeks):
         parser.error("--live needs --play, without --seeks")
     if args.watch and (not args.play or args.seeks or args.live):
@@ -1227,7 +1286,7 @@ def main(argv=None):
         args.prefix = (args.prefix or Path(temp) / "wine").resolve()
         try:
             if args.play:
-                (same_pictures if args.pictures else play)(args, Path(temp))
+                (same_pictures if args.pictures else same_films if args.films else play)(args, Path(temp))
             elif args.connect_test:
                 connect_test(args, Path(temp))
             elif args.solo:

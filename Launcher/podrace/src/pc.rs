@@ -175,7 +175,8 @@ pub enum Shown {
     },
     /// In a window, as someone else plays it: its launcher still adds to the file (`live_watch.rs`).
     Live,
-    /// Unseen and as fast as it can, to keep its moments in this file for others to go to.
+    /// Unseen and as fast as it can, to keep its moments for others to go to, in the file that this timeline of
+    /// its recording says.
     Unseen(PathBuf),
     /// Unseen, as one part of the run in `timeline`, with its pictures and sound sent to the launcher for a
     /// video (`video::Job::env`). With `frames`, only from the first of them to before the second: other games
@@ -276,7 +277,7 @@ fn wait_for_stop(child: &Mutex<Child>, sleep: impl Fn(Duration)) {
     let _ = child.wait();
 }
 
-const LINK_VARS: [&str; 27] = [
+const LINK_VARS: [&str; 26] = [
     "PODRACE_PC_LINK",
     "PODRACE_PC_SEAT",
     "PODRACE_PC_RUN",
@@ -294,7 +295,6 @@ const LINK_VARS: [&str; 27] = [
     "PODRACE_PC_REPLAY_LIVE",
     "PODRACE_PC_REPLAY_PART",
     "PODRACE_PC_REPLAY_PREPARE",
-    "PODRACE_PC_REPLAY_CACHE",
     "PODRACE_PC_REPLAY_FROM",
     "PODRACE_PC_REPLAY_SPEED",
     "PODRACE_PC_REPLAY_PAUSED",
@@ -313,7 +313,8 @@ fn test_only(var: &str) -> bool {
     var.starts_with("PODRACE_PC_TEST_")
         || matches!(
             var,
-            "PODRACE_PC_SCRIPT"
+            "PODRACE_PC_REPLAY_CACHE"
+                | "PODRACE_PC_SCRIPT"
                 | "PODRACE_PC_TOUR"
                 | "PODRACE_PC_ROOMS"
                 | "PODRACE_PC_ROOM_FRAMES"
@@ -507,10 +508,10 @@ fn configure_env(
                 }
             }
             Shown::Live => _ = command.env("PODRACE_PC_REPLAY_LIVE", "1"),
-            Shown::Unseen(moments) => {
+            Shown::Unseen(timeline) => {
                 command
                     .env("PODRACE_PC_REPLAY_PREPARE", "1")
-                    .env("PODRACE_PC_REPLAY_CACHE", env_path(moments, wine));
+                    .env("PODRACE_PC_REPLAY_TIMELINE", env_path(timeline, wine));
             }
             Shown::Video { timeline, part, frames, to } => {
                 let (to, ring) = crate::video::env_parts(to);
@@ -1257,7 +1258,7 @@ mod tests {
             names: ["Ada".into(), "Bo".into()],
             mods: vec![shipped("baby-menu"), shipped("other")],
             states: false,
-            shown: Shown::Unseen("/tmp/a.seek".into()),
+            shown: Shown::Unseen("/tmp/a.txt".into()),
         };
         let configure = |command: &mut Command, plan: &ReplayPlan| {
             configure_env(command, true, WINDOWED_768P, None, &plan.mods, None, None, Some(plan));
@@ -1284,7 +1285,7 @@ mod tests {
         assert_eq!(env(&command, "PODRACE_PC_RECORD"), Some(None));
         assert_eq!(env(&command, "PODRACE_PC_REPLAY_STATES"), Some(None));
         assert_eq!(env(&command, "PODRACE_PC_REPLAY_PREPARE"), Some(Some("1".into())));
-        assert_eq!(env(&command, "PODRACE_PC_REPLAY_CACHE"), Some(Some("Z:\\tmp\\a.seek".into())));
+        assert_eq!(env(&command, "PODRACE_PC_REPLAY_TIMELINE"), Some(Some("Z:\\tmp\\a.txt".into())));
         plan.states = true;
         let run = |from| Shown::Run { timeline: "/tmp/timeline.txt".into(), part: 1, from, speed: Some(3), paused: true, hidden: true };
         plan.shown = run(1800);
@@ -1588,7 +1589,7 @@ mod tests {
             names: Default::default(),
             mods: Vec::new(),
             states: false,
-            shown: Shown::Unseen("run.seek".into()),
+            shown: Shown::Unseen("run.txt".into()),
         };
         configure_env(&mut command, false, fullscreen, None, &[], None, None, Some(&plan));
         let windowed = command

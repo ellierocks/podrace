@@ -3,7 +3,7 @@
 #include "code.h"
 #include "link.h"
 #include "replay.h"
-#include "video.h"
+#include "soft-sound.h"
 #include "window.h"
 
 // A replayed frame still runs the game's drawing code, because gameplay reads some of what it
@@ -114,9 +114,9 @@ static int pump(void) {
 // Update hands every playing sound its volume and position here, taking DirectSound's lock for
 // each. None of that is in the snapshots, and the next frame that is shown does it again.
 // A video has the sound of the steps that its game doesn't draw: a sound that began in them goes on
-// into the part that it films, and has to be there as it would be.
+// into the part that it films, and has to be there as it would be. Moments have what is playing too.
 static void update_sounds(void) {
-    if (!link_undrawn() || video_on())
+    if (!link_undrawn() || soft_sound_on())
         ((void (*)(void))0x4e7110)();
 }
 

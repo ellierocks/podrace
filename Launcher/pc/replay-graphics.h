@@ -30,6 +30,7 @@ BOOL replay_graphics_keep(GraphicsKeep keep);
 typedef BOOL (*GraphicsFind)(unsigned asset, GraphicsContent *content, BOOL data);
 void replay_graphics_source(GraphicsFind find);
 void replay_graphics_started(BOOL prepares); // The first moment is here. Only the game that prepares adds to them.
+BOOL replay_graphics_frozen(void); // The game shows a picture that it froze, as it does behind a menu.
 // What shiny characters reflect next: the picture of the last step that had any. That was the one before this one.
 unsigned replay_graphics_mirrored(void);
 BOOL replay_graphics_mirror(GraphicsContent *content);

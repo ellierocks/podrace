@@ -127,6 +127,10 @@ every three processor threads and at most eight, so it takes most of the process
 render. Podrace then joins the video and sound. **Stop** cancels the export. When it's ready, click **Play video**
 or **Show in folder**.
 
+On PC each of those games starts right at its own part once the run's timeline is filled in, as for
+[jumping](#watch-a-replay), so one chapter of a long run is ready in seconds wherever it is. Before that, a game first has to
+play up to its part unseen, which takes a second or two for every minute of the run that comes before it.
+
 A chapter's video starts two seconds before it and ends three seconds after. When a PC run was made of several recordings, the
 time that the game was closed between them is black. Resets within a sitting keep the whole wait. Between separate
 sittings the video keeps up to 15 seconds of the break. This doesn't change the run's recorded time. A combined run has **Video…** in its row, which saves all of it at the

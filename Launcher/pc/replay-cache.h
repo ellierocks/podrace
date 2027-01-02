@@ -7,11 +7,14 @@
 #include <windows.h>
 
 enum { REPLAY_CACHE_EVERY = 60 };
+// A game that makes a video only goes to the moment that its part starts after. It adds nothing to the file, and plays
+// from the start if there is none or it doesn't fit.
+typedef enum { CACHE_WATCH, CACHE_PREPARE, CACHE_FILM } CacheUse;
 
 // Each part of the run, in order, with the file for it or NULL. This game plays `part` as it starts, and can go
 // on to another once that one's file has something in it.
 BOOL replay_cache_add(const WCHAR *path, unsigned frames);
-BOOL replay_cache_install(unsigned part, BOOL prepare);
+BOOL replay_cache_install(unsigned part, CacheUse use);
 BOOL replay_cache_has(unsigned part);
 BOOL replay_cache_waiting(unsigned part); // It may have soon, as this game has only just started.
 BOOL replay_cache_part(unsigned part); // From here on, everything is about that one.
@@ -28,9 +31,13 @@ unsigned replay_cache_first(void);
 uint32_t replay_cache_hash(unsigned frame); // The one that a moment was added with, or 0.
 BOOL replay_cache_alone(void);              // Only this game adds any.
 BOOL replay_cache_load(unsigned frame, int *flag);
+BOOL replay_cache_whole(unsigned frame); // Nothing of it is damaged. Loading has no way back if something is.
+// What was playing at the moment that was loaded last. Lasts until the next call.
+BOOL replay_cache_sound(GraphicsContent *content);
 // What the game froze at a step to show from then on, for a pause or a wipe. Lasts until the next call.
 void replay_cache_freeze(unsigned step, const GraphicsContent *content);
 BOOL replay_cache_frozen(unsigned step, GraphicsContent *content);
+unsigned replay_cache_froze(unsigned step); // The last one up to this step at which it did, or 0.
 // What replay_graphics_exposures() had at the first moment from this step on, or at the last one.
 BOOL replay_cache_exposures(unsigned step, GraphicsContent *content);
 void replay_cache_shiny(unsigned step, BOOL *before, BOOL *after); // Something was in view at the moments around it.

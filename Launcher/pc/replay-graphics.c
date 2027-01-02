@@ -585,6 +585,11 @@ static void picture(void) {
         copy_contents(p, real_of(p), &c, TRUE);
 }
 
+// Behind a menu, as it wipes from there to the next room, or in between.
+BOOL replay_graphics_frozen(void) {
+    return *(const DWORD *)0x799598 || *(const DWORD *)0x7995a4 || *(const float *)0x799584 < 0;
+}
+
 // A step that draws a shiny character ends with a small copy of the screen, and the next shows that on it.
 static unsigned mirrored;   // The step that the last one was made for.
 static uint64_t mirror_key; // What a moment put there, until the game makes another.

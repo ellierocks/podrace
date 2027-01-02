@@ -715,8 +715,8 @@ On the steps that it doesn't draw it still hands every sound its volume and plac
 leaves out with the drawing: without that, sounds that began there were a little off for 2 to 5 s into the
 piece. With it, the videos by one, two and three games have the same sound to the sample (two recordings, 93 s
 and 211 s), the same frames, and pictures that differ only as two encodings of one picture do (46 dB at least).
-The moments stored for watching aren't used for this: a game that goes to one doesn't arrive at the memory of a
-game that played there.
+This is how it is without moments stored for the run. With them, games
+[start at their pieces](#parts-that-start-at-a-stored-moment).
 
 **Stored states.** An emulator that starts in the middle of a run goes there from the nearest state that was stored
 for it, and plays the rest unseen at 400 to 480 frames a second. With none stored, three emulators still finish
@@ -903,6 +903,40 @@ begin before it has the whole file. FFmpeg got it there by writing the file and 
 has it keep room from the start, for any run long enough that its sound is encoded in shares. Joining this one took 3.1 to
 3.2 s instead of 5.3 to 6.1 s, on an NVMe drive and with the parts still in memory. The pictures and sound in it are the
 same to the byte, and the file is 0.1% larger. Not measured: a slower disk, where writing it twice costs more.
+
+### Parts that start at a stored moment
+
+1 January 2027, on the same PC with half of the processor (6 threads), NVIDIA's encoder and the recording of 28 minutes
+above, at 1920×1080. The launcher stores a run's moments after it, for [jumping](#jumping-anywhere-in-a-pc-replay). A
+video's games now start at those, with the sound that was playing, instead of playing up to their pieces unseen.
+
+| Saved | Games at once | From the run's start | From stored moments |
+|---|---|---|---|
+| 30.0 s, from 16:40 on | 1 | 22.0 s | 7.5 s |
+| 60.2 s from there | 1, now 2 | 26.3 s | 11.2 s |
+| 183.8 s from there | 2 | 39.3 and 41.6 s | 22.9 and 23.7 s |
+| All 1,674.8 s | 3 | 194.9 s | 188.5 and 194.4 s |
+
+Storing this run's moments takes 49 s and 438 MiB, where it was 43 s and 410 MiB without the sound. The later in the run
+a part is, the more this saves. All of the run takes about as long as before: on three cores the games are short of
+processor, and make 550 to 575 pictures a second together however they start. Not measured: the same with all 12 threads
+and four games.
+
+**The same video.** Parts that began at 174 places in the three episodes and this run, each from the nearest moment, were
+compared with one game that played on from the start: every picture was the same to the bit, and the sound to the sample.
+So were 41 parts at 1920×1080 from moments stored at 640×480, and 59 from moments stored at 2560×1440. The launcher's own
+video of those 183.8 s has the same sound to the sample, and pictures that differ as two encodings of one do (46.6 dB at
+least).
+
+**Pieces.** Games that start where they film have equal pieces, of 30 s or more instead of a minute. More pieces than
+games made those 183.8 s slower (28.8 s with two pieces, 32.2 s with four and 35.5 s with six, with an FFmpeg that reads
+from a pipe), as each game takes 3 to 5 s to its first picture. A video of 20 s took 7.1 s with one game and 7.7 s with
+two.
+
+**When a moment can't be used.** Files with flipped bytes, with zeros in them and cut off in the middle all gave the right
+video, as did one that was still being written. A game that finds damage deletes the file and plays from the start. With
+only the first 41,000 frames' moments stored, those 30.0 s took 13.3 s: the game goes to the last moment there is and
+plays on from there. The video was the same file, to the byte, as with all of them.
 
 ## Waits on the Replays page
 

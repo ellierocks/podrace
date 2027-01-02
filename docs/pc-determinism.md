@@ -127,6 +127,16 @@ A replay's moments have all of it ([`replay-cache.c`](../Launcher/pc/replay-cach
 | The picture behind a pause menu or a wipe | The texture that `4559c0` copies the screen to | Another place behind the menu |
 | The camera and texture filter of an opening text | Direct3D. The text sets them once, before its first step | Blurred letters in the wrong place |
 
+A video's games start at such moments too, and go on with what was playing. That is in each moment as well
+([`replay-audio.c`](../Launcher/pc/replay-audio.c)):
+
+| What | Where | Without it |
+|---|---|---|
+| Each sound that is playing, and how far it is | 200 entries at `2e14cfc`. How far it is comes from the mixer that a video's sound is made with (`soft-sound.c`) | Engines and droids fall silent, until the game starts them again |
+| The music and the sound of a place | Two streams at `2ee0e9c`, with the last three parts that were read from each file | The track starts again, or is a little early or late |
+| Which sounds are loaded | 800 entries at `2e1691c`. They stay loaded through later rooms, until the game drops all of them at once | A door that only an earlier room had loaded makes no sound |
+| The recording's time, and how much sound was made by then | `soft-sound.c` | Sounds begin up to a 48,000th of a second off |
+
 A lost device takes with it what only the graphics card has. A replay then goes back to the last moment and comes to the
 same step again.
 

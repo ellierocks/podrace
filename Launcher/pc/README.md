@@ -234,12 +234,13 @@ python3 pc/checks.py /path/to/LegoStarwars.exe target/debug quick
 python3 pc/checks.py --list
 ```
 
-On Star it needs nothing around it: it takes one `heavy` slot and a hidden desktop by itself. `quick`
-takes about two minutes and also checks that a wrong hash, a drift and repairs are still noticed, and that a replay
-shows the same after a jump as when it's played to there. `rooms1`, `ends1`, `repairs1` and `pictures1` go through
-Episode I, and 2 and 3 through the others. `pictures1` is that last check of a replay, for a recording of each room.
-After a fix, add `--rooms 40-43` to rerun only the rooms it touches, and `--seed` for other random pads. `cuts` and `soaks`
-run at the game's pace, about 8 and 30 minutes, so leave them for a release.
+On Star it needs nothing around it: it takes one `heavy` slot and a hidden desktop by itself. `quick` takes about
+three minutes and also checks that a wrong hash, a drift and repairs are still noticed, that a replay shows the same
+after a jump as when it's played to there, and that a part of a video is the same from a stored moment. `rooms1`,
+`ends1`, `repairs1` and `pictures1` go through Episode I, and 2 and 3 through the others. `pictures1` is that last
+check of a replay, for a recording of each room. After a fix, add `--rooms 40-43` to rerun only the rooms it touches,
+and `--seed` for other random pads. `cuts` and `soaks` run at the game's pace, about 8 and 30 minutes, so leave them
+for a release.
 
 ### The rollback test
 
@@ -292,6 +293,7 @@ game ever reads back a smoothed position.
 | `--shots 1400,3300 --shots-to DIR` | Pictures of both games at those frames |
 | `--play FILE` | Plays a recording from `--record FILE` to its end and checks it. `--expect` is the exit code it must end with, and `--untrusted` leaves out its states |
 | `--play FILE --seeks 3000,500 --pictures` | Jumps to those frames and compares each picture with the one from playing to there |
+| `--play FILE --films 1100-1140,2710-2750` | Makes those parts of a video with games that start at a stored moment, and compares each picture and all sound with a video that is played from the start |
 | `--play FILE --watch --repair-test 1000,3000` | Changes the game at those frames while it's watched, which the recording has to put right |
 | `--desync-test` | Turns repairs off and sends one wrong hash, which has to be noticed |
 | `--drift-test` | Changes every part of the level for Player 2, which both logs have to say |

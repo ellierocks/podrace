@@ -14,7 +14,6 @@
 // makes each into what is sent, while the game goes on: there is one more copy than pictures being read, and
 // that thread has until its turn comes round again.
 enum { BEHIND = 3, COPIES = BEHIND + 1, PICTURE = 1, SOUND = 2, END = 3, NV12 = 2, IN_RING = 3, VERSION = 4 };
-#define STEP_NS (1000000000ull / 60)
 
 typedef struct {
     IDirect3DSurface9 *copy;
@@ -30,9 +29,7 @@ static struct {
     BOOL seen; // The video has got to this game's part of the recording.
     unsigned port, width, height;
     SOCKET socket;
-    uint64_t start, now, next; // In ns, on the recording's clock.
-    uint64_t from;             // Where this game's part begins.
-    uint64_t samples;          // Of the sound, sent so far.
+    uint64_t from;             // Where this game's part begins, in ns on the recording's clock.
     BOOL shown;                // The step has its picture.
     unsigned others;           // Pictures from a loading screen since the step began.
     IDirect3DSurface9 *small;
@@ -153,13 +150,11 @@ static BOOL begin(uint64_t ns) {
         TerminateProcess(GetCurrentProcess(), 1);
         return FALSE;
     }
-    // The sound counts from the recording's start in every game that plays it, so that the parts meet.
     uint64_t first = max(ns, video.from);
     uint32_t hello[] = {VERSION, 60, 1};
     put("PODV", 4);
     put(hello, sizeof(hello));
     put(&first, sizeof(first));
-    video.start = video.now = ns;
     open_ring();
     video.due = CreateSemaphoreA(NULL, 0, COPIES, NULL);
     video.sent_one = CreateEventA(NULL, FALSE, FALSE, NULL);
@@ -170,24 +165,17 @@ static BOOL begin(uint64_t ns) {
     return TRUE;
 }
 
-// All sound until this time.
-static void mix_until(uint64_t ns) {
+static void put_sound(const int16_t *samples, unsigned count, uint64_t ns) {
     struct {
         uint32_t rate, divisor;
         int16_t samples[SOFT_BLOCK][2];
     } block = {.rate = SOFT_RATE, .divisor = 1};
-    while (video.now < ns) {
-        uint64_t due = (ns - video.start) * SOFT_RATE / 1000000000;
-        unsigned count = due > video.samples ? (unsigned)min(due - video.samples, (uint64_t)SOFT_BLOCK) : 0;
-        if (!count)
-            break;
-        soft_sound_mix(block.samples[0], count);
-        if (video.seen)
-            put_record(SOUND, 0, video.start + video.samples * 1000000000 / SOFT_RATE, &block, 8 + count * 4, NULL, 0);
-        video.samples += count;
-    }
-    video.now = max(video.now, ns);
+    memcpy(block.samples, samples, count * sizeof(block.samples[0]));
+    put_record(SOUND, 0, ns, &block, 8 + count * 4, NULL, 0);
 }
+
+// Who gets the sound from here on. It counts from the recording's start in every game, so that the parts meet.
+static SoftSound listener(void) { return video.seen ? put_sound : NULL; }
 
 // A slot of the shared memory that the launcher has given back. It waits for one if the game is that far ahead.
 static uint8_t *free_slot(uint32_t *slot) {
@@ -300,40 +288,42 @@ static BOOL surfaces(IDirect3DDevice9 *device) {
 }
 
 void video_step(uint32_t ms, uint32_t next) {
-    EnterCriticalSection(&video.lock);
     uint64_t ns = ms * 1000000ull;
+    if (!video.on) {
+        soft_sound_step(ns, next * 1000000ull, NULL);
+        return;
+    }
+    EnterCriticalSection(&video.lock);
     if (video.begun || begin(ns)) {
-        mix_until(ns);
+        soft_sound_step(ns, next * 1000000ull, listener());
         // The sound until here is in the part before this one.
         video.seen = ns >= video.from;
-        video.next = max(ns, next * 1000000ull);
         video.shown = FALSE;
         video.others = 0;
     }
     LeaveCriticalSection(&video.lock);
 }
 
-void video_loading(void) { soft_sound_loading(TRUE); }
-
-void video_loaded(void) {
-    EnterCriticalSection(&video.lock);
-    if (video.begun && video.next > video.now + STEP_NS)
-        mix_until(video.next - STEP_NS);
-    soft_sound_loading(FALSE);
-    LeaveCriticalSection(&video.lock);
+void video_loading(BOOL now) {
+    if (video.on)
+        EnterCriticalSection(&video.lock);
+    if (soft_sound_on())
+        soft_sound_loading(now, listener());
+    if (video.on)
+        LeaveCriticalSection(&video.lock);
 }
 
 void video_picture(IDirect3DDevice9 *device, IDirect3DSurface9 *from, BOOL main) {
     EnterCriticalSection(&video.lock);
-    uint64_t ns = video.now;
+    uint64_t ns = soft_sound_now();
     BOOL wanted = video.seen && !(main && video.shown);
     // A movie is read a picture at a time, each with its sound, so it is read before the part as well.
     if (video.begun && !video.seen && main && movie_on() && surfaces(device))
         movie_draw(device, video.small, &(RECT){0, 0, (LONG)video.width, (LONG)video.height});
     if (!main) {
         // A loading screen, at the 60 it goes at. It stays when it has more than the load took.
-        ns += ++video.others * STEP_NS;
-        wanted = wanted && ns + STEP_NS <= video.next;
+        ns += ++video.others * SOFT_STEP;
+        wanted = wanted && ns + SOFT_STEP <= soft_sound_next();
     }
     if (wanted && surfaces(device)) {
         video.shown = video.shown || main;
@@ -372,8 +362,8 @@ void video_finish(uint32_t ms, BOOL whole) {
         return;
     EnterCriticalSection(&video.lock);
     send_all();
-    mix_until(ms * 1000000ull);
-    put_record(END, whole ? 0 : 1, video.now, NULL, 0, NULL, 0);
+    soft_sound_until(ms * 1000000ull, listener());
+    put_record(END, whole ? 0 : 1, soft_sound_now(), NULL, 0, NULL, 0);
     shutdown(video.socket, SD_SEND);
     // Until the launcher has it all.
     char rest;

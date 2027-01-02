@@ -54,8 +54,8 @@ a replay.
 - Deleting a replay can be undone.
 
 Experiments for faster exports, each measured separately on an otherwise idle Star, aiming for 5–8×. The first
-four are done ([measurements](pc-measurements.md#pictures-read-where-the-game-left-them)): on half of Star's
-processor, one PC game makes 1080p video 6.4 times as fast as played, where 1.1.1 made it 3.0 times as fast.
+four and the sixth are done ([measurements](pc-measurements.md#pictures-read-where-the-game-left-them)): on half of
+Star's processor, one PC game makes 1080p video 6.4 times as fast as played, where 1.1.1 made it 3.0 times as fast.
 
 1. Done: PC pieces that finish together, counting the time a game spends getting to its piece, and one game for
    every three processor threads instead of three at most.
@@ -64,9 +64,8 @@ processor, one PC game makes 1080p video 6.4 times as fast as played, where 1.1.
 4. Done: the FFmpeg that comes with Podrace reads each picture from the shared memory instead of a pipe, and the
    PC game's records reach the launcher as soon as they are written.
 5. Measure an hour-long run on a whole PC, on Windows too, and a GameCube run with stored states.
-6. Let a PC game start at a stored moment instead of playing up to its piece, which is about a minute of an hour's
-   export. Moments don't hold the sound that is playing, so the pass that prepares a replay would also store the
-   run's mixed sound (about 690 MB an hour before packing), and the games would only draw.
+6. Done: a PC game starts at a [stored moment](pc-measurements.md#parts-that-start-at-a-stored-moment), with the
+   sound that was playing there, instead of playing up to its piece.
 7. Have the graphics card make the PC game's pictures into what the encoder takes, which the game's second thread
    does now for half of its time, and which makes what is read back from the card under half the size.
 8. Past the graphics card's encoder, which tops out at 7.5 times for 2560×1440 on Star's card and 16 times for
