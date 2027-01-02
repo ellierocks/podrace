@@ -785,6 +785,17 @@ fn render_page_previews() {
             a.confirm_video = Some(a.replays.as_ref().unwrap()[0].path.clone().into());
             a.video_part = crate::VideoPart::Times("12:30".into(), "13:10".into());
         }),
+        ("replays-video-tight", |a, mode| {
+            a.page = Page::Replays;
+            a.settings.play_pc = mode == RoomMode::Pc;
+            let first = match mode {
+                RoomMode::Pc => a.pc_replays.as_ref().unwrap()[0].path.clone(),
+                RoomMode::GameCube => a.replays.as_ref().unwrap()[0].path.clone(),
+            };
+            a.confirm_video = Some(first.clone().into());
+            let save = Box::new(|_: &mut App| ());
+            a.video_tight = Some(crate::TightVideo { key: first.into(), free: 3_300_000_000, needs: 9_000_000_000, save });
+        }),
         ("replays-video-saving", |a, _| {
             a.page = Page::Replays;
             let runs = a.replays.as_ref().unwrap();

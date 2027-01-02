@@ -707,7 +707,7 @@ impl App {
         let mut delete_path: Option<PathBuf> = None;
         let mut folder_path: Option<PathBuf> = None;
         // The run to save as a video, and what was clicked beside one that is being saved or was.
-        let mut video_path: Option<PathBuf> = None;
+        let mut video_path: Option<(PathBuf, f64)> = None;
         let mut video_did: Option<ReplayAction> = None;
         let filming = self.video.as_ref().and_then(|v| Some((v.key.path.clone(), self.video_progress(&v.key)?)));
         let saved = self.video_saved.as_ref().map(|saved| {
@@ -715,6 +715,8 @@ impl App {
             let how = format!("Saved as a video in {}, {speed:.1} times as fast as it was played.", took(saved.took));
             (saved.key.path.clone(), (saved.out.clone(), how))
         });
+        let tight = self.video_tight.as_ref().map(|tight| (tight.key.path.clone(), (tight.free, tight.needs)));
+        let video_rate = self.video_bytes(pc, 1.0) as f64;
 
         panel(ui, |ui| {
             for (idx, run) in runs.iter().enumerate() {
@@ -786,9 +788,13 @@ impl App {
                             {
                                 export_path = Some(run.path.clone());
                             }
-                            let hint = "Save this run as a video file, as sharp as you chose last under Save as video….";
+                            let seconds = f64::from(m.total_frames) / f64::from(replays::FPS);
+                            let bytes = replays::format_size((video_rate * seconds) as u64);
+                            let hint = format!(
+                                "Save this run as a video file, as sharp as you chose last under Save as video…. It gets about {bytes} large."
+                            );
                             if ui.add_enabled(filming.is_none(), quiet("Video…")).on_hover_text(hint).clicked() {
-                                video_path = Some(run.path.clone());
+                                video_path = Some((run.path.clone(), seconds));
                             }
                             if ui
                                 .add(quiet(if is_open { "Hide rooms" } else { "Rooms…" }))
@@ -821,7 +827,8 @@ impl App {
                     });
                     let stage = filming.as_ref().filter(|(path, _)| *path == run.path).map(|(_, stage)| *stage);
                     let video = saved.as_ref().filter(|(path, _)| *path == run.path).map(|(_, video)| video);
-                    if let Some(did) = video_lines(ui, stage, video) {
+                    let tight = tight.as_ref().filter(|(path, _)| *path == run.path).map(|(_, room)| *room);
+                    if let Some(did) = video_lines(ui, stage, video, tight) {
                         video_did = Some(did);
                     }
 
@@ -924,22 +931,23 @@ impl App {
             self.refresh_replays();
         } else if let Some(dir) = folder_path {
             open_path(&dir);
-        } else if let Some(run) = video_path {
+        } else if let Some((run, seconds)) = video_path {
             let name = run.file_stem().unwrap_or_default().to_string_lossy();
             let dialog = video_dialog(&name);
             self.ask(move || dialog.save_file(), move |app, out| {
                 let out = out.with_extension("mp4");
-                if pc {
-                    app.save_pc_video(run.clone().into(), Source::Archive(run), pc_replays::Clip::Frames(None), out);
-                } else {
-                    app.save_gc_run_video(run, out);
-                }
+                app.save_if_it_fits(run.clone().into(), (pc, seconds), out, move |app, out| {
+                    if pc {
+                        app.save_pc_video(run.clone().into(), Source::Archive(run), pc_replays::Clip::Frames(None), out);
+                    } else {
+                        app.save_gc_run_video(run, out);
+                    }
+                });
             });
         }
         match video_did {
-            Some(ReplayAction::StopVideo) => self.video = None,
-            Some(ReplayAction::VideoShown) => self.video_saved = None,
-            _ => {}
+            Some(did) => self.replay_action(did),
+            None => {}
         }
     }
 
@@ -1010,6 +1018,8 @@ impl App {
             let how = format!("Saved as a video in {}, {speed:.1} times as fast as it was played.", took(saved.took));
             (saved.key.clone(), saved.out.clone(), how)
         });
+        let tight = self.video_tight.as_ref().map(|tight| (tight.key.clone(), (tight.free, tight.needs)));
+        let video_rate = self.video_bytes(pc, 1.0) as f64;
         let mut show = |ui: &mut egui::Ui, index, mut run: RunCard<'_>| {
             let key = Some(run.key());
             let can_delete = watching != Some(run.path);
@@ -1027,8 +1037,10 @@ impl App {
             run.checking = checks.clone().find(|(p, _)| p == run.path).map(|(_, fraction)| *fraction);
             run.filming = filming.as_ref().filter(|(of, _)| Some(of) == key.as_ref()).map(|(_, progress)| *progress);
             run.video = saved.clone().filter(|(of, ..)| Some(of) == key.as_ref()).map(|(_, out, how)| (out, how));
+            run.video_tight = tight.clone().filter(|(of, _)| Some(of) == key.as_ref()).map(|(_, room)| room);
             if matches!(confirming, Some(Confirming::Video(_))) {
                 run.video_part = self.video_part.clone();
+                run.video_rate = video_rate;
             }
             let picker = self.start_from.as_mut().filter(|s| Some(&s.key) == key.as_ref());
             let top = ui.cursor().min;
@@ -1146,14 +1158,21 @@ impl App {
                 self.confirm_video = None;
             }
             ReplayAction::Video(key) => {
+                self.video_tight = None;
                 self.video_part = Default::default();
                 self.confirm_video = key;
                 self.confirm_delete = None;
                 self.confirm_states = None;
             }
-            ReplayAction::VideoHeight(height) => self.settings.video_height = height,
-            ReplayAction::VideoPart(part) => self.video_part = part,
-            ReplayAction::SaveVideo(key, clip, part) => {
+            ReplayAction::VideoHeight(height) => {
+                self.video_tight = None;
+                self.settings.video_height = height;
+            }
+            ReplayAction::VideoPart(part) => {
+                self.video_tight = None;
+                self.video_part = part;
+            }
+            ReplayAction::SaveVideo(key, clip, part, seconds) => {
                 let attempt = self.attempt(&key).cloned();
                 let mut name = key.path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
                 if let (Some(attempt), [_, _, ..]) = (&attempt, self.attempts_in(&key.path)) {
@@ -1165,13 +1184,20 @@ impl App {
                 let dialog = video_dialog(&name);
                 self.ask(move || dialog.save_file(), move |app, out| {
                     let out = out.with_extension("mp4");
-                    if pc {
-                        let source = Source::Files(app.pc_run_files(&key.path));
-                        app.save_pc_video(key, source, clip, out);
-                    } else if let pc_replays::Clip::Frames(range) = clip {
-                        app.save_video(key, attempt, range, out);
-                    }
+                    app.save_if_it_fits(key.clone(), (pc, seconds), out, move |app, out| {
+                        if pc {
+                            let source = Source::Files(app.pc_run_files(&key.path));
+                            app.save_pc_video(key, source, clip, out);
+                        } else if let pc_replays::Clip::Frames(range) = clip {
+                            app.save_video(key, attempt, range, out);
+                        }
+                    });
                 });
+            }
+            ReplayAction::SaveTight(save) => {
+                if let Some(tight) = self.video_tight.take().filter(|_| save) {
+                    (tight.save)(self);
+                }
             }
             ReplayAction::StopVideo => self.video = None,
             ReplayAction::VideoShown => self.video_saved = None,
@@ -1321,8 +1347,10 @@ pub(super) enum ReplayAction {
     VideoHeight(u16),
     VideoPart(crate::VideoPart),
     /// Asks where to save it, and saves it. With frames, only from the first of them to the last, which the
-    /// name says in words to put in the file's name.
-    SaveVideo(RunKey, pc_replays::Clip, String),
+    /// name says in words to put in the file's name. And how many seconds that is.
+    SaveVideo(RunKey, pc_replays::Clip, String, f64),
+    /// Saves it on a drive that may be too small for it, or doesn't.
+    SaveTight(bool),
     StopVideo,
     /// The note about the saved video has been read.
     VideoShown,
@@ -1582,6 +1610,10 @@ pub(super) struct RunCard<'a> {
     video: Option<(PathBuf, String)>,
     /// What of it a video is to have, while that is asked.
     video_part: crate::VideoPart,
+    /// How many bytes a second of it takes, about.
+    video_rate: f64,
+    /// The bytes that are free and the bytes that it needs, if the drive that was picked for its video has little room.
+    video_tight: Option<(u64, u64)>,
 }
 
 /// A video of one chapter begins this many frames before it and ends this many after it, so that it doesn't
@@ -1627,6 +1659,27 @@ fn video_clip(run: &RunCard<'_>) -> Result<pc_replays::Clip, ()> {
             (start <= end).then_some(Clip::Frames(Some((start, end)))).ok_or(())
         }
     }
+}
+
+/// How long the video will be that is asked for, as far as that is known before the files are opened.
+fn video_seconds(run: &RunCard<'_>) -> f64 {
+    use crate::VideoPart::{All, Chapter, Times};
+    // A PC video has the loads and resets as long as they took.
+    let all = match run.length.filter(|_| run.pc) {
+        Some(ms) => f64::from(ms) / 1000.0,
+        None => f64::from(run.frames) / f64::from(replays::FPS),
+    };
+    let time = |text| replays::parse_time(text).map_or(0.0, |frames| f64::from(frames / replays::FPS));
+    let part = match &run.video_part {
+        All => all,
+        Chapter(row) => {
+            let segment = run.run.and_then(|shown| shown.run.segments().get(*row).copied());
+            let took = segment.and_then(|segment| Some(segment.end?.ms.saturating_sub(segment.entered.ms)));
+            f64::from(took.unwrap_or(0)) / 1000.0 + f64::from(VIDEO_BEFORE + VIDEO_AFTER) / f64::from(replays::FPS)
+        }
+        Times(from, to) => time(to).min(all) - time(from),
+    };
+    part.clamp(0.0, all)
 }
 
 /// How many of a recording's files go with this attempt, or with all of it. They stay for the others in them.
@@ -1725,6 +1778,8 @@ impl<'a> RunCard<'a> {
             filming: None,
             video: None,
             video_part: Default::default(),
+            video_rate: 0.0,
+            video_tight: None,
         }
     }
 
@@ -1796,6 +1851,8 @@ impl<'a> RunCard<'a> {
             filming: None,
             video: None,
             video_part: Default::default(),
+            video_rate: 0.0,
+            video_tight: None,
         }
     }
 }
@@ -1888,8 +1945,26 @@ fn progress_line(ui: &mut egui::Ui, text: String, done: Option<f32>) {
 }
 
 /// How far a run's video is, with **Stop** beside it, and where it is once it has been saved.
-fn video_lines(ui: &mut egui::Ui, filming: Option<crate::VideoStage>, video: Option<&(PathBuf, String)>) -> Option<ReplayAction> {
+fn video_lines(
+    ui: &mut egui::Ui,
+    filming: Option<crate::VideoStage>,
+    video: Option<&(PathBuf, String)>,
+    tight: Option<(u64, u64)>,
+) -> Option<ReplayAction> {
     let mut action = None;
+    if let Some((free, needs)) = tight {
+        let (free, needs) = (replays::format_size(free), replays::format_size(needs));
+        let text = format!("That drive has {free} free, and this video takes about {needs} until it's done.");
+        ui.add(egui::Label::new(RichText::new(text).color(ACCENT)).wrap());
+        ui.horizontal(|ui| {
+            if ui.button("Save it there anyway").clicked() {
+                action = Some(ReplayAction::SaveTight(true));
+            }
+            if ui.button("Don't save it").clicked() {
+                action = Some(ReplayAction::SaveTight(false));
+            }
+        });
+    }
     if let Some(progress) = filming {
         ui.horizontal(|ui| {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -2169,7 +2244,7 @@ pub(super) fn replay_card(
     if clicked.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(hint).clicked() {
         action = Some(ReplayAction::Splits(run.key()));
     }
-    let video = run.filming.is_some() || run.video.is_some();
+    let video = run.filming.is_some() || run.video.is_some() || run.video_tight.is_some();
     if !open && run.checking.is_none() && confirming.is_none() && !video {
         return action;
     }
@@ -2191,7 +2266,7 @@ pub(super) fn replay_card(
                 });
             });
         }
-        if let Some(did) = video_lines(ui, run.filming, run.video.as_ref()) {
+        if let Some(did) = video_lines(ui, run.filming, run.video.as_ref(), run.video_tight) {
             action = Some(did);
         }
         match confirming {
@@ -2248,6 +2323,12 @@ pub(super) fn replay_card(
                     }
                 });
                 let clip = video_clip(&run);
+                let seconds = video_seconds(&run);
+                if clip.is_ok() {
+                    let bytes = replays::format_size((run.video_rate * seconds) as u64);
+                    let size = format!("About {bytes}. Until it's done it takes twice that on the drive.");
+                    ui.label(RichText::new(size).color(WEAK));
+                }
                 ui.horizontal(|ui| {
                     if ui.add_enabled(clip.is_ok(), big_button("Save video…", clip.is_ok()).min_size(Vec2::new(0.0, 34.0))).clicked() {
                         let part = match &run.video_part {
@@ -2255,7 +2336,7 @@ pub(super) fn replay_card(
                             crate::VideoPart::Chapter(row) => rows.get(*row).map_or(String::new(), |segment| segment.name().to_owned()),
                             crate::VideoPart::Times(from, to) => format!("{from} to {to}").replace(':', "."),
                         };
-                        action = Some(ReplayAction::SaveVideo(run.key(), clip.unwrap(), part));
+                        action = Some(ReplayAction::SaveVideo(run.key(), clip.unwrap(), part, seconds));
                     }
                     if ui.button("Cancel").clicked() {
                         action = Some(ReplayAction::Video(None));
@@ -2457,6 +2538,70 @@ mod tests {
         app.pc_replays.as_mut().unwrap().pop();
         assert_eq!(watch_count(&mut app), PAGE_SIZE);
         assert_eq!(app.replay_filters[1].page, 0);
+    }
+
+    #[test]
+    fn a_video_says_how_large_it_gets_for_what_is_picked() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = previews::app(dir.path(), true);
+        for pc in [false, true] {
+            app.settings.play_pc = pc;
+            app.confirm_video = Some(match pc {
+                true => app.pc_replays.as_ref().unwrap()[0].path.clone().into(),
+                false => app.replays.as_ref().unwrap()[0].path.clone().into(),
+            });
+            let size = |app: &mut App, part: crate::VideoPart| {
+                app.video_part = part;
+                let texts = rendered_text(624.0, 3000.0, |ui| { app.replay_list(ui, true); });
+                texts.into_iter().find_map(|(text, _)| Some(text.strip_prefix("About ")?.split(". Until").next()?.to_owned()))
+            };
+            let times = |from: &str, to: &str| crate::VideoPart::Times(from.into(), to.into());
+            app.settings.video_height = 1080;
+            let all = size(&mut app, crate::VideoPart::All).expect("no size");
+            let minute = size(&mut app, times("1:00", "2:00")).expect("no size");
+            assert_ne!(all, minute);
+            assert_eq!(minute, replays::format_size(app.video_bytes(pc, 60.0)));
+            app.settings.video_height = 480;
+            assert!(app.video_bytes(pc, 60.0) * 2 < app.video_bytes(pc, 180.0));
+            assert_ne!(size(&mut app, times("1:00", "2:00")).expect("no size"), minute);
+            assert_eq!(size(&mut app, times("2:00", "1:00")), None);
+            app.confirm_video = None;
+            assert_eq!(size(&mut app, crate::VideoPart::All), None);
+        }
+    }
+
+    #[test]
+    fn a_video_that_may_not_fit_waits_for_the_player() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = previews::app(dir.path(), true);
+        app.settings.play_pc = true;
+        let key: RunKey = app.pc_replays.as_ref().unwrap()[0].path.clone().into();
+        let save = |app: &mut App, seconds| {
+            app.notice = None;
+            let out = dir.path().join("run.mp4");
+            app.save_if_it_fits(key.clone(), (true, seconds), out, |app, out| app.notice = Some(out.display().to_string()));
+        };
+        save(&mut app, 0.0);
+        assert!(app.notice.is_some() && app.video_tight.is_none());
+        // More than any drive has.
+        const ENDLESS: f64 = 1e12;
+        let page = |app: &mut App, ui: &mut egui::Ui| {
+            if let Some(action) = app.replay_list(ui, true) {
+                app.replay_action(action);
+            }
+        };
+        for (label, saved) in [("Save it there anyway", true), ("Don't save it", false)] {
+            save(&mut app, ENDLESS);
+            assert!(app.notice.is_none() && app.video_tight.is_some());
+            let texts = rendered_text(624.0, 3000.0, |ui| page(&mut app, ui));
+            assert_eq!(texts.iter().filter(|(text, _)| text.starts_with("That drive has ")).count(), 1);
+            after_click(&mut app, label, page);
+            assert_eq!((app.notice.is_some(), app.video_tight.is_none()), (saved, true), "{label}");
+        }
+        // Another choice is another video.
+        save(&mut app, ENDLESS);
+        app.replay_action(ReplayAction::VideoHeight(480));
+        assert!(app.video_tight.is_none());
     }
 
     #[test]
