@@ -152,7 +152,7 @@ def launch_seat(args, root, seat, run, me, peer, base_env, extra_env=None):
         shutil.copytree(args.saves, folder, dirs_exist_ok=True)
         script = resume(seat)
     elif args.rooms:
-        script = visit(seat, args.soak or 0, args.rooms, args.room_frames)
+        script = visit(seat, args.soak or 0, args.rooms, args.room_frames, args.pauses)
     elif args.soak is not None:
         script = soak(seat, args.soak, args.frames, args.stick)
     else:
@@ -835,9 +835,8 @@ def pack(args, root):
 
 
 def frozen_places(path):
-    """Steps that show what the game froze for a pause or a wipe, from a file that a hidden game made (replay-cache.c). The
-    launcher leaves those pictures out, so the game makes them again, and it keeps the last few. So first come the last
-    steps that show each, from the latest on back, then the first ones."""
+    """The steps at which the game froze what it then shows for a pause or a wipe, and the last step that shows each, from
+    a file that a hidden game made (replay-cache.c). From the latest on back."""
     data, at, frozen, in_view = path.read_bytes(), 4, [], set()
     while at < struct.unpack_from("<I", data, 32)[0]:
         _, units, state, _ = struct.unpack_from("<4I", data, at * 16)
@@ -848,7 +847,7 @@ def frozen_places(path):
         at += units
     frozen.sort(reverse=True)
     until = [next(step for step in itertools.count(at + 1) if step + 1 not in in_view or step in frozen) for at in frozen]
-    return until + [at + 1 for at in frozen]
+    return frozen, until
 
 
 def same_pictures(args, root):
@@ -858,29 +857,41 @@ def same_pictures(args, root):
     cache = {"PODRACE_PC_REPLAY_CACHE": str(root / "cache.seek")}
     landings = {"PODRACE_PC_TEST_SHOTS": "landings"}
 
-    def go(name, more, expect):
+    def go(name, more, expect, places):
         (root / name).mkdir()
-        play(args, root / name, more, expect)
+        play(argparse.Namespace(**vars(args) | {"seeks": places}), root / name, more, expect)
 
-    go("prepared", straight | cache | {"PODRACE_PC_REPLAY_PREPARE": "1"}, 0)
-    args.seeks += [place for place in frozen_places(root / "cache.seek") if place not in args.seeks]
-    go("played", straight | {"PODRACE_PC_TEST_SHOTS": ",".join(map(str, sorted(set(args.seeks))))}, 0)
-    go("jumped", cache | landings, args.expect)
-    jumps = ["jumped"]
-    if packed := pack(args, root):
-        jumps.append("packed")
-        go("packed", packed | landings, args.expect)
+    go("prepared", straight | cache | {"PODRACE_PC_REPLAY_PREPARE": "1"}, 0, args.seeks)
+    frozen, until = frozen_places(root / "cache.seek")
+    # The launcher leaves those pictures out, so the game makes them again, and it keeps the last few. So first come the
+    # last steps that show each, and then the first ones, from the earliest on, as it still has that.
+    places = list(dict.fromkeys(args.seeks + until + [at + 1 for at in reversed(frozen)]))
+    jumps = {"jumped": places}
+    packed = pack(args, root)
+    if packed:
+        jumps["packed"] = places
+    if frozen:
+        # Someone who paused it there goes back over each, on over it and back again. Six steps on, those before it
+        # aren't drawn any more, and something shiny reflects them.
+        jumps["stepped"] = [at + by for at in frozen for by in (1, -3, 6, -4)]
+    shots = ",".join(map(str, sorted(set(itertools.chain(*jumps.values())))))
+    go("played", straight | {"PODRACE_PC_TEST_SHOTS": shots}, 0, args.seeks)
+    for name, there in jumps.items():
+        paused = {"PODRACE_PC_REPLAY_PAUSED": "1"} if name == "stepped" else {}
+        go(name, (cache if name == "jumped" else packed or cache) | landings | paused, args.expect, there)
     wrong = []
-    for name, frame in itertools.product(jumps, args.seeks):
-        played, jumped = (root / name / "0" / f"shot-{frame}.bmp" for name in ("played", name))
-        if not played.exists() or not jumped.exists() or played.read_bytes() != jumped.read_bytes():
-            wrong.append(frame)
+    for name, there in jumps.items():
+        for frame in dict.fromkeys(there):
+            played, jumped = (root / run / "0" / f"shot-{frame}.bmp" for run in ("played", name))
+            if played.exists() and jumped.exists() and played.read_bytes() == jumped.read_bytes():
+                continue
+            wrong.append(f"{frame} ({name})")
             for shot in filter(Path.exists, (played, jumped)):
                 args.shots_to.mkdir(parents=True, exist_ok=True)
                 write_png(args.shots_to / f"{frame}-{shot.parent.parent.name}.png", shot)
     if wrong:
-        raise RuntimeError(f"These don't show the same after a jump (pictures in {args.shots_to}): {wrong}")
-    print(f"All {len(args.seeks)} places show the same after a jump, {' and '.join(jumps)}", flush=True)
+        raise RuntimeError(f"These don't show the same after a jump (pictures in {args.shots_to}): {', '.join(wrong)}")
+    print(f"All show the same after a jump: {', '.join(f'{name} {len(there)}' for name, there in jumps.items())}", flush=True)
 
 
 def film(args, root, more):
@@ -1217,6 +1228,7 @@ def build_parser():
     parser.add_argument("--room-frames", type=int, default=ROOM_FRAMES, help="how long --rooms gives each room")
     parser.add_argument("--roam", action="store_true",
                         help="with --rooms, take both players to everyone else in the room in turn, bosses too, and hit them")
+    parser.add_argument("--pauses", action="store_true", help="with --rooms, Player 1 pauses once in each room")
     parser.add_argument("--room-end", type=int, metavar="FRAMES",
                         help="with --rooms, leave each room by a door after this long, or end the chapter if it has none")
     parser.add_argument("--saves", type=Path, help="continue from the saves in this folder, or fill it if there are none")
@@ -1277,8 +1289,8 @@ def validate_args(parser, args):
         parser.error("--live needs --play, without --seeks")
     if args.watch and (not args.play or args.seeks or args.live):
         parser.error("--watch needs --play, without --seeks or --live")
-    if (args.roam or args.room_end) and not args.rooms:
-        parser.error("--roam and --room-end need --rooms")
+    if (args.roam or args.pauses or args.room_end) and not args.rooms:
+        parser.error("--roam, --pauses and --room-end need --rooms")
     if args.room_end and not 0 < args.room_end < args.room_frames:
         parser.error("--room-end comes before the end of --room-frames")
     if args.rooms:

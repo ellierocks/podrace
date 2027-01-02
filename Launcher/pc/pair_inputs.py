@@ -177,17 +177,23 @@ def soak(seat, seed, frames, analog=False):
         yield end, 0
 
 
-def visit(seat, seed, rooms, room_frames=ROOM_FRAMES):
-    # Random pads in one room after another, let go while each door opens.
+def visit(seat, seed, rooms, room_frames=ROOM_FRAMES, pauses=False):
+    # Random pads in one room after another, let go while each door opens. Player 1 may pause once in each, when two or
+    # three of the first rooms have something shiny in view. At some other times the fights after it end in the crash that
+    # tour.c names.
     for frame, mask in walk(seat):
         if frame >= 1360:
             break
         yield frame, mask
     rng = random.Random(2 * seed + seat)
     for i in range(len(rooms)):
-        frame = FIRST_ROOM + room_frames * i + 50
-        end = frame + room_frames - 80
+        begins = FIRST_ROOM + room_frames * i
+        frame, end = begins + 50, begins + room_frames - 30
+        pause = begins + room_frames * 2 // 5 if pauses and not seat else end
         while frame < end:
+            if frame >= pause:
+                yield from ((frame, 256), (frame + 4, 0), (frame + 40, 256), (frame + 44, 0))
+                frame, pause = frame + 60, end
             # Hold a direction for a while: short steps only shuffle on the spot.
             yield frame, rng.choice((1, 2, 4, 8, 5, 6, 9, 10)) | rng.choice((0, 0, 16, 32, 32, 64, 128))
             frame += rng.randint(5, 40)

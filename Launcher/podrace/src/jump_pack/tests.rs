@@ -312,6 +312,33 @@ fn a_damaged_file_is_not_packed() {
     unfinished[36] = 0;
     fs::write(&moments, &unfinished).unwrap();
     assert!(pack(&moments, folder.path()).is_err());
+
+    // The tenth moment begins with a picture that is left out, and nothing else would look at any of these.
+    let (from, pages) = {
+        let at = (0..9).fold(old::HEADER, |at, _| at + blocks::word(&whole, at + 4) as usize * old::UNIT);
+        let state = at + blocks::word(&whole, at + 8) as usize * old::UNIT;
+        (state, blocks::word(&whole, state + 8) as usize)
+    };
+    let (assets, picture) = (from + 51 * 4 + pages * 8, from + 51 * 4 + (pages + 2) * 8);
+    let shown = blocks::word(&whole, picture + 4);
+    assert_eq!((blocks::word(&whole, from), blocks::word(&whole, picture), blocks::word(&whole, assets + 12)), (600, 570, shown));
+    let with = |words: &[(usize, u32)]| {
+        let mut bytes = whole.clone();
+        words.iter().for_each(|(at, word)| bytes[*at..at + 4].copy_from_slice(&word.to_le_bytes()));
+        fs::write(&moments, &bytes).unwrap();
+        pack(&moments, folder.path())
+    };
+    assert!(with(&[(picture, 540)]).is_ok() && with(&[(picture, 599)]).is_ok());
+    fs::remove_file(packed_path(&moments)).unwrap();
+    for (what, words) in [
+        ("a step of an earlier moment", vec![(picture, 539)]),
+        ("a step of a later moment", vec![(picture, 600)]),
+        ("an asset that the game can't have", vec![(assets + 8, 1 << 24)]),
+        ("a picture outside the file", vec![(assets + 12, u32::MAX), (picture + 4, u32::MAX)]),
+        ("a picture that is something else", vec![(assets + 12, shown + 1), (picture + 4, shown + 1)]),
+    ] {
+        assert!(with(&words).is_err(), "{what}");
+    }
     assert_eq!(fs::read_dir(folder.path()).unwrap().count(), 2, "the game and the file");
 }
 

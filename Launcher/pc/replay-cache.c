@@ -1102,7 +1102,8 @@ static Frozen *frozen;
 static unsigned frozen_count, frozen_room;
 
 void replay_cache_freeze(unsigned step, const GraphicsContent *c) {
-    BYTE *copy = writing && step > replay_cache_last() ? malloc(c->size) : NULL;
+    // A moment is from before its step, so the next one has what the game froze at that.
+    BYTE *copy = writing && step >= replay_cache_last() ? malloc(c->size) : NULL;
     if (!copy || !more(&frozen, &frozen_room, frozen_count + 1, sizeof(*frozen))) {
         free(copy);
         return;
@@ -1113,6 +1114,11 @@ void replay_cache_freeze(unsigned step, const GraphicsContent *c) {
 }
 
 BOOL replay_cache_frozen(unsigned step, GraphicsContent *c) {
+    const Again *a = made_again(store, step);
+    if (a && a->content.data) {
+        *c = a->content;
+        return TRUE;
+    }
     for (unsigned i = 0; store && store->fit == FITS && i < store->picture_count; ++i)
         if (store->pictures[i].what == step)
             return store->pictures[i].at && find_content(store->pictures[i].at, c, TRUE);
@@ -1146,6 +1152,10 @@ static unsigned next_frozen(const Store *of, unsigned step, unsigned last) {
         if (of->pictures[i].what >= step)
             last = min(last, of->pictures[i].what);
     return last;
+}
+
+BOOL replay_cache_froze(unsigned from, unsigned until) {
+    return store && store->fit == FITS && next_frozen(store, from, UINT_MAX) <= until;
 }
 
 unsigned replay_cache_lacks(unsigned part, unsigned step) {

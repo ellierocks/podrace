@@ -834,7 +834,9 @@ static BOOL handle_seek_request(unsigned part, uint32_t target) {
     BOOL shiny, later;
     replay_cache_shiny(target, &shiny, &later);
     BOOL reflects = before == 1 || (shiny && can_undo(target - before)) || !replay_cache_nearest(target);
-    if (here && target <= frame && !new_history && snapshot_allowed(step_flag) && can_undo(target) && reflects) {
+    // What the game froze took the place of what it had frozen before, and an earlier step may still show that.
+    BOOL gone = replay_cache_froze(target - before, frame);
+    if (here && target <= frame && !new_history && snapshot_allowed(step_flag) && can_undo(target) && reflects && !gone) {
         uint32_t from = target - before;
         while (!can_undo(from))
             ++from;
@@ -1154,13 +1156,14 @@ void replay_pause_loop(void) {
     // The device also presents during startup, before the first recorded input.
     if (!playing || !frame || video_on())
         return;
-    // pair.py drives the same controls a viewer uses, after each landing.
-    if (test_next && *test_next && !seek_target && !req_seek) {
+    // pair.py drives the same controls a viewer uses, after each landing. From the last one the replay plays on.
+    if (test_next && !seek_target && !req_seek) {
         char *start = test_next;
         unsigned target = strtoul(start, &test_next, 10);
-        if (start == test_next)
+        if (start == test_next) {
             test_next = NULL;
-        else {
+            InterlockedExchange(&paused_flag, 0);
+        } else {
             if (*test_next == ',')
                 ++test_next;
             replay_request_seek(target);

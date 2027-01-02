@@ -29,6 +29,8 @@ pub const FRAME: usize = 0;
 pub const EXPOSURES: usize = 4;
 /// In a packed file an asset with this is the picture of that number, counted from 0, which isn't there.
 pub const PICTURE: u32 = 1 << 31;
+/// The game has none with this number or one above it.
+const ASSETS: u32 = 1 << 24;
 /// How far before a picture's step the game may have to start to make it.
 const FAR: u32 = 360;
 /// The most that one content has, and that one moment adds to the file.
@@ -79,16 +81,14 @@ pub struct Old {
 
 /// The places of the pictures that the game can make again and that nothing else needs.
 pub fn left_out(all: &[Moment]) -> HashSet<u32> {
-    let frame = |m: usize| all[m].state[FRAME];
     let (mut out, mut stays) = (HashSet::new(), HashSet::new());
-    for moment in all {
+    for (m, moment) in all.iter().enumerate() {
         for (step, at) in &moment.pictures {
-            // A moment is from before its step.
-            let after = all.partition_point(|moment| moment.state[FRAME] <= *step);
-            let near = after > 0 && after < all.len() && step - frame(after - 1) <= FAR;
             // In a room with HDR, each picture comes from all before it.
-            let adapts = near && all[after].state[EXPOSURES] != all[after - 1].state[EXPOSURES];
-            if near && !adapts { out.insert(*at) } else { stays.insert(*at) };
+            let again = m.checked_sub(1).map(|before| &all[before].state).is_some_and(|before| {
+                step - before[FRAME] <= FAR && moment.state[EXPOSURES] == before[EXPOSURES]
+            });
+            if again { out.insert(*at) } else { stays.insert(*at) };
         }
         stays.extend(moment.assets.iter().map(|(_, at)| *at).filter(|at| !out.contains(at)));
         stays.extend(PLACES.iter().map(|place| moment.state[*place]));
@@ -116,6 +116,10 @@ impl Old {
     pub fn to_pack(path: &Path) -> io::Result<Self> {
         let mut old = Self::open(path)?;
         old.left_out = left_out(&old.briefly()?);
+        // This is the only time that anything reads those, and the file may be damaged there.
+        for at in &old.left_out {
+            old.content(*at)?;
+        }
         Ok(old)
     }
 
@@ -160,8 +164,14 @@ impl Old {
             let mut bytes = vec![0; size];
             self.read(self.next + state, &mut bytes)?;
             let moment = Moment { pages: Vec::new(), ..self.listed(&bytes)? };
-            if all.last().is_some_and(|last: &Moment| moment.state[FRAME] <= last.state[FRAME]) {
+            let (before, frame) = (all.last().map(|last: &Moment| last.state[FRAME]), moment.state[FRAME]);
+            if before.is_some_and(|before| frame <= before) {
                 return Err(bad("the moments are out of order"));
+            }
+            // A moment is from before its step, and has what the game froze since the last one.
+            let since = before.unwrap_or(0)..frame;
+            if !moment.pictures.iter().all(|(step, _)| since.contains(step)) {
+                return Err(bad("a picture is with the wrong moment"));
             }
             all.push(moment);
             self.next += units;
@@ -197,7 +207,7 @@ impl Old {
         if !in_order {
             return Err(bad("a moment's pages are out of order"));
         }
-        if assets.iter().chain(&pictures).any(|(_, at)| *at == 0) {
+        if assets.iter().chain(&pictures).any(|(_, at)| *at == 0) || assets.iter().any(|(asset, _)| *asset >= ASSETS) {
             return Err(bad("a moment refers to nothing"));
         }
         let state = words.iter().enumerate().filter(|(i, _)| !COUNTS.contains(i)).map(|(_, word)| *word).collect();
