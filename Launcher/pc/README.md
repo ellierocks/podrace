@@ -234,9 +234,6 @@ python3 pc/checks.py /path/to/LegoStarwars.exe target/debug quick
 python3 pc/checks.py --list
 ```
 
-`pc/status-test.py` compares every step of the status screens with and without Nocuts Noships, when nobody presses anything and
-when Player 1 taps. It needs a build with `PODRACE_PC_MOD_FOLDERS=pc/test-mods`, and its first lines say how to run it.
-
 On Star it needs nothing around it: it takes one `heavy` slot and a hidden desktop by itself. `quick` takes about
 three minutes and also checks that a wrong hash, a drift and repairs are still noticed, that a replay shows the same
 after a jump as when it's played to there, and that a part of a video is the same from a stored moment. `rooms1`,
@@ -244,6 +241,9 @@ after a jump as when it's played to there, and that a part of a video is the sam
 check of a replay, for a recording of each room. After a fix, add `--rooms 40-43` to rerun only the rooms it touches,
 and `--seed` for other random pads. `cuts` and `soaks` run at the game's pace, about 8 and 30 minutes, so leave them
 for a release.
+
+`pc/status-test.py` compares every step of the status screens with and without Nocuts Noships, when nobody presses anything and
+when Player 1 taps. It needs a build with `PODRACE_PC_MOD_FOLDERS=pc/test-mods`, and its first lines say how to run it.
 
 ### The rollback test
 
