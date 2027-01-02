@@ -580,7 +580,7 @@ std::optional<u64> FirstHash(std::span<const u8> packed, u64 compat_hash)
   return opened ? std::optional<u64>(opened->states[0].game) : std::nullopt;
 }
 
-bool Unpack(std::span<const u8> packed, StateStore* to)
+bool Unpack(std::span<const u8> packed, StateStore* to, int wanted)
 {
   const auto opened = Open(packed, std::nullopt);
   if (!opened)
@@ -598,6 +598,7 @@ bool Unpack(std::span<const u8> packed, StateStore* to)
     std::array<std::span<const u8>, 4> parts;
     std::array<std::vector<u8>, 4> bytes;
     std::array<std::promise<bool>, 4> done;
+    std::array<std::shared_future<bool>, 4> ready;
   };
   std::vector<std::unique_ptr<Packed>> groups;
   std::vector<std::function<void()>> work;
@@ -618,6 +619,7 @@ bool Unpack(std::span<const u8> packed, StateStore* to)
       return false;
     for (size_t i = 0; i < 4; ++i)
     {
+      group->ready[i] = group->done[i].get_future().share();
       work.push_back([group = group.get(), i, size = sizes[i]] {
         group->bytes[i].resize(size);
         group->done[i].set_value(Decompress(group->parts[i], group->bytes[i]));
@@ -633,16 +635,59 @@ bool Unpack(std::span<const u8> packed, StateStore* to)
   const auto reader = DiscRefs::BootReader();
   std::array<std::vector<u8>, SEEK_SECTIONS> sections;
   size_t next = 0;
+  // Each group's parts, once they are unpacked. False if they are damaged.
+  const auto take = [](Packed& group, std::array<Taker, 4>* from) {
+    bool ok = true;
+    for (size_t i = 0; i < 4; ++i)
+    {
+      ok = group.ready[i].get() && ok;
+      (*from)[i].rest = group.bytes[i];
+    }
+    return ok;
+  };
+  // Storing them all takes most of the time, and nobody has to wait for that to go to one of them.
+  const auto after = std::ranges::upper_bound(opened->states, wanted, {}, &State::frame);
+  const size_t first = after - opened->states.begin();
+  if (first > 1)
+  {
+    for (const auto& group : groups)
+    {
+      std::array<Taker, 4> from;
+      if (next == first || !take(*group, &from))
+        break;
+      std::vector<SeekChange::Page> changed;
+      std::vector<DiscRefs::Part> on_disc;
+      for (u32 left = group->states; left != 0 && next < first; --left, ++next)
+      {
+        on_disc.clear();
+        if (!TakePages(opened->states[next], &from, &sections, &changed, &on_disc) ||
+            (!on_disc.empty() && (!reader || !DiscRefs::ReadParts(*reader, std::move(on_disc)))))
+        {
+          return false;
+        }
+      }
+    }
+    const State& state = opened->states[first - 1];
+    SeekChange change;
+    change.whole = true;
+    change.image.host_only = state.host_only;
+    if (state.flags & kLeavesOut)
+      change.image.left_out.emplace_back();
+    const auto image = SeekSections(change.image);
+    for (size_t i = 0; i < sections.size(); ++i)
+      *image[i] = std::exchange(sections[i], {});
+    if (next != first || GameHash(change.image) != state.game ||
+        !to->Append(state.frame, change, state.game))
+    {
+      return false;
+    }
+    next = 0;
+  }
   for (const auto& group : groups)
   {
-    bool ok = true;
-    for (auto& done : group->done)
-      ok = done.get_future().get() && ok;
-    if (!ok)
-      return false;
     std::array<Taker, 4> from;
-    for (size_t i = 0; i < 4; ++i)
-      from[i].rest = group->bytes[i];
+    if (!take(*group, &from))
+      return false;
     for (u32 left = group->states; left != 0; --left, ++next)
     {
       if (next >= opened->states.size())

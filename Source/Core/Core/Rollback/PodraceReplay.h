@@ -105,6 +105,8 @@ constexpr u8 kMarkerStretch = 9;
 // Only in a cache of states: the game keeps a picture here for a wipe within a level, where no load
 // begins (KeptPictureMarker).
 constexpr u8 kMarkerKeptPicture = 10;
+// Its `flags` where the game stops showing any such picture, also one from a pause or a load.
+constexpr u8 kKeptPictureGone = 1;
 // Only in a cache of states: with `flags` 1 the game draws nothing from here on, so that the picture
 // from before stays on screen, as in most of a load. With 0 it draws again.
 constexpr u8 kMarkerFrozen = 11;

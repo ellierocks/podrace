@@ -80,6 +80,8 @@ constexpr int LEVEL_STATE_GAP = 30;
 constexpr int WHOLE_STATE_EVERY = 60 * 60;
 // Shorter parts of a run aren't worth another process's time to get there.
 constexpr int MIN_STRETCH = 60 * 10;
+// How long a process that fills in waits for the first jump of the one that watches.
+constexpr s64 FILL_AFTER_MS = 8000;
 // Restoring a state takes about as long as replaying this many frames.
 constexpr int JUMP_WORTH = 30;
 // A right picture is worth replaying this many frames for, which takes under a second.
@@ -188,7 +190,8 @@ struct Player
   // Compares the game with the first of those, and then puts them where every process finds them.
   std::future<void> unpacking;
   // When the state before this one was stored or gone to.
-  s64 stored_ms = 0;
+  u64 stored_busy = 0;
+  int stored_frame = 0;
   // The last state that was stored or gone to with all of the memory.
   int last_whole = 0;
   // What to compare once the process playing ahead has got there: UsedRamHash by frame.
@@ -478,9 +481,11 @@ void UseRecordedStates(Core::System& system, Player& player)
     std::fflush(stdout);
     return;
   }
-  player.unpacking = std::async(std::launch::async, [&player, states, to] {
+  const int lead = VideoExport::Wanted() ? VIDEO_LEAD : ARRIVE_FRAMES - 1;
+  const int wanted = TheSettings()->prepare ? -1 : std::max(player.target - lead, 0);
+  player.unpacking = std::async(std::launch::async, [&player, states, to, wanted] {
     const s64 began = NowMs();
-    if (RecordedStates::Unpack(*states, to))
+    if (RecordedStates::Unpack(*states, to, wanted))
     {
       NOTICE_LOG_FMT(ROLLBACK, "Replay: {} states from the recording, {} KB, in {} ms",
                      to->Frames().size(), states->size() >> 10, NowMs() - began);
@@ -491,6 +496,19 @@ void UseRecordedStates(Core::System& system, Player& player)
     std::printf("lk {\"recorded_states\":\"damaged\"}\n");
     std::fflush(stdout);
   });
+}
+
+// How long the game takes to play, in microseconds on some computer. That it is the same whenever a
+// run is played, whatever else this computer does, is what the recording's states are spread by.
+u32 PlayingCost(u64 busy_ticks, int frames)
+{
+  return static_cast<u32>(std::min<u64>(busy_ticks / 1750 + u64(std::max(frames, 0)) * 1275, ~0u));
+}
+
+u64 BusyTicks(Core::System& system)
+{
+  const auto& timing = system.GetCoreTiming();
+  return timing.GetTicks() - timing.GetIdleTicks();
 }
 
 // Until the process that does the above is through with it.
@@ -738,6 +756,13 @@ void Start(Core::System& system, Player& player)
     if (s.use_recorded && (s.prepare || VideoExport::Wanted()))
       WaitForRecordedStates(system, player);
     player.filling = s.use_recorded && s.prepare && HasCheckedStates(player);
+    // The first jump of whoever watches gets all of the processor.
+    const s64 until = NowMs() + FILL_AFTER_MS;
+    while (player.filling && !player.cache.Watching() && NowMs() < until &&
+           Core::GetState(system) != Core::State::Stopping)
+    {
+      std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
     PollCache(player);
     if (s.prepare)
     {
@@ -900,6 +925,14 @@ void SampleLiveMarkers(Core::System& system, Player& player, int frame, bool* le
         player.cache.StoreMarker(m);
     }
   }
+  if (player.last_shows_kept_picture && !prog->shows_kept_picture)
+  {
+    const PodraceReplay::Marker m{static_cast<u32>(frame), PodraceReplay::kMarkerKeptPicture,
+                                  PodraceReplay::kKeptPictureGone, 0};
+    player.wipes.push_back(m);
+    if (!player.OnlyForward())
+      player.cache.StoreMarker(m);
+  }
   // On the way to another level, the picture is the one from when its load began.
   const bool leaving = loading && prog->pending != prog->level;
   if (!std::exchange(player.last_shows_kept_picture, prog->shows_kept_picture) &&
@@ -1059,6 +1092,8 @@ void UpdateSeek(Player& player, int frame, bool new_target)
   {
     if (std::exchange(player.arriving, false))
     {
+      if (TheSettings()->view)
+        player.cache.SetWatching();
       NOTICE_LOG_FMT(ROLLBACK, "Replay: at frame {} in {} ms, {} of them replayed", frame,
                      now - s_seek_started_ms.load(std::memory_order_relaxed),
                      new_target ? 0 : frame - player.seek_begin);
@@ -1164,18 +1199,26 @@ bool Jump(Core::System& system, Player& player, int limit, int* frame)
     player.jumped = player.landed = true;
     player.seen_from = *best;
     player.clock.Jumped();
-    player.stored_ms = NowMs();
+    player.stored_busy = BusyTicks(system);
+    player.stored_frame = *best;
     return true;
   }
   return false;
 }
 
-// The marker of the kept picture that the game shows at `frame` when it isn't there, or -1.
+// The marker of the kept picture that the game shows at `frame` when it isn't there, or -1. Also if
+// the game is known to be done with it before the target, as then nobody gets to see it.
 int MissingPicture(Core::System& system, const Player& player, int frame)
 {
   const auto progress = PodraceReplay::ReadLsw1Progress(system);
   const int marker = progress && progress->shows_kept_picture ? KeptPictureAt(player, frame) : -1;
-  return marker > 0 && marker != player.kept_picture ? marker : -1;
+  if (marker <= 0 || marker == player.kept_picture)
+    return -1;
+  const bool gone = std::ranges::any_of(player.wipes, [&](const PodraceReplay::Marker& m) {
+    return m.flags == PodraceReplay::kKeptPictureGone && static_cast<int>(m.frame) > frame &&
+           static_cast<int>(m.frame) <= player.target - ARRIVE_FRAMES;
+  });
+  return gone ? -1 : marker;
 }
 
 // A jump into a pause, a wipe or a load leaves out the frame whose picture the game shows there, so
@@ -1184,7 +1227,10 @@ int MissingPicture(Core::System& system, const Player& player, int frame)
 bool FetchPicture(Core::System& system, Player& player, int* frame, bool landed)
 {
   const int kept = MissingPicture(system, player, *frame);
-  const int frozen = landed ? FrozenSince(player, *frame + 1) : -1;
+  int frozen = landed ? FrozenSince(player, *frame + 1) : -1;
+  // Nor does anybody see that one if the game draws again before the target.
+  if (frozen != FrozenSince(player, std::max(*frame + 1, player.target - ARRIVE_FRAMES + 1)))
+    frozen = -1;
   int from = kept;
   int until = kept;
   if (frozen > 0)
@@ -1195,6 +1241,9 @@ bool FetchPicture(Core::System& system, Player& player, int* frame, bool landed)
   }
   if (from < 0)
     return false;
+  // Only the one state to play from may be there so far.
+  if (player.unpacking.valid())
+    WaitForRecordedStates(system, player);
   const auto before = Nearest(player, from - 1);
   if (!before || !WorthGoingBack(player, *before, from) || !Jump(system, player, from - 1, frame))
     return false;
@@ -1609,8 +1658,9 @@ void StoreState(Core::System& system, Player& player, int frame, bool level_chan
   const bool whole =
       player.whole && (player.cache.WasDistrusted() || frame - last_whole >= WHOLE_STATE_EVERY);
   const bool leave_out = frame > 0 && !whole;
-  const s64 now = NowMs();
-  change.cost = static_cast<u32>(now - std::exchange(player.stored_ms, now));
+  const u64 busy = BusyTicks(system);
+  change.cost = PlayingCost(busy - std::exchange(player.stored_busy, busy),
+                            frame - std::exchange(player.stored_frame, frame));
   if (!leave_out)
     player.last_whole = frame;
   if (!s.prepare)

@@ -354,6 +354,9 @@ public:
   void Close();
   // Whether others see new states.
   bool Shares() const { return m_shares; }
+  // Whoever watches says when the first picture is there.
+  void SetWatching();
+  bool Watching() const;
   // Nobody else waits for the states to start from after this.
   void GiveUpStart();
   // Opens the store of the states to start from, for this process to fill. Null if another did.
@@ -436,8 +439,10 @@ private:
 
   StateStore::Disc OpenDisc();
   // In m_numbers: for each store, whether it is known to be wrong, then whether anything can be
-  // claimed, then what was.
+  // claimed, whether someone is watching, then what was claimed.
   static constexpr size_t kClaimsOpen = 2 + kMaxHelpers;
+  static constexpr size_t kWatching = kClaimsOpen + 1;
+  static constexpr size_t kClaims = kWatching + 1;
 
   static constexpr size_t kStart = ReplayPlaces::kStart;
   SharedNumbers m_numbers;

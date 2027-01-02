@@ -120,6 +120,17 @@ StateStore* ReplayCache::OpenStart()
   return nullptr;
 }
 
+void ReplayCache::SetWatching()
+{
+  if (!m_numbers.All().empty())
+    m_numbers.All()[kWatching].store(1);
+}
+
+bool ReplayCache::Watching() const
+{
+  return m_numbers.All().empty() || m_numbers.All()[kWatching].load() != 0;
+}
+
 void ReplayCache::GiveUpStart()
 {
   if (!m_numbers.All().empty())
@@ -480,7 +491,7 @@ bool ReplayCache::Claim(int frame)
   const auto numbers = m_numbers.All();
   if (numbers.empty() || numbers[kClaimsOpen].load() == 0)
     return false;
-  for (std::atomic<u32>& claimed : numbers.subspan(kClaimsOpen + 1))
+  for (std::atomic<u32>& claimed : numbers.subspan(kClaims))
   {
     u32 nobody = 0;
     if (claimed.compare_exchange_strong(nobody, static_cast<u32>(frame) + 1))
@@ -497,7 +508,7 @@ void ReplayCache::ForgetClaims(bool more_to_come)
   if (numbers.empty())
     return;
   numbers[kClaimsOpen].store(0);
-  for (std::atomic<u32>& claimed : numbers.subspan(kClaimsOpen + 1))
+  for (std::atomic<u32>& claimed : numbers.subspan(kClaims))
     claimed.store(0);
   numbers[kClaimsOpen].store(more_to_come ? 1 : 0);
 }

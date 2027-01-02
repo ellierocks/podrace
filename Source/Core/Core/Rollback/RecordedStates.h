@@ -51,7 +51,7 @@ std::vector<u8> Pack(ReplayCache& cache, u64 compat_hash, int last_frame,
 std::optional<u64> FirstHash(std::span<const u8> packed, u64 compat_hash);
 
 // Puts them in `to`, and everything else that is known of the recording. False if they are damaged,
-// with those before that there.
-bool Unpack(std::span<const u8> packed, StateStore* to);
+// with those before that there. The one to play to `wanted` from comes first, well before the others.
+bool Unpack(std::span<const u8> packed, StateStore* to, int wanted = -1);
 }  // namespace RecordedStates
 }  // namespace Rollback::LinkReplay

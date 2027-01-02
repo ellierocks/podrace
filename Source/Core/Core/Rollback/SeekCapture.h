@@ -46,7 +46,7 @@ struct SeekChange
   std::vector<Page> pages;
   // The contents of `pages`, one after the other.
   std::vector<u8> bytes;
-  // How many milliseconds it took to play here from the state before it.
+  // What it takes to play here from the state before it (PlayingCost in LinkReplay.cpp).
   u32 cost = 0;
 };
 
