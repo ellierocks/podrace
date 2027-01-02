@@ -9,6 +9,10 @@ Before proposing or building a feature, read what is [out of scope](docs/ROADMAP
   contains [GGPO](docs/ROLLBACK.md#ggpo) itself.
 - Open each PR from `main` with auto-merge (squash) on, and watch it until it merges, fixing failed checks and conflicts
   yourself by merging `main` into it. Don't stack PRs: add to the unmerged one instead.
+- Ship in slices. Open the PR as soon as what was asked for is fixed and checked, and carry on in a new PR from `main`
+  once it merges. A bug that was already in `main`, and anything Ellie asks for after the PR is open, is a later PR too.
+  Don't keep finished work in a branch while you look for more to fix.
+- A check you had to build to find a fault goes into the PR with its recordings, so the next thread starts with it.
 - Don't hold a PR for in-game checks: Ellie tests in a beta. Put what she should try, and what you couldn't check, under
   `## To try` in its description, which `publish-beta.sh` collects.
 - Players read `feat`, `fix` and `perf` titles under What's new. Title work they can't notice `build`, `test`, `ci`,
