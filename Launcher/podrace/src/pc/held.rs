@@ -50,8 +50,6 @@ pub struct Held {
     /// When Wine started.
     around: Around,
     looked: Instant,
-    /// A game started before the check was done, so there will be no answer.
-    unchecked: bool,
 }
 
 impl Held {
@@ -65,9 +63,8 @@ impl Held {
         };
         Self {
             prefix: prefix.to_path_buf(),
-            around: Around::now(),
+            around: Around::now(prefix),
             looked: Instant::now(),
-            unchecked: false,
             program: Watcher::start(command, Arc::new(|| {})),
         }
     }
@@ -77,25 +74,18 @@ impl Held {
         self.prefix == prefix && self.program.seen().dxvk_passed
     }
 
-    /// A game starts in this prefix. Whether DXVK worked there: if that isn't known yet, the game finds out itself,
-    /// and this stops asking, as on a slow computer the two would hold each other up.
-    pub fn game_starts(&mut self, prefix: &Path) -> bool {
-        let passed = self.dxvk_passed(prefix);
-        self.unchecked |= !passed && self.prefix == prefix;
-        if self.unchecked {
-            self.program.tell("game\n");
-        }
-        passed
+    pub fn is_in(&self, prefix: &Path) -> bool {
+        self.prefix == prefix
     }
 
-    /// Whether this is what the next game in the prefix needs.
-    pub fn fits(&self, prefix: &Path) -> bool {
-        self.prefix == prefix && !self.unchecked
+    /// Not yet while it waits for the Wine before it to end.
+    pub fn up(&self) -> bool {
+        self.program.running()
     }
 
     /// Whether Wine may find something else if it started now.
     pub fn stale(&self) -> bool {
-        self.around != Around::now()
+        self.around != Around::now(&self.prefix)
     }
 
     /// The same, looking only now and then.
@@ -116,7 +106,7 @@ impl Held {
 /// What a game that starts now has of it.
 #[derive(Clone, Copy)]
 pub struct ForGame {
-    /// It was ended for this game, which starts a Wine of its own.
+    /// An older one may still be ending. The game waits for that, and starts one of its own.
     pub stale: bool,
     pub dxvk_passed: bool,
 }
@@ -129,8 +119,8 @@ struct Around {
 }
 
 impl Around {
-    fn now() -> Self {
-        Self { controllers: controllers(Path::new("/dev/input")), screens: wayland::layout() }
+    fn now(prefix: &Path) -> Self {
+        Self { controllers: controllers(Path::new("/dev/input")), screens: wayland::layout(own_wine::on_wayland(prefix)) }
     }
 }
 
@@ -249,14 +239,14 @@ mod tests {
             move || Ok(hold_command(&runner, &prefix))
         };
         let program = Watcher::start(command, Arc::new(|| {}));
-        let mut held = Held { prefix: prefix.clone(), program, around: Around::default(), looked: Instant::now(), unchecked: false };
+        let held = Held { prefix: prefix.clone(), program, around: Around::default(), looked: Instant::now() };
         let until = Instant::now() + Duration::from_secs(20);
         while !held.dxvk_passed(&prefix) {
             assert!(Instant::now() < until, "it said nothing");
             std::thread::sleep(Duration::from_millis(5));
         }
-        assert!(held.game_starts(&prefix) && held.fits(&prefix));
-        assert!(!held.dxvk_passed(data.path()) && !held.fits(data.path()));
+        assert!(held.up() && held.is_in(&prefix));
+        assert!(!held.dxvk_passed(data.path()) && !held.is_in(data.path()));
         let asked = std::fs::read_to_string(prefix.join("asked")).unwrap();
         let (option, id) = asked.trim().split_once(' ').unwrap();
         assert_eq!(option, "--hold");
@@ -266,27 +256,20 @@ mod tests {
         assert!(!process.exists());
     }
 
+    /// While this one waits for the Wine before it to end, a game that didn't would start in that.
     #[test]
-    #[cfg(target_os = "linux")]
-    fn a_game_that_starts_first_is_told() {
-        let prefix = tempfile::tempdir().unwrap();
-        let heard = prefix.path().join("heard");
-        let mut command = Command::new("sh");
-        command.args(["-c", "read line; echo \"$line\" > heard; exec cat"]).current_dir(prefix.path());
-        let program = Watcher::start(move || Ok(command), Arc::new(|| {}));
-        let mut held =
-            Held { prefix: prefix.path().into(), program, around: Around::default(), looked: Instant::now(), unchecked: false };
-        assert!(!held.game_starts(Path::new("/another")) && held.fits(prefix.path()));
-        let until = Instant::now() + Duration::from_secs(20);
-        // None is started if it wasn't there yet.
-        while !std::fs::read_to_string(&heard).is_ok_and(|line| line == "game\n") {
-            assert!(Instant::now() < until, "it heard nothing");
-            if held.program.running() {
-                assert!(!held.game_starts(prefix.path()));
-            }
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        assert!(!held.fits(prefix.path()));
+    fn a_game_waits_for_the_wine_before() {
+        let data = tempfile::tempdir().unwrap();
+        let (over, before) = std::sync::mpsc::channel::<()>();
+        let program = Watcher::start(move || before.recv().map_err(|e| e.to_string()).and(Err("no Wine".into())), Arc::new(|| {}));
+        let mut app = crate::ui::previews::app(data.path(), true);
+        let held = Held { prefix: data.path().into(), program, around: Around::now(data.path()), looked: Instant::now() };
+        assert!(!held.stale());
+        app.held_wine = Some(held);
+        // After a quick reset the game goes on in the same one.
+        assert!(!app.wine_for_game(data.path(), true).stale && app.held_wine.is_some());
+        assert!(app.wine_for_game(data.path(), false).stale && app.held_wine.is_none());
+        drop(over);
     }
 
     /// What a start of the launcher's takes, to the first line of the game's log with PODRACE_TEST_START_MARK in it.

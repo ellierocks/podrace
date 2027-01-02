@@ -45,7 +45,7 @@ The PC runner uses the same contract as the emulator, so rooms treat both alike.
 
 - `--hold` keeps Wine running for the next game, and nothing else (`Launcher/podrace/src/pc/held.rs` says when). It writes
   `dxvk passed` once DXVK has drawn there. The launcher then starts the game with `PODRACE_PC_DXVK_PASSED=1`, which skips the
-  game's own check, as after a quick reset. A line on its input stops a check that isn't done, for a game that starts now.
+  game's own check, as after a quick reset.
 - `--pads` reports the controllers for the launcher's Controls page (`pads.c`).
 
 `--dxvk-probe` is that check. Its exit code is 0 if DXVK works.

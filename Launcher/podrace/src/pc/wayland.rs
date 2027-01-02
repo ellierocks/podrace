@@ -45,11 +45,12 @@ pub fn effect() -> Option<Effect> {
     None
 }
 
-/// The desktop's screens as Wine finds them when it starts: their places, sizes, rates and which one is the main one.
-/// Only to compare with another time. Takes about a millisecond.
-pub fn layout() -> String {
+/// The desktop's screens as a Wine on X11 or Wayland finds them when it starts: their places, sizes, rates and which one
+/// is the main one. Only to compare with another time. Takes about a millisecond.
+#[cfg_attr(not(target_os = "linux"), allow(unused_variables))]
+pub fn layout(on_wayland: bool) -> String {
     #[cfg(target_os = "linux")]
-    return format!("{:?} {:?}", desktop::x11_layout(), desktop::wayland_layout());
+    return format!("{:?}", if on_wayland { desktop::wayland_layout() } else { desktop::x11_layout() });
     #[cfg(not(target_os = "linux"))]
     String::new()
 }
@@ -196,9 +197,11 @@ mod tests {
     #[cfg(target_os = "linux")]
     fn what_this_desktop_says() {
         eprintln!("{:?} x11 {:?} effect {:?}", desktop::screens(), desktop::x11_screens(), effect());
-        let began = std::time::Instant::now();
-        let layout = layout();
-        eprintln!("{layout} in {:?}", began.elapsed());
-        assert_eq!(layout, self::layout());
+        for on_wayland in [false, true] {
+            let began = std::time::Instant::now();
+            let layout = layout(on_wayland);
+            eprintln!("{layout} in {:?}", began.elapsed());
+            assert_eq!(layout, self::layout(on_wayland));
+        }
     }
 }

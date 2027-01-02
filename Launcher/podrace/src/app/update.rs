@@ -146,7 +146,7 @@ impl App {
             self.held_wine = None;
             return;
         };
-        let fits = self.held_wine.as_mut().is_some_and(|held| held.fits(&prefix) && !held.stale_by(now));
+        let fits = self.held_wine.as_mut().is_some_and(|held| held.is_in(&prefix) && !held.stale_by(now));
         // Another program that is in there keeps Wine up as it is.
         let others = self.in_game() || self.video.is_some() || self.pc_pads.is_some() || self.pc_preparer.busy();
         if !fits && !others {
@@ -174,8 +174,13 @@ impl App {
     /// What the PC game that starts now in this prefix has of the Wine there. After a reset (`again`) it goes on with
     /// the controllers as they were.
     pub(crate) fn wine_for_game(&mut self, prefix: &std::path::Path, again: bool) -> pc::held::ForGame {
-        let stale = self.held_wine.take_if(|held| !again && held.stale()).is_some();
-        let dxvk_passed = self.held_wine.as_mut().is_some_and(|held| held.game_starts(prefix));
+        // Those that play replays unseen would keep an older one up.
+        self.pc_preparer.pause();
+        let stale = self.held_wine.take_if(|held| !again && (held.stale() || !held.up())).is_some();
+        // What films the game or draws on it can keep DXVK from working, and wasn't there for the check.
+        let display = self.settings.pc_display();
+        let alone = !display.obs_capture && !display.mangosplit;
+        let dxvk_passed = alone && self.held_wine.as_ref().is_some_and(|held| held.dxvk_passed(prefix));
         pc::held::ForGame { stale, dxvk_passed }
     }
 

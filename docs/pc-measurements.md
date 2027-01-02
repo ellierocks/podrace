@@ -674,25 +674,26 @@ GameCube game is gone in 0.34 s. A PC room took 8.3 s until both played.
 
 Main before the change against the change, 2 January 2027, on Star (Ryzen 7 3700X, RTX 3070 Ti, Linux), load 2 to 13, with Proton 11.0-3.
 Seconds from the launcher's own start of the game to its first picture, both ways in turn. Median, and the lowest and highest.
-The rows below the first two are from before the Wines shared their files.
+The rows below the first three are from before the Wines shared their files, other than the one for two threads.
 
 | PC game on Linux | Before | After |
 |---|---|---|
-| Solo, 6 each | 2.66 (2.58–2.74) | 1.14 (1.12–1.19), 2.3× |
+| Solo, 5 each | 2.60 (2.58–3.19) | 1.12 (1.10–1.12), 2.3× |
+| Solo, an earlier version of the change, 6 each | 2.66 (2.58–2.74) | 1.14 (1.12–1.19), 2.3× |
 | The same in a busier moment, 3 each | 3.31 (2.98–3.49) | 1.63 (1.37–1.81), 2.0× |
 | Solo, before the Wines shared their files, 6 each | 2.57 (2.56–2.68) | 1.04 (1.02–1.05), 2.5× |
 | Both games of a room, on one computer, 4 each | 3.23 (3.17–3.64) | 1.54 (1.47–1.60), 2.1× |
 | A quick reset, by ending the game and starting it again, 4 each | 2.31 (2.23–2.69) | 1.03 (0.99–1.06), 2.2× |
 | In the Wine for Wayland, 4 each | 2.40 (2.32–2.64) | 1.07 (1.04–1.20), 2.2× |
-| Two threads of one core, 4 each | 2.91 (2.88–2.98) | 1.20 (1.20–1.22), 2.4× |
+| Two threads of one core, 4 each | 2.82 (2.81–2.86) | 1.24 (1.22–1.25), 2.3× |
 | Game and Wine not in memory, 3 each | 2.66 (2.64–2.69) | 1.06 (1.04–1.22), 2.5× |
 
 The launcher keeps a small program running in the game's Wine (`podrace-pc.exe --hold`), so Wine and its desktop are up. That program also
 makes the check for DXVK, which took the game 0.3 s. `starts_the_game` in `pc/held.rs` takes these numbers again.
 
-**Play pressed while that program is still starting,** which takes 1.6 s: 2.55 s at once, 2.16 after 0.4 s, 1.50 after 1 s, and 0.98 after
-1.8 s. On two threads the two checks for DXVK got in each other's way at first, and a start at once took 3.16 s. Now that program leaves the
-check to the game: 2.93 s, where a start without it took 3.12 in the same runs.
+**Play pressed while that program is still starting,** which takes 1.6 s: 2.55 s at once, 2.27 after 0.4 s, 1.55 after 1 s, and 1.05 after
+1.8 s, where one without that program took 2.62 (4 each). On two threads of one core the two checks for DXVK get in each other's way: 3.04 s
+at once (2.74–4.39), where one without took 2.82 (10 each).
 
 **What it costs while it waits:** 105 to 113 MB in 11 programs, and 5 ms of processor time a second. Wine's controller driver wakes 1,000 times
 a second meanwhile. So it ends after 5 minutes without input, or one behind another window.
