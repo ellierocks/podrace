@@ -204,6 +204,7 @@ wine target/debug/snapshot-test.exe
 wine target/debug/seal-test.exe
 wine target/debug/soft-sound-test.exe
 wine target/debug/video-test.exe
+wine target/debug/device-table-test.exe
 wine target/debug/input-test.exe
 wine target/debug/watch-test.exe
 ```
