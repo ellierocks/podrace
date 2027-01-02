@@ -53,7 +53,7 @@ list, and the file goes with the last one. **Export…** on PC saves the whole f
 
 ### Practice
 
-Turn on **Practice**, under **Save a replay** on **Play**, before you start the game. The replay then says **Practice** and isn't
+Turn on **Practice**, beside **Save a replay** on **Play**, before you start the game. The replay then says **Practice** and isn't
 taken for a run:
 
 - **It's one replay** for as long as the game is open, and not a row for each attempt. On GameCube, **New Game** still starts
@@ -78,6 +78,8 @@ the mods and codes that the run used.
 
 The controls appear along the bottom when you move the mouse, pause or jump, and leave after 2.5 seconds. They never cover
 the picture. To keep them away, for a clean recording, press `H` or click **Hide**. `H` brings them back.
+
+A PC replay takes the keyboard, the mouse and the first Xbox controller, but not a GameCube controller.
 
 | | Keys | GameCube controller | Xbox controller |
 |---|---|---|---|
@@ -143,6 +145,10 @@ every three processor threads and at most eight, so it takes most of the process
 render. Podrace then joins the video and sound. **Stop** cancels the export. When it's ready, click **Play video**
 or **Show in folder**.
 
+**The mods that were on during the run are in the picture,** and you can't take them out afterwards. On GameCube that includes
+**Nametags**, which is on at first. Turn off what you don't want to see on **Mods** before the run. A GameCube video is 4:3, or 16:9
+if *Settings → Game → Aspect ratio* is **Force 16:9**.
+
 On PC each of those games starts right at its own part once the run's timeline is filled in, as for
 [jumping](#watch-a-replay), so one chapter of a long run is ready in seconds wherever it is. Before that, a game first has to
 play up to its part unseen, which takes a second or two for every minute of the run that comes before it.
@@ -150,9 +156,9 @@ play up to its part unseen, which takes a second or two for every minute of the 
 A chapter's video starts two seconds before it and ends three seconds after. When a PC run was made of several recordings, the
 time that the game was closed between them is black. Resets within a sitting keep the whole wait. Between separate
 sittings the video keeps up to 15 seconds of the break. This doesn't change the run's recorded time. A combined run has **Video…** in its row, which saves all of it at the
-sharpness you chose last.
+sharpness you chose last. On GameCube its recordings follow each other with nothing between them.
 
-It uses the encoder of an NVIDIA, AMD or Intel graphics card if there is one, and the processor otherwise.
+It uses the encoder of an NVIDIA or AMD graphics card if there is one, and the processor otherwise, also with Intel's graphics.
 
 ## Whether a run is complete
 
@@ -195,7 +201,7 @@ When a replay reaches the end, Podrace says how it went.
 |---|---|
 | **Verified** | It played from start to end without a jump, and matched the recording all the way. On PC the unseen playback counts too, so you can jump around and still get it |
 | **Matched all console samples from start to end** (Wii) | Every check in a recording from a real Wii matched |
-| **Not verified** or **Played (seeked, not verified)** | It reached the end, but you jumped, started from a chapter, or the recording has a part that can't be checked. Watch from the start without jumping |
+| **Not verified** (GameCube), or **Unverified** in the controls (PC) | You jumped, started from a chapter, or the recording has a part that can't be checked. Watch from the start without jumping |
 | **Played with 1 correction**, or more (PC) | It differed somewhere, and a state saved in the file put it right. The places are listed. Fine for watching, but not verified |
 | **Played, but the file has nothing to check it with** (PC) | The recording is too short, or has no checks in it |
 | **Not verified**, as the games were matched again (GameCube co-op) | The two games came apart during the run, and Podrace [put that right](../LSW1.md#recovering-a-gamecube-co-op-run). You can watch on past that |

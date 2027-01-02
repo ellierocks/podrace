@@ -113,8 +113,7 @@ the same way Podrace's own server runs. It fits Cloudflare's free plan, needs no
 own, and is always on `wss://`. It slows down guessing room codes in the same way as `podrace-server`, by the
 address Cloudflare reports for each player. [Launcher/cloudflare](../Launcher/cloudflare/README.md) has the
 steps: install Node.js 22.18 or newer, then `npm ci`, `npx wrangler login` and `npm run deploy`
-in `Launcher/cloudflare`. Players enter the `podrace.<your-subdomain>.workers.dev` address it
-prints.
+in `Launcher/cloudflare`. It prints an address, and players enter `wss://podrace.<your-subdomain>.workers.dev`.
 
 Shared shader lists always come from Podrace's own server, whichever room server you use.
 

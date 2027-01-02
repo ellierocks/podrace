@@ -62,9 +62,11 @@ GameCube game between a window and the whole screen.
 
 ## Change them
 
-Click a button or key on the page, then press the new one. **Esc** cancels.
+Click a key on the page, then press the new one. **Esc** cancels. On PC that's also how to change a controller's buttons.
 
-**GameCube.** A right-click clears one, and **Reset port 1**, or **2**, brings back that port's defaults. Under **Advanced**:
+**GameCube.** Click a gamepad's button and pick the new one from the list. With a GameCube adapter plugged in, keys and buttons are
+under **Keys and gamepad for port 1**, or **2**. A right-click clears a key, and **Reset port 1**, or **2**, brings back that port's
+defaults. Under **Advanced**:
 
 - **Import my Dolphin controls** copies ports 1 and 2 from a Dolphin you use. **Import from another Dolphin…** copies from a
   `GCPadNew.ini` that you pick, such as the one in a portable Dolphin's `User/Config`.
@@ -79,8 +81,8 @@ then **Controllers**, and **Configure** for port 1 or 2.
 - **Automatic** is the keyboard and the first controller you press a button on. In solo, Player 2 can press a button on a second
   controller of the same kind.
 - **Keyboard only** ignores controllers.
-- **A controller from the list.** Press a button on one to see which it is. On Linux, click **Look for controllers** if the list
-  is empty.
+- **A controller from the list.** Press a button on one to see which it is. On Linux, click **Look for controllers** first if it's
+  there. That sets up Wine, and from then on Podrace looks by itself.
 
 **Set all in order** then goes through every action, and **Reset player 1**, or **2**, puts back the keys, or the buttons if you
 picked a controller. A right-click picks from a list, which is how to set numpad keys and Caps Lock on Linux.

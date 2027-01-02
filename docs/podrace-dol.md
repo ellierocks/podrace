@@ -11,11 +11,15 @@ moderators.
 
 ## You need
 
-- The **USA disc** (`GL5E4F`, revision 0), and a Wii that reads GameCube discs.
+- The **USA disc** (`GL5E4F`, revision 0), and a Wii that reads GameCube discs. With any other disc or revision, `podrace.dol`
+  says so and doesn't start the game.
 - **[Swiss](https://github.com/emukidid/swiss-gc)**, the GameCube homebrew loader.
 - A **FAT32 SDHC card** (4 GB or more) in an SD adapter that goes in memory card slot B, with at least 17 MiB free, or 3 MiB for an hour. Use a
   spare card, or copy what's on it first.
 - Your usual memory card in slot A, a blank one, or none.
+- To watch, check or save your runs as a video on your computer: the same game as a [disc image](GC-GUIDE.md#you-need), USA and
+  revision 0, set up under **GameCube** in Podrace. **Change setup** on **Play** shows the revision beside **Find your game**.
+  Without one, Podrace still copies your runs and shows their times.
 
 ## Put it on the card
 
@@ -35,7 +39,7 @@ The file is also on the [release page](https://github.com/ellierocks/podrace/rel
 The bar is **yellow** while the last of it is being written. **Red** means that the card had errors and the recording stopped early.
 The game goes on, and what was recorded until then still plays. The bar can flicker, because the game draws over it.
 
-If you turn the Wii off without stopping, you only lose the last moments, and the run is marked **Cut off**.
+If you turn the Wii off without stopping, you only lose the last moments. The run is marked **Cut off** and plays up to there.
 
 ## Get your runs
 

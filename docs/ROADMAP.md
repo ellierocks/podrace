@@ -6,7 +6,6 @@ this plan on 30 December 2026. What was planned, tested and ruled for 1.0 is in 
 
 | Version | Goal |
 |---|---|
-| **1.0.x** | [Fix what's already known](#10x-fixes) |
 | **1.3** | [Better videos](#13-better-videos), the proof that runners send in |
 | **1.4** | [Make it yours](#14-make-it-yours): lightsaber colours and profile pictures |
 | **2.0** | [A new room system](#20-a-new-room-system) |
@@ -21,13 +20,7 @@ There are no dates. What players report can change the order.
 - **Replays from 1.0.0 on keep playing,** in 2.0 too. Files are never deleted by an update.
 - **New ideas go under [Not placed yet](#not-placed-yet)** until Ellie puts them in a version.
 
-## 1.0.x: fixes
-
-A review on 30 December 2026 found these, and none held up 1.0.
-
-All of them are fixed.
-
-### Still to try with people
+## Still to try with people
 
 Players have confirmed these, as Ellie passed on on 1 January 2027: PC co-op between two homes on Windows connects and plays,
 a few people finished full co-op runs on PC and said it worked great, a whole run was saved as a video on Windows, and many
@@ -45,13 +38,11 @@ These are still open. The [Windows check](pc-windows-check.md) is the tester's l
 Runners submit a video to [speedrun.com](https://www.speedrun.com/lsw), as they always have. Podrace makes that video quick to get from
 a replay.
 
-- A queue of several videos that survives a restart and lets a new game go first, and a run's video queued from its room.
-- Finished parts are kept, so a retry doesn't start again.
-- The length and the disk space needed are shown before saving, with a warning when there isn't enough.
-- **Copy YouTube chapters**, and the destination is remembered.
+- Done: the size and the disk space needed are shown before saving, with a question when there isn't enough.
+- **Copy YouTube chapters**.
+- A choice for smaller files.
 - Tests for cancelling, a missing source, a failed encoder and a full disk.
 - Faster exports. A change to what the games run raises `LINK_COMPAT`, so those go in together.
-- Deleting a replay can be undone.
 
 Experiments for faster exports, each measured separately on an otherwise idle Star, aiming for 5–8×. The first
 four and the sixth are done ([measurements](pc-measurements.md#pictures-read-where-the-game-left-them)): on half of
@@ -70,8 +61,8 @@ Star's processor, one PC game makes 1080p video 6.4 times as fast as played, whe
    does now for half of its time, and which makes what is read back from the card under half the size.
 8. Past the graphics card's encoder, which tops out at 7.5 times for 2560×1440 on Star's card and 16 times for
    1440×1080: smaller pictures, or a second encoder.
-9. A graphics card's encoder for those who have Intel's alone, who get x264 now, and a faster x264 setting for
-   larger files among the quality presets.
+9. A graphics card's encoder for those who have Intel's alone, who get x264 now, and a faster x264 setting that makes larger
+   files. The launcher tries Intel's already, but the FFmpeg that comes with Podrace is built without it.
 
 [slp2mp4](https://github.com/davisdude/slp2mp4) is a useful reference for resource scheduling, queued work and
 timestamps.
@@ -118,6 +109,7 @@ Don't build or propose these.
 | Downloading mods, or sending them between players | A player adds a file themselves |
 | Notes, bookmarks, favourites and side-by-side replays | Not worth the upkeep |
 | Videos that export by themselves | A player asks for each one |
+| A queue of videos that survives a restart, keeping the parts of a video that failed, remembering where it was saved, and undoing a deleted replay | A long run saves in minutes now, so they aren't worth it. They were planned for 1.3 until 1 January 2027 |
 | Targets for particular refresh rates | It already feels right at 165 Hz |
 | A leaderboard mode or a version shown on screen | The replay file says it |
 
@@ -130,7 +122,7 @@ report, and reference replays, which wait for a good full run.
 - Backups of saves that players can use, and a way to see and clear what Podrace stores.
 - A connection test that uses the game's own link, and a checklist before a run.
 - A list of the exact sources (Qt, the submodules at their commits, the build scripts) beside each release.
-- Clip marks while watching a replay, quality presets and Intel's video encoder.
+- Clip marks while watching a replay, and Intel's video encoder.
 - Watching a real Wii live on a PC without a capture card: Podrace plays the run from the recorder's data as it arrives. The receiving
   side is written and tested (`receiver.rs` and `stream.rs` in `Launcher/podrace/src/console_replays`), but nothing sends to it yet.
 
