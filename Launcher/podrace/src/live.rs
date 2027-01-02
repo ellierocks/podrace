@@ -15,7 +15,8 @@ use zstd::stream::raw::{CParameter, DParameter, Decoder, Encoder, InBuffer, Oper
 
 use crate::console_replays::TAG_CONSOLE_SAVE;
 use crate::gc_saves::Card;
-use crate::{pc_replays, replays};
+use crate::pc_replays::{self, ForGame};
+use crate::replays;
 
 /// A new recording starts. Its payload is `Game`'s number. No replay has this tag.
 const TAG_PART: u8 = 0xf0;
@@ -146,7 +147,8 @@ impl Tail {
         if !next_began(&self.next) {
             return Ok(false);
         }
-        let mut file = File::open(self.next.remove(0))?;
+        // A PC recording that was over before this got to it may be packed.
+        let mut file = File::open(ForGame::open(&self.next.remove(0))?)?;
         let mut magic = [0; 4];
         file.read_exact(&mut magic)?;
         let expected = if self.game == Game::Pc { b"PODP" } else { b"PODR" };
@@ -566,6 +568,25 @@ pub(crate) mod tests {
         }
         // Without the states it is small.
         assert!(source.sent.len() < 50_000, "{}", source.sent.len());
+    }
+
+    #[test]
+    fn a_recording_that_was_packed_before_it_was_read_arrives_whole() {
+        let temp = tempfile::tempdir().unwrap();
+        let recordings = [pc_recording(temp.path(), "a", 20), pc_recording(temp.path(), "b", 5)];
+        let expected = recordings.each_ref().map(|path| pads(path, 4));
+        let now = Instant::now();
+        let mut source = Source::new(Game::Pc, recordings[0].clone(), NOW).unwrap();
+        // The first is open when its game closes, and the next one isn't yet.
+        source.poll(now).unwrap();
+        source.goes_on(recordings[1].clone());
+        recordings.iter().for_each(|path| pc_replays::pack(path).unwrap());
+        assert_eq!(fs::read(&recordings[1]).unwrap()[4], 5);
+        source.end(now).unwrap();
+        let folder = tempfile::tempdir().unwrap();
+        let mut sink = Sink::new(Game::Pc, folder.path()).unwrap();
+        assert!(sink.take(0, source.since(0, now)).unwrap());
+        assert_eq!(sink.parts.iter().map(|path| pads(path, 4)).collect::<Vec<_>>(), expected);
     }
 
     #[test]

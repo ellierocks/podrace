@@ -77,27 +77,28 @@ pub fn pack(path: &Path) -> io::Result<()> {
     if first.len() + packed.len() >= whole.len() {
         return Ok(());
     }
-    let part = path.with_extension("part");
-    let write = || {
-        let mut file = File::create(&part)?;
-        file.write_all(&header(FORMAT_PACKED))?;
-        file.write_all(&first[HEADER_SIZE..])?;
-        file.write_all(&packed)?;
-        // The run is as old as this, not the packing.
-        file.set_modified(fs::metadata(path)?.modified()?)?;
-        file.sync_all()?;
-        // The recording goes for good, so what is on the disk now has to have all of it.
-        let mut again = Vec::with_capacity(whole.len());
-        as_recorded(File::open(&part)?)?.read_to_end(&mut again)?;
-        if again != whole {
-            return Err(io::Error::new(io::ErrorKind::InvalidData, "it came out different"));
-        }
-        if fs::metadata(path)?.len() != whole.len() as u64 {
-            return Err(io::Error::other("something still writes to it"));
-        }
-        crate::update::rename(&part, path)
-    };
-    write().inspect_err(|_| _ = fs::remove_file(&part))
+    // A name of its own, so that nothing else can write to it before it takes the recording's place.
+    let folder = path.parent().unwrap_or(Path::new("."));
+    let new = |path: &Path| File::options().read(true).write(true).create_new(true).open(path);
+    let mut part = tempfile::Builder::new().prefix(".packing-").suffix(".part").make_in(folder, new)?;
+    part.write_all(&header(FORMAT_PACKED))?;
+    part.write_all(&first[HEADER_SIZE..])?;
+    part.write_all(&packed)?;
+    // The run is as old as this, not the packing.
+    part.as_file().set_modified(fs::metadata(path)?.modified()?)?;
+    part.as_file().sync_all()?;
+    // Closed, as Windows renames no open file.
+    let part = part.into_temp_path();
+    // The recording goes for good, so what is on the disk now has to have all of it.
+    let mut again = Vec::with_capacity(whole.len());
+    as_recorded(File::open(&part)?)?.read_to_end(&mut again)?;
+    if again != whole {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "it came out different"));
+    }
+    if fs::metadata(path)?.len() != whole.len() as u64 {
+        return Err(io::Error::other("something still writes to it"));
+    }
+    crate::update::rename(&part, path)
 }
 
 /// A recording's file as the game reads it: its own, or one with what is packed in it, which goes when this does.
