@@ -24,6 +24,20 @@ namespace
 {
 constexpr size_t PAGES = 64 * 1024;  // Whole pages on every system.
 
+#if defined(_WIN32) || defined(__linux__)
+constexpr bool CAN_DISCARD = true;
+#else
+constexpr bool CAN_DISCARD = false;
+#endif
+
+// What clearing a space of whole pages leaves. Breakpoints everywhere would mean that it takes all
+// of its memory again.
+#ifdef _DEBUG
+constexpr u8 CLEARED = 0xCC;
+#else
+constexpr u8 CLEARED = CAN_DISCARD ? 0 : 0xCC;
+#endif
+
 class TestBlock : public Gen::X64CodeBlock
 {
 public:
@@ -60,8 +74,7 @@ GTEST_TEST(CodeBlock, ClearLeavesNoOldCodeAndKeepsChildren)
   const auto kept = child.Emit(3);
 
   parent.ClearCodeSpace();
-  EXPECT_TRUE(HoldsOnly(space, space[0]));
-  EXPECT_TRUE(space[0] == 0 || space[0] == 0xCC);
+  EXPECT_TRUE(HoldsOnly(space, CLEARED));
   EXPECT_EQ(parent.GetCodePtr(), space.data());
   EXPECT_EQ(kept(), 3);
 
@@ -88,27 +101,43 @@ GTEST_TEST(CodeBlock, ClearFillsASpaceThatSharesAPage)
   parent.FreeCodeSpace();
 }
 
+// Called directly, as ClearCodeSpace doesn't discard in debug builds.
 GTEST_TEST(CodeBlock, DiscardedPagesAreEmpty)
 {
-  void* const memory = Common::AllocateMemoryPages(4 * PAGES);
-  std::memset(memory, 0x55, 4 * PAGES);
-  u8* const bytes = static_cast<u8*>(memory);
-
-  // Never part of a page.
-  EXPECT_FALSE(Common::DiscardMemoryPages(bytes + 1, PAGES, false));
-  EXPECT_FALSE(Common::DiscardMemoryPages(bytes, PAGES + 1, false));
-  EXPECT_TRUE(HoldsOnly({bytes, 4 * PAGES}, 0x55));
-
-  if (Common::DiscardMemoryPages(bytes + PAGES, 2 * PAGES, false))
+  for (const bool executable : {false, true})
   {
+    SCOPED_TRACE(executable);
+    void* const memory = executable ? Common::AllocateExecutableMemory(4 * PAGES) :
+                                      Common::AllocateMemoryPages(4 * PAGES);
+    std::memset(memory, 0x55, 4 * PAGES);
+    u8* const bytes = static_cast<u8*>(memory);
+    u8* const discarded = bytes + PAGES;
+
+    // Never part of a page.
+    EXPECT_FALSE(Common::DiscardMemoryPages(bytes + 1, PAGES, executable));
+    EXPECT_FALSE(Common::DiscardMemoryPages(bytes, PAGES + 1, executable));
+    EXPECT_TRUE(HoldsOnly({bytes, 4 * PAGES}, 0x55));
+
+    EXPECT_EQ(Common::DiscardMemoryPages(discarded, 2 * PAGES, executable), CAN_DISCARD);
 #ifdef __linux__
     std::vector<unsigned char> resident(2 * PAGES / sysconf(_SC_PAGESIZE));
-    ASSERT_EQ(mincore(bytes + PAGES, 2 * PAGES, resident.data()), 0);
+    EXPECT_EQ(mincore(discarded, 2 * PAGES, resident.data()), 0);
     EXPECT_TRUE(std::ranges::none_of(resident, [](unsigned char page) { return page & 1; }));
 #endif
-    EXPECT_TRUE(HoldsOnly({bytes + PAGES, 2 * PAGES}, 0));
+    EXPECT_TRUE(HoldsOnly({discarded, 2 * PAGES}, CAN_DISCARD ? 0 : 0x55));
+    EXPECT_TRUE(HoldsOnly({bytes, PAGES}, 0x55));
+    EXPECT_TRUE(HoldsOnly({bytes + 3 * PAGES, PAGES}, 0x55));
+
+    // The pages can be written again, and run if they could before.
+    Gen::XEmitter emitter(discarded, discarded + 2 * PAGES);
+    emitter.MOV(32, Gen::R(Gen::EAX), Gen::Imm32(6));
+    emitter.RET();
+    EXPECT_NE(discarded[0], CAN_DISCARD ? 0 : 0x55);
+    if (executable)
+    {
+      EXPECT_EQ(reinterpret_cast<int (*)()>(discarded)(), 6);
+    }
+
+    Common::FreeMemoryPages(memory, 4 * PAGES);
   }
-  EXPECT_TRUE(HoldsOnly({bytes, PAGES}, 0x55));
-  EXPECT_TRUE(HoldsOnly({bytes + 3 * PAGES, PAGES}, 0x55));
-  Common::FreeMemoryPages(memory, 4 * PAGES);
 }

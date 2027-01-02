@@ -28,9 +28,12 @@ struct ScopedJITPageWriteAndNoExecute
 };
 void* AllocateMemoryPages(size_t size);
 bool FreeMemoryPages(void* ptr, size_t size);
-// Empties pages that one of the two functions above allocated: they stay usable and read as zeros,
-// but take no memory until they are written again. False if the contents were left as they were: the
-// range isn't whole pages, or this system has no such call.
+// Empties pages from AllocateExecutableMemory (executable = true) or AllocateMemoryPages (false):
+// they read as zeros, and take no memory until they are written again. They must be writable, as
+// Windows makes them writable again and Linux keeps their protection. False if the contents were
+// left as they were: the range isn't whole pages, or the system can't do it. If Windows can't
+// commit the pages again, this shows a panic alert, still returns true, and the range can't be used
+// any more.
 bool DiscardMemoryPages(void* ptr, size_t size, bool executable);
 void* AllocateAlignedMemory(size_t size, size_t alignment);
 void FreeAlignedMemory(void* ptr);
