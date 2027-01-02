@@ -61,39 +61,6 @@ where
     stored.files.into_values().map(|(_, value)| value).collect()
 }
 
-/// Updates entries for `changes` whose files were rewritten in place with the same logical contents, so the
-/// next list doesn't have to read them again. `update` receives each change, the file's current size on disk,
-/// and the stored entry, and returns whether the entry was updated.
-pub fn restamp<T, V>(
-    index: &Path,
-    beside: fn(&Path) -> PathBuf,
-    changes: &HashMap<PathBuf, V>,
-    mut update: impl FnMut(&V, u64, &mut T) -> bool,
-) where
-    T: Serialize + DeserializeOwned,
-{
-    if changes.is_empty() {
-        return;
-    }
-    let Ok(data) = fs::read(index) else { return };
-    let Ok(mut stored) = serde_json::from_slice::<Stored<T>>(&data) else { return };
-    if stored.version != VERSION {
-        return;
-    }
-    let mut changed = false;
-    for (path, change) in changes {
-        let Some((old_stamp, value)) = stored.files.get_mut(path) else { continue };
-        let Some(own) = stamp(path) else { continue };
-        if update(change, own.0, value) {
-            *old_stamp = Stamp(own, stamp(&beside(path)));
-            changed = true;
-        }
-    }
-    if changed {
-        store(index, &stored);
-    }
-}
-
 fn store<T: Serialize>(index: &Path, stored: &Stored<T>) {
     let Some(dir) = index.parent().filter(|dir| dir.is_dir()) else { return };
     let Ok(data) = serde_json::to_vec(stored) else { return };
@@ -168,48 +135,5 @@ mod tests {
         fs::write(&index, "{").unwrap();
         assert_eq!(list(&paths), (19, vec!["one".to_string(); 18]));
         assert_eq!(list(&[]), (0, vec![]));
-    }
-
-    #[test]
-    fn restamp_updates_rewritten_entries_without_rereading() {
-        let dir = tempfile::tempdir().unwrap();
-        let index = dir.path().join(".index.json");
-        let paths: Vec<_> = (0..4).map(|i| dir.path().join(format!("{i}.podrace-pc"))).collect();
-        for path in &paths {
-            fs::write(path, "unpacked-bytes").unwrap();
-        }
-        let reads = AtomicUsize::new(0);
-        let list = || {
-            reads.store(0, Ordering::Relaxed);
-            let mut found = read_all(&index, paths.clone(), |p| p.with_extension("check"), |p| {
-                reads.fetch_add(1, Ordering::Relaxed);
-                Some((p.file_name()?.to_string_lossy().into_owned(), fs::metadata(p).ok()?.len()))
-            });
-            found.sort();
-            (reads.load(Ordering::Relaxed), found)
-        };
-        assert_eq!(list().0, 4);
-        assert_eq!(list().0, 0);
-
-        // Rewrite two files in place to smaller sizes; restamp only the matching size.
-        fs::write(&paths[0], "small").unwrap();
-        fs::write(&paths[1], "tiny").unwrap();
-        let changes = HashMap::from([
-            (paths[0].clone(), 5u64),
-            // Wrong expected size: must not be restamped so next read notices the real file.
-            (paths[1].clone(), 999u64),
-        ]);
-        restamp::<(String, u64), _>(&index, |p| p.with_extension("check"), &changes, |&expected, now, entry| {
-            if now != expected {
-                return false;
-            }
-            entry.1 = now;
-            true
-        });
-        let (count, found) = list();
-        assert_eq!(count, 1);
-        assert_eq!(found[0], ("0.podrace-pc".into(), 5));
-        assert_eq!(found[1], ("1.podrace-pc".into(), 4));
-        assert_eq!(list().0, 0);
     }
 }

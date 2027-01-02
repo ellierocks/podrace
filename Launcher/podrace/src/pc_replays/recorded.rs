@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 //! Which recordings were made on this computer, the saves they ended with, and those that Podrace has yet to finish.
 
-use std::collections::{BTreeMap, HashSet};
-use std::ffi::OsString;
+use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -11,7 +10,7 @@ use std::time::Duration;
 use sha2::{Digest, Sha256};
 
 use super::format::{CHECKSUM_SIZE, FOOTER_MAGIC};
-use super::packed::{as_recorded, is_unused, PACKING};
+use super::packed::{as_recorded, PACKING};
 use super::{create, hash_saves, root, PcMeta};
 use crate::mods::Used;
 use crate::{pc, pc_saves};
@@ -25,12 +24,13 @@ fn recorded_list(data: &Path) -> PathBuf {
     data.join("pc-recorded.txt")
 }
 
-pub(super) fn recorded(data: &Path) -> Vec<(String, u64)> {
-    let list = fs::read_to_string(recorded_list(data)).unwrap_or_default();
-    list.lines()
-        .filter_map(|line| line.split_once(' '))
-        .filter_map(|(sum, size)| Some((sum.to_string(), size.parse().ok()?)))
-        .collect()
+pub(super) fn recorded(data: &Path) -> io::Result<Vec<(String, u64)>> {
+    let list = match fs::read_to_string(recorded_list(data)) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => String::new(),
+        list => list?,
+    };
+    let lines = list.lines().filter_map(|line| line.split_once(' '));
+    Ok(lines.filter_map(|(sum, size)| Some((sum.to_string(), size.parse().ok()?))).collect())
 }
 
 /// A file's SHA-256 and size.
@@ -40,14 +40,20 @@ fn line(path: &Path) -> io::Result<String> {
 
 /// Notes a finished recording as made on this PC.
 pub fn remember(data: &Path, path: &Path) -> io::Result<()> {
-    let line = line(path)?;
-    let mut list = File::options().create(true).append(true).open(recorded_list(data))?;
-    list.write_all(line.as_bytes())
+    let mut line = line(path)?;
+    let list = recorded_list(data);
+    // A power cut may have left the last one without its end.
+    if fs::read(&list).is_ok_and(|noted| noted.last().is_some_and(|end| *end != b'\n')) {
+        line.insert(0, '\n');
+    }
+    let mut list = File::options().create(true).append(true).open(list)?;
+    list.write_all(line.as_bytes())?;
+    list.sync_all()
 }
 
 /// The recordings that aren't finished yet: for each, a file of its name with the `line` of what it began with. It is
 /// outside the replays for the same reason.
-fn unfinished(data: &Path) -> PathBuf {
+pub(super) fn unfinished(data: &Path) -> PathBuf {
     data.join("pc-recording")
 }
 
@@ -75,9 +81,7 @@ pub(super) fn drop_note(data: &Path, path: &Path) {
 pub fn left(data: &Path) -> Vec<PathBuf> {
     let files = |folder: &Path| fs::read_dir(folder).into_iter().flatten().flatten().map(|file| file.path());
     for file in files(&root(data)) {
-        if file.file_name().is_some_and(|name| name.to_string_lossy().starts_with(PACKING))
-            && is_unused(&file).unwrap_or(false)
-        {
+        if file.file_name().is_some_and(|name| name.to_string_lossy().starts_with(PACKING)) {
             let _ = fs::remove_file(file);
         }
     }
@@ -92,19 +96,6 @@ pub fn left(data: &Path) -> Vec<PathBuf> {
             None
         })
         .collect()
-}
-
-pub(super) fn unfinished_names(data: &Path) -> HashSet<OsString> {
-    fs::read_dir(unfinished(data))
-        .into_iter()
-        .flatten()
-        .flatten()
-        .map(|entry| entry.file_name())
-        .collect()
-}
-
-pub(super) fn is_unfinished(data: &Path, path: &Path) -> bool {
-    path.file_name().is_some_and(|name| unfinished(data).join(name).exists())
 }
 
 fn begins_as_noted(path: &Path, note: &Path) -> io::Result<bool> {
@@ -127,11 +118,7 @@ pub fn wait_until_over(path: &Path) {
 }
 
 pub(super) fn has_end(path: &Path) -> io::Result<bool> {
-    has_end_file(&mut File::open(path)?)
-}
-
-pub(super) fn has_end_file(file: &mut File) -> io::Result<bool> {
-    let mut end = *FOOTER_MAGIC;
+    let (mut file, mut end) = (File::open(path)?, *FOOTER_MAGIC);
     file.seek(SeekFrom::End(-((end.len() + CHECKSUM_SIZE) as i64)))?;
     file.read_exact(&mut end)?;
     Ok(&end == FOOTER_MAGIC)
@@ -139,14 +126,14 @@ pub(super) fn has_end_file(file: &mut File) -> io::Result<bool> {
 
 /// Whether a game has it open.
 #[cfg(windows)]
-pub(super) fn in_use(path: &Path) -> bool {
+fn in_use(path: &Path) -> bool {
     // It lets others only read.
     let opened = File::options().append(true).open(path);
     opened.is_err_and(|e| e.raw_os_error() == Some(crate::update::SHARING_VIOLATION))
 }
 
 #[cfg(not(windows))]
-pub(super) fn in_use(path: &Path) -> bool {
+fn in_use(path: &Path) -> bool {
     let Ok(path) = path.canonicalize() else { return false };
     let files = |folder: PathBuf| fs::read_dir(folder).into_iter().flatten().flatten().map(|file| file.path());
     files("/proc".into())
@@ -166,39 +153,6 @@ pub fn remember_saves(data: &Path, path: &Path, saves: &pc_saves::Saves) -> io::
     File::options().create(true).append(true).open(saves_after(data))?.write_all(line.as_bytes())
 }
 
-/// Notes a packed copy of an existing recording in `pc-recorded.txt` and `pc-recorded-saves.txt` before it
-/// replaces the original, keeping the old lines so a power cut before the rename loses nothing.
-pub(super) fn note_packed(
-    data: &Path,
-    old_sha256: &str,
-    old_size: u64,
-    new_sha256: &str,
-    new_size: u64,
-) -> io::Result<()> {
-    let list = recorded(data);
-    if list.iter().any(|(sum, size)| sum == old_sha256 && *size == old_size)
-        && !list.iter().any(|(sum, size)| sum == new_sha256 && *size == new_size)
-    {
-        let mut file = File::options().create(true).append(true).open(recorded_list(data))?;
-        file.write_all(format!("{new_sha256} {new_size}\n").as_bytes())?;
-        file.sync_all()?;
-        crate::update::sync_folder(data);
-    }
-    if let Ok(noted) = fs::read_to_string(saves_after(data)) {
-        let old_prefix = format!("{old_sha256} ");
-        if let Some(slots) = noted.lines().rev().find_map(|line| line.strip_prefix(&old_prefix)) {
-            let entry = format!("{new_sha256} {slots}");
-            if !noted.lines().any(|existing| existing == entry) {
-                let mut file = File::options().create(true).append(true).open(saves_after(data))?;
-                file.write_all(format!("{entry}\n").as_bytes())?;
-                file.sync_all()?;
-                crate::update::sync_folder(data);
-            }
-        }
-    }
-    Ok(())
-}
-
 /// The saves as a recording's game closed or stopped, by the file itself or by what this PC noted.
 pub(super) fn noted_saves(data: &Path, path: &Path, end_saves: &mut BTreeMap<String, String>) {
     if !end_saves.is_empty() {
@@ -211,10 +165,15 @@ pub(super) fn noted_saves(data: &Path, path: &Path, end_saves: &mut BTreeMap<Str
 
 /// Whether this PC recorded this file and it hasn't changed since.
 pub fn recorded_here(data: &Path, path: &Path) -> bool {
-    let Ok(size) = fs::metadata(path).map(|m| m.len()) else {
-        return false;
-    };
-    let mut sums = recorded(data).into_iter().filter(|(_, s)| *s == size).peekable();
-    sums.peek().is_some()
-        && pc::sha256_file(path).is_ok_and(|found| sums.any(|(sum, _)| sum == found))
+    is_noted(data, path).unwrap_or(false)
+}
+
+pub(super) fn is_noted(data: &Path, path: &Path) -> io::Result<bool> {
+    let size = fs::metadata(path)?.len();
+    let mut sums = recorded(data)?.into_iter().filter(|(_, s)| *s == size).peekable();
+    if sums.peek().is_none() {
+        return Ok(false);
+    }
+    let found = pc::sha256_file(path)?;
+    Ok(sums.any(|(sum, _)| sum == found))
 }

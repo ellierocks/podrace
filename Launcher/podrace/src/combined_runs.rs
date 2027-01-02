@@ -142,10 +142,6 @@ impl CombinedRun {
     pub fn all_rooms(&self) -> Vec<CombinedRoom> {
         unified_rooms(&self.manifest.segments)
     }
-
-    pub fn segment_hashes(&self) -> Vec<String> {
-        self.manifest.segments.iter().map(|s| s.sha256.clone()).collect()
-    }
 }
 
 /// Overall continuity grade across all transitions after segment 0.
@@ -477,6 +473,7 @@ pub fn create(
     paths: &[PathBuf],
     title: Option<&str>,
 ) -> io::Result<CombinedRun> {
+    let _still = pc_replays::keep_still();
     let manifest = preview_manifest(platform, paths, title)?;
     fs::create_dir_all(root)?;
     let started = manifest
@@ -502,6 +499,7 @@ pub fn create(
 
 /// Bundles `paths` into an archive at `dst`, to share.
 pub fn export_paths(platform: Platform, paths: &[PathBuf], dst: &Path) -> io::Result<()> {
+    let _still = pc_replays::keep_still();
     write_archive(&preview_manifest(platform, paths, None)?, paths, dst)
 }
 
@@ -1003,6 +1001,10 @@ mod tests {
         assert_eq!(run.all_rooms()[16].run_frame, 5940 + 100);
 
         // Once saved, detect_chains stops re-suggesting the same pair.
+        // Packing one changes its checksum, and not which one it is.
+        let size = fs::metadata(&seg1).unwrap().len();
+        pc_replays::pack(&seg1).unwrap();
+        assert!(fs::metadata(&seg1).unwrap().len() < size);
         assert!(detect_chains(Platform::Pc, &[seg1, seg2], &[run.clone()]).is_empty());
 
         // Reload and extract verify SHA-256 cleanly.

@@ -48,30 +48,6 @@ impl Details {
     }
 }
 
-/// SHA-256 digests of every segment in existing PC `.podrace-run` archives in `root`.
-pub fn pc_segment_hashes(root: &Path) -> HashSet<String> {
-    super::list(root, Platform::Pc)
-        .into_iter()
-        .flat_map(|run| run.manifest.segments.into_iter().map(|seg| seg.sha256))
-        .collect()
-}
-
-/// Updates `.index-chains.json` for PC recordings packed in place, keeping their new size and SHA-256.
-pub fn restamp_pc_chains(root: &Path, packed: &HashMap<PathBuf, (u64, String)>) {
-    crate::index::restamp::<Details, _>(
-        &root.join(INDEX),
-        crate::checks::path,
-        packed,
-        |(size, sha256), now, details| {
-            if now != *size {
-                return false;
-            }
-            details.sha256.clone_from(sha256);
-            true
-        },
-    );
-}
-
 /// Lightweight metadata extracted from an already-loaded replay (or fast header/chunk scan) used
 /// to pre-filter auto-chain candidates before doing any room/save I/O or SHA-256 hashing.
 struct ChainCandidate {
@@ -250,8 +226,9 @@ fn detect_chains_from_candidates(
         .map(|cand| details.remove(&cand.path).map(|found| (cand.path.clone(), cand.into_segment(found))))
         .collect();
 
-    let existing_sets: HashSet<Vec<String>> =
-        existing.iter().map(CombinedRun::segment_hashes).collect();
+    // Not by their checksums, as a recording may have been packed since it was combined.
+    let which = |segments: &[SegmentInfo]| segments.iter().map(|s| (s.started, s.frames)).collect::<Vec<_>>();
+    let existing: HashSet<_> = existing.iter().map(|run| which(&run.manifest.segments)).collect();
 
     let build_suggestion = |chain_paths: Vec<PathBuf>,
                             chain_segs: &[SegmentInfo],
@@ -353,8 +330,8 @@ fn detect_chains_from_candidates(
                 r.kind == replays::RoomKind::NewGame || (r.is_room() && r.level >= 0 && r.level < 123)
             });
             if has_save_verified || (first_has_story && has_continue_or_end) {
-                let hashes: Vec<String> = chain_segs.iter().map(|s| s.sha256.clone()).collect();
-                if !existing_sets.contains(&hashes) {
+                if !existing.contains(&which(&chain_segs)) {
+                    let hashes = chain_segs.iter().map(|s| s.sha256.clone()).collect();
                     chains.push(build_suggestion(chain_paths, &chain_segs, hashes));
                     i = j;
                     continue;

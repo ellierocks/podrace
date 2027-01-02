@@ -52,7 +52,6 @@ impl App {
             pc_watch::Source::Files(paths) => paths.first().cloned().unwrap_or_default(),
             pc_watch::Source::Archive(path) => path.clone(),
         };
-        self.pc_pack.pause();
         self.pc_playback = Some(PcPlayback { path, title, trusted, status: "starting".into(), ..Default::default() });
         self.start_watching(setup, move |setup| pc_watch::Run::open(setup, &source, trusted, from, view).map(Box::new));
     }

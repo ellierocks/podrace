@@ -243,6 +243,9 @@ Each step from one recording to the next is checked:
 
 GameCube runs are `.podrace` files and PC runs `.podrace-pc` files, in `Replays` and `Replays/PC` in
 [Podrace's data folder](TROUBLESHOOTING.md#where-podrace-keeps-things). An update never deletes them. An hour of play takes about
-10 MB on PC and 1 MB on GameCube, so you can keep them all and save a video whenever you want one. While nothing else runs,
-Podrace packs older uncompressed PC recordings in the background, checking each packed file back byte for byte before replacing
-the original. Packed PC files open in Podrace 1.2.2 and every later version, and their [format](pc-replay-format.md) is written down.
+10 MB on PC and 1 MB on GameCube, so you can keep them all and save a video whenever you want one. A PC file opens in the Podrace
+that recorded it and in every later one, and its [format](pc-replay-format.md) is written down.
+
+PC files from before 1.2.2 took four times as much. Podrace packs those while nothing else runs, and only once it has compared
+all of the packed file with yours. Nothing in the recording changes, but it then needs Podrace 1.2.2 or later. One that you've
+made read-only stays as it is.

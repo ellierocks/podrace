@@ -46,9 +46,6 @@ impl App {
             // Other runs may have changed the saves since.
             Event::PcReplayLeft(path) => self.finalize_pc_replay(path, false, None),
             Event::PcReplayFinalized(path, closed, result) => self.pc_replay_finalized(path, closed, result),
-            Event::OldPcReplaysScanned(paths, combined) => self.old_pc_replays_scanned(paths, combined),
-            Event::OldPcReplayPacked(path, outcome) => self.old_pc_replay_packed(path, outcome),
-            Event::OldPcReplaysRestamped => self.pc_pack.restamping = false,
             Event::PcReplaysListed(generation, list, combined, suggestions) => {
                 self.pc_replays_loading = false;
                 if generation == self.pc_replays_generation {

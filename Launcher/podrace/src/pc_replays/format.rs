@@ -175,8 +175,8 @@ pub(super) struct Contents {
     pub(super) complete: bool,
 }
 
-pub(super) struct Reader<'a> {
-    pub(super) file: Box<dyn Read + 'a>,
+pub(super) struct Reader {
+    pub(super) file: Box<dyn Read>,
     /// That of what is in it, if it's packed.
     pub(super) version: u16,
     /// The file's size.
@@ -184,18 +184,12 @@ pub(super) struct Reader<'a> {
     pub(super) sum: u32,
 }
 
-impl Reader<'static> {
+impl Reader {
     pub(super) fn open(path: &Path) -> Result<Self, OpenError> {
         let file = File::open(path)?;
         let len = file.metadata()?.len();
-        Self::from_reader(as_recorded(file)?, len)
-    }
-}
-
-impl<'a> Reader<'a> {
-    fn from_reader(file: Box<dyn Read + 'a>, len: u64) -> Result<Self, OpenError> {
         let mut header = [0; HEADER_SIZE];
-        let mut reader = Self { file, version: 0, len, sum: 0 };
+        let mut reader = Self { file: as_recorded(file)?, version: 0, len, sum: 0 };
         let whole = reader.fill(&mut header)?;
         if whole && &header[0..4] == GAMECUBE_MAGIC {
             return Err(OpenError::GameCubeReplay);
@@ -205,10 +199,6 @@ impl<'a> Reader<'a> {
         }
         (reader.version, reader.sum) = (u16::from_le_bytes([header[4], header[5]]), crc32fast::hash(&header));
         Ok(reader)
-    }
-
-    pub(super) fn from_slice(bytes: &'a [u8]) -> Result<Self, OpenError> {
-        Self::from_reader(Box::new(bytes), bytes.len() as u64)
     }
 
     /// False if the file ends before that.
@@ -554,23 +544,6 @@ pub(super) fn open_contents(path: &Path) -> Result<Contents, OpenError> {
         return Err(OpenError::UnsupportedFormat(reader.version));
     }
     Ok(reader.contents()?)
-}
-
-/// Whether `bytes` is a complete, undamaged version-4 recording with no trailing bytes.
-pub(super) fn is_complete_v4(bytes: &[u8]) -> bool {
-    let Ok(mut reader) = Reader::from_slice(bytes) else {
-        return false;
-    };
-    if reader.version != FORMAT_VERSION {
-        return false;
-    }
-    let Ok(found) = reader.contents() else {
-        return false;
-    };
-    found.complete
-        && found.frames > 0
-        && !matches!(found.saves, Some(Err(_)))
-        && matches!(reader.fill(&mut [0u8; 1]), Ok(false))
 }
 
 #[derive(Deserialize)]
