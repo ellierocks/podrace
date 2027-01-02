@@ -13,6 +13,7 @@
 #include <zstd.h>
 
 #include "Common/FileUtil.h"
+#include "Core/Rollback/SharedFile.h"
 #include "Common/Logging/Log.h"
 #include "Core/Rollback/PodraceReplayFormat.h"
 
@@ -115,7 +116,7 @@ std::optional<u32> KeptPictureMarker(std::span<const Marker> markers, u32 frame)
 
 bool HasMagic(const std::string& path)
 {
-  File::IOFile probe(path, "rb");
+  SharedFileCursor probe(path);
   if (!probe.IsOpen())
     return false;
   u8 magic[4]{};
@@ -126,7 +127,7 @@ void ReadHeaderMetadata(const std::string& path, std::string* meta_json, std::ve
 {
   meta_json->clear();
   codes->clear();
-  File::IOFile file(path, "rb");
+  SharedFileCursor file(path);
   if (!file.IsOpen())
     return;
   const u64 file_size = file.GetSize();
@@ -204,6 +205,31 @@ std::vector<RoomSplit> DecodeRooms(std::span<const u8> payload)
   return rooms;
 }
 
+std::vector<u8> ReadStates(const std::string& path)
+{
+  SharedFileCursor file(path);
+  const u64 size = file.GetSize();
+  std::vector<u8> states;
+  for (u64 pos = kHeaderSize; pos + kChunkHeaderSize <= size;)
+  {
+    u8 head[kChunkHeaderSize]{};
+    if (!file.Seek(pos) || !file.ReadBytes(head, sizeof(head)))
+      break;
+    const u32 length = ReadU32(head + 1);
+    pos += kChunkHeaderSize;
+    if (length > size - pos)
+      break;
+    if (head[0] == kTagStates)
+    {
+      states.resize(length);
+      if (!file.ReadBytes(states.data(), length))
+        return {};
+    }
+    pos += length;
+  }
+  return states;
+}
+
 Loaded Load(const std::string& path)
 {
   Loaded loaded;
@@ -216,7 +242,7 @@ Loaded Load(const std::string& path)
     return loaded;
   }
 
-  File::IOFile file(path, "rb");
+  SharedFileCursor file(path);
   if (!file.IsOpen())
     return loaded;
 
@@ -412,7 +438,7 @@ Loaded Load(const std::string& path)
     if (tag != kTagFrames)
     {
       pos += len;
-      if (!file.Seek(static_cast<s64>(pos), File::SeekOrigin::Begin))
+      if (!file.Seek(pos))
         break;
       continue;
     }
@@ -489,7 +515,7 @@ Follower::State Follower::Poll(std::vector<Loopback::RecordedFrame>* frames,
 
 std::optional<ConsoleReplay::StartingSave> LoadConsoleSave(const std::string& path)
 {
-  File::IOFile file(path, "rb", File::SharedAccess::ReadWrite);
+  SharedFileCursor file(path);
   if (!file.IsOpen())
     return std::nullopt;
 
@@ -524,7 +550,7 @@ std::optional<ConsoleReplay::StartingSave> LoadConsoleSave(const std::string& pa
     if (tag == kTagFrames)
       break;
     pos += len;
-    if (!file.Seek(static_cast<s64>(pos), File::SeekOrigin::Begin))
+    if (!file.Seek(pos))
       break;
   }
   return std::nullopt;

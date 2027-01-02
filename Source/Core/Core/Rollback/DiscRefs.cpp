@@ -367,6 +367,63 @@ bool Reader::Read(u64 offset, size_t size, u8* out)
          m_volume->Read(offset, size, out, DiscIO::PARTITION_NONE);
 }
 
+// A hard disk reads a megabyte in a row in the time it takes to go elsewhere. So what lies between
+// two parts of the disc is read too if it is no longer than that. Parts that come to less than this
+// in such a run are kept beside the rest instead, or a jump would take seconds from there.
+constexpr u64 kGap = 1 << 20;
+constexpr u64 kRun = 8 << 20;
+constexpr size_t kMinRun = 128 << 10;
+
+bool IsInRun(u64 begin, u64 end, u64 disc, u64 size)
+{
+  return disc <= end + kGap && disc + size - begin <= kRun;
+}
+
+void DropScattered(std::vector<Ref>* refs)
+{
+  std::ranges::sort(*refs, {}, &Ref::disc_offset);
+  auto kept = refs->begin();
+  for (auto it = refs->begin(); it != refs->end();)
+  {
+    const auto first = it;
+    u64 end = first->disc_offset;
+    size_t used = 0;
+    // One that is longer than a run is one by itself.
+    do
+    {
+      end = std::max(end, it->disc_offset + it->length);
+      used += it->length;
+      ++it;
+    } while (it != refs->end() && IsInRun(first->disc_offset, end, it->disc_offset, it->length));
+    if (used >= kMinRun)
+      kept = std::move(first, it, kept);
+  }
+  refs->erase(kept, refs->end());
+  std::ranges::sort(*refs, {}, &Ref::image_offset);
+}
+
+bool ReadParts(Reader& reader, std::vector<Part> parts)
+{
+  std::ranges::sort(parts, {}, &Part::disc_offset);
+  std::vector<u8> bytes;
+  for (auto it = parts.begin(); it != parts.end();)
+  {
+    const auto first = it;
+    u64 end = first->disc_offset;
+    do
+    {
+      end = std::max(end, it->disc_offset + it->size);
+      ++it;
+    } while (it != parts.end() && IsInRun(first->disc_offset, end, it->disc_offset, it->size));
+    bytes.resize(end - first->disc_offset);
+    if (!reader.Read(first->disc_offset, bytes.size(), bytes.data()))
+      return false;
+    for (auto part = first; part != it; ++part)
+      std::memcpy(part->to, bytes.data() + (part->disc_offset - first->disc_offset), part->size);
+  }
+  return true;
+}
+
 bool Restore(const std::string& disc_path, const std::vector<Ref>& refs, u8* image,
              size_t image_size)
 {

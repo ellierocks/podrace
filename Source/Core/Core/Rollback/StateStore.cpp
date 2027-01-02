@@ -1,11 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
-// A file, or memory, of seek states for one replay (ReplayCache.h).
+// The seek states of one replay (ReplayCache.h), in memory.
 
 #include "Core/Rollback/ReplayCache.h"
 
 #include <algorithm>
-#include <cstdio>
 #include <cstring>
 #include <future>
 #include <iterator>
@@ -13,23 +12,17 @@
 #include <random>
 #include <span>
 
-#ifndef _WIN32
-#include <sys/file.h>
-#endif
-
 #include <xxh3.h>
 // For ZSTD_d_stableOutBuffer, which unpacks straight to where it is needed.
 #define ZSTD_STATIC_LINKING_ONLY
 #include <zstd.h>
-
-#include "Common/FileUtil.h"
 
 namespace Rollback::LinkReplay
 {
 namespace
 {
 constexpr char kMagic[4] = {'P', 'R', 'S', 'C'};
-constexpr u32 kVersion = 4;
+constexpr u32 kVersion = 5;
 constexpr size_t kHeaderSize = 40;
 constexpr size_t kRecordHeaderSize = 5;
 constexpr u8 kRecordMarker = 2;
@@ -42,7 +35,8 @@ constexpr u8 kRecordCheck = 8;
 constexpr size_t kMarkerSize = 12;
 constexpr size_t kCheckSize = 12;
 constexpr size_t kPiecesFixedSize = 33;
-constexpr size_t kStateFixedSize = 25 + SEEK_SECTIONS * 4;
+constexpr size_t kStateFixedSize = 31 + SEEK_SECTIONS * 4;
+constexpr size_t kHostOnlySize = 8;
 constexpr u8 kStateFullList = 1;
 constexpr u8 kStateLeavesOut = 2;
 // For a piece of nothing but zeros, instead of how many parts of it are on the disc.
@@ -57,13 +51,6 @@ constexpr u32 kMaxChunks = kMaxImageBytes / kMinChunk + 8;
 constexpr u32 kMinDiscCopy = 32;
 // A list of pieces builds on the one before it, but for every this many.
 constexpr size_t kListsPerFull = 16;
-// A hard disk reads a megabyte in a row in the time it takes to go elsewhere. So what lies between
-// two parts of the disc is read too if it is no longer than that. Parts that come to less than this
-// in such a run are kept in the file instead, or a jump would take seconds from there.
-constexpr u64 kDiscGap = 1 << 20;
-constexpr u64 kDiscRun = 8 << 20;
-constexpr size_t kMinDiscRun = 128 << 10;
-
 struct Packing
 {
   int level;
@@ -203,22 +190,17 @@ static std::vector<u8> MakeHeader(const StateStore::Identity& identity)
 }
 
 // After that comes a number that is another one each time the file is started over.
-static bool HasHeader(File::IOFile& file, const StateStore::Identity& identity, u64* number)
+static bool HasHeader(SharedFile& file, const StateStore::Identity& identity, u64* number)
 {
   std::vector<u8> header(kHeaderSize);
   const std::vector<u8> expected = MakeHeader(identity);
-  if (!file.IsOpen() || !file.ReadBytes(header.data(), header.size()) ||
+  if (!file.IsOpen() || !file.ReadAt(0, header.data(), header.size()) ||
       !std::ranges::equal(expected, std::span(header).first(expected.size())))
   {
     return false;
   }
   *number = GetU64(header.data() + expected.size());
   return true;
-}
-
-std::string StateStore::DistrustPath(const std::string& path)
-{
-  return path + ".distrusted";
 }
 
 size_t StateStore::FreeZstd(ZSTD_DCtx_s* zstd)
@@ -249,22 +231,6 @@ void StateStore::Close()
   m_reader.Close();
   m_writer.Close();
   m_memory = {};
-}
-
-void StateStore::CloseAndDeleteDamaged()
-{
-  const std::string path = m_path;
-  const u64 damaged = std::exchange(m_damaged, 0);
-  Close();
-  if (damaged == 0 || IsBeingWritten(path))
-    return;
-  // Another process may have made it again by now.
-  u64 number;
-  File::IOFile file(path, "rb", File::SharedAccess::ReadWrite);
-  const bool same = HasHeader(file, m_identity, &number) && number == damaged;
-  file.Close();
-  if (same)
-    File::Delete(path, File::IfAbsentBehavior::NoConsoleWarning);
 }
 
 void StateStore::ClearIndex()
@@ -308,45 +274,18 @@ void StateStore::Open(const std::string& path, const Identity& identity)
   Poll();
 }
 
-static bool LockForWriting([[maybe_unused]] File::IOFile& file)
-{
-#ifndef _WIN32
-  return flock(fileno(file.GetHandle()), LOCK_EX | LOCK_NB) == 0;
-#else
-  return true;
-#endif
-}
-
-bool StateStore::IsBeingWritten(const std::string& path)
-{
-  if (!File::Exists(path))
-    return false;
-  File::IOFile file;
-  file.Open(path, "r+b", File::SharedAccess::Read);
-  return !file.IsOpen() || !LockForWriting(file);
-}
-
 bool StateStore::OpenWriter(const std::string& path, const Identity& identity, size_t budget,
                             bool tight)
 {
   Close();
   m_tight = tight;
-  if (!File::Exists(path))
-    File::IOFile(path, "ab", File::SharedAccess::ReadWrite);
-  // Windows lets only one process write. Elsewhere the lock below does that. What is there is read
-  // only after that, as another process may have been adding to it until now.
-  m_writer.Open(path, "r+b", File::SharedAccess::Read);
-  if (!m_writer.IsOpen())
+  // What is there is read only after this, as another process may have been adding to it until now.
+  if (!m_writer.OpenWriter(path))
     return false;
-  if (!LockForWriting(m_writer))
-  {
-    m_writer.Close();
-    return false;
-  }
   Open(path, identity);
   m_budget = budget;
   // Both start over.
-  const bool distrusted = File::Exists(DistrustPath(path));
+  const bool distrusted = IsDistrusted();
   const bool wrong = m_reader.IsOpen() && distrusted;
   const bool damaged = m_reader.IsOpen() && !wrong && !m_complete_to && !IsUndamaged();
   if (wrong || damaged)
@@ -355,11 +294,10 @@ bool StateStore::OpenWriter(const std::string& path, const Identity& identity, s
     ClearIndex();
     m_reader.Close();
   }
-  const u64 end = m_end;
   if (m_reader.IsOpen())
   {
     // What another process was writing when it stopped may end in half a record.
-    if (!m_writer.Resize(end) || !m_writer.Seek(static_cast<s64>(end), File::SeekOrigin::Begin))
+    if (!m_writer.Shorten(m_end))
       return false;
     for (u32 id = 0; id < m_chunks.size(); ++id)
       m_known.emplace(m_chunks[id].hash, id);
@@ -372,50 +310,25 @@ bool StateStore::OpenWriter(const std::string& path, const Identity& identity, s
     PutU32(&header, random());
     if (wrong)
       PutRecord(&header, kRecordDistrust, 0);
-    if (!m_writer.Resize(0) || !m_writer.WriteBytes(header.data(), header.size()) ||
-        !m_writer.Flush())
-    {
+    if (!m_writer.Shorten(0) || !m_writer.Append(header.data(), header.size()))
       return false;
-    }
     Poll();
   }
   m_writes = m_reader.IsOpen();
   if (m_writes && distrusted)
-    File::Delete(DistrustPath(path));
+    m_wrong->store(0);
   return m_writes;
-}
-
-bool StateStore::Adopt(const std::string& from, const Identity& identity, const std::string& to,
-                       const Identity& new_identity)
-{
-  if (!File::Exists(from))
-    return false;
-  {
-    File::IOFile file(from, "r+b");
-    const std::vector<u8> header = MakeHeader(new_identity);
-    u64 number;
-    if (!HasHeader(file, identity, &number) || !file.Seek(0, File::SeekOrigin::Begin) ||
-        !file.WriteBytes(header.data(), header.size()) || !file.Flush())
-    {
-      return false;
-    }
-  }
-  return File::Rename(from, to);
 }
 
 bool StateStore::ReadHeader()
 {
-  m_reader.Open(m_path, "rb", File::SharedAccess::ReadWrite);
-  // What was read before may be something else by now.
-  if (m_reader.IsOpen())
-    std::setvbuf(m_reader.GetHandle(), nullptr, _IONBF, 0);
+  m_reader.OpenReader(m_path);
   if (HasHeader(m_reader, m_identity, &m_file_number))
   {
     m_end = kHeaderSize;
     return true;
   }
   m_reader.Close();
-  m_reader.ClearError();
   return false;
 }
 
@@ -423,8 +336,7 @@ bool StateStore::ReadHeader()
 bool StateStore::IsSameFile()
 {
   u64 number;
-  m_reader.ClearError();
-  return m_reader.GetSize() >= m_end && m_reader.Seek(0, File::SeekOrigin::Begin) &&
+  return m_reader.Size() >= m_end &&
          HasHeader(m_reader, m_identity, &number) && number == m_file_number;
 }
 
@@ -436,10 +348,10 @@ bool StateStore::Poll()
   if (!m_reader.IsOpen())
   {
     const bool writer = m_writer.IsOpen();
-    if ((!writer && File::Exists(DistrustPath(m_path))) || !ReadHeader())
+    if ((!writer && IsDistrusted()) || !ReadHeader())
       return false;
   }
-  else if (!m_writer.IsOpen() && (File::Exists(DistrustPath(m_path)) || !IsSameFile()))
+  else if (!m_writer.IsOpen() && (IsDistrusted() || !IsSameFile()))
   {
     // Whoever writes it has to start over, or already did. It is read again after that.
     ClearIndex();
@@ -556,7 +468,9 @@ bool StateStore::IndexState(std::span<const u8> record)
   state.leaves_out = (flags & kStateLeavesOut) != 0;
   state.game = GetU64(p + 1);
   state.hash = GetU64(p + 9);
-  state.count = GetU32(p + 17);
+  state.cost = GetU32(p + 17);
+  const size_t host_only = GetU16(p + 21);
+  state.count = GetU32(p + 23);
   state.list = static_cast<u32>(m_lists.size());
   const bool full = (flags & kStateFullList) != 0;
   const u64 total = std::accumulate(state.sizes.begin(), state.sizes.end(), u64{0});
@@ -564,8 +478,16 @@ bool StateStore::IndexState(std::span<const u8> record)
   {
     return false;
   }
+  auto list = record.subspan(kStateFixedSize);
+  if (list.size() < host_only * kHostOnlySize)
+    return false;
+  for (size_t i = 0; i < host_only; ++i)
+  {
+    const u8* const part = list.data() + i * kHostOnlySize;
+    state.host_only.push_back({GetU32(part), GetU32(part + 4)});
+  }
   // Kept here, as they are small and all over the file.
-  const auto list = record.subspan(kStateFixedSize);
+  list = list.subspan(host_only * kHostOnlySize);
   m_lists.push_back({{list.begin(), list.end()}, state.count, full});
   m_states[frame] = state;
   return true;
@@ -573,10 +495,9 @@ bool StateStore::IndexState(std::span<const u8> record)
 
 void StateStore::ReadRecords()
 {
-  const u64 file_size = m_reader.GetSize();
+  const u64 file_size = m_reader.Size();
   std::vector<u8> data;
-  // Read from start to end, packed pieces and all. Going from table to table takes a hard disk far
-  // longer, and this way the system has the file in memory for the jumps.
+  // Not a few bytes at a time.
   std::vector<u8> window;
   u64 window_at = 0;
   const auto read = [&](u64 offset, size_t size) {
@@ -584,10 +505,7 @@ void StateStore::ReadRecords()
     {
       window.resize(std::min<u64>(std::max<u64>(size, 1 << 20), file_size - offset));
       window_at = offset;
-      m_reader.ClearError();
-      if (size > window.size() ||
-          !m_reader.Seek(static_cast<s64>(offset), File::SeekOrigin::Begin) ||
-          !m_reader.ReadBytes(window.data(), window.size()))
+      if (size > window.size() || !m_reader.ReadAt(offset, window.data(), window.size()))
       {
         window.clear();
         return false;
@@ -650,7 +568,6 @@ void StateStore::ReadRecords()
     end = body + length;
     m_end = end;
   }
-  m_reader.ClearError();
 }
 
 bool StateStore::ReadAt(u64 offset, u8* out, size_t size)
@@ -674,9 +591,7 @@ bool StateStore::ReadAt(u64 offset, u8* out, size_t size)
     }
     return true;
   }
-  m_reader.ClearError();
-  return m_reader.Seek(static_cast<s64>(offset), File::SeekOrigin::Begin) &&
-         m_reader.ReadBytes(out, size);
+  return m_reader.ReadAt(offset, out, size);
 }
 
 bool StateStore::Write(const std::vector<u8>& data)
@@ -688,9 +603,9 @@ bool StateStore::Write(const std::vector<u8>& data)
   {
     m_memory.emplace(m_end, data);
   }
-  else if (!m_writer.WriteBytes(data.data(), data.size()) || !m_writer.Flush())
+  else if (!m_writer.Append(data.data(), data.size()))
   {
-    // Such as a full disk. What is stored so far still works.
+    // There is no more memory. What is stored so far still works.
     m_writes = false;
     return false;
   }
@@ -796,37 +711,6 @@ bool StateStore::Pack(std::span<const u8> bytes, bool starts_block, std::vector<
   return true;
 }
 
-// Whether a jump would read both in one go: what it reads from `begin` to `end`, and another part.
-static bool IsInRun(u64 begin, u64 end, u64 disc, u64 size)
-{
-  return disc <= end + kDiscGap && disc + size - begin <= kDiscRun;
-}
-
-// Drops the copies on the disc that it would take a hard disk longer to go to than to have in the
-// file.
-static void DropScattered(std::vector<DiscRefs::Ref>* refs)
-{
-  std::ranges::sort(*refs, {}, &DiscRefs::Ref::disc_offset);
-  auto kept = refs->begin();
-  for (auto it = refs->begin(); it != refs->end();)
-  {
-    const auto first = it;
-    u64 end = first->disc_offset;
-    size_t used = 0;
-    // One that is longer than a run is one by itself.
-    do
-    {
-      end = std::max(end, it->disc_offset + it->length);
-      used += it->length;
-      ++it;
-    } while (it != refs->end() && IsInRun(first->disc_offset, end, it->disc_offset, it->length));
-    if (used >= kMinDiscRun)
-      kept = std::move(first, it, kept);
-  }
-  refs->erase(kept, refs->end());
-  std::ranges::sort(*refs, {}, &DiscRefs::Ref::image_offset);
-}
-
 // Records of the pieces, each of which goes on with the block before it or begins one.
 bool StateStore::PutPieces(const std::vector<std::span<const u8>>& pieces,
                            const std::vector<u64>& hashes, std::vector<u8>* data)
@@ -845,7 +729,7 @@ bool StateStore::PutPieces(const std::vector<std::span<const u8>>& pieces,
     auto refs = index->Find(all.data(), all.size(), 0, kMinDiscCopy);
     std::erase_if(
         refs, [](const DiscRefs::Ref& ref) { return ref.disc_offset + ref.length > 0xffffffff; });
-    DropScattered(&refs);
+    DiscRefs::DropScattered(&refs);
     for (const DiscRefs::Ref& ref : refs)
     {
       // It may go on in the next pieces.
@@ -945,7 +829,7 @@ u64 StateStore::HashState(const std::vector<u32>& ids, const std::array<u32, SEE
                               XXH3_64bits(sizes.data(), sizeof(sizes)));
 }
 
-bool StateStore::Append(int frame, const SeekChange& change, bool start)
+bool StateStore::Append(int frame, const SeekChange& change, u64 game)
 {
   if (!m_writes)
     return false;
@@ -1032,9 +916,16 @@ bool StateStore::Append(int frame, const SeekChange& change, bool start)
     PutU32(&body, size);
   body.push_back(static_cast<u8>((full ? kStateFullList : 0) |
                                  (change.image.left_out.empty() ? 0 : kStateLeavesOut)));
-  PutU64(&body, start && change.whole ? GameHash(change.image) : 0);
+  PutU64(&body, game);
   PutU64(&body, HashState(ids, sizes));
+  PutU32(&body, change.cost);
+  PutU16(&body, static_cast<u16>(change.image.host_only.size()));
   PutU32(&body, static_cast<u32>(ids.size()));
+  for (const auto& part : change.image.host_only)
+  {
+    PutU32(&body, part.offset);
+    PutU32(&body, part.size);
+  }
   PutU32(&body, static_cast<u32>(list.size()));
   ok = ok && Compress(list, m_tight ? kTight.level : kQuick.level, &body);
   PutRecord(&data, kRecordState, body.size());
@@ -1147,11 +1038,16 @@ std::optional<u64> StateStore::Check(int frame) const
   return it == m_checks.end() ? std::nullopt : std::optional<u64>(it->second);
 }
 
+std::map<int, u64> StateStore::Checks() const
+{
+  std::lock_guard lock(m_mutex);
+  return m_checks;
+}
+
 void StateStore::Forget(int frame)
 {
   std::lock_guard lock(m_mutex);
   m_states.erase(frame);
-  m_damaged = m_file_number;
 }
 
 void StateStore::ForgetAll()
@@ -1186,6 +1082,13 @@ std::optional<int> StateStore::CompleteTo() const
 {
   std::lock_guard lock(m_mutex);
   return m_complete_to;
+}
+
+u32 StateStore::Cost(int frame) const
+{
+  std::lock_guard lock(m_mutex);
+  const auto it = m_states.find(frame);
+  return it == m_states.end() ? 0 : it->second.cost;
 }
 
 std::vector<std::pair<int, u64>> StateStore::Starts() const
@@ -1285,7 +1188,10 @@ const Rollback::MachineImage* StateStore::Load(int frame, Loaded* loaded)
   if (!listed)
     return nullptr;
   if (Assemble(state, loaded))
+  {
+    loaded->image.host_only = state.host_only;
     return &loaded->image;
+  }
   // The image is now a mix, so the next one starts from nothing.
   loaded->pieces.clear();
   loaded->state_pieces = 0;
@@ -1533,7 +1439,7 @@ bool StateStore::Fill(std::vector<std::pair<u32, u8*>> missing, Loaded* loaded)
   {
     const u64 end = wanted[i].disc + wanted[i].size;
     if (runs.empty() ||
-        !IsInRun(runs.back().offset, runs.back().end, wanted[i].disc, wanted[i].size))
+        !DiscRefs::IsInRun(runs.back().offset, runs.back().end, wanted[i].disc, wanted[i].size))
     {
       runs.push_back({wanted[i].disc, end, i, i});
     }

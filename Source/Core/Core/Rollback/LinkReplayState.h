@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "Common/CommonTypes.h"
+#include "Core/Rollback/ReplayCache.h"
 #include "Core/Rollback/PodraceReplay.h"
 
 // What playing a replay (LinkReplay.cpp) and its controls (LinkReplayControls.cpp) share. Only
@@ -43,7 +44,12 @@ struct Settings
   bool follow = false;
   // The run is still going, and someone is watching it.
   bool live = false;
-  std::string cache_dir;
+  // Where the processes of this replay share its states.
+  std::optional<ReplayPlaces> places;
+  // This PC made the states that the recording has, so they can be used (RecordedStates.h).
+  bool use_recorded = false;
+  // Preparing: where to put new ones for the recording, or nowhere if this is empty.
+  std::string recorded_out;
 };
 // Nothing outside a replay.
 const std::optional<Settings>& TheSettings();

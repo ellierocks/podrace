@@ -219,28 +219,21 @@ void Writer::StartDiscIndex()
                  }).share();
 }
 
-Writer::Title::~Title()
-{
-  if (spill.IsOpen())
-  {
-    spill.Close();
-    File::Delete(spill_path);
-  }
-}
+// Of frames on the title screen.
+constexpr size_t kMinute = 60 * kBlockFrames;
 
-bool Writer::Title::Keep(const std::string& path, const TitleFrame& frame)
+bool Writer::Title::Keep(const TitleFrame& frame)
 {
-  // A player can leave the menu up for hours. Keep a minute in memory at most.
-  if (frames.size() == 60 * kBlockFrames)
+  // A player can leave the menu up for hours. Packed, each of those takes some kilobytes.
+  if (frames.size() == kMinute)
   {
-    if (!spill.IsOpen())
-    {
-      spill_path = path + ".title";
-      if (!spill.Open(spill_path, "w+bx"))
-        return false;
-    }
-    if (!spill.WriteArray(frames.data(), frames.size()))
+    const size_t bytes = frames.size() * sizeof(TitleFrame);
+    std::vector<u8>& minute = packed.emplace_back(ZSTD_compressBound(bytes));
+    const size_t size = ZSTD_compress(minute.data(), minute.size(), frames.data(), bytes, 1);
+    if (ZSTD_isError(size))
       return false;
+    minute.resize(size);
+    minute.shrink_to_fit();
     frames.clear();
   }
   frames.push_back(frame);
@@ -250,16 +243,26 @@ bool Writer::Title::Keep(const std::string& path, const TitleFrame& frame)
 
 bool Writer::Title::Replay(Writer& writer)
 {
-  const size_t on_disk = count - frames.size();
-  if (on_disk && !spill.Seek(0, File::SeekOrigin::Begin))
-    return false;
+  const size_t were_packed = count - frames.size();
+  std::vector<TitleFrame> minute(were_packed ? kMinute : 0);
   for (size_t i = 0; i < count; ++i)
   {
     TitleFrame saved;
-    if (i >= on_disk)
-      saved = frames[i - on_disk];
-    else if (!spill.ReadArray(&saved, 1))
-      return false;
+    if (i < were_packed)
+    {
+      const size_t bytes = minute.size() * sizeof(TitleFrame);
+      const std::vector<u8>& from = packed[i / kMinute];
+      if (i % kMinute == 0 &&
+          ZSTD_decompress(minute.data(), bytes, from.data(), from.size()) != bytes)
+      {
+        return false;
+      }
+      saved = minute[i % kMinute];
+    }
+    else
+    {
+      saved = frames[i - were_packed];
+    }
     if (saved.repaired)
       writer.NoteRepair();
     Lsw1Progress progress{kLsw1Title, saved.pending, saved.paused};
@@ -268,7 +271,7 @@ bool Writer::Title::Replay(Writer& writer)
     writer.NoteProgress(progress);
     if (!writer.WriteFrame(writer.Frames(), saved.pads, saved.checksum))
       return false;
-    if (on_disk && i % kBlockFrames == 0)
+    if (were_packed && i % kBlockFrames == 0)
     {
       // Don't turn a long wait on disk into a long queue in memory.
       std::unique_lock lock(writer.m_mutex);
@@ -343,8 +346,8 @@ bool Writer::Commit(int frame, const Orca::Net::Pads& pads, u64 checksum, bool r
       }
       m_title.reset();
     }
-    if (m_title && !m_title->Keep(m_current_path, {pads, checksum, repaired, cur.pending,
-                                                   cur.paused, cur.chapters, cur.clock_us}))
+    if (m_title && !m_title->Keep({pads, checksum, repaired, cur.pending, cur.paused, cur.chapters,
+                                   cur.clock_us}))
     {
       WARN_LOG_FMT(ROLLBACK, "Replay: couldn't keep the title screen, continuing in this file");
       m_title.reset();

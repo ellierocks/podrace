@@ -77,6 +77,7 @@ constexpr u8 kTagDiscState = 0x06;
 constexpr u8 kTagProgress = 0x07;
 constexpr u8 kTagMarkers = 0x08;
 constexpr u8 kTagRooms = 0x09;
+constexpr u8 kTagStates = 0x0a;  // RecordedStates.h
 constexpr u8 kTagConsole = 0x43;      // One PAD1 sector following its FRAMES chunk.
 constexpr u8 kTagConsoleSave = 0x44;  // Optional starting Slot A card_mbits + GL5E GCI records.
 
@@ -352,8 +353,7 @@ private:
   };
   struct Title
   {
-    ~Title();
-    bool Keep(const std::string& path, const TitleFrame& frame);
+    bool Keep(const TitleFrame& frame);
     bool Replay(Writer& writer);
 
     std::unique_ptr<MachineImage> image;
@@ -361,8 +361,8 @@ private:
     u64 clock_us = 0;
     size_t count = 0;
     std::vector<TitleFrame> frames;
-    File::IOFile spill;
-    std::string spill_path;
+    // The frames before those, packed.
+    std::vector<std::vector<u8>> packed;
   };
   std::unique_ptr<Title> m_title;
   std::optional<u64> m_session_us;
@@ -462,6 +462,8 @@ private:
 // STATE chunk), and falls back to Loopback::LoadRecording for legacy text `run.pads` files.
 // Stops cleanly at the last complete chunk if the recording was cut off by a crash.
 Loaded Load(const std::string& path);
+// The payload of the recording's STATES chunk, if it has one.
+std::vector<u8> ReadStates(const std::string& path);
 
 // Reads a recording while it's still being written, for someone who watches the run live.
 class Follower

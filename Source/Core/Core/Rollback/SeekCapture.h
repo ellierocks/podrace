@@ -46,6 +46,8 @@ struct SeekChange
   std::vector<Page> pages;
   // The contents of `pages`, one after the other.
   std::vector<u8> bytes;
+  // How many milliseconds it took to play here from the state before it.
+  u32 cost = 0;
 };
 
 // Captures the whole machine at the current frame boundary. `scratch`, kept between captures, saves

@@ -657,6 +657,8 @@ add_library(core
   Rollback/ReplayArt.h
   Rollback/ReplayCache.cpp
   Rollback/ReplayCache.h
+  Rollback/RecordedStates.cpp
+  Rollback/RecordedStates.h
   Rollback/DiscRefs.cpp
   Rollback/DiscRefs.h
   Rollback/DiscRefsHash.h
@@ -682,6 +684,8 @@ add_library(core
   Rollback/Rollback.h
   Rollback/SeekCapture.cpp
   Rollback/SeekCapture.h
+  Rollback/SharedFile.cpp
+  Rollback/SharedFile.h
   Rollback/UnusedMemory.cpp
   Rollback/UnusedMemory.h
   Rollback/SessionPort.cpp
@@ -826,6 +830,7 @@ PRIVATE
   fmt::fmt
   LZO::LZO
   LZ4::LZ4
+  LibLZMA::LibLZMA
   ZLIB::ZLIB
 )
 
