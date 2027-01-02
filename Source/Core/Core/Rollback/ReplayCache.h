@@ -35,7 +35,7 @@ namespace Rollback::LinkReplay
 // Game states of one replay, stored so that each different piece of memory is kept once: two states
 // a few seconds apart share nearly everything. A piece that is on the disc is read from there, and
 // the rest is packed in large blocks, so that what a state brings is packed along with what the
-// states before it brought. A solo run takes some 4 to 6 MB a minute, a co-op one 2 and a console
+// states before it brought. A solo run takes some 5 to 8 MB a minute, a co-op one 2 and a console
 // one 1. The data is a list of records that only grows, in a file or in memory:
 //
 //   Header (32 bytes): "PRSC" + u32 version + u64 compat + u64 replay hash + u64 replay size
@@ -424,8 +424,7 @@ private:
   void StartWorker();
   void Queue(int frame, SeekChange change);  // With m_mutex held
 
-  // Nothing to find pieces with for a file that is only read.
-  StateStore::Disc OpenDisc(bool finds);
+  StateStore::Disc OpenDisc();
   void DeleteStarts() const;
 
   // On disk, each written here or by another process: the main one, the helpers', and what was

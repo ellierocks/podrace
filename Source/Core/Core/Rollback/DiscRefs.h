@@ -76,7 +76,7 @@ private:
 // The disc's id as the replay stores it ("GL5E4F rev 0, <size> bytes").
 std::string DiscIdOf(const DiscIO::Volume& volume);
 
-// Reads a disc from several threads at once, each with its own copy of the file open.
+// Reads a disc, with its own copy of the file open.
 class Reader
 {
 public:

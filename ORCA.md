@@ -192,8 +192,9 @@ game's state.
 
 Seeking restores the nearest stored state and plays the rest unseen. The states are in
 `<user>/Cache/ReplaySeek/<build>/<replay hash>.seekcache` (`ReplayCache.h`), which keeps each different piece of
-memory once. What is on the disc is read from there (`DiscRefs.h`), and the rest is packed in blocks of 8 MB that
-are written as they grow, so a viewer can follow along. The launcher names the folder after the emulator it starts,
+memory once. What is on the disc is read from there (`DiscRefs.h`), but only where there is at least 128 KB of it close
+together, as a hard disk takes longer to go somewhere else than to read that much. The rest is packed in blocks of
+8 MB that are written as they grow, so a viewer can follow along. The launcher names the folder after the emulator it starts,
 and deletes other builds' (`jump_files.rs`). It starts a second, hidden emulator (`ORCA_LINK_REPLAY_PREPARE=1`, Null
 video, no sound, low priority) that plays the replay ahead and stores them, and the watched one
 (`ORCA_LINK_REPLAY_VIEW=hold`, `ORCA_LINK_REPLAY_FOLLOW=1`) uses them as they appear. The file is made

@@ -78,21 +78,18 @@ std::array<const StateStore*, 3 + ReplayCache::kMaxHelpers> ReplayCache::All() c
   return {&m_files[0], &m_files[1], &m_files[2], &m_files[3], &m_files[4], &m_memory};
 }
 
-StateStore::Disc ReplayCache::OpenDisc(bool finds)
+StateStore::Disc ReplayCache::OpenDisc()
 {
   StateStore::Disc disc;
-  const std::string path = DiscRefs::BootDisc();
-  disc.reader = DiscRefs::Reader::Open(path);
-  if (!finds || !disc.reader)
-    return disc;
-  m_disc_index = std::async(std::launch::async, [path] {
-                   return std::shared_ptr<const DiscRefs::Index>(DiscRefs::Index::Open(path));
-                 }).share();
-  disc.index = [index = m_disc_index, waited = false]() mutable -> const DiscRefs::Index* {
+  disc.reader = DiscRefs::Reader::Open(DiscRefs::BootDisc());
+  disc.index = [this, waited = false]() mutable -> const DiscRefs::Index* {
+    if (!m_disc_index.valid())
+      return nullptr;
     // Making it takes some seconds, once for each disc. The first state has the most in it that is
     // on the disc, so it is worth waiting for.
     const auto limit = std::chrono::seconds(std::exchange(waited, true) ? 0 : 10);
-    return index.wait_for(limit) == std::future_status::ready ? index.get().get() : nullptr;
+    return m_disc_index.wait_for(limit) == std::future_status::ready ? m_disc_index.get().get() :
+                                                                       nullptr;
   };
   return disc;
 }
@@ -128,7 +125,7 @@ void ReplayCache::Init(const std::string& replay_path, const std::string& cache_
     {
       NOTICE_LOG_FMT(ROLLBACK, "ReplayCache: using the states stored during the run");
     }
-    const StateStore::Disc disc = OpenDisc(role != Role::Follow);
+    const StateStore::Disc disc = OpenDisc();
     for (StateStore& file : m_files)
       file.UseDisc(disc);
     if (role == Role::Write)
@@ -149,7 +146,15 @@ void ReplayCache::Init(const std::string& replay_path, const std::string& cache_
           m_files[helper].OpenWriter(m_paths[helper], identity, disk_budget / kHelperShare, true);
     }
     if (m_writes_file)
+    {
       m_own = &m_files[role == Role::Help ? helper : 0];
+      if (disc.reader && !m_own->CompleteTo())
+      {
+        m_disc_index = std::async(std::launch::async, [path = DiscRefs::BootDisc()] {
+                         return std::shared_ptr<const DiscRefs::Index>(DiscRefs::Index::Open(path));
+                       }).share();
+      }
+    }
     m_keep_rest = m_writes_file;
     for (size_t i = 0; i < m_files.size(); ++i)
     {
