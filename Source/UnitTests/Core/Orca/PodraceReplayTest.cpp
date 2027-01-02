@@ -410,7 +410,8 @@ TEST(PodraceReplayTest, LongTitleKeepsEveryFrameAndLeavesNoScratchFile)
   }
   ASSERT_TRUE(writer.Close());
   ASSERT_FALSE(second.empty());
-  EXPECT_FALSE(fs::exists(path + ".title"));
+  // Nothing beside the two recordings, such as what was played on the title screen.
+  EXPECT_EQ(std::distance(fs::directory_iterator(tmp.path), {}), 2);
   const auto loaded = Load(second);
   ASSERT_EQ(loaded.frames.size(), 10001u);
   for (int f = 0; f <= 10000; ++f)
@@ -1196,12 +1197,21 @@ struct CacheFixture
 {
   TempDir tmp;
   std::string replay = (tmp.path / "run.podrace").string();
-  std::string dir = (tmp.path / "cache").string();
+  // As the launcher gives them, but for being on a disk.
+  Rollback::LinkReplay::ReplayPlaces places;
   std::vector<Rollback::MachineImage> images;
 
   CacheFixture()
   {
     EXPECT_TRUE(File::WriteStringToFile(replay, std::string(2048, 'R')));
+    for (size_t i = 0; i < places.stores.size(); ++i)
+    {
+      places.stores[i] = (tmp.path / fmt::format("store{}", i)).string();
+      EXPECT_TRUE(File::WriteStringToFile(places.stores[i], ""));
+    }
+    places.numbers = (tmp.path / "numbers").string();
+    EXPECT_TRUE(File::WriteStringToFile(
+        places.numbers, std::string(Rollback::SharedNumbers::kBytes, '\0')));
     images.push_back(GameImage(1));
     for (u32 i = 1; i < 8; ++i)
       images.push_back(Later(images.back(), i, i % 3 == 0 ? 0 : i * 5));
@@ -1227,7 +1237,7 @@ struct CacheFixture
       ExpectSameImage(*image, images[i]);
     }
   }
-  fs::path File() const { return fs::directory_iterator(dir)->path(); }
+  fs::path File() const { return places.stores[0]; }
 };
 using Rollback::LinkReplay::ReplayCache;
 }  // namespace
@@ -1237,7 +1247,7 @@ TEST(PodraceReplayTest, OnlyWhatWasSearchedCountsAsSeen)
   using Parts = std::vector<std::pair<int, int>>;
   const CacheFixture f;
   ReplayCache cache;
-  cache.Init(f.replay, f.dir, 1);
+  cache.Init(f.replay, f.places, 1);
   const auto seen = [&](u32 from, int to) {
     cache.StoreMarker({from, Rollback::PodraceReplay::kMarkerSeen, 0, to});
   };
@@ -1270,8 +1280,8 @@ TEST(PodraceReplayTest, ReplayStatesShareWhatIsTheSameAndSurviveReopening)
   const CacheFixture f;
   {
     ReplayCache cache;
-    cache.Init(f.replay, f.dir, 1);
-    ASSERT_TRUE(cache.WritesFile());
+    cache.Init(f.replay, f.places, 1);
+    ASSERT_TRUE(cache.Shares());
     f.Store(cache, 0, 8);
     f.ExpectAll(cache, 8);
     cache.StoreMarker({600, Rollback::PodraceReplay::kMarkerLevel, 0, 2});
@@ -1285,7 +1295,7 @@ TEST(PodraceReplayTest, ReplayStatesShareWhatIsTheSameAndSurviveReopening)
   EXPECT_LT(fs::file_size(f.File()), 2u << 20);
 
   ReplayCache reopened;
-  reopened.Init(f.replay, f.dir, 1);
+  reopened.Init(f.replay, f.places, 1);
   EXPECT_EQ(reopened.Count(), 8u);
   EXPECT_EQ(reopened.Markers().size(), 1u);
   EXPECT_EQ(reopened.CompleteTo(), std::optional<int>(1700));
@@ -1300,7 +1310,7 @@ TEST(PodraceReplayTest, LargeReplayStatesStayRightWhenJumpingBetweenThem)
   const std::array images{RandomImage(300000, 48 << 20, 0, 1 << 14, 1),
                           RandomImage(200000, 48 << 20, 0, 1 << 14, 2)};
   ReplayCache cache;
-  cache.Init(f.replay, f.dir, 1);
+  cache.Init(f.replay, f.places, 1);
   for (const int i : {0, 1, 0, 0, 1, 0})
   {
     SCOPED_TRACE(i);
@@ -1356,7 +1366,7 @@ TEST(PodraceReplayTest, StatesStoredAsChangesAreTheSameAsWholeOnes)
   }
   {
     ReplayCache cache;
-    cache.Init(f.replay, f.dir, 1);
+    cache.Init(f.replay, f.places, 1);
     cache.Store(0, Whole(f.images[0]));
     // More at once than the queue holds: none may be dropped.
     for (int i = 1; i < 8; ++i)
@@ -1368,7 +1378,7 @@ TEST(PodraceReplayTest, StatesStoredAsChangesAreTheSameAsWholeOnes)
     f.ExpectAll(cache, 8);
   }
   ReplayCache reopened;
-  reopened.Init(f.replay, f.dir, 1);
+  reopened.Init(f.replay, f.places, 1);
   f.ExpectAll(reopened, 8);
 
   // There is nothing for a change to build on, so it isn't stored until a whole one was.
@@ -1421,8 +1431,7 @@ TEST(PodraceReplayTest, HelpersStoreTheirPartsForEverybody)
   using Rollback::PodraceReplay::kMarkerStretch;
   const CacheFixture f;
   const auto init = [&](ReplayCache& cache, ReplayCache::Role role, int helper = 0) {
-    cache.Init(f.replay, f.dir, 1, role, ReplayCache::kDefaultRamBudget,
-               ReplayCache::kDefaultDiskBudget, helper);
+    cache.Init(f.replay, f.places, 1, role, ReplayCache::kSharedBudget, helper);
   };
   {
     ReplayCache first, second, third, viewer;
@@ -1435,8 +1444,8 @@ TEST(PodraceReplayTest, HelpersStoreTheirPartsForEverybody)
     init(second, ReplayCache::Role::Help, 1);
     init(third, ReplayCache::Role::Help, 2);
     init(viewer, ReplayCache::Role::Follow);
-    ASSERT_TRUE(second.WritesFile());
-    ASSERT_TRUE(third.WritesFile());
+    ASSERT_TRUE(second.Shares());
+    ASSERT_TRUE(third.Shares());
     EXPECT_TRUE(first.HasHelper());
     EXPECT_TRUE(first.Claim(0));
     EXPECT_TRUE(second.Claim(480));
@@ -1479,41 +1488,18 @@ TEST(PodraceReplayTest, HelpersStoreTheirPartsForEverybody)
   EXPECT_TRUE(helper.Markers().empty());
 }
 
-TEST(PodraceReplayTest, OldReplayStatesAreRemovedWithTheirParts)
-{
-  const CacheFixture f;
-  const auto file = [&](const std::string& name) { return fs::path(f.dir) / name; };
-  fs::create_directories(f.dir);
-  const auto old = fs::file_time_type::clock::now() - std::chrono::hours(48);
-  for (const std::string name : {"a.seekcache", "a.part1.seekcache", "b.seekcache"})
-  {
-    EXPECT_TRUE(File::WriteStringToFile(file(name).string(), std::string(1000, 'x')));
-    if (name != "a.part1.seekcache")
-      fs::last_write_time(file(name), name[0] == 'a' ? old : old + std::chrono::hours(24));
-  }
-  ReplayCache cache;
-  cache.Init(f.replay, f.dir, 1, ReplayCache::Role::Write, 0, 2500);
-  // One of the parts of "a" is the newest, so "b" goes first.
-  EXPECT_TRUE(fs::exists(file("a.seekcache")));
-  EXPECT_TRUE(fs::exists(file("a.part1.seekcache")));
-  EXPECT_FALSE(fs::exists(file("b.seekcache")));
-  cache.Init(f.replay, f.dir, 1, ReplayCache::Role::Write, 0, 1500);
-  EXPECT_FALSE(fs::exists(file("a.seekcache")));
-  EXPECT_FALSE(fs::exists(file("a.part1.seekcache")));
-}
-
 TEST(PodraceReplayTest, ReplayStatesAppearInAnotherProcessAsTheyAreStored)
 {
   const CacheFixture f;
   ReplayCache viewer;
-  viewer.Init(f.replay, f.dir, 1, ReplayCache::Role::Follow);
-  EXPECT_FALSE(viewer.WritesFile());
+  viewer.Init(f.replay, f.places, 1, ReplayCache::Role::Follow);
+  EXPECT_FALSE(viewer.Shares());
   EXPECT_FALSE(viewer.Poll());
   EXPECT_EQ(viewer.Nearest(5000), std::nullopt);
 
   ReplayCache ahead;
-  ahead.Init(f.replay, f.dir, 1);
-  ASSERT_TRUE(ahead.WritesFile());
+  ahead.Init(f.replay, f.places, 1);
+  ASSERT_TRUE(ahead.Shares());
   f.Store(ahead, 0, 4);
   EXPECT_TRUE(viewer.Poll());
   EXPECT_EQ(viewer.Count(), 4u);
@@ -1534,8 +1520,8 @@ TEST(PodraceReplayTest, ReplayStatesAppearInAnotherProcessAsTheyAreStored)
 
   // Only one process writes a file. Another keeps its states in memory.
   ReplayCache second;
-  second.Init(f.replay, f.dir, 1);
-  EXPECT_FALSE(second.WritesFile());
+  second.Init(f.replay, f.places, 1);
+  EXPECT_FALSE(second.Shares());
   f.ExpectAll(second, 7);
 }
 
@@ -1550,8 +1536,8 @@ TEST(PodraceReplayTest, StatesStoredWhileRecordingAreUsedForTheReplay)
     ASSERT_TRUE(writer.Open(f.replay));
     EXPECT_EQ(writer.CurrentMeta(), meta);
     ReplayCache run;
-    run.InitRecording(writer.CurrentPath(), writer.CurrentMeta(), f.dir, 1);
-    ASSERT_TRUE(run.WritesFile());
+    run.InitRecording(writer.CurrentMeta(), f.places.stores[Rollback::LinkReplay::ReplayPlaces::kStart], 1);
+    ASSERT_TRUE(run.Shares());
     f.Store(run, 1, 4);
     run.Close();
     for (int frame = 0; frame < 300; ++frame)
@@ -1559,8 +1545,8 @@ TEST(PodraceReplayTest, StatesStoredWhileRecordingAreUsedForTheReplay)
     ASSERT_TRUE(writer.Close());
 
     ReplayCache cache;
-    cache.Init(f.replay, f.dir, build);
-    ASSERT_TRUE(cache.WritesFile());
+    cache.Init(f.replay, f.places, build);
+    ASSERT_TRUE(cache.Shares());
     ASSERT_EQ(cache.Starts().size(), build == 1 ? 3u : 0u);
     if (build == 1)
       EXPECT_EQ(cache.Starts()[1], (std::pair{480, Rollback::GameHash(f.images[2])}));
@@ -1573,7 +1559,7 @@ TEST(PodraceReplayTest, StatesStoredWhileRecordingAreUsedForTheReplay)
     cache.Close();
 
     ReplayCache again;
-    again.Init(f.replay, f.dir, build);
+    again.Init(f.replay, f.places, build);
     EXPECT_EQ(again.Count(), build == 1 ? 5u : 2u);
     ASSERT_EQ(again.Rooms().size(), 1u);
     EXPECT_EQ(again.Rooms()[0].name, room.name);
@@ -1599,13 +1585,11 @@ TEST(PodraceReplayTest, StatesStoredWhileRecordingAreUsedForTheReplay)
     again.MarkComplete(1300);
     again.Close();
 
-    // Those of the recording itself go once it is prepared.
+    // Those of the recording itself stay for as long as it is watched.
     ReplayCache viewer;
-    viewer.Init(f.replay, f.dir, build, ReplayCache::Role::Follow);
-    EXPECT_EQ(viewer.Count(), build == 1 ? 3u : 2u);
-    if (build == 1)
-      EXPECT_TRUE(viewer.LeavesOut(480));
-    EXPECT_TRUE(viewer.Starts().empty());
+    viewer.Init(f.replay, f.places, build, ReplayCache::Role::Follow);
+    EXPECT_EQ(viewer.Count(), build == 1 ? 5u : 2u);
+    EXPECT_EQ(viewer.Starts().size(), build == 1 ? 3u : 0u);
   }
 }
 
@@ -1614,16 +1598,16 @@ TEST(PodraceReplayTest, ReplayStatesForAnotherBuildOrReplayAreIgnored)
   const CacheFixture f;
   {
     ReplayCache cache;
-    cache.Init(f.replay, f.dir, 1);
+    cache.Init(f.replay, f.places, 1);
     f.Store(cache, 0, 2);
   }
   ReplayCache viewer;
-  viewer.Init(f.replay, f.dir, 2, ReplayCache::Role::Follow);
+  viewer.Init(f.replay, f.places, 2, ReplayCache::Role::Follow);
   viewer.Poll();
   EXPECT_EQ(viewer.Count(), 0u);
   // The one that prepares starts over, and the viewer notices.
   ReplayCache ahead;
-  ahead.Init(f.replay, f.dir, 2);
+  ahead.Init(f.replay, f.places, 2);
   EXPECT_EQ(ahead.Count(), 0u);
   f.Store(ahead, 0, 3);
   EXPECT_TRUE(viewer.Poll());
@@ -1635,13 +1619,13 @@ TEST(PodraceReplayTest, ReplayStatesCutShortAreStoredAgain)
   const CacheFixture f;
   {
     ReplayCache cache;
-    cache.Init(f.replay, f.dir, 1);
+    cache.Init(f.replay, f.places, 1);
     f.Store(cache, 0, 4);
   }
   // As if the process was killed while it wrote.
   fs::resize_file(f.File(), fs::file_size(f.File()) - 5);
   ReplayCache cache;
-  cache.Init(f.replay, f.dir, 1);
+  cache.Init(f.replay, f.places, 1);
   EXPECT_EQ(cache.Count(), 3u);
   f.ExpectAll(cache, 3);
   f.Store(cache, 3, 8);
@@ -1656,7 +1640,7 @@ TEST(PodraceReplayTest, DamagedReplayStatesAreNeverRestored)
     const CacheFixture f;
     {
       ReplayCache cache;
-      cache.Init(f.replay, f.dir, 1);
+      cache.Init(f.replay, f.places, 1);
       f.Store(cache, 0, 8);
       cache.MarkComplete(1700);
     }
@@ -1669,7 +1653,7 @@ TEST(PodraceReplayTest, DamagedReplayStatesAreNeverRestored)
     }
     {
       ReplayCache cache;
-      cache.Init(f.replay, f.dir, 1, ReplayCache::Role::Follow);
+      cache.Init(f.replay, f.places, 1, ReplayCache::Role::Follow);
       size_t good = 0;
       for (size_t i = 0; i < 8; ++i)
       {
@@ -1685,12 +1669,6 @@ TEST(PodraceReplayTest, DamagedReplayStatesAreNeverRestored)
       }
       EXPECT_LT(good, 8u);
     }
-    // Whoever prepares the replay next stores them again.
-    ReplayCache cache;
-    cache.Init(f.replay, f.dir, 1);
-    EXPECT_EQ(cache.CompleteTo(), std::nullopt);
-    f.Store(cache, 0, 8);
-    f.ExpectAll(cache, 8);
   }
 }
 
@@ -1704,11 +1682,11 @@ TEST(PodraceReplayTest, DamagedReplayStatesAreNotAddedTo)
     const CacheFixture f;
     {
       ReplayCache cache;
-      cache.Init(f.replay, f.dir, 1);
+      cache.Init(f.replay, f.places, 1);
       f.Store(cache, 0, 4);
     }
     ReplayCache viewer;
-    viewer.Init(f.replay, f.dir, 1, ReplayCache::Role::Follow);
+    viewer.Init(f.replay, f.places, 1, ReplayCache::Role::Follow);
     EXPECT_EQ(viewer.Count(), 4u);
     const std::string path = f.File().string();
     std::string data;
@@ -1729,8 +1707,8 @@ TEST(PodraceReplayTest, DamagedReplayStatesAreNotAddedTo)
     // It read the lists when it opened the file.
     EXPECT_EQ(viewer.Load(720) == nullptr, type == 3);
     ReplayCache cache;
-    cache.Init(f.replay, f.dir, 1);
-    ASSERT_TRUE(cache.WritesFile());
+    cache.Init(f.replay, f.places, 1);
+    ASSERT_TRUE(cache.Shares());
     EXPECT_EQ(cache.Count(), 0u);
     // By the time that the viewer looks, the file is longer than it was.
     f.Store(cache, 0, 8);
@@ -1752,7 +1730,7 @@ TEST(PodraceReplayTest, PreparingOnlyGoesOnFromStatesThatLeaveNothingOut)
   image.left_out = {{4096, 100}, {8192, 5000}};
   {
     ReplayCache cache;
-    cache.Init(f.replay, f.dir, 1);
+    cache.Init(f.replay, f.places, 1);
     cache.Store(0, Whole(f.images[0]));
     cache.Store(240, Whole(image));
     cache.Store(480, Whole(f.images[2]));
@@ -1760,7 +1738,7 @@ TEST(PodraceReplayTest, PreparingOnlyGoesOnFromStatesThatLeaveNothingOut)
     cache.StoreCheck(300, 0x123456789abcdef0);
   }
   ReplayCache cache;
-  cache.Init(f.replay, f.dir, 1);
+  cache.Init(f.replay, f.places, 1);
   EXPECT_EQ(cache.Check(300), std::optional<u64>(0x123456789abcdef0));
   EXPECT_EQ(cache.Check(301), std::nullopt);
   EXPECT_FALSE(cache.LeavesOut(0));
@@ -1815,7 +1793,7 @@ TEST(PodraceReplayTest, ReplayStatesLeaveToTheDiscWhatIsOnIt)
   }
   {
     ReplayCache cache;
-    cache.Init(f.replay, f.dir, 1);
+    cache.Init(f.replay, f.places, 1);
     f.Store(cache, 0, 8);
     f.ExpectAll(cache, 8);
   }
@@ -1824,7 +1802,7 @@ TEST(PodraceReplayTest, ReplayStatesLeaveToTheDiscWhatIsOnIt)
   {
     // Going on with it.
     ReplayCache cache;
-    cache.Init(f.replay, f.dir, 1);
+    cache.Init(f.replay, f.places, 1);
     EXPECT_EQ(cache.Count(), 8u);
     const u64 before = fs::file_size(f.File());
     cache.StoreAsync(5000, f.images[3]);
@@ -1839,25 +1817,15 @@ TEST(PodraceReplayTest, ReplayStatesLeaveToTheDiscWhatIsOnIt)
     ASSERT_TRUE(file.WriteString(std::string(60000, 'x')));
     ASSERT_TRUE(file.Close());
     ReplayCache viewer;
-    viewer.Init(f.replay, f.dir, 1, ReplayCache::Role::Follow);
+    viewer.Init(f.replay, f.places, 1, ReplayCache::Role::Follow);
     f.ExpectAll(viewer, 8);
   }
   // Another disc that looks like the same gives no wrong memory.
   insert(6);
   ReplayCache viewer;
-  viewer.Init(f.replay, f.dir, 1, ReplayCache::Role::Follow);
+  viewer.Init(f.replay, f.places, 1, ReplayCache::Role::Follow);
   EXPECT_EQ(viewer.Count(), 9u);
   EXPECT_EQ(viewer.Load(240), nullptr);
-  viewer.Close();
-  // The states weren't wrong, so those that replace them may leave memory out again.
-  ReplayCache cache;
-  cache.Init(f.replay, f.dir, 1);
-  EXPECT_EQ(cache.Count(), 0u);
-  EXPECT_FALSE(cache.WasDistrusted());
-  f.Store(cache, 1, 3);
-  const auto* image = cache.Load(480);
-  ASSERT_NE(image, nullptr);
-  ExpectSameImage(*image, f.images[2]);
 }
 
 TEST(PodraceReplayTest, ReplayStateSizesThatWrapAroundAreRefused)
@@ -1898,7 +1866,7 @@ TEST(PodraceReplayTest, ReplayStateSizesThatWrapAroundAreRefused)
     const CacheFixture f;
     {
       ReplayCache cache;
-      cache.Init(f.replay, f.dir, 1);
+      cache.Init(f.replay, f.places, 1);
       f.Store(cache, 0, 4);
     }
     {
@@ -1906,12 +1874,12 @@ TEST(PodraceReplayTest, ReplayStateSizesThatWrapAroundAreRefused)
       ASSERT_TRUE(file.WriteString(crafted(count)));
     }
     ReplayCache viewer;
-    viewer.Init(f.replay, f.dir, 1, ReplayCache::Role::Follow);
+    viewer.Init(f.replay, f.places, 1, ReplayCache::Role::Follow);
     EXPECT_EQ(viewer.Markers().size(), count == 1 ? 1u : 0u);
     f.ExpectAll(viewer, 4);
     // The one that writes goes on from the last good record.
     ReplayCache cache;
-    cache.Init(f.replay, f.dir, 1);
+    cache.Init(f.replay, f.places, 1);
     EXPECT_EQ(cache.Count(), 4u);
     f.Store(cache, 4, 8);
     f.ExpectAll(cache, 8);
@@ -1923,10 +1891,10 @@ TEST(PodraceReplayTest, WrongReplayStatesAreNotTrustedAgain)
   const CacheFixture f;
   {
     ReplayCache ahead;
-    ahead.Init(f.replay, f.dir, 1);
+    ahead.Init(f.replay, f.places, 1);
     f.Store(ahead, 0, 4);
     ReplayCache viewer;
-    viewer.Init(f.replay, f.dir, 1, ReplayCache::Role::Follow);
+    viewer.Init(f.replay, f.places, 1, ReplayCache::Role::Follow);
     EXPECT_EQ(viewer.Count(), 4u);
     EXPECT_FALSE(viewer.WasDistrusted());
     viewer.Distrust();
@@ -1943,13 +1911,13 @@ TEST(PodraceReplayTest, WrongReplayStatesAreNotTrustedAgain)
 
   // The next viewing waits until the one playing ahead has dropped them.
   ReplayCache viewer;
-  viewer.Init(f.replay, f.dir, 1, ReplayCache::Role::Follow);
+  viewer.Init(f.replay, f.places, 1, ReplayCache::Role::Follow);
   EXPECT_FALSE(viewer.Poll());
   EXPECT_EQ(viewer.Count(), 0u);
   {
     ReplayCache ahead;
-    ahead.Init(f.replay, f.dir, 1);
-    ASSERT_TRUE(ahead.WritesFile());
+    ahead.Init(f.replay, f.places, 1);
+    ASSERT_TRUE(ahead.Shares());
     EXPECT_EQ(ahead.Count(), 0u);
     EXPECT_EQ(ahead.CompleteTo(), std::nullopt);
     EXPECT_TRUE(ahead.WasDistrusted());
@@ -1965,7 +1933,7 @@ TEST(PodraceReplayTest, WrongReplayStatesAreNotTrustedAgain)
     EXPECT_EQ(viewer.Count(), 3u);
   }
   ReplayCache reopened;
-  reopened.Init(f.replay, f.dir, 1);
+  reopened.Init(f.replay, f.places, 1);
   EXPECT_EQ(reopened.Count(), 3u);
   EXPECT_TRUE(reopened.WasDistrusted());
   f.ExpectAll(reopened, 3);
@@ -1975,8 +1943,7 @@ TEST(PodraceReplayTest, ReplayStatesInMemoryKeepToTheirBudget)
 {
   const CacheFixture f;
   ReplayCache cache;
-  cache.Init(f.replay, "", 1, ReplayCache::Role::Write, 2 << 20);
-  EXPECT_FALSE(cache.WritesFile());
+  cache.Init(f.replay, f.places, 1, ReplayCache::Role::Write, 2 << 20);
   f.Store(cache, 0, 8);
   f.ExpectAll(cache, 8);
   // Nothing in common with the others, so it doesn't fit.
@@ -2097,6 +2064,26 @@ TEST(PodraceReplayTest, TheKeptPictureCameWithTheLastPauseOrLoad)
   const std::vector<Marker> wipes{{.frame = 450, .kind = kMarkerKeptPicture}};
   EXPECT_EQ(KeptPictureMarker(wipes, 449), std::nullopt);
   EXPECT_EQ(KeptPictureMarker(wipes, 480), 450u);
+}
+
+TEST(PodraceReplayTest, AFrozenPictureIsFromBeforeTheFirstFrameWithoutADrawing)
+{
+  using namespace Rollback::PodraceReplay;
+  const std::vector<Marker> markers{
+      {.frame = 50, .kind = kMarkerFrozen},
+      {.frame = 100, .kind = kMarkerFrozen, .flags = 1},
+      {.frame = 120, .kind = kMarkerLevel, .value = 3},
+      // Another process started there.
+      {.frame = 150, .kind = kMarkerFrozen, .flags = 1},
+      {.frame = 200, .kind = kMarkerFrozen},
+      {.frame = 300, .kind = kMarkerFrozen, .flags = 1},
+  };
+  EXPECT_EQ(FrozenSince(markers, 99), std::nullopt);
+  EXPECT_EQ(FrozenSince(markers, 100), 100u);
+  EXPECT_EQ(FrozenSince(markers, 199), 100u);
+  EXPECT_EQ(FrozenSince(markers, 200), std::nullopt);
+  EXPECT_EQ(FrozenSince(markers, 9000), 300u);
+  EXPECT_EQ(FrozenSince({}, 100), std::nullopt);
 }
 
 TEST(PodraceReplayTest, ConsoleSaveChunkRoundTripsAndPopulatesInMemoryCard)

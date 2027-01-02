@@ -105,6 +105,9 @@ constexpr u8 kMarkerStretch = 9;
 // Only in a cache of states: the game keeps a picture here for a wipe within a level, where no load
 // begins (KeptPictureMarker).
 constexpr u8 kMarkerKeptPicture = 10;
+// Only in a cache of states: with `flags` 1 the game draws nothing from here on, so that the picture
+// from before stays on screen, as in most of a load. With 0 it draws again.
+constexpr u8 kMarkerFrozen = 11;
 
 constexpr u8 kRoomSplit = 1;
 constexpr u8 kRoomChapterEnd = 2;
@@ -134,6 +137,8 @@ bool IsRepairedAfter(std::span<const u32> repairs, u32 frame);
 // Only the graphics card has it. This is the frame of the marker that the picture at `frame` came
 // with.
 std::optional<u32> KeptPictureMarker(std::span<const Marker> markers, u32 frame);
+// Since when the game draws nothing at `frame` (kMarkerFrozen). `markers` are in order.
+std::optional<u32> FrozenSince(std::span<const Marker> markers, u32 frame);
 
 struct RoomSplit
 {

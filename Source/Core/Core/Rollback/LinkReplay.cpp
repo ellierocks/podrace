@@ -60,6 +60,7 @@
 #include "InputCommon/ControllerEmu/ControllerEmu.h"
 #include "InputCommon/InputConfig.h"
 #include "VideoCommon/AsyncRequests.h"
+#include "VideoCommon/OpcodeDecoding.h"
 #include "VideoCommon/Present.h"
 
 namespace Rollback::LinkReplay
@@ -84,9 +85,6 @@ constexpr int JUMP_WORTH = 30;
 // A right picture is worth replaying this many frames for, which takes under a second.
 // With the states that a recording has, it always is: they are never far apart.
 constexpr int GO_BACK_WORTH = 60 * 5;
-// The game draws nothing from when a loaded level starts until it's ready to show it. What it drew
-// last by then stays on screen. That is within this many frames of the level's marker.
-constexpr int FROZEN_PICTURE_FRAMES = 20;
 // A part of a video plays this many frames before its first one and after its last one, unseen, for
 // the sound that goes with them (VideoExport.h).
 constexpr int VIDEO_LEAD = 8;
@@ -98,6 +96,9 @@ constexpr std::size_t STEP_RING_SLOTS = 60;
 // A picture appears one frame after it is drawn, over what the frame before left in the frame
 // buffer. So the last this many frames of a seek are drawn.
 constexpr int ARRIVE_FRAMES = 3;
+// The picture that stays while the game draws nothing (kMarkerFrozen) is made by this many frames
+// before that.
+constexpr int FROZEN_PICTURE_FRAMES = ARRIVE_FRAMES + 1;
 
 // While the timeline is dragged the picture comes from the nearest state. Once the pointer rests
 // this long, it goes on to the exact frame.
@@ -227,6 +228,12 @@ struct Player
   bool last_shows_kept_picture = false;
   // Where wipes within a level begin. The timeline doesn't show those.
   std::vector<PodraceReplay::Marker> wipes;
+  // kMarkerFrozen, in order. Those aren't there either.
+  std::vector<PodraceReplay::Marker> frozen;
+  // Whether the last frame drew nothing. Unknown after a jump.
+  std::optional<bool> drew_nothing;
+  // What the game drew last isn't on screen, as that frame went by unseen.
+  bool stale = false;
   // A seek first goes to this one, for its picture. -1: it doesn't.
   int fetching = -1;
   bool retried = false;
@@ -350,13 +357,17 @@ void PollCache(Player& player)
   player.next_poll_ms = NowMs() + POLL_CACHE_EVERY_MS;
   player.cache.Poll();
   player.wipes.clear();
+  player.frozen.clear();
   for (const auto& m : player.cache.Markers())
   {
     if (m.kind == PodraceReplay::kMarkerKeptPicture)
       player.wipes.push_back(m);
+    else if (m.kind == PodraceReplay::kMarkerFrozen)
+      player.frozen.push_back(m);
     else
       AddMarkerSorted(m);
   }
+  std::ranges::stable_sort(player.frozen, {}, &PodraceReplay::Marker::frame);
   if (!player.has_rooms)
   {
     if (auto rooms = player.cache.Rooms(); !rooms.empty())
@@ -402,7 +413,7 @@ void ReportFound(const Player& player)
   for (const auto& m : player.cache.Markers())
   {
     if (m.kind != PodraceReplay::kMarkerSeen && m.kind != PodraceReplay::kMarkerStretch &&
-        m.kind != PodraceReplay::kMarkerKeptPicture)
+        m.kind != PodraceReplay::kMarkerKeptPicture && m.kind != PodraceReplay::kMarkerFrozen)
     {
       Report(m);
     }
@@ -902,6 +913,41 @@ void SampleLiveMarkers(Core::System& system, Player& player, int frame, bool* le
   }
 }
 
+// Since when the game draws nothing at `frame`, as far as that is known, or -1.
+int FrozenSince(const Player& player, int frame)
+{
+  const auto since = PodraceReplay::FrozenSince(player.frozen, static_cast<u32>(frame));
+  return since ? static_cast<int>(*since) : -1;
+}
+
+// Notes where the game stops drawing and where it goes on. To call for each frame that is about to be
+// played, before player.drawn says whether that is seen.
+void SampleDrawing(Player& player, int frame)
+{
+  const bool nothing = !OpcodeDecoder::g_drew_anything.exchange(false, std::memory_order_relaxed);
+  // What was played up to here is from before a jump.
+  if (player.landed)
+  {
+    player.drew_nothing.reset();
+    return;
+  }
+  if (!nothing)
+    player.stale = !player.drawn;
+  const bool same = player.drew_nothing == nothing;
+  // The one who played the frames before may have seen it freeze.
+  const bool needless = !player.drew_nothing && !nothing && !TheSettings()->prepare &&
+                        FrozenSince(player, frame) < 0;
+  player.drew_nothing = nothing;
+  if (same || needless)
+    return;
+  const PodraceReplay::Marker m{static_cast<u32>(frame), PodraceReplay::kMarkerFrozen,
+                                static_cast<u8>(nothing ? 1 : 0), 0};
+  player.frozen.insert(
+      std::ranges::upper_bound(player.frozen, m.frame, {}, &PodraceReplay::Marker::frame), m);
+  if (!player.OnlyForward())
+    player.cache.StoreMarker(m);
+}
+
 // Why reaching the end doesn't show that the inputs alone gave the whole run, or null if it does.
 const char* Doubt(const Player& player)
 {
@@ -986,24 +1032,11 @@ int KeptPictureAt(const Player& player, int frame)
   return std::max(last(s_markers), last(player.wipes));
 }
 
-// The last change of the level up to `frame`, or -1.
-int LevelStartAt(int frame)
+// Whether what is drawn at `frame` stays on screen because the game draws nothing after it.
+bool DrawsFrozenPicture(const Player& player, int frame)
 {
-  int last = -1;
-  std::lock_guard lock(s_ui_mutex);
-  for (const PodraceReplay::Marker& marker : s_markers)
-  {
-    if (marker.kind == PodraceReplay::kMarkerLevel && static_cast<int>(marker.frame) <= frame)
-      last = std::max(last, static_cast<int>(marker.frame));
-  }
-  return last;
-}
-
-// Whether what is drawn at `frame` may stay on screen for a whole load.
-bool MayFreeze(int frame)
-{
-  const int start = LevelStartAt(frame + FROZEN_PICTURE_FRAMES);
-  return start >= 0 && frame <= start + FROZEN_PICTURE_FRAMES;
+  const int since = FrozenSince(player, frame + FROZEN_PICTURE_FRAMES);
+  return since >= 0 && frame <= since;
 }
 
 void UpdateSeek(Player& player, int frame, bool new_target)
@@ -1059,7 +1092,7 @@ void UpdateSeek(Player& player, int frame, bool new_target)
   if (TheSettings()->prepare)
     return;
   if (frame > player.target - ARRIVE_FRAMES || KeptPictureAt(player, frame + 1) >= frame ||
-      MayFreeze(frame))
+      DrawsFrozenPicture(player, frame))
   {
     // The picture that stays on screen builds on the ones before it. The one that the game keeps
     // when a pause, a load or a wipe begins is drawn over the frame before that and its first one.
@@ -1145,29 +1178,20 @@ int MissingPicture(Core::System& system, const Player& player, int frame)
   return marker > 0 && marker != player.kept_picture ? marker : -1;
 }
 
-// The start of the level that is still loading at `frame`, or -1.
-int FrozenPicture(Core::System& system, int frame)
-{
-  const auto progress = PodraceReplay::ReadLsw1Progress(system);
-  return progress && progress->pending >= 0 && progress->pending == progress->level ?
-             LevelStartAt(frame) :
-             -1;
-}
-
 // A jump into a pause, a wipe or a load leaves out the frame whose picture the game shows there, so
 // goes to that first. OnBoundary goes on with the seek once it's drawn. True if it moved.
 // `landed`: the frame before this one wasn't played either, so a load's picture isn't there.
 bool FetchPicture(Core::System& system, Player& player, int* frame, bool landed)
 {
   const int kept = MissingPicture(system, player, *frame);
-  const int frozen = landed ? FrozenPicture(system, *frame) : -1;
+  const int frozen = landed ? FrozenSince(player, *frame + 1) : -1;
   int from = kept;
   int until = kept;
   if (frozen > 0)
   {
     const int first = std::max(frozen - FROZEN_PICTURE_FRAMES, 1);
     from = kept > 0 ? std::min(kept, first) : first;
-    until = std::min(frozen + FROZEN_PICTURE_FRAMES, *frame);
+    until = std::max(kept, frozen);
   }
   if (from < 0)
     return false;
@@ -1851,6 +1875,12 @@ std::optional<int> OnBoundary(Core::System& system,
       if (Nearest(player, limit).value_or(0) > frame)
         moved = Jump(system, player, limit, &frame) || moved;
     }
+    else if (frame == player.target && player.fetching < 0 && !s.prepare && !player.OnlyForward() &&
+             std::exchange(player.stale, false))
+    {
+      // Only on the way here it turned out that nothing is drawn here.
+      moved = FetchPicture(system, player, &frame, true) || moved;
+    }
 
     if (!player.stretches.empty() &&
         (!player.stretch || frame >= player.stretches[*player.stretch].to))
@@ -2050,6 +2080,7 @@ std::optional<int> OnBoundary(Core::System& system,
 
   if (NowMs() >= player.next_poll_ms && !player.OnlyForward())
     PollCache(player);
+  SampleDrawing(player, frame);
   bool level_changed = false;
   SampleLiveMarkers(system, player, frame, &level_changed);
   player.watch.Sample(system, frame);

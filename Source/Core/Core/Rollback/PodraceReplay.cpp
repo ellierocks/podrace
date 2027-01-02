@@ -114,6 +114,24 @@ std::optional<u32> KeptPictureMarker(std::span<const Marker> markers, u32 frame)
   return last;
 }
 
+std::optional<u32> FrozenSince(std::span<const Marker> markers, u32 frame)
+{
+  std::optional<u32> since;
+  for (const Marker& m : markers)
+  {
+    if (m.kind != kMarkerFrozen)
+      continue;
+    if (m.frame > frame)
+      break;
+    // Whoever starts in the middle of it notes that again.
+    if (m.flags == 0)
+      since.reset();
+    else if (!since)
+      since = m.frame;
+  }
+  return since;
+}
+
 bool HasMagic(const std::string& path)
 {
   SharedFileCursor probe(path);
