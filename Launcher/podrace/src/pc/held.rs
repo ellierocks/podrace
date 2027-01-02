@@ -6,8 +6,9 @@
 //! DXVK works there. It ends with its input, so it can't outlive the launcher. Wine's own services end after it.
 //! Without it a game starts Wine itself and makes that check itself, as it does when this one isn't done yet.
 //!
-//! Wine numbers the controllers as it finds them: all at once when it starts, by the system's order, and after that as
-//! they're connected. So when they change, this starts over, or two players could get each other's.
+//! Wine looks around when it starts. It numbers the controllers by the system's order then, and after that as they're
+//! connected, so two players could get each other's. And a game keeps the size that the main screen had then. So when the
+//! controllers or the screens change, this starts over.
 //!
 //! Only in the Wine that Podrace keeps: in one of the player's, other programs may run or be about to.
 
@@ -16,7 +17,7 @@ use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use super::{find_runner, needs_wine, own_wine, prefix_ready, wine_command, wine_program};
+use super::{find_runner, needs_wine, own_wine, prefix_ready, wayland, wine_command, wine_program};
 use crate::pc_pads::{Reports, Watcher};
 use crate::pc_stick::Place;
 
@@ -47,7 +48,7 @@ pub struct Held {
     prefix: PathBuf,
     program: Watcher<Said>,
     /// When Wine started.
-    controllers: Controllers,
+    around: Around,
     looked: Instant,
     /// A game started before the check was done, so there will be no answer.
     unchecked: bool,
@@ -64,7 +65,7 @@ impl Held {
         };
         Self {
             prefix: prefix.to_path_buf(),
-            controllers: controllers(Path::new(INPUTS)),
+            around: Around::now(),
             looked: Instant::now(),
             unchecked: false,
             program: Watcher::start(command, Arc::new(|| {})),
@@ -92,9 +93,9 @@ impl Held {
         self.prefix == prefix && !self.unchecked
     }
 
-    /// Whether Wine may number the controllers differently if it started now.
+    /// Whether Wine may find something else if it started now.
     pub fn stale(&self) -> bool {
-        self.controllers != controllers(Path::new(INPUTS))
+        self.around != Around::now()
     }
 
     /// The same, looking only now and then.
@@ -107,8 +108,8 @@ impl Held {
     }
 
     #[cfg(test)]
-    fn forget_controllers(&mut self) {
-        self.controllers.push(("event".into(), 0));
+    fn forget(&mut self) {
+        self.around = Around::default();
     }
 }
 
@@ -120,7 +121,18 @@ pub struct ForGame {
     pub dxvk_passed: bool,
 }
 
-const INPUTS: &str = "/dev/input";
+/// What Wine looks at only when it starts.
+#[derive(Default, PartialEq)]
+struct Around {
+    controllers: Controllers,
+    screens: String,
+}
+
+impl Around {
+    fn now() -> Self {
+        Self { controllers: controllers(Path::new("/dev/input")), screens: wayland::layout() }
+    }
+}
 
 /// The system's input devices. One that is connected again is another one, even if it gets the same name.
 type Controllers = Vec<(std::ffi::OsString, u64)>;
@@ -237,7 +249,7 @@ mod tests {
             move || Ok(hold_command(&runner, &prefix))
         };
         let program = Watcher::start(command, Arc::new(|| {}));
-        let mut held = Held { prefix: prefix.clone(), program, controllers: Vec::new(), looked: Instant::now(), unchecked: false };
+        let mut held = Held { prefix: prefix.clone(), program, around: Around::default(), looked: Instant::now(), unchecked: false };
         let until = Instant::now() + Duration::from_secs(20);
         while !held.dxvk_passed(&prefix) {
             assert!(Instant::now() < until, "it said nothing");
@@ -263,7 +275,7 @@ mod tests {
         command.args(["-c", "read line; echo \"$line\" > heard; exec cat"]).current_dir(prefix.path());
         let program = Watcher::start(move || Ok(command), Arc::new(|| {}));
         let mut held =
-            Held { prefix: prefix.path().into(), program, controllers: Vec::new(), looked: Instant::now(), unchecked: false };
+            Held { prefix: prefix.path().into(), program, around: Around::default(), looked: Instant::now(), unchecked: false };
         assert!(!held.game_starts(Path::new("/another")) && held.fits(prefix.path()));
         let until = Instant::now() + Duration::from_secs(20);
         // None is started if it wasn't there yet.
@@ -281,9 +293,9 @@ mod tests {
     ///
     /// PODRACE_TEST_START_GAME: the install. PODRACE_TEST_START_DATA: a data folder whose Wine is set up, and
     /// PODRACE_WINEPREFIX: the prefix in it. PODRACE_PC_RUNNER: podrace-pc.exe. PODRACE_TEST_START: what to start, in
-    /// turn: `gone` without Wine, `held`, `stale` when the controllers changed since, or `N` for N ms after the launcher began to hold it. With `room-` in front,
-    /// both games of a room, and with `-reset` after it, a quick reset of one that was started so.
-    /// PODRACE_TEST_START_BEFORE: a command to run before each.
+    /// turn: `gone` without Wine, `held`, `stale` when the controllers or screens changed since, or `N` for N ms after
+    /// the launcher began to hold it. With `room-` in front, both games of a room, and with `-reset` after it, a quick
+    /// reset of one that was started so. PODRACE_TEST_START_BEFORE: a command to run before each.
     #[test]
     #[ignore = "starts the real game"]
     fn starts_the_game() {
@@ -328,7 +340,7 @@ mod tests {
                 std::thread::sleep(Duration::from_millis(ms));
             }
             if how == "stale" {
-                apps.iter_mut().for_each(|app| app.held_wine.as_mut().unwrap().forget_controllers());
+                apps.iter_mut().for_each(|app| app.held_wine.as_mut().unwrap().forget());
             }
             for again in (0..=usize::from(reset)).map(|turn| turn == 1) {
                 let passed = (again && pc::dxvk_passed(&apps[0].dirs.data.join("pc-game.log"))) || how == "held";
