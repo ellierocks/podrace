@@ -18,6 +18,10 @@ pub(crate) struct Filming {
     pub(crate) range: Option<(u32, u32)>,
     /// How to play the run, until the games start.
     pub(crate) plan: Option<FilmPlan>,
+    /// The chapters of a GameCube run, until the emulators start.
+    pub(crate) recorded: Option<video_chapters::Recorded>,
+    /// Where its chapters begin.
+    pub(crate) chapters: Vec<video_chapters::Mark>,
     /// The video, and the games that play the run for it, once the encoder is chosen. Dropping them stops it.
     pub(crate) made: Option<(video::Job, FilmGames)>,
 }
@@ -106,6 +110,13 @@ pub enum VideoPart {
     Times(String, String),
 }
 
+/// How many frames a GameCube recording has, when it went into each level, and its clock. A video is as good without
+/// its chapters, so one that can't be read has none.
+fn recorded_levels(path: &std::path::Path, frames: u32) -> (u32, Vec<(u32, i32)>, clock::Clock) {
+    let (rooms, clock) = replays::timed_rooms(path).unwrap_or_default();
+    (frames, rooms.iter().map(|room| (room.start_frame, room.level)).collect(), clock)
+}
+
 /// A video for a drive that may not have room for it. The player says whether to save it there.
 pub(crate) struct TightVideo {
     /// Its run's row on the Replays page.
@@ -124,6 +135,9 @@ pub(crate) struct SavedVideo {
     /// How long the video is and how long it took, in seconds.
     pub(crate) seconds: f64,
     pub(crate) took: f64,
+    /// Its chapters for YouTube, if it has enough of them, and whether they were copied.
+    pub(crate) chapters: Option<String>,
+    pub(crate) copied: bool,
 }
 
 impl App {
@@ -256,6 +270,7 @@ impl App {
         let wish = video::Wish { out, width, height };
         // A GameCube shows 59.94 pictures a second.
         let rate = 60.0 / 1.001;
+        let recorded = video_chapters::Recorded::new(vec![recorded_levels(&key.path, replay.frames)], first, last);
         let filming = Filming {
             key,
             wish,
@@ -266,6 +281,8 @@ impl App {
             parts: game::video_parts(frames),
             range,
             plan: Some(FilmPlan::Gc(plan)),
+            recorded: Some(recorded),
+            chapters: Vec::new(),
             made: None,
         };
         self.begin_video(filming, || Ok(None));
@@ -287,7 +304,7 @@ impl App {
                 return;
             }
         };
-        let mut plans = Vec::new();
+        let (mut plans, mut recorded) = (Vec::new(), Vec::new());
         for path in &paths {
             let Some(replay) = replays::load(path) else {
                 self.error = Some("Couldn't open a recording of that run.".into());
@@ -297,6 +314,7 @@ impl App {
                 Ok((plan, note)) => {
                     self.notice = note;
                     plans.push((plan, replay.frames));
+                    recorded.push(recorded_levels(path, replay.frames));
                 }
                 Err(why) => {
                     self.error = Some(why);
@@ -318,6 +336,8 @@ impl App {
             parts: video::games_here().min(plans.len()),
             range: None,
             plan: Some(FilmPlan::GcRun(plans, files)),
+            recorded: Some(video_chapters::Recorded::new(recorded, 0, frames.saturating_sub(1))),
+            chapters: Vec::new(),
             made: None,
         };
         self.begin_video(filming, || Ok(None));
@@ -368,6 +388,8 @@ impl App {
             parts: video::games_here(),
             range: None,
             plan: Some(FilmPlan::Pc(setup.clone())),
+            recorded: None,
+            chapters: Vec::new(),
             made: None,
         };
         self.begin_video(filming, move || pc_watch::Run::open_for_video(&setup, &source, clip).map(Some));
@@ -382,8 +404,15 @@ impl App {
         let parts = filming.parts.min(at_once);
         let wake = self.wake.clone();
         let (wish, number) = (filming.wish.clone(), self.video_number);
+        if let Some(recorded) = filming.recorded.take() {
+            let parts = match &filming.plan {
+                Some(FilmPlan::GcRun(..)) => recorded.apart(),
+                _ => game::split(recorded.range.0, recorded.range.1, parts),
+            };
+            filming.chapters = recorded.in_parts(&parts);
+        }
         let started = match (filming.plan.take(), run) {
-            (Some(FilmPlan::Gc(plan)), _) => video::Job::start(ffmpeg, encoder, wish, parts, move || wake()).and_then(|job| {
+            (Some(FilmPlan::Gc(plan)), _) => video::Job::start(&self.dirs.data, ffmpeg, encoder, wish, parts, move || wake()).and_then(|job| {
                 let games = job.games();
                 let to: Vec<String> = (0..parts).map(|part| job.env(part)).collect();
                 let said = {
@@ -403,7 +432,7 @@ impl App {
                 Ok((job, FilmGames::Gc(emulators)))
             }),
             (Some(FilmPlan::GcRun(plans, files)), _) => {
-                video::Job::start_apart(ffmpeg, encoder, wish, plans.len(), move || wake()).map(|job| {
+                video::Job::start_apart(&self.dirs.data, ffmpeg, encoder, wish, plans.len(), move || wake()).map(|job| {
                     let film = GcRunFilm {
                         to: (0..plans.len()).map(|part| job.env(part)).collect(),
                         waiting: video::work_order(plans.iter().map(|(_, frames)| *frames)),
@@ -425,7 +454,8 @@ impl App {
                 }
                 // A part's length isn't known to the millisecond before it is played, and this is only for how far it is.
                 filming.seconds = f64::from(run.length_ms(range)) / 1000.0;
-                video::Job::start(ffmpeg, encoder, wish, pieces.len(), move || wake()).map(|job| {
+                filming.chapters = run.video_chapters(range);
+                video::Job::start(&self.dirs.data, ffmpeg, encoder, wish, pieces.len(), move || wake()).map(|job| {
                     let to = (0..pieces.len()).map(|part| job.env(part)).collect();
                     let size = (filming.wish.width as u16, filming.wish.height as u16);
                     let games = PcFilm {
@@ -579,7 +609,14 @@ impl App {
                     summary.took.saturating_sub(summary.joining).as_secs_f64(),
                     summary.joining.as_secs_f64(),
                 ));
-                self.video_saved = Some(SavedVideo { key: filming.key, out: summary.out, seconds: summary.seconds, took });
+                self.video_saved = Some(SavedVideo {
+                    key: filming.key,
+                    out: summary.out,
+                    seconds: summary.seconds,
+                    took,
+                    chapters: video_chapters::text(&filming.chapters, &summary.starts, summary.seconds),
+                    copied: false,
+                });
             }
             video::State::Failed(why) => self.video_failed(&why),
             // The card says how far it is.

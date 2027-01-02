@@ -96,7 +96,11 @@ impl Status {
     pub fn doing(&self) -> Option<String> {
         match self {
             Status::Checking => Some("Looking for the newest Wine…".into()),
-            Status::Downloading(version) => Some(format!("Downloading {}, about 75 MB…", name(version))),
+            Status::Downloading(version) => Some(format!(
+                "Downloading {}, about 75 MB (about {} on your disk)…",
+                name(version),
+                disk_size(version),
+            )),
             Status::Downloaded(build) => Some(format!("{} is set up when no game is open.", name(&build.version))),
             Status::SettingUp(version) => Some(format!("Setting up {}…", name(version))),
             Status::Current(_) | Status::Failed(_) => None,
@@ -107,6 +111,11 @@ impl Status {
 /// What to call a version. Proton's have a dash.
 pub fn name(version: &str) -> String {
     format!("{} {version}", if version.contains('-') { "Proton" } else { "Wine" })
+}
+
+/// Approximate size on disk once unpacked and set up (docs/PC-LINUX.md).
+fn disk_size(version: &str) -> &'static str {
+    if version.contains('-') { "650 MB" } else { "700 MB" }
 }
 
 fn set(var: &str) -> bool {
@@ -565,6 +574,10 @@ mod tests {
         let proton = release("proton-11.0-3", "2026-11-25T12:01:28Z", &[file, "sha256sums.txt"]);
         assert_eq!(build_of(&proton, "proton-").unwrap().url, format!("https://x/{file}"));
         assert_eq!((name("11.23"), name("11.0-3")), ("Wine 11.23".into(), "Proton 11.0-3".into()));
+        let proton_msg = Status::Downloading(PROTON.into()).doing().unwrap();
+        assert!(proton_msg.contains("75 MB") && proton_msg.contains("650 MB"), "{proton_msg}");
+        let wayland_msg = Status::Downloading(FOR_WAYLAND.into()).doing().unwrap();
+        assert!(wayland_msg.contains("75 MB") && wayland_msg.contains("700 MB"), "{wayland_msg}");
 
         let data = tempfile::tempdir().unwrap();
         let (proton, wayland) = (Kind::Proton.folder(data.path()), Kind::Wayland.folder(data.path()));

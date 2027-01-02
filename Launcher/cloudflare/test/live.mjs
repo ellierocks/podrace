@@ -1,13 +1,26 @@
 // Drives live watching through a room server and checks every reply. Runs against either server:
-//   node test/live.mjs ws://127.0.0.1:8787    (npm run dev)
-//   node test/live.mjs ws://127.0.0.1:47800   (podrace-server)
+//   node test/live.mjs --dev ws://127.0.0.1:8787    (npm run dev)
+//   node test/live.mjs ws://127.0.0.1:47800         (podrace-server)
 import assert from "node:assert/strict";
 
-const URL = process.argv[2] ?? "ws://127.0.0.1:8787";
+const args = process.argv.slice(2);
+const DEV = args.includes("--dev");
+const URL = args.find((arg) => !arg.startsWith("--")) ?? "ws://127.0.0.1:8787";
 const about = { players: ["Ellie", "Ada"], game: "pc-jp-1.0", revision: null, link: 1, version: "1.0.0", mods: [], delay: 0 };
 const LATE = "It's too late to join: this run has started. You can watch the next one.";
+const MAX_WRONG_CODES = 10;
+const TOO_MANY = "Too many wrong watch codes. Wait a minute and try again.";
+const NO_RUN = "Nobody is sharing a run with that code.";
+const GONE = "You're no longer in this run.";
 const letters = "ABCDEFGHJKLMNPQRSTUVWXYZ";
 const newCode = () => Array.from({ length: 5 }, () => letters[Math.floor(Math.random() * letters.length)]).join("");
+const rand = (n) => Math.floor(Math.random() * n);
+const address = () => `198.${18 + rand(2)}.${rand(256)}.${1 + rand(254)}`;
+const network = () => `2001:db8:${rand(65536).toString(16)}`;
+function wrongCodes(n, ...taken) {
+  const all = [...letters].flatMap((a) => [...letters].map((b) => `ZZZ${a}${b}`));
+  return all.filter((code) => !taken.includes(code)).slice(0, n);
+}
 
 function piece(to, at, text) {
   const bytes = Buffer.alloc(12 + text.length);
@@ -18,10 +31,11 @@ function piece(to, at, text) {
 }
 
 class Client {
-  constructor(code, hello) {
+  constructor(code, hello, from) {
     this.inbox = [];
     this.wake = () => {};
-    this.ws = new WebSocket(`${URL}/live?code=${code}`);
+    const url = `${URL}/live?code=${code}`;
+    this.ws = from ? new WebSocket(url, { headers: { "CF-Connecting-IP": from } }) : new WebSocket(url);
     this.ws.binaryType = "arraybuffer";
     this.ws.onopen = () => hello && this.send(hello);
     this.ws.onmessage = (e) => {
@@ -70,16 +84,16 @@ async function allReady(player) {
   }
 }
 
-async function share(code = newCode()) {
-  const player = new Client(code, { t: "open", protocol: 1, about });
+async function share(code = newCode(), from) {
+  const player = new Client(code, { t: "open", protocol: 1, about }, from);
   const { t, token } = await player.next();
   assert.equal(t, "opened");
   await player.watchers();
   return { code, player, token };
 }
 
-async function watch(code, name, token) {
-  const c = new Client(code, { t: "watch", protocol: 1, name, token });
+async function watch(code, name, token, from) {
+  const c = new Client(code, { t: "watch", protocol: 1, name, token }, from);
   const joined = await c.next();
   return Object.assign(c, { joined, token: joined.token });
 }
@@ -186,13 +200,106 @@ const tests = {
     console.log(`     50 seconds of a run to 100 watchers took ${(performance.now() - from).toFixed(0)} ms`);
     player.send({ t: "close" });
   },
+
+  async "a connection takes one place, and none once it has closed"() {
+    if (!DEV) return "needs --dev";
+    const { code, player } = await share();
+    // The server looks the address up before it gives a place. Meanwhile these ask again, or leave.
+    const hello = { t: "watch", protocol: 1, name: "Many" };
+    const [many, gone] = [new Client(code, undefined, address()), new Client(code, undefined, address())];
+    await Promise.all([many, gone].map((c) => new Promise((resolve) => (c.ws.onopen = resolve))));
+    for (let i = 0; i < 5; i++) many.send(hello);
+    gone.send(hello);
+    await gone.close();
+    const closed = await Promise.race([many.closed.then(() => true), new Promise((r) => setTimeout(r, 1000))]);
+    assert.ok(closed, "it took more than one place");
+    const ada = await watch(code, "Ada", undefined, address());
+    assert.equal(ada.joined.id, 1);
+    player.send({ t: "close" });
+  },
+
+  async "too many wrong watch codes are refused for a while"() {
+    if (!DEV) return "needs --dev";
+    const [home, other] = [address(), address()];
+    const { code, player, token } = await share(newCode(), home);
+    const wrong = wrongCodes(MAX_WRONG_CODES + 1, code);
+    for (const bad of wrong.slice(0, 3)) assert.equal((await watch(bad, "Guesser", undefined, home)).joined.message, NO_RUN);
+
+    // Getting in works before the limit, and gives a reconnect token.
+    const watcher = await watch(code, "Ada", undefined, home);
+    assert.equal(watcher.joined.t, "watching");
+    watcher.send({ t: "ready", ready: true });
+    await allReady(player);
+
+    // The tenth different wrong code is still answered. After it every fresh watch by code is refused.
+    for (const bad of wrong.slice(3, MAX_WRONG_CODES)) {
+      assert.equal((await watch(bad, "Guesser", undefined, home)).joined.message, NO_RUN);
+    }
+    for (const tried of [code, wrong[MAX_WRONG_CODES], wrong[0]]) {
+      assert.equal((await watch(tried, "Guesser", undefined, home)).joined.message, TOO_MANY);
+    }
+
+    // Reconnecting watchers and the player's own launcher are never locked out, and a fake token
+    // answers the same whether a run exists or not.
+    const back = await watch(code, "Ada", watcher.token, home);
+    assert.equal(back.joined.t, "watching");
+    await watcher.closed;
+    assert.equal((await watch(code, "Ada", "0".repeat(32), home)).joined.message, GONE);
+    assert.equal((await watch(wrong[0], "Ada", "0".repeat(32), home)).joined.message, GONE);
+    const playerBack = new Client(code, { t: "open", protocol: 1, about, token }, home);
+    await playerBack.is({ t: "opened", token });
+    await player.closed;
+    const second = await share(newCode(), home);
+    second.player.send({ t: "close" });
+
+    // Everyone else gets in.
+    const guest = await watch(code, "Bo", undefined, other);
+    assert.equal(guest.joined.t, "watching");
+    playerBack.send({ t: "close" });
+  },
+
+  async "only different wrong watch codes count"() {
+    if (!DEV) return "needs --dev";
+    const net = network();
+    const [home, other] = [`${net}:2::5`, address()];
+    const started = await share(newCode(), other);
+    started.player.send({ t: "start" });
+    const open = await share(newCode(), other);
+    const wrong = wrongCodes(MAX_WRONG_CODES, started.code, open.code);
+
+    for (const bad of wrong.slice(0, MAX_WRONG_CODES - 1)) {
+      assert.equal((await watch(bad, "Guesser", undefined, home)).joined.message, NO_RUN);
+    }
+    // None of these is another wrong code: the same one again (any case), a started run, and getting in.
+    for (let i = 0; i < MAX_WRONG_CODES; i++) {
+      assert.equal((await watch(i % 2 ? wrong[0].toLowerCase() : wrong[0], "G", undefined, home)).joined.message, NO_RUN);
+      assert.equal((await watch(started.code, "G", undefined, home)).joined.message, LATE);
+    }
+    const ok = await watch(open.code, "Ada", undefined, home);
+    assert.equal(ok.joined.t, "watching");
+    await ok.close();
+
+    // Getting in didn't clear the count: the tenth different wrong code triggers the block.
+    assert.equal((await watch(wrong[MAX_WRONG_CODES - 1], "G", undefined, home)).joined.message, NO_RUN);
+    assert.equal((await watch(open.code, "G", undefined, home)).joined.message, TOO_MANY);
+    // The rest of its /64 is the same address, and the next /64 isn't.
+    assert.equal((await watch(open.code, "G", undefined, `${net}:2:9::1`)).joined.message, TOO_MANY);
+    const neighbour = await watch(open.code, "Bo", undefined, `${net}:3:9::1`);
+    assert.equal(neighbour.joined.t, "watching");
+    // Loopback is never limited.
+    for (const bad of wrongCodes(MAX_WRONG_CODES + 2, started.code, open.code)) {
+      assert.equal((await watch(bad, "Local")).joined.message, NO_RUN);
+    }
+    started.player.send({ t: "close" });
+    open.player.send({ t: "close" });
+  },
 };
 
 let failed = 0;
 for (const [name, test] of Object.entries(tests)) {
   try {
-    await test();
-    console.log(`ok   ${name}`);
+    const skipped = await test();
+    console.log(`${skipped ? "skip" : "ok  "} ${name}${skipped ? ` (${skipped})` : ""}`);
   } catch (e) {
     failed++;
     console.log(`FAIL ${name}\n     ${e.stack.split("\n").slice(0, 14).join("\n     ")}`);

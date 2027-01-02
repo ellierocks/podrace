@@ -158,6 +158,8 @@ pub struct Settings {
     pub pc_vsync: bool,
     /// The PC game on Wayland (pc::Display::wayland).
     pub pc_wayland: bool,
+    /// Wine stays up on Linux for the next start or reset (pc/held.rs). Off at first, as it takes memory and battery.
+    pub pc_hold_wine: bool,
     /// None until the player chooses one, so that a level set in the system's mixer stays.
     pub pc_volume: Option<u8>,
     /// The window that shows what each player holds (input_window.rs).
@@ -240,6 +242,7 @@ impl Default for Settings {
             pc_refresh: None,
             pc_vsync: !crate::pc::WINE,
             pc_wayland: false,
+            pc_hold_wine: false,
             pc_volume: None,
             input_window: Default::default(),
             video_height: 1080,
@@ -711,6 +714,15 @@ mod tests {
             let text = serde_json::to_string(&chosen).unwrap();
             assert_eq!(serde_json::from_str::<Settings>(&text).unwrap().pc_vsync, choice);
         }
+    }
+
+    #[test]
+    fn wine_only_stays_up_for_players_who_chose_it() {
+        assert!(!Settings::default().pc_hold_wine);
+        let old: Settings = serde_json::from_str(r#"{"name":"ellie","play_pc":true}"#).unwrap();
+        assert!(!old.pc_hold_wine);
+        let text = serde_json::to_string(&Settings { pc_hold_wine: true, ..old }).unwrap();
+        assert!(serde_json::from_str::<Settings>(&text).unwrap().pc_hold_wine);
     }
 
     #[test]

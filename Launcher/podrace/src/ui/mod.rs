@@ -76,6 +76,7 @@ impl eframe::App for App {
         self.run_checks();
         self.follow_video(ctx);
         self.prepare_pc_replays();
+        self.maybe_fetch_shaders();
         self.prepare_shaders(ctx);
         if self.busy_for_update() {
             self.wine_sharing = None;

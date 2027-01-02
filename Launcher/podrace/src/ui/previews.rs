@@ -825,6 +825,8 @@ fn render_page_previews() {
                     hold: false,
                     live: false,
                 })),
+                recorded: None,
+                chapters: Vec::new(),
                 made: None,
             });
             a.video_saved = Some(crate::SavedVideo {
@@ -832,6 +834,8 @@ fn render_page_previews() {
                 out: "/videos/any-percent.mp4".into(),
                 seconds: 2980.0,
                 took: 385.0,
+                chapters: Some("0:00 Start".into()),
+                copied: false,
             });
         }),
         ("replays-trust", |a, _| {

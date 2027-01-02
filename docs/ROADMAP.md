@@ -39,7 +39,7 @@ Runners submit a video to [speedrun.com](https://www.speedrun.com/lsw), as they 
 a replay.
 
 - Done: the size and the disk space needed are shown before saving, with a question when there isn't enough.
-- **Copy YouTube chapters**.
+- Done: **Copy YouTube chapters**, beside a video that was saved.
 - A choice for smaller files.
 - Tests for cancelling, a missing source, a failed encoder and a full disk.
 - Faster exports. A change to what the games run raises `LINK_COMPAT`, so those go in together.
@@ -105,6 +105,7 @@ Don't build or propose these.
 | Frames in between the game's own | Runners want clean 60 fps |
 | A relay that Podrace hosts | The cost. Players can use Tailscale, or a TURN server of their own on GameCube |
 | Paid features | Cosmetics are free |
+| Any file beside a replay, such as saved states for jumping | A replay is one small file. Saved states of up to 8 GB in all were added without asking, and the size on the Replays page left them out (2 January 2027) |
 | Joining a live watch partway through | Watchers join before the first start |
 | Downloading mods, or sending them between players | A player adds a file themselves |
 | Notes, bookmarks, favourites and side-by-side replays | Not worth the upkeep |

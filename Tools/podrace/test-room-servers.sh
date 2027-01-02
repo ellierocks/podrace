@@ -44,7 +44,7 @@ start() {
 start worker-guesses node test/guesses.mjs
 start worker-limits node test/limits.mjs
 start worker-protocol node test/protocol.mjs --dev "ws://$worker"
-start worker-live node test/live.mjs "ws://$worker"
+start worker-live node test/live.mjs --dev "ws://$worker"
 start worker-shaders node test/shaders.mjs "http://$worker"
 start server-protocol node test/protocol.mjs "ws://$server"
 start server-live node test/live.mjs "ws://$server"
