@@ -20,7 +20,7 @@ BOOL replay_cache_waiting(unsigned part); // It may have soon, as this game has 
 BOOL replay_cache_part(unsigned part); // From here on, everything is about that one.
 unsigned replay_cache_nearest_in(unsigned part, unsigned target); // Or its first one, before that.
 // At each step where saving works. Adds the moment if it's this game's job and it's due, or `needed`. `hash`: of the
-// game's state.
+// game's state, or 0 if that isn't as recorded.
 void replay_cache_step(unsigned frame, int flag, uint32_t hash, BOOL needed);
 BOOL replay_cache_due(unsigned frame); // Whether it will, needed or not.
 // What another game has added since. Cheap enough for each step.
@@ -28,7 +28,7 @@ void replay_cache_poll(void);
 unsigned replay_cache_nearest(unsigned target); // The last kept frame up to this one, or 0.
 unsigned replay_cache_last(void);
 unsigned replay_cache_first(void);
-uint32_t replay_cache_hash(unsigned frame); // The one that a moment was added with, or 0.
+uint32_t replay_cache_hash(unsigned frame); // The one that a moment was added with. 0 if there is no moment.
 BOOL replay_cache_alone(void);              // Only this game adds any.
 BOOL replay_cache_load(unsigned frame, int *flag);
 BOOL replay_cache_whole(unsigned frame); // Nothing of it is damaged. Loading has no way back if something is.

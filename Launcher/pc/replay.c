@@ -167,6 +167,7 @@ static uint32_t run_total;
 // One attempt of several in the run, if only that is shown: its first frame and its last.
 static uint32_t view_first = 1, view_last;
 static BOOL apart;
+static BOOL strayed; // The same after a jump, which the result leaves out.
 static uint32_t first_apart;
 static uint32_t matched; // The last step that was checked before that, and was as recorded.
 static char first_what[200];
@@ -418,6 +419,7 @@ void replay_ended(void) {
 
 static void differs(uint32_t expected, uint32_t actual, const char *what) {
     if (seeked) {
+        strayed = TRUE;
         if (!differences++)
             say("replay after seek differs at frame %u expected=%08x actual=%08x (%s)",
                 frame, expected, actual, what);
@@ -458,7 +460,7 @@ static void check(const uint32_t words[STATE_WORDS], uint32_t actual) {
         return;
     }
     ++checked;
-    if (apart)
+    if (apart || strayed)
         return;
     if (actual == c->hash) {
         matched = frame;
@@ -489,6 +491,7 @@ static BOOL load_moment(uint32_t at, int *flag) {
     leave_history();
     missed = 0;
     spoiled = FALSE;
+    strayed = seeked && !replay_cache_hash(at);
     return TRUE;
 }
 
@@ -521,7 +524,8 @@ static uint32_t use_states(const uint32_t now[STATE_WORDS], uint32_t actual) {
             why = "the game is loading";
         else if (now[WORD_LEVEL] != h->level)
             why = "the game is in another level";
-        else if (state_base() != h->base || (apart && matched < h->base)) // A state only has what changed since then.
+        // A state only has what changed since then.
+        else if (state_base() != h->base || ((apart || strayed) && matched < h->base))
             why = "its room began differently";
         else if (!snapshot_save(frame, *step_flag))
             why = "out of memory";
@@ -537,6 +541,7 @@ static uint32_t use_states(const uint32_t now[STATE_WORDS], uint32_t actual) {
             why = NULL;
         if (why) {
             say("replay state at frame %u not used: %s", frame, why);
+            strayed = seeked;
             if (seeked && trusted && replay_cache_nearest(frame) != frame)
                 missed = frame; // The game that prepares isn't there yet.
             else if (quiet)
@@ -545,6 +550,7 @@ static uint32_t use_states(const uint32_t now[STATE_WORDS], uint32_t actual) {
         }
         say("replay %s at frame %u", quiet ? "followed a repair" : "corrected", frame);
         put_right = frame;
+        strayed = FALSE;
         if (quiet || seeked)
             continue;
         ++corrections;
@@ -592,13 +598,19 @@ static void start_from_moment(void) {
 }
 void replay_device_reset(void) { start_from_moment(); }
 
-// Once the game that prepares has got past something that this one couldn't put right, this one can go on from there.
+// Once the game that prepares has got past something that this one couldn't put right, this one can go on from there,
+// unless that one couldn't either.
 static void fetch_missed(void) {
     if (!missed || replay_cache_alone())
         return;
     replay_cache_poll();
-    if (replay_cache_nearest(max(frame, seek_target)) >= missed)
+    uint32_t at = replay_cache_nearest(max(frame, seek_target));
+    if (at < missed)
+        return;
+    if (replay_cache_hash(at))
         start_from_moment();
+    else
+        missed = 0;
 }
 
 static void begin_room(void) {
@@ -631,7 +643,7 @@ static void capture_local_checkpoints(void) {
     // A text counts how long it has been going.
     BOOL needed = replay_text.on ? !*(const float *)0x792e4c : frame == state_base() || frame == put_right;
     if (!missed) // No one should come back to what isn't right.
-        replay_cache_step(frame, *room_flag, step_hash, needed);
+        replay_cache_step(frame, *room_flag, apart || strayed ? 0 : step_hash, needed);
     if (preparing && replay_cache_complete())
         finish();
     if (preparing || replay_text.on || video_on())

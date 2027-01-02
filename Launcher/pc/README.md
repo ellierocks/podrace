@@ -299,6 +299,7 @@ game ever reads back a smoothed position.
 | `--play FILE --films 1100-1140,2710-2750` | Makes those parts of a video with games that start at a stored moment, and compares each picture and all sound with a video that is played from the start |
 | `--play FILE --profile 10-16` | Prints what the game spends its time on between those seconds, with Podrace's own functions by name. Needs `perf` and `llvm-symbolizer` |
 | `--play FILE --watch --repair-test 1000,3000` | Changes the game at those frames while it's watched, which the recording has to put right |
+| `--play FILE --seeks 2500,2000 --repair-test 2764` | Changes the game as a room begins, after a jump. The recording's states don't fit that room, and none may be used |
 | `--desync-test` | Turns repairs off and sends one wrong hash, which has to be noticed |
 | `--drift-test` | Changes every part of the level for Player 2, which both logs have to say |
 | `--lose-device FRAMES` | Loses both Direct3D devices that often, as leaving fullscreen does on Windows, and twice more while the game recovers |
