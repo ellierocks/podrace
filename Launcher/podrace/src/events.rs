@@ -39,6 +39,7 @@ pub enum Event {
     /// A Wine that Podrace keeps for the PC game.
     OwnWine(pc::own_wine::Kind, pc::own_wine::Status),
     News(Result<serde_json::Value, String>),
+    KeptNews(serde_json::Value),
     /// Tagged with the list's generation.
     ReplaysListed(u64, ReplayList),
     /// The SD cards' signature now, tagged with the replay list's generation when it was asked for.

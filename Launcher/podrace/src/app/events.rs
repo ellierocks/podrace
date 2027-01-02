@@ -19,6 +19,7 @@ impl App {
             Event::Update(status) => self.update = Some(status),
             Event::OwnWine(kind, status) => self.own_wine_status(kind, status),
             Event::News(answer) => self.news_read(answer),
+            Event::KeptNews(json) => self.kept_news_read(&json),
             Event::PcStarted(started) => self.pc_started(started),
             Event::PcSoloExited => {
                 self.poll_pc_game();
