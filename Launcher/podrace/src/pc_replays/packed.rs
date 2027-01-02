@@ -54,7 +54,7 @@ fn unpacked_part(file: &mut impl BufRead) -> io::Result<Vec<u8>> {
 }
 
 /// A recording as the game wrote it, whether it's packed or not.
-pub(super) fn as_recorded(file: File) -> io::Result<Box<dyn Read>> {
+pub fn as_recorded(file: File) -> io::Result<Box<dyn Read>> {
     let mut file = BufReader::with_capacity(64 << 10, file);
     if !file.fill_buf()?.starts_with(&header(FORMAT_PACKED)) {
         return Ok(Box::new(file));
