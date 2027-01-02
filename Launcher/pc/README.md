@@ -183,8 +183,8 @@ Put LLVM-MinGW on `PATH` (`Tools/podrace/fetch-llvm-mingw.sh DIR` gets it) and r
 
 ### Without a game
 
-These test the packets and their encryption, STUN, repairs, replay files, snapshots, input, pacing, statistics, mods
-and the crash and freeze reports. The pull request's `pc` check runs them.
+These test the packets and their encryption, STUN, repairs, replay files, snapshots, a video's sound and colours, input,
+pacing, statistics, mods and the crash and freeze reports. The pull request's `pc` check runs them.
 
 ```sh
 cc -O2 -Wall -Wextra -Werror pc/link-test.c -o target/link-test && target/link-test
@@ -205,6 +205,8 @@ wine target/debug/game-start-test.exe
 wine target/debug/snapshot-test.exe
 wine target/debug/seal-test.exe
 wine target/debug/soft-sound-test.exe
+wine target/debug/video-test.exe
+wine target/debug/device-table-test.exe
 wine target/debug/input-test.exe
 wine target/debug/watch-test.exe
 ```

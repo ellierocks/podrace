@@ -104,9 +104,8 @@ impl App {
             let deleted = attempts::Deleted::load(&root);
             replays.iter_mut().for_each(|replay| replay.mark_deleted(&deleted));
             let roots: Vec<_> = mounts.iter().map(|m| m.root.clone()).collect();
-            let mut only_on_cards = console_replays::list(&roots, &root, &replays);
+            let (mut only_on_cards, unreadable) = console_replays::list_with_unreadable(&roots, &root, &replays);
             only_on_cards.retain(|run| !run.copied);
-            let unreadable = console_replays::unreadable(&roots, &root);
             let combined = combined_runs::list(&root, combined_runs::Platform::Gc);
             let suggestions = combined_runs::detect_chains_from_gc(&replays, &combined);
             replays.extend(only_on_cards.iter().map(console_replays::Run::replay));
@@ -174,8 +173,13 @@ impl App {
 
     /// Stores the moments of a new recording to jump to, once nothing else runs.
     pub(crate) fn prepare_replay(&mut self, path: std::path::PathBuf) {
-        let worth = replays::load(&path).is_some_and(|r| r.frames > 600 && !r.is_load_test());
-        if worth && !self.to_check.contains(&path) {
+        if replays::load(&path).is_some_and(|r| r.frames > 600 && !r.is_load_test()) {
+            self.queue_prepare(path);
+        }
+    }
+
+    pub(crate) fn queue_prepare(&mut self, path: std::path::PathBuf) {
+        if !self.to_check.contains(&path) {
             self.unasked.insert(path.clone());
             self.to_check.push_back(path);
         }
@@ -439,13 +443,15 @@ impl App {
         let wake = self.wake.clone();
         self.console_copy = Some(std::thread::spawn(move || {
             let mut copied = Copied::default();
+            let mut batch = console_replays::Importer::new(&root);
             for run in &runs {
-                match console_replays::import(run, &root) {
-                    Ok(path) => copied.paths.push(path),
+                match batch.import(run) {
+                    Ok(path) => copied.paths.push((path, run.frames > 600 && !run.load_test)),
                     // The card may be gone, which goes for all of them.
                     Err(e) => copied.error = Some(format!("Couldn't copy recording {}: {e}", run.number)),
                 }
             }
+            batch.finish();
             if events.send(Event::ConsoleCopied(copied)).is_ok() {
                 wake();
             }
@@ -657,8 +663,10 @@ impl App {
             self.invalidate_replays();
             self.load_replays();
         }
-        for path in paths {
-            self.prepare_replay(path);
+        for (path, prepare) in paths {
+            if prepare {
+                self.queue_prepare(path);
+            }
         }
         if error.is_some() {
             self.error = error;

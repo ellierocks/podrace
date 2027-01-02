@@ -17,10 +17,11 @@ pub struct ReplayList {
     pub(crate) signature: u64,
 }
 
-/// What came of copying console recordings: the new files, and why the others weren't copied.
+/// What came of copying console recordings: the new files (and whether each is worth preparing),
+/// and why the others weren't copied.
 #[derive(Default)]
 pub struct Copied {
-    pub(crate) paths: Vec<std::path::PathBuf>,
+    pub(crate) paths: Vec<(std::path::PathBuf, bool)>,
     pub(crate) error: Option<String>,
 }
 

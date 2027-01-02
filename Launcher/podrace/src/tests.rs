@@ -3,7 +3,8 @@
 /// Saves a real run as a video the way the Replays page does, with the real game. It needs that game, so
 /// it is for a person or an agent to run: the recordings in PODRACE_TEST_VIDEO, the file to write in
 /// PODRACE_TEST_VIDEO_OUT, and the disc in PODRACE_TEST_DISC or the PC game's folder in
-/// PODRACE_TEST_PC_GAME. PODRACE_TEST_VIDEO_HEIGHT is how sharp, if not 1080. PODRACE_TEST_VIDEO_DATA is a
+/// PODRACE_TEST_PC_GAME. PODRACE_TEST_VIDEO_HEIGHT is how sharp, if not 1080, and PODRACE_TEST_VIDEO_4_3 makes a PC
+/// video 4:3, as for a player whose game is. PODRACE_TEST_VIDEO_DATA is a
 /// folder to keep the game's prefix and moments in for the next time, and PODRACE_TEST_VIDEO_STORED is for how
 /// many seconds at most those of a PC run are stored before it is filmed, as the launcher does after a run.
 /// To see what a player reads on a drive that runs full, write it to one that is too small. This needs no root:
@@ -19,6 +20,9 @@ fn saves_a_real_run_as_a_video() {
     let mut app = crate::ui::previews::app(&data, true);
     if let Some(height) = std::env::var("PODRACE_TEST_VIDEO_HEIGHT").ok().and_then(|h| h.parse().ok()) {
         app.settings.video_height = height;
+    }
+    if std::env::var_os("PODRACE_TEST_VIDEO_4_3").is_some() {
+        app.settings.pc_resolution = Some((640, 480));
     }
     // "first-last": only those frames of the run.
     let range = std::env::var("PODRACE_TEST_VIDEO_RANGE").ok().and_then(|range| {

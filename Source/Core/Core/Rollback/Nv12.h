@@ -2,7 +2,10 @@
 
 #pragma once
 
+#include <algorithm>
 #include <cstddef>
+#include <cstdint>
+#include <cstring>
 
 #include "Common/CPUDetect.h"
 #include "Common/CommonTypes.h"
@@ -129,5 +132,30 @@ inline void From(const u8* from, int stride, int width, int height, int red, int
 #endif
     Colour(a, b, x, width, red, blue, colour);
   }
+}
+
+// What the GPU has made NV12 already. It is copied past the processor's cache, which a picture
+// doesn't fit in: that takes half as long, as what was at `to` isn't read first.
+inline void Copy(const u8* from, int stride, int width, int height, u8* to)
+{
+  for (int y = 0; y < height / 2 * 3; ++y, from += stride, to += width)
+  {
+    std::size_t x = 0;
+    const std::size_t size = width;
+#ifdef _M_X86_64
+    x = std::min<std::size_t>(size, (16 - reinterpret_cast<std::uintptr_t>(to) % 16) % 16);
+    std::memcpy(to, from, x);
+    for (; x + 16 <= size; x += 16)
+    {
+      _mm_stream_si128(reinterpret_cast<__m128i*>(to + x),
+                       _mm_loadu_si128(reinterpret_cast<const __m128i*>(from + x)));
+    }
+#endif
+    std::memcpy(to + x, from + x, size - x);
+  }
+#ifdef _M_X86_64
+  // All of it is there before anyone hears of it.
+  _mm_sfence();
+#endif
 }
 }  // namespace Rollback::Nv12

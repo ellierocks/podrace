@@ -16,8 +16,9 @@ void video_from(uint32_t ms);
 // sound goes on, for a game that keeps what is playing (replay-audio.c).
 void video_step(uint32_t ms, uint32_t next);
 void video_loading(BOOL now);
-// What a step or a loading screen shows. `from` is a surface of any size without samples.
-void video_picture(IDirect3DDevice9 *device, IDirect3DSurface9 *from, BOOL main);
+// What a step or a loading screen shows. `from` is a surface of any size without samples, and `own` are the device's
+// own functions, which what the game sets doesn't go through.
+void video_picture(IDirect3DDevice9 *device, const IDirect3DDevice9Vtbl *own, IDirect3DSurface9 *from, BOOL main);
 void video_lost(void); // Before the device is reset.
 // `whole`: the replay played to its end as it was recorded.
 void video_finish(uint32_t ms, BOOL whole);

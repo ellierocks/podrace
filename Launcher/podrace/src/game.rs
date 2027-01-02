@@ -383,7 +383,7 @@ impl Filming {
             if !whole || index + 1 < parts.len() {
                 command.env("ORCA_LINK_REPLAY_TO", last.to_string());
             }
-            no_console(&mut command);
+            crate::background::gives_way(&mut command);
             let mut child = command.spawn().map_err(|e| format!("Couldn't start the emulator {}: {e}", emulator.display()))?;
             let stdout = child.stdout.take().unwrap();
             filming.children.push(child);
