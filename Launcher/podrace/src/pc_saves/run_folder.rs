@@ -4,7 +4,7 @@
 use std::path::{Path, PathBuf};
 
 use crate::pc::Install;
-use super::{write, Saves};
+use super::{write_by, write_file, Saves};
 
 /// Where a launcher runs the linked game from.
 pub fn run_dir(data: &Path) -> PathBuf {
@@ -291,7 +291,10 @@ pub(super) fn link_dir(target: &Path, link: &Path) -> std::io::Result<()> {
 
 /// Sets `dir` up to run the game with `saves`: its own executable and Bink, the install's data
 /// linked in, and nothing left from the last run.
-pub fn prepare(dir: &Path, install: &Install, saves: &Saves) -> Result<(), String> {
+///
+/// `kept`: the saves in it go back to the player's own afterwards, also after a power cut. So they are on the disk
+/// before the game starts, or half of them could take the place of the whole. That's slow, so others don't wait for it.
+pub fn prepare(dir: &Path, install: &Install, saves: &Saves, kept: bool) -> Result<(), String> {
     let fail = |what: &str, e: std::io::Error| format!("Couldn't {what} in {}: {e}", dir.display());
     if dir.try_exists().map_err(|e| fail("check the run folder", e))? {
         let run = dir.canonicalize().map_err(|e| fail("find the run folder", e))?;
@@ -318,5 +321,7 @@ pub fn prepare(dir: &Path, install: &Install, saves: &Saves) -> Result<(), Strin
             clear_readonly(&target);
         }
     }
-    write(dir, saves).map_err(|e| fail("write the saves", e))
+    let write: fn(&Path, &[u8]) -> std::io::Result<()> =
+        if kept { write_file } else { |path, bytes| std::fs::write(path, bytes) };
+    write_by(write, dir, saves).map_err(|e| fail("write the saves", e))
 }

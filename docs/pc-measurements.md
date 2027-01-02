@@ -706,6 +706,41 @@ A solo run recorded with the released 0.9.13 opens and ends verified.
 
 **Not measured:** Windows, a PC with fewer cores, and a real solo run of an hour.
 
+## What an update leaves of the files to jump with
+
+Main before the change against the change, 2 January 2027, on Star (Ryzen 7 3700X, NVMe, Linux), on a copy of a real data folder after
+eight days of play and 20 or so updates. A file to jump with opens only in the build that made it. They used to go when a folder passed its limit,
+6 GiB for PC and 2 GiB for GameCube, so with both full an update left up to 6.4 and 2.1 GB that nothing could open.
+
+| | Before | After Podrace starts |
+|---|---|---|
+| PC | 33 files, 3,017 MB (28 of them, 1,735 MB, in a format that no game opens any more) | 0 |
+| GameCube | 43 files, 2,147 MB, from 23 builds | 0 |
+
+The first start also deletes what the current build stored before its files had a folder of their own. From then on they stay until the next
+update. What is watched, or next to be, is stored again: here that was 1.3 GB of the 5.2.
+
+| Median of five, load 4 | Before | After |
+|---|---|---|
+| Launcher's start to its first picture, folders empty | 134 ms (127–185) | 134 ms (133–155) |
+| – with the folder above | 136 ms (128–147) | 140 ms (127–152), and the files are gone after 142 ms |
+| – with 5,000 files of 4 KB | 136 ms (121–158) | 142 ms (140–177), gone after 301 ms |
+| – the folder above on half a processor, emulator not in memory (three runs, emulated, load 6) | 160 ms (147–185) | 198 ms (192–223), gone after 211 ms |
+| PC: 50 jumps in one viewing of 2:39 | 13 ms, slowest 3.8 s | 13 ms, slowest 3.9 s |
+| GameCube: 50 jumps, each in a viewing of its own | 357 ms, slowest 742 | 348 ms, slowest 765 |
+
+The slowest PC jump is the first, which waits for the game to start. The game and the emulator are the same ones in both halves.
+
+To know its build, the launcher reads the emulator once (27 MB on Linux), on a thread of its own and only if there are files for it. That takes an old
+PC with a slow disk a few tenths of a second. If a GameCube game starts before that, the start reads it, and the emulator then finds
+it in memory. On a disk that takes 20 ms for each step the first picture came after 124 ms.
+
+**Tried on purpose:** a folder that can't be written, a file held open, Podrace killed halfway, links in the folder and out of it, and other
+files with the same endings. Podrace opened each time, left what it has to leave, and did the rest at the next start.
+
+**Not measured:** Windows, where only the tests ran, and how long the click on **Delete** takes for a console recording whose attempts start after
+a reset. The launcher cuts each of those out to know its size.
+
 ## Saving a run as a video
 
 29 December 2026, on Star (Ryzen 7 3700X, RTX 3070 Ti, Linux), through the launcher's own code. Every run had half
@@ -1158,6 +1193,10 @@ directly, and the longest picture around that save was between 17.0 and 19.6 ms 
 
 **Podrace's own runner** looked through the game's memory for its modules every 2 s at first and every 30 s later. On Wine the game's threads have
 to answer that, and a picture took 2 to 6 ms longer each time. The game keeps that list itself now.
+
+**After a solo run on Linux** the launcher's window stood still. It waits for the last lines of the game's log, and Wine's services keep the log
+open after the game has gone: 174 to 557 ms in four runs, of which the window waited out up to 500. That wait now has a thread of its own. With a
+program that held its output open for 250 and 600 ms, the window waited 241 and 500 ms before and not at all now (five runs each).
 
 **What's left:**
 

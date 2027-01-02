@@ -22,7 +22,7 @@ use std::io::{BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, ExitStatus, Stdio};
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use crate::mods::Mod;
@@ -89,9 +89,8 @@ pub struct SoloGame {
     pub replay: Option<PathBuf>,
     /// The folder it runs in, if that isn't the install.
     pub dir: Option<PathBuf>,
-    log_file: Arc<Mutex<Option<BoundedLog>>>,
-    pipes_done: Vec<Receiver<()>>,
-    logged_exit: bool,
+    /// How it exited, once its log has everything. None in it if that isn't known.
+    exit: Arc<OnceLock<Option<ExitStatus>>>,
     ended: Arc<Mutex<Option<String>>>,
 }
 
@@ -117,26 +116,29 @@ impl SoloGame {
 
     /// Finish the replay even when the user has left the PC page.
     pub fn notify_on_exit(&self, events: Sender<Event>, wake: Arc<dyn Fn() + Send + Sync>) {
-        let child = self.child.clone();
+        let exit = self.exit.clone();
         std::thread::spawn(move || {
-            wait_for_runner(&child);
+            exit.wait();
             let _ = events.send(Event::PcSoloExited);
             wake();
         });
     }
 
-    pub fn try_wait(&mut self) -> std::io::Result<Option<ExitStatus>> {
-        let status = self.child.lock().unwrap().try_wait()?;
-        if let Some(status) = status {
-            if !self.logged_exit {
-                // Wine's services can hold them open, and a reset doesn't wait for that.
-                let grace = if status.code() == Some(RESET_CODE) { RESET_GRACE } else { DRAIN_GRACE };
-                drain_until(&self.pipes_done, grace);
-                finish_log(&self.log_file, Some(&status));
-                self.logged_exit = true;
-            }
+    pub fn try_wait(&self) -> std::io::Result<Option<ExitStatus>> {
+        match self.exit.get() {
+            None => Ok(None),
+            Some(None) => Err(std::io::Error::other("how it exited isn't known")),
+            Some(status) => Ok(*status),
         }
-        Ok(status)
+    }
+
+    /// As Podrace closes: whether the game is over. If so, this waits for the last of its log.
+    pub fn over(&self) -> bool {
+        let over = matches!(self.child.lock().unwrap().try_wait(), Ok(Some(_)));
+        if over {
+            self.exit.wait();
+        }
+        over
     }
 }
 
@@ -644,7 +646,7 @@ pub fn launch(
     dxvk_passed: bool,
 ) -> Result<SoloGame, String> {
     if let Some((dir, saves)) = &start {
-        crate::pc_saves::prepare(dir, install, saves)?;
+        crate::pc_saves::prepare(dir, install, saves, true)?;
         crate::pc_saves::mark(dir, crate::start_saves::Kept::Run).map_err(|e| format!("Couldn't mark your saves for recovery: {e}"))?;
     }
     let dir = start.map(|(dir, _)| dir);
@@ -686,7 +688,7 @@ fn spawn_runner(command: &mut Command, log: &Path) -> Result<Child, String> {
     })
 }
 
-fn spawn_solo(mut command: Command, log: &Path) -> Result<SoloGame, String> {
+pub(crate) fn spawn_solo(mut command: Command, log: &Path) -> Result<SoloGame, String> {
     let log_file = BoundedLog::create(log)
         .map_err(|e| format!("Couldn't write {}: {e}", log.display()))?;
     let log_file = Arc::new(Mutex::new(Some(log_file)));
@@ -716,14 +718,24 @@ fn spawn_solo(mut command: Command, log: &Path) -> Result<SoloGame, String> {
     if let Some(stderr) = child.stderr.take() {
         pipes_done.push(drain_pipe(stderr, log_file.clone()));
     }
+    let (child, exit) = (Arc::new(Mutex::new(child)), Arc::new(OnceLock::new()));
+    std::thread::spawn({
+        let (child, exit) = (child.clone(), exit.clone());
+        move || {
+            let status = wait_for_runner(&child);
+            // Wine's services can hold them open, and a reset doesn't wait for that.
+            let reset = status.is_some_and(|status| status.code() == Some(RESET_CODE));
+            drain_until(&pipes_done, if reset { RESET_GRACE } else { DRAIN_GRACE });
+            finish_log(&log_file, status.as_ref());
+            let _ = exit.set(status);
+        }
+    });
     Ok(SoloGame {
-        child: Arc::new(Mutex::new(child)),
+        child,
         log: log.to_path_buf(),
         replay: None,
         dir: None,
-        log_file,
-        pipes_done,
-        logged_exit: false,
+        exit,
         ended,
     })
 }
@@ -743,7 +755,7 @@ pub fn launch_link(
     events: Sender<Event>,
     wake: Arc<dyn Fn() + Send + Sync>,
 ) -> Result<LinkedGame, String> {
-    crate::pc_saves::prepare(run_dir, install, saves)?;
+    crate::pc_saves::prepare(run_dir, install, saves, plan.seat == 0)?;
     let log = &rotate_log(log);
     let mut command = prepare_command(
         install,
@@ -847,7 +859,7 @@ fn replay_command(
     display: Display,
     plan: &ReplayPlan,
 ) -> Result<Command, String> {
-    crate::pc_saves::prepare(playback_dir, install, saves)?;
+    crate::pc_saves::prepare(playback_dir, install, saves, false)?;
     prepare_command(
         install,
         playback_dir,
@@ -1447,13 +1459,43 @@ mod tests {
         let path = dir.path().join("pc-game.log");
         let mut command = Command::new("/bin/sh");
         command.args(["-c", "echo finished >&2"]);
-        let mut game = spawn_solo(command, &path).unwrap();
+        let game = spawn_solo(command, &path).unwrap();
         let (tx, rx) = mpsc::channel();
         game.notify_on_exit(tx, Arc::new(|| {}));
         assert!(matches!(rx.recv_timeout(Duration::from_secs(2)), Ok(Event::PcSoloExited)));
         assert!(game.try_wait().unwrap().unwrap().success());
         let text = std::fs::read_to_string(&path).unwrap();
         assert!(text.contains("finished\n[Podrace] process exited with code 0"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_window_doesnt_wait_for_the_log_of_a_solo_game() {
+        let dir = tempfile::tempdir().unwrap();
+        let start = |name: &str, script: &str| {
+            let mut command = Command::new("/bin/sh");
+            command.args(["-c", script]);
+            spawn_solo(command, &dir.path().join(name)).unwrap()
+        };
+        // What goes on in the background holds its pipes, as Wine's services do.
+        let game = start("over.log", "echo last words; sleep 0.4 & exit 2");
+        let mut told_to_come_back = false;
+        let status = loop {
+            let gone = matches!(game.child.lock().unwrap().try_wait(), Ok(Some(_)));
+            match game.try_wait().unwrap() {
+                Some(status) => break status,
+                None => told_to_come_back |= gone,
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        assert!(told_to_come_back && game.over());
+        assert_eq!(status.code(), Some(2));
+        let text = std::fs::read_to_string(&game.log).unwrap();
+        assert!(text.contains("last words\n[Podrace] process exited with code 2"), "{text}");
+        // One that is still played isn't waited for.
+        let played = start("played.log", "exec sleep 60");
+        assert!(!played.over());
+        played.child.lock().unwrap().kill().unwrap();
     }
 
     #[cfg(unix)]
@@ -1733,7 +1775,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut command = Command::new("sh");
         command.args(["-c", r#"echo 'lk {"status":"linked"}'; echo 'lk {"status":"ended","detail":"The mods A and B change the same place"}'; exit 2"#]);
-        let mut game = spawn_solo(command, &dir.path().join("pc-game.log")).unwrap();
+        let game = spawn_solo(command, &dir.path().join("pc-game.log")).unwrap();
         while game.try_wait().unwrap().is_none() {
             std::thread::sleep(Duration::from_millis(5));
         }
@@ -1814,7 +1856,7 @@ mod tests {
         let mut command = Command::new("/bin/sh");
         command.args(["-c", "printf 'err:d3d:device failed\\n' >&2; exit 2"]);
 
-        let mut game = spawn_solo(command, &log).unwrap();
+        let game = spawn_solo(command, &log).unwrap();
         let start = std::time::Instant::now();
         let status = loop {
             if let Some(status) = game.try_wait().unwrap() {

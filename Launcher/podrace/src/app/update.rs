@@ -32,7 +32,11 @@ pub(crate) fn check_for_update(
         let current = std::env::var("PODRACE_UPDATE_TEST_FROM").unwrap_or_else(|_| VERSION.into());
         let release = match update::retry(waits, std::thread::sleep, || update::check(&install, &current, beta)) {
             Ok(Some(release)) => release,
-            Ok(None) => return send(update::Status::UpToDate),
+            Ok(None) => {
+                // Part of a version that came in some other way.
+                let _ = std::fs::remove_dir_all(&downloads);
+                return send(update::Status::UpToDate);
+            }
             Err(e) => {
                 eprintln!("Podrace: {e}");
                 return send(update::Status::CheckFailed(e));
@@ -206,8 +210,12 @@ impl App {
             return;
         }
         self.news.tried_at = Some(std::time::Instant::now());
-        let (events, wake) = (self.events_tx.clone(), self.wake.clone());
+        let (events, wake, first) = (self.events_tx.clone(), self.wake.clone(), self.news.found.is_none());
         std::thread::spawn(move || {
+            if let Some(kept) = first.then(update::kept_recent).flatten() {
+                let _ = events.send(Event::KeptNews(kept));
+                wake();
+            }
             let _ = events.send(Event::News(update::recent()));
             wake();
         });
@@ -298,6 +306,12 @@ impl App {
                 break;
             }
         }
+    }
+
+    /// Shows what they were at the last start, until GitHub answers.
+    pub(crate) fn kept_news_read(&mut self, json: &serde_json::Value) {
+        let beta = self.settings.beta_updates;
+        self.news.found.get_or_insert_with(|| Ok(news::releases(json, VERSION, beta)));
     }
 
     pub(crate) fn news_read(&mut self, answer: Result<serde_json::Value, String>) {

@@ -183,6 +183,7 @@ pub(crate) struct App {
     pub(crate) video_number: u64,
     pub(crate) video_saved: Option<SavedVideo>,
     pub(crate) replay_filters: [ui::ReplayFilter; 2],
+    pub(crate) replays_shown: Option<ui::ReplaysShown>,
     /// Folded resets and practice that the player opened, by their newest one.
     pub(crate) open_folds: std::collections::HashSet<RunKey>,
     /// How this copy was installed, so how it updates.
@@ -303,11 +304,13 @@ impl App {
         }
         pc::own_wine::clean_up(&app.dirs.data, app.settings.pc_wayland);
         app.finish_left_pc_replays();
+        jump_files::clean_up(&app.dirs, game::find_emulator(&app.settings));
         match recovered {
             Ok(true) => app.notice = Some("The last update was interrupted, so Podrace went back to the version before it.".into()),
             Ok(false) => {}
             Err(why) => app.error = Some(format!("The last update was interrupted. {why}.")),
         }
+        update::keep_answers(app.dirs.data.join("github"));
         if app.settings.check_updates {
             app.check_for_update(&cc.egui_ctx, UPDATE_RETRIES);
             app.load_news();
@@ -412,6 +415,7 @@ impl App {
             video_number: 0,
             video_saved: None,
             replay_filters: Default::default(),
+            replays_shown: None,
             open_folds: Default::default(),
             install,
             exe: std::env::current_exe().ok(),

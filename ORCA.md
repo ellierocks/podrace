@@ -191,8 +191,8 @@ replay ends with `end of the replay (console samples matched)`, as its samples c
 game's state.
 
 Seeking restores the nearest stored state and plays the rest unseen. The states are in
-`<user>/Cache/ReplaySeek/<replay hash>.seekcache` (`ReplayCache.h`), which keeps each different piece of
-memory once. The launcher starts a second, hidden emulator (`ORCA_LINK_REPLAY_PREPARE=1`, Null video,
+`<user>/Cache/ReplaySeek/<build>/<replay hash>.seekcache` (`ReplayCache.h`), which keeps each different piece of
+memory once. The launcher names the folder after the emulator it starts, and deletes other builds' (`jump_files.rs`). The launcher starts a second, hidden emulator (`ORCA_LINK_REPLAY_PREPARE=1`, Null video,
 no sound, low priority) that plays the replay ahead and stores them, and the watched one
 (`ORCA_LINK_REPLAY_VIEW=hold`, `ORCA_LINK_REPLAY_FOLLOW=1`) uses them as they appear. The file is made
 for one build, one replay and one set of mods, and is never part of a replay.
@@ -202,7 +202,7 @@ After a change to seeking, to its states or to what is drawn on the way, run
 [pull request's check](Launcher/README.md#building) built, for example. It jumps to 38 places in a small recording,
 in play, pauses and wipes, and compares each picture with the one that playing there shows.
 
-A solo run stores a state at every level change while it records, in `recorded-<replay>.seekcache`. A replay's
+A solo run stores a state at every level change while it records, in `recorded-<replay>.seekcache` beside those. A replay's
 hash is only known at its end, so the first viewing takes that file over.
 
 Such a state (`SeekCapture.h`) keeps the memories that seldom change (FakeVMEM, ARAM and the memory cards)

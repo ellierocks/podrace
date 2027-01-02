@@ -26,7 +26,8 @@ if it doesn't:
 ## Podrace's Wine
 
 The first time you open **PC**, Podrace downloads Valve's Proton without Steam, in
-[Kron4ek's builds](https://github.com/Kron4ek/Wine-Builds): about 75 MB, and 1.2 GB on your disk. Each Podrace uses
+[Kron4ek's builds](https://github.com/Kron4ek/Wine-Builds): about 75 MB, and 1.2 GB on your disk. If that download is cut
+off, the next start asks only for the rest. Each Podrace uses
 the version it was tested with, so a newer one comes with an update of Podrace. It's set up and tried beside the one
 you have, never while a game is open. If it doesn't work on your computer, you keep the one you had.
 

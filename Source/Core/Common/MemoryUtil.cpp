@@ -4,6 +4,7 @@
 #include "Common/MemoryUtil.h"
 
 #include <cstddef>
+#include <cstdint>
 #include <cstdlib>
 
 #include "Common/CommonFuncs.h"
@@ -16,6 +17,7 @@
 #else
 #include <stdio.h>
 #include <sys/mman.h>
+#include <unistd.h>
 #if defined(_M_ARM_64) && defined(__APPLE__)
 #include <pthread.h>
 #endif
@@ -172,6 +174,40 @@ bool FreeMemoryPages(void* ptr, size_t size)
 #endif
   }
   return true;
+}
+
+bool DiscardMemoryPages(void* ptr, size_t size, bool executable)
+{
+#if defined(_WIN32)
+  static const size_t page_size = [] {
+    SYSTEM_INFO info;
+    GetSystemInfo(&info);
+    return size_t{info.dwPageSize};
+  }();
+#elif defined(__linux__)
+  static const size_t page_size = sysconf(_SC_PAGESIZE);
+#else
+  // Elsewhere, madvise doesn't promise zeros.
+  return false;
+#endif
+
+#if defined(_WIN32) || defined(__linux__)
+  // Both calls work on whole pages, so they would empty what shares one with the range.
+  if (!ptr || size == 0 || (reinterpret_cast<std::uintptr_t>(ptr) | size) % page_size != 0)
+    return false;
+#ifdef _WIN32
+  if (!VirtualFree(ptr, size, MEM_DECOMMIT))
+    return false;
+  if (!VirtualAlloc(ptr, size, MEM_COMMIT, executable ? PAGE_EXECUTE_READWRITE : PAGE_READWRITE))
+  {
+    // The range can't be used any more, as when allocating it fails.
+    PanicAlertFmt("DiscardMemoryPages failed!\nVirtualAlloc: {}", GetLastErrorString());
+  }
+  return true;
+#else
+  return madvise(ptr, size, MADV_DONTNEED) == 0;
+#endif
+#endif
 }
 
 void FreeAlignedMemory(void* ptr)
