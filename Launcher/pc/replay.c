@@ -512,7 +512,8 @@ static uint32_t use_states(const uint32_t now[STATE_WORDS], uint32_t actual) {
     for (; next_state < rec->state_count && rec->states[next_state].head.frame <= frame; ++next_state) {
         const State *s = &rec->states[next_state];
         const StateHead *h = &s->head;
-        if (h->frame != frame || (actual == h->hash && (seeked || !apart)))
+        // That hash is only of a part of the game, so it doesn't undo what differed before.
+        if (h->frame != frame || (actual == h->hash && !(seeked ? strayed : apart)))
             continue;
         BOOL quiet = h->reason == STATE_REPAIR && !apart && repaired_at(frame);
         if (!apart && !quiet && !seeked)

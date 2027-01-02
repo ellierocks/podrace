@@ -254,6 +254,8 @@ pub(crate) struct App {
     pub(crate) shader_prep: Option<shader_prep::Prep>,
     /// What they were last built for since Podrace opened.
     pub(crate) shaders_built: Option<shader_prep::Key>,
+    /// Whether this run of Podrace has already fetched the shared GameCube shader lists.
+    pub(crate) shaders_fetched: bool,
     pub(crate) opened: std::time::Instant,
 }
 
@@ -290,15 +292,9 @@ impl App {
         if recovered.is_ok() {
             update::clean_up(&install, &update_downloads(&dirs));
         }
-        let (data, events, wake) = (dirs.data.clone(), events_tx.clone(), ctx.clone());
-        std::thread::spawn(move || {
-            if shaders::fetch(&data) {
-                let _ = events.send(Event::ShadersFetched);
-                wake.request_repaint();
-            }
-        });
         let mut app =
             Self::assemble(dirs, settings, codes, disc_id, install, (events_tx, events_rx), ctx);
+        app.maybe_fetch_shaders();
         if !matches!(app.install, update::Install::Manual(_)) {
             app.shortcuts = app.exe.as_deref().and_then(crate::shortcuts::Shortcuts::find);
         }
@@ -310,6 +306,11 @@ impl App {
         app.finish_left_pc_replays();
         app.old_pc_replays = Some(pc_replays::OldOnes::pack(&app.dirs.data));
         jump_files::clean_up(&app.dirs, game::find_emulator(&app.settings));
+        let data = app.dirs.data.clone();
+        std::thread::spawn(move || {
+            video::clean_up(&data);
+            video_ring::clean_up();
+        });
         match recovered {
             Ok(true) => app.notice = Some("The last update was interrupted, so Podrace went back to the version before it.".into()),
             Ok(false) => {}
@@ -459,8 +460,29 @@ impl App {
             wine_sharing: None,
             shader_prep: None,
             shaders_built: None,
+            shaders_fetched: false,
             opened: std::time::Instant::now(),
         }
+    }
+
+    /// Fetches shared GameCube shader lists once per run, only when GameCube is picked with a valid disc.
+    pub(crate) fn maybe_fetch_shaders(&mut self) {
+        self.maybe_fetch_shaders_with(spawn_shader_fetch);
+    }
+
+    pub(crate) fn maybe_fetch_shaders_with(
+        &mut self,
+        fetch: impl FnOnce(&std::path::Path, Sender<Event>, Arc<dyn Fn() + Send + Sync>),
+    ) {
+        if self.shaders_fetched
+            || self.settings.play_pc
+            || self.settings.disc.is_none()
+            || !self.disc_id.as_ref().is_some_and(|id| id.game == disc::LSW1)
+        {
+            return;
+        }
+        self.shaders_fetched = true;
+        fetch(&self.dirs.data, self.events_tx.clone(), self.wake.clone());
     }
 
     /// Whether anything runs that a check would slow down.
@@ -478,5 +500,83 @@ impl App {
             || self.watching.is_some()
             || self.pc_game.is_some()
             || self.pc_starting
+    }
+}
+
+fn spawn_shader_fetch(
+    data: &std::path::Path,
+    events: Sender<Event>,
+    wake: Arc<dyn Fn() + Send + Sync>,
+) {
+    let data = data.to_path_buf();
+    std::thread::spawn(move || {
+        if shaders::fetch(&data) {
+            let _ = events.send(Event::ShadersFetched);
+            wake();
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_app(dir: &std::path::Path, play_pc: bool, disc: Option<(&str, &str)>) -> App {
+        let dirs = Dirs {
+            config: dir.join("config"),
+            data: dir.join("data"),
+            user: dir.join("data/User"),
+        };
+        let mut settings = Settings { play_pc, ..Settings::default() };
+        let disc_id = disc.map(|(path, game)| {
+            settings.disc = Some(path.into());
+            DiscId { game: game.into(), revision: 1 }
+        });
+        App::assemble(
+            dirs,
+            settings,
+            Codes::default(),
+            disc_id,
+            update::Install::Zip(dir.join("podrace")),
+            std::sync::mpsc::channel(),
+            egui::Context::default(),
+        )
+    }
+
+    #[test]
+    fn shader_lists_fetch_only_for_gamecube_with_a_disc_and_once_per_run() {
+        let dir = tempfile::tempdir().unwrap();
+
+        // PC only (even with a GameCube disc configured): never fetches until switched to GameCube.
+        let mut app = test_app(dir.path(), true, Some(("/games/lsw.rvz", disc::LSW1)));
+        let mut fetches = 0;
+        app.maybe_fetch_shaders_with(|_, _, _| fetches += 1);
+        assert_eq!(fetches, 0);
+
+        // Switching to GameCube fetches once, and switching back and forth never fetches again.
+        app.settings.play_pc = false;
+        app.maybe_fetch_shaders_with(|_, _, _| fetches += 1);
+        assert_eq!(fetches, 1);
+        app.settings.play_pc = true;
+        app.maybe_fetch_shaders_with(|_, _, _| fetches += 1);
+        app.settings.play_pc = false;
+        app.maybe_fetch_shaders_with(|_, _, _| fetches += 1);
+        assert_eq!(fetches, 1);
+
+        // GameCube picked without a disc, or with the wrong disc: waits until a valid disc is set up.
+        let mut app = test_app(dir.path(), false, None);
+        let mut fetches = 0;
+        app.maybe_fetch_shaders_with(|_, _, _| fetches += 1);
+        assert_eq!(fetches, 0);
+        app.settings.disc = Some("/games/other.iso".into());
+        app.disc_id = Some(DiscId { game: "GALE01".into(), revision: 0 });
+        app.maybe_fetch_shaders_with(|_, _, _| fetches += 1);
+        assert_eq!(fetches, 0);
+        app.settings.disc = Some("/games/lsw.rvz".into());
+        app.disc_id = Some(DiscId { game: disc::LSW1.into(), revision: 1 });
+        app.maybe_fetch_shaders_with(|_, _, _| fetches += 1);
+        assert_eq!(fetches, 1);
+        app.maybe_fetch_shaders_with(|_, _, _| fetches += 1);
+        assert_eq!(fetches, 1);
     }
 }

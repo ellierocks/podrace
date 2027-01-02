@@ -34,10 +34,6 @@ you have, never while a game is open. If it doesn't work on your computer, you k
 It's in `~/.local/share/podrace/wine`, with a Wine prefix of its own. Podrace never changes the prefix your game is in. Your saves,
 settings and replays aren't in it, so you can delete the folder while Podrace is closed.
 
-While Podrace is open with the PC version picked, it keeps this Wine running, so that the game starts sooner. That is a
-`podrace-pc.exe` and a few programs of Wine's in your task manager. They end when you close Podrace, and after
-5 minutes in which you didn't use it, or one behind another window. They come back when you do.
-
 Until it's there, or if the download fails, Podrace uses the Wine you have installed, in `~/.local/share/podrace/pc-wine`. That needs
 **Wine 10.1 or newer** with 32-bit support, or the game runs on Wine's own slower Direct3D. **Play** says what's missing. Once Podrace has
 its own Wine, you can delete `pc-wine`.
@@ -62,6 +58,16 @@ desktop: Hyprland needs `general:allow_tearing` and an `immediate` rule for the 
 
 For the least delay, play in **Fullscreen** with VSync off, and turn on variable refresh and tearing in your desktop's display settings
 if it has them. Close programs that keep the processor busy: they delay the game far more than any setting here.
+
+### Faster resets
+
+With **Faster resets** under **Display** in Settings, the game is back in about 1 second instead of 2.3 after a reset (Ctrl+Shift+R), and
+starts in about 1 second instead of 2.6. It's off by default, as Podrace then keeps its Wine running for the next game: a
+`podrace-pc.exe` and about ten programs of Wine's in your task manager. They take about 110 MB of memory and wake the processor about 1,000 times a second,
+which may use more battery on a laptop or Steam Deck.
+
+They end when you close Podrace, and after 5 minutes in which you didn't use it, or one behind another window. They come back when
+you do. In a room they stay, as your partner may start the game. It needs Podrace's own Wine.
 
 ### Native Wayland
 

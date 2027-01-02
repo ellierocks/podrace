@@ -37,6 +37,13 @@ fn folder() -> Option<PathBuf> {
 
 const NAME: &str = "podrace-video-";
 
+/// Removes shared memory left by launchers that were killed.
+pub fn clean_up() {
+    if let Some(folder) = folder() {
+        sweep(&folder);
+    }
+}
+
 /// Removes what a launcher that was killed left there: its memory stays taken until then. A launcher that is
 /// still running keeps its own. On Windows that is one whose file is still open, which can't be removed.
 fn sweep(folder: &Path) {
@@ -167,6 +174,23 @@ mod tests {
         let mut kept = vec![ours, other];
         kept.sort();
         assert_eq!(there, kept);
+    }
+
+    #[test]
+    fn clean_up_removes_a_killed_launchers_shared_memory() {
+        let Some(dir) = folder() else {
+            eprintln!("no shared memory here: skipped");
+            return;
+        };
+        let suffix = format!("test-cleanup-{}", std::process::id());
+        let left = dir.join(format!("{NAME}4294967294-{suffix}"));
+        let ours = dir.join(format!("{NAME}{}-{suffix}", std::process::id()));
+        std::fs::write(&left, b"x").unwrap();
+        std::fs::write(&ours, b"x").unwrap();
+        clean_up();
+        assert!(!left.exists());
+        assert!(ours.exists());
+        let _ = std::fs::remove_file(&ours);
     }
 
     #[test]

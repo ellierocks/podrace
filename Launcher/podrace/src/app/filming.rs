@@ -412,7 +412,7 @@ impl App {
             filming.chapters = recorded.in_parts(&parts);
         }
         let started = match (filming.plan.take(), run) {
-            (Some(FilmPlan::Gc(plan)), _) => video::Job::start(ffmpeg, encoder, wish, parts, move || wake()).and_then(|job| {
+            (Some(FilmPlan::Gc(plan)), _) => video::Job::start(&self.dirs.data, ffmpeg, encoder, wish, parts, move || wake()).and_then(|job| {
                 let games = job.games();
                 let to: Vec<String> = (0..parts).map(|part| job.env(part)).collect();
                 let said = {
@@ -432,7 +432,7 @@ impl App {
                 Ok((job, FilmGames::Gc(emulators)))
             }),
             (Some(FilmPlan::GcRun(plans, files)), _) => {
-                video::Job::start_apart(ffmpeg, encoder, wish, plans.len(), move || wake()).map(|job| {
+                video::Job::start_apart(&self.dirs.data, ffmpeg, encoder, wish, plans.len(), move || wake()).map(|job| {
                     let film = GcRunFilm {
                         to: (0..plans.len()).map(|part| job.env(part)).collect(),
                         waiting: video::work_order(plans.iter().map(|(_, frames)| *frames)),
@@ -455,7 +455,7 @@ impl App {
                 // A part's length isn't known to the millisecond before it is played, and this is only for how far it is.
                 filming.seconds = f64::from(run.length_ms(range)) / 1000.0;
                 filming.chapters = run.video_chapters(range);
-                video::Job::start(ffmpeg, encoder, wish, pieces.len(), move || wake()).map(|job| {
+                video::Job::start(&self.dirs.data, ffmpeg, encoder, wish, pieces.len(), move || wake()).map(|job| {
                     let to = (0..pieces.len()).map(|part| job.env(part)).collect();
                     let size = (filming.wish.width as u16, filming.wish.height as u16);
                     let games = PcFilm {

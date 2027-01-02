@@ -20,6 +20,9 @@ They keep watching when you reset. If their connection drops, they get what they
 - **Mods:** they get the names of yours but not the files, so they need the ones that change the game.
 - The run is always recorded while people can watch, as the recording is what they're sent. The room server passes it on
   and doesn't keep it.
+- **Limits:** Podrace's server carries at most 150 hours of live watching a day for everyone together and 100 watchers a
+  run. Once the day's hours are used up, new runs can't start sharing until midnight UTC (runs already being watched keep
+  going). A [server of your own](SELF-HOSTING.md) has no daily limit.
 
 ## Show your inputs
 
