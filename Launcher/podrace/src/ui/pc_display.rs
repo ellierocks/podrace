@@ -123,6 +123,16 @@ pub(super) fn pc_display_options(
             ui.label(RichText::new(note).small().color(WEAK));
         }
     }
+    // Only the Wine that Podrace keeps can stay up.
+    if pc::WINE && pc::own_wine::kept() {
+        setting_switch(
+            ui,
+            "Faster resets",
+            &mut s.pc_hold_wine,
+            "The game is back in about 1 second instead of 2.3 after a reset (Ctrl+Shift+R), and starts as fast. Wine keeps \
+             running while you use Podrace, which takes about 110 MB of memory and may use more battery.",
+        );
+    }
     if s.pc_windowed {
         ui.columns(2, |cols| {
             choice(

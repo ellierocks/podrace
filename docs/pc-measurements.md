@@ -731,7 +731,7 @@ The rows below the first three are from before the Wines shared their files, oth
 | Two threads of one core, 4 each | 2.82 (2.81–2.86) | 1.24 (1.22–1.25), 2.3× |
 | Game and Wine not in memory, 3 each | 2.66 (2.64–2.69) | 1.06 (1.04–1.22), 2.5× |
 
-The launcher keeps a small program running in the game's Wine (`podrace-pc.exe --hold`), so Wine and its desktop are up. That program also
+With **Faster resets** on, the launcher keeps a small program running in the game's Wine (`podrace-pc.exe --hold`), so Wine and its desktop are up. That program also
 makes the check for DXVK, which took the game 0.3 s. `starts_the_game` in `pc/held.rs` takes these numbers again.
 
 **Play pressed while that program is still starting,** which takes 1.6 s: 2.55 s at once, 2.27 after 0.4 s, 1.55 after 1 s, and 1.05 after
