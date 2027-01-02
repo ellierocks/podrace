@@ -238,9 +238,8 @@ On Star it needs nothing around it: it takes one `heavy` slot and a hidden deskt
 takes about two minutes and also checks that a wrong hash, a drift and repairs are still noticed, and that a replay
 shows the same after a jump as when it's played to there. `rooms1`, `ends1`, `repairs1` and `pictures1` go through
 Episode I, and 2 and 3 through the others. `pictures1` is that last check of a replay, for a recording of each room.
-After a fix, add `--rooms 40-43`
-to rerun only the rooms it touches, and `--seed` for other random pads. `cuts` and `soaks` run at the game's pace,
-about 8 and 30 minutes, so leave them for a release.
+After a fix, add `--rooms 40-43` to rerun only the rooms it touches, and `--seed` for other random pads. `cuts` and `soaks`
+run at the game's pace, about 8 and 30 minutes, so leave them for a release.
 
 ### The rollback test
 
