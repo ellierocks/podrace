@@ -6,6 +6,8 @@
 /// PODRACE_TEST_PC_GAME. PODRACE_TEST_VIDEO_HEIGHT is how sharp, if not 1080. PODRACE_TEST_VIDEO_DATA is a
 /// folder to keep the game's prefix and moments in for the next time, and PODRACE_TEST_VIDEO_STORED is for how
 /// many seconds at most those of a PC run are stored before it is filmed, as the launcher does after a run.
+/// To see what a player reads on a drive that runs full, write it to one that is too small. This needs no root:
+/// `unshare --user --map-current-user --mount --keep-caps sh -c 'mount -t tmpfs -o size=12M tmpfs DIR && ...'`
 #[test]
 #[ignore]
 fn saves_a_real_run_as_a_video() {
