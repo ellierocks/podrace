@@ -635,8 +635,8 @@ impl Drop for Importer<'_> {
     }
 }
 
-/// Adds a recording to the replays in `root`.
-#[cfg_attr(not(test), allow(dead_code))]
+/// Adds one recording to the replays in `root`.
+#[cfg(test)]
 pub fn import(run: &Run, root: &Path) -> io::Result<PathBuf> {
     let mut batch = Importer::new(root);
     let dest = batch.import(run)?;
@@ -756,7 +756,7 @@ fn signature_for(cards: &[PathBuf]) -> u64 {
 
 /// How many recordings on these cards `list` left out because they're damaged or the recorder is newer than
 /// this Podrace. One with nothing in it, as the Wii was stopped before the game ran, isn't missed.
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg(test)]
 pub fn unreadable(cards: &[PathBuf], root: &Path) -> usize {
     let paths: Vec<_> = cards.iter().flat_map(|card| card_files(card)).collect();
     let runs = on_cards_paths(paths.clone(), root);
@@ -786,6 +786,7 @@ pub fn list_with_unreadable(cards: &[PathBuf], root: &Path, local: &[Replay]) ->
 }
 
 /// The recordings on these cards, and which of them are among the `local` ones already.
+#[cfg(test)]
 pub fn list(cards: &[PathBuf], root: &Path, local: &[Replay]) -> Vec<Run> {
     list_with_unreadable(cards, root, local).0
 }
