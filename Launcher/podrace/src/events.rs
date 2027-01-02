@@ -53,6 +53,12 @@ pub enum Event {
         bool,
         std::io::Result<Option<pc_replays::Finalized>>,
     ),
+    /// Older unpacked PC recordings found in Replays/PC, and segment hashes of existing combined runs.
+    OldPcReplaysScanned(Vec<std::path::PathBuf>, std::collections::HashSet<String>),
+    /// One older PC recording finished its background packing step.
+    OldPcReplayPacked(std::path::PathBuf, pc_replays::OldPackOutcome),
+    /// `.index.json` and `.index-chains.json` caught up with packed recordings.
+    OldPcReplaysRestamped,
     PcReplaysListed(
         u64,
         Vec<pc_replays::PcReplay>,

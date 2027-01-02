@@ -14,7 +14,7 @@ mod recorded;
 mod timeline;
 
 pub use format::*;
-pub use packed::{as_recorded, open_unpacked, pack, ForGame};
+pub use packed::{as_recorded, open_unpacked, pack, pack_old_one, restamp_indexes, scan_old_to_pack, ForGame, OldPackOutcome};
 pub use recorded::*;
 pub use timeline::*;
 
@@ -1528,16 +1528,20 @@ pub(crate) mod tests {
     }
 
     /// A recording with states in it that are much alike, as the game's are.
-    fn with_states(root: &Path, footer: bool) -> PathBuf {
-        let path = create(root, &sample_meta(), &sample_mods(), &sample_saves()).unwrap();
-        for part in 0..4u32 {
+    pub(crate) fn with_states(root: &Path, footer: bool) -> PathBuf {
+        with_states_for(root, footer, sample_meta(), 4)
+    }
+
+    pub(crate) fn with_states_for(root: &Path, footer: bool, meta: PcMeta, parts: u32) -> PathBuf {
+        let path = create(root, &meta, &sample_mods(), &sample_saves()).unwrap();
+        for part in 0..parts {
             let values = part * 5_000..part * 5_000 + 25_000;
             let state: Vec<u8> = values.flat_map(|n| n.wrapping_mul(0x9e37_79b9).to_le_bytes()).collect();
             append_frames_chunk(&path, 1 + part * 60, &[(1, 2); 60], &[(1 + part * 60, part)]);
             append(&path, 6, &[&part.to_le_bytes()[..], &state].concat());
         }
         if footer {
-            append_footer(&path, 240, 4);
+            append_footer(&path, parts * 60, parts);
         }
         path
     }
@@ -1684,6 +1688,361 @@ pub(crate) mod tests {
         let before = fs::read(&small).unwrap();
         pack(&small).unwrap();
         assert_eq!(fs::read(&small).unwrap(), before);
+    }
+
+    #[test]
+    fn old_recordings_pack_safely_and_keep_trust_saves_chains_index_and_seek_ids() {
+        use std::collections::HashMap;
+        use std::sync::atomic::AtomicBool;
+
+        let data = tempfile::tempdir().unwrap();
+        let dir = root(data.path());
+
+        let owned = with_states(&dir, true);
+        let owned_raw = fs::read(&owned).unwrap();
+        let owned_mtime = fs::metadata(&owned).unwrap().modified().unwrap();
+        remember(data.path(), &owned).unwrap();
+        remember_saves(data.path(), &owned, &sample_saves()).unwrap();
+        let owned_seek_before = crate::jump_files::pc_recording(File::open(&owned).unwrap()).unwrap().0;
+
+        let imported = with_states_for(
+            &dir,
+            true,
+            PcMeta { me: "Stranger".into(), started: sample_meta().started + 60, ..sample_meta() },
+            5,
+        );
+        let imported_raw = fs::read(&imported).unwrap();
+
+        let already_packed = with_states(&dir, true);
+        pack(&already_packed).unwrap();
+        let already_packed_raw = fs::read(&already_packed).unwrap();
+
+        let old_v3 = as_version(&owned, FORMAT_DESYNCED);
+        let old_v3_raw = fs::read(&old_v3).unwrap();
+
+        let truncated = with_states(&dir, false);
+        let truncated_raw = fs::read(&truncated).unwrap();
+
+        // Damaged in the middle even though its ENDP footer is still at the end.
+        let damaged = with_states(&dir, true);
+        let mut damaged_raw = fs::read(&damaged).unwrap();
+        let mid = damaged_raw.len() / 2;
+        damaged_raw[mid] ^= 0x40;
+        fs::write(&damaged, &damaged_raw).unwrap();
+
+        // Complete v4 with trailing garbage after FOOTER.
+        let trailing = with_states(&dir, true);
+        File::options().append(true).open(&trailing).unwrap().write_all(b"junk").unwrap();
+        let trailing_raw = fs::read(&trailing).unwrap();
+
+        // Unfinished recording (still has its note under pc-recording/).
+        let unfinished = begin(data.path(), &sample_meta(), &sample_mods(), &sample_saves()).unwrap();
+        append_frames_chunk(&unfinished, 1, &[(1, 2); 60], &[(1, 1)]);
+        append_footer(&unfinished, 60, 1);
+        let unfinished_raw = fs::read(&unfinished).unwrap();
+
+        // Two recordings already bundled into a combined run must stay as they are so they aren't suggested again.
+        let seg_a = with_states_for(
+            &dir,
+            true,
+            PcMeta { started: sample_meta().started + 120, ..sample_meta() },
+            3,
+        );
+        let seg_b = with_states_for(
+            &dir,
+            true,
+            PcMeta { started: sample_meta().started + 180, ..sample_meta() },
+            3,
+        );
+        let seg_a_raw = fs::read(&seg_a).unwrap();
+        let seg_b_raw = fs::read(&seg_b).unwrap();
+        let combined = crate::combined_runs::create(
+            &dir,
+            crate::combined_runs::Platform::Pc,
+            &[seg_a.clone(), seg_b.clone()],
+            Some("Combined"),
+        )
+        .unwrap();
+
+        #[cfg(unix)]
+        let link = {
+            let outside = tempfile::tempdir().unwrap();
+            let target = with_states(outside.path(), true);
+            let link = dir.join("linked.podrace-pc");
+            std::os::unix::fs::symlink(&target, &link).unwrap();
+            (outside, target, link)
+        };
+
+        // Warm both `.index.json` and `.index-chains.json` before packing.
+        let before_list = recordings(data.path());
+        assert!(before_list.iter().find(|r| r.path == owned).unwrap().own);
+        assert!(!before_list.iter().find(|r| r.path == imported).unwrap().own);
+        let _ = crate::combined_runs::detect_chains_from_pc(&dir, &before_list, &[combined]);
+
+        let (candidates, combined_hashes) = scan_old_to_pack(data.path());
+        assert!(candidates.contains(&owned));
+        assert!(candidates.contains(&imported));
+        assert!(!candidates.contains(&already_packed));
+        assert!(!candidates.contains(&old_v3));
+        assert!(!candidates.contains(&truncated));
+        assert!(!candidates.contains(&unfinished));
+        assert!(!candidates.contains(&trailing));
+        #[cfg(unix)]
+        assert!(!candidates.contains(&link.2));
+
+        let cancel = AtomicBool::new(false);
+        let mut packed = HashMap::new();
+        for path in &candidates {
+            if let OldPackOutcome::Packed { size, sha256 } = pack_old_one(data.path(), path, &combined_hashes, &cancel) {
+                packed.insert(path.clone(), (size, sha256));
+            }
+        }
+        assert!(packed.contains_key(&owned));
+        assert!(packed.contains_key(&imported));
+        assert!(!packed.contains_key(&damaged));
+        assert!(!packed.contains_key(&seg_a));
+        assert!(!packed.contains_key(&seg_b));
+
+        // Packed recordings shrink, unpack identically, keep mtime, trust, noted saves, and pc-seek ID.
+        assert!(fs::metadata(&owned).unwrap().len() * 2 < owned_raw.len() as u64);
+        assert_eq!(fs::metadata(&owned).unwrap().modified().unwrap(), owned_mtime);
+        assert_eq!(fs::read(ForGame::open(&owned).unwrap()).unwrap(), owned_raw);
+        assert_eq!(fs::read(ForGame::open(&imported).unwrap()).unwrap(), imported_raw);
+        assert!(recorded_here(data.path(), &owned));
+        assert!(!recorded_here(data.path(), &imported));
+        let mut saves = BTreeMap::new();
+        recorded::noted_saves(data.path(), &owned, &mut saves);
+        assert_eq!(saves, hash_saves(&sample_saves()));
+        assert_eq!(crate::jump_files::pc_recording(File::open(&owned).unwrap()).unwrap().0, owned_seek_before);
+
+        // Untouched files are byte-for-byte unchanged.
+        assert_eq!(fs::read(&already_packed).unwrap(), already_packed_raw);
+        assert_eq!(fs::read(&old_v3).unwrap(), old_v3_raw);
+        assert_eq!(fs::read(&truncated).unwrap(), truncated_raw);
+        assert_eq!(fs::read(&damaged).unwrap(), damaged_raw);
+        assert_eq!(fs::read(&trailing).unwrap(), trailing_raw);
+        assert_eq!(fs::read(&unfinished).unwrap(), unfinished_raw);
+        assert_eq!(fs::read(&seg_a).unwrap(), seg_a_raw);
+        assert_eq!(fs::read(&seg_b).unwrap(), seg_b_raw);
+        #[cfg(unix)]
+        assert!(fs::symlink_metadata(&link.2).unwrap().file_type().is_symlink());
+
+        // Restamping updates `.index.json` so the next load re-reads 0 files and sees the new sizes and `own`.
+        restamp_indexes(data.path(), &packed);
+        let paths: Vec<_> = fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.extension().and_then(|e| e.to_str()) == Some(EXTENSION))
+            .collect();
+        let reads = std::sync::atomic::AtomicUsize::new(0);
+        let cached = crate::index::read_all(&dir.join(replays::INDEX), paths, crate::checks::path, |p| {
+            reads.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            load(p)
+        });
+        assert_eq!(reads.load(std::sync::atomic::Ordering::Relaxed), 0);
+        assert_eq!(cached.iter().find(|r| r.path == owned).unwrap().size, fs::metadata(&owned).unwrap().len());
+        let after_list = recordings(data.path());
+        assert!(after_list.iter().find(|r| r.path == owned).unwrap().own);
+        assert!(!after_list.iter().find(|r| r.path == imported).unwrap().own);
+    }
+
+    #[test]
+    fn old_pack_handles_open_files_cancel_crash_before_rename_and_two_packers() {
+        use std::sync::atomic::AtomicBool;
+        use std::sync::Arc;
+
+        let data = tempfile::tempdir().unwrap();
+        let dir = root(data.path());
+        let empty = HashSet::new();
+        let cancel = AtomicBool::new(false);
+
+        // 1. Open file (either raw File::open or ForGame::open) is skipped on Linux and Windows.
+        let open_path = with_states(&dir, true);
+        let open_raw = fs::read(&open_path).unwrap();
+        {
+            let _held = File::open(&open_path).unwrap();
+            assert_eq!(pack_old_one(data.path(), &open_path, &empty, &cancel), OldPackOutcome::Skipped);
+            assert_eq!(fs::read(&open_path).unwrap(), open_raw);
+        }
+        {
+            let _game = ForGame::open(&open_path).unwrap();
+            assert_eq!(pack_old_one(data.path(), &open_path, &empty, &cancel), OldPackOutcome::Skipped);
+            assert_eq!(fs::read(&open_path).unwrap(), open_raw);
+        }
+        // Cancelled before starting leaves the file untouched and asks to retry later.
+        cancel.store(true, std::sync::atomic::Ordering::Release);
+        assert_eq!(pack_old_one(data.path(), &open_path, &empty, &cancel), OldPackOutcome::Cancelled);
+        assert_eq!(fs::read(&open_path).unwrap(), open_raw);
+        cancel.store(false, std::sync::atomic::Ordering::Release);
+
+        // 2. Power cut after noting the packed hash in pc-recorded.txt / pc-recorded-saves.txt and before rename:
+        //    old file is still trusted, and retrying packs cleanly without duplicate lines.
+        remember(data.path(), &open_path).unwrap();
+        remember_saves(data.path(), &open_path, &sample_saves()).unwrap();
+        let old_sha = pc::sha256_file(&open_path).unwrap();
+        let old_size = open_raw.len() as u64;
+        recorded::note_packed(data.path(), &old_sha, old_size, "deadbeef", 1234).unwrap();
+        assert!(recorded_here(data.path(), &open_path));
+        assert!(matches!(pack_old_one(data.path(), &open_path, &empty, &cancel), OldPackOutcome::Packed { .. }));
+        assert!(recorded_here(data.path(), &open_path));
+        let recorded_lines = fs::read_to_string(data.path().join("pc-recorded.txt")).unwrap();
+        assert_eq!(recorded_lines.lines().count(), 3);
+        // Active `.packing-*` file held open is not deleted by `left()`.
+        let active_part = dir.join(format!("{}active.part", packed::PACKING));
+        let active_file = File::create(&active_part).unwrap();
+        assert!(left(data.path()).is_empty());
+        assert!(active_part.exists());
+        drop(active_file);
+        assert!(left(data.path()).is_empty());
+        assert!(!active_part.exists());
+
+        // 3. Two packers running at once on the same folder keep every recording intact and trusted.
+        let shared: Vec<_> = (0..6)
+            .map(|_| {
+                let p = with_states(&dir, true);
+                remember(data.path(), &p).unwrap();
+                let raw = fs::read(&p).unwrap();
+                (p, raw)
+            })
+            .collect();
+        let paths: Arc<Vec<PathBuf>> = Arc::new(shared.iter().map(|(p, _)| p.clone()).collect());
+        let data_path = Arc::new(data.path().to_path_buf());
+        let workers: Vec<_> = (0..2)
+            .map(|_| {
+                let (paths, data_path) = (paths.clone(), data_path.clone());
+                std::thread::spawn(move || {
+                    let cancel = AtomicBool::new(false);
+                    let empty = HashSet::new();
+                    for p in paths.iter() {
+                        let _ = pack_old_one(&data_path, p, &empty, &cancel);
+                    }
+                })
+            })
+            .collect();
+        for w in workers {
+            w.join().unwrap();
+        }
+        for (p, raw) in &shared {
+            assert_eq!(fs::read(ForGame::open(p).unwrap()).unwrap(), *raw);
+            assert!(recorded_here(data.path(), p));
+        }
+        let leftover = fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .any(|e| e.file_name().to_string_lossy().starts_with(packed::PACKING));
+        assert!(!leftover);
+
+        // 4. Unwritable folder stops without damaging any recording.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let ro_data = tempfile::tempdir().unwrap();
+            let ro_dir = root(ro_data.path());
+            let file = with_states(&ro_dir, true);
+            let before = fs::read(&file).unwrap();
+            let set_mode = |mode| fs::set_permissions(&ro_dir, fs::Permissions::from_mode(mode)).unwrap();
+            set_mode(0o500);
+            let writable = File::create(ro_dir.join("probe")).is_ok();
+            let outcome = pack_old_one(ro_data.path(), &file, &empty, &cancel);
+            set_mode(0o700);
+            if !writable {
+                assert_eq!(outcome, OldPackOutcome::Stop);
+                assert_eq!(fs::read(&file).unwrap(), before);
+            }
+        }
+    }
+
+    /// Measures packing existing recordings in a copy of a data folder:
+    /// PODRACE_MEASURE_DATA=<dir> PODRACE_MEASURE_MODE=pack_all|left_then_pack|list|verify
+    #[test]
+    #[ignore]
+    fn packs_old_recordings_measure() {
+        use std::collections::HashMap;
+        use std::sync::atomic::AtomicBool;
+        use std::time::Instant;
+
+        let mode = std::env::var("PODRACE_MEASURE_MODE").expect("PODRACE_MEASURE_MODE");
+        let data = PathBuf::from(std::env::var_os("PODRACE_MEASURE_DATA").expect("PODRACE_MEASURE_DATA"));
+        match mode.as_str() {
+            "list" => {
+                let began = Instant::now();
+                let found = recordings(&data);
+                let ms = began.elapsed().as_secs_f64() * 1000.0;
+                println!("MEASURE_JSON:{}", serde_json::json!({ "list_ms": ms, "count": found.len() }));
+            }
+            "pack_all" | "left_then_pack" => {
+                if mode == "left_then_pack" {
+                    let _ = left(&data);
+                }
+                let scan_t0 = Instant::now();
+                let (paths, combined) = scan_old_to_pack(&data);
+                let scan_ms = scan_t0.elapsed().as_secs_f64() * 1000.0;
+                let cancel = AtomicBool::new(false);
+                let mut restamp = HashMap::new();
+                let mut files = Vec::new();
+                for path in &paths {
+                    let before = fs::metadata(path).map_or(0, |m| m.len());
+                    let t0 = Instant::now();
+                    let outcome = pack_old_one(&data, path, &combined, &cancel);
+                    let pack_ms = t0.elapsed().as_secs_f64() * 1000.0;
+                    let after = fs::metadata(path).map_or(0, |m| m.len());
+                    let label = match outcome {
+                        OldPackOutcome::Packed { size, sha256 } => {
+                            restamp.insert(path.clone(), (size, sha256));
+                            "Packed"
+                        }
+                        OldPackOutcome::Skipped => "Skipped",
+                        OldPackOutcome::Cancelled => "Cancelled",
+                        OldPackOutcome::Stop => "Stop",
+                    };
+                    files.push(serde_json::json!({
+                        "before": before,
+                        "after": after,
+                        "pack_ms": pack_ms,
+                        "outcome": label,
+                    }));
+                    if label == "Stop" {
+                        break;
+                    }
+                }
+                let restamp_t0 = Instant::now();
+                restamp_indexes(&data, &restamp);
+                let restamp_ms = restamp_t0.elapsed().as_secs_f64() * 1000.0;
+                println!(
+                    "MEASURE_JSON:{}",
+                    serde_json::json!({ "scan_ms": scan_ms, "restamp_ms": restamp_ms, "files": files })
+                );
+            }
+            "verify" => {
+                use sha2::{Digest, Sha256};
+                let mut unpacked_sha256 = BTreeMap::new();
+                let mut own_map = BTreeMap::new();
+                let mut seek_map = BTreeMap::new();
+                for entry in fs::read_dir(root(&data)).unwrap().flatten() {
+                    let path = entry.path();
+                    if path.extension().and_then(|e| e.to_str()) != Some(EXTENSION) {
+                        continue;
+                    }
+                    let name = entry.file_name().to_string_lossy().into_owned();
+                    let mut sum = Sha256::new();
+                    io::copy(&mut as_recorded(File::open(&path).unwrap()).unwrap(), &mut sum).unwrap();
+                    unpacked_sha256.insert(name.clone(), format!("{:x}", sum.finalize()));
+                    own_map.insert(name.clone(), recorded_here(&data, &path));
+                    let seek_id = crate::jump_files::pc_recording(File::open(&path).unwrap()).unwrap().0;
+                    seek_map.insert(name, seek_id);
+                }
+                println!(
+                    "MEASURE_JSON:{}",
+                    serde_json::json!({
+                        "unpacked_sha256": unpacked_sha256,
+                        "recorded_here": own_map,
+                        "seek_id": seek_map,
+                    })
+                );
+            }
+            other => panic!("unknown mode {other}"),
+        }
     }
 
     /// How small real recordings get, and what that takes: PODRACE_PC_REPLAYS=a.podrace-pc:b.podrace-pc

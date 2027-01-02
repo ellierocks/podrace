@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 //! Which recordings were made on this computer, the saves they ended with, and those that Podrace has yet to finish.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
+use std::ffi::OsString;
 use std::fs::{self, File};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -10,7 +11,7 @@ use std::time::Duration;
 use sha2::{Digest, Sha256};
 
 use super::format::{CHECKSUM_SIZE, FOOTER_MAGIC};
-use super::packed::{as_recorded, PACKING};
+use super::packed::{as_recorded, is_unused, PACKING};
 use super::{create, hash_saves, root, PcMeta};
 use crate::mods::Used;
 use crate::{pc, pc_saves};
@@ -74,7 +75,9 @@ pub(super) fn drop_note(data: &Path, path: &Path) {
 pub fn left(data: &Path) -> Vec<PathBuf> {
     let files = |folder: &Path| fs::read_dir(folder).into_iter().flatten().flatten().map(|file| file.path());
     for file in files(&root(data)) {
-        if file.file_name().is_some_and(|name| name.to_string_lossy().starts_with(PACKING)) {
+        if file.file_name().is_some_and(|name| name.to_string_lossy().starts_with(PACKING))
+            && is_unused(&file).unwrap_or(false)
+        {
             let _ = fs::remove_file(file);
         }
     }
@@ -89,6 +92,19 @@ pub fn left(data: &Path) -> Vec<PathBuf> {
             None
         })
         .collect()
+}
+
+pub(super) fn unfinished_names(data: &Path) -> HashSet<OsString> {
+    fs::read_dir(unfinished(data))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|entry| entry.file_name())
+        .collect()
+}
+
+pub(super) fn is_unfinished(data: &Path, path: &Path) -> bool {
+    path.file_name().is_some_and(|name| unfinished(data).join(name).exists())
 }
 
 fn begins_as_noted(path: &Path, note: &Path) -> io::Result<bool> {
@@ -110,8 +126,12 @@ pub fn wait_until_over(path: &Path) {
     }
 }
 
-fn has_end(path: &Path) -> io::Result<bool> {
-    let (mut file, mut end) = (File::open(path)?, *FOOTER_MAGIC);
+pub(super) fn has_end(path: &Path) -> io::Result<bool> {
+    has_end_file(&mut File::open(path)?)
+}
+
+pub(super) fn has_end_file(file: &mut File) -> io::Result<bool> {
+    let mut end = *FOOTER_MAGIC;
     file.seek(SeekFrom::End(-((end.len() + CHECKSUM_SIZE) as i64)))?;
     file.read_exact(&mut end)?;
     Ok(&end == FOOTER_MAGIC)
@@ -119,14 +139,14 @@ fn has_end(path: &Path) -> io::Result<bool> {
 
 /// Whether a game has it open.
 #[cfg(windows)]
-fn in_use(path: &Path) -> bool {
+pub(super) fn in_use(path: &Path) -> bool {
     // It lets others only read.
     let opened = File::options().append(true).open(path);
     opened.is_err_and(|e| e.raw_os_error() == Some(crate::update::SHARING_VIOLATION))
 }
 
 #[cfg(not(windows))]
-fn in_use(path: &Path) -> bool {
+pub(super) fn in_use(path: &Path) -> bool {
     let Ok(path) = path.canonicalize() else { return false };
     let files = |folder: PathBuf| fs::read_dir(folder).into_iter().flatten().flatten().map(|file| file.path());
     files("/proc".into())
@@ -144,6 +164,39 @@ pub fn remember_saves(data: &Path, path: &Path, saves: &pc_saves::Saves) -> io::
     let slots = serde_json::to_string(&hash_saves(saves))?;
     let line = format!("{} {slots}\n", pc::sha256_file(path)?);
     File::options().create(true).append(true).open(saves_after(data))?.write_all(line.as_bytes())
+}
+
+/// Notes a packed copy of an existing recording in `pc-recorded.txt` and `pc-recorded-saves.txt` before it
+/// replaces the original, keeping the old lines so a power cut before the rename loses nothing.
+pub(super) fn note_packed(
+    data: &Path,
+    old_sha256: &str,
+    old_size: u64,
+    new_sha256: &str,
+    new_size: u64,
+) -> io::Result<()> {
+    let list = recorded(data);
+    if list.iter().any(|(sum, size)| sum == old_sha256 && *size == old_size)
+        && !list.iter().any(|(sum, size)| sum == new_sha256 && *size == new_size)
+    {
+        let mut file = File::options().create(true).append(true).open(recorded_list(data))?;
+        file.write_all(format!("{new_sha256} {new_size}\n").as_bytes())?;
+        file.sync_all()?;
+        crate::update::sync_folder(data);
+    }
+    if let Ok(noted) = fs::read_to_string(saves_after(data)) {
+        let old_prefix = format!("{old_sha256} ");
+        if let Some(slots) = noted.lines().rev().find_map(|line| line.strip_prefix(&old_prefix)) {
+            let entry = format!("{new_sha256} {slots}");
+            if !noted.lines().any(|existing| existing == entry) {
+                let mut file = File::options().create(true).append(true).open(saves_after(data))?;
+                file.write_all(format!("{entry}\n").as_bytes())?;
+                file.sync_all()?;
+                crate::update::sync_folder(data);
+            }
+        }
+    }
+    Ok(())
 }
 
 /// The saves as a recording's game closed or stopped, by the file itself or by what this PC noted.

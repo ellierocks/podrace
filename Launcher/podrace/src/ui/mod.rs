@@ -77,6 +77,7 @@ impl eframe::App for App {
         self.follow_video(ctx);
         self.prepare_pc_replays();
         self.prepare_shaders(ctx);
+        self.pack_old_pc_replays();
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {

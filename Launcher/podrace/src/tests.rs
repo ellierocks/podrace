@@ -1499,3 +1499,68 @@ fn closing_podrace_right_after_a_solo_pc_run_keeps_its_saves_replay_and_log() {
     let kept = super::pc_saves::last_run(&app.dirs.data).unwrap().unwrap();
     assert_eq!(kept["lsw_5/LSW.BIN"], vec![0x5a; 532]);
 }
+
+#[test]
+fn old_pc_recordings_pack_only_when_idle_and_without_reloading_list() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = super::ui::previews::app(dir.path(), true);
+    let root = super::pc_replays::root(&app.dirs.data);
+    let a = super::pc_replays::tests::with_states(&root, true);
+    let b = super::pc_replays::tests::with_states_for(
+        &root,
+        true,
+        super::pc_replays::PcMeta { me: "Other".into(), started: 1_796_482_000, ..Default::default() },
+        5,
+    );
+    let a_raw = std::fs::read(&a).unwrap();
+    let b_raw = std::fs::read(&b).unwrap();
+    super::pc_replays::remember(&app.dirs.data, &a).unwrap();
+
+    // Load the list once before packing starts, as if the player opened Replays.
+    app.load_pc_replays();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while app.pc_replays.is_none() && std::time::Instant::now() < deadline {
+        while let Ok(event) = app.events_rx.try_recv() {
+            app.handle(event);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    let gen_before = app.pc_replays_generation;
+
+    // While busy, nothing is scanned or packed.
+    app.pc_pack.pending_scan = true;
+    app.pc_starting = true;
+    app.pack_old_pc_replays();
+    assert!(app.pc_pack.pending_scan && !app.pc_pack.scanning && app.pc_pack.running.is_none());
+
+    // Once idle, it scans, packs one at a time, and restamps the index without reloading the list or showing UI.
+    app.pc_starting = false;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        while let Ok(event) = app.events_rx.try_recv() {
+            app.handle(event);
+        }
+        app.pack_old_pc_replays();
+        let done = !app.pc_pack.pending_scan
+            && !app.pc_pack.scanning
+            && app.pc_pack.queue.is_empty()
+            && app.pc_pack.running.is_none()
+            && app.pc_pack.restamp.is_empty()
+            && !app.pc_pack.restamping;
+        if done || std::time::Instant::now() >= deadline {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+
+    assert_eq!(app.pc_replays_generation, gen_before);
+    assert!(!app.pc_replays_loading);
+    assert_eq!(app.notice, None);
+    assert_eq!(app.error, None);
+    assert!(std::fs::metadata(&a).unwrap().len() * 2 < a_raw.len() as u64);
+    assert!(std::fs::metadata(&b).unwrap().len() * 2 < b_raw.len() as u64);
+    assert_eq!(std::fs::read(super::pc_replays::ForGame::open(&a).unwrap()).unwrap(), a_raw);
+    assert_eq!(std::fs::read(super::pc_replays::ForGame::open(&b).unwrap()).unwrap(), b_raw);
+    assert!(super::pc_replays::recorded_here(&app.dirs.data, &a));
+    assert!(!super::pc_replays::recorded_here(&app.dirs.data, &b));
+}

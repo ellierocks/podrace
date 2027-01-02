@@ -201,6 +201,7 @@ impl App {
     pub(crate) fn update_on_exit(&mut self) {
         self.pc_pads = None;
         self.gc_sticks = None;
+        self.pc_pack.close(&self.dirs.data);
         self.finish_pc_games();
         for (_, worker) in self.pc_replay_finalizers.drain() {
             let _ = worker.join();

@@ -11,9 +11,11 @@ impl App {
         self.pc_replays_loading = true;
         let generation = self.pc_replays_generation;
         let data = self.dirs.data.clone();
+        let restamp = std::mem::take(&mut self.pc_pack.restamp);
         let events = self.events_tx.clone();
         let wake = self.wake.clone();
         std::thread::spawn(move || {
+            pc_replays::restamp_indexes(&data, &restamp);
             let recordings = pc_replays::recordings(&data);
             let root = pc_replays::root(&data);
             let combined = combined_runs::list(&root, combined_runs::Platform::Pc);
@@ -256,6 +258,101 @@ impl App {
         }
     }
 
+    /// Packs older uncompressed PC recordings one at a time while nothing else runs, and pauses when
+    /// anything starts. Never reloads the Replays list.
+    pub(crate) fn pack_old_pc_replays(&mut self) {
+        const RESTAMP_BATCH: usize = 64;
+        let busy = self.busy()
+            || !self.pc_replay_finalizers.is_empty()
+            || self.pc_replays_loading
+            || self.pc_preparer.busy()
+            || self.check.is_some()
+            || self.shader_prep.is_some()
+            || self.sharing.is_some()
+            || self.console_copy.is_some();
+        if busy {
+            self.pc_pack.pause();
+            return;
+        }
+        if self.pc_pack.scanning || self.pc_pack.running.is_some() || self.pc_pack.restamping {
+            return;
+        }
+        if self.pc_pack.pending_scan {
+            self.pc_pack.pending_scan = false;
+            self.pc_pack.scanning = true;
+            let (data, events, wake) = (self.dirs.data.clone(), self.events_tx.clone(), self.wake.clone());
+            std::thread::spawn(move || {
+                let (paths, combined) = pc_replays::scan_old_to_pack(&data);
+                if events.send(Event::OldPcReplaysScanned(paths, combined)).is_ok() {
+                    wake();
+                }
+            });
+            return;
+        }
+        if !self.pc_pack.restamp.is_empty()
+            && (self.pc_pack.stopped || self.pc_pack.queue.is_empty() || self.pc_pack.restamp.len() >= RESTAMP_BATCH)
+        {
+            self.pc_pack.restamping = true;
+            let changes = std::mem::take(&mut self.pc_pack.restamp);
+            let (data, events, wake) = (self.dirs.data.clone(), self.events_tx.clone(), self.wake.clone());
+            std::thread::spawn(move || {
+                pc_replays::restamp_indexes(&data, &changes);
+                if events.send(Event::OldPcReplaysRestamped).is_ok() {
+                    wake();
+                }
+            });
+            return;
+        }
+        if self.pc_pack.stopped {
+            return;
+        }
+        let Some(path) = self.pc_pack.queue.pop_front() else {
+            return;
+        };
+        let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (data, combined, events, wake) = (
+            self.dirs.data.clone(),
+            self.pc_pack.combined.clone(),
+            self.events_tx.clone(),
+            self.wake.clone(),
+        );
+        let (worker_path, worker_cancel) = (path.clone(), cancel.clone());
+        let handle = std::thread::spawn(move || {
+            let outcome = pc_replays::pack_old_one(&data, &worker_path, &combined, &worker_cancel);
+            if events.send(Event::OldPcReplayPacked(worker_path, outcome)).is_ok() {
+                wake();
+            }
+        });
+        self.pc_pack.running = Some(PackingFile { path, cancel, handle });
+    }
+
+    pub(crate) fn old_pc_replays_scanned(
+        &mut self,
+        paths: Vec<std::path::PathBuf>,
+        combined: std::collections::HashSet<String>,
+    ) {
+        self.pc_pack.scanning = false;
+        self.pc_pack.queue = paths.into();
+        self.pc_pack.combined = combined;
+    }
+
+    pub(crate) fn old_pc_replay_packed(&mut self, path: std::path::PathBuf, outcome: pc_replays::OldPackOutcome) {
+        let ours = self.pc_pack.running.take_if(|r| r.path == path).is_some();
+        match outcome {
+            pc_replays::OldPackOutcome::Packed { size, sha256 } if ours => {
+                self.pc_pack.restamp.insert(path, (size, sha256));
+            }
+            pc_replays::OldPackOutcome::Cancelled if ours && !self.pc_pack.stopped => {
+                self.pc_pack.queue.push_front(path);
+            }
+            pc_replays::OldPackOutcome::Stop => {
+                self.pc_pack.stopped = true;
+                self.pc_pack.queue.clear();
+            }
+            _ => {}
+        }
+    }
+
     /// Deletes an attempt of a recording that has others, which its files stay for. They go with the last of them.
     pub(crate) fn delete_attempt(&mut self, key: &attempts::RunKey) -> std::io::Result<()> {
         let folder = key.path.parent().unwrap_or(&key.path).to_owned();
@@ -297,6 +394,7 @@ impl App {
         let mut result = Ok(());
         for path in paths {
             self.pc_preparer.forget(path);
+            self.pc_pack.forget(path);
             let jumps = Jumps::pc(&self.dirs.data, path);
             match pc_replays::delete(path) {
                 Ok(()) => drop(jumps.map(Jumps::delete)),
@@ -316,7 +414,10 @@ impl App {
         self.error = None;
         let root = match platform {
             combined_runs::Platform::Gc => replays::root(&self.dirs.data),
-            combined_runs::Platform::Pc => pc_replays::root(&self.dirs.data),
+            combined_runs::Platform::Pc => {
+                paths.iter().for_each(|path| self.pc_pack.forget(path));
+                pc_replays::root(&self.dirs.data)
+            }
         };
         match combined_runs::create(&root, platform, paths, title) {
             Ok(run) => {
@@ -332,6 +433,7 @@ impl App {
                     run.manifest.segments.len()
                 ));
                 self.combine_picker = None;
+                let hashes = run.segment_hashes();
                 self.open_combined_rooms = Some(run.path);
                 match platform {
                     combined_runs::Platform::Gc => {
@@ -339,6 +441,7 @@ impl App {
                         self.load_replays();
                     }
                     combined_runs::Platform::Pc => {
+                        self.pc_pack.combined.extend(hashes);
                         self.invalidate_pc_replays();
                         self.load_pc_replays();
                     }
@@ -396,6 +499,7 @@ impl App {
                             self.load_replays();
                         }
                         combined_runs::Platform::Pc => {
+                            self.pc_pack.combined.extend(run.segment_hashes());
                             self.pc_preparer.imported_run(&self.dirs.data, temp, paths);
                             self.invalidate_pc_replays();
                             self.load_pc_replays();

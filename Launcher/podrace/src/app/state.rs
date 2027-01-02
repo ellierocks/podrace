@@ -33,6 +33,58 @@ pub(crate) struct RunningCheck {
     pub(crate) _checker: game::Checker,
 }
 
+/// An older PC recording being packed on a worker thread.
+pub(crate) struct PackingFile {
+    pub(crate) path: std::path::PathBuf,
+    pub(crate) cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    pub(crate) handle: std::thread::JoinHandle<()>,
+}
+
+/// Packs older uncompressed PC recordings one at a time while nothing else runs.
+#[derive(Default)]
+pub(crate) struct OldPcPack {
+    pub(crate) pending_scan: bool,
+    pub(crate) scanning: bool,
+    pub(crate) queue: std::collections::VecDeque<std::path::PathBuf>,
+    pub(crate) combined: std::collections::HashSet<String>,
+    pub(crate) running: Option<PackingFile>,
+    pub(crate) restamp: std::collections::HashMap<std::path::PathBuf, (u64, String)>,
+    pub(crate) restamping: bool,
+    pub(crate) stopped: bool,
+}
+
+impl OldPcPack {
+    pub(crate) fn pause(&self) {
+        if let Some(running) = &self.running {
+            running.cancel.store(true, std::sync::atomic::Ordering::Release);
+        }
+    }
+
+    /// Removes `path` from the queue and stops it first if it is currently being packed.
+    pub(crate) fn forget(&mut self, path: &std::path::Path) {
+        self.queue.retain(|p| p != path);
+        self.restamp.remove(path);
+        if self.running.as_ref().is_some_and(|r| r.path == path) {
+            if let Some(running) = self.running.take() {
+                running.cancel.store(true, std::sync::atomic::Ordering::Release);
+                let _ = running.handle.join();
+            }
+        }
+    }
+
+    /// Cancels any active pack worker and flushes pending index updates as Podrace closes.
+    pub(crate) fn close(&mut self, data: &std::path::Path) {
+        self.pending_scan = false;
+        self.queue.clear();
+        if let Some(running) = self.running.take() {
+            running.cancel.store(true, std::sync::atomic::Ordering::Release);
+            let _ = running.handle.join();
+        }
+        let changes = std::mem::take(&mut self.restamp);
+        pc_replays::restamp_indexes(data, &changes);
+    }
+}
+
 pub(crate) struct CombinePicker {
     pub(crate) platform: combined_runs::Platform,
     pub(crate) selected: Vec<std::path::PathBuf>,
@@ -129,6 +181,8 @@ pub(crate) struct App {
     pub(crate) pc_replays_generation: u64,
     /// Stopped games whose recordings are still being validated and registered.
     pub(crate) pc_replay_finalizers: std::collections::HashMap<std::path::PathBuf, std::thread::JoinHandle<()>>,
+    /// Packs older uncompressed PC recordings in the background when idle.
+    pub(crate) pc_pack: OldPcPack,
     pub(crate) pc_playback: Option<PcPlayback>,
     /// Active multi-segment `.podrace-run` playback sequence.
     pub(crate) combined_playback: Option<CombinedPlayback>,
@@ -300,6 +354,7 @@ impl App {
         }
         pc::own_wine::clean_up(&app.dirs.data, app.settings.pc_wayland);
         app.finish_left_pc_replays();
+        app.pc_pack.pending_scan = true;
         jump_files::clean_up(&app.dirs, game::find_emulator(&app.settings));
         match recovered {
             Ok(true) => app.notice = Some("The last update was interrupted, so Podrace went back to the version before it.".into()),
@@ -379,6 +434,7 @@ impl App {
             pc_replays_loading: false,
             pc_replays_generation: 0,
             pc_replay_finalizers: Default::default(),
+            pc_pack: OldPcPack::default(),
             pc_playback: None,
             combined_playback: None,
             pc_preparer: Default::default(),

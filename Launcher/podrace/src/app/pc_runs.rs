@@ -168,6 +168,7 @@ impl App {
         };
         self.start_used();
         let used: Vec<_> = mods.iter().map(|m| mods::Used::new(RoomMode::Pc, m, &[0])).collect();
+        self.pc_pack.pause();
         self.pc_starting = true;
         self.save_settings();
         let display = self.settings.pc_display();
@@ -363,6 +364,7 @@ impl App {
             dxvk_passed,
         };
         self.start_used();
+        self.pc_pack.pause();
         self.save_settings();
         self.run_generation += 1;
         let generation = self.run_generation;

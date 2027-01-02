@@ -691,6 +691,10 @@ impl Preparer {
         self.waiting.is_empty() && self.running.is_empty()
     }
 
+    pub fn busy(&self) -> bool {
+        !self.running.is_empty()
+    }
+
     pub fn has_room(&self) -> bool {
         !self.waiting.is_empty() && self.running.len() < most_at_once()
     }

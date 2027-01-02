@@ -48,6 +48,30 @@ impl Details {
     }
 }
 
+/// SHA-256 digests of every segment in existing PC `.podrace-run` archives in `root`.
+pub fn pc_segment_hashes(root: &Path) -> HashSet<String> {
+    super::list(root, Platform::Pc)
+        .into_iter()
+        .flat_map(|run| run.manifest.segments.into_iter().map(|seg| seg.sha256))
+        .collect()
+}
+
+/// Updates `.index-chains.json` for PC recordings packed in place, keeping their new size and SHA-256.
+pub fn restamp_pc_chains(root: &Path, packed: &HashMap<PathBuf, (u64, String)>) {
+    crate::index::restamp::<Details, _>(
+        &root.join(INDEX),
+        crate::checks::path,
+        packed,
+        |(size, sha256), now, details| {
+            if now != *size {
+                return false;
+            }
+            details.sha256.clone_from(sha256);
+            true
+        },
+    );
+}
+
 /// Lightweight metadata extracted from an already-loaded replay (or fast header/chunk scan) used
 /// to pre-filter auto-chain candidates before doing any room/save I/O or SHA-256 hashing.
 struct ChainCandidate {
