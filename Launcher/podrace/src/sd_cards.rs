@@ -287,9 +287,9 @@ pub fn why(error: &io::Error) -> String {
     }
 }
 
-/// A file system's size and what's free, in bytes.
+/// A file system's size and what's free, in bytes, by any folder on it.
 #[cfg(unix)]
-fn space(root: &Path) -> Option<(u64, u64)> {
+pub fn space(root: &Path) -> Option<(u64, u64)> {
     use std::os::unix::ffi::OsStrExt;
     let path = std::ffi::CString::new(root.as_os_str().as_bytes()).ok()?;
     let mut stat = std::mem::MaybeUninit::<libc::statvfs>::uninit();
@@ -306,7 +306,7 @@ fn space(root: &Path) -> Option<(u64, u64)> {
 }
 
 #[cfg(windows)]
-fn space(root: &Path) -> Option<(u64, u64)> {
+pub fn space(root: &Path) -> Option<(u64, u64)> {
     use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
     let (mut free, mut all) = (0, 0);
     // SAFETY: the path ends in a zero, and the numbers outlive the call.

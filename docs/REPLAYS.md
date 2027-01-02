@@ -120,7 +120,18 @@ needs nothing installed. The video has that attempt only, from the title screen 
 
 1. Pick how sharp it should be, from 480p to 4K.
 2. Pick what to save: **All of it**, one chapter, or **From a time** to another.
-3. Click **Save video…** and choose where.
+3. Look at how large it gets, then click **Save video…** and choose where.
+
+Until it's done, a video needs about twice its own size on the drive. If the drive you choose has less free, Podrace asks before
+it starts. An hour takes roughly:
+
+| Sharpness | PC | GameCube |
+|---|---|---|
+| 480p | 3.5 GB | 2 GB |
+| 720p | 5.5 GB | 3 GB |
+| 1080p | 9 GB | 4.5 GB |
+| 1440p | 12.5 GB | 6.5 GB |
+| 4K | 20 GB | 10 GB |
 
 For **From a time**, enter times from the start of the selected attempt as `m:ss` or `h:mm:ss`. On PC, count
 loads and resets in that time. A cut during a wait goes to the next game step. If both cuts land on the same
@@ -141,7 +152,7 @@ time that the game was closed between them is black. Resets within a sitting kee
 sittings the video keeps up to 15 seconds of the break. This doesn't change the run's recorded time. A combined run has **Video…** in its row, which saves all of it at the
 sharpness you chose last.
 
-It uses the encoder of an NVIDIA or AMD graphics card if there is one, and the processor otherwise.
+It uses the encoder of an NVIDIA, AMD or Intel graphics card if there is one, and the processor otherwise.
 
 ## Whether a run is complete
 

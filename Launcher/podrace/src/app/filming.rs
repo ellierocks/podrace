@@ -106,6 +106,16 @@ pub enum VideoPart {
     Times(String, String),
 }
 
+/// A video for a drive that may not have room for it. The player says whether to save it there.
+pub(crate) struct TightVideo {
+    /// Its run's row on the Replays page.
+    pub(crate) key: attempts::RunKey,
+    /// What the drive has free, and what it needs until it's done, in bytes.
+    pub(crate) free: u64,
+    pub(crate) needs: u64,
+    pub(crate) save: Box<dyn FnOnce(&mut App)>,
+}
+
 /// A video that was saved.
 pub(crate) struct SavedVideo {
     /// Its run's row on the Replays page.
@@ -125,6 +135,43 @@ impl App {
             Some("Close the game first to save a video.")
         } else {
             None
+        }
+    }
+
+    /// How wide and tall a video's pictures are: as wide as the player has the game, which on PC without a choice is
+    /// as wide as their screen.
+    pub(crate) fn video_size(&self, pc: bool) -> (u32, u32) {
+        let wide = match self.settings.pc_resolution {
+            _ if !pc => self.settings.aspect == 1,
+            Some((across, down)) => u32::from(across) * 3 > u32::from(down) * 4,
+            None => true,
+        };
+        let height = u32::from(self.settings.video_height);
+        (video::width(height, wide), height)
+    }
+
+    /// About how large a video of this many seconds gets, in bytes.
+    pub(crate) fn video_bytes(&self, pc: bool, seconds: f64) -> u64 {
+        let (width, height) = self.video_size(pc);
+        (video::bytes_a_second(pc, width, height) * seconds) as u64
+    }
+
+    /// Saves a video of this many seconds with `save`, or asks first if its drive may not have room for it.
+    pub(crate) fn save_if_it_fits(
+        &mut self,
+        key: attempts::RunKey,
+        (pc, seconds): (bool, f64),
+        out: std::path::PathBuf,
+        save: impl FnOnce(&mut App, std::path::PathBuf) + 'static,
+    ) {
+        let needs = video::NEEDS * self.video_bytes(pc, seconds);
+        let free = out.parent().and_then(sd_cards::space).map(|(_, free)| free);
+        self.video_tight = None;
+        match free {
+            Some(free) if free < needs => {
+                self.video_tight = Some(TightVideo { key, free, needs, save: Box::new(move |app| save(app, out)) });
+            }
+            _ => save(self, out),
         }
     }
 
@@ -204,8 +251,8 @@ impl App {
                 return;
             }
         };
-        let height = u32::from(self.settings.video_height);
-        let wish = video::Wish { out, width: video::width(height, self.settings.aspect == 1), height };
+        let (width, height) = self.video_size(false);
+        let wish = video::Wish { out, width, height };
         // A GameCube shows 59.94 pictures a second.
         let rate = 60.0 / 1.001;
         let filming = Filming {
@@ -257,8 +304,8 @@ impl App {
             }
         }
         let frames: u32 = plans.iter().map(|(_, frames)| frames).sum();
-        let height = u32::from(self.settings.video_height);
-        let wish = video::Wish { out, width: video::width(height, self.settings.aspect == 1), height };
+        let (width, height) = self.video_size(false);
+        let wish = video::Wish { out, width, height };
         let rate = 60.0 / 1.001;
         let filming = Filming {
             key: run.into(),
@@ -307,10 +354,8 @@ impl App {
             self.error = Some(why);
             return;
         }
-        // The PC game is as wide as the player has it, which without a choice is as wide as their screen.
-        let wide = setup.display.resolution.is_none_or(|(across, down)| u32::from(across) * 3 > u32::from(down) * 4);
-        let height = u32::from(self.settings.video_height);
-        let wish = video::Wish { out, width: video::width(height, wide), height };
+        let (width, height) = self.video_size(true);
+        let wish = video::Wish { out, width, height };
         let filming = Filming {
             key,
             wish,
@@ -502,8 +547,13 @@ impl App {
     }
 
     pub(crate) fn video_failed(&mut self, why: &str) {
-        self.video = None;
-        self.error = Some(format!("Couldn't save the video. {why}"));
+        let pc = self.video.take().map(|filming| (matches!(filming.made, Some((_, FilmGames::Pc(_)))), filming.seconds));
+        let needs = pc.filter(|(_, seconds)| why == video::FULL && *seconds > 0.0);
+        let needs = needs.map(|(pc, seconds)| {
+            let needs = replays::format_size(video::NEEDS * self.video_bytes(pc, seconds));
+            format!(" This video takes about {needs} until it's done.")
+        });
+        self.error = Some(format!("Couldn't save the video. {why}{}", needs.unwrap_or_default()));
     }
 
     /// Notes when the video is finished, or why it couldn't be.

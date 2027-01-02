@@ -840,6 +840,32 @@ at once is all that helps, each starting from a stored state.
 PC video at 1080p would take 6 to 7 minutes on 12 threads: nearly all of it filming, up to a minute and a
 quarter of a game's time getting to its piece, and seconds joining. A whole 16-thread PC runs five games.
 
+### How large a video gets
+
+31 December 2026 and 1 January 2027, through the launcher's own export. Podrace says how large a video gets before it
+saves it, so these are what its numbers (`bytes_a_second` in `Launcher/podrace/src/video.rs`) come from. Every encoder is
+told to keep the same quality, so what is on the screen decides how large the video gets.
+
+| Video | Size | Encoder | MB a second |
+|---|---|---|---|
+| PC, 30 s of play | 854×480 | NVIDIA | 0.62 |
+| The same | 1280×720 | NVIDIA | 0.96 |
+| The same | 1920×1080 | NVIDIA | 1.55 |
+| The same | 2560×1440 | NVIDIA | 2.14 |
+| The same | 3840×2160 | NVIDIA | 3.56 |
+| The same | 854×480 | The processor | 0.60 |
+| The same | 1920×1080 | The processor | 1.82 |
+| PC, two other parts of the same run, 30 s each | 1920×1080 | NVIDIA | 1.75 and 2.12 |
+| PC, a run of 28 minutes, three games at once | 1920×1080 | NVIDIA | 2.5 |
+| GameCube, 99 s and 48 s | 1440×1080 | NVIDIA | 1.03 and 1.04 |
+
+- **Size:** a video with four times the pixels gets 2.2 times as large (pixels to the power of 0.58).
+- **What Podrace says:** 2.5 MB a second for PC and 1.5 MB for GameCube, both at 1920×1080. That is on the high side for
+  one game at once, as the baseline profile that three or more games get makes the file an eighth larger.
+- **Space until it's done:** twice the video, because the parts stay until they are joined into the whole file.
+
+**Not measured:** AMD's and Intel's encoders, a whole GameCube run, and GameCube above 1080p.
+
 ### Pictures read where the game left them
 
 31 December 2026, later the same day, on the same PC with no other agent's work running, though the PC was in

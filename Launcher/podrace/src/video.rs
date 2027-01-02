@@ -25,6 +25,9 @@ const STARTING: Duration = Duration::from_secs(180);
 /// Why there is no video of a replay that plays differently here than when it was recorded.
 pub const NOT_AS_RECORDED: &str = "The replay stopped matching its recording, so the video would be wrong from there on.";
 
+/// Why there is no video on a drive that ran full.
+pub const FULL: &str = "The drive ran full.";
+
 /// Why there is no video of a PC replay whose game said `detail` ("Different at frame 123 (p1-y)") when it
 /// stopped matching, in a recording that begins `start` frames into the run. What comes before is as it was
 /// played, so it says up to when a video can still be had.
@@ -60,6 +63,17 @@ pub fn width(height: u32, wide: bool) -> u32 {
     let (across, down) = if wide { (16, 9) } else { (4, 3) };
     (height * across / down + 1) & !1
 }
+
+/// About how many bytes a second of a video this large takes. Every encoder keeps the same quality, so the run decides.
+/// These are what the busier ones took (docs/pc-measurements.md#how-large-a-video-gets).
+pub fn bytes_a_second(pc: bool, width: u32, height: u32) -> f64 {
+    let pixels = f64::from(width * height) / f64::from(1920 * 1080);
+    let at_1080p = if pc { 2.5e6 } else { 1.5e6 };
+    at_1080p * pixels.powf(0.58)
+}
+
+/// How many times its own size a video takes on the drive until it's done: its parts stay until they are joined.
+pub const NEEDS: u64 = 2;
 
 /// Why there is no video without the encoder program.
 pub const NO_FFMPEG: &str = "FFmpeg isn't beside Podrace or installed on this computer.";
@@ -411,9 +425,20 @@ impl Shared {
     }
 }
 
+/// Why a file of the video couldn't be written.
+fn unwritten(path: &Path, why: &std::io::Error) -> String {
+    match why.kind() {
+        std::io::ErrorKind::StorageFull => FULL.into(),
+        _ => format!("Couldn't write {}: {why}", path.display()),
+    }
+}
+
 /// That an encoder stopped by itself, with the last thing it said.
 fn stopped(log: &Path) -> String {
     let said = std::fs::read_to_string(log).unwrap_or_default();
+    if said.contains("No space left on device") {
+        return FULL.into();
+    }
     format!("The encoder stopped. {}", said.lines().last().unwrap_or_default()).trim_end().to_owned()
 }
 
@@ -732,9 +757,9 @@ fn take_part(shared: &Shared, index: usize, from: TcpStream) -> Result<Part, Str
     let header = stream::read_header(&mut from).map_err(closed)?;
     let (mut frames, mut mixer) = (Frames::new(header), Mixer::new(header));
     let sound_path = shared.part(index, "pcm");
-    let mut sound = std::fs::File::create(&sound_path).map_err(|e| format!("Couldn't write {}: {e}", sound_path.display()))?;
+    let mut sound = std::fs::File::create(&sound_path).map_err(|e| unwritten(&sound_path, &e))?;
     let log = shared.part(index, "log");
-    let full = |e: std::io::Error| format!("Couldn't write the video: {e}");
+    let full = |e: std::io::Error| unwritten(&sound_path, &e);
     let (mut for_game, mut for_encoder) = (Duration::ZERO, Duration::ZERO);
     // A picture or two wait here for the encoder while the next is read.
     let (steps, taken) = std::sync::mpsc::sync_channel::<Step>(2);
@@ -1003,9 +1028,9 @@ fn encode_sound(shared: &Shared, sound: &Sound) -> Result<Option<PathBuf>, Strin
         encoders.into_iter().map(|encoder| encoder.join().unwrap_or_else(|_| Err("The sound stopped unexpectedly.".into()))).collect()
     });
     let path = shared.dir.join("sound.aac");
-    let mut file = std::fs::File::create(&path).map_err(|e| format!("Couldn't write {}: {e}", path.display()))?;
+    let mut file = std::fs::File::create(&path).map_err(|e| unwritten(&path, &e))?;
     for share in encoded {
-        file.write_all(&share?).map_err(|e| format!("Couldn't write {}: {e}", path.display()))?;
+        file.write_all(&share?).map_err(|e| unwritten(&path, &e))?;
     }
     Ok(Some(path))
 }
@@ -1030,7 +1055,7 @@ fn join(shared: &Shared, parts: &[Part]) -> Result<u64, String> {
         sound.pieces.push((length / 4, Some(path)));
         names += &listed(&shared.part(index, "mp4"));
     }
-    std::fs::write(&list, names).map_err(|e| format!("Couldn't write {}: {e}", list.display()))?;
+    std::fs::write(&list, names).map_err(|e| unwritten(&list, &e))?;
     let whole = shared.dir.join("whole.mp4");
     let log = shared.dir.join("join.log");
     // The file's index goes at its front, so that a player can begin before it has all of it. It takes at most 41
@@ -1075,7 +1100,7 @@ fn join(shared: &Shared, parts: &[Part]) -> Result<u64, String> {
         }
         mux(None)?;
     }
-    std::fs::rename(&whole, &shared.wish.out).map_err(|e| format!("Couldn't write {}: {e}", shared.wish.out.display()))?;
+    std::fs::rename(&whole, &shared.wish.out).map_err(|e| unwritten(&shared.wish.out, &e))?;
     Ok(added)
 }
 
@@ -1124,7 +1149,10 @@ impl Job {
         let dir = tempfile::Builder::new()
             .prefix(".podrace-video-")
             .tempdir_in(folder)
-            .map_err(|e| format!("Couldn't write in {}: {e}", folder.display()))?;
+            .map_err(|e| match e.kind() {
+                std::io::ErrorKind::StorageFull => FULL.into(),
+                _ => format!("Couldn't write in {}: {e}", folder.display()),
+            })?;
         let listeners: Vec<TcpListener> = (0..parts.max(1))
             .map(|_| TcpListener::bind((Ipv4Addr::LOCALHOST, 0)))
             .collect::<Result<_, _>>()
@@ -1775,6 +1803,18 @@ mod tests {
         job.games().closed(1, "couldn't find the disc");
         assert_eq!(wait(&job), State::Failed("The game closed before it showed anything. couldn't find the disc".into()));
         assert!(!wish.out.exists());
+    }
+
+    #[test]
+    fn a_full_drive_is_said_in_words() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("0.log");
+        std::fs::write(&log, "[mp4 @ 0x1] Error writing: No space left on device\nConversion failed!\n").unwrap();
+        assert_eq!(stopped(&log), FULL);
+        std::fs::write(&log, "Unknown encoder 'h264_x'\n").unwrap();
+        assert_eq!(stopped(&log), "The encoder stopped. Unknown encoder 'h264_x'");
+        assert_eq!(unwritten(&log, &std::io::ErrorKind::StorageFull.into()), FULL);
+        assert!(unwritten(&log, &std::io::ErrorKind::PermissionDenied.into()).starts_with("Couldn't write "));
     }
 
     #[test]

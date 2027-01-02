@@ -177,6 +177,8 @@ pub(crate) struct App {
     /// What of that run the video is to have.
     pub(crate) video_part: VideoPart,
     pub(crate) video: Option<Filming>,
+    /// The one that waits for the player, as its drive has little room.
+    pub(crate) video_tight: Option<TightVideo>,
     /// Counts the videos, so that an answer for one that was stopped isn't taken for the next.
     pub(crate) video_number: u64,
     pub(crate) video_saved: Option<SavedVideo>,
@@ -402,6 +404,7 @@ impl App {
             confirm_video: None,
             video_part: VideoPart::All,
             video: None,
+            video_tight: None,
             video_number: 0,
             video_saved: None,
             replay_filters: Default::default(),
