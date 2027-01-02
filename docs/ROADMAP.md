@@ -46,7 +46,7 @@ Most of it has one right answer and is plain work. Three things are Ellie's, mar
 
 | What | Why it's hers | What we'd pick |
 |---|---|---|
-| Each difference from the stock game, and whether a solo run that isn't recorded is stock ([3](#3-the-game-is-the-stock-one-unless-she-ruled-otherwise)) | She rules on what runners run | Stock for those solo runs. The rest after each is compared with stock |
+| The three differences from the stock game on GameCube and in the Wii recorders ([3](#3-the-gamecube-game-is-the-stock-one-unless-she-ruled-otherwise)) | She rules on what runners run | Rule after each is compared with stock |
 | A relay, and Cloudflare's paid plan ([5](#5-two-players-can-connect-and-know-why-when-they-cant)) | They cost money each month | A relay only when the direct link fails. Price both first |
 | Whether a video keeps the whole break between sittings ([8](#8-videos)) | It is the proof that moderators watch | Ask the moderators |
 
@@ -98,19 +98,19 @@ PC runner changes. Replay, video and display code are in those files too.
   `Tools/podrace/link-compat-tested.txt` does this by hand and was used once.
 - Live watching is refused by the same number, so it gains from this too.
 
-### 3. The game is the stock one unless she ruled otherwise
+### 3. The GameCube game is the stock one unless she ruled otherwise
 
-`check-game-changes.py` reads mods and Gecko codes. Podrace's own PC runner and the GameCube patches in `Data/Sys/Orca` can
-change the game with no check and no list.
+**Decided on 2 January 2027 for PC:** it doesn't have to be the stock game. Podrace makes it better to speedrun, and that is worth
+far more than matching stock. So solo PC runs stay as they are, recorded or not, **Play** gets no stock choice, and the PC
+differences in [the table below](#what-a-change-may-do) are fine without being compared first. What a change may never do, and
+what a mod may do, are the same as before.
 
-- **A solo PC run is never the stock game.** The fixed step goes in for every run, and **Save a replay** is on by default,
-  which adds what co-op needs. The stock game is only behind `PODRACE_PC_STOCK=1` at a command prompt. Put that choice
-  on **Play**. **Ellie decides** whether a solo run that isn't recorded is stock without being asked: her rule that off
-  means stock says yes, and her rule that solo and co-op play alike says no.
-- **The differences nobody ruled on** are now in [the table below](#what-a-change-may-do), each marked "No ruling yet".
-- None of them was compared with the stock game. Do that with `PODRACE_PC_STOCK`, on Windows too: the one figure for
-  "stock may run slower" is from Wine. **Ellie decides** each one then, in one sitting, with what the comparison showed.
-- Then the check covers the runner and the GameCube patches as it covers mods.
+What is left is GameCube and the Wii:
+
+- `check-game-changes.py` reads mods and Gecko codes. The GameCube patches in `Data/Sys/Orca` can change the game with no check
+  and no list. Make the check cover them.
+- **Three differences have no ruling:** two on GameCube and one in the Wii recorders. Compare each with the stock game, then
+  **Ellie decides** them in one sitting.
 
 ### 4. Proof that old replays still play
 
@@ -295,22 +295,23 @@ extended the ruling to recorded solo runs on 26 December 2026:
 | Level music and ambience play as output; the simulation still leaves those streams closed | Co-op only | Each PC uses its own Music setting |
 | Some loads finish at once instead of in the background | Co-op, recorded solo runs and replays | Fine, even if it makes loads faster: they're near instant on a PC anyway, and SSDs keep improving (27 December 2026). Matching a real console's loads is only for the GameCube version |
 | A repaired desync | Co-op only | The run counts, as long as repair is robust and stays a fallback |
-| A slow frame never makes one step move things further, so tricks that need lag act differently | Solo and co-op | Stays; no ruling yet. Co-op rollback needs it |
-| A stick pushed fully to a corner runs, where stock can drop to a walk. No faster than keys, and players already do it with Steam Input or DS4Windows | Solo and co-op | Stays; no ruling yet |
-| 60 fps is held where stock may run slower | Solo and co-op | Stays; no ruling yet |
+| A slow frame never makes one step move things further, so tricks that need lag act differently | Solo and co-op | Fine (2 January 2027). Co-op rollback needs it |
+| A stick pushed fully to a corner runs, where stock can drop to a walk. No faster than keys, and players already do it with Steam Input or DS4Windows | Solo and co-op | Fine (2 January 2027) |
+| 60 fps is held where stock may run slower | Solo and co-op | Fine (2 January 2027) |
 
-These were found on 2 January 2027. They ship today, and nobody asked her about them or compared them with the stock game:
+These were found on 2 January 2027. They ship today and were never compared with the stock game. Ellie ruled the same day that PC
+doesn't have to be stock, which covers the PC ones here and above. The GameCube and Wii ones have no ruling yet:
 
 | Difference | Where | Ruling |
 |---|---|---|
-| Who gives way when characters push each other is fixed. Stock reads it from memory that nobody set, which the runner's notes say is the same in every room but for one flag | PC: co-op, recorded solo runs and replays | No ruling yet |
-| A sound stream counts as ready at once, so cutscenes and music go on in the step that asked instead of waiting for it. This can only shorten a wait | PC: co-op, recorded solo runs and replays | No ruling yet |
-| Space doesn't skip a cutscene, and the game's own dialog for changing buttons never opens | PC: co-op, recorded solo runs and replays | No ruling yet |
-| Sines, the camera's tangent and menu timers are worked out by Podrace, so that two computers agree | PC: co-op, recorded solo runs and replays | No ruling yet |
-| The whole stick is stretched from a circle to the game's square, so a push in any direction that isn't straight counts for more than in stock, not only in a corner. Under 24% of the way out, the game gets its slowest walk as soon as the stick leaves the player's dead zone | PC: solo and co-op | No ruling yet |
-| Two looping sounds from one source both play, and a loop that is fading is taken back | PC: solo and co-op | No ruling yet |
-| In the Diner, Qui-Gon and Jedi Master Obi-Wan are passed over as visitors when memory is short, which changes the random picks after it. Shadows, glows and trails past the 100th aren't drawn | PC: solo and co-op | No ruling yet. In the guide |
-| Loads are shorter without the game's debug text and settings search | PC: solo and co-op | The ruling of 27 December names co-op, recorded solo runs and replays |
+| Who gives way when characters push each other is fixed. Stock reads it from memory that nobody set, which the runner's notes say is the same in every room but for one flag | PC: co-op, recorded solo runs and replays | Fine (2 January 2027) |
+| A sound stream counts as ready at once, so cutscenes and music go on in the step that asked instead of waiting for it. This can only shorten a wait | PC: co-op, recorded solo runs and replays | Fine (2 January 2027) |
+| Space doesn't skip a cutscene, and the game's own dialog for changing buttons never opens | PC: co-op, recorded solo runs and replays | Fine (2 January 2027) |
+| Sines, the camera's tangent and menu timers are worked out by Podrace, so that two computers agree | PC: co-op, recorded solo runs and replays | Fine (2 January 2027) |
+| The whole stick is stretched from a circle to the game's square, so a push in any direction that isn't straight counts for more than in stock, not only in a corner. Under 24% of the way out, the game gets its slowest walk as soon as the stick leaves the player's dead zone | PC: solo and co-op | Fine (2 January 2027) |
+| Two looping sounds from one source both play, and a loop that is fading is taken back | PC: solo and co-op | Fine (2 January 2027) |
+| In the Diner, Qui-Gon and Jedi Master Obi-Wan are passed over as visitors when memory is short, which changes the random picks after it. Shadows, glows and trails past the 100th aren't drawn | PC: solo and co-op | Fine (2 January 2027). In the guide |
+| Loads are shorter without the game's debug text and settings search | PC: solo and co-op | Fine (2 January 2027) |
 | The wait for the screen is moved, so a heavy scene runs at 57.6 fps where the console has 58.2, measured with the processor slowed to 32% | GameCube: solo and co-op | No ruling yet |
 | Each stick and trigger value is sent as the one the game's own clamp turns it into, and X+Y+Start doesn't set the stick's centre again | GameCube: co-op | No ruling yet |
 | The recorders read the controllers 19 times a picture instead of 2, on a real console | Wii recordings | No ruling yet |
