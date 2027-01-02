@@ -5,5 +5,5 @@
 #include <d3d9.h>
 
 // Just before the picture is shown. The first one shown from each of those frames on is saved in the
-// current folder, as shot-FRAME.bmp.
+// current folder, as shot-FRAME.bmp, and the second time that a replay goes there as shot-FRAME-2.bmp.
 void shot_take(IDirect3DDevice9 *device, IDirect3DSurface9 *shown, unsigned frame);
