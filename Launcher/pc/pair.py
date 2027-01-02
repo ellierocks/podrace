@@ -776,7 +776,7 @@ def play(args, root, more=None, expect=None):
         threading.Thread(target=pump_stream, args=(stream, 0, kind, events), daemon=True).start()
     deadline = time.monotonic() + args.timeout
     ended, streams = None, 2
-    reached, restored, clean = [], 0, False
+    reached, restored, clean, corrected = [], 0, False, 0
     try:
         while streams:
             if time.monotonic() >= deadline:
@@ -793,11 +793,12 @@ def play(args, root, more=None, expect=None):
                 print(text, flush=True)
             if text.startswith("Podrace PC: restored frame "):
                 restored += 1
+            corrected += text.startswith("Podrace PC: replay corrected ")
             if jumps:
                 if match := re.match(r"Podrace PC: replay reached frame (\d+)", text):
                     reached.append(int(match[1]))
                 if text.startswith("Podrace PC: replay seeked "):
-                    clean = " mismatches=0 " in text and " hashes=0 " not in text
+                    clean = (" mismatches=0 " in text) is not bool(args.repair_test) and " hashes=0 " not in text
             if kind == "stdout" and text.startswith("lk ") and '"status":"ended"' in text:
                 ended = json.loads(text[3:])
         game.wait(10)
@@ -811,6 +812,8 @@ def play(args, root, more=None, expect=None):
         raise RuntimeError(f"Expected exit code {expect}, not {game.returncode}")
     if jumps and (reached != args.seeks or not clean or not restored):
         raise RuntimeError(f"Seek check failed: reached={reached}, restored={restored}, clean={clean}")
+    if jumps and args.repair_test and corrected:
+        raise RuntimeError(f"States of the recording were put on top of a room that began differently: {corrected}")
     print(f"Replay ended: {ended.get('detail')}", flush=True)
     if args.profile:
         profiler.join()
@@ -1203,7 +1206,8 @@ def build_parser():
     parser.add_argument("--untrusted", action="store_true", help="with --play, don't load the file's game states")
     parser.add_argument("--expect", type=int, default=0, help="the exit code --play must end with")
     parser.add_argument("--seeks", type=lambda text: [int(frame) for frame in text.split(",")], metavar="FRAMES",
-                        help="with --play --expect 6, seek to these frames in order, then play to the end")
+                        help="with --play --expect 6, seek to these frames in order, then play to the end. With "
+                             "--repair-test on a room's first frame, none of the recording's states may be used after it")
     parser.add_argument("--watch", action="store_true",
                         help="with --play, play it as for someone watching, 8 times as fast. With --repair-test and "
                              "--expect 6, the recording has to put each of those changes right")
