@@ -23,6 +23,7 @@
 use std::fs;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
 use sha2::{Digest, Sha256};
@@ -38,7 +39,21 @@ const OLD_LIST: &str = ".podrace-old";
 /// What a zip update that is under way changes, until it's done.
 const JOURNAL: &str = ".podrace-update";
 /// A release's packages are well under this; it bounds a download from a bad response.
-const MAX_DOWNLOAD: u64 = 1 << 30;
+const MAX_DOWNLOAD: u64 = if cfg!(test) { 1 << 10 } else { 1 << 30 };
+/// Give up on a connection when nothing has come for this long. A slow one that still sends goes on.
+const IDLE: Duration = Duration::from_secs(10);
+/// The waits before asking for the rest of a download that was cut off. They start over whenever more of it has come.
+const CUT_OFF_WAITS: [Duration; 3] = if cfg!(test) {
+    [Duration::from_millis(1); 3]
+} else {
+    [Duration::from_secs(1), Duration::from_secs(4), Duration::from_secs(15)]
+};
+/// What a package's name ends in until all of it is there and checked.
+const PART: &str = ".part";
+/// A part that hasn't grown for this long goes, so that no server can hold an update up for good by refusing the rest.
+const PART_KEPT: Duration = Duration::from_secs(3 * 24 * 60 * 60);
+/// Where GitHub's last answers are kept.
+static ANSWERS: OnceLock<PathBuf> = OnceLock::new();
 /// In each package: the emulator part's files and their SHA-256s, in `sha256sum`'s format.
 const EMULATOR_SUMS: &str = "emulator.sha256";
 /// In each package: LINK_COMPAT as decimal text, so compatible launcher hotfixes can apply
@@ -86,7 +101,8 @@ pub fn install() -> Install {
     }
 }
 
-/// Deletes what the last update moved aside, and old downloads. Run once at start.
+/// Deletes what the last update moved aside, and old downloads. One that was cut off stays, as the rest of it may still
+/// be wanted. Run once at start.
 pub fn clean_up(install: &Install, downloads: &Path) {
     if let Install::Zip(dir) | Install::Msi(dir) = install {
         let list = dir.join(OLD_LIST);
@@ -106,7 +122,24 @@ pub fn clean_up(install: &Install, downloads: &Path) {
             };
         }
     }
-    let _ = fs::remove_dir_all(downloads);
+    clear(downloads, |_| true);
+}
+
+/// Deletes what is in `downloads`, other than packages that were cut off and that `wanted` picks by name.
+fn clear(downloads: &Path, wanted: impl Fn(&str) -> bool) {
+    if downloads.is_symlink() {
+        // Only the link goes, as the folder it leads to may have other things in it.
+        let _ = fs::remove_dir_all(downloads);
+        return;
+    }
+    for path in fs::read_dir(downloads).into_iter().flatten().flatten().map(|entry| entry.path()) {
+        let package = path.file_name().and_then(|name| name.to_str()?.strip_suffix(PART));
+        let recent = |at: std::time::SystemTime| at.elapsed().is_ok_and(|ago| ago < PART_KEPT);
+        let usable = fs::symlink_metadata(&path).is_ok_and(|part| part.is_file() && part.modified().is_ok_and(recent));
+        if !(usable && package.is_some_and(&wanted)) {
+            let _ = if path.is_dir() { fs::remove_dir_all(&path) } else { fs::remove_file(&path) };
+        }
+    }
 }
 
 pub type Version = (u32, u32, u32);
@@ -205,10 +238,42 @@ pub struct Ready {
 
 fn agent() -> ureq::Agent {
     ureq::Agent::config_builder()
-        .timeout_global(Some(Duration::from_secs(30)))
+        .timeout_resolve(Some(IDLE))
+        .timeout_connect(Some(IDLE))
+        .timeout_recv_response(Some(IDLE))
+        .timeout_per_read(Some(IDLE))
         .user_agent(concat!("podrace/", env!("CARGO_PKG_VERSION")))
         .build()
         .into()
+}
+
+/// Keeps GitHub's answers in this folder, so that it only sends what has changed. Call it once, at start.
+pub fn keep_answers(folder: PathBuf) {
+    let _ = fs::create_dir_all(&folder);
+    let _ = ANSWERS.set(folder);
+}
+
+/// Where the answer to this address is kept.
+fn kept_at(folder: &Path, url: &str) -> PathBuf {
+    folder.join(url.replace(|c: char| !c.is_ascii_alphanumeric(), "_"))
+}
+
+/// An answer that was kept, and the tag GitHub gave it, which is the file's first line. None if either is damaged.
+fn kept(file: &Path) -> Option<(String, serde_json::Value)> {
+    let text = fs::read_to_string(file).ok()?;
+    let (tag, json) = text.split_once('\n')?;
+    let sendable = !tag.is_empty() && tag.bytes().all(|b| b == b' ' || b.is_ascii_graphic());
+    Some((sendable.then(|| tag.to_owned())?, serde_json::from_str(json).ok()?))
+}
+
+/// Both the check with betas on and the news read this one.
+fn recent_url() -> String {
+    format!("https://api.github.com/repos/{REPO}/releases?per_page=50")
+}
+
+/// What `recent` gave the last time, if it was kept.
+pub fn kept_recent() -> Option<serde_json::Value> {
+    Some(kept(&kept_at(ANSWERS.get()?, &recent_url()))?.1)
 }
 
 /// The newest release to update to, if it's newer than `current`: the latest stable release, or
@@ -216,14 +281,13 @@ fn agent() -> ureq::Agent {
 /// promoted).
 pub fn check(install: &Install, current: &str, beta: bool) -> Result<Option<Release>, String> {
     if !beta {
-        let json = get(&format!(
-            "https://api.github.com/repos/{REPO}/releases/latest"
-        ))?;
+        let json = get_kept(
+            &format!("https://api.github.com/repos/{REPO}/releases/latest"),
+            ANSWERS.get().map(PathBuf::as_path),
+        )?;
         return Ok(release_from(install, current, &json));
     }
-    let json = get(&format!(
-        "https://api.github.com/repos/{REPO}/releases?per_page=30"
-    ))?;
+    let json = recent()?;
     Ok(newest(
         install,
         current,
@@ -247,21 +311,45 @@ pub fn retry<T>(
     check()
 }
 
-/// The recent releases, for their notes (news.rs).
+/// The recent releases, which the check with betas on and the news (news.rs) both read.
 pub fn recent() -> Result<serde_json::Value, String> {
-    get(&format!("https://api.github.com/repos/{REPO}/releases?per_page=50"))
+    // One at a time, as the second then gets what the first one kept.
+    static ONE: Mutex<()> = Mutex::new(());
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    get_kept(&recent_url(), ANSWERS.get().map(PathBuf::as_path))
 }
 
 pub(crate) fn get(url: &str) -> Result<serde_json::Value, String> {
-    let text = agent()
+    get_kept(url, None)
+}
+
+/// `folder`: where the last answer is, and this one goes.
+fn get_kept(url: &str, folder: Option<&Path>) -> Result<serde_json::Value, String> {
+    let file = folder.map(|folder| kept_at(folder, url));
+    let before = file.as_deref().and_then(kept);
+    let mut request = agent()
         .get(url)
-        .header("Accept", "application/vnd.github+json")
+        .header("Accept", "application/vnd.github+json");
+    if let Some((tag, _)) = &before {
+        request = request.header("If-None-Match", tag);
+    }
+    let mut answer = request
         .call()
-        .map_err(|e| format!("couldn't ask GitHub for releases: {e}"))?
+        .map_err(|e| format!("couldn't ask GitHub for releases: {e}"))?;
+    if let (304, Some((_, json))) = (answer.status().as_u16(), before) {
+        return Ok(json);
+    }
+    let whole = answer.status().as_u16() == 200;
+    let tag = answer.headers().get("etag").filter(|_| whole).and_then(|tag| tag.to_str().ok()).map(str::to_owned);
+    let text = answer
         .body_mut()
         .read_to_string()
         .map_err(|e| format!("couldn't read GitHub's answer: {e}"))?;
-    serde_json::from_str(&text).map_err(|e| format!("GitHub's answer isn't JSON: {e}"))
+    let json = serde_json::from_str(&text).map_err(|e| format!("GitHub's answer isn't JSON: {e}"))?;
+    if let (Some(file), Some(tag)) = (file, tag) {
+        let _ = fs::write(file, format!("{tag}\n{text}"));
+    }
+    Ok(json)
 }
 
 /// The highest version in `releases` that's newer than `current` and ready for this system. One
@@ -344,7 +432,8 @@ pub fn download(
         .read_to_string()
         .map_err(|e| format!("couldn't read SHA256SUMS: {e}"))?;
 
-    let _ = fs::remove_dir_all(downloads);
+    // What an earlier try unpacked may be half of it, and what it downloaded another version's.
+    clear(downloads, |have| [&release.package, &release.update].into_iter().flatten().any(|(name, _)| name == have));
     fs::create_dir_all(downloads)
         .map_err(|e| format!("couldn't make {}: {e}", downloads.display()))?;
     let staged = downloads.join(format!("podrace-{}", release.version));
@@ -355,8 +444,13 @@ pub fn download(
         _ => None,
     };
     if let (Some(dir), Some((update, update_url))) = (in_place_dir, &release.update) {
-        // Any trouble with the update zip only costs the whole package.
-        let small = fetch(&agent, &sums, update, update_url, downloads).and_then(|file| {
+        let small = match fetch(&agent, &sums, update, update_url, downloads) {
+            // The whole package would have to come through the same connection, and it's larger than the rest of this.
+            Err(stopped) if stopped.cut_off => return Err(stopped.why),
+            fetched => fetched.map_err(|stopped| stopped.why),
+        };
+        // Any other trouble with the update zip only costs the whole package.
+        let small = small.and_then(|file| {
             unpack(&file, &staged, false)?;
             let _ = fs::remove_file(&file);
             let list = fs::read_to_string(staged.join(EMULATOR_SUMS))
@@ -383,7 +477,7 @@ pub fn download(
     }
 
     on_full_download();
-    let file = fetch(&agent, &sums, name, url, downloads)?;
+    let file = fetch(&agent, &sums, name, url, downloads).map_err(|stopped| stopped.why)?;
     let (staged, in_place) = match install {
         Install::Msi(_) => (file, false),
         _ => {
@@ -413,7 +507,8 @@ pub(crate) fn fetch_listed(sums_url: &str, name: &str, url: &str, downloads: &Pa
     if sha256(&file).is_ok_and(|have| listed(&sums, name).as_ref() == Some(&have)) {
         return Ok(file);
     }
-    fetch(&agent, &sums, name, url, downloads)
+    clear(downloads, |have| have == name);
+    fetch(&agent, &sums, name, url, downloads).map_err(|stopped| stopped.why)
 }
 
 fn sha256(file: &Path) -> std::io::Result<String> {
@@ -430,48 +525,100 @@ fn listed(sums: &str, name: &str) -> Option<String> {
         .map(|(hash, _)| hash.to_ascii_lowercase())
 }
 
-/// Downloads `name` into `downloads` and checks it against its line in `sums`.
+/// Why there is no package.
+#[derive(Debug)]
+struct Stopped {
+    why: String,
+    /// The connection was the reason, so the rest may still come.
+    cut_off: bool,
+    /// Another try may do better.
+    again: bool,
+}
+
+impl Stopped {
+    fn cut_off(why: String) -> Self {
+        Stopped { why, cut_off: true, again: true }
+    }
+
+    fn for_good(why: String) -> Self {
+        Stopped { why, cut_off: false, again: false }
+    }
+}
+
+/// Downloads `name` into `downloads` and checks it against its line in `sums`. What had come of one that was cut off
+/// stays, and this asks only for the rest, also after another start.
 fn fetch(
     agent: &ureq::Agent,
     sums: &str,
     name: &str,
     url: &str,
     downloads: &Path,
-) -> Result<PathBuf, String> {
-    let expected = listed(sums, name).ok_or_else(|| format!("SHA256SUMS doesn't list {name}"))?;
-    let file = downloads.join(name);
-    let mut response = agent
-        .get(url)
-        .config()
-        .timeout_global(Some(Duration::from_secs(30 * 60)))
-        .build()
-        .call()
-        .map_err(|e| format!("couldn't download {name}: {e}"))?;
-    let mut reader = response
-        .body_mut()
-        .with_config()
-        .limit(MAX_DOWNLOAD)
-        .reader();
-    let mut out = fs::File::create(&file).map_err(|e| format!("couldn't save {name}: {e}"))?;
-    let mut hasher = Sha256::new();
+) -> Result<PathBuf, Stopped> {
+    let expected = listed(sums, name).ok_or_else(|| Stopped::for_good(format!("SHA256SUMS doesn't list {name}")))?;
+    let (file, part) = (downloads.join(name), downloads.join(format!("{name}{PART}")));
+    let (mut waits, mut most) = (CUT_OFF_WAITS.iter(), 0);
+    while let Err(stopped) = fetch_rest(agent, name, url, &part) {
+        let have = fs::metadata(&part).map_or(0, |about| about.len());
+        if have > most {
+            (waits, most) = (CUT_OFF_WAITS.iter(), have);
+        }
+        let Some(wait) = waits.next().filter(|_| stopped.again) else {
+            if !stopped.cut_off {
+                // A server that refuses the rest may still send all of it. And a full disk needs its room back.
+                let _ = fs::remove_file(&part);
+            }
+            return Err(stopped);
+        };
+        std::thread::sleep(*wait);
+    }
+    if sha256(&part).ok().as_ref() != Some(&expected) {
+        let _ = fs::remove_file(&part);
+        return Err(Stopped::for_good(format!("{name} doesn't match its SHA-256 in SHA256SUMS")));
+    }
+    fs::rename(&part, &file).map_err(|e| Stopped::for_good(format!("couldn't save {name}: {e}")))?;
+    Ok(file)
+}
+
+/// Adds to `part` what it lacks of a package.
+fn fetch_rest(agent: &ureq::Agent, name: &str, url: &str, part: &Path) -> Result<(), Stopped> {
+    let have = fs::metadata(part).map_or(0, |about| about.len());
+    // The zips are packed already.
+    let mut request = agent.get(url).header("Accept-Encoding", "identity");
+    if have > 0 {
+        request = request.header("Range", format!("bytes={have}-"));
+    }
+    let mut answer = match request.call() {
+        Ok(answer) => answer,
+        // There is no more of it. Its sum says whether that's right.
+        Err(ureq::Error::StatusCode(416)) => return Ok(()),
+        Err(e) => {
+            let why = format!("couldn't download {name}: {e}");
+            return Err(match e {
+                ureq::Error::StatusCode(status) => Stopped { why, cut_off: false, again: status >= 500 },
+                _ => Stopped::cut_off(why),
+            });
+        }
+    };
+    // Any other answer than 206 is the package from its start.
+    let rest = answer.status().as_u16() == 206;
+    let save = |e: std::io::Error| Stopped::for_good(format!("couldn't save {name}: {e}"));
+    let mut out =
+        fs::OpenOptions::new().create(true).write(true).append(rest).truncate(!rest).open(part).map_err(save)?;
+    let mut size = if rest { have } else { 0 };
+    let mut reader = answer.body_mut().as_reader();
     let mut buffer = vec![0u8; 1 << 16];
     loop {
         let n = reader
             .read(&mut buffer)
-            .map_err(|e| format!("the download of {name} broke off: {e}"))?;
+            .map_err(|e| Stopped::cut_off(format!("the download of {name} broke off: {e}")))?;
+        size += n as u64;
         if n == 0 {
-            break;
+            return Ok(());
+        } else if size > MAX_DOWNLOAD {
+            return Err(Stopped::for_good(format!("{name} is too large to be a package")));
         }
-        hasher.update(&buffer[..n]);
-        out.write_all(&buffer[..n])
-            .map_err(|e| format!("couldn't save {name}: {e}"))?;
+        out.write_all(&buffer[..n]).map_err(save)?;
     }
-    drop(out);
-    if hex(hasher.finalize().as_slice()) != expected {
-        let _ = fs::remove_file(&file);
-        return Err(format!("{name} doesn't match its SHA-256 in SHA256SUMS"));
-    }
-    Ok(file)
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -514,6 +661,8 @@ fn emulator_matches(list: &str, dir: &Path) -> Result<bool, String> {
 /// Unpacks a release zip's `podrace` folder into `dir`. `whole`: the whole package, which must
 /// have the emulator (an update zip has none).
 fn unpack(zip: &Path, dir: &Path, whole: bool) -> Result<(), String> {
+    // All that is in there goes in, so nothing from before may be left.
+    fs::create_dir(dir).map_err(|e| format!("couldn't unpack into {}: {e}", dir.display()))?;
     let file = fs::File::open(zip).map_err(|e| format!("couldn't open the download: {e}"))?;
     let mut archive =
         zip::ZipArchive::new(file).map_err(|e| format!("the download isn't a zip: {e}"))?;
@@ -1181,5 +1330,194 @@ mod tests {
         .unwrap();
         assert_eq!(fs::read_to_string(install.join("podrace")).unwrap(), "new");
         assert!(install.join(MSI_MARKER).is_file());
+    }
+
+    const PACKAGE: &[u8] = b"abcdefghijklmnopqrstuvwxyz0123456789";
+
+    const PARTIAL: &str = "206 Partial Content";
+
+    /// Serves `body`, and cuts the first answer off after `cut` bytes, if that's set. `to_range`: the answer to who asks
+    /// for a part. Gives its address, and what it was asked in lower case.
+    fn serve(
+        body: &'static [u8],
+        to_range: &'static str,
+        cut: Option<usize>,
+    ) -> (String, std::sync::Arc<Mutex<Vec<String>>>) {
+        use std::io::BufRead;
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/pack.zip", listener.local_addr().unwrap());
+        let asked = std::sync::Arc::new(Mutex::new(Vec::new()));
+        let log = asked.clone();
+        std::thread::spawn(move || {
+            let mut cut = cut;
+            for stream in listener.incoming() {
+                let mut stream = stream.unwrap();
+                let lines = std::io::BufReader::new(&stream).lines().map_while(Result::ok);
+                let request = lines.take_while(|line| !line.is_empty()).collect::<Vec<_>>().join("\n").to_lowercase();
+                let after = |start: &str| request.lines().find_map(|line| line.strip_prefix(start).map(str::to_owned));
+                let from = after("range: bytes=").and_then(|from| from.trim_end_matches('-').parse().ok());
+                let (status, rest) = match from {
+                    _ if after("if-none-match: ").is_some_and(|tag| tag == "\"tag\"") => ("304 Not Modified", &b""[..]),
+                    Some(_) if to_range != PARTIAL => (to_range, body),
+                    Some(from) if from >= body.len() => ("416 Range Not Satisfiable", &b""[..]),
+                    Some(from) => (PARTIAL, &body[from..]),
+                    None => ("200 OK", body),
+                };
+                log.lock().unwrap().push(request);
+                let length = rest.len();
+                let _ = write!(stream, "HTTP/1.1 {status}\r\nETag: \"tag\"\r\nContent-Length: {length}\r\nConnection: close\r\n\r\n");
+                let _ = stream.write_all(&rest[..cut.take().unwrap_or(length)]);
+            }
+        });
+        (url, asked)
+    }
+
+    /// Fetches it into a folder that has `part` of it from before. Gives what is there after that, and how it went.
+    fn fetched(url: &str, part: Option<&[u8]>) -> (std::collections::BTreeMap<PathBuf, String>, Result<(), Stopped>) {
+        let dir = tempfile::tempdir().unwrap();
+        if let Some(part) = part {
+            fs::write(dir.path().join("pack.zip.part"), part).unwrap();
+        }
+        let sums = format!("{}  pack.zip\n", hex(Sha256::digest(PACKAGE).as_slice()));
+        let done = fetch(&agent(), &sums, "pack.zip", url, dir.path()).map(|file| assert_eq!(file, dir.path().join("pack.zip")));
+        (contents(dir.path()), done)
+    }
+
+    #[test]
+    fn a_download_that_is_cut_off_goes_on_where_it_stopped() {
+        let whole = std::collections::BTreeMap::from([("pack.zip".into(), String::from_utf8(PACKAGE.into()).unwrap())]);
+        let ranges = |asked: &Mutex<Vec<String>>| -> Vec<Option<String>> {
+            let range = |request: &String| request.lines().find_map(|line| line.strip_prefix("range: ").map(str::to_owned));
+            asked.lock().unwrap().iter().map(range).collect()
+        };
+        // In the same start, and after another one.
+        let (url, asked) = serve(PACKAGE, PARTIAL, Some(10));
+        let (there, done) = fetched(&url, None);
+        assert!(done.is_ok() && there == whole, "{done:?} {there:?}");
+        assert_eq!(ranges(&asked), [None, Some("bytes=10-".into())]);
+        let (url, asked) = serve(PACKAGE, PARTIAL, None);
+        let (there, done) = fetched(&url, Some(&PACKAGE[..20]));
+        assert!(done.is_ok() && there == whole, "{done:?} {there:?}");
+        assert_eq!(ranges(&asked), [Some("bytes=20-".into())]);
+        // All of it had come, but Podrace was closed before it could check that.
+        let (there, done) = fetched(&url, Some(PACKAGE));
+        assert!(done.is_ok() && there == whole, "{done:?} {there:?}");
+        // From a server that only sends whole files.
+        let (url, _) = serve(PACKAGE, "200 OK", Some(10));
+        let (there, done) = fetched(&url, None);
+        assert!(done.is_ok() && there == whole, "{done:?} {there:?}");
+    }
+
+    #[test]
+    fn a_server_that_refuses_the_rest_is_asked_for_all_of_it_the_next_time() {
+        for (answer, tries) in [("403 Forbidden", 1), ("503 Service Unavailable", 1 + CUT_OFF_WAITS.len())] {
+            let (url, asked) = serve(PACKAGE, answer, None);
+            let (there, done) = fetched(&url, Some(&PACKAGE[..20]));
+            assert!(!done.unwrap_err().cut_off, "{answer}");
+            assert!(there.is_empty(), "{answer} {there:?}");
+            assert_eq!(asked.lock().unwrap().len(), tries, "{answer}");
+        }
+    }
+
+    #[test]
+    fn a_download_without_an_end_stops_and_is_deleted() {
+        // Neither half is too much by itself.
+        let (url, _) = serve(&[b'x'; 3 * MAX_DOWNLOAD as usize / 2], PARTIAL, Some(3 * MAX_DOWNLOAD as usize / 4));
+        let (there, done) = fetched(&url, None);
+        assert!(done.unwrap_err().why.contains("too large"));
+        assert!(there.is_empty(), "{there:?}");
+    }
+
+    #[test]
+    fn a_download_that_turns_out_wrong_is_deleted() {
+        let (url, _) = serve(PACKAGE, PARTIAL, None);
+        for part in [&b"other"[..], &[b'x'; 60]] {
+            let (there, done) = fetched(&url, Some(part));
+            let stopped = done.unwrap_err();
+            assert!(!stopped.cut_off && stopped.why.contains("SHA-256"), "{stopped:?}");
+            assert!(there.is_empty(), "{there:?}");
+        }
+    }
+
+    #[test]
+    fn what_had_come_stays_when_the_connection_is_gone() {
+        let gone = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
+        let (there, done) = fetched(&format!("http://{gone}/pack.zip"), Some(b"abc"));
+        assert!(done.unwrap_err().cut_off);
+        assert_eq!(there, std::collections::BTreeMap::from([("pack.zip.part".into(), "abc".into())]));
+    }
+
+    #[test]
+    fn only_a_wanted_part_stays_of_old_downloads() {
+        let dir = tempfile::tempdir().unwrap();
+        let files = ["old.zip.part", "new.zip.part", "new.msi", "podrace-1.2.3/podrace-emu", "podrace-1.2.3.part/Sys/a"];
+        for file in files {
+            fs::create_dir_all(dir.path().join(file).parent().unwrap()).unwrap();
+            fs::write(dir.path().join(file), "").unwrap();
+        }
+        let there = || contents(dir.path()).into_keys().collect::<Vec<_>>();
+        clean_up(&Install::Manual("".into()), dir.path());
+        assert_eq!(there(), [Path::new("new.zip.part"), Path::new("old.zip.part")]);
+        clear(dir.path(), |name| name == "new.zip");
+        assert_eq!(there(), [Path::new("new.zip.part")]);
+        // Its rest doesn't seem to come.
+        let part = fs::File::options().write(true).open(dir.path().join("new.zip.part")).unwrap();
+        part.set_modified(std::time::SystemTime::now() - PART_KEPT).unwrap();
+        clear(dir.path(), |name| name == "new.zip");
+        assert!(there().is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_in_place_of_the_downloads_loses_nothing_of_where_it_leads() {
+        let dir = tempfile::tempdir().unwrap();
+        let (link, other) = (dir.path().join("Updates"), dir.path().join("other"));
+        fs::create_dir(&other).unwrap();
+        fs::write(other.join("holiday.jpg"), "").unwrap();
+        std::os::unix::fs::symlink(&other, &link).unwrap();
+        clean_up(&Install::Manual("".into()), &link);
+        assert!(other.join("holiday.jpg").exists() && !link.is_symlink());
+        // Nor does one in place of a part.
+        fs::create_dir(&link).unwrap();
+        std::os::unix::fs::symlink(other.join("holiday.jpg"), link.join("new.zip.part")).unwrap();
+        clean_up(&Install::Manual("".into()), &link);
+        assert!(other.join("holiday.jpg").exists() && !link.join("new.zip.part").is_symlink());
+    }
+
+    #[test]
+    fn a_zip_is_not_unpacked_over_what_is_left_of_another() {
+        let dir = tempfile::tempdir().unwrap();
+        let (file, to) = (dir.path().join("pack.zip"), dir.path().join("podrace-1.2.3"));
+        let mut zip = zip::ZipWriter::new(fs::File::create(&file).unwrap());
+        for name in [format!("podrace{}", std::env::consts::EXE_SUFFIX), "Sys/a".into()] {
+            zip.start_file(format!("podrace/{name}"), zip::write::SimpleFileOptions::default()).unwrap();
+        }
+        zip.finish().unwrap();
+        fs::create_dir(&to).unwrap();
+        fs::write(to.join("left"), "").unwrap();
+        assert!(unpack(&file, &to, false).is_err());
+        assert_eq!(contents(&to).into_keys().collect::<Vec<_>>(), [Path::new("left")]);
+        fs::remove_dir_all(&to).unwrap();
+        unpack(&file, &to, false).unwrap();
+        assert_eq!(contents(&to).len(), 2);
+    }
+
+    #[test]
+    fn github_sends_an_answer_again_only_if_it_changed() {
+        let (url, asked) = serve(br#"[{"tag_name": "podrace-v1.2.1"}]"#, PARTIAL, None);
+        let dir = tempfile::tempdir().unwrap();
+        let file = kept_at(dir.path(), &url);
+        let first = get_kept(&url, Some(dir.path())).unwrap();
+        assert_eq!(first[0]["tag_name"], "podrace-v1.2.1");
+        assert_eq!(get_kept(&url, Some(dir.path())).unwrap(), first);
+        // One that was damaged is asked for in full, whatever the damage.
+        for damaged in ["", "\"tag\"\n[{", "\"tag\"", "\u{1}\n[]"] {
+            fs::write(&file, damaged).unwrap();
+            assert_eq!(get_kept(&url, Some(dir.path())).unwrap(), first);
+        }
+        let asked = asked.lock().unwrap();
+        let tagged: Vec<_> = asked.iter().map(|request| request.contains("if-none-match: \"tag\"")).collect();
+        assert_eq!(tagged, [false, true, false, false, false, false]);
+        assert!(asked.iter().all(|request| request.contains("accept-encoding: gzip")), "{asked:?}");
     }
 }
