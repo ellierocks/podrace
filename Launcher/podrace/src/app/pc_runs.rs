@@ -187,7 +187,7 @@ impl App {
                 start: start.save().into(),
                 practice: self.practice,
             };
-            (pc_replays::root(&self.dirs.data), meta)
+            (self.dirs.data.clone(), meta)
         });
         let log = self.dirs.data.join("pc-game.log");
         let solo_dir = pc_saves::solo_dir(&self.dirs.data);
@@ -207,9 +207,9 @@ impl App {
                 };
                 // Asked to record, so it doesn't start a run that wouldn't be.
                 let replay = match record {
-                    Some((root, meta)) => Some(
+                    Some((data, meta)) => Some(
                         saves
-                            .and_then(|saves| pc_replays::create(&root, &meta, &used, &saves))
+                            .and_then(|saves| pc_replays::begin(&data, &meta, &used, &saves))
                             .map_err(|e| format!("Couldn't start recording: {e}. To play without a replay, turn off Save a replay on Play."))?,
                     ),
                     None => None,
@@ -328,7 +328,7 @@ impl App {
                 start: start.save().into(),
                 practice: self.practice,
             };
-            match pc_replays::create(&pc_replays::root(&self.dirs.data), &meta, &used, &saves) {
+            match pc_replays::begin(&self.dirs.data, &meta, &used, &saves) {
                 Ok(path) => Some(path),
                 Err(e) => {
                     self.log

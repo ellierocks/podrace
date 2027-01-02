@@ -553,9 +553,13 @@ pub(crate) fn finalize(
     path: &Path,
     saves: Option<io::Result<pc_saves::Saves>>,
 ) -> io::Result<Option<Finalized>> {
-    let Some(replay) = finish(path)? else { return Ok(None) };
+    let Some(replay) = finish(path)? else {
+        drop_note(data, path);
+        return Ok(None);
+    };
     let pack_error = pack(path).err();
     remember(data, path)?;
+    drop_note(data, path);
     let saves_error = if replay.truncated {
         saves.and_then(|result| result.and_then(|saves| remember_saves(data, path, &saves)).err())
     } else {
@@ -1582,6 +1586,44 @@ pub(crate) mod tests {
             assert_eq!(fs::read(&path).unwrap(), packed);
             fs::remove_file(&path).unwrap();
         }
+    }
+
+    #[test]
+    fn a_recording_is_noted_until_it_is_finished() {
+        let data = tempfile::tempdir().unwrap();
+        let begin = || begin(data.path(), &sample_meta(), &sample_mods(), &sample_saves()).unwrap();
+        let left = || left(data.path());
+        let path = begin();
+        assert_eq!(left(), [path.clone()]);
+        append_frames_chunk(&path, 1, &[(1, 2); 600], &[(1, 1)]);
+        assert_eq!(left(), [path.clone()]);
+        append_footer(&path, 600, 1);
+        // Podrace or the computer stopped while this was packed, or right after.
+        let part = path.with_file_name(format!("{}a.part", packed::PACKING));
+        fs::write(&part, [0; 9]).unwrap();
+        pack(&path).unwrap();
+        assert_eq!(left(), [path.clone()]);
+        assert!(!part.exists() && !recorded_here(data.path(), &path));
+        assert_eq!(finalize(data.path(), &path, None).unwrap().unwrap().frames, 600);
+        assert!(left().is_empty() && recorded_here(data.path(), &path));
+
+        // Too short to keep.
+        let short = begin();
+        append_footer(&short, 0, 0);
+        assert!(finalize(data.path(), &short, None).unwrap().is_none() && left().is_empty() && !short.exists());
+        // Another file with its name can't pass for it, and nor can what is left of it after damage.
+        let elsewhere = tempfile::tempdir().unwrap();
+        let theirs = PcMeta { me: "Somebody".into(), ..sample_meta() };
+        let theirs = create(elsewhere.path(), &theirs, &sample_mods(), &sample_saves()).unwrap();
+        for other in [fs::read(theirs).unwrap(), b"PODP".to_vec()] {
+            let replaced = begin();
+            fs::write(&replaced, other).unwrap();
+            assert!(left().is_empty());
+            fs::remove_file(&replaced).unwrap();
+        }
+        fs::remove_file(begin()).unwrap();
+        assert!(left().is_empty());
+        assert_eq!(fs::read_dir(data.path().join("pc-recording")).unwrap().count(), 0);
     }
 
     #[test]

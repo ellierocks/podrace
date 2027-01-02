@@ -1271,6 +1271,58 @@ fn pc_replays_are_listed_after_finalization_with_saves_from_game_exit() {
 }
 
 #[test]
+fn a_pc_game_that_played_on_after_podrace_closed_has_its_replay_finished() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = super::ui::previews::app(dir.path(), true);
+    let begin = |me: &str| {
+        let meta = super::pc_replays::PcMeta { me: me.into(), ..Default::default() };
+        let path = super::pc_replays::begin(&app.dirs.data, &meta, &[], &Default::default()).unwrap();
+        super::pc_replays::tests::append_frames_chunk(&path, 1, &[(0, 0); 601], &[]);
+        let long_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(60);
+        std::fs::File::options().append(true).open(&path).unwrap().set_modified(long_ago).unwrap();
+        path
+    };
+    // The game has this one open, as it does while it's paused.
+    let playing = begin("playing");
+    #[cfg(unix)]
+    let mut game = {
+        let open = std::fs::File::open(&playing).unwrap();
+        std::process::Command::new("sleep").arg("60").stdin(open).spawn().unwrap()
+    };
+    #[cfg(windows)]
+    let game = {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_SHARE_READ: u32 = 1;
+        std::fs::File::options().read(true).write(true).share_mode(FILE_SHARE_READ).open(&playing).unwrap()
+    };
+    // The game of this one stopped without writing its end.
+    let over = begin("over");
+
+    app.finish_left_pc_replays();
+    let timeout = std::time::Duration::from_secs(20);
+    let mut finish = |path: &std::path::Path| {
+        let event = app.events_rx.recv_timeout(timeout).unwrap();
+        assert!(matches!(&event, super::Event::PcReplayLeft(left) if left == path));
+        app.handle(event);
+        let event = app.events_rx.recv_timeout(timeout).unwrap();
+        assert!(matches!(event, super::Event::PcReplayFinalized(..)));
+        app.handle(event);
+        assert!(super::pc_replays::recorded_here(&app.dirs.data, path));
+        assert!(app.events_rx.recv_timeout(std::time::Duration::from_millis(1500)).is_err());
+    };
+    finish(&over);
+    #[cfg(unix)]
+    {
+        game.kill().unwrap();
+        game.wait().unwrap();
+    }
+    #[cfg(windows)]
+    drop(game);
+    finish(&playing);
+    assert!(app.pc_preparer.has_room() && app.notice.is_none());
+}
+
+#[test]
 fn closing_podrace_finishes_pc_coop_saves_replay_and_playback_cleanup() {
     let dir = tempfile::tempdir().unwrap();
     let mut app = super::ui::previews::app(dir.path(), true);
