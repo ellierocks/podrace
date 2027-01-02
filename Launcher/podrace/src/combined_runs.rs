@@ -870,6 +870,30 @@ mod tests {
     }
 
     #[test]
+    fn a_pc_run_goes_on_after_the_end_of_an_episode() {
+        type Rooms = Vec<(u32, u32, i32, u8, u8, &'static str)>;
+        // His last hit, which is also where Any% ends for those who play him last.
+        let maul = vec![(5600, 5900, 49, 2, 1, "Darth Maul · Boss"), (5800, 0, 49, 4, 3, "Darth Maul (Any% End)")];
+        let new_game = |chapters: Rooms| [vec![(10, 0, 124, 3, 0, "New Game")], chapters, maul.clone()].concat();
+        let loaded: Rooms = vec![(20, 0, 123, 5, 0, "Continue"), (40, 500, 52, 1, 0, "Kamino")];
+        let listed_after = |chapters: Rooms| {
+            let data = tempfile::tempdir().unwrap();
+            let root = pc_replays::root(data.path());
+            make_pc_segment(&root, 100, 6000, 1, Some(2), &new_game(chapters));
+            make_pc_segment(&root, 240, 600, 2, Some(3), &loaded);
+            (listed(data.path()), pc_replays::together(pc_replays::recordings(data.path())))
+        };
+        let (rows, runs) = listed_after(vec![]);
+        assert_eq!(rows, [vec![100, 240]]);
+        let run = runs[0].run().unwrap();
+        assert!(!run.is_over() && matches!(run.verdict(), crate::runs::Verdict::NotComplete(_)));
+        // With the rest of the story before him the run is over, so this is something else.
+        let (rows, runs) = listed_after(chapters_before_maul(20));
+        assert_eq!(rows, [vec![240], vec![100]]);
+        assert!(runs[1].run().unwrap().is_over());
+    }
+
+    #[test]
     fn a_pc_run_that_is_loaded_again_after_a_long_break_is_another_run() {
         // The game is closed ten seconds after 100.
         for (back, runs) in [(110 + 20 * 60, vec![vec![100, 1310]]), (111 + 20 * 60, vec![vec![1311], vec![100]])] {
