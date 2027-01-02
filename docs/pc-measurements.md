@@ -706,6 +706,40 @@ A solo run recorded with the released 0.9.13 opens and ends verified.
 
 **Not measured:** Windows, a PC with fewer cores, and a real solo run of an hour.
 
+## What an update leaves of the files to jump with
+
+Main before the change against the change, 2 January 2027, on Star (Ryzen 7 3700X, NVMe, Linux), on a copy of a real data folder after
+eight days of play and 20 or so updates. A file to jump with opens only in the build that made it. They used to go when a folder passed its limit,
+6 GiB for PC and 2 GiB for GameCube, so with both full an update left up to 6.4 and 2.1 GB that nothing could open.
+
+| | Before | After Podrace starts |
+|---|---|---|
+| PC | 33 files, 3,017 MB (28 of them, 1,735 MB, in a format that no game opens any more) | 0 |
+| GameCube | 43 files, 2,147 MB, from 23 builds | 0 |
+
+The files of this release's own build stay. What is watched, or next to be, is stored again: here that was 1.3 GB of the 5.2.
+
+| Median of five, load 7 to 9 | Before | After |
+|---|---|---|
+| Launcher's start to its first picture, folders empty | 136 ms (129–150) | 131 ms (126–138) |
+| – with the folder above | 129 ms (126–140) | 133 ms (127–145), and the files are gone after 157 ms |
+| – with 5,000 files of 4 KB | 141 ms (135–149) | 146 ms (133–148), gone after 329 ms |
+| – the folder above on half a processor, emulator not in memory (three runs, emulated) | 151 ms (151–153) | 172 ms (152–175), gone after 236 ms |
+| PC: 50 jumps in one viewing of 2:39 | 13 ms, slowest 3.8 s | 13 ms, slowest 3.9 s |
+| GameCube: 50 jumps, each in a viewing of its own | 357 ms, slowest 742 | 348 ms, slowest 765 |
+
+The slowest PC jump is the first, which waits for the game to start. The game and the emulator are the same ones in both halves.
+
+To know its build, the launcher reads the emulator once (27 MB on Linux), on a thread of its own and only if there are files for it. That takes an old
+PC with a slow disk a few tenths of a second. If a GameCube game starts before that, the start reads it, and the emulator then finds
+it in memory. On a disk that takes 20 ms for each step the first picture came after 137 ms.
+
+**Tried on purpose:** a folder that can't be written, a file held open, Podrace killed halfway, links in the folder and out of it, and other
+files with the same endings. Podrace opened each time, left what it has to leave, and did the rest at the next start.
+
+**Not measured:** Windows, where only the tests ran, and how long the click on **Delete** takes for a console recording whose attempts start after
+a reset. The launcher cuts each of those out to know its size.
+
 ## Saving a run as a video
 
 29 December 2026, on Star (Ryzen 7 3700X, RTX 3070 Ti, Linux), through the launcher's own code. Every run had half
