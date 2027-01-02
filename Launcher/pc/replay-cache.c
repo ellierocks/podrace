@@ -169,7 +169,8 @@ typedef struct {
     uint32_t magic, units, state, reserved;
 } Part; // Then everything new, and a State.
 typedef struct {
-    uint32_t frame, pages, assets, pictures, mirror; // mirror: where the contents of that are, or 0.
+    uint32_t frame, pages, assets, pictures;
+    uint32_t mirror, exposures; // Where the contents of these are, or 0.
     int32_t flag;
     ReplayAudio audio;
     ReplayText text;
@@ -186,7 +187,7 @@ typedef struct {
     uint32_t count, room;
 } Versions;
 typedef struct {
-    uint32_t frame, mirror;
+    uint32_t frame, mirror, exposures;
     int32_t flag;
     ReplayAudio audio;
     ReplayText text;
@@ -364,7 +365,7 @@ static BOOL add_state(const State *s, uint32_t size) {
     }
     for (unsigned i = 0; i < s->pictures; ++i, ++change)
         store->pictures[store->picture_count++] = *change;
-    store->moments[store->moment_count++] = (Moment){s->frame, s->mirror, s->flag, s->audio, s->text};
+    store->moments[store->moment_count++] = (Moment){s->frame, s->mirror, s->exposures, s->flag, s->audio, s->text};
     return TRUE;
 }
 
@@ -827,10 +828,11 @@ static void save(unsigned frame, int flag) {
     kept_count = 0;
     Part *head = (Part *)extend(sizeof(*head), &at);
     unsigned n = 0;
-    uint32_t mirror = 0;
-    GraphicsContent reflected;
+    uint32_t mirror = 0, exposures = store->moment_count ? store->moments[store->moment_count - 1].exposures : 0;
+    GraphicsContent c;
     BOOL good = head && replay_graphics_keep(keep_asset) &&
-                (!replay_graphics_mirror(frame, &reflected) || keep_content(&reflected, &mirror));
+                (!replay_graphics_mirror(frame, &c) || keep_content(&c, &mirror)) &&
+                (!replay_graphics_exposures(&c) || keep_content(&c, &exposures));
     unsigned assets = kept_count;
     while (frozen_count) {
         Frozen *f = &frozen[--frozen_count];
@@ -856,7 +858,7 @@ static void save(unsigned frame, int flag) {
         stop_writing("out of memory");
         return;
     }
-    *s = (State){frame, n, assets, kept_count - assets, mirror, flag, replay_audio, replay_text};
+    *s = (State){frame, n, assets, kept_count - assets, mirror, exposures, flag, replay_audio, replay_text};
     memcpy(s + 1, changed, n * sizeof(Change));
     memcpy((Change *)(s + 1) + n, kept, kept_count * sizeof(Change));
     unsigned state = at, state_size = part_size - (at - store->end) * UNIT;
@@ -1229,15 +1231,26 @@ static BOOL put_back_mirror(void) {
     return TRUE;
 }
 
-BOOL replay_cache_load(unsigned frame, int *flag) {
-    unsigned state = 0, high = store->fit == FITS ? store->moment_count : 0;
-    while (state < high) {
-        unsigned mid = (state + high) / 2;
+// The first moment from there on.
+static unsigned moment_from(unsigned frame) {
+    unsigned low = 0, high = store && store->fit == FITS ? store->moment_count : 0;
+    while (low < high) {
+        unsigned mid = (low + high) / 2;
         if (store->moments[mid].frame < frame)
-            state = mid + 1;
+            low = mid + 1;
         else
             high = mid;
     }
+    return low;
+}
+
+BOOL replay_cache_exposures(unsigned frame, GraphicsContent *c) {
+    unsigned last = store->fit == FITS ? store->moment_count : 0;
+    return last && find_content(store->moments[min(moment_from(frame), last - 1)].exposures, c, TRUE);
+}
+
+BOOL replay_cache_load(unsigned frame, int *flag) {
+    unsigned state = moment_from(frame);
     BYTE *changes = snapshot_changes();
     if (store->fit != FITS || state == store->moment_count || store->moments[state].frame != frame || !changes)
         return FALSE;

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "replay-graphics.h"
 #include "code.h"
+#include "link.h"
 #include "pacing.h"
 #include "present.h"
 #include "replay-cache.h"
@@ -35,9 +36,9 @@ _Static_assert(sizeof(Proxy) == 32, "Proxies keep their addresses");
 
 // All of this is part of the game's state, except the methods and the collision workspaces' padding.
 typedef struct {
-    unsigned next_asset, top;
+    unsigned next_asset, top, exposures;
     DWORD used[PROXIES / 32];
-    BYTE pad[PAGE - 8 - PROXIES / 8];
+    BYTE pad[PAGE - 12 - PROXIES / 8];
     Proxy proxies[PROXIES];
     BYTE workspace[WORKSPACE];
 } Region;
@@ -609,6 +610,93 @@ BOOL replay_graphics_shiny(unsigned step) {
     return mirrored && mirrored + A_WHILE > step && mirrored < step + A_WHILE;
 }
 
+// In rooms with HDR, such as the podrace's, the game adapts to the light like an eye does: it shows each picture with
+// an exposure between the last one's and what this one needs (4cd720). So each comes from all before it, and only the
+// graphics card has it. The latest stay in a strip, for going back a few steps, and moments keep that.
+enum { EXPOSURES = 64 }; // More than there are steps from one moment to the next.
+static struct {
+    IDirect3DTexture9 *texture;
+    unsigned last, count; // Each has its number, counted from the start, and is at that in the strip.
+} strip;
+static unsigned exposed; // The one that the game has now.
+typedef struct {
+    unsigned last, count;
+    float values[EXPOSURES];
+} Exposures;
+
+BOOL replay_graphics_adapts(void) { return *(const BYTE *)0x2c1b6ac; }
+
+static BOOL copy_strip(GraphicsContent *c, BOOL write) {
+    const Proxy like = {.kind = TEXTURE, .levels = 1, .picture = TRUE, .width = EXPOSURES, .height = 1,
+                        .usage = D3DUSAGE_RENDERTARGET, .format = D3DFMT_R32F};
+    if (!strip.texture)
+        strip.texture = (void *)blank(&like);
+    return strip.texture && (!c || copy_contents(&like, (IUnknown *)strip.texture, c, write));
+}
+
+static void copy_exposure(unsigned number, BOOL to_game) {
+    // The game has two, for the last one and the next.
+    IDirect3DSurface9 *theirs = ((IDirect3DSurface9 **)0x2c1b684)[!*(const DWORD *)0x2c1b6b0], *ours;
+    const RECT at = {number % EXPOSURES, 0, number % EXPOSURES + 1, 1};
+    if (!theirs || !copy_strip(NULL, FALSE) || FAILED(strip.texture->lpVtbl->GetSurfaceLevel(strip.texture, 0, &ours)))
+        return;
+    if (to_game)
+        device->lpVtbl->StretchRect(device, ours, &at, theirs, NULL, D3DTEXF_NONE);
+    else
+        device->lpVtbl->StretchRect(device, theirs, NULL, ours, &at, D3DTEXF_NONE);
+    ours->lpVtbl->Release(ours);
+}
+
+static void find_exposure(unsigned number) {
+    GraphicsContent c;
+    if (strip.last - number >= strip.count && replay_cache_exposures(replay_current(), &c) &&
+        c.size == sizeof(Exposures)) {
+        const Exposures *e = (const void *)c.data;
+        if (copy_strip(&(GraphicsContent){.data = (const BYTE *)e->values, .size = sizeof(e->values)}, TRUE)) {
+            strip.last = e->last;
+            strip.count = e->count;
+        }
+    }
+    if (strip.last - number >= strip.count)
+        return;
+    copy_exposure(number, TRUE);
+    *(BYTE *)0x2c1b6b8 = TRUE; // After a lost device the game would start with what this picture needs.
+}
+
+static void expose(int flag) {
+    const BOOL drawn = replay_graphics_adapts() && !link_undrawn();
+    if (drawn && exposed != R->exposures)
+        find_exposure(R->exposures);
+    R->exposures += replay_graphics_adapts();
+    ((void (*)(int))0x4cd720)(flag);
+    if (!drawn)
+        return;
+    exposed = R->exposures;
+    if (strip.last - exposed < strip.count)
+        return;
+    copy_exposure(exposed, FALSE);
+    strip.count = exposed == strip.last + 1 ? min(strip.count + 1, EXPOSURES) : 1;
+    strip.last = exposed;
+}
+
+static void forget_exposures(void) {
+    if (strip.texture)
+        strip.texture->lpVtbl->Release(strip.texture);
+    memset(&strip, 0, sizeof(strip));
+    exposed = 0;
+}
+
+BOOL replay_graphics_exposures(GraphicsContent *c) {
+    static Exposures e;
+    if (exposed != R->exposures || e.last == exposed || !copy_strip(c, FALSE))
+        return FALSE;
+    e.last = strip.last;
+    e.count = strip.count;
+    memcpy(e.values, c->data, sizeof(e.values));
+    *c = (GraphicsContent){.data = (const BYTE *)&e, .size = sizeof(e), .key = pack_hash(&e, sizeof(e)).low | 1};
+    return TRUE;
+}
+
 static IUnknown *writable(Proxy *p, DWORD flags) {
     IUnknown *object = real_of(p);
     if (renderer_object(p) || flags & D3DLOCK_READONLY || !lasting(p))
@@ -713,6 +801,7 @@ BOOL replay_graphics_install(void) {
             return FALSE;
     copy_screen = wrap(0x4559c0, (const BYTE[]){0x51, 0xa1, 0xa0, 0x9d, 0x78, 0x00}, 6, picture);
     return copy_screen != NULL && redirect((BYTE *)0x51f17c, 0x527700, copy_mirror) &&
+           redirect((BYTE *)0x4cd942, 0x4cd720, expose) &&
            // Each time it draws water, the game asks to write in the room's buffer, but it only reads there.
            patch(0x51e4ea, (const BYTE[]){0x6a, 0x00, 0x8d, 0x44, 0x24, 0x0c},
                  (const BYTE[]){0x6a, D3DLOCK_READONLY, 0x8d, 0x44, 0x24, 0x0c}, 6);
@@ -755,8 +844,10 @@ void replay_graphics_reset(BOOL done) {
     if (!fixed)
         return;
     resetting = !done;
-    if (!done)
+    if (!done) {
         note_held();
+        forget_exposures();
+    }
     for (unsigned i = 0; done && i < parked_count; ++i)
         if (!R->proxies[parked[i]].refs)
             free_proxy(parked[i]);
@@ -778,6 +869,7 @@ void replay_graphics_forget(void) {
             drop_object(&assets[i]);
             assets[i] = (Asset){0};
         }
+    forget_exposures();
 }
 
 // A room has a thousand objects or more, and letting go of them all at once takes longer than a picture should.

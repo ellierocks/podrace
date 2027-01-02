@@ -1123,7 +1123,12 @@ BOOL replay_reflected(void) {
         if (seek_target == frame + i || replay_cache_due(frame + i))
             return TRUE;
     // The next may be one whose picture the game keeps, and that isn't known before it.
-    return preparing && replay_graphics_mirror(frame, NULL);
+    if (preparing && replay_graphics_mirror(frame, NULL))
+        return TRUE;
+    // A moment has the exposures of the steps before it. Past the last moment, those of so many steps are enough.
+    enum { ADAPTED = 720 };
+    return replay_graphics_adapts() &&
+           (preparing || (replay_cache_last() < max(frame + 1, seek_target) && seek_target <= frame + ADAPTED));
 }
 BOOL replay_landed(void) {
     BOOL was = landed;
