@@ -75,6 +75,8 @@ constexpr int LEVEL_STATE_GAP = 30;
 constexpr int MIN_STRETCH = 60 * 10;
 // Restoring a state takes about as long as replaying this many frames.
 constexpr int JUMP_WORTH = 30;
+// A whole picture is worth replaying this many frames for, which takes under a second.
+constexpr int GO_BACK_WORTH = 60 * 5;
 // A part of a video plays this many frames before its first one and after its last one, unseen, for
 // the sound that goes with them (VideoExport.h).
 constexpr int VIDEO_LEAD = 8;
@@ -84,7 +86,7 @@ constexpr int VIDEO_TAIL = 2;
 constexpr std::size_t STEP_RING_SLOTS = 60;
 
 // A picture appears one frame after it is drawn, over what the frame before left in the frame
-// buffer. So this many are drawn before the one a seek goes to.
+// buffer. So the last this many frames of a seek are drawn.
 constexpr int ARRIVE_FRAMES = 3;
 
 // While the timeline is dragged the picture comes from the nearest state. Once the pointer rests
@@ -876,13 +878,19 @@ void UpdateSeek(Player& player, int frame, bool new_target)
   }
 }
 
-// Goes to the last usable state at or before `limit`. False if there is none.
-// The latest state worth jumping to on the way to the target.
+// The latest state worth jumping to on the way to the target. From one at the target itself, the
+// picture there is what was on screen before the jump. Where the run is still being prepared, that
+// beats playing the part before it.
 int JumpLimit(const Player& player)
 {
-  return VideoExport::Wanted() ? std::max(player.target - VIDEO_LEAD, 0) : player.target;
+  if (VideoExport::Wanted())
+    return std::max(player.target - VIDEO_LEAD, 0);
+  const int limit = std::max(player.target - (ARRIVE_FRAMES - 1), 0);
+  const int there = player.cache.Nearest(player.target).value_or(0);
+  return there - player.cache.Nearest(limit).value_or(0) > GO_BACK_WORTH ? there : limit;
 }
 
+// Goes to the last usable state at or before `limit`. False if there is none.
 bool Jump(Core::System& system, Player& player, int limit, int* frame)
 {
   player.unchecked_state.reset();
@@ -1052,20 +1060,24 @@ bool Seek(Core::System& system, Player& player, int requested, int* frame, bool*
   }
 
   player.target = requested;
-  if (requested < *frame && player.ring_running && player.ring.Has(requested) &&
-      player.ring.Load(system, requested))
+  const int limit = JumpLimit(player);
+  // For one step back, what is in the frame buffer is close enough. Showing the frames before it
+  // would make holding the key flicker.
+  const int kept = requested == player.running - 1 ? requested : limit;
+  if (requested < *frame && player.ring_running && player.ring.Has(kept) &&
+      player.ring.Load(system, kept))
   {
     player.landed = true;
     player.last_checked_frame = -1;
-    *frame = requested;
+    *frame = kept;
     *moved = true;
     return true;
   }
   // Forcing an undo window before a paused click can skip the only state in a level.
-  const auto best = player.cache.Nearest(requested);
+  const auto best = player.cache.Nearest(limit);
   if (requested >= *frame && (!best || *best <= *frame + JUMP_WORTH))
     return true;
-  if (Jump(system, player, requested, frame))
+  if (Jump(system, player, limit, frame))
   {
     *moved = true;
     return true;
