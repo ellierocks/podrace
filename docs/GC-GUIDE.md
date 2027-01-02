@@ -7,7 +7,7 @@ version has [its own guide](PC-GUIDE.md), in the same order.
 
 - **Your own copy of the USA disc**, `GL5E4F`, as an ISO, GCM, RVZ, WIA or CISO file. Podrace never downloads or shares
   the game. To make a file from your disc, see [Dolphin's guide](https://dolphin-emu.org/docs/guides/ripping-games/): Podrace
-  can't do that. For co-op, both of you need the same revision of the disc; the room says when they differ.
+  can't do that. Podrace plays revision 0 of the disc. For co-op, both of you need the same revision; the room says when they differ.
 - **Windows 10 or later**, or **Linux** on x86-64 with glibc 2.35 or newer (Ubuntu 22.04, Debian 12, SteamOS 3 and later).
 - **A controller or the keyboard.** A GameCube controller on an adapter works best.
   [Most others work too](CONTROLS.md#what-you-can-play-with).
@@ -64,7 +64,10 @@ In a room the host's saves and choice count, and the host keeps the progress.
 
 ## Loads
 
-The game loads as it does on a Wii with the disc, so your times can be compared with a console's.
+A level loads as it does on a Wii with the disc, so your times can be compared with a console's. That was measured for the
+17 level loads. Loads between rooms and back to the Diner are close but not all the same: against one Wii, a load that runs
+behind the first cutscene was 36 frames shorter, and the way back to the Diner after a chapter 32 longer
+([the numbers](../LSW1.md#loads-against-a-real-wii)).
 
 **Fast loads** on the **Mods** page leaves the disc's delays out, for NoCuts runs that allow it. In a room the host picks
 it. It turns itself off in each new room and when Podrace restarts, so you don't record a run with it by accident.
@@ -132,8 +135,9 @@ Changes count from the next run.
 
 Levels, cutscenes and gameplay are the original game's. Podrace changes how it runs:
 
-- **It answers sooner.** In the Diner it takes about 5 ms from a press to the picture that shows it, instead of 32. What your
-  controller, your screen and the input delay of a co-op run add comes on top.
+- **It answers sooner.** In the Diner the game takes about 5 ms of its own time from a press to the picture that shows it,
+  instead of 32. That is worked out inside the emulator: nobody has measured it from a real press to a real screen yet. What
+  your controller, your screen and the input delay of a co-op run add comes on top.
 - **The picture** can be sharper than a console's.
 - **The title screen's own movie**, which plays when nobody touches the game, is left out.
 
