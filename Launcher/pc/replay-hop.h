@@ -252,3 +252,17 @@ static BOOL scout(void) {
     reset_cursors_to(frame);
     return TRUE;
 }
+
+// A recording of another computer: whether its states are what this game has at their steps, so that from then on a game
+// here can go by them. Those that aren't are told to the launcher.
+static void check_states(void) {
+    static uint32_t next;
+    if (!preparing || trusted)
+        return;
+    for (; next < rec->state_count && rec->states[next].head.frame <= frame; ++next) {
+        const State *s = &rec->states[next];
+        if (s->head.frame != frame || !snapshot_allowed(step_flag) || !snapshot_save(frame, *step_flag) ||
+            state_differs(&s->head, s->data + sizeof(s->head)))
+            tell_launcher("unfit", "%u", s->head.frame);
+    }
+}

@@ -937,7 +937,7 @@ uint32_t state_differs(const StateHead *head, const uint8_t *data) {
     if (state_base() != head->base || snapshot_pages() != base_pages || base_pages - arena_pages > MAX_BLOCKS ||
         head->arena != page_start(0) || head->arena_size != arena_pages * PAGE || head->layout != playback_layout(&pages))
         return UINT32_MAX;
-    uint32_t bytes = (head->runs + head->fixes * STATE_FIX_WORDS) * 4, fix_count = 0, different = UINT32_MAX;
+    uint32_t bytes = (head->runs + head->fixes * STATE_FIX_WORDS) * 4, fix_count = 0, different = 0;
     uint32_t *words = malloc(bytes + 4);
     RepairFix *fixes = malloc((head->fixes + 1) * sizeof(*fixes));
     DWORD *values = malloc((head->fixes + 1) * sizeof(*values));
@@ -980,9 +980,8 @@ uint32_t state_differs(const StateHead *head, const uint8_t *data) {
         const DWORD *live = (const DWORD *)page_start(page);
         for (unsigned i = 0; ok && want[page] && i < page_size(page) / 4; ++i)
             if (want[page][i] != live[i] && !console((DWORD)(live + i)) && !only_drawn(page < arena_pages ? PLACE_ARENA + page * PAGE + i * 4 : (DWORD)(live + i))) {
-                different = different == UINT32_MAX ? 1 : different + 1;
-                if (different < 400)
-                    fprintf(stderr, "Podrace PC: state at frame %u has %08lx at %p, not %08lx\n", head->frame, want[page][i], live + i, live[i]);
+                if (!different++)
+                    fprintf(stderr, "Podrace PC: the state at frame %u has %08lx at %p, not %08lx\n", head->frame, want[page][i], live + i, live[i]);
             }
         free(want[page]);
     }
@@ -991,7 +990,7 @@ uint32_t state_differs(const StateHead *head, const uint8_t *data) {
     free(values);
     free(fixes);
     free(words);
-    return ok && different == UINT32_MAX ? 0 : different;
+    return ok ? different : UINT32_MAX;
 }
 
 BOOL state_apply(const StateHead *head, const uint8_t *data, const char **why) {

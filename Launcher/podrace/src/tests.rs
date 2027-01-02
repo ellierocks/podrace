@@ -5,8 +5,7 @@
 /// PODRACE_TEST_VIDEO_OUT, and the disc in PODRACE_TEST_DISC or the PC game's folder in
 /// PODRACE_TEST_PC_GAME. PODRACE_TEST_VIDEO_HEIGHT is how sharp, if not 1080, and PODRACE_TEST_VIDEO_4_3 makes a PC
 /// video 4:3, as for a player whose game is. PODRACE_TEST_VIDEO_DATA is a
-/// folder to keep the game's prefix and moments in for the next time, and PODRACE_TEST_VIDEO_STORED is for how
-/// many seconds at most those of a PC run are stored before it is filmed, as the launcher does after a run.
+/// folder to keep the game's prefix in for the next time.
 /// To see what a player reads on a drive that runs full, write it to one that is too small. This needs no root:
 /// `unshare --user --map-current-user --mount --keep-caps sh -c 'mount -t tmpfs -o size=12M tmpfs DIR && ...'`
 #[test]
@@ -56,23 +55,6 @@ fn saves_a_real_run_as_a_video() {
     if pc {
         app.settings.pc_game = std::env::var_os("PODRACE_TEST_PC_GAME").map(Into::into);
         app.pc_check = None;
-        if let Ok(most) = std::env::var("PODRACE_TEST_VIDEO_STORED") {
-            let most: f64 = most.parse().expect("seconds");
-            let began = std::time::Instant::now();
-            app.load_mods(super::RoomMode::Pc);
-            paths.iter().for_each(|path| app.pc_preparer.imported(&app.dirs.data, path.clone()));
-            app.prepare_pc_replays();
-            while !app.pc_preparer.idle() && began.elapsed().as_secs_f64() < most {
-                while let Ok(event) = app.events_rx.try_recv() {
-                    app.handle(event);
-                }
-                app.prepare_pc_replays();
-                std::thread::sleep(std::time::Duration::from_millis(50));
-            }
-            let all = if app.pc_preparer.idle() { "all" } else { "some" };
-            println!("stored {all} of its moments in {:.1} s", began.elapsed().as_secs_f64());
-            app.pc_preparer.pause();
-        }
         let source = match combined {
             Some(run) => super::pc_watch::Source::Archive(run.path),
             None => super::pc_watch::Source::Files(paths),
@@ -1223,16 +1205,32 @@ fn a_copy_that_fails_says_so_and_is_not_tried_again() {
 }
 
 #[test]
-fn an_imported_pc_replay_is_prepared_before_anyone_watches_it() {
+fn an_imported_pc_replay_is_one_file() {
     let (dir, from) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     let mut app = super::ui::previews::app(dir.path(), true);
     let meta = super::pc_replays::PcMeta { game: podrace_proto::PC_JP_1_0.into(), ..Default::default() };
     let path = super::pc_replays::create(from.path(), &meta, &[], &Default::default()).unwrap();
     super::pc_replays::tests::append_frames_chunk(&path, 1, &[(0, 0); 601], &[]);
-    assert!(!app.pc_preparer.has_room());
+    let files = |folder: &std::path::Path| {
+        let mut left = vec![folder.to_owned()];
+        let mut files = std::collections::BTreeSet::new();
+        while let Some(folder) = left.pop() {
+            for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
+                match entry.path() {
+                    path if path.is_dir() => left.push(path),
+                    path => _ = files.insert(path),
+                }
+            }
+        }
+        files
+    };
+    let before = files(dir.path());
     app.import_any_replay(&path);
     assert!(app.error.is_none());
-    assert!(app.pc_preparer.has_room());
+    app.prepare_pc_replays();
+    assert!(!app.pc_preparer.has_room());
+    let new: Vec<_> = files(dir.path()).difference(&before).cloned().collect();
+    assert_eq!(new, [super::pc_replays::root(&app.dirs.data).join(path.file_name().unwrap())]);
 }
 
 #[test]
@@ -1325,7 +1323,7 @@ fn a_pc_game_that_played_on_after_podrace_closed_has_its_replay_finished() {
     #[cfg(windows)]
     drop(game);
     finish(&playing);
-    assert!(app.pc_preparer.has_room() && app.notice.is_none());
+    assert!(app.notice.is_none());
 }
 
 #[test]

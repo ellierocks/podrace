@@ -460,15 +460,23 @@ BOOL replay_cache_frozen(unsigned part, unsigned step, GraphicsContent *c) {
     return a != NULL;
 }
 
+static uint32_t where_asset(unsigned asset) {
+    uint32_t at = lane && asset < lane->asset_room ? lane->asset_at[asset] : 0;
+    // A game that keeps its own numbers all it ever makes, so both lanes have the same ones.
+    for (const Lane *l = store->lanes; own_file && !at && l < store->lanes + LANES; ++l)
+        at = asset < l->asset_room ? l->asset_at[asset] : 0;
+    return at;
+}
+
 static BOOL find_asset(unsigned asset, GraphicsContent *out, BOOL data) {
-    if (asset >= lane->asset_room || !lane->asset_at[asset])
+    const uint32_t at = where_asset(asset);
+    if (!at)
         return FALSE;
-    const uint32_t at = lane->asset_at[asset];
     return at & FROZEN ? replay_cache_frozen(store - stores, at & ~FROZEN, out) && out->data : find_content(at, out, data);
 }
 
 unsigned replay_cache_asset_froze(unsigned asset) {
-    const uint32_t at = lane && asset < lane->asset_room ? lane->asset_at[asset] : 0;
+    const uint32_t at = lane ? where_asset(asset) : 0;
     return at & FROZEN ? at & ~FROZEN : 0;
 }
 
@@ -1179,7 +1187,7 @@ BOOL replay_cache_go(unsigned part, unsigned which) {
         return FALSE;
     if (store != &stores[part]) // Nothing that is in place now is known to be in that one.
         memset(known, 0, count * sizeof(*known));
-    if (lane != &stores[part].lanes[which])
+    if (lane != &stores[part].lanes[which] && !own_file)
         replay_graphics_forget();
     store = &stores[part];
     lane = &store->lanes[which];
@@ -1236,7 +1244,7 @@ unsigned replay_cache_first(unsigned part) {
     return of ? of->moments[0].frame : 0;
 }
 
-void replay_cache_step(unsigned frame, int flag, uint32_t hash, BOOL needed) {
+void replay_cache_step(unsigned frame, int flag, uint32_t hash, BOOL needed, BOOL hopped) {
     note_view(frame);
     if (!start() || !(needed || frame % REPLAY_CACHE_EVERY == 0))
         return;
@@ -1255,6 +1263,8 @@ void replay_cache_step(unsigned frame, int flag, uint32_t hash, BOOL needed) {
         store->fit = FITS;
     }
     replay_cache_poll();
+    if (own_file)
+        lane = &store->lanes[hopped ? ROOMS : FILL];
     if (writing && !store->given_up && frame > last_of(lane) && (needed || replay_cache_due(frame)))
         save(frame, flag, hash, needed);
 }

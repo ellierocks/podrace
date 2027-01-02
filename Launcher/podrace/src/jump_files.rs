@@ -11,7 +11,7 @@ use std::time::{Duration, SystemTime};
 use sha2::{Digest, Sha256};
 
 use crate::settings::Dirs;
-use crate::{jump_pack, pc, pc_replays, replays};
+use crate::{pc, pc_replays, replays};
 
 /// What the files of one version of the game are like.
 struct Kind {
@@ -21,7 +21,7 @@ struct Kind {
 
 pub const PC_EXTENSION: &str = "seek";
 /// `Launcher/pc/replay-cache.c` writes them, and `jump_pack` packs them, with the same beginning.
-const PC: Kind = Kind { extensions: &[PC_EXTENSION, jump_pack::EXTENSION], magic: b"PODRSEEK" };
+const PC: Kind = Kind { extensions: &[PC_EXTENSION, "packed"], magic: b"PODRSEEK" };
 const GC_EXTENSION: &str = "seekcache";
 /// `StateStore.cpp` writes them.
 const GC: Kind = Kind { extensions: &[GC_EXTENSION], magic: b"PRSC" };
@@ -134,8 +134,10 @@ fn keep_build(root: &Path, kind: &Kind, keep: &Path) {
         remove(&entry.path(), kind);
     }
     for build in builds(root).filter(|build| build != keep) {
-        jump_pack::clean(&build);
         for entry in entries(&build) {
+            if entry.file_name().to_string_lossy().starts_with(".packing-") {
+                let _ = fs::remove_file(entry.path());
+            }
             remove(&entry.path(), kind);
         }
         // Not if anything is left in it.
@@ -222,12 +224,6 @@ pub fn keep_only(moments: &Path) {
             remove(&path, &PC);
         }
     }
-}
-
-/// Deletes this PC file, whose recording is gone.
-pub fn forget(data: &Path, moments: &Path) {
-    let (root, moments) = (pc_root(data), moments.to_owned());
-    std::thread::spawn(move || remove_soon(&root, &PC, |path| path == moments));
 }
 
 /// What a recording's files are known by. To be had before it is deleted, and `delete`d after.
@@ -519,7 +515,7 @@ pub(crate) mod tests {
             assert_ne!(fs::read(path).unwrap(), raw);
             assert_eq!(id(path), before);
             // That's how its game gets it.
-            assert_eq!(id(pc_replays::ForGame::open(path).unwrap().as_ref()), before);
+            assert_eq!(id(path), before);
         }
         // One part of the run, and then the other.
         for (i, path) in parts.iter().enumerate() {

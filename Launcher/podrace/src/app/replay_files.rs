@@ -239,23 +239,11 @@ impl App {
         self.prepare_replay(path);
     }
 
-    /// Plays recordings unseen while nothing else runs, or alongside the one being watched. Packs what that kept, too.
+    /// Plays the recordings of the run that is being watched through unseen, for its jumps.
     pub(crate) fn prepare_pc_replays(&mut self) {
-        if self.pc_playback.is_none() && self.busy() {
-            self.pc_preparer.pause();
+        if self.pc_playback.is_none() {
+            self.pc_preparer.stop();
             return;
-        }
-        let quiet = self.pc_playback.is_none();
-        let (mut folder, mut root) = (None, None);
-        // Most players have nothing in there, so the game needn't be looked at.
-        if quiet && self.pc_preparer.may_pack() {
-            folder = crate::jump_files::pc_folder(&self.dirs.data).ok().filter(|folder| folder.is_dir());
-            if folder.is_some() {
-                root = self.pc_install().and_then(|install| install.as_ref().ok()).map(|install| install.root.clone());
-            }
-        }
-        if let Some(why) = self.pc_preparer.pack(folder.as_deref().zip(root.as_deref()), quiet, &self.wake) {
-            self.log.push(format!("Couldn't pack what a PC replay needs for jumps: {why}"));
         }
         if !self.pc_preparer.has_room() {
             return;
@@ -323,10 +311,7 @@ impl App {
     pub(crate) fn delete_pc_run(&mut self, paths: &[std::path::PathBuf]) -> std::io::Result<()> {
         let mut result = Ok(());
         for path in paths {
-            self.pc_preparer.forget(path);
-            let jumps = Jumps::pc(&self.dirs.data, path);
             match pc_replays::delete(path) {
-                Ok(()) => drop(jumps.map(Jumps::delete)),
                 Err(e) if e.kind() != std::io::ErrorKind::NotFound && result.is_ok() => result = Err(e),
                 _ => {}
             }
@@ -411,7 +396,7 @@ impl App {
                 &replays::root(&self.dirs.data),
                 &pc_replays::root(&self.dirs.data),
             ) {
-                Ok((run, temp, paths)) => {
+                Ok(run) => {
                     self.notice = Some(format!(
                         "Imported combined run \"{}\" ({} segments).",
                         run.manifest.title,
@@ -423,7 +408,6 @@ impl App {
                             self.load_replays();
                         }
                         combined_runs::Platform::Pc => {
-                            self.pc_preparer.imported_run(&self.dirs.data, temp, paths);
                             self.invalidate_pc_replays();
                             self.load_pc_replays();
                         }
@@ -563,7 +547,6 @@ impl App {
                     .and_then(|n| n.to_str())
                     .unwrap_or("the replay");
                 self.notice = Some(format!("Imported {name}."));
-                self.pc_preparer.imported(&self.dirs.data, dst);
                 self.invalidate_pc_replays();
                 self.load_pc_replays();
             }

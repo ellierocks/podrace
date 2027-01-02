@@ -41,7 +41,6 @@ mod pc_watch;
 mod index;
 mod input_window;
 mod jump_files;
-mod jump_pack;
 mod memory_file;
 mod live;
 mod live_net;
@@ -140,9 +139,6 @@ fn main() -> eframe::Result<()> {
         return done;
     }
     // `podrace --pack-jumps`: what the launcher has done beside everything else.
-    if let Some(done) = jump_pack::main() {
-        std::process::exit(i32::from(!done));
-    }
     let dirs = settings::dirs();
     let Some(_lock) = profile::take(&dirs) else {
         return Ok(());

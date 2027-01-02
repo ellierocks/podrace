@@ -24,8 +24,8 @@ BOOL replay_cache_go(unsigned part, unsigned lane); // From here on, moments are
 void replay_cache_scout(void); // The game that prepares adds starts of rooms next, until replay_cache_go().
 BOOL replay_cache_scouting(void);
 // At each step where saving works. Adds the moment if it's this game's job and it's due, or `needed`. `hash`: of the
-// game's state, or 0 if that isn't as recorded.
-void replay_cache_step(unsigned frame, int flag, uint32_t hash, BOOL needed);
+// game's state, or 0 if that isn't as recorded. `hopped`: this game, which keeps its own, hasn't played every step.
+void replay_cache_step(unsigned frame, int flag, uint32_t hash, BOOL needed, BOOL hopped);
 BOOL replay_cache_due(unsigned frame); // Whether it will, needed or not.
 // What another game has added since. Cheap enough for each step.
 void replay_cache_poll(void);

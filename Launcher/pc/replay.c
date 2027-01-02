@@ -267,8 +267,8 @@ static DWORD WINAPI playback_commands(void *unused) {
             used = 0;
         }
     }
-    // Podrace has gone, and nothing more of the run comes without it.
-    if (live.on)
+    // Podrace has gone. Nothing more of a run comes without it, and nobody is left to prepare one for.
+    if (live.on || preparing)
         replay_stop_now();
     return 0;
 }
@@ -667,7 +667,7 @@ static void capture_local_checkpoints(void) {
     // A text counts how long it has been going.
     BOOL needed = replay_text.on ? !*(const float *)0x792e4c : frame == state_base() || frame == put_right;
     if (!missed) // No one should come back to what isn't right.
-        replay_cache_step(frame, *room_flag, apart || strayed ? 0 : step_hash, needed);
+        replay_cache_step(frame, *room_flag, apart || strayed ? 0 : step_hash, needed, hopped != 0);
     if (preparing || replay_text.on || video_on())
         return;
     if (seek_target && (!paused_flag || seek_target - frame >= STEP_PRECAPTURE))
@@ -1075,6 +1075,7 @@ void replay_play_frame(PadWord out[2]) {
         again.frame = 0;
     }
     begin_room();
+    check_states();
     capture_local_checkpoints();
     hop();
     tour_step(frame);

@@ -44,6 +44,13 @@ static BOOL load_timeline(char *text) {
                 return FALSE;
             view_first = at;
             view_last = end;
+        } else if (sscanf(line, "unfit %u", &at) == 1) {
+            if (!part_count || !at || at > run_total)
+                return FALSE;
+            Recording *part = &parts[part_at(at)];
+            if (!grow(&part->unfit, &part->unfit_room, part->unfit_count + 1, sizeof(*part->unfit)))
+                return FALSE;
+            part->unfit[part->unfit_count++] = at - part->offset;
         } else if (sscanf(line, "movie %u %u", &at, &end) == 2) {
             if (!part_count || !at || at > run_total || end < at)
                 return FALSE;
@@ -198,6 +205,9 @@ static const char *load_recording(void) {
         return "The recording changed since the run was opened";
     settle_repairs();
     describe(&r, end);
+    for (uint32_t i = 0; i < rec->state_count; ++i)
+        for (uint32_t u = 0; u < rec->unfit_count; ++u)
+            rec->states[i].unfit |= rec->states[i].head.frame == rec->unfit[u];
     rec->loaded = TRUE;
     return NULL;
 }

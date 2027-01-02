@@ -26,6 +26,7 @@ typedef struct {
     const uint8_t **rooms;
     uint32_t frame_count, check_count, state_count, room_count;
     uint32_t pads_room, checks_room, states_room, rooms_room;
+    uint32_t *unfit, unfit_count, unfit_room; // The steps of states that aren't used.
     uint32_t desyncs[MAX_DESYNCS][DESYNC_WORDS];
     unsigned desync_count;
     char note[200];

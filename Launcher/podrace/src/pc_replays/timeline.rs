@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 //! Playing a run's recordings one after the other, on one timeline.
 
-use std::fs;
 use std::io;
-use std::path::Path;
 
+use crate::memory_file::MemoryFile;
 use crate::replays::RoomSplit;
 use crate::replays;
-use super::{open_contents, playback_data, PcPlaybackData};
+use super::format::{contents_of, Source};
+use super::{playback_data, PcPlaybackData};
 
 /// The most of the time between two sittings that a video of a run shows.
 const MOST_CLOSED_MS: u32 = 15_000;
@@ -36,25 +36,25 @@ pub struct RunTimeline {
 
 impl RunTimeline {
     /// Reads each part once for both the shared timeline and the data needed to launch it.
-    pub fn open(paths: &[impl AsRef<Path>]) -> Result<(Self, Vec<PcPlaybackData>), String> {
+    pub fn open(paths: &[impl Source]) -> Result<(Self, Vec<PcPlaybackData>), String> {
         Self::open_with(paths, None)
     }
 
     /// The same for a video, which has the time the game was closed in it. Between two games of one sitting
     /// (Ctrl+Shift+R) that is all of it. A run that was saved and carried on later has `MOST_CLOSED_MS` of it,
     /// as it has when it's watched (Launcher/pc/replay.c).
-    pub fn open_for_video(paths: &[impl AsRef<Path>]) -> Result<(Self, Vec<PcPlaybackData>), String> {
+    pub fn open_for_video(paths: &[impl Source]) -> Result<(Self, Vec<PcPlaybackData>), String> {
         Self::open_with(paths, Some(MOST_CLOSED_MS))
     }
 
-    fn open_with(paths: &[impl AsRef<Path>], most_closed: Option<u32>) -> Result<(Self, Vec<PcPlaybackData>), String> {
+    fn open_with(paths: &[impl Source], most_closed: Option<u32>) -> Result<(Self, Vec<PcPlaybackData>), String> {
         let mut run = Self::default();
         let mut recordings = Vec::with_capacity(paths.len());
         let (mut began, mut length) = (None, 0);
         // The sitting of the part before, and how much time between parts was left out so far.
         let (mut sitting, mut cut) = (0, 0u64);
         for (part, path) in paths.iter().enumerate() {
-            let mut found = open_contents(path.as_ref()).map_err(|e| e.to_string())?;
+            let mut found = path.reader().and_then(contents_of).map_err(|e| e.to_string())?;
             let (session, started) = found.meta.as_ref().map_or((0, 0), |meta| (meta.session, meta.started));
             recordings.push(playback_data(&mut found).map_err(|e| e.to_string())?);
             let base = run.total;
@@ -162,9 +162,10 @@ impl RunTimeline {
         Ok(Some((start, end - 1)))
     }
 
-    /// Writes what the game reads (Launcher/pc/replay.c). `parts`: each recording, and the file its moments are
+    /// What the game reads (Launcher/pc/replay-run.h). `parts`: each recording, and the place its moments are
     /// kept in, both as the game has to name them. `view`: the first frame and the last that it shows, if not all.
-    pub fn write(&self, file: &Path, parts: &[(String, String)], view: Option<(u32, u32)>) -> io::Result<()> {
+    /// `unfit`: the run's frames whose states aren't what the game had there.
+    pub fn for_game(&self, parts: &[(String, String)], unfit: &[u32], view: Option<(u32, u32)>) -> io::Result<MemoryFile> {
         let mut out = String::new();
         for (i, (recording, moments)) in parts.iter().enumerate() {
             if [recording, moments].iter().any(|name| name.contains(['\t', '\n', '\r'])) {
@@ -174,10 +175,11 @@ impl RunTimeline {
             let end = self.starts.get(i + 1).unwrap_or(&self.total);
             out.push_str(&format!("part {base} {}\t{recording}\t{moments}\n", end - base));
         }
+        unfit.iter().for_each(|frame| out.push_str(&format!("unfit {frame}\n")));
         if let Some((first, last)) = view {
             out.push_str(&format!("view {first} {last}\n"));
         }
-        fs::write(file, [out.as_bytes(), &self.marks].concat())
+        MemoryFile::with(&[out.as_bytes(), &self.marks].concat())
     }
 
     pub fn locate(&self, frame: u32) -> Option<(usize, u32)> {
