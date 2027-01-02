@@ -1216,6 +1216,10 @@ directly, and the longest picture around that save was between 17.0 and 19.6 ms 
 **Podrace's own runner** looked through the game's memory for its modules every 2 s at first and every 30 s later. On Wine the game's threads have
 to answer that, and a picture took 2 to 6 ms longer each time. The game keeps that list itself now.
 
+**After a solo run on Linux** the launcher's window stood still. It waits for the last lines of the game's log, and Wine's services keep the log
+open after the game has gone: 174 to 557 ms in four runs, of which the window waited out up to 500. That wait now has a thread of its own. With a
+program that held its output open for 250 and 600 ms, the window waited 241 and 500 ms before and not at all now (five runs each).
+
 **What's left:**
 
 - A player who presses START with their character in sight joins on that same step. If that crosses a line, its picture is 7 to 9 ms late.
