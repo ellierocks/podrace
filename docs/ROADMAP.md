@@ -42,11 +42,10 @@ These are still open. The [Windows check](pc-windows-check.md) is the tester's l
 
 In the order to do them. Where a number was worked out and not measured, it says so.
 
-Most of it has one right answer and is plain work. Four things are Ellie's, marked **Ellie decides** below:
+Most of it has one right answer and is plain work. Three things are Ellie's, marked **Ellie decides** below:
 
 | What | Why it's hers | What we'd pick |
 |---|---|---|
-| How replays jump until small states are proven ([1](#1-replays-as-she-ruled)) | Her three demands pull against each other | States in memory only |
 | Each difference from the stock game, and whether a solo run that isn't recorded is stock ([3](#3-the-game-is-the-stock-one-unless-she-ruled-otherwise)) | She rules on what runners run | Stock for those solo runs. The rest after each is compared with stock |
 | A relay, and Cloudflare's paid plan ([5](#5-two-players-can-connect-and-know-why-when-they-cant)) | They cost money each month | A relay only when the direct link fails. Price both first |
 | Whether a video keeps the whole break between sittings ([8](#8-videos)) | It is the proof that moderators watch | Ask the moderators |
@@ -61,7 +60,7 @@ She ruled on 2 January 2027 that a replay is one small file, which jumps anywher
   isn't packed yet as a quarter of its size, and GameCube writes a second file while a solo run is played.
 - **The Replays page shows the recording's size alone.**
 - **Each time a PC replay is played, a copy is unpacked** into the system's temporary folder: about 40 MB for an hour.
-- With today's design the three demands can't all hold:
+- With the design on `main` the three demands can't all hold:
 
   | Way | An hour's replay | A jump to minute 50 | Other cost |
   |---|---|---|---|
@@ -70,8 +69,13 @@ She ruled on 2 January 2027 that a replay is one small file, which jumps anywher
   | States inside the file | About 165 MB on PC, over 300 MB on GameCube | At once | The file isn't small any more |
   | States that are small enough to keep in the file | Not known | At once | New work in both versions. Nobody has shown that it can be done |
 
-  Only the last row is what she ruled, so try it first, on the harder version, and show her the size. **Ellie decides**
-  what players get until then, and for good if it can't be done: one of the first three rows.
+  **Decided on 2 January 2027:** the last row. Ellie was given the numbers and took what was recommended: saved states
+  inside the recording, every 30 seconds on GameCube and every 20 for Dual Core runs, with the rest filled in in memory
+  while the replay is open. Measured on GameCube in a test build: 7 to 31 MB more for an hour of play, up to 34 MB with
+  Dual Core, a first far jump of 1.7 s and 3.5 s at the slowest, then about 0.1 s once the timeline is filled in, which
+  takes about 2.4 minutes for an hour and 2.5 GB of memory meanwhile. A PC file stays at about 10 MB an hour. It is
+  being built for both versions and isn't on `main` yet. Exact pictures after a GameCube jump and an hour-long run are
+  still to prove.
 
 - **Saving a video starts from the same files** (item 6 of [1.3](#13-better-videos)). Without them every hidden PC game
   first plays up to its part, a second or two for each minute before it, and GameCube has no way past about 3 times.
