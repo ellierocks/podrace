@@ -112,9 +112,9 @@ cp -R "$WORK/amf/AMF" "$DEPS/include/AMF"
 CONFIGURE=(
   --disable-everything --disable-autodetect --disable-doc --disable-debug --disable-network
   --disable-ffplay --disable-ffprobe --disable-avdevice
-  --enable-gpl --enable-libx264 --enable-ffnvcodec --enable-nvenc --enable-amf
+  --enable-gpl --enable-libx264 --enable-ffnvcodec --enable-nvenc --enable-cuda --enable-amf
   --enable-encoder=libx264,h264_nvenc,h264_amf,aac
-  --enable-decoder=rawvideo,pcm_s16le,aac
+  --enable-decoder=rawvideo,wrapped_avframe,pcm_s16le,aac
   --enable-demuxer=rawvideo,podrace_ring,pcm_s16le,concat,mov,aac
   --enable-muxer=mp4,null,adts
   --enable-parser=h264,aac

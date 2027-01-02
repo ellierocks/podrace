@@ -367,7 +367,7 @@ static BOOL init_playback(const WCHAR *path) {
             !replay_audio_install())
             return refuse("Could not install replay checkpoints");
     }
-    if (preparing)
+    if (preparing || video_on())
         SetPriorityClass(GetCurrentProcess(), BELOW_NORMAL_PRIORITY_CLASS);
     playing = TRUE;
     repair_alone();

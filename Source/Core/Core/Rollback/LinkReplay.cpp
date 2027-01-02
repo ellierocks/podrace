@@ -630,6 +630,7 @@ void Start(Core::System& system, Player& player)
 
   if (s.prepare || VideoExport::Wanted())
   {
+    Orca::GiveWayOnGpu();
     // The launcher holds the other end, so this also closes when the launcher does.
     std::thread([] {
       WaitForStdinToClose();
