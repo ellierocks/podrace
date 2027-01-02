@@ -35,8 +35,8 @@ namespace Rollback::LinkReplay
 // Game states of one replay, stored so that each different piece of memory is kept once: two states
 // a few seconds apart share nearly everything. A piece that is on the disc is read from there, and
 // the rest is packed in large blocks, so that what a state brings is packed along with what the
-// states before it brought. A GameCube solo run takes some 4 MB a minute, a co-op or console one 1
-// to 2. The data is a list of records that only grows, in a file or in memory:
+// states before it brought. A solo run takes some 4 to 6 MB a minute, a co-op one 2 and a console
+// one 1. The data is a list of records that only grows, in a file or in memory:
 //
 //   Header (32 bytes): "PRSC" + u32 version + u64 compat + u64 replay hash + u64 replay size
 //   Records:           u8 type + u32 length + payload
