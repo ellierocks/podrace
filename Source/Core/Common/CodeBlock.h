@@ -60,11 +60,17 @@ public:
     T::SetCodePtr(region, region + size);
   }
 
-  // Always clear code space with breakpoints, so that if someone accidentally executes
-  // uninitialized, it just breaks into the debugger.
+  // Drops all code in this space. Debug builds fill it with breakpoints, so that running code that
+  // isn't there breaks into the debugger. That writes to every page, and the JIT has 200 MB of
+  // which a game fills a small part, so other builds give the pages back to the system instead.
   void ClearCodeSpace()
   {
+#ifdef _DEBUG
     PoisonMemory();
+#else
+    if (!Common::DiscardMemoryPages(region, region_size, executable))
+      PoisonMemory();
+#endif
     ResetCodePtr();
   }
 

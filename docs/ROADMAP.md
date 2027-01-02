@@ -45,7 +45,7 @@ a replay.
 - Faster exports. A change to what the games run raises `LINK_COMPAT`, so those go in together.
 
 Experiments for faster exports, each measured separately on an otherwise idle Star, aiming for 5–8×. The first
-four and the sixth are done ([measurements](pc-measurements.md#pictures-read-where-the-game-left-them)): on half of
+four, the sixth and the seventh are done ([measurements](pc-measurements.md#pictures-read-where-the-game-left-them)): on half of
 Star's processor, one PC game makes 1080p video 6.4 times as fast as played, where 1.1.1 made it 3.0 times as fast.
 
 1. Done: PC pieces that finish together, counting the time a game spends getting to its piece, and one game for
@@ -57,10 +57,10 @@ Star's processor, one PC game makes 1080p video 6.4 times as fast as played, whe
 5. Measure an hour-long run on a whole PC, on Windows too, and a GameCube run with stored states.
 6. Done: a PC game starts at a [stored moment](pc-measurements.md#parts-that-start-at-a-stored-moment), with the
    sound that was playing there, instead of playing up to its piece.
-7. Have the graphics card make the PC game's pictures into what the encoder takes, which the game's second thread
-   does now for half of its time, and which makes what is read back from the card under half the size.
-8. Past the graphics card's encoder, which tops out at 7.5 times for 2560×1440 on Star's card and 16 times for
-   1440×1080: smaller pictures, or a second encoder.
+7. Done: the graphics card makes the pictures into what the encoder takes, and an NVIDIA card fetches them for its encoder
+   itself, so an export takes [far less of the processor](pc-measurements.md#the-same-video-with-less-of-the-processor).
+8. Past the graphics card's encoder, which tops out at 7.5 times for 2560×1440 on Star's card, 10.5 times for 1920×1440 and
+   16 times for 1440×1080: smaller pictures, or a second encoder.
 9. A graphics card's encoder for those who have Intel's alone, who get x264 now, and a faster x264 setting that makes larger
    files. The launcher tries Intel's already, but the FFmpeg that comes with Podrace is built without it.
 

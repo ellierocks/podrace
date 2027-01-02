@@ -30,6 +30,8 @@ struct FrameData
   int height = 0;
   int stride = 0;
   FrameState state;
+  // The data is NV12 rather than RGBA.
+  bool nv12 = false;
 };
 
 class FFMpegFrameDump

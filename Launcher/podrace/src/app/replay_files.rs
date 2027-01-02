@@ -1,5 +1,6 @@
 //! The Replays page's lists: loading, checking, importing, exporting and deleting.
 
+use crate::jump_files::Jumps;
 use crate::*;
 
 impl App {
@@ -104,9 +105,8 @@ impl App {
             let deleted = attempts::Deleted::load(&root);
             replays.iter_mut().for_each(|replay| replay.mark_deleted(&deleted));
             let roots: Vec<_> = mounts.iter().map(|m| m.root.clone()).collect();
-            let mut only_on_cards = console_replays::list(&roots, &root, &replays);
+            let (mut only_on_cards, unreadable) = console_replays::list_with_unreadable(&roots, &root, &replays);
             only_on_cards.retain(|run| !run.copied);
-            let unreadable = console_replays::unreadable(&roots, &root);
             let combined = combined_runs::list(&root, combined_runs::Platform::Gc);
             let suggestions = combined_runs::detect_chains_from_gc(&replays, &combined);
             replays.extend(only_on_cards.iter().map(console_replays::Run::replay));
@@ -174,8 +174,13 @@ impl App {
 
     /// Stores the moments of a new recording to jump to, once nothing else runs.
     pub(crate) fn prepare_replay(&mut self, path: std::path::PathBuf) {
-        let worth = replays::load(&path).is_some_and(|r| r.frames > 600 && !r.is_load_test());
-        if worth && !self.to_check.contains(&path) {
+        if replays::load(&path).is_some_and(|r| r.frames > 600 && !r.is_load_test()) {
+            self.queue_prepare(path);
+        }
+    }
+
+    pub(crate) fn queue_prepare(&mut self, path: std::path::PathBuf) {
+        if !self.to_check.contains(&path) {
             self.unasked.insert(path.clone());
             self.to_check.push_back(path);
         }
@@ -267,7 +272,7 @@ impl App {
             if pc {
                 self.delete_pc_run(&files)?;
             } else {
-                files.iter().try_for_each(|path| replays::delete(path))?;
+                files.iter().try_for_each(|path| self.delete_gc_replay(path))?;
             }
         } else {
             let run = self.pc_replays.iter().flatten().find(|run| pc && run.path == key.path);
@@ -277,13 +282,23 @@ impl App {
         deleted.save(&folder)
     }
 
+    /// A GameCube recording, its check and the file for jumps.
+    pub(crate) fn delete_gc_replay(&self, path: &std::path::Path) -> std::io::Result<()> {
+        let jumps = Jumps::gc(&self.dirs.user, path);
+        replays::delete(path)?;
+        drop(jumps.map(Jumps::delete));
+        Ok(())
+    }
+
     /// Everything that there is of a recorded run.
     /// One file that can't be removed doesn't keep the others: half a run is worse than none of it.
     pub(crate) fn delete_pc_run(&mut self, paths: &[std::path::PathBuf]) -> std::io::Result<()> {
         let mut result = Ok(());
         for path in paths {
             self.pc_preparer.forget(path);
+            let jumps = Jumps::pc(&self.dirs.data, path);
             match pc_replays::delete(path) {
+                Ok(()) => drop(jumps.map(Jumps::delete)),
                 Err(e) if e.kind() != std::io::ErrorKind::NotFound && result.is_ok() => result = Err(e),
                 _ => {}
             }
@@ -431,13 +446,15 @@ impl App {
         let wake = self.wake.clone();
         self.console_copy = Some(std::thread::spawn(move || {
             let mut copied = Copied::default();
+            let mut batch = console_replays::Importer::new(&root);
             for run in &runs {
-                match console_replays::import(run, &root) {
-                    Ok(path) => copied.paths.push(path),
+                match batch.import(run) {
+                    Ok(path) => copied.paths.push((path, run.frames > 600 && !run.load_test)),
                     // The card may be gone, which goes for all of them.
                     Err(e) => copied.error = Some(format!("Couldn't copy recording {}: {e}", run.number)),
                 }
             }
+            batch.finish();
             if events.send(Event::ConsoleCopied(copied)).is_ok() {
                 wake();
             }
@@ -649,8 +666,10 @@ impl App {
             self.invalidate_replays();
             self.load_replays();
         }
-        for path in paths {
-            self.prepare_replay(path);
+        for (path, prepare) in paths {
+            if prepare {
+                self.queue_prepare(path);
+            }
         }
         if error.is_some() {
             self.error = error;

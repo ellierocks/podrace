@@ -706,6 +706,41 @@ A solo run recorded with the released 0.9.13 opens and ends verified.
 
 **Not measured:** Windows, a PC with fewer cores, and a real solo run of an hour.
 
+## What an update leaves of the files to jump with
+
+Main before the change against the change, 2 January 2027, on Star (Ryzen 7 3700X, NVMe, Linux), on a copy of a real data folder after
+eight days of play and 20 or so updates. A file to jump with opens only in the build that made it. They used to go when a folder passed its limit,
+6 GiB for PC and 2 GiB for GameCube, so with both full an update left up to 6.4 and 2.1 GB that nothing could open.
+
+| | Before | After Podrace starts |
+|---|---|---|
+| PC | 33 files, 3,017 MB (28 of them, 1,735 MB, in a format that no game opens any more) | 0 |
+| GameCube | 43 files, 2,147 MB, from 23 builds | 0 |
+
+The first start also deletes what the current build stored before its files had a folder of their own. From then on they stay until the next
+update. What is watched, or next to be, is stored again: here that was 1.3 GB of the 5.2.
+
+| Median of five, load 4 | Before | After |
+|---|---|---|
+| Launcher's start to its first picture, folders empty | 134 ms (127–185) | 134 ms (133–155) |
+| – with the folder above | 136 ms (128–147) | 140 ms (127–152), and the files are gone after 142 ms |
+| – with 5,000 files of 4 KB | 136 ms (121–158) | 142 ms (140–177), gone after 301 ms |
+| – the folder above on half a processor, emulator not in memory (three runs, emulated, load 6) | 160 ms (147–185) | 198 ms (192–223), gone after 211 ms |
+| PC: 50 jumps in one viewing of 2:39 | 13 ms, slowest 3.8 s | 13 ms, slowest 3.9 s |
+| GameCube: 50 jumps, each in a viewing of its own | 357 ms, slowest 742 | 348 ms, slowest 765 |
+
+The slowest PC jump is the first, which waits for the game to start. The game and the emulator are the same ones in both halves.
+
+To know its build, the launcher reads the emulator once (27 MB on Linux), on a thread of its own and only if there are files for it. That takes an old
+PC with a slow disk a few tenths of a second. If a GameCube game starts before that, the start reads it, and the emulator then finds
+it in memory. On a disk that takes 20 ms for each step the first picture came after 124 ms.
+
+**Tried on purpose:** a folder that can't be written, a file held open, Podrace killed halfway, links in the folder and out of it, and other
+files with the same endings. Podrace opened each time, left what it has to leave, and did the rest at the next start.
+
+**Not measured:** Windows, where only the tests ran, and how long the click on **Delete** takes for a console recording whose attempts start after
+a reset. The launcher cuts each of those out to know its size.
+
 ## Saving a run as a video
 
 29 December 2026, on Star (Ryzen 7 3700X, RTX 3070 Ti, Linux), through the launcher's own code. Every run had half
@@ -802,7 +837,8 @@ frame until the graphics card had drawn it. Up to three frames now wait.
 
 **Games at once** are one for every three processor threads, at most eight: 2 on 6 threads, 5 on 16. With three
 or more, NVIDIA's encoder writes the baseline profile, which it does a quarter faster (1,000 pictures a second of
-1440×1080 against 808) for files an eighth larger.
+1440×1080 against 808) for files an eighth larger. Since then there are [fewer for larger
+pictures](#the-same-video-with-less-of-the-processor).
 
 **PC pieces that finish together.** A game plays up to its piece before it films it, at ten times the speed, so
 equal pieces leave the last game filming when the first is done. Each piece is now nine tenths of the one before
@@ -1003,6 +1039,89 @@ two.
 video, as did one that was still being written. A game that finds damage deletes the file and plays from the start. With
 only the first 41,000 frames' moments stored, those 30.0 s took 13.3 s: the game goes to the last moment there is and
 plays on from there. The video was the same file, to the byte, as with all of them.
+
+### The same video with less of the processor
+
+2 January 2027, on the same PC, through the launcher's own export and NVIDIA's encoder. The PC recording is 64 minutes long
+and its picture is 4:3, so that 1440p is 1920×1440. Half of the processor (6 threads), and other agents' jobs on the rest.
+
+| Saved | Games at once | 1.2.3 | Now | Processor time, 1.2.3 | Now |
+|---|---|---|---|---|---|
+| PC, 1920×1440, pictures a second while all film | 2 | 448 to 469 | 566 to 579 | 10.1 ms a picture | 6.0 ms |
+| The same | 3 | 480 to 515 | 620 to 626 | 10.0 ms | 4.8 ms |
+| PC, 1440×1080 | 2 | 577 to 696 | 741 to 901 | 7.2 ms | 5.1 ms |
+| A minute of it at 1920×1440, the whole export | 2 | 14.5 to 15.3 s | 12.8 to 13.9 s | 53 and 54 s | 36 and 41 s |
+| GameCube, 59.8 s at 1920×1440 | 2 | 18.2 s | 16.9 s | | |
+| GameCube, 29.8 s at 1920×1440 | 1 | 9.7 and 11.3 s | 8.6 and 10.7 s | 24.6 s | 20.0 s |
+
+With all 12 threads 1.2.3 made no more: its five games filmed 453 to 501 pictures a second of 1920×1440, for 10.6 threads'
+worth of processor. Three games now take about three threads' worth for 620, which is 10.4 times as fast as played.
+
+**What another program notices.** One that wants the processor for 4 ms at a time, with the three games at 1920×1440 on the same
+six threads:
+
+| | Nothing else running | 1.2.3 | Now |
+|---|---|---|---|
+| Those 4 ms took, 95 in 100 times at most | 4.3 ms | 10.2 ms | 4.3 ms |
+| 99 in 100 times at most | 4.5 ms | 14.8 ms | 5.4 ms |
+| The worst | 4.6 ms | 17.0 ms | 6.0 ms |
+| It woke late, 95 in 100 times at most | 0.1 ms | 3.0 ms | 0.3 ms |
+| It waited for the graphics card to do next to nothing, 95 in 100 times at most | 0.1 ms | 1.7 ms | 0.6 ms |
+
+**The graphics card makes the colours.** A game used to read each picture back with four bytes a pixel and make it NV12 on the
+processor, which was a quarter of all that an export used. Now the card draws it as NV12 into a target a quarter as wide, each
+pixel of which is four bytes of NV12, and three eighths of the bytes are read back (`Launcher/pc/nv12-card.h`, and
+`GenerateNv12PixelShader` in the emulator). Where a card can't, the processor does it as before, and the game's log says which
+of them it was. The copy into the shared memory goes past the processor's cache: 0.21 ms instead of 0.41 ms for a picture of
+1920×1440.
+
+**The card fetches the pictures itself.** FFmpeg gave NVIDIA's encoder each picture by having the processor copy it into memory
+of the driver's that is slow to write, an eighth of all that an export used. Now its reader registers the shared memory with the
+driver, and the card copies each picture out of it (`-ring_card 1`). On 4,000 pictures of 1920×1440 that takes 0.45 ms of
+processor time a picture instead of 1.03 ms, for the same file to the byte. At most six pictures are on the card at once. The
+launcher tries this way first with an NVIDIA card, and the one before it if it doesn't work.
+
+**A lower priority.** The games and encoders of a video run at nice 10 on Linux and at below normal on Windows, where the
+graphics card is asked to do theirs last too. A game that films had asked Windows for a raised priority on the card, and the
+emulator for a raised one on the processor, as when they are played. Wine's server and services stay as they are, because a game
+that is played may use the same ones. On Linux the graphics card shares its time equally: DXVK has no setting for it.
+
+**As many games as the encoder can take.** It is the limit now, and a game that waits for it only costs memory (380 to 480 MB).
+So a video with a graphics card's encoder takes as many games as fill it and one more, where the processor has room for them:
+
+| Size | One PC game alone, pictures a second | NVIDIA's encoder alone | PC games | Emulators |
+|---|---|---|---|---|
+| 960×720 | 701 to 887 | 2,098 | 7 | 8 |
+| 1440×1080 | 652 to 869 | 1,072 | 4 | 6 |
+| 1920×1440 | 523 to 563 | 631 | 3 | 4 |
+| 2880×2160 | 232 to 267 | 268 | 2 | 3 |
+
+One emulator alone makes 210 to 260 of 1920×1440. AMD's and Intel's encoders are taken to be as fast as NVIDIA's.
+
+**The encoder's settings stay.** Where the games fill it, it gets the plainer profile, as it did from three games on.
+
+| NVIDIA's encoder alone, 1920×1440 | Pictures a second | MB a second of video |
+|---|---|---|
+| H.264 high, `p1`, quality 20 (where the games don't fill it) | 568 to 571 | 5.1 |
+| H.264 baseline (where they do) | 631 | 5.9 |
+| The same with one reference picture | 641 to 643 | 6.0 |
+| H.264 high without CABAC | 615 | |
+| H.264 high, `p2` | 528 | |
+| H.264 high, tuned for low latency | 530 to 539 | |
+| H.265 `p1`, quality 20 | 520 | 5.0 |
+| H.265 `p1`, quality 23 | 547 | 3.3 |
+
+So H.265 would make smaller files, not faster ones.
+
+**The same pictures.** Compared without loss with 1.2.3's, 600 pictures of the PC run at 960×720 are at most 2 apart of 255 (94%
+of the light and 85% of the colour are equal, and all but a few of the others are 1 apart). 319 of a GameCube run are at most 1
+apart, with Vulkan and with OpenGL. `Launcher/pc/video-test.c` checks this at six sizes, whatever the game has set on its device,
+and that the device is as it was afterwards. It runs on Windows in every pull request. That found what Wine and DXVK don't show:
+while a block of settings is recorded, Windows has other functions in the device's table, and puts its own back afterwards, not
+Podrace's.
+
+**Not checked:** all 12 threads at once with this change, an NVIDIA card on Windows, where the driver may refuse the shared memory
+and copy each picture itself, AMD's and Intel's cards, and a GameCube run with Direct3D.
 
 ## Waits on the Replays page
 

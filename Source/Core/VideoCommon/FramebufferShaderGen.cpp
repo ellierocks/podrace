@@ -328,6 +328,50 @@ std::string GenerateTextureCopyPixelShader()
   return code.GetBuffer();
 }
 
+std::string GenerateNv12PixelShader()
+{
+  ShaderCode code;
+  EmitUniformBufferDeclaration(code);
+  code.Write("{{\n"
+             "  int4 src_rect;\n"  // Left, top, width and height.
+             "}};\n\n");
+  EmitSamplerDeclarations(code, 0, 1, false);
+  EmitPixelMainDeclaration(
+      code, 1, 0, "float4",
+      "float3 Pixel(int x, int y)\n"
+      "{\n"
+      "  int2 at = src_rect.xy + min(int2(x, y), src_rect.zw - int2(1, 1));\n"
+      "  return texelFetch(samp0, int3(at, 0), 0).rgb;\n"
+      "}\n"
+      "float3 Square(int x, int y)\n"
+      "{\n"
+      "  return (Pixel(x, y) + Pixel(x + 1, y) + Pixel(x, y + 1) + Pixel(x + 1, y + 1)) * 0.25f;\n"
+      "}\n",
+      true);
+  code.Write("{{\n"
+             "  int x = int(frag_coord.x) * 4;\n"
+             "  int y = int(frag_coord.y);\n"
+             "  if (y < src_rect.w)\n"
+             "  {{\n"
+             "    float3 light = float3(0.182586f, 0.614231f, 0.062007f);\n"
+             "    ocol0 = float4(dot(Pixel(x, y), light), dot(Pixel(x + 1, y), light),\n"
+             "                   dot(Pixel(x + 2, y), light), dot(Pixel(x + 3, y), light)) +\n"
+             "            16.0f / 255.0f;\n"
+             "  }}\n"
+             "  else\n"
+             "  {{\n"
+             "    y = (y - src_rect.w) * 2;\n"
+             "    float3 u = float3(-0.100644f, -0.338572f, 0.439216f);\n"
+             "    float3 v = float3(0.439216f, -0.398942f, -0.040274f);\n"
+             "    float3 left = Square(x, y);\n"
+             "    float3 right = Square(x + 2, y);\n"
+             "    ocol0 = float4(dot(left, u), dot(left, v), dot(right, u), dot(right, v)) +\n"
+             "            128.0f / 255.0f;\n"
+             "  }}\n"
+             "}}\n");
+  return code.GetBuffer();
+}
+
 std::string GenerateColorPixelShader()
 {
   ShaderCode code;

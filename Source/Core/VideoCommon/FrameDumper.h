@@ -20,6 +20,8 @@
 class AbstractStagingTexture;
 class AbstractTexture;
 class AbstractFramebuffer;
+class AbstractPipeline;
+class AbstractShader;
 
 class FrameDumper
 {
@@ -63,8 +65,12 @@ private:
   // Checks that the frame dump readback texture exists and is the correct size.
   bool CheckFrameDumpReadbackTexture(u32 target_width, u32 target_height);
 
-  // Asynchronously encodes the specified pointer of frame data to the frame dump.
-  void DumpFrameData(const u8* data, int w, int h, int stride, const FrameState& state);
+  // Draws this part of a texture into m_nv12_texture, as a video's encoder takes it. Returns false
+  // if the GPU can't, and the dumping thread has to do it.
+  bool DrawNv12(const AbstractTexture* texture, const MathUtil::Rectangle<int>& rect);
+
+  // Asynchronously encodes the specified frame to the frame dump.
+  void DumpFrameData(const FrameData& frame);
 
   // Gives the queued frames to the dumping thread, oldest first. Waits for the GPU and that thread
   // only while more than this many are left, and otherwise stops at the first that isn't ready.
@@ -82,8 +88,8 @@ private:
   // Set by frame dump thread on frame completion.
   Common::Event m_frame_dump_done;
 
-  // Holds emulation state during the last swap when dumping.
-  FrameState m_last_frame_state;
+  // The last frame, without its data: with the emulation state during the swap.
+  FrameData m_last_frame;
 
   // Communication of frame between video and dump threads.
   FrameData m_frame_dump_data;
@@ -92,12 +98,20 @@ private:
   std::unique_ptr<AbstractTexture> m_frame_dump_render_texture;
   std::unique_ptr<AbstractFramebuffer> m_frame_dump_render_framebuffer;
 
+  // Made for a replay's video, and kept until the emulator closes.
+  std::unique_ptr<AbstractShader> m_nv12_shader;
+  std::unique_ptr<AbstractPipeline> m_nv12_pipeline;
+  std::unique_ptr<AbstractTexture> m_nv12_texture;
+  std::unique_ptr<AbstractFramebuffer> m_nv12_framebuffer;
+  bool m_nv12_failed = false;
+
   // The last frame is copied into the readback texture, waits in flight for the GPU to do that, and
   // is the output texture while the dumping thread reads it. Then its texture is spare.
   struct FrameInFlight
   {
     std::unique_ptr<AbstractStagingTexture> texture;
-    FrameState state;
+    // Its data and stride are known once the texture is mapped.
+    FrameData frame;
   };
   std::unique_ptr<AbstractStagingTexture> m_frame_dump_readback_texture;
   std::deque<FrameInFlight> m_frame_dump_in_flight;

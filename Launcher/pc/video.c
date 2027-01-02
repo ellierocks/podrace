@@ -3,6 +3,7 @@
 #include "video.h"
 #include "movie.h"
 #include "nv12.h"
+#include "nv12-card.h"
 #include "soft-sound.h"
 
 #include <math.h>
@@ -32,7 +33,10 @@ static struct {
     uint64_t from;             // Where this game's part begins, in ns on the recording's clock.
     BOOL shown;                // The step has its picture.
     unsigned others;           // Pictures from a loading screen since the step began.
+    // The step's picture at the video's size. The card makes it NV12 before it is read back, if it can.
     IDirect3DSurface9 *small;
+    Nv12Card card;
+    BOOL by_processor;
     Taken taken[COPIES];
     unsigned first, count;
     uint8_t *nv12; // A picture as it is sent through the socket.
@@ -197,15 +201,22 @@ static uint8_t *free_slot(uint32_t *slot) {
     return video.ring + (size_t)*slot * (video.width * video.height * 3 / 2);
 }
 
-// Makes one picture into what an encoder takes as it is, three eighths of the bytes, and sends it or says
-// which slot of the shared memory it is in.
+// Writes one picture as an encoder takes it, NV12, which is three eighths of the bytes.
+static void write_picture(const Taken *t, uint8_t *to) {
+    if (video.by_processor)
+        nv12_from(t->bits, t->pitch, (int)video.width, (int)video.height, 2, 0, TRUE, to);
+    else
+        nv12_card_copy(t->bits, t->pitch, (int)video.width, (int)video.height, to);
+}
+
+// Sends one picture, or says which slot of the shared memory it is in.
 static void send_picture(const Taken *t) {
     uint32_t size[3] = {video.width, video.height}, bytes = video.width * video.height * 3 / 2;
     if (video.ring) {
-        nv12_from(t->bits, t->pitch, (int)video.width, (int)video.height, 2, 0, TRUE, free_slot(&size[2]));
+        write_picture(t, free_slot(&size[2]));
         put_record(PICTURE, IN_RING, t->ns, size, sizeof(size), NULL, 0);
     } else {
-        nv12_from(t->bits, t->pitch, (int)video.width, (int)video.height, 2, 0, TRUE, video.nv12);
+        write_picture(t, video.nv12);
         put_record(PICTURE, NV12, t->ns, size, 2 * sizeof(size[0]), video.nv12, bytes);
     }
     ++video.pictures;
@@ -275,14 +286,23 @@ static void drop(IDirect3DSurface9 **surface) {
     *surface = NULL;
 }
 
-static BOOL surfaces(IDirect3DDevice9 *device) {
+static BOOL surfaces(IDirect3DDevice9 *device, const IDirect3DDevice9Vtbl *own) {
+    if (!video.small && !video.by_processor) {
+        video.by_processor = !nv12_card_open(&video.card, device, own, video.width, video.height) ||
+                             FAILED(video.card.picture->lpVtbl->GetSurfaceLevel(video.card.picture, 0, &video.small));
+        fprintf(stderr, "Podrace PC: video: the %s makes its colours\n", video.by_processor ? "processor" : "graphics card");
+    }
     if (!video.small && FAILED(device->lpVtbl->CreateRenderTarget(device, video.width, video.height, D3DFMT_X8R8G8B8,
                                                                   D3DMULTISAMPLE_NONE, 0, FALSE, &video.small, NULL)))
         return FALSE;
+    // What is read back is the card's NV12, four bytes of it to a pixel, or the picture itself.
+    UINT width = video.by_processor ? video.width : (video.width + 3) / 4;
+    UINT height = video.by_processor ? video.height : video.height * 3 / 2;
     for (unsigned i = 0; i < COPIES; ++i)
         if (!video.taken[i].copy &&
-            FAILED(device->lpVtbl->CreateOffscreenPlainSurface(device, video.width, video.height, D3DFMT_X8R8G8B8,
-                                                               D3DPOOL_SYSTEMMEM, &video.taken[i].copy, NULL)))
+            FAILED(device->lpVtbl->CreateOffscreenPlainSurface(
+                device, width, height, video.by_processor ? D3DFMT_X8R8G8B8 : D3DFMT_A8R8G8B8, D3DPOOL_SYSTEMMEM,
+                &video.taken[i].copy, NULL)))
             return FALSE;
     return TRUE;
 }
@@ -313,19 +333,19 @@ void video_loading(BOOL now) {
         LeaveCriticalSection(&video.lock);
 }
 
-void video_picture(IDirect3DDevice9 *device, IDirect3DSurface9 *from, BOOL main) {
+void video_picture(IDirect3DDevice9 *device, const IDirect3DDevice9Vtbl *own, IDirect3DSurface9 *from, BOOL main) {
     EnterCriticalSection(&video.lock);
     uint64_t ns = soft_sound_now();
     BOOL wanted = video.seen && !(main && video.shown);
     // A movie is read a picture at a time, each with its sound, so it is read before the part as well.
-    if (video.begun && !video.seen && main && movie_on() && surfaces(device))
+    if (video.begun && !video.seen && main && movie_on() && surfaces(device, own))
         movie_draw(device, video.small, &(RECT){0, 0, (LONG)video.width, (LONG)video.height});
     if (!main) {
         // A loading screen, at the 60 it goes at. It stays when it has more than the load took.
         ns += ++video.others * SOFT_STEP;
         wanted = wanted && ns + SOFT_STEP <= soft_sound_next();
     }
-    if (wanted && surfaces(device)) {
+    if (wanted && surfaces(device, own)) {
         video.shown = video.shown || main;
         Taken *t = &video.taken[(video.first + video.count) % COPIES];
         // Its last picture has been sent by now, or nearly.
@@ -333,8 +353,10 @@ void video_picture(IDirect3DDevice9 *device, IDirect3DSurface9 *from, BOOL main)
         HRESULT result = device->lpVtbl->StretchRect(device, from, NULL, video.small, NULL, D3DTEXF_LINEAR);
         if (SUCCEEDED(result) && main && movie_on())
             movie_draw(device, video.small, &(RECT){0, 0, (LONG)video.width, (LONG)video.height});
+        if (SUCCEEDED(result) && !video.by_processor)
+            result = nv12_card_draw(&video.card, device, own, video.width, video.height);
         if (SUCCEEDED(result))
-            result = device->lpVtbl->GetRenderTargetData(device, video.small, t->copy);
+            result = device->lpVtbl->GetRenderTargetData(device, video.by_processor ? video.small : video.card.target, t->copy);
         if (SUCCEEDED(result)) {
             t->ns = ns;
             if (++video.count == BEHIND)
@@ -352,6 +374,7 @@ void video_lost(void) {
     EnterCriticalSection(&video.lock);
     send_all();
     drop(&video.small);
+    nv12_card_close(&video.card);
     for (unsigned i = 0; i < COPIES; ++i)
         drop(&video.taken[i].copy);
     LeaveCriticalSection(&video.lock);

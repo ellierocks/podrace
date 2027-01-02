@@ -1257,7 +1257,7 @@ impl App {
                 } else if pc {
                     self.delete_pc_run(&self.pc_run_files(path))
                 } else {
-                    replays::delete(path)
+                    self.delete_gc_replay(path)
                 };
                 if let Err(e) = result {
                     let why = if on_card { crate::sd_cards::why(&e) } else { e.to_string() };
@@ -3210,6 +3210,8 @@ mod tests {
                 replay.path.clone()
             };
             let files = app.pc_run_files(&path);
+            // What a game keeps of it to jump to, and of another one.
+            let (jumps, others) = crate::jump_files::tests::some(&app.dirs, &path, pc);
             let left = |app: &mut App| {
                 // As when the list is read again.
                 let deleted = attempts::Deleted::load(&root);
@@ -3231,6 +3233,7 @@ mod tests {
                 delete(&mut app, attempt);
                 assert_eq!(left(&mut app), rest, "pc={pc}");
                 assert!(files.iter().all(|file| file.is_file()));
+                assert!(jumps.exists());
             }
             // What goes with the last one is all there is.
             app.confirm_delete = Some(RunKey { path: path.clone(), attempt: 1 });
@@ -3240,6 +3243,12 @@ mod tests {
             app.confirm_delete = None;
             delete(&mut app, 1);
             assert!(!files.iter().any(|file| file.exists()), "pc={pc}");
+            // That goes on another thread.
+            let asked = std::time::Instant::now();
+            while jumps.exists() && asked.elapsed().as_secs() < 20 {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            assert!(!jumps.exists() && others.exists(), "pc={pc}");
             assert_eq!(std::fs::read_dir(&root).unwrap().filter(|e| !e.as_ref().unwrap().path().is_dir()).count(), 0);
         }
     }

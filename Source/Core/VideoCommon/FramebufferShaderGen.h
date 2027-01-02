@@ -15,6 +15,9 @@ std::string GenerateScreenQuadVertexShader();
 std::string GeneratePassthroughGeometryShader(u32 num_tex, u32 num_colors);
 std::string GenerateTextureCopyVertexShader();
 std::string GenerateTextureCopyPixelShader();
+// A picture as NV12 (Core/Rollback/Nv12.h), for a target of a quarter of its width and three halves
+// of its height: each pixel is four bytes of NV12. Goes with the screen quad vertex shader.
+std::string GenerateNv12PixelShader();
 std::string GenerateResolveColorPixelShader(u32 samples);
 std::string GenerateResolveDepthPixelShader(u32 samples);
 std::string GenerateClearVertexShader();

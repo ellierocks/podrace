@@ -11,6 +11,7 @@ use std::time::Duration;
 
 use crate::checks::{Check, Outcome};
 use crate::attempts::Attempt;
+use crate::jump_files::gc_folder;
 use crate::replays;
 use crate::settings::Settings;
 use crate::Event;
@@ -113,9 +114,6 @@ pub struct Game {
     stdin: Arc<Mutex<Option<ChildStdin>>>,
     pub log: PathBuf,
 }
-
-/// Where the emulator keeps states to jump to, in its user directory.
-const SEEK_CACHE: &str = "Cache/ReplaySeek";
 
 /// Plays a replay ahead of the window that is watched, unseen and silent, and stores its states in
 /// that window's cache, so jumps are quick on a first viewing too (LinkReplay.h).
@@ -264,7 +262,7 @@ impl Checker {
         let disc = settings.disc.as_ref().ok_or("Choose your game disc first.")?;
         let files = replays::PlaybackFiles::open(&plan.path, plan.attempt.as_ref())
             .map_err(|error| format!("Couldn't open the replay: {error}"))?;
-        let cache = user.join(SEEK_CACHE);
+        let cache = gc_folder(user, &emulator);
         let mut ahead = PlayAhead::new(&emulator, settings, &cache, disc, &files, HELPERS, done, |command| {
             replay_env(command, plan, &files, &plan.seat_names)
         })
@@ -372,7 +370,7 @@ impl Filming {
             }
             command
                 // The states that a check stored let a part start in the middle of the run.
-                .env("ORCA_LINK_REPLAY_CACHE", dirs.user.join(SEEK_CACHE))
+                .env("ORCA_LINK_REPLAY_CACHE", gc_folder(&dirs.user, &emulator))
                 .env_remove("ORCA_LINK_REPLAY_FOLLOW")
                 .env_remove("ORCA_LINK_REPLAY_VIEW")
                 .env_remove("ORCA_LINK_REPLAY_PREPARE")
@@ -383,7 +381,7 @@ impl Filming {
             if !whole || index + 1 < parts.len() {
                 command.env("ORCA_LINK_REPLAY_TO", last.to_string());
             }
-            no_console(&mut command);
+            crate::background::gives_way(&mut command);
             let mut child = command.spawn().map_err(|e| format!("Couldn't start the emulator {}: {e}", emulator.display()))?;
             let stdout = child.stdout.take().unwrap();
             filming.children.push(child);
@@ -794,7 +792,7 @@ impl Game {
                 if let Some(path) = record {
                     command.env("ORCA_LINK_RECORD", path);
                     // It keeps a state at each level, to jump to as soon as the replay opens.
-                    command.env("ORCA_LINK_REPLAY_CACHE", user.join(SEEK_CACHE));
+                    command.env("ORCA_LINK_REPLAY_CACHE", gc_folder(user, emulator));
                 }
             }
             Launch::Replay(plan) if plan.live => {
@@ -820,7 +818,7 @@ impl Game {
                 if from > 0 {
                     command.env("ORCA_LINK_REPLAY_FROM", from.to_string());
                 }
-                let cache = user.join(SEEK_CACHE);
+                let cache = gc_folder(user, emulator);
                 let (replay, events, wake) = (plan.path.clone(), events.clone(), wake.clone());
                 let seen = move |result: Result<Check, String>| {
                     // Closing the window stops it halfway, which is no matter.
