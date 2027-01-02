@@ -640,17 +640,16 @@ static BOOL copy_strip(GraphicsContent *c, BOOL write) {
     return strip.texture && (!c || copy_contents(&like, (IUnknown *)strip.texture, c, write));
 }
 
-static void copy_exposure(unsigned number, BOOL to_game) {
+static BOOL copy_exposure(unsigned number, BOOL to_game) {
     // The game has two, for the last one and the next.
     IDirect3DSurface9 *theirs = ((IDirect3DSurface9 **)0x2c1b684)[!*(const DWORD *)0x2c1b6b0], *ours;
     const RECT at = {number % EXPOSURES, 0, number % EXPOSURES + 1, 1};
     if (!theirs || !copy_strip(NULL, FALSE) || FAILED(strip.texture->lpVtbl->GetSurfaceLevel(strip.texture, 0, &ours)))
-        return;
-    if (to_game)
-        device->lpVtbl->StretchRect(device, ours, &at, theirs, NULL, D3DTEXF_NONE);
-    else
-        device->lpVtbl->StretchRect(device, theirs, NULL, ours, &at, D3DTEXF_NONE);
+        return FALSE;
+    HRESULT done = to_game ? device->lpVtbl->StretchRect(device, ours, &at, theirs, NULL, D3DTEXF_NONE)
+                           : device->lpVtbl->StretchRect(device, theirs, NULL, ours, &at, D3DTEXF_NONE);
     ours->lpVtbl->Release(ours);
+    return SUCCEEDED(done);
 }
 
 static void find_exposure(unsigned number) {
@@ -663,9 +662,8 @@ static void find_exposure(unsigned number) {
             strip.count = e->count;
         }
     }
-    if (strip.last - number >= strip.count)
+    if (strip.last - number >= strip.count || !copy_exposure(number, TRUE))
         return;
-    copy_exposure(number, TRUE);
     *(BYTE *)0x2c1b6b8 = TRUE; // After a lost device the game would start with what this picture needs.
 }
 
@@ -678,9 +676,8 @@ static void expose(int flag) {
     if (!drawn)
         return;
     exposed = R->exposures;
-    if (strip.last - exposed < strip.count)
+    if (strip.last - exposed < strip.count || !copy_exposure(exposed, FALSE))
         return;
-    copy_exposure(exposed, FALSE);
     strip.count = exposed == strip.last + 1 ? min(strip.count + 1, EXPOSURES) : 1;
     strip.last = exposed;
 }

@@ -475,7 +475,7 @@ static BOOL load_moment(uint32_t at, int *flag) {
 // also fits a game that came from the middle of a room.
 static BOOL use_moment(uint32_t expected, uint32_t *actual) {
     uint32_t words[STATE_WORDS];
-    if (!trusted || replay_cache_nearest(frame) != frame || !snapshot_allowed(step_flag))
+    if (!trusted || replay_cache_hash(frame) != expected || !snapshot_allowed(step_flag))
         return FALSE;
     replay_audio_silence(); // It comes back as the picture is shown.
     if (load_moment(frame, step_flag))
@@ -559,7 +559,7 @@ static void recover(void) {
         return;
     if (movable())
         ((void (*)(void))0x521700)();
-    else if (((HRESULT (*)(void))0x527750)() == D3DERR_DEVICENOTRESET)
+    else if (frame < rec->frame_count && !movie_on() && ((HRESULT (*)(void))0x527750)() == D3DERR_DEVICENOTRESET)
         InterlockedCompareExchange(&req_step_fwd, 1, 0); // With no moment to come from, it takes a step.
 }
 
@@ -570,6 +570,15 @@ static void start_from_moment(void) {
     come_again();
 }
 void replay_device_reset(void) { start_from_moment(); }
+
+// Once the game that prepares has got past something that this one couldn't put right, this one can go on from there.
+static void fetch_missed(void) {
+    if (!missed || replay_cache_alone())
+        return;
+    replay_cache_poll();
+    if (replay_cache_nearest(max(frame, seek_target)) >= missed)
+        start_from_moment();
+}
 
 static void begin_room(void) {
     if (live.on) {
@@ -599,7 +608,8 @@ static void capture_local_checkpoints(void) {
         return;
     // A text counts how long it has been going.
     BOOL needed = replay_text.on ? !*(const float *)0x792e4c : frame == state_base() || frame == put_right;
-    replay_cache_step(frame, *room_flag, needed);
+    if (!missed) // No one should come back to what isn't right.
+        replay_cache_step(frame, *room_flag, step_hash, needed);
     if (preparing && replay_cache_complete())
         finish();
     if (preparing || replay_text.on)
@@ -638,6 +648,23 @@ static unsigned steps_past_end;
 static void leave_for(unsigned part, uint32_t target) {
     tell_launcher("jump", "%u/%u/%u", parts[part].offset + target, (unsigned)speed_idx, (unsigned)paused_flag);
     TerminateProcess(GetCurrentProcess(), 0);
+}
+
+static void start_again(unsigned part, uint32_t target) {
+    DWORD was_paused = InterlockedCompareExchange(&paused_flag, 0, 0) ? 1u : 0u;
+    DWORD spd = (DWORD)InterlockedCompareExchange(&speed_idx, 0, 0) & 7u;
+    DWORD code = REPLAY_SEEK_MAGIC | (spd << 25) | (was_paused << 24) | (replay_ui_hidden() ? 1u << 23 : 0) |
+                 (target & 0x007fffffu);
+    if (part_count > 1)
+        leave_for(part, target); // The runner would go back to the part it was started with.
+    say("starting again at frame %u", target);
+    TerminateProcess(GetCurrentProcess(), code);
+}
+
+void replay_start_again(void) {
+    if (preparing)
+        replay_stop_now();
+    start_again(seek_target ? seek_part : (unsigned)(rec - parts), seek_target ? seek_target : frame);
 }
 
 static BOOL enter_part(unsigned part) {
@@ -835,14 +862,7 @@ static BOOL handle_seek_request(unsigned part, uint32_t target) {
 
     // Outside the live history, restart from recorded inputs
     // with PODRACE_PC_REPLAY_FROM=target, preserving pause state and playback speed.
-    DWORD was_paused = InterlockedCompareExchange(&paused_flag, 0, 0) ? 1u : 0u;
-    DWORD spd = (DWORD)InterlockedCompareExchange(&speed_idx, 0, 0) & 7u;
-    DWORD code = REPLAY_SEEK_MAGIC | (spd << 25) | (was_paused << 24) | (replay_ui_hidden() ? 1u << 23 : 0) |
-                 (target & 0x007fffffu);
-    if (part_count > 1)
-        leave_for(part, target); // The runner would go back to the part it was started with.
-    say("replay seeking backward across rooms to frame %u (restart)", target);
-    TerminateProcess(GetCurrentProcess(), code);
+    start_again(part, target);
     return FALSE;
 }
 
@@ -854,11 +874,7 @@ void replay_play_frame(PadWord out[2]) {
         seek_started = pacing_now_ms();
     if (!fast && !video_on())
         replay_ui_poll_pad();
-    if (missed) {
-        replay_cache_poll();
-        if (replay_cache_nearest(max(frame, seek_target)) >= missed)
-            start_from_moment();
-    }
+    fetch_missed();
     LONG pending_seek = InterlockedExchange(&req_seek, 0);
     unsigned part = req_part;
     if (live.on)
@@ -1062,6 +1078,7 @@ void replay_pause_loop(void) {
         window_answered();
         replay_ui_poll_pad();
         replay_ui_poll_drag();
+        fetch_missed();
         double now = pacing_now_ms();
         if (now - last_beat >= 1000.0) {
             // The watchdog counts shown/other pictures, never skipped simulation frames.

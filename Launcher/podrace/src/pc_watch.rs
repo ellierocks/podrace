@@ -399,11 +399,15 @@ fn folder(data: &Path) -> PathBuf {
     data.join("pc-seek")
 }
 
-/// Whether the game that wrote this file got to the end of the replay.
+/// Whether the game that wrote this file got to the end of the replay, and nothing is cut off.
 fn complete(moments: &Path) -> bool {
     let mut head = [0; 40];
-    let read = File::open(moments).and_then(|mut file| file.read_exact(&mut head));
-    read.is_ok() && head.starts_with(b"PODRSEEK") && head[36..] != [0; 4]
+    let read = File::open(moments).and_then(|mut file| {
+        file.read_exact(&mut head)?;
+        file.metadata()
+    });
+    let number = |at: usize| u32::from_le_bytes([head[at], head[at + 1], head[at + 2], head[at + 3]]);
+    head.starts_with(b"PODRSEEK") && number(36) != 0 && read.is_ok_and(|file| file.len() >= u64::from(number(32)) * 16)
 }
 
 /// Deletes those that were watched or made longest ago.
@@ -879,9 +883,12 @@ mod tests {
         head[..8].copy_from_slice(b"PODRSEEK");
         fs::write(file.path(), head).unwrap();
         assert!(!complete(file.path()));
+        head[32] = 4; // It ends after four times 16 bytes.
         head[36] = 1;
         fs::write(file.path(), head).unwrap();
         assert!(complete(file.path()));
+        fs::write(file.path(), &head[..60]).unwrap();
+        assert!(!complete(file.path()));
         fs::write(file.path(), &head[..38]).unwrap();
         assert!(!complete(file.path()));
     }

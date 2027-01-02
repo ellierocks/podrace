@@ -422,7 +422,8 @@ Without a hidden game the one being watched keeps moments of its own. If it has 
 the requested frame, it starts again from the recorded inputs, keeping the speed and pause setting.
 
 The file of moments fits only the same version of Podrace, mods, names and resolution, and never leaves
-the computer. It works with untrusted recordings too. File states keep their trust checks. One only
+the computer. Everything in it is checked as it's read, and a damaged one is made again. It works with untrusted
+recordings too. File states keep their trust checks. One only
 fits a game that played its room from the start, so after a jump the moment from that frame is used
 in its place. A jump, even to the first frame of another part of a combined run, makes that viewing
 ineligible for verification. Play from the beginning without seeking to check the recording.

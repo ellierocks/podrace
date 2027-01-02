@@ -38,7 +38,14 @@ static struct {
 
 static void open_track(const DWORD *a) {
     typedef void (*Open)(DWORD, DWORD, DWORD, DWORD, DWORD, DWORD, DWORD, DWORD, DWORD, DWORD, DWORD);
+    Track *last = a[1] < STREAMS ? tracks[a[1]] : NULL;
+    EnterCriticalSection(streaming);
+    if (last && last->file) { // The game leaves it open.
+        mmioClose(last->file, 0);
+        last->file = NULL;
+    }
     ((Open)0x4e6420)(a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7], a[8], a[9], a[10]);
+    LeaveCriticalSection(streaming);
 }
 
 // A track can be opened ahead, to wait until it is played. That is one of its options, in the last of them.
@@ -147,15 +154,8 @@ BOOL replay_audio_install(void) { return effects_install_output(playback_output)
 void replay_audio_never(void) { silent = never = TRUE; }
 
 static void close_streams(void) {
-    EnterCriticalSection(streaming);
-    for (DWORD id = 0; id < STREAMS; ++id) {
+    for (DWORD id = 0; id < STREAMS; ++id)
         ((void (*)(DWORD))0x4e6300)(id);
-        if (tracks[id] && tracks[id]->file) { // The game leaves it open.
-            mmioClose(tracks[id]->file, 0);
-            tracks[id]->file = NULL;
-        }
-    }
-    LeaveCriticalSection(streaming);
 }
 
 void replay_audio_silence(void) {

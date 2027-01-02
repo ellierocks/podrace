@@ -91,6 +91,7 @@ void replay_cycle_speed(void);
 void replay_reset_speed(void);
 void replay_jump_level(int direction);
 void replay_stop_now(void);
+void replay_start_again(void); // In another game, at the same place.
 
 // The words every check of the game's state covers, and their hash, which also covers what the mods
 // that change the game keep.
