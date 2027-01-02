@@ -1,7 +1,7 @@
 # Troubleshooting
 
-What the launcher's messages mean, what to try for each, and what to send when something went wrong. To set Podrace up, see
-the [GameCube](GC-GUIDE.md) or [PC](PC-GUIDE.md) guide.
+What the launcher's messages mean, what to try for each, and what to send when something went wrong, for both versions of the
+game. To set Podrace up, see the [GameCube](GC-GUIDE.md) or [PC](PC-GUIDE.md) guide.
 
 **First, two things that solve most of it:**
 
@@ -15,8 +15,9 @@ the [GameCube](GC-GUIDE.md) or [PC](PC-GUIDE.md) guide.
 | Something dropped during a run | [Mid-run drops](#mid-run-drops) |
 | A run ended by itself | [GameCube](#how-a-gamecube-run-ended) or [PC](#how-a-pc-run-ended) |
 | A replay stops, or isn't verified | [Solo runs and replays](#solo-runs-and-replays) |
-| Wine, DXVK, or a controller on Linux | [PC version on Linux](#pc-version-on-linux) |
-| The game stutters | [GameCube performance](GC-GUIDE.md#performance), or [the PC guide](PC-GUIDE.md#if-something-goes-wrong) |
+| The game stutters | Performance on [GameCube](GC-GUIDE.md#performance) or [PC](PC-GUIDE.md#performance), or [only in co-op](CO-OP.md#if-only-co-op-stutters) |
+| A controller is missing or drifts | [Controls](CONTROLS.md), or [on Linux](#controller-doesnt-show-up-or-shows-up-twice) |
+| Wine or DXVK | [PC version on Linux](#pc-version-on-linux) |
 
 ## Installing and updating
 
@@ -90,11 +91,11 @@ The zip contains:
 
 | File | What it holds |
 |---|---|
-| `about.txt` | The Podrace version, your OS, the emulator's path and the emulator's data folder. After a co-op run, also when each run since you opened Podrace started and its id. Your partner's report has the same ids, so the two can be matched. |
+| `about.txt` | The Podrace version, your OS, and where the GameCube version's emulator and its data are. After a co-op run, also when each run since you opened Podrace started and its id. Your partner's report has the same ids, so the two can be matched. |
 | `settings.json` | Your launcher settings. A TURN user and password are replaced by `(set, not exported)`. |
 | `launcher.txt` | The launcher's own messages from this session, as shown in the room's chat. What you and your partner typed there is left out, and so is the room's code. |
-| `Logs/` | The emulator's logs (`podrace-run.log`, `podrace-solo.log`, `podrace-replay.log`) and, if present, the PC game's logs (`pc-game.log`, `pc-run.log`, `pc-replay.log`), up to ten earlier runs of each (`podrace-run.N.log`, `pc-game.N.log`, and so on) and any small minidumps from a PC crash or freeze (`.dmp`). A log over 8 MB keeps its last 8 MB, since the end of a run explains how it ended. |
-| `Config/Dolphin.ini`, `Config/GFX.ini` | The emulator options the run used. No other config files are included, because some hold logins. |
+| `Logs/` | The [logs](#reading-a-run-log) of both versions, with up to ten earlier runs of each (`podrace-run.N.log`, `pc-run.N.log`, and so on), and any small minidumps from a PC crash or freeze (`.dmp`). A log over 8 MB keeps its last 8 MB, since the end of a run explains how it ended. |
+| `Config/Dolphin.ini`, `Config/GFX.ini` | The options of the GameCube version's emulator. No other config files are included, because some hold logins. |
 
 The zip does not include your disc image, your replays, your Gecko codes, the files of mods you added or your memory cards.
 Your player name is in `settings.json` and in the logs, and your partner's is in the logs.
@@ -105,7 +106,13 @@ through them before you post the zip in public if that matters to you.
 
 ### Reading a run log
 
-Lines starting with `Link` in `podrace-run.log` describe the connection:
+| | GameCube | PC |
+|---|---|---|
+| **Co-op** | `podrace-run.log` | `pc-run.log` |
+| **Solo** | `podrace-solo.log` | `pc-game.log` |
+| **Replays** | `podrace-replay.log` | `pc-replay.log` |
+
+**On GameCube,** lines starting with `Link` in `podrace-run.log` describe the connection:
 
 - `Link: match … as port N with …, input delay N` when the run starts.
 - `Link: up, …` each time the link connects, with the path it took; `Link: lost; rebuilding`
@@ -117,8 +124,26 @@ link was rebuilt. Loss in only one direction usually points at one player's uplo
 - `Link: frame N: … rollbacks, … re-run frames, deepest …, … stalls, …` with rollback totals.
 - `Link: match ended at frame N (reason): …` with the reason the run ended.
 
-**Debug logs** under *Settings → Advanced* writes much more from the next game on. Turn it on only
-when an issue asks for it, and turn it off for runs.
+**Debug logs** under *Settings → Advanced*, which is there while **GameCube** is chosen, writes much more from the next game on.
+Turn it on only when an issue asks for it, and turn it off for runs.
+
+**On PC,** Podrace's own lines start with `Podrace PC:`.
+
+- `startup` has the version, your system, processor, graphics card and display mode.
+- `link path=… adapter=…` each time the two games connect. The path is `lan`, `internet`, `vpn` or `same-pc`, and the adapter
+  `cable` or `wifi`. With Wine the adapter can be wrong.
+- `input delay 1->2, in loads 4->9, …` when the delay changes.
+- `stats` about once a minute, and `summary` at the end, count everything since the start:
+  - **The connection:** `rtt_ms` is the ping: the usual one, a high one and the worst. `loss` is what didn't arrive of what the
+    other game sent. `gap_over100` is how often nothing came for more than 100 ms, and `reconnects` how often the link was
+    rebuilt. `rollbacks` is how often the game corrected a guess.
+  - **The picture:** `over25` and `over50` are how often the next picture took longer than 25 and 50 ms, in play and elsewhere.
+  - **The two games:** `desync=no` and `drift=no` if they never differed. `repaired=` is how many times Podrace put them right.
+- `late picture`: the longest waits for a picture in play, and where the time went.
+- `crash` and `freeze`: where the game was when it happened.
+- `game exited …` at the end: the code, and how long the game ran.
+
+[The PC runner](../Launcher/pc/README.md#the-log) has the rest, for people who work on Podrace.
 
 ## Messages in the launcher
 
@@ -174,7 +199,7 @@ you doesn't have or has another build of. Gecko codes are the host's, so they ne
 The room works, but the two games can't reach each other directly. This happens when both
 players are behind strict NAT (CGNAT, some mobile, campus and office networks). Connect through
 [Tailscale](https://tailscale.com) or another VPN. For the GameCube version you can also set a TURN
-relay under *Settings → Advanced*; the PC version has no relay. See
+relay under *Settings → Advanced*. The PC version has no relay. See
 [what to try](CO-OP.md#when-the-direct-link-wont-connect).
 
 **Connecting to (name)…** stays up in a PC room
@@ -186,8 +211,8 @@ Under it, Podrace says what seems to be in the way. On Windows, check that Windo
 There's no **I'm ready**
 
 The panel at the top of the room says what comes first: your partner has to join, one of you has to update,
-or the mods don't match. **Close Podrace Dolphin** means it's open from *Settings → Advanced*, and your run needs
-the same data.
+or the mods don't match. On GameCube, **Close Podrace Dolphin** means it's open from *Settings → Advanced*, and your run
+needs the same data.
 
 **The host closed the room.**
 
@@ -304,7 +329,7 @@ comes with Podrace, update or reinstall Podrace.
 
 **The emulator isn't beside Podrace.**
 
-The emulator is missing from Podrace's folder. Reinstall, or extract the whole zip again.
+The emulator, which the GameCube version runs in, is missing from Podrace's folder. Reinstall, or extract the whole zip again.
 If you keep the emulator elsewhere, set it under *Settings → Advanced*.
 
 **The replay stopped: it no longer matches the run (Desync at frame …)**
@@ -412,4 +437,5 @@ In the second one:
 | `wine` | Linux: the Wine that Podrace keeps for the PC game. It downloads it again if you delete it |
 | `pc-wine` | Linux: the folder for a Wine you installed. Podrace makes it again if it needs it |
 
-*Settings → Advanced* opens the emulator's folders, and **Open folder** on **Replays** opens the replays.
+**Open folder** on **Replays** opens the replays. While **GameCube** is chosen, *Settings → Advanced* opens the emulator's
+folder and its logs.

@@ -1,6 +1,7 @@
 # Fixes from Dolphin and YG Dolphin
 
-Podrace is its own emulator now. It takes fixes from the two it comes from, one at a time, and never merges them.
+This is about the GameCube version, which runs in an emulator of Podrace's own. It takes fixes from the two that it comes from,
+one at a time, and never merges them.
 
 - **A merge can't work.** YG Dolphin rewrote its published history, so git finds no useful common commit. Podrace has also
   removed most of what YG Dolphin works on: *Brawl*, YouGame's app, rooms for four, macOS and Android.
