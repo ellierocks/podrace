@@ -16,7 +16,7 @@ use crate::{
 };
 use sha2::{Digest, Sha256};
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     fs::{self, File},
     io::{self, BufReader, BufWriter, Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
@@ -581,21 +581,66 @@ pub fn save(run: &Run, dest: &Path) -> io::Result<()> {
     write_whole(dest, true, |file| convert(run, file))
 }
 
-/// Adds a recording to the replays in `root`.
-pub fn import(run: &Run, root: &Path) -> io::Result<PathBuf> {
-    if let Some(existing) = replays::list(root)
-        .into_iter()
-        .find(|r| r.meta.console.as_ref().is_some_and(|c| c.id == run.id))
-    {
-        return Err(io::Error::new(
-            io::ErrorKind::AlreadyExists,
-            format!("Already copied to {}", existing.path.display()),
-        ));
+/// Copies several recordings into `root`, listing the library once and writing `.copied.json` once.
+pub struct Importer<'a> {
+    root: &'a Path,
+    existing: HashMap<String, PathBuf>,
+    copied: Vec<String>,
+    dir_ready: bool,
+}
+
+impl<'a> Importer<'a> {
+    pub fn new(root: &'a Path) -> Self {
+        let mut existing = HashMap::new();
+        for replay in replays::list(root) {
+            if let Some(console) = replay.meta.console {
+                existing.entry(console.id).or_insert(replay.path);
+            }
+        }
+        Self { root, existing, copied: Vec::new(), dir_ready: false }
     }
-    fs::create_dir_all(root)?;
-    let dest = root.join(run.filename());
-    write_whole(&dest, false, |file| convert(run, file))?;
-    remember(root, [run.id.clone()]);
+
+    pub fn import(&mut self, run: &Run) -> io::Result<PathBuf> {
+        if let Some(existing) = self.existing.get(&run.id) {
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                format!("Already copied to {}", existing.display()),
+            ));
+        }
+        if !self.dir_ready {
+            fs::create_dir_all(self.root)?;
+            self.dir_ready = true;
+        }
+        let dest = self.root.join(run.filename());
+        write_whole(&dest, false, |file| convert(run, file))?;
+        self.existing.insert(run.id.clone(), dest.clone());
+        self.copied.push(run.id.clone());
+        Ok(dest)
+    }
+
+    pub fn finish(mut self) {
+        self.flush();
+    }
+
+    fn flush(&mut self) {
+        if !self.copied.is_empty() {
+            remember(self.root, std::mem::take(&mut self.copied));
+        }
+    }
+}
+
+impl Drop for Importer<'_> {
+    fn drop(&mut self) {
+        self.flush();
+    }
+}
+
+/// Adds a recording to the replays in `root`.
+#[cfg_attr(not(test), allow(dead_code))]
+pub fn import(run: &Run, root: &Path) -> io::Result<PathBuf> {
+    let mut batch = Importer::new(root);
+    let dest = batch.import(run)?;
+    batch.finish();
     Ok(dest)
 }
 
@@ -645,9 +690,8 @@ fn card_files(card: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
-fn on_cards(cards: &[PathBuf], root: &Path) -> Vec<Run> {
+fn on_cards_paths(paths: Vec<PathBuf>, root: &Path) -> Vec<Run> {
     // The index stays on this computer. A card can come back in another place, and is read again then.
-    let paths: Vec<_> = cards.iter().flat_map(|card| card_files(card)).collect();
     if paths.is_empty() {
         return Vec::new();
     }
@@ -658,6 +702,21 @@ fn on_cards(cards: &[PathBuf], root: &Path) -> Vec<Run> {
             run
         })
         .collect()
+}
+
+#[cfg(test)]
+fn on_cards(cards: &[PathBuf], root: &Path) -> Vec<Run> {
+    let paths: Vec<_> = cards.iter().flat_map(|card| card_files(card)).collect();
+    on_cards_paths(paths, root)
+}
+
+fn count_unreadable(paths: &[PathBuf], runs: &[Run]) -> usize {
+    let known: HashSet<&Path> = runs.iter().map(|run| run.path.as_path()).collect();
+    paths
+        .iter()
+        .filter(|file| !known.contains(file.as_path()))
+        .filter(|file| read(file).is_err_and(|e| e.kind() == io::ErrorKind::InvalidData))
+        .count()
 }
 
 /// Poll mounted cards without opening journals or reading their reserved sectors.
@@ -697,15 +756,19 @@ fn signature_for(cards: &[PathBuf]) -> u64 {
 
 /// How many recordings on these cards `list` left out because they're damaged or the recorder is newer than
 /// this Podrace. One with nothing in it, as the Wii was stopped before the game ran, isn't missed.
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn unreadable(cards: &[PathBuf], root: &Path) -> usize {
-    let known: HashSet<_> = on_cards(cards, root).into_iter().map(|run| run.path).collect();
-    let others = cards.iter().flat_map(|card| card_files(card)).filter(|file| !known.contains(file));
-    others.filter(|file| read(file).is_err_and(|e| e.kind() == io::ErrorKind::InvalidData)).count()
+    let paths: Vec<_> = cards.iter().flat_map(|card| card_files(card)).collect();
+    let runs = on_cards_paths(paths.clone(), root);
+    count_unreadable(&paths, &runs)
 }
 
-/// The recordings on these cards, and which of them are among the `local` ones already.
-pub fn list(cards: &[PathBuf], root: &Path, local: &[Replay]) -> Vec<Run> {
-    let mut runs: Vec<_> = on_cards(cards, root);
+/// The recordings on these cards, which of them are among the `local` ones already, and how many
+/// files on the cards couldn't be read because they're damaged or from a newer recorder.
+pub fn list_with_unreadable(cards: &[PathBuf], root: &Path, local: &[Replay]) -> (Vec<Run>, usize) {
+    let paths: Vec<_> = cards.iter().flat_map(|card| card_files(card)).collect();
+    let mut runs = on_cards_paths(paths.clone(), root);
+    let unreadable = count_unreadable(&paths, &runs);
     let ids: HashSet<_> = local.iter().filter_map(|r| Some(&r.meta.console.as_ref()?.id)).collect();
     for run in &mut runs {
         run.copied |= ids.contains(&run.id);
@@ -719,7 +782,12 @@ pub fn list(cards: &[PathBuf], root: &Path, local: &[Replay]) -> Vec<Run> {
     // The same recording can be on two cards.
     runs.sort_by(|a, b| (a.started, a.number, &a.path).cmp(&(b.started, b.number, &b.path)).reverse());
     runs.dedup_by(|a, b| a.id == b.id);
-    runs
+    (runs, unreadable)
+}
+
+/// The recordings on these cards, and which of them are among the `local` ones already.
+pub fn list(cards: &[PathBuf], root: &Path, local: &[Replay]) -> Vec<Run> {
+    list_with_unreadable(cards, root, local).0
 }
 
 #[cfg(test)]
@@ -1405,6 +1473,124 @@ pub(crate) mod tests {
         bytes[SECTOR] = 0xff;
         fs::write(&path, &bytes).unwrap();
         assert!(read(&path).is_err());
+    }
+
+    fn fixture_numbered(path: &Path, number: u32) {
+        fixture(path);
+        let mut bytes = fs::read(path).unwrap();
+        bytes[4..8].copy_from_slice(&number.to_be_bytes());
+        for sector in bytes[SECTOR..].chunks_exact_mut(SECTOR) {
+            sector[4..8].copy_from_slice(&number.to_be_bytes());
+            let crc = crc32fast::hash(&sector[..508]);
+            sector[508..].copy_from_slice(&crc.to_be_bytes());
+        }
+        fs::write(path, bytes).unwrap();
+    }
+
+    #[test]
+    fn batch_import_lists_the_library_once() {
+        let (card, root) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let seed_path = card.path().join("seed.podrace");
+        fixture_numbered(&seed_path, 1);
+        import(&read(&seed_path).unwrap(), root.path()).unwrap();
+        let index = root.path().join(".index.json");
+        let _ = fs::remove_file(&index);
+
+        let runs: Vec<_> = (2..=5u32)
+            .map(|n| {
+                let p = card.path().join(format!("run{n}.podrace"));
+                fixture_numbered(&p, n);
+                read(&p).unwrap()
+            })
+            .collect();
+
+        let mut batch = Importer::new(root.path());
+        let copied: Vec<_> = runs.iter().map(|run| batch.import(run).unwrap()).collect();
+        batch.finish();
+
+        // `Importer::new` listed the library once before any copy was written, so `.index.json` has
+        // only the pre-existing replay; listing again per file would add the newly copied ones.
+        let stored: serde_json::Value = serde_json::from_slice(&fs::read(&index).unwrap()).unwrap();
+        assert_eq!(stored["files"].as_object().unwrap().len(), 1);
+        assert!(copied.iter().all(|path| path.is_file()));
+        let known = copied_before(root.path());
+        assert!(runs.iter().all(|run| known.contains(&run.id)));
+    }
+
+    #[test]
+    fn batch_import_copies_duplicate_recordings_on_a_card_once() {
+        let (card, root) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let (a, b) = (card.path().join("a.podrace"), card.path().join("b.podrace"));
+        fixture_numbered(&a, 7);
+        fixture_numbered(&b, 7);
+        let (run_a, run_b) = (read(&a).unwrap(), read(&b).unwrap());
+        assert_eq!(run_a.id, run_b.id);
+
+        let mut batch = Importer::new(root.path());
+        let first = batch.import(&run_a).unwrap();
+        let err = batch.import(&run_b).unwrap_err();
+        batch.finish();
+
+        assert_eq!(err.kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(err.to_string(), format!("Already copied to {}", first.display()));
+        assert_eq!(replays::list(root.path()).len(), 1);
+        assert!(copied_before(root.path()).contains(&run_a.id));
+    }
+
+    #[test]
+    fn batch_import_keeps_and_notes_earlier_recordings_after_an_error() {
+        let (card, root_early, root_mid) =
+            (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let make = |n: u32| {
+            let p = card.path().join(format!("r{n}.podrace"));
+            fixture_numbered(&p, n);
+            (p.clone(), read(&p).unwrap())
+        };
+        let (_, run1) = make(10);
+        let (p2, run2) = make(11);
+        let (_, run3) = make(12);
+        fs::remove_file(&p2).unwrap();
+
+        // Stopping early (dropping the batch without calling `finish`) still writes `.copied.json`.
+        let first = {
+            let mut batch = Importer::new(root_early.path());
+            let dest = batch.import(&run1).unwrap();
+            assert_eq!(batch.import(&run2).unwrap_err().kind(), io::ErrorKind::NotFound);
+            dest
+        };
+        assert!(first.is_file());
+        let known = copied_before(root_early.path());
+        assert!(known.contains(&run1.id) && !known.contains(&run2.id));
+
+        // Continuing past an error in the middle keeps and notes all successful copies.
+        let mut batch = Importer::new(root_mid.path());
+        let d1 = batch.import(&run1).unwrap();
+        assert_eq!(batch.import(&run2).unwrap_err().kind(), io::ErrorKind::NotFound);
+        let d3 = batch.import(&run3).unwrap();
+        batch.finish();
+        assert!(d1.is_file() && d3.is_file());
+        let known = copied_before(root_mid.path());
+        assert!(known.contains(&run1.id) && !known.contains(&run2.id) && known.contains(&run3.id));
+    }
+
+    #[test]
+    fn list_with_unreadable_matches_list_and_unreadable() {
+        let (card1, card2, root) =
+            (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let (dir1, dir2) = (card1.path().join("podrace/replays/2026-12"), card2.path().join("podrace/replays/2026-12"));
+        fs::create_dir_all(&dir1).unwrap();
+        fs::create_dir_all(&dir2).unwrap();
+        fixture(&dir1.join("good.podrace"));
+        fixture(&dir2.join("good.podrace"));
+        let whole = fs::read(dir1.join("good.podrace")).unwrap();
+        let first = whole.chunks(SECTOR).position(|sector| &sector[..4] == b"PAD1").unwrap() * SECTOR;
+        fs::write(dir1.join("empty.podrace"), &whole[..first]).unwrap();
+        fs::write(dir1.join("damaged.podrace"), [&whole[..first], &[7; SECTOR], &whole[first..]].concat()).unwrap();
+
+        let cards = [card1.path().to_path_buf(), card2.path().to_path_buf()];
+        let (runs, bad) = list_with_unreadable(&cards, root.path(), &[]);
+        assert_eq!((runs.len(), bad), (1, 1));
+        assert_eq!((list(&cards, root.path(), &[]).len(), unreadable(&cards, root.path())), (1, 1));
     }
 
     #[test]
