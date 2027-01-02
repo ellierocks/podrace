@@ -3,7 +3,7 @@
 
 use std::fs;
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use crate::replays::RoomSplit;
 use crate::replays;
@@ -36,25 +36,25 @@ pub struct RunTimeline {
 
 impl RunTimeline {
     /// Reads each part once for both the shared timeline and the data needed to launch it.
-    pub fn open(paths: &[PathBuf]) -> Result<(Self, Vec<PcPlaybackData>), String> {
+    pub fn open(paths: &[impl AsRef<Path>]) -> Result<(Self, Vec<PcPlaybackData>), String> {
         Self::open_with(paths, None)
     }
 
     /// The same for a video, which has the time the game was closed in it. Between two games of one sitting
     /// (Ctrl+Shift+R) that is all of it. A run that was saved and carried on later has `MOST_CLOSED_MS` of it,
     /// as it has when it's watched (Launcher/pc/replay.c).
-    pub fn open_for_video(paths: &[PathBuf]) -> Result<(Self, Vec<PcPlaybackData>), String> {
+    pub fn open_for_video(paths: &[impl AsRef<Path>]) -> Result<(Self, Vec<PcPlaybackData>), String> {
         Self::open_with(paths, Some(MOST_CLOSED_MS))
     }
 
-    fn open_with(paths: &[PathBuf], most_closed: Option<u32>) -> Result<(Self, Vec<PcPlaybackData>), String> {
+    fn open_with(paths: &[impl AsRef<Path>], most_closed: Option<u32>) -> Result<(Self, Vec<PcPlaybackData>), String> {
         let mut run = Self::default();
         let mut recordings = Vec::with_capacity(paths.len());
         let (mut began, mut length) = (None, 0);
         // The sitting of the part before, and how much time between parts was left out so far.
         let (mut sitting, mut cut) = (0, 0u64);
         for (part, path) in paths.iter().enumerate() {
-            let mut found = open_contents(path).map_err(|e| e.to_string())?;
+            let mut found = open_contents(path.as_ref()).map_err(|e| e.to_string())?;
             let (session, started) = found.meta.as_ref().map_or((0, 0), |meta| (meta.session, meta.started));
             recordings.push(playback_data(&mut found).map_err(|e| e.to_string())?);
             let base = run.total;

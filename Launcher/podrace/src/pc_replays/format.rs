@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, HashSet};
 use std::fmt;
 use std::fs::File;
-use std::io::{self, BufReader, Read, Write};
+use std::io::{self, Read, Write};
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
@@ -13,19 +13,24 @@ use sha2::{Digest, Sha256};
 use crate::mods::Used;
 use crate::runs::What;
 use crate::{pc_saves, replays};
+use super::packed::as_recorded;
 use super::{Clock, PcChainDetails, PcMeta};
 
 pub const MAGIC: &[u8; 4] = b"PODP";
 const GAMECUBE_MAGIC: &[u8; 4] = b"PODR";
-/// What this Podrace records: every chunk ends in a checksum, and the game's own state is in the
+/// What the game records: every chunk ends in a checksum, and the game's own state is in the
 /// file. Versions 1 to 3 still play. Rises only when the framing changes, never for a new chunk.
 pub const FORMAT_VERSION: u16 = 4;
+/// The same, packed once the recording was over (packed.rs).
+pub(super) const FORMAT_PACKED: u16 = 5;
 /// Version 2 of a run whose games desynced. From version 4 the DESYNC chunks alone say so.
 pub(super) const FORMAT_DESYNCED: u16 = 3;
 const FORMAT_CHECKSUMS: u16 = 4;
-const HEADER_SIZE: u64 = 8;
-const CHUNK_HEADER_SIZE: u64 = 5;
-const CHECKSUM_SIZE: u64 = 4;
+pub(super) const HEADER_SIZE: usize = 8;
+pub(super) const CHUNK_HEADER_SIZE: usize = 5;
+pub(super) const CHECKSUM_SIZE: usize = 4;
+/// The most that a chunk has in it.
+const MAX_CHUNK: u32 = 64 << 20;
 pub(super) const FOOTER_MAGIC: &[u8; 4] = b"ENDP";
 
 pub const TAG_META: u8 = 0x01;
@@ -104,7 +109,7 @@ pub(crate) struct Writer {
 
 impl Writer {
     pub(crate) fn new(mut file: File) -> io::Result<Self> {
-        let mut header = [0u8; HEADER_SIZE as usize];
+        let mut header = [0; HEADER_SIZE];
         header[0..4].copy_from_slice(MAGIC);
         header[4..6].copy_from_slice(&FORMAT_VERSION.to_le_bytes());
         file.write_all(&header)?;
@@ -116,7 +121,7 @@ impl Writer {
     pub(crate) fn chunk(&mut self, tag: u8, payload: &[u8]) -> io::Result<()> {
         let len = u32::try_from(payload.len())
             .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "replay chunk too large"))?;
-        let mut header = [0u8; CHUNK_HEADER_SIZE as usize];
+        let mut header = [0; CHUNK_HEADER_SIZE];
         header[0] = tag;
         header[1..5].copy_from_slice(&len.to_le_bytes());
         self.sum.update(&header);
@@ -171,11 +176,11 @@ pub(super) struct Contents {
 }
 
 pub(super) struct Reader {
-    pub(super) file: BufReader<File>,
+    pub(super) file: Box<dyn Read>,
+    /// That of what is in it, if it's packed.
     pub(super) version: u16,
+    /// The file's size.
     pub(super) len: u64,
-    /// Bytes not read yet.
-    left: u64,
     pub(super) sum: u32,
 }
 
@@ -183,66 +188,52 @@ impl Reader {
     pub(super) fn open(path: &Path) -> Result<Self, OpenError> {
         let file = File::open(path)?;
         let len = file.metadata()?.len();
-        if len < HEADER_SIZE {
-            return Err(OpenError::InvalidFormat);
-        }
-        let mut file = BufReader::with_capacity(64 << 10, file);
-        let mut header = [0u8; HEADER_SIZE as usize];
-        file.read_exact(&mut header)?;
-        if &header[0..4] == GAMECUBE_MAGIC {
+        let mut header = [0; HEADER_SIZE];
+        let mut reader = Self { file: as_recorded(file)?, version: 0, len, sum: 0 };
+        let whole = reader.fill(&mut header)?;
+        if whole && &header[0..4] == GAMECUBE_MAGIC {
             return Err(OpenError::GameCubeReplay);
         }
-        if &header[0..4] != MAGIC {
+        if !whole || &header[0..4] != MAGIC {
             return Err(OpenError::InvalidFormat);
         }
-        Ok(Self {
-            file,
-            version: u16::from_le_bytes([header[4], header[5]]),
-            len,
-            left: len - HEADER_SIZE,
-            sum: crc32fast::hash(&header),
-        })
+        (reader.version, reader.sum) = (u16::from_le_bytes([header[4], header[5]]), crc32fast::hash(&header));
+        Ok(reader)
     }
 
-    /// Reads the next chunk header without allocating or reading the payload.
-    /// Returns `(tag, payload_len, checksum_len)` or `None` at EOF or truncation.
-    pub(super) fn next_header(&mut self) -> io::Result<Option<(u8, u64, u64)>> {
-        if self.left < CHUNK_HEADER_SIZE {
-            return Ok(None);
+    /// False if the file ends before that.
+    fn fill(&mut self, bytes: &mut [u8]) -> io::Result<bool> {
+        match self.file.read_exact(bytes) {
+            Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => Ok(false),
+            read => read.map(|()| true),
         }
-        let mut header = [0u8; CHUNK_HEADER_SIZE as usize];
-        self.file.read_exact(&mut header)?;
-        self.left -= CHUNK_HEADER_SIZE;
-        let tag = header[0];
-        let len = u64::from(word(&header, 1));
-        let sum_size = if self.version >= FORMAT_CHECKSUMS { CHECKSUM_SIZE } else { 0 };
-        if len + sum_size > self.left {
-            return Ok(None);
-        }
-        self.left -= len + sum_size;
-        Ok(Some((tag, len, sum_size)))
     }
 
-    /// Reads the next chunk in full while verifying its running CRC-32 checksum.
+    /// Reads the next chunk in full. None where the file ends.
+    fn next_chunk(&mut self, payload: &mut Vec<u8>) -> io::Result<Option<[u8; CHUNK_HEADER_SIZE]>> {
+        let mut header = [0; CHUNK_HEADER_SIZE];
+        if !self.fill(&mut header)? || word(&header, 1) > MAX_CHUNK {
+            return Ok(None);
+        }
+        payload.resize(word(&header, 1) as usize, 0);
+        Ok(self.fill(payload)?.then_some(header))
+    }
+
+    /// Only META, which later formats are meant to keep first, to say what the file is.
+    pub(super) fn meta(&mut self) -> io::Result<Option<PcMeta>> {
+        let mut payload = Vec::new();
+        let first = self.next_chunk(&mut payload)?;
+        Ok(first.filter(|header| header[0] == TAG_META).and_then(|_| serde_json::from_slice(&payload).ok()))
+    }
+
+    /// The next chunk's tag, once its running CRC-32 checksum has been verified.
     fn next_checked(&mut self, payload: &mut Vec<u8>) -> io::Result<Option<u8>> {
-        if self.left < CHUNK_HEADER_SIZE {
-            return Ok(None);
-        }
-        let mut header = [0u8; CHUNK_HEADER_SIZE as usize];
-        self.file.read_exact(&mut header)?;
-        self.left -= CHUNK_HEADER_SIZE;
-        let tag = header[0];
-        let len = u64::from(word(&header, 1));
-        let sum_size = if self.version >= FORMAT_CHECKSUMS { CHECKSUM_SIZE } else { 0 };
-        if len + sum_size > self.left {
-            return Ok(None);
-        }
-        self.left -= len + sum_size;
-        payload.resize(len as usize, 0);
-        self.file.read_exact(payload)?;
-        if sum_size != 0 {
-            let mut stored = [0u8; CHECKSUM_SIZE as usize];
-            self.file.read_exact(&mut stored)?;
+        let Some(header) = self.next_chunk(payload)? else { return Ok(None) };
+        if self.version >= FORMAT_CHECKSUMS {
+            let mut stored = [0; CHECKSUM_SIZE];
+            if !self.fill(&mut stored)? {
+                return Ok(None);
+            }
             let mut sum = crc32fast::Hasher::new_with_initial(self.sum);
             sum.update(&header);
             sum.update(payload);
@@ -251,7 +242,7 @@ impl Reader {
                 return Ok(None);
             }
         }
-        Ok(Some(tag))
+        Ok(Some(header[0]))
     }
 
     /// Reads the file through, up to its end or the first damage.

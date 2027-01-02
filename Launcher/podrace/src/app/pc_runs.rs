@@ -481,6 +481,9 @@ impl App {
                 if let Some(error) = replay.saves_error {
                     self.log.push(format!("Couldn't note the saves after the PC game stopped: {error}"));
                 }
+                if let Some(error) = replay.pack_error {
+                    self.log.push(format!("Couldn't make the PC replay smaller, so it stays as it was: {error}"));
+                }
                 if pc_watch::worth_preparing(replay.frames) {
                     self.pc_preparer.later(path);
                 }

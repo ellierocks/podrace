@@ -4,20 +4,23 @@
 //!
 //! `docs/pc-replay-format.md` is the format's specification, and `Launcher/pc/replay-format.h` the
 //! game's side of it. This file writes the header, META, SAVES and MODS before the game
-//! starts, `podrace-pc.dll` appends the rest while it runs, and either can read the whole file. The magic
+//! starts, `podrace-pc.dll` appends the rest while it runs, and either can read the whole file. Once the run is
+//! over it is packed (`packed.rs`), which only this side reads. The magic
 //! differs from GameCube's `PODR` (`replays.rs`), so neither kind can be opened as the other.
 
 mod format;
+mod packed;
 mod recorded;
 mod timeline;
 
 pub use format::*;
+pub use packed::{pack, ForGame};
 pub use recorded::*;
 pub use timeline::*;
 
 use std::collections::{BTreeMap, HashSet};
 use std::fs::{self, File};
-use std::io::{self, BufReader, Read};
+use std::io::{self, BufReader};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -540,22 +543,25 @@ pub struct Finalized {
     pub frames: u32,
     pub truncated: bool,
     pub saves_error: Option<io::Error>,
+    /// It is as large as it was.
+    pub pack_error: Option<io::Error>,
 }
 
-/// Validates a stopped recording, notes who made it, and recovers its final saves if needed.
+/// Validates a stopped recording, packs it, notes who made it, and recovers its final saves if needed.
 pub(crate) fn finalize(
     data: &Path,
     path: &Path,
     saves: Option<io::Result<pc_saves::Saves>>,
 ) -> io::Result<Option<Finalized>> {
     let Some(replay) = finish(path)? else { return Ok(None) };
+    let pack_error = pack(path).err();
     remember(data, path)?;
     let saves_error = if replay.truncated {
         saves.and_then(|result| result.and_then(|saves| remember_saves(data, path, &saves)).err())
     } else {
         None
     };
-    Ok(Some(Finalized { frames: replay.frames, truncated: replay.truncated, saves_error }))
+    Ok(Some(Finalized { frames: replay.frames, truncated: replay.truncated, saves_error, pack_error }))
 }
 
 pub fn delete(path: &Path) -> io::Result<()> {
@@ -708,16 +714,7 @@ fn load_whole(path: &Path) -> Result<(PcReplay, Contents), OpenError> {
     let mut found = if known {
         reader.contents()?
     } else {
-        // Only META, which later formats are meant to keep first, to say what the file is.
-        let meta = match reader.next_header()? {
-            Some((TAG_META, len, _)) => {
-                let mut payload = vec![0u8; len as usize];
-                reader.file.read_exact(&mut payload)?;
-                serde_json::from_slice(&payload).ok()
-            }
-            _ => None,
-        };
-        Contents { meta, ..Default::default() }
+        Contents { meta: reader.meta()?, ..Default::default() }
     };
     if known && found.frames == 0 {
         return Err(OpenError::NoFrames);
@@ -908,7 +905,7 @@ pub(crate) fn copy_whole(src: &Path, dst: &Path) -> io::Result<()> {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use std::io::{Seek, SeekFrom, Write};
+    use std::io::{Read, Seek, SeekFrom, Write};
 
     fn sample_meta() -> PcMeta {
         PcMeta {
@@ -1437,15 +1434,15 @@ pub(crate) mod tests {
         // A future format version.
         let path = create(root.path(), &sample_meta(), &sample_mods(), &sample_saves()).unwrap();
         append_frames_chunk(&path, 1, &[(0, 0); 60], &[(1, 1)]);
-        let future = as_version(&path, FORMAT_VERSION + 1);
+        let future = as_version(&path, FORMAT_PACKED + 1);
         assert!(matches!(
             open_for_playback(&future),
-            Err(OpenError::UnsupportedFormat(5))
+            Err(OpenError::UnsupportedFormat(6))
         ));
         let summary = load(&future).unwrap();
-        assert_eq!(summary.compatibility(), Compatibility::UnsupportedFormat(5));
+        assert_eq!(summary.compatibility(), Compatibility::UnsupportedFormat(6));
         assert!(!summary.can_play());
-        assert!(summary.compatibility().message().unwrap().contains("v5"));
+        assert!(summary.compatibility().message().unwrap().contains("v6"));
     }
 
     #[test]
@@ -1525,6 +1522,152 @@ pub(crate) mod tests {
         // Metadata from before a field existed reads too.
         let old: PcMeta = serde_json::from_str(r#"{"version":"0.7.29","delay":3}"#).unwrap();
         assert_eq!((old.delay, old.all_effects, old.commit.as_str()), (3, true, ""));
+    }
+
+    /// A recording with states in it that are much alike, as the game's are.
+    fn with_states(root: &Path, footer: bool) -> PathBuf {
+        let path = create(root, &sample_meta(), &sample_mods(), &sample_saves()).unwrap();
+        for part in 0..4u32 {
+            let values = part * 5_000..part * 5_000 + 25_000;
+            let state: Vec<u8> = values.flat_map(|n| n.wrapping_mul(0x9e37_79b9).to_le_bytes()).collect();
+            append_frames_chunk(&path, 1 + part * 60, &[(1, 2); 60], &[(1 + part * 60, part)]);
+            append(&path, 6, &[&part.to_le_bytes()[..], &state].concat());
+        }
+        if footer {
+            append_footer(&path, 240, 4);
+        }
+        path
+    }
+
+    #[test]
+    fn a_packed_recording_is_the_same_recording() {
+        let data = tempfile::tempdir().unwrap();
+        let root = root(data.path());
+        for footer in [true, false] {
+            let path = with_states(&root, footer);
+            if !footer {
+                // The game crashed in the middle of a chunk.
+                File::options().append(true).open(&path).unwrap().write_all(&[6, 0xff, 0, 0, 0, 1, 2, 3]).unwrap();
+            }
+            let (before, listed) = (fs::read(&path).unwrap(), load(&path).unwrap());
+            let (opened, changed) = (open_for_playback(&path).unwrap(), fs::metadata(&path).unwrap().modified().unwrap());
+            assert_eq!(ForGame::open(&path).unwrap().as_ref(), path);
+
+            let done = finalize(data.path(), &path, None).unwrap().unwrap();
+            assert_eq!((done.frames, done.truncated, done.pack_error.is_none()), (240, !footer, true));
+            let packed = fs::read(&path).unwrap();
+            assert!(packed.len() * 2 < before.len(), "{} of {}", packed.len(), before.len());
+            assert!(recorded_here(data.path(), &path));
+            assert_eq!(fs::metadata(&path).unwrap().modified().unwrap(), changed);
+            assert_eq!(fs::read_dir(&root).unwrap().count(), 1);
+            // Whose it is can be read without unpacking it, which is how a later format is listed.
+            let meta = serde_json::to_vec(&sample_meta()).unwrap();
+            assert_eq!(packed[..4], before[..4]);
+            assert_eq!(packed[4..8], [5, 0, 0, 0]);
+            assert_eq!(packed[8..17 + meta.len()], before[8..17 + meta.len()]);
+
+            let game = ForGame::open(&path).unwrap();
+            assert_eq!(fs::read(&game).unwrap(), before);
+            let unpacked = game.as_ref().to_owned();
+            assert_ne!(unpacked, path);
+            drop(game);
+            assert!(!unpacked.exists());
+            let again = load(&path).unwrap();
+            assert_eq!((again.frames, again.hashes, again.truncated), (listed.frames, listed.hashes, listed.truncated));
+            assert_eq!((again.meta, again.mods, again.seen.length), (listed.meta, listed.mods, listed.seen.length));
+            assert!(again.size == packed.len() as u64 && again.format_version == FORMAT_VERSION);
+            assert_eq!(open_for_playback(&path).unwrap().saves, opened.saves);
+            // One that is packed stays as it is.
+            pack(&path).unwrap();
+            assert_eq!(fs::read(&path).unwrap(), packed);
+            fs::remove_file(&path).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_damaged_packed_file_opens_up_to_there() {
+        let root = tempfile::tempdir().unwrap();
+        let path = with_states(root.path(), true);
+        let before = fs::read(&path).unwrap();
+        pack(&path).unwrap();
+        let packed = fs::read(&path).unwrap();
+        let first = 8 + 5 + word(&packed, 9) as usize + 4;
+        let check = |bytes: &[u8]| {
+            fs::write(&path, bytes).unwrap();
+            let frames = playable(&path);
+            // Not every bit matters.
+            let whole = fs::read(ForGame::open(&path).unwrap()).unwrap() == before;
+            assert!(load(&path).is_none_or(|replay| replay.truncated != whole && replay.frames == frames));
+            frames
+        };
+        let damaged = |at: usize| {
+            let mut bytes = packed.clone();
+            bytes[at] ^= 0x10;
+            check(&bytes)
+        };
+        let cut = |at: usize| {
+            let frames = check(&packed[..at]);
+            assert!(before.starts_with(&fs::read(ForGame::open(&path).unwrap()).unwrap()), "{at}");
+            frames
+        };
+        // Its first state takes the most room, and sixty frames come before that.
+        assert_eq!((damaged(first), damaged(packed.len() / 2)), (0, 60));
+        assert!((60..240).contains(&cut(packed.len() * 3 / 4)));
+        for at in (first..first + 20).chain(packed.len() - 20..packed.len()) {
+            damaged(at);
+            cut(at);
+        }
+        cut(first - 1);
+        cut(9);
+        // A second frame after the first isn't this recording's.
+        fs::write(&path, [&packed[..], &packed[first..]].concat()).unwrap();
+        assert_eq!(fs::read(ForGame::open(&path).unwrap()).unwrap(), before);
+    }
+
+    #[test]
+    fn only_what_this_podrace_records_is_packed() {
+        let root = tempfile::tempdir().unwrap();
+        let path = with_states(root.path(), true);
+        for version in 1..FORMAT_VERSION {
+            let old = as_version(&path, version);
+            let before = fs::read(&old).unwrap();
+            pack(&old).unwrap();
+            assert_eq!(fs::read(&old).unwrap(), before);
+        }
+        // Nor is one that wouldn't get smaller.
+        let small = root.path().join("small.podrace-pc");
+        let mut writer = Writer::new(File::create(&small).unwrap()).unwrap();
+        writer.chunk(TAG_META, b"{}").unwrap();
+        writer.chunk(TAG_FOOTER, b"").unwrap();
+        let before = fs::read(&small).unwrap();
+        pack(&small).unwrap();
+        assert_eq!(fs::read(&small).unwrap(), before);
+    }
+
+    /// How small real recordings get, and what that takes: PODRACE_PC_REPLAYS=a.podrace-pc:b.podrace-pc
+    #[test]
+    #[ignore]
+    fn packs_real_recordings() {
+        fn timed<T>(work: impl FnOnce() -> T) -> (T, std::time::Duration) {
+            let began = std::time::Instant::now();
+            (work(), began.elapsed())
+        }
+        let root = tempfile::tempdir().unwrap();
+        for path in std::env::split_paths(&std::env::var_os("PODRACE_PC_REPLAYS").expect("recordings")) {
+            let copy = root.path().join("copy.podrace-pc");
+            fs::copy(ForGame::open(&path).unwrap(), &copy).unwrap();
+            let (whole, (before, read)) = (fs::read(&copy).unwrap(), timed(|| load(&copy).unwrap()));
+            let ((), packing) = timed(|| pack(&copy).unwrap());
+            let (game, unpacking) = timed(|| ForGame::open(&copy).unwrap());
+            let (after, read_packed) = timed(|| load(&copy).unwrap());
+            assert!(fs::read(game).unwrap() == whole);
+            assert_eq!((after.frames, after.seen.length), (before.frames, before.seen.length));
+            let (was, is) = (before.size as f64 / 1e6, after.size as f64 / 1e6);
+            println!(
+                "{}: {was:.2} MB, packed {is:.2} MB, {:.1} MB an hour. Packing {packing:.1?}, unpacking {unpacking:.1?}, listing {read:.1?}, packed {read_packed:.1?}",
+                path.display(), is / f64::from(before.seen.length) * 3_600_000.0,
+            );
+        }
     }
 
     #[test]

@@ -1,0 +1,128 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+//! Recordings that are over, packed. Nine tenths of one is the game's states, which are much alike. The game writes
+//! and plays them as they are, so a recording is packed once the game has closed, and unpacked for it again.
+
+use std::fs::{self, File};
+use std::io::{self, BufRead, BufReader, Cursor, Read, Write};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use tempfile::TempPath;
+use zstd::stream::raw::CParameter;
+
+use super::format::{word, CHECKSUM_SIZE, CHUNK_HEADER_SIZE, FORMAT_PACKED, FORMAT_VERSION, HEADER_SIZE, MAGIC};
+use super::EXTENSION;
+
+/// Half an hour of play takes half a second. The highest takes ten times that, for files a fourteenth smaller.
+const LEVEL: i32 = 12;
+/// It looks back this far for what is alike, 16 MB: over many states.
+const WINDOW_LOG: u32 = 24;
+/// Twenty hours of play. A file that has more in it was made to fill a disk.
+const MOST: u64 = 1 << 30;
+
+fn header(version: u16) -> [u8; HEADER_SIZE] {
+    let mut header = [0; HEADER_SIZE];
+    header[..4].copy_from_slice(MAGIC);
+    header[4..6].copy_from_slice(&version.to_le_bytes());
+    header
+}
+
+/// Ends where what is packed is damaged or cut off, as a recording that isn't packed does.
+struct UpToDamage<R>(R);
+
+impl<R: Read> Read for UpToDamage<R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        match self.0.read(buf) {
+            Err(e) if e.raw_os_error().is_none() && e.kind() != io::ErrorKind::Interrupted => Ok(0),
+            read => read,
+        }
+    }
+}
+
+/// What stays as it was: the header and the first chunk, META, which says whose it is to a Podrace that can't open it.
+fn unpacked_part(file: &mut impl BufRead) -> io::Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    file.take((HEADER_SIZE + CHUNK_HEADER_SIZE) as u64).read_to_end(&mut bytes)?;
+    if bytes.len() == HEADER_SIZE + CHUNK_HEADER_SIZE {
+        let rest = word(&bytes, HEADER_SIZE + 1) as u64 + CHECKSUM_SIZE as u64;
+        file.take(rest).read_to_end(&mut bytes)?;
+    }
+    Ok(bytes)
+}
+
+/// A recording as the game wrote it, whether it's packed or not.
+pub(super) fn as_recorded(file: File) -> io::Result<Box<dyn Read>> {
+    let mut file = BufReader::with_capacity(64 << 10, file);
+    if !file.fill_buf()?.starts_with(&header(FORMAT_PACKED)) {
+        return Ok(Box::new(file));
+    }
+    let mut first = unpacked_part(&mut file)?;
+    first[..HEADER_SIZE].copy_from_slice(&header(FORMAT_VERSION));
+    let rest = zstd::stream::read::Decoder::with_buffer(file)?.single_frame();
+    Ok(Box::new(BufReader::with_capacity(64 << 10, Cursor::new(first).chain(UpToDamage(rest)).take(MOST))))
+}
+
+/// Packs a recording that is over, in its place. One that is packed or that wouldn't get smaller stays as it is, and
+/// so does one that couldn't be packed.
+pub fn pack(path: &Path) -> io::Result<()> {
+    let whole = fs::read(path)?;
+    if !whole.starts_with(&header(FORMAT_VERSION)) || whole.len() as u64 > MOST {
+        return Ok(());
+    }
+    let first = unpacked_part(&mut &whole[..])?;
+    let mut packer = zstd::bulk::Compressor::new(LEVEL)?;
+    packer.set_parameter(CParameter::WindowLog(WINDOW_LOG))?;
+    packer.set_parameter(CParameter::ChecksumFlag(true))?;
+    let packed = packer.compress(&whole[first.len()..])?;
+    if first.len() + packed.len() >= whole.len() {
+        return Ok(());
+    }
+    let part = path.with_extension("part");
+    let write = || {
+        let mut file = File::create(&part)?;
+        file.write_all(&header(FORMAT_PACKED))?;
+        file.write_all(&first[HEADER_SIZE..])?;
+        file.write_all(&packed)?;
+        // The run is as old as this, not the packing.
+        file.set_modified(fs::metadata(path)?.modified()?)?;
+        file.sync_all()?;
+        // The recording goes for good, so what is on the disk now has to have all of it.
+        let mut again = Vec::with_capacity(whole.len());
+        as_recorded(File::open(&part)?)?.read_to_end(&mut again)?;
+        if again != whole {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "it came out different"));
+        }
+        if fs::metadata(path)?.len() != whole.len() as u64 {
+            return Err(io::Error::other("something still writes to it"));
+        }
+        crate::update::rename(&part, path)
+    };
+    write().inspect_err(|_| _ = fs::remove_file(&part))
+}
+
+/// A recording's file as the game reads it: its own, or one with what is packed in it, which goes when this does.
+#[derive(Clone)]
+pub struct ForGame {
+    path: PathBuf,
+    _unpacked: Option<Arc<TempPath>>,
+}
+
+impl ForGame {
+    pub fn open(path: &Path) -> io::Result<Self> {
+        let mut first = Vec::new();
+        File::open(path)?.take(HEADER_SIZE as u64).read_to_end(&mut first)?;
+        if first != header(FORMAT_PACKED) {
+            return Ok(Self { path: path.to_owned(), _unpacked: None });
+        }
+        let mut unpacked = tempfile::Builder::new().prefix("podrace-").suffix(&format!(".{EXTENSION}")).tempfile()?;
+        io::copy(&mut as_recorded(File::open(path)?)?, &mut unpacked)?;
+        let unpacked = unpacked.into_temp_path();
+        Ok(Self { path: unpacked.to_path_buf(), _unpacked: Some(Arc::new(unpacked)) })
+    }
+}
+
+impl AsRef<Path> for ForGame {
+    fn as_ref(&self) -> &Path {
+        &self.path
+    }
+}

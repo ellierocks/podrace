@@ -807,7 +807,7 @@ fn sync_folders(dir: &Path, changes: &[Change]) {
 }
 
 /// A virus scanner may hold a file that was just written for a moment.
-fn rename(from: &Path, to: &Path) -> std::io::Result<()> {
+pub(crate) fn rename(from: &Path, to: &Path) -> std::io::Result<()> {
     let mut tries = if cfg!(windows) { 20 } else { 0 };
     loop {
         match fs::rename(from, to) {
