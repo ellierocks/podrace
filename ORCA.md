@@ -1,7 +1,8 @@
 # The emulator
 
-How Podrace's GameCube emulator plays one game on two computers, and how to test it. What is particular to
-*LEGO Star Wars* is in [LSW1.md](LSW1.md).
+How the emulator that Podrace's GameCube version runs in plays one game on two computers, and how to test it. What is
+particular to *LEGO Star Wars* is in [LSW1.md](LSW1.md). The PC version has no emulator: [the PC
+runner](Launcher/pc/README.md) is about that one.
 
 It is [YG Dolphin](https://github.com/yougame-co/yg-dolphin), YouGame's rollback fork of
 [Dolphin](https://github.com/dolphin-emu/dolphin) (release `2609`, with the security fixes of `2609a`). YouGame's name for
@@ -28,7 +29,9 @@ Paths are relative to `Source/Core/Core/` unless they start with `Source/`, `Dat
 
 A partner's inputs arrive late. Instead of waiting, the game guesses that they keep doing what they did, and goes on. When
 a guess was wrong, it goes back to that frame and plays the frames since again with the right input, faster than anyone can
-see. That only works if a frame that is played again comes out exactly the same, apart from the input.
+see. That only works if a frame that is played again comes out exactly the same, apart from the input. This is
+[GGPO](https://www.ggpo.net)'s method, in code that YouGame wrote for a whole console. GGPO's own library isn't in it.
+[How rollback works](docs/ROLLBACK.md) compares it with the PC version's.
 
 1. **The whole console is saved and restored, at one point in the frame.** Memory, the CPU, the timing system, the audio
    hardware and the disc drive. Only pictures that stay on the graphics card are left out, and the game never reads them.
@@ -437,6 +440,7 @@ Never patch a word that the game's code writes too.
   Project+.
 - **[Slippi](https://github.com/project-slippi)** is the reference for how rollback should feel. Orca took ideas and constants
   from it, not code.
+- **[GGPO](https://www.ggpo.net)** made this kind of rollback known. Orca's time sync works the way GGPO's does.
 - **[Brawlback](https://github.com/Brawlback-Team)**: YouGame's prototype before Orca was a fork of its Dolphin rollback branch
   (Project-Plus-Dolphin, GPL-2.0-or-later). Orca is a new fork of Dolphin with its own rollback code. About four lines in
   `HW/Memmap.cpp` that leave memory out of a snapshot follow Brawlback's, and are credited there.

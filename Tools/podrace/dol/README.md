@@ -97,7 +97,7 @@ together. In others the game would drop to 30 steps a second.
 
 ## Attempts
 
-`Splitter` in [attempts.rs](../../../Launcher/podrace/src/console_replays/attempts.rs)
+`Splitter` in [attempts.rs](../../../Launcher/podrace/src/attempts.rs)
 finds the attempts from the levels, boot count and memory card states already in
 the journal, so this works for recordings made before it. On the title screen
 (level 124) both New Game and Load Game ask for the Diner (123), and Load Game

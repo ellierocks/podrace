@@ -18,20 +18,26 @@ This moved to [Playing co-op](../docs/CO-OP.md#when-the-direct-link-wont-connect
 | `gc` | The [GameCube version's mods](../docs/gc-modding.md) and their kit |
 | `licenses` | Licences that ship in the packages |
 
-The emulator is in `Source`, with what's different for this game in [LSW1.md](../LSW1.md).
+The two versions of the game run in different ways, and each has its own rollback:
+
+- **PC:** the runner starts the player's own copy of the game with `podrace-pc.dll` in it. All of it is in `pc`.
+- **GameCube:** an emulator in `Source`. [ORCA.md](../ORCA.md) says how it works, and [LSW1.md](../LSW1.md) what is
+  particular to this game.
 
 ## Building
 
 ```sh
-# Emulator, and Podrace Dolphin (needs Qt 6)
+# The launcher and room server, for both versions
+cargo build --release --manifest-path Launcher/Cargo.toml
+# PC: the runner and its DLL, beside the launcher (needs LLVM-MinGW on PATH)
+Launcher/pc/build.sh Launcher/target/release
+# GameCube: the emulator, and Podrace Dolphin (needs Qt 6)
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DENABLE_QT=ON -DENABLE_NOGUI=ON
 ninja -C build dolphin-emu-nogui dolphin-emu
-# Launcher and room server
-cargo build --release --manifest-path Launcher/Cargo.toml
 ```
 
-A debug launcher finds the emulator in `build/Binaries`. For the PC version, [build the runner](pc/README.md#build-and-test)
-beside it. `Tools/podrace-package-linux.sh` builds the release zip.
+A debug launcher finds the emulator in `build/Binaries`. [The PC runner's README](pc/README.md#build-and-test) says how to get
+LLVM-MinGW, and DXVK on Linux. `Tools/podrace-package-linux.sh` builds the release zip.
 
 `Tools/podrace/configure-build.sh` sets up a smaller emulator build for its unit tests, with ccache.
 `Tools/podrace/fetch-submodules.sh` gets missing submodules.
@@ -115,7 +121,7 @@ it: that would end the redirect, and those launchers would update from whatever 
 
 ## License
 
-GPL-2.0-or-later. Podrace's emulator is built on [YG Dolphin](https://github.com/yougame-co/yg-dolphin)
+GPL-2.0-or-later. The GameCube version's emulator is built on [YG Dolphin](https://github.com/yougame-co/yg-dolphin)
 (Orca), a rollback fork of the [Dolphin](https://dolphin-emu.org) emulator. Podrace is an
 unofficial fan project, not affiliated with YouGame, the Dolphin team, LEGO, Lucasfilm or
 Nintendo.

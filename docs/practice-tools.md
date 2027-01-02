@@ -1,8 +1,8 @@
 # Practice tools
 
 The exact rules of four mods: Room timer, Room retry, Input display and Hide scenes. Each one is in both versions of the game, with
-the same id, and both keep to what's here. This page is for whoever changes one. For players, the [GameCube](GC-GUIDE.md) and
-[PC](PC-GUIDE.md) guides say what each does.
+the same id, and both keep to what's here. This page is for whoever changes one. For players, [Mods](MODS.md) says what each
+does.
 
 The PC ones are in `Launcher/pc/mods/` and the GameCube ones in `Launcher/gc/mods/`: `room-timer`, `room-retry`, `input-display` and
 `hide-scenes`. All are off by default, and a replay lists the ones that were on. On GameCube they're mods and not Gecko codes because all codes share

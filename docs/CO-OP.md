@@ -2,6 +2,9 @@
 
 This is for both versions of the game. Set yours up first, with the [GameCube](GC-GUIDE.md) or [PC](PC-GUIDE.md) guide.
 
+Both have GGPO-style rollback: the game doesn't wait for your partner's inputs, but guesses them and corrects itself when it was
+wrong. [How rollback works](ROLLBACK.md) explains it. To play, all you need is below.
+
 **Only play with people you trust.** Your partner's computer can see your IP address. In a PC room the host's game also
 corrects the guest's when the two differ, so a host with a changed game could take over the guest's PC. Joining a
 stranger's room is like running a program they gave you.
@@ -41,7 +44,8 @@ For a mod that the host picks, you both need the same build of it. The room name
 
 ## Input delay
 
-Leave it on **Auto**, which follows your connection as you play, up to 6 frames.
+A few frames between your press and the game give your partner's inputs time to arrive, so that
+[rollback](ROLLBACK.md) has less to correct. Leave it on **Auto**, which follows your connection as you play, up to 6 frames.
 
 - **On PC** it is 1 frame for a ping up to about 225 ms. It goes up within about 2 seconds when the ping gets too high for that, or
   when one of your PCs takes long to correct, and back down once it has been better for 10 seconds. Loads, which can't be
@@ -49,12 +53,22 @@ Leave it on **Auto**, which follows your connection as you play, up to 6 frames.
 - **On GameCube** it starts at 1 frame, or higher on a long link. Each game then changes its own delay: up when corrections
   start to show, and back down once things are steady.
 
-A fixed number holds the delay for both of you. Lower feels more direct but corrects more often. Try a higher one if a
-long-distance run stutters.
+A fixed number holds the delay for both of you. Lower feels more direct but corrects more often.
 
-**On GameCube, for the host,** **Advanced** under **This run** has two more. **Pause rollback on drop-out** is for a player who drops
-out of the game for more than 3 seconds: they watch live, and pressing Start to come back adds about one round trip of delay. **Dual
-core** draws on a separate thread, which can help when long corrections stutter. It's experimental.
+### If only co-op stutters
+
+Play a solo run first. If that stutters too, it's your computer: see the guide for
+[GameCube](GC-GUIDE.md#performance) or [PC](PC-GUIDE.md#performance). Otherwise turn on the **Frame rate and ping** mod, and see
+whether the hitches line up with a jump in the ping:
+
+- Use a cable instead of Wi-Fi, and pause big downloads.
+- The host can try a higher fixed input delay, which also helps when you live far apart.
+
+### For the host, on GameCube
+
+**Advanced** under **This run** has two more options. **Pause rollback on drop-out** is for a player who drops out of the game for more than
+3 seconds: they watch live, and pressing Start to come back adds about one round trip of delay. **Dual core** draws on a separate
+thread, which can help when long corrections stutter. It's experimental.
 
 ## Reset, stop and play again
 
@@ -90,8 +104,8 @@ says **Couldn't connect** and what seems to be in the way. Try these in order:
 2. **[Tailscale](https://tailscale.com)** on both computers. The games then reach each other through it. You can leave it on: PC
    games use it only when no other way connects, and otherwise take the one with the lowest ping.
 3. **Another network.**
-4. **A TURN relay**, for the GameCube version only, if you have one. Enter it under *Settings → Advanced*. Podrace doesn't
-   run one.
+4. **A TURN relay**, for the GameCube version only, if you have one. Enter it under *Settings → Advanced*, which is there while
+   **GameCube** is chosen. Podrace doesn't run one.
 
 ## Another room server
 

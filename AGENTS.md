@@ -1,9 +1,12 @@
 # Podrace
 
-A Dolphin fork (`Source/`) with its own launcher and room server (`Launcher/`), for LEGO Star Wars co-op.
+Rollback co-op for both versions of LEGO Star Wars: The Video Game. GameCube runs in a Dolphin fork (`Source/`). PC is the
+game itself with Podrace's DLL in it (`Launcher/pc/`). Both share the launcher and room server (`Launcher/`).
 [docs/README.md](docs/README.md) lists every guide; a change that players see updates theirs in the same PR.
 Before proposing or building a feature, read what is [out of scope](docs/ROADMAP.md#out-of-scope).
 
+- Write for both versions, and name the one that something is only in. Call the rollback GGPO-style: neither version
+  contains [GGPO](docs/ROLLBACK.md#ggpo) itself.
 - Open each PR from `main` with auto-merge (squash) on, and watch it until it merges, fixing failed checks and conflicts
   yourself by merging `main` into it. Don't stack PRs: add to the unmerged one instead.
 - Don't hold a PR for in-game checks: Ellie tests in a beta. Put what she should try, and what you couldn't check, under

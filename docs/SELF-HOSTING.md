@@ -111,7 +111,7 @@ The Worker is the room server as a [Cloudflare Worker](https://developers.cloudf
 the same way Podrace's own server runs. It fits Cloudflare's free plan, needs no machine of your
 own, and is always on `wss://`. It slows down guessing room codes in the same way as `podrace-server`, by the
 address Cloudflare reports for each player. [Launcher/cloudflare](../Launcher/cloudflare/README.md) has the
-steps: install Node.js 20 or newer, then `npm ci`, `npx wrangler login` and `npm run deploy`
+steps: install Node.js 22.18 or newer, then `npm ci`, `npx wrangler login` and `npm run deploy`
 in `Launcher/cloudflare`. Players enter the `podrace.<your-subdomain>.workers.dev` address it
 prints.
 

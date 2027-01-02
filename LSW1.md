@@ -1,48 +1,31 @@
-# Podrace: LSW1 rollback
+# The GameCube game
 
-Rollback netplay for co-op speedruns of **LEGO Star Wars: The Video Game** (GameCube, NTSC-U
-`GL5E4F`). Podrace is built on [YG Dolphin](https://github.com/yougame-co/yg-dolphin) (codename
-Orca), YouGame's rollback fork of Dolphin. Players have [guides](docs/README.md) of their own.
-
-[ORCA.md](ORCA.md) says how the emulator works and how to test it. This page covers what is particular to
-LSW1.
+What is particular to **LEGO Star Wars: The Video Game** (LSW1) on GameCube, the USA disc `GL5E4F`, in Podrace's
+emulator. [ORCA.md](ORCA.md) says how the emulator works and how to test it. The PC version has
+[documents of its own](docs/README.md#working-on-podrace), and players have [guides](docs/README.md#playing).
 
 ## Why Orca
 
-Orca rewinds the whole emulated console at one instruction in each frame. It feeds each player's
-pad in at the SI hardware and re-runs frames without host rendering. Supporting a game needs very
+Orca is the name that [YG Dolphin](https://github.com/yougame-co/yg-dolphin), YouGame's rollback fork of
+Dolphin, has in its code. It rewinds the whole emulated console at one instruction in each frame. It feeds
+each player's pad in at the SI hardware and re-runs frames without host rendering. Supporting a game needs very
 little game knowledge: a disc profile with the frame-boundary address. Player 2 is just a second
 controller on port 2, and that is how LSW1 drop-in co-op already works.
 
-## Status
+## Sync tests
 
-| Step | State |
-|---|---|
-| Fork based on upstream `main` (YG Dolphin 0.3.110) | done |
-| `GL5E4F` disc profile and frame boundary | done |
-| Linux `dolphin-emu-nogui` build | done |
-| Boot LSW1 in a session (`ORCA_SESSION=1`); two runs give the same hashlog | done |
-| Sync test (`YG_SYNCTEST=7`) from boot through the Diner load and fuzzed co-op: 7200 frames, 49,931 re-run frames, 0 RAM mismatches | done |
-| Memory card in a session: buy a hint in the Diner, create the file, save to Game 1; sync test from boot through the save (4200 frames, 28,931 re-run frames, 0 RAM mismatches) | done |
-| Synced reset button: the press travels with the pad and both machines hold reset on the same frames; after a Diner save the game hot-resets to the title. Sync test across save and reset (3900-4800, 6251 re-run frames, 0 RAM mismatches) | done |
-| Sync test into story levels (`lsw1-story.txt`): both players fuzzed through the loads into Negotiations, Invasion of Naboo and Darth Maul, and for 1200 to 2700 frames in each; 60,963 re-run frames, 0 RAM mismatches | done |
-| Sync test across an episode-end save and reset (`lsw1-episode-save-reset.txt`): save on Episode I's last status screen, reset there or during the load after it, then load that save in the Diner; 40,593 re-run frames, 0 RAM mismatches | done |
-| Two instances over a real link, through the launcher: host, join, start, synced reset, stop | done |
-| Our own transport: direct ICE link (libjuice, STUN, optional TURN), signalled by the launcher's room server | done |
-| Podrace: the launcher, the room server and the rebranded emulator; Linux and Windows release zips, and a Windows installer (MSI) with GameCube adapter setup | done |
-| Co-op runs with two players on different networks | done |
-| Room settings the host controls: input delay, Wii or fast loads, dual core, drop-out pause, mods, Gecko codes | done |
-| Mods for this game: code that Podrace puts in the game's memory, with room for more than Gecko codes have (see [docs/gc-modding.md](docs/gc-modding.md)) | done |
-| Live watching: people who aren't in the run watch it in their own game, from its replay (see [Streaming and watching live](docs/STREAMING.md)) | done |
-| Replays: each run saved as one `.podrace` file, with seeking | done |
-| Player names over each player, drawn by the game, as the mod Nametags (see "Player names") | done |
-| Updates in the launcher: full and emulator-reusing partial updates, hotfixes applied on close | done |
-| Shared shader lists between runners, through the room server | done |
-| Required PR checks: launcher tests, the Linux emulator and unit tests | done |
-| A beta update channel, with stable releases promoted by hand (`Tools/podrace/promote-release.sh`) | done |
-| Reconnecting through room and link drops: a dropped seat is held for 120 s and the run resumes | done |
-| Desync recovery | the guest takes the host’s game state at a confirmed boundary, and both recordings mark the repair |
-| Per-direction link loss and an "Export logs" bundle | done |
+Each of these goes back on every frame, plays the frames since again and compares all of memory. None found a difference
+when these numbers were taken.
+
+| Route | Script in `Tools/orca/inputs` | Frames played again |
+|---|---|---:|
+| From boot into the Diner, then both players at random, 7,200 frames | `lsw1-diner-coop.txt` | 49,931 |
+| From boot, buy a hint in the Diner, create the file and save to Game 1 | `lsw1-diner-save.txt` | 28,931 |
+| Save in the Diner, then reset to the title | `lsw1-save-reset.txt` | 6,251 |
+| The loads into Negotiations, Invasion of Naboo and Darth Maul, and 1,200 to 2,700 frames at random in each | `lsw1-story.txt` | 60,963 |
+| Save on Episode I's last status screen, reset there or during the load after it, and load that save in the Diner | `lsw1-episode-save-reset.txt` | 40,593 |
+
+[Running](#running) has the command. A change to what the game computes needs them again.
 
 ## The frame boundary
 
@@ -59,8 +42,8 @@ spot the game read them a frame later.
 
 **Loading screens.** The disc loader (`nucore/ngc/nufile_ngc_1.s`) draws loading frames by calling
 the flip functions directly, not through the swap. No frame boundary fires during a load, so no
-rollback or input happens there either. Both machines load the same data from the same disc
-timings, so this should stay in sync. The sync test has to prove that.
+rollback or input happens there either. Both machines load the same data with the same disc
+timings, so they stay in sync. The [sync tests](#sync-tests) go through such loads.
 
 The loader's file close (`fn_80009C00`) doesn't close a file itself on the main thread
 (`lbl_80407F70`). It hands the handle to a helper thread (`fn_8000A724`, priority 20, below the
@@ -220,9 +203,9 @@ haven't been timed. A full recorded Wii run would settle most of this.
 The only movie player (`fn_8010CA18`, called from `main.s` and `levels.s`) is patched to return in
 every session (`GL5E4F.patches`), so no movie plays without boundaries.
 
-**To verify:** that the hook fires exactly once per displayed frame in each loop, and that the sync
-test passes across a level load. If it fails, try the main loop's own end in `game/main.s` (the
-loop that reads the pending level, `0x804093B0`), as Brawl's profile does.
+**To verify:** that the hook fires exactly once per displayed frame in each loop. If it doesn't, try the
+main loop's own end in `game/main.s` (the loop that reads the pending level, `0x804093B0`), as Brawl's
+profile does.
 
 ### Another way of running the disc
 
@@ -568,8 +551,8 @@ These are forced in every session (`Source/Core/Core/Orca/Profile.cpp`). Each ma
   **Fast loads** can be enabled for a room or solo run to skip emulated disc delays and the
   loader's wait after each file (see "Loading screens").
 - **EFB and XFB copies stay on the GPU.** If LSW1 reads an EFB copy back into RAM for game logic,
-  that would desync. Nothing suggests it does; the sync test will show it.
-- **Two GameCube pads** by default; four ports online.
+  that would desync. Nothing suggests it does.
+- **Two GameCube pads.** Ports 3 and 4 are off.
 
 ## Running
 
@@ -629,7 +612,8 @@ Harness scripts press it with the `RESET` button, e.g. `4100 4130 1 RESET`
 
 ## Transport
 
-Podrace brings its own servers and launcher (`Launcher/`):
+The room server and the launcher (`Launcher/`) are Podrace's own, and the PC version uses the same ones. The
+link is the emulator's:
 
 - **`podrace-server`**, a small WebSocket room server. It hands out four-letter room codes,
   relays lobby messages (names, versions, the disc check, ready, chat) and the link's ICE
@@ -645,8 +629,8 @@ Podrace brings its own servers and launcher (`Launcher/`):
   relay, and a key derived from both players' halves and the room. The protocol between launcher
   and emulator is documented in `LinkMatch.h`.
 
-In a run, the emulator's **Reset** hotkey (R by default) presses the synced reset button. The
-launcher's **Stop** ends the match on both sides and returns both players to the lobby.
+In a run, the emulator's **Reset** hotkey (Ctrl+Shift+R by default) presses the synced reset button. The
+launcher's **Stop the game** ends the match on both sides and returns both players to the lobby.
 
 ## Recovering a GameCube co-op run
 

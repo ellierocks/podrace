@@ -37,7 +37,7 @@ body:
     attributes:
       label: Podrace version
       description: It is in the sidebar, and under Settings → Updates and help. In co-op, your partner's too.
-      placeholder: "1.0.0"
+      placeholder: "1.2.1"
     validations:
       required: true
   - type: input
