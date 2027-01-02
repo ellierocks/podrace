@@ -1,4 +1,4 @@
-# Nocuts Noships 4.0: coolestto's Nocuts Noships rebuilt around the game's own cutscene skip.
+# Nocuts Noships 4.1: coolestto's Nocuts Noships rebuilt around the game's own cutscene skip.
 #
 # Five parts, all in the one Gecko code:
 #
@@ -48,8 +48,7 @@
 #    Vader). A vehicle chapter is completed the moment it would load. See the hook for how.
 #    Saving then moves to the Diner: its shop asks on the way out when progress is unsaved.
 #
-# 4. Plain writes (04) to the status screen code, for less time between levels. Since 3.5
-#    they matter for every screen that shows.
+# 4. Plain writes (04) to the status exit, for less time between levels.
 #
 #    An episode's last chapter (Maul, Dooku, Vader) goes straight to the Diner, from its
 #    status screen or from the hook, instead of loading the ending levels (Episode1Ending_A,
@@ -67,20 +66,17 @@
 #       no progress in it: its setup (fn_8010C8C8) only resets level state.
 #       This replaces 2.2's credits -> Diner redirect (a7d).
 #
-#    Every status screen is sped up with the game's own A skip:
-#    040DA620 41820048, 040DA62C 4082003C, 040DA630 801F0054, 040DA638 41820030,
-#    040DA63C 4800032C: in the status update (fn_800DA478), each frame takes the path a held
-#       A takes (0x800DA668). Each skippable step (studs, bars, unlocks, true Jedi and
-#       minikit counts) then ends on its first frame with its full reward, as a skip by A
-#       would. The game turns the A skip off for one screen, the first of Negotiations:
-#       x68, the chapter was completed for the first time, and x5, the chapter, is 0. It
-#       stays off there only if studs were collected (x54, the level's studs as a float,
-#       isn't 0). Up to 3.9 this was `b 0x800DA668` at 0x800DA618, for that screen too.
-#       These replace the game's own two checks for a held A. The Continue Story / Diner menu, the
-#       save menu and the Diner fade are not skippable steps and stay as they are,
-#       including the menu's half-second guard before it takes a press.
-#    040DBBD8 60000000: drops the `stfs` that gives the step after the menu (type 0xB)
-#       its 1 s wait, so it ends on the next frame and the save menu opens right away.
+#    Status screens that show are otherwise the game's own: they count up at its pace, and each press of A finishes one
+#    entry. Only the first one of a new game, Negotiations', ignores A, while x68 of the status state
+#    (lbl_801DCF5C: the chapter was completed for the first time) is set and x5, the chapter, is 0. If no studs were
+#    collected (x54, the level's studs as a float, is 0) three more lines clear x68, so that A works there too:
+#    201DCFB0 00000000: if the word at 0x801DCFB0 is 0
+#    001DCFC4 00000000: write the byte 0 to 0x801DCFC4
+#    E0000000 80008000: end of the if
+#    The status init sets both in one go, and after it only the check for A reads x68.
+#    Up to 4.0 coolestto's rule in the C0 did this, by u32[0x804111AC], which can be 0 with studs collected.
+#    3.3 to 4.0 also took the path of a pressed A in every frame (writes at 0x800DA620 to 0x800DA63C) and dropped the
+#    1 s wait before the save menu (0x800DBBD8). Don't bring that back: it felt like another game to play.
 #
 # 5. A third C2 hook, in the script action UseForce (`.Lbarrel`, built with HOOK3), so that
 #    Count Dooku only ever throws the barrel. See the hook.
@@ -519,11 +515,6 @@ _start:
   cmpw 3, 10
   bne 1f
   stw 3, -0x0C50(30)
-  lwz 11, 0x11AC(30)
-  cmpwi 11, 0
-  bne .Lt2_end
-  lis 12, 0x801E
-  stb 25, -0x303C(12)        # u8[0x801DCFC4] = 0
   b .Lt2_end
 1:
   bdnz .Lt2

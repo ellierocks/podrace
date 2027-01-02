@@ -1,0 +1,11 @@
+{
+  "name": "Test: status log",
+  "author": "ellierocks",
+  "version": "1.0",
+  "about": "For tests only. Logs every step of a status screen.",
+  "changes_game": true,
+  "options": [
+    {"id": "studs", "name": "Studs", "type": "number", "min": 0, "max": 100000, "default": 0,
+     "about": "What Player 1 brings to the status screen."}
+  ]
+}

@@ -2,7 +2,7 @@
 
 coolestto's Nocuts Noships for the PC game: LEGO Star Wars without its cutscenes and without its three vehicle
 chapters. **It skips parts of the game on purpose.** Podrace has had it for the GameCube version for a while, and
-this does what version 4.0 of that code does, apart from what is listed below.
+this does what version 4.1 of that code does, apart from what is listed below.
 
 - Cutscenes end at once. The game puts everyone where the scene would have left them and carries on.
 - The opening crawl and the intros of the chapters are never loaded.
@@ -37,7 +37,6 @@ Ported from [`nocuts.s`](../../../podrace/assets/nocuts.s), which explains each 
 - The PC game goes to the credits after the bonus level each time, not only the first. This always goes to the diner.
 - Count Dooku throws whichever object he picks, as he always does. On GameCube he only ever throws the barrel. The fight is
   otherwise the normal one in both, and only its scenes are skipped.
-- The GameCube code still speeds up the status screens that show, as if A was tapped in every frame. This did up to 2.1.
 - After the bonus level you start in front of the diner's doors, not at the level's own.
 
 The seeding of the pick, the guard for Player 2 and the minikits of skipped chapters come from Joeyfordayz and
@@ -46,8 +45,8 @@ Sonic7's NoCut for the western PC game.
 ## Versions
 
 The version is that of [Joeyfordayz's NoCut](https://github.com/Joeyfordayz/Joeys-LSW1-Mod-Launcher), so that the same
-number skips the same things in the western and the Japanese game. Change both together. 2.2 is only here so far: it
-leaves status screens alone, which NoCut 2.1 speeds up.
+number skips the same things in the western and the Japanese game. Change both together. Up to 2.1, and
+up to 4.0 on GameCube, status screens went by almost at once.
 
 `mods.py` also builds 2.1 from this `mod.c`, with `NOCUTS_VERSION`, and the launcher picks it for replays that were
 recorded with it. Without its faster status screens their inputs wouldn't fit. It isn't on the Mods page.

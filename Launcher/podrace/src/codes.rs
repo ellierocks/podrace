@@ -126,20 +126,24 @@ impl Codes {
         }
     }
 
-    /// Replaces an unmodified Nocuts Noships 3.9, which 0.8.0 to 0.9.0 came with, with the bundled one,
-    /// keeping the user's enabled toggle and notes intact. 3.9 always skipped Story's status screens.
+    /// Replaces an unmodified Nocuts Noships 3.9, which 0.8.0 to 0.9.0 came with, or 4.0, which 1.0.0 to 1.2.1 came
+    /// with, with the bundled one, keeping the user's enabled toggle and notes intact. 3.9 always skipped Story's status
+    /// screens, and 4.0 sped them up.
     fn upgrade_nocuts(&mut self) {
-        const NOCUTS: &str = "Nocuts Noships 4.0";
-        const OLD_SHA256: &str = "5cdda122bf2cd617d9a698ce47c0c6b98604bf57c8f9990668adb3a5c7f94d48";
+        const NOCUTS: &str = "Nocuts Noships 4.1";
+        const OLD: [(&str, &str); 2] = [
+            ("Nocuts Noships 3.9", "5cdda122bf2cd617d9a698ce47c0c6b98604bf57c8f9990668adb3a5c7f94d48"),
+            ("Nocuts Noships 4.0", "b8990344caed2b27c852725d3109afe6260e0d864ad90a3225060d0c4b8e1f7f"),
+        ];
         if self.list.iter().any(|code| code.name == NOCUTS) {
             return;
         }
         let bundled = Self::bundled();
         let Some(new) = bundled.list.iter().find(|code| code.name == NOCUTS) else { return };
         for saved in &mut self.list {
-            if saved.name == "Nocuts Noships 3.9"
-                && saved.creator == new.creator
-                && saved.words().is_ok_and(|words| format!("{:x}", Sha256::digest(words.join("\n"))) == OLD_SHA256)
+            let Some((_, hash)) = OLD.iter().find(|(name, _)| *name == saved.name) else { continue };
+            if saved.creator == new.creator
+                && saved.words().is_ok_and(|words| format!("{:x}", Sha256::digest(words.join("\n"))) == *hash)
             {
                 saved.name.clone_from(&new.name);
                 saved.lines.clone_from(&new.lines);
@@ -382,7 +386,7 @@ mod tests {
                 "Baby Menu",
                 "Cutscene Pausing",
                 "No Title Movie",
-                "Nocuts Noships 4.0",
+                "Nocuts Noships 4.1",
                 "Only Barrel",
                 "Skip Status Screens"
             ]
@@ -443,10 +447,10 @@ mod tests {
     }
 
     #[test]
-    fn upgrade_nocuts_waits_if_4_0_is_already_saved() {
+    fn upgrade_nocuts_waits_if_4_1_is_already_saved() {
         let mut codes = saved_nocuts(include_str!("testdata/nocuts-3.9.txt"));
         codes.list.push(Code {
-            name: "Nocuts Noships 4.0".into(),
+            name: "Nocuts Noships 4.1".into(),
             ..Code::default()
         });
         codes.upgrade_nocuts();
@@ -461,12 +465,25 @@ mod tests {
         let expected = bundled
             .list
             .iter()
-            .find(|c| c.name == "Nocuts Noships 4.0")
+            .find(|c| c.name == "Nocuts Noships 4.1")
             .unwrap();
-        assert_eq!(codes.list[0].name, "Nocuts Noships 4.0");
+        assert_eq!(codes.list[0].name, "Nocuts Noships 4.1");
         assert_eq!(codes.list[0].lines, expected.lines);
         assert!(codes.list[0].enabled);
         assert_eq!(codes.list[0].notes, "keep me");
+    }
+
+    #[test]
+    fn upgrade_nocuts_takes_4_0() {
+        let mut codes = saved_nocuts(include_str!("testdata/nocuts-4.0.txt"));
+        codes.list[0].name = "Nocuts Noships 4.0".into();
+        codes.upgrade_nocuts();
+        let bundled = Codes::bundled();
+        let new = bundled.list.iter().find(|c| c.name == "Nocuts Noships 4.1").unwrap();
+        assert_eq!((&codes.list[0].name, &codes.list[0].lines), (&new.name, &new.lines));
+        assert!(codes.list[0].enabled);
+        // Without the lines that sped up status screens.
+        assert!(!new.lines.contains("040DA6") && !new.lines.contains("040DBBD8"));
     }
 
     #[test]

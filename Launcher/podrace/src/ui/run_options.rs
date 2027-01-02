@@ -391,7 +391,7 @@ mod tests {
         previews::enter_room(&mut app, RoomMode::GameCube, 1, true);
         let lobby = app.lobby.as_mut().unwrap();
         lobby.room_settings.fast_loads = true;
-        lobby.room_settings.code_names = vec!["Nocuts Noships 4.0".into()];
+        lobby.room_settings.code_names = vec!["Nocuts Noships 4.1".into()];
         lobby.room_settings.mods = vec![podrace_proto::RoomMod {
             id: "room-retry".into(),
             name: "Room retry".into(),
@@ -399,7 +399,7 @@ mod tests {
         }];
         let guest = render(&mut app, 820.0, true);
         for label in [
-            "Fast loads, Room retry, Nocuts Noships 4.0",
+            "Fast loads, Room retry, Nocuts Noships 4.1",
             "The host picks these for both players.",
         ] {
             rect(&guest, label);
