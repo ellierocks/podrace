@@ -166,7 +166,7 @@ struct PlayAhead {
     command: Command,
     /// More of the same, for a run that can be split. The first says how many it wants.
     helpers: Vec<Command>,
-    _users: Vec<tempfile::TempDir>,
+    _users: Vec<EmulatorFolder>,
     /// All that run. None once they were stopped, so none starts after that.
     children: Arc<Mutex<Option<Vec<Child>>>>,
     /// The part of the recording that it plays.
@@ -197,6 +197,7 @@ impl PlayAhead {
         disc: &Path,
         plan: &ReplayPlan,
         files: &replays::PlaybackFiles,
+        user: &Path,
         helpers: usize,
         done: impl FnOnce(Result<Check, String>) + Send + 'static,
         env: impl Fn(&mut Command),
@@ -206,9 +207,10 @@ impl PlayAhead {
             ..settings.clone()
         };
         let keep = plan.keep.then(|| (plan.path.clone(), kept::key(&settings.recordings_key), files.skipped));
-        let users: Vec<_> = (0..=helpers).map(|_| emulator_folder().ok()).collect::<Option<_>>()?;
-        let mut commands = users.iter().enumerate().map(|(i, user)| {
-            let mut command = emulator_command(emulator, &settings, user.path(), false);
+        let users: Vec<_> = (0..=helpers).map(|_| EmulatorFolder::new().ok()).collect::<Option<_>>()?;
+        let mut commands = users.iter().enumerate().map(|(i, folder)| {
+            let mut command = emulator_command(emulator, &settings, folder.path(), false);
+            EmulatorFolder::lend_disc_index(&mut command, user);
             command
                 .args(["-p", "headless", "-C", "Dolphin.DSP.Backend=No Audio Output"])
                 .args(["-C", "Dolphin.General.UseDiscordPresence=False", "-e"])
@@ -322,6 +324,7 @@ pub struct Checker {
 impl Checker {
     pub fn start(
         settings: &Settings,
+        user: &Path,
         plan: &ReplayPlan,
         progress: impl Fn(f32) + Send + 'static,
         done: impl FnOnce(Result<Check, String>) + Send + 'static,
@@ -331,7 +334,7 @@ impl Checker {
         let files = plan.files(settings)
             .map_err(|error| format!("Couldn't open the replay: {error}"))?;
         let states = States::new(plan.recorded_with.clone()).map_err(|e| format!("Couldn't get the memory for it: {e}"))?;
-        let mut ahead = PlayAhead::new(&emulator, settings, &states, disc, plan, &files, HELPERS, done, |command| {
+        let mut ahead = PlayAhead::new(&emulator, settings, &states, disc, plan, &files, user, HELPERS, done, |command| {
             replay_env(command, plan, &files, &plan.seat_names);
             // All of it is played, whatever is known already.
             command.env_remove("ORCA_LINK_REPLAY_USE_RECORDED");
@@ -347,7 +350,7 @@ impl Checker {
 /// pictures and sound to the launcher. Dropping this stops them.
 pub struct Filming {
     children: Vec<Child>,
-    _users: Vec<tempfile::TempDir>,
+    _users: Vec<EmulatorFolder>,
     _files: replays::PlaybackFiles,
     _states: Arc<States>,
 }
@@ -420,11 +423,12 @@ impl Filming {
         let (first, last) = part.unwrap_or((0, frames.saturating_sub(1)));
         let parts = split(first, last.max(first), to.len().max(1));
         for (index, (to, &(first, last))) in to.iter().zip(&parts).enumerate() {
-            let own = emulator_folder().map_err(|e| format!("Couldn't make a folder for the video: {e}"))?;
+            let own = EmulatorFolder::new().map_err(|e| format!("Couldn't make a folder for the video: {e}"))?;
             // Without them it only starts more slowly.
             let _ = crate::shader_prep::lend(&dirs.user, own.path());
             crate::shaders::merge(&dirs.data, own.path());
             let mut command = emulator_command(&emulator, &settings, own.path(), false);
+            EmulatorFolder::lend_disc_index(&mut command, &dirs.user);
             command
                 .args(["-p", "headless", "-C", "Dolphin.DSP.Backend=No Audio Output"])
                 .args(["-C", "Dolphin.General.UseDiscordPresence=False", "-e"])
@@ -511,21 +515,48 @@ fn no_console(command: &mut Command) {
     let _ = command;
 }
 
-/// A folder for the settings of an emulator that nobody sees. It has nothing of the recording.
-fn emulator_folder() -> std::io::Result<tempfile::TempDir> {
-    tempfile::Builder::new().prefix(EMULATOR_FOLDER).tempdir()
+/// A folder for the settings of an emulator that nobody sees, some 30 KB. It has nothing of the recording.
+struct EmulatorFolder {
+    /// Held for as long as it is used. The system lets go of it if Podrace is killed.
+    _used: std::fs::File,
+    folder: tempfile::TempDir,
 }
 
 const EMULATOR_FOLDER: &str = "podrace-emulator-";
+const EMULATOR_FOLDER_USED: &str = "used";
+
+impl EmulatorFolder {
+    fn new() -> std::io::Result<Self> {
+        let folder = tempfile::Builder::new().prefix(EMULATOR_FOLDER).tempdir()?;
+        let used = std::fs::File::create(folder.path().join(EMULATOR_FOLDER_USED))?;
+        used.try_lock()?;
+        Ok(Self { _used: used, folder })
+    }
+
+    fn path(&self) -> &Path {
+        self.folder.path()
+    }
+
+    /// Has the emulator use the list of what is on the disc that there is one of for all of them, in `user`.
+    fn lend_disc_index(command: &mut Command, user: &Path) {
+        command.env("ORCA_DISC_INDEX", user.join("Cache/PodraceDiscIndex"));
+    }
+}
 
 /// Deletes the folders of emulators that were ended along with a Podrace that couldn't do it any more.
 pub fn clean_up_folders() {
-    const OLD: Duration = Duration::from_secs(24 * 60 * 60);
-    for entry in std::fs::read_dir(std::env::temp_dir()).into_iter().flatten().filter_map(Result::ok) {
+    clean_up_folders_in(&std::env::temp_dir());
+}
+
+fn clean_up_folders_in(temp: &Path) {
+    for entry in std::fs::read_dir(temp).into_iter().flatten().filter_map(Result::ok) {
         let ours = entry.file_name().to_str().is_some_and(|name| name.starts_with(EMULATOR_FOLDER));
-        let old = || entry.metadata().is_ok_and(|m| m.is_dir() && m.modified().is_ok_and(|t| t.elapsed().is_ok_and(|t| t > OLD)));
-        if ours && old() {
-            let _ = std::fs::remove_dir_all(entry.path());
+        if ours && entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+            // One without that is just being made.
+            let unused = std::fs::File::open(entry.path().join(EMULATOR_FOLDER_USED)).is_ok_and(|used| used.try_lock().is_ok());
+            if unused {
+                let _ = std::fs::remove_dir_all(entry.path());
+            }
         }
     }
 }
@@ -928,7 +959,7 @@ impl Game {
                         wake();
                     }
                 };
-                play_ahead = PlayAhead::new(emulator, settings, &states, disc, plan, &files, HELPERS_WATCHING, seen, |command| {
+                play_ahead = PlayAhead::new(emulator, settings, &states, disc, plan, &files, user, HELPERS_WATCHING, seen, |command| {
                     replay_env(command, plan, &files, names)
                 });
                 states.env(&mut command);
@@ -1104,6 +1135,25 @@ mod tests {
         assert_eq!(seat_names(0, &format!("{} x", "a".repeat(23)), "Bo")[0], "a".repeat(23));
     }
 
+    #[test]
+    fn folders_of_a_podrace_that_was_killed_go_and_no_others() {
+        let temp = tempfile::tempdir().unwrap();
+        let make = |name: &str, used: bool| {
+            let folder = temp.path().join(name);
+            std::fs::create_dir_all(folder.join("Config")).unwrap();
+            let file = used.then(|| std::fs::File::create(folder.join(super::EMULATOR_FOLDER_USED)).unwrap());
+            (folder, file)
+        };
+        let (left, file) = make("podrace-emulator-a", true);
+        drop(file);
+        let (in_use, file) = make("podrace-emulator-b", true);
+        let _held = file.inspect(|file| file.try_lock().unwrap());
+        let (being_made, _) = make("podrace-emulator-c", false);
+        let (other, _) = make("something-else", true);
+        super::clean_up_folders_in(temp.path());
+        assert_eq!([&left, &in_use, &being_made, &other].map(|path| path.exists()), [false, true, true, true]);
+    }
+
     /// Checks the replays in $PODRACE_REPLAYS, separated by colons, as the Replays page does, and says what
     /// their runs then are. Also needs $PODRACE_EMU and $PODRACE_DISC.
     #[test]
@@ -1138,7 +1188,7 @@ mod tests {
             let (tx, rx) = std::sync::mpsc::channel();
             let began = std::time::Instant::now();
             let done = move |result| tx.send(result).unwrap();
-            let _checker = super::Checker::start(&settings, &plan, |_| (), done).unwrap();
+            let _checker = super::Checker::start(&settings, dir.path(), &plan, |_| (), done).unwrap();
             let check = rx.recv_timeout(std::time::Duration::from_secs(600)).unwrap();
             println!("{} ({:.0} s) {note:?}", path.display(), began.elapsed().as_secs_f32());
             match check {

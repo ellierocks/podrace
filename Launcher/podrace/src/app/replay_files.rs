@@ -154,7 +154,7 @@ impl App {
                 let _ = events.send(Event::Checked(of, result));
                 wake();
             };
-            game::Checker::start(&self.settings, &plan, progress, done)
+            game::Checker::start(&self.settings, &self.dirs.user, &plan, progress, done)
         });
         match started {
             Ok(checker) => self.check = Some(RunningCheck { path, fraction: 0.0, _checker: checker }),

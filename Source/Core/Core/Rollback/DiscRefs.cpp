@@ -16,6 +16,7 @@
 #include "Common/FileUtil.h"
 #include "Common/IOFile.h"
 #include "Common/Logging/Log.h"
+#include "Core/Orca/Profile.h"
 #include "Core/Rollback/DiscRefsHash.h"
 #include "DiscIO/Volume.h"
 #include "DiscIO/VolumeDisc.h"
@@ -58,7 +59,10 @@ std::string CachePath(const std::string& disc_id)
   std::string name;
   for (const char c : disc_id)
     name += std::isalnum(static_cast<unsigned char>(c)) ? c : '_';
-  return File::GetUserPath(D_CACHE_IDX) + "PodraceDiscIndex" DIR_SEP + name + ".idx";
+  // An emulator that the launcher hides has a user folder of its own, which goes when it closes.
+  const std::string shared = Orca::GetEnv("ORCA_DISC_INDEX");
+  return (shared.empty() ? File::GetUserPath(D_CACHE_IDX) + "PodraceDiscIndex" : shared) +
+         DIR_SEP + name + ".idx";
 }
 }  // namespace
 

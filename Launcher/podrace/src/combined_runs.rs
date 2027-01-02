@@ -578,6 +578,7 @@ pub fn list(root: &Path, platform: Platform) -> Vec<CombinedRun> {
 }
 
 /// Extracts all segments of a `.podrace-run` archive into a temporary directory.
+#[cfg(test)]
 pub fn extract_for_playback(path: &Path) -> io::Result<(Manifest, tempfile::TempDir, Vec<PathBuf>)> {
     let temp = tempfile::tempdir()?;
     let mut paths = Vec::new();
