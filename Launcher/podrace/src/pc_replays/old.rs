@@ -3,7 +3,7 @@
 
 use std::cmp::Reverse;
 use std::fs;
-use std::io::{self, ErrorKind};
+use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -27,7 +27,7 @@ impl OldOnes {
         Self { idle, worker: worker.thread().clone() }
     }
 
-    /// `idle`: nothing else runs. It stops as soon as something does, and begins that one again later.
+    /// `idle`: nothing else runs. It finishes the one it's at, which takes a second for an hour of play.
     pub fn may_work(&self, idle: bool) {
         if !self.idle.swap(idle, Ordering::Relaxed) && idle {
             self.worker.unpark();
@@ -52,14 +52,9 @@ pub(super) fn work(data: &Path, idle: &AtomicBool) {
     }
     let mut all = true;
     for path in find(data) {
-        let packed = loop {
-            match pack(data, &path, idle) {
-                Err(e) if e.kind() == ErrorKind::Interrupted => wait(),
-                packed => break packed,
-            }
-        };
+        wait();
         // The disk may be too full for this one and not for a smaller one, which makes room.
-        if let Err(e) = packed {
+        if let Err(e) = pack(data, &path) {
             eprintln!("Podrace: couldn't pack an old recording: {e}");
             all = false;
         }
@@ -98,14 +93,14 @@ fn find(data: &Path) -> Vec<PathBuf> {
     found.into_iter().map(|(_, path)| path).collect()
 }
 
-fn pack(data: &Path, path: &Path, idle: &AtomicBool) -> io::Result<()> {
+fn pack(data: &Path, path: &Path) -> io::Result<()> {
     // What can still be read of a damaged one isn't worth a risk.
     if !open_contents(path).is_ok_and(|found| found.complete) {
         return Ok(());
     }
     let about = fs::metadata(path)?;
     let (own, whole) = (is_noted(data, path)?, fs::read(path)?);
-    let Some(part) = packed::pack_beside(path, &whole, idle)? else { return Ok(()) };
+    let Some(part) = packed::pack_beside(path, &whole)? else { return Ok(()) };
     // The packed one is as much this PC's. It's noted first, as a note of one that isn't there harms nobody.
     if own {
         remember(data, &part)?;

@@ -5,7 +5,6 @@
 use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, Cursor, Read, Seek, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use tempfile::TempPath;
@@ -23,8 +22,6 @@ const WINDOW_LOG: u32 = 24;
 pub(super) const PACKING: &str = ".packing-";
 /// Twenty hours of play. A file that has more in it was made to fill a disk.
 const MOST: u64 = 1 << 30;
-/// What is packed before the next look at whether to go on. It takes some milliseconds.
-const STEP: usize = 256 << 10;
 
 fn header(version: u16) -> [u8; HEADER_SIZE] {
     let mut header = [0; HEADER_SIZE];
@@ -109,37 +106,29 @@ pub fn pack(path: &Path) -> io::Result<()> {
         return Ok(());
     }
     let whole = fs::read(path)?;
-    match pack_beside(path, &whole, &AtomicBool::new(true))? {
+    match pack_beside(path, &whole)? {
         Some(part) => replace(path, part, |now| now.len() == whole.len() as u64),
         None => Ok(()),
     }
 }
 
-/// Packs this recording, all of which is `whole`, to a file beside it. None if that wouldn't be smaller. It gives up
-/// once `go_on` is false, as interrupted.
-pub(super) fn pack_beside(path: &Path, whole: &[u8], go_on: &AtomicBool) -> io::Result<Option<TempPath>> {
+/// Packs this recording, all of which is `whole`, to a file beside it. None if that wouldn't be smaller.
+pub(super) fn pack_beside(path: &Path, whole: &[u8]) -> io::Result<Option<TempPath>> {
     let first = unpacked_part(&mut &whole[..])?;
-    let rest = &whole[first.len()..];
+    let mut packer = zstd::bulk::Compressor::new(LEVEL)?;
+    packer.set_parameter(CParameter::WindowLog(WINDOW_LOG))?;
+    packer.set_parameter(CParameter::ChecksumFlag(true))?;
+    let packed = packer.compress(&whole[first.len()..])?;
+    if first.len() + packed.len() >= whole.len() {
+        return Ok(None);
+    }
     // A name of its own, so that nothing else can write to it before it takes the recording's place.
     let folder = path.parent().unwrap_or(Path::new("."));
     let new = |path: &Path| File::options().read(true).write(true).create_new(true).open(path);
     let mut part = tempfile::Builder::new().prefix(PACKING).suffix(".part").make_in(folder, new)?;
     part.write_all(&header(FORMAT_PACKED))?;
     part.write_all(&first[HEADER_SIZE..])?;
-    let mut packer = zstd::stream::write::Encoder::new(part.as_file_mut(), LEVEL)?;
-    packer.set_parameter(CParameter::WindowLog(WINDOW_LOG))?;
-    packer.set_parameter(CParameter::ChecksumFlag(true))?;
-    packer.set_pledged_src_size(Some(rest.len() as u64))?;
-    for some in rest.chunks(STEP) {
-        if !go_on.load(Ordering::Relaxed) {
-            return Err(io::ErrorKind::Interrupted.into());
-        }
-        packer.write_all(some)?;
-    }
-    packer.finish()?;
-    if part.as_file().metadata()?.len() >= whole.len() as u64 {
-        return Ok(None);
-    }
+    part.write_all(&packed)?;
     // The run is as old as this, not the packing.
     let about = fs::metadata(path)?;
     part.as_file().set_permissions(about.permissions())?;

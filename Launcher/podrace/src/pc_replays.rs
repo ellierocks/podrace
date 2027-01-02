@@ -1765,12 +1765,8 @@ pub(crate) mod tests {
         assert_eq!(fs::read(game.as_ref()).unwrap(), whole);
         drop(game);
 
-        let kind = |e: io::Error| e.kind();
-        // Something else begins.
-        let stopped = packed::pack_beside(&path, &whole, &AtomicBool::new(false));
-        assert_eq!(stopped.map_err(kind).unwrap_err(), io::ErrorKind::Interrupted);
         // Something wrote to it since.
-        let part = || packed::pack_beside(&path, &whole, &AtomicBool::new(true)).unwrap().unwrap();
+        let part = || packed::pack_beside(&path, &whole).unwrap().unwrap();
         assert!(packed::replace(&path, part(), |_| false).is_err());
         // Nobody can tell whether it's this PC's.
         remember(data.path(), &path).unwrap();
@@ -1802,7 +1798,7 @@ pub(crate) mod tests {
         assert!(recorded_here(data.path(), &path));
         let part = part();
         delete(&path).unwrap();
-        assert_eq!(packed::replace(&path, part, |_| true).map_err(kind), Err(io::ErrorKind::NotFound));
+        assert_eq!(packed::replace(&path, part, |_| true).unwrap_err().kind(), io::ErrorKind::NotFound);
         assert_eq!(fs::read_dir(&root).unwrap().filter(|file| file.as_ref().unwrap().file_name() != replays::INDEX).count(), 0);
     }
 
