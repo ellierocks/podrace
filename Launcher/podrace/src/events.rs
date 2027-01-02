@@ -81,6 +81,8 @@ pub enum Event {
     PcPrepareStarted(u64, pc_watch::Started),
     PcPrepareStatus(u64, String, String),
     PcPrepareExited(u64),
+    /// What someone may open next (pc_watch::worth_preparing_ahead).
+    PcPrepareAhead(Vec<pc_watch::Job>),
     /// How far the check of a replay is, from 0 to 1.
     CheckProgress(std::path::PathBuf, f32),
     /// A GameCube replay was played unseen to its end, or why it couldn't be.

@@ -31,6 +31,7 @@ from pathlib import Path
 
 from pair_inputs import (FIRST_ROOM, ROOM_FRAMES, after_movie, gait, resume, room_list, soak, tour, visit, walk)
 from pair_net import NatProxy, needs_net_proxy
+from pair_profile import profile
 
 JP = "e224197c7ca58891d8bc0f3da6a3d29ed9ff213f9b8ef52e3708ec0db2f0921b"
 
@@ -765,6 +766,9 @@ def play(args, root, more=None, expect=None):
     extra |= more or {}
     jumps = bool(extra["PODRACE_PC_TEST_SEEKS"])
     game = launch_seat(args, root, 0, "", "", "", prepare_env(args), extra)
+    if args.profile:
+        profiler = threading.Thread(target=profile, args=(args, root / "0", root / "perf.data"), daemon=True)
+        profiler.start()
     if args.live:
         threading.Thread(target=go_on, args=(args.play, live, args.live, game), daemon=True).start()
     events = queue.Queue()
@@ -808,6 +812,8 @@ def play(args, root, more=None, expect=None):
     if jumps and (reached != args.seeks or not clean or not restored):
         raise RuntimeError(f"Seek check failed: reached={reached}, restored={restored}, clean={clean}")
     print(f"Replay ended: {ended.get('detail')}", flush=True)
+    if args.profile:
+        profiler.join()
     return restored
 
 
@@ -1207,6 +1213,8 @@ def build_parser():
     parser.add_argument("--films", type=lambda text: [tuple(map(int, part.split("-"))) for part in text.split(",")],
                         metavar="FIRST-END,...", help="with --play, make these parts of a video from stored moments, and "
                                                       "compare them with one that is played from the start")
+    parser.add_argument("--profile", type=lambda text: tuple(map(float, text.split("-"))), metavar="FROM-TO",
+                        help="with --play, print what the game does between these seconds, such as 10-16")
     parser.add_argument("--shots", type=lambda text: [int(frame) for frame in text.split(",")], metavar="FRAMES",
                         help="save a picture of both games at these frames, such as 1400,1590,3300")
     parser.add_argument("--shots-to", type=Path, default=Path("."), metavar="DIR", help="where --shots puts them")
@@ -1220,6 +1228,8 @@ def validate_args(parser, args):
         parser.error("--pictures needs --seeks")
     if args.films and (not args.play or args.seeks or args.watch or args.live):
         parser.error("--films needs --play, without --seeks, --watch or --live")
+    if args.profile and (not args.play or len(args.profile) != 2 or not 0 <= args.profile[0] < args.profile[1]):
+        parser.error("--profile needs --play, and two seconds such as 10-16")
     if args.live and (not args.play or args.seeks):
         parser.error("--live needs --play, without --seeks")
     if args.watch and (not args.play or args.seeks or args.live):

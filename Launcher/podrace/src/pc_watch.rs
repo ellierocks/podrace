@@ -452,6 +452,14 @@ pub struct Job {
     watched: bool,
 }
 
+impl Job {
+    /// One that nobody watches yet. This reads all of it, as its game states are only for the PC that recorded it.
+    pub fn new(data: &Path, path: PathBuf) -> Self {
+        let trusted = pc_replays::recorded_here(data, &path);
+        Self { path, trusted, _temp: None, watched: false }
+    }
+}
+
 impl PartialEq for Job {
     fn eq(&self, other: &Self) -> bool {
         self.path == other.path && self.trusted == other.trusted
@@ -482,11 +490,31 @@ pub struct Preparer {
     /// They couldn't start for someone watching. One that failed before that gets another chance, as it may
     /// have needed a mod that has been added since.
     failed: HashSet<PathBuf>,
+    /// Those that it has begun. One that had to stop is waiting again.
+    begun: HashSet<PathBuf>,
 }
 
 /// Short recordings are only the logos before a reset.
 pub fn worth_preparing(frames: u32) -> bool {
     frames > 600
+}
+
+/// The recordings that someone may open next, from `runs` with the most likely first. Podrace needs new moments after
+/// an update, so without this the first jumps in all of them would be slow. They take a game or two a few minutes and
+/// up to 2 GB. What a short run has is there soon enough without.
+pub fn worth_preparing_ahead<'a>(runs: impl Iterator<Item = &'a pc_replays::PcReplay>) -> Vec<PathBuf> {
+    const MINUTE: u32 = 60 * 60;
+    let mut frames = 0;
+    let runs = runs.filter(|run| run.can_play() && run.frames >= 2 * MINUTE).take_while(|run| {
+        let more = frames < 2 * 60 * MINUTE;
+        frames += run.frames;
+        more
+    });
+    let long = |run: &pc_replays::PcReplay| match run.parts.as_slice() {
+        [] => vec![run.path.clone()],
+        parts => parts.iter().filter(|part| worth_preparing(part.frames)).map(|part| part.path.clone()).collect(),
+    };
+    runs.flat_map(long).collect()
 }
 
 /// What one game of a video plays: a recording, or its `frames` from the first of them to before the second.
@@ -623,8 +651,16 @@ impl Preparer {
 
     fn add_imported(&mut self, data: &Path, path: PathBuf, temp: Option<Arc<tempfile::TempDir>>) {
         if pc_replays::load(&path).is_some_and(|replay| worth_preparing(replay.frames)) {
-            let trusted = pc_replays::recorded_here(data, &path);
-            self.add(Job { path, trusted, _temp: temp, watched: false });
+            self.add(Job { _temp: temp, ..Job::new(data, path) });
+        }
+    }
+
+    /// `worth_preparing_ahead`'s, after everything that was asked for. Once each, as most are ready already.
+    pub fn ahead(&mut self, jobs: Vec<Job>) {
+        for job in jobs {
+            if !self.begun.contains(&job.path) && !self.waiting.contains(&job) {
+                self.waiting.push_back(job);
+            }
         }
     }
 
@@ -677,6 +713,7 @@ impl Preparer {
             // The same one may still be closing.
             let ready = |job: &Job| !self.running.iter().any(|r| r.job.path == job.path);
             let Some(job) = self.waiting.iter().position(ready).and_then(|i| self.waiting.remove(i)) else { return };
+            self.begun.insert(job.path.clone());
             self.last_id += 1;
             let id = self.last_id;
             let (ended, corrected) = (String::new(), false);
@@ -885,6 +922,34 @@ mod tests {
         assert!(paths[2].exists());
         preparer.waiting.clear();
         assert!(!folder.exists());
+    }
+
+    #[test]
+    fn what_someone_may_open_next_waits_for_everything_else() {
+        let mut preparer = Preparer::default();
+        preparer.later("new".into());
+        preparer.begun.insert("ready".into());
+        preparer.ahead(vec![job("best"), job("ready"), job("new"), job("second")]);
+        preparer.ahead(vec![job("best")]);
+        preparer.later("newer".into());
+        assert_eq!(preparer.waiting, [job("newer"), job("new"), job("best"), job("second")]);
+    }
+
+    #[test]
+    fn two_hours_of_runs_are_prepared_ahead() {
+        const MINUTE: u32 = 60 * 60;
+        let run = |name: &str, minutes: u32| {
+            let meta = pc_replays::PcMeta { game: podrace_proto::PC_JP_1_0.into(), ..Default::default() };
+            let format_version = pc_replays::FORMAT_VERSION;
+            pc_replays::PcReplay { path: name.into(), meta, frames: minutes * MINUTE, format_version, ..Default::default() }
+        };
+        let mut resets = run("first", 30);
+        resets.parts = [("first", 600), ("second", 601)].map(|(path, frames)| pc_replays::Part { path: path.into(), frames }).into();
+        let runs = [run("best", 90), run("short", 1), resets, run("third", 20), run("too much", 20)];
+        assert_eq!(worth_preparing_ahead(runs.iter()), ["best", "second"].map(PathBuf::from));
+        assert_eq!(worth_preparing_ahead(runs[3..].iter()), ["third", "too much"].map(PathBuf::from));
+        let unknown = pc_replays::PcReplay { format_version: u16::MAX, ..run("from the future", 30) };
+        assert!(worth_preparing_ahead([unknown].iter()).is_empty());
     }
 
     #[test]

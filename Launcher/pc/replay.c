@@ -185,6 +185,12 @@ static BOOL advancing;               // To the next part, as this one has ended.
 static double next_progress_ms;
 static double next_pump_ms;
 static double seek_started;
+static uint32_t seek_from; // Where the way there began, once it has.
+// A jump that takes longer than this shows pictures of the way there, this often. The game gets through 10 seconds of
+// the run or more between two of them, so they would flicker if there were any more.
+enum { LONG_SEEK_MS = 400, ON_THE_WAY_MS = 200 };
+static uint32_t on_the_way; // The step that the next of them shows, or 0.
+static double next_on_the_way_ms;
 static double landed_ms; // When the place was asked for that the next picture shows, or 0.
 static BOOL landed;
 static uint32_t undo_start, undo_end;
@@ -797,8 +803,10 @@ static void show_opening(unsigned *part, uint32_t *target, BOOL after_last) {
 // A saved state precedes its numbered input. A scan from the current picture
 // instead starts with the next input.
 static BOOL handle_seek_request(unsigned part, uint32_t target) {
-    if (target != seek_target || part != seek_part)
+    if (target != seek_target || part != seek_part) {
         seek_started = pacing_now_ms();
+        seek_from = on_the_way = 0;
+    }
     seeked = seeked || !(advancing || (target == again.frame && &parts[part] == rec));
     seek_target = target;
     seek_part = part;
@@ -919,6 +927,20 @@ static BOOL skip_to_video(void) {
     return TRUE;
 }
 
+static BOOL long_seek(double now) { return seek_target && seek_from && now - seek_started >= LONG_SEEK_MS; }
+
+// Whether this step is one to show on a long way to a place. Those that its picture reflects are drawn before it.
+static BOOL shown_on_the_way(double now) {
+    if (on_the_way < frame)
+        on_the_way = 0;
+    if (!on_the_way && long_seek(now) && now >= next_on_the_way_ms && !movie_on())
+        on_the_way = frame + reflections(frame);
+    if (on_the_way != frame)
+        return FALSE;
+    next_on_the_way_ms = now + ON_THE_WAY_MS;
+    return TRUE;
+}
+
 void replay_play_frame(PadWord out[2]) {
     if (!playing)
         return;
@@ -984,8 +1006,12 @@ void replay_play_frame(PadWord out[2]) {
     }
     if (is_seeking) {
         double now = pacing_now_ms();
+        if (!seek_from)
+            seek_from = frame;
         skip_render = started || fast || live.on; // Its first screens are drawn even so, to keep them.
-        if (!fast && now >= next_progress_ms) {
+        if (!fast && skip_render && shown_on_the_way(now)) {
+            skip_render = FALSE;
+        } else if (!fast && now >= next_progress_ms) {
             next_progress_ms = now + 50.0;
             present_replay_redraw();
             crash_other_picture();
@@ -1208,7 +1234,7 @@ BOOL replay_reflected(void) {
     if (!playing || !skip_render)
         return FALSE;
     for (unsigned i = reflections(frame); i; --i)
-        if (seek_target == frame + i || replay_cache_due(frame + i))
+        if (seek_target == frame + i || on_the_way == frame + i || replay_cache_due(frame + i))
             return TRUE;
     // The next may be one whose picture the game keeps, and that isn't known before it.
     if (preparing && replay_graphics_mirrored() == frame)
@@ -1217,6 +1243,7 @@ BOOL replay_reflected(void) {
     return replay_graphics_adapts() && !video_on() &&
            (preparing || (replay_cache_last() < max(frame + 1, seek_target) && seek_target <= frame + ADAPTED));
 }
+BOOL replay_on_the_way(void) { return playing && seek_target && on_the_way && on_the_way == frame && !skip_render; }
 BOOL replay_landed(void) {
     BOOL was = landed;
     landed = FALSE;

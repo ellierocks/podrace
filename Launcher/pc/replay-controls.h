@@ -29,6 +29,9 @@ void replay_ui_snapshot(ReplayUiState *out) {
     }
     out->paused = InterlockedCompareExchange(&paused_flag, 0, 0) != 0;
     out->seeking = seek_target != 0;
+    out->percent = &parts[seek_part] == rec && long_seek(pacing_now_ms()) && frame < seek_target
+                       ? (int)(100ull * (frame - min(seek_from, frame)) / (seek_target - min(seek_from, frame)))
+                       : -1;
     out->seeked = seeked;
     out->speed_index = (int)InterlockedCompareExchange(&speed_idx, 0, 0);
     out->markers = markers;

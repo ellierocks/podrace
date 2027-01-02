@@ -444,8 +444,10 @@ void DrawControls()
                                                         -1;
   const Chapter* pointed_chapter = pointed >= 0 ? ChapterAt(chapters, pointed) : nullptr;
 
-  // The track, in pieces that are the chapters.
+  // The track, in pieces that are the chapters. On the way to a place it fills up towards the stud,
+  // which is there already.
   const float now_x = at(shown);
+  const float filled_x = dragging ? now_x : std::min(at(frame), now_x);
   for (size_t i = 0; i <= chapters.size(); ++i)
   {
     // Before the first there can be a little that has no name.
@@ -461,7 +463,7 @@ void DrawControls()
     for (const auto& [first, end] : covered)
       c.Rect(std::max(from, at(first)), track_y - half, std::min(to, at(end)), track_y + half,
              READY);
-    c.Rect(from, track_y - half, std::min(to, now_x), track_y + half, lit ? CYAN : BLUE);
+    c.Rect(from, track_y - half, std::min(to, filled_x), track_y + half, lit ? CYAN : BLUE);
   }
   for (const auto& r : rooms)
   {
@@ -489,9 +491,6 @@ void DrawControls()
     else if (m.kind == PodraceReplay::kMarkerDesync)
       c.Rect(mx - 1.5f, track_y - 10, mx + 1.5f, track_y + 10, RED);
   }
-  // How far a seek has come on its way there.
-  if (long_seek && !dragging && frame >= start)
-    c.Rect(at(frame) - 1, track_y - 8, at(frame) + 1, track_y + 8, WHITE);
   for (const Chapter& chapter : chapters)
   {
     if (chapter.face.x1 > 0)

@@ -438,8 +438,15 @@ A second, hidden game plays each recording unseen and keeps moments of it in a f
 frames, one as each room starts and one right after each correction. Each precedes its numbered
 input. A jump in either direction goes to the last moment before the requested frame, in any room,
 and plays the remaining inputs unseen. A short jump forward continues from the current picture.
+A jump that takes longer than 0.4 seconds draws one of those steps every 0.2 seconds, so that the
+viewer sees the way.
 Without a hidden game the one being watched keeps moments of its own. If it has none from before
 the requested frame, it starts again from the recorded inputs, keeping the speed and pause setting.
+
+The launcher starts hidden games after a run, after an import and for a recording that someone watches.
+When the Replays page opens, and again when its list changes, they go on with the best run and then the
+newest ones, as an update makes all earlier moments useless. These runs are at least 2 minutes long and
+2 hours together, and everything else comes before them.
 
 A game that makes a part of a video starts at one of these moments too, with the sound that was playing then. It counts
 as an exact play: every hash in its part still has to match, or the video is given up.
