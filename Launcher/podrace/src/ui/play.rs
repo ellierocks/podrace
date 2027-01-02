@@ -520,6 +520,27 @@ mod tests {
     }
 
     #[test]
+    fn a_new_pc_player_can_have_the_menus_in_english() {
+        const TICK: &str = "Menus in English";
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = app(&dir, true);
+        (app.settings.setup_gc, app.settings.setup_pc) = (false, false);
+        app.setup.iter_mut().for_each(|s| s.finish_controls());
+        app.settings.pc_mods = vec!["nametags".into()];
+        let window = Window::new(820.0, 680.0);
+        for mods in [vec!["nametags", setup::ENGLISH], vec!["nametags"]] {
+            let shown = window.show(&mut app, vec![]);
+            window.click(&mut app, at(&shown, TICK).center());
+            assert_eq!(app.settings.pc_mods, mods);
+        }
+        let ours = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../pc/mods");
+        assert!(ours.join(setup::ENGLISH).is_dir(), "it comes with Podrace");
+        app.settings.play_pc = false;
+        let shown = window.show(&mut app, vec![]);
+        assert!(!all(&shown, "Try it").is_empty() && all(&shown, TICK).is_empty(), "the GameCube game is in English");
+    }
+
+    #[test]
     fn dual_core_is_in_the_menu_until_it_is_on() {
         let dir = tempfile::tempdir().unwrap();
         let mut app = app(&dir, false);

@@ -632,6 +632,12 @@ fn render_page_previews() {
             a.settings.emulator = std::env::current_exe().ok();
             a.setup.iter_mut().for_each(|s| s.finish_controls());
         }),
+        ("setup-tried", |a, _| {
+            (a.settings.setup_gc, a.settings.setup_pc) = (false, false);
+            a.settings.emulator = std::env::current_exe().ok();
+            a.settings.pc_mods = vec![setup::ENGLISH.into()];
+            a.setup.iter_mut().for_each(|s| s.finish_try());
+        }),
         ("setup-change", |a, _| {
             a.settings.emulator = std::env::current_exe().ok();
             a.setup.iter_mut().for_each(|s| s.editing = true);
