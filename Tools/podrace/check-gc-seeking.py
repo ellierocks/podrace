@@ -16,6 +16,7 @@ viewings jump to these places, and each picture has to be the one that was playe
   exact  on a frame that has a stored state
   pause  just after a pause begins, and two seconds into it
   wipe   while one room wipes to the next, or to another place in the same one
+  load   while the next room loads and the game draws nothing, coming from another room
 
 All of that is done twice: with what was prepared, as in a viewing that has filled in, and with only the states
 that the recording itself gets (RecordedStates.h), as in one that was just opened.

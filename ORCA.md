@@ -190,15 +190,28 @@ whole run; a viewing with jumps, or a file that starts from a `STATE`, says why 
 replay ends with `end of the replay (console samples matched)`, as its samples cover only part of the
 game's state.
 
-Seeking restores the nearest stored state and plays the rest unseen. The states are in
-`<user>/Cache/ReplaySeek/<build>/<replay hash>.seekcache` (`ReplayCache.h`), which keeps each different piece of
-memory once. What is on the disc is read from there (`DiscRefs.h`), but only where there is at least 128 KB of it close
-together, as a hard disk takes longer to go somewhere else than to read that much. The rest is packed in blocks of
-8 MB that are written as they grow, so a viewer can follow along. The launcher names the folder after the emulator it starts,
-and deletes other builds' (`jump_files.rs`). It starts a second, hidden emulator (`ORCA_LINK_REPLAY_PREPARE=1`, Null
-video, no sound, low priority) that plays the replay ahead and stores them, and the watched one
-(`ORCA_LINK_REPLAY_VIEW=hold`, `ORCA_LINK_REPLAY_FOLLOW=1`) uses them as they appear. The file is made
-for one build, one replay, one disc and one set of mods, and is never part of a replay.
+Seeking restores the nearest stored state and plays the rest unseen. A recording is the only file that there is of a
+replay. It has a state for each half minute (20 seconds for a dual core run) itself, and everything else that a viewing makes is
+in memory and goes when it closes:
+
+- **In the recording**, in a STATES chunk at its end (`RecordedStates.h`): at most `kFramesForEach` frames apart on average, and
+  placed so that none takes longer to play to than the others. A state is stored as what differs from the one before it, without
+  what is on the disc, packed with xz. They are a shortcut: a recording without them, or with a damaged chunk, plays the same. The
+  emulator compares the first one with the game it just started, and doesn't use any if that is another one than they are from.
+- **In memory**: the launcher makes memory files (`memory_file.rs`) and gives their places to every emulator of one replay
+  (`ORCA_LINK_REPLAY_STATES`), which share the states there (`ReplayCache.h`, `SharedFile.h`). Each different piece of memory
+  is kept once. What is on the disc is read from there (`DiscRefs.h`), but only where there is at least 128 KB of it close
+  together. The rest is packed in blocks of 8 MB that are written as they grow, so that the others can follow along.
+
+The launcher starts a hidden emulator (`ORCA_LINK_REPLAY_PREPARE=1`, Null video, no sound, low priority) beside the watched one
+(`ORCA_LINK_REPLAY_VIEW=hold`, `ORCA_LINK_REPLAY_FOLLOW=1`). If the recording has states, it and its helpers start from those
+and store one a second between them, and compare what they get at the next one. If it has none, it plays the recording from its
+start and checks all of it, and gives the launcher the states for it (`ORCA_LINK_REPLAY_STATES_OUT`).
+
+**Trust.** A state is written straight into the emulator, so one that somebody made up could do anything there. The launcher
+signs the states that it puts in a recording with a number that only its own settings have, over the recording and the states
+(`kept.rs`), and tells the emulator to use them (`ORCA_LINK_REPLAY_USE_RECORDED`) only if that fits. Importing and exporting leave
+them out.
 
 **What a state leaves out.** More than half of what changes from one state to the next is what the game tells the
 graphics chip: the ring of commands at `0x80229420`, and a stream in two halves that it fills in turn, a frame
@@ -212,19 +225,24 @@ recorded checksums of all memory don't fit it. Preparing always has all of the m
 also stores a hash of the memory without those parts (`UsedRamHash`), and a viewer that came from a stored state
 compares with that. It does so later for frames that preparing hasn't got to yet. The launcher ends preparing at any
 moment, and it can only go on from a state that has everything. So one a minute does, which takes 2 to 8% more room. A
-video made before its replay is fully prepared starts only from those too. And if a viewer ever finds that a stored state
+video made of a recording that wasn't checked yet starts only from those too. And if a viewer ever finds that a stored state
 was wrong, the states that replace that replay's leave nothing out.
+
+**What isn't in a state** is the picture itself, which only the graphics card has. So a seek draws its last frames. Where the
+game goes on showing an older picture, it first goes to where that one was drawn: a pause menu and a wipe have a copy of the frame before
+them (`KeptPictureMarker`), and in most of a load the game draws nothing at all (`kMarkerFrozen`, from counting what it draws).
 
 After a change to seeking, to its states or to what is drawn on the way, run
 `Tools/podrace/check-gc-seeking.py EMULATOR DISC`, with the emulator that the
-[pull request's check](Launcher/README.md#building) built, for example. It jumps to 38 places in a small recording,
-in play, pauses and wipes, and compares each picture with the one that playing there shows. It also fills what each
+[pull request's check](Launcher/README.md#building) built, for example. It jumps to 59 places in a small recording,
+in play, pauses, wipes and loads, and compares each picture with the one that playing there shows. It does that with everything
+filled in and again with only the recording's own states. It also fills what each
 stored state leaves out with garbage, plays to the next state, and compares the whole machine there. That happens twice
 with different garbage, and every picture has to be the same both times.
 
-A solo run stores a state at every level change while it records, in `recorded-<replay>.seekcache` beside those. A replay's
-hash is only known at its end, so the first viewing renames that file to `<replay hash>.start.seekcache`. These states
-have all of the memory and are packed lightly, as someone is playing. The file goes once the replay is prepared.
+A solo run stores a state at every level change while it records, in the launcher's memory (`ORCA_LINK_RECORD_STATES`). Those
+have all of the memory and are packed lightly, as someone is playing. They are what the recording's first check starts from, and go
+after that.
 
 Such a state (`SeekCapture.h`) keeps the memories that seldom change (FakeVMEM, ARAM and the memory cards)
 beside the savestate. So preparing follows what is written to memory with the write protection that rollback
@@ -232,12 +250,12 @@ uses (`Cow.h`), and copies, hashes and stores only the pages that changed since 
 that is on while a run is played.
 
 **Sharing the work.** If a run was recorded with states in it, up to three more hidden emulators
-(`ORCA_LINK_REPLAY_HELPER=<k>`) each play a part of it, from one of those states to the next, into a file of
-their own (`<replay hash>.part<k>.seekcache`). The first one decides how many are worth it, and says so
+(`ORCA_LINK_REPLAY_HELPER=<k>`) each play a part of it, from one of those states to the next, into a store of
+its own. The first one decides how many are worth it, and says so
 (`helpers`). A part counts only if it ends in exactly the state that the next one began from, byte for byte
 (`GameHash`), and every checksum in it matched. So all of them together are the same as one that was played
 from the start. If any part doesn't fit, every state is dropped and the whole replay is played from the start
-as before. A co-op or console recording has no such states, so one process plays all of it.
+as before. A co-op or console recording has no such states, so one process plays all of it the first time.
 
 `GameHash` leaves out these parts of a state, as two runs that are the same still differ there:
 
