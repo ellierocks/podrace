@@ -103,6 +103,8 @@ line is New Game, gold the end of the run, white a restart and red a desync.
 it in by playing the recording unseen after a run, after an import or while you watch. An hour of a PC run takes a minute or two
 and an hour of a GameCube run six to eight. An update to Podrace starts that over. On PC it then begins when you open **Replays**,
 with your best run and the newest ones. This uses up to 2 GB of disk for GameCube and 6 GB for PC, and makes room by itself.
+Podrace deletes what an older version stored when it starts, and what a recording had when you delete that. Each recording has it
+for one set of mods and one resolution: after a change there, it plays unseen once more. Your recordings are never touched.
 
 Where the timeline isn't filled in yet, a jump ahead first plays everything up to there, as fast as it can. You see pictures from
 the way, and the timeline's blue part and a percentage show how far it is.
