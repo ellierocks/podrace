@@ -323,6 +323,8 @@ pub fn share(data: &Path) -> Option<Sharing> {
 #[cfg(target_os = "linux")]
 fn share_files(build: &Path, stop: &AtomicBool) -> std::io::Result<()> {
     use std::os::unix::fs::MetadataExt;
+    /// What a new name ends in until it takes the copy's place.
+    const SHARING: &str = ".podrace-sharing";
     if unsafe { libc::geteuid() } == 0 {
         // Root may write to any file.
         return Ok(());
@@ -341,19 +343,23 @@ fn share_files(build: &Path, stop: &AtomicBool) -> std::io::Result<()> {
                 return Ok(());
             }
             let about = file.metadata()?;
-            if about.ino() == copy.metadata()?.ino() {
-                break;
-            }
-            if !update::same(file, &copy)? {
+            let shared = about.ino() == copy.metadata()?.ino();
+            if !shared && !update::same(file, &copy)? {
                 continue;
             }
             let mut rights = about.permissions();
             rights.set_readonly(true);
             std::fs::set_permissions(file, rights)?;
-            let new = copy.with_file_name(".podrace-sharing");
-            let _ = std::fs::remove_file(&new);
-            std::fs::hard_link(file, &new)?;
-            std::fs::rename(&new, &copy)?;
+            if !file.metadata()?.permissions().readonly() {
+                return Err(std::io::Error::other("files can't be protected on this disk"));
+            }
+            if !shared {
+                let mut new = copy.clone().into_os_string();
+                new.push(SHARING);
+                let _ = std::fs::remove_file(&new);
+                std::fs::hard_link(file, &new)?;
+                std::fs::rename(&new, &copy)?;
+            }
             break;
         }
     }
@@ -579,7 +585,7 @@ mod tests {
             ("prefix/drive_c/windows/syswow64/user32.dll", "for 32 bits"),
             ("prefix/drive_c/windows/system32/User32.dll", "for 64 bits"),
             ("prefix/drive_c/windows/system32/d3d9.dll", "DXVK's"),
-            ("prefix/drive_c/windows/system32/.podrace-sharing", "left by one that was killed"),
+            ("prefix/drive_c/windows/system32/User32.dll.podrace-sharing", "left by one that was killed"),
             ("prefix/drive_c/game/user32.dll", "for 64 bits"),
         ] {
             std::fs::create_dir_all(build.join(path).parent().unwrap()).unwrap();
@@ -592,12 +598,13 @@ mod tests {
         assert!(!prefix.join(SHARED).exists());
         for _ in 0..2 {
             share_files(&build, &AtomicBool::new(false)).unwrap();
+            assert!(std::fs::metadata(build.join("lib/wine/i386-windows/user32.dll")).unwrap().permissions().readonly());
             assert!(prefix.join(SHARED).exists());
             assert_eq!(file("prefix/drive_c/windows/syswow64/user32.dll"), file("lib/wine/i386-windows/user32.dll"));
             assert_eq!(file("prefix/drive_c/windows/system32/User32.dll"), file("lib/wine/x86_64-windows/user32.dll"));
             assert_eq!(std::fs::read(prefix.join("drive_c/windows/system32/d3d9.dll")).unwrap(), b"DXVK's");
             assert_ne!(file("prefix/drive_c/game/user32.dll"), file("lib/wine/x86_64-windows/user32.dll"));
-            assert!(!prefix.join("drive_c/windows/system32/.podrace-sharing").exists());
+            assert!(!prefix.join("drive_c/windows/system32/User32.dll.podrace-sharing").exists());
         }
         // Wine can't write to its own file through the prefix, and it can all be deleted.
         assert!(std::fs::write(prefix.join("drive_c/windows/syswow64/user32.dll"), "").is_err());

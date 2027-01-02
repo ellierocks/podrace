@@ -26,7 +26,7 @@ if it doesn't:
 ## Podrace's Wine
 
 The first time you open **PC**, Podrace downloads Valve's Proton without Steam, in
-[Kron4ek's builds](https://github.com/Kron4ek/Wine-Builds): about 75 MB, and 1.2 GB on your disk. If that download is cut
+[Kron4ek's builds](https://github.com/Kron4ek/Wine-Builds): about 75 MB, and 650 MB on your disk. If that download is cut
 off, the next start asks only for the rest. Each Podrace uses
 the version it was tested with, so a newer one comes with an update of Podrace. It's set up and tried beside the one
 you have, never while a game is open. If it doesn't work on your computer, you keep the one you had.
@@ -72,7 +72,7 @@ default, and what it does depends on your desktop:
 
 In a window, your desktop decides where the game opens, so **Window position** goes away.
 
-It needs another Wine, which Podrace downloads when you turn it on: about 75 MB, and 1.2 GB in `~/.local/share/podrace/wine-wayland`.
+It needs another Wine, which Podrace downloads when you turn it on: about 75 MB, and 700 MB in `~/.local/share/podrace/wine-wayland`.
 Until that's ready, the game runs as before. Turn it off, and Podrace deletes that Wine the next time it starts.
 
 The setting isn't there with a Wine of your own from `PODRACE_WINE` or `PODRACE_WINEPREFIX`. On a desktop without X11 it isn't either, because the
