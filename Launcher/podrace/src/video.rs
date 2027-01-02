@@ -433,10 +433,14 @@ fn unwritten(path: &Path, why: &std::io::Error) -> String {
     }
 }
 
-/// That an encoder stopped by itself, with the last thing it said.
+/// That an encoder stopped by itself, with the last thing it said. Its log is on the video's drive, so a full one
+/// may not have taken that.
 fn stopped(log: &Path) -> String {
+    // More than an encoder writes at once.
+    const LITTLE: u64 = 4 << 20;
     let said = std::fs::read_to_string(log).unwrap_or_default();
-    if said.contains("No space left on device") {
+    let free = log.parent().and_then(crate::sd_cards::space).map(|(_, free)| free);
+    if said.contains("No space left on device") || free.is_some_and(|free| free < LITTLE) {
         return FULL.into();
     }
     format!("The encoder stopped. {}", said.lines().last().unwrap_or_default()).trim_end().to_owned()
@@ -556,30 +560,31 @@ enum Gives {
 }
 
 /// A picture that is to be written: read from the socket, or in the part's shared memory.
-fn pixels<'a>(ring: Option<&'a Ring>, pixels: &'a Pixels) -> Result<&'a [u8], String> {
+fn pixels<'a>(ring: Option<&'a Ring>, pixels: &'a Pixels) -> std::io::Result<&'a [u8]> {
     match pixels {
         Pixels::Read(bytes) => Ok(bytes),
         // The reader has looked: the slot is one that there is.
-        Pixels::Slot(slot) => ring.and_then(|ring| ring.slot(*slot)).ok_or_else(|| "The game named a picture that isn't there.".into()),
+        Pixels::Slot(slot) => {
+            ring.and_then(|ring| ring.slot(*slot)).ok_or_else(|| std::io::Error::other("the game named a picture that isn't there"))
+        }
     }
 }
 
 /// Gives an encoder a picture for this many frames. Says how many bytes went into its pipe, and counts in
 /// `told` each time it is told of a slot instead.
-fn give(gives: &Gives, mut pipe: &ChildStdin, ring: Option<&Ring>, told: &mut [u32], picture: &Pixels, frames: u64) -> Result<u64, String> {
-    let full = |e: std::io::Error| format!("Couldn't write the video: {e}");
+fn give(gives: &Gives, mut pipe: &ChildStdin, ring: Option<&Ring>, told: &mut [u32], picture: &Pixels, frames: u64) -> std::io::Result<u64> {
     if frames == 0 {
         return Ok(0);
     }
     match (gives, picture) {
         (Gives::Slots, Pixels::Slot(slot)) => {
             told[*slot as usize] += 1;
-            tell(pipe, *slot, u32::try_from(frames).unwrap_or(u32::MAX)).map_err(full)?;
+            tell(pipe, *slot, u32::try_from(frames).unwrap_or(u32::MAX))?;
             Ok(0)
         }
         // One that isn't in the memory follows what says so.
         (Gives::Slots, Pixels::Read(bytes)) => {
-            tell(pipe, PICTURE_FOLLOWS, u32::try_from(frames).unwrap_or(u32::MAX)).and_then(|()| pipe.write_all(bytes)).map_err(full)?;
+            tell(pipe, PICTURE_FOLLOWS, u32::try_from(frames).unwrap_or(u32::MAX)).and_then(|()| pipe.write_all(bytes))?;
             Ok(0)
         }
         (Gives::Pipe { lends }, _) => {
@@ -588,8 +593,7 @@ fn give(gives: &Gives, mut pipe: &ChildStdin, ring: Option<&Ring>, told: &mut [u
                 match picture {
                     Pixels::Slot(_) if *lends => lend(pipe, bytes),
                     _ => pipe.write_all(bytes),
-                }
-                .map_err(full)?;
+                }?;
             }
             Ok(bytes.len() as u64 * frames)
         }
@@ -639,6 +643,11 @@ fn write_pictures(
     };
     let log = shared.part(index, "log");
     let mut encoder: Option<(usize, ChildStdin)> = None;
+    // Its pipe only says that it's gone. Why it stopped is in its log, once it has ended.
+    let ungiven = |at: usize, e: std::io::Error| {
+        let gone = e.kind() == std::io::ErrorKind::BrokenPipe;
+        gone.then(|| shared.finish_encoder(at, &log).err()).flatten().unwrap_or_else(|| format!("Couldn't write the video: {e}"))
+    };
     let mut last: Option<Pixels> = None;
     let mut gives = Gives::Pipe { lends: false };
     // `read`: the pictures to give back, in the order they came, which is the order the game counts on. What
@@ -695,12 +704,13 @@ fn write_pictures(
                     };
                     encoder = Some((at, stdin));
                 }
-                let stdin = &encoder.as_ref().unwrap().1;
+                let (at, stdin) = encoder.as_ref().unwrap();
                 // The part's first frames show its first picture, if that one came late.
-                given += give(&gives, stdin, ring, &mut told, last.as_ref().unwrap_or(&pixels), repeat_last)?;
+                given += give(&gives, stdin, ring, &mut told, last.as_ref().unwrap_or(&pixels), repeat_last)
+                    .map_err(|e| ungiven(*at, e))?;
                 // The one before it has been given for the last time.
                 let before_it = given;
-                given += give(&gives, stdin, ring, &mut told, &pixels, 1)?;
+                given += give(&gives, stdin, ring, &mut told, &pixels, 1).map_err(|e| ungiven(*at, e))?;
                 shared.frames.fetch_add(repeat_last + 1, Ordering::Relaxed);
                 if let Some(before) = last.replace(pixels) {
                     let lent = matches!(gives, Gives::Pipe { lends: true }) && matches!(before, Pixels::Slot(_));
@@ -711,14 +721,15 @@ fn write_pictures(
             // may be shown again. That one is kept here from now on, so that its slot can go first.
             Some(Step::Leave(left)) => {
                 if let Some(Pixels::Slot(slot)) = last {
-                    last = Some(Pixels::Read(pixels(ring, &Pixels::Slot(slot))?.to_vec()));
+                    let bytes = pixels(ring, &Pixels::Slot(slot)).map(<[u8]>::to_vec);
+                    last = Some(Pixels::Read(bytes.map_err(|e| format!("Couldn't write the video: {e}"))?));
                     read.push_back((Pixels::Slot(slot), matches!(gives, Gives::Pipe { lends: true }).then_some(given)));
                 }
                 read.push_back((left, None));
             }
             Some(Step::Finish(more)) => {
-                if let (Some((_, stdin)), Some(last)) = (&encoder, &last) {
-                    give(&gives, stdin, ring, &mut told, last, more)?;
+                if let (Some((at, stdin)), Some(last)) = (&encoder, &last) {
+                    give(&gives, stdin, ring, &mut told, last, more).map_err(|e| ungiven(*at, e))?;
                     shared.frames.fetch_add(more, Ordering::Relaxed);
                 }
                 break;
@@ -1802,6 +1813,23 @@ mod tests {
         let job = Job::start("ffmpeg".into(), software(), wish.clone(), 2, || {}).unwrap();
         job.games().closed(1, "couldn't find the disc");
         assert_eq!(wait(&job), State::Failed("The game closed before it showed anything. couldn't find the disc".into()));
+        assert!(!wish.out.exists());
+    }
+
+    /// Its pipe closes first. On a full drive a player read "Broken pipe (os error 32)".
+    #[cfg(unix)]
+    #[test]
+    fn an_encoder_that_stops_says_why_itself() {
+        let dir = tempfile::tempdir().unwrap();
+        // More than the pipe holds.
+        let wish = Wish { out: dir.path().join("run.mp4"), width: 640, height: 480 };
+        let job = Job::start("false".into(), software(), wish.clone(), 1, || {}).unwrap();
+        let (port, game) = (job.ports()[0], wish.clone());
+        let game = std::thread::spawn(move || play(port, &game, 0, 60, true));
+        assert_eq!(wait(&job), State::Failed("The encoder stopped.".into()));
+        drop(job);
+        // What the game sends after that goes nowhere.
+        let _ = game.join();
         assert!(!wish.out.exists());
     }
 
