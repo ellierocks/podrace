@@ -107,6 +107,32 @@ const address = () => `198.${18 + random(2)}.${random(256)}.${1 + random(254)}`;
 const network = () => `2001:db8:${random(65536).toString(16)}`;
 
 const tests = {
+  // Each game has its own number (podrace-proto). The launchers compare them, so that a server never has to be
+  // updated for one.
+  async "the co-op number is passed on unread"() {
+    const games = [
+      ["GL5E4F", 0, 183, 184],
+      ["pc-jp-1.0", null, 184, 183],
+      ["pc-jp-1.0", null, 0xffffffff, 183],
+    ];
+    for (const [game, revision, mine, theirs] of games) {
+      const as = (name, link) => ({ ...player(name), game, revision, link });
+      const a = await client({ room: null, player: as("Ellie", mine) });
+      const { room } = await a.next();
+      const b = await client({ room, player: as("Ada", theirs) });
+      await b.next();
+      assert.deepEqual((await b.next()).player, as("Ellie", mine));
+      assert.deepEqual((await a.next()).player, as("Ada", theirs));
+      a.send({ t: "ready", ready: true });
+      b.send({ t: "ready", ready: true });
+      a.send({ t: "chat", text: "still here" });
+      assert.deepEqual(await b.next(), { t: "peer_ready", ready: true });
+      assert.deepEqual(await b.next(), { t: "chat", text: "still here" });
+      a.close();
+      b.close();
+    }
+  },
+
   async "host, join, ready, start, run messages, leave"() {
     const a = await client({ room: null, player: player("Ellie") });
     const joined = await a.next();

@@ -306,11 +306,15 @@ if [ -n "$ONLY_EMULATOR" ]; then
 fi
 
 # What the small update zip leaves out, for the launcher to check its own copy against, and
-# LINK_COMPAT so compatible launcher-only hotfixes can apply silently on close without nagging.
+# each game's number in co-op, so that an update that changes neither applies on close without asking for a
+# restart. Launchers up to 1.2.3 read one number, from link-compat.txt (Launcher/podrace/src/update.rs).
 (cd "$PKG" && find "${EMULATOR_PART[@]}" -type f | sort | xargs -d '\n' sha256sum) >"$PKG/emulator.sha256"
-LINK_COMPAT="$(sed -n 's/^pub const LINK_COMPAT: u32 = \([0-9][0-9]*\);$/\1/p' "$ROOT/Launcher/proto/src/lib.rs" | head -n 1)"
-[ -n "$LINK_COMPAT" ] || fail "no LINK_COMPAT in Launcher/proto/src/lib.rs"
-printf '%s\n' "$LINK_COMPAT" >"$PKG/link-compat.txt"
+for game in GC PC; do
+  number="$(sed -n "s/^pub const ${game}_LINK_COMPAT: u32 = \([0-9][0-9]*\);$/\1/p" "$ROOT/Launcher/proto/src/lib.rs")"
+  [ -n "$number" ] || fail "no ${game}_LINK_COMPAT in Launcher/proto/src/lib.rs"
+  echo "${game,,} $number"
+done >"$PKG/link-compat-games.txt"
+cut -d ' ' -f 2 "$PKG/link-compat-games.txt" | sort -n | tail -n 1 >"$PKG/link-compat.txt"
 
 ZIP="$OUT_DIR/podrace-$VERSION-linux-x64.zip"
 UPDATE="$OUT_DIR/podrace-$VERSION-linux-x64-update.zip"

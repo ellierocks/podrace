@@ -152,7 +152,8 @@ impl Reconnect {
 }
 
 pub(crate) fn compatible_players(mine: &PlayerInfo, peer: &PlayerInfo) -> Result<(), String> {
-    if !peer.same_co_op(mine) {
+    // Each game has its own number, so between two games it says nothing.
+    if peer.is_pc() == mine.is_pc() && !peer.same_co_op(mine) {
         return Err(format!(
             "{} runs Podrace {}, you run {}: the two can't run together. Update to the newest release.",
             peer.name, peer.version, mine.version

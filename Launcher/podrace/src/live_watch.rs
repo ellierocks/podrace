@@ -152,7 +152,7 @@ impl App {
             players: std::iter::once(me.name).chain(partner).collect(),
             game: me.game.unwrap_or_default(),
             revision: me.revision,
-            link: podrace_proto::LINK_COMPAT,
+            link: mode.link_compat(),
             version: VERSION.into(),
             mods: shared,
             delay,
@@ -264,7 +264,7 @@ impl App {
     /// Why this player can't watch that run.
     pub fn watch_blocker(&mut self, about: &About) -> Option<String> {
         let mode = mode_of(about);
-        if about.link != podrace_proto::LINK_COMPAT {
+        if about.link != mode.link_compat() {
             return Some(format!(
                 "They have Podrace {} and you have {VERSION}. Both need the same version.",
                 about.version
@@ -437,6 +437,24 @@ mod tests {
         assert_eq!(next(&state(2, true, Over), 1, false, true, true), Next::Nothing);
         assert_eq!(next(&state(2, true, Over), 1, true, false, false), Next::TellOver);
         assert_eq!(next(&state(2, true, Over), 2, false, true, false), Next::NextRun);
+    }
+
+    #[test]
+    fn watching_needs_the_number_of_the_game_that_is_played() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = crate::ui::previews::app(dir.path(), true);
+        for mode in [RoomMode::GameCube, RoomMode::Pc] {
+            // What a launcher with this co-op sends, whether or not it has a number for each game.
+            let mut about = app.about(mode, 0);
+            assert_eq!(about.link, mode.link_compat());
+            about.version = "1.2.3".into();
+            let why = app.watch_blocker(&about);
+            assert!(!why.as_ref().is_some_and(|why| why.contains("same version")), "{why:?}");
+            for link in [mode.link_compat() - 1, mode.link_compat() + 1] {
+                let why = app.watch_blocker(&About { link, ..about.clone() }).unwrap();
+                assert!(why.contains("1.2.3") && why.contains("same version"), "{why}");
+            }
+        }
     }
 
     #[test]

@@ -56,7 +56,7 @@ interface PlayerInfo {
   version: string;
   game: string | null;
   revision: number | null;
-  /** LINK_COMPAT (podrace-proto). */
+  /** The sender's number for the game it runs (podrace-proto). Only launchers read it. */
   link: number;
   player_ports: boolean;
   /** The mods this player's Podrace has, "id:hash". */

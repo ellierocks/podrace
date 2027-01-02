@@ -1,92 +1,109 @@
 #!/usr/bin/env bash
-# Checks that LINK_COMPAT (Launcher/proto/src/lib.rs) went up when what the games run in co-op
-# changed since the last release. Launchers with the same LINK_COMPAT run together whatever their
-# versions, so a release that changes co-op without a bump lets two different games link and
-# desync. publish-beta.sh raises it when this fails, so pull requests leave it alone.
+# Checks that each game's number in Launcher/proto/src/lib.rs (GC_LINK_COMPAT, PC_LINK_COMPAT) went up if its
+# co-op isn't the last release's. Launchers that send the same number run together whatever their versions, so a
+# release that changes co-op without a raise lets two different games link and desync, and a raise without a
+# change stops players who could have played.
 #
-#   Tools/podrace/check-link-compat.sh [PREVIOUS [REF]]
+#   Tools/podrace/check-link-compat.sh [PREVIOUS [REF]]             fails if a game needs a room test or a raise
+#   Tools/podrace/check-link-compat.sh --untested [PREVIOUS [REF]]  prints those games, gc or pc
+#   Tools/podrace/check-link-compat.sh --digest GAME [REF]          what test-link-compat.py tested, for the list
 #
-# REF defaults to HEAD, PREVIOUS to the last podrace-v* tag before it. Co-op is every path but the
-# ones below: docs, art, T3 Code's settings, CI and release tools (the workflows and
-# Tools/podrace-package-linux.sh, like the workflow that holds Windows' build switches), the Podrace Dolphin
-# window, unit tests, the MSVC precompiled header (build speed only) and the launcher, except
-# Launcher/podrace/src/game.rs, which sets up the emulator for a run, and Launcher/pc, which runs
-# inside the PC game. Its tests and scripts are not co-op, and neither are its mods and examples: a
-# room compares those one by one.
-#
-# link-compat-tested.txt lists co-op files that were tested in a room with the released games of their
-# LINK_COMPAT and stayed in sync. Each line holds for one exact content, so another edit needs another test
-# or a bump.
+# REF defaults to HEAD, PREVIOUS to the last podrace-v* tag before it. A game whose files are all the last
+# release's has nothing to test. Replay, video and display code is in the same files and programs as co-op, so
+# when any of them changed, a room between the two builds says whether co-op did: test-link-compat.py plays it.
+# What stayed the same is listed in link-compat-tested.txt, and then the number stays. publish-beta.sh does
+# all of this, so pull requests leave the numbers alone.
 set -euo pipefail
 
-ref=${2:-HEAD}
-prev=${1:-$(git describe --tags --abbrev=0 --match 'podrace-v*' "$ref^")}
+root=$(git rev-parse --show-toplevel)
+lib=Launcher/proto/src/lib.rs
 
-compat() {
-  git show "$1:Launcher/proto/src/lib.rs" 2>/dev/null |
-    sed -n 's/^pub const LINK_COMPAT: u32 = \([0-9][0-9]*\);$/\1/p'
+# The files that a game runs in a room, from a list of paths.
+#
+# GameCube: everything but docs, art, T3 Code's settings, CI and release tools, the Podrace Dolphin window, unit
+# tests, the MSVC precompiled header (build speed only) and the launcher, except game.rs, which sets up the emulator.
+# PC: Launcher/pc, which runs inside the game, and the two libraries built into it. Its tests and scripts aren't
+# co-op, and neither are its mods and examples: a room compares those one by one.
+co_op() {
+  case $1 in
+    gc)
+      sed -E '\|^Launcher/podrace/src/game\.rs$|b; \|^Launcher/|d' |
+        grep -v -E '(\.md$|^t3\.json$|^assets/|^\.github/|^Tools/podrace/|^Tools/podrace-package-linux\.sh$|^Source/UnitTests/|^Source/PCH/|^Source/Core/DolphinQt/|^Source/Android/)' || true
+      ;;
+    pc)
+      grep -E '^(Launcher/pc|Externals/mbedtls|Externals/zstd)/' |
+        grep -v -E '(-test\.c|\.py|\.md)$|^Launcher/pc/((test-)?mods|examples)/' || true
+      ;;
+    *) echo "The games are gc and pc." >&2; return 1 ;;
+  esac
 }
 
-not_co_op='(\.md$|^t3\.json$|^assets/|^\.github/|^Tools/podrace/|^Tools/podrace-package-linux\.sh$|^Source/UnitTests/|^Source/PCH/|^Source/Core/DolphinQt/|^Source/Android/|^Launcher/)'
+# One checksum of all of a game's files in a commit.
+digest() {
+  local files
+  files=$(git -C "$root" ls-tree -r --name-only "$2" | co_op "$1")
+  git -C "$root" ls-tree -r "$2" | awk -F '\t' 'NR == FNR { want[$0]; next } $2 in want { print }' <(echo "$files") - |
+    sha256sum | cut -c1-40
+}
 
-now=$(compat "$ref")
-before=$(compat "$prev")
-if [ -z "$now" ]; then
-  echo "No LINK_COMPAT in $ref's Launcher/proto/src/lib.rs." >&2
-  exit 1
-fi
-if [ -z "$before" ]; then
-  echo "LINK_COMPAT is $now, the first since $prev."
+# Releases up to 1.2.3 have one number for both games.
+number() {
+  local text name
+  text=$(git -C "$root" show "$2:$lib" 2>/dev/null || true)
+  for name in "${1^^}_LINK_COMPAT" LINK_COMPAT; do
+    sed -n "s/^pub const $name: u32 = \([0-9][0-9]*\);$/\1/p" <<<"$text" | grep . && return
+  done
+  true
+}
+
+if [ "${1-}" = --digest ]; then
+  digest "$2" "${3:-HEAD}"
   exit 0
 fi
+untested=
+if [ "${1-}" = --untested ]; then
+  untested=1
+  shift
+fi
+ref=${2:-HEAD}
+prev=${1:-$(git describe --tags --abbrev=0 --match 'podrace-v*' "$ref^")}
+tested=$(git -C "$root" show "$ref:Tools/podrace/link-compat-tested.txt" 2>/dev/null || true)
+failed=
 
-game=Launcher/podrace/src/game.rs
-game_source() {
-  # This fixture runs a shell script. Ignore its platform annotation, keeping
-  # the rest of the file in the co-op check.
-  git show "$1:$game" | perl -0777 -pe '
-    s/^    \/\/ The fake emulator is a shell script\.\n    #\[cfg\(unix\)\]\n(?=    #\[test\]\n    fn game_start_passes_ux_env_and_forwards_signalling_without_logging_it\(\))//m;
-  '
-}
-
-changed=$(
-  git diff --name-only "$prev" "$ref" | { grep -v -E "$not_co_op" || true; }
-  git diff --name-only "$prev" "$ref" -- Launcher/pc |
-    { grep -v -E '(-test\.c|\.py|\.md)$|^Launcher/pc/((test-)?mods|examples)/' || true; }
-  if [ -n "$(git diff --name-only "$prev" "$ref" -- "$game")" ]; then
-    if ! old_game=$(game_source "$prev") ||
-       ! new_game=$(game_source "$ref") ||
-       [ "$old_game" != "$new_game" ]; then
-      echo "$game"
-    fi
+for game in gc pc; do
+  case $game in gc) name=GameCube ;; pc) name=PC ;; esac
+  const=${game^^}_LINK_COMPAT
+  now=$(number "$game" "$ref")
+  before=$(number "$game" "$prev")
+  if [ -z "$now" ]; then
+    echo "No $const in $ref's $lib." >&2
+    exit 1
   fi
-)
-
-tested=$(git show "$ref:Tools/podrace/link-compat-tested.txt" 2>/dev/null || true)
-changed=$(
-  while IFS= read -r path; do
-    [ -n "$path" ] || continue
-    blob=$(git rev-parse -q --verify "$ref:$path" || true)
-    if [ -n "$blob" ] && grep -qxF "$now $blob $path" <<<"$tested"; then
-      echo "$path changed, but was tested with LINK_COMPAT $now." >&2
-    else
-      echo "$path"
-    fi
-  done <<<"$changed"
-)
-
-if [ "$now" -lt "$before" ]; then
-  echo "LINK_COMPAT went down from $before ($prev) to $now ($ref)." >&2
-  exit 1
-fi
-if [ -n "$changed" ] && [ "$now" -eq "$before" ]; then
-  echo "Co-op changed since $prev, so both players will have to update. publish-beta.sh raises" >&2
-  echo "LINK_COMPAT from $now. What changed:" >&2
-  echo "$changed" | sed 's/^/  /' >&2
-  exit 1
-fi
-if [ -n "$changed" ]; then
-  echo "Co-op changed since $prev; LINK_COMPAT went from $before to $now."
-else
-  echo "Co-op is as in $prev; LINK_COMPAT stays $now, so this release runs with $prev."
-fi
+  if [ -z "$before" ]; then
+    [ -n "$untested" ] || echo "$name: $const is $now, the first since $prev."
+    continue
+  fi
+  if [ "$now" -lt "$before" ]; then
+    echo "$name: $const went down from $before ($prev) to $now ($ref)." >&2
+    exit 1
+  fi
+  if [ "$now" -gt "$before" ]; then
+    [ -n "$untested" ] || echo "$name: $const went from $before to $now, so both players need this release."
+    continue
+  fi
+  files=$(digest "$game" "$ref")
+  if [ "$files" = "$(digest "$game" "$prev")" ]; then
+    [ -n "$untested" ] || echo "$name: co-op is as in $prev, and $const stays $now, so this release runs with it."
+  elif grep -qxF "$game $now $files" <<<"$tested"; then
+    [ -n "$untested" ] ||
+      echo "$name: a room with the last release stayed the same, and $const stays $now, so this release runs with it."
+  elif [ -n "$untested" ]; then
+    echo "$game"
+  else
+    failed=1
+    echo "$name: files that co-op runs changed since $prev. A room between the two decides whether both players" >&2
+    echo "have to update: Tools/podrace/test-link-compat.py $game, which publish-beta.sh runs. What changed:" >&2
+    git -C "$root" diff --no-renames --name-only "$prev" "$ref" | co_op "$game" | sed 's/^/  /' >&2
+  fi
+done
+[ -z "$failed" ]

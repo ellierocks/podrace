@@ -183,7 +183,7 @@ impl App {
             let meta = pc_replays::PcMeta {
                 game: podrace_proto::PC_JP_1_0.to_string(),
                 version: VERSION.to_string(),
-                link_compat: Some(podrace_proto::LINK_COMPAT),
+                link_compat: Some(podrace_proto::PC_LINK_COMPAT),
                 started,
                 session: self.pc_session,
                 room: String::new(),
@@ -328,7 +328,7 @@ impl App {
             let meta = pc_replays::PcMeta {
                 game: podrace_proto::PC_JP_1_0.to_string(),
                 version: VERSION.to_string(),
-                link_compat: Some(podrace_proto::LINK_COMPAT),
+                link_compat: Some(podrace_proto::PC_LINK_COMPAT),
                 started,
                 session,
                 room: lobby.code.clone().unwrap_or_default(),

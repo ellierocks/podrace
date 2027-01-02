@@ -669,7 +669,7 @@ mod tests {
             version: "0.7.0".into(),
             game: game.map(str::to_string),
             revision: None,
-            link: podrace_proto::LINK_COMPAT,
+            link: podrace_proto::GC_LINK_COMPAT,
             player_ports: false,
             mods: None,
         }

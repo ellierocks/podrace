@@ -73,6 +73,12 @@ def quick(_):
     yield "door-p2", "--fast --tour --repair-test 1649 --door-test 1"
 
 
+def versions(only):
+    """For --guest-build: whether another version of Podrace stays the same in a room with this one."""
+    yield "versions-tour", "--fast --tour --latency 5"
+    yield from sweep("versions", only, 6, "--fast --roam --latency 5")
+
+
 def saves(_):
     # Player 2's press on a status screen starts a load that Player 1's game has already run past.
     yield "late-press", ("--rooms 44,45,46,49,50 --fast --latency 5 --repair-test 3950,5450,6950,8450,9950 "
@@ -144,6 +150,9 @@ def pictures(only):
 
 
 SETS = {"quick": (quick, "the tour with the sync test, and that a wrong hash, a drift and repairs are noticed")}
+# A few rooms of each kind in every episode, for the release check (Tools/podrace/test-link-compat.py).
+SETS["versions"] = (versions, "the tour and some rooms of each episode, for --guest-build",
+                    (2, 4, 8, 16, 26, 35, 45, 50, 53, 58, 65, 73, 77, 81, 86, 90, 95, 101, 105, 113))
 SETS["saves"] = (saves, "a save, going on from it, and repairs around both")
 SETS["cuts"] = (cuts, "a connection that stops one way, both ways, or moves to another address, as played")
 SETS["soaks"] = (soaks, "ten minutes each over good and bad connections, as played")
@@ -185,6 +194,7 @@ def run(args, checks):
             shutil.rmtree(folder, ignore_errors=True)
             folder.mkdir()
             commands = [[sys.executable, str(HERE / "pair.py"), str(args.exe), str(args.build), "--timeout", "150",
+                         *(["--guest-build", str(args.guest_build)] if args.guest_build else []),
                          "--shots-to", str(KEEP), *(word.replace("SAVES", str(folder)) for word in step.split())]
                         for step in steps]
             for command in commands:
@@ -251,6 +261,7 @@ def main():
     parser.add_argument("--list", action="store_true", help="show the sets and how many checks each has")
     parser.add_argument("--rooms", type=room_list, metavar="LIST", help="only these rooms of the sets, as in 2-4,8")
     parser.add_argument("--seed", type=int, help="other random pads for the sets that go through rooms")
+    parser.add_argument("--guest-build", type=Path, help="another build for P2's game, such as the last release")
     parser.add_argument("--jobs", type=int, default=2, help="how many pairs run at once")
     parser.add_argument("--here", action="store_true", help="run on this desktop, not a hidden one")
     args = parser.parse_args()
@@ -264,6 +275,7 @@ def main():
         args.exe, args.build = args.exe.resolve(), args.build.resolve()
         return hidden([str(args.exe), str(args.build), *args.sets, "--jobs", str(args.jobs)]
                       + (["--rooms", ",".join(map(str, args.rooms))] if args.rooms else [])
+                      + (["--guest-build", str(args.guest_build.resolve())] if args.guest_build else [])
                       + (["--seed", str(args.seed)] if args.seed is not None else []))
     return run(args, list(chosen(args)))
 

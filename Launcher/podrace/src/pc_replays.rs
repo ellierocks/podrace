@@ -37,8 +37,7 @@ use crate::{pc, pc_saves, replays};
 pub const EXTENSION: &str = "podrace-pc";
 pub const FPS: u32 = replays::FPS;
 
-/// 1.0.0's `LINK_COMPAT`: replays from before it aren't supported. Raising `LINK_COMPAT` for a
-/// GameCube-only change does not invalidate PC recordings; raise this only when PC simulation changes.
+/// 1.0.0's `LINK_COMPAT`: replays from before it aren't supported. Raise this only when PC simulation changes.
 pub const FIRST_PLAYABLE_COMPAT: u32 = 167;
 
 fn yes() -> bool {
@@ -55,7 +54,7 @@ pub struct PcMeta {
     pub version: String,
     /// The commit that build came from. Empty for a build made by hand.
     pub commit: String,
-    /// `podrace_proto::LINK_COMPAT` when recorded.
+    /// `podrace_proto::PC_LINK_COMPAT` when recorded.
     pub link_compat: Option<u32>,
     /// When the run started, in seconds since 1970 (UTC).
     pub started: u64,
@@ -308,12 +307,12 @@ impl PcReplay {
             return Compatibility::UnsupportedGame(self.meta.exe_sha256.clone());
         }
         if !self.meta.link_compat.is_some_and(|c| {
-            (FIRST_PLAYABLE_COMPAT..=podrace_proto::LINK_COMPAT).contains(&c)
+            (FIRST_PLAYABLE_COMPAT..=podrace_proto::PC_LINK_COMPAT).contains(&c)
         }) {
             return Compatibility::DifferentVersion {
                 recorded_version: self.meta.version.clone(),
                 recorded_compat: self.meta.link_compat,
-                current_compat: podrace_proto::LINK_COMPAT,
+                current_compat: podrace_proto::PC_LINK_COMPAT,
             };
         }
         Compatibility::Compatible
@@ -922,7 +921,7 @@ pub(crate) mod tests {
             game: podrace_proto::PC_JP_1_0.into(),
             version: "0.7.29".into(),
             commit: "0123abcd".into(),
-            link_compat: Some(podrace_proto::LINK_COMPAT),
+            link_compat: Some(podrace_proto::PC_LINK_COMPAT),
             started: 1_796_481_845,
             room: "ABCD".into(),
             seat: 0,
@@ -1884,8 +1883,7 @@ pub(crate) mod tests {
         );
         assert!(replay.can_play());
 
-        // Recordings from FIRST_PLAYABLE_COMPAT up to current LINK_COMPAT stay compatible even when
-        // LINK_COMPAT rises for GameCube-only changes.
+        // Recordings from FIRST_PLAYABLE_COMPAT up to the current PC_LINK_COMPAT stay compatible.
         let mut compat_meta = sample_meta();
         compat_meta.version = "1.0.0".into();
         compat_meta.link_compat = Some(FIRST_PLAYABLE_COMPAT);
@@ -1897,7 +1895,7 @@ pub(crate) mod tests {
         // Recordings from a newer Podrace still warn.
         let mut newer_meta = sample_meta();
         newer_meta.version = "9.9.9".into();
-        newer_meta.link_compat = Some(podrace_proto::LINK_COMPAT + 1);
+        newer_meta.link_compat = Some(podrace_proto::PC_LINK_COMPAT + 1);
         let newer_path = create(root.path(), &newer_meta, &[], &sample_saves()).unwrap();
         append_frames_chunk(&newer_path, 1, &vec![(0, 0); 60], &[(1, 1)]);
         append_footer(&newer_path, 60, 1);

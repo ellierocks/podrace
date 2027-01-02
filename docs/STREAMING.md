@@ -3,7 +3,8 @@
 ## Let people watch in their own game
 
 People who aren't playing can watch a run as you play it, in their own copy of the game. They get your inputs and not a
-video, so they need the game and the same version of Podrace. It works for solo and co-op, on GameCube and PC.
+video, so they need the game and a Podrace that runs the same co-op, which the newest
+release of both always does. It works for solo and co-op, on GameCube and PC.
 
 1. Enter your name, and before you start the game click **Get a code** under **Let people watch** on **Play**, or in the
    room if you're its host. It has five letters and isn't the room's code, so nobody can take your partner's place with

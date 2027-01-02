@@ -20,7 +20,8 @@ There are no dates. What players report can change the order.
 ## Rules
 
 - **A release may stop working with older ones when it needs to.** Players are told to keep automatic updates on, and stable releases
-  come often. A change that raises `LINK_COMPAT` doesn't have to wait, but its release notes say that both players have to update.
+  come often. A change that raises a game's [`LINK_COMPAT`](../Launcher/README.md#link_compat) doesn't have to wait, but its release
+  notes say which game's players both have to update.
 - **2.0 is the only release that may raise `PROTOCOL`,** which stops older launchers and room servers from working.
 - **Replays from 1.0.0 on keep playing,** in 2.0 too. Files are never deleted by an update.
 - **New ideas go under [Not placed yet](#not-placed-yet)** until Ellie puts them in a version.
@@ -87,16 +88,16 @@ She ruled on 2 January 2027 that a replay is one small file, which jumps anywher
 
 ### 2. An update only stops co-op when co-op changed
 
-`LINK_COMPAT` is one number for both games, and `check-link-compat.sh` wants it raised whenever a file of the emulator or the
-PC runner changes. Replay, video and display code are in those files too.
+Done, from the release after 1.2.3 on. One number stood for both games and went up whenever a file of the emulator or the PC
+runner changed, and replay, video and display code are in those files too. So 16 of the 20 releases after 1.0.0 raised it, and 8
+of 9 stable updates stopped co-op with the stable before.
 
-- 16 of the 20 releases after 1.0.0 raised it. Of 9 stable updates, 8 stopped co-op with the stable before.
-- 8 raises had no GameCube co-op file in them and still locked GameCube pairs out. 3 changed only the emulator and still
-  locked PC pairs out.
-- A number for each game needs no `PROTOCOL` raise: both room servers pass it on unread.
-- After that, raise only when a room between the new build and the last release ends with different checksums.
-  `Tools/podrace/link-compat-tested.txt` does this by hand and was used once.
-- Live watching is refused by the same number, so it gains from this too.
+- [Each game has its own number](../Launcher/README.md#link_compat), so a change to one never stops pairs of the other. Live
+  watching goes by the same numbers.
+- A number goes up only when a room between the last release and the new build ends with different checksums.
+  `publish-beta.sh` plays those rooms, from both sides.
+- Releases from 1.0.0 on play with the new ones while the number of their game is the same. `PROTOCOL` stays, and no room
+  server has to be updated.
 
 ### 3. The GameCube game is the stock one unless she ruled otherwise
 
