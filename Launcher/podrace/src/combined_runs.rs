@@ -1166,7 +1166,7 @@ mod tests {
             gc_a.clone(),
         ];
         let gc_from_paths = detect_chains(Platform::Gc, &gc_paths, &[]);
-        let gc_from_loaded = detect_chains_from_gc(&gc_loaded, &[]);
+        let gc_from_loaded = detect_chains_from_gc(dir.path(), &gc_loaded, &[]);
         assert_eq!(gc_from_paths.len(), 1);
         assert_eq!(gc_from_loaded.len(), 1);
         assert_eq!(gc_from_loaded[0].paths, gc_from_paths[0].paths);
@@ -1225,7 +1225,7 @@ mod tests {
             .collect();
         let pc_paths = vec![pc_3.clone(), pc_solo, pc_1.clone(), pc_2.clone()];
         let pc_from_paths = detect_chains(Platform::Pc, &pc_paths, &[]);
-        let pc_from_loaded = detect_chains_from_pc(&pc_loaded, &[]);
+        let pc_from_loaded = detect_chains_from_pc(pc_dir.path(), &pc_loaded, &[]);
         assert_eq!(pc_from_paths.len(), 1);
         assert_eq!(pc_from_loaded.len(), 1);
         assert_eq!(pc_from_loaded[0].paths, vec![pc_1.clone(), pc_2.clone(), pc_3.clone()]);
@@ -1236,11 +1236,45 @@ mod tests {
         // cleanly and still matches `detect_chains`.
         let combined = create(pc_dir.path(), Platform::Pc, &[pc_1, pc_2, pc_3], None).unwrap();
         let after_paths = detect_chains(Platform::Pc, &pc_paths, &[combined.clone()]);
-        let after_loaded = detect_chains_from_pc(&pc_loaded, &[combined]);
+        let after_loaded = detect_chains_from_pc(pc_dir.path(), &pc_loaded, &[combined]);
         assert_eq!(after_paths.len(), after_loaded.len());
         assert_eq!(
             after_paths.iter().map(|c| &c.sha256s).collect::<Vec<_>>(),
             after_loaded.iter().map(|c| &c.sha256s).collect::<Vec<_>>()
         );
+    }
+
+    /// What a suggestion needs of a recording is kept, until the file is another.
+    #[test]
+    fn suggestions_read_a_recording_once() {
+        let (gc, pc) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let first = [(60, 0, 124, 3, 1, "New Game"), (120, 900, 2, 1, 1, "Neg")];
+        let next = [(30, 0, 123, 5, 0, "Continue")];
+        make_gc_segment(gc.path(), 1_700_000_000, 1200, &first);
+        let gc_next = make_gc_segment(gc.path(), 1_700_000_030, 1200, &next);
+        let pc_first = make_pc_segment(pc.path(), 1_700_000_000, 1200, 1, Some(2), &first);
+        let pc_next = make_pc_segment(pc.path(), 1_700_000_030, 1200, 2, None, &next);
+        let gc_loaded = replays::list(gc.path());
+        let pc_loaded = [pc_first, pc_next.clone()].map(|p| pc_replays::load_checked(&p).unwrap());
+        for (platform, path) in [(Platform::Gc, &gc_next), (Platform::Pc, &pc_next)] {
+            let suggested = || {
+                let found = match platform {
+                    Platform::Gc => detect_chains_from_gc(gc.path(), &gc_loaded, &[]),
+                    Platform::Pc => detect_chains_from_pc(pc.path(), &pc_loaded, &[]),
+                };
+                found.into_iter().map(|c| (c.paths, c.sha256s, c.summary)).collect::<Vec<_>>()
+            };
+            let before = suggested();
+            assert_eq!(before.len(), 1, "{platform:?}");
+            assert_eq!(before[0].1[1], pc::sha256_file(path).unwrap());
+            // Other bytes that look like the same file show that it isn't read.
+            let about = fs::metadata(path).unwrap();
+            fs::write(path, vec![0; about.len() as usize]).unwrap();
+            let file = File::options().append(true).open(path).unwrap();
+            file.set_modified(about.modified().unwrap()).unwrap();
+            assert_eq!(suggested(), before, "{platform:?}");
+            file.set_modified(about.modified().unwrap() + std::time::Duration::from_secs(1)).unwrap();
+            assert!(suggested().is_empty(), "{platform:?}");
+        }
     }
 }

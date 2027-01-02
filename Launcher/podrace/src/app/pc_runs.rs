@@ -6,8 +6,16 @@ impl App {
     // on_exit already requested Stop for linked games and replays. Keep
     // their pipes and the host's room lock alive until the game is done,
     // then keep the host's saves and finish the replay. A solo game plays
-    // on without Podrace.
+    // on without Podrace, unless it has just ended.
     pub(crate) fn finish_pc_games(&mut self) {
+        if let Some(mut game) = self.pc_game.take_if(|game| game.over()) {
+            let code = game.try_wait().ok().flatten().and_then(|status| status.code());
+            let dir = game.dir.take();
+            if let Some(path) = game.replay.take() {
+                self.finish_pc_replay(path, matches!(code, Some(0 | pc::RESET_CODE)), dir.clone());
+            }
+            self.keep_solo_saves(dir);
+        }
         if let Some(RunningGame::Pc(game)) = self.run.as_ref().and_then(|r| r.game.as_ref()) {
             if !game.wait_for_exit() {
                 return; // Leave the host recovery marker for the next room.
