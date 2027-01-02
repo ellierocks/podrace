@@ -289,9 +289,41 @@ pub fn games_at_once(threads: usize) -> usize {
     (threads / 3).clamp(1, MOST_AT_ONCE)
 }
 
+/// The same with this much memory free, if that is known: no more games than fit in it, and always one.
+pub fn games_that_fit(threads: usize, free: Option<u64>, maker: Maker) -> usize {
+    let fit = free.map_or(MOST_AT_ONCE, |free| (free / maker.memory()).min(MOST_AT_ONCE as u64) as usize);
+    games_at_once(threads).min(fit.max(1))
+}
+
 /// The same for this computer.
-pub fn games_here() -> usize {
-    games_at_once(std::thread::available_parallelism().map_or(1, |threads| threads.get()))
+pub fn games_here(maker: Maker) -> usize {
+    let threads = std::thread::available_parallelism().map_or(1, |threads| threads.get());
+    games_that_fit(threads, free_memory(), maker)
+}
+
+/// The memory that programs can still take without pushing others out, in bytes, where the system says.
+#[cfg(target_os = "linux")]
+fn free_memory() -> Option<u64> {
+    available_in(&std::fs::read_to_string("/proc/meminfo").ok()?)
+}
+
+#[cfg(windows)]
+fn free_memory() -> Option<u64> {
+    use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+    let mut status = MEMORYSTATUSEX { dwLength: size_of::<MEMORYSTATUSEX>() as u32, ..unsafe { std::mem::zeroed() } };
+    (unsafe { GlobalMemoryStatusEx(&mut status) } != 0).then_some(status.ullAvailPhys)
+}
+
+#[cfg(not(any(target_os = "linux", windows)))]
+fn free_memory() -> Option<u64> {
+    None
+}
+
+/// `MemAvailable` of /proc/meminfo, which is in kB.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn available_in(meminfo: &str) -> Option<u64> {
+    let kb = meminfo.lines().find_map(|line| line.strip_prefix("MemAvailable:"))?;
+    Some(kb.trim().strip_suffix("kB")?.trim().parse::<u64>().ok()? << 10)
 }
 
 /// Start the longest jobs first so a long last recording doesn't leave other workers idle.
@@ -308,6 +340,17 @@ pub fn work_order(costs: impl Iterator<Item = u32>) -> std::collections::VecDequ
 pub enum Maker {
     Pc = 500,
     GameCube = 250,
+}
+
+impl Maker {
+    /// About what one of it takes in memory while it plays for a video: a PC game 380 to 480 MB
+    /// (docs/pc-measurements.md), an emulator that draws with Vulkan just under 1 GB.
+    fn memory(self) -> u64 {
+        match self {
+            Maker::Pc => 512 << 20,
+            Maker::GameCube => 1 << 30,
+        }
+    }
 }
 
 /// How many games keep a graphics card's encoder busy with pictures of this size, and one more for when another loads.
@@ -1867,6 +1910,14 @@ mod tests {
     #[test]
     fn more_processor_threads_get_more_games() {
         assert_eq!([2, 4, 6, 8, 12, 16, 24, 64].map(games_at_once), [1, 1, 2, 2, 4, 5, 8, 8]);
+        // No more than fit in the free memory, always one, and as before where the system doesn't say.
+        const GB: u64 = 1 << 30;
+        let fit = |free, maker| games_that_fit(24, free, maker);
+        assert_eq!([None, Some(64 * GB), Some(2 * GB), Some(GB / 4)].map(|free| fit(free, Maker::Pc)), [8, 8, 4, 1]);
+        assert_eq!([Some(64 * GB), Some(3 * GB), Some(0)].map(|free| fit(free, Maker::GameCube)), [8, 3, 1]);
+        assert_eq!(games_that_fit(6, Some(64 * GB), Maker::Pc), 2);
+        assert_eq!(available_in("MemTotal:       32 kB\nMemAvailable:    2048 kB\nCached: 1 kB\n"), Some(2 << 20));
+        assert_eq!(available_in("MemTotal: 32 kB\n"), None);
     }
 
     #[test]

@@ -146,7 +146,7 @@ step, choose a longer stretch.
 
 Podrace plays the run again out of sight, faster than it was played, and saves what you would see and hear at 60 pictures a
 second on PC and about 59.94 on GameCube. Loads and resets are in it at the speed they happened. A long run is shared between several hidden games: up to
-eight, as many as your processor has room for and your graphics card can keep up with. A hidden PC game takes about half a gigabyte of memory and a GameCube one about one. They and the encoder give way to whatever else you do on the computer, so you
+eight, as many as your processor and your free memory have room for and your graphics card can keep up with. A hidden PC game takes about half a gigabyte of memory and a GameCube one about one. They and the encoder give way to whatever else you do on the computer, so you
 can go on using it, and the video takes longer while another program is busy. The run's card shows the encoder, speed and estimated time left to
 render. Podrace then joins the video and sound. **Stop** cancels the export. When it's ready, click **Play video**
 or **Show in folder**.

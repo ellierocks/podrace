@@ -4,6 +4,8 @@ use super::*;
 
 /// The height of the line that names a room server of the player's own.
 const SERVER_LINE: f32 = 20.0;
+/// For a file that `disc::read_id` can't read, such as a GCZ.
+const UNREADABLE: &str = "Podrace reads ISO, GCM, RVZ, WIA and CISO files. Dolphin can save a GCZ or another file as one of those.";
 
 impl App {
     /// What Linux needs for the PC game: checked once, and again when `pc_linux` is cleared.
@@ -301,6 +303,7 @@ impl App {
                 None if self.settings.disc.is_none() => return game,
                 None => {
                     game.status = "Can't read this disc".into();
+                    game.error = Some(UNREADABLE.into());
                     return game;
                 }
                 Some(id) if id.game != disc::LSW1 => {

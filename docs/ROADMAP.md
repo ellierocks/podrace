@@ -160,8 +160,6 @@ shows 73 MB of it, the replays.
 
 ### 8. Videos
 
-- **Up to eight hidden games start with no look at free memory.** A PC game takes 380 to 480 MB and a GameCube one up to
-  about 1 GB, so eight are 3 to 8 GB, worked out and not measured.
 - **GameCube videos are made at about 3 times,** an hour's run in about 20 minutes, against 6.4 times on PC and an aim of 5–8.
 - **On Windows the pictures go through a file in `%TEMP%`,** up to 600 MB for eight games at 4K. How much of it Windows
   writes to the disk isn't measured.
