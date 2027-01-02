@@ -295,7 +295,7 @@ jobs:
           test -s "$RUNNER_TEMP/pc/podrace-dxvk.dll"
           pids=()
           for spec in link-test: seal-test:-IExternals/mbedtls/include repair-test: pacing-test:-lm stats-test:-lm \
-            replay-test: replay-pack-test: code-test: find-text-test:; do
+            replay-test: replay-pack-test: replay-packed-test: code-test: find-text-test:; do
             name="${spec%%:*}"
             options="${spec#*:}"
             (

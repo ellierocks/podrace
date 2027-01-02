@@ -451,6 +451,18 @@ newest ones, as an update makes all earlier moments useless. These runs are at l
 A game that makes a part of a video starts at one of these moments too, with the sound that was playing then. It counts
 as an exact play: every hash in its part still has to match, or the video is given up.
 
+The hidden game writes the file in a hurry, as the viewer reads along. Once it's complete and nobody watches or plays, the
+launcher [packs it](../Launcher/podrace/src/jump_pack.rs) to about a quarter in a process of its own at the lowest priority:
+
+- What is in the game's own files is only referred to, by file and place. Those files have to keep their size and time, or the
+  moments are made again.
+- Pages that change are kept as the difference from the moment before, and in full for that at every 32nd moment.
+- Pictures of the screen are kept as the difference from a guess by the pixels around each.
+- All of that is in zstd, up to 64 pages together.
+
+The launcher reads the new file back and compares every byte that comes out with the old one before that goes. The game reads
+both kinds ([`replay-packed.h`](../Launcher/pc/replay-packed.h)).
+
 The file of moments fits only the same version of Podrace, mods, names and resolution, and never leaves the computer.
 A video can have another resolution. Everything in it is checked as it's read, and a damaged one is made again. It
 works with untrusted recordings too. File states keep their trust checks. One only fits a game that played its room

@@ -18,6 +18,7 @@ launcher starts the runner with environment variables and talks to it in lines o
 | `link.c`, `seal.c`, `paths.h`, `priority.c`, `stun.h`, `lockstep.h` | The link between two games, and prediction |
 | `snapshot.c`, `audit.c`, `repair.c` | Saving and restoring the game, comparing it, and repairing a difference |
 | `replay*.c`, `replayed.c`, `video.c` | Recording, playback, its controls, and saving as a video |
+| `replay-cache.c`, `replay-packed.h` | The moments that a jump goes to: the file that a hidden game writes, and the one that the launcher packs it into |
 | `mods.c`, `mod.h`, `mods/` | Mods |
 | `stats.c`, `late.c`, `watch.c`, `crash.c` | The log: statistics, late pictures, freezes and crashes |
 | `pair.py`, `pair_*.py`, `checks.py`, `tour.c`, `*-test.c` | Tests |
@@ -193,6 +194,7 @@ cc -O2 -Wall -Wextra -Werror pc/pacing-test.c -lm -o target/pacing-test && targe
 cc -O2 -Wall -Wextra -Werror pc/stats-test.c -lm -o target/stats-test && target/stats-test
 cc -O2 -Wall -Wextra -Werror pc/replay-test.c -o target/replay-test && target/replay-test
 cc -O2 -Wall -Wextra -Werror pc/replay-pack-test.c -o target/replay-pack-test && target/replay-pack-test
+cc -O2 -Wall -Wextra -Werror pc/replay-packed-test.c -o target/replay-packed-test && target/replay-packed-test
 cc -O2 -Wall -Wextra -Werror pc/code-test.c -o target/code-test && target/code-test
 cc -O2 -Wall -Wextra -Werror pc/find-text-test.c -o target/find-text-test && target/find-text-test
 python3 pc/mods-test.py
@@ -236,7 +238,8 @@ python3 pc/checks.py --list
 
 On Star it needs nothing around it: it takes one `heavy` slot and a hidden desktop by itself. `quick` takes about
 three minutes and also checks that a wrong hash, a drift and repairs are still noticed, that a replay shows the same
-after a jump as when it's played to there, and that a part of a video is the same from a stored moment. `rooms1`,
+after a jump as when it's played to there, and that a part of a video is the same from a stored moment. With a launcher
+beside the DLL, those two are checked with a packed file of moments as well. `rooms1`,
 `ends1`, `repairs1` and `pictures1` go through Episode I, and 2 and 3 through the others. `pictures1` is that last
 check of a replay, for a recording of each room. After a fix, add `--rooms 40-43` to rerun only the rooms it touches,
 and `--seed` for other random pads. `cuts` and `soaks` run at the game's pace, about 8 and 30 minutes, so leave them

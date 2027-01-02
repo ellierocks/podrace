@@ -121,8 +121,8 @@ def emulator():
             print(f"no licence file in Externals/{folder.name}", file=sys.stderr)
     write("emulator-libraries.txt", """
 Podrace's emulator (podrace-emu and podrace-dolphin) links these libraries, and the PC version's
-podrace-pc.dll a part of mbedtls. THIRD_PARTY.md, or THIRD_PARTY/licenses.md on Linux, says where
-each comes from.
+podrace-pc.dll parts of mbedtls and zstd. THIRD_PARTY.md, or THIRD_PARTY/licenses.md on Linux, says
+where each comes from.
 """, entries)
 
 

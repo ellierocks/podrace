@@ -10,6 +10,7 @@ run one side with --seat 0 --relay-listen 0.0.0.0:PORT and the other with
 import argparse
 import atexit
 import hashlib
+import itertools
 import json
 import math
 import os
@@ -820,21 +821,40 @@ def play(args, root, more=None, expect=None):
     return restored
 
 
+def pack(args, root):
+    """Pack what a hidden game prepared, as the launcher does afterwards. None without a launcher beside the DLL."""
+    launcher = args.build / "podrace"
+    if not launcher.exists():
+        print(f"There is no launcher in {args.build}, so nothing is checked with a packed file", flush=True)
+        return None
+    # It stops once it has no more input.
+    with subprocess.Popen([launcher, "--pack-jumps", args.exe.parent, root / "cache.seek"], stdin=subprocess.PIPE) as work:
+        if work.wait(args.timeout):
+            raise RuntimeError("What the hidden game prepared couldn't be packed")
+    return {"PODRACE_PC_REPLAY_CACHE": str(root / "cache.packed")}
+
+
 def same_pictures(args, root):
     """Go to places in a replay as someone watching does, once a hidden game has prepared it. Each has to show what it
     does when the replay is played to there."""
     straight = {"PODRACE_PC_REPLAY_FAST": "1", "PODRACE_PC_REPLAY_FROM": "", "PODRACE_PC_TEST_SEEKS": ""}
     cache = {"PODRACE_PC_REPLAY_CACHE": str(root / "cache.seek")}
+    landings = {"PODRACE_PC_TEST_SHOTS": "landings"}
+    jumps = ["jumped"]
     for name, more, expect in (
         ("played", straight | {"PODRACE_PC_TEST_SHOTS": ",".join(map(str, sorted(set(args.seeks))))}, 0),
         ("prepared", straight | cache | {"PODRACE_PC_REPLAY_PREPARE": "1"}, 0),
-        ("jumped", cache | {"PODRACE_PC_TEST_SHOTS": "landings"}, args.expect),
+        ("jumped", cache | landings, args.expect),
     ):
         (root / name).mkdir()
         play(args, root / name, more, expect)
+    if packed := pack(args, root):
+        jumps.append("packed")
+        (root / "packed").mkdir()
+        play(args, root / "packed", packed | landings, args.expect)
     wrong = []
-    for frame in args.seeks:
-        played, jumped = (root / name / "0" / f"shot-{frame}.bmp" for name in ("played", "jumped"))
+    for name, frame in itertools.product(jumps, args.seeks):
+        played, jumped = (root / name / "0" / f"shot-{frame}.bmp" for name in ("played", name))
         if not played.exists() or not jumped.exists() or played.read_bytes() != jumped.read_bytes():
             wrong.append(frame)
             for shot in filter(Path.exists, (played, jumped)):
@@ -842,7 +862,7 @@ def same_pictures(args, root):
                 write_png(args.shots_to / f"{frame}-{shot.parent.parent.name}.png", shot)
     if wrong:
         raise RuntimeError(f"These don't show the same after a jump (pictures in {args.shots_to}): {wrong}")
-    print(f"All {len(args.seeks)} places show the same after a jump", flush=True)
+    print(f"All {len(args.seeks)} places show the same after a jump, {' and '.join(jumps)}", flush=True)
 
 
 def film(args, root, more):
@@ -882,9 +902,10 @@ def same_films(args, root):
     (root / "prepared").mkdir()
     play(args, root / "prepared", cache | {"PODRACE_PC_REPLAY_PREPARE": "1"}, 0)
     wrong = []
-    for first, end in args.films:
+    for stored, (first, end) in itertools.product(filter(None, (cache, pack(args, root))), args.films):
         part = {"PODRACE_PC_VIDEO_FROM": str(first), "PODRACE_PC_VIDEO_TO": str(end)}
-        pictures, begins, sound, restored = film(args, root / str(first), cache | part)
+        name = Path(stored["PODRACE_PC_REPLAY_CACHE"]).suffix[1:]
+        pictures, begins, sound, restored = film(args, root / f"{name}-{first}", stored | part)
         if not restored or not pictures:
             raise RuntimeError(f"The part from {first} didn't start at a stored moment")
         there = {ns: shown for ns, shown in whole.items() if min(pictures) <= ns <= max(pictures)}
@@ -892,7 +913,7 @@ def same_films(args, root):
         at = (begins - whole_begins) * 4
         heard = bool(sound) and sound == whole_sound[at:at + len(sound)]
         if different or not heard:
-            wrong.append(f"{first}-{end}: {different} of {len(there)} pictures" + ("" if heard else ", and the sound"))
+            wrong.append(f"{first}-{end}, {name}: {different} of {len(there)} pictures" + ("" if heard else ", and the sound"))
     if wrong:
         raise RuntimeError(f"These differ in a video whose games start at a stored moment: {'; '.join(wrong)}")
     print(f"All {len(args.films)} parts of a video are the same from a stored moment", flush=True)

@@ -6,17 +6,22 @@
 # git still downloads every one.
 #
 # With no local checkout (CI), fetch shallow and in parallel. Paths given as
-# arguments are skipped. If a shallow fetch can't reach one, each comes in on
-# its own.
+# arguments are skipped, or are all it fetches after --only. If a shallow fetch
+# can't reach one, each comes in on its own.
 set -euo pipefail
 cd "$(git rev-parse --show-toplevel)"
 here=$(pwd -P)
 
 paths=()
-for m in $(git config -f .gitmodules --get-regexp '\.path$' | awk '{print $2}'); do
-  for skip in "$@"; do [ "$m" = "$skip" ] && continue 2; done
-  paths+=("$m")
-done
+if [ "${1:-}" = --only ]; then
+  shift
+  paths=("$@")
+else
+  for m in $(git config -f .gitmodules --get-regexp '\.path$' | awk '{print $2}'); do
+    for skip in "$@"; do [ "$m" = "$skip" ] && continue 2; done
+    paths+=("$m")
+  done
+fi
 
 shallow() {
   git submodule update --init --recursive --depth 1 --jobs 8 -- "${paths[@]}" ||

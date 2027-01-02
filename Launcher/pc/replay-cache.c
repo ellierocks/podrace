@@ -4,7 +4,7 @@
 #include "pacing.h"
 #include "replay-audio.h"
 #include "replay-graphics.h"
-#include "replay-pack.h"
+#include "replay-packed.h"
 #include "replay-saves.h"
 #include "replay.h"
 #include "snapshot.h"
@@ -13,7 +13,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 
-enum { PAGE = 4096, UNIT = 16, ZERO_PAGE = 1, FIRST = 4, LARGEST = 8 << 20, MOST_CONTENT = 128 << 20 };
+enum { PAGE = 4096, UNIT = 16, ZERO_PAGE = 1, FIRST = 4, LARGEST = 8 << 20, MOST_CONTENT = 128 << 20, MOST_DIRECTORY = 128 << 20 };
 
 // --- What a moment consists of --------------------------------------------------------------------
 
@@ -78,19 +78,19 @@ static BOOL make_layout(void) {
 // --- Several threads at once ----------------------------------------------------------------------
 
 // Going to a moment is mostly unpacking its pages, which these share with the game's own thread.
-enum { MOST_THREADS = 7, CHUNK = 64 };
+enum { MOST_THREADS = 7 };
 static struct {
     SRWLOCK lock;
     CONDITION_VARIABLE begun, done;
     void (*work)(unsigned from, unsigned to);
-    unsigned count, job, busy;
+    unsigned count, chunk, job, busy;
     volatile LONG next;
 } crew;
 
 static void help(void) {
     unsigned from;
-    while ((from = InterlockedExchangeAdd(&crew.next, CHUNK)) < crew.count)
-        crew.work(from, min(from + CHUNK, crew.count));
+    while ((from = InterlockedExchangeAdd(&crew.next, crew.chunk)) < crew.count)
+        crew.work(from, min(from + crew.chunk, crew.count));
 }
 
 static DWORD WINAPI crew_thread(void *unused) {
@@ -113,7 +113,7 @@ static void crew_install(void) {
     SYSTEM_INFO system;
     GetSystemInfo(&system);
     for (unsigned i = 1; i < system.dwNumberOfProcessors && i <= MOST_THREADS; ++i) {
-        HANDLE thread = CreateThread(NULL, 64 * 1024, crew_thread, NULL, 0, NULL);
+        HANDLE thread = CreateThread(NULL, 128 * 1024, crew_thread, NULL, 0, NULL);
         if (thread)
             CloseHandle(thread);
     }
@@ -124,12 +124,13 @@ static void crew_rest(void) {
         SleepConditionVariableSRW(&crew.done, &crew.lock, INFINITE, 0);
 }
 
-// Has everything from 0 to `count` worked on, in pieces. This thread joins in once it gets to crew_finish().
-static void crew_begin(void (*work)(unsigned from, unsigned to), unsigned count) {
+// Has everything from 0 to `count` worked on, `chunk` at a time. This thread joins in once it gets to crew_finish().
+static void crew_begin(void (*work)(unsigned from, unsigned to), unsigned count, unsigned chunk) {
     AcquireSRWLockExclusive(&crew.lock);
     crew_rest(); // One that woke up late may still be looking for something to do.
     crew.work = work;
     crew.count = count;
+    crew.chunk = chunk;
     crew.next = 0;
     ++crew.job;
     ReleaseSRWLockExclusive(&crew.lock);
@@ -145,12 +146,13 @@ static void crew_finish(void) {
 
 // --- The file -------------------------------------------------------------------------------------
 
-// Places in it are in units of 16 bytes. It only ever grows, and `end` is written last.
+// Places in it are in units of 16 bytes. It only ever grows, and `end` is written last. Once it's complete, the launcher
+// makes a smaller one from it, which replay-packed.h reads. Where that has its directory is only in the header of those.
 typedef struct {
     char magic[8];
     uint32_t version, base, arena_at, graphics_at, pages, frames;
     volatile uint32_t end, complete;
-    uint32_t reserved[6];
+    uint32_t directory, directory_packed, directory_size, directory_hash[2], reserved;
 } Header;
 _Static_assert(sizeof(Header) == FIRST * UNIT, "The first part follows the header");
 static const char magic[] = "PODRSEEK";
@@ -177,12 +179,14 @@ typedef struct {
     ReplayAudio audio;
     ReplayText text;
 } State; // Then a Change for each page, asset and frozen picture.
+_Static_assert(sizeof(State) == (PACKED_STATE + 3) * 4 && offsetof(State, mirrored) == 5 * 4, "The launcher takes it apart");
 typedef struct {
     uint32_t what, at; // what: a picture's step.
 } Change;
 
 typedef struct {
     uint32_t state, blob;
+    uint32_t whole; // In a packed file, one past the version that this one goes by, or 0.
 } Version;
 typedef struct {
     Version *list;
@@ -222,6 +226,10 @@ typedef struct {
     uint32_t *there;    // What it has in place of each of `owns`.
     unsigned moment_count, moment_room, picture_count, picture_room, asset_room, there_room;
     View views[VIEWS];
+    Packed *packed; // What it has, if the launcher has packed it.
+    HANDLE volatile *games, opener; // The game's own files that it refers to, and the thread that opens them.
+    volatile LONG closing;
+    uint32_t *wanted, *jobs; // See PackedTrip.
 } Store;
 static Store *stores, *store, *home; // store: the one in use.
 static unsigned store_count;
@@ -329,7 +337,7 @@ static BOOL more(void *array, unsigned *room, unsigned need, size_t size) {
     return TRUE;
 }
 
-static uint32_t version_at(unsigned page, unsigned state) {
+static const Version *find_version(unsigned page, unsigned state) {
     const Versions *v = &store->versions[page];
     unsigned low = 0, high = v->count;
     while (low < high) {
@@ -339,7 +347,12 @@ static uint32_t version_at(unsigned page, unsigned state) {
         else
             high = mid;
     }
-    return low ? v->list[low - 1].blob : ZERO_PAGE;
+    return low ? &v->list[low - 1] : NULL;
+}
+
+static uint32_t version_at(unsigned page, unsigned state) {
+    const Version *v = find_version(page, state);
+    return v ? v->blob : ZERO_PAGE;
 }
 
 static uint32_t latest(unsigned page) {
@@ -359,7 +372,7 @@ static BOOL add_state(const State *s, uint32_t size) {
         Versions *v = change->what < count ? &store->versions[change->what] : NULL;
         if (!v || !more(&v->list, &v->room, v->count + 1, sizeof(*v->list)))
             return FALSE;
-        v->list[v->count++] = (Version){store->moment_count, change->at};
+        v->list[v->count++] = (Version){store->moment_count, change->at, 0};
     }
     for (unsigned i = 0; i < s->assets; ++i, ++change) {
         if (change->what >= 1 << 24 || !more(&store->asset_at, &store->asset_room, change->what + 1, sizeof(*store->asset_at)))
@@ -383,7 +396,7 @@ static void discard(void) {
 }
 
 // A few are larger than a view has room for. Those are read, and last until the next one.
-static const Content *look_content(uint32_t at, uint32_t size) {
+static const void *look_content(uint32_t at, uint32_t size) {
     static BYTE *block;
     static unsigned room;
     if (size <= LARGEST)
@@ -393,23 +406,135 @@ static const Content *look_content(uint32_t at, uint32_t size) {
     DWORD got;
     BOOL good = offset + size <= (uint64_t)store->end * UNIT && more(&block, &room, size, 1) &&
                 ReadFile(store->file, block, size, &got, &where) && got == size;
-    return good ? (const Content *)block : NULL;
+    return good ? block : NULL;
+}
+
+// What a thread needs to unpack something from a packed file. One takes any that is free.
+typedef struct {
+    volatile LONG busy;
+    ZSTD_DCtx *z;
+    BYTE *work; // WORK, and then room for part of a game file.
+} Worker;
+enum { WORK = PACKED_PAGES * PAGE };
+
+static Worker *take_worker(void) {
+    static Worker workers[MOST_THREADS + 1];
+    for (unsigned i = 0;; i = (i + 1) % ARRAYSIZE(workers))
+        if (!InterlockedExchange(&workers[i].busy, 1)) {
+            Worker *w = &workers[i];
+            if ((w->z || (w->z = ZSTD_createDCtx())) && (w->work || (w->work = malloc(WORK + PACKED_READ))))
+                return w;
+            InterlockedExchange(&w->busy, 0);
+            return NULL;
+        }
+}
+
+static void leave_worker(Worker *w) { InterlockedExchange(&w->busy, 0); }
+
+// Opening a file takes long enough to notice when a room needs many, so they stay open.
+static HANDLE open_game(Store *of, uint32_t file) {
+    HANDLE volatile *to = &of->games[file];
+    WCHAR path[MAX_PATH];
+    if (*to)
+        return *to;
+    if (!MultiByteToWideChar(CP_UTF8, 0, of->packed->names[file], -1, path, ARRAYSIZE(path)))
+        return NULL;
+    HANDLE game = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, 0, NULL);
+    if (game == INVALID_HANDLE_VALUE)
+        return NULL;
+    if (InterlockedCompareExchangePointer((void *volatile *)to, game, NULL))
+        CloseHandle(game);
+    return *to;
+}
+
+static DWORD WINAPI open_games(void *of) {
+    Store *s = of;
+    for (uint32_t i = 0; i < s->packed->files && !s->closing; ++i)
+        open_game(s, i);
+    return 0;
+}
+
+// The launcher looked at whether these had changed. If one has even so, the pages from it won't be as they should.
+static const uint8_t *look_game(void *worker, uint32_t file, uint32_t offset, uint32_t size) {
+    BYTE *to = ((Worker *)worker)->work + WORK;
+    HANDLE game = open_game(store, file);
+    OVERLAPPED where = {.Offset = offset};
+    DWORD got;
+    return game && ReadFile(game, to, size, &got, &where) && got == size ? to : NULL;
+}
+
+static struct {
+    const PackedContent *content;
+    const BYTE *from;
+    BYTE *to;
+    volatile LONG failed;
+} unpacking;
+
+static void unpack_strips(unsigned from, unsigned to) {
+    Worker *w = take_worker();
+    for (unsigned i = from; i < to; ++i)
+        if (!w || !packed_content(unpacking.content, i, w->z, unpacking.from, w->work, unpacking.to))
+            unpacking.failed = TRUE;
+    if (w)
+        leave_worker(w);
+}
+
+static BOOL unpack_content(const PackedContent *c, BYTE *to) {
+    const BYTE *from = look_content(c->at, c->packed);
+    if (!from)
+        return FALSE;
+    unpacking.content = c;
+    unpacking.from = from;
+    unpacking.to = to;
+    unpacking.failed = FALSE;
+    unsigned strips = packed_strips(c);
+    if (strips > 1 && !sharing) {
+        crew_begin(unpack_strips, strips, 1);
+        crew_finish();
+    } else {
+        unpack_strips(0, strips); // The others are at work on pages.
+    }
+    if (unpacking.failed || !c->runs)
+        return !unpacking.failed;
+    Worker *w = take_worker();
+    BOOL good = w && packed_refer(store->packed, c->run, c->runs, to, c->size, look_game, w);
+    if (w)
+        leave_worker(w);
+    return good;
 }
 
 static BOOL find_content(uint32_t at, GraphicsContent *out, BOOL data) {
     static BYTE *block;
     static unsigned room;
-    const Content *c = look(at, sizeof(*c));
-    if (!c || c->size > MOST_CONTENT || c->packed > pack_bound(c->size))
-        return FALSE;
-    Content about = *c;
+    Content about;
+    const PackedContent *packed = NULL;
+    if (store->packed) {
+        if (!at || at > store->packed->contents)
+            return FALSE;
+        packed = &store->packed->content[at - 1];
+        about = (Content){.key = packed->key, .size = packed->size, .hash = packed->hash};
+        memcpy(about.about, packed->about, sizeof(about.about));
+    } else {
+        const Content *c = look(at, sizeof(*c));
+        if (!c || c->size > MOST_CONTENT || c->packed > pack_bound(c->size))
+            return FALSE;
+        about = *c;
+    }
     *out = (GraphicsContent){NULL, about.size, about.key, {0}};
     memcpy(out->about, about.about, sizeof(out->about));
     if (!data)
         return TRUE;
-    if (!more(&block, &room, about.size, 1) ||
-        !(c = look_content(at, sizeof(*c) + about.packed)) ||
-        !unpack((const BYTE *)(c + 1), about.packed, block, about.size) || pack_hash(block, about.size).low != about.hash)
+    if (!more(&block, &room, about.size, 1))
+        return FALSE;
+    if (packed) {
+        if (!unpack_content(packed, block))
+            return FALSE;
+    } else {
+        const Content *c = look_content(at, sizeof(*c) + about.packed);
+        if (!c || !unpack((const BYTE *)(c + 1), about.packed, block, about.size))
+            return FALSE;
+    }
+    if (pack_hash(block, about.size).low != about.hash)
         return FALSE;
     out->data = block;
     return TRUE;
@@ -437,7 +562,13 @@ static uint64_t hash_zero(unsigned size) {
     return zero_hash[size / 4];
 }
 
+// In a packed file, a page that isn't zeros has an even number if it's a whole one. Any other is as it was at the
+// version before, but for what a step has. fetch() knows how to get those.
+static uint32_t packed_whole(uint32_t at) { return at % 2 ? UINT32_MAX : at / 2 - 1; }
+
 static uint64_t blob_hash(uint32_t at, unsigned size) {
+    if (store->packed && at != ZERO_PAGE)
+        return packed_whole(at) < store->packed->wholes ? store->packed->whole_hash[packed_whole(at)] : 0;
     const Blob *b = at == ZERO_PAGE ? NULL : look(at, sizeof(*b));
     return at == ZERO_PAGE ? hash_zero(size) : b ? b->hash : 0;
 }
@@ -452,11 +583,39 @@ static BOOL unpack_blob(uint32_t at, BYTE *out, unsigned size, uint32_t *base) {
     return (b = look(at, sizeof(*b) + packed)) != NULL && unpack((const BYTE *)(b + 1), packed, out, size);
 }
 
+// A whole one. Those next to it are often needed after it.
+static BOOL unpack_whole(uint32_t whole, BYTE *out, unsigned size) {
+    static BYTE *pages;
+    static const Store *of;
+    static uint32_t last;
+    const Packed *p = store->packed;
+    if (whole >= p->wholes || (!pages && !(pages = malloc(WORK))))
+        return FALSE;
+    const Pack *k = &p->pack[p->whole_pack[whole]];
+    if (of != store || last != p->whole_pack[whole]) {
+        Worker *w = take_worker();
+        const BYTE *from = look(k->at, k->size);
+        of = NULL;
+        BOOL good = w && from && pack_hash(from, k->size).low == k->hash && packed_frame(w->z, from, k->size, pages, k->pages * PAGE) &&
+                    packed_refer(p, k->run, k->runs, pages, k->pages * PAGE, look_game, w);
+        if (w)
+            leave_worker(w);
+        if (!good)
+            return FALSE;
+        of = store;
+        last = p->whole_pack[whole];
+    }
+    memcpy(out, pages + (whole - k->first) * PAGE, size);
+    return pack_hash(out, size).low == p->whole_hash[whole];
+}
+
 static BOOL unpack_page(uint32_t at, BYTE *out, unsigned size) {
     if (at == ZERO_PAGE) {
         memset(out, 0, size);
         return TRUE;
     }
+    if (store->packed)
+        return unpack_whole(packed_whole(at), out, size);
     BYTE whole[PAGE];
     uint32_t base, none;
     if (!unpack_blob(at, out, size, &base))
@@ -937,9 +1096,9 @@ static void forget_index(void) {
     store->end = FIRST;
 }
 
-static Header expected(void) {
+static Header expected(uint32_t version) {
     unsigned size, objects;
-    Header h = {.version = VERSION, .base = (DWORD)&__ImageBase, .arena_at = (DWORD)layout[0].ptr,
+    Header h = {.version = version, .base = (DWORD)&__ImageBase, .arena_at = (DWORD)layout[0].ptr,
                 .graphics_at = (DWORD)replay_graphics_memory(&size, &objects), .pages = count, .frames = store->total_frames};
     memcpy(h.magic, magic, sizeof(h.magic));
     return h;
@@ -947,6 +1106,23 @@ static Header expected(void) {
 
 static void close_file(void) {
     close_views(store);
+    store->closing = TRUE;
+    if (store->opener) {
+        WaitForSingleObject(store->opener, INFINITE);
+        CloseHandle(store->opener);
+    }
+    for (unsigned i = 0; store->games && i < store->packed->files; ++i)
+        if (store->games[i])
+            CloseHandle(store->games[i]);
+    free((void *)store->games);
+    free(store->wanted);
+    free(store->jobs);
+    packed_close(store->packed);
+    store->games = NULL;
+    store->opener = NULL;
+    store->closing = FALSE;
+    store->wanted = store->jobs = NULL;
+    store->packed = NULL;
     if (store->header)
         UnmapViewOfFile((const void *)store->header);
     if (store->file != INVALID_HANDLE_VALUE)
@@ -960,10 +1136,12 @@ static BOOL open_file(const WCHAR *name, BOOL write, DWORD flags) {
                        NULL, write ? OPEN_ALWAYS : OPEN_EXISTING, flags, NULL);
     if (store->file == INVALID_HANDLE_VALUE)
         return FALSE;
-    Header want = expected(), have = {0};
+    Header have = {0};
     DWORD got;
-    BOOL same = ReadFile(store->file, &have, sizeof(have), &got, NULL) && got == sizeof(have) &&
-                !memcmp(&have, &want, offsetof(Header, end)) && have.end >= FIRST;
+    BOOL read = ReadFile(store->file, &have, sizeof(have), &got, NULL) && got == sizeof(have);
+    // Nothing can be added to a packed one.
+    Header want = expected(!write && have.version == PACKED_VERSION ? PACKED_VERSION : VERSION);
+    BOOL same = read && !memcmp(&have, &want, offsetof(Header, end)) && have.end >= FIRST;
     if (!same && write) {
         want.end = FIRST;
         SetFilePointer(store->file, 0, NULL, FILE_BEGIN);
@@ -1003,8 +1181,78 @@ static void open_own(void) {
         store->given_up = TRUE;
 }
 
+// All of a packed file's index. What it's about has been looked at by then, and every part of it is as it's used.
+static BOOL read_packed(void) {
+    const Header h = *(const Header *)store->header;
+    LARGE_INTEGER length;
+    if (!h.complete || !GetFileSizeEx(store->file, &length) || (uint64_t)length.QuadPart != (uint64_t)h.end * UNIT || h.directory_size % 4 ||
+        h.directory_size > MOST_DIRECTORY)
+        return FALSE;
+    store->end = h.end;
+    const BYTE *from = look_content(h.directory, h.directory_packed);
+    uint32_t *words = from ? malloc(h.directory_size + 4) : NULL;
+    Worker *w = words ? take_worker() : NULL;
+    BOOL good = w && pack_hash(from, h.directory_packed).low == (h.directory_hash[0] | (uint64_t)h.directory_hash[1] << 32) &&
+                packed_frame(w->z, from, h.directory_packed, words, h.directory_size);
+    if (w)
+        leave_worker(w);
+    if (!good) {
+        free(words);
+        return FALSE;
+    }
+    Packed *p = packed_open(words, h.directory_size, count, h.end);
+    if (!p)
+        return FALSE;
+    // Until all of it is there, close_file() has nothing to forget but these.
+    store->packed = p;
+    store->games = calloc(p->files + 1, sizeof(*store->games));
+    store->wanted = calloc(p->wholes + 1, sizeof(*store->wanted));
+    store->jobs = malloc((p->packs * 2 + 1) * sizeof(*store->jobs));
+    if (!store->games || !store->wanted || !store->jobs || !more(&store->moments, &store->moment_room, p->moments, sizeof(*store->moments)) ||
+        !more(&store->pictures, &store->picture_room, p->pictures, sizeof(*store->pictures)))
+        return FALSE;
+    for (uint32_t m = 0; m < p->moments; ++m) {
+        for (uint32_t i = p->change_first[m]; i < p->change_first[m + 1]; ++i) {
+            Versions *v = &store->versions[p->change_page[i]];
+            const uint32_t what = p->change_what[i];
+            if (!more(&v->list, &v->room, v->count + 1, sizeof(*v->list)))
+                return FALSE;
+            Version *is = &v->list[v->count++];
+            *is = (Version){m, what == PACKED_ZERO ? ZERO_PAGE : what == PACKED_CHANGED ? i * 2 + 3 : (what - PACKED_WHOLE) * 2 + 2, v->count};
+            if (what == PACKED_CHANGED)
+                is->whole = v->count > 1 ? is[-1].whole : 0;
+        }
+        for (uint32_t i = p->asset_first[m]; i < p->asset_first[m + 1]; ++i) {
+            if (p->asset[i] >= 1 << 24 || !more(&store->asset_at, &store->asset_room, p->asset[i] + 1, sizeof(*store->asset_at)))
+                return FALSE;
+            store->asset_at[p->asset[i]] = p->asset_content[i];
+        }
+        State s = {0};
+        const uint32_t *state = p->states + m * PACKED_STATE;
+        memcpy(&s, state, offsetof(State, pages));
+        memcpy(&s.mirrored, state + 2, sizeof(s) - offsetof(State, mirrored));
+        if (m && s.frame <= store->moments[m - 1].frame)
+            return FALSE;
+        store->moments[m] = (Moment){s.frame, s.hash, s.mirrored, s.mirror, s.exposures, s.sound, s.flag, s.audio, s.text};
+    }
+    for (uint32_t i = 0; i < p->pictures; ++i)
+        store->pictures[i] = (Change){p->picture[i], p->picture_content[i]};
+    store->picture_count = p->pictures;
+    store->moment_count = p->moments;
+    store->opener = CreateThread(NULL, 64 * 1024, open_games, store, STACK_SIZE_PARAM_IS_A_RESERVATION, NULL);
+    return TRUE;
+}
+
 static void read_on(void) {
     uint32_t until = store->header ? store->header->end : 0;
+    if (until && store->header->version == PACKED_VERSION) {
+        if (!store->packed && !store->given_up && !read_packed()) {
+            fprintf(stderr, "Podrace PC: replay cache: damaged\n");
+            forget_index();
+            store->given_up = TRUE;
+        }
+        return;
+    }
     while (store->end < until) {
         uint32_t from = store->end;
         // look() goes by what has been read, so let it see this part.
@@ -1243,31 +1491,110 @@ static struct {
     volatile LONG copied, failed;
 } trip;
 
-static void put_back(unsigned from, unsigned to) {
-    BYTE page[PAGE];
-    unsigned copied = 0;
+static PackedTrip fetched; // The pages that are needed, if the file is packed.
+
+// Whether the game has this one in place already, so that nobody has to look at it.
+static BOOL in_place(unsigned page, uint32_t blob) { return page < arena && trip.changes[page] != 1 && known[page] == blob; }
+
+static uint32_t page_size(uint32_t page) { return layout[page].size; }
+
+static void place_page(unsigned i, uint32_t blob, BYTE *page) {
+    swap_own(i, page, FALSE);
+    known[i] = blob;
+    if (memcmp(layout[i].ptr, page, layout[i].size)) {
+        memcpy(layout[i].ptr, page, layout[i].size);
+        InterlockedIncrement(&trip.copied);
+    }
+    if (i < arena) {
+        memcpy(snapshot_kept(i), page, PAGE);
+        trip.changes[i] = 2;
+    }
+}
+
+static void place_fetched(uint32_t page, uint8_t *data) { place_page(page, version_at(page, trip.state), data); }
+
+static void fetch_packs(unsigned from, unsigned to) {
+    Worker *w = take_worker();
     for (unsigned i = from; i < to; ++i) {
-        uint32_t blob = version_at(i, trip.state);
-        if (i < arena && trip.changes[i] != 1 && known[i] == blob)
-            continue;
-        if (!unpack_page(blob, page, layout[i].size)) {
+        const Pack *k = &fetched.packed->pack[fetched.job[i]];
+        const BYTE *pack = w && !trip.failed ? look(k->at, k->size) : NULL;
+        if (!pack || !packed_job(&fetched, i, w->z, pack, w->work, page_size, look_game, w))
             trip.failed = TRUE;
+    }
+    if (w)
+        leave_worker(w);
+}
+
+static BOOL want_pages(void) {
+    static unsigned room;
+    BOOL changed = FALSE;
+    if ((!fetched.place && !(fetched.place = calloc(count, sizeof(*fetched.place)))) ||
+        (!fetched.want && !(fetched.want = malloc(count * sizeof(*fetched.want)))))
+        return FALSE;
+    fetched.packed = store->packed;
+    fetched.moment = trip.state;
+    fetched.wanted = store->wanted;
+    fetched.job = store->jobs;
+    fetched.job_step = store->jobs + store->packed->packs;
+    for (unsigned i = 0; i < count; ++i) {
+        const Version *v = find_version(i, trip.state);
+        if (!v || v->blob == ZERO_PAGE || in_place(i, v->blob))
             continue;
-        }
-        if (trip.only_read)
-            continue;
-        swap_own(i, page, FALSE);
-        known[i] = blob;
-        if (memcmp(layout[i].ptr, page, layout[i].size)) {
-            memcpy(layout[i].ptr, page, layout[i].size);
-            ++copied;
-        }
-        if (i < arena) {
-            memcpy(snapshot_kept(i), page, PAGE);
-            trip.changes[i] = 2;
+        const Version *whole = v->whole ? &store->versions[i].list[v->whole - 1] : NULL;
+        packed_want(&fetched, i, whole && whole->blob != ZERO_PAGE ? packed_whole(whole->blob) : UINT32_MAX, whole ? whole->state + 1 : 0);
+        changed |= v != whole;
+    }
+    if (fetched.wants > room) {
+        if (fetched.data)
+            VirtualFree(fetched.data, 0, MEM_RELEASE);
+        room = min(fetched.wants + fetched.wants / 2, count);
+        if (!(fetched.data = VirtualAlloc(NULL, room * PAGE, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE))) {
+            room = 0;
+            return FALSE;
         }
     }
-    InterlockedExchangeAdd(&trip.copied, copied);
+    packed_plan(&fetched, changed);
+    return TRUE;
+}
+
+// Gets all the pages that the game doesn't have in place from a packed file, and puts them there unless they're only to be
+// read. Those that are zeros are in no pack.
+static BOOL fetch(void) {
+    fetched.done = trip.only_read ? NULL : place_fetched;
+    trip.failed = !want_pages();
+    if (!trip.failed) {
+        share_views();
+        crew_begin(fetch_packs, fetched.jobs, 1);
+        crew_finish();
+        sharing = FALSE;
+        trip.failed |= !packed_all(&fetched);
+    }
+    if (trip.failed) {
+        // There may not have been room for everything they looked at. One at a time needs little.
+        for (unsigned i = 0; i < store_count; ++i)
+            close_views(&stores[i]);
+        packed_done(&fetched);
+        trip.failed = !want_pages();
+        if (!trip.failed) {
+            fetch_packs(0, fetched.jobs);
+            trip.failed |= !packed_all(&fetched);
+        }
+    }
+    packed_done(&fetched);
+    return !trip.failed;
+}
+
+static void put_back(unsigned from, unsigned to) {
+    BYTE page[PAGE];
+    for (unsigned i = from; i < to; ++i) {
+        uint32_t blob = version_at(i, trip.state);
+        if (in_place(i, blob) || (store->packed && blob != ZERO_PAGE))
+            continue;
+        if (!unpack_page(blob, page, layout[i].size))
+            trip.failed = TRUE;
+        else if (!trip.only_read)
+            place_page(i, blob, page);
+    }
 }
 
 static void put_back_others(void) {
@@ -1320,9 +1647,13 @@ BOOL replay_cache_whole(unsigned frame) {
         return FALSE;
     trip.failed = FALSE;
     trip.only_read = TRUE;
-    share_views();
-    crew_begin(put_back, count);
-    crew_finish();
+    if (store->packed) {
+        fetch();
+    } else {
+        share_views();
+        crew_begin(put_back, count, 64);
+        crew_finish();
+    }
     sharing = trip.only_read = FALSE;
     const uint32_t mirror = store->moments[trip.state].mirror;
     BOOL good = !trip.failed && (!mirror || find_content(mirror, &c, TRUE)) && replay_cache_sound(&c);
@@ -1350,17 +1681,21 @@ BOOL replay_cache_load(unsigned frame, int *flag) {
     trip.state = state;
     trip.changes = changes;
     trip.copied = trip.failed = 0;
-    share_views();
     replay_saves_restoring();
-    crew_begin(put_back, globals);
+    BOOL fetchable = !store->packed || fetch();
+    share_views();
+    crew_begin(put_back, globals, 64);
     put_back(globals, count);
-    BOOL others = !trip.failed, mirror = FALSE;
+    BOOL others = fetchable && !trip.failed, mirror = FALSE;
     if (others) {
         put_back_others();
-        mirror = put_back_mirror();
+        if (!store->packed)
+            mirror = put_back_mirror();
     }
     crew_finish();
     sharing = FALSE;
+    if (others && store->packed)
+        mirror = put_back_mirror(); // The crew can help with that. It's done with the pages by now.
     // There may not have been room for everything they looked at. One at a time needs little.
     for (unsigned i = 0; (trip.failed || !mirror) && i < store_count; ++i)
         close_views(&stores[i]);
@@ -1370,7 +1705,7 @@ BOOL replay_cache_load(unsigned frame, int *flag) {
     }
     if (!others && !trip.failed)
         put_back_others();
-    if (trip.failed || (!mirror && !put_back_mirror())) {
+    if (!fetchable || trip.failed || (!mirror && !put_back_mirror())) {
         // Part of it is in place already, so there is no way back from here.
         fprintf(stderr, "Podrace PC: replay cache: can't read frame %u\n", frame);
         discard();
