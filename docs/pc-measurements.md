@@ -526,19 +526,40 @@ Measured on Star on 2 January 2027 with Wine 11.0 in the same run, each alternat
 
 | | Before | Packed |
 |---|---:|---:|
-| The file for that run | 432 MB | 97 MB |
-| Five files, of runs between 2:39 and 64:12 | 1,282 MB | 302 MB |
-| A jump, 3 × 299 places: median, 90% and 99% within, slowest | 13.1, 20.8, 28.4, 36.2 ms | 16.4, 24.6, 34, 41.9 ms |
-| With only two processor threads, 149 places | 17.6, 26.8, 39.9, 51.4 ms | 24.4, 35.7, 48.8, 53.2 ms |
-| The first 11 jumps when nothing of the files is in memory yet, three times: median, slowest | 16.0, 31.3 ms | 23.2, 48.8 ms |
+| The file for that run | 432 MB | 104 MB |
+| Five files, of runs between 2:39 and 64:12 | 1,282 MB | 321 MB |
+| A jump, 3 × 299 places: median, 90% and 99% within, slowest | 13.1, 20.8, 28.7, 35.2 ms | 17.3, 25.4, 35.0, 40.5 ms |
+| The same in the run of 64:12, 299 places | 14.9, 22.2, 37.5, 41.2 ms | 19.3, 27.4, 42.0, 47.2 ms |
+| With only two processor threads, 149 places | 18.2, 28.2, 37.6, 41.7 ms | 27.1, 35.9, 48.5, 48.8 ms |
+| The first 11 jumps when nothing of the files is in memory yet, three times: median, slowest | 15.1, 29.6 ms | 21.0, 58.5 ms |
 | From starting the game to its first jump | no difference | no difference |
-| The game's memory after 300 jumps | 1,041 MiB | 801 to 848 MiB |
+| The game's memory after 300 jumps | 980 to 1,032 MiB | 808 to 855 MiB |
 
-Packing that run takes 25 s of one processor thread at the lowest priority and 190 MiB, and the longest 29 s. Meanwhile both files are
-there. The bytes that the game unpacks for a jump are about the same, but zstd takes longer for them than LZ4. What was found
-on the way:
+Packing that run takes 26 s of one processor thread at the lowest priority and 190 MiB, and the longest 30 s. Meanwhile both files are
+there. The bytes that the game unpacks for a jump are about the same, but zstd takes longer for them than LZ4.
+
+**On slow disks** nothing of the files was in memory at first. Both were emulated with one request at a time: a hard disk with
+6 ms for getting to another place and 150 MB/s, and a memory card with 0.7 ms and 90 MB/s. Each number is the median of 18 jumps in three
+runs, and of six openings at a place in the middle:
+
+| | Before | Packed |
+|---|---:|---:|
+| Hard disk: opening at a place | 6.1 s | 2.4 s |
+| Hard disk: jumps straight after that, one after the other | 399 ms | 402 ms |
+| Hard disk: jumps after 8 s of watching, and then every 3 s | 366 ms | 21 ms |
+| Memory card: opening at a place | 3.2 s | 1.7 s |
+| Memory card: jumps straight after that | 140 ms | 215 ms |
+| Memory card: jumps after 8 s of watching | 142 ms | 17 ms |
+| Only the game's folder on the hard disk: opening at a place | 1.4 s | 2.2 s |
+| Only the game's folder there: jumps straight after that | 20 ms | 279 ms |
+| Only the game's folder there: jumps after 8 s of watching | 16 ms | 20 ms |
+
+What was found on the way:
 
 - Mapping the game's own files for each room made one jump in ten take 18 ms longer on Wine. They're opened once, and read.
+- On a hard disk a jump took 1.2 to 3.4 s at first. Three things changed that: referring to a game file only where 128 KB or more of it are
+  used together (7 MB more for that run), reading what a jump needs in the order on the disk, and reading everything else from the
+  game's files once in the meantime.
 - Of the packed file for 28 minutes, 41 MB are pictures of the screen for pauses and wipes, and 32 MB are changed pages.
 - A moment every 120 frames in place of 60 makes a jump take 18 ms in place of 14, and every 240 takes 25.
 
