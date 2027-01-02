@@ -102,8 +102,9 @@ says **Couldn't connect** and what seems to be in the way. Try these in order:
 
 1. **Firewall and VPN.** On PC, allow `LegoStarwars.exe` through Windows Defender Firewall on both computers. Turn off any
    VPN.
-2. **[Tailscale](https://tailscale.com)** on both computers. The games then reach each other through it. You can leave it on: PC
-   games use it only when no other way connects, and otherwise take the one with the lowest ping.
+2. **[Tailscale](https://tailscale.com)** on both computers, for the PC version only. The games then reach each other through
+   it. You can leave it on: PC games use it only when no other way connects, and otherwise take the one with the lowest ping.
+   The GameCube version never uses a VPN's addresses, so Tailscale doesn't help there yet.
 3. **Another network.**
 4. **A TURN relay**, for the GameCube version only, if you have one. Enter it under *Settings → Advanced*, which is there while
    **GameCube** is chosen. Podrace doesn't run one.
