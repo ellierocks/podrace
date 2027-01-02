@@ -318,6 +318,18 @@ static BOOL draw_movie(IDirect3DDevice9 *device, IDirect3DSurface9 *to, double m
     return TRUE;
 }
 
+// The full-size picture, for layout and paused redraws. A lost device takes it along.
+static IDirect3DSurface9 *frozen(IDirect3DDevice9 *device) {
+    IDirect3DSurface9 *real = replay_frozen ? NULL : real_back_buffer(device);
+    D3DSURFACE_DESC desc;
+    if (real && SUCCEEDED(real->lpVtbl->GetDesc(real, &desc)))
+        device->lpVtbl->CreateRenderTarget(device, desc.Width, desc.Height, desc.Format, D3DMULTISAMPLE_NONE, 0, FALSE,
+                                           &replay_frozen, NULL);
+    if (real)
+        real->lpVtbl->Release(real);
+    return replay_frozen;
+}
+
 static void keep_start(IDirect3DDevice9 *device) {
     IDirect3DSurface9 *real = real_back_buffer(device);
     if (real) {
@@ -389,7 +401,8 @@ static HRESULT WINAPI hooked_present(IDirect3DDevice9 *device, const RECT *sourc
         shown->lpVtbl->Release(shown);
         shown = NULL;
     }
-    if (is_main && cfg_shots && SUCCEEDED(stock_back_buffer(device, 0, 0, D3DBACKBUFFER_TYPE_MONO, &shown))) {
+    // A replay's are compared with each other, so they leave out how the picture fits the window.
+    if (is_main && cfg_shots && (shown = replay_playing() ? output_picture(device) : real_back_buffer(device))) {
         shot_take(device, shown, replay_playing() ? replay_current() : link_current());
         shown->lpVtbl->Release(shown);
     }
@@ -404,12 +417,7 @@ static HRESULT WINAPI hooked_present(IDirect3DDevice9 *device, const RECT *sourc
         if (real) {
             D3DSURFACE_DESC desc;
             if (SUCCEEDED(real->lpVtbl->GetDesc(real, &desc))) {
-                // Preserve the full-size picture for layout and paused redraws.
-                if (!replay_frozen) {
-                    device->lpVtbl->CreateRenderTarget(device, desc.Width, desc.Height, desc.Format,
-                                                       D3DMULTISAMPLE_NONE, 0, FALSE, &replay_frozen, NULL);
-                }
-                if (replay_frozen)
+                if (frozen(device))
                     stock.StretchRect(device, real, NULL, replay_frozen, NULL, D3DTEXF_NONE);
                 IDirect3DSurface9 *prev_rt = NULL;
                 stock.GetRenderTarget(device, 0, &prev_rt);
@@ -494,6 +502,7 @@ static HRESULT WINAPI hooked_present(IDirect3DDevice9 *device, const RECT *sourc
 
     BOOL count_frame = FALSE;
     if (is_main) {
+        replay_showed();
         frame_rate_shown(&frame_rate, presented);
         if (!stats.has_window_start) {
             stats.has_window_start = TRUE;
@@ -572,21 +581,22 @@ void present_forget_state(void) { clear_known(); }
 BOOL present_has_start(void) { return start.last > 0; }
 
 void present_start(unsigned frame) {
-    if (display_device && replay_frozen && GetCurrentThreadId() == main_thread_id)
+    if (display_device && GetCurrentThreadId() == main_thread_id && frozen(display_device))
         start_show(display_device, replay_frozen, frame);
 }
 
 void present_start_movie(double ms, BOOL sound) {
-    if (display_device && replay_frozen && GetCurrentThreadId() == main_thread_id)
+    if (display_device && GetCurrentThreadId() == main_thread_id && frozen(display_device))
         draw_movie(display_device, replay_frozen, ms, sound);
 }
 
-void present_replay_redraw(void) {
+BOOL present_replay_redraw(void) {
     if (!replay_playing() || !display_device || GetCurrentThreadId() != main_thread_id)
-        return;
+        return TRUE;
     IDirect3DSurface9 *real = real_back_buffer(display_device);
     if (!real)
-        return;
+        return TRUE;
+    HRESULT result = D3D_OK;
     D3DSURFACE_DESC desc;
     if (SUCCEEDED(real->lpVtbl->GetDesc(real, &desc))) {
         if (replay_frozen)
@@ -610,10 +620,11 @@ void present_replay_redraw(void) {
         }
         clear_known();
         showing = TRUE;
-        present_device(display_device, NULL, NULL, NULL, NULL);
+        result = present_device(display_device, NULL, NULL, NULL, NULL);
         showing = FALSE;
     }
     real->lpVtbl->Release(real);
+    return !lost(result);
 }
 
 // DXVK draws Direct3D 9 through Vulkan (stock.h says when). It ships beside this DLL under its own name and loads by

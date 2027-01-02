@@ -725,14 +725,18 @@ def go_on(recording, path, speed, game):
     game.stdin.flush()
 
 
-def play(args, root):
+def play(args, root, more=None, expect=None):
     """Play a replay to its end, and report what the game said of it."""
+    expect = args.expect if expect is None else expect
     extra = {
         "PODRACE_PC_REPLAY": str(args.play.resolve()),
-        "PODRACE_PC_REPLAY_FAST": "0" if args.seeks else "1",
+        "PODRACE_PC_REPLAY_FAST": "0" if args.seeks or args.watch else "1",
+        "PODRACE_PC_REPLAY_SPEED": "5" if args.seeks or args.watch else "",  # 8 times.
         "PODRACE_PC_REPLAY_FROM": str(args.seeks[0]) if args.seeks else "",
         "PODRACE_PC_TEST_SEEKS": ",".join(map(str, args.seeks[1:])) if args.seeks else "",
         "PODRACE_PC_REPLAY_STATES": "" if args.untrusted else "1",
+        "PODRACE_PC_TEST_DIVERGE": ",".join(map(str, args.repair_test or ())),
+        "PODRACE_PC_TEST_KEEP_LEVEL": "1",  # It stays different for longer than in co-op.
         "PODRACE_PC_LINK": "",
         "PODRACE_PC_SCRIPT": "",
         "PODRACE_PC_ROOMS": ",".join(map(str, args.rooms or ())),
@@ -746,6 +750,8 @@ def play(args, root):
         live.touch()
         extra |= {"PODRACE_PC_REPLAY": str(live), "PODRACE_PC_REPLAY_LIVE": "1",
                   "PODRACE_PC_REPLAY_FAST": str(int(args.live > 1))}
+    extra |= more or {}
+    jumps = bool(extra["PODRACE_PC_TEST_SEEKS"])
     game = launch_seat(args, root, 0, "", "", "", prepare_env(args), extra)
     if args.live:
         threading.Thread(target=go_on, args=(args.play, live, args.live, game), daemon=True).start()
@@ -769,7 +775,7 @@ def play(args, root):
             text = line.decode(errors="replace").strip()
             if '"status":"playing"' not in text:
                 print(text, flush=True)
-            if args.seeks:
+            if jumps:
                 if match := re.match(r"Podrace PC: replay reached frame (\d+)", text):
                     reached.append(int(match[1]))
                 if text.startswith("Podrace PC: restored frame "):
@@ -785,11 +791,36 @@ def play(args, root):
             game.wait()
     if not ended:
         raise RuntimeError(f"The replay never ended (rc={game.returncode})")
-    if game.returncode != args.expect:
-        raise RuntimeError(f"Expected exit code {args.expect}, not {game.returncode}")
-    if args.seeks and (reached != args.seeks or not clean or not restored):
+    if game.returncode != expect:
+        raise RuntimeError(f"Expected exit code {expect}, not {game.returncode}")
+    if jumps and (reached != args.seeks or not clean or not restored):
         raise RuntimeError(f"Seek check failed: reached={reached}, restored={restored}, clean={clean}")
     print(f"Replay ended: {ended.get('detail')}", flush=True)
+
+
+def same_pictures(args, root):
+    """Go to places in a replay as someone watching does, once a hidden game has prepared it. Each has to show what it
+    does when the replay is played to there."""
+    straight = {"PODRACE_PC_REPLAY_FAST": "1", "PODRACE_PC_REPLAY_FROM": "", "PODRACE_PC_TEST_SEEKS": ""}
+    cache = {"PODRACE_PC_REPLAY_CACHE": str(root / "cache.seek")}
+    for name, more, expect in (
+        ("played", straight | {"PODRACE_PC_TEST_SHOTS": ",".join(map(str, sorted(set(args.seeks))))}, 0),
+        ("prepared", straight | cache | {"PODRACE_PC_REPLAY_PREPARE": "1"}, 0),
+        ("jumped", cache | {"PODRACE_PC_TEST_SHOTS": "landings"}, args.expect),
+    ):
+        (root / name).mkdir()
+        play(args, root / name, more, expect)
+    wrong = []
+    for frame in args.seeks:
+        played, jumped = (root / name / "0" / f"shot-{frame}.bmp" for name in ("played", "jumped"))
+        if not played.exists() or not jumped.exists() or played.read_bytes() != jumped.read_bytes():
+            wrong.append(frame)
+            for shot in filter(Path.exists, (played, jumped)):
+                args.shots_to.mkdir(parents=True, exist_ok=True)
+                write_png(args.shots_to / f"{frame}-{shot.parent.parent.name}.png", shot)
+    if wrong:
+        raise RuntimeError(f"These don't show the same after a jump (pictures in {args.shots_to}): {wrong}")
+    print(f"All {len(args.seeks)} places show the same after a jump", flush=True)
 
 
 def solo(args, root):
@@ -1101,6 +1132,12 @@ def build_parser():
     parser.add_argument("--expect", type=int, default=0, help="the exit code --play must end with")
     parser.add_argument("--seeks", type=lambda text: [int(frame) for frame in text.split(",")], metavar="FRAMES",
                         help="with --play --expect 6, seek to these frames in order, then play to the end")
+    parser.add_argument("--watch", action="store_true",
+                        help="with --play, play it as for someone watching, 8 times as fast. With --repair-test and "
+                             "--expect 6, the recording has to put each of those changes right")
+    parser.add_argument("--pictures", action="store_true",
+                        help="with --seeks, compare each place's picture with the one from playing to there. Any that "
+                             "differ go to --shots-to")
     parser.add_argument("--shots", type=lambda text: [int(frame) for frame in text.split(",")], metavar="FRAMES",
                         help="save a picture of both games at these frames, such as 1400,1590,3300")
     parser.add_argument("--shots-to", type=Path, default=Path("."), metavar="DIR", help="where --shots puts them")
@@ -1110,8 +1147,12 @@ def build_parser():
 def validate_args(parser, args):
     if args.seeks and (not args.play or args.expect != 6 or min(args.seeks) <= 1 or len(args.seeks) < 2):
         parser.error("--seeks needs --play --expect 6 and at least two frames after the first")
+    if args.pictures and not args.seeks:
+        parser.error("--pictures needs --seeks")
     if args.live and (not args.play or args.seeks):
         parser.error("--live needs --play, without --seeks")
+    if args.watch and (not args.play or args.seeks or args.live):
+        parser.error("--watch needs --play, without --seeks or --live")
     if (args.roam or args.room_end) and not args.rooms:
         parser.error("--roam and --room-end need --rooms")
     if args.room_end and not 0 < args.room_end < args.room_frames:
@@ -1186,7 +1227,7 @@ def main(argv=None):
         args.prefix = (args.prefix or Path(temp) / "wine").resolve()
         try:
             if args.play:
-                play(args, Path(temp))
+                (same_pictures if args.pictures else play)(args, Path(temp))
             elif args.connect_test:
                 connect_test(args, Path(temp))
             elif args.solo:

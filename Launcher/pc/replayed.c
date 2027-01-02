@@ -58,6 +58,16 @@ __attribute__((naked)) static void glows(void) {
             "ret\n");
 }
 
+// The shader for an entry is picked before all of it is there. It goes by where the entry's settings are, at +34, and
+// what shape its face has, at +28, and what it finds is from an earlier picture: 0 in an entry that none has used, so
+// that the floor doesn't reflect it. In a replay both are as they should be, as pictures after a jump have none before.
+static int choose_shader(DWORD *entry) {
+    entry[0x34 / 4] = (DWORD)entry;
+    if (entry[1] == 2) // A skinned mesh without a shape (4b6c10), which never says so.
+        entry[0x28 / 4] = 0;
+    return ((int (*)(void *))0x5239b0)(entry);
+}
+
 // Text, sprites and other single polygons fill in their own entry first.
 static void queue(BYTE *material, void *entry) {
     // While it records a list to draw again later, keep everything.
@@ -79,6 +89,14 @@ static void draw_queues(void) {
     *(DWORD *)0x77bfb4 = 0x400;                      // queue entries left (519a2e)
     *(DWORD *)0x77bfb0 = 0x708;
     *(DWORD *)0x2fc94ac = 0;
+}
+
+// The opening text also ends with a copy of the screen (453bba), which the wipe into the level takes apart.
+// That copy is made in each of its last pictures, once it has faded this far.
+static int begin_text(int target) {
+    if (replay_playing() && *(const DWORD *)0x7731e0 && *(const float *)0x798eb8 < 0.1f)
+        link_keep_picture();
+    return ((int (*)(int))0x4b5420)(target);
 }
 
 // The window's messages wait for the next frame that is shown. Each look for one is a trip to
@@ -103,6 +121,10 @@ static void update_sounds(void) {
 }
 
 BOOL replayed_install(Redirect redirect) {
+    static const DWORD choices[] = {0x4b6795, 0x4b69f2, 0x4b6c96, 0x4b6f5d};
+    for (unsigned i = 0; replay_playing() && i < ARRAYSIZE(choices); ++i)
+        if (!redirect((BYTE *)choices[i], 0x5239b0, choose_shader))
+            return FALSE;
     return jump(0x4b66da, (const BYTE[]){0xa1, 0x14, 0x95, 0x77, 0x00}, 5, rigid) &&
            jump(0x4b7d95, (const BYTE[]){0x85, 0xc0, 0x0f, 0x84, 0xd2, 0x00, 0x00, 0x00}, 8, skinned) &&
            jump(0x4b7a38, (const BYTE[]){0x8b, 0x5d, 0x3c, 0x3b, 0xd8}, 5, glows) &&
@@ -110,6 +132,7 @@ BOOL replayed_install(Redirect redirect) {
            redirect((BYTE *)0x4b766d, 0x519580, queue) &&
            redirect((BYTE *)0x4b78b9, 0x519580, queue) &&
            redirect((BYTE *)0x4b7eaa, 0x519990, draw_queues) &&
+           redirect((BYTE *)0x4539cb, 0x4b5420, begin_text) &&
            redirect((BYTE *)0x4572f2, 0x4e7110, update_sounds) &&
            redirect((BYTE *)0x458767, 0x528870, pump);
 }

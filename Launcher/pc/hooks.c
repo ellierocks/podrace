@@ -268,8 +268,10 @@ static void build_room(void *world) {
 
 // ReadPads and the in-level drop-out loop both call ReadPad once per port.
 static int linked_pad(int port) {
-    if (!port && !sampled)
+    if (!port && !sampled) {
+        replay_text.on = FALSE; // A movie can come between a text and its room. No jump can start or end in that.
         sample_frame();
+    }
     return ((int (*)(int))0x456590)(port);
 }
 
@@ -303,11 +305,87 @@ static int clear_joints(DrawArgs args) {
     return ((int (*)(DrawArgs))0x4bc590)(args);
 }
 
+// Whose pads work the menus is settled in the main loop just before Update (4587c6), and kept where no saved step
+// has it. A step that is run again, or that a replay jumps to, begins after that, so settle it once more. Left as
+// some other step had it, a held direction would count as let go, and the menu's cursor go too far.
+static void choose_menu_pads(void) {
+    const BYTE *one = *(const BYTE **)0x78b294, *two = *(const BYTE **)0x78b298;
+    int first = one != NULL, second = two != NULL;
+    if (one && two) {
+        first = *(const DWORD *)(one + 0x204) >> 7 & 1;
+        second = *(const DWORD *)(two + 0x204) >> 7 & 1;
+    }
+    ((void (*)(int, int, int))0x4f92f0)(first, second, *(const int *)0x7732fc);
+}
+
+// A chapter's opening text has a loop of its own (453835), in a function that the main one (457f90) calls between two
+// chapters. Everything is in the game's memory in both loops, but for what ReplayText has. So a jump can go from either
+// into the other: it makes the stack as that loop has it, and goes on there. The main function keeps nothing else on
+// its stack that it still needs, and has -1 and 0 in EBX and EDI.
+static DWORD main_stack, main_frame;
+
+__attribute__((noreturn)) static void go_to_room(void) {
+    __asm__ volatile("mov %0, %%esp\n"
+                     "mov %1, %%ebp\n"
+                     "or $-1, %%ebx\n"
+                     "xor %%edi, %%edi\n"
+                     "jmp *%2"
+                     : : "a"(main_stack), "c"(main_frame), "d"(0x458854)); // Where it calls Update.
+    __builtin_unreachable();
+}
+
+// As if the text had been called from 4582d3, and had got to where it reads the pads.
+__attribute__((noreturn)) static void go_to_text(void) {
+    __asm__ volatile("mov %0, %%esp\n"
+                     "mov %1, %%ebp\n"
+                     "push $0x4582d8\n"
+                     "push %%ebp\n"
+                     "mov %%esp, %%ebp\n"
+                     "and $-8, %%esp\n"
+                     "sub $0x20, %%esp\n"
+                     "push $-1\n" // EBX, EBP, ESI and EDI, which it puts back at its end.
+                     "push %%ebp\n"
+                     "push $0\n"
+                     "push $0\n"
+                     "xor %%ebp, %%ebp\n" // What it has in them.
+                     "mov $1, %%esi\n"
+                     "mov $0x3f800000, %%edi\n"
+                     "jmp *%2"
+                     : : "a"(main_stack), "c"(main_frame), "d"(0x45385a));
+    __builtin_unreachable();
+}
+
+// Where the text reads the pads for a step. They are there already after go_to_text().
+static void text_step(void) {
+    DWORD *stack = (DWORD *)__builtin_frame_address(0) + 2; // Where the text has it.
+    if (!sampled) {
+        // The main loop recovers a lost device before each step, but the text never does.
+        ((void (*)(void))0x521700)();
+        replay_text = (ReplayText){TRUE, stack[4], stack[5], stack[9]};
+        sample_frame();
+        if (!replay_text.on)
+            go_to_room();
+    }
+    stack[4] = replay_text.skipped;
+    stack[5] = replay_text.prompt;
+    stack[9] = replay_text.volume;
+    // The text only gives the device its camera before the first step (4b2be0), and its letters go by the mipmaps that
+    // the last step drawn left off (53d77d). After a jump or a reset both can be different.
+    ((void (*)(DWORD, DWORD))0x527540)(D3DTS_VIEW, 0x7a0ac0);
+    ((void (*)(DWORD, DWORD))0x527540)(D3DTS_PROJECTION, 0x7a0b00);
+    for (DWORD i = 0; i < 8; ++i)
+        ((void (*)(DWORD, DWORD, DWORD))0x5273a0)(i, D3DSAMP_MIPFILTER, D3DTEXF_NONE);
+    ((void (*)(void))0x456830)();
+}
+
 static void update_step(int *flag) {
     if (!linked) {
         replay_step(flag);
         if (!sampled)
             sample_frame();
+        if (replay_text.on)
+            go_to_text();
+        choose_menu_pads();
         mods_step(replay_current(), frame_input);
         pin_fpu();
         ((void (*)(int *))0x457220)(flag);
@@ -325,6 +403,7 @@ static void update_step(int *flag) {
     if (!sampled)
         sample_frame();
     do {
+        choose_menu_pads();
         mods_step(link_current(), frame_input);
         pin_fpu();
         ((void (*)(int *))0x457220)(flag);
@@ -333,6 +412,9 @@ static void update_step(int *flag) {
 }
 
 static void update(int *flag) {
+    main_stack = (DWORD)flag - 0x10;
+    main_frame = *(DWORD *)__builtin_frame_address(0);
+    replay_text.on = FALSE;
     link_draw(FALSE); // The last step may have left its room without a swap.
     update_step(flag);
     link_draw(TRUE);
@@ -581,6 +663,9 @@ static int __attribute__((fastcall)) reset_device(void *device) {
     snapshot_device_reset(FALSE);
     replay_cache_device_reset(FALSE);
     replay_graphics_reset(FALSE);
+    // One material's buffer is made in video memory as it's first drawn (51e4d6), and the game never lets go of it. A
+    // reset fails for as long as anything is left there.
+    ((void (*)(void *))0x527a30)((void *)0x2fcdd8c);
     crash_state(WATCH_RESET, TRUE);
     int result = ((int(__attribute__((fastcall)) *)(void *))0x53a210)(device);
     crash_state(WATCH_RESET, FALSE);
@@ -892,6 +977,7 @@ static BOOL install(void) {
         (linked && (!effects_install(redirect) || !smooth_install(redirect))) ||
         !(linked || replay_playing() ? replayed_install(redirect) : redirect((BYTE *)0x458767, 0x528870, pump)) ||
         ((replay_playing() || present_fast_pair()) && !text_waits()) ||
+        (replay_playing() && !redirect((BYTE *)0x45385a, 0x456830, text_step)) ||
         (steady && !redirect((BYTE *)0x480c20, 0x528920, snapshot_arena)))
         return FALSE;
     // Solo too: Alt+Tab out of fullscreen can lose the device again while the game recovers.

@@ -12,7 +12,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 
-enum { PAGE = 4096, UNIT = 16, ZERO_PAGE = 1, FIRST = 4, LARGEST = 8 << 20 };
+enum { PAGE = 4096, UNIT = 16, ZERO_PAGE = 1, FIRST = 4, LARGEST = 8 << 20, MOST_CONTENT = 128 << 20 };
 
 // --- What a moment consists of --------------------------------------------------------------------
 
@@ -23,16 +23,32 @@ typedef struct {
 // In addition to snapshot.c's simulation ranges keep the room's material lists,
 // texture animation and loader globals. Leave the device, window, CRT, stream
 // thread, DirectSound manager and physical inputs where they are. In between, at 2ee21ac,
-// are the targets to go back to after drawing to a texture, which are only of use while that lasts.
+// are the targets to go back to after drawing to a texture, which are only of use while that lasts. At 300a020,
+// 300a060 and 300a508 is what a room's reflections, lights and other effects go by.
+// The camera is the one thing that steps hand on to each other outside all of these, on the game's own heap:
+// each draws only as far as the step before it said.
 #define RANGE(a, b) {(BYTE *)(a), (b) - (a)}
+static Range camera(void) { return (Range){*(BYTE **)0x32b74a0, 0x68}; }
 static const Range extra[] = {
     RANGE(0x77c000, 0x77c2a8), RANGE(0x2c006c0, 0x2c1b588),
     RANGE(0x2ee1838, 0x2ee21ac), RANGE(0x2ee21bc, 0x2f519e8), RANGE(0x2f53d00, 0x2fcbb00),
+    RANGE(0x300a020, 0x300a024), RANGE(0x300a060, 0x300a0c4), RANGE(0x300a508, 0x300a50c),
     RANGE(0x3312700, 0x331f830),
 };
 
-// The arena's pages, then the game's globals up to `globals`, then what the mods and the graphics keep, and the
-// save files.
+unsigned replay_cache_rest(BYTE *kept, BOOL put_back) {
+    unsigned at = 0;
+    for (unsigned i = 0; i <= ARRAYSIZE(extra); ++i) {
+        Range r = i < ARRAYSIZE(extra) ? extra[i] : camera();
+        if (kept)
+            memcpy(put_back ? r.ptr : kept + at, put_back ? kept + at : r.ptr, r.size);
+        at += r.size;
+    }
+    return at;
+}
+
+// The arena's pages, then the game's globals up to `globals`, then what the mods and the graphics keep, the
+// save files, and the camera.
 static Range *layout;
 static unsigned count, arena, globals;
 
@@ -40,14 +56,14 @@ static BOOL make_layout(void) {
     unsigned local, graphics, objects, saved;
     BYTE *own = mods_local(&local), *shown = replay_graphics_memory(&graphics, &objects), *saves = replay_saves(&saved);
     arena = snapshot_arena_pages();
-    unsigned fixed = snapshot_fixed_pages(), room = fixed + (local + graphics + saved) / PAGE + 3;
+    const Range others[] = {{own, local}, {shown, graphics}, {saves, saved}, camera()};
+    unsigned fixed = snapshot_fixed_pages(), room = fixed + (local + graphics + saved) / PAGE + ARRAYSIZE(others);
     for (unsigned i = 0; i < ARRAYSIZE(extra); ++i)
         room += extra[i].size / PAGE + 1;
     if (!arena || !shown || !(layout = malloc(room * sizeof(*layout))))
         return FALSE;
     for (count = 0; count < fixed; ++count)
         layout[count].ptr = snapshot_place(count, &layout[count].size);
-    const Range others[] = {{own, local}, {shown, graphics}, {saves, saved}};
     for (unsigned i = 0; i < ARRAYSIZE(extra) + ARRAYSIZE(others); ++i) {
         Range r = i < ARRAYSIZE(extra) ? extra[i] : others[i - ARRAYSIZE(extra)];
         if (i == ARRAYSIZE(extra))
@@ -56,6 +72,74 @@ static BOOL make_layout(void) {
             layout[count++] = (Range){r.ptr + j, min(PAGE, r.size - j)};
     }
     return TRUE;
+}
+
+// --- Several threads at once ----------------------------------------------------------------------
+
+// Going to a moment is mostly unpacking its pages, which these share with the game's own thread.
+enum { MOST_THREADS = 7, CHUNK = 64 };
+static struct {
+    SRWLOCK lock;
+    CONDITION_VARIABLE begun, done;
+    void (*work)(unsigned from, unsigned to);
+    unsigned count, job, busy;
+    volatile LONG next;
+} crew;
+
+static void help(void) {
+    unsigned from;
+    while ((from = InterlockedExchangeAdd(&crew.next, CHUNK)) < crew.count)
+        crew.work(from, min(from + CHUNK, crew.count));
+}
+
+static DWORD WINAPI crew_thread(void *unused) {
+    (void)unused;
+    AcquireSRWLockExclusive(&crew.lock);
+    for (unsigned job = 0;;) {
+        while (crew.job == job)
+            SleepConditionVariableSRW(&crew.begun, &crew.lock, INFINITE, 0);
+        job = crew.job;
+        ++crew.busy;
+        ReleaseSRWLockExclusive(&crew.lock);
+        help();
+        AcquireSRWLockExclusive(&crew.lock);
+        if (!--crew.busy)
+            WakeConditionVariable(&crew.done);
+    }
+}
+
+static void crew_install(void) {
+    SYSTEM_INFO system;
+    GetSystemInfo(&system);
+    for (unsigned i = 1; i < system.dwNumberOfProcessors && i <= MOST_THREADS; ++i) {
+        HANDLE thread = CreateThread(NULL, 64 * 1024, crew_thread, NULL, 0, NULL);
+        if (thread)
+            CloseHandle(thread);
+    }
+}
+
+static void crew_rest(void) {
+    while (crew.busy)
+        SleepConditionVariableSRW(&crew.done, &crew.lock, INFINITE, 0);
+}
+
+// Has everything from 0 to `count` worked on, in pieces. This thread joins in once it gets to crew_finish().
+static void crew_begin(void (*work)(unsigned from, unsigned to), unsigned count) {
+    AcquireSRWLockExclusive(&crew.lock);
+    crew_rest(); // One that woke up late may still be looking for something to do.
+    crew.work = work;
+    crew.count = count;
+    crew.next = 0;
+    ++crew.job;
+    ReleaseSRWLockExclusive(&crew.lock);
+    WakeAllConditionVariable(&crew.begun);
+}
+
+static void crew_finish(void) {
+    help();
+    AcquireSRWLockExclusive(&crew.lock);
+    crew_rest();
+    ReleaseSRWLockExclusive(&crew.lock);
 }
 
 // --- The file -------------------------------------------------------------------------------------
@@ -69,7 +153,7 @@ typedef struct {
 } Header;
 _Static_assert(sizeof(Header) == FIRST * UNIT, "The first part follows the header");
 static const char magic[] = "PODRSEEK";
-enum { VERSION = 1, PART = 0x54524150 };
+enum { VERSION = 4, PART = 0x54524150 };
 extern IMAGE_DOS_HEADER __ImageBase;
 
 typedef struct {
@@ -79,18 +163,20 @@ typedef struct {
 } Blob; // Then its data.
 typedef struct {
     uint64_t key;
-    uint32_t packed, size;
+    uint32_t packed, size, about[5], reserved[3];
 } Content; // Then its data.
 typedef struct {
     uint32_t magic, units, state, reserved;
 } Part; // Then everything new, and a State.
 typedef struct {
-    uint32_t frame, pages, assets;
+    uint32_t frame, pages, assets, pictures;
+    uint32_t mirrored, mirror, exposures; // The step that the mirror is for, and where the contents are, or 0.
     int32_t flag;
     ReplayAudio audio;
-} State; // Then a Change for each page, and one for each asset.
+    ReplayText text;
+} State; // Then a Change for each page, asset and frozen picture.
 typedef struct {
-    uint32_t what, at;
+    uint32_t what, at; // what: a picture's step.
 } Change;
 
 typedef struct {
@@ -101,10 +187,20 @@ typedef struct {
     uint32_t count, room;
 } Versions;
 typedef struct {
-    uint32_t frame;
+    uint32_t frame, mirrored, mirror, exposures;
     int32_t flag;
     ReplayAudio audio;
+    ReplayText text;
 } Moment;
+
+// Part of the file, and the start of the next part, so that nothing is in two halves. They stay open until
+// others need the room, as going far takes something from most of them.
+typedef struct {
+    const BYTE *volatile data;
+    uint32_t size;
+    unsigned used;
+} View;
+enum { VIEW = 16 << 20, VIEWS = 256 };
 
 // A run is one recording for each time the game was started, and each has a file of its own. This game
 // started as the one at `home` did.
@@ -119,28 +215,46 @@ typedef struct {
     // Its index, which every reader builds.
     Versions *versions; // Of each page, by the state that brought it.
     Moment *moments;
+    Change *pictures;
     uint32_t *asset_at; // Where each asset's contents are.
     uint32_t *there;    // What it has in place of each of `owns`.
-    unsigned moment_count, moment_room, asset_room, there_room;
+    unsigned moment_count, moment_room, picture_count, picture_room, asset_room, there_room;
+    View views[VIEWS];
 } Store;
 static Store *stores, *store, *home; // store: the one in use.
 static unsigned store_count;
 static BOOL writing, preparing, own_file;
 
-typedef struct {
-    const BYTE *data;
-    const Store *of;
-    uint32_t first, size, used;
-} View;
-enum { VIEW = 16 << 20, VIEWS = 10 };
-static View views[VIEWS];
+static unsigned visits, most_views;
+static BOOL sharing; // Several threads are looking, so none can be closed.
 
-static void close_views(void) {
+static void close_view(View *v) {
+    if (v->data)
+        UnmapViewOfFile(v->data);
+    *v = (View){0};
+}
+
+static void close_views(Store *of) {
     for (unsigned i = 0; i < VIEWS; ++i)
-        if (views[i].data && views[i].of == store) {
-            UnmapViewOfFile(views[i].data);
-            views[i] = (View){0};
-        }
+        close_view(&of->views[i]);
+}
+
+// Closes what was looked at longest ago until there is room for one more.
+static void make_room(void) {
+    for (;;) {
+        View *oldest = NULL;
+        unsigned open = 0;
+        for (Store *s = stores; s < stores + store_count; ++s)
+            for (View *v = s->views; v < s->views + VIEWS; ++v)
+                if (v->data) {
+                    ++open;
+                    if (!oldest || v->used < oldest->used)
+                        oldest = v;
+                }
+        if (open < most_views)
+            return;
+        close_view(oldest);
+    }
 }
 
 static const void *map(uint32_t offset, uint32_t size) {
@@ -152,35 +266,49 @@ static const void *map(uint32_t offset, uint32_t size) {
     return data;
 }
 
+static uint32_t view_size(const View *v) {
+    return min(store->end * UNIT - (uint32_t)(v - store->views) * VIEW, VIEW + LARGEST);
+}
+
+static BOOL open_view(View *v) {
+    if (!sharing) {
+        make_room();
+        v->used = ++visits;
+    }
+    uint32_t size = view_size(v);
+    const BYTE *data = map((uint32_t)(v - store->views) * VIEW, size);
+    if (!data)
+        return FALSE;
+    v->size = size; // The same from every thread.
+    if (InterlockedCompareExchangePointer((void *volatile *)&v->data, (void *)data, NULL))
+        UnmapViewOfFile(data);
+    return TRUE;
+}
+
 // Part of the file, valid until a few more have been looked at. NULL if it isn't all there.
 static const void *look(uint32_t at, uint32_t size) {
-    static uint32_t clock;
     if (at < FIRST || at >= store->end || size > (uint64_t)(store->end - at) * UNIT || size > LARGEST)
         return NULL;
     // 2^28 units is 4 GiB, past which nothing is added.
-    uint32_t byte = at * UNIT, first = byte / VIEW * VIEW, last = store->end * UNIT;
-    View *oldest = views;
-    for (unsigned i = 0; i < VIEWS; ++i) {
-        View *v = &views[i];
-        BOOL same = v->data && v->of == store && v->first == first;
-        if (same && byte - first + size <= v->size) {
-            v->used = ++clock;
-            return v->data + (byte - first);
-        }
-        if (same)
-            v->used = 0; // It has grown since.
-        if (v->used < oldest->used)
-            oldest = v;
-    }
-    if (oldest->data)
-        UnmapViewOfFile(oldest->data);
-    uint32_t length = min(last - first, VIEW + LARGEST);
-    *oldest = (View){map(first, length), store, first, length, ++clock};
-    if (!oldest->data) {
-        *oldest = (View){0};
+    uint32_t byte = at * UNIT, within = byte % VIEW;
+    View *v = &store->views[byte / VIEW];
+    if (v->data && within + size > v->size)
+        close_view(v); // The file has grown since. share_views() sees to that for other threads.
+    if (!v->data && !open_view(v))
         return NULL;
-    }
-    return oldest->data + (byte - first);
+    if (v->used != visits)
+        v->used = visits;
+    return v->data + within;
+}
+
+// From here on several threads can look at once.
+static void share_views(void) {
+    ++visits;
+    make_room();
+    for (View *v = store->views; v < store->views + VIEWS; ++v)
+        if (v->data && v->size < view_size(v))
+            close_view(v);
+    sharing = TRUE;
 }
 
 static BOOL more(void *array, unsigned *room, unsigned need, size_t size) {
@@ -188,7 +316,7 @@ static BOOL more(void *array, unsigned *room, unsigned need, size_t size) {
         return TRUE;
     unsigned next = *room ? *room : 4;
     while (next < need)
-        next *= 2;
+        next = next > UINT_MAX / 2 ? need : next * 2;
     void *grown = realloc(*(void **)array, next * size);
     if (!grown)
         return FALSE;
@@ -218,7 +346,9 @@ static uint32_t latest(unsigned page) {
 
 static BOOL add_state(const State *s, uint32_t size) {
     const Change *change = (const Change *)(s + 1);
-    if (size < sizeof(*s) || s->pages > count || (size - sizeof(*s)) / sizeof(*change) < (uint64_t)s->pages + s->assets ||
+    if (size < sizeof(*s) || s->pages > count ||
+        (size - sizeof(*s)) / sizeof(*change) < (uint64_t)s->pages + s->assets + s->pictures ||
+        !more(&store->pictures, &store->picture_room, store->picture_count + s->pictures, sizeof(*store->pictures)) ||
         (store->moment_count && s->frame <= store->moments[store->moment_count - 1].frame) ||
         !more(&store->moments, &store->moment_room, store->moment_count + 1, sizeof(*store->moments)))
         return FALSE;
@@ -233,28 +363,47 @@ static BOOL add_state(const State *s, uint32_t size) {
             return FALSE;
         store->asset_at[change->what] = change->at;
     }
-    store->moments[store->moment_count++] = (Moment){s->frame, s->flag, s->audio};
+    for (unsigned i = 0; i < s->pictures; ++i, ++change)
+        store->pictures[store->picture_count++] = *change;
+    store->moments[store->moment_count++] = (Moment){s->frame, s->mirrored, s->mirror, s->exposures, s->flag, s->audio, s->text};
     return TRUE;
 }
 
-static BOOL find_asset(unsigned asset, GraphicsContent *out, BOOL data) {
+// A few are larger than a view has room for. Those are read, and last until the next one.
+static const Content *look_content(uint32_t at, uint32_t size) {
     static BYTE *block;
     static unsigned room;
-    if (asset >= store->asset_room || !store->asset_at[asset])
-        return FALSE;
-    const Content *c = look(store->asset_at[asset], sizeof(*c));
-    if (!c)
+    if (size <= LARGEST)
+        return look(at, size);
+    const uint64_t offset = (uint64_t)at * UNIT;
+    OVERLAPPED where = {.Offset = (DWORD)offset, .OffsetHigh = (DWORD)(offset >> 32)};
+    DWORD got;
+    BOOL good = offset + size <= (uint64_t)store->end * UNIT && more(&block, &room, size, 1) &&
+                ReadFile(store->file, block, size, &got, &where) && got == size;
+    return good ? (const Content *)block : NULL;
+}
+
+static BOOL find_content(uint32_t at, GraphicsContent *out, BOOL data) {
+    static BYTE *block;
+    static unsigned room;
+    const Content *c = look(at, sizeof(*c));
+    if (!c || c->size > MOST_CONTENT || c->packed > pack_bound(c->size))
         return FALSE;
     Content about = *c;
-    *out = (GraphicsContent){NULL, about.size, about.key};
+    *out = (GraphicsContent){NULL, about.size, about.key, {0}};
+    memcpy(out->about, about.about, sizeof(out->about));
     if (!data)
         return TRUE;
     if (!more(&block, &room, about.size, 1) ||
-        !(c = look(store->asset_at[asset], sizeof(*c) + about.packed)) ||
+        !(c = look_content(at, sizeof(*c) + about.packed)) ||
         !unpack((const BYTE *)(c + 1), about.packed, block, about.size))
         return FALSE;
     out->data = block;
     return TRUE;
+}
+
+static BOOL find_asset(unsigned asset, GraphicsContent *out, BOOL data) {
+    return asset < store->asset_room && store->asset_at[asset] && find_content(store->asset_at[asset], out, data);
 }
 
 // --- Pages ----------------------------------------------------------------------------------------
@@ -275,31 +424,14 @@ static uint64_t blob_hash(uint32_t at, unsigned size) {
     return at == ZERO_PAGE ? hash_zero(size) : b ? b->hash : 0;
 }
 
-// The pages others are the difference from are few, and most of the work of unpacking.
-static const BYTE *unpack_base(uint32_t at, unsigned size) {
-    static struct {
-        const Store *of;
-        uint32_t at;
-        BYTE data[PAGE];
-    } *bases;
-    enum { BASES = 4096 };
-    if (!bases && !(bases = calloc(BASES, sizeof(*bases))))
-        return NULL;
-    unsigned slot = at * 2654435761u >> 20;
-    if (bases[slot].at == at && bases[slot].of == store)
-        return bases[slot].data;
-    const Blob *b = look(at, sizeof(*b) + PAGE);
-    if (!b && !(b = look(at, sizeof(*b))))
-        return NULL;
+// Sets *base to what it's the difference from, or 0.
+static BOOL unpack_blob(uint32_t at, BYTE *out, unsigned size, uint32_t *base) {
+    const Blob *b = look(at, sizeof(*b));
+    if (!b || b->size != size)
+        return FALSE;
     uint32_t packed = b->packed;
-    if (b->base || b->size != size || !(b = look(at, sizeof(*b) + packed)))
-        return NULL;
-    bases[slot].at = 0;
-    if (!unpack((const BYTE *)(b + 1), packed, bases[slot].data, size))
-        return NULL;
-    bases[slot].of = store;
-    bases[slot].at = at;
-    return bases[slot].data;
+    *base = b->base;
+    return (b = look(at, sizeof(*b) + packed)) != NULL && unpack((const BYTE *)(b + 1), packed, out, size);
 }
 
 static BOOL unpack_page(uint32_t at, BYTE *out, unsigned size) {
@@ -307,18 +439,16 @@ static BOOL unpack_page(uint32_t at, BYTE *out, unsigned size) {
         memset(out, 0, size);
         return TRUE;
     }
-    const Blob *b = look(at, sizeof(*b));
-    if (!b || b->size != size)
-        return FALSE;
-    uint32_t base = b->base, packed = b->packed;
-    if (!(b = look(at, sizeof(*b) + packed)) || !unpack((const BYTE *)(b + 1), packed, out, size))
+    BYTE whole[PAGE];
+    uint32_t base, none;
+    if (!unpack_blob(at, out, size, &base))
         return FALSE;
     if (!base)
         return TRUE;
-    const BYTE *from = unpack_base(base, size);
-    if (from)
-        pack_difference(out, out, from, size);
-    return from != NULL;
+    if (!unpack_blob(base, whole, size, &none) || none)
+        return FALSE;
+    pack_difference(out, out, whole, size);
+    return TRUE;
 }
 
 // --- What only one process has --------------------------------------------------------------------
@@ -349,8 +479,22 @@ static BOOL note_opening(unsigned frame) {
     for (unsigned i = arena; i < globals; ++i)
         memcpy(opening.globals + (i - arena) * PAGE, layout[i].ptr, layout[i].size);
     opening.frame = frame;
-    replay_graphics_started();
+    replay_graphics_started(preparing);
     return TRUE;
+}
+
+// Where every game so far has had its own. One can happen to be the same here as in the first file, and still
+// not be in those of the run's other parts.
+static const DWORD usual[][2] = {
+    {0x2c1b5e8, 0x2c1b694}, {0x2ee21c0, 0x2ee21c4}, {0x2ee2234, 0x2ee2238}, {0x3295680, 0x32956b4},
+    {0x32b74a0, 0x32b74a4}, {0x32ee274, 0x32ee280}, {0x3318760, 0x3318764}, {0x331f7b0, 0x331f804},
+};
+
+static BOOL usually_own(const void *at, unsigned size) {
+    for (unsigned i = 0; i < ARRAYSIZE(usual); ++i)
+        if ((DWORD)at < usual[i][1] && (DWORD)at + size > usual[i][0])
+            return TRUE;
+    return FALSE;
 }
 
 // Compares this game's opening with the file's.
@@ -362,7 +506,7 @@ static BOOL compare_opening(void) {
     for (unsigned i = 0; i < count; ++i) {
         own_from[i] = own_count;
         uint32_t blob = version_at(i, 0), there[PAGE / 4];
-        if (blob_hash(blob, layout[i].size) == opening.hashes[i])
+        if (blob_hash(blob, layout[i].size) == opening.hashes[i] && !usually_own(layout[i].ptr, layout[i].size))
             continue;
         if (i < arena || i >= globals || !unpack_page(blob, (BYTE *)there, layout[i].size)) {
             if (!different++)
@@ -371,7 +515,7 @@ static BOOL compare_opening(void) {
         }
         const uint32_t *here = (const uint32_t *)(opening.globals + (i - arena) * PAGE);
         for (unsigned w = 0; w < layout[i].size / 4; ++w)
-            if (here[w] != there[w] && more(&owns, &own_room, own_count + 1, sizeof(*owns)) &&
+            if ((here[w] != there[w] || usually_own(layout[i].ptr + w * 4, 4)) && more(&owns, &own_room, own_count + 1, sizeof(*owns)) &&
                 more(&store->there, &store->there_room, own_count + 1, sizeof(*store->there))) {
                 store->there[own_count] = there[w];
                 owns[own_count++] = (Own){i, w, here[w]};
@@ -407,9 +551,31 @@ static void swap_own(unsigned page, BYTE *data, BOOL to_file) {
     }
 }
 
+// The moments in a file of this game's own have the addresses from before its first reset.
+static void learn_own(unsigned page, unsigned word, uint32_t was, uint32_t is) {
+    if (!own_from && !(own_from = calloc(count + 1, sizeof(*own_from))))
+        return;
+    unsigned i = own_from[page];
+    while (i < own_from[page + 1] && owns[i].word != word)
+        ++i;
+    if (i == own_from[page + 1]) {
+        if (!more(&owns, &own_room, own_count + 1, sizeof(*owns)) ||
+            !more(&store->there, &store->there_room, own_count + 1, sizeof(*store->there)))
+            return;
+        memmove(owns + i + 1, owns + i, (own_count - i) * sizeof(*owns));
+        memmove(store->there + i + 1, store->there + i, (own_count - i) * sizeof(*store->there));
+        store->there[i] = was;
+        ++own_count;
+        for (unsigned p = page + 1; p <= count; ++p)
+            ++own_from[p];
+    }
+    owns[i] = (Own){page, word, is};
+}
+
 void replay_cache_device_reset(BOOL done) {
     static BYTE *before;
-    if (!opening.frame || (!before && !(before = malloc((globals - arena) * PAGE))))
+    enum { ADDRESSES = 0x10000 }; // They start here.
+    if ((!opening.frame && !own_file) || (!before && !(before = malloc((globals - arena) * PAGE))))
         return;
     for (unsigned i = arena; i < globals; ++i) {
         uint32_t *was = (uint32_t *)(before + (i - arena) * PAGE);
@@ -418,6 +584,11 @@ void replay_cache_device_reset(BOOL done) {
             continue;
         }
         const uint32_t *is = (const uint32_t *)layout[i].ptr;
+        for (unsigned w = 0; own_file && w < layout[i].size / 4; ++w)
+            if (is[w] != was[w] && is[w] >= ADDRESSES && was[w] >= ADDRESSES)
+                learn_own(i, w, was[w], is[w]);
+        if (own_file)
+            continue;
         uint32_t *first = (uint32_t *)(opening.globals + (i - arena) * PAGE);
         for (unsigned w = 0; w < layout[i].size / 4; ++w)
             if (is[w] != was[w] && first[w] == was[w])
@@ -492,6 +663,28 @@ static BYTE *extend(unsigned size, uint32_t *at) {
     return part + from;
 }
 
+// What a page was when it was last kept whole. The same ones are needed for every moment.
+static const BYTE *unpack_base(uint32_t at, unsigned size) {
+    static struct {
+        const Store *of;
+        uint32_t at;
+        BYTE data[PAGE];
+    } *bases;
+    enum { BASES = 4096 };
+    if (!bases && !(bases = calloc(BASES, sizeof(*bases))))
+        return NULL;
+    unsigned slot = at * 2654435761u >> 20;
+    if (bases[slot].at == at && bases[slot].of == store)
+        return bases[slot].data;
+    uint32_t base;
+    bases[slot].at = 0;
+    if (!unpack_blob(at, bases[slot].data, size, &base) || base)
+        return NULL;
+    bases[slot].of = store;
+    bases[slot].at = at;
+    return bases[slot].data;
+}
+
 static uint32_t keep_page(unsigned page, const BYTE *data, unsigned size) {
     uint64_t hash = pack_hash(data, size).low;
     if (hash == hash_zero(size))
@@ -527,27 +720,70 @@ static uint32_t keep_page(unsigned page, const BYTE *data, unsigned size) {
     return at;
 }
 
-static Change *asset_changes;
-static unsigned asset_change_count, asset_change_room;
-
-static BOOL keep_asset(unsigned asset, const GraphicsContent *c) {
-    if ((asset < store->asset_room && store->asset_at[asset]) || pack_bound(c->size) > LARGEST - sizeof(Content))
+// Sets *at to where they are, or to 0 if they are too large to keep.
+static BOOL keep_content(const GraphicsContent *c, uint32_t *at) {
+    *at = 0;
+    if (c->size > MOST_CONTENT)
         return TRUE;
     Place *place = place_of(&contents, c->key);
-    uint32_t at = place ? place->at : 0;
-    if (!at) {
-        unsigned was = part_size;
-        Content *to = (Content *)extend(sizeof(*to) + pack_bound(c->size), &at);
-        if (!to)
-            return FALSE;
-        *to = (Content){c->key, pack(c->data, c->size, (BYTE *)(to + 1)), c->size};
-        part_size = max(was, (at - store->end) * UNIT + sizeof(*to) + to->packed);
-        remember(&contents, c->key, at);
+    if (place && place->at) {
+        *at = place->at;
+        return TRUE;
     }
-    if (!more(&asset_changes, &asset_change_room, asset_change_count + 1, sizeof(*asset_changes)))
+    unsigned was = part_size;
+    Content *to = (Content *)extend(sizeof(*to) + pack_bound(c->size), at);
+    if (!to)
         return FALSE;
-    asset_changes[asset_change_count++] = (Change){asset, at};
+    *to = (Content){.key = c->key, .packed = pack(c->data, c->size, (BYTE *)(to + 1)), .size = c->size};
+    memcpy(to->about, c->about, sizeof(to->about));
+    part_size = max(was, (*at - store->end) * UNIT + sizeof(*to) + to->packed);
+    remember(&contents, c->key, *at);
     return TRUE;
+}
+
+static Change *kept; // The new assets and pictures.
+static unsigned kept_count, kept_room;
+
+static BOOL keep_as(uint32_t what, const GraphicsContent *c) {
+    uint32_t at;
+    if (!keep_content(c, &at))
+        return FALSE;
+    if (!at)
+        return TRUE;
+    if (!more(&kept, &kept_room, kept_count + 1, sizeof(*kept)))
+        return FALSE;
+    kept[kept_count++] = (Change){what, at};
+    return TRUE;
+}
+
+static BOOL keep_asset(unsigned asset, const GraphicsContent *c) {
+    return (asset < store->asset_room && store->asset_at[asset]) || keep_as(asset, c);
+}
+
+// What the game froze since the last moment.
+typedef struct {
+    unsigned step;
+    GraphicsContent content;
+} Frozen;
+static Frozen *frozen;
+static unsigned frozen_count, frozen_room;
+
+void replay_cache_freeze(unsigned step, const GraphicsContent *c) {
+    BYTE *copy = writing && step > replay_cache_last() ? malloc(c->size) : NULL;
+    if (!copy || !more(&frozen, &frozen_room, frozen_count + 1, sizeof(*frozen))) {
+        free(copy);
+        return;
+    }
+    Frozen *f = &frozen[frozen_count++];
+    *f = (Frozen){step, *c};
+    f->content.data = memcpy(copy, c->data, c->size);
+}
+
+BOOL replay_cache_frozen(unsigned step, GraphicsContent *c) {
+    for (unsigned i = 0; store && store->fit == FITS && i < store->picture_count; ++i)
+        if (store->pictures[i].what == step)
+            return find_content(store->pictures[i].at, c, TRUE);
+    return FALSE;
 }
 
 static BOOL write_at(uint32_t at, const void *data, unsigned size) {
@@ -583,20 +819,28 @@ static void save(unsigned frame, int flag) {
     BYTE *changes = snapshot_changes(), page[PAGE];
     if (!changes || (!changed && !(changed = malloc(count * sizeof(*changed)))))
         return;
-    if (store->end > (4000u << 20) / UNIT) {
-        stop_writing("it's full");
-        return;
-    }
     if (disk_is_full()) {
         stop_writing("the disk is almost full");
         return;
     }
     uint32_t at;
     part_size = 0;
-    asset_change_count = 0;
+    kept_count = 0;
     Part *head = (Part *)extend(sizeof(*head), &at);
     unsigned n = 0;
-    BOOL good = head && replay_graphics_keep(keep_asset);
+    // Most are as at the last moment.
+    Moment last = store->moment_count ? store->moments[store->moment_count - 1] : (Moment){0};
+    uint32_t mirrored = replay_graphics_mirrored(), mirror = last.mirror, exposures = last.exposures;
+    GraphicsContent c;
+    BOOL good = head && replay_graphics_keep(keep_asset) &&
+                ((mirror && last.mirrored == mirrored) || !replay_graphics_mirror(&c) || keep_content(&c, &mirror)) &&
+                (!replay_graphics_exposures(&c) || keep_content(&c, &exposures));
+    unsigned assets = kept_count;
+    while (frozen_count) {
+        Frozen *f = &frozen[--frozen_count];
+        good = good && keep_as(f->step, &f->content);
+        free((void *)f->content.data);
+    }
     for (unsigned i = 0; good && i < count; ++i) {
         uint32_t blob = known[i];
         if (i >= arena || changes[i] == 1) {
@@ -611,23 +855,30 @@ static void save(unsigned frame, int flag) {
         if (blob != latest(i))
             changed[n++] = (Change){i, blob};
     }
-    State *s = good ? (State *)extend(sizeof(*s) + (n + asset_change_count) * sizeof(Change), &at) : NULL;
+    State *s = good ? (State *)extend(sizeof(*s) + (n + kept_count) * sizeof(Change), &at) : NULL;
     if (!s) {
         stop_writing("out of memory");
         return;
     }
-    *s = (State){frame, n, asset_change_count, flag, replay_audio};
+    *s = (State){frame, n, assets, kept_count - assets, mirrored, mirror, exposures, flag, replay_audio, replay_text};
     memcpy(s + 1, changed, n * sizeof(Change));
-    memcpy((Change *)(s + 1) + n, asset_changes, asset_change_count * sizeof(Change));
+    memcpy((Change *)(s + 1) + n, kept, kept_count * sizeof(Change));
     unsigned state = at, state_size = part_size - (at - store->end) * UNIT;
     extend(0, &at); // Fills up the last unit.
     head = (Part *)part;
     *head = (Part){PART, part_size / UNIT, state - store->end, state_size};
+    if ((uint64_t)store->end * UNIT + part_size > 4000ull << 20) {
+        stop_writing("it's full");
+        return;
+    }
     if (!write_at(store->end, part, part_size)) {
         stop_writing("the disk is full");
         return;
     }
-    add_state((const State *)(part + (state - store->end) * UNIT), state_size);
+    if (!add_state((const State *)(part + (state - store->end) * UNIT), state_size)) {
+        stop_writing("out of memory");
+        return;
+    }
     store->end += part_size / UNIT;
     write_at(offsetof(Header, end) / UNIT, &(uint32_t[4]){store->end}, UNIT);
     for (unsigned i = 0; i < arena; ++i)
@@ -640,7 +891,7 @@ static void save(unsigned frame, int flag) {
 static void forget_index(void) {
     for (unsigned i = 0; store->versions && i < count; ++i)
         store->versions[i].count = 0;
-    store->moment_count = 0;
+    store->moment_count = store->picture_count = 0;
     if (store->asset_at)
         memset(store->asset_at, 0, store->asset_room * sizeof(*store->asset_at));
     store->end = FIRST;
@@ -655,7 +906,7 @@ static Header expected(void) {
 }
 
 static void close_file(void) {
-    close_views();
+    close_views(store);
     if (store->header)
         UnmapViewOfFile((const void *)store->header);
     if (store->file != INVALID_HANDLE_VALUE)
@@ -693,6 +944,7 @@ static void open_own(void) {
     close_file();
     own_file = TRUE;
     owns_known = FALSE;
+    replay_graphics_started(FALSE);
     store->fit = FITS; // There is no other game's in it.
     if (own_from)
         memset(own_from, 0, (count + 1) * sizeof(*own_from));
@@ -744,7 +996,7 @@ BOOL replay_cache_install(unsigned part, BOOL prepare) {
     store = home = &stores[part];
     preparing = prepare;
     replay_graphics_source(find_asset);
-    return replay_graphics_install();
+    return replay_graphics_install() && replay_saves_install();
 }
 
 static BOOL start(void) {
@@ -760,6 +1012,13 @@ static BOOL start(void) {
     }
     for (unsigned i = 0; i < count; ++i)
         known[i] = i < arena ? ZERO_PAGE : 0;
+    SYSTEM_INFO system;
+    GetSystemInfo(&system);
+    // A view takes 24 MiB of addresses, of which the game usually has 4 GiB, and 2 GiB if its file couldn't be
+    // changed (game-start.c).
+    most_views = (DWORD)system.lpMaximumApplicationAddress >= 0xc0000000 ? 40 : 10;
+    if (!preparing)
+        crew_install();
     if (!home->path)
         open_own();
     return !store->given_up;
@@ -887,8 +1146,8 @@ unsigned replay_cache_nearest_in(unsigned part, unsigned target) {
     return found ? found : stores[part].moments[0].frame;
 }
 
-void replay_cache_step(unsigned frame, int flag, BOOL room) {
-    if (!start() || !(room || frame % REPLAY_CACHE_EVERY == 0))
+void replay_cache_step(unsigned frame, int flag, BOOL needed) {
+    if (!start() || !(needed || frame % REPLAY_CACHE_EVERY == 0))
         return;
     if ((writing && !store->given_up) || !opening.frame || preparing)
         replay_saves_read();
@@ -902,13 +1161,14 @@ void replay_cache_step(unsigned frame, int flag, BOOL room) {
             replay_stop_now();
         }
         read_on();
-        if (!store->moment_count)
+        if (!store->moment_count && !store->given_up)
             store->fit = FITS;
-        else if (store->moments[0].frame == frame && compare_opening()) {
+        else if (!store->given_up && store->moments[0].frame == frame && compare_opening()) {
             store->fit = FITS;
             learn_places();
         } else {
             // From another version, or damaged. Start over.
+            store->given_up = FALSE;
             close_file();
             DeleteFileW(store->path);
             if (!open_file(store->path, TRUE, 0)) {
@@ -925,29 +1185,23 @@ void replay_cache_step(unsigned frame, int flag, BOOL room) {
         save(frame, flag);
 }
 
-BOOL replay_cache_load(unsigned frame, int *flag) {
-    static BYTE page[PAGE];
-    unsigned state = 0, high = store->fit == FITS ? store->moment_count : 0;
-    while (state < high) {
-        unsigned mid = (state + high) / 2;
-        if (store->moments[mid].frame < frame)
-            state = mid + 1;
-        else
-            high = mid;
-    }
-    BYTE *changes = snapshot_changes();
-    if (store->fit != FITS || state == store->moment_count || store->moments[state].frame != frame || !changes)
-        return FALSE;
-    double began = pacing_now_ms();
+// What the threads that go to a moment share.
+static struct {
+    unsigned state;
+    BYTE *changes;
+    volatile LONG copied, failed;
+} trip;
+
+static void put_back(unsigned from, unsigned to) {
+    BYTE page[PAGE];
     unsigned copied = 0;
-    for (unsigned i = 0; i < count; ++i) {
-        uint32_t blob = version_at(i, state);
-        if (i < arena && changes[i] != 1 && known[i] == blob)
+    for (unsigned i = from; i < to; ++i) {
+        uint32_t blob = version_at(i, trip.state);
+        if (i < arena && trip.changes[i] != 1 && known[i] == blob)
             continue;
         if (!unpack_page(blob, page, layout[i].size)) {
-            // Part of it is in place already, so there is no way back from here.
-            fprintf(stderr, "Podrace PC: replay cache: can't read frame %u\n", frame);
-            replay_stop_now();
+            trip.failed = TRUE;
+            continue;
         }
         if (i >= arena && i < globals)
             swap_own(i, page, FALSE);
@@ -956,14 +1210,103 @@ BOOL replay_cache_load(unsigned frame, int *flag) {
             memcpy(layout[i].ptr, page, layout[i].size);
             ++copied;
         }
+        if (i < arena) {
+            memcpy(snapshot_kept(i), page, PAGE);
+            trip.changes[i] = 2;
+        }
     }
+    InterlockedExchangeAdd(&trip.copied, copied);
+}
+
+static void put_back_others(void) {
+    replay_saves_restored();
+    replay_graphics_restored(TRUE);
+}
+
+static BOOL put_back_mirror(void) {
+    const Moment *m = &store->moments[trip.state];
+    GraphicsContent reflected;
+    return !m->mirror || (find_content(m->mirror, &reflected, TRUE) && replay_graphics_put_mirror(m->mirrored, &reflected));
+}
+
+// The first moment from there on.
+static unsigned moment_from(unsigned frame) {
+    unsigned low = 0, high = store && store->fit == FITS ? store->moment_count : 0;
+    while (low < high) {
+        unsigned mid = (low + high) / 2;
+        if (store->moments[mid].frame < frame)
+            low = mid + 1;
+        else
+            high = mid;
+    }
+    return low;
+}
+
+BOOL replay_cache_exposures(unsigned frame, GraphicsContent *c) {
+    unsigned last = store->fit == FITS ? store->moment_count : 0;
+    return last && find_content(store->moments[min(moment_from(frame), last - 1)].exposures, c, TRUE);
+}
+
+static BOOL shiny_at(unsigned at) { return at < store->moment_count && store->moments[at].mirrored == store->moments[at].frame; }
+void replay_cache_shiny(unsigned frame, BOOL *before, BOOL *after) {
+    unsigned at = moment_from(frame);
+    BOOL fits = store && store->fit == FITS;
+    *before = fits && at && shiny_at(at - 1);
+    *after = fits && shiny_at(at);
+}
+
+BOOL replay_cache_load(unsigned frame, int *flag) {
+    unsigned state = moment_from(frame);
+    BYTE *changes = snapshot_changes();
+    if (store->fit != FITS || state == store->moment_count || store->moments[state].frame != frame || !changes)
+        return FALSE;
+    double began = pacing_now_ms();
+    trip.state = state;
+    trip.changes = changes;
+    trip.copied = trip.failed = 0;
+    share_views();
+    replay_saves_restoring();
+    crew_begin(put_back, globals);
+    put_back(globals, count);
+    BOOL others = !trip.failed, mirror = FALSE;
+    if (others) {
+        put_back_others();
+        mirror = put_back_mirror();
+    }
+    crew_finish();
+    sharing = FALSE;
+    // There may not have been room for everything they looked at. One at a time needs little.
+    for (unsigned i = 0; (trip.failed || !mirror) && i < store_count; ++i)
+        close_views(&stores[i]);
+    if (trip.failed) {
+        trip.failed = FALSE;
+        put_back(0, count);
+    }
+    if (trip.failed) {
+        // Part of it is in place already, so there is no way back from here.
+        fprintf(stderr, "Podrace PC: replay cache: can't read frame %u\n", frame);
+        replay_stop_now();
+    }
+    if (!others)
+        put_back_others();
+    if (!mirror && !put_back_mirror())
+        fprintf(stderr, "Podrace PC: replay cache: can't read what frame %u reflects\n", frame);
+    snapshot_put_back();
     *flag = store->moments[state].flag;
     replay_audio = store->moments[state].audio;
-    replay_saves_write();
-    replay_graphics_restored();
-    fprintf(stderr, "Podrace PC: restored frame %u (%u pages in %.1f ms, up to frame %u of %u is ready, %u MiB)\n",
-            frame, copied, pacing_now_ms() - began, replay_cache_last(), store->total_frames, store->end / (1048576 / UNIT));
+    replay_text = store->moments[state].text;
+    fprintf(stderr, "Podrace PC: restored frame %u (%ld pages in %.1f ms, up to frame %u of %u is ready, %u MiB)\n",
+            frame, trip.copied, pacing_now_ms() - began, replay_cache_last(), store->total_frames, store->end / (1048576 / UNIT));
     return TRUE;
+}
+
+// Also for one that the file has from an earlier game. This one goes on from there, so it has to make the same things.
+BOOL replay_cache_due(unsigned frame) {
+    return writing && !store->given_up && frame % REPLAY_CACHE_EVERY == 0;
+}
+
+BOOL replay_cache_ahead(double ms) {
+    return store && replay_graphics_ahead(store->fit == FITS && !writing ? store->asset_room : 0, ms);
 }
 
 void replay_cache_undone(void) {
@@ -973,10 +1316,3 @@ void replay_cache_undone(void) {
 }
 
 unsigned replay_cache_first(void) { return store && store->fit == FITS && store->moment_count ? store->moments[0].frame : 0; }
-
-void replay_cache_settled(void) {
-    BYTE *changes = snapshot_changes();
-    for (unsigned i = 0; changes && layout && i < arena; ++i)
-        if (changes[i])
-            changes[i] = 2;
-}

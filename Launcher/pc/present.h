@@ -18,7 +18,7 @@ void *__attribute__((thiscall)) present_find_mode(void *device, UINT width, UINT
 void present_recovering(BOOL now);
 BOOL present_is_recovering(void);
 // Redraws the frozen last game frame + live replay controls while paused.
-void present_replay_redraw(void);
+BOOL present_replay_redraw(void); // FALSE if the device is lost.
 // The game's first screens again, as they were at that frame of its start. Black at 0.
 void present_start(unsigned frame);
 void present_start_movie(double ms, BOOL sound); // Of the Nvidia movie among them.

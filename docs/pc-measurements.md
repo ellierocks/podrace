@@ -491,59 +491,34 @@ simulation linked lists (`0x200725fc` effects, diffed by `PODP_STATE`) with live
 lists (`0x518ce0` / `0x2f549c0` outside `image[]`): overwriting that region crashed at `0x518ce0`,
 while leaving it untouched let `state_apply` create a cycle at `0x4c8140`.
 
-### PC checkpoints across rooms
+### Jumping anywhere in a PC replay
 
-JP 1.0 on Star, Wine 11.23 and DXVK on the hidden desktop, sound off. A scratch copy of a
-4,793-frame recording had five mods and went from the title to Dexter's Diner and Negotiations.
-Both builds received the same frame requests. The clock ran from the request after one
-picture until the game returned from presenting the destination. The initial seek uses the
-player's own clock from first input to target input, excluding process startup. These are
-individual samples, with other builds running on Star.
+Measured on Star on 1 January 2027 with Wine 11.0 and DXVK 3.2.1, in a run of 27:43 (99,787 frames) with five mods whose timeline
+was filled in. Each time is from asking for a place until its picture was on the screen.
 
-| Jump | Earlier build (`097e0ae161`) | With local room checkpoints |
-|---|---:|---:|
-| First visit, 1 → 4,650 | 2,718 ms | 1,846 ms |
-| Same room back, 4,650 → 4,300 | 73 ms | 25 ms |
-| Same room forward, 4,300 → 4,600 | 19 ms | 20 ms |
-| Across rooms back, 4,600 → 1,850 | restart, 1,237 ms of inputs alone | 36 ms |
-| Same room forward, 1,850 → 3,200 | 352 ms | 13 ms |
-| Across rooms forward, 3,200 → 4,450 | 535 ms | 22 ms |
+| | Places | Median | 90% within | Slowest |
+|---|---:|---:|---:|---:|
+| All over the run, before | 329 | 50.5 ms | 66.1 ms | 101.6 ms |
+| The same places, now | 329 | 10.6 ms | 12.3 ms | 30.7 ms |
+| The pointer dragged from end to end in 2.3 s at 1280 × 960, now | 151 | 5.3 ms | 8.0 ms | 16.7 ms |
 
-The old player lost its later checkpoints after the restart. The last two baseline timings
-start from a fresh scan to 1,850. The new player kept the same process. Jumping into the
-load at 4,050 took 134 ms and returning to 1,850 took 260 ms, including the wait for Update.
-All 199 checks in the jump sequence matched. Uninterrupted playback verified all 179 hashes.
-RGB captures before drawing the bar at frames 600, 1,150, 1,850 and 4,450 were pixel-identical
-to uninterrupted 2× playback. In a null-sink run the reopened streams had live DirectSound
-buffers and matched the game’s requested tracks for title (0), diner (4) and Negotiations (18).
-Reopening streams does not restore the sample position.
+**The pictures.** 1,284 places were compared, pixel by pixel, with playing straight to them: 329 in that run, which has most
+graphics effects off, and 955 in every room of the three episodes with the default settings. All were identical. Of another 180
+just before and after something shiny came into view, two weren't: about a hundred pixels of a droid's reflection.
 
-**What stays local.** Keep the arena, mod memory, simulation globals, collision workspaces
-and room material tables together. Take extra COM references on JP's managed textures and
-mesh buffers. Give the game its own references to the destination resources before releasing
-the previous ones. Keep the device, window, sound manager, file handles and threads live.
-The undo ring covers short steps. The longer history shares unchanged pages and graphics
-between adjacent images. The cache used 57 MiB of pages and indexes plus an estimated 75 MiB
-of graphics for the short run. It evicts the oldest images above 384 MiB of cache memory,
-512 MiB of estimated graphics or when less than 512 MiB of virtual address space remains.
-Resetting the device clears the cache. The opening before the first safe Update (frame 413
-here) and a point before the retained history still need the runner's restart path.
+**Going on from there.** The game jumped to 1,762 of that run's 1,770 moments and played on from each until the next. The state
+matched the recording's each time. The music was compared once a second after six jumps and two pauses, and was never more
+than a quarter of a second off.
 
-**Longer recording.** In a 13 MB, 23,382-frame copy, the initial scan to 22,100 took 11.95 s
-(about 1,850 inputs/s, 31×). Seven subsequent jumps took 27–57 ms with 265 MiB of pages and
-indexes plus an estimated 311 MiB of graphics. All 807 sampled hashes including 17 repeat
-checks agreed with uninterrupted playback on the earlier build. This file already diverged
-from the recording at frame 7,440 (Nu RNG) with file states disabled. The jumps did not fix
-that difference. Native Windows and a full hour of PC playback remain unmeasured.
+**Filling it in** took the hidden game 43 s and 410 MiB for that run. For every room of Episode I, II and III, 23, 15 and 13 minutes
+with the default settings, it took 39, 21 and 19 s, and 289, 202 and 213 MiB.
 
-**Reproduce the four-room check.** Record the tour with `pair.py --fast --tour --frames 4200
---record tour.podrace-pc --no-sound` using the game and build paths as usual. On the same
-scratch installation run `pair.py --tour --play tour.podrace-pc --untrusted --no-sound
---expect 6 --seeks 4150,3150,1290,4090,1480,2950,600,3250,4140`. The test requires the
-requested landings in order, at least one local restore, recorded hashes with zero differences
-and the unverified exit code. This tour checked 169 hashes across eight restores. Playing
-straight through verified 150 hashes. The unpaced check also logged a watchdog warning after
-8.3 seconds without a new picture and exited successfully.
+`checks.py quick` repeats the pictures for the tour's three rooms, and `pictures1` to `pictures3` for every room. Each makes the
+recording it needs. For any other recording, this compares the places listed:
+
+```sh
+python3 pc/pair.py /path/to/LegoStarwars.exe target/debug --play run.podrace-pc --expect 6 --pictures --seeks 3000,500,2500 --no-sound
+```
 
 ### An imported PC replay
 

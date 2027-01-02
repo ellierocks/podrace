@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "shot.h"
+#include "replay.h"
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 static BOOL save(IDirect3DDevice9 *device, IDirect3DSurface9 *shown, unsigned frame) {
     D3DSURFACE_DESC desc;
@@ -36,14 +38,16 @@ static BOOL save(IDirect3DDevice9 *device, IDirect3DSurface9 *shown, unsigned fr
 }
 
 void shot_take(IDirect3DDevice9 *device, IDirect3DSurface9 *shown, unsigned frame) {
-    static char list[512];
+    static char list[8192];
     static char *next;
+    static BOOL landings;
     if (!next) {
         if (GetEnvironmentVariableA("PODRACE_PC_TEST_SHOTS", list, sizeof(list)) >= sizeof(list))
             list[0] = 0;
-        next = list;
+        landings = !strcmp(list, "landings");
+        next = landings ? list + strlen(list) : list;
     }
-    unsigned wanted = 0;
+    unsigned wanted = landings && replay_landed() ? frame : 0;
     // Only the last of those that have passed, if a loading screen went over several.
     while (*next && strtoul(next, NULL, 10) <= frame) {
         wanted = strtoul(next, &next, 10);

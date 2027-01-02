@@ -435,7 +435,8 @@ unsigned snapshot_fixed_pages(void) {
     return pages;
 }
 
-unsigned snapshot_pages(void) { return length / PAGE + block_count; }
+// What another game has too. The last blocks are a replay's stand-ins for this one's Direct3D objects.
+unsigned snapshot_pages(void) { return length / PAGE + block_count - (graphics.size + PAGE - 1) / PAGE; }
 
 BYTE *snapshot_place(unsigned page, unsigned *size) {
     unsigned arena_pages = length / PAGE;
@@ -444,16 +445,15 @@ BYTE *snapshot_place(unsigned page, unsigned *size) {
 }
 
 int snapshot_view(unsigned frame, const BYTE **pages) {
-    unsigned arena_pages = length / PAGE;
-    for (unsigned i = 0; i < arena_pages; ++i)
+    unsigned count = snapshot_pages();
+    for (unsigned i = 0; i < count; ++i)
         pages[i] = shadow[i];
-    for (unsigned i = 0; i < block_count; ++i)
-        pages[arena_pages + i] = shadow[arena_pages + i];
     // Newest first, so that the oldest undo of a page wins, as in snapshot_load().
     for (unsigned f = latest; f-- > frame;) {
         const Snapshot *undo = &ring[f % SLOTS];
         for (unsigned i = 0; i < undo->count; ++i)
-            pages[undo->pages[i].page] = undo->pages[i].data;
+            if (undo->pages[i].page < count)
+                pages[undo->pages[i].page] = undo->pages[i].data;
     }
     return ring[frame % SLOTS].flag;
 }
@@ -489,6 +489,14 @@ void snapshot_report(unsigned replayed, double replay_ms) {
                 "replayed=%u replay_us=%.1f\n",
                 (double)total / saves, saves, saving * us / saves, loads,
                 loads ? loading * us / loads : 0, replayed, replayed ? replay_ms * 1000 / replayed : 0);
+}
+
+BYTE *snapshot_kept(unsigned page) { return shadow[page]; }
+
+void snapshot_put_back(void) {
+    if (ResetWriteWatch(arena, length))
+        watch_failed = TRUE;
+    watch_steps = 0;
 }
 
 BYTE *snapshot_changes(void) {

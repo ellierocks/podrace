@@ -414,17 +414,18 @@ The result also says when the recording stopped early, is damaged, or had a desy
 
 ## Seeking and continuing a run
 
-Interactive playback keeps checkpoints in memory at safe room starts and every 120 frames
-where possible. Each one precedes its numbered input. A jump in either direction can load one
-from another room, then run the remaining inputs unseen through the requested frame. A short
-forward jump continues from the current picture. If the game cannot restore an earlier point
-it starts again from the recorded inputs, keeping the requested speed and pause setting.
+A second, hidden game plays each recording unseen and keeps moments of it in a file: one every 60
+frames, one as each room starts and one right after each correction. Each precedes its numbered
+input. A jump in either direction goes to the last moment before the requested frame, in any room,
+and plays the remaining inputs unseen. A short jump forward continues from the current picture.
+Without a hidden game the one being watched keeps moments of its own. If it has none from before
+the requested frame, it starts again from the recorded inputs, keeping the speed and pause setting.
 
-These checkpoints include live Direct3D resources owned by this process. They never leave it,
-and they work with untrusted recordings. File states keep their existing trust checks for
-corrections during uninterrupted playback. Seeking does not apply a file state. A jump, even
-to the first frame of another part of a combined run, makes that viewing ineligible for
-verification. Play from the beginning without seeking to check the recording.
+The file of moments fits only the same version of Podrace, mods, names and resolution, and never leaves
+the computer. It works with untrusted recordings too. File states keep their trust checks. One only
+fits a game that played its room from the start, so after a jump the moment from that frame is used
+in its place. A jump, even to the first frame of another part of a combined run, makes that viewing
+ineligible for verification. Play from the beginning without seeking to check the recording.
 
 Menus, pauses and soft resets stay in the input stream. When a later recording continues a
 changed story save, Podrace can bundle consecutive local recordings in a separate

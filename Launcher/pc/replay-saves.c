@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "replay-saves.h"
+#include "crash.h"
 #include <stdio.h>
 #include <string.h>
 
@@ -41,22 +42,28 @@ static void read_all(Saves *to) {
     }
 }
 
-BYTE *replay_saves(unsigned *size) {
-    *size = sizeof(saves);
-    return (BYTE *)&saves;
+static SRWLOCK lock;
+static volatile LONG restored, written; // How many times.
+
+static void failed(const char *name) {
+    static LONG told;
+    if (told != restored)
+        fprintf(stderr, "Podrace PC: replay saves: couldn't put %s back (%lu)\n", name, GetLastError());
+    told = restored;
 }
 
-void replay_saves_read(void) { read_all(&saves); }
-
-void replay_saves_write(void) {
+static BOOL write_all(void) {
     static Saves now;
+    BOOL good = TRUE;
     read_all(&now);
     for (unsigned i = 0; i < FILES; ++i) {
         char name[24];
         unsigned size, at = place(i, name, &size);
         BOOL want = saves.there >> i & 1, have = now.there >> i & 1;
-        if (!want && have)
-            DeleteFileA(name);
+        if (!want && have && !DeleteFileA(name)) {
+            failed(name);
+            good = FALSE;
+        }
         if (!want || (have && !memcmp(saves.data + at, now.data + at, size)))
             continue;
         if (i) {
@@ -65,11 +72,83 @@ void replay_saves_write(void) {
             *strchr(folder, '\\') = 0;
             CreateDirectoryA(folder, NULL);
         }
-        HANDLE file = CreateFileA(name, GENERIC_WRITE, FILE_SHARE_READ, NULL, CREATE_ALWAYS, 0, NULL);
+        // Over what is there. Emptying a file first makes some file systems wait for the disk.
+        HANDLE file = CreateFileA(name, GENERIC_WRITE, FILE_SHARE_READ, NULL, OPEN_ALWAYS, 0, NULL);
         DWORD done = 0;
-        if (file == INVALID_HANDLE_VALUE || !WriteFile(file, saves.data + at, size, &done, NULL) || done != size)
-            fprintf(stderr, "Podrace PC: replay saves: couldn't put %s back (%lu)\n", name, GetLastError());
+        if (file == INVALID_HANDLE_VALUE || !WriteFile(file, saves.data + at, size, &done, NULL) || done != size ||
+            !SetEndOfFile(file)) {
+            failed(name);
+            good = FALSE;
+        }
         if (file != INVALID_HANDLE_VALUE)
             CloseHandle(file);
     }
+    return good;
+}
+
+// Writing them takes longer than all the rest of going to a moment, and the game seldom looks at them. So they
+// wait until it's about to, which can be in its loading thread while the next moment is put back.
+static BOOL catch_up(void) {
+    if (written == restored)
+        return TRUE;
+    AcquireSRWLockExclusive(&lock);
+    if (written != restored && write_all())
+        written = restored;
+    BOOL good = written == restored;
+    ReleaseSRWLockExclusive(&lock);
+    return good;
+}
+
+static HANDLE WINAPI create_file(const char *name, DWORD access, DWORD share, SECURITY_ATTRIBUTES *security, DWORD how,
+                                 DWORD flags, HANDLE like) {
+    catch_up();
+    return CreateFileA(name, access, share, security, how, flags, like);
+}
+static HANDLE WINAPI find_first_file(const char *name, WIN32_FIND_DATAA *found) {
+    catch_up();
+    return FindFirstFileA(name, found);
+}
+static DWORD WINAPI file_attributes(const char *name) {
+    catch_up();
+    return GetFileAttributesA(name);
+}
+static BOOL WINAPI delete_file(const char *name) {
+    catch_up();
+    return DeleteFileA(name);
+}
+static BOOL WINAPI move_file(const char *from, const char *to) {
+    catch_up();
+    return MoveFileA(from, to);
+}
+static BOOL WINAPI create_directory(const char *name, SECURITY_ATTRIBUTES *security) {
+    catch_up();
+    return CreateDirectoryA(name, security);
+}
+
+BOOL replay_saves_install(void) {
+    static const struct {
+        const char *name;
+        void *with;
+    } calls[] = {{"CreateFileA", create_file}, {"FindFirstFileA", find_first_file}, {"GetFileAttributesA", file_attributes},
+                 {"DeleteFileA", delete_file}, {"MoveFileA", move_file}, {"CreateDirectoryA", create_directory}};
+    for (unsigned i = 0; i < ARRAYSIZE(calls); ++i)
+        if (!replace_import("kernel32.dll", calls[i].name, calls[i].with))
+            return FALSE;
+    return TRUE;
+}
+
+BYTE *replay_saves(unsigned *size) {
+    *size = sizeof(saves);
+    return (BYTE *)&saves;
+}
+
+void replay_saves_read(void) {
+    if (catch_up())
+        read_all(&saves);
+}
+
+void replay_saves_restoring(void) { AcquireSRWLockExclusive(&lock); }
+void replay_saves_restored(void) {
+    ++restored;
+    ReleaseSRWLockExclusive(&lock);
 }

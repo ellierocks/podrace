@@ -10,7 +10,8 @@
 typedef struct {
     const BYTE *data;
     unsigned size;
-    uint64_t key; // Two with the same key are the same.
+    uint64_t key;    // Two with the same key are the same.
+    DWORD about[5]; // What kind of object it's for.
 } GraphicsContent;
 
 BOOL replay_graphics_install(void);                      // Before the game makes its device.
@@ -19,12 +20,21 @@ void replay_graphics_device(IDirect3DDevice9 *device);   // Before anything else
 BYTE *replay_graphics_workspace(unsigned i, unsigned *size); // Each that the game has asked for.
 BYTE *replay_graphics_memory(unsigned *size, unsigned *objects);
 void replay_graphics_reset(BOOL done);                   // Around the game's reset of a lost device.
-void replay_graphics_restored(void);                     // That memory is another moment's now.
+void replay_graphics_restored(BOOL moment);              // That memory is a moment's now, or an earlier step's.
+// Makes what was kept before something shows it, for a few milliseconds, up to this asset. FALSE once all is there.
+BOOL replay_graphics_ahead(unsigned count, double ms);
 // Calls back for each object in use whose contents haven't been kept. FALSE from it tries again later.
 typedef BOOL (*GraphicsKeep)(unsigned asset, const GraphicsContent *content);
 BOOL replay_graphics_keep(GraphicsKeep keep);
 // Finds what was kept: only its key, or with `data` all of it, which lasts until the next call.
 typedef BOOL (*GraphicsFind)(unsigned asset, GraphicsContent *content, BOOL data);
 void replay_graphics_source(GraphicsFind find);
-void replay_graphics_started(void); // The first moment is here.
+void replay_graphics_started(BOOL prepares); // The first moment is here. Only the game that prepares adds to them.
+// What shiny characters reflect next: the picture of the last step that had any. That was the one before this one.
+unsigned replay_graphics_mirrored(void);
+BOOL replay_graphics_mirror(GraphicsContent *content);
+BOOL replay_graphics_put_mirror(unsigned step, GraphicsContent *content);
+BOOL replay_graphics_shiny(unsigned step); // There were some not long before it, or after.
+BOOL replay_graphics_adapts(void); // This step's exposure comes from the last one's.
+BOOL replay_graphics_exposures(GraphicsContent *content); // Those up to here. FALSE if not known, or kept already.
 void replay_graphics_forget(void);  // What was made here means nothing to the state that comes next.

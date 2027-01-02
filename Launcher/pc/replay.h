@@ -23,6 +23,10 @@ void replay_ended(void); // The game is closing. Gives the result if that was th
 
 // Fast-forward, seeking, speed and pause hooks (used by link.c, hooks.c, replayed.c, present.c).
 BOOL replay_skip_render(void);
+BOOL replay_landed(void); // Once for each place it goes to: this picture is the first of it.
+// This step isn't shown, but one right after it is, or may be later on, and could reflect this one's picture.
+BOOL replay_reflected(void);
+void replay_showed(void); // The game's picture is on the screen.
 void replay_pump_seek(void);
 void replay_pause_loop(void);
 
@@ -121,6 +125,14 @@ void replay_event(unsigned kind, unsigned seat, unsigned mismatch, unsigned at, 
                   uint32_t cause);
 void replay_note(unsigned kind, unsigned frame);       // EVENT_*
 void replay_room_built(unsigned frame, BOOL reseeded); // As a room's world is about to be built.
+
+// Whether this step is of a chapter's opening text, which has a loop of its own, and what that has on its stack:
+// whether someone pressed Start, how long the prompt for that has been there, and how loud the music was.
+typedef struct {
+    BOOL on;
+    DWORD skipped, prompt, volume;
+} ReplayText;
+extern ReplayText replay_text; // A jump changes it, and hooks.c goes to that loop.
 
 // Playing or recording outside co-op. The flag is update's argument, NULL once it has run.
 void replay_step(int *flag);

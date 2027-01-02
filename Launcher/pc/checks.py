@@ -7,7 +7,8 @@
     python3 pc/checks.py --list
 
 Two pairs run at once. With agent-computer and heavy installed, as on Star, they run on a hidden desktop in one
-heavy slot. Each failure comes with the command that repeats it, and only its log is kept, in ~/.cache/podrace-checks.
+heavy slot. Each failure comes with the command that repeats it, and only its log and the pictures that were wrong
+are kept, in ~/.cache/podrace-checks.
 """
 
 import argparse
@@ -15,6 +16,7 @@ import bisect
 import itertools
 import os
 import queue
+import random
 import shlex
 import shutil
 import signal
@@ -58,7 +60,11 @@ def quick(_):
     yield "repair-refused", "--fast --tour --repair-test 3250 --repair-refused"
     yield "door-p1", "--fast --tour --repair-test 1649 --door-test 0"
     yield ("replay", "--fast --tour --record SAVES/run.podrace-pc", "--play SAVES/run.podrace-pc --tour --untrusted",
-           "--play SAVES/run.podrace-pc --tour --seeks 3000,500,2500 --expect 6")
+           "--play SAVES/run.podrace-pc --tour --seeks 3000,500,2500 --expect 6",
+           "--play SAVES/run.podrace-pc --tour --watch --repair-test 1000,3000 --expect 6",
+           # In each room, its pauses and wipes, and a step or a few on and back from there.
+           "--play SAVES/run.podrace-pc --tour --expect 6 --pictures --seeks "
+           "3300,1570,4060,700,1600,3470,2704,2703,2710,1650,3250,1449,1452,4150,2735,1445,3495,1100,4062,3488,2000")
     yield "delay", "--frames 3000 --latency 10 --latency-change 900:140,1500:10"
     yield "door-p2", "--fast --tour --repair-test 1649 --door-test 1"
 
@@ -122,6 +128,17 @@ def repairs(only):
                        f"--repair-seat {seat}")
 
 
+def pictures(only):
+    """A replay of each room, gone through in no order: as the room begins, in the middle of it, and by its end."""
+    for part in groups(only, 6):
+        listed = ",".join(map(str, part))
+        places = [3250 + 1500 * i + into for i in range(len(part)) for into in (20, 700, 1480)]
+        random.Random(len(places)).shuffle(places)
+        yield (f"pictures:{listed}", f"--rooms {listed} --roam --fast --record SAVES/run.podrace-pc",
+               f"--rooms {listed} --roam --play SAVES/run.podrace-pc --expect 6 --pictures "
+               f"--seeks {','.join(map(str, places))}")
+
+
 SETS = {"quick": (quick, "the tour with the sync test, and that a wrong hash, a drift and repairs are noticed")}
 SETS["saves"] = (saves, "a save, going on from it, and repairs around both")
 SETS["cuts"] = (cuts, "a connection that stops one way, both ways, or moves to another address, as played")
@@ -130,6 +147,7 @@ for number, numbers in EPISODES.items():
     SETS[f"rooms{number}"] = (rooms, f"every room of Episode {number}, with its opponents fought", numbers)
     SETS[f"ends{number}"] = (ends, f"leaving each room of Episode {number}, and what comes after it", numbers)
     SETS[f"repairs{number}"] = (repairs, f"a repair in each room of Episode {number}, from each seat", numbers)
+    SETS[f"pictures{number}"] = (pictures, f"a replay of each room of Episode {number} shows the same after a jump", numbers)
 
 
 def chosen(args):
@@ -163,7 +181,8 @@ def run(args, checks):
             shutil.rmtree(folder, ignore_errors=True)
             folder.mkdir()
             commands = [[sys.executable, str(HERE / "pair.py"), str(args.exe), str(args.build), "--timeout", "150",
-                         *(word.replace("SAVES", str(folder)) for word in step.split())] for step in steps]
+                         "--shots-to", str(KEEP), *(word.replace("SAVES", str(folder)) for word in step.split())]
+                        for step in steps]
             for command in commands:
                 with log.open("w") as out:
                     code = subprocess.run([*command, "--prefix", str(KEEP / f"prefix{number}")],

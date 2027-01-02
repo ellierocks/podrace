@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-// Pictures of the game for pair.py --shots: PODRACE_PC_TEST_SHOTS lists the frames, with commas between.
+// Pictures of the game for pair.py --shots: PODRACE_PC_TEST_SHOTS lists the frames, with commas between, or is
+// "landings" for one of each place that a replay goes to.
 #pragma once
 #include <d3d9.h>
 

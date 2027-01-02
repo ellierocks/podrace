@@ -96,11 +96,43 @@ static inline uint32_t pack(const uint8_t *in, uint32_t size, uint8_t *out) {
     return (uint32_t)(pack_run(out, in + kept, size - kept, 0) - start);
 }
 
+static inline void copy_16(uint8_t *to, const uint8_t *from) {
+    _mm_storeu_si128((__m128i *)to, _mm_loadu_si128((const __m128i *)from));
+}
+
+// Exactly `size` bytes, which are all there before they are needed: `from` is another block, or at least 16
+// bytes back in this one.
+static inline void copy_run(uint8_t *to, const uint8_t *from, uint32_t size) {
+    if (size >= 16) {
+        for (uint32_t at = 0; at + 16 < size; at += 16)
+            copy_16(to + at, from + at);
+        copy_16(to + size - 16, from + size - 16);
+    } else {
+        for (uint32_t i = 0; i < size; ++i)
+            to[i] = from[i];
+    }
+}
+
 // 0 if it isn't exactly `size` bytes of packed data. Never reads or writes outside either block.
 static inline int unpack(const uint8_t *in, uint32_t packed, uint8_t *out, uint32_t size) {
-    const uint8_t *end = in + packed;
-    uint32_t at = 0;
+    const uint8_t *const end = in + packed;
+    uint8_t *to = out, *const stop = out + size;
     while (in < end) {
+        // Nine in ten are a few bytes, then a few from further back. With room to spare, both can be copied
+        // without looking at how many.
+        while (end - in >= 1 + 16 + 2 && stop - to >= 15 + 20) {
+            uint32_t token = *in, literals = token >> 4, match = token & 15;
+            const uint8_t *next = in + 1 + literals;
+            uint32_t back = next[0] | next[1] << 8;
+            if (literals == 15 || match == 15 || back < 16 || back > (uint32_t)(to - out) + literals)
+                break;
+            copy_16(to, in + 1);
+            to += literals;
+            copy_16(to, to - back);
+            memcpy(to + 16, to + 16 - back, 4);
+            to += match + 4;
+            in = next + 2;
+        }
         uint32_t token = *in++, literals = token >> 4, match = token & 15, more;
         if (literals == 15)
             do {
@@ -108,16 +140,13 @@ static inline int unpack(const uint8_t *in, uint32_t packed, uint8_t *out, uint3
                     return 0;
                 literals += more = *in++;
             } while (more == 255);
-        if (literals > (uint32_t)(end - in) || literals > size - at)
+        if (literals > (uint32_t)(end - in) || literals > (uint32_t)(stop - to))
             return 0;
-        if (literals <= 16 && end - in >= 16 && size - at >= 16)
-            memcpy(out + at, in, 16);
-        else
-            memcpy(out + at, in, literals);
-        at += literals;
+        copy_run(to, in, literals);
+        to += literals;
         in += literals;
         if (in == end)
-            return at == size;
+            return to == stop;
         if (end - in < 2)
             return 0;
         uint32_t back = in[0] | in[1] << 8;
@@ -129,21 +158,14 @@ static inline int unpack(const uint8_t *in, uint32_t packed, uint8_t *out, uint3
                 match += more = *in++;
             } while (more == 255);
         match += 4;
-        if (!back || back > at || match > size - at)
+        if (!back || back > (uint32_t)(to - out) || match > (uint32_t)(stop - to))
             return 0;
-        if (back >= 16) {
-            uint32_t done = 0;
-            for (; done + 16 <= match; done += 16)
-                memcpy(out + at + done, out + at + done - back, 16);
-            for (; done < match; ++done)
-                out[at + done] = out[at + done - back];
-        } else if (back == 1) {
-            memset(out + at, out[at - 1], match);
-        } else {
-            for (uint32_t i = 0; i < match; ++i)
-                out[at + i] = out[at + i - back];
-        }
-        at += match;
+        // What repeats after a few bytes also does after several times as many.
+        for (uint32_t once = back; back < 16 && match; back += once)
+            for (uint32_t i = 0; i < once && match; ++i, --match, ++to)
+                *to = *(to - once);
+        copy_run(to, to - back, match);
+        to += match;
     }
     return 0;
 }
