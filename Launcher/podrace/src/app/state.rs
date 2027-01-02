@@ -305,11 +305,8 @@ impl App {
             Ok(false) => {}
             Err(why) => app.error = Some(format!("The last update was interrupted. {why}.")),
         }
-        update::set_cache(app.dirs.data.join("github"));
+        update::keep_answers(app.dirs.data.join("github"));
         if app.settings.check_updates {
-            if let Some(json) = update::cached_recent() {
-                app.news.found = Some(Ok(news::releases(&json, VERSION, app.settings.beta_updates)));
-            }
             app.check_for_update(&cc.egui_ctx, UPDATE_RETRIES);
             app.load_news();
         }

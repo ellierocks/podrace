@@ -435,6 +435,7 @@ In the second one:
 | `pc-host-saves` | The saves for PC rooms that you host, apart from your solo saves |
 | `pc-game.log`, `pc-run.log`, `pc-replay.log` | The PC game's logs: solo, co-op and replays. Older ones have a number, and the highest is the newest |
 | `User` | The emulator's folder: controller setup, shader cache and logs |
+| `Updates`, `github` | An update that is being downloaded, and GitHub's last answers about new versions. You can delete both |
 | `wine` | Linux: the Wine that Podrace keeps for the PC game. It downloads it again if you delete it |
 | `wine-wayland` | Linux: the other Wine, for [**Native Wayland**](PC-LINUX.md#native-wayland) |
 | `pc-wine` | Linux: the folder for a Wine you installed. Podrace makes it again if it needs it |
