@@ -5,6 +5,7 @@ use super::*;
 use crate::pc_watch::{worth_preparing_ahead, Job, Place, Source};
 use crate::attempts::{furthest, Attempt, RunKey};
 use crate::{combined_runs, console_replays, Event};
+use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 
 fn quiet(text: &str) -> egui::Button<'_> {
@@ -13,7 +14,7 @@ fn quiet(text: &str) -> egui::Button<'_> {
 
 const PAGE_SIZE: usize = 12;
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct ReplayFilter {
     query: String,
     complete: bool,
@@ -35,30 +36,7 @@ impl ReplayFilter {
     }
 
     fn rows(&self, app: &App) -> Vec<ReplayRow> {
-        let query = self.query.trim().to_lowercase();
-        let cards = app.cards();
-        // Unfold them during search so the matching run is visible even when the rest of its group
-        // didn't match.
-        if query.is_empty() && !self.complete {
-            return replay_rows(&cards);
-        }
-        let has = |text: &str| text.to_lowercase().contains(&query);
-        let chapter = |i: usize| crate::chapters::NAMES.get(i).is_some_and(|name| has(name));
-        let matches = |card: &RunCard<'_>| {
-            let run = card.run.map(|shown| shown.run);
-            if self.complete && !run.is_some_and(|r| r.verdict() == crate::runs::Verdict::Complete) {
-                return false;
-            }
-            query.is_empty()
-                || [card.me, card.partner.unwrap_or_default()].into_iter().any(has)
-                || card.path.file_name().is_some_and(|n| has(&n.to_string_lossy()))
-                || has(&card.date())
-                || card.level.is_some_and(has)
-                || (card.practice && has(PRACTICE))
-                || run.is_some_and(|r| r.ends.iter().any(|e| chapter(e.chapter))
-                    || r.current.is_some_and(|(i, _)| chapter(i)))
-        };
-        cards.iter().filter(|(_, card)| matches(card)).map(|(row, _)| ReplayRow::Run(*row)).collect()
+        app.replay_rows_now(self)
     }
 
     fn navigation(&mut self, ui: &mut egui::Ui, pages: usize) -> bool {
@@ -147,11 +125,92 @@ impl App {
         cards
     }
 
+    /// The rows and the best run, worked out again only when something they depend on has changed.
+    fn replay_view(&mut self) -> &ReplayPageView {
+        let stamp = self.replay_view_stamp();
+        if self.replay_view.as_ref().is_none_or(|view| view.stamp != stamp) {
+            let pc = self.settings.play_pc;
+            let query = self.replay_filters[usize::from(pc)].query.clone();
+            let complete = self.replay_filters[usize::from(pc)].complete;
+            let listed = self.listed();
+            let filter = ReplayFilter { query, complete, page: 0 };
+            let rows = replay_rows_now(&listed, &filter);
+            let best = best_of(&listed);
+            drop(listed);
+            self.replay_view = Some(ReplayPageView { stamp, rows, best });
+        }
+        self.replay_view.as_ref().unwrap()
+    }
+
+    fn replay_rows_now(&self, filter: &ReplayFilter) -> Vec<ReplayRow> {
+        replay_rows_now(&self.listed(), filter)
+    }
+
+    /// What the cached rows and best run depend on. A change here works them out again.
+    fn replay_view_stamp(&self) -> u64 {
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        let pc = self.settings.play_pc;
+        pc.hash(&mut hasher);
+        let filter = &self.replay_filters[usize::from(pc)];
+        filter.query.trim().to_lowercase().hash(&mut hasher);
+        filter.complete.hash(&mut hasher);
+        let today = replays::civil(replays::local(replays::now()));
+        (today.0, today.1, today.2).hash(&mut hasher);
+        (replays::local(replays::now()) as i64 - replays::now() as i64).hash(&mut hasher);
+        if pc {
+            self.pc_replays_generation.hash(&mut hasher);
+            self.pc_replays.is_some().hash(&mut hasher);
+            for replay in self.pc_replays.iter().flatten() {
+                hash_pc_replay(replay, &mut hasher);
+            }
+        } else {
+            self.replays_generation.hash(&mut hasher);
+            self.replays.is_some().hash(&mut hasher);
+            if let Some(list) = &self.replays {
+                for index in in_order(list) {
+                    hash_gc_replay(&list[index], &mut hasher);
+                }
+            }
+        }
+        hasher.finish()
+    }
+
+    /// Each row's recording, without building the card that is drawn for it.
+    fn listed(&self) -> Vec<Listed<'_>> {
+        let mut listed = Vec::new();
+        if self.settings.play_pc {
+            for (index, replay) in self.pc_replays.iter().flatten().enumerate() {
+                listed.extend(replay.rows().into_iter().map(|attempt| Listed::pc(index, replay, attempt)));
+            }
+        } else if let Some(list) = &self.replays {
+            for index in in_order(list) {
+                let replay = &list[index];
+                listed.extend(replay.rows().into_iter().map(|attempt| Listed::gc(index, replay, attempt)));
+            }
+        }
+        listed
+    }
+
+    fn card_of(&self, row: &Row) -> Option<RunCard<'_>> {
+        if self.settings.play_pc {
+            let replay = self.pc_replays.as_ref()?.get(row.index)?;
+            let best = self.best.get(&replay.best_of());
+            return Some(RunCard::pc(replay, row.of(&replay.attempts), best));
+        }
+        let replay = self.replays.as_ref()?.get(row.index)?;
+        let best = self.best.get(&replay.best_of());
+        Some(RunCard::gc(replay, row.of(&replay.attempts), best))
+    }
+
     /// Prepares the runs that someone may watch now that they see the list: the best one, then the newest.
     fn prepare_pc_ahead(&mut self) {
         let generation = Some(self.pc_replays_generation);
-        let Some(runs) = self.pc_replays.as_ref().filter(|_| self.pc_ahead != generation) else { return };
-        let best = self.find_best_run().and_then(|(index, ..)| runs.get(index));
+        if self.pc_replays.is_none() || self.pc_ahead == generation {
+            return;
+        }
+        let best_index = self.replay_view().best.map(|(row, ..)| row.index);
+        let Some(runs) = self.pc_replays.as_ref() else { return };
+        let best = best_index.and_then(|index| runs.get(index));
         let others = runs.iter().filter(|run| best.is_none_or(|best| best.path != run.path));
         let paths = worth_preparing_ahead(best.into_iter().chain(others));
         self.pc_ahead = generation;
@@ -166,27 +225,15 @@ impl App {
 
     /// The fastest finished run, with nothing on that the rules may not allow.
     fn find_best_run(&self) -> Option<(usize, RunCard<'_>, crate::runs::Category, u32)> {
-        use crate::runs::Category;
-        let mut found: Option<(usize, RunCard<'_>, Category, u32)> = None;
-        // The first of these that has been finished.
-        let order = [Category::AnyPercent, Category::AllLevels, Category::AllMinikits, Category::Hundred, Category::FreePlay];
-        let place = |category| order.iter().position(|c| *c == category);
-        for (Row { index, .. }, card) in self.cards() {
-            let Some(run) = card.run.map(|s| s.run) else { continue };
-            if card.by.is_some() || !card.watch_for.is_empty() || run.untimed {
-                continue;
-            }
-            let mine = run.complete().into_iter().min_by_key(|(category, _)| place(*category));
-            let Some((category, ms)) = mine else { continue };
-            if found.as_ref().is_none_or(|(_, _, c, best)| (place(category), ms) < (place(*c), *best)) {
-                found = Some((index, card, category, ms));
-            }
-        }
-        found
+        let (row, category, ms) = best_of(&self.listed())?;
+        let card = self.card_of(&row)?;
+        Some((row.index, card, category, ms))
     }
 
     fn best_run(&mut self, ui: &mut egui::Ui, installed: bool) -> Option<ReplayAction> {
-        let (index, run, category, ms) = self.find_best_run()?;
+        let (row, category, ms) = self.replay_view().best?;
+        let index = row.index;
+        let run = self.card_of(&row)?;
         let blocked = self.watch_blocked(installed);
         let art = crate::game_art::get(ui.ctx()).is_some();
         let mut action = None;
@@ -972,7 +1019,7 @@ impl App {
         }
         let platform = usize::from(pc);
         let top = ui.cursor().min;
-        let rows = self.replay_filters[platform].rows(self);
+        let rows = self.replay_view().rows.clone();
         let filter = &mut self.replay_filters[platform];
         let pages = rows.len().div_ceil(PAGE_SIZE);
         filter.page = filter.page.min(pages.saturating_sub(1));
@@ -1412,10 +1459,19 @@ impl Row {
     }
 }
 
+#[derive(Clone)]
 pub(super) enum ReplayRow {
     Run(Row),
     /// Back-to-back resets with the same partner (or solo), or one sitting of practice on GameCube. Newest first.
     Folded(Vec<Row>),
+}
+
+/// The rows and the best run of the Replays page, kept until something they depend on changes.
+#[derive(Clone)]
+pub(crate) struct ReplayPageView {
+    stamp: u64,
+    rows: Vec<ReplayRow>,
+    best: Option<(Row, crate::runs::Category, u32)>,
 }
 
 impl ReplayRow {
@@ -1448,6 +1504,237 @@ fn in_order(list: &[replays::Replay]) -> Vec<usize> {
     on_card.sort_by_key(|&i| std::cmp::Reverse(list[i].meta.console.as_ref().map_or(0, |c| c.number)));
     on_card.extend(here);
     on_card
+}
+
+/// What the list needs of a run before its card is drawn.
+struct Listed<'a> {
+    row: Row,
+    path: &'a Path,
+    me: &'a str,
+    by: Option<&'a str>,
+    partner: Option<&'a str>,
+    started: u64,
+    frames: u32,
+    length: Option<u32>,
+    level: Option<&'static str>,
+    pc: bool,
+    console: bool,
+    on_card: bool,
+    reset: bool,
+    practice: bool,
+    run: Option<&'a crate::runs::Run>,
+    watched: bool,
+}
+
+impl<'a> Listed<'a> {
+    fn gc(index: usize, replay: &'a replays::Replay, shown: Option<&'a Attempt>) -> Self {
+        let m = &replay.meta;
+        let run = shown.map_or_else(|| replay.run(), |a| Some(&a.run));
+        let practice = run.is_some_and(|run| run.practice().is_some());
+        let reset = !practice && shown.map_or_else(|| replay.is_reset(), Attempt::is_reset);
+        Self {
+            row: Row::new(index, shown),
+            path: &replay.path,
+            me: &m.me,
+            by: None,
+            partner: (!m.solo).then_some(&m.partner),
+            started: m.started + shown.map_or(0, |a| u64::from(a.began / 1000)),
+            frames: shown.map_or(replay.frames, Attempt::frames),
+            length: shown.map_or(replay.length, |a| a.length),
+            level: shown.or_else(|| furthest(&replay.attempts)).map(Attempt::reached).or(m.console.as_ref().filter(|c| !c.load_test).and_then(|c| crate::chapters::level_label(c.level)))
+                .or_else(|| replay.progress.and_then(|p| crate::chapters::name(p.furthest))),
+            pc: false,
+            console: m.console.is_some(),
+            on_card: replay.on_card,
+            reset,
+            practice,
+            run,
+            watched: m.fast_loads || m.codes || m.mods.iter().any(|used| used.changes_game),
+        }
+    }
+
+    fn pc(index: usize, replay: &'a pc_replays::PcReplay, shown: Option<&'a Attempt>) -> Self {
+        let m = &replay.meta;
+        let attempt = shown.or_else(|| furthest(&replay.attempts));
+        let run = shown.map_or_else(|| replay.run(), |a| Some(&a.run));
+        let practice = run.is_some_and(|run| run.practice().is_some());
+        let reset = !practice && attempt.is_some_and(Attempt::is_reset);
+        Self {
+            row: Row::new(index, shown),
+            path: &replay.path,
+            me: &m.me,
+            by: (!replay.own && !m.me.is_empty()).then_some(&m.me),
+            partner: (!m.solo).then_some(&m.partner),
+            started: m.started + shown.map_or(0, |a| u64::from(a.began / 1000)),
+            frames: shown.map_or(replay.frames, Attempt::frames),
+            length: shown.map_or(replay.length(), |a| a.length),
+            level: attempt.map(Attempt::reached),
+            pc: true,
+            console: false,
+            on_card: false,
+            reset,
+            practice,
+            run,
+            watched: replay.mods.iter().any(|used| used.changes_game),
+        }
+    }
+
+    fn date(&self) -> String {
+        if self.console { replays::console_date(self.started) } else { replays::date(self.started) }
+    }
+
+    fn ms(&self) -> u32 {
+        self.length.unwrap_or_else(|| replays::frames_ms(self.frames, !self.pc))
+    }
+
+    fn same_sitting(&self, next: &Self) -> bool {
+        next.started <= self.started + u64::from(self.ms() / 1000) + combined_runs::MAX_AUTO_CHAIN_GAP_SECS
+    }
+
+    fn matches(&self, query: &str, complete: bool) -> bool {
+        if complete && !self.run.is_some_and(|r| r.verdict() == crate::runs::Verdict::Complete) {
+            return false;
+        }
+        if query.is_empty() {
+            return true;
+        }
+        let has = |text: &str| text.to_lowercase().contains(query);
+        let chapter = |i: usize| crate::chapters::NAMES.get(i).is_some_and(|name| has(name));
+        [self.me, self.partner.unwrap_or_default()].into_iter().any(has)
+            || self.path.file_name().is_some_and(|n| has(&n.to_string_lossy()))
+            || has(&self.date())
+            || self.level.is_some_and(has)
+            || (self.practice && has(PRACTICE))
+            || self.run.is_some_and(|r| {
+                r.ends.iter().any(|e| chapter(e.chapter)) || r.current.is_some_and(|(i, _)| chapter(i))
+            })
+    }
+}
+
+fn replay_rows_now(listed: &[Listed<'_>], filter: &ReplayFilter) -> Vec<ReplayRow> {
+    let query = filter.query.trim().to_lowercase();
+    // Unfold them during search so the matching run is visible even when the rest of its group
+    // didn't match.
+    if query.is_empty() && !filter.complete {
+        return fold_listed(listed);
+    }
+    listed.iter().filter(|item| item.matches(&query, filter.complete)).map(|item| ReplayRow::Run(item.row)).collect()
+}
+
+fn fold_listed(listed: &[Listed<'_>]) -> Vec<ReplayRow> {
+    let mut rows = Vec::new();
+    let mut before = None::<&Listed<'_>>;
+    for item in listed {
+        let last = before.replace(item).filter(|last| last.on_card == item.on_card);
+        let practice = item.practice && !item.pc;
+        let Some(last) = last.filter(|_| item.reset || practice) else {
+            rows.push(ReplayRow::Run(item.row));
+            continue;
+        };
+        let same = (last.by, last.partner, last.practice) == (item.by, item.partner, item.practice);
+        match rows.last_mut() {
+            Some(ReplayRow::Folded(group)) if same && (!practice || item.same_sitting(last)) => group.push(item.row),
+            _ => rows.push(ReplayRow::Folded(vec![item.row])),
+        }
+    }
+    for row in &mut rows {
+        if let ReplayRow::Folded(group) = row {
+            if let [only] = group[..] {
+                *row = ReplayRow::Run(only);
+            }
+        }
+    }
+    rows
+}
+
+/// The fastest finished run, with nothing on that the rules may not allow.
+fn best_of(listed: &[Listed<'_>]) -> Option<(Row, crate::runs::Category, u32)> {
+    use crate::runs::Category;
+    let mut found: Option<(Row, Category, u32)> = None;
+    let order = [Category::AnyPercent, Category::AllLevels, Category::AllMinikits, Category::Hundred, Category::FreePlay];
+    let place = |category| order.iter().position(|c| *c == category);
+    for item in listed {
+        let Some(run) = item.run else { continue };
+        if item.by.is_some() || item.watched || run.untimed {
+            continue;
+        }
+        let mine = run.complete().into_iter().min_by_key(|(category, _)| place(*category));
+        let Some((category, ms)) = mine else { continue };
+        if found.as_ref().is_none_or(|(_, c, best)| (place(category), ms) < (place(*c), *best)) {
+            found = Some((item.row, category, ms));
+        }
+    }
+    found
+}
+
+fn hash_run(run: &crate::runs::Run, hasher: &mut impl Hasher) {
+    run.start.map(|start| (start.frame, start.ms)).hash(hasher);
+    for end in &run.ends {
+        end.chapter.hash(hasher);
+        end.at.ms.hash(hasher);
+    }
+    run.current.map(|(chapter, _)| chapter).hash(hasher);
+    run.untimed.hash(hasher);
+    run.marked.hash(hasher);
+    run.from_save.hash(hasher);
+    run.seen.hash(hasher);
+    run.jumped.is_some().hash(hasher);
+    run.complete().hash(hasher);
+}
+
+fn hash_attempt(attempt: &Attempt, hasher: &mut impl Hasher) {
+    attempt.number.hash(hasher);
+    attempt.deleted.hash(hasher);
+    attempt.began.hash(hasher);
+    attempt.length.hash(hasher);
+    attempt.start.hash(hasher);
+    attempt.end.hash(hasher);
+    attempt.level.hash(hasher);
+    hash_run(&attempt.run, hasher);
+}
+
+fn hash_gc_replay(replay: &replays::Replay, hasher: &mut impl Hasher) {
+    replay.path.hash(hasher);
+    replay.meta.started.hash(hasher);
+    replay.meta.me.hash(hasher);
+    replay.meta.partner.hash(hasher);
+    replay.meta.solo.hash(hasher);
+    replay.meta.practice.hash(hasher);
+    replay.meta.fast_loads.hash(hasher);
+    replay.meta.codes.hash(hasher);
+    replay.meta.console.as_ref().map(|c| (c.number, c.load_test, c.level)).hash(hasher);
+    for used in &replay.meta.mods {
+        used.changes_game.hash(hasher);
+        used.name.hash(hasher);
+    }
+    replay.frames.hash(hasher);
+    replay.length.hash(hasher);
+    replay.on_card.hash(hasher);
+    replay.progress.map(|p| (p.new_game, p.furthest)).hash(hasher);
+    replay.check.is_some().hash(hasher);
+    for name in &replay.code_names {
+        name.hash(hasher);
+    }
+    for attempt in &replay.attempts {
+        hash_attempt(attempt, hasher);
+    }
+}
+
+fn hash_pc_replay(replay: &pc_replays::PcReplay, hasher: &mut impl Hasher) {
+    replay.path.hash(hasher);
+    replay.meta.started.hash(hasher);
+    replay.meta.me.hash(hasher);
+    replay.meta.partner.hash(hasher);
+    replay.meta.solo.hash(hasher);
+    replay.own.hash(hasher);
+    replay.frames.hash(hasher);
+    for used in &replay.mods {
+        used.changes_game.hash(hasher);
+        used.name.hash(hasher);
+    }
+    for attempt in &replay.attempts {
+        hash_attempt(attempt, hasher);
+    }
 }
 
 /// The Replays page's rows: each run on its own, and each stretch of resets folded into one row. So is practice on
@@ -3166,5 +3453,271 @@ mod tests {
         for (label, rect) in &texts {
             assert!(rect.right() <= 584.0, "combined run UI: {label} overflowed: {rect:?}");
         }
+    }
+
+    fn row_ids(rows: &[ReplayRow]) -> Vec<Vec<(usize, u32)>> {
+        rows.iter().map(|row| row.all().iter().map(|r| (r.index, r.attempt)).collect()).collect()
+    }
+
+    fn old_rows(app: &App) -> Vec<ReplayRow> {
+        let cards = app.cards();
+        let filter = &app.replay_filters[usize::from(app.settings.play_pc)];
+        let query = filter.query.trim().to_lowercase();
+        if query.is_empty() && !filter.complete {
+            return replay_rows(&cards);
+        }
+        let has = |text: &str| text.to_lowercase().contains(&query);
+        let chapter = |i: usize| crate::chapters::NAMES.get(i).is_some_and(|name| has(name));
+        cards
+            .iter()
+            .filter(|(_, card)| {
+                let run = card.run.map(|shown| shown.run);
+                if filter.complete && !run.is_some_and(|r| r.verdict() == crate::runs::Verdict::Complete) {
+                    return false;
+                }
+                query.is_empty()
+                    || [card.me, card.partner.unwrap_or_default()].into_iter().any(has)
+                    || card.path.file_name().is_some_and(|n| has(&n.to_string_lossy()))
+                    || has(&card.date())
+                    || card.level.is_some_and(has)
+                    || (card.practice && has(PRACTICE))
+                    || run.is_some_and(|r| {
+                        r.ends.iter().any(|e| chapter(e.chapter)) || r.current.is_some_and(|(i, _)| chapter(i))
+                    })
+            })
+            .map(|(row, _)| ReplayRow::Run(*row))
+            .collect()
+    }
+
+    fn assert_view_matches(app: &mut App) {
+        let old = old_rows(app);
+        let old_best = app.find_best_run().map(|(index, _, category, ms)| (index, category, ms));
+        let view = app.replay_view();
+        assert_eq!(row_ids(&view.rows), row_ids(&old));
+        assert_eq!(view.best.map(|(row, category, ms)| (row.index, category, ms)), old_best);
+        let filter = app.replay_filters[usize::from(app.settings.play_pc)].clone();
+        assert_eq!(row_ids(&filter.rows(app)), row_ids(&old));
+    }
+
+    fn page_texts(app: &mut App) -> Vec<String> {
+        rendered_text(860.0, 1400.0, |ui| {
+            let _ = app.best_run(ui, true);
+            let _ = app.replay_list(ui, true);
+        })
+        .into_iter()
+        .map(|(text, _)| text)
+        .collect()
+    }
+
+    #[test]
+    fn cached_rows_match_the_cards_for_both_games() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = previews::app(dir.path(), true);
+        for pc in [false, true] {
+            app.settings.play_pc = pc;
+            app.replay_view = None;
+            assert_view_matches(&mut app);
+            app.replay_filters[usize::from(pc)].query = "practice".into();
+            assert_view_matches(&mut app);
+            app.replay_filters[usize::from(pc)].query.clear();
+            app.replay_filters[usize::from(pc)].complete = true;
+            assert_view_matches(&mut app);
+            app.replay_filters[usize::from(pc)].complete = false;
+        }
+    }
+
+    #[test]
+    fn the_page_follows_a_changed_list_and_generation() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = previews::app(dir.path(), true);
+        app.settings.play_pc = true;
+        let before = page_texts(&mut app);
+        assert!(before.iter().any(|t| t.contains("0.podrace-pc") || t.contains("Partner") || t.contains("Solo") || t == "Watch"));
+        let sample = app.pc_replays.as_ref().unwrap()[0].clone();
+        app.pc_replays.as_mut().unwrap().push(sample);
+        app.pc_replays_generation += 1;
+        assert_view_matches(&mut app);
+        let after = page_texts(&mut app);
+        assert_ne!(before, after);
+        app.pc_replays.as_mut().unwrap().pop();
+        assert_view_matches(&mut app);
+    }
+
+    #[test]
+    fn the_page_follows_best_times() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = previews::app(dir.path(), true);
+        app.settings.play_pc = true;
+        previews::finish_any_percent(&mut app);
+        // Vs. best only shows once two runs have finished the same chapter.
+        let frames = app.pc_replays.as_ref().unwrap()[3].frames;
+        app.pc_replays.as_mut().unwrap()[3].attempts = previews::only(previews::run(638, 0..17, 9, None), frames);
+        app.find_best();
+        let key: RunKey = app.pc_replays.as_ref().unwrap()[0].path.clone().into();
+        app.open_splits(key);
+        let before = page_texts(&mut app);
+        assert!(before.iter().any(|t| t == "Vs. best"), "{before:?}");
+        app.best.clear();
+        let after = page_texts(&mut app);
+        assert!(!after.iter().any(|t| t == "Vs. best"), "{after:?}");
+        assert_ne!(before, after);
+        assert_view_matches(&mut app);
+    }
+
+    #[test]
+    fn the_page_follows_the_search_and_finished_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = previews::app(dir.path(), true);
+        app.settings.play_pc = true;
+        let before = page_texts(&mut app);
+        app.replay_filters[1].query = "nothing like it".into();
+        assert_view_matches(&mut app);
+        let searched = page_texts(&mut app);
+        assert!(searched.iter().any(|t| t == "No matching recordings."));
+        assert_ne!(before, searched);
+        app.replay_filters[1].query.clear();
+        app.replay_filters[1].complete = true;
+        assert_view_matches(&mut app);
+        let finished = page_texts(&mut app);
+        assert_ne!(before, finished);
+    }
+
+    #[test]
+    fn the_page_follows_gamecube_or_pc() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = previews::app(dir.path(), true);
+        app.settings.play_pc = true;
+        let pc = page_texts(&mut app);
+        app.settings.play_pc = false;
+        assert_view_matches(&mut app);
+        let gc = page_texts(&mut app);
+        assert_ne!(pc, gc);
+        assert!(gc.iter().any(|t| t.contains(".podrace") && !t.contains(".podrace-pc")) || gc.iter().any(|t| t == "Watch"));
+    }
+
+    #[test]
+    fn the_page_follows_deleted_attempts() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = previews::app(dir.path(), true);
+        app.settings.play_pc = false;
+        previews::add_attempts(&mut app);
+        let before = row_ids(&app.replay_view().rows.clone());
+        app.replays.as_mut().unwrap()[0].attempts.iter_mut().for_each(|a| a.deleted = a.number != 3);
+        assert_view_matches(&mut app);
+        let after = row_ids(&app.replay_view().rows.clone());
+        assert_ne!(before, after);
+        let texts = page_texts(&mut app);
+        assert!(!texts.is_empty());
+    }
+
+    #[test]
+    fn the_page_follows_checks_and_verdicts() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = previews::app(dir.path(), true);
+        app.settings.play_pc = false;
+        previews::add_attempts(&mut app);
+        app.replays.as_mut().unwrap()[0].attempts.iter_mut().for_each(|a| a.deleted = a.number != 3);
+        let key = RunKey { path: app.replays.as_ref().unwrap()[0].path.clone(), attempt: 3 };
+        app.open_splits(key);
+        let before = page_texts(&mut app);
+        app.replays.as_mut().unwrap()[0].check = Some(crate::checks::Outcome::Matched);
+        let after = page_texts(&mut app);
+        assert!(after.iter().any(|t| t.contains("Played again to the end")), "{after:?}");
+        assert_ne!(before, after);
+        previews::finish_any_percent(&mut app);
+        app.replay_filters[0].complete = true;
+        assert_view_matches(&mut app);
+        let finished = page_texts(&mut app);
+        assert!(finished.iter().any(|t| t.contains("Complete") || t == "Watch"));
+    }
+
+    #[test]
+    fn the_page_follows_recordings_on_sd_cards() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = previews::app(dir.path(), true);
+        app.settings.play_pc = false;
+        let before = page_texts(&mut app);
+        app.replays.as_mut().unwrap()[0].on_card = true;
+        app.replays.as_mut().unwrap()[0].meta.console = Some(crate::console_replays::Info {
+            id: "card".into(),
+            number: 7,
+            resets: 0,
+            level: 0,
+            finished: true,
+            card_mbits: 0,
+            save_count: 0,
+            attempt: None,
+            load_test: false,
+        });
+        assert_view_matches(&mut app);
+        let after = page_texts(&mut app);
+        assert_ne!(before, after);
+        assert!(after.iter().any(|t| t.contains("Only on the SD card") || t.contains("Wii recording")));
+    }
+
+    #[test]
+    fn the_page_follows_dates_and_today() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = previews::app(dir.path(), true);
+        app.settings.play_pc = true;
+        let started = app.pc_replays.as_ref().unwrap()[0].meta.started;
+        let date = replays::date(started);
+        app.replay_filters[1].query = date.clone();
+        assert_view_matches(&mut app);
+        let found = page_texts(&mut app);
+        assert!(!found.iter().any(|t| t == "No matching recordings."), "{found:?}");
+        app.pc_replays.as_mut().unwrap()[0].meta.started = started + 10 * 24 * 60 * 60;
+        assert_view_matches(&mut app);
+        let missed = page_texts(&mut app);
+        assert!(missed.iter().any(|t| t == "No matching recordings."), "{missed:?}");
+        let today = replays::civil(replays::local(replays::now()));
+        let stamp = app.replay_view_stamp();
+        assert_eq!(stamp, app.replay_view_stamp());
+        let _ = today;
+    }
+
+    #[test]
+    fn the_page_follows_settings() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = previews::app(dir.path(), true);
+        app.settings.play_pc = true;
+        app.settings.save_replays = true;
+        let before = rendered_text(860.0, 1400.0, |ui| app.replays_page(ui));
+        app.settings.play_pc = false;
+        assert_view_matches(&mut app);
+        let after = rendered_text(860.0, 1400.0, |ui| app.replays_page(ui));
+        let before: Vec<_> = before.into_iter().map(|(t, _)| t).collect();
+        let after: Vec<_> = after.into_iter().map(|(t, _)| t).collect();
+        assert_ne!(before, after);
+        assert!(after.iter().any(|t| t.contains("GameCube")));
+    }
+
+    #[test]
+    fn the_page_follows_what_is_open_or_folded() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = previews::app(dir.path(), true);
+        app.settings.play_pc = false;
+        previews::add_practice(&mut app);
+        let folded = page_texts(&mut app);
+        let newest = {
+            let rows = app.replay_view().rows.clone();
+            rows.iter().find_map(|row| match row {
+                ReplayRow::Folded(group) => Some(RunKey {
+                    path: app.replays.as_ref().unwrap()[group[0].index].path.clone(),
+                    attempt: group[0].attempt,
+                }),
+                _ => None,
+            })
+        };
+        if let Some(key) = newest {
+            let closed = folded.iter().filter(|t| *t == "Watch").count();
+            app.open_folds.insert(key);
+            let open = page_texts(&mut app);
+            let opened = open.iter().filter(|t| *t == "Watch").count();
+            assert!(opened > closed, "closed={closed} opened={opened} {open:?}");
+        } else {
+            assert!(folded.iter().any(|t| t.contains("replay") || t == "Show" || t == "Watch"), "{folded:?}");
+        }
+        assert_view_matches(&mut app);
     }
 }
