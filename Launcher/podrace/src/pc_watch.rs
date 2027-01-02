@@ -8,10 +8,11 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::Sender;
 use std::sync::Arc;
-use std::time::SystemTime;
+use std::time::{Duration, Instant, SystemTime};
 
-use sha2::{Digest, Sha256};
+use sha2::Digest;
 
+use crate::jump_files::{self, PC_EXTENSION as EXTENSION};
 use crate::mods::{self, Mod};
 use crate::pc_replays::{self, ForGame, RunTimeline};
 use crate::{combined_runs, game, jump_pack, pc, pc_saves, Event, RoomMode};
@@ -68,24 +69,17 @@ impl Part {
         let names = game::seat_names(opened.meta.seat, &opened.meta.me, &opened.meta.partner);
         let states = trusted || pc_replays::recorded_here(&setup.data, path);
         // All that decides what is in the game's memory.
-        let mut recording = File::open(&file).map_err(|e| e.to_string())?;
-        let len = recording.metadata().map_err(|e| e.to_string())?.len();
-        let mut sum = Sha256::new();
-        sum.update(len.to_le_bytes());
-        if std::io::copy(&mut recording, &mut sum).map_err(|e| e.to_string())? != len {
-            return Err("The recording changed while it was opening.".into());
-        }
+        let (recording, mut sum) = File::open(&file).and_then(jump_files::pc_recording).map_err(|e| e.to_string())?;
         let mut add = |bytes: &[u8]| {
             sum.update((bytes.len() as u64).to_le_bytes());
             sum.update(bytes);
         };
-        let runner = pc::find_runner()?;
-        add(&fs::read(runner.with_extension("dll")).or_else(|_| fs::read(&runner)).map_err(|e| e.to_string())?);
         mods.iter().for_each(|m| add(format!("{} {} {:?}", m.id, m.hash, m.set).as_bytes()));
         names.iter().for_each(|name| add(name.as_bytes()));
         add(format!("{states} {:?}", setup.display.resolution).as_bytes());
-        let name: String = sum.finalize().iter().take(16).map(|b| format!("{b:02x}")).collect();
-        let moments = folder(&setup.data).join(format!("{name}.{EXTENSION}"));
+        // `jump_files` finds those of one recording by how the names begin.
+        let name = format!("{recording}-{}-{}.{EXTENSION}", u8::from(states), jump_files::name(sum));
+        let moments = jump_files::pc_folder(&setup.data)?.join(name);
         Ok((Self { path: path.into(), file, names, mods, states, saves: opened.saves, moments }, note))
     }
 
@@ -405,16 +399,11 @@ pub fn play_live(
     )
 }
 
-const EXTENSION: &str = "seek";
 /// Half an hour takes about 100 MB once it's packed.
 const MOST_BYTES: u64 = 1536 << 20;
 /// How many times larger one is that hasn't been packed. It counts as if it had been: a run that is watched as soon
 /// as it ends may have several, and none of it should go for that.
 const UNPACKED: u64 = 4;
-
-fn folder(data: &Path) -> PathBuf {
-    data.join("pc-seek")
-}
 
 /// `prune` goes by when it was used.
 fn used(moments: &Path) {
@@ -516,6 +505,8 @@ pub struct Preparer {
     packing: Option<jump_pack::Work>,
     /// There was nothing left to pack, and there is nothing new since.
     all_packed: bool,
+    /// Not before this.
+    packs_from: Option<Instant>,
     /// These couldn't be. They stay as they are until Podrace starts again.
     unpackable: HashSet<PathBuf>,
 }
@@ -642,6 +633,7 @@ fn most_at_once() -> usize {
 pub struct Unseen {
     game: pc::ReplayGame,
     _recording: ForGame,
+    moments: PathBuf,
 }
 
 /// `Preparer::start`'s answer: None if there was nothing to do.
@@ -699,6 +691,9 @@ impl Preparer {
         self.waiting.retain(|job| job.path != path);
         self.stop_if(|running| running.job.path == path);
         self.waiting.retain(|job| job.path != path);
+        // What it kept goes next, and nothing may have that open.
+        self.stop_packing();
+        self.packs_from = Some(Instant::now() + Duration::from_secs(10));
     }
 
     /// Whether these all matched their recordings, if that is known.
@@ -718,20 +713,16 @@ impl Preparer {
         self.all_packed = false;
     }
 
-    /// Whether `pack` needs to know where the game is.
-    pub fn has_to_pack(&mut self, data: &Path) -> bool {
-        if self.all_packed || self.games() >= most_at_once() {
-            return false;
-        }
-        jump_pack::clean(&folder(data));
-        self.all_packed = stored(&folder(data), EXTENSION).is_empty();
-        !self.all_packed
-    }
-
     /// Packs what the games have kept, one file at a time and the one used last first. That goes before preparing more
-    /// that nobody is watching. `quiet`: no game shows or films a recording, so that none has one of these open.
-    /// Returns what there is to say about one that couldn't be packed.
-    pub fn pack(&mut self, data: &Path, game: Option<&Path>, quiet: bool, wake: &Arc<dyn Fn() + Send + Sync>) -> Option<String> {
+    /// that nobody is watching. `folder`: where they are. `quiet`: no game shows or films a recording, so that none has
+    /// one of these open. Returns what there is to say about one that couldn't be packed.
+    pub fn pack(
+        &mut self,
+        folder: impl FnOnce() -> Option<PathBuf>,
+        game: Option<&Path>,
+        quiet: bool,
+        wake: &Arc<dyn Fn() + Send + Sync>,
+    ) -> Option<String> {
         if !quiet {
             self.stop_packing();
             return None;
@@ -745,11 +736,12 @@ impl Preparer {
                 return Some(why);
             }
         }
-        if self.all_packed || self.games() >= most_at_once() {
+        if self.all_packed || self.games() >= most_at_once() || self.packs_from.is_some_and(|from| Instant::now() < from) {
             return None;
         }
-        let game = game?;
-        for (_, _, moments) in stored(&folder(data), EXTENSION).into_iter().rev() {
+        let (game, folder) = (game?, folder().unwrap_or_default());
+        jump_pack::clean(&folder);
+        for (_, _, moments) in stored(&folder, EXTENSION).into_iter().rev() {
             if !complete(&moments) || self.unpackable.contains(&moments) {
                 continue;
             }
@@ -854,12 +846,24 @@ impl Preparer {
         let Some(at) = self.running.iter().position(|r| r.id == id) else { return };
         let running = self.running.remove(at);
         pc_saves::cleanup(&run_folder(data, running.slot));
+        let moments = running.game.map(|unseen| unseen.moments);
         if running.stopping {
+            // It was deleted, which may have been before this game began to write.
+            if let Some(moments) = moments.filter(|_| !running.job.path.exists()) {
+                jump_files::forget(data, &moments);
+            }
             return;
         }
         self.exact.insert(running.job.path, running.ended == "Verified" && !running.corrected);
         self.all_packed = false;
-        prune(&folder(data), MOST_BYTES);
+        if let Some(moments) = moments {
+            std::thread::spawn(move || {
+                if complete(&moments) {
+                    jump_files::keep_only(&moments);
+                }
+                moments.parent().inspect(|folder| prune(folder, MOST_BYTES));
+            });
+        }
     }
 
     /// As Podrace closes.
@@ -897,9 +901,10 @@ fn launch(
     let (part, _) = Part::open(setup, &job.path, recording, job.trusted, opened.remove(0))?;
     // In this order, as the first goes once there is the other.
     if complete(&part.moments) || jump_pack::ready(&part.moments, &setup.install.root) {
+        jump_files::keep_only(&part.moments);
         return Ok(None);
     }
-    fs::create_dir_all(folder(data)).map_err(|e| e.to_string())?;
+    part.moments.parent().map_or(Ok(()), fs::create_dir_all).map_err(|e| e.to_string())?;
     let dir = run_folder(data, slot);
     // A video's sound goes by the recording's clock, so what its games go on from has to as well.
     let timeline = dir.with_extension("txt");
@@ -918,13 +923,12 @@ fn launch(
         events.clone(),
         wake.clone(),
     )
-    .map(|game| Some(Unseen { game, _recording: part.file }))
+    .map(|game| Some(Unseen { game, _recording: part.file, moments: part.moments }))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::Duration;
 
     /// A long recording is shared between the games that run at once. Short ones keep a game each.
     #[test]
@@ -1102,8 +1106,8 @@ mod tests {
         let data = tempfile::tempdir().unwrap();
         let game = tempfile::tempdir().unwrap();
         let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(|| {});
-        let moments = folder(data.path()).join("one").with_extension(EXTENSION);
-        fs::create_dir_all(folder(data.path())).unwrap();
+        let moments = data.path().join("one").with_extension(EXTENSION);
+        let folder = || Some(data.path().to_owned());
         fs::copy(jump_pack::tests::make(game.path(), 4), &moments).unwrap();
         let other = moments.with_file_name("other").with_extension(EXTENSION);
         let damaged = fs::read(&moments).unwrap();
@@ -1111,22 +1115,26 @@ mod tests {
         fs::write(moments.with_file_name(".packing-old.part"), [0; 9]).unwrap();
 
         let mut preparer = Preparer { running: (0..8).map(|id| running(id, "busy")).collect(), ..Default::default() };
-        assert!(!preparer.has_to_pack(data.path()));
+        assert_eq!(preparer.pack(folder, Some(game.path()), true, &wake), None);
+        assert!(preparer.packing.is_none());
         preparer.running.clear();
-        assert!(preparer.has_to_pack(data.path()) && !preparer.idle());
-        assert!(!moments.with_file_name(".packing-old.part").exists());
+        // Nor while something is being deleted.
+        preparer.forget(Path::new("deleted"));
+        assert_eq!(preparer.pack(folder, Some(game.path()), true, &wake), None);
+        assert!(preparer.packing.is_none() && !preparer.idle());
+        preparer.packs_from = Some(Instant::now());
         // Someone opens a run, so it stops. Afterwards it starts again.
-        assert_eq!(preparer.pack(data.path(), Some(game.path()), true, &wake), None);
+        assert_eq!(preparer.pack(folder, Some(game.path()), true, &wake), None);
         assert!(preparer.packing.is_some());
-        assert_eq!(preparer.pack(data.path(), Some(game.path()), false, &wake), None);
+        assert_eq!(preparer.pack(folder, Some(game.path()), false, &wake), None);
         assert!(preparer.packing.is_none() && moments.exists());
-        let (mut said, began) = (Vec::new(), std::time::Instant::now());
+        let (mut said, began) = (Vec::new(), Instant::now());
         while !preparer.idle() {
             assert!(began.elapsed().as_secs() < 60);
-            preparer.has_to_pack(data.path());
-            said.extend(preparer.pack(data.path(), Some(game.path()), true, &wake));
+            said.extend(preparer.pack(folder, Some(game.path()), true, &wake));
             std::thread::sleep(Duration::from_millis(5));
         }
+        assert!(!moments.with_file_name(".packing-old.part").exists());
         // The damaged one stays as it was.
         assert_eq!(said.len(), 1, "{said:?}");
         let packed = jump_pack::packed_path(&moments);

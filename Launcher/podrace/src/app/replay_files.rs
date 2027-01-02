@@ -1,5 +1,6 @@
 //! The Replays page's lists: loading, checking, importing, exporting and deleting.
 
+use crate::jump_files::Jumps;
 use crate::*;
 
 impl App {
@@ -243,12 +244,9 @@ impl App {
             self.pc_preparer.pause();
             return;
         }
-        let quiet = self.pc_playback.is_none();
-        let mut root = None;
-        if quiet && self.pc_preparer.has_to_pack(&self.dirs.data) {
-            root = self.pc_install().and_then(|install| install.as_ref().ok()).map(|install| install.root.clone());
-        }
-        if let Some(why) = self.pc_preparer.pack(&self.dirs.data, root.as_deref(), quiet, &self.wake) {
+        let root = self.pc_install().and_then(|install| install.as_ref().ok()).map(|install| install.root.clone());
+        let (quiet, folder) = (self.pc_playback.is_none(), || crate::jump_files::pc_folder(&self.dirs.data).ok());
+        if let Some(why) = self.pc_preparer.pack(folder, root.as_deref(), quiet, &self.wake) {
             self.log.push(format!("Couldn't pack what a PC replay needs for jumps: {why}"));
         }
         if !self.pc_preparer.has_room() {
@@ -279,7 +277,7 @@ impl App {
             if pc {
                 self.delete_pc_run(&files)?;
             } else {
-                files.iter().try_for_each(|path| replays::delete(path))?;
+                files.iter().try_for_each(|path| self.delete_gc_replay(path))?;
             }
         } else {
             let run = self.pc_replays.iter().flatten().find(|run| pc && run.path == key.path);
@@ -289,13 +287,23 @@ impl App {
         deleted.save(&folder)
     }
 
+    /// A GameCube recording, its check and the file for jumps.
+    pub(crate) fn delete_gc_replay(&self, path: &std::path::Path) -> std::io::Result<()> {
+        let jumps = Jumps::gc(&self.dirs.user, path);
+        replays::delete(path)?;
+        drop(jumps.map(Jumps::delete));
+        Ok(())
+    }
+
     /// Everything that there is of a recorded run.
     /// One file that can't be removed doesn't keep the others: half a run is worse than none of it.
     pub(crate) fn delete_pc_run(&mut self, paths: &[std::path::PathBuf]) -> std::io::Result<()> {
         let mut result = Ok(());
         for path in paths {
             self.pc_preparer.forget(path);
+            let jumps = Jumps::pc(&self.dirs.data, path);
             match pc_replays::delete(path) {
+                Ok(()) => drop(jumps.map(Jumps::delete)),
                 Err(e) if e.kind() != std::io::ErrorKind::NotFound && result.is_ok() => result = Err(e),
                 _ => {}
             }
