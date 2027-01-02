@@ -1748,7 +1748,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut command = Command::new("sh");
         command.args(["-c", r#"echo 'lk {"status":"linked"}'; echo 'lk {"status":"ended","detail":"The mods A and B change the same place"}'; exit 2"#]);
-        let mut game = spawn_solo(command, &dir.path().join("pc-game.log")).unwrap();
+        let game = spawn_solo(command, &dir.path().join("pc-game.log")).unwrap();
         while game.try_wait().unwrap().is_none() {
             std::thread::sleep(Duration::from_millis(5));
         }
@@ -1829,7 +1829,7 @@ mod tests {
         let mut command = Command::new("/bin/sh");
         command.args(["-c", "printf 'err:d3d:device failed\\n' >&2; exit 2"]);
 
-        let mut game = spawn_solo(command, &log).unwrap();
+        let game = spawn_solo(command, &log).unwrap();
         let start = std::time::Instant::now();
         let status = loop {
             if let Some(status) = game.try_wait().unwrap() {
