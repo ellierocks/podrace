@@ -9,7 +9,7 @@ use super::blocks::{bad, hash, long, read_at, restore, word, PAGE, ROWS};
 use super::game_files::{GameFile, Run, BLOCK};
 use super::old::{HEADER, MAGIC, UNIT, WORDS};
 
-const VERSION: u32 = 7;
+const VERSION: u32 = 8;
 /// Pages that are packed together.
 pub const PAGES: usize = 64;
 /// Every so many moments, a step has all that changed since a page was a whole one.
@@ -61,7 +61,7 @@ pub struct Directory {
     /// For each moment.
     pub states: Vec<Vec<u32>>,
     pub changes: Vec<Vec<(u32, What)>>,
-    /// Contents count from 1.
+    /// Contents count from 1, and a picture that is left out has none.
     pub assets: Vec<Vec<(u32, u32)>>,
     pub pictures: Vec<Vec<(u32, u32)>>,
 }

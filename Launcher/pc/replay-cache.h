@@ -6,7 +6,7 @@
 #include "replay-graphics.h"
 #include <windows.h>
 
-enum { REPLAY_CACHE_EVERY = 60 };
+enum { REPLAY_CACHE_EVERY = 120 };
 // A game that makes a video only goes to the moment that its part starts after. It adds nothing to the file, and plays
 // from the start if there is none or it doesn't fit.
 typedef enum { CACHE_WATCH, CACHE_PREPARE, CACHE_FILM } CacheUse;
@@ -37,6 +37,7 @@ BOOL replay_cache_sound(GraphicsContent *content);
 // What the game froze at a step to show from then on, for a pause or a wipe. Lasts until the next call.
 void replay_cache_freeze(unsigned step, const GraphicsContent *content);
 BOOL replay_cache_frozen(unsigned step, GraphicsContent *content);
+BOOL replay_cache_redraws(unsigned step); // It did then, but the picture isn't there, as the pause was a short one.
 unsigned replay_cache_froze(unsigned step); // The last one up to this step at which it did, or 0.
 // What replay_graphics_exposures() had at the first moment from this step on, or at the last one.
 BOOL replay_cache_exposures(unsigned step, GraphicsContent *content);

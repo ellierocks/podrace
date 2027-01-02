@@ -133,7 +133,7 @@ pub fn make(folder: &Path, seed: u32) -> PathBuf {
 
     let mut game = Game { now: vec![vec![0; PAGE]; COUNT], full: vec![0; COUNT], was: vec![ZERO; COUNT], ..Default::default() };
     let mut header = old::MAGIC.to_vec();
-    for word in [6, 0x2c00_0000, 0x2000_0000, 0x2800_0000, COUNT as u32, MOMENTS as u32 * 60] {
+    for word in [7, 0x2c00_0000, 0x2000_0000, 0x2800_0000, COUNT as u32, MOMENTS as u32 * 60] {
         header.extend((word as u32).to_le_bytes());
     }
     header.resize(64, 0);
@@ -193,9 +193,15 @@ pub fn make(folder: &Path, seed: u32) -> PathBuf {
         let sound = game.content([0; 5], &sound);
         let everything: Vec<u8> = game.now.concat();
         let mut state = vec![m as u32 * 60 + 60, blocks::hash(&everything) as u32, list.len() as u32, assets.len() as u32, pictures.len() as u32];
-        state.extend([m as u32 / 5 * 300, mirror, 0, sound, random.below(2) as u32]);
+        // Every other pause is a long one, and a room begins in one of the others.
+        let why = match m % 18 {
+            0 if m == 36 => old::FROZEN | old::NEEDED,
+            0 | 9..13 => old::FROZEN,
+            _ => 0,
+        };
+        state.extend([m as u32 / 5 * 300, mirror, 0, sound, why, random.below(2) as u32]);
         state.extend((0..36).map(|i| if i % 9 == 0 { random.next() % 50 } else { i }));
-        assert_eq!(state.len(), 46);
+        assert_eq!(state.len(), 47);
         let bytes: Vec<u8> = state.iter().copied().chain(list.iter().chain(&assets).chain(&pictures).flat_map(|(a, b)| [*a, *b])).flat_map(u32::to_le_bytes).collect();
         let at = game.add(&bytes) - (game.file.len() / 16) as u32;
         game.part.resize(game.part.len().next_multiple_of(16), 0);
@@ -229,6 +235,49 @@ fn a_packed_file_has_all_of_the_other() {
         let files = packed::game_files(&packed_path(&moments)).unwrap();
         assert_eq!(files.iter().map(|file| &file.name[..]).collect::<Vec<_>>(), ["lego_data/Levels/room.nup"]);
     }
+}
+
+/// What a pause takes, and that one is left out only where a jump can start before it instead.
+#[test]
+fn short_pauses_are_left_out() {
+    let moment = |frame: u32, exposures: u32, why: u32, pictures: &[(u32, u32)]| {
+        let mut state = vec![0; old::WORDS];
+        (state[old::FRAME], state[old::EXPOSURES], state[old::WHY]) = (frame, exposures, why);
+        Moment { state, pictures: pictures.to_vec(), ..Default::default() }
+    };
+    use old::{LeftOut, FROZEN, NEEDED};
+    const NOTHING: [Vec<u32>; 3] = [const { Vec::new() }; 3];
+    let find = |all: &[Moment]| {
+        let LeftOut { moments, pictures, places } = LeftOut::find(all);
+        [moments, pictures, places].map(|set| {
+            let mut all: Vec<_> = set.into_iter().collect();
+            all.sort();
+            all
+        })
+    };
+    let pause = |exposures, why| {
+        [moment(120, 5, 0, &[]), moment(240, exposures, why, &[(130, 7)]), moment(360, exposures, 0, &[]), moment(480, exposures, 0, &[])]
+    };
+    assert_eq!(find(&pause(5, FROZEN)), [vec![240], vec![130], vec![7]]);
+    // It was over before the next moment.
+    assert_eq!(find(&pause(5, 0)), [vec![], vec![130], vec![7]]);
+    // A room begins in it, or has HDR.
+    assert_eq!(find(&pause(5, FROZEN | NEEDED)), NOTHING);
+    assert_eq!(find(&pause(6, FROZEN)), NOTHING);
+    // A longer one, and one that lasts to the end or from the start.
+    let mut long = pause(5, FROZEN);
+    long[2].state[old::WHY] = FROZEN;
+    assert_eq!(find(&long), NOTHING);
+    assert_eq!(find(&pause(5, FROZEN)[..2]), NOTHING);
+    assert_eq!(find(&pause(5, FROZEN)[1..]), NOTHING);
+    // A moment is from before its step, so the one at 240 shows the first of these, and 360 the second.
+    let two = [moment(120, 5, 0, &[]), moment(240, 5, FROZEN, &[(130, 7)]), moment(360, 5, FROZEN, &[(240, 8)]), moment(480, 5, 0, &[])];
+    assert_eq!(find(&two), [vec![240, 360], vec![130, 240], vec![7, 8]]);
+    // One after the other, until the way would get too long. The fourth has the first one's picture, which stays for it.
+    let mut many = vec![moment(120, 5, 0, &[])];
+    many.extend((1..6).map(|i| moment(120 + i * 120, 5, FROZEN, &[(10 + i * 120, if i == 4 { 1 } else { i })])));
+    many.push(moment(840, 5, 0, &[]));
+    assert_eq!(find(&many), [vec![240, 360, 480, 720], vec![130, 250, 370, 610], vec![2, 3, 5]]);
 }
 
 /// The disc's names are in upper case, and Linux is strict.
@@ -271,7 +320,7 @@ fn damage_in_a_packed_file_is_noticed() {
     let path = packed_path(&moments);
     let whole = fs::read(&path).unwrap();
     let mut random = Random(5);
-    let mut looked = Old::open(&moments).unwrap();
+    let mut looked = Old::to_pack(&moments).unwrap();
     check(&mut looked, &path, folder.path()).unwrap();
     for _ in 0..60 {
         let at = 64 + random.below(whole.len() - 64);
@@ -315,7 +364,7 @@ fn the_one_for_the_game_is_as_this_makes_it() {
         fs::copy(packed_path(&moments), golden.join("run.packed")).unwrap();
         fs::copy(folder.path().join("lego_data/Levels/room.nup"), golden.join("lego_data/Levels/room.nup")).unwrap();
     }
-    check(&mut Old::open(&moments).unwrap(), &golden.join("run.packed"), golden).unwrap();
+    check(&mut Old::to_pack(&moments).unwrap(), &golden.join("run.packed"), golden).unwrap();
 }
 
 #[test]

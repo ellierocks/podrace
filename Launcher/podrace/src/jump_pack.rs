@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 //! Packs the file of moments that lets a PC replay go anywhere at once (pc/replay-cache.c). The hidden game writes it
-//! in a hurry. Once it's done, this makes one of a quarter of the size from it, which the game reads as quickly
+//! in a hurry. Once it's done, this makes one of a sixth of the size from it, which the game reads as quickly
 //! (pc/replay-packed.h). What the game's own files have is only referred to, pages are kept as how they differ from the
 //! moment before, and the rest is packed better and more of it together.
 //!
@@ -157,7 +157,7 @@ fn folder(moments: &Path) -> &Path {
 
 /// Makes the packed one beside it, and looks at all of that. The caller removes the other. Returns how large they are.
 pub fn pack(moments: &Path, game: &Path) -> io::Result<(u64, u64)> {
-    let mut old = Old::open(moments)?;
+    let mut old = Old::to_pack(moments)?;
     let mut noted = Noted::new();
     each(&mut old, |data| {
         noted.note(data);
@@ -318,6 +318,9 @@ fn write(old: &mut Old, game: &GameFiles, mut runs: VecDeque<Vec<Run>>, file: Fi
             writer.pack(part, true, Vec::new())?;
         }
         let mut number = |at: u32| -> io::Result<u32> {
+            if at == 0 {
+                return Ok(0);
+            }
             if let Some(number) = contents.get(&at) {
                 return Ok(*number);
             }
@@ -329,9 +332,7 @@ fn write(old: &mut Old, game: &GameFiles, mut runs: VecDeque<Vec<Run>>, file: Fi
         let (assets, pictures) = (list(&moment.assets)?, list(&moment.pictures)?);
         let mut state = moment.state;
         for place in &PLACES {
-            if state[*place] != 0 {
-                state[*place] = number(state[*place])?;
-            }
+            state[*place] = number(state[*place])?;
         }
         writer.directory.changes.push(changes);
         writer.directory.assets.push(assets);
@@ -443,6 +444,9 @@ fn check(old: &mut Old, path: &Path, game: &Path) -> io::Result<()> {
             }
         }
         let mut compare = |at: u32, number: u32| -> io::Result<()> {
+            if at == 0 {
+                return same(number == 0);
+            }
             let next = contents.len() as u32 + 1;
             let known = *contents.entry(at).or_insert(number);
             same(known == number)?;

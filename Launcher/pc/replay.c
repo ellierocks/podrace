@@ -669,10 +669,11 @@ static BOOL can_undo(uint32_t target) {
 
 // How many of the steps before one that is shown have to be drawn. Shiny characters reflect the last step's picture,
 // where they reflect the one before it. Further back than this it's too small to see.
+enum { MOST_REFLECTIONS = 4 };
 static unsigned reflections(unsigned at) {
     BOOL before, after;
     replay_cache_shiny(at, &before, &after);
-    return before || after || replay_graphics_shiny(at) ? 4 : 1;
+    return before || after || replay_graphics_shiny(at) ? MOST_REFLECTIONS : 1;
 }
 
 enum { MAX_PAST_END = 3600 };
@@ -931,6 +932,9 @@ static BOOL skip_to_video(void) {
     GraphicsContent sound;
     if (!at)
         return FALSE;
+    const uint32_t froze = replay_cache_froze(video_first);
+    if (froze > at && replay_cache_redraws(froze))
+        video_pause = froze;
     if (!replay_cache_sound(&sound) || !replay_audio_go_on(sound.data, sound.size))
         say("a sound is missing at frame %u", at);
     step_flag = replay_text.on ? NULL : room_flag;
@@ -1247,6 +1251,10 @@ BOOL replay_reflected(void) {
         return FALSE;
     for (unsigned i = reflections(frame); i; --i)
         if (seek_target == frame + i || on_the_way == frame + i || replay_cache_due(frame + i))
+            return TRUE;
+    // A pause may begin with something shiny in view that no moment around it has.
+    for (unsigned i = MOST_REFLECTIONS; i && seek_target; --i)
+        if (frame + i <= seek_target && replay_cache_redraws(frame + i))
             return TRUE;
     // The next may be one whose picture the game keeps, and that isn't known before it.
     if (preparing && replay_graphics_mirrored() == frame)

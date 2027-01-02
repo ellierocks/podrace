@@ -560,8 +560,28 @@ What was found on the way:
 - On a hard disk a jump took 1.2 to 3.4 s at first. Three things changed that: referring to a game file only where 128 KB or more of it are
   used together (7 MB more for that run), reading what a jump needs in the order on the disk, and reading everything else from the
   game's files once in the meantime.
-- Of the packed file for 28 minutes, 41 MB are pictures of the screen for pauses and wipes, and 32 MB are changed pages.
-- A moment every 120 frames in place of 60 makes a jump take 18 ms in place of 14, and every 240 takes 25.
+- Of the packed file for 28 minutes, 41 MB were pictures of the screen for pauses and wipes, and 32 MB were changed pages.
+
+**Half as many moments, and no short pauses.** Later that day the hidden game kept a moment every 120 frames in place of 60, and the
+packer left out pauses and wipes of up to 120 frames. In the same run, both versions in turns:
+
+| | Before | After |
+|---|---:|---:|
+| The file for that run | 104 MB | 61 MB |
+| The run of 64:12 | 165 MB | 90 MB |
+| Those two and eight shorter ones, the shortest of them hardly smaller | 335 MB | 207 MB |
+| A jump, 2 × 299 places: median, 90% and 99% within, slowest | 17.2, 25.4, 34.9, 42.7 ms | 23.5, 38.4, 56.5, 62.9 ms |
+| Into pauses that are left out, 299 places | 16.7, 25.0, 32.9, 41.8 ms | 25.7, 40.6, 58.3, 60.4 ms |
+| To places that have a moment, as while dragging, 2 × 252 places | 11.1, 13.2, 16.4, 17.7 ms | 11.1, 13.1, 16.1, 17.1 ms |
+| With only two processor threads, 149 places | 31.6, 42.4, 56.9, 61.8 ms | 36.9, 55.0, 77.4, 81.5 ms |
+
+- The older files of five runs, packed in each way: 324 MB as before, 261 with half the moments, 253 without the short pauses, 197 with both.
+- Of a jump, 8 ms are for loading the moment and 6 for drawing. Each frame on the way to the place takes 0.2 ms, or 0.1 to 0.35
+  depending on the room. Most of that is the game's own code.
+- The file for that run now has 24 MB of changed pages, 11 of whole pages, 17 of pictures for the 75 pauses that stay, and 8 of other contents.
+- Leaving out pauses of up to 240 frames would take another 4 MB off the five.
+- A third of the changed pages is the game's pool of particles. Nearly all of what changes there are new ones that are still in view.
+- Sorting the bytes of each number by their place made 14 of 5,062 blocks smaller.
 
 **After an update** the launcher, opened on Replays, had that run filled in after 44 s, before anyone watched it. Watched right
 away instead, with the hidden game beside it, a jump to 22:34 took 10.7 s.

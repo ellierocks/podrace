@@ -399,11 +399,11 @@ pub fn play_live(
     )
 }
 
-/// Half an hour takes about 100 MB once it's packed.
-const MOST_BYTES: u64 = 1536 << 20;
+/// Half an hour takes about 60 MB once it's packed.
+const MOST_BYTES: u64 = 1 << 30;
 /// How many times larger one is that hasn't been packed. It counts as if it had been: a run that is watched as soon
 /// as it ends may have several, and none of it should go for that.
-const UNPACKED: u64 = 4;
+const UNPACKED: u64 = 6;
 
 /// `prune` goes by when it was used.
 fn used(moments: &Path) {

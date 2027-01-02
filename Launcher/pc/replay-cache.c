@@ -156,7 +156,7 @@ typedef struct {
 } Header;
 _Static_assert(sizeof(Header) == FIRST * UNIT, "The first part follows the header");
 static const char magic[] = "PODRSEEK";
-enum { VERSION = 6, PART = 0x54524150 };
+enum { VERSION = 7, PART = 0x54524150 };
 extern IMAGE_DOS_HEADER __ImageBase;
 
 typedef struct {
@@ -175,13 +175,16 @@ typedef struct {
 typedef struct {
     uint32_t frame, hash, pages, assets, pictures; // hash: the game's state, as a recording has it.
     uint32_t mirrored, mirror, exposures, sound; // The step that the mirror is for, and where the contents are, or 0.
+    uint32_t why;                                // For the launcher, as it packs: see below.
     int32_t flag;
     ReplayAudio audio;
     ReplayText text;
 } State; // Then a Change for each page, asset and frozen picture.
 _Static_assert(sizeof(State) == (PACKED_STATE + 3) * 4 && offsetof(State, mirrored) == 5 * 4, "The launcher takes it apart");
+// The moment is there for more than quicker jumps, or shows what the game froze.
+enum { WHY_NEEDED = 1, WHY_FROZEN = 2 };
 typedef struct {
-    uint32_t what, at; // what: a picture's step.
+    uint32_t what, at; // what: a picture's step. at: 0 for a picture that the game has to draw again.
 } Change;
 
 typedef struct {
@@ -1066,7 +1069,14 @@ void replay_cache_freeze(unsigned step, const GraphicsContent *c) {
 BOOL replay_cache_frozen(unsigned step, GraphicsContent *c) {
     for (unsigned i = 0; store && store->fit == FITS && i < store->picture_count; ++i)
         if (store->pictures[i].what == step)
-            return find_content(store->pictures[i].at, c, TRUE);
+            return store->pictures[i].at && find_content(store->pictures[i].at, c, TRUE);
+    return FALSE;
+}
+
+BOOL replay_cache_redraws(unsigned step) {
+    for (unsigned i = 0; store && store->packed && store->fit == FITS && i < store->picture_count; ++i)
+        if (store->pictures[i].what == step)
+            return !store->pictures[i].at;
     return FALSE;
 }
 
@@ -1106,7 +1116,7 @@ static BOOL disk_is_full(void) {
     return GetDiskFreeSpaceExW(folder, &left, NULL, NULL) && left.QuadPart < 2ull << 30;
 }
 
-static void save(unsigned frame, int flag, uint32_t hash) {
+static void save(unsigned frame, int flag, uint32_t hash, BOOL needed) {
     static Change *changed;
     BYTE *changes = snapshot_changes(), page[PAGE];
     if (!changes || (!changed && !(changed = malloc(count * sizeof(*changed)))))
@@ -1160,8 +1170,8 @@ static void save(unsigned frame, int flag, uint32_t hash) {
         stop_writing("out of memory");
         return;
     }
-    *s = (State){frame, hash, n, assets, kept_count - assets, mirrored, mirror, exposures, sound, flag,
-                 replay_audio, replay_text};
+    *s = (State){frame, hash, n, assets, kept_count - assets, mirrored, mirror, exposures, sound,
+                 (needed ? WHY_NEEDED : 0) | (replay_graphics_frozen() ? WHY_FROZEN : 0), flag, replay_audio, replay_text};
     memcpy(s + 1, changed, n * sizeof(Change));
     memcpy((Change *)(s + 1) + n, kept, kept_count * sizeof(Change));
     unsigned state = at, state_size = part_size - (at - store->end) * UNIT;
@@ -1582,7 +1592,7 @@ void replay_cache_step(unsigned frame, int flag, uint32_t hash, BOOL needed) {
     }
     replay_cache_poll();
     if (writing && !store->given_up && frame > replay_cache_last())
-        save(frame, flag, hash);
+        save(frame, flag, hash, needed);
 }
 
 // What the threads that go to a moment share.
