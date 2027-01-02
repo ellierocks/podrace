@@ -484,6 +484,15 @@ jobs:
           cmake --build build --target dolphin-nogui tests --parallel "$(nproc)"
           ccache --show-stats
 
+      # To try a pull request's changes with, without building them (Launcher/README.md).
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: steps.changes.outputs.emulator != '' && github.event_name == 'pull_request'
+        with:
+          name: podrace-emulator-linux
+          path: build/Binaries/dolphin-emu-nogui
+          if-no-files-found: error
+          retention-days: 1
+
       - name: Unit tests
         if: steps.changes.outputs.emulator != '' && github.event_name != 'push'
         run: |

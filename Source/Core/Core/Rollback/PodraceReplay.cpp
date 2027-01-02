@@ -93,6 +93,25 @@ bool KnownVersion(u16 version)
 
 }  // namespace
 
+bool IsRepairedAfter(std::span<const u32> repairs, u32 frame)
+{
+  // The players compare a checksum within a second or two, and the repair follows at once.
+  constexpr u32 SOON = 300;
+  return std::ranges::any_of(repairs, [&](u32 at) { return at > frame && at - frame <= SOON; });
+}
+
+std::optional<u32> KeptPictureMarker(std::span<const Marker> markers, u32 frame)
+{
+  std::optional<u32> last;
+  for (const Marker& m : markers)
+  {
+    const bool begins = m.kind == kMarkerPause || (m.kind == kMarkerLoad && m.flags != 0);
+    if (begins && m.frame <= frame && m.frame >= last.value_or(0))
+      last = m.frame;
+  }
+  return last;
+}
+
 bool HasMagic(const std::string& path)
 {
   File::IOFile probe(path, "rb");

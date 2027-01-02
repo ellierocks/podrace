@@ -119,6 +119,17 @@ struct Marker
   s32 value = 0;
 };
 
+// Whether `frame` is from between a desync and the repair that came of it. `repairs` has the frames
+// that the repairs' markers are at. Until then the guest's file has the checksums of its own game,
+// which the repair threw away (LSW1.md, "Recovering a GameCube co-op run").
+bool IsRepairedAfter(std::span<const u32> repairs, u32 frame);
+
+// When a pause or a load begins, the game keeps a picture of the frame before. It shows that behind
+// its menu, or as the old room while it wipes to the next one (Lsw1Progress::shows_kept_picture).
+// Only the graphics card has it. This is the frame of the marker that the picture at `frame` came
+// with.
+std::optional<u32> KeptPictureMarker(std::span<const Marker> markers, u32 frame);
+
 struct RoomSplit
 {
   u32 start_frame = 0;
@@ -159,6 +170,8 @@ struct Lsw1Progress
   s32 level = -1;
   s32 pending = -1;
   bool paused = false;
+  // KeptPictureMarker says which.
+  bool shows_kept_picture = false;
   // What the game does with the memory card (NGCCARD_STATE_*).
   u32 card = 0;
   u32 free_play = 0;

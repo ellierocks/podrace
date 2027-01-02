@@ -1843,6 +1843,42 @@ TEST(PodraceReplayTest, RepairedBoundaryIsMarkedEvenWithMatchingChecksums)
   }
 }
 
+TEST(PodraceReplayTest, AWrongChecksumCountsAsRepairedOnlyShortlyBeforeARepair)
+{
+  using Rollback::PodraceReplay::IsRepairedAfter;
+  const std::vector<u32> repairs{1872, 9000};
+  EXPECT_TRUE(IsRepairedAfter(repairs, 1860));
+  EXPECT_TRUE(IsRepairedAfter(repairs, 8940));
+  // From the repair on, both files have the same checksums.
+  EXPECT_FALSE(IsRepairedAfter(repairs, 1872));
+  EXPECT_FALSE(IsRepairedAfter(repairs, 1920));
+  EXPECT_FALSE(IsRepairedAfter(repairs, 9000));
+  // No repair came of these.
+  EXPECT_FALSE(IsRepairedAfter(repairs, 600));
+  EXPECT_FALSE(IsRepairedAfter({}, 1860));
+}
+
+TEST(PodraceReplayTest, TheKeptPictureCameWithTheLastPauseOrLoad)
+{
+  using namespace Rollback::PodraceReplay;
+  const std::vector<Marker> markers{
+      {.frame = 100, .kind = kMarkerLevel, .value = 3},
+      {.frame = 200, .kind = kMarkerPause, .flags = 1},
+      {.frame = 300, .kind = kMarkerLoad, .flags = 1, .value = 4},
+      // The load ends, and the level changes. The wipe goes on.
+      {.frame = 307, .kind = kMarkerLoad, .value = 4},
+      {.frame = 307, .kind = kMarkerLevel, .value = 4},
+      {.frame = 400, .kind = kMarkerDesync},
+  };
+  EXPECT_EQ(KeptPictureMarker(markers, 199), std::nullopt);
+  EXPECT_EQ(KeptPictureMarker(markers, 200), 200u);
+  EXPECT_EQ(KeptPictureMarker(markers, 299), 200u);
+  EXPECT_EQ(KeptPictureMarker(markers, 300), 300u);
+  EXPECT_EQ(KeptPictureMarker(markers, 360), 300u);
+  EXPECT_EQ(KeptPictureMarker(markers, 5000), 300u);
+  EXPECT_EQ(KeptPictureMarker({}, 5000), std::nullopt);
+}
+
 TEST(PodraceReplayTest, ConsoleSaveChunkRoundTripsAndPopulatesInMemoryCard)
 {
   EXPECT_EQ(Rollback::ConsoleReplay::ClampCardMbits(1), Memcard::MBIT_SIZE_MEMORY_CARD_59);

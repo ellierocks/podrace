@@ -39,7 +39,9 @@ ninja -C build dolphin-emu-nogui dolphin-emu
 A debug launcher finds the emulator in `build/Binaries`. [The PC runner's README](pc/README.md#build-and-test) says how to get
 LLVM-MinGW, and DXVK on Linux. `Tools/podrace-package-linux.sh` builds the release zip.
 
-`Tools/podrace/configure-build.sh` sets up a smaller emulator build for its unit tests, with ccache.
+`Tools/podrace/configure-build.sh` sets up a smaller emulator build for its unit tests, with ccache. To try a change to the
+emulator, take the one that its pull request's `linux-emulator` check built, which GitHub keeps for a day:
+`gh run download RUN -n podrace-emulator-linux`, then link `Data/Sys` next to it.
 `Tools/podrace/fetch-submodules.sh` gets missing submodules.
 
 ## Testing

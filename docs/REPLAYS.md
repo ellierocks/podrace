@@ -178,6 +178,7 @@ When a replay reaches the end, Podrace says how it went.
 | **Not verified** or **Played (seeked, not verified)** | It reached the end, but you jumped, started from a chapter, or the recording has a part that can't be checked. Watch from the start without jumping |
 | **Played with 1 correction**, or more (PC) | It differed somewhere, and a state saved in the file put it right. The places are listed. Fine for watching, but not verified |
 | **Played, but the file has nothing to check it with** (PC) | The recording is too short, or has no checks in it |
+| **Not verified**, as the games were matched again (GameCube co-op) | The two games came apart during the run, and Podrace [put that right](../LSW1.md#recovering-a-gamecube-co-op-run). You can watch on past that |
 | **Stopped**, with a desync (GameCube) | From that frame on it no longer matched. You can still jump back and watch everything before |
 | **Failed** (PC) | It differed and couldn't go on |
 

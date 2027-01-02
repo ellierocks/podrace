@@ -648,8 +648,10 @@ The link retries missing chunks for up to ten seconds total. A failed repair, an
 within 600 frames or a third repair ends the match.
 
 Both recordings keep the original inputs and checksum evidence. A desync marker names the
-boundary where the games matched again. Playback may stop at a differing checksum. Even if
-all recorded checksums match during playback, a marked run cannot earn Verified.
+boundary where the games matched again. The guest's file also has the checksum its own game had
+just before that, which the inputs don't give. Playback passes over a differing checksum up to
+300 frames before the marker and stops at any other. Even if all recorded checksums match during
+playback, a marked run cannot earn Verified.
 
 To force one mismatch in a short headless pair, run
 `Tools/podrace/rollback-benchmark.py build/Binaries/dolphin-emu-nogui DISC NEW_DIRECTORY --test-repair --frames 2160 --hold-ms 0 --jitter-ms 0 --loss 0 --timeout 60`.

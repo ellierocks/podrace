@@ -1,0 +1,213 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""Check that a jump in a GameCube replay shows what playing there shows (ORCA.md, "Replays").
+
+  check-gc-seeking.py EMULATOR DISC            play, jump and compare
+  check-gc-seeking.py EMULATOR DISC --record   make gc-seeking/rooms.podrace again, for when the emulator
+                                               no longer plays the same inputs the same way
+
+EMULATOR is a dolphin-emu-nogui with Data/Sys beside it, and DISC the American version of the game.
+
+gc-seeking/rooms.podrace visits 16 rooms, pauses in 13 of them, and three times the game goes on to another
+room by itself. It is played once from its start, and meanwhile prepared as the launcher does. Then new
+viewings jump to these places, and each picture has to be the one that was played, to the bit:
+
+  play   in the middle of a room
+  exact  on a frame that has a stored state
+  pause  just after a pause begins, and two seconds into it
+  wipe   while one room wipes to the next
+
+gc-seeking/repaired.podrace is the guest's side of a co-op run with a desync that was put right, and has to
+play to its end. rollback-benchmark.py --test-repair (LSW1.md) makes such a run: give its ORCA_LINK_RECORD a
+name that ends in .podrace for a file this small.
+
+Takes about a minute and a half and 700 MB in ~/.cache, without a window or sound. Needs numpy and Pillow.
+"""
+import argparse
+import concurrent.futures
+import os
+import pathlib
+import re
+import shutil
+import statistics
+import struct
+import subprocess
+import tempfile
+
+import numpy as np
+from PIL import Image
+
+HERE = pathlib.Path(__file__).resolve().parent / "gc-seeking"
+ROOMS, REPAIRED = HERE / "rooms.podrace", HERE / "repaired.podrace"
+# Too much for a /tmp that is in memory.
+CACHE = pathlib.Path.home() / ".cache/podrace"
+
+# Levels from the game's table. The test hook sends the players to the next one every 13 seconds.
+LEVELS = [2, 3, 4, 10, 18, 24, 38, 46, 54, 65, 77, 90, 102, 108, 112, 120]
+FIRST, EVERY = 2100, 780
+STARTS = [FIRST + EVERY * n for n in range(len(LEVELS))]
+END = FIRST + EVERY * len(LEVELS)
+# The game's own words: the level to load next, and how far a wipe has come.
+NEXT_LEVEL, WIPE = "804093B0", "80408F00"
+# A stored state every this many frames (MIN_STATE_GAP in LinkReplay.cpp).
+STATE_EVERY = 60
+# PodraceReplay.h
+MARKERS, LOAD, PAUSE = 8, 2, 3
+
+
+def level_changes():
+    """The recording doesn't have them, as they aren't inputs."""
+    return [line for start, level in zip(STARTS, LEVELS)
+            for line in (f"poke {start} 0x{NEXT_LEVEL} {level}", f"poke {start} 0x{WIPE} 0x3F800000")]
+
+
+def inputs():
+    """Through the menus to the Diner, where player 2 joins. Then both run about in every room, and player 1
+    pauses."""
+    lines = ["500 540 1 DOWN", "560 563 1 A", "mash 700 1500 1 60 START", "mash 730 1500 1 60 A",
+             "1900 1903 2 START", "fuzz 1950 2090 1 11", "fuzz 1950 2090 2 22"]
+    for n, start in enumerate(STARTS, 1):
+        for player in (1, 2):
+            lines += [f"fuzz {start + 20} {start + 460} {player} {100 * player + n}",
+                      f"fuzz {start + 670} {start + 779} {player} {100 * player + 200 + n}"]
+        lines += [f"{start + 480} {start + 483} 1 START", f"{start + 640} {start + 643} 1 START"]
+    return lines
+
+
+def markers(recording):
+    """[(frame, kind, flags)] of what happened in a recording."""
+    data, at, found = recording.read_bytes(), 8, []
+    while at + 5 <= len(data):
+        tag, length = struct.unpack_from("<BI", data, at)
+        if tag == MARKERS:
+            found += [m[:3] for m in struct.iter_unpack("<IBBHi", data[at + 5:at + 5 + length])]
+        at += 5 + length
+    return sorted(found)
+
+
+def places():
+    """{frame: what it is there}."""
+    found = {start + 400: "play" for start in STARTS[::2]}
+    found |= {start + 7 * STATE_EVERY: "exact" for start in STARTS[1::3]}
+    seen = markers(ROOMS)
+    for frame in [frame for frame, kind, _ in seen if kind == PAUSE][::3]:
+        found |= {frame + 2: "pause", frame + 122: "pause"}
+    for frame, kind, begins in seen:
+        if kind == LOAD and begins and frame > FIRST and frame not in STARTS:
+            found |= {frame + after: "wipe" for after in (3, 18, 33)}
+    return dict(sorted(found.items()))
+
+
+def run(args, name, script=(), video="Null", **settings):
+    """Runs the emulator in a directory of its own. Returns its log."""
+    directory = args.output / name
+    directory.mkdir(parents=True)
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("ORCA_", "YG_", "PODRACE_"))}
+    env |= {"ORCA_SESSION": "1", "ORCA_NO_LOCAL_INPUT": "1", "ORCA_LINK_REPLAY_CACHE": str(args.output / "states")}
+    env |= {key: str(value) for key, value in settings.items()}
+    if script:
+        (directory / "script.txt").write_text("\n".join(script) + "\n")
+        env["YG_INPUT"] = str(directory / "script.txt")
+    command = [args.emulator, "-p", "headless", "-u", directory, "-v", video,
+               "-C", "Dolphin.DSP.Backend=No Audio Output", "-C", "Logger.Logs.ROLLBACK=True",
+               "-C", "Logger.Options.Verbosity=4", "-C", "Logger.Options.WriteToConsole=True",
+               "-e", args.disc]
+    # Preparing stops when its stdin closes.
+    with (directory / "log.txt").open("wb") as log, \
+            subprocess.Popen(command, env=env, stdin=subprocess.PIPE, stdout=log, stderr=log) as child:
+        try:
+            child.wait(timeout=300)
+        except subprocess.TimeoutExpired:
+            child.kill()
+            raise SystemExit(f"{name}: the emulator didn't stop") from None
+    return (directory / "log.txt").read_text(errors="replace")
+
+
+def record(args):
+    run(args, "recorded", inputs() + level_changes(), ORCA_SOLO=1, ORCA_LINK_RECORD=args.output / "rooms.podrace",
+        YG_EXIT_AFTER=END + 20)
+    shutil.copy(args.output / "rooms.podrace", ROOMS)
+    print(f"{ROOMS}: {ROOMS.stat().st_size} bytes, places {places()}")
+
+
+def watch(args, name, shots, **settings):
+    """Watches the rooms. Returns the log and {frame: picture}."""
+    log = run(args, name, level_changes(), "Vulkan", ORCA_LINK_REPLAY=ROOMS, ORCA_LINK_REPLAY_VIEW="close",
+              ORCA_LINK_REPLAY_FOLLOW=1, YG_SHOT_AT=",".join(map(str, shots)), **settings)
+    return log, {int(path.stem[1:]): path for path in (args.output / name).glob("ScreenShots/*/f*.png")}
+
+
+def jump(args, frame):
+    """Jumps to a frame. Returns its picture, the milliseconds that took and how many frames were replayed."""
+    # The test hook calls the first frame that a viewing lands on 0.
+    for name, shot in ((f"jump-{frame}", frame), (f"jump-{frame}-first", 0)):
+        log, pictures = watch(args, name, [shot], ORCA_LINK_REPLAY_FROM=frame, YG_EXIT_AFTER=frame + 6)
+        if shot in pictures:
+            landed = re.search(rf"Replay: at frame {frame} in (\d+) ms, (\d+) of them replayed", log)
+            return pictures[shot], int(landed[1]), int(landed[2])
+    raise SystemExit(f"a jump to frame {frame} made no picture")
+
+
+def how_it_ended(log):
+    match = re.search(r"Replay: ended at frame (\d+) \((.*)\): \d+ checksums matched", log)
+    return match[2] if match else "the emulator stopped"
+
+
+def check(args):
+    spots = places()
+    faults = []
+    # One more than the jumps, for the run that is played meanwhile.
+    with concurrent.futures.ThreadPoolExecutor(args.jobs + 1) as pool:
+        played = pool.submit(watch, args, "played", spots, YG_EXIT_AFTER=END)
+        repaired = pool.submit(run, args, "repaired", ORCA_LINK_REPLAY=REPAIRED, ORCA_LINK_REPLAY_PREPARE=1)
+        end = how_it_ended(run(args, "prepared", level_changes(), ORCA_LINK_REPLAY=ROOMS,
+                               ORCA_LINK_REPLAY_PREPARE=1))
+        if not end.startswith("end of the replay"):
+            raise SystemExit(f"{ROOMS.name} doesn't play to its end: {end}. If the emulator was changed to play the "
+                             "same inputs another way, make it again with --record.")
+        jumps = dict(zip(spots, pool.map(lambda frame: jump(args, frame), spots)))
+        _, right = played.result()
+    for kind in ("play", "exact", "pause", "wipe"):
+        frames = [frame for frame, what in spots.items() if what == kind]
+        wrong = []
+        for frame in frames:
+            picture, _, replayed = jumps[frame]
+            a, b = (np.asarray(Image.open(path).convert("RGB")) for path in (right[frame], picture))
+            share = (a != b).any(axis=2).mean()
+            if share:
+                wrong.append(f"  {frame}: {share:.1%} of the picture differs")
+                Image.fromarray(np.hstack((a, b))).save(args.output / f"{kind}-{frame}.png")
+            if kind == "exact" and replayed % STATE_EVERY:
+                wrong.append(f"  {frame}: no state is stored there any more, so this checks nothing")
+        print(f"{kind:5} {len(frames) - len(wrong)} of {len(frames)} the same", *wrong, sep="\n")
+        faults += wrong
+    end = how_it_ended(repaired.result())
+    if end.startswith("end of the replay"):
+        print(f"{REPAIRED.name} plays to its end")
+    else:
+        faults.append(REPAIRED.name)
+        print(f"{REPAIRED.name} doesn't play to its end: {end}")
+    times = [ms for _, ms, _ in jumps.values()]
+    print(f"a jump took {statistics.median(times):.0f} ms, at most {max(times)}")
+    if faults:
+        raise SystemExit(f"{len(faults)} faults" + (f", with pictures in {args.output}" if args.kept else ""))
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("emulator", type=pathlib.Path)
+    parser.add_argument("disc", type=pathlib.Path)
+    parser.add_argument("-o", "--output", type=pathlib.Path, metavar="DIR",
+                        help="a new directory to keep the logs and pictures in, with those that differ side by side")
+    parser.add_argument("--jobs", type=int, default=4, help="jumps at once")
+    parser.add_argument("--record", action="store_true", help="make rooms.podrace again")
+    args = parser.parse_args()
+    args.emulator, args.kept = args.emulator.resolve(), args.output is not None
+    CACHE.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="gc-seeking-", dir=CACHE) as temp:
+        args.output = (args.output or pathlib.Path(temp)).resolve()
+        (record if args.record else check)(args)
+
+
+if __name__ == "__main__":
+    main()
