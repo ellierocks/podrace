@@ -140,7 +140,8 @@ def pictures(only):
         listed = ",".join(map(str, part))
         places = [3250 + 1500 * i + into for i in range(len(part)) for into in (20, 700, 1480)]
         random.Random(len(places)).shuffle(places)
-        yield (f"pictures:{listed}", f"--rooms {listed} --roam --pauses --fast --record SAVES/run.podrace-pc",
+        # With other random pads, the pauses can end in a crash of the game's own, or a room is never reached.
+        yield (f"pictures:{listed}", f"--rooms {listed} --roam --pauses --soak 2 --fast --record SAVES/run.podrace-pc",
                f"--rooms {listed} --roam --play SAVES/run.podrace-pc --expect 6 --pictures "
                f"--seeks {','.join(map(str, places))}")
 

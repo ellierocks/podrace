@@ -1154,10 +1154,6 @@ static unsigned next_frozen(const Store *of, unsigned step, unsigned last) {
     return last;
 }
 
-BOOL replay_cache_froze(unsigned from, unsigned until) {
-    return store && store->fit == FITS && next_frozen(store, from, UINT_MAX) <= until;
-}
-
 unsigned replay_cache_lacks(unsigned part, unsigned step) {
     const Store *of = part < store_count && stores[part].packed ? &stores[part] : NULL;
     const Change *froze = of ? frozen_before(of, step) : NULL;

@@ -572,6 +572,7 @@ static void picture(void) {
         p = NULL;
     if (p) {
         IUnknown *object = asset(p->asset)->object;
+        replay_froze();
         p->picture = TRUE;
         renumber(p, object ? object : blank(p));
     }

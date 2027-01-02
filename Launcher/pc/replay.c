@@ -29,6 +29,7 @@ enum {
     MAX_DESYNCS = 64,
     DRAG_STEPS = 120,
     STEP_PRECAPTURE = 16,         // Keep last 16 frames in snapshot ring for instant ',' step-back
+    STEP_NEAR = 600,              // How many a step back may play again, which takes about 0.1 s
     SPEED_COUNT = 6,
     DEFAULT_SPEED_INDEX = 2,      // 1.0x
 };
@@ -197,6 +198,7 @@ static double next_on_the_way_ms;
 static double landed_ms; // When the place was asked for that the next picture shows, or 0.
 static BOOL landed;
 static uint32_t undo_start, undo_end;
+static uint32_t undo_froze; // The last of those steps at which the game froze the screen, or 0.
 static struct {
     ReplayAudio audio;
     BYTE *rest;
@@ -485,7 +487,7 @@ static void check(const uint32_t words[STATE_WORDS], uint32_t actual) {
 static void leave_history(void) {
     snapshot_reset();
     new_history = TRUE;
-    undo_start = undo_end = 0;
+    undo_start = undo_end = undo_froze = 0;
 }
 
 static BOOL load_moment(uint32_t at, int *flag) {
@@ -834,8 +836,9 @@ static BOOL handle_seek_request(unsigned part, uint32_t target) {
     BOOL shiny, later;
     replay_cache_shiny(target, &shiny, &later);
     BOOL reflects = before == 1 || (shiny && can_undo(target - before)) || !replay_cache_nearest(target);
-    // What the game froze took the place of what it had frozen before, and an earlier step may still show that.
-    BOOL gone = replay_cache_froze(target - before, frame);
+    // What the game froze took the place of what it had frozen before, and an earlier step may still show that. So it goes
+    // by a moment, unless none is near.
+    BOOL gone = undo_froze >= target - before && undo_froze <= frame && target - replay_cache_nearest(target) <= STEP_NEAR;
     if (here && target <= frame && !new_history && snapshot_allowed(step_flag) && can_undo(target) && reflects && !gone) {
         uint32_t from = target - before;
         while (!can_undo(from))
@@ -1283,6 +1286,7 @@ BOOL replay_preparing(void) { return playing && preparing; }
 BOOL replay_unseen(void) { return playing && (preparing || video_on()); }
 BOOL replay_skip_render(void) { return playing && skip_render; }
 BOOL replay_makes_picture(void) { return playing && seek_target && frame == making.last; }
+void replay_froze(void) { undo_froze = frame; }
 BOOL replay_reflected(void) {
     if (!playing || !skip_render)
         return FALSE;

@@ -39,7 +39,6 @@ BOOL replay_cache_sound(GraphicsContent *content);
 // What the game froze at a step to show from then on, for a pause or a wipe. Lasts until the next call.
 void replay_cache_freeze(unsigned step, const GraphicsContent *content);
 BOOL replay_cache_frozen(unsigned step, GraphicsContent *content);
-BOOL replay_cache_froze(unsigned from, unsigned until); // At any of these steps.
 // A packed file has no picture of it. Then the game makes it again on the way to a place that shows it.
 unsigned replay_cache_lacks(unsigned part, unsigned step); // The step that froze what has to be made for this one, or 0.
 void replay_cache_made(unsigned step, const GraphicsContent *content); // NULL if that can't be.

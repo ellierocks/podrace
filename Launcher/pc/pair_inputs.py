@@ -178,9 +178,7 @@ def soak(seat, seed, frames, analog=False):
 
 
 def visit(seat, seed, rooms, room_frames=ROOM_FRAMES, pauses=False):
-    # Random pads in one room after another, let go while each door opens. Player 1 may pause once in each, when two or
-    # three of the first rooms have something shiny in view. At some other times the fights after it end in the crash that
-    # tour.c names.
+    # Random pads in one room after another, let go while each door opens. Player 1 may pause once in each.
     for frame, mask in walk(seat):
         if frame >= 1360:
             break
