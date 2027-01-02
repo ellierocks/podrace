@@ -28,8 +28,9 @@ host.
    1. **Find your game.** On Linux, Podrace offers the copy it finds. Otherwise click **Choose folder…** and pick the folder
       with `LegoStarwars.exe`.
    2. **Your name**, as your partner sees it. Solo runs don't need one.
-   3. **Your controls.** Press a button on the controller you want. If you skip this, the keyboard works, and so does the first
-      controller you press a button on in the game. On Linux, click **Look for controllers** first.
+   3. **Your controls.** Press a button on the controller you want, then click **Use this controller**. With **Use the keyboard
+      for now**, the keyboard works, and so does the first controller you press a button on in the game. On Linux, click
+      **Look for controllers** first if it's there.
    4. **Try it.** Tick **Menus in English** if you want them. Start the game, check the picture, sound and controls, close it,
       then click **Yes, I'm ready**. On Linux the first start takes longer, while Podrace sets up its own Wine folder.
 
@@ -72,7 +73,7 @@ If the game closes in the middle of a Free Play or Minikit Rush run, tick **Cont
 to go on from what you last saved in it. That counts for one run, and the next starts afresh again.
 
 In a room the host's saves, game options and choice count, and the host keeps the progress. Podrace keeps the saves of the rooms you
-host apart from your solo saves.
+host apart from your solo saves. They begin as a copy of those, made for the first room you host.
 
 ## Loads
 
@@ -100,14 +101,14 @@ only change what you see.
 These are under *Settings → Game → Display*, and count from the next start. In a room each of you picks your own.
 
 - **Resolution:** how sharply the game draws, from 640 × 480 to 1600 × 1200. The picture is always 4:3 with black bars and
-  never stretched. **Game default** is the one saved in the game's own options.
+  never stretched. **Game default** is the one saved in the game's own options. As a guest it says **Same as the host's game**.
 - **Display mode:** **Fullscreen** responds the fastest. **Borderless window**, on Windows, fills the screen too and
   switches to other programs at once. **Window** is a normal window. None of them changes your desktop's resolution.
 - **Window position**, **Window size** and **Title bar**, in a window: open it in a corner, at an edge or in the middle. **As big as
   fits** makes it as tall as your screen allows next to the taskbar. With **Title bar** off it's only the picture, so
   the two together fill the height of the screen without black bars. On Linux, a tiling desktop may place it itself.
-- **Refresh rate**, in fullscreen on Windows: leave it on **Automatic**. The game runs at 60 fps, which divides evenly into
-  60, 120 or 240 Hz, and Automatic picks one of those. With G-Sync or FreeSync it may keep your screen's highest rate.
+- **Refresh rate**, in fullscreen on Windows: leave it on **Automatic (best)**. The game runs at 60 fps, which divides evenly into
+  60, 120 or 240 Hz, and it picks one of those. With G-Sync or FreeSync it may keep your screen's highest rate.
 - **VSync**, except in a window: on, the picture never tears. Off, it can feel a little quicker. It's on at first on Windows and
   off on Linux.
 - **Volume:** the whole game, movies too, also while you play.
@@ -123,7 +124,7 @@ The **Frame rate and ping** mod shows how many of the 60 frames a second you get
 - **It feels slow to respond:** use **Fullscreen**, and turn **VSync** off. The picture may tear.
 - **It stutters on a 75, 144 or 165 Hz screen:** set **Refresh rate** to 60 Hz, or to 120 or 240 Hz if
   your screen has it. The game runs at 60 fps, which doesn't divide evenly into the others. With G-Sync or
-  FreeSync, leave it on **Automatic**.
+  FreeSync, leave it on **Automatic (best)**.
 - **On a laptop:** plug it in, and pick the fastest power mode.
 - **Background recording and overlays:** try without them.
 - **On Linux,** see [Display](PC-LINUX.md#display) in its guide.
@@ -150,8 +151,8 @@ Levels, cutscenes and gameplay are the original game's. Podrace changes how it r
 
 ## If something goes wrong
 
-- **Solo ends at once with `code 1` on Windows:** `LegoStarwars.exe` may be set to run as administrator.
-  Turn that off in its *Properties → Compatibility*.
+- **The game couldn't start, on Windows:** click **Open the log**. If it says that `LegoStarwars.exe` is set to run as
+  administrator, turn that off in the file's *Properties → Compatibility*.
 - **The game froze:** wait 10 seconds before closing it, so the log can say where.
 - **`REPAIRED` shows on screen:** the two games differed and the guest's was corrected. You can play on and
   the run still counts, but please report it.

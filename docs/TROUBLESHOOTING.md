@@ -312,12 +312,13 @@ Nothing arrived from the other game for 30 seconds.
 **`REPAIRED`** or **`DESYNC`** in the corner of the game
 
 These don't end the run. `REPAIRED` means the two games differed and the guest's was corrected: play on,
-and please report it. `DESYNC` means they no longer match, so stop and start the run again.
+and please report it. The room then says **The games stopped matching and Podrace repaired it once**, or more often. `DESYNC` means
+they no longer match, so stop and start the run again.
 
-**The game stopped by itself** with the code 1, right after starting
+**The game couldn't start**, and no mod is named
 
 Click **Open the log**. If it says `LegoStarwars.exe is set to run as administrator`, turn that off in
-the file's *Properties → Compatibility*.
+the file's *Properties → Compatibility*. Otherwise check that the game's folder is still where it was.
 
 **The game couldn't start**, because of a mod
 
@@ -342,7 +343,7 @@ Otherwise it was recorded with a different disc revision, or with mods or codes 
 Use the same disc image as the recording. While the replay window is still open, you can jump back and
 watch everything before the frame that stopped matching.
 
-**Not verified** or **Played (seeked, not verified)** after watching a replay
+**Not verified** (GameCube), or **Unverified** in the controls (PC), while watching a replay
 
 **Verified** strictly means watching from start to end without jumping. Dragging the timeline, jumping, or
 watching from a chapter skips full verification. On GameCube, a mid-session split that starts from a saved
@@ -352,8 +353,7 @@ to check the whole run.
 **Failed** after watching someone else's PC replay, or one Podrace has no record of making
 
 **Watch** doesn't use the game states in a file Podrace doesn't know is yours, so it can't put a
-difference right. That includes your own runs from an older Podrace, and solo runs you finished after closing
-Podrace.
+difference right. That includes your own runs from an older Podrace.
 **Watch with corrections…**, under **…** beside the run, does. Only use it if you trust whoever made the file, because a file made to
 do harm could take over your PC that way.
 
@@ -435,7 +435,8 @@ In the second one:
 | `pc-game.log`, `pc-run.log`, `pc-replay.log` | The PC game's logs: solo, co-op and replays. Older ones have a number, and the highest is the newest |
 | `User` | The emulator's folder: controller setup, shader cache and logs |
 | `wine` | Linux: the Wine that Podrace keeps for the PC game. It downloads it again if you delete it |
+| `wine-wayland` | Linux: the other Wine, for [**Native Wayland**](PC-LINUX.md#native-wayland) |
 | `pc-wine` | Linux: the folder for a Wine you installed. Podrace makes it again if it needs it |
 
-**Open folder** on **Replays** opens the replays. While **GameCube** is chosen, *Settings → Advanced* opens the emulator's
+**More → Open folder** on **Replays** opens the replays. While **GameCube** is chosen, *Settings → Advanced* opens the emulator's
 folder and its logs.

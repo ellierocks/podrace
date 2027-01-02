@@ -13,6 +13,16 @@ An x86-64 PC and a 64-bit Vulkan driver, which most desktops have. SteamOS, Bazz
 - **Debian and Ubuntu:** `libvulkan1` and `mesa-vulkan-drivers` (AMD, Intel) or NVIDIA's own driver.
 - **Fedora:** `vulkan-loader` and `mesa-vulkan-drivers`, or `xorg-x11-drv-nvidia-libs` from RPM Fusion for NVIDIA.
 
+## Steam Deck
+
+We haven't tried Podrace on a Steam Deck. It should go like this, so please [tell us](https://github.com/ellierocks/podrace/issues)
+if it doesn't:
+
+1. Hold the power button and choose **Switch to Desktop**.
+2. [Install Podrace](../Readme.md#install) there and open **PC**. Wait until it has [its own Wine](#podraces-wine).
+3. In Steam, choose **Games → Add a Non-Steam Game to My Library…** and pick `podrace`. Started from Steam, the game gets the Deck's own
+   controls as a controller. Without that they're a mouse and keyboard on the desktop.
+
 ## Podrace's Wine
 
 The first time you open **PC**, Podrace downloads Valve's Proton without Steam, in

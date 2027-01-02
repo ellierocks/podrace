@@ -10,10 +10,14 @@ way whose loads are known to match: it needs Swiss and an SD card adapter in mem
 
 ## You need
 
-- The **USA disc** (`GL5E4F`, revision 0), and a Wii that reads GameCube discs and has GameCube controller ports.
+- The **USA disc** (`GL5E4F`, revision 0), and a Wii that reads GameCube discs and has GameCube controller ports. With any other
+  disc or revision, Podrace for Wii says so and doesn't start the game.
 - The **Homebrew Channel**.
 - A **FAT32 SD card**, in the slot on the front of the Wii. An hour takes about 3 MiB.
 - A GameCube controller, and your usual memory card in slot A.
+- To watch, check or save your runs as a video on your computer: the same game as a [disc image](GC-GUIDE.md#you-need), USA and
+  revision 0, set up under **GameCube** in Podrace. **Change setup** on **Play** shows the revision beside **Find your game**.
+  Without one, Podrace still copies your runs and shows their times.
 
 ## Put it on the card
 
@@ -27,10 +31,10 @@ older version. It is also on [its own release page](https://github.com/ellierock
 1. Put the SD card and the disc in the Wii. Leave both in until you turn the Wii off.
 2. Open **Podrace** in the Homebrew Channel. It shows [a menu](#the-menu): press **Start**.
 3. Play. Recording starts as the game boots. Resets and Load Game stay in it, so one recording can hold a whole evening.
-4. To stop, hold **L + R + Z + Down** on controller 1 until the bar at the top left is full. Let go, and turn the Wii off when
-   it is **green**.
+4. To stop, hold **L + R + Z + Down** on controller 1 for about a second and a half, until the bar at the top left is full. Let go,
+   and turn the Wii off when it is **green**. It is **yellow** while the last of the run is being written.
 
-If you turn the Wii off without stopping, you only lose the last moments, and the run is marked **Cut off**.
+If you turn the Wii off without stopping, you only lose the last moments. The run is marked **Cut off** and plays up to there.
 
 ## The menu
 
