@@ -636,23 +636,21 @@ static void begin_room(void) {
     }
 }
 
-// Experiment. Two clocks that only pictures go by, for animated textures, aren't in the recording's states. Each step adds
-// a tenth to one (51e2b0) and a sixtieth to the other (518cb0), but for those that are paused and the one that the pause
-// begins in. Done one by one, as the sums are rounded each time.
-static void move_clocks(uint32_t from, uint32_t to) {
+// Experiment. Two clocks that only pictures go by, for animated textures, aren't in the recording's states. 518cb0 adds to
+// `shown` right after 50fd40 has counted one more of the same steps, and that count is in the states. 51e2b0 adds to `drawn`
+// at the end of each step that leaves the game unpaused, which SUMMARY has. Done one by one, as the sums are rounded.
+static void move_clocks(uint32_t from, uint32_t to, uint32_t counted) {
     volatile float *drawn = (float *)0x77c0d4, *shown = (float *)0x2fc94fc;
     const float tenth = *(const float *)0x77c0d0, sixtieth = *(const float *)0x32956a4;
-    uint32_t c = 0;
-    BOOL before = FALSE, after = FALSE;
-    for (uint32_t at = from; at < to; ++at) {
+    BOOL after = FALSE;
+    for (uint32_t at = from, c = 0; at < to; ++at) {
         for (; c < rec->check_count && rec->checks[c].frame <= at + 1; ++c)
             after = rec->checks[c].words && get_u32(rec->checks[c].words + 3 * 4);
-        if (!after && !(before && at > from)) {
+        if (!after)
             *drawn += tenth;
-            *shown += sixtieth;
-        }
-        before = after;
     }
+    for (uint32_t i = 0; i < *(const uint32_t *)0x2f53e08 - counted; ++i)
+        *shown += sixtieth;
 }
 
 // Experiment: goes on by the recording's own states, from the start of each room.
@@ -675,7 +673,7 @@ static void hop(void) {
     if (!best)
         return;
     const char *why = NULL;
-    uint32_t from = frame;
+    uint32_t from = frame, counted = *(const uint32_t *)0x2f53e08;
     if (!snapshot_save(frame, *step_flag))
         return;
     if (!state_apply(&best->head, best->data + sizeof(best->head), &why)) {
@@ -684,7 +682,8 @@ static void hop(void) {
         return;
     }
     frame = best->head.frame;
-    move_clocks(from, frame);
+    move_clocks(from, frame, counted);
+    memcpy(*(void **)0x32b74a0, (void *)0x32b7300, 64); // The camera, on the game's heap. The last step left it as this.
     *step_flag = (int)best->head.flag;
     snapshot_save(frame, *step_flag);
     undo_start = undo_end = 0;
@@ -694,6 +693,42 @@ static void hop(void) {
     double done = pacing_now_ms();
     say("hop %u -> %u at %.0f ms, %.1f since the last, %.1f to put in", from, frame, done - began, now - last, done - now);
     last = done;
+}
+
+// Experiment: whether the recording's states are what the game has.
+static void compare_states(void) {
+    static int on = -1;
+    if (on < 0)
+        on = env_flag(L"PODRACE_PC_TEST_STATES");
+    static uint32_t next, same, other;
+    for (; on && next < rec->state_count && rec->states[next].head.frame <= frame; ++next) {
+        const State *s = &rec->states[next];
+        if (s->head.frame != frame || !snapshot_allowed(step_flag) || !snapshot_save(frame, *step_flag)) {
+            say("state at %u can't be compared", s->head.frame);
+            continue;
+        }
+        double began = pacing_now_ms();
+        uint32_t n = state_differs(&s->head, s->data + sizeof(s->head));
+        n ? ++other : ++same;
+        say("state at %u: %u words differ (%u same, %u not), %.1f ms", frame, n, same, other, pacing_now_ms() - began);
+    }
+}
+
+// Experiment: takes some of another game's memory, as dump_rest() wrote it: PODRACE_PC_TEST_GIVE=frame,from,to,from,to (hex).
+static void give(void) {
+    char all[2048], *at;
+    if (!GetEnvironmentVariableA("PODRACE_PC_TEST_GIVE", all, sizeof(all)) || strtoul(all, &at, 10) != frame)
+        return;
+    char name[64];
+    while (*at == ',') {
+        uint32_t from = strtoul(at + 1, &at, 16), to = strtoul(at + 1, &at, 16);
+        BOOL low = from < 0x20000000;
+        snprintf(name, sizeof(name), "..\\..\\dp\\0\\%s-%u.bin", low ? "all" : "arena", frame);
+        FILE *f = fopen(name, "rb");
+        say("gives %x to %x: %d", from, to, f && !fseek(f, from - (low ? 0x74f000 : 0x20000000), SEEK_SET) && fread((void *)from, 1, to - from, f) == to - from);
+        if (f)
+            fclose(f);
+    }
 }
 
 // Experiment: what snapshot.c doesn't have, at each of the places in PODRACE_PC_TEST_DUMP.
@@ -726,6 +761,44 @@ static void dump_rest(void) {
         fclose(f);
     }
     free(rest);
+    if (env_flag(L"PODRACE_PC_TEST_DUMP_ALL") && snapshot_changes()) {
+        snprintf(name, sizeof(name), "all-%u.bin", frame);
+        if ((f = fopen(name, "wb"))) {
+            fwrite((void *)0x74f000, 1, 0x33b0000 - 0x74f000, f);
+            fclose(f);
+        }
+        snprintf(name, sizeof(name), "arena-%u.bin", frame);
+        if ((f = fopen(name, "wb"))) {
+            unsigned n;
+            fwrite(snapshot_place(0, &n), 1, snapshot_arena_pages() * 4096, f);
+            fclose(f);
+        }
+        snprintf(name, sizeof(name), "heap-%u.bin", frame);
+        if ((f = fopen(name, "wb"))) {
+            for (DWORD *p = *(DWORD **)0x3015028; p; p = (DWORD *)p[0]) {
+                char what[64] = {0};
+                DWORD about[2] = {(DWORD)(p + 8), p[4]};
+                snprintf(what, sizeof(what), "%.50s", (char *)(p + 8) + p[4] + 12);
+                fwrite(about, 1, 8, f);
+                fwrite(what, 1, 64, f);
+                fwrite(p + 8, 1, p[4], f);
+            }
+            fclose(f);
+        }
+        unsigned own;
+        BYTE *mods = mods_local(&own);
+        snprintf(name, sizeof(name), "mods-%u.bin", frame);
+        if (mods && own && (f = fopen(name, "wb"))) {
+            fwrite(mods, 1, own, f);
+            fclose(f);
+        }
+        static unsigned left;
+        if (!left)
+            for (const char *c = places + 1; *c; ++c)
+                left += *c == ',';
+        if (!--left)
+            TerminateProcess(GetCurrentProcess(), 6);
+    }
 }
 
 static void capture_local_checkpoints(void) {
@@ -1095,7 +1168,9 @@ void replay_play_frame(PadWord out[2]) {
         again.frame = 0;
     }
     begin_room();
+    compare_states();
     hop();
+    give();
     dump_rest();
     capture_local_checkpoints();
     tour_step(frame);
@@ -1212,12 +1287,15 @@ void replay_pause_loop(void) {
     // The device also presents during startup, before the first recorded input.
     if (!playing || !frame || video_on())
         return;
+    if (test_next && !*test_next && !seek_target && !req_seek && env_flag(L"PODRACE_PC_TEST_QUIT"))
+        TerminateProcess(GetCurrentProcess(), 6);
     // pair.py drives the same controls a viewer uses, after each landing.
     if (test_next && *test_next && !seek_target && !req_seek) {
         char *start = test_next;
         unsigned target = strtoul(start, &test_next, 10);
-        if (start == test_next)
+        if (start == test_next) {
             test_next = NULL;
+        }
         else {
             if (*test_next == ',')
                 ++test_next;
