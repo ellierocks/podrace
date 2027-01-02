@@ -7,6 +7,7 @@ use crate::pc_input::{self, Kind};
 
 const PC_RELEASES: &str = "https://github.com/ellierocks/podrace/blob/main/docs/PC-GUIDE.md#you-need";
 const BUTTON: f32 = 44.0;
+pub(super) const ENGLISH: &str = "english-menus";
 
 const GAME: usize = 0;
 const NAME: usize = 1;
@@ -45,6 +46,11 @@ impl Setup {
     #[cfg(test)]
     pub(super) fn finish_controls(&mut self) {
         self.controls = true;
+    }
+
+    #[cfg(test)]
+    pub(super) fn finish_try(&mut self) {
+        (self.controls, self.tried) = (true, true);
     }
 }
 
@@ -406,6 +412,9 @@ impl App {
             (true, true) => "The game didn't start or close as it should. Try again, or save a report to send with a question.",
             (true, false) => "Did the picture, the sound and your controls all work?",
         });
+        if pc {
+            self.offer_english(ui);
+        }
         ui.horizontal_wrapped(|ui| {
             let mut start = false;
             let mut finish = false;
@@ -446,6 +455,20 @@ impl App {
                 }
             });
         }
+    }
+
+    /// The PC game is in Japanese, which its new players would only find out on its screen. It's the mod's own switch.
+    fn offer_english(&mut self, ui: &mut egui::Ui) {
+        let mods = &mut self.settings.pc_mods;
+        let mut on = mods.iter().any(|id| id == ENGLISH);
+        ui.horizontal_wrapped(|ui| {
+            let tick = checkbox(ui, &mut on, "Menus in English");
+            if tick.on_hover_text("You can change it later on Mods.").changed() {
+                mods.retain(|id| id != ENGLISH);
+                mods.extend(on.then(|| ENGLISH.into()));
+            }
+            ui.label(RichText::new("The game is in Japanese. Its story text and hints stay that way.").color(WEAK));
+        });
     }
 }
 

@@ -13,7 +13,8 @@ version has [its own guide](GC-GUIDE.md), in the same order.
   [what it needs](PC-LINUX.md). You don't have to install Wine.
 - **A controller or the keyboard.** [What works](CONTROLS.md#what-you-can-play-with).
 
-The game is in Japanese. The [English menus](MODS.md) mod puts its menus, prompts, names and shop in English.
+The game is in Japanese. The [English menus](MODS.md) mod puts its menus, prompts, names and shop in English, and the setup
+offers it. Story text and hints stay Japanese.
 
 You don't need to patch the game for more memory or set which processor cores it uses. Podrace does both on a private copy of
 the `.exe`, and leaves your game folder alone. Only the game's options file, `SWLEGO.BIN`, is updated after a co-op run you
@@ -29,8 +30,8 @@ host.
    2. **Your name**, as your partner sees it. Solo runs don't need one.
    3. **Your controls.** Press a button on the controller you want. If you skip this, the keyboard works, and so does the first
       controller you press a button on in the game. On Linux, click **Look for controllers** first.
-   4. **Try it.** Start the game, check the picture, sound and controls, then close it. On Linux the first
-      start takes longer, while Podrace sets up its own Wine folder.
+   4. **Try it.** Tick **Menus in English** if you want them. Start the game, check the picture, sound and controls, close it,
+      then click **Yes, I'm ready**. On Linux the first start takes longer, while Podrace sets up its own Wine folder.
 
 **Change setup** at the top of **Play** brings the steps back.
 
