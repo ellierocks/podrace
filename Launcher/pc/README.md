@@ -43,6 +43,9 @@ The PC runner uses the same contract as the emulator, so rooms treat both alike.
 
 ## How co-op runs
 
+This is [GGPO](https://www.ggpo.net)'s method in Podrace's own code, without GGPO's library.
+[How rollback works](../../docs/ROLLBACK.md) explains it from the start, and compares it with the GameCube version's.
+
 Each game repeats the last remote input for up to eight steps, and plays again from the first wrong prediction when the real
 input arrives. A fixed delay is 1 to 6 frames. The pause menu, saves, cutscenes and the fades
 between rooms are predicted too. Both games wait for real inputs only on the last step out of a room and while the next one
@@ -54,7 +57,8 @@ inputs. **Auto** is one frame, plus whatever part of the trip the slower PC can'
 (`follow()` in `lockstep.h`). Each packet carries the delays and the step they count from, which is further ahead than the other
 game can get without that packet, so both change on the same step. The log says `input delay 1->2, in loads 4->9, from step 1832`.
 
-The link is UDP over IPv4, with STUN, and IPv6, each on a socket of its own, with hole punching and no relay. Of IPv6 only the
+The link is UDP over IPv4, with STUN, and IPv6, each on a socket of its own, with hole punching and no relay. It isn't encrypted,
+unlike GameCube's: a packet counts only with the random number that this game gave its partner through the room. Of IPv6 only the
 address that the PC reaches the internet from is offered, as routers don't change it. The host times every address that answers for a
 second and takes the one with the lowest ping. The addresses of Tailscale, Hamachi and Radmin VPN only count after two seconds without another, as on GameCube
 they were seen to connect and then lose packets. An answer within 2 ms ends the wait. The first connection waits up to two minutes, for Wine's setup

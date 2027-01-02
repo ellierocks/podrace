@@ -37,12 +37,8 @@ and offers **Use this game**. **Choose folder…** takes any other folder.
 
 ## Controllers
 
-- **Xbox and other XInput controllers** work.
-- **DualSense and DualShock 4** work through Wine. With Steam Input running, one can be listed twice: pick either.
-- **A GameCube adapter** in Wii U mode works once Linux lets you open it. Podrace reads it by itself. gc2sdl works too.
-
-If one is missing, see [Troubleshooting](TROUBLESHOOTING.md#controller-doesnt-show-up-or-shows-up-twice). To bind numpad keys
-or Caps Lock, right-click the action and pick the key from the list.
+Xbox and PlayStation controllers work through Wine, and Podrace reads a GameCube adapter itself. [Controls](CONTROLS.md) is about
+all of them. If one is missing, see [Troubleshooting](TROUBLESHOOTING.md#controller-doesnt-show-up-or-shows-up-twice).
 
 ## Display
 

@@ -1,7 +1,11 @@
 # Working on Podrace
 
-Podrace is a Dolphin fork with its own launcher and room server, for LEGO Star Wars co-op. To report a problem, see
-[Troubleshooting](docs/TROUBLESHOOTING.md#reporting-a-bad-run) and open an [issue](https://github.com/ellierocks/podrace/issues).
+Podrace is rollback co-op for both versions of LEGO Star Wars: The Video Game. The GameCube version runs in a fork of the
+Dolphin emulator (`Source/`). The PC version is the game itself, with Podrace's DLL in it (`Launcher/pc/`). Both share one
+launcher and room server (`Launcher/`).
+
+To report a problem, see [Troubleshooting](docs/TROUBLESHOOTING.md#reporting-a-bad-run) and open an
+[issue](https://github.com/ellierocks/podrace/issues).
 
 ## Where to start
 
