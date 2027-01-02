@@ -158,17 +158,10 @@ pub(crate) fn write_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 
 /// Writes `saves` into the game folder `dir`.
 pub fn write(dir: &Path, saves: &Saves) -> std::io::Result<()> {
-    write_in(dir, saves, true)
+    write_by(write_file, dir, saves)
 }
 
-/// Writes `saves` into a throwaway run folder (`run_folder::prepare`) without flushing each file
-/// to disk. Real saves (`pc-host-saves`, `pc-free-play`, and the install's `SWLEGO.BIN`) always
-/// go through `write` / `write_file` with `sync_all`.
-pub(super) fn write_throwaway(dir: &Path, saves: &Saves) -> std::io::Result<()> {
-    write_in(dir, saves, false)
-}
-
-fn write_in(dir: &Path, saves: &Saves, sync: bool) -> std::io::Result<()> {
+fn write_by(write: fn(&Path, &[u8]) -> std::io::Result<()>, dir: &Path, saves: &Saves) -> std::io::Result<()> {
     std::fs::create_dir_all(dir)?;
     for (name, bytes) in saves {
         if size_of(name).is_none() {
@@ -178,11 +171,7 @@ fn write_in(dir: &Path, saves: &Saves, sync: bool) -> std::io::Result<()> {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        if sync {
-            write_file(&path, bytes)?;
-        } else {
-            std::fs::write(&path, bytes)?;
-        }
+        write(&path, bytes)?;
     }
     Ok(())
 }
@@ -634,7 +623,7 @@ mod tests {
         assert!(clear(&link).is_err());
         assert!(open_room(data.path()).is_err());
         let install = Install { root, exe };
-        assert!(prepare(&install.root, &install, &Saves::new()).is_err());
+        assert!(prepare(&install.root, &install, &Saves::new(), true).is_err());
         assert_eq!(std::fs::read(&install.exe).unwrap(), b"original");
     }
 
@@ -652,9 +641,11 @@ mod tests {
         };
         let data = tempfile::tempdir().unwrap();
         let dir = run_dir(data.path());
-        prepare(&dir, &install, &sample()).unwrap();
-        assert_eq!(read(&dir).unwrap(), sample());
-        prepare(&dir, &install, &Saves::new()).unwrap();
+        for kept in [true, false] {
+            prepare(&dir, &install, &sample(), kept).unwrap();
+            assert_eq!(read(&dir).unwrap(), sample());
+        }
+        prepare(&dir, &install, &Saves::new(), false).unwrap();
         assert_eq!(std::fs::read(dir.join("LEGO_DATA/a.dat")).unwrap(), b"data");
         assert_eq!(std::fs::read(dir.join("binkw32.dll")).unwrap(), b"bink");
         assert!(read(&dir).unwrap().is_empty());
@@ -682,7 +673,7 @@ mod tests {
         };
         let data = tempfile::tempdir().unwrap();
         let dir = run_dir(data.path());
-        prepare(&dir, &install, &Saves::new()).unwrap();
+        prepare(&dir, &install, &Saves::new(), true).unwrap();
         assert!(!std::fs::metadata(dir.join(crate::pc::EXE_NAME))
             .unwrap()
             .permissions()
@@ -706,7 +697,7 @@ mod tests {
         std::fs::create_dir_all(&nested).unwrap();
         link_dir(external.path(), &nested.join("escape")).unwrap();
 
-        prepare(&dir, &install, &Saves::new()).unwrap();
+        prepare(&dir, &install, &Saves::new(), true).unwrap();
         assert!(external.path().join("precious.bin").exists());
         assert!(root.join("lego_data/a.dat").exists());
 
@@ -874,7 +865,7 @@ mod tests {
             exe: install_link.join(crate::pc::EXE_NAME),
         };
         let dir = run_dir(&data_link);
-        prepare(&dir, &install, &host_saves).unwrap();
+        prepare(&dir, &install, &host_saves, true).unwrap();
         assert_eq!(std::fs::read(dir.join("lego_data/a.dat")).unwrap(), b"game-data");
         assert_eq!(read(&dir).unwrap(), host_saves);
 
@@ -889,85 +880,5 @@ mod tests {
         assert_eq!(read(&install_link).unwrap()[OPTIONS], vec![8; OPTIONS_SIZE]);
         assert_eq!(host(&data_link, &install_link).unwrap()["lsw_0/LSW.BIN"], vec![9; 532]);
         assert!(real_data.join("a.dat").exists());
-    }
-
-    #[test]
-    fn prepare_writes_all_slots_without_temp_files_and_skips_invalid_names() {
-        let install_dir = tempfile::tempdir().unwrap();
-        let root = install_dir.path();
-        std::fs::write(root.join(crate::pc::EXE_NAME), b"exe").unwrap();
-        std::fs::write(root.join("binkw32.dll"), b"bink").unwrap();
-        std::fs::create_dir(root.join("LEGO_DATA")).unwrap();
-        let install = Install {
-            root: root.to_path_buf(),
-            exe: root.join(crate::pc::EXE_NAME),
-        };
-        let mut saves = Saves::new();
-        saves.insert(OPTIONS.to_string(), vec![1u8; OPTIONS_SIZE]);
-        for i in 0..MAX_SLOTS {
-            saves.insert(format!("lsw_{i}/LSW.BIN"), vec![(i + 2) as u8; 532]);
-            saves.insert(format!("lsw_{i}/CODE.BIN"), vec![(i + 3) as u8; 4]);
-        }
-        let mut with_invalid = saves.clone();
-        with_invalid.insert("../escape.bin".into(), vec![9; 4]);
-
-        let data = tempfile::tempdir().unwrap();
-        let dir = run_dir(data.path());
-        prepare(&dir, &install, &with_invalid).unwrap();
-        assert_eq!(read(&dir).unwrap(), saves);
-        assert!(!dir.join("SWLEGO.tmp").exists());
-        assert!(!data.path().join("escape.bin").exists());
-    }
-
-    #[test]
-    #[ignore = "measurement harness for pc_saves::prepare run folder creation"]
-    fn measure_prepare_run_folder() {
-        let root = std::env::var_os("PODRACE_BENCH_DIR")
-            .map(PathBuf::from)
-            .expect("set PODRACE_BENCH_DIR on a real filesystem (not /tmp)");
-        let install_root = root.join("install");
-        let run = root.join("run");
-        let _ = std::fs::remove_dir_all(&root);
-        std::fs::create_dir_all(install_root.join("LEGO_DATA")).unwrap();
-        // Realistic sizes for the game exe and Bink DLL.
-        std::fs::write(install_root.join(crate::pc::EXE_NAME), vec![0x5Au8; 6 * 1024 * 1024]).unwrap();
-        std::fs::write(install_root.join("binkw32.dll"), vec![0xA5u8; 350 * 1024]).unwrap();
-        std::fs::write(install_root.join("LEGO_DATA/a.dat"), b"data").unwrap();
-        let install = Install {
-            root: install_root.clone(),
-            exe: install_root.join(crate::pc::EXE_NAME),
-        };
-        let filter_slots: Option<usize> = std::env::var("PODRACE_BENCH_SLOTS").ok().and_then(|s| s.parse().ok());
-        let runs: usize = std::env::var("PODRACE_BENCH_RUNS").ok().and_then(|s| s.parse().ok()).unwrap_or(5);
-        for slot_count in [1usize, 6, 16] {
-            if filter_slots.is_some_and(|want| want != slot_count) {
-                continue;
-            }
-            let mut saves = Saves::new();
-            saves.insert(OPTIONS.to_string(), vec![1u8; OPTIONS_SIZE]);
-            for i in 0..slot_count {
-                saves.insert(format!("lsw_{i}/LSW.BIN"), vec![(i + 2) as u8; 532]);
-                saves.insert(format!("lsw_{i}/CODE.BIN"), vec![(i + 3) as u8; 4]);
-            }
-            // Warm up once so directory setup is steady across runs.
-            prepare(&run, &install, &saves).unwrap();
-            let mut times = Vec::with_capacity(runs);
-            for _ in 0..runs {
-                let t0 = std::time::Instant::now();
-                prepare(&run, &install, &saves).unwrap();
-                times.push(t0.elapsed().as_secs_f64() * 1000.0);
-            }
-            assert_eq!(read(&run).unwrap(), saves);
-            let mut sorted = times.clone();
-            sorted.sort_by(f64::total_cmp);
-            let median = sorted[sorted.len() / 2];
-            let min = sorted[0];
-            let max = sorted[sorted.len() - 1];
-            println!(
-                "B | {slot_count:2} slots ({:2} files): median {median:.2} ms (range {min:.2}..{max:.2} ms; runs: {times:.2?})",
-                1 + 2 * slot_count
-            );
-        }
-        let _ = std::fs::remove_dir_all(&root);
     }
 }

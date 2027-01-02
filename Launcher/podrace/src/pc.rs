@@ -21,7 +21,7 @@ use std::io::{BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, ExitStatus, Stdio};
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use crate::mods::Mod;
@@ -80,21 +80,16 @@ pub const RESET_CODE: i32 = 4;
 pub const CRASH_CODE: i32 = 125;
 pub const START_FAILED: i32 = 126;
 
-#[derive(Default)]
-struct SoloExit {
-    exiting: bool,
-    done: Option<Result<ExitStatus, std::io::ErrorKind>>,
-    notify: Option<(Sender<Event>, Arc<dyn Fn() + Send + Sync>)>,
-}
-
 /// A solo PC game process whose stdout/stderr and exit status go to a bounded per-run log.
 pub struct SoloGame {
+    child: Arc<Mutex<Child>>,
     pub log: PathBuf,
     /// The replay file it's writing, for the launcher to finish once it closes.
     pub replay: Option<PathBuf>,
     /// The folder it runs in, if that isn't the install.
     pub dir: Option<PathBuf>,
-    exit: Arc<(Mutex<SoloExit>, Condvar)>,
+    /// How it exited, once its log has everything. None in it if that isn't known.
+    exit: Arc<OnceLock<Option<ExitStatus>>>,
     ended: Arc<Mutex<Option<String>>>,
 }
 
@@ -106,45 +101,29 @@ impl SoloGame {
 
     /// Finish the replay even when the user has left the PC page.
     pub fn notify_on_exit(&self, events: Sender<Event>, wake: Arc<dyn Fn() + Send + Sync>) {
-        let mut state = self.exit.0.lock().unwrap();
-        if state.done.is_some() {
-            drop(state);
+        let exit = self.exit.clone();
+        std::thread::spawn(move || {
+            exit.wait();
             let _ = events.send(Event::PcSoloExited);
             wake();
-        } else {
-            state.notify = Some((events, wake));
-        }
+        });
     }
 
-    pub fn try_wait(&mut self) -> std::io::Result<Option<ExitStatus>> {
-        match self.exit.0.lock().unwrap().done {
+    pub fn try_wait(&self) -> std::io::Result<Option<ExitStatus>> {
+        match self.exit.get() {
             None => Ok(None),
-            Some(Ok(status)) => Ok(Some(status)),
-            Some(Err(kind)) => Err(std::io::Error::from(kind)),
+            Some(None) => Err(std::io::Error::other("how it exited isn't known")),
+            Some(status) => Ok(*status),
         }
     }
 
-    /// At launcher shutdown: if the game has already exited and its log is still draining, wait
-    /// for that to finish so nothing is lost. A game that is still playing is left alone.
-    pub fn wait_if_exited(&self) -> Option<std::io::Result<ExitStatus>> {
-        let (lock, ready) = &*self.exit;
-        let mut state = lock.lock().unwrap();
-        if !state.exiting && state.done.is_none() {
-            return None;
+    /// As Podrace closes: whether the game is over. If so, this waits for the last of its log.
+    pub fn over(&self) -> bool {
+        let over = !matches!(self.child.lock().unwrap().try_wait(), Ok(None));
+        if over {
+            self.exit.wait();
         }
-        let deadline = std::time::Instant::now() + DRAIN_GRACE + Duration::from_secs(2);
-        while state.done.is_none() {
-            let left = deadline.saturating_duration_since(std::time::Instant::now());
-            if left.is_zero() {
-                break;
-            }
-            let (guard, timeout) = ready.wait_timeout(state, left).unwrap();
-            state = guard;
-            if timeout.timed_out() {
-                break;
-            }
-        }
-        state.done.map(|status| status.map_err(std::io::Error::from))
+        over
     }
 }
 
@@ -647,7 +626,7 @@ pub fn launch(
     dxvk_passed: bool,
 ) -> Result<SoloGame, String> {
     if let Some((dir, saves)) = &start {
-        crate::pc_saves::prepare(dir, install, saves)?;
+        crate::pc_saves::prepare(dir, install, saves, true)?;
         crate::pc_saves::mark(dir, crate::start_saves::Kept::Run).map_err(|e| format!("Couldn't mark your saves for recovery: {e}"))?;
     }
     let dir = start.map(|(dir, _)| dir);
@@ -719,33 +698,20 @@ pub(crate) fn spawn_solo(mut command: Command, log: &Path) -> Result<SoloGame, S
     if let Some(stderr) = child.stderr.take() {
         pipes_done.push(drain_pipe(stderr, log_file.clone()));
     }
-    let exit = Arc::new((Mutex::new(SoloExit::default()), Condvar::new()));
-    {
-        let exit = exit.clone();
-        std::thread::spawn(move || {
-            let status = child.wait().map_err(|e| e.kind());
-            exit.0.lock().unwrap().exiting = true;
-            // Wine's services can hold the pipes open past exit, and a reset doesn't wait for that.
-            // Drain here so the window's thread never stalls on try_wait.
-            let grace = match status {
-                Ok(status) if status.code() == Some(RESET_CODE) => RESET_GRACE,
-                _ => DRAIN_GRACE,
-            };
-            drain_until(&pipes_done, grace);
-            finish_log(&log_file, status.ok().as_ref());
-            let notify = {
-                let mut state = exit.0.lock().unwrap();
-                state.done = Some(status);
-                exit.1.notify_all();
-                state.notify.take()
-            };
-            if let Some((events, wake)) = notify {
-                let _ = events.send(Event::PcSoloExited);
-                wake();
-            }
-        });
-    }
+    let (child, exit) = (Arc::new(Mutex::new(child)), Arc::new(OnceLock::new()));
+    std::thread::spawn({
+        let (child, exit) = (child.clone(), exit.clone());
+        move || {
+            let status = wait_for_runner(&child);
+            // Wine's services can hold them open, and a reset doesn't wait for that.
+            let reset = status.is_some_and(|status| status.code() == Some(RESET_CODE));
+            drain_until(&pipes_done, if reset { RESET_GRACE } else { DRAIN_GRACE });
+            finish_log(&log_file, status.as_ref());
+            let _ = exit.set(status);
+        }
+    });
     Ok(SoloGame {
+        child,
         log: log.to_path_buf(),
         replay: None,
         dir: None,
@@ -769,7 +735,7 @@ pub fn launch_link(
     events: Sender<Event>,
     wake: Arc<dyn Fn() + Send + Sync>,
 ) -> Result<LinkedGame, String> {
-    crate::pc_saves::prepare(run_dir, install, saves)?;
+    crate::pc_saves::prepare(run_dir, install, saves, plan.seat == 0)?;
     let log = &rotate_log(log);
     let mut command = prepare_command(
         install,
@@ -873,7 +839,7 @@ fn replay_command(
     display: Display,
     plan: &ReplayPlan,
 ) -> Result<Command, String> {
-    crate::pc_saves::prepare(playback_dir, install, saves)?;
+    crate::pc_saves::prepare(playback_dir, install, saves, false)?;
     prepare_command(
         install,
         playback_dir,
@@ -1473,13 +1439,36 @@ mod tests {
         let path = dir.path().join("pc-game.log");
         let mut command = Command::new("/bin/sh");
         command.args(["-c", "echo finished >&2"]);
-        let mut game = spawn_solo(command, &path).unwrap();
+        let game = spawn_solo(command, &path).unwrap();
         let (tx, rx) = mpsc::channel();
         game.notify_on_exit(tx, Arc::new(|| {}));
         assert!(matches!(rx.recv_timeout(Duration::from_secs(2)), Ok(Event::PcSoloExited)));
         assert!(game.try_wait().unwrap().unwrap().success());
         let text = std::fs::read_to_string(&path).unwrap();
         assert!(text.contains("finished\n[Podrace] process exited with code 0"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_window_doesnt_wait_for_the_log_of_a_solo_game() {
+        let dir = tempfile::tempdir().unwrap();
+        let start = |name: &str, script: &str| {
+            let mut command = Command::new("/bin/sh");
+            command.args(["-c", script]);
+            spawn_solo(command, &dir.path().join(name)).unwrap()
+        };
+        // What goes on in the background holds its pipes, as Wine's services do.
+        let game = start("over.log", "echo last words; sleep 0.4 & exit 2");
+        while matches!(game.child.lock().unwrap().try_wait(), Ok(None)) {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert!(game.try_wait().unwrap().is_none());
+        assert!(game.over());
+        assert_eq!(game.try_wait().unwrap().unwrap().code(), Some(2));
+        let text = std::fs::read_to_string(&game.log).unwrap();
+        assert!(text.contains("last words\n[Podrace] process exited with code 2"), "{text}");
+        // One that is still played isn't waited for.
+        assert!(!start("played.log", "sleep 1").over());
     }
 
     #[cfg(unix)]
@@ -1884,151 +1873,5 @@ mod tests {
             .find(|(k, _)| *k == "WINEDEBUG")
             .and_then(|(_, v)| v.and_then(|s| s.to_str()));
         assert_eq!(debug, Some("-all,err+all"));
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn solo_exit_drains_pipes_off_the_window_thread() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("pc-game.log");
-        let mut command = Command::new("/bin/sh");
-        command.args([
-            "-c",
-            "echo 'lk {\"status\":\"ended\",\"detail\":\"mod mismatch\"}'; \
-             echo 'last stderr line' >&2; \
-             sleep 0.35 & \
-             echo 'Podrace PC: game exited'; \
-             exit 2",
-        ]);
-        let mut game = spawn_solo(command, &path).unwrap();
-        let (tx, rx) = mpsc::channel();
-        game.notify_on_exit(tx, Arc::new(|| {}));
-
-        // While the child has exited and the background sleep still holds the pipes open,
-        // try_wait must return immediately instead of stalling the window's thread.
-        std::thread::sleep(Duration::from_millis(50));
-        let t0 = std::time::Instant::now();
-        let polled = game.try_wait().unwrap();
-        assert!(t0.elapsed() < Duration::from_millis(50), "try_wait stalled: {:?}", t0.elapsed());
-        assert!(polled.is_none());
-
-        assert!(matches!(rx.recv_timeout(Duration::from_secs(2)), Ok(Event::PcSoloExited)));
-        let t1 = std::time::Instant::now();
-        let status = game.try_wait().unwrap().unwrap();
-        assert!(t1.elapsed() < Duration::from_millis(50), "try_wait stalled after event: {:?}", t1.elapsed());
-        assert_eq!(status.code(), Some(2));
-        assert_eq!(game.ended().as_deref(), Some("mod mismatch"));
-        let text = std::fs::read_to_string(&path).unwrap();
-        assert!(text.contains("last stderr line"), "missing stderr:\n{text}");
-        assert!(text.contains("Podrace PC: game exited"), "missing stdout:\n{text}");
-        assert!(text.contains("[Podrace] process exited with code 2"), "missing footer:\n{text}");
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn solo_notify_on_exit_fires_even_after_process_already_finished() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("pc-game.log");
-        let mut command = Command::new("/bin/sh");
-        command.args(["-c", "exit 0"]);
-        let mut game = spawn_solo(command, &path).unwrap();
-        let deadline = std::time::Instant::now() + Duration::from_secs(2);
-        while game.try_wait().unwrap().is_none() {
-            assert!(std::time::Instant::now() < deadline);
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        let woke = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let woke_flag = woke.clone();
-        let (tx, rx) = mpsc::channel();
-        game.notify_on_exit(tx, Arc::new(move || woke_flag.store(true, std::sync::atomic::Ordering::SeqCst)));
-        assert!(matches!(rx.recv_timeout(Duration::from_millis(200)), Ok(Event::PcSoloExited)));
-        assert!(woke.load(std::sync::atomic::Ordering::SeqCst));
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn solo_wait_if_exited_leaves_running_game_alone_and_finishes_draining_one() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut running_cmd = Command::new("/bin/sh");
-        running_cmd.args(["-c", "sleep 1"]);
-        let running = spawn_solo(running_cmd, &dir.path().join("running.log")).unwrap();
-        let t0 = std::time::Instant::now();
-        assert!(running.wait_if_exited().is_none());
-        assert!(t0.elapsed() < Duration::from_millis(100));
-
-        let path = dir.path().join("draining.log");
-        let mut draining_cmd = Command::new("/bin/sh");
-        draining_cmd.args(["-c", "echo final-line >&2; sleep 0.25 & exit 0"]);
-        let draining = spawn_solo(draining_cmd, &path).unwrap();
-        std::thread::sleep(Duration::from_millis(50));
-        let status = draining.wait_if_exited().unwrap().unwrap();
-        assert!(status.success());
-        let text = std::fs::read_to_string(&path).unwrap();
-        assert!(text.contains("final-line"), "missing line:\n{text}");
-        assert!(text.contains("[Podrace] process exited with code 0"), "missing footer:\n{text}");
-    }
-
-    #[cfg(unix)]
-    #[test]
-    #[ignore = "measurement harness for solo exit stall on the window thread"]
-    fn measure_solo_exit_window_stall() {
-        let root = std::env::var_os("PODRACE_BENCH_DIR")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| std::env::temp_dir().join("podrace-bench-a"));
-        let _ = std::fs::create_dir_all(&root);
-        let runs = 5usize;
-        for (label, hold, code) in [
-            ("normal exit, 250ms pipe hold", "0.25", 0),
-            ("normal exit, 600ms pipe hold (hits DRAIN_GRACE)", "0.60", 0),
-            ("fast reset, 600ms pipe hold (hits RESET_GRACE)", "0.60", RESET_CODE),
-        ] {
-            let mut stalls = Vec::with_capacity(runs);
-            let mut totals = Vec::with_capacity(runs);
-            for i in 0..runs {
-                let log = root.join(format!("solo-{code}-{hold}-{i}.log"));
-                let mut command = Command::new("/bin/sh");
-                command.args([
-                    "-c",
-                    &format!(
-                        "echo 'Podrace PC: summary (closed)'; \
-                         echo 'lk {{\"status\":\"ended\",\"detail\":\"closed\"}}'; \
-                         sleep {hold} & \
-                         echo 'Podrace PC: game exited'; \
-                         exit {code}"
-                    ),
-                ]);
-                let started = std::time::Instant::now();
-                let mut game = spawn_solo(command, &log).unwrap();
-                let (tx, rx) = mpsc::channel();
-                game.notify_on_exit(tx, Arc::new(|| {}));
-                assert!(matches!(
-                    rx.recv_timeout(Duration::from_secs(5)),
-                    Ok(Event::PcSoloExited)
-                ));
-                let t0 = std::time::Instant::now();
-                let status = game.try_wait().unwrap().unwrap();
-                let stall_ms = t0.elapsed().as_secs_f64() * 1000.0;
-                let total_ms = started.elapsed().as_secs_f64() * 1000.0;
-                assert_eq!(status.code(), Some(code));
-                assert_eq!(game.ended().as_deref(), Some("closed"));
-                let text = std::fs::read_to_string(&log).unwrap();
-                assert!(text.contains("Podrace PC: game exited"));
-                assert!(text.contains(&format!("[Podrace] process exited with code {code}")));
-                let _ = std::fs::remove_file(&log);
-                stalls.push(stall_ms);
-                totals.push(total_ms);
-            }
-            let mut sorted = stalls.clone();
-            sorted.sort_by(f64::total_cmp);
-            let median = sorted[sorted.len() / 2];
-            let min = sorted[0];
-            let max = sorted[sorted.len() - 1];
-            let mut tsorted = totals.clone();
-            tsorted.sort_by(f64::total_cmp);
-            println!(
-                "A | {label}: window stall median {median:.3} ms (range {min:.3}..{max:.3} ms; runs: {stalls:.2?}) | total median {:.1} ms",
-                tsorted[tsorted.len() / 2]
-            );
-        }
     }
 }

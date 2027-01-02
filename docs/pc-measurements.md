@@ -1194,6 +1194,10 @@ directly, and the longest picture around that save was between 17.0 and 19.6 ms 
 **Podrace's own runner** looked through the game's memory for its modules every 2 s at first and every 30 s later. On Wine the game's threads have
 to answer that, and a picture took 2 to 6 ms longer each time. The game keeps that list itself now.
 
+**After a solo run on Linux** the launcher's window stood still. It waits for the last lines of the game's log, and Wine's services keep the log
+open after the game has gone: 174 to 557 ms in four runs, of which the window waited out up to 500. That wait now has a thread of its own. With a
+program that held its output open for 250 and 600 ms, the window waited 241 and 500 ms before and not at all now (five runs each).
+
 **What's left:**
 
 - A player who presses START with their character in sight joins on that same step. If that crosses a line, its picture is 7 to 9 ms late.
@@ -1273,44 +1277,3 @@ variable refresh and tearing weren't measured.
   one answer has the right size, but Wine keeps its own. So Podrace warns about it where screens differ in size.
 - **Also seen working** on Hyprland at 160%: VSync, another workspace and back, two screens alike, and a window.
 - GNOME, a real screen, AMD and Intel weren't tried.
-
-## Starting and ending a PC run
-
-2 January 2027, on Star (Ryzen 7 3700X, NVMe with btrfs, Linux, load 3.8 to 8.6), release test binary of the launcher's own
-functions, five runs each (median and range).
-
-**Ending a solo run (`SoloGame::try_wait`).** On Linux, Wine's services hold the runner's stdout and stderr pipes open for
-174 to 557 ms after the runner exits. `SoloGame::try_wait` drained those pipes (up to 500 ms, or 30 ms on a fast reset) on
-the window's thread. Draining and finishing the log now happen on the background exit thread before `Event::PcSoloExited`
-is sent, and launcher shutdown waits only if a solo game has already exited and is still draining. Measured with a stand-in
-program whose background child holds both pipes open:
-
-| Solo exit (5 runs each) | Window stall before | Window stall after |
-|---|---:|---:|
-| Normal exit, 250 ms pipe hold | 241.40 ms (241.32–241.53) | 0.000 ms (0.000–0.001) |
-| Normal exit, 600 ms pipe hold (`DRAIN_GRACE`) | 500.09 ms (500.08–500.10) | 0.000 ms (0.000–0.000) |
-| Fast reset (`exit 4`), 600 ms pipe hold (`RESET_GRACE`) | 30.07 ms (30.07–30.09) | 0.000 ms (0.000–0.000) |
-
-Linked, replay, unseen prepare, and video games (`spawn_protocol`) already drained on their own exit thread.
-
-**Making the throwaway run folder (`pc_saves::prepare`).** Rooms, solo runs from the Free Play save, replays and video
-exports copy saves into a freshly cleared folder that is discarded afterwards. Calling `sync_all` on every file flushed the
-disk 3 to 33 times per start. Skipping `sync_all` for `run_folder::prepare` alone keeps every write back to real saves
-(`pc-host-saves`, `pc-free-play`, `SWLEGO.BIN`, and GameCube cards) flushed through a temporary file and rename. Measured
-with a 6 MiB dummy executable, 350 KiB `binkw32.dll`, symlinked `LEGO_DATA` and 1, 6 or 16 save slots (3, 13 or 33 files):
-
-| Run folder setup (5 runs each) | Before | After |
-|---|---:|---:|
-| NVMe (btrfs), 1 slot | 15.61 ms (15.41–15.78) | 0.68 ms (0.67–0.69) |
-| NVMe (btrfs), 6 slots | 65.41 ms (65.01–66.93) | 1.35 ms (1.34–1.37) |
-| NVMe (btrfs), 16 slots | 166.31 ms (164.85–168.83) | 2.64 ms (2.62–2.77) |
-| Emulated slow disk (+10 ms per `fsync` via `strace`), 1 slot | 47.32 ms (47.05–47.46) | 2.46 ms (2.43–2.50) |
-| Emulated slow disk (+10 ms per `fsync` via `strace`), 6 slots | 200.43 ms (200.25–200.62) | 5.31 ms (5.29–5.33) |
-| Emulated slow disk (+10 ms per `fsync` via `strace`), 16 slots | 506.93 ms (505.68–516.26) | 11.03 ms (11.01–11.20) |
-
-`fsync` calls per 16-slot `prepare` (`strace -c`) dropped from 33 to 0. Under `strace`, ptrace overhead on the remaining
-file calls accounts for the higher after times (2.46 to 11.03 ms against 0.68 to 2.64 ms natively).
-
-**Not measured:** Windows (same Rust paths; NTFS `FlushFileBuffers` is avoided on `prepare`, and Windows does not have Wine
-services holding pipes open after a solo exit) and a real spinning hard drive.
-
