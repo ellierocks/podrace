@@ -11,8 +11,9 @@ this does what version 4.0 of that code does, apart from what is listed below.
   and 70,000 for each of the others, once. The game has no Free Play for them.
 - After *Darth Maul*, *Count Dooku* and *Darth Vader* the status screen leads to the diner, without the ending. After *Darth
   Maul* you always start between the Episode II and III doors, even if you had been in the diner since *Negotiations*.
-- Status screens that show are the game's own in every way: they count up at its pace, skip only when you hold Jump, and
-  the save menu after them opens when it always does.
+- Status screens that show count up at the game's own pace and skip only when you hold Jump, and the save menu after them
+  opens when it always does. One thing differs: the first status screen of a new game, *Negotiations*', can't be skipped
+  through in the game. Here it can if you collected no studs there.
 - *Jedi Battle*'s arena picks the same droids each time, in both of its phases, however you came in.
 - The camera can't drop Player 2 while a room is about to load.
 - Rooms that load the next one as you walk show the game's own "Loading" text.

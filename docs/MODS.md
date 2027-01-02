@@ -54,8 +54,9 @@ It skips the cutscenes, the intros and the three vehicle chapters: *Mos Espa Pod
 Coruscant*. After Episode I you always start between the Episode II and III doors in the diner. Such a run
 [isn't complete](REPLAYS.md#whether-a-run-is-complete) in any category.
 
-It shows the status screen after each chapter. On PC that screen is the game's own in every way. On GameCube it counts up
-at once. To go straight to the next chapter in Story, turn on the code **Skip Status Screens** as well on GameCube, or
+It shows the status screen after each chapter. On PC it counts up at the game's own pace, and holding
+Jump skips through it. That also works on the first one of a new game if you got 0 studs in *Negotiations*, which the game
+itself doesn't allow. On GameCube it counts up at once. To go straight to the next chapter in Story, turn on the code **Skip Status Screens** as well on GameCube, or
 **Skip status screens** under **Options** on PC. You still get what the screens give.
 
 On GameCube, Count Dooku's fight has all its phases, and he only ever throws the barrel, so you don't need **Only Barrel** for it.
