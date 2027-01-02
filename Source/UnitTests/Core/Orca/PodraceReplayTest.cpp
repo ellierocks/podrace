@@ -1877,6 +1877,10 @@ TEST(PodraceReplayTest, TheKeptPictureCameWithTheLastPauseOrLoad)
   EXPECT_EQ(KeptPictureMarker(markers, 360), 300u);
   EXPECT_EQ(KeptPictureMarker(markers, 5000), 300u);
   EXPECT_EQ(KeptPictureMarker({}, 5000), std::nullopt);
+  // A wipe within a level has a list of its own.
+  const std::vector<Marker> wipes{{.frame = 450, .kind = kMarkerKeptPicture}};
+  EXPECT_EQ(KeptPictureMarker(wipes, 449), std::nullopt);
+  EXPECT_EQ(KeptPictureMarker(wipes, 480), 450u);
 }
 
 TEST(PodraceReplayTest, ConsoleSaveChunkRoundTripsAndPopulatesInMemoryCard)
