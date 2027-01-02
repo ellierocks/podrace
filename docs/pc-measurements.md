@@ -583,8 +583,9 @@ packer left out the pictures that the game froze for pauses and wipes. In the sa
 - The slowest went to rooms that weren't visited yet. To draw the end of the room before, the game also loads that one's textures.
 - The game can freeze the screen at several steps in a row, seven in the tour of `pair.py`. All of those are made on one way, as a way
   for each took about 10 ms longer.
-- Stepping back over the start of a menu or a wipe takes 20 to 50 ms, as it goes by a moment. An undone step would show the new
-  picture where the one before it was.
+- Stepping back shows its picture after 6 ms, also over the start of a menu or a wipe. What the game froze before stays for 60
+  steps after something else took its place. Some steps back go by a moment, which took 20 to 150 ms in the tour: within a wipe or
+  out of a menu with something shiny near, and into a menu that had closed shortly before the place that was jumped to.
 - The file for that run now has 23 MB of changed pages, 13 of whole pages and 10 of everything else.
 - A third of the changed pages is the game's pool of particles. Nearly all of what changes there are new ones that are still in view.
 - Sorting the bytes of each number by their place made 14 of 5,062 blocks smaller.

@@ -29,7 +29,6 @@ enum {
     MAX_DESYNCS = 64,
     DRAG_STEPS = 120,
     STEP_PRECAPTURE = 16,         // Keep last 16 frames in snapshot ring for instant ',' step-back
-    STEP_NEAR = 600,              // How many a step back may play again, which takes about 0.1 s
     SPEED_COUNT = 6,
     DEFAULT_SPEED_INDEX = 2,      // 1.0x
 };
@@ -198,10 +197,10 @@ static double next_on_the_way_ms;
 static double landed_ms; // When the place was asked for that the next picture shows, or 0.
 static BOOL landed;
 static uint32_t undo_start, undo_end;
-static uint32_t undo_froze; // The last of those steps at which the game froze the screen, or 0.
 static struct {
     ReplayAudio audio;
     BYTE *rest;
+    unsigned shows; // replay_graphics_shows()
 } undo_more[2 * WINDOW + 1]; // What snapshot.c doesn't have of each step.
 static BOOL new_history = TRUE;
 static BOOL skip_render;
@@ -487,7 +486,7 @@ static void check(const uint32_t words[STATE_WORDS], uint32_t actual) {
 static void leave_history(void) {
     snapshot_reset();
     new_history = TRUE;
-    undo_start = undo_end = undo_froze = 0;
+    undo_start = undo_end = 0;
 }
 
 static BOOL load_moment(uint32_t at, int *flag) {
@@ -655,6 +654,11 @@ static void capture_local_checkpoints(void) {
         return;
     if (seek_target && (!paused_flag || seek_target - frame >= STEP_PRECAPTURE))
         return;
+    // What this game froze on its way may not be right, or not be there at all. Only a moment leads to what is.
+    BOOL right;
+    const unsigned shows = replay_graphics_shows(&right);
+    if (!right && frame < replay_cache_last())
+        return;
     unsigned slot = frame % ARRAYSIZE(undo_more);
     BYTE *rest = undo_more[slot].rest;
     if (!rest && !(rest = undo_more[slot].rest = malloc(replay_cache_rest(NULL, FALSE))))
@@ -664,12 +668,19 @@ static void capture_local_checkpoints(void) {
             undo_start = frame;
         undo_end = frame;
         undo_more[slot].audio = replay_audio;
+        undo_more[slot].shows = shows;
         replay_cache_rest(rest, FALSE);
     }
 }
 
 static BOOL can_undo(uint32_t target) {
     return undo_start && target >= undo_start && target <= undo_end && snapshot_has(target);
+}
+
+// The number of the frozen picture in view as that step begins, or 0.
+static unsigned shows_at(uint32_t step) {
+    BOOL right;
+    return step == frame + 1 ? replay_graphics_shows(&right) : can_undo(step) ? undo_more[step % ARRAYSIZE(undo_more)].shows : 0;
 }
 
 // How many of the steps before one that is shown have to be drawn. Shiny characters reflect the last step's picture,
@@ -830,16 +841,18 @@ static BOOL handle_seek_request(unsigned part, uint32_t target) {
     seek_part = part;
     pacing_reanchor();
     BOOL here = &parts[part] == rec;
-    // The first step after a jump has none before it here to reflect, but the moment does. It also has what the first
-    // one with something shiny reflects, which is a picture from long before.
-    uint32_t before = min(reflections(target), target);
-    BOOL shiny, later;
-    replay_cache_shiny(target, &shiny, &later);
-    BOOL reflects = before == 1 || (shiny && can_undo(target - before)) || !replay_cache_nearest(target);
-    // What the game froze took the place of what it had frozen before, and an earlier step may still show that. So it goes
-    // by a moment, unless none is near.
-    BOOL gone = undo_froze >= target - before && undo_froze <= frame && target - replay_cache_nearest(target) <= STEP_NEAR;
-    if (here && target <= frame && !new_history && snapshot_allowed(step_flag) && can_undo(target) && reflects && !gone) {
+    // Behind a menu the game only draws what it froze, and that is still there.
+    BOOL menu = shows_at(target) && shows_at(target) == shows_at(target + 1), later;
+    uint32_t before = menu ? 0 : min(reflections(target), target);
+    BOOL reflects = before <= 1 || !replay_cache_nearest(target);
+    if (!reflects) {
+        // The first step after a jump or a menu has none before it here to reflect, but the moment does. It also has what
+        // the first one with something shiny reflects, which is a picture from long before.
+        replay_cache_shiny(target, &reflects, &later);
+        for (uint32_t i = 0; i <= before; ++i)
+            reflects = reflects && can_undo(target - i) && !shows_at(target - i);
+    }
+    if (here && target <= frame && !new_history && snapshot_allowed(step_flag) && can_undo(target) && reflects) {
         uint32_t from = target - before;
         while (!can_undo(from))
             ++from;
@@ -1286,7 +1299,6 @@ BOOL replay_preparing(void) { return playing && preparing; }
 BOOL replay_unseen(void) { return playing && (preparing || video_on()); }
 BOOL replay_skip_render(void) { return playing && skip_render; }
 BOOL replay_makes_picture(void) { return playing && seek_target && frame == making.last; }
-void replay_froze(void) { undo_froze = frame; }
 BOOL replay_reflected(void) {
     if (!playing || !skip_render)
         return FALSE;

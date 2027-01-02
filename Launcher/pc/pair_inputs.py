@@ -189,7 +189,7 @@ def visit(seat, seed, rooms, room_frames=ROOM_FRAMES, pauses=False):
         frame, end = begins + 50, begins + room_frames - 30
         pause = begins + room_frames * 2 // 5 if pauses and not seat else end
         while frame < end:
-            if frame >= pause:
+            if pause <= frame < end - 60:
                 yield from ((frame, 256), (frame + 4, 0), (frame + 40, 256), (frame + 44, 0))
                 frame, pause = frame + 60, end
             # Hold a direction for a while: short steps only shuffle on the spot.

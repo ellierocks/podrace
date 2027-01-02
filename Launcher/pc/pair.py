@@ -751,6 +751,7 @@ def play(args, root, more=None, expect=None):
         "PODRACE_PC_REPLAY_STATES": "" if args.untrusted else "1",
         "PODRACE_PC_TEST_DIVERGE": ",".join(map(str, args.repair_test or ())),
         "PODRACE_PC_TEST_KEEP_LEVEL": "1",  # It stays different for longer than in co-op.
+        "PODRACE_PC_TEST_LOSE": str(args.lose_device or ""),
         "PODRACE_PC_LINK": "",
         "PODRACE_PC_SCRIPT": "",
         "PODRACE_PC_ROOMS": ",".join(map(str, args.rooms or ())),
@@ -834,20 +835,37 @@ def pack(args, root):
     return {"PODRACE_PC_REPLAY_CACHE": str(root / "cache.packed")}
 
 
-def frozen_places(path):
-    """The steps at which the game froze what it then shows for a pause or a wipe, and the last step that shows each, from
-    a file that a hidden game made (replay-cache.c). From the latest on back."""
-    data, at, frozen, in_view = path.read_bytes(), 4, [], set()
+def moments(data):
+    """Of each moment in a file that a hidden game made (replay-cache.c): where it ends, its numbers, and the steps at
+    which the game froze what it then shows for a pause or a wipe."""
+    at = 4
     while at < struct.unpack_from("<I", data, 32)[0]:
         _, units, state, _ = struct.unpack_from("<4I", data, at * 16)
         words = struct.unpack_from("<51I", data, (at + state) * 16)
         pictures = (at + state) * 16 + 51 * 4 + (words[2] + words[3]) * 8
-        frozen += [struct.unpack_from("<I", data, pictures + i * 8)[0] for i in range(words[4])]
-        in_view.update(words[0] - i for i in range(128) if words[10 + i // 32] >> i % 32 & 1)
         at += units
+        yield at, words, [struct.unpack_from("<I", data, pictures + i * 8)[0] for i in range(words[4])]
+
+
+def frozen_places(data):
+    """The steps at which the game froze something, and the last one that shows each, from the latest on back. Then the
+    last step that the file has."""
+    frozen, in_view, end = [], set(), 0
+    for _, words, pictures in moments(data):
+        frozen += pictures
+        in_view.update(words[0] - i for i in range(128) if words[10 + i // 32] >> i % 32 & 1)
+        end = words[0]
     frozen.sort(reverse=True)
     until = [next(step for step in itertools.count(at + 1) if step + 1 not in in_view or step in frozen) for at in frozen]
-    return frozen, until
+    return frozen, until, end
+
+
+def so_far(data, step):
+    """That file as it was when the hidden game had only got to this step."""
+    end = max(at for at, words, _ in moments(data) if words[0] <= step)
+    data = bytearray(data[: end * 16])
+    struct.pack_into("<II", data, 32, end, 0)
+    return data
 
 
 def same_pictures(args, root):
@@ -862,7 +880,8 @@ def same_pictures(args, root):
         play(argparse.Namespace(**vars(args) | {"seeks": places}), root / name, more, expect)
 
     go("prepared", straight | cache | {"PODRACE_PC_REPLAY_PREPARE": "1"}, 0, args.seeks)
-    frozen, until = frozen_places(root / "cache.seek")
+    made = (root / "cache.seek").read_bytes()
+    frozen, until, end = frozen_places(made)
     # The launcher leaves those pictures out, so the game makes them again, and it keeps the last few. So first come the
     # last steps that show each, and then the first ones, from the earliest on, as it still has that.
     places = list(dict.fromkeys(args.seeks + until + [at + 1 for at in reversed(frozen)]))
@@ -870,25 +889,36 @@ def same_pictures(args, root):
     packed = pack(args, root)
     if packed:
         jumps["packed"] = places
+    files = {"jumped": cache}
     if frozen:
-        # Someone who paused it there goes back over each, on over it and back again. Six steps on, those before it
-        # aren't drawn any more, and something shiny reflects them.
-        jumps["stepped"] = [at + by for at in frozen for by in (1, -3, 6, -4)]
+        # Someone who paused it shortly after each goes back into it, which that game hasn't made yet. Then they go back
+        # over where each begins, on over it and back again. Six steps on, those before it aren't drawn any more, and
+        # something shiny reflects them.
+        steps = [place for last in until for place in (min(last + 10, end), last - 1)]
+        steps += [at + by for at in frozen for by in (1, -3, 6, -4)]
+        jumps["stepped"] = [place for place, _ in itertools.groupby(steps)]
+        if args.tour:
+            # The same while the hidden game hasn't got there. Nothing in the tour shines, which would take that game.
+            (root / "early.seek").write_bytes(so_far(made, min(frozen) - 1))
+            jumps["early"] = jumps["stepped"]
+            files["early"] = {"PODRACE_PC_REPLAY_CACHE": str(root / "early.seek")}
     shots = ",".join(map(str, sorted(set(itertools.chain(*jumps.values())))))
     go("played", straight | {"PODRACE_PC_TEST_SHOTS": shots}, 0, args.seeks)
     for name, there in jumps.items():
-        paused = {"PODRACE_PC_REPLAY_PAUSED": "1"} if name == "stepped" else {}
-        go(name, (cache if name == "jumped" else packed or cache) | landings | paused, args.expect, there)
+        paused = {"PODRACE_PC_REPLAY_PAUSED": "1"} if name in ("stepped", "early") else {}
+        go(name, files.get(name, packed or cache) | landings | paused, args.expect, there)
     wrong = []
     for name, there in jumps.items():
-        for frame in dict.fromkeys(there):
-            played, jumped = (root / run / "0" / f"shot-{frame}.bmp" for run in ("played", name))
+        for i, frame in enumerate(there):
+            visit = there[: i + 1].count(frame)
+            played = root / "played" / "0" / f"shot-{frame}.bmp"
+            jumped = root / name / "0" / (f"shot-{frame}-{visit}.bmp" if visit > 1 else played.name)
             if played.exists() and jumped.exists() and played.read_bytes() == jumped.read_bytes():
                 continue
-            wrong.append(f"{frame} ({name})")
+            wrong.append(f"{frame} ({name}{f', visit {visit}' if visit > 1 else ''})")
             for shot in filter(Path.exists, (played, jumped)):
                 args.shots_to.mkdir(parents=True, exist_ok=True)
-                write_png(args.shots_to / f"{frame}-{shot.parent.parent.name}.png", shot)
+                write_png(args.shots_to / f"{shot.stem[5:]}-{shot.parent.parent.name}.png", shot)
     if wrong:
         raise RuntimeError(f"These don't show the same after a jump (pictures in {args.shots_to}): {', '.join(wrong)}")
     print(f"All show the same after a jump: {', '.join(f'{name} {len(there)}' for name, there in jumps.items())}", flush=True)

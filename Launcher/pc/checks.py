@@ -62,6 +62,8 @@ def quick(_):
     yield ("replay", "--fast --tour --record SAVES/run.podrace-pc", "--play SAVES/run.podrace-pc --tour --untrusted",
            "--play SAVES/run.podrace-pc --tour --seeks 3000,500,2500 --expect 6",
            "--play SAVES/run.podrace-pc --tour --watch --repair-test 1000,3000 --expect 6",
+           # At 3000 and 3500, shortly after a pause began, the picture from before it is still there for a step back.
+           "--play SAVES/run.podrace-pc --tour --watch --lose-device 500",
            # A room that begins differently after a jump, which a state of the recording would make a mix of.
            "--play SAVES/run.podrace-pc --tour --seeks 2500,2000 --repair-test 2764 --expect 6",
            # In each room, its pauses and wipes, and a step or a few on and back from there.

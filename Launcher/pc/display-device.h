@@ -6,8 +6,8 @@ static HRESULT(WINAPI *device_level)(IDirect3DDevice9 *);
 static HRESULT(WINAPI *reset_original)(IDirect3DDevice9 *, D3DPRESENT_PARAMETERS *);
 static BOOL recovering;
 
-// Testing only: PODRACE_PC_TEST_LOSE=every loses the device every that many linked frames, as
-// Windows does while the game is out of fullscreen. Each time it is lost twice more while the
+// Testing only: PODRACE_PC_TEST_LOSE=every loses the device every that many frames of a linked game or a replay,
+// as Windows does while the game is out of fullscreen. Each time it is lost twice more while the
 // game recovers: before the Reset and during it.
 static unsigned test_lose;
 static BOOL test_fail_reset;
@@ -19,7 +19,7 @@ static HRESULT get_level(IDirect3DDevice9 *device) {
         return device_level(device);
     if (left)
         return --left ? D3DERR_DEVICELOST : D3DERR_DEVICENOTRESET;
-    unsigned turn = link_current() / test_lose;
+    unsigned turn = (replay_playing() ? replay_current() : link_current()) / test_lose;
     if (recovering && !lost_again) {
         lost_again = test_fail_reset = TRUE;
         left = 6;
