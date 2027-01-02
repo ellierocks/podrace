@@ -55,14 +55,15 @@ start() {
 }
 exe=(runner.c game-start.c watch.c pads.c devices.c)
 # Without hooks.c and stats.c, which the DLL has and input-test.exe doesn't have, or has differently.
-shared=(link.c priority.c audit.c cost.c snapshot.c effects.c music.c movie.c pacing.c present.c repair.c replay.c replay-cache.c
+shared=(link.c seal.c priority.c audit.c cost.c snapshot.c effects.c music.c movie.c pacing.c present.c repair.c replay.c replay-cache.c
   replay-graphics.c replay-saves.c replay-audio.c replay-ui.c replay-art.c replay-write.c replayed.c splits.c video.c soft-sound.c)
 shared_after_stats=(ahead.c smooth.c crash.c late.c affinity.c devices.c tour.c code.c mods.c added.c textures.c shot.c show-input.c volume.c)
 for file in "${exe[@]}"; do
   start exe "$file" -municode
 done
+# The library is for seal.c, and the emulator's too.
 for file in hooks.c "${shared[@]}" "${shared_after_stats[@]}"; do
-  start dll "$file" -I.
+  start dll "$file" -I. -I../../Externals/mbedtls/include
 done
 # Only stats.c reads the version. Keeping it off the other files lets ccache reuse them across commits.
 start dll stats.c -I. -DPODRACE_BUILD_VERSION="\"$ver\""
@@ -72,6 +73,7 @@ for file in game-start-test.c watch-test.c snapshot-test.c soft-sound-test.c; do
   start test "$file"
 done
 start test input-test.c -I.
+start test seal-test.c -I../../Externals/mbedtls/include
 # Not through ccache: it has #embed, and the textures it takes in aren't part of what ccache checks.
 "$cc" "${flags[@]}" -I. -c "$objects/catalogue.c" -o "$objects/dll/catalogue.o" &
 running=$((running + 1))
@@ -101,6 +103,7 @@ mapfile -t after < <(built dll "${shared_after_stats[@]}")
 "$cc" -Wl,--large-address-aware "$objects/test/snapshot-test.o" "$objects/dll/audit.o" "$objects/dll/cost.o" \
   -o "$out/snapshot-test.exe"
 "$cc" "$objects/test/soft-sound-test.o" -o "$out/soft-sound-test.exe"
+"$cc" "$objects/test/seal-test.o" -o "$out/seal-test.exe"
 "$cc" "$objects/test/input-test.o" "${before[@]}" "$objects/test/stats.o" "${after[@]}" \
   "$objects/dll/catalogue.o" "$objects"/*.o \
   -lgdi32 -lws2_32 -liphlpapi -lbcrypt -lwinmm -lxinput9_1_0 \

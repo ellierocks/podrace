@@ -26,7 +26,7 @@ typedef struct {
 void repair_init(const RepairLink *link);
 
 // Network thread, holding the lock. TRUE for a repair's packet, whether it was any use or not.
-BOOL repair_receive(const void *packet, unsigned size, const uint32_t token[2]);
+BOOL repair_receive(const void *packet, unsigned size);
 // Writes the next packet that may leave now and returns its size, or 0.
 unsigned repair_poll(void *packet, double now, int ping);
 BOOL repair_busy(void);

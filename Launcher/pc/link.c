@@ -20,6 +20,7 @@
 #include "priority.h"
 #include "repair.h"
 #include "replay.h"
+#include "seal.h"
 #include "smooth.h"
 #include "stats.h"
 #include "stun.h"
@@ -42,10 +43,12 @@ static CRITICAL_SECTION lock;
 static Packet local = {.magic = PACKET_MAGIC}, peer;
 static char run[17], me[17], other[17];
 static unsigned seat, requested;
-static uint32_t token[2], next_path_id;
+static uint32_t next_path_id;
+static uint8_t halves[2][KEY_SIZE]; // What each seat's game drew for the keys.
+static Seal keys;
 static Address candidates[MAX_CANDIDATES], endpoint; // The endpoint's port is 0 without a link.
 static unsigned count;
-static BOOL has_peer_token, reconnecting, stun_running, stun_mapped;
+static BOOL has_keys, reconnecting, stun_running, stun_mapped;
 // Before the first link, for saying why there isn't one.
 static BOOL heard_peer, peer_answered, offered_six;
 static Address mapped[MAX_MAPPED];
@@ -118,11 +121,13 @@ static Address from_sockaddr(const SOCKADDR_STORAGE *from) {
 
 static SOCKET socket_for(const Address *at) { return at->ip ? sock : sock_six; }
 
-static void send_to(const Address *at, const void *data, int size) {
+// Caller holds `lock`. Sealed anew for each address, as the partner takes only the first of two that are the same.
+static void send_to(const Address *at, const void *packet, unsigned size) {
+    BYTE sealed[MAX_PACKET + SEAL_SIZE];
     SOCKADDR_STORAGE to;
     int length = to_sockaddr(at, &to);
-    if (socket_for(at) != INVALID_SOCKET)
-        sendto(socket_for(at), data, size, 0, (SOCKADDR *)&to, length);
+    if (socket_for(at) != INVALID_SOCKET && (size = seal(&keys, packet, size, sealed)))
+        sendto(socket_for(at), (char *)sealed, (int)size, 0, (SOCKADDR *)&to, length);
 }
 
 // Caller holds `lock`. The log says how the link goes, but never where to.
@@ -188,10 +193,11 @@ static void line(const char *text) {
 }
 
 static void offer(const Address *at) {
-    char message[180], text[33];
+    char message[256], half[2 * KEY_SIZE + 1], text[33];
+    write_hex(half, halves[seat], KEY_SIZE);
     write_address(text, at);
-    snprintf(message, sizeof(message), "lk {\"signal\":\"pc1 %s %s %s %08x%08x %s %u\"}\n", run, me, other,
-             token[0], token[1], text, at->port);
+    snprintf(message, sizeof(message), "lk {\"signal\":\"pc2 %s %s %s %s %s %u\"}\n", run, me, other, half,
+             text, at->port);
     line(message);
 }
 
@@ -211,23 +217,27 @@ static void add_candidate(Address at) {
 }
 
 static void candidate(const char *message) {
-    char session[17], from[17], to[17], address[33], quote, brace, extra;
-    unsigned key[2], port;
+    char session[17], from[17], to[17], half[2 * KEY_SIZE + 1], address[33], quote, brace, extra;
+    uint8_t theirs[KEY_SIZE];
+    unsigned port;
     Address at = {0};
-    if (sscanf(message, "lk { \"signal\" : \"pc1 %16[0-9a-f] %16[0-9a-f] %16[0-9a-f] "
-                        "%8x%8x %32[0-9a-f] %5u%c %c %c",
-               session, from, to, &key[0], &key[1], address, &port, &quote, &brace, &extra) != 9 ||
+    if (sscanf(message, "lk { \"signal\" : \"pc2 %16[0-9a-f] %16[0-9a-f] %16[0-9a-f] "
+                        "%64[0-9a-f] %32[0-9a-f] %5u%c %c %c",
+               session, from, to, half, address, &port, &quote, &brace, &extra) != 8 ||
         quote != '"' || brace != '}' ||
         strcmp(session, run) || strcmp(from, other) || strcmp(to, me) ||
-        !read_address(address, &at) || !port || port > 65535)
+        !read_hex(half, theirs, KEY_SIZE) || !read_address(address, &at) || !port || port > 65535)
         return;
     at.port = (uint16_t)port;
     EnterCriticalSection(&lock);
-    if (!has_peer_token) {
-        memcpy(local.token, key, sizeof(key));
-        has_peer_token = TRUE;
+    if (!has_keys) {
+        char link[64];
+        snprintf(link, sizeof(link), "pc2 %s %s %s", run, seat ? other : me, seat ? me : other);
+        memcpy(halves[1 - seat], theirs, KEY_SIZE);
+        has_keys = seal_keys(&keys, seat, halves, link);
     }
-    if (!memcmp(local.token, key, sizeof(key))) {
+    // A game keeps its half for the whole run, so a signal with another isn't from it.
+    if (has_keys && !memcmp(halves[1 - seat], theirs, KEY_SIZE)) {
         add_candidate(at);
         SetEvent(transmit);
     }
@@ -395,7 +405,7 @@ static BOOL open_socket(void) {
     SOCKADDR_IN addr = {.sin_family = AF_INET};
     int length = sizeof(addr);
     if (WSAStartup(MAKEWORD(2, 2), &data) ||
-        BCryptGenRandom(NULL, (BYTE *)token, sizeof(token), BCRYPT_USE_SYSTEM_PREFERRED_RNG))
+        BCryptGenRandom(NULL, halves[seat], KEY_SIZE, BCRYPT_USE_SYSTEM_PREFERRED_RNG))
         return FALSE;
     sock = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
     if (sock == INVALID_SOCKET)
@@ -491,7 +501,7 @@ static void add_mapped(uint32_t ip, uint16_t port) {
 
 // Caller holds `lock`. The log gets counts, never addresses: players post their logs.
 static const char *connect_state(void) {
-    Attempt attempt = {has_peer_token, heard_peer, peer_answered, mapped, candidates, mapped_count, count};
+    Attempt attempt = {has_keys, heard_peer, peer_answered, mapped, candidates, mapped_count, count};
     BOOL theirs_six = FALSE;
     for (unsigned i = 0; i < count; ++i)
         theirs_six |= !candidates[i].ip;
@@ -506,10 +516,11 @@ static const char *connect_state(void) {
 // Only the network worker touches the endpoint. Accept the observed source
 // (NAT may have rewritten it) once it proves a return path with a fresh echo.
 static int receive(SOCKET from_socket, DWORD now) {
-    union { Packet packet; BYTE bytes[1024]; } data;
+    BYTE data[MAX_PACKET + SEAL_SIZE];
+    union { Packet packet; BYTE bytes[MAX_PACKET]; } opened;
     SOCKADDR_STORAGE source = {0};
     int len = sizeof(source);
-    int n = recvfrom(from_socket, (char *)&data, sizeof(data), 0, (SOCKADDR *)&source, &len);
+    int n = recvfrom(from_socket, (char *)data, sizeof(data), 0, (SOCKADDR *)&source, &len);
     if (n <= 0) {
         if (n == SOCKET_ERROR) {
             int err = WSAGetLastError();
@@ -521,7 +532,7 @@ static int receive(SOCKET from_socket, DWORD now) {
     Address addr = from_sockaddr(&source);
     uint32_t ip;
     uint16_t port;
-    if (from_socket == sock && !stun_mapped && mapped_address(binding, data.bytes, n, &ip, &port)) {
+    if (from_socket == sock && !stun_mapped && mapped_address(binding, data, n, &ip, &port)) {
         add_mapped(ntohl(ip), port);
         offer(&(Address){.ip = ntohl(ip), .port = port});
         if (trace) {
@@ -530,12 +541,15 @@ static int receive(SOCKET from_socket, DWORD now) {
         }
         stun_mapped = TRUE;
     }
-    if (has_peer_token && endpoint.port && same_address(&addr, &endpoint) && repair_receive(data.bytes, n, token)) {
+    unsigned size = has_keys ? unseal(&keys, data, (unsigned)n, opened.bytes) : 0;
+    if (!size)
+        return 0;
+    if (endpoint.port && same_address(&addr, &endpoint) && repair_receive(opened.bytes, size)) {
         SetEvent(changed); // The game may be waiting for it before a load.
         return 0;
     }
-    Packet *p = &data.packet;
-    if (n != sizeof(*p) || !has_peer_token || !accept_packet(p, &local, &peer, token))
+    Packet *p = &opened.packet;
+    if (size != sizeof(*p) || !accept_packet(p, &local, &peer))
         return 0;
     heard_peer = TRUE;
     peer_answered |= p->echo != 0;
@@ -727,7 +741,7 @@ static DWORD WINAPI network(void *unused) {
                     send_packet(&candidates[i]);
         }
         // After the pads, and at a rate that leaves room for them.
-        uint32_t extra[256];
+        uint32_t extra[MAX_PACKET / 4];
         for (unsigned size; endpoint.port && (size = repair_poll(extra, pacing_now_ms(), link_ping_ms()));)
             send_to(&endpoint, extra, size);
         LeaveCriticalSection(&lock);
@@ -761,7 +775,6 @@ BOOL link_start(void) {
         if (end && *end == '\0' && parsed >= MIN_TIMEOUT_MS && parsed <= MAX_TIMEOUT_MS)
             startup_timeout_ms = timeout_ms = (DWORD)parsed;
     }
-    memcpy(local.run, run, sizeof(local.run));
     trace = GetEnvironmentVariableA("PODRACE_PC_TRACE", NULL, 0) != 0;
     if (GetEnvironmentVariableA("PODRACE_PC_TEST_DESYNC", t, sizeof(t)))
         test_desync = strtoul(t, NULL, 10);

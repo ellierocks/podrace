@@ -292,11 +292,12 @@ jobs:
           install -m 644 "$HOME/.cache/podrace-dxvk"/podrace-dxvk* "$RUNNER_TEMP/pc/"
           test -s "$RUNNER_TEMP/pc/podrace-dxvk.dll"
           pids=()
-          for spec in link-test: repair-test: pacing-test:-lm stats-test:-lm replay-test: replay-pack-test: code-test: find-text-test:; do
+          for spec in link-test: seal-test:-IExternals/mbedtls/include repair-test: pacing-test:-lm stats-test:-lm \
+            replay-test: replay-pack-test: code-test: find-text-test:; do
             name="${spec%%:*}"
-            libs="${spec#*:}"
+            options="${spec#*:}"
             (
-              cc -O2 -Wall -Wextra -Werror "Launcher/pc/${name}.c" $libs -o "$RUNNER_TEMP/$name"
+              cc -O2 -Wall -Wextra -Werror "Launcher/pc/${name}.c" $options -o "$RUNNER_TEMP/$name"
               "$RUNNER_TEMP/$name"
             ) &
             pids+=($!)
@@ -323,9 +324,9 @@ jobs:
         with:
           name: podrace-pc-tests
           path: pc-tests
-      - name: Crash reports, rollback memory, a video's sound and input
+      - name: Crash reports, rollback memory, encryption, a video's sound and input
         run: |
-          foreach ($test in 'game-start-test', 'watch-test', 'snapshot-test', 'soft-sound-test', 'input-test') {
+          foreach ($test in 'game-start-test', 'watch-test', 'snapshot-test', 'seal-test', 'soft-sound-test', 'input-test') {
             & ".\pc-tests\$test.exe"
             if ($LASTEXITCODE -ne 0) { Write-Output "$test failed: $LASTEXITCODE"; exit 1 }
           }

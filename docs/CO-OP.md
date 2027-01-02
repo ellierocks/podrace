@@ -7,7 +7,8 @@ wrong. [How rollback works](ROLLBACK.md) explains it. To play, all you need is b
 
 **Only play with people you trust.** Your partner's computer can see your IP address. In a PC room the host's game also
 corrects the guest's when the two differ, so a host with a changed game could take over the guest's PC. Joining a
-stranger's room is like running a program they gave you.
+stranger's room is like running a program they gave you. What your two games send each other is encrypted, with keys
+that they make through [the room server](#another-room-server), so trust that too.
 
 ## Start a run
 
