@@ -77,6 +77,7 @@ impl eframe::App for App {
         self.follow_video(ctx);
         self.prepare_pc_replays();
         self.prepare_shaders(ctx);
+        self.share_own_wine(ctx);
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
@@ -97,6 +98,7 @@ impl eframe::App for App {
         self.check = None;
         self.video = None;
         self.shader_prep = None;
+        self.wine_share.stop();
         // Only what changed here since it was last saved.
         self.save_settings();
         self.save_codes();

@@ -686,7 +686,6 @@ impl Preparer {
         }
     }
 
-    #[cfg(test)]
     pub fn idle(&self) -> bool {
         self.waiting.is_empty() && self.running.is_empty()
     }

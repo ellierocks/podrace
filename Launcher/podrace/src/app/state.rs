@@ -242,6 +242,8 @@ pub(crate) struct App {
     pub(crate) own_wine: Option<pc::own_wine::Status>,
     /// The other one, for a game on Wayland. None until the player turns that on.
     pub(crate) wayland_wine: Option<pc::own_wine::Status>,
+    /// One-time background pass that hard-links duplicate DLLs in an existing Podrace Wine.
+    pub(crate) wine_share: pc::own_wine::SharePass,
     /// Builds the GameCube game's shaders ahead of the first run.
     pub(crate) shader_prep: Option<shader_prep::Prep>,
     /// What they were last built for since Podrace opened.
@@ -441,6 +443,7 @@ impl App {
             pc_linux: None,
             own_wine: None,
             wayland_wine: None,
+            wine_share: Default::default(),
             shader_prep: None,
             shaders_built: None,
             opened: std::time::Instant::now(),

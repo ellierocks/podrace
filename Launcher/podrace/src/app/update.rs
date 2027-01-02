@@ -144,6 +144,19 @@ impl App {
         }
     }
 
+    /// Links duplicate DLLs in an existing Podrace Wine once, on a background thread, when nothing uses it.
+    pub(crate) fn share_own_wine(&mut self, ctx: &egui::Context) {
+        let busy = self.busy_for_update()
+            || self.watching.is_some()
+            || self.pc_pads.is_some()
+            || !self.pc_preparer.idle()
+            || matches!(self.own_wine, Some(pc::own_wine::Status::SettingUp(_)))
+            || matches!(self.wayland_wine, Some(pc::own_wine::Status::SettingUp(_)));
+        if let Some(wait) = self.wine_share.poll(&self.dirs.data, self.opened, busy, &self.wake) {
+            ctx.request_repaint_after(wait);
+        }
+    }
+
     /// Reads the release notes from GitHub, on a thread of its own.
     pub(crate) fn load_news(&mut self) {
         if std::mem::replace(&mut self.news.loading, true) {
