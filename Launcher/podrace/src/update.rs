@@ -790,7 +790,7 @@ fn changes(staged: &Path, dir: &Path) -> std::io::Result<Vec<Change>> {
     Ok(changes)
 }
 
-fn same(a: &Path, b: &Path) -> std::io::Result<bool> {
+pub(crate) fn same(a: &Path, b: &Path) -> std::io::Result<bool> {
     Ok(a.metadata()?.len() == b.metadata()?.len() && fs::read(a)? == fs::read(b)?)
 }
 
@@ -988,7 +988,7 @@ fn beside(dir: &Path, change: &Change, which: &str) -> PathBuf {
     dir.join(&change.path).with_file_name(name)
 }
 
-fn collect(root: &Path, relative: &Path, out: &mut Vec<PathBuf>) -> std::io::Result<()> {
+pub(crate) fn collect(root: &Path, relative: &Path, out: &mut Vec<PathBuf>) -> std::io::Result<()> {
     for entry in fs::read_dir(root.join(relative))? {
         let entry = entry?;
         let path = relative.join(entry.file_name());

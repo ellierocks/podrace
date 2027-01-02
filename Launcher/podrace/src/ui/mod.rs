@@ -77,6 +77,9 @@ impl eframe::App for App {
         self.follow_video(ctx);
         self.prepare_pc_replays();
         self.prepare_shaders(ctx);
+        if self.busy_for_update() {
+            self.wine_sharing = None;
+        }
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {

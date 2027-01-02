@@ -243,6 +243,8 @@ pub(crate) struct App {
     pub(crate) own_wine: Option<pc::own_wine::Status>,
     /// The other one, for a game on Wayland. None until the player turns that on.
     pub(crate) wayland_wine: Option<pc::own_wine::Status>,
+    /// While the ones from before share their files with their prefixes.
+    pub(crate) wine_sharing: Option<pc::own_wine::Sharing>,
     /// Builds the GameCube game's shaders ahead of the first run.
     pub(crate) shader_prep: Option<shader_prep::Prep>,
     /// What they were last built for since Podrace opened.
@@ -299,6 +301,7 @@ impl App {
             shortcuts.follow();
         }
         pc::own_wine::clean_up(&app.dirs.data, app.settings.pc_wayland);
+        app.wine_sharing = pc::own_wine::share(&app.dirs.data);
         app.finish_left_pc_replays();
         jump_files::clean_up(&app.dirs, game::find_emulator(&app.settings));
         match recovered {
@@ -444,6 +447,7 @@ impl App {
             pc_linux: None,
             own_wine: None,
             wayland_wine: None,
+            wine_sharing: None,
             shader_prep: None,
             shaders_built: None,
             opened: std::time::Instant::now(),
