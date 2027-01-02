@@ -268,8 +268,10 @@ static void build_room(void *world) {
 
 // ReadPads and the in-level drop-out loop both call ReadPad once per port.
 static int linked_pad(int port) {
-    if (!port && !sampled)
+    if (!port && !sampled) {
+        replay_text.on = FALSE; // A movie can come between a text and its room. No jump can start or end in that.
         sample_frame();
+    }
     return ((int (*)(int))0x456590)(port);
 }
 
