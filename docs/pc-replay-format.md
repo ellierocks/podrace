@@ -461,6 +461,9 @@ launcher [packs it](../Launcher/podrace/src/jump_pack.rs) to about a quarter in 
 - Pictures of the screen are kept as the difference from a guess by the pixels around each.
 - All of that is in zstd, up to 64 pages together.
 
+On a slow disk the game reads what a jump needs in the order that it has there. Where the disk is slow it also reads, once and with
+half of the disk's time, all that the recording has in the game's own files, so that later jumps find it in memory.
+
 The launcher reads the new file back and compares every byte that comes out with the old one before that goes. The game reads
 both kinds ([`replay-packed.h`](../Launcher/pc/replay-packed.h)).
 

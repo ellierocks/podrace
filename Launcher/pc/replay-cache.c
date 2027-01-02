@@ -522,9 +522,15 @@ static DWORD WINAPI open_games(void *of) {
     MEMORYSTATUSEX memory = {.dwLength = sizeof(memory)};
     if (use != CACHE_WATCH || !GlobalMemoryStatusEx(&memory) || memory.ullAvailPhys < 2ull << 30)
         return 0;
-    // The game starts first, and goes to where it was asked to.
+    // The game starts first, and goes to where it was asked to. Of a run in parts, one part at a time.
+    static SRWLOCK turn = SRWLOCK_INIT;
     for (unsigned i = 0; i < 300 && !has_gone && !s->closing; ++i)
         Sleep(10);
+    BOOL mine;
+    while (!(mine = TryAcquireSRWLockExclusive(&turn)) && !s->closing)
+        Sleep(50);
+    if (!mine)
+        return 0;
     Stretches l = {0};
     BOOL good = TRUE;
     for (uint32_t i = 0; good && i < p->packs; ++i)
@@ -534,6 +540,7 @@ static DWORD WINAPI open_games(void *of) {
     if (good)
         read_in_order(s, &l, 512 << 10, TRUE);
     free(l.all);
+    ReleaseSRWLockExclusive(&turn);
     return 0;
 }
 
