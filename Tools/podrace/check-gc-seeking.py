@@ -170,15 +170,24 @@ def compare_states(args, recording, script=()):
         # A line with a hash for each picture.
         log = run(args, name, script, "Vulkan", DUMP, ORCA_LINK_REPLAY=recording, ORCA_LINK_REPLAY_PREPARE=1,
                   ORCA_LINK_REPLAY_CHECK=garbage)
-        pictures = [line.split(",")[-1].strip() for path in sorted((args.output / name).rglob("*.framemd5"))
-                    for line in path.read_text().splitlines() if not line.startswith("#")]
+        # A new list begins wherever it went to a state, as time goes back there.
+        pictures = []
+        for path in sorted((args.output / name).rglob("*.framemd5")):
+            for line in path.read_text().splitlines():
+                if not line.startswith("#"):
+                    at, picture = int(line.split(",")[1]), line.split(",")[-1].strip()
+                    if not pictures or at <= pictures[-1][-1][0]:
+                        pictures.append([])
+                    pictures[-1].append((at, picture))
         return how_it_ended(log), re.findall(r"Check: (?:different|couldn't).*", log), pictures
     (ended, different, pictures), (_, different_too, others) = once(1), once(2)
     different += different_too
-    if not pictures or len(pictures) != len(others):
-        different.append(f"{len(pictures)} and {len(others)} pictures")
-    different += [f"picture {n} has garbage in it" for n, (a, b) in enumerate(zip(pictures, others)) if a != b]
-    return ended, different, len(pictures)
+    # The last ones before a jump may not have been drawn yet.
+    pairs = [pair for a, b in zip(pictures, others) for pair in zip(a, b)]
+    if not pairs or len(pictures) != len(others):
+        different.append(f"pictures from {len(pictures)} and {len(others)} places")
+    different += [f"picture {n} has garbage in it" for n, (a, b) in enumerate(pairs) if a[1] != b[1]]
+    return ended, different, len(pairs)
 
 
 def check(args):

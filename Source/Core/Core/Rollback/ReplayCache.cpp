@@ -89,8 +89,9 @@ StateStore::Disc ReplayCache::OpenDisc(bool finds)
                    return std::shared_ptr<const DiscRefs::Index>(DiscRefs::Index::Open(path));
                  }).share();
   disc.index = [index = m_disc_index, waited = false]() mutable -> const DiscRefs::Index* {
-    // Making it takes longer, but that happens once for each disc. Those states are then larger.
-    const auto limit = std::chrono::milliseconds(std::exchange(waited, true) ? 0 : 1000);
+    // Making it takes some seconds, once for each disc. The first state has the most in it that is
+    // on the disc, so it is worth waiting for.
+    const auto limit = std::chrono::seconds(std::exchange(waited, true) ? 0 : 10);
     return index.wait_for(limit) == std::future_status::ready ? index.get().get() : nullptr;
   };
   return disc;
@@ -561,6 +562,12 @@ void ReplayCache::Distrust()
       File::CreateEmptyFile(StateStore::DistrustPath(path));
   });
   m_cv.notify_one();
+}
+
+bool ReplayCache::WasDistrusted() const
+{
+  return m_distrusted || std::any_of(m_files.begin(), m_files.begin() + kStart,
+                                     [](const StateStore& file) { return file.WasDistrusted(); });
 }
 
 std::vector<int> ReplayCache::Frames() const

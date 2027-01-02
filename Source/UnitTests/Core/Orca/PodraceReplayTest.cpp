@@ -1889,7 +1889,9 @@ TEST(PodraceReplayTest, WrongReplayStatesAreNotTrustedAgain)
     ReplayCache viewer;
     viewer.Init(f.replay, f.dir, 1, ReplayCache::Role::Follow);
     EXPECT_EQ(viewer.Count(), 4u);
+    EXPECT_FALSE(viewer.WasDistrusted());
     viewer.Distrust();
+    EXPECT_TRUE(viewer.WasDistrusted());
     EXPECT_EQ(viewer.Count(), 1u);
     // What the other process stores after that isn't read either. Its own states still work.
     f.Store(ahead, 4, 6);
@@ -1911,6 +1913,7 @@ TEST(PodraceReplayTest, WrongReplayStatesAreNotTrustedAgain)
     ASSERT_TRUE(ahead.WritesFile());
     EXPECT_EQ(ahead.Count(), 1u);
     EXPECT_EQ(ahead.CompleteTo(), std::nullopt);
+    EXPECT_TRUE(ahead.WasDistrusted());
     f.Store(ahead, 1, 5);
     EXPECT_TRUE(viewer.Poll());
     f.ExpectAll(viewer, 5);
@@ -1925,6 +1928,7 @@ TEST(PodraceReplayTest, WrongReplayStatesAreNotTrustedAgain)
   ReplayCache reopened;
   reopened.Init(f.replay, f.dir, 1);
   EXPECT_EQ(reopened.Count(), 3u);
+  EXPECT_TRUE(reopened.WasDistrusted());
   f.ExpectAll(reopened, 3);
 }
 

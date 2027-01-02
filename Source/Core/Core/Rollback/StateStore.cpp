@@ -255,6 +255,7 @@ void StateStore::ClearIndex()
   m_markers.clear();
   m_rooms.clear();
   m_complete_to.reset();
+  m_was_distrusted = false;
   m_known = {};
   m_last_ids.clear();
   m_lists_since_full = kListsPerFull;
@@ -320,7 +321,7 @@ bool StateStore::OpenWriter(const std::string& path, const Identity& identity, s
   Open(path, identity);
   m_budget = budget;
   const bool distrusted = File::Exists(DistrustPath(path));
-  if (m_reader.IsOpen() && !distrusted && !m_complete_to && !KnowPieces())
+  if (m_reader.IsOpen() && (distrusted || !m_complete_to) && !KnowPieces())
   {
     std::scoped_lock lock(m_mutex, m_data_mutex);
     ClearIndex();
@@ -593,6 +594,7 @@ void StateStore::ReadRecords()
     else if (type == kRecordDistrust && length == 0)
     {
       ForgetIndexed();
+      m_was_distrusted = true;
     }
     else if (!(pieces && IndexPieces(data, length, body)) &&
              !(type == kRecordState && IndexState(data, body)))
@@ -766,7 +768,15 @@ bool StateStore::AppendDistrust()
   if (!Write(data))
     return false;
   ForgetAll();
+  std::lock_guard lock(m_mutex);
+  m_was_distrusted = true;
   return true;
+}
+
+bool StateStore::WasDistrusted() const
+{
+  std::lock_guard lock(m_mutex);
+  return m_was_distrusted;
 }
 
 // Adds to the block that is being filled, or begins a new one.
@@ -1068,7 +1078,10 @@ bool StateStore::KnowPieces()
     const XXH128_hash_t h = XXH3_128bits(bytes.data(), bytes.size());
     m_known.emplace(Hash{h.low64, h.high64}, id);
   }
-  return true;
+  // The first state is never dropped for being wrong.
+  Loaded loaded;
+  const auto first = m_states.find(0);
+  return first == m_states.end() || ReadIds(first->second, &loaded);
 }
 
 std::vector<int> StateStore::Frames() const
@@ -1220,7 +1233,8 @@ bool StateStore::ReadIds(const State& state, Loaded* loaded)
       if (!GetNumber(&rest, &same) || !GetNumber(&rest, &step) || same >= ids.size() - at)
         return false;
       at += same;
-      if (at > had)
+      // There is nothing there that it could be the same as.
+      if (same != 0 && at > had)
         return false;
       previous += (step >> 1) ^ (0u - (step & 1));
       ids[at++] = previous;

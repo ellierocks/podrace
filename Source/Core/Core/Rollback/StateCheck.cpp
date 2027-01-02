@@ -73,18 +73,32 @@ void StateCheck::Compare(Core::System& system, int frame, const MachineImage& st
   const auto a = SeekSections(now);
   const auto b = SeekSections(before);
   std::string found;
+  const auto garbage_at = [&](size_t at) {
+    for (const auto& [offset, garbage] : m_garbage)
+    {
+      if (at >= offset && at - offset < garbage.size())
+        return fmt::format("{:02x}", garbage[at - offset]);
+    }
+    return std::string("none");
+  };
   for (size_t s = 0; s < a.size(); ++s)
   {
     if (*a[s] == *b[s])
       continue;
     std::map<size_t, int> places;
     size_t count = 0;
+    std::string bytes_found;
     for (size_t i = 0; i < std::min(a[s]->size(), b[s]->size()); ++i)
     {
       if ((*a[s])[i] != (*b[s])[i])
       {
         ++places[i / 256];
-        ++count;
+        if (++count <= 24)
+        {
+          bytes_found += fmt::format(" {:x}:{:02x}/{:02x}", i, (*b[s])[i], (*a[s])[i]);
+          if (s == 1)
+            bytes_found += "/" + garbage_at(i);
+        }
       }
     }
     found += fmt::format(" {}: {} bytes ({} and {} long)", NAMES[s], count, a[s]->size(),
@@ -96,6 +110,8 @@ void StateCheck::Compare(Core::System& system, int frame, const MachineImage& st
         break;
       found += fmt::format(" {:x}+{}", place * 256, bytes);
     }
+    // What was stored, what is there now, and the garbage that was there.
+    found += " |" + bytes_found;
   }
   ++m_compared;
   if (found.empty())

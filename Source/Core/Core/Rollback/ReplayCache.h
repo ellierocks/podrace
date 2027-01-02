@@ -166,6 +166,8 @@ public:
   void ForgetRest() { m_rest = {}; }
   // Makes every reader forget the states so far, now and later.
   bool AppendDistrust();
+  // Whether states in it have ever turned out wrong.
+  bool WasDistrusted() const;
 
   std::vector<int> Frames() const;
   bool Has(int frame) const;
@@ -273,6 +275,7 @@ private:
   std::vector<Block> m_blocks;
   std::vector<Chunk> m_chunks;
   std::vector<DiscPart> m_disc_parts;
+  bool m_was_distrusted = false;
   std::vector<List> m_lists;
   std::map<int, State> m_states;
   std::unordered_map<int, u64> m_checks;
@@ -400,6 +403,9 @@ public:
   // Forgets every state but the one at frame 0, after they turned out wrong. Another process's file
   // isn't read again, and the next viewing doesn't trust what is in it now either.
   void Distrust();
+  // Whether that ever happened for this replay. Then states should leave nothing out, in case that
+  // was why.
+  bool WasDistrusted() const;
 
   size_t Count() const;
   std::optional<int> CompleteTo() const;

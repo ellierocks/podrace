@@ -221,22 +221,48 @@ private:
   bool m_known = true;
 };
 
-// Takes out of `ranges` the whole pages that `used` touches: pages, so there are few ranges.
-void Remove(const MemoryRange& used, std::vector<MemoryRange>* ranges)
+// In order, and those that touch as one.
+void Join(std::vector<MemoryRange>* ranges)
 {
-  constexpr u32 PAGE = 4096;
-  const u32 first = used.offset / PAGE * PAGE;
-  const u32 last = (used.offset + used.size + PAGE - 1) / PAGE * PAGE;
-  std::vector<MemoryRange> left;
+  std::erase_if(*ranges, [](const MemoryRange& range) { return range.size == 0; });
+  std::ranges::sort(*ranges, {}, &MemoryRange::offset);
+  std::vector<MemoryRange> joined;
   for (const MemoryRange& range : *ranges)
   {
-    const u32 end = range.offset + range.size;
-    if (range.offset < first)
-      left.push_back({range.offset, std::min(end, first) - range.offset});
-    if (end > last)
-      left.push_back({std::max(range.offset, last), end - std::max(range.offset, last)});
+    if (joined.empty() || range.offset > joined.back().offset + joined.back().size)
+    {
+      joined.push_back(range);
+      continue;
+    }
+    MemoryRange& before = joined.back();
+    before.size =
+        std::max(before.offset + before.size, range.offset + range.size) - before.offset;
   }
-  *ranges = std::move(left);
+  *ranges = std::move(joined);
+}
+
+// Both in order. To the byte, as the game leaves some of what lies between unset.
+std::vector<MemoryRange> Without(const std::vector<MemoryRange>& ranges,
+                                 const std::vector<MemoryRange>& used)
+{
+  std::vector<MemoryRange> left;
+  auto next = used.begin();
+  for (const MemoryRange& range : ranges)
+  {
+    const u32 end = range.offset + range.size;
+    u32 at = range.offset;
+    while (next != used.end() && next->offset + next->size <= at)
+      ++next;
+    for (auto it = next; it != used.end() && it->offset < end; ++it)
+    {
+      if (it->offset > at)
+        left.push_back({at, it->offset - at});
+      at = it->offset + it->size;
+    }
+    if (at < end)
+      left.push_back({at, end - at});
+  }
+  return left;
 }
 
 // Takes out of the stream what the chip has yet to read there. False if that isn't known.
@@ -258,8 +284,10 @@ bool KeepWhatIsDrawnNext(Core::System& system, const Ring& ring, std::vector<Mem
   WaitingCommands waiting(ram, *stream);
   if (!waiting.Run(commands))
     return false;
-  for (const MemoryRange& range : waiting.Reads())
-    Remove(range, stream);
+  std::vector<MemoryRange> reads = waiting.Reads();
+  Join(&reads);
+  Join(stream);
+  *stream = Without(*stream, reads);
   return true;
 }
 }  // namespace
@@ -304,20 +332,7 @@ std::vector<MemoryRange> UnusedMemory(Core::System& system, bool drawn)
   else
     ranges.push_back({write, ring->read - write});
 
-  std::erase_if(ranges, [](const MemoryRange& range) { return range.size == 0; });
-  std::ranges::sort(ranges, {}, &MemoryRange::offset);
-  for (size_t i = 1; i < ranges.size();)
-  {
-    MemoryRange& before = ranges[i - 1];
-    const u32 end = ranges[i].offset + ranges[i].size;
-    if (ranges[i].offset > before.offset + before.size)
-    {
-      ++i;
-      continue;
-    }
-    before.size = std::max(before.offset + before.size, end) - before.offset;
-    ranges.erase(ranges.begin() + i);
-  }
+  Join(&ranges);
   return ranges;
 }
 

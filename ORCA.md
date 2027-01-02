@@ -200,22 +200,25 @@ for one build, one replay, one disc and one set of mods, and is never part of a 
 
 **What a state leaves out.** More than half of what changes from one state to the next is what the game tells the
 graphics chip: the ring of commands at `0x80229420`, and a stream in two halves that it fills in turn, a frame
-each. At the end of a frame the chip has drawn both, and the game writes them again before it reads
-them. So a state has zeros there (`UnusedMemory.h`). If commands are still waiting, as right after a level
-change, those stay and so does the stream. Another game keeps everything.
+each. At the end of a frame the chip is done with both, and the game writes them again before it reads them. So a
+state has zeros there (`UnusedMemory.h`). Without a video thread some commands still wait then, mostly about 14 KB.
+Those stay, and so does what they will read of the stream: display lists, vertices and matrices, which are found by
+decoding them. If one can't be decoded, all of the stream stays. Another game keeps everything.
 
 A run that goes on from such a state differs from the recorded one in what nobody has overwritten yet, so the
 recorded checksums of all memory don't fit it. Preparing always has all of the memory. Where a checksum matched, it
 also stores a hash of the memory without those parts (`UsedRamHash`), and a viewer that came from a stored state
 compares with that. It does so later for frames that preparing hasn't got to yet. Where preparing is stopped it
 keeps what its last state left out, to go on from there the next time. A video made before its replay is fully
-prepared starts only from states that have everything.
+prepared starts only from states that have everything. And if a viewer ever finds that a stored state was wrong, the
+states that replace that replay's leave nothing out.
 
 After a change to seeking, to its states or to what is drawn on the way, run
 `Tools/podrace/check-gc-seeking.py EMULATOR DISC`, with the emulator that the
 [pull request's check](Launcher/README.md#building) built, for example. It jumps to 38 places in a small recording,
 in play, pauses and wipes, and compares each picture with the one that playing there shows. It also fills what each
-stored state leaves out with garbage, plays to the next state, and compares the whole machine.
+stored state leaves out with garbage, plays to the next state, and compares the whole machine there. That happens twice
+with different garbage, and every picture has to be the same both times.
 
 A solo run stores a state at every level change while it records, in `recorded-<replay>.seekcache`. A replay's
 hash is only known at its end, so the first viewing renames that file to `<replay hash>.start.seekcache`. These states

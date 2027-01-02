@@ -1420,14 +1420,15 @@ void StoreState(Core::System& system, Player& player, int frame, bool level_chan
   if (nearest && frame - *nearest < gap)
     return;
   SeekChange change = player.cache.TakeSpare();
+  // The start has all of its memory, so that it can always be played again from there.
+  const bool leave_out = frame > 0 && !player.cache.WasDistrusted();
   if (!s.prepare)
   {
-    if (CaptureSeekImage(system, &change.image, nullptr, frame > 0))
+    if (CaptureSeekImage(system, &change.image, nullptr, leave_out))
       player.cache.StoreAsync(frame, std::move(change.image));
     return;
   }
-  // The start has all of its memory, so that it can always be played again from there.
-  if (!player.tracker.Capture(system, &change, frame > 0))
+  if (!player.tracker.Capture(system, &change, leave_out))
     return;
   if (frame > 0)
     player.unchecked_state.emplace(frame, std::move(change));
