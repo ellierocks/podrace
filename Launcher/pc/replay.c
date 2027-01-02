@@ -194,10 +194,13 @@ static BOOL new_history = TRUE;
 static BOOL skip_render;
 static uint32_t step_hash; // Of the state that this step began with.
 static uint32_t put_right; // The last step that needed what the recording has of it.
-static BOOL was_reset; // Whether the device was, since a moment was put back.
+static uint32_t missed; // One that this game couldn't put right, until a moment from then on is there.
+static BOOL spoiled; // This game isn't as the last moment left it, so a jump has to start from one again.
 static struct {
     uint32_t frame, hash;
 } again; // A step to come to once more, as the device was lost there. Its hash, so that this isn't taken for a jump.
+// How many steps it takes until nothing shows of the exposure that the podrace's rooms had before (replay-graphics.c).
+enum { ADAPTED = 720 };
 // A long recording's video is made by several games at once, each with a part of it: the steps from
 // `video_first` to before `video_end`. A game plays what comes before its part without drawing it, but for
 // this many steps, so that its first picture has what the ones before it leave on the screen. The sound
@@ -451,15 +454,33 @@ static void check(const uint32_t words[STATE_WORDS], uint32_t actual) {
     differs(c->hash, actual, what);
 }
 
-static void leave_history(void);
+// The undo ring and file deltas have a single room as their base. Local images
+// own their pages and graphics references independently of that history.
+static void leave_history(void) {
+    snapshot_reset();
+    new_history = TRUE;
+    undo_start = undo_end = 0;
+}
+
+static BOOL load_moment(uint32_t at, int *flag) {
+    if (!replay_cache_load(at, flag))
+        return FALSE;
+    leave_history();
+    missed = 0;
+    spoiled = FALSE;
+    return TRUE;
+}
 
 // The game that prepares puts the same things right, and has a moment from then. Unlike what the recording has, that
 // also fits a game that came from the middle of a room.
-static BOOL use_moment(void) {
-    if (replay_cache_nearest(frame) != frame || !snapshot_allowed(step_flag) || !replay_cache_load(frame, step_flag))
+static BOOL use_moment(uint32_t expected, uint32_t *actual) {
+    uint32_t words[STATE_WORDS];
+    if (!trusted || replay_cache_nearest(frame) != frame || !snapshot_allowed(step_flag))
         return FALSE;
-    leave_history();
-    return TRUE;
+    replay_audio_silence(); // It comes back as the picture is shown.
+    if (load_moment(frame, step_flag))
+        *actual = game_state(words);
+    return *actual == expected;
 }
 
 // Returns the state's hash after it.
@@ -467,21 +488,12 @@ static uint32_t use_states(const uint32_t now[STATE_WORDS], uint32_t actual) {
     for (; next_state < rec->state_count && rec->states[next_state].head.frame <= frame; ++next_state) {
         const State *s = &rec->states[next_state];
         const StateHead *h = &s->head;
-        uint32_t words[STATE_WORDS];
         if (h->frame != frame || (actual == h->hash && (seeked || !apart)))
             continue;
-        if (seeked) {
-            if (trusted && use_moment()) {
-                actual = game_state(words);
-                say("replay followed its moment at frame %u", frame);
-            }
-            continue;
-        }
         BOOL quiet = h->reason == STATE_REPAIR && !apart && repaired_at(frame);
-        if (!apart && !quiet)
+        if (!apart && !quiet && !seeked)
             differs(h->hash, actual, "its saved state");
         const char *why = NULL;
-        BOOL tried = FALSE;
         if (!trusted)
             why = "the file isn't trusted";
         else if (!snapshot_allowed(step_flag))
@@ -492,42 +504,33 @@ static uint32_t use_states(const uint32_t now[STATE_WORDS], uint32_t actual) {
             why = "its room began differently";
         else if (!snapshot_save(frame, *step_flag))
             why = "out of memory";
-        else if (tried = TRUE, !state_apply(h, s->data + sizeof(*h), &why))
-            why = why ? why : "it doesn't fit this game";
+        else if (!state_apply(h, s->data + sizeof(*h), &why))
+            snapshot_load(frame, step_flag);
         else {
+            actual = h->hash;
             *step_flag = (int)h->flag;
             snapshot_save(frame, *step_flag);
-            actual = game_state(words);
-            if (actual != h->hash)
-                why = "the game still differs";
+            undo_start = undo_end = 0; // The steps before lead to what this replaced.
         }
-        if (why && tried)
-            snapshot_load(frame, step_flag);
-        if (why && trusted && use_moment() && (actual = game_state(words)) == h->hash)
+        if (why && use_moment(h->hash, &actual))
             why = NULL;
         if (why) {
             say("replay state at frame %u not used: %s", frame, why);
-            if (quiet)
+            if (seeked && trusted && replay_cache_nearest(frame) != frame)
+                missed = frame; // The game that prepares isn't there yet.
+            else if (quiet)
                 differs(h->hash, actual, "after a repair");
             continue;
         }
         say("replay %s at frame %u", quiet ? "followed a repair" : "corrected", frame);
         put_right = frame;
-        if (quiet)
+        if (quiet || seeked)
             continue;
         ++corrections;
         apart = FALSE;
         tell_launcher("corrected", "Put right at frame %u", frame);
     }
     return actual;
-}
-
-// The undo ring and file deltas have a single room as their base. Local images
-// own their pages and graphics references independently of that history.
-static void leave_history(void) {
-    snapshot_reset();
-    new_history = TRUE;
-    undo_start = undo_end = 0;
 }
 
 // Comes to this step again from the last moment, or starts again with a jump. A moment has what a lost device takes
@@ -552,15 +555,21 @@ static BOOL movable(void) { return replay_text.on ? room_flag != NULL : snapshot
 
 // The game recovers a lost device between two steps, and nothing else does while the replay is paused.
 static void recover(void) {
-    if (!come_again() && movable())
+    if (come_again())
+        return;
+    if (movable())
         ((void (*)(void))0x521700)();
+    else if (((HRESULT (*)(void))0x527750)() == D3DERR_DEVICENOTRESET)
+        InterlockedCompareExchange(&req_step_fwd, 1, 0); // With no moment to come from, it takes a step.
 }
 
-void replay_device_reset(void) {
+// What this game has isn't right any more.
+static void start_from_moment(void) {
     leave_history();
-    was_reset = TRUE;
+    spoiled = TRUE;
     come_again();
 }
+void replay_device_reset(void) { start_from_moment(); }
 
 static void begin_room(void) {
     if (live.on) {
@@ -791,7 +800,7 @@ static BOOL handle_seek_request(unsigned part, uint32_t target) {
         best = replay_cache_first();
     if (best > target)
         seek_target = target = best;
-    BOOL jump = best && (!here || target <= frame || was_reset || best > frame + 30);
+    BOOL jump = best && (!here || target <= frame || spoiled || best > frame + 30);
     if (jump && !movable() && (frame < rec->frame_count || ++steps_past_end < MAX_PAST_END)) {
         // Loading screens sample input outside Update. Finish that loop unseen, past the recording's end if
         // it stops there.
@@ -805,10 +814,8 @@ static BOOL handle_seek_request(unsigned part, uint32_t target) {
         return FALSE;
     }
     steps_past_end = 0;
-    if (jump && movable() && (here || enter_part(part)) && replay_cache_load(best, room_flag)) {
+    if (jump && movable() && (here || enter_part(part)) && load_moment(best, room_flag)) {
         step_flag = replay_text.on ? NULL : room_flag;
-        leave_history();
-        was_reset = FALSE;
         advancing = FALSE;
         frame = best;
         reset_cursors_to(frame);
@@ -840,12 +847,15 @@ void replay_play_frame(PadWord out[2]) {
         seek_started = pacing_now_ms();
     if (!fast && !video_on())
         replay_ui_poll_pad();
+    if (missed) {
+        replay_cache_poll();
+        if (replay_cache_nearest(max(frame, seek_target)) >= missed)
+            start_from_moment();
+    }
     LONG pending_seek = InterlockedExchange(&req_seek, 0);
     unsigned part = req_part;
     if (live.on)
         live_step();
-    if (!fast && (pending_seek || seek_target))
-        replay_audio_silence();
     if (!live.on && !pending_seek && &parts[seek_part] == rec && seek_target > frame + 120) {
         // Another game may have got closer by now than this one has.
         replay_cache_poll();
@@ -861,6 +871,8 @@ void replay_play_frame(PadWord out[2]) {
         pending_seek = 1;
         part = next;
     }
+    if (!fast && (pending_seek || seek_target))
+        replay_audio_silence();
     BOOL restored = pending_seek > 0 && handle_seek_request(part, (uint32_t)pending_seek);
 
     if (!restored && frame == rec->frame_count && steps_past_end) {
@@ -923,7 +935,7 @@ void replay_play_frame(PadWord out[2]) {
             crash_other_picture();
         if (video_on()) {
             // A movie is read a picture at a time, so it is drawn.
-            skip_render = frame + VIDEO_LEAD < video_first && !movie_on();
+            skip_render = frame + (replay_graphics_adapts() ? ADAPTED : VIDEO_LEAD) < video_first && !movie_on();
             video_step(replay_time(rec->offset + frame), frame_until(frame));
         }
         // The picture of a place that was jumped to comes first.
@@ -1059,11 +1071,10 @@ void replay_pause_loop(void) {
         MsgWaitForMultipleObjects(0, NULL, FALSE, replay_cache_ahead(2) ? 0 : 4, QS_ALLINPUT);
     }
     pacing_reanchor();
-    if (req_seek || paused_flag)
-        return;
-    replay_audio_resume();
     if (InterlockedCompareExchange(&req_step_fwd, 0, 0) > 0)
         InterlockedDecrement(&req_step_fwd);
+    if (!req_seek && !paused_flag)
+        replay_audio_resume();
 }
 
 #include "replay-controls.h"
@@ -1126,8 +1137,7 @@ BOOL replay_reflected(void) {
     if (preparing && replay_graphics_mirror(frame, NULL))
         return TRUE;
     // A moment has the exposures of the steps before it. Past the last moment, those of so many steps are enough.
-    enum { ADAPTED = 720 };
-    return replay_graphics_adapts() &&
+    return replay_graphics_adapts() && !video_on() &&
            (preparing || (replay_cache_last() < max(frame + 1, seek_target) && seek_target <= frame + ADAPTED));
 }
 BOOL replay_landed(void) {

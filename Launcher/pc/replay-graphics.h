@@ -32,7 +32,7 @@ void replay_graphics_source(GraphicsFind find);
 void replay_graphics_started(BOOL prepares); // The first moment is here. Only the game that prepares adds to them.
 // What shiny characters reflect in this step, which is the last one's picture. FALSE if there was none in that.
 BOOL replay_graphics_mirror(unsigned step, GraphicsContent *content); // Or NULL, only to ask.
-void replay_graphics_put_mirror(unsigned step, GraphicsContent *content);
+BOOL replay_graphics_put_mirror(unsigned step, GraphicsContent *content);
 BOOL replay_graphics_shiny(unsigned step); // There were some not long before it, or after.
 BOOL replay_graphics_adapts(void); // This step's exposure comes from the last one's.
 BOOL replay_graphics_exposures(GraphicsContent *content); // Those up to here. FALSE if not known, or kept already.

@@ -942,6 +942,11 @@ BOOL state_apply(const StateHead *head, const uint8_t *data, const char **why) {
         ok = match_fixes(fixes, fix_count, values);
     }
     ok = ok && restore(runs.words, runs.used, fixes, fix_count, values);
+    if (ok) {
+        uint32_t state[STATE_WORDS];
+        *why = "the game still differs";
+        ok = keeping = game_state(state) == head->hash;
+    }
     free(runs.words);
     free(values);
     free(fixes);

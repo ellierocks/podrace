@@ -45,17 +45,25 @@ static void read_all(Saves *to) {
 static SRWLOCK lock;
 static volatile LONG restored, written; // How many times.
 
+static void failed(const char *name) {
+    static LONG told;
+    if (told != restored)
+        fprintf(stderr, "Podrace PC: replay saves: couldn't put %s back (%lu)\n", name, GetLastError());
+    told = restored;
+}
+
 static BOOL write_all(void) {
     static Saves now;
-    static LONG told;
     BOOL good = TRUE;
     read_all(&now);
     for (unsigned i = 0; i < FILES; ++i) {
         char name[24];
         unsigned size, at = place(i, name, &size);
         BOOL want = saves.there >> i & 1, have = now.there >> i & 1;
-        if (!want && have)
-            DeleteFileA(name);
+        if (!want && have && !DeleteFileA(name)) {
+            failed(name);
+            good = FALSE;
+        }
         if (!want || (have && !memcmp(saves.data + at, now.data + at, size)))
             continue;
         if (i) {
@@ -69,9 +77,7 @@ static BOOL write_all(void) {
         DWORD done = 0;
         if (file == INVALID_HANDLE_VALUE || !WriteFile(file, saves.data + at, size, &done, NULL) || done != size ||
             !SetEndOfFile(file)) {
-            if (told != restored)
-                fprintf(stderr, "Podrace PC: replay saves: couldn't put %s back (%lu)\n", name, GetLastError());
-            told = restored;
+            failed(name);
             good = FALSE;
         }
         if (file != INVALID_HANDLE_VALUE)

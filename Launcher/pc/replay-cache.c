@@ -1224,11 +1224,7 @@ static void put_back_others(void) {
 static BOOL put_back_mirror(void) {
     const Moment *m = &store->moments[trip.state];
     GraphicsContent reflected;
-    if (m->mirror && !find_content(m->mirror, &reflected, TRUE))
-        return FALSE;
-    if (m->mirror)
-        replay_graphics_put_mirror(m->frame, &reflected);
-    return TRUE;
+    return !m->mirror || (find_content(m->mirror, &reflected, TRUE) && replay_graphics_put_mirror(m->frame, &reflected));
 }
 
 // The first moment from there on.

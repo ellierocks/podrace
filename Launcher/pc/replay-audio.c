@@ -4,6 +4,7 @@
 #include "effects.h"
 #include "replay.h"
 #include <dsound.h>
+#include <string.h>
 
 ReplayAudio replay_audio;
 static BOOL silent, never;
@@ -15,9 +16,25 @@ typedef struct {
     BOOL looping;
     DWORD rest[6];
 } Voice;
-enum { VOICES = 200 };
+enum { VOICES = 200, STREAMS = ARRAYSIZE(replay_audio.slots) };
 static Voice *const voices = (Voice *)0x2e14cfc;
-static BOOL paused, held[VOICES];
+
+// The streams. A thread of the game's fills their buffers, and starts one as soon as it has.
+typedef struct { // As the DirectX SDK's CWaveFile has it.
+    const WAVEFORMATEX *format;
+    HMMIO file;
+    DWORD id, left;
+} Track;
+static Track **const tracks = (Track **)0x2ee0ea4;
+static IDirectSoundBuffer **const streams = (IDirectSoundBuffer **)0x2ee0eac;
+static BYTE *const starts = (BYTE *)0x2ee171f;
+static CRITICAL_SECTION *const streaming = (CRITICAL_SECTION *)0x2c1c028;
+
+static struct {
+    BOOL on, voices[VOICES], streams[STREAMS]; // Which were playing.
+    unsigned step;
+    ReplayAudio audio;
+} paused;
 
 static void open_track(const DWORD *a) {
     typedef void (*Open)(DWORD, DWORD, DWORD, DWORD, DWORD, DWORD, DWORD, DWORD, DWORD, DWORD, DWORD);
@@ -32,7 +49,7 @@ static void start(ReplayStream s) {
     DWORD id = s.args[1];
     s.stopped = *last_option(s.args) == WAITS;
     s.since = replay_current();
-    if (id < ARRAYSIZE(replay_audio.slots))
+    if (id < STREAMS)
         replay_audio.slots[id] = s;
     if (!silent)
         open_track(s.args);
@@ -50,14 +67,14 @@ static void open_short(DWORD a, DWORD b, DWORD c, DWORD d, DWORD e, DWORD f, DWO
 }
 
 static void close_track(DWORD id) {
-    if (id < ARRAYSIZE(replay_audio.slots))
+    if (id < STREAMS)
         replay_audio.slots[id] = (ReplayStream){0};
     if (!silent)
         ((void (*)(DWORD))0x4e6300)(id);
 }
 
 static void play(DWORD id) {
-    if (id < ARRAYSIZE(replay_audio.slots) && replay_audio.slots[id].stopped) {
+    if (id < STREAMS && replay_audio.slots[id].stopped) {
         replay_audio.slots[id].stopped = FALSE;
         replay_audio.slots[id].since = replay_current();
     }
@@ -66,7 +83,7 @@ static void play(DWORD id) {
 }
 
 static void stop(DWORD id) {
-    if (id < ARRAYSIZE(replay_audio.slots) && !replay_audio.slots[id].stopped) {
+    if (id < STREAMS && !replay_audio.slots[id].stopped) {
         replay_audio.slots[id].stopped = TRUE;
         replay_audio.slots[id].played += replay_current() - replay_audio.slots[id].since;
     }
@@ -75,7 +92,7 @@ static void stop(DWORD id) {
 }
 
 static void volume(DWORD id, DWORD value) {
-    if (id < ARRAYSIZE(replay_audio.slots)) {
+    if (id < STREAMS) {
         replay_audio.slots[id].volume = value;
         replay_audio.slots[id].adjusted = TRUE;
     }
@@ -129,39 +146,51 @@ BOOL replay_audio_install(void) { return effects_install_output(playback_output)
 
 void replay_audio_never(void) { silent = never = TRUE; }
 
+static void close_streams(void) {
+    EnterCriticalSection(streaming);
+    for (DWORD id = 0; id < STREAMS; ++id) {
+        ((void (*)(DWORD))0x4e6300)(id);
+        if (tracks[id] && tracks[id]->file) { // The game leaves it open.
+            mmioClose(tracks[id]->file, 0);
+            tracks[id]->file = NULL;
+        }
+    }
+    LeaveCriticalSection(streaming);
+}
+
 void replay_audio_silence(void) {
-    if ((!silent || paused) && *(DWORD *)0x775aa0) {
+    if ((!silent || paused.on) && *(DWORD *)0x775aa0) {
         // This also drops looping voices with source pointers into the old arena.
         ((void (*)(void))0x4e7120)();
+        close_streams();
         pin_fpu();
     }
     silent = TRUE;
-    paused = FALSE;
+    paused.on = FALSE;
+}
+
+static BOOL stop_playing(IDirectSoundBuffer *buffer) {
+    DWORD status = 0;
+    return buffer && SUCCEEDED(IDirectSoundBuffer_GetStatus(buffer, &status)) && status & DSBSTATUS_PLAYING &&
+           SUCCEEDED(IDirectSoundBuffer_Stop(buffer));
 }
 
 void replay_audio_pause(void) {
     if (silent || !*(DWORD *)0x775aa0)
         return;
-    for (unsigned i = 0; i < VOICES; ++i) {
-        DWORD status = 0;
-        held[i] = voices[i].buffer && SUCCEEDED(IDirectSoundBuffer_GetStatus(voices[i].buffer, &status)) &&
-                  status & DSBSTATUS_PLAYING;
-        if (held[i])
-            IDirectSoundBuffer_Stop(voices[i].buffer);
+    for (unsigned i = 0; i < VOICES; ++i)
+        paused.voices[i] = stop_playing(voices[i].buffer);
+    EnterCriticalSection(streaming);
+    for (DWORD id = 0; id < STREAMS; ++id) {
+        paused.streams[id] = stop_playing(streams[id]) || (streams[id] && starts[id]);
+        starts[id] = FALSE;
     }
-    for (DWORD id = 0; id < ARRAYSIZE(replay_audio.slots); ++id)
-        ((void (*)(DWORD))0x4e6300)(id);
+    LeaveCriticalSection(streaming);
     pin_fpu();
-    silent = paused = TRUE;
+    paused.step = replay_current();
+    paused.audio = replay_audio;
+    silent = paused.on = TRUE;
 }
-
-// Each stream's file, as the DirectX SDK's CWaveFile has it.
-typedef struct {
-    const WAVEFORMATEX *format;
-    HMMIO file;
-    DWORD id, left;
-} Track;
-static Track **const tracks = (Track **)0x2ee0ea4;
 
 // The game plays a track from its start. This goes to where it would be by now, before the game's thread reads any.
 static void skip(DWORD id, uint32_t steps) {
@@ -180,26 +209,28 @@ void replay_audio_resume(void) {
     if (!silent || never)
         return;
     silent = FALSE;
-    for (unsigned i = 0; paused && i < VOICES; ++i)
-        if (held[i] && voices[i].buffer)
+    for (unsigned i = 0; paused.on && i < VOICES; ++i)
+        if (paused.voices[i] && voices[i].buffer)
             IDirectSoundBuffer_Play(voices[i].buffer, 0, 0, voices[i].looping ? DSBPLAY_LOOPING : 0);
-    paused = FALSE;
-    CRITICAL_SECTION *streams = (CRITICAL_SECTION *)0x2c1c028;
-    for (DWORD id = 0; id < ARRAYSIZE(replay_audio.slots); ++id) {
+    // Unless it stepped on since, the streams go on from where they were. At another speed that isn't where the
+    // steps are, as their own speed stays.
+    BOOL same = paused.on && paused.step == replay_current() && !memcmp(&paused.audio, &replay_audio, sizeof(replay_audio));
+    paused.on = FALSE;
+    if (!same)
+        close_streams();
+    for (DWORD id = 0; id < STREAMS; ++id) {
         ReplayStream *s = &replay_audio.slots[id];
-        if (!s->args[0])
+        if (same && paused.streams[id] && streams[id])
+            IDirectSoundBuffer_Play(streams[id], 0, 0, DSBPLAY_LOOPING);
+        if (same || !s->args[0])
             continue;
         *last_option(s->args) = s->stopped ? WAITS : NOTHING;
-        EnterCriticalSection(streams);
-        if (tracks[id] && tracks[id]->file) { // The game leaves it open.
-            mmioClose(tracks[id]->file, 0);
-            tracks[id]->file = NULL;
-        }
+        EnterCriticalSection(streaming);
         open_track(s->args);
         skip(id, s->played + (s->stopped ? 0 : replay_current() - s->since));
         if (s->adjusted)
             volume(id, s->volume);
-        LeaveCriticalSection(streams);
+        LeaveCriticalSection(streaming);
     }
     pin_fpu();
 }

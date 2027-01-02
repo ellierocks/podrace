@@ -600,9 +600,11 @@ static BOOL copy_mirror_contents(GraphicsContent *c, BOOL write) {
 
 BOOL replay_graphics_mirror(unsigned step, GraphicsContent *c) { return mirrored == step && (!c || copy_mirror_contents(c, FALSE)); }
 
-void replay_graphics_put_mirror(unsigned step, GraphicsContent *c) {
-    if (copy_mirror_contents(c, TRUE))
-        mirrored = step;
+BOOL replay_graphics_put_mirror(unsigned step, GraphicsContent *c) {
+    if (!copy_mirror_contents(c, TRUE))
+        return FALSE;
+    mirrored = step;
+    return TRUE;
 }
 
 BOOL replay_graphics_shiny(unsigned step) {
