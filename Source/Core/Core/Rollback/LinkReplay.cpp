@@ -183,7 +183,8 @@ struct Player
   int video_last = -1;
   bool loaded_initial_state = false;
   bool has_initial_state = false;
-  bool repaired = false;
+  // Where the two games were matched again after a desync.
+  std::vector<u32> repairs;
   bool seeked = false;
   bool jumped = false;
   // The last frame looked at isn't the one before this.
@@ -447,14 +448,22 @@ void NoteSeen(Player& player, int state_frame)
 
 void Redraw();
 
+void NoteRepairs(Player& player, const std::vector<PodraceReplay::Marker>& markers)
+{
+  for (const auto& marker : markers)
+  {
+    if (marker.kind == PodraceReplay::kMarkerDesync)
+      player.repairs.push_back(marker.frame);
+  }
+}
+
 // Takes in what has come of a run that's still going.
 void PollLive(Player& player)
 {
   player.next_poll_ms = NowMs() + LIVE_POLL_EVERY_MS;
   std::vector<PodraceReplay::Marker> markers;
   player.live_state = player.live->Poll(&player.recording, &markers);
-  player.repaired |= std::ranges::any_of(
-      markers, [](const auto& marker) { return marker.kind == PodraceReplay::kMarkerDesync; });
+  NoteRepairs(player, markers);
   player.last = static_cast<int>(player.recording.size()) - 1;
   s_last.store(player.last, std::memory_order_relaxed);
 }
@@ -513,9 +522,7 @@ void Start(Core::System& system, Player& player)
   player.console = std::move(loaded.console);
   ConsoleReplay::SetPlaying(!player.console.Empty());
   player.recording = std::move(loaded.frames);
-  player.repaired = std::ranges::any_of(loaded.markers, [](const auto& marker) {
-    return marker.kind == PodraceReplay::kMarkerDesync;
-  });
+  NoteRepairs(player, loaded.markers);
   player.has_rooms = !loaded.rooms.empty();
   player.has_clock =
       !player.console.Empty() || std::ranges::any_of(loaded.markers, [](const auto& marker) {
@@ -733,7 +740,7 @@ const char* Doubt(const Player& player)
 {
   if (player.differs)
     return "it stopped matching the run";
-  if (player.repaired)
+  if (!player.repairs.empty())
     return "games repaired";
   if (player.seeked)
     return "seeked";
@@ -748,7 +755,7 @@ const char* Doubt(const Player& player)
 
 const char* DoubtText(const Player& player)
 {
-  if (player.repaired)
+  if (!player.repairs.empty())
     return "the games were matched again during this run";
   if (player.seeked)
     return "only a viewing without jumps checks the whole run";
@@ -1153,6 +1160,14 @@ bool MatchesRun(Core::System& system, Player& player, int frame, std::string* wh
       memory.GetEXRAM() ? std::span<const u8>(memory.GetEXRAM(), memory.GetExRamSize()) :
                           std::span<const u8>{};
   const u64 actual = RamChecksum({memory.GetRAM(), memory.GetRamSize()}, mem2);
+  if (actual != expected && PodraceReplay::IsRepairedAfter(player.repairs, static_cast<u32>(frame)))
+  {
+    // The recording player's own game was wrong here, and the inputs give what replaced it.
+    NOTICE_LOG_FMT(ROLLBACK, "Replay: frame {} differs, but the games were matched again after it",
+                   frame);
+    player.last_checked_frame = frame;
+    return true;
+  }
   if (actual != expected)
   {
     *why = fmt::format("it no longer matches the run (Desync at frame {}: {:016x} here, {:016x} "

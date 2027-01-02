@@ -93,6 +93,13 @@ bool KnownVersion(u16 version)
 
 }  // namespace
 
+bool IsRepairedAfter(std::span<const u32> repairs, u32 frame)
+{
+  // The players compare a checksum within a second or two, and the repair follows at once.
+  constexpr u32 SOON = 300;
+  return std::ranges::any_of(repairs, [&](u32 at) { return at > frame && at - frame <= SOON; });
+}
+
 bool HasMagic(const std::string& path)
 {
   File::IOFile probe(path, "rb");

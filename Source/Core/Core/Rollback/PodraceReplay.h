@@ -119,6 +119,11 @@ struct Marker
   s32 value = 0;
 };
 
+// Whether `frame` is from between a desync and the repair that came of it. `repairs` has the frames
+// that the repairs' markers are at. Until then the guest's file has the checksums of its own game,
+// which the repair threw away (LSW1.md, "Recovering a GameCube co-op run").
+bool IsRepairedAfter(std::span<const u32> repairs, u32 frame);
+
 struct RoomSplit
 {
   u32 start_frame = 0;

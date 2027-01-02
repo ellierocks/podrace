@@ -1843,6 +1843,21 @@ TEST(PodraceReplayTest, RepairedBoundaryIsMarkedEvenWithMatchingChecksums)
   }
 }
 
+TEST(PodraceReplayTest, AWrongChecksumCountsAsRepairedOnlyShortlyBeforeARepair)
+{
+  using Rollback::PodraceReplay::IsRepairedAfter;
+  const std::vector<u32> repairs{1872, 9000};
+  EXPECT_TRUE(IsRepairedAfter(repairs, 1860));
+  EXPECT_TRUE(IsRepairedAfter(repairs, 8940));
+  // From the repair on, both files have the same checksums.
+  EXPECT_FALSE(IsRepairedAfter(repairs, 1872));
+  EXPECT_FALSE(IsRepairedAfter(repairs, 1920));
+  EXPECT_FALSE(IsRepairedAfter(repairs, 9000));
+  // No repair came of these.
+  EXPECT_FALSE(IsRepairedAfter(repairs, 600));
+  EXPECT_FALSE(IsRepairedAfter({}, 1860));
+}
+
 TEST(PodraceReplayTest, ConsoleSaveChunkRoundTripsAndPopulatesInMemoryCard)
 {
   EXPECT_EQ(Rollback::ConsoleReplay::ClampCardMbits(1), Memcard::MBIT_SIZE_MEMORY_CARD_59);
