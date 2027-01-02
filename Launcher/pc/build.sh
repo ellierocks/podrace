@@ -69,7 +69,7 @@ done
 start dll stats.c -I. -DPODRACE_BUILD_VERSION="\"$ver\""
 start test stats.c -I.
 start test watch.c
-for file in game-start-test.c watch-test.c snapshot-test.c soft-sound-test.c video-test.c; do
+for file in game-start-test.c watch-test.c snapshot-test.c soft-sound-test.c video-test.c device-table-test.c; do
   start test "$file"
 done
 start test input-test.c -I.
@@ -104,6 +104,7 @@ mapfile -t after < <(built dll "${shared_after_stats[@]}")
   -o "$out/snapshot-test.exe"
 "$cc" "$objects/test/soft-sound-test.o" -o "$out/soft-sound-test.exe"
 "$cc" "$objects/test/video-test.o" -o "$out/video-test.exe"
+"$cc" "$objects/test/device-table-test.o" -o "$out/device-table-test.exe"
 "$cc" "$objects/test/seal-test.o" -o "$out/seal-test.exe"
 "$cc" "$objects/test/input-test.o" "${before[@]}" "$objects/test/stats.o" "${after[@]}" \
   "$objects/dll/catalogue.o" "$objects"/*.o \
