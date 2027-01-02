@@ -45,6 +45,8 @@ pub enum Event {
     ConsoleCopied(Copied),
     /// A recorder was put on a card, or why not.
     RecorderInstalled(Result<(), String>),
+    /// The game of a recording that an earlier Podrace began has closed.
+    PcReplayLeft(std::path::PathBuf),
     PcReplayFinalized(
         std::path::PathBuf,
         bool,

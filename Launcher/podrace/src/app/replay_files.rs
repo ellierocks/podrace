@@ -43,9 +43,6 @@ impl App {
 
     /// `closed`: the game ended by itself, so its replay should be whole.
     pub(crate) fn finish_pc_replay(&mut self, path: std::path::PathBuf, closed: bool, dir: Option<std::path::PathBuf>) {
-        if self.pc_replay_finalizers.contains_key(&path) {
-            return;
-        }
         // A crashed recording may need these for reset continuity. Read them before
         // another game can change them, while the worker validates the recording itself.
         let saves = match dir {
@@ -53,6 +50,31 @@ impl App {
             None => self.pc_install().and_then(|install| install.as_ref().ok())
                 .map(|install| pc_saves::solo(&install.root)),
         };
+        self.finalize_pc_replay(path, closed, saves);
+    }
+
+    /// As Podrace opens: an earlier one may have closed before a game did that it was recording.
+    pub(crate) fn finish_left_pc_replays(&self) {
+        for path in pc_replays::left(&self.dirs.data) {
+            let (events, wake) = (self.events_tx.clone(), self.wake.clone());
+            std::thread::spawn(move || {
+                pc_replays::wait_until_over(&path);
+                if events.send(Event::PcReplayLeft(path)).is_ok() {
+                    wake();
+                }
+            });
+        }
+    }
+
+    pub(crate) fn finalize_pc_replay(
+        &mut self,
+        path: std::path::PathBuf,
+        closed: bool,
+        saves: Option<std::io::Result<pc_saves::Saves>>,
+    ) {
+        if self.pc_replay_finalizers.contains_key(&path) {
+            return;
+        }
         self.invalidate_pc_replays();
         let (data, events, wake) = (self.dirs.data.clone(), self.events_tx.clone(), self.wake.clone());
         let recording = path.clone();

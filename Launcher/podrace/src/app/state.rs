@@ -294,6 +294,7 @@ impl App {
             shortcuts.follow();
         }
         pc::own_wine::clean_up(&app.dirs.data, app.settings.pc_wayland);
+        app.finish_left_pc_replays();
         match recovered {
             Ok(true) => app.notice = Some("The last update was interrupted, so Podrace went back to the version before it.".into()),
             Ok(false) => {}

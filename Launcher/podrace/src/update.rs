@@ -806,9 +806,11 @@ fn sync_folders(dir: &Path, changes: &[Change]) {
     folders.iter().for_each(|folder| sync_folder(folder));
 }
 
+/// Windows: another program has the file open and doesn't allow this.
+pub(crate) const SHARING_VIOLATION: i32 = 32;
+
 /// A virus scanner may hold a file that was just written for a moment.
 pub(crate) fn rename(from: &Path, to: &Path) -> std::io::Result<()> {
-    const SHARING_VIOLATION: i32 = 32;
     let held = |e: &std::io::Error| {
         e.kind() == std::io::ErrorKind::PermissionDenied || e.raw_os_error() == Some(SHARING_VIOLATION)
     };

@@ -18,6 +18,8 @@ use crate::update;
 const LEVEL: i32 = 12;
 /// It looks back this far for what is alike, 16 MB: over many states.
 const WINDOW_LOG: u32 = 24;
+/// How the name of a packed file begins until it takes its recording's place.
+pub(super) const PACKING: &str = ".packing-";
 /// Twenty hours of play. A file that has more in it was made to fill a disk.
 const MOST: u64 = 1 << 30;
 
@@ -101,7 +103,7 @@ pub fn pack(path: &Path) -> io::Result<()> {
     // A name of its own, so that nothing else can write to it before it takes the recording's place.
     let folder = path.parent().unwrap_or(Path::new("."));
     let new = |path: &Path| File::options().read(true).write(true).create_new(true).open(path);
-    let mut part = tempfile::Builder::new().prefix(".packing-").suffix(".part").make_in(folder, new)?;
+    let mut part = tempfile::Builder::new().prefix(PACKING).suffix(".part").make_in(folder, new)?;
     part.write_all(&header(FORMAT_PACKED))?;
     part.write_all(&first[HEADER_SIZE..])?;
     part.write_all(&packed)?;

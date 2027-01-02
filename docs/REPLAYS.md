@@ -23,7 +23,9 @@ folder** and **Delete…**.
   minutes, before you finished a chapter. **Show** opens them, and each can be watched and saved like any other.
 - **Refresh** under **More** reads the replays folder again, for example after you put a file in it yourself.
 
-A recording that was cut short, by a crash for example, still plays up to that point.
+A recording that was cut short, by a crash for example, still plays up to that point. On PC you can also close Podrace during a
+solo run and play on: the game goes on recording, and Podrace finishes the file once both the game has closed and Podrace is
+open again.
 
 ### What counts as an attempt
 
