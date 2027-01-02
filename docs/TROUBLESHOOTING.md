@@ -29,7 +29,8 @@ say that the file isn't commonly downloaded: choose **Keep**.
 
 **How updates work**
 
-Podrace looks for one when it starts, downloads it and checks it. Small ones install when you close Podrace. For the others,
+Podrace looks for one when it starts, downloads it and checks it. If a download is cut off, the next start asks only for the
+rest. Small ones install when you close Podrace. For the others,
 **Restart for** the new version in the sidebar installs it right away. Your settings, codes, mods and replays stay. **What's
 new** beside the version lists the changes. You can turn updates off under *Settings → Updates and help*.
 

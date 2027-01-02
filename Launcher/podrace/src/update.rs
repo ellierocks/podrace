@@ -20,9 +20,10 @@
 //! if this install's copies all match, the update zip is all it needs. Otherwise it downloads the
 //! whole package too.
 
-use std::fs;
-use std::io::{Read, Write};
+use std::fs::{self, OpenOptions};
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::time::Duration;
 
 use sha2::{Digest, Sha256};
@@ -39,6 +40,14 @@ const OLD_LIST: &str = ".podrace-old";
 const JOURNAL: &str = ".podrace-update";
 /// A release's packages are well under this; it bounds a download from a bad response.
 const MAX_DOWNLOAD: u64 = 1 << 30;
+/// Give up when nothing has arrived for this long. A slow link that still sends data keeps going.
+const IDLE: Duration = Duration::from_secs(10);
+/// How many times a cut or stalled download is picked up again.
+const DOWNLOAD_TRIES: usize = 4;
+/// Where the last GitHub answers and their ETags are kept.
+static CACHE: Mutex<Option<PathBuf>> = Mutex::new(None);
+/// One GitHub list at a time, so a start with betas on asks once.
+static GET: Mutex<()> = Mutex::new(());
 /// In each package: the emulator part's files and their SHA-256s, in `sha256sum`'s format.
 const EMULATOR_SUMS: &str = "emulator.sha256";
 /// In each package: LINK_COMPAT as decimal text, so compatible launcher hotfixes can apply
@@ -87,7 +96,7 @@ pub fn install() -> Install {
 }
 
 /// Deletes what the last update moved aside, and old downloads. Run once at start.
-pub fn clean_up(install: &Install, downloads: &Path) {
+pub fn clean_up(install: &Install, _downloads: &Path) {
     if let Install::Zip(dir) | Install::Msi(dir) = install {
         let list = dir.join(OLD_LIST);
         if let Ok(text) = fs::read_to_string(&list) {
@@ -106,7 +115,7 @@ pub fn clean_up(install: &Install, downloads: &Path) {
             };
         }
     }
-    let _ = fs::remove_dir_all(downloads);
+    // Partial packages stay, so the next start can ask for the rest.
 }
 
 pub type Version = (u32, u32, u32);
@@ -205,10 +214,62 @@ pub struct Ready {
 
 fn agent() -> ureq::Agent {
     ureq::Agent::config_builder()
-        .timeout_global(Some(Duration::from_secs(30)))
+        .timeout_per_read(Some(IDLE))
+        .timeout_recv_response(Some(IDLE))
+        .timeout_connect(Some(IDLE))
+        .http_status_as_error(false)
         .user_agent(concat!("podrace/", env!("CARGO_PKG_VERSION")))
         .build()
         .into()
+}
+
+/// Folder for the last GitHub answers. A missing or damaged copy only costs a full fetch.
+pub fn set_cache(dir: PathBuf) {
+    let _ = fs::create_dir_all(&dir);
+    *CACHE.lock().unwrap_or_else(|e| e.into_inner()) = Some(dir);
+}
+
+fn cache_dir() -> Option<PathBuf> {
+    CACHE.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+fn cache_stem(url: &str) -> String {
+    url.chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+        .collect()
+}
+
+fn read_cache(url: &str) -> Option<(String, String)> {
+    let dir = cache_dir()?;
+    let stem = cache_stem(url);
+    let text = fs::read_to_string(dir.join(format!("{stem}.json"))).ok()?;
+    let etag = fs::read_to_string(dir.join(format!("{stem}.etag"))).ok()?;
+    let etag = etag.trim().to_string();
+    if text.is_empty() || etag.is_empty() || serde_json::from_str::<serde_json::Value>(&text).is_err() {
+        return None;
+    }
+    Some((text, etag))
+}
+
+fn write_cache(url: &str, text: &str, etag: &str) {
+    let Some(dir) = cache_dir() else {
+        return;
+    };
+    let stem = cache_stem(url);
+    let _ = fs::write(dir.join(format!("{stem}.json")), text);
+    if !etag.is_empty() {
+        let _ = fs::write(dir.join(format!("{stem}.etag")), etag);
+    }
+}
+
+fn releases_url(per_page: u32) -> String {
+    format!("https://api.github.com/repos/{REPO}/releases?per_page={per_page}")
+}
+
+/// The last news list, if one was kept. Shown at once while a fresh check runs.
+pub fn cached_recent() -> Option<serde_json::Value> {
+    let (text, _) = read_cache(&releases_url(50))?;
+    serde_json::from_str(&text).ok()
 }
 
 /// The newest release to update to, if it's newer than `current`: the latest stable release, or
@@ -221,9 +282,7 @@ pub fn check(install: &Install, current: &str, beta: bool) -> Result<Option<Rele
         ))?;
         return Ok(release_from(install, current, &json));
     }
-    let json = get(&format!(
-        "https://api.github.com/repos/{REPO}/releases?per_page=30"
-    ))?;
+    let json = get(&releases_url(50))?;
     Ok(newest(
         install,
         current,
@@ -249,19 +308,48 @@ pub fn retry<T>(
 
 /// The recent releases, for their notes (news.rs).
 pub fn recent() -> Result<serde_json::Value, String> {
-    get(&format!("https://api.github.com/repos/{REPO}/releases?per_page=50"))
+    get(&releases_url(50))
 }
 
 pub(crate) fn get(url: &str) -> Result<serde_json::Value, String> {
-    let text = agent()
+    let _guard = GET.lock().unwrap_or_else(|e| e.into_inner());
+    get_locked(url, true)
+}
+
+fn get_locked(url: &str, use_cache: bool) -> Result<serde_json::Value, String> {
+    let cached = use_cache.then(|| read_cache(url)).flatten();
+    let mut request = agent()
         .get(url)
-        .header("Accept", "application/vnd.github+json")
+        .header("Accept", "application/vnd.github+json");
+    if let Some((_, etag)) = &cached {
+        request = request.header("If-None-Match", etag);
+    }
+    let mut response = request
         .call()
-        .map_err(|e| format!("couldn't ask GitHub for releases: {e}"))?
+        .map_err(|e| format!("couldn't ask GitHub for releases: {e}"))?;
+    let status = response.status();
+    if status.as_u16() == 304 {
+        if let Some((text, _)) = cached {
+            return serde_json::from_str(&text).map_err(|e| format!("GitHub's answer isn't JSON: {e}"));
+        }
+        return get_locked(url, false);
+    }
+    if !status.is_success() {
+        return Err(format!("couldn't ask GitHub for releases: http status: {status}"));
+    }
+    let etag = response
+        .headers()
+        .get("etag")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_string();
+    let text = response
         .body_mut()
         .read_to_string()
         .map_err(|e| format!("couldn't read GitHub's answer: {e}"))?;
-    serde_json::from_str(&text).map_err(|e| format!("GitHub's answer isn't JSON: {e}"))
+    let json = serde_json::from_str(&text).map_err(|e| format!("GitHub's answer isn't JSON: {e}"))?;
+    write_cache(url, &text, &etag);
+    Ok(json)
 }
 
 /// The highest version in `releases` that's newer than `current` and ready for this system. One
@@ -336,17 +424,11 @@ pub fn download(
         ));
     };
     let agent = agent();
-    let sums = agent
-        .get(sums_url)
-        .call()
-        .map_err(|e| format!("couldn't download SHA256SUMS: {e}"))?
-        .body_mut()
-        .read_to_string()
-        .map_err(|e| format!("couldn't read SHA256SUMS: {e}"))?;
+    let sums = download_text(&agent, sums_url).map_err(|e| format!("couldn't download SHA256SUMS: {e}"))?;
 
-    let _ = fs::remove_dir_all(downloads);
     fs::create_dir_all(downloads)
         .map_err(|e| format!("couldn't make {}: {e}", downloads.display()))?;
+    keep_downloads(downloads, release);
     let staged = downloads.join(format!("podrace-{}", release.version));
 
     let in_place_dir = match install {
@@ -355,10 +437,12 @@ pub fn download(
         _ => None,
     };
     if let (Some(dir), Some((update, update_url))) = (in_place_dir, &release.update) {
-        // Any trouble with the update zip only costs the whole package.
+        // A cut download is picked up again. A wrong sum or a zip that won't unpack still
+        // costs the whole package.
         let small = fetch(&agent, &sums, update, update_url, downloads).and_then(|file| {
             unpack(&file, &staged, false)?;
             let _ = fs::remove_file(&file);
+            let _ = fs::remove_file(etag_path(&file));
             let list = fs::read_to_string(staged.join(EMULATOR_SUMS))
                 .map_err(|e| format!("{update} has no {EMULATOR_SUMS}: {e}"))?;
             emulator_matches(&list, dir)
@@ -377,6 +461,9 @@ pub fn download(
                 "podrace: Podrace {}'s emulator is new: downloading the whole package",
                 release.version
             ),
+            Err(e) if e.contains("broke off") || e.contains("timed out") || e.contains("timeout") => {
+                return Err(e);
+            }
             Err(e) => eprintln!("podrace: {e}; downloading the whole package"),
         }
         let _ = fs::remove_dir_all(&staged);
@@ -389,6 +476,7 @@ pub fn download(
         _ => {
             unpack(&file, &staged, true)?;
             let _ = fs::remove_file(&file);
+            let _ = fs::remove_file(etag_path(&file));
             (staged, true)
         }
     };
@@ -404,11 +492,7 @@ pub fn download(
 /// is kept as it is.
 pub(crate) fn fetch_listed(sums_url: &str, name: &str, url: &str, downloads: &Path) -> Result<PathBuf, String> {
     let agent = agent();
-    let sums = agent
-        .get(sums_url)
-        .call()
-        .and_then(|mut answer| answer.body_mut().read_to_string())
-        .map_err(|e| format!("couldn't download the sums of {name}: {e}"))?;
+    let sums = download_text(&agent, sums_url).map_err(|e| format!("couldn't download the sums of {name}: {e}"))?;
     let file = downloads.join(name);
     if sha256(&file).is_ok_and(|have| listed(&sums, name).as_ref() == Some(&have)) {
         return Ok(file);
@@ -430,7 +514,63 @@ fn listed(sums: &str, name: &str) -> Option<String> {
         .map(|(hash, _)| hash.to_ascii_lowercase())
 }
 
+fn download_text(agent: &ureq::Agent, url: &str) -> Result<String, String> {
+    let mut response = agent
+        .get(url)
+        .header("Accept-Encoding", "identity")
+        .call()
+        .map_err(|e| e.to_string())?;
+    if !response.status().is_success() {
+        return Err(format!("http status: {}", response.status()));
+    }
+    response.body_mut().read_to_string().map_err(|e| e.to_string())
+}
+
+fn etag_path(file: &Path) -> PathBuf {
+    let mut name = file.as_os_str().to_os_string();
+    name.push(".etag");
+    PathBuf::from(name)
+}
+
+/// Drop leftovers from another version, and anything that isn't a package or its ETag.
+fn keep_downloads(downloads: &Path, release: &Release) {
+    let mut keep = vec!["SHA256SUMS".to_string()];
+    if let Some((name, _)) = &release.package {
+        keep.push(name.clone());
+        keep.push(format!("{name}.etag"));
+    }
+    if let Some((name, _)) = &release.update {
+        keep.push(name.clone());
+        keep.push(format!("{name}.etag"));
+    }
+    let staged = format!("podrace-{}", release.version);
+    let Ok(entries) = fs::read_dir(downloads) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if name == staged || keep.iter().any(|k| k == name.as_ref()) {
+            continue;
+        }
+        let path = entry.path();
+        let _ = if path.is_dir() {
+            fs::remove_dir_all(&path)
+        } else {
+            fs::remove_file(&path)
+        };
+    }
+}
+
+fn retryable(error: &str) -> bool {
+    error.contains("broke off")
+        || error.contains("timed out")
+        || error.contains("timeout")
+        || error.contains("connection")
+}
+
 /// Downloads `name` into `downloads` and checks it against its line in `sums`.
+/// A cut or stalled transfer is asked for again from where it stopped.
 fn fetch(
     agent: &ureq::Agent,
     sums: &str,
@@ -440,21 +580,84 @@ fn fetch(
 ) -> Result<PathBuf, String> {
     let expected = listed(sums, name).ok_or_else(|| format!("SHA256SUMS doesn't list {name}"))?;
     let file = downloads.join(name);
-    let mut response = agent
-        .get(url)
-        .config()
-        .timeout_global(Some(Duration::from_secs(30 * 60)))
-        .build()
+    if sha256(&file).is_ok_and(|have| have == expected) {
+        return Ok(file);
+    }
+    let mut last = String::new();
+    for _ in 0..DOWNLOAD_TRIES {
+        match fetch_once(agent, name, url, &file) {
+            Ok(()) => {
+                if sha256(&file).is_ok_and(|have| have == expected) {
+                    return Ok(file);
+                }
+                let _ = fs::remove_file(&file);
+                let _ = fs::remove_file(etag_path(&file));
+                return Err(format!("{name} doesn't match its SHA-256 in SHA256SUMS"));
+            }
+            Err(e) if retryable(&e) => last = e,
+            Err(e) => return Err(e),
+        }
+    }
+    Err(last)
+}
+
+fn fetch_once(agent: &ureq::Agent, name: &str, url: &str, file: &Path) -> Result<(), String> {
+    let mut have = fs::metadata(file).map(|m| m.len()).unwrap_or(0);
+    if have > MAX_DOWNLOAD {
+        let _ = fs::remove_file(file);
+        have = 0;
+    }
+    let etag = fs::read_to_string(etag_path(file)).unwrap_or_default();
+    let mut request = agent.get(url).header("Accept-Encoding", "identity");
+    if have > 0 {
+        request = request.header("Range", format!("bytes={have}-"));
+        if !etag.trim().is_empty() {
+            request = request.header("If-Range", etag.trim());
+        }
+    }
+    let mut response = request
         .call()
         .map_err(|e| format!("couldn't download {name}: {e}"))?;
+    let status = response.status().as_u16();
+    if status == 416 {
+        let _ = fs::remove_file(file);
+        return Err(format!("the download of {name} broke off: range not satisfiable"));
+    }
+    if status != 200 && status != 206 {
+        return Err(format!("couldn't download {name}: http status: {status}"));
+    }
+    if let Some(tag) = response.headers().get("etag").and_then(|v| v.to_str().ok()) {
+        let _ = fs::write(etag_path(file), tag);
+    }
+    // 200 means the server sent the whole file, or ignored Range: start over.
+    let append = status == 206 && have > 0;
+    if !append {
+        have = 0;
+    }
+    if let Some(total) = content_total(&response, have, append) {
+        if have > total || total > MAX_DOWNLOAD {
+            let _ = fs::remove_file(file);
+            return Err(format!("the download of {name} broke off: longer than the whole"));
+        }
+    }
     let mut reader = response
         .body_mut()
         .with_config()
         .limit(MAX_DOWNLOAD)
         .reader();
-    let mut out = fs::File::create(&file).map_err(|e| format!("couldn't save {name}: {e}"))?;
-    let mut hasher = Sha256::new();
+    let mut out = OpenOptions::new()
+        .create(true)
+        .write(true)
+        .append(append)
+        .truncate(!append)
+        .open(file)
+        .map_err(|e| format!("couldn't save {name}: {e}"))?;
+    if append {
+        out.seek(SeekFrom::End(0))
+            .map_err(|e| format!("couldn't save {name}: {e}"))?;
+    }
     let mut buffer = vec![0u8; 1 << 16];
+    let mut written = have;
     loop {
         let n = reader
             .read(&mut buffer)
@@ -462,16 +665,28 @@ fn fetch(
         if n == 0 {
             break;
         }
-        hasher.update(&buffer[..n]);
+        written += n as u64;
+        if written > MAX_DOWNLOAD {
+            return Err(format!("the download of {name} broke off: too large"));
+        }
         out.write_all(&buffer[..n])
             .map_err(|e| format!("couldn't save {name}: {e}"))?;
     }
-    drop(out);
-    if hex(hasher.finalize().as_slice()) != expected {
-        let _ = fs::remove_file(&file);
-        return Err(format!("{name} doesn't match its SHA-256 in SHA256SUMS"));
+    Ok(())
+}
+
+fn content_total(response: &ureq::http::Response<ureq::Body>, have: u64, append: bool) -> Option<u64> {
+    if append {
+        let range = response.headers().get("content-range")?.to_str().ok()?;
+        range.rsplit_once('/')?.1.parse().ok()
+    } else {
+        response
+            .headers()
+            .get("content-length")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.parse().ok())
+            .or(Some(have))
     }
-    Ok(file)
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -1181,5 +1396,147 @@ mod tests {
         .unwrap();
         assert_eq!(fs::read_to_string(install.join("podrace")).unwrap(), "new");
         assert!(install.join(MSI_MARKER).is_file());
+    }
+
+    struct TestServer {
+        url: String,
+        hits: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+        stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    }
+
+    impl TestServer {
+        fn start(body: &'static [u8], etag: &'static str, range: bool, cut_at: Option<usize>) -> Self {
+            Self::start_full(body, etag, range, cut_at, false, false)
+        }
+
+        fn start_full(
+            body: &'static [u8],
+            etag: &'static str,
+            range: bool,
+            cut_at: Option<usize>,
+            gzip_json: bool,
+            change_after_cut: bool,
+        ) -> Self {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let url = format!("http://{}", listener.local_addr().unwrap());
+            let hits = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+            let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let hits2 = hits.clone();
+            let stop2 = stop.clone();
+            std::thread::spawn(move || {
+                listener.set_nonblocking(true).unwrap();
+                let mut cuts = 0;
+                let mut payload = body.to_vec();
+                let mut tag = etag.to_string();
+                while !stop2.load(std::sync::atomic::Ordering::Relaxed) {
+                    let Ok((mut stream, _)) = listener.accept() else {
+                        std::thread::sleep(Duration::from_millis(5));
+                        continue;
+                    };
+                    let _ = stream.set_nonblocking(false);
+                    let mut buf = [0u8; 2048];
+                    let n = stream.read(&mut buf).unwrap_or(0);
+                    let req = String::from_utf8_lossy(&buf[..n]).into_owned();
+                    hits2.lock().unwrap().push(req.clone());
+                    let inm = req.lines().find(|l| l.to_ascii_lowercase().starts_with("if-none-match:"));
+                    if gzip_json && inm.is_some_and(|l| l.contains(&tag)) {
+                        let _ = write!(stream, "HTTP/1.1 304 Not Modified\r\nETag: {tag}\r\nContent-Length: 0\r\n\r\n");
+                        continue;
+                    }
+                    let mut start = 0usize;
+                    if range {
+                        if let Some(line) = req.lines().find(|l| l.to_ascii_lowercase().starts_with("range:")) {
+                            if let Some(n) = line.split("bytes=").nth(1).and_then(|s| s.trim().trim_end_matches('-').parse().ok()) {
+                                start = n;
+                            }
+                        }
+                    }
+                    let data = payload[start.min(payload.len())..].to_vec();
+                    let encoding: Option<&str> = None;
+                    let _ = gzip_json;
+                    let cut = cut_at.filter(|_| cuts == 0 && start == 0);
+                    if cut.is_some() {
+                        cuts += 1;
+                    }
+                    let send = if let Some(at) = cut { &data[..at.min(data.len())] } else { &data };
+                    let status = if start > 0 && range { "206 Partial Content" } else { "200 OK" };
+                    let mut headers = format!("HTTP/1.1 {status}\r\nETag: {tag}\r\nContent-Length: {}\r\n", data.len());
+                    if start > 0 && range {
+                        headers.push_str(&format!("Content-Range: bytes {start}-{}/{}\r\n", payload.len() - 1, payload.len()));
+                    }
+                    if let Some(enc) = encoding {
+                        headers.push_str(&format!("Content-Encoding: {enc}\r\n"));
+                    }
+                    headers.push_str("\r\n");
+                    let _ = stream.write_all(headers.as_bytes());
+                    let _ = stream.write_all(send);
+                    if cut.is_some() {
+                        let _ = stream.shutdown(std::net::Shutdown::Both);
+                        if change_after_cut {
+                            payload.extend_from_slice(b"-changed");
+                            tag = "\"changed\"".into();
+                        }
+                    }
+                }
+            });
+            Self { url, hits, stop }
+        }
+    }
+
+    impl Drop for TestServer {
+        fn drop(&mut self) {
+            self.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+
+    #[test]
+    fn a_cut_download_asks_only_for_the_rest() {
+        let body = b"abcdefghijklmnopqrstuvwxyz0123456789";
+        let server = TestServer::start(body, "\"one\"", true, Some(10));
+        let dir = tempfile::tempdir().unwrap();
+        let sums = format!("{}  pack.bin\n", hex(Sha256::digest(body).as_slice()));
+        let agent = agent();
+        let file = fetch(&agent, &sums, "pack.bin", &format!("{}/pack.bin", server.url), dir.path()).unwrap();
+        assert_eq!(fs::read(&file).unwrap(), body);
+        let hits = server.hits.lock().unwrap().clone();
+        assert!(hits.len() >= 2, "{hits:?}");
+        assert!(hits.iter().any(|h| h.to_ascii_lowercase().contains("range: bytes=10-")), "{hits:?}");
+        assert!(hits.iter().all(|h| h.to_ascii_lowercase().contains("accept-encoding: identity")), "{hits:?}");
+    }
+
+    #[test]
+    fn a_server_without_range_starts_the_download_over() {
+        let body = b"abcdefghijklmnopqrstuvwxyz0123456789";
+        let server = TestServer::start(body, "\"one\"", false, Some(10));
+        let dir = tempfile::tempdir().unwrap();
+        let sums = format!("{}  pack.bin\n", hex(Sha256::digest(body).as_slice()));
+        let file = fetch(&agent(), &sums, "pack.bin", &format!("{}/pack.bin", server.url), dir.path()).unwrap();
+        assert_eq!(fs::read(&file).unwrap(), body);
+    }
+
+    #[test]
+    fn a_changed_file_is_fetched_again_and_checked() {
+        let body = b"abcdefghijklmnopqrstuvwxyz0123456789";
+        let server = TestServer::start_full(body, "\"one\"", true, Some(10), false, true);
+        let dir = tempfile::tempdir().unwrap();
+        let sums = format!("{}  pack.bin\n", hex(Sha256::digest(body).as_slice()));
+        let err = fetch(&agent(), &sums, "pack.bin", &format!("{}/pack.bin", server.url), dir.path()).unwrap_err();
+        assert!(err.contains("SHA-256"), "{err}");
+    }
+
+    #[test]
+    fn a_kept_answer_is_used_when_github_says_it_is_unchanged() {
+        let body = br#"{"tag_name":"podrace-v1.2.1"}"#;
+        let server = TestServer::start_full(body, "\"news\"", false, None, true, false);
+        let dir = tempfile::tempdir().unwrap();
+        set_cache(dir.path().to_path_buf());
+        let url = format!("{}/releases", server.url);
+        let first = get(&url).unwrap();
+        let second = get(&url).unwrap();
+        assert_eq!(first, second);
+        let hits = server.hits.lock().unwrap().clone();
+        assert!(hits[0].to_ascii_lowercase().contains("accept-encoding: gzip"), "{hits:?}");
+        assert!(hits.iter().skip(1).any(|h| h.to_ascii_lowercase().contains("if-none-match:")), "{hits:?}");
+        set_cache(PathBuf::from("/nowhere-podrace-cache"));
     }
 }
