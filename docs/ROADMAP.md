@@ -107,6 +107,7 @@ Don't build or propose these.
 | Paid features | Cosmetics are free |
 | Any file beside a replay, such as saved states for jumping | A replay is one small file. Saved states of up to 8 GB in all were added without asking, and the size on the Replays page left them out (2 January 2027) |
 | Joining a live watch partway through | Watchers join before the first start |
+| Wine that stays running while no game does, so that the PC game starts sooner on Linux | It took 1.5 s off a start, for 110 MB of memory and about 1,000 wakeups a second all the while (2 January 2027) |
 | Downloading mods, or sending them between players | A player adds a file themselves |
 | Notes, bookmarks, favourites and side-by-side replays | Not worth the upkeep |
 | Videos that export by themselves | A player asks for each one |

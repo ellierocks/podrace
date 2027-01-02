@@ -292,13 +292,6 @@ fn clean_up_kind(data: &Path, kind: Kind, wanted: bool) {
 /// Stops when it's dropped.
 pub struct Sharing(Arc<AtomicBool>);
 
-impl Sharing {
-    /// Nothing may start in those prefixes meanwhile.
-    pub fn working(&self) -> bool {
-        Arc::strong_count(&self.0) > 1
-    }
-}
-
 impl Drop for Sharing {
     fn drop(&mut self) {
         self.0.store(true, Ordering::Relaxed);

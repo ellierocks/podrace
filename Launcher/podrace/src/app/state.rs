@@ -244,10 +244,6 @@ pub(crate) struct App {
     pub(crate) own_wine: Option<pc::own_wine::Status>,
     /// The other one, for a game on Wayland. None until the player turns that on.
     pub(crate) wayland_wine: Option<pc::own_wine::Status>,
-    /// Keeps Wine running for the next PC game (pc/held.rs).
-    pub(crate) held_wine: Option<pc::held::Held>,
-    /// When the player last did something here, for that.
-    pub(crate) player_seen: std::time::Instant,
     /// While the ones from before share their files with their prefixes.
     pub(crate) wine_sharing: Option<pc::own_wine::Sharing>,
     /// Builds the GameCube game's shaders ahead of the first run.
@@ -454,8 +450,6 @@ impl App {
             pc_linux: None,
             own_wine: None,
             wayland_wine: None,
-            held_wine: None,
-            player_seen: std::time::Instant::now(),
             wine_sharing: None,
             shader_prep: None,
             shaders_built: None,

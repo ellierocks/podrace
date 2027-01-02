@@ -92,7 +92,6 @@ impl App {
                     self.start_pc(true, pc::dxvk_passed(&log));
                     return false;
                 }
-                self.check_dxvk_again(code);
                 self.share_over();
                 self.ended = Some(Ending::of_solo(code, ended.as_deref(), false, recording, log, true));
             }
@@ -151,8 +150,6 @@ impl App {
             self.error = Some(why);
             return;
         }
-        let wine = self.wine_for_game(&prefix, again);
-        let dxvk_passed = dxvk_passed || wine.dxvk_passed;
         self.load_mods(RoomMode::Pc);
         let mods = match self.picked_mods(RoomMode::Pc) {
             Ok(mods) => mods,
@@ -225,9 +222,6 @@ impl App {
                     ),
                     None => None,
                 };
-                if wine.stale {
-                    pc::held::wait_until_over(&prefix);
-                }
                 pc::launch(
                     &install, dir, &prefix, &log, display, &controls, &mods, replay.clone(), dxvk_passed,
                 )
@@ -306,8 +300,7 @@ impl App {
         let Some(lobby) = &mut self.lobby else { return };
         let session = if again { lobby.session } else { started };
         lobby.session = session;
-        let wine = self.wine_for_game(&prefix, again);
-        let dxvk_passed = wine.dxvk_passed || again && pc::dxvk_passed(&self.dirs.data.join("pc-run.log"));
+        let dxvk_passed = again && pc::dxvk_passed(&self.dirs.data.join("pc-run.log"));
         let start = self.next_start(RoomMode::Pc);
         let Some(lobby) = &self.lobby else { return };
         let Some(peer) = &lobby.peer else { return };
@@ -404,9 +397,6 @@ impl App {
         let events = self.events_tx.clone();
         let wake = self.wake.clone();
         std::thread::spawn(move || {
-            if wine.stale {
-                pc::held::wait_until_over(&prefix);
-            }
             let started = pc::launch_link(
                 &install,
                 &run_dir,

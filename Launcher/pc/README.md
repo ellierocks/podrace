@@ -42,15 +42,6 @@ The PC runner uses the same contract as the emulator, so rooms treat both alike.
 - A room only starts when both players run the same game: the PC page sends
   `PlayerInfo.game = "pc-jp-1.0"`, and the lobby refuses a GameCube player and a PC player together.
 
-`podrace-pc.exe` also has options of its own. Each ends when its input closes, so none outlives the launcher:
-
-- `--hold` keeps Wine running for the next game, and nothing else (`Launcher/podrace/src/pc/held.rs` says when). It writes
-  `dxvk passed` once DXVK has drawn there. The launcher then starts the game with `PODRACE_PC_DXVK_PASSED=1`, which skips the
-  game's own check, as after a quick reset.
-- `--pads` reports the controllers for the launcher's Controls page (`pads.c`).
-
-`--dxvk-probe` is that check. Its exit code is 0 if DXVK works.
-
 ## How co-op runs
 
 This is [GGPO](https://www.ggpo.net)'s method in Podrace's own code, without GGPO's library.

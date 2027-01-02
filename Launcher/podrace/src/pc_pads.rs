@@ -179,11 +179,6 @@ impl<S: Reports> Watcher<S> {
         self.0.lock().unwrap().seen.clone()
     }
 
-    /// Not before `start` has the command, and not once the program has ended.
-    pub fn running(&self) -> bool {
-        self.0.lock().unwrap().child.is_some()
-    }
-
     /// Every place the sticks have been since this was last asked, so that none is missed between two frames.
     pub fn moves(&self) -> Vec<(u8, Place)> {
         std::mem::take(&mut self.0.lock().unwrap().moves)

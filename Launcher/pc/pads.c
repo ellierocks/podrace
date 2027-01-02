@@ -16,7 +16,7 @@
 #include <string.h>
 
 // The launcher holds the other end of stdin, so this ends with it even if it crashes.
-DWORD WINAPI launcher_gone(void *unused) {
+static DWORD WINAPI launcher_gone(void *unused) {
     (void)unused;
     char byte;
     DWORD size;

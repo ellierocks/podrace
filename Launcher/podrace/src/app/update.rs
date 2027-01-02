@@ -129,68 +129,6 @@ impl App {
         }
     }
 
-    /// Keeps Wine running in the prefix of the next PC game, while one may be started soon.
-    pub(crate) fn hold_wine(&mut self, ctx: &egui::Context) {
-        if !pc::WINE {
-            return;
-        }
-        let now = std::time::Instant::now();
-        // In a room the other player may be the one to start.
-        if ctx.input(|i| !i.events.is_empty()) || self.in_game() || self.lobby.is_some() {
-            self.player_seen = now;
-        }
-        // While the window closes, an update may be replacing the runner.
-        let (in_front, closing) = ctx.input(|i| (i.focused, i.viewport().close_requested()));
-        let left = pc::held::time_left(self.player_seen, now, in_front).filter(|_| !closing);
-        let Some(prefix) = left.and_then(|_| self.prefix_to_hold()) else {
-            self.held_wine = None;
-            return;
-        };
-        let fits = self.held_wine.as_mut().is_some_and(|held| held.is_in(&prefix) && !held.stale_by(now));
-        // Another program that is in there keeps Wine up as it is.
-        let others = self.in_game() || self.video.is_some() || self.pc_pads.is_some() || self.pc_preparer.busy();
-        if !fits && !others {
-            self.held_wine = None;
-            self.held_wine = Some(pc::held::Held::start(&prefix));
-        }
-        if let Some(left) = left {
-            ctx.request_repaint_after(left);
-        }
-    }
-
-    /// The prefix that the PC game would start in, if it can and nothing is being done to its Wine.
-    fn prefix_to_hold(&mut self) -> Option<std::path::PathBuf> {
-        if !self.settings.play_pc || !matches!(self.pc_install(), Some(Ok(_))) {
-            return None;
-        }
-        // None before the first look.
-        let settled = self.own_wine.as_ref().is_some_and(|s| s.doing().is_none())
-            && self.wayland_wine.as_ref().is_none_or(|s| s.doing().is_none())
-            && self.wine_sharing.as_ref().is_none_or(|s| !s.working());
-        let prefix = pc::game_prefix(&self.dirs.data, &self.settings.pc_display());
-        (settled && pc::held::can_hold(&prefix)).then_some(prefix)
-    }
-
-    /// What the PC game that starts now in this prefix has of the Wine there. After a reset (`again`) it goes on with
-    /// the controllers as they were.
-    pub(crate) fn wine_for_game(&mut self, prefix: &std::path::Path, again: bool) -> pc::held::ForGame {
-        // Those that play replays unseen would keep an older one up.
-        self.pc_preparer.pause();
-        let stale = self.held_wine.take_if(|held| !again && (held.stale() || !held.up())).is_some();
-        // What films the game or draws on it can keep DXVK from working, and wasn't there for the check.
-        let display = self.settings.pc_display();
-        let alone = !display.obs_capture && !display.mangosplit;
-        let dxvk_passed = alone && self.held_wine.as_ref().is_some_and(|held| held.dxvk_passed(prefix));
-        pc::held::ForGame { stale, dxvk_passed }
-    }
-
-    /// After a PC game that ended with this code: one that failed may have lost the graphics driver.
-    pub(crate) fn check_dxvk_again(&mut self, code: Option<i32>) {
-        if matches!(code, None | Some(pc::START_FAILED | pc::CRASH_CODE)) {
-            self.held_wine = None;
-        }
-    }
-
     /// Sets up what was downloaded. Not while a game is open: that takes a few busy seconds.
     pub(crate) fn set_up_own_wine(&mut self) {
         use pc::own_wine::{self, Kind, Status};
@@ -253,7 +191,6 @@ impl App {
         };
         // They run programs that the update replaces.
         self.pc_pads = None;
-        self.held_wine = None;
         self.gc_sticks = None;
         self.shader_prep = None;
         match update::apply(&self.install, &ready, &exe, true) {
@@ -271,7 +208,6 @@ impl App {
     /// On closing: installs an update that's ready, for the next start.
     pub(crate) fn update_on_exit(&mut self) {
         self.pc_pads = None;
-        self.held_wine = None;
         self.gc_sticks = None;
         self.finish_pc_games();
         for (_, worker) in self.pc_replay_finalizers.drain() {
