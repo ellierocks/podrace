@@ -31,7 +31,7 @@ Before proposing or building a feature, read what is [out of scope](docs/ROADMAP
   case left out of what you tell her. `main` becomes the next stable.
 - Players read `feat`, `fix` and `perf` titles under What's new. Title work they can't notice `build`, `test`, `ci`,
   `docs` or `refactor`.
-- Leave the version, `LINK_COMPAT`, `docs/releases/`, publishing and room server deploys to the releases thread. When
+- Leave the version, each game's `LINK_COMPAT`, `docs/releases/`, publishing and room server deploys to the releases thread. When
   Ellie asks for a beta or a stable release, follow [Releases](Launcher/README.md#releases).
 - Let the PR's `launcher` check run the launcher tests. Keep Star's build slots for what GitHub can't check.
 - Configure with `Tools/podrace/configure-build.sh`, not cmake: a cold build compiles all of Dolphin.

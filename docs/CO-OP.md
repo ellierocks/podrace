@@ -23,7 +23,8 @@ that they make through [the room server](#another-room-server), so trust that to
 **Chat** on the right is for the two of you: type and press Enter. It also lists what happens in the room, such as a lost
 connection.
 
-You both need the same version of the game, and a Podrace that runs the same co-op. The room says which of you has to
+You both need the same version of the game, and a Podrace that runs the same co-op for it. An update that only changed the
+other version of the game, or nothing in co-op, doesn't get in the way. The room says which of you has to
 update, and has a message to copy for your partner if it's them. A Windows and a Linux PC can play together. A GameCube
 and a PC player can't.
 

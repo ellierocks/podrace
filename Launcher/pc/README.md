@@ -254,7 +254,8 @@ beside the DLL, those two are checked with a packed file of moments as well. `ro
 `ends1`, `repairs1` and `pictures1` go through Episode I, and 2 and 3 through the others. `pictures1` is that last
 check of a replay, for a recording of each room. After a fix, add `--rooms 40-43` to rerun only the rooms it touches,
 and `--seed` for other random pads. `cuts` and `soaks` run at the game's pace, about 8 and 30 minutes, so leave them
-for a release.
+for a release. `versions` is for two builds, with `--guest-build`: `Tools/podrace/test-link-compat.py pc` runs it against the
+[last release](../README.md#link_compat).
 
 `pc/status-test.py` compares every step of the status screens with and without Nocuts Noships, when nobody presses anything and
 when Player 1 taps. It needs a build with `PODRACE_PC_MOD_FOLDERS=pc/test-mods`, and its first lines say how to run it.
@@ -306,6 +307,7 @@ game ever reads back a smoothed position.
 | `--roam` | Takes both players to each opponent in the room, bosses too, and hits them there |
 | `--room-end 300` | Leaves each room by one of its doors after 300 frames, or ends the chapter if it has none |
 | `--saves DIR` | Checks that both games wrote the same saves and keeps them in `DIR`. If it has some already, the games continue from them |
+| `--guest-build DIR` | Player 2's game runs another build, such as the last release's package |
 | `--mods IDS`, `--guest-mods IDS` | Those mods in both games, or only in Player 2's. For testing a mod, `modkit.py` runs all this ([guide](../../docs/pc-modding.md)) |
 | `--shots 1400,3300 --shots-to DIR` | Pictures of both games at those frames |
 | `--play FILE` | Plays a recording from `--record FILE` to its end and checks it. `--expect` is the exit code it must end with, and `--untrusted` leaves out its states |

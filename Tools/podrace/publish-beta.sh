@@ -4,9 +4,11 @@
 #   Tools/podrace/publish-beta.sh [--list]
 #
 # Lists the pull requests that are still open, what players will read under What's new, what each pull request
-# says to try, and whether both players have to update. Then it waits for main's checks, raises LINK_COMPAT in
-# main if co-op changed since the last release, deploys the room server if it's behind main, and starts the
-# release workflow, which builds both platforms and publishes them. --list only lists. Tools/podrace/promote-release.sh makes a beta stable.
+# says to try, and which game's co-op changed or might have. Then it waits for main's checks, plays rooms between
+# the last release and main's build for a game whose co-op files changed (test-link-compat.py), raises that game's
+# number in main if the two differ or lists main as tested if they don't, deploys the room server if it's behind
+# main, and starts the release workflow, which builds both platforms and publishes them. --list only lists.
+# Tools/podrace/promote-release.sh makes a beta stable.
 set -euo pipefail
 repo=ellierocks/podrace
 cd "$(dirname "$0")/../.."
@@ -53,8 +55,8 @@ while read -r number; do
 done < <(sed -n 's/.*(#\([0-9]*\))$/\1/p' <<<"$changes")
 
 echo
-raise=
-Tools/podrace/check-link-compat.sh "$last" "$main" 2>&1 || raise=1
+Tools/podrace/check-link-compat.sh "$last" "$main" 2>&1 || true
+untested=$(Tools/podrace/check-link-compat.sh --untested "$last" "$main")
 
 [ "${1-}" != --list ] || exit 0
 if [ "$(Tools/podrace/release-gate.py "$last" "$main")" != release ]; then
@@ -79,27 +81,54 @@ if ! gh run watch "$run" -R "$repo" --exit-status >/dev/null; then
 fi
 
 # The commit is made from main without touching this checkout. When it's merged, start again from the new main.
-if [ -n "$raise" ]; then
+if [ -n "$untested" ]; then
   lib=Launcher/proto/src/lib.rs
-  before=$(git show "$last:$lib" | sed -n 's/^pub const LINK_COMPAT: u32 = \([0-9]*\);$/\1/p')
-  number=$((before + 1))
-  title="build: raise LINK_COMPAT to $number for $next"
-  # One that an earlier try left open.
-  branch=$(gh pr list -R "$repo" --json headRefName --jq "
-    [.[].headRefName | select(startswith(\"build/link-compat-$number-\"))][0] // empty")
-  if [ -z "$branch" ]; then
-    branch=build/link-compat-$number-${main:0:10}
-    index=$(mktemp -u)
-    blob=$(git show "$main:$lib" |
-      sed "s/^pub const LINK_COMPAT: u32 = [0-9]*;$/pub const LINK_COMPAT: u32 = $number;/" | git hash-object -w --stdin)
+  list=Tools/podrace/link-compat-tested.txt
+  work=$(mktemp -d)
+  trap 'rm -rf "$work"' EXIT
+  git show "$main:$lib" >"$work/lib.rs"
+  git show "$main:$list" >"$work/tested.txt"
+  raised=() same=()
+  for game in $untested; do
+    const=${game^^}_LINK_COMPAT
+    number=$(sed -n "s/^pub const $const: u32 = \([0-9]*\);$/\1/p" "$work/lib.rs")
+    result=0
+    Tools/podrace/test-link-compat.py "$game" --previous "$last" || result=$?
+    case $result in
+      0)
+        printf '\n# %s with %s.\n%s %s %s\n' "$next" "${last#podrace-v}" "$game" "$number" \
+          "$(Tools/podrace/check-link-compat.sh --digest "$game" "$main")" >>"$work/tested.txt"
+        same+=("$game")
+        ;;
+      1)
+        sed -i "s/^pub const $const: u32 = [0-9]*;$/pub const $const: u32 = $((number + 1));/" "$work/lib.rs"
+        raised+=("$const to $((number + 1))")
+        ;;
+      *)
+        echo "The rooms between $last and main didn't say whether $game co-op changed. See to it, then run this again." >&2
+        exit 1
+        ;;
+    esac
+  done
+  body=
+  title="build: list $next as tested in co-op with ${last#podrace-v}"
+  if [ ${#raised[@]} -gt 0 ]; then
+    title="build: raise $(printf '%s\n' "${raised[@]}" | paste -sd '+' | sed 's/+/ and /') for $next"
+    body="A room between ${last#podrace-v} and \`main\` didn't stay the same, so both players of that game need $next. "
+  fi
+  if [ ${#same[@]} -gt 0 ]; then
+    body+="Rooms between ${last#podrace-v} and \`main\` stayed the same for ${same[*]}, whose number stays. "
+  fi
+  branch=build/co-op-${main:0:10}
+  # An earlier try may have left it open. It's the same main, so the same result.
+  if [ -z "$(gh pr list -R "$repo" --head "$branch" --json number --jq '.[].number')" ]; then
+    index=$work/index
     GIT_INDEX_FILE=$index git read-tree "$main"
-    GIT_INDEX_FILE=$index git update-index --cacheinfo "100644,$blob,$lib"
-    tree=$(GIT_INDEX_FILE=$index git write-tree)
-    rm -f "$index"
-    commit=$(git commit-tree "$tree" -p "$main" -m "$title")
-    git push -q origin "$commit:refs/heads/$branch"
-    gh pr create -R "$repo" --base main --head "$branch" --title "$title" \
-      --body "Co-op changed since ${last#podrace-v}, so both players need $next. Made by \`Tools/podrace/publish-beta.sh\`."
+    GIT_INDEX_FILE=$index git update-index --cacheinfo "100644,$(git hash-object -w "$work/lib.rs"),$lib"
+    GIT_INDEX_FILE=$index git update-index --cacheinfo "100644,$(git hash-object -w "$work/tested.txt"),$list"
+    commit=$(git commit-tree "$(GIT_INDEX_FILE=$index git write-tree)" -p "$main" -m "$title")
+    git push -q origin "+$commit:refs/heads/$branch"
+    gh pr create -R "$repo" --base main --head "$branch" --title "$title" --body "${body}Made by \`Tools/podrace/publish-beta.sh\`."
   fi
   gh pr merge "$branch" -R "$repo" --auto --squash
   echo "Waiting for it to merge."
@@ -113,6 +142,7 @@ if [ -n "$raise" ]; then
       *) echo "$title: $state. See to it, then run this again." >&2; exit 1 ;;
     esac
   done
+  rm -rf "$work"
   exec Tools/podrace/publish-beta.sh
 fi
 

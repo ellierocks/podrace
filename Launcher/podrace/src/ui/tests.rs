@@ -792,7 +792,7 @@ fn render_ui_previews() {
             path: std::path::PathBuf::from("/tmp/2026-12-07_012000.podrace"),
             meta: replays::Meta {
                 version: VERSION.into(),
-                link_compat: Some(podrace_proto::LINK_COMPAT),
+                link_compat: Some(podrace_proto::GC_LINK_COMPAT),
                 started: 1_796_606_400,
                 partner: "Alex".into(),
                 codes: true,
@@ -816,7 +816,7 @@ fn render_ui_previews() {
             path: std::path::PathBuf::from("/tmp/2026-12-07_011900.podrace"),
             meta: replays::Meta {
                 version: VERSION.into(),
-                link_compat: Some(podrace_proto::LINK_COMPAT),
+                link_compat: Some(podrace_proto::GC_LINK_COMPAT),
                 started: 1796606340,
                 partner: "Alex".into(),
                 dual_core: true,
@@ -839,7 +839,7 @@ fn render_ui_previews() {
             path: std::path::PathBuf::from("/tmp/2026-12-07_011730.podrace"),
             meta: replays::Meta {
                 version: VERSION.into(),
-                link_compat: Some(podrace_proto::LINK_COMPAT),
+                link_compat: Some(podrace_proto::GC_LINK_COMPAT),
                 started: 1796606250,
                 partner: "Alex".into(),
                 dual_core: true,
@@ -862,7 +862,7 @@ fn render_ui_previews() {
             path: std::path::PathBuf::from("/tmp/2026-12-07_004500.podrace"),
             meta: replays::Meta {
                 version: VERSION.into(),
-                link_compat: Some(podrace_proto::LINK_COMPAT),
+                link_compat: Some(podrace_proto::GC_LINK_COMPAT),
                 started: 1_796_604_300,
                 solo: true,
                 ..Default::default()

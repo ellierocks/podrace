@@ -1144,7 +1144,7 @@ mod tests {
         let meta = crate::pc_replays::PcMeta {
             game: podrace_proto::PC_JP_1_0.into(),
             version: crate::VERSION.into(),
-            link_compat: Some(podrace_proto::LINK_COMPAT),
+            link_compat: Some(podrace_proto::PC_LINK_COMPAT),
             started: 1_796_481_845,
             exe_sha256: pc::JP_SHA256.into(),
             ..Default::default()

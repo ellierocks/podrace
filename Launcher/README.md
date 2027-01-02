@@ -11,7 +11,7 @@ This moved to [Playing co-op](../docs/CO-OP.md#when-the-direct-link-wont-connect
 | Folder | What it is |
 |---|---|
 | `podrace` | The launcher, in Rust with [egui](https://github.com/emilk/egui). `src/ui` draws the pages, and the rest of `src` does the work: `game.rs` runs the emulator, `pc.rs` the PC game, `net.rs` talks to the room server, `replays.rs` and `pc_replays.rs` read recordings, and `update.rs` installs updates |
-| `proto` | The messages between launchers and the room server, with `LINK_COMPAT` |
+| `proto` | The messages between launchers and the room server, with [each game's number](#link_compat) in co-op |
 | `server` | `podrace-server`, and the same server inside the launcher |
 | `cloudflare` | The [room server as a Worker](cloudflare/README.md), which Podrace's own server runs on |
 | `pc` | The [PC runner and its DLL](pc/README.md), and the PC version's mods |
@@ -70,11 +70,26 @@ with `main` takes a few minutes. One that only changes docs builds and tests not
 
 ### LINK_COMPAT
 
-Two launchers play together when their `LINK_COMPAT` (`proto/src/lib.rs`) is the same, whatever their versions. A change to what
-the games run in co-op (the emulator, `Data/Sys`, `Launcher/pc` or `Launcher/podrace/src/game.rs`) raises it, once per
-release. `Tools/podrace/publish-beta.sh` does that in a pull request of its own just before a beta, so leave the number alone in
-others. `Tools/podrace/check-link-compat.sh` says what changed co-op, and the release build stops without the raise. A change tested to stay in
-sync with the last release can be listed in `Tools/podrace/link-compat-tested.txt` instead.
+Each game has a number in `proto/src/lib.rs`: `GC_LINK_COMPAT` and `PC_LINK_COMPAT`. Two launchers play a game together, or watch each
+other's runs live, when that game's number is the same in both, whatever their versions. Both room servers pass it on without
+reading it. Releases up to 1.2.3 had one number for both games, 183 by then, and both numbers went on from there. Those releases
+play with any later one whose number for that game is still theirs.
+
+A number goes up only when the game no longer stays the same in a room with the last release. Leave both alone in other changes:
+`Tools/podrace/publish-beta.sh` does all of this just before a beta.
+
+1. `Tools/podrace/check-link-compat.sh` says whether any file that a game runs in co-op changed since the last release: the emulator,
+   `Data/Sys` and `Launcher/podrace/src/game.rs` for the GameCube, and `Launcher/pc` for PC. Replay, video and display code is
+   among those.
+2. If one did, `Tools/podrace/test-link-compat.py gc` or `pc` plays rooms between the last release and `main`'s build, each hosting
+   once, and compares every checksum. It needs the game, takes about 15 minutes for the GameCube and 10 for PC, and can be run at any time.
+3. If they stayed the same, the number stays, and `Tools/podrace/link-compat-tested.txt` gets a line that holds for exactly those
+   files. If they didn't, that game's number goes up by one. If a room didn't get to its end, the beta stops until someone has
+   looked.
+
+The release build stops if neither was done. The rooms can't go everywhere in the game. So a pull request that is meant to change
+what a game computes says so in its first lines, and whoever makes the beta raises that game's number by hand before
+`publish-beta.sh`, which then plays no rooms for it.
 
 ## Releases
 
@@ -82,20 +97,20 @@ sync with the last release can be listed in `Tools/podrace/link-compat-tested.tx
 (`Tools/podrace/podrace.wxs`, WiX 5). It shows a broken build and warms the caches, and publishes nothing.
 
 **Before either,** run `Tools/podrace/publish-beta.sh --list` from an up-to-date `main`. It says what is in the release, what to try,
-whether co-op needs both players to update, and which pull requests are still open. Wait for the ones that merge when their checks
+which game's co-op files changed, and which pull requests are still open. Wait for the ones that merge when their checks
 pass. Fix a conflict or a failed check only if its own thread has stopped. Leave out unfinished work, including threads that
 have no pull request yet, and tell Ellie what was left out.
 
 **A beta:** `Tools/podrace/publish-beta.sh`, only when Ellie asks for one. It publishes everything merged since the last release as a
 prerelease with the next version (`Tools/podrace/release-version.sh`: the newest `podrace-v*` tag's patch number up by one). It waits
-for `main`'s checks, raises [`LINK_COMPAT`](#link_compat) if co-op changed, and deploys the [room server Worker](cloudflare/README.md) if it's behind `main`. It takes the packages that
+for `main`'s checks, [tests co-op with the last release](#link_compat) and raises a game's number if it differs, and deploys the [room server Worker](cloudflare/README.md) if it's behind `main`. It takes the packages that
 `main`'s build made of the same commit, or builds them. Launchers with *Beta releases* on update to it. When it's out, give Ellie one
 list of what to try, from every pull request in it.
 
 **A stable release:** run `Tools/podrace/verify-release.sh VERSION`, then `Tools/podrace/promote-release.sh [VERSION]`. That makes a
 beta the Latest release, which every other launcher updates to, with `docs/releases/VERSION.md` from `origin/main` as its notes. If `main` has
 changes for players since the last beta, publish a new beta first and promote that one, unless Ellie names a version. Write the notes and
-merge them before promoting. They cover everything since the last stable release, betas included, and say so if `LINK_COMPAT` went up. A
+merge them before promoting. They cover everything since the last stable release, betas included, and say so if a game's `LINK_COMPAT` went up, and for which game. A
 pushed `podrace-vX.Y.Z` tag is published as stable directly.
 
 **Checking the published files:** `verify-release.sh` downloads the release's packages into `~/.cache/podrace/verify/TAG` and tries what
@@ -110,7 +125,7 @@ release without it, or whose files have changed since, unless it gets `--unverif
 unless it gets `--no-notes`.
 
 **A new series:** raise the version in `Launcher/Cargo.toml` and `Launcher/Cargo.lock` in a `chore(release):` commit. Do it when a
-version of the [roadmap](../docs/ROADMAP.md) is finished or Ellie asks. Raising `LINK_COMPAT` doesn't need one.
+version of the [roadmap](../docs/ROADMAP.md) is finished or Ellie asks. Raising a `LINK_COMPAT` doesn't need one.
 
 **The emulator part:** a release whose emulator sources haven't changed since the last one copies its emulator part (the emulator,
 Podrace Dolphin, Qt and the runtime libraries) unchanged, and only the launcher compiles. Each zip lists that part's files in

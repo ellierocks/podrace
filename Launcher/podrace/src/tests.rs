@@ -669,14 +669,14 @@ fn reconnecting_backs_off_until_the_seat_is_given_up() {
 
 #[test]
 fn lobby_compatibility_refuses_gamecube_vs_pc_and_ignores_gc_settings_on_pc() {
-    use podrace_proto::{PlayerInfo, LINK_COMPAT, PC_JP_1_0};
+    use podrace_proto::{PlayerInfo, GC_LINK_COMPAT, PC_JP_1_0, PC_LINK_COMPAT};
 
     let gc = |name: &str, rev: Option<u8>| PlayerInfo {
         name: name.into(),
         version: "0.7.0".into(),
         game: Some(crate::disc::LSW1.into()),
         revision: rev,
-        link: LINK_COMPAT,
+        link: GC_LINK_COMPAT,
         player_ports: true,
         mods: None,
     };
@@ -685,7 +685,7 @@ fn lobby_compatibility_refuses_gamecube_vs_pc_and_ignores_gc_settings_on_pc() {
         version: "0.7.0".into(),
         game: Some(PC_JP_1_0.into()),
         revision: None,
-        link: LINK_COMPAT,
+        link: PC_LINK_COMPAT,
         player_ports: false,
         mods: None,
     };
@@ -694,7 +694,7 @@ fn lobby_compatibility_refuses_gamecube_vs_pc_and_ignores_gc_settings_on_pc() {
         version: "0.7.0".into(),
         game: None,
         revision: None,
-        link: LINK_COMPAT,
+        link: GC_LINK_COMPAT,
         player_ports: false,
         mods: None,
     };
@@ -715,8 +715,41 @@ fn lobby_compatibility_refuses_gamecube_vs_pc_and_ignores_gc_settings_on_pc() {
     assert!(pc_sees_no_disc.contains("GameCube version"), "got: {pc_sees_no_disc}");
 
     let mut old_pc = pc("OldPC");
-    old_pc.link = LINK_COMPAT - 1;
+    old_pc.link = PC_LINK_COMPAT - 1;
     assert!(super::compatible_players(&pc("Host"), &old_pc).is_err());
+}
+
+/// A number is only ever compared with the other player's for the same game, so raising one game's leaves the other
+/// game's rooms alone, with launchers from before there were two numbers too.
+#[test]
+fn a_raise_for_one_game_only_stops_that_games_rooms() {
+    use podrace_proto::{PlayerInfo, PC_JP_1_0};
+
+    // As launchers of any version send it. Releases up to 1.2.3 send one number, `link`, for either game.
+    let player = |version: &str, pc: bool, link: u32| -> PlayerInfo {
+        serde_json::from_value(serde_json::json!({
+            "name": "Ada", "version": version, "game": if pc { PC_JP_1_0 } else { crate::disc::LSW1 },
+            "revision": if pc { None } else { Some(0) }, "link": link, "player_ports": !pc, "mods": [],
+        }))
+        .unwrap()
+    };
+    for (gc, pc) in [(183, 183), (184, 183), (183, 184), (190, 184)] {
+        for (is_pc, number) in [(false, gc), (true, pc)] {
+            let (new, old) = (player("1.3.0", is_pc, number), player("1.2.3", is_pc, 183));
+            assert!(super::compatible_players(&new, &new).is_ok());
+            for (mine, peer) in [(&new, &old), (&old, &new)] {
+                let found = super::compatible_players(mine, peer);
+                assert_eq!(found.is_ok(), number == 183, "gc {gc}, pc {pc}, {mine:?}");
+                if let Err(why) = found {
+                    assert!(why.contains("1.2.3") && why.contains("1.3.0") && why.contains("Update"), "{why}");
+                }
+            }
+            // The other game's player has to change games, which an update wouldn't help with.
+            let other = player("1.3.0", !is_pc, if is_pc { gc } else { pc });
+            let why = super::compatible_players(&new, &other).unwrap_err();
+            assert!(why.contains("Both players must use the same version"), "{why}");
+        }
+    }
 }
 
 pub(crate) fn pc_run() -> super::Run {
@@ -1360,7 +1393,7 @@ fn closing_podrace_finishes_pc_coop_saves_replay_and_playback_cleanup() {
     let meta = super::pc_replays::PcMeta {
         game: podrace_proto::PC_JP_1_0.into(),
         version: super::VERSION.into(),
-        link_compat: Some(podrace_proto::LINK_COMPAT),
+        link_compat: Some(podrace_proto::PC_LINK_COMPAT),
         started: 1_796_481_845,
         room: "ABCD".into(),
         seat: 0,

@@ -194,9 +194,9 @@ def launch_seat(args, root, seat, run, me, peer, base_env, extra_env=None):
     if extra_env:
         settings.update(extra_env)
     if os.name == "nt":
-        cmd = [str(args.runner)]
+        cmd = [str(args.runners[seat])]
     else:
-        cmd = [wine(), str(args.runner)]
+        cmd = [wine(), str(args.runners[seat])]
     return subprocess.Popen(
         cmd,
         cwd=folder,
@@ -1098,6 +1098,7 @@ def build_parser():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("exe", type=Path)
     parser.add_argument("build", type=Path)
+    parser.add_argument("--guest-build", type=Path, help="another build for P2's game, such as the last release")
     parser.add_argument("--prefix", type=Path)
     parser.add_argument("--delay", type=int, choices=range(7), default=0)
     parser.add_argument("--frames", type=int)
@@ -1322,7 +1323,7 @@ def main(argv=None):
     if args.soak is not None:
         print(f"Soak seed={args.soak} frames={args.frames}", flush=True)
     args.exe = args.exe.resolve()
-    args.runner = (args.build / "podrace-pc.exe").resolve()
+    args.runners = [(build / "podrace-pc.exe").resolve() for build in (args.build, args.guest_build or args.build)]
     if hashlib.sha256(args.exe.read_bytes()).hexdigest() != JP:
         parser.error("Expected the stock Japanese 1.0 executable")
     if not args.play:

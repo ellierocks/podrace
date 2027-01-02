@@ -163,7 +163,7 @@ fn replay_list() -> Vec<replays::Replay> {
             path: format!("/replays/{i}.podrace").into(),
             meta: replays::Meta {
                 version: VERSION.into(),
-                link_compat: Some(podrace_proto::LINK_COMPAT),
+                link_compat: Some(podrace_proto::GC_LINK_COMPAT),
                 started: 1_790_000_000 - u64::from(i) * 90_000,
                 room: if i % 2 == 0 { "KDRT".into() } else { String::new() },
                 me: "Runner".into(),
@@ -402,7 +402,7 @@ fn pc_replay_list() -> Vec<pc_replays::PcReplay> {
             meta: pc_replays::PcMeta {
                 game: podrace_proto::PC_JP_1_0.into(),
                 version: VERSION.into(),
-                link_compat: Some(podrace_proto::LINK_COMPAT - u32::from(i == 2)),
+                link_compat: Some(podrace_proto::PC_LINK_COMPAT - u32::from(i == 2)),
                 started: 1_790_000_000 - u64::from(i) * 90_000,
                 room: if i == 1 { String::new() } else { "KDRT".into() },
                 me: "Runner".into(),
@@ -430,7 +430,7 @@ pub(crate) fn player(name: &str) -> PlayerInfo {
         version: VERSION.into(),
         game: Some(disc::LSW1.into()),
         revision: Some(1),
-        link: podrace_proto::LINK_COMPAT,
+        link: podrace_proto::GC_LINK_COMPAT,
         player_ports: true,
         mods: None,
     }
@@ -443,6 +443,7 @@ pub(crate) fn enter_room(app: &mut App, mode: RoomMode, seat: u8, partner: bool)
     if mode == RoomMode::Pc {
         them.game = Some(podrace_proto::PC_JP_1_0.into());
     }
+    them.link = mode.link_compat();
     app.lobby = Some(Lobby {
         mode,
         room: crate::net::Room { tx },
@@ -542,7 +543,7 @@ pub(crate) fn watch(app: &mut App, phase: crate::live_net::Phase) {
     let about = podrace_proto::live::About {
         players: vec!["Ada".into(), "Bo".into()],
         game: podrace_proto::PC_JP_1_0.into(),
-        link: podrace_proto::LINK_COMPAT,
+        link: podrace_proto::PC_LINK_COMPAT,
         version: VERSION.into(),
         delay: 60,
         ..Default::default()

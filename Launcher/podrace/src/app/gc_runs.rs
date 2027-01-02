@@ -244,7 +244,7 @@ impl App {
         let record = if self.settings.save_replays || self.shares(RoomMode::GameCube) {
             let meta = replays::Meta {
                 version: VERSION.to_string(),
-                link_compat: Some(podrace_proto::LINK_COMPAT),
+                link_compat: Some(podrace_proto::GC_LINK_COMPAT),
                 started: replays::now(),
                 room: lobby.code.clone().unwrap_or_default(),
                 seat: port,
@@ -482,7 +482,7 @@ impl App {
         let record = if self.settings.gc_records_solo() || self.shares(RoomMode::GameCube) {
             let meta = replays::Meta {
                 version: VERSION.to_string(),
-                link_compat: Some(podrace_proto::LINK_COMPAT),
+                link_compat: Some(podrace_proto::GC_LINK_COMPAT),
                 started: replays::now(),
                 me: self.settings.name.trim().to_string(),
                 solo: true,

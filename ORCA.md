@@ -116,7 +116,7 @@ A sync test has to end with `0 RAM mismatches`. Device state alone may differ: t
 host counters do on almost every frame.
 
 A change to what the game computes needs the sync test ([the command](LSW1.md#running)) and makes the next
-release raise [`LINK_COMPAT`](Launcher/README.md#link_compat). A sync test runs one build against itself. Only a run between Linux and Windows
+release raise [`GC_LINK_COMPAT`](Launcher/README.md#link_compat). A sync test runs one build against itself. Only a run between Linux and Windows
 shows two compilers that disagree.
 
 ### Recording a run

@@ -316,7 +316,7 @@ impl App {
         let lobby = self.lobby.as_ref()?;
         if let Some(peer) = &lobby.peer {
             let (mine, theirs) = (self.player_for(lobby.mode), &peer.player);
-            if !theirs.same_co_op(&mine) {
+            if theirs.is_pc() == mine.is_pc() && !theirs.same_co_op(&mine) {
                 return Some(self.version_problem(&mine.version, &theirs.version, &theirs.name));
             }
             if let Err(why) = crate::compatible_players(&mine, theirs) {

@@ -1,8 +1,4 @@
-# LINK_COMPAT, `git rev-parse HEAD:PATH` and the path of co-op files that were changed without raising
-# LINK_COMPAT (check-link-compat.sh). Add one only after a room between this build and the last release,
-# started as the launcher starts it (no YG_ settings), kept the same checksums. Say below what was run.
-
-# #541, what the repair tests change in a level, which no room does: the published 1.2.1 and a build of main kept
-# the same checksums with either as the host, for 4,200 steps of the tour and 10,800 through rooms 44 to 48, and each
-# version played the other's recordings with all matching.
-181 da990e5f37d3f05d274dc325d2120eefa03709c2 Launcher/pc/audit.c
+# Co-op that changed since the release before and still stays the same in a room with it, so its game's number
+# didn't have to go up (check-link-compat.sh). Each line is a game, its number, and the checksum of all of its
+# files, so it holds for exactly the build that was tested. publish-beta.sh adds them, after
+# test-link-compat.py has played rooms between the two builds.

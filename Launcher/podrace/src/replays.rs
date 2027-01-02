@@ -81,7 +81,7 @@ pub struct Meta {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub console: Option<crate::console_replays::Info>,
     pub version: String,
-    /// `podrace_proto::LINK_COMPAT` when the run was recorded.
+    /// `podrace_proto::GC_LINK_COMPAT` when the run was recorded.
     pub link_compat: Option<u32>,
     /// When the run started, in seconds since 1970 (UTC).
     pub started: u64,
@@ -1047,7 +1047,7 @@ mod tests {
         assert_eq!(loaded[0].code_names, ["Test"]);
         assert_eq!(loaded[0].meta.link_compat, Some(35));
         assert!(loaded[0].warning().unwrap().contains("Podrace 0.5.0"));
-        loaded[0].meta.link_compat = Some(podrace_proto::LINK_COMPAT);
+        loaded[0].meta.link_compat = Some(podrace_proto::GC_LINK_COMPAT);
         assert_eq!(loaded[0].warning(), None);
         loaded[0].meta.link_compat = Some(35);
         assert!(loaded[0].meta.fast_loads);

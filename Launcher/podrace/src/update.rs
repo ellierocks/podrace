@@ -56,9 +56,10 @@ const PART_KEPT: Duration = Duration::from_secs(3 * 24 * 60 * 60);
 static ANSWERS: OnceLock<PathBuf> = OnceLock::new();
 /// In each package: the emulator part's files and their SHA-256s, in `sha256sum`'s format.
 const EMULATOR_SUMS: &str = "emulator.sha256";
-/// In each package: LINK_COMPAT as decimal text, so compatible launcher hotfixes can apply
-/// silently on close without nagging players to restart.
-const LINK_COMPAT_FILE: &str = "link-compat.txt";
+/// In each package: each game's number in co-op (podrace-proto), so that an update that changes neither can apply on
+/// close without asking players to restart. Launchers up to 1.2.3 read link-compat.txt instead, which has the
+/// higher of the two: theirs is the same only when neither has gone up.
+const LINK_COMPAT_FILE: &str = "link-compat-games.txt";
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Install {
@@ -190,11 +191,14 @@ fn dir_writable(dir: &Path) -> bool {
     }
 }
 
+/// What a package's `LINK_COMPAT_FILE` says.
+fn link_compat_lines(gc: u32, pc: u32) -> [String; 2] {
+    [format!("gc {gc}"), format!("pc {pc}")]
+}
+
 fn same_link_compat(staged: &Path) -> bool {
     fs::read_to_string(staged.join(LINK_COMPAT_FILE))
-        .ok()
-        .and_then(|text| text.trim().parse::<u32>().ok())
-        .is_some_and(|compat| compat == podrace_proto::LINK_COMPAT)
+        .is_ok_and(|text| text.lines().eq(link_compat_lines(podrace_proto::GC_LINK_COMPAT, podrace_proto::PC_LINK_COMPAT)))
 }
 
 #[derive(Clone, Debug)]
@@ -232,7 +236,7 @@ pub struct Ready {
     pub staged: PathBuf,
     /// Swap files directly into the install folder (true for zip updates and fast MSI hotfixes).
     pub in_place: bool,
-    /// Same LINK_COMPAT and unchanged emulator: apply quietly on close with no restart prompt.
+    /// Both games' numbers in co-op and the emulator are unchanged: apply quietly on close with no restart prompt.
     pub silent: bool,
 }
 
@@ -1303,18 +1307,13 @@ mod tests {
         fs::create_dir_all(&install).unwrap();
 
         assert!(!same_link_compat(&staged));
-        fs::write(
-            staged.join(LINK_COMPAT_FILE),
-            format!("{}\n", podrace_proto::LINK_COMPAT),
-        )
-        .unwrap();
-        assert!(same_link_compat(&staged));
-        fs::write(
-            staged.join(LINK_COMPAT_FILE),
-            format!("{}\n", podrace_proto::LINK_COMPAT + 1),
-        )
-        .unwrap();
-        assert!(!same_link_compat(&staged));
+        // Either game's number going up asks for a restart, and so does a package without the file.
+        let (gc, pc) = (podrace_proto::GC_LINK_COMPAT, podrace_proto::PC_LINK_COMPAT);
+        for (gc_up, pc_up) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+            let text = link_compat_lines(gc + gc_up, pc + pc_up).join("\n") + "\n";
+            fs::write(staged.join(LINK_COMPAT_FILE), text).unwrap();
+            assert_eq!(same_link_compat(&staged), gc_up + pc_up == 0);
+        }
 
         // Fast in-place MSI swap replaces podrace and keeps installer.txt intact.
         fs::write(install.join(MSI_MARKER), "Installed by Podrace").unwrap();

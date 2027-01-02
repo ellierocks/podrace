@@ -99,6 +99,16 @@ pub enum RoomMode {
     Pc,
 }
 
+impl RoomMode {
+    /// What this game sends as `PlayerInfo::link`.
+    pub fn link_compat(self) -> u32 {
+        match self {
+            Self::GameCube => podrace_proto::GC_LINK_COMPAT,
+            Self::Pc => podrace_proto::PC_LINK_COMPAT,
+        }
+    }
+}
+
 /// The runs whose chapters can be compared: one platform's, alone or in co-op, with the same loads.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct BestOf {

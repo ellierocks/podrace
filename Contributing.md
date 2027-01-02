@@ -26,12 +26,12 @@ Put nothing of the game's code, data or files in a pull request.
 - A change that players see updates its [guide](docs/README.md#playing) in the same pull request.
 - They are squashed into one commit when they merge.
 
-GitHub runs the checks: the `LINK_COMPAT` check, the tests of the launcher, the PC runner and the mod kits, and those of the room
-servers and the emulator when they changed. One that only changes docs runs the `LINK_COMPAT` check alone.
+GitHub runs the checks: the tests of the launcher, the PC runner and the mod kits, and those of the room
+servers and the emulator when they changed. One that only changes docs runs none.
 [Testing](Launcher/README.md#testing) has the list and how to run them yourself. The tests that need the game run locally, as
 GitHub has no copy of it.
 
-A change to what the games run in co-op also raises [`LINK_COMPAT`](Launcher/README.md#link_compat).
+Leave each game's [`LINK_COMPAT`](Launcher/README.md#link_compat) alone. A release raises it if co-op changed.
 
 ## C++ in `Source/`
 

@@ -15,12 +15,16 @@ use serde::{Deserialize, Serialize};
 /// Bumped for incompatible protocol changes. A server refuses launchers of another protocol.
 pub const PROTOCOL: u32 = 1;
 
-/// What the two games run in co-op: the emulator, its game data (Data/Sys), what the launcher
-/// tells it (podrace/src/game.rs) and the code it puts in the PC game (pc). Two launchers that
-/// send the same number can run together whatever their versions, so a release that leaves co-op
-/// as it was keeps playing with the one before it. Tools/podrace/publish-beta.sh raises it just before
-/// a release that changes any of those, so leave it alone in other changes.
-pub const LINK_COMPAT: u32 = 183;
+/// What the two games run in co-op, a number for each version of the game: the emulator, its game data
+/// (Data/Sys) and what the launcher tells it (podrace/src/game.rs) for the GameCube, and the code that goes
+/// into the PC game (pc). Two launchers that send the same `PlayerInfo::link` can run together whatever their
+/// versions. Tools/podrace/publish-beta.sh raises one just before a release whose games don't stay the same in
+/// a room with the last release's, so leave them alone in other changes.
+///
+/// Releases up to 1.2.3 had one number for both and send it for either game. Both go on from there and never
+/// go down, so no number means something else to one of those.
+pub const GC_LINK_COMPAT: u32 = 183;
+pub const PC_LINK_COMPAT: u32 = 183;
 
 /// How long a room server holds the seat of a player whose connection dropped mid-run.
 pub const SEAT_HOLD_SECS: u64 = 120;
@@ -63,7 +67,7 @@ pub struct PlayerInfo {
     /// the PC page. None from a GameCube launcher that has no disc.
     pub game: Option<String>,
     pub revision: Option<u8>,
-    /// LINK_COMPAT: both players must send the same.
+    /// GC_LINK_COMPAT or PC_LINK_COMPAT, whichever game this player runs: both must send the same.
     #[serde(default)]
     pub link: u32,
     /// The players can swap ports. False in a PC room. Room servers up to 1.0.0 only pass a swap on if
@@ -162,7 +166,7 @@ impl Default for RoomSettings {
 }
 
 impl PlayerInfo {
-    /// The two launchers run the same co-op: the same LINK_COMPAT.
+    /// The two launchers run the same co-op: the same number for their game.
     pub fn same_co_op(&self, other: &PlayerInfo) -> bool {
         self.link == other.link
     }
@@ -331,7 +335,7 @@ mod tests {
             }))
             .unwrap()
         };
-        // Releases with one LINK_COMPAT play together; another number doesn't.
+        // Releases with one number play together; another number doesn't.
         assert!(player("1.0.0", 167).same_co_op(&player("1.0.1", 167)));
         assert!(!player("1.0.0", 167).same_co_op(&player("1.1.0", 168)));
         assert!(player("1.0.0", 167).player_ports);
@@ -369,7 +373,7 @@ mod tests {
             version: "0.7.0".into(),
             game: game.map(str::to_string),
             revision: None,
-            link: LINK_COMPAT,
+            link: if game.is_some_and(|g| g.starts_with("pc-")) { PC_LINK_COMPAT } else { GC_LINK_COMPAT },
             player_ports: false,
             mods: None,
         };

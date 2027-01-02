@@ -222,7 +222,7 @@ impl Run {
                 attempt: None,
                 load_test: self.load_test,
             }),
-            link_compat: Some(podrace_proto::LINK_COMPAT),
+            link_compat: Some(podrace_proto::GC_LINK_COMPAT),
             started: self.started,
             codes: self.codes,
             solo: true,

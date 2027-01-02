@@ -52,8 +52,8 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  # The build's version, and the LINK_COMPAT check: launchers with the same LINK_COMPAT run together
-  # across versions, so a release that changes co-op must bump it (check-link-compat.sh; publish-beta.sh does).
+  # The build's version, and the check of each game's number in co-op: launchers with the same number run together
+  # across versions, so a release that changes co-op must raise it (check-link-compat.sh; publish-beta.sh does).
   prepare:
     runs-on: ubuntu-latest
     timeout-minutes: 90 # a beta may wait for main's build
@@ -201,7 +201,7 @@ jobs:
           fi
           echo "The emulator builds from source."
 
-      - name: LINK_COMPAT bumped if co-op changed
+      - name: Co-op tested with the last release, or its number raised
         if: startsWith(github.ref, 'refs/tags/') || inputs.beta
         run: Tools/podrace/check-link-compat.sh
 
@@ -796,9 +796,14 @@ jobs:
             "$((Get-FileHash -Algorithm SHA256 "$pkg\$rel").Hash.ToLower())  $($rel -replace '\\', '/')"
           }
           [IO.File]::WriteAllText("$pkg\emulator.sha256", (($lines -join "`n") + "`n"))
-          $linkCompat = (Select-String -Path 'Launcher\proto\src\lib.rs' -Pattern '^pub const LINK_COMPAT: u32 = ([0-9]+);$').Matches[0].Groups[1].Value
-          if (-not $linkCompat) { throw 'no LINK_COMPAT in Launcher\proto\src\lib.rs' }
-          [IO.File]::WriteAllText("$pkg\link-compat.txt", "$linkCompat`n")
+          # As in Tools/podrace-package-linux.sh.
+          $numbers = foreach ($game in 'GC', 'PC') {
+            $found = Select-String -Path 'Launcher\proto\src\lib.rs' -Pattern "^pub const ${game}_LINK_COMPAT: u32 = ([0-9]+);$"
+            if (-not $found) { throw "no ${game}_LINK_COMPAT in Launcher\proto\src\lib.rs" }
+            [int]$found.Matches[0].Groups[1].Value
+          }
+          [IO.File]::WriteAllText("$pkg\link-compat-games.txt", "gc $($numbers[0])`npc $($numbers[1])`n")
+          [IO.File]::WriteAllText("$pkg\link-compat.txt", "$(($numbers | Measure-Object -Maximum).Maximum)`n")
           # The update zip's folder is without the emulator part. The installer's is marked as the
           # installer's, so the launcher updates it through the next .msi (Launcher/podrace/src/update.rs).
           $upd = "$env:RUNNER_TEMP\stage-update\podrace"

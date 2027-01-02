@@ -239,7 +239,7 @@ jobs:
           python3 runtime/build.py --check
           cd ../../Tools/podrace
           python3 check-game-changes.py
-          python3 -m unittest test_game_changes
+          python3 -m unittest test_game_changes test_link_compat
           sudo apt-get update -q && sudo apt-get install -qy --no-install-recommends python3-numpy
           python3 -m unittest test_console_loads test_compare_loads test_fit_loads
 

@@ -3272,7 +3272,7 @@ mod tests {
                         me: "Runner".into(),
                         partner: String::new(),
                         version: VERSION.into(),
-                        link_compat: Some(podrace_proto::LINK_COMPAT),
+                        link_compat: Some(podrace_proto::GC_LINK_COMPAT),
                         extras: Vec::new(),
                         rooms: vec![replays::RoomSplit {
                             start_frame: 120,
@@ -3299,7 +3299,7 @@ mod tests {
                         me: "Runner".into(),
                         partner: String::new(),
                         version: VERSION.into(),
-                        link_compat: Some(podrace_proto::LINK_COMPAT),
+                        link_compat: Some(podrace_proto::GC_LINK_COMPAT),
                         extras: Vec::new(),
                         rooms: vec![replays::RoomSplit {
                             start_frame: 60,

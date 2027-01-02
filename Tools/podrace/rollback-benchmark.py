@@ -169,7 +169,7 @@ def run(args):
                     directory.mkdir(parents=True)
                     config[f"XDG_{name}_HOME"] = str(directory)
                 command = [
-                    str(args.dolphin.resolve()),
+                    str((args.guest_dolphin if seat and args.guest_dolphin else args.dolphin).resolve()),
                     "-p",
                     args.platform,
                     "-v",
@@ -297,6 +297,7 @@ def main():
     parser.add_argument(
         "--reference", type=Path, help="prior output to check for pad and RAM parity"
     )
+    parser.add_argument("--guest-dolphin", type=Path, help="another build for the guest (test-link-compat.py)")
     parser.add_argument("--test-repair", action="store_true", help="force a guest desync at 1860")
     parser.add_argument("--game-mods", type=Path, help="ORCA_GAME_MODS list for both players")
     parser.add_argument(

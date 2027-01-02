@@ -463,18 +463,18 @@ class Run:
         needs(self.linux, "the download")
         folder = unpack(self.files / f"podrace-{self.version}-windows-x64.zip", self.dir / "windows")
         wanted = ["podrace.exe", "podrace-emu.exe", "podrace-dolphin.exe", "podrace-pc.exe", "podrace-pc.dll", "ffmpeg.exe",
-                  "podrace-server.exe", "Sys", "emulator.sha256", "link-compat.txt"]
+                  "podrace-server.exe", "Sys", "emulator.sha256", "link-compat.txt", "link-compat-games.txt"]
         if missing := [name for name in wanted if not (folder / name).exists()]:
             raise Fail(f"it unpacks without {', '.join(missing)}")
         for line in (folder / "emulator.sha256").read_text().splitlines():
             digest, name = line.split(maxsplit=1)
             if sha256(folder / name.lstrip("*")) != digest:
                 raise Fail(f"{name} isn't what emulator.sha256 lists")
-        link = [(folder / "link-compat.txt").read_text().strip(), (self.linux / "link-compat.txt").read_text().strip()]
+        link = [", ".join((package / "link-compat-games.txt").read_text().splitlines()) for package in (folder, self.linux)]
         if link[0] != link[1]:
-            raise Fail(f"its LINK_COMPAT is {link[0]} and the Linux package's {link[1]}: they couldn't play together")
+            raise Fail(f"its numbers for co-op are {link[0]} and the Linux package's {link[1]}: they couldn't play together")
         self.windows = folder
-        return f"it unpacks whole, with LINK_COMPAT {link[0]} like the Linux package", True
+        return f"it unpacks whole, with the same numbers for co-op ({link[0]}) as the Linux package", True
 
     def windows_launcher(self):
         folder = needs(self.windows, "the Windows package")
