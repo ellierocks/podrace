@@ -194,6 +194,7 @@ static BOOL new_history = TRUE;
 static BOOL skip_render;
 static uint32_t step_hash; // Of the state that this step began with.
 static uint32_t put_right; // The last step that needed what the recording has of it.
+static BOOL was_reset; // Whether the device was, since a moment was put back.
 static struct {
     uint32_t frame, hash;
 } again; // A step to come to once more, as the device was lost there. Its hash, so that this isn't taken for a jump.
@@ -529,15 +530,19 @@ static void leave_history(void) {
     undo_start = undo_end = 0;
 }
 
-// Comes to this step again from the last moment. That has what a lost device takes along, such as the picture behind
-// a pause menu, and the game gets to recover the device even if the replay is paused.
+// Comes to this step again from the last moment, or starts again with a jump. A moment has what a lost device takes
+// along, such as the picture behind a pause menu, and the game gets to recover the device even if the replay is paused.
 static BOOL come_again(void) {
-    if (fast || live.on || video_on() || opening.on || seek_target || !replay_cache_nearest(frame))
+    uint32_t to = seek_target ? seek_target : frame;
+    if (fast || live.on || video_on() || opening.on || (seek_target && &parts[seek_part] != rec) ||
+        !replay_cache_nearest(to))
         return FALSE;
-    if (!InterlockedCompareExchange(&req_seek, (LONG)frame, 0)) {
+    if (!InterlockedCompareExchange(&req_seek, (LONG)to, 0)) {
         req_part = rec - parts;
-        again.frame = frame;
-        again.hash = step_hash;
+        if (!seek_target) {
+            again.frame = frame;
+            again.hash = step_hash;
+        }
     }
     return TRUE;
 }
@@ -553,6 +558,7 @@ static void recover(void) {
 
 void replay_device_reset(void) {
     leave_history();
+    was_reset = TRUE;
     come_again();
 }
 
@@ -785,7 +791,7 @@ static BOOL handle_seek_request(unsigned part, uint32_t target) {
         best = replay_cache_first();
     if (best > target)
         seek_target = target = best;
-    BOOL jump = best && (!here || target <= frame || best > frame + 30);
+    BOOL jump = best && (!here || target <= frame || was_reset || best > frame + 30);
     if (jump && !movable() && (frame < rec->frame_count || ++steps_past_end < MAX_PAST_END)) {
         // Loading screens sample input outside Update. Finish that loop unseen, past the recording's end if
         // it stops there.
@@ -802,6 +808,7 @@ static BOOL handle_seek_request(unsigned part, uint32_t target) {
     if (jump && movable() && (here || enter_part(part)) && replay_cache_load(best, room_flag)) {
         step_flag = replay_text.on ? NULL : room_flag;
         leave_history();
+        was_reset = FALSE;
         advancing = FALSE;
         frame = best;
         reset_cursors_to(frame);
