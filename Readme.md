@@ -28,7 +28,7 @@ On both versions:
 | **Your own copy of** | The USA disc, `GL5E4F`, as an ISO, GCM, RVZ, WIA or CISO | The Japanese 1.0 release, the one without SecuROM |
 | **What runs it** | Podrace's own emulator, built on Dolphin. You don't need Dolphin itself | The game itself, with Podrace's code added as it starts. On Linux, in a [Wine](docs/PC-LINUX.md) that Podrace gets for you |
 | **Rollback** | Saves the whole console as you play, and goes back up to 12 frames | Saves the game's memory as you play, and goes back up to 8 frames |
-| **Loads** | As long as on a Wii with the disc, so your times compare with a console's | As fast as your PC |
+| **Loads** | Level loads as long as on a Wii with the disc, so your times compare with a console's | As fast as your PC |
 | **Only here** | Gecko codes, and recording on a real Wii with [Podrace for Wii](docs/podrace-wii.md) or [Swiss](docs/podrace-dol.md) | [English menus](docs/MODS.md), and a [time without loads](docs/REPLAYS.md#whether-a-run-is-complete) for each run |
 | **Guide** | [Playing the GameCube version](docs/GC-GUIDE.md) | [Playing the PC version](docs/PC-GUIDE.md) |
 

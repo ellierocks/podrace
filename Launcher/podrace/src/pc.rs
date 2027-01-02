@@ -10,6 +10,7 @@ pub mod held;
 mod install;
 mod logs;
 pub mod own_wine;
+pub mod registry;
 pub mod wayland;
 mod wine;
 
@@ -272,8 +273,9 @@ impl LinkedGame {
     }
 }
 
-fn wait_for_runner(child: &Mutex<Child>) -> Option<ExitStatus> {
+fn wait_for_runner(child: &Mutex<Child>, mut wine: registry::NoSaves) -> Option<ExitStatus> {
     loop {
+        wine.keep();
         match child.lock().unwrap().try_wait() {
             Ok(None) => {}
             Ok(Some(status)) => return Some(status),
@@ -710,6 +712,7 @@ pub(crate) fn spawn_solo(mut command: Command, log: &Path) -> Result<SoloGame, S
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     let mut child = spawn_runner(&mut command, log)?;
+    let wine = registry::NoSaves::during(&command);
     let mut pipes_done = Vec::new();
     let ended = Arc::new(Mutex::new(None));
     if let Some(stdout) = child.stdout.take() {
@@ -729,7 +732,7 @@ pub(crate) fn spawn_solo(mut command: Command, log: &Path) -> Result<SoloGame, S
     std::thread::spawn({
         let (child, exit) = (child.clone(), exit.clone());
         move || {
-            let status = wait_for_runner(&child);
+            let status = wait_for_runner(&child, wine);
             // Wine's services can hold them open, and a reset doesn't wait for that.
             let reset = status.is_some_and(|status| status.code() == Some(RESET_CODE));
             drain_until(&pipes_done, if reset { RESET_GRACE } else { DRAIN_GRACE });
@@ -929,6 +932,7 @@ fn spawn_protocol(
     };
     let log_file = Arc::new(Mutex::new(file));
     let mut child = spawn_runner(&mut command, log)?;
+    let wine = registry::NoSaves::during(&command);
     let stdout = child.stdout.take().unwrap();
     let stderr = child.stderr.take().unwrap();
     let stdin = Mutex::new(child.stdin.take());
@@ -991,7 +995,7 @@ fn spawn_protocol(
         std::thread::spawn(move || {
             // EOF can precede exit, or Wine services can hold both pipes open
             // long after exit. Wait on the child independently of either pipe.
-            let status = wait_for_runner(&child);
+            let status = wait_for_runner(&child, wine);
             if WINE {
                 drain_until_exit(&[stdout_done, stderr_done]);
             } else {

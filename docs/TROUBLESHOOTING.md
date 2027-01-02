@@ -198,9 +198,9 @@ you doesn't have or has another build of. Gecko codes are the host's, so they ne
 **Finding a path to (name)…** stays up
 
 The room works, but the two games can't reach each other directly. This happens when both
-players are behind strict NAT (CGNAT, some mobile, campus and office networks). Connect through
-[Tailscale](https://tailscale.com) or another VPN. For the GameCube version you can also set a TURN
-relay under *Settings → Advanced*. The PC version has no relay. See
+players are behind strict NAT (CGNAT, some mobile, campus and office networks). For the PC version, connect through
+[Tailscale](https://tailscale.com) or another VPN. The GameCube version never uses a VPN's addresses: set a TURN
+relay under *Settings → Advanced* instead, or try another network. The PC version has no relay. See
 [what to try](CO-OP.md#when-the-direct-link-wont-connect).
 
 **Connecting to (name)…** stays up in a PC room
@@ -434,11 +434,14 @@ In the second one:
 | `pc-free-play` | The saves of your last Free Play run on PC |
 | `pc-host-saves` | The saves for PC rooms that you host, apart from your solo saves |
 | `pc-game.log`, `pc-run.log`, `pc-replay.log` | The PC game's logs: solo, co-op and replays. Older ones have a number, and the highest is the newest |
+| `pc-video.log`, `pc-prepare-N.log`, `pc-wineboot.log` | Logs of saving a video, of filling in a replay's timeline, and of setting up Wine on Linux |
+| `pc-link`, `pc-solo`, `pc-replay`, `pc-recording`, `pc-prepare-N`, `pc-video-N-M` | What a PC game runs from: links to your game's files, and that run's saves. They take almost nothing |
+| `Shaders` | GameCube shaders that Podrace fetched, if you turned that on |
 | `User` | The emulator's folder: controller setup, shader cache and logs. `User/Cache/PodraceDiscIndex` is about 20 MB for each disc file, made once and for all your recordings together. It keeps them small. You can delete it |
 | `Updates`, `github` | An update that is being downloaded, and GitHub's last answers about new versions. You can delete both |
 | `wine` | Linux: the Wine that Podrace keeps for the PC game. It downloads it again if you delete it |
 | `wine-wayland` | Linux: the other Wine, for [**Native Wayland**](PC-LINUX.md#native-wayland) |
-| `pc-wine` | Linux: the folder for a Wine you installed. Podrace makes it again if it needs it |
+| `pc-wine` | Linux: the folder for a Wine you installed, about 700 MB. Podrace doesn't delete it once it has its own Wine. You can, unless you installed the game into it, and Podrace makes it again if it needs it |
 
 **More → Open folder** on **Replays** opens the replays. While **GameCube** is chosen, *Settings → Advanced* opens the emulator's
 folder and its logs.

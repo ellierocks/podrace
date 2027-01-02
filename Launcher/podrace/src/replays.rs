@@ -748,7 +748,17 @@ pub fn timeline_and_rooms(path: &Path) -> io::Result<(Vec<Marker>, Vec<RoomSplit
 
 fn read_timeline(path: &Path) -> io::Result<(Vec<Marker>, Vec<RoomSplit>, Clock)> {
     let Some(mut chunks) = open_chunks(path)? else { return Ok(Default::default()) };
-    let held = Contents::read(&mut chunks, seek_skip);
+    Ok(timeline_of(&Contents::read(&mut chunks, seek_skip)))
+}
+
+/// The `timed_rooms` of one that is in a combined run.
+pub fn timed_rooms_of_part(bytes: &[u8]) -> io::Result<(Vec<RoomSplit>, Clock)> {
+    let Some(mut chunks) = Chunks::new(Cursor::new(bytes), bytes.len() as u64)? else { return Ok(Default::default()) };
+    let (_, rooms, clock) = timeline_of(&Contents::read(&mut chunks, skip_buffered));
+    Ok((rooms, clock))
+}
+
+fn timeline_of(held: &Contents) -> (Vec<Marker>, Vec<RoomSplit>, Clock) {
     let (markers, rooms) = held.markers_and_rooms();
     let mut said = Timeline::default();
     held.timeline.iter().for_each(|(tag, data)| said.add(*tag, data));
@@ -758,7 +768,7 @@ fn read_timeline(path: &Path) -> io::Result<(Vec<Marker>, Vec<RoomSplit>, Clock)
         held.console.iter().for_each(|block| console.add(block));
         clock = console.time;
     }
-    Ok((markers, rooms, clock))
+    (markers, rooms, clock)
 }
 
 /// Reads per-room splits (`TAG_ROOMS`) from a `.podrace` replay without decoding frames, falling

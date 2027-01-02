@@ -4,8 +4,13 @@ What comes after 1.0, and what Podrace won't do. Ellie decides both: she moderat
 this plan on 30 December 2026. What was planned, tested and ruled for 1.0 is in this repository's history, as
 `docs/pc-release-plan.md` at the tag `podrace-v1.0.1`.
 
+On 2 January 2027 she asked for a check of everything Podrace does that costs players something she was never told about, and
+for this plan to take in what it found. That is [First](#first-what-is-wrong-today), and it comes before anything new. Its
+order is a proposal until she changes it. Nothing in it is a ruling unless it says so with a date.
+
 | Version | Goal |
 |---|---|
+| **First** | [What is wrong today](#first-what-is-wrong-today): costs nobody asked her about, promises with no proof, and work that isn't finished |
 | **1.3** | [Better videos](#13-better-videos), the proof that runners send in |
 | **1.4** | [Make it yours](#14-make-it-yours): lightsaber colours and profile pictures |
 | **2.0** | [A new room system](#20-a-new-room-system) |
@@ -33,13 +38,152 @@ These are still open. The [Windows check](pc-windows-check.md) is the tester's l
 - The replay of a full co-op run, played on another machine.
 - Saving a video on Windows with a graphics card's encoder, if the run above didn't use one.
 
+## First: what is wrong today
+
+In the order to do them. Where a number was worked out and not measured, it says so.
+
+Most of it has one right answer and is plain work. Three things are Ellie's, marked **Ellie decides** below:
+
+| What | Why it's hers | What we'd pick |
+|---|---|---|
+| The three differences from the stock game on GameCube and in the Wii recorders ([3](#3-the-gamecube-game-is-the-stock-one-unless-she-ruled-otherwise)) | She rules on what runners run | Rule after each is compared with stock |
+| A relay, and Cloudflare's paid plan ([5](#5-two-players-can-connect-and-know-why-when-they-cant)) | They cost money each month | A relay only when the direct link fails. Price both first |
+| Whether a video keeps the whole break between sittings ([8](#8-videos)) | It is the proof that moderators watch | Ask the moderators |
+
+### 1. Replays as she ruled
+
+She ruled on 2 January 2027 that a replay is one small file, which jumps anywhere at once and has no other files made for it.
+`main` doesn't do that yet, and 1.3's faster videos are built on the files she ruled out, so this comes first.
+
+- **Both versions still write jump files.** PC's limit is 1.5 GiB in `pc-seek` and GameCube's 512 MiB in
+  `User/Cache/ReplaySeek`. By the code, not measured, they can reach about 6 GiB and 1 GiB for a while: PC counts a file that
+  isn't packed yet as a quarter of its size, and GameCube writes a second file while a solo run is played.
+- **The Replays page shows the recording's size alone.**
+- **Each time a PC replay is played, a copy is unpacked** into the system's temporary folder: about 40 MB for an hour.
+- With the design on `main` the three demands can't all hold:
+
+  | Way | An hour's replay | A jump to minute 50 | Other cost |
+  |---|---|---|---|
+  | No stored states | 10 MB on PC, 1 MB on GameCube | 1 to 1.5 minutes on PC, 10 to 12 on GameCube | None |
+  | States in memory only | The same | At once, after each viewing has filled the timeline in again: 1 to 2 minutes an hour on PC, 6 to 8 on GameCube | A few hundred MB of memory |
+  | States inside the file | About 165 MB on PC, over 300 MB on GameCube | At once | The file isn't small any more |
+  | States that are small enough to keep in the file | Not known | At once | New work in both versions. Nobody has shown that it can be done |
+
+  **Decided on 2 January 2027:** the last row. Ellie was given the numbers and took what was recommended: saved states
+  inside the recording, every 30 seconds on GameCube and every 20 for Dual Core runs, with the rest filled in in memory
+  while the replay is open. Measured on GameCube in a test build: 7 to 31 MB more for an hour of play, up to 34 MB with
+  Dual Core, a first far jump of 1.7 s and 3.5 s at the slowest, then about 0.1 s once the timeline is filled in, which
+  takes about 2.4 minutes for an hour and 2.5 GB of memory meanwhile. A PC file stays at about 10 MB an hour. It is
+  being built for both versions and isn't on `main` yet. Exact pictures after a GameCube jump and an hour-long run are
+  still to prove.
+
+- **Saving a video starts from the same files** (item 6 of [1.3](#13-better-videos)). Without them every hidden PC game
+  first plays up to its part, a second or two for each minute before it, and GameCube has no way past about 3 times.
+- **#586 packs PC recordings from 1.0.0 to 1.2.1 where they are,** after which only 1.2.2 and later open them. It also
+  changed the written rule from "never rewrites" to fit. It stays: the files are a quarter of the size, every byte is
+  compared first, and nobody plays on a version that old. The copy in the temporary folder goes: unpack into memory.
+- Small files that nobody listed are beside replays: `.checks/<name>.json`, `.index.json` and `.deleted.json`. Deleting one
+  attempt frees nothing, and a combined run keeps its recordings twice.
+
+### 2. An update only stops co-op when co-op changed
+
+`LINK_COMPAT` is one number for both games, and `check-link-compat.sh` wants it raised whenever a file of the emulator or the
+PC runner changes. Replay, video and display code are in those files too.
+
+- 16 of the 20 releases after 1.0.0 raised it. Of 9 stable updates, 8 stopped co-op with the stable before.
+- 8 raises had no GameCube co-op file in them and still locked GameCube pairs out. 3 changed only the emulator and still
+  locked PC pairs out.
+- A number for each game needs no `PROTOCOL` raise: both room servers pass it on unread.
+- After that, raise only when a room between the new build and the last release ends with different checksums.
+  `Tools/podrace/link-compat-tested.txt` does this by hand and was used once.
+- Live watching is refused by the same number, so it gains from this too.
+
+### 3. The GameCube game is the stock one unless she ruled otherwise
+
+**Decided on 2 January 2027 for PC:** it doesn't have to be the stock game. Podrace makes it better to speedrun, and that is worth
+far more than matching stock. So solo PC runs stay as they are, recorded or not, **Play** gets no stock choice, and the PC
+differences in [the table below](#what-a-change-may-do) are fine without being compared first. What a change may never do, and
+what a mod may do, are the same as before.
+
+What is left is GameCube and the Wii:
+
+- `check-game-changes.py` reads mods and Gecko codes. The GameCube patches in `Data/Sys/Orca` can change the game with no check
+  and no list. Make the check cover them.
+- **Three differences have no ruling:** two on GameCube and one in the Wii recorders. Compare each with the stock game, then
+  **Ellie decides** them in one sitting.
+
+### 4. Proof that old replays still play
+
+"Replays from 1.0.0 on keep playing" has no test. No real 1.0.0 recording is in the repository or in CI, and `LINK_COMPAT`
+has gone from 167 to 183 since.
+
+- Keep real recordings from 1.0.x, of both versions, and play them in the check before a release.
+- For the emulator the rule means that nothing in it may change what the game computes. Keep it so. The first fix from
+  Dolphin that has to change it keeps the old behaviour for old replays, as mods do with `NOCUTS_VERSION`.
+
+### 5. Two players can connect, and know why when they can't
+
+- **Tailscale doesn't work for the GameCube version.** The emulator never offers or tries its addresses, and the guides
+  recommended it until 2 January 2027. PC uses them only when nothing else connects. Do the same, and try it with a real pair.
+- **A GameCube processor without FMA desyncs against one that has it,** and nothing says why. Compare it in the room and
+  say so, or use the emulator's exact software path on those processors.
+- **PC co-op stalled for one pair at a ping of about 100,** and there is no data. Get both players' `pc-run.log` first. PC
+  keeps 8 frames where GameCube keeps 12, and its automatic delay doesn't rise on stops as GameCube's does.
+- **Intel against AMD** has never been run, in either version. Desync repair on PC was forced in every room of Episode I
+  and in none of II and III.
+- **On PC a host's repair writes into the guest's game.** The guides say so. A guest can only refuse with
+  `PODRACE_PC_REPAIR=0`. Make that a switch in the room.
+- **Ellie decides** on a relay, which is [out of scope](#out-of-scope) for "the cost". That never had a number. PC sends
+  about 0.36 Mbit/s each way, worked out from its packets: about 330 MB for an hour of one room. Price a small server for
+  the rooms that can't connect directly, and ask her with that.
+- **Ellie decides** whether to pay for Cloudflare. Podrace's room server is on its free plan: when a day's allowance is
+  used up, nobody opens a room until midnight UTC. Look up the price first.
+
+### 6. What the guides promise is measured
+
+- **"Loads as on a Wii"** is measured for the 17 level loads. Against Ellie's Wii, the background load after Negotiations'
+  opening is 36 frames shorter and a finished chapter's way back to the Diner 32 longer
+  ([LSW1.md](../LSW1.md#loads-against-a-real-wii)). A full recorded Wii run would settle most of it.
+- **"About 5 ms from a press to the picture"** on GameCube is emulated time. Nobody has measured from a press to the screen.
+- **Podrace for Wii** holds loads to Swiss's times, which are still being checked, and nobody has measured whether the
+  Wii's faster processor changes lag in play.
+- **No smallest computer is named.** Every number is from one Ryzen 7 3700X.
+
+### 7. See and clear what Podrace keeps
+
+Her rule is that the launcher shows the size of whatever Podrace keeps. On Star the data folder is 5.4 GB and the launcher
+shows 73 MB of it, the replays.
+
+- A page that measures each thing and can clear it. This was "a way to see and clear what Podrace stores" under Not placed yet.
+- **On Linux Podrace downloads its Wine without a question:** 75 MB, 650 MB on disk, and 700 MB more for Native Wayland.
+  The sizes shown are fixed text. When Wine's files can't be shared, it takes twice that and only a log says so. The PC
+  game can't run without a Wine, so the download stays. Show what it really takes.
+- **`pc-wine` stays** after Podrace has its own Wine: 685 MB on Star. It can hold the game itself, so the page offers to
+  delete it only when it doesn't.
+- **Wii recordings on an SD card are copied by themselves** while Replays is open, 2 MiB for an hour. That stays.
+
+### 8. Videos
+
+- **GameCube videos are made at about 3 times,** an hour's run in about 20 minutes, against 6.4 times on PC and an aim of 5–8.
+- **On Windows the pictures go through a file in `%TEMP%`,** up to 600 MB for eight games at 4K. How much of it Windows
+  writes to the disk isn't measured.
+- **An AMD card on Linux** probably gets x264: the FFmpeg that comes with Podrace has no VAAPI.
+- **A video doesn't run in real time across sittings:** at most 15 seconds of a break are kept. **Ellie decides** whether
+  that is right for the proof runners send in.
+
+### 9. Tried by people
+
+95 pull requests have a **To try** list, and the repository records answers for four things. Gather what is still open into
+the [Windows check](pc-windows-check.md) and lists like it for a real Wii, real controllers and real networks, so one sitting
+clears many. [Still to try with people](#still-to-try-with-people) has the ones that block a version.
+
 ## 1.3: better videos
 
 Runners submit a video to [speedrun.com](https://www.speedrun.com/lsw), as they always have. Podrace makes that video quick to get from
 a replay.
 
 - Done: the size and the disk space needed are shown before saving, with a question when there isn't enough.
-- **Copy YouTube chapters**.
+- Done: **Copy YouTube chapters**, beside a video that was saved.
 - A choice for smaller files.
 - Tests for cancelling, a missing source, a failed encoder and a full disk.
 - Faster exports. A change to what the games run raises `LINK_COMPAT`, so those go in together.
@@ -51,12 +195,14 @@ Star's processor, one PC game makes 1080p video 6.4 times as fast as played, whe
 1. Done: PC pieces that finish together, counting the time a game spends getting to its piece, and one game for
    every three processor threads instead of three at most.
 2. Done: pictures through shared memory, lent to the encoder's pipe on Linux, and sent by a thread of their own.
-3. Done: on GameCube one emulator is as fast as the mode that replays need lets it be. Only more emulators help.
+3. Not reached on GameCube: one emulator is as fast as the mode that replays need lets it be, about 3 times, and only more
+   emulators help. Each of those has to start from a stored state ([First, 1](#1-replays-as-she-ruled)).
 4. Done: the FFmpeg that comes with Podrace reads each picture from the shared memory instead of a pipe, and the
    PC game's records reach the launcher as soon as they are written.
 5. Measure an hour-long run on a whole PC, on Windows too, and a GameCube run with stored states.
 6. Done: a PC game starts at a [stored moment](pc-measurements.md#parts-that-start-at-a-stored-moment), with the
-   sound that was playing there, instead of playing up to its piece.
+   sound that was playing there, instead of playing up to its piece. The stored moments are the jump files that were
+   ruled out on 2 January 2027, so this waits for [First, 1](#1-replays-as-she-ruled).
 7. Done: the graphics card makes the pictures into what the encoder takes, and an NVIDIA card fetches them for its encoder
    itself, so an export takes [far less of the processor](pc-measurements.md#the-same-video-with-less-of-the-processor).
 8. Past the graphics card's encoder, which tops out at 7.5 times for 2560×1440 on Star's card, 10.5 times for 1920×1440 and
@@ -120,7 +266,9 @@ report, and reference replays, which wait for a good full run.
 ## Not placed yet
 
 - Signed Windows builds. SignPath is free for open source, but the project has to be accepted and each signing approved by hand.
-- Backups of saves that players can use, and a way to see and clear what Podrace stores.
+- Backups of saves that players can use. Seeing and clearing what Podrace stores is now [First, 7](#7-see-and-clear-what-podrace-keeps).
+- macOS and ARM. The builds were taken out in #419 and #427, titled `build` and `refactor`, without a ruling.
+- Discs and copies that are refused: GCZ and NKit files, PAL discs, and every PC release but the Japanese 1.0.
 - A connection test that uses the game's own link, and a checklist before a run.
 - A list of the exact sources (Qt, the submodules at their commits, the build scripts) beside each release.
 - Clip marks while watching a replay, and Intel's video encoder.
@@ -147,9 +295,26 @@ extended the ruling to recorded solo runs on 26 December 2026:
 | Level music and ambience play as output; the simulation still leaves those streams closed | Co-op only | Each PC uses its own Music setting |
 | Some loads finish at once instead of in the background | Co-op, recorded solo runs and replays | Fine, even if it makes loads faster: they're near instant on a PC anyway, and SSDs keep improving (27 December 2026). Matching a real console's loads is only for the GameCube version |
 | A repaired desync | Co-op only | The run counts, as long as repair is robust and stays a fallback |
-| A slow frame never makes one step move things further, so tricks that need lag act differently | Solo and co-op | Stays; no ruling yet. Co-op rollback needs it |
-| A stick pushed fully to a corner runs, where stock can drop to a walk. No faster than keys, and players already do it with Steam Input or DS4Windows | Solo and co-op | Stays; no ruling yet |
-| 60 fps is held where stock may run slower | Solo and co-op | Stays; no ruling yet |
+| A slow frame never makes one step move things further, so tricks that need lag act differently | Solo and co-op | Fine (2 January 2027). Co-op rollback needs it |
+| A stick pushed fully to a corner runs, where stock can drop to a walk. No faster than keys, and players already do it with Steam Input or DS4Windows | Solo and co-op | Fine (2 January 2027) |
+| 60 fps is held where stock may run slower | Solo and co-op | Fine (2 January 2027) |
+
+These were found on 2 January 2027. They ship today and were never compared with the stock game. Ellie ruled the same day that PC
+doesn't have to be stock, which covers the PC ones here and above. The GameCube and Wii ones have no ruling yet:
+
+| Difference | Where | Ruling |
+|---|---|---|
+| Who gives way when characters push each other is fixed. Stock reads it from memory that nobody set, which the runner's notes say is the same in every room but for one flag | PC: co-op, recorded solo runs and replays | Fine (2 January 2027) |
+| A sound stream counts as ready at once, so cutscenes and music go on in the step that asked instead of waiting for it. This can only shorten a wait | PC: co-op, recorded solo runs and replays | Fine (2 January 2027) |
+| Space doesn't skip a cutscene, and the game's own dialog for changing buttons never opens | PC: co-op, recorded solo runs and replays | Fine (2 January 2027) |
+| Sines, the camera's tangent and menu timers are worked out by Podrace, so that two computers agree | PC: co-op, recorded solo runs and replays | Fine (2 January 2027) |
+| The whole stick is stretched from a circle to the game's square, so a push in any direction that isn't straight counts for more than in stock, not only in a corner. Under 24% of the way out, the game gets its slowest walk as soon as the stick leaves the player's dead zone | PC: solo and co-op | Fine (2 January 2027) |
+| Two looping sounds from one source both play, and a loop that is fading is taken back | PC: solo and co-op | Fine (2 January 2027) |
+| In the Diner, Qui-Gon and Jedi Master Obi-Wan are passed over as visitors when memory is short, which changes the random picks after it. Shadows, glows and trails past the 100th aren't drawn | PC: solo and co-op | Fine (2 January 2027). In the guide |
+| Loads are shorter without the game's debug text and settings search | PC: solo and co-op | Fine (2 January 2027) |
+| The wait for the screen is moved, so a heavy scene runs at 57.6 fps where the console has 58.2, measured with the processor slowed to 32% | GameCube: solo and co-op | No ruling yet |
+| Each stick and trigger value is sent as the one the game's own clamp turns it into, and X+Y+Start doesn't set the stick's centre again | GameCube: co-op | No ruling yet |
+| The recorders read the controllers 19 times a picture instead of 2, on a real console | Wii recordings | No ruling yet |
 
 ## What a mod may do
 

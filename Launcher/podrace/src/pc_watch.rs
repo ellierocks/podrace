@@ -292,6 +292,11 @@ impl Run {
         })
     }
 
+    /// The chapters of a video of it.
+    pub fn video_chapters(&self, range: Option<(u32, u32)>) -> Vec<crate::video_chapters::Mark> {
+        self.timeline.video_chapters(range)
+    }
+
     pub fn work_order(&self, pieces: &[Piece]) -> VecDeque<usize> {
         crate::video::work_order(pieces.iter().map(|piece| {
             if let Some((first, end)) = piece.frames {

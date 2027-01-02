@@ -21,7 +21,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use super::{ensure_prefix, find_runner, needs_wine, prefix, prefix_ready, wayland, wine_command};
+use super::{ensure_prefix, find_runner, needs_wine, prefix, prefix_ready, registry, wayland, wine_command};
 use crate::update;
 
 const RELEASES: &str = "https://api.github.com/repos/Kron4ek/Wine-Builds/releases";
@@ -291,6 +291,7 @@ fn clean_up_kind(data: &Path, kind: Kind, wanted: bool) {
     let version = current(data, kind).map(|(version, _)| version);
     for entry in std::fs::read_dir(kind.folder(data)).into_iter().flatten().flatten() {
         let name = entry.file_name().to_string_lossy().into_owned();
+        registry::mend(&prefix_of(&entry.path()));
         let old = number(&name).is_some() && version.as_ref().is_some_and(|v| *v != name || !wanted);
         if (old && !in_use(&entry.path())) || name.starts_with(UNPACKING) {
             remove(&entry.path());

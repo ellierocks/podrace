@@ -342,7 +342,8 @@ the launcher and room server only pass on the messages that set the link up.
 - **Up, but losing packets.** Both report how many of the game's packets they sent and received. If under a tenth arrive, the
   link is built again: over IPv4 only if it used IPv6, else through TURN if there is a server.
 - **No VPN addresses.** Tailscale, Hamachi, Radmin VPN, Teredo and 6to4 are left out. Their paths can pass ICE's checks and
-  still lose the game's packets, and the real interface reaches the partner anyway.
+  still lose the game's packets. Two players who can only reach each other through one of them can't connect, so
+  Tailscale doesn't help a GameCube pair ([roadmap](docs/ROADMAP.md#5-two-players-can-connect-and-know-why-when-they-cant)).
 - **A limit** of 300 packets a second. The rest are dropped.
 - **Privacy.** Both players' addresses are visible to each other. The log never has addresses or keys.
 

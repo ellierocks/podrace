@@ -146,10 +146,15 @@ step, choose a longer stretch.
 
 Podrace plays the run again out of sight, faster than it was played, and saves what you would see and hear at 60 pictures a
 second on PC and about 59.94 on GameCube. Loads and resets are in it at the speed they happened. A long run is shared between several hidden games: up to
-eight, as many as your processor has room for and your graphics card can keep up with. They and the encoder give way to whatever else you do on the computer, so you
+eight, as many as your processor and your free memory have room for and your graphics card can keep up with. A hidden PC game takes about half a gigabyte of memory and a GameCube one about one. They and the encoder give way to whatever else you do on the computer, so you
 can go on using it, and the video takes longer while another program is busy. The run's card shows the encoder, speed and estimated time left to
 render. Podrace then joins the video and sound. **Stop** cancels the export. When it's ready, click **Play video**
 or **Show in folder**.
+
+**Copy YouTube chapters** copies when each chapter of the game begins in that video. Paste it into the description on YouTube, and
+the video's timeline gets the chapters' names. YouTube wants at least three, each of 10 seconds or more, so a shorter one shares the next one's
+time, and a video with fewer doesn't have the button. It goes when you click **OK**, save another
+video or close Podrace, so copy them before that.
 
 **The mods that were on during the run are in the picture,** and you can't take them out afterwards. On GameCube that includes
 **Nametags**, which is on at first. Turn off what you don't want to see on **Mods** before the run. A GameCube video is 4:3, or 16:9

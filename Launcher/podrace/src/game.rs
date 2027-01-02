@@ -370,11 +370,11 @@ fn video_backend(chosen: &str) -> &str {
 pub fn video_parts(frames: u32) -> usize {
     // Each takes a moment to start.
     const WORTH: u32 = 30 * 60;
-    crate::video::games_here().min((frames / WORTH).max(1) as usize)
+    crate::video::games_here(crate::video::Maker::GameCube).min((frames / WORTH).max(1) as usize)
 }
 
 /// The frames that each of `parts` emulators plays of the `first` to `last` of a recording, both included.
-fn split(first: u32, last: u32, parts: usize) -> Vec<(u32, u32)> {
+pub fn split(first: u32, last: u32, parts: usize) -> Vec<(u32, u32)> {
     let (frames, parts) = (u64::from(last - first) + 1, parts as u64);
     let at = |part: u64| first + (frames * part / parts) as u32;
     (0..parts).map(|part| (at(part), at(part + 1) - 1)).collect()

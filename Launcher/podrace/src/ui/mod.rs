@@ -125,6 +125,7 @@ impl eframe::App for App {
         if let Some(watching) = &self.watching {
             watching.stop();
         }
+        crate::pc::registry::allow_saves();
         self.update_on_exit();
     }
 }

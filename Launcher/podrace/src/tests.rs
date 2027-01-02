@@ -89,6 +89,7 @@ fn saves_a_real_run_as_a_video() {
     assert_eq!(app.error, None);
     let saved = app.video_saved.expect("no video was saved");
     println!("saved {} in {:.1} s: {:.1} s of video", saved.out.display(), saved.took, saved.seconds);
+    println!("{}", saved.chapters.as_deref().unwrap_or("It has too few chapters for YouTube."));
     assert!(saved.out.is_file());
 }
 

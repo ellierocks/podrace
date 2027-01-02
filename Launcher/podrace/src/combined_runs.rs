@@ -651,6 +651,10 @@ impl Segment {
     pub fn replay(&self) -> Option<replays::Replay> {
         replays::load_part(&self.name, &self.bytes)
     }
+
+    pub fn timed_rooms(&self) -> io::Result<(Vec<replays::RoomSplit>, crate::clock::Clock)> {
+        replays::timed_rooms_of_part(&self.bytes)
+    }
 }
 
 /// The recordings of a GameCube run, to play. They are only in memory.
