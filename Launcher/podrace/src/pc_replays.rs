@@ -14,7 +14,7 @@ mod recorded;
 mod timeline;
 
 pub use format::*;
-pub use packed::{open_unpacked, pack, ForGame};
+pub use packed::{as_recorded, open_unpacked, pack, ForGame};
 pub use recorded::*;
 pub use timeline::*;
 

@@ -191,10 +191,11 @@ replay ends with `end of the replay (console samples matched)`, as its samples c
 game's state.
 
 Seeking restores the nearest stored state and plays the rest unseen. The states are in
-`<user>/Cache/ReplaySeek/<replay hash>.seekcache` (`ReplayCache.h`), which keeps each different piece of
+`<user>/Cache/ReplaySeek/<build>/<replay hash>.seekcache` (`ReplayCache.h`), which keeps each different piece of
 memory once. What is on the disc is read from there (`DiscRefs.h`), and the rest is packed in blocks of 8 MB that
-are written as they grow, so a viewer can follow along. The launcher starts a second, hidden emulator (`ORCA_LINK_REPLAY_PREPARE=1`, Null video,
-no sound, low priority) that plays the replay ahead and stores them, and the watched one
+are written as they grow, so a viewer can follow along. The launcher names the folder after the emulator it starts,
+and deletes other builds' (`jump_files.rs`). It starts a second, hidden emulator (`ORCA_LINK_REPLAY_PREPARE=1`, Null
+video, no sound, low priority) that plays the replay ahead and stores them, and the watched one
 (`ORCA_LINK_REPLAY_VIEW=hold`, `ORCA_LINK_REPLAY_FOLLOW=1`) uses them as they appear. The file is made
 for one build, one replay, one disc and one set of mods, and is never part of a replay.
 
@@ -220,7 +221,7 @@ in play, pauses and wipes, and compares each picture with the one that playing t
 stored state leaves out with garbage, plays to the next state, and compares the whole machine there. That happens twice
 with different garbage, and every picture has to be the same both times.
 
-A solo run stores a state at every level change while it records, in `recorded-<replay>.seekcache`. A replay's
+A solo run stores a state at every level change while it records, in `recorded-<replay>.seekcache` beside those. A replay's
 hash is only known at its end, so the first viewing renames that file to `<replay hash>.start.seekcache`. These states
 have all of the memory and are packed lightly, as someone is playing. The file goes once the replay is prepared.
 

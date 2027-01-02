@@ -299,6 +299,7 @@ impl App {
         }
         pc::own_wine::clean_up(&app.dirs.data, app.settings.pc_wayland);
         app.finish_left_pc_replays();
+        jump_files::clean_up(&app.dirs, game::find_emulator(&app.settings));
         match recovered {
             Ok(true) => app.notice = Some("The last update was interrupted, so Podrace went back to the version before it.".into()),
             Ok(false) => {}

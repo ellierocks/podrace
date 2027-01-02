@@ -10,8 +10,9 @@ use std::sync::mpsc::Sender;
 use std::sync::Arc;
 use std::time::SystemTime;
 
-use sha2::{Digest, Sha256};
+use sha2::Digest;
 
+use crate::jump_files::{self, PC_EXTENSION as EXTENSION};
 use crate::mods::{self, Mod};
 use crate::pc_replays::{self, ForGame, RunTimeline};
 use crate::{combined_runs, game, pc, pc_saves, Event, RoomMode};
@@ -68,24 +69,17 @@ impl Part {
         let names = game::seat_names(opened.meta.seat, &opened.meta.me, &opened.meta.partner);
         let states = trusted || pc_replays::recorded_here(&setup.data, path);
         // All that decides what is in the game's memory.
-        let mut recording = File::open(&file).map_err(|e| e.to_string())?;
-        let len = recording.metadata().map_err(|e| e.to_string())?.len();
-        let mut sum = Sha256::new();
-        sum.update(len.to_le_bytes());
-        if std::io::copy(&mut recording, &mut sum).map_err(|e| e.to_string())? != len {
-            return Err("The recording changed while it was opening.".into());
-        }
+        let (recording, mut sum) = File::open(&file).and_then(jump_files::pc_recording).map_err(|e| e.to_string())?;
         let mut add = |bytes: &[u8]| {
             sum.update((bytes.len() as u64).to_le_bytes());
             sum.update(bytes);
         };
-        let runner = pc::find_runner()?;
-        add(&fs::read(runner.with_extension("dll")).or_else(|_| fs::read(&runner)).map_err(|e| e.to_string())?);
         mods.iter().for_each(|m| add(format!("{} {} {:?}", m.id, m.hash, m.set).as_bytes()));
         names.iter().for_each(|name| add(name.as_bytes()));
         add(format!("{states} {:?}", setup.display.resolution).as_bytes());
-        let name: String = sum.finalize().iter().take(16).map(|b| format!("{b:02x}")).collect();
-        let moments = folder(&setup.data).join(format!("{name}.{EXTENSION}"));
+        // `jump_files` finds those of one recording by how the names begin.
+        let name = format!("{recording}-{}-{}.{EXTENSION}", u8::from(states), jump_files::name(sum));
+        let moments = jump_files::pc_folder(&setup.data)?.join(name);
         Ok((Self { path: path.into(), file, names, mods, states, saves: opened.saves, moments }, note))
     }
 
@@ -397,13 +391,8 @@ pub fn play_live(
     )
 }
 
-const EXTENSION: &str = "seek";
 /// Half an hour takes about 400 MB.
 const MOST_BYTES: u64 = 6 << 30;
-
-fn folder(data: &Path) -> PathBuf {
-    data.join("pc-seek")
-}
 
 /// `prune` goes by when it was used.
 fn used(moments: &Path) {
@@ -616,6 +605,7 @@ fn most_at_once() -> usize {
 pub struct Unseen {
     game: pc::ReplayGame,
     _recording: ForGame,
+    moments: PathBuf,
 }
 
 /// `Preparer::start`'s answer: None if there was nothing to do.
@@ -761,11 +751,23 @@ impl Preparer {
         let Some(at) = self.running.iter().position(|r| r.id == id) else { return };
         let running = self.running.remove(at);
         pc_saves::cleanup(&run_folder(data, running.slot));
+        let moments = running.game.map(|unseen| unseen.moments);
         if running.stopping {
+            // It was deleted, which may have been before this game began to write.
+            if let Some(moments) = moments.filter(|_| !running.job.path.exists()) {
+                jump_files::forget(data, &moments);
+            }
             return;
         }
         self.exact.insert(running.job.path, running.ended == "Verified" && !running.corrected);
-        prune(&folder(data), MOST_BYTES);
+        if let Some(moments) = moments {
+            std::thread::spawn(move || {
+                if complete(&moments) {
+                    jump_files::keep_only(&moments);
+                }
+                moments.parent().inspect(|folder| prune(folder, MOST_BYTES));
+            });
+        }
     }
 
     /// As Podrace closes.
@@ -802,9 +804,10 @@ fn launch(
     let (clock, mut opened) = RunTimeline::open(std::slice::from_ref(&recording))?;
     let (part, _) = Part::open(setup, &job.path, recording, job.trusted, opened.remove(0))?;
     if complete(&part.moments) {
+        jump_files::keep_only(&part.moments);
         return Ok(None);
     }
-    fs::create_dir_all(folder(data)).map_err(|e| e.to_string())?;
+    part.moments.parent().map_or(Ok(()), fs::create_dir_all).map_err(|e| e.to_string())?;
     let dir = run_folder(data, slot);
     // A video's sound goes by the recording's clock, so what its games go on from has to as well.
     let timeline = dir.with_extension("txt");
@@ -823,7 +826,7 @@ fn launch(
         events.clone(),
         wake.clone(),
     )
-    .map(|game| Some(Unseen { game, _recording: part.file }))
+    .map(|game| Some(Unseen { game, _recording: part.file, moments: part.moments }))
 }
 
 #[cfg(test)]
