@@ -673,7 +673,8 @@ pub(super) fn supporters(ui: &mut egui::Ui, names: &[&str], turning: bool) {
     let height = HEAD + ROW * names.len() as f32;
     if room < height {
         if room >= LINE {
-            sidebar_line(ui, None, &format!("{TITLE}: {}", names.join(", ")), ACCENT);
+            // Shorter than the title, so that three names fit.
+            sidebar_line(ui, None, &format!("Thanks to {}", names.join(", ")), ACCENT);
         }
         return;
     }

@@ -7,7 +7,7 @@ const SPEEDRUN_URL: &str = "https://www.speedrun.com/lsw";
 const GUIDES_URL: &str = "https://www.speedrun.com/lsw/guides";
 const KOFI_URL: &str = "https://ko-fi.com/elletrees";
 /// Who has given the most on Ko-fi, in order.
-const SUPPORTERS: [&str; 2] = ["V V", "Zulice"];
+const SUPPORTERS: [&str; 3] = ["V V", "Zulice", "Oddball"];
 
 impl App {
     pub(super) fn sidebar(&mut self, ui: &mut egui::Ui) {
@@ -345,7 +345,8 @@ mod tests {
         fn collect(shape: &egui::epaint::Shape, texts: &mut Vec<(String, Rect)>) {
             match shape {
                 egui::epaint::Shape::Text(t) => texts.push((
-                    t.galley.text().to_string(),
+                    // Text that was cut short isn't found below.
+                    format!("{}{}", t.galley.text(), if t.galley.elided { "…" } else { "" }),
                     t.galley.rect.translate(t.pos.to_vec2()),
                 )),
                 egui::epaint::Shape::Vec(v) => v.iter().for_each(|s| collect(s, texts)),
@@ -373,7 +374,7 @@ mod tests {
         assert!(!texts.iter().any(|(t, r)| t.starts_with("Disc ready") && r.left() < 212.0));
         let update_btn = find("Restart for 0.8.1");
         // In one line, since a list doesn't fit here.
-        let supporters = find("Top supporters: V V, Zulice");
+        let supporters = find("Thanks to V V, Zulice, Oddball");
         let version = find(&format!("Podrace {VERSION}"));
 
         // Required nav order: Play, Replays, Mods, Controls, Settings.
