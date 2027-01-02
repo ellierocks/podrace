@@ -183,8 +183,7 @@ pub(crate) struct App {
     pub(crate) video_number: u64,
     pub(crate) video_saved: Option<SavedVideo>,
     pub(crate) replay_filters: [ui::ReplayFilter; 2],
-    /// The Replays page's rows and best run, until something they depend on changes.
-    pub(crate) replay_view: Option<ui::ReplayPageView>,
+    pub(crate) replays_shown: Option<ui::ReplaysShown>,
     /// Folded resets and practice that the player opened, by their newest one.
     pub(crate) open_folds: std::collections::HashSet<RunKey>,
     /// How this copy was installed, so how it updates.
@@ -411,7 +410,7 @@ impl App {
             video_number: 0,
             video_saved: None,
             replay_filters: Default::default(),
-            replay_view: None,
+            replays_shown: None,
             open_folds: Default::default(),
             install,
             exe: std::env::current_exe().ok(),
