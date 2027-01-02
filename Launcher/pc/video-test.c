@@ -38,7 +38,7 @@ static IDirect3DDevice9 *open_device(void) {
 
 // Something that differs from what drawing the picture sets, in everything that it sets.
 static struct {
-    DWORD render, filter, fvf;
+    DWORD render, filter, fvf, place, flags;
     IDirect3DBaseTexture9 *texture;
     IDirect3DPixelShader9 *pixel;
     IDirect3DVertexBuffer9 *stream;
@@ -53,6 +53,8 @@ static void note(IDirect3DDevice9 *d, __typeof__(&before) to) {
     OK(d->lpVtbl->GetRenderState(d, D3DRS_CULLMODE, &to->render));
     OK(d->lpVtbl->GetSamplerState(d, 0, D3DSAMP_MAGFILTER, &to->filter));
     OK(d->lpVtbl->GetFVF(d, &to->fvf));
+    OK(d->lpVtbl->GetTextureStageState(d, 1, D3DTSS_TEXCOORDINDEX, &to->place));
+    OK(d->lpVtbl->GetTextureStageState(d, 2, D3DTSS_TEXTURETRANSFORMFLAGS, &to->flags));
     OK(d->lpVtbl->GetTexture(d, 0, &to->texture));
     OK(d->lpVtbl->GetPixelShader(d, &to->pixel));
     OK(d->lpVtbl->GetStreamSource(d, 0, &to->stream, &to->offset, &to->stride));
@@ -122,7 +124,8 @@ int main(void) {
 #define OWN(name) own.name = d->lpVtbl->name
     OWN(BeginScene), OWN(EndScene), OWN(CreateStateBlock), OWN(DrawPrimitiveUP), OWN(SetFVF);
     OWN(GetRenderTarget), OWN(SetRenderTarget), OWN(GetDepthStencilSurface), OWN(SetDepthStencilSurface), OWN(SetViewport);
-    OWN(SetRenderState), OWN(SetSamplerState), OWN(SetTexture), OWN(SetStreamSource), OWN(SetPixelShader), OWN(SetVertexShader);
+    OWN(SetRenderState), OWN(SetSamplerState), OWN(SetTextureStageState), OWN(SetTexture), OWN(SetStreamSource);
+    OWN(SetPixelShader), OWN(SetVertexShader);
     OK(d->lpVtbl->CreateTexture(d, 16, 16, 1, 0, D3DFMT_A8R8G8B8, D3DPOOL_MANAGED, &texture, NULL));
     OK(d->lpVtbl->CreateVertexBuffer(d, 4096, 0, D3DFVF_XYZ, D3DPOOL_MANAGED, &stream, NULL));
     OK(d->lpVtbl->SetTexture(d, 0, (IDirect3DBaseTexture9 *)texture));
@@ -130,6 +133,8 @@ int main(void) {
     OK(d->lpVtbl->SetFVF(d, D3DFVF_XYZ));
     OK(d->lpVtbl->SetRenderState(d, D3DRS_CULLMODE, D3DCULL_CW));
     OK(d->lpVtbl->SetSamplerState(d, 0, D3DSAMP_MAGFILTER, D3DTEXF_ANISOTROPIC));
+    OK(d->lpVtbl->SetTextureStageState(d, 1, D3DTSS_TEXCOORDINDEX, 0));
+    OK(d->lpVtbl->SetTextureStageState(d, 2, D3DTSS_TEXTURETRANSFORMFLAGS, D3DTTFF_COUNT2 | D3DTTFF_PROJECTED));
     OK(d->lpVtbl->SetViewport(d, &(D3DVIEWPORT9){3, 4, 21, 22, 0.25f, 0.75f}));
     OK(d->lpVtbl->SetScissorRect(d, &(RECT){5, 6, 27, 28}));
     const IDirect3DDevice9Vtbl table = *d->lpVtbl;

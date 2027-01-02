@@ -105,6 +105,11 @@ static void nv12_card_set(const Nv12Card *c, IDirect3DDevice9 *device, const IDi
         own->SetRenderState(device, render[i][0], render[i][1]);
     for (unsigned i = 0; i < ARRAYSIZE(sampler); ++i)
         own->SetSamplerState(device, 0, sampler[i][0], sampler[i][1]);
+    // Without a vertex shader, these say which of a corner's places in the picture a pixel shader gets, and how.
+    for (DWORD n = 0; n < 4; ++n) {
+        own->SetTextureStageState(device, n, D3DTSS_TEXCOORDINDEX, n);
+        own->SetTextureStageState(device, n, D3DTSS_TEXTURETRANSFORMFLAGS, D3DTTFF_DISABLE);
+    }
     own->SetTexture(device, 0, (IDirect3DBaseTexture9 *)c->picture);
     own->SetVertexShader(device, NULL);
     own->SetPixelShader(device, c->light);
