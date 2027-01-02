@@ -339,6 +339,22 @@ pub fn for_playback(
     match_up(game, all?, &used)
 }
 
+/// Hashes of the versions of nocuts-noships that replays were recorded with, and what the DLL calls them.
+const NOCUTS_BEFORE: [(&str, &str); 1] = [("db69be03102580ab", "nocuts-noships:2.1")];
+
+/// The version of `here` that `used` was recorded with, if the DLL still has it. 2.1 sped up the status screens,
+/// so its inputs don't fit a later one.
+fn before(game: RoomMode, here: &Mod, used: &Used) -> Option<Mod> {
+    let (_, id) = NOCUTS_BEFORE.iter().find(|(hash, _)| *hash == used.hash)?;
+    (game == RoomMode::Pc && used.id == "nocuts-noships" && !used.added && !here.added()).then(|| Mod {
+        id: (*id).into(),
+        version: used.version.clone(),
+        hash: used.hash.clone(),
+        set: here.options.changed(&used.options),
+        ..here.clone()
+    })
+}
+
 fn match_up(game: RoomMode, all: &[Mod], used: &[&Used]) -> Result<(Vec<Mod>, Option<String>), String> {
     let mut mods = Vec::new();
     let mut notes = Vec::new();
@@ -351,6 +367,10 @@ fn match_up(game: RoomMode, all: &[Mod], used: &[&Used]) -> Result<(Vec<Mod>, Op
         let here = all.iter().find(same).or_else(|| all.iter().find(|m| m.id == used.id));
         // Older files don't say which version it was.
         let other = here.filter(|here| !used.hash.is_empty() && used.hash != here.hash);
+        if let Some(module) = other.and_then(|here| before(game, here, used)) {
+            mods.push(module);
+            continue;
+        }
         match here {
             Some(here) if here.shared(game) && !needed => notes.push(format!(
                 "It used the mod {label}, which only changed how the game looked. Your {} changes the \
@@ -503,6 +523,28 @@ mod tests {
         assert_eq!(lie.have, None);
         let odd = json!({"pc_mods": [], "pc_mods_game": ["moon:0011", "Not a key"]});
         assert_eq!(from_message(&odd).unwrap().have, Some(vec!["moon:0011".to_string()]));
+    }
+
+    #[test]
+    fn older_nocuts_replays_use_the_version_they_were_recorded_with() {
+        use crate::mod_options::Value;
+        let mut now = list()[0].clone();
+        now.id = "nocuts-noships".into();
+        now.version = "2.2".into();
+        now.options =
+            serde_json::from_value(json!([{"id": "skip-status", "name": "Skip", "type": "switch", "default": false}]))
+                .unwrap();
+        let all = [now];
+        let mut used = Used::new(PC, &all[0], &[0]);
+        assert_eq!(match_up(PC, &all, &[&used]), Ok((all.to_vec(), None)));
+        used.hash = "db69be03102580ab".into();
+        used.version = "2.1".into();
+        used.options = [("skip-status".to_string(), Value::Switch(true))].into();
+        let (mods, note) = match_up(PC, &all, &[&used]).unwrap();
+        assert_eq!((mods[0].id.as_str(), mods[0].version.as_str(), note), ("nocuts-noships:2.1", "2.1", None));
+        assert_eq!(mods[0].set, used.options);
+        used.added = true;
+        assert!(match_up(PC, &all, &[&used]).unwrap().1.is_some(), "a file of a player's own");
     }
 
     #[test]
