@@ -34,6 +34,10 @@
  * one byte, once for every eight bytes that named it. Until then the game must not write there. With
  * -ring_copy 1 the picture is copied here first and the byte is written at once: for an encoder that keeps
  * pictures for longer than a game has slots to spare.
+ *
+ * With -ring_card 1 an NVIDIA card fetches each picture from its slot itself, and its encoder takes it from
+ * there. Given pictures in memory, that encoder has the processor copy each one into memory that is slow to
+ * write, which took the processor longer than anything else here.
  */
 
 #include "config.h"
@@ -56,12 +60,18 @@
 #include <windows.h>
 #endif
 
+#include "libavutil/avassert.h"
 #include "libavutil/buffer.h"
 #include "libavutil/file_open.h"
 #include "libavutil/imgutils.h"
 #include "libavutil/intreadwrite.h"
 #include "libavutil/mem.h"
 #include "libavutil/opt.h"
+#if CONFIG_CUDA
+#include "libavutil/hwcontext.h"
+#include "libavutil/hwcontext_cuda_internal.h"
+#include "libavutil/thread.h"
+#endif
 #include "avformat.h"
 #include "demux.h"
 #include "internal.h"
@@ -74,22 +84,29 @@
 #endif
 
 #define PICTURE_FOLLOWS UINT32_MAX
+/* As many pictures wait on the card at most. Its encoder keeps four. */
+#define MOST_ON_CARD 6
 
 typedef struct RingContext {
     const AVClass *class;
     char *ring;
     int width, height;
     AVRational framerate;
-    int copy;
+    int copy, card;
 
     /* The whole file as it is mapped. Every picture that is lent keeps it mapped. */
     AVBufferRef *map;
     int picture_size;
     uint32_t slots;
-    /* What the next packets are of, and how many more of them. */
+    /* What the next packets are of, and how many more of them. On the card it is a frame. */
     AVBufferRef *picture;
+    AVFrame *on_card;
     uint32_t left;
     int64_t frame;
+#if CONFIG_CUDA
+    AVBufferRef *frames; /* AVHWFramesContext */
+    AVBufferRef *places; /* Places */
+#endif
 } RingContext;
 
 typedef struct Lent {
@@ -131,7 +148,8 @@ static int map_ring(AVFormatContext *ctx)
     struct stat st;
     void *start;
     size_t size;
-    int fd = avpriv_open(s->ring, O_RDONLY);
+    /* The card's driver only takes memory that could be written to. */
+    int fd = avpriv_open(s->ring, s->card ? O_RDWR : O_RDONLY);
 
     if (fd < 0)
         return AVERROR(errno);
@@ -148,15 +166,16 @@ static int map_ring(AVFormatContext *ctx)
     size = (size_t)s->slots * s->picture_size;
 #if HAVE_MMAP
     /* Shared, so that what the game writes is what is read here. */
-    start = mmap(NULL, size, PROT_READ, MAP_SHARED, fd, 0);
+    start = mmap(NULL, size, s->card ? PROT_READ | PROT_WRITE : PROT_READ, MAP_SHARED, fd, 0);
     close(fd);
     if (start == MAP_FAILED)
         return AVERROR(errno);
 #else
     {
         HANDLE file = (HANDLE)_get_osfhandle(fd);
-        HANDLE mapping = file == INVALID_HANDLE_VALUE ? NULL : CreateFileMapping(file, NULL, PAGE_READONLY, 0, 0, NULL);
-        start = mapping ? MapViewOfFile(mapping, FILE_MAP_READ, 0, 0, size) : NULL;
+        HANDLE mapping = file == INVALID_HANDLE_VALUE ? NULL :
+            CreateFileMapping(file, NULL, s->card ? PAGE_READWRITE : PAGE_READONLY, 0, 0, NULL);
+        start = mapping ? MapViewOfFile(mapping, s->card ? FILE_MAP_WRITE : FILE_MAP_READ, 0, 0, size) : NULL;
         if (mapping)
             CloseHandle(mapping);
         close(fd);
@@ -174,6 +193,174 @@ static int map_ring(AVFormatContext *ctx)
     return AVERROR(ENOSYS);
 #endif
 }
+
+#if CONFIG_CUDA
+/* Counts the pictures on the card. It outlives the reader: the encoder is done with the last ones later. */
+typedef struct Places {
+    AVMutex lock;
+    AVCond freed;
+    int taken;
+} Places;
+
+/* What a frame's memory on the card goes back to when nothing reads it any more. */
+typedef struct Place {
+    AVBufferRef *memory, *places;
+} Place;
+
+static void close_places(void *opaque, uint8_t *data)
+{
+    Places *places = (Places *)data;
+    ff_cond_destroy(&places->freed);
+    ff_mutex_destroy(&places->lock);
+    av_free(places);
+}
+
+static void leave_place(void *opaque, uint8_t *data)
+{
+    Place *place = opaque;
+    Places *places = (Places *)place->places->data;
+    av_buffer_unref(&place->memory);
+    ff_mutex_lock(&places->lock);
+    places->taken--;
+    ff_cond_signal(&places->freed);
+    ff_mutex_unlock(&places->lock);
+    av_buffer_unref(&place->places);
+    av_free(place);
+}
+
+static AVCUDADeviceContext *cuda_of(const RingContext *s)
+{
+    return ((AVHWFramesContext *)s->frames->data)->device_ctx->hwctx;
+}
+
+static int open_card(AVFormatContext *ctx)
+{
+    RingContext *s = ctx->priv_data;
+    AVBufferRef *device = NULL;
+    AVHWFramesContext *frames;
+    Places *places;
+    int ret = av_hwdevice_ctx_create(&device, AV_HWDEVICE_TYPE_CUDA, NULL, NULL, 0);
+
+    if (ret < 0)
+        return ret;
+    s->frames = av_hwframe_ctx_alloc(device);
+    av_buffer_unref(&device);
+    if (!s->frames)
+        return AVERROR(ENOMEM);
+    frames = (AVHWFramesContext *)s->frames->data;
+    frames->format    = AV_PIX_FMT_CUDA;
+    frames->sw_format = AV_PIX_FMT_NV12;
+    frames->width     = s->width;
+    frames->height    = s->height;
+    ret = av_hwframe_ctx_init(s->frames);
+    if (ret < 0)
+        return ret;
+
+    places = av_mallocz(sizeof(*places));
+    if (!places)
+        return AVERROR(ENOMEM);
+    ff_mutex_init(&places->lock, NULL);
+    ff_cond_init(&places->freed, NULL);
+    s->places = av_buffer_create((uint8_t *)places, sizeof(*places), close_places, NULL, 0);
+    if (!s->places) {
+        close_places(NULL, (uint8_t *)places);
+        return AVERROR(ENOMEM);
+    }
+    return 0;
+}
+
+/* Lets the card read the slots itself. Where it can't, its driver copies each picture once on the way. */
+static void show_card_the_ring(AVFormatContext *ctx)
+{
+    typedef CUresult CUDAAPI Register(void *start, size_t size, unsigned int flags);
+    RingContext *s = ctx->priv_data;
+    AVCUDADeviceContext *cuda = cuda_of(s);
+    CudaFunctions *cu = cuda->internal->cuda_dl;
+    /* FFmpeg's own list of the driver's functions doesn't have it. */
+    Register *reg = (Register *)FFNV_SYM_FUNC(cu->lib, "cuMemHostRegister_v2");
+    CUcontext dummy;
+    int itself = 0;
+
+    if (reg && cu->cuCtxPushCurrent(cuda->cuda_ctx) == CUDA_SUCCESS) {
+        itself = reg(s->map->data, s->map->size, 0) == CUDA_SUCCESS;
+        cu->cuCtxPopCurrent(&dummy);
+    }
+    av_log(ctx, AV_LOG_VERBOSE, "The card reads the slots %s.\n", itself ? "itself" : "through its driver");
+}
+
+/* Has `on_card` be this picture, and returns when the card has all of it. */
+static int fetch(AVFormatContext *ctx, const uint8_t *picture)
+{
+    RingContext *s = ctx->priv_data;
+    Places *places = (Places *)s->places->data;
+    AVCUDADeviceContext *cuda = cuda_of(s);
+    CudaFunctions *cu = cuda->internal->cuda_dl;
+    AVFrame *frame = av_frame_alloc();
+    Place *place = av_mallocz(sizeof(*place));
+    AVBufferRef *memory;
+    CUcontext dummy;
+    CUresult result;
+    int ret = AVERROR(ENOMEM);
+
+    if (!frame || !place || !(place->places = av_buffer_ref(s->places)))
+        goto fail;
+    ff_mutex_lock(&places->lock);
+    while (places->taken >= MOST_ON_CARD)
+        ff_cond_wait(&places->freed, &places->lock);
+    places->taken++;
+    ff_mutex_unlock(&places->lock);
+
+    ret = av_hwframe_get_buffer(s->frames, frame, 0);
+    memory = ret < 0 ? NULL : av_buffer_create(frame->buf[0]->data, frame->buf[0]->size, leave_place, place, 0);
+    if (!memory) {
+        ff_mutex_lock(&places->lock);
+        places->taken--;
+        ff_mutex_unlock(&places->lock);
+        ret = ret < 0 ? ret : AVERROR(ENOMEM);
+        goto fail;
+    }
+    place->memory = frame->buf[0];
+    frame->buf[0] = memory;
+    s->on_card = frame;
+
+    result = cu->cuCtxPushCurrent(cuda->cuda_ctx);
+    if (result == CUDA_SUCCESS) {
+        /* The colours follow the light there as they do here. */
+        CUDA_MEMCPY2D copy = {
+            .srcMemoryType = CU_MEMORYTYPE_HOST,
+            .srcHost       = picture,
+            .srcPitch      = s->width,
+            .dstMemoryType = CU_MEMORYTYPE_DEVICE,
+            .dstDevice     = (CUdeviceptr)frame->data[0],
+            .dstPitch      = frame->linesize[0],
+            .WidthInBytes  = s->width,
+            .Height        = s->height * 3 / 2,
+        };
+        av_assert0(frame->data[1] == frame->data[0] + (size_t)frame->linesize[0] * s->height);
+        result = cu->cuMemcpy2DAsync(&copy, cuda->stream);
+        if (result == CUDA_SUCCESS)
+            result = cu->cuStreamSynchronize(cuda->stream);
+        cu->cuCtxPopCurrent(&dummy);
+    }
+    if (result == CUDA_SUCCESS)
+        return 0;
+    av_log(ctx, AV_LOG_ERROR, "The card couldn't fetch a picture (%d).\n", result);
+    return AVERROR_EXTERNAL;
+
+fail:
+    if (place)
+        av_buffer_unref(&place->places);
+    av_free(place);
+    av_frame_free(&frame);
+    return ret;
+}
+
+static void free_frame(void *opaque, uint8_t *data)
+{
+    AVFrame *frame = (AVFrame *)data;
+    av_frame_free(&frame);
+}
+#endif
 
 static int ring_read_header(AVFormatContext *ctx)
 {
@@ -196,6 +383,16 @@ static int ring_read_header(AVFormatContext *ctx)
         av_log(ctx, AV_LOG_ERROR, "Cannot map '%s': %s\n", s->ring, av_err2str(ret));
         return ret;
     }
+    if (s->card) {
+#if CONFIG_CUDA
+        ret = open_card(ctx);
+        if (ret < 0)
+            return ret;
+        show_card_the_ring(ctx);
+#else
+        return AVERROR(ENOSYS);
+#endif
+    }
 #if HAVE_SETMODE
     setmode(1, O_BINARY);
 #endif
@@ -204,8 +401,8 @@ static int ring_read_header(AVFormatContext *ctx)
     if (!st)
         return AVERROR(ENOMEM);
     st->codecpar->codec_type = AVMEDIA_TYPE_VIDEO;
-    st->codecpar->codec_id   = AV_CODEC_ID_RAWVIDEO;
-    st->codecpar->format     = AV_PIX_FMT_NV12;
+    st->codecpar->codec_id   = s->card ? AV_CODEC_ID_WRAPPED_AVFRAME : AV_CODEC_ID_RAWVIDEO;
+    st->codecpar->format     = s->card ? AV_PIX_FMT_CUDA : AV_PIX_FMT_NV12;
     st->codecpar->width      = s->width;
     st->codecpar->height     = s->height;
     avpriv_set_pts_info(st, 64, s->framerate.den, s->framerate.num);
@@ -215,7 +412,13 @@ static int ring_read_header(AVFormatContext *ctx)
     return 0;
 }
 
-/* Reads the next eight bytes and has `picture` be what they name. */
+static void drop_picture(RingContext *s)
+{
+    av_buffer_unref(&s->picture);
+    av_frame_free(&s->on_card);
+}
+
+/* Reads the next eight bytes and has `picture`, or `on_card`, be what they name. */
 static int next_picture(AVFormatContext *ctx)
 {
     RingContext *s = ctx->priv_data;
@@ -230,7 +433,7 @@ static int next_picture(AVFormatContext *ctx)
     slot    = AV_RL32(said);
     s->left = AV_RL32(said + 4);
 
-    if (slot == PICTURE_FOLLOWS || s->copy) {
+    if (slot == PICTURE_FOLLOWS || (s->copy && !s->card)) {
         s->picture = av_buffer_alloc(s->picture_size + AV_INPUT_BUFFER_PADDING_SIZE);
         if (!s->picture)
             return AVERROR(ENOMEM);
@@ -243,6 +446,12 @@ static int next_picture(AVFormatContext *ctx)
     } else if (slot >= s->slots) {
         av_log(ctx, AV_LOG_ERROR, "There is no slot %u.\n", slot);
         return AVERROR_INVALIDDATA;
+#if CONFIG_CUDA
+    } else if (s->card) {
+        ret = s->left ? fetch(ctx, s->map->data + (size_t)slot * s->picture_size) : 0;
+        say_free(slot);
+        return ret;
+#endif
     } else if (s->copy) {
         memcpy(s->picture->data, s->map->data + (size_t)slot * s->picture_size, s->picture_size);
         say_free(slot);
@@ -261,6 +470,10 @@ static int next_picture(AVFormatContext *ctx)
             return AVERROR(ENOMEM);
         }
     }
+#if CONFIG_CUDA
+    if (s->card && s->left)
+        return fetch(ctx, s->picture->data);
+#endif
     return 0;
 }
 
@@ -271,32 +484,49 @@ static int ring_read_packet(AVFormatContext *ctx, AVPacket *pkt)
     while (!s->left) {
         int ret;
         /* One that no frame shows goes straight back. */
-        av_buffer_unref(&s->picture);
+        drop_picture(s);
         ret = next_picture(ctx);
         if (ret < 0) {
-            av_buffer_unref(&s->picture);
+            drop_picture(s);
             s->left = 0;
             return ret;
         }
     }
-    pkt->buf = av_buffer_ref(s->picture);
+#if CONFIG_CUDA
+    if (s->card) {
+        AVFrame *frame = av_frame_clone(s->on_card);
+        if (frame)
+            pkt->buf = av_buffer_create((uint8_t *)frame, sizeof(*frame), free_frame, NULL, 0);
+        if (!pkt->buf)
+            av_frame_free(&frame);
+        pkt->size   = sizeof(*frame);
+        pkt->flags |= AV_PKT_FLAG_TRUSTED;
+    } else
+#endif
+    {
+        pkt->buf  = av_buffer_ref(s->picture);
+        pkt->size = s->picture_size;
+    }
     if (!pkt->buf)
         return AVERROR(ENOMEM);
     pkt->data         = pkt->buf->data;
-    pkt->size         = s->picture_size;
     pkt->stream_index = 0;
     pkt->flags       |= AV_PKT_FLAG_KEY;
     pkt->pts = pkt->dts = s->frame++;
     pkt->duration     = 1;
     if (!--s->left)
-        av_buffer_unref(&s->picture);
+        drop_picture(s);
     return 0;
 }
 
 static int ring_read_close(AVFormatContext *ctx)
 {
     RingContext *s = ctx->priv_data;
-    av_buffer_unref(&s->picture);
+    drop_picture(s);
+#if CONFIG_CUDA
+    av_buffer_unref(&s->places);
+    av_buffer_unref(&s->frames);
+#endif
     av_buffer_unref(&s->map);
     return 0;
 }
@@ -308,6 +538,7 @@ static const AVOption ring_options[] = {
     { "video_size", "set frame size", OFFSET(width), AV_OPT_TYPE_IMAGE_SIZE, {.str = NULL}, 0, 0, DEC },
     { "framerate", "set frame rate", OFFSET(framerate), AV_OPT_TYPE_VIDEO_RATE, {.str = "60"}, 0, INT_MAX, DEC },
     { "ring_copy", "copy each picture and free its slot at once", OFFSET(copy), AV_OPT_TYPE_BOOL, {.i64 = 0}, 0, 1, DEC },
+    { "ring_card", "have an NVIDIA card fetch each picture", OFFSET(card), AV_OPT_TYPE_BOOL, {.i64 = 0}, 0, 1, DEC },
     { NULL },
 };
 

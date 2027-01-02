@@ -19,6 +19,7 @@
 #include "Core/Rollback/Harness.h"
 #include "Core/Rollback/LinkMatch.h"
 #include "Core/Rollback/LinkReplay.h"
+#include "Core/Rollback/VideoExport.h"
 
 namespace Orca
 {
@@ -38,7 +39,8 @@ namespace
 
 bool Wanted(LatencyThread thread)
 {
-  if (!SessionActive() || Rollback::LinkReplay::Preparing())
+  // A game that nobody sees is in no hurry, and the launcher started it at a lower priority.
+  if (!SessionActive() || Rollback::LinkReplay::Preparing() || Rollback::VideoExport::Wanted())
     return false;
   const std::string knob = GetEnv("ORCA_THREAD_QOS");
   if (knob == "0")
@@ -76,6 +78,19 @@ void PrioritizeThread(LatencyThread thread)
   errno = 0;
   if (setpriority(PRIO_PROCESS, 0, target) == 0)
     NOTICE_LOG_FMT(CORE, "Orca: {} thread at nice {}", Name(thread), target);
+#endif
+}
+
+void GiveWayOnGpu()
+{
+#if defined(_WIN32)
+  using SetClass = LONG(WINAPI*)(HANDLE, int);
+  constexpr int BELOW_NORMAL = 1;  // D3DKMT_SCHEDULINGPRIORITYCLASS_BELOW_NORMAL
+  const HMODULE gdi = LoadLibraryExW(L"gdi32.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+  const auto set = reinterpret_cast<SetClass>(
+      gdi ? GetProcAddress(gdi, "D3DKMTSetProcessSchedulingPriorityClass") : nullptr);
+  const LONG result = set ? set(GetCurrentProcess(), BELOW_NORMAL) : -1;
+  NOTICE_LOG_FMT(CORE, "Orca: below others on the GPU{}", result == 0 ? "" : " (refused)");
 #endif
 }
 }  // namespace Orca

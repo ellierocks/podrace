@@ -13,10 +13,16 @@
 
 #include "VideoCommon/AbstractFramebuffer.h"
 #include "VideoCommon/AbstractGfx.h"
+#include "VideoCommon/AbstractPipeline.h"
+#include "VideoCommon/AbstractShader.h"
 #include "VideoCommon/AbstractStagingTexture.h"
 #include "VideoCommon/AbstractTexture.h"
+#include "VideoCommon/FramebufferShaderGen.h"
 #include "VideoCommon/OnScreenDisplay.h"
 #include "VideoCommon/Present.h"
+#include "VideoCommon/RenderState.h"
+#include "VideoCommon/ShaderCache.h"
+#include "VideoCommon/VertexManagerBase.h"
 
 // The video encoder needs the image to be a multiple of x samples.
 static constexpr int VIDEO_ENCODER_LCM = 4;
@@ -66,13 +72,83 @@ void FrameDumper::DumpCurrentFrame(const AbstractTexture* src_texture,
     copy_rect = src_texture->GetRect();
   }
 
-  if (!CheckFrameDumpReadbackTexture(target_width, target_height))
+  m_last_frame = {nullptr, target_width, target_height, 0,
+                  m_ffmpeg_dump.FetchState(ticks, frame_number)};
+  if (Rollback::VideoExport::Active() && DrawNv12(src_texture, copy_rect))
+  {
+    m_last_frame.nv12 = true;
+    src_texture = m_nv12_texture.get();
+    copy_rect = src_texture->GetRect();
+  }
+
+  if (!CheckFrameDumpReadbackTexture(copy_rect.GetWidth(), copy_rect.GetHeight()))
     return;
 
   m_frame_dump_readback_texture->CopyFromTexture(src_texture, copy_rect, 0, 0,
                                                  m_frame_dump_readback_texture->GetRect());
-  m_last_frame_state = m_ffmpeg_dump.FetchState(ticks, frame_number);
   m_frame_dump_needs_flush = true;
+}
+
+bool FrameDumper::DrawNv12(const AbstractTexture* texture, const MathUtil::Rectangle<int>& rect)
+{
+  // NV12 has a sample of colour for every four pixels.
+  if (m_nv12_failed || rect.GetWidth() % 2 != 0 || rect.GetHeight() % 2 != 0)
+    return false;
+
+  // Until all of it is there.
+  m_nv12_failed = true;
+  if (!g_gfx->SupportsUtilityDrawing())
+    return false;
+  if (!m_nv12_pipeline)
+  {
+    m_nv12_shader = g_gfx->CreateShaderFromSource(ShaderStage::Pixel,
+                                                  FramebufferShaderGen::GenerateNv12PixelShader(),
+                                                  nullptr, "NV12 pixel shader");
+    if (!m_nv12_shader)
+      return false;
+    AbstractPipelineConfig config;
+    config.vertex_format = nullptr;
+    config.vertex_shader = g_shader_cache->GetScreenQuadVertexShader();
+    config.geometry_shader = nullptr;
+    config.pixel_shader = m_nv12_shader.get();
+    config.rasterization_state = RenderState::GetNoCullRasterizationState(PrimitiveType::Triangles);
+    config.depth_state = RenderState::GetNoDepthTestingDepthState();
+    config.blending_state = RenderState::GetNoBlendingBlendState();
+    config.framebuffer_state = RenderState::GetRGBA8FramebufferState();
+    config.usage = AbstractPipelineUsage::Utility;
+    m_nv12_pipeline = g_gfx->CreatePipeline(config);
+    if (!m_nv12_pipeline)
+      return false;
+  }
+  const u32 width = (rect.GetWidth() + 3) / 4;
+  const u32 height = rect.GetHeight() / 2 * 3;
+  if (!m_nv12_texture || m_nv12_texture->GetWidth() != width ||
+      m_nv12_texture->GetHeight() != height)
+  {
+    m_nv12_framebuffer.reset();
+    m_nv12_texture = g_gfx->CreateTexture(
+        TextureConfig(width, height, 1, 1, 1, AbstractTextureFormat::RGBA8,
+                      AbstractTextureFlag_RenderTarget, AbstractTextureType::Texture_2DArray),
+        "NV12 texture");
+    if (m_nv12_texture)
+      m_nv12_framebuffer = g_gfx->CreateFramebuffer(m_nv12_texture.get(), nullptr);
+    if (!m_nv12_framebuffer)
+      return false;
+  }
+  m_nv12_failed = false;
+
+  g_gfx->BeginUtilityDrawing();
+  const std::array<s32, 4> uniforms{rect.left, rect.top, rect.GetWidth(), rect.GetHeight()};
+  g_vertex_manager->UploadUtilityUniforms(&uniforms, sizeof(uniforms));
+  g_gfx->SetAndDiscardFramebuffer(m_nv12_framebuffer.get());
+  g_gfx->SetViewportAndScissor(m_nv12_framebuffer->GetRect());
+  g_gfx->SetPipeline(m_nv12_pipeline.get());
+  g_gfx->SetTexture(0, texture);
+  g_gfx->SetSamplerState(0, RenderState::GetPointSamplerState());
+  g_gfx->Draw(0, 3);
+  g_gfx->EndUtilityDrawing();
+  m_nv12_texture->FinishedRendering();
+  return true;
 }
 
 bool FrameDumper::CheckFrameDumpRenderTexture(u32 target_width, u32 target_height)
@@ -130,7 +206,7 @@ void FrameDumper::FlushFrameDump()
   if (!m_frame_dump_needs_flush)
     return;
 
-  m_frame_dump_in_flight.push_back({std::move(m_frame_dump_readback_texture), m_last_frame_state});
+  m_frame_dump_in_flight.push_back({std::move(m_frame_dump_readback_texture), m_last_frame});
   m_frame_dump_needs_flush = false;
 
   if (Rollback::VideoExport::Active())
@@ -167,7 +243,7 @@ void FrameDumper::DumpFramesInFlight(std::size_t most_left)
     if (m_frame_dump_output_texture)
       m_frame_dump_spare_textures.push_back(std::move(m_frame_dump_output_texture));
     m_frame_dump_output_texture = std::move(oldest.texture);
-    const FrameState state = oldest.state;
+    FrameData frame = oldest.frame;
     m_frame_dump_in_flight.pop_front();
 
     // Queue encoding of the frame.
@@ -175,8 +251,9 @@ void FrameDumper::DumpFramesInFlight(std::size_t most_left)
     output->Flush();
     if (output->Map())
     {
-      DumpFrameData(reinterpret_cast<u8*>(output->GetMappedPointer()), output->GetConfig().width,
-                    output->GetConfig().height, static_cast<int>(output->GetMappedStride()), state);
+      frame.data = reinterpret_cast<const u8*>(output->GetMappedPointer());
+      frame.stride = static_cast<int>(output->GetMappedStride());
+      DumpFrameData(frame);
     }
     else
     {
@@ -215,9 +292,9 @@ void FrameDumper::ShutdownFrameDumping()
   m_frame_dump_spare_textures.clear();
 }
 
-void FrameDumper::DumpFrameData(const u8* data, int w, int h, int stride, const FrameState& state)
+void FrameDumper::DumpFrameData(const FrameData& frame)
 {
-  m_frame_dump_data = FrameData{data, w, h, stride, state};
+  m_frame_dump_data = frame;
 
   if (!m_frame_dump_thread_running.IsSet())
   {
@@ -273,7 +350,7 @@ void FrameDumper::FrameDumpThreadFunc()
     auto frame = m_frame_dump_data;
 
     // Save screenshot
-    if (m_screenshot_request.TestAndClear())
+    if (!frame.nv12 && m_screenshot_request.TestAndClear())
     {
       std::lock_guard<std::mutex> lk(m_screenshot_lock);
 
@@ -288,7 +365,7 @@ void FrameDumper::FrameDumpThreadFunc()
     if (Rollback::VideoExport::Active())
     {
       Rollback::VideoExport::Picture(frame.data, frame.width, frame.height, frame.stride,
-                                     frame.state.ticks);
+                                     frame.nv12, frame.state.ticks);
     }
 
     if (Config::Get(Config::MAIN_MOVIE_DUMP_FRAMES))

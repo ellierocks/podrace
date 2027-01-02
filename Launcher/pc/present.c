@@ -213,7 +213,7 @@ static void log_startup(IDirect3D9 *api, UINT adapter, IDirect3DDevice9 *device,
     static BOOL placed;
     if (!placed) {
         placed = TRUE;
-        game_affinity(!replay_preparing());
+        game_affinity(!replay_preparing() && !video_on());
     }
     char gpu[512] = {0};
     D3DADAPTER_IDENTIFIER9 ident;
@@ -355,7 +355,7 @@ static HRESULT WINAPI hooked_present(IDirect3DDevice9 *device, const RECT *sourc
     if (device == display_device && video_on()) {
         IDirect3DSurface9 *from = output_picture(device);
         if (from) {
-            video_picture(device, from, is_main);
+            video_picture(device, &stock, from, is_main);
             from->lpVtbl->Release(from);
         }
         crash_other_picture();

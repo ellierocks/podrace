@@ -799,9 +799,23 @@ pub fn launch_video(
     events: Sender<Event>,
     wake: Arc<dyn Fn() + Send + Sync>,
 ) -> Result<ReplayGame, String> {
-    replay_command(install, dir, saves, prefix, log, display, plan)
+    let game = replay_command(install, dir, saves, prefix, log, display, plan)
         .and_then(|command| spawn_protocol(command, log, Purpose::Video(number, part), events, wake))
-        .inspect_err(|_| crate::pc_saves::cleanup(dir))
+        .inspect_err(|_| crate::pc_saves::cleanup(dir))?;
+    #[cfg(target_os = "linux")]
+    if let Shown::Video { to, .. } = &plan.shown {
+        let to = crate::video::env_parts(to).0.to_owned();
+        std::thread::spawn(move || {
+            // It is there a moment after its runner, or longer if Wine has to start first.
+            for _ in 0..600 {
+                if crate::background::game_gives_way(EXE_NAME, "PODRACE_VIDEO", &to) {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+        });
+    }
+    Ok(game)
 }
 
 fn replay_command(
@@ -864,6 +878,10 @@ fn spawn_protocol(
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         command.creation_flags(CREATE_NO_WINDOW);
+        // The game is as its runner is.
+        if matches!(purpose, Purpose::Video(..)) {
+            crate::background::gives_way(&mut command);
+        }
     }
     let file = match BoundedLog::create(log) {
         Ok(file) => Some(file),

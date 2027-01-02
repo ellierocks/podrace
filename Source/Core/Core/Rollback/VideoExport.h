@@ -51,7 +51,7 @@ struct Size
 Size PictureSize();
 
 // On the frame dumper's thread. Waits for the launcher, so no picture is ever dropped.
-void Picture(const u8* rgba, int width, int height, int stride, u64 ticks);
+void Picture(const u8* data, int width, int height, int stride, bool nv12, u64 ticks);
 // On the CPU thread: big-endian samples, right before left, as the mixer gets them. Also before
 // Begin, as the launcher needs a moment of what played before the video's first sample.
 void Sound(int stream, const s16* samples, std::size_t count, u32 rate_divisor, int left_volume,
