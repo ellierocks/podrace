@@ -25,21 +25,32 @@ static unsigned place(unsigned i, char name[24], unsigned *size) {
     return 512 + slot * (LARGEST + 4) + code * LARGEST;
 }
 
-static void read_all(Saves *to) {
-    memset(to, 0, sizeof(*to));
+// Returns a bit for each that is there without being whole, or while another program keeps it from being read. Those
+// last ones count as they did before.
+static DWORD read_all(Saves *to) {
+    DWORD others = 0;
     for (unsigned i = 0; i < FILES; ++i) {
         char name[24];
         unsigned size, at = place(i, name, &size);
+        const DWORD bit = 1u << i;
         HANDLE file = CreateFileA(name, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
-        if (file == INVALID_HANDLE_VALUE)
+        const DWORD why = file == INVALID_HANDLE_VALUE ? GetLastError() : 0;
+        if (why && why != ERROR_FILE_NOT_FOUND && why != ERROR_PATH_NOT_FOUND) {
+            others |= bit;
             continue;
+        }
         DWORD got = 0;
-        if (GetFileSize(file, NULL) == size && ReadFile(file, to->data + at, size, &got, NULL) && got == size)
-            to->there |= 1u << i;
-        else
+        if (!why && GetFileSize(file, NULL) == size && ReadFile(file, to->data + at, size, &got, NULL) && got == size) {
+            to->there |= bit;
+        } else {
             memset(to->data + at, 0, size);
-        CloseHandle(file);
+            to->there &= ~bit;
+            others |= why ? 0 : bit;
+        }
+        if (!why)
+            CloseHandle(file);
     }
+    return others;
 }
 
 static SRWLOCK lock;
@@ -55,12 +66,12 @@ static void failed(const char *name) {
 static BOOL write_all(void) {
     static Saves now;
     BOOL good = TRUE;
-    read_all(&now);
+    const DWORD others = read_all(&now);
     for (unsigned i = 0; i < FILES; ++i) {
         char name[24];
         unsigned size, at = place(i, name, &size);
-        BOOL want = saves.there >> i & 1, have = now.there >> i & 1;
-        if (!want && have && !DeleteFileA(name)) {
+        BOOL want = saves.there >> i & 1, other = others >> i & 1, have = now.there >> i & 1 && !other;
+        if (!want && (have || other) && !DeleteFileA(name)) {
             failed(name);
             good = FALSE;
         }

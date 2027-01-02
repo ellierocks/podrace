@@ -16,14 +16,17 @@ BOOL replay_cache_has(unsigned part);
 BOOL replay_cache_waiting(unsigned part); // It may have soon, as this game has only just started.
 BOOL replay_cache_part(unsigned part); // From here on, everything is about that one.
 unsigned replay_cache_nearest_in(unsigned part, unsigned target); // Or its first one, before that.
-// At each step where saving works. Adds the moment if it's this game's job and it's due, or `needed`.
-void replay_cache_step(unsigned frame, int flag, BOOL needed);
+// At each step where saving works. Adds the moment if it's this game's job and it's due, or `needed`. `hash`: of the
+// game's state.
+void replay_cache_step(unsigned frame, int flag, uint32_t hash, BOOL needed);
 BOOL replay_cache_due(unsigned frame); // Whether it will, needed or not.
 // What another game has added since. Cheap enough for each step.
 void replay_cache_poll(void);
 unsigned replay_cache_nearest(unsigned target); // The last kept frame up to this one, or 0.
 unsigned replay_cache_last(void);
 unsigned replay_cache_first(void);
+uint32_t replay_cache_hash(unsigned frame); // The one that a moment was added with, or 0.
+BOOL replay_cache_alone(void);              // Only this game adds any.
 BOOL replay_cache_load(unsigned frame, int *flag);
 // What the game froze at a step to show from then on, for a pause or a wipe. Lasts until the next call.
 void replay_cache_freeze(unsigned step, const GraphicsContent *content);
