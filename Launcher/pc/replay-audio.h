@@ -16,7 +16,11 @@ typedef struct {
 
 extern ReplayAudio replay_audio;
 BOOL replay_audio_install(void);
-void replay_audio_never(void); // Before the game starts.
 void replay_audio_silence(void); // For a jump, which leaves all that is playing behind.
 void replay_audio_pause(void);
 void replay_audio_resume(void); // After either.
+
+// Every sound that is playing and how far it is, where soft-sound.c plays them. The game that prepares keeps that with
+// each moment, and one that makes a video goes on from there. What is kept lasts until the next call.
+const void *replay_audio_keep(unsigned *size);
+BOOL replay_audio_go_on(const void *kept, unsigned size);

@@ -797,7 +797,6 @@ fn render_page_previews() {
                 frames: 0,
                 parts: 1,
                 range: None,
-                shortest: 0,
                 plan: Some(crate::FilmPlan::Gc(game::ReplayPlan {
                     path: runs[0].path.clone(),
                     seat_names: Default::default(),

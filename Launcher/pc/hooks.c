@@ -214,15 +214,13 @@ static void load_now(Load load, Load done, void *data, DWORD size) {
         replay_leaving();
     replay_note(EVENT_LOAD, frame);
     crash_state(WATCH_LOAD, TRUE);
-    if (video_on())
-        video_loading();
+    video_loading(TRUE);
     load();
     if (done)
         done();
     ahead_load_ended();
     crash_state(WATCH_LOAD, FALSE);
-    if (video_on())
-        video_loaded();
+    video_loading(FALSE);
     replay_note(EVENT_LOADED, frame);
     pacing_mark_outlier();
     pin_fpu();

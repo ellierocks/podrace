@@ -15,6 +15,7 @@
 #include "replay-audio.h"
 #include "replayed.h"
 #include "snapshot.h"
+#include "soft-sound.h"
 #include "tour.h"
 #include "video.h"
 
@@ -209,6 +210,7 @@ enum { ADAPTED = 720 };
 enum { VIDEO_LEAD = 60 };
 static uint32_t video_first = 1, video_end = UINT32_MAX;
 static uint32_t video_pause; // The last pause from before then, or 0. Its picture stays behind the menu.
+static BOOL video_waits;     // It may still go to a moment before that.
 static unsigned own_part; // The one this game started with.
 static BOOL started; // Past its first screens, to where playback can go.
 static uint32_t start_end; // The frame that was at.
@@ -340,6 +342,7 @@ static BOOL init_playback(const WCHAR *path) {
                 markers[i].frame < rec->offset + video_first)
                 video_pause = markers[i].frame - rec->offset;
         video_from(replay_time(rec->offset + video_first));
+        video_waits = parts[part].cache && *parts[part].cache;
     }
     DWORD length = GetEnvironmentVariableA("PODRACE_PC_TEST_SEEKS", test_seeks, sizeof(test_seeks));
     if (!fast && length && length < sizeof(test_seeks) && !env_flag(L"PODRACE_PC_REPLAY_SEEKED"))
@@ -351,13 +354,14 @@ static BOOL init_playback(const WCHAR *path) {
         BOOL good = TRUE;
         for (unsigned i = 0; good && i < part_count; ++i)
             good = replay_cache_add(parts[i].cache, parts[i].frame_count);
-        if (!good || !replay_cache_install(part, preparing) || !replay_audio_install())
+        // The game that prepares is never heard, but keeps what would be.
+        if (!good || (preparing && !soft_sound_install()) ||
+            !replay_cache_install(part, preparing ? CACHE_PREPARE : video_on() ? CACHE_FILM : CACHE_WATCH) ||
+            !replay_audio_install())
             return refuse("Could not install replay checkpoints");
     }
-    if (preparing) {
-        replay_audio_never();
+    if (preparing)
         SetPriorityClass(GetCurrentProcess(), BELOW_NORMAL_PRIORITY_CLASS);
-    }
     playing = TRUE;
     repair_alone();
     tour_init();
@@ -615,7 +619,8 @@ static void begin_room(void) {
 
 static void capture_local_checkpoints(void) {
     // A video's game never goes back, so it keeps neither moments nor the steps to undo.
-    if ((fast && !preparing) || live.on || video_on() || !movable() || (new_history && !replay_text.on))
+    if ((fast && !preparing) || live.on || (video_on() && !video_waits) || !movable() ||
+        (new_history && !replay_text.on))
         return;
     // A text counts how long it has been going.
     BOOL needed = replay_text.on ? !*(const float *)0x792e4c : frame == state_base() || frame == put_right;
@@ -623,7 +628,7 @@ static void capture_local_checkpoints(void) {
         replay_cache_step(frame, *room_flag, step_hash, needed);
     if (preparing && replay_cache_complete())
         finish();
-    if (preparing || replay_text.on)
+    if (preparing || replay_text.on || video_on())
         return;
     if (seek_target && (!paused_flag || seek_target - frame >= STEP_PRECAPTURE))
         return;
@@ -882,6 +887,38 @@ static BOOL leads_to(uint32_t at) {
     return frame <= at && frame + (replay_graphics_adapts() ? ADAPTED : VIDEO_LEAD) >= at;
 }
 
+// Where the steps that step `at` needs begin. Moments have the pictures from before, but of the size that the replay
+// is watched at.
+static uint32_t lead_to(uint32_t at) {
+    const uint32_t lead = replay_graphics_adapts() ? ADAPTED : VIDEO_LEAD, first = replay_cache_first();
+    return max(at > lead ? at - lead : 1, first);
+}
+
+// The game that makes a part of a video goes to the last moment before it, as soon as it knows the file to fit.
+static BOOL skip_to_video(void) {
+    if (!video_waits || !movable() || !replay_cache_first())
+        return FALSE;
+    video_waits = FALSE;
+    uint32_t at = 0, best = replay_cache_nearest(lead_to(video_first));
+    // What is there tells whether it needs more.
+    while (best != at && (at || best > frame + 30) && replay_cache_whole(best) && load_moment(best, room_flag)) {
+        at = best;
+        uint32_t from = lead_to(video_first);
+        if (replay_graphics_frozen() && (video_pause = replay_cache_froze(at)))
+            from = min(from, lead_to(video_pause));
+        best = min(best, replay_cache_nearest(from));
+    }
+    GraphicsContent sound;
+    if (!at)
+        return FALSE;
+    if (!replay_cache_sound(&sound) || !replay_audio_go_on(sound.data, sound.size))
+        say("a sound is missing at frame %u", at);
+    step_flag = replay_text.on ? NULL : room_flag;
+    frame = at;
+    reset_cursors_to(frame);
+    return TRUE;
+}
+
 void replay_play_frame(PadWord out[2]) {
     if (!playing)
         return;
@@ -912,7 +949,7 @@ void replay_play_frame(PadWord out[2]) {
     }
     if (!fast && (pending_seek || seek_target))
         replay_audio_silence();
-    BOOL restored = pending_seek > 0 && handle_seek_request(part, (uint32_t)pending_seek);
+    BOOL restored = pending_seek > 0 ? handle_seek_request(part, (uint32_t)pending_seek) : skip_to_video();
 
     if (!restored && frame == rec->frame_count && steps_past_end) {
         skip_render = TRUE;
@@ -972,11 +1009,11 @@ void replay_play_frame(PadWord out[2]) {
         seek_started = 0;
         if (preparing && frame % 600 == 0)
             crash_other_picture();
-        if (video_on()) {
-            // A movie is read a picture at a time, so it is drawn.
+        // A movie is read a picture at a time, so it is drawn.
+        if (video_on())
             skip_render = frame < video_first && !leads_to(video_first) && !leads_to(video_pause) && !movie_on();
+        if (video_on() || preparing)
             video_step(replay_time(rec->offset + frame), frame_until(frame));
-        }
         // The picture of a place that was jumped to comes first.
         if (!fast && !live.on && !video_on() && !landed_ms)
             replay_cache_ahead(1);

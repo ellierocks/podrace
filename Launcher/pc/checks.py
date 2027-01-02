@@ -64,7 +64,9 @@ def quick(_):
            "--play SAVES/run.podrace-pc --tour --watch --repair-test 1000,3000 --expect 6",
            # In each room, its pauses and wipes, and a step or a few on and back from there.
            "--play SAVES/run.podrace-pc --tour --expect 6 --pictures --seeks "
-           "3300,1570,4060,700,1600,3470,2704,2703,2710,1650,3250,1449,1452,4150,2735,1445,3495,1100,4062,3488,2000")
+           "3300,1570,4060,700,1600,3470,2704,2703,2710,1650,3250,1449,1452,4150,2735,1445,3495,1100,4062,3488,2000",
+           # Parts of a video, some of which begin in a pause or a wipe.
+           "--play SAVES/run.podrace-pc --tour --films 1100-1140,1452-1492,2710-2750,3495-3535,4062-4102")
     yield "delay", "--frames 3000 --latency 10 --latency-change 900:140,1500:10"
     yield "door-p2", "--fast --tour --repair-test 1649 --door-test 1"
 

@@ -16,8 +16,6 @@ pub(crate) struct Filming {
     pub(crate) parts: usize,
     /// The first and the last of the run's frames that the video has, if not all.
     pub(crate) range: Option<(u32, u32)>,
-    /// The fewest frames of a PC recording that get a game of their own.
-    pub(crate) shortest: u32,
     /// How to play the run, until the games start.
     pub(crate) plan: Option<FilmPlan>,
     /// The video, and the games that play the run for it, once the encoder is chosen. Dropping them stops it.
@@ -144,20 +142,17 @@ impl App {
             if let Ok(value) = std::env::var("PODRACE_TEST_VIDEO_PARTS") {
                 filming.parts = value.parse::<usize>().unwrap().clamp(1, video::MOST_AT_ONCE);
             }
-            if let Ok(value) = std::env::var("PODRACE_TEST_VIDEO_SHORTEST") {
-                filming.shortest = value.parse().unwrap();
-            }
             filming
         };
         self.video_number += 1;
         let (events, wake, number, wanted) = (self.events_tx.clone(), self.wake.clone(), self.video_number, filming.wish.clone());
-        let (parts, shortest) = (filming.parts, filming.shortest);
+        let parts = filming.parts;
         std::thread::spawn(move || {
             let found = video::find_ffmpeg()
                 .ok_or_else(|| video::NO_FFMPEG.to_owned())
                 .and_then(|ffmpeg| {
                     let run = ready()?;
-                    let jobs = run.as_ref().map_or(parts, |pc| pc.run.pieces(parts, shortest, pc.range).len());
+                    let jobs = run.as_ref().map_or(parts, |pc| pc.run.pieces(parts, pc.range).len());
                     if jobs == 0 {
                         return Err("That part isn't in the run.".into());
                     }
@@ -222,7 +217,6 @@ impl App {
             frames,
             parts: game::video_parts(frames),
             range,
-            shortest: pc_watch::SHORTEST_PIECE,
             plan: Some(FilmPlan::Gc(plan)),
             made: None,
         };
@@ -275,7 +269,6 @@ impl App {
             frames,
             parts: video::games_here().min(plans.len()),
             range: None,
-            shortest: pc_watch::SHORTEST_PIECE,
             plan: Some(FilmPlan::GcRun(plans, files)),
             made: None,
         };
@@ -328,7 +321,6 @@ impl App {
             frames: 0,
             parts: video::games_here(),
             range: None,
-            shortest: pc_watch::SHORTEST_PIECE,
             plan: Some(FilmPlan::Pc(setup.clone())),
             made: None,
         };
@@ -382,7 +374,7 @@ impl App {
                 })
             }
             (Some(FilmPlan::Pc(setup)), Some(pc_watch::Video { run, range })) => {
-                let pieces = run.pieces(parts, filming.shortest, range);
+                let pieces = run.pieces(parts, range);
                 if pieces.len() > run.recordings() {
                     self.log.push(format!("Video: {} games film it, {parts} at once.", pieces.len()));
                 }

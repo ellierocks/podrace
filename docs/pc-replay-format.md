@@ -422,12 +422,15 @@ and plays the remaining inputs unseen. A short jump forward continues from the c
 Without a hidden game the one being watched keeps moments of its own. If it has none from before
 the requested frame, it starts again from the recorded inputs, keeping the speed and pause setting.
 
-The file of moments fits only the same version of Podrace, mods, names and resolution, and never leaves
-the computer. Everything in it is checked as it's read, and a damaged one is made again. It works with untrusted
-recordings too. File states keep their trust checks. One only
-fits a game that played its room from the start, so after a jump the moment from that frame is used
-in its place. A jump, even to the first frame of another part of a combined run, makes that viewing
-ineligible for verification. Play from the beginning without seeking to check the recording.
+A game that makes a part of a video starts at one of these moments too, with the sound that was playing then. It counts
+as an exact play: every hash in its part still has to match, or the video is given up.
+
+The file of moments fits only the same version of Podrace, mods, names and resolution, and never leaves the computer.
+A video can have another resolution. Everything in it is checked as it's read, and a damaged one is made again. It
+works with untrusted recordings too. File states keep their trust checks. One only fits a game that played its room
+from the start, so after a jump the moment from that frame is used in its place. A jump, even to the first frame of
+another part of a combined run, makes that viewing ineligible for verification. Play from the beginning without
+seeking to check the recording.
 
 Menus, pauses and soft resets stay in the input stream. When a later recording continues a
 changed story save, Podrace can bundle consecutive local recordings in a separate
