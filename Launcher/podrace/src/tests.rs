@@ -1480,14 +1480,16 @@ fn closing_podrace_right_after_a_solo_pc_run_keeps_its_saves_replay_and_log() {
         super::pc_replays::create(&super::pc_replays::root(&app.dirs.data), &meta, &[], &Default::default()).unwrap();
     super::pc_replays::tests::append_frames_chunk(&replay, 1, &[(0, 0); 60], &[(1, 0x1234)]);
 
-    // The game is over, and its log waits for what still holds its pipes.
+    // The game is over, and the window hasn't heard of it yet.
     let log = app.dirs.data.join("pc-game.log");
     let mut command = std::process::Command::new("/bin/sh");
-    command.args(["-c", "sleep 0.3 & exit 0"]);
+    command.args(["-c", "exit 0"]);
     let mut game = super::pc::spawn_solo(command, &log).unwrap();
     (game.replay, game.dir) = (Some(replay.clone()), Some(run));
+    while !game.over() {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
     app.pc_game = Some(game);
-    std::thread::sleep(std::time::Duration::from_millis(50));
     app.update_on_exit();
 
     assert!(app.pc_game.is_none());

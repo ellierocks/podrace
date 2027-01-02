@@ -119,7 +119,7 @@ impl SoloGame {
 
     /// As Podrace closes: whether the game is over. If so, this waits for the last of its log.
     pub fn over(&self) -> bool {
-        let over = !matches!(self.child.lock().unwrap().try_wait(), Ok(None));
+        let over = matches!(self.child.lock().unwrap().try_wait(), Ok(Some(_)));
         if over {
             self.exit.wait();
         }
@@ -1459,16 +1459,23 @@ mod tests {
         };
         // What goes on in the background holds its pipes, as Wine's services do.
         let game = start("over.log", "echo last words; sleep 0.4 & exit 2");
-        while matches!(game.child.lock().unwrap().try_wait(), Ok(None)) {
-            std::thread::sleep(Duration::from_millis(1));
-        }
-        assert!(game.try_wait().unwrap().is_none());
-        assert!(game.over());
-        assert_eq!(game.try_wait().unwrap().unwrap().code(), Some(2));
+        let mut told_to_come_back = false;
+        let status = loop {
+            let gone = matches!(game.child.lock().unwrap().try_wait(), Ok(Some(_)));
+            match game.try_wait().unwrap() {
+                Some(status) => break status,
+                None => told_to_come_back |= gone,
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        assert!(told_to_come_back && game.over());
+        assert_eq!(status.code(), Some(2));
         let text = std::fs::read_to_string(&game.log).unwrap();
         assert!(text.contains("last words\n[Podrace] process exited with code 2"), "{text}");
         // One that is still played isn't waited for.
-        assert!(!start("played.log", "sleep 1").over());
+        let played = start("played.log", "exec sleep 60");
+        assert!(!played.over());
+        played.child.lock().unwrap().kill().unwrap();
     }
 
     #[cfg(unix)]
