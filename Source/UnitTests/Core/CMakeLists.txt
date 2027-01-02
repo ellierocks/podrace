@@ -63,7 +63,7 @@ add_dolphin_test(OrcaLsw1GameModsTest Orca/Games/Lsw1/GameModsTest.cpp)
 add_dolphin_test(OrcaLsw1NameplatesTest Orca/Games/Lsw1/NameplatesTest.cpp)
 add_dolphin_test(OrcaLsw1PadClampTest Orca/Games/Lsw1/PadClampTest.cpp)
 add_dolphin_test(OrcaPodraceReplayTest Orca/PodraceReplayTest.cpp)
-target_link_libraries(OrcaPodraceReplayTest PRIVATE zstd::zstd)
+target_link_libraries(OrcaPodraceReplayTest PRIVATE xxhash::xxhash zstd::zstd)
 add_dolphin_test(OrcaUXTest Orca/UXTest.cpp)
 # The overlay draw tests set up ImGui frames of their own.
 target_link_libraries(OrcaUXTest PRIVATE imgui)

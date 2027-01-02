@@ -3,6 +3,8 @@
 
 #pragma once
 
+#include <span>
+
 #include "Common/CommonTypes.h"
 
 class PointerWrap;
@@ -37,6 +39,9 @@ public:
   void FastCheckGatherPipe();
 
   bool IsBNE() const;
+
+  // What was written to the pipe and isn't in the FIFO yet.
+  std::span<const u8> Gathered() { return {m_gather_pipe, GetGatherPipeCount()}; }
 
   // Write
   void Write8(u8 value);

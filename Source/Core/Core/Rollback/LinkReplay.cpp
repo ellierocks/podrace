@@ -52,6 +52,8 @@
 #include "Core/Rollback/ReplayCache.h"
 #include "Core/Rollback/SeekCapture.h"
 #include "Core/Rollback/SessionPort.h"
+#include "Core/Rollback/StateCheck.h"
+#include "Core/Rollback/UnusedMemory.h"
 #include "Core/Rollback/VideoExport.h"
 #include "Core/System.h"
 #include "InputCommon/ControllerEmu/ControllerEmu.h"
@@ -71,6 +73,9 @@ constexpr int MIN_STATE_GAP = 60;
 constexpr int MAX_STATE_GAP = 60 * 20;
 constexpr int MAX_STATES = 8000;
 constexpr int LEVEL_STATE_GAP = 30;
+// The launcher ends preparing at any moment, and it only goes on from a state that leaves nothing
+// out. One a minute takes 2 to 8% more room.
+constexpr int WHOLE_STATE_EVERY = 60 * 60;
 // Shorter parts of a run aren't worth another process's time to get there.
 constexpr int MIN_STRETCH = 60 * 10;
 // Restoring a state takes about as long as replaying this many frames.
@@ -165,6 +170,14 @@ struct Player
   int seek_begin = 0;
   int checked = 0;
   int last_checked_frame = -1;
+  // All of the memory is what the run had. Not after a jump to a state that leaves some out
+  // (UnusedMemory.h). The run's checksums can't be used then, so the rest of the memory is compared
+  // with what it was when the run was prepared, which did check all of it.
+  bool whole = true;
+  // The last state that was stored or gone to with all of the memory.
+  int last_whole = 0;
+  // What to compare once the process playing ahead has got there: UsedRamHash by frame.
+  std::map<int, u64> unchecked_frames;
   int state_gap = MIN_STATE_GAP;
   s64 next_preview_ms = 0;
   s64 next_status_ms = 0;
@@ -234,6 +247,7 @@ struct Player
   // Preparing: a state waits here until the run's next checksum says it is right.
   std::optional<std::pair<int, SeekChange>> unchecked_state;
   SeekTracker tracker;
+  StateCheck check;
 
   // Live marker discovery while playing/seeking (populates timeline for older .podrace files).
   s32 last_level = -1;
@@ -603,7 +617,8 @@ void Start(Core::System& system, Player& player)
         s.cache_dir.empty() ? File::GetUserPath(D_CACHE_IDX) + "ReplaySeek" : s.cache_dir;
     player.cache.Init(s.path, dir, CacheCompatHash(system, player.loaded_initial_state),
                       // A video only reads the states that are there.
-                      s.follow || VideoExport::Wanted() ? ReplayCache::Role::Follow :
+                      s.follow || VideoExport::Wanted() || StateCheck::Wanted() ?
+                          ReplayCache::Role::Follow :
                       s.helper ? ReplayCache::Role::Help :
                                  ReplayCache::Role::Write,
                       ReplayCache::kDefaultRamBudget, ReplayCache::kDefaultDiskBudget, s.helper);
@@ -925,6 +940,19 @@ void UpdateSeek(Player& player, int frame, bool new_target)
   }
 }
 
+// Whoever prepares has to check all of the memory. So does a video, unless all was prepared.
+bool NeedsWhole(const Player& player)
+{
+  return TheSettings()->prepare ||
+         (VideoExport::Wanted() && player.cache.CompleteTo().value_or(-1) < player.last);
+}
+
+// The last state at or before `target` that this process may go on from.
+std::optional<int> Nearest(const Player& player, int target)
+{
+  return NeedsWhole(player) ? player.cache.NearestWhole(target) : player.cache.Nearest(target);
+}
+
 // The latest state worth jumping to on the way to the target. From one at the target itself, the
 // picture there is what was on screen before the jump. Where the run is still being prepared, that
 // beats playing the part before it.
@@ -933,8 +961,8 @@ int JumpLimit(const Player& player)
   if (VideoExport::Wanted())
     return std::max(player.target - VIDEO_LEAD, 0);
   const int limit = std::max(player.target - (ARRIVE_FRAMES - 1), 0);
-  const int there = player.cache.Nearest(player.target).value_or(0);
-  return there - player.cache.Nearest(limit).value_or(0) > GO_BACK_WORTH ? there : limit;
+  const int there = Nearest(player, player.target).value_or(0);
+  return there - Nearest(player, limit).value_or(0) > GO_BACK_WORTH ? there : limit;
 }
 
 // Goes to the last usable state at or before `limit`. False if there is none.
@@ -942,14 +970,19 @@ bool Jump(Core::System& system, Player& player, int limit, int* frame)
 {
   player.unchecked_state.reset();
   player.tracker.Reset(system);
-  while (const auto best = player.cache.Nearest(limit))
+  while (const auto best = Nearest(player, limit))
   {
     const Rollback::MachineImage* image = player.cache.Load(*best);
-    if (!image)
+    const bool whole = !player.cache.LeavesOut(*best);
+    // If it is damaged, it is forgotten now.
+    if (!image || (!whole && NeedsWhole(player)))
       continue;
     player.ring_running = false;
     if (!player.ring.RestoreImage(system, *image))
       return false;
+    player.whole = whole;
+    if (whole)
+      player.last_whole = *best;
     *frame = *best;
     player.last_checked_frame = -1;
     player.jumped = player.landed = true;
@@ -975,7 +1008,7 @@ bool FetchPicture(Core::System& system, Player& player, int* frame)
   const int marker = MissingPicture(system, player, *frame);
   if (marker < 0)
     return false;
-  const auto before = player.cache.Nearest(marker - 1);
+  const auto before = Nearest(player, marker - 1);
   if (!before || marker - *before > GO_BACK_WORTH || !Jump(system, player, marker - 1, frame))
     return false;
   player.fetching = marker;
@@ -985,8 +1018,9 @@ bool FetchPicture(Core::System& system, Player& player, int* frame)
 // Goes to the start of the next part to play. True if it is elsewhere.
 bool NextHole(Core::System& system, Player& player, int* frame)
 {
-  const int from = player.holes.front().first;
-  return from > *frame && Jump(system, player, from, frame);
+  // Without such a state further on, what was played before is played again up to there.
+  const auto from = Nearest(player, player.holes.front().first);
+  return from && *from > *frame && Jump(system, player, *from, frame);
 }
 
 enum class Next
@@ -1051,7 +1085,7 @@ Next NextStretch(Core::System& system, Player& player, int* frame)
         if (first <= at)
           at = std::max(at, end);
       }
-      at = player.cache.Nearest(std::min(at, to - 1)).value_or(0);
+      at = Nearest(player, std::min(at, to - 1)).value_or(0);
       if (at != *frame && (at < from || !Jump(system, player, at, frame) || *frame < from))
         return Next::Failed;
       player.seen_from = *frame;
@@ -1117,7 +1151,7 @@ bool Seek(Core::System& system, Player& player, int requested, int* frame, bool*
   {
     // Don't show an older picture on the way to a later one. The pointer may not even be moving:
     // each click on the timeline starts like this.
-    const auto best = player.cache.Nearest(requested);
+    const auto best = Nearest(player, requested);
     if (requested >= *frame && (!best || *best <= *frame + JUMP_WORTH))
     {
       player.target = std::min(player.target, requested);
@@ -1146,7 +1180,7 @@ bool Seek(Core::System& system, Player& player, int requested, int* frame, bool*
     return true;
   }
   // Forcing an undo window before a paused click can skip the only state in a level.
-  const auto best = player.cache.Nearest(limit);
+  const auto best = Nearest(player, limit);
   if (requested >= *frame && (!best || *best <= *frame + JUMP_WORTH))
   {
     *moved = FetchPicture(system, player, frame) || *moved;
@@ -1196,7 +1230,7 @@ int TakeRequest(Player& player)
   {
     player.drag_target = requested;
     player.drag_moved_ms = now;
-    const int state = player.cache.Nearest(requested).value_or(-1);
+    const int state = Nearest(player, requested).value_or(-1);
     if (std::exchange(player.drag_state, state) == state)
       return -1;
     player.rough = true;
@@ -1236,6 +1270,31 @@ void Hold(Core::System& system, Player& player)
   }
 }
 
+// Whether the frames that were played since a jump are as they were when the run was prepared, as
+// far as that has got.
+bool MatchesPrepared(Player& player, std::string* why)
+{
+  for (auto it = player.unchecked_frames.begin(); it != player.unchecked_frames.end();)
+  {
+    const auto expected = player.cache.Check(it->first);
+    if (!expected)
+    {
+      ++it;
+      continue;
+    }
+    if (it->second != *expected)
+    {
+      *why = fmt::format("it no longer matches the run (Desync at frame {}: {:016x} here, {:016x} "
+                         "when it was prepared)",
+                         it->first, it->second, *expected);
+      return false;
+    }
+    ++player.checked;
+    it = player.unchecked_frames.erase(it);
+  }
+  return true;
+}
+
 // Whether the game's memory is what the run had at this frame, where the recording says. Frame 0
 // is skipped, as the session that recorded it did.
 bool MatchesRun(Core::System& system, Player& player, int frame, std::string* why)
@@ -1247,6 +1306,13 @@ bool MatchesRun(Core::System& system, Player& player, int frame, std::string* wh
   const std::span<const u8> mem2 =
       memory.GetEXRAM() ? std::span<const u8>(memory.GetEXRAM(), memory.GetExRamSize()) :
                           std::span<const u8>{};
+  if (!player.whole)
+  {
+    player.last_checked_frame = frame;
+    if (!PodraceReplay::IsRepairedAfter(player.repairs, static_cast<u32>(frame)))
+      player.unchecked_frames[frame] = UsedRamHash(system);
+    return MatchesPrepared(player, why);
+  }
   const u64 actual = RamChecksum({memory.GetRAM(), memory.GetRamSize()}, mem2);
   if (actual != expected && PodraceReplay::IsRepairedAfter(player.repairs, static_cast<u32>(frame)))
   {
@@ -1265,6 +1331,8 @@ bool MatchesRun(Core::System& system, Player& player, int frame, std::string* wh
   }
   player.last_checked_frame = frame;
   ++player.checked;
+  if (player.cache.WritesFile() && !player.cache.Check(frame))
+    player.cache.StoreCheck(frame, UsedRamHash(system));
   if (player.unchecked_state)
   {
     player.cache.Store(player.unchecked_state->first, std::move(player.unchecked_state->second));
@@ -1311,7 +1379,9 @@ void StoreState(Core::System& system, Player& player, int frame, bool level_chan
   const Settings& s = *TheSettings();
   if ((!s.view && !s.prepare) || player.OnlyForward())
     return;
-  const auto nearest = player.cache.Nearest(frame);
+  // While preparing, those of the run itself don't count: they go once it is done.
+  const auto nearest =
+      s.prepare ? player.cache.NearestPrepared(frame) : player.cache.Nearest(frame);
   if (player.unchecked_state)
   {
     // Some old recordings have no checksums.
@@ -1340,13 +1410,19 @@ void StoreState(Core::System& system, Player& player, int frame, bool level_chan
   if (nearest && frame - *nearest < gap)
     return;
   SeekChange change = player.cache.TakeSpare();
+  const int last_whole = std::max(player.last_whole, player.cache.NearestWhole(frame).value_or(0));
+  const bool whole =
+      player.whole && (player.cache.WasDistrusted() || frame - last_whole >= WHOLE_STATE_EVERY);
+  const bool leave_out = frame > 0 && !whole;
+  if (!leave_out)
+    player.last_whole = frame;
   if (!s.prepare)
   {
-    if (CaptureSeekImage(system, &change.image))
+    if (CaptureSeekImage(system, &change.image, nullptr, leave_out))
       player.cache.StoreAsync(frame, std::move(change.image));
     return;
   }
-  if (!player.tracker.Capture(system, &change))
+  if (!player.tracker.Capture(system, &change, leave_out))
     return;
   if (frame > 0)
     player.unchecked_state.emplace(frame, std::move(change));
@@ -1377,11 +1453,12 @@ u64 CacheCompatHash(Core::System& system, bool has_initial_state)
   std::string codes;
   if (const std::string file = Orca::LinkCodesFile(); !file.empty())
     File::ReadFileToString(file, codes);
+  // States have parts of the disc that they came from.
+  const auto disc = DiscRefs::BootReader();
   const std::string key = fmt::format(
-      "v4|{}|dc={}|fl={}|init={}|{}|{}|codes={:016x}{}",
-      Common::GetScmRevGitStr(), system.IsDualCoreMode() ? 1 : 0,
-      Orca::FastLoads() ? 1 : 0, has_initial_state ? 1 : 0,
-      Orca::GetEnv("ORCA_NAME_P1"), Orca::GetEnv("ORCA_NAME_P2"),
+      "v5|{}|disc={:016x}|dc={}|fl={}|init={}|{}|{}|codes={:016x}{}", Common::GetScmRevGitStr(),
+      disc ? disc->Hash() : 0, system.IsDualCoreMode() ? 1 : 0, Orca::FastLoads() ? 1 : 0,
+      has_initial_state ? 1 : 0, Orca::GetEnv("ORCA_NAME_P1"), Orca::GetEnv("ORCA_NAME_P2"),
       XXH3_64bits(codes.data(), codes.size()), Orca::Lsw1::GameMods::Key());
   return XXH3_64bits(key.data(), key.size());
 }
@@ -1503,6 +1580,27 @@ std::optional<int> OnBoundary(Core::System& system,
   int frame = player.running + 1;
   bool moved = std::exchange(player.loaded_initial_state, false);
   bool new_target = player.running < 0;
+  if (StateCheck::Wanted())
+  {
+    bool done = false;
+    const auto state = player.check.OnBoundary(system, player.cache, player.ring, frame, &done);
+    frame = state.value_or(frame);
+    if (done || frame > player.last)
+    {
+      End(system, player,
+          fmt::format("compared {} stored states, {} differ", player.check.Compared(),
+                      player.check.Different()),
+          false);
+      return std::nullopt;
+    }
+    if (!std::exchange(player.seeking, true))
+      player.port->SetCatchingUp(true);
+    s_show_seek_preview = true;  // Pictures are compared too
+    player.running = frame;
+    ApplyConsole(system, player, frame);
+    player.port->SetPads(frame, player.recording[frame].pads);
+    return state || moved ? std::optional<int>(frame) : std::nullopt;
+  }
   if (frame == 0 && s.prepare)
   {
     if (const auto progress = PodraceReplay::ReadLsw1Progress(system))
@@ -1523,7 +1621,7 @@ std::optional<int> OnBoundary(Core::System& system,
       moved = NextHole(system, player, &frame) || moved;
   }
   else if (frame == 0 && !player.OnlyForward() &&
-           player.cache.Nearest(JumpLimit(player)).value_or(0) > JUMP_WORTH)
+           Nearest(player, JumpLimit(player)).value_or(0) > JUMP_WORTH)
   {
     moved = Jump(system, player, JumpLimit(player), &frame) || moved;
     FetchPicture(system, player, &frame);
@@ -1575,7 +1673,7 @@ std::optional<int> OnBoundary(Core::System& system,
       // Its picture is there now.
       player.fetching = -1;
       const int limit = JumpLimit(player);
-      if (player.cache.Nearest(limit).value_or(0) > frame)
+      if (Nearest(player, limit).value_or(0) > frame)
         moved = Jump(system, player, limit, &frame) || moved;
     }
 
@@ -1697,6 +1795,7 @@ std::optional<int> OnBoundary(Core::System& system,
         player.retried = true;
         player.rough = false;
         player.unchecked_state.reset();
+        player.unchecked_frames.clear();
         player.cache.Distrust();
         player.ring.Reset(system);
         player.ring_running = false;
@@ -1758,7 +1857,7 @@ std::optional<int> OnBoundary(Core::System& system,
     // The process playing ahead may have got further than this seek.
     if (frame + JUMP_WORTH * 2 < player.target && frame % JUMP_WORTH == 0 && !s.prepare &&
         !player.OnlyForward() && player.fetching < 0 &&
-        player.cache.Nearest(JumpLimit(player)).value_or(0) > frame + JUMP_WORTH * 2)
+        Nearest(player, JumpLimit(player)).value_or(0) > frame + JUMP_WORTH * 2)
     {
       if (Jump(system, player, JumpLimit(player), &frame))
       {

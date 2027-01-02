@@ -192,18 +192,39 @@ game's state.
 
 Seeking restores the nearest stored state and plays the rest unseen. The states are in
 `<user>/Cache/ReplaySeek/<build>/<replay hash>.seekcache` (`ReplayCache.h`), which keeps each different piece of
-memory once. The launcher names the folder after the emulator it starts, and deletes other builds' (`jump_files.rs`). The launcher starts a second, hidden emulator (`ORCA_LINK_REPLAY_PREPARE=1`, Null video,
-no sound, low priority) that plays the replay ahead and stores them, and the watched one
+memory once. What is on the disc is read from there (`DiscRefs.h`), but only where there is at least 128 KB of it close
+together, as a hard disk takes longer to go somewhere else than to read that much. The rest is packed in blocks of
+8 MB that are written as they grow, so a viewer can follow along. The launcher names the folder after the emulator it starts,
+and deletes other builds' (`jump_files.rs`). It starts a second, hidden emulator (`ORCA_LINK_REPLAY_PREPARE=1`, Null
+video, no sound, low priority) that plays the replay ahead and stores them, and the watched one
 (`ORCA_LINK_REPLAY_VIEW=hold`, `ORCA_LINK_REPLAY_FOLLOW=1`) uses them as they appear. The file is made
-for one build, one replay and one set of mods, and is never part of a replay.
+for one build, one replay, one disc and one set of mods, and is never part of a replay.
+
+**What a state leaves out.** More than half of what changes from one state to the next is what the game tells the
+graphics chip: the ring of commands at `0x80229420`, and a stream in two halves that it fills in turn, a frame
+each. At the end of a frame the chip is done with both, and the game writes them again before it reads them. So a
+state has zeros there (`UnusedMemory.h`). Without a video thread some commands still wait then, mostly about 14 KB.
+Those stay, and so does what they will read of the stream: display lists, vertices and matrices, which are found by
+decoding them. If one can't be decoded, all of the stream stays. Another game keeps everything.
+
+A run that goes on from such a state differs from the recorded one in what nobody has overwritten yet, so the
+recorded checksums of all memory don't fit it. Preparing always has all of the memory. Where a checksum matched, it
+also stores a hash of the memory without those parts (`UsedRamHash`), and a viewer that came from a stored state
+compares with that. It does so later for frames that preparing hasn't got to yet. The launcher ends preparing at any
+moment, and it can only go on from a state that has everything. So one a minute does, which takes 2 to 8% more room. A
+video made before its replay is fully prepared starts only from those too. And if a viewer ever finds that a stored state
+was wrong, the states that replace that replay's leave nothing out.
 
 After a change to seeking, to its states or to what is drawn on the way, run
 `Tools/podrace/check-gc-seeking.py EMULATOR DISC`, with the emulator that the
 [pull request's check](Launcher/README.md#building) built, for example. It jumps to 38 places in a small recording,
-in play, pauses and wipes, and compares each picture with the one that playing there shows.
+in play, pauses and wipes, and compares each picture with the one that playing there shows. It also fills what each
+stored state leaves out with garbage, plays to the next state, and compares the whole machine there. That happens twice
+with different garbage, and every picture has to be the same both times.
 
 A solo run stores a state at every level change while it records, in `recorded-<replay>.seekcache` beside those. A replay's
-hash is only known at its end, so the first viewing takes that file over.
+hash is only known at its end, so the first viewing renames that file to `<replay hash>.start.seekcache`. These states
+have all of the memory and are packed lightly, as someone is playing. The file goes once the replay is prepared.
 
 Such a state (`SeekCapture.h`) keeps the memories that seldom change (FakeVMEM, ARAM and the memory cards)
 beside the savestate. So preparing follows what is written to memory with the write protection that rollback

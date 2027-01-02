@@ -6,6 +6,7 @@
 #include <cstring>
 #include <memory>
 #include <span>
+#include <utility>
 
 #include <xxh3.h>
 
@@ -52,6 +53,8 @@ void CopyMemories(Core::System& system, const std::vector<BesideRegion>& beside,
 {
   auto& memory = system.GetMemory();
   image->mem1.assign(memory.GetRAM(), memory.GetRAM() + memory.GetRamSize());
+  for (const MemoryRange& range : image->left_out)
+    std::fill_n(image->mem1.begin() + range.offset, range.size, u8{0});
   if (memory.GetEXRAM())
     image->mem2.assign(memory.GetEXRAM(), memory.GetEXRAM() + memory.GetExRamSize());
   else
@@ -79,12 +82,14 @@ std::array<std::vector<u8>*, SEEK_SECTIONS> SeekSections(MachineImage& image)
   return {&image.state, &image.mem1, &image.mem2, &image.l1_cache, &image.beside};
 }
 
-bool CaptureSeekImage(Core::System& system, MachineImage* image, Common::UniqueBuffer<u8>* scratch)
+bool CaptureSeekImage(Core::System& system, MachineImage* image, Common::UniqueBuffer<u8>* scratch,
+                      bool leave_out)
 {
   Common::UniqueBuffer<u8> own;
   SeekLayout layout;
   if (!CaptureState(system, scratch ? scratch : &own, image, &layout))
     return false;
+  image->left_out = leave_out ? UnusedMemory(system, true) : std::vector<MemoryRange>{};
   CopyMemories(system, layout.beside, image);
   return true;
 }
@@ -128,14 +133,17 @@ void SeekTracker::Snapshot(Core::System& system)
     dsp.DropARAMSnapshot(old_aram);
 }
 
-bool SeekTracker::Capture(Core::System& system, SeekChange* change)
+bool SeekTracker::Capture(Core::System& system, SeekChange* change, bool leave_out)
 {
   change->pages.clear();
   change->bytes.clear();
   const std::vector<BesideRegion> before = m_layout.beside;
   if (!CaptureState(system, &m_scratch, &change->image, &m_layout))
     return false;
-  change->whole = m_cow_id == 0 || before != m_layout.beside || !CaptureChange(system, change);
+  change->image.left_out = leave_out ? UnusedMemory(system, true) : std::vector<MemoryRange>{};
+  const std::vector<MemoryRange> left_out = std::exchange(m_left_out, change->image.left_out);
+  change->whole =
+      m_cow_id == 0 || before != m_layout.beside || !CaptureChange(system, left_out, change);
   if (change->whole)
   {
     change->pages.clear();
@@ -165,7 +173,8 @@ bool SeekTracker::Capture(Core::System& system, SeekChange* change)
   return true;
 }
 
-bool SeekTracker::CaptureChange(Core::System& system, SeekChange* change)
+bool SeekTracker::CaptureChange(Core::System& system, const std::vector<MemoryRange>& before,
+                                SeekChange* change)
 {
   const auto add = [change](u32 section, std::size_t offset, const u8* data, std::size_t size) {
     for (std::size_t at = 0; at < size; at += SEEK_PAGE)
@@ -213,13 +222,54 @@ bool SeekTracker::CaptureChange(Core::System& system, SeekChange* change)
     }
     offset += region.size;
   }
+  // What is left out now, and what the last state left out and this one doesn't. Nobody may have
+  // written to it in between.
+  const u8* const ram = system.GetMemory().GetRAM();
+  const auto& now = change->image.left_out;
+  std::vector<u8> page(SEEK_PAGE);
+  std::vector<bool> done(system.GetMemory().GetRamSize() / SEEK_PAGE);
+  const auto covers = [](const std::vector<MemoryRange>& ranges, std::size_t at) {
+    return std::ranges::any_of(ranges, [at](const MemoryRange& range) {
+      return range.offset <= at && at + SEEK_PAGE <= std::size_t{range.offset} + range.size;
+    });
+  };
+  for (const auto* ranges : {&before, &now})
+  {
+    for (const MemoryRange& range : *ranges)
+    {
+      const std::size_t end = std::size_t{range.offset} + range.size;
+      for (std::size_t at = range.offset / SEEK_PAGE * SEEK_PAGE; at < end; at += SEEK_PAGE)
+      {
+        if (done[at / SEEK_PAGE])
+          continue;
+        done[at / SEEK_PAGE] = true;
+        if (covers(before, at) && covers(now, at))
+          continue;  // Nothing but zeros in both
+        std::memcpy(page.data(), ram + at, SEEK_PAGE);
+        for (const MemoryRange& unused : now)
+        {
+          const std::size_t from = std::max<std::size_t>(unused.offset, at);
+          const std::size_t to = std::min(std::size_t{unused.offset} + unused.size, at + SEEK_PAGE);
+          if (from < to)
+            std::fill(page.begin() + (from - at), page.begin() + (to - at), u8{0});
+        }
+        add(MEM1_SECTION, at, page.data(), SEEK_PAGE);
+      }
+    }
+  }
   return Cow::ForEachChange(m_cow_id, [&](u32 physical, const u8* live, u32 length) {
     if (physical >= FAKE_VMEM_PHYSICAL)
       add(BESIDE_SECTION, fake_vmem_offset + (physical - FAKE_VMEM_PHYSICAL), live, length);
     else if (physical >= MEM2_PHYSICAL)
       add(MEM2_SECTION, physical - MEM2_PHYSICAL, live, length);
     else
-      add(MEM1_SECTION, physical, live, length);
+    {
+      for (u32 at = 0; at < length; at += SEEK_PAGE)
+      {
+        if (!done[(physical + at) / SEEK_PAGE])
+          add(MEM1_SECTION, physical + at, live + at, SEEK_PAGE);
+      }
+    }
   });
 }
 }  // namespace Rollback

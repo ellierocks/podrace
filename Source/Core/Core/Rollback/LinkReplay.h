@@ -23,7 +23,8 @@ class System;
 //   ORCA_LINK_REPLAY=<file>       the recording
 //   ORCA_LINK_REPLAY_START=<frame> first frame on the clip timeline (default 0)
 //   ORCA_LINK_REPLAY_FROM=<frame> frames before it run unseen, silent and unthrottled (default 0).
-//                                 For a video (VideoExport.h) it says "seeking" as long as that lasts
+//                                 For a video (VideoExport.h) it says "seeking" as long as that
+//                                 lasts
 //   ORCA_LINK_REPLAY_TO=<frame>   close the game after this frame (default: the recording's end)
 //   ORCA_LINK_REPLAY_VIEW=<hold|close> someone is watching: hold where the replay stops matching
 //   the
@@ -34,6 +35,8 @@ class System;
 //                                 It says what happened in the run as "lk" lines too: "seen" is a
 //                                 marker and "room" a room split (PodraceReplay.h), also those that
 //                                 an earlier viewing found
+//   ORCA_LINK_REPLAY_CHECK=1      with that, for a replay that was prepared: play from each stored
+//                                 state to the next and compare them (StateCheck.h). Or 2
 //   ORCA_LINK_REPLAY_HELPERS=<n>  with that: this many more may share the work. If the run was
 //                                 recorded with states in it, "helpers" in an "lk" line says how
 //                                 many to start

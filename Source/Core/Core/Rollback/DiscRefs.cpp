@@ -6,9 +6,11 @@
 #include <array>
 #include <chrono>
 #include <cstring>
+#include <random>
 #include <thread>
 
 #include <fmt/format.h>
+#include <xxh3.h>
 
 #include "Common/CommonPaths.h"
 #include "Common/FileUtil.h"
@@ -35,6 +37,7 @@ constexpr u32 kCacheVersion = 1;
 
 std::mutex s_boot_mutex;
 std::string s_boot_disc;
+std::shared_ptr<Reader> s_boot_reader;
 
 bool Selected(u64 key)
 {
@@ -63,6 +66,7 @@ void SetBootDisc(const std::string& path)
 {
   std::lock_guard lock(s_boot_mutex);
   s_boot_disc = path;
+  s_boot_reader.reset();
 }
 
 std::string BootDisc()
@@ -198,17 +202,21 @@ std::unique_ptr<Index> Index::Open(const std::string& path)
                  index->m_anchors.size(), ms);
 
   File::CreateFullPath(cache);
-  const std::string temp = cache + ".tmp";
+  // Others may be making the same one.
+  const std::string temp = fmt::format("{}.{:08x}.tmp", cache, std::random_device{}());
+  bool ok;
   {
     File::IOFile file(temp, "wb");
     const u64 count = index->m_anchors.size();
-    const bool ok = file.IsOpen() && file.WriteBytes(kCacheMagic, 4) &&
-                    file.WriteArray(&kCacheVersion, 1) && file.WriteArray(&index->m_disc_size, 1) &&
-                    file.WriteArray(&count, 1) && file.WriteArray(index->m_anchors.data(), count);
-    if (!ok)
-      WARN_LOG_FMT(ROLLBACK, "Replay: couldn't cache the disc index at {}", temp);
+    ok = file.IsOpen() && file.WriteBytes(kCacheMagic, 4) && file.WriteArray(&kCacheVersion, 1) &&
+         file.WriteArray(&index->m_disc_size, 1) && file.WriteArray(&count, 1) &&
+         file.WriteArray(index->m_anchors.data(), count) && file.Close();
   }
-  File::Rename(temp, cache);
+  if (!ok || !File::Rename(temp, cache))
+  {
+    WARN_LOG_FMT(ROLLBACK, "Replay: couldn't cache the disc index at {}", cache);
+    File::Delete(temp, File::IfAbsentBehavior::NoConsoleWarning);
+  }
   return index;
 }
 
@@ -325,6 +333,38 @@ std::vector<Ref> Index::Find(const u8* data, size_t size, u64 base, u32 min_leng
     ++p;
   }
   return refs;
+}
+
+Reader::~Reader() = default;
+
+std::shared_ptr<Reader> Reader::Open(const std::string& path)
+{
+  if (path.empty())
+    return nullptr;
+  auto volume = DiscIO::CreateVolume(path);
+  if (!volume || !volume->GetPartitions().empty())
+    return nullptr;
+  std::shared_ptr<Reader> reader(new Reader);
+  const auto files = volume->GetSyncHash();
+  reader->m_hash = XXH3_64bits_withSeed(files.data(), files.size(), volume->GetDataSize());
+  reader->m_volume = std::move(volume);
+  return reader;
+}
+
+std::shared_ptr<Reader> BootReader()
+{
+  std::lock_guard lock(s_boot_mutex);
+  if (!s_boot_reader)
+    s_boot_reader = Reader::Open(s_boot_disc);
+  return s_boot_reader;
+}
+
+bool Reader::Read(u64 offset, size_t size, u8* out)
+{
+  std::lock_guard lock(m_mutex);
+  const u64 end = m_volume->GetDataSize();
+  return offset <= end && size <= end - offset &&
+         m_volume->Read(offset, size, out, DiscIO::PARTITION_NONE);
 }
 
 bool Restore(const std::string& disc_path, const std::vector<Ref>& refs, u8* image,
