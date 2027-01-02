@@ -22,7 +22,7 @@ use std::sync::{Arc, OnceLock};
 
 use blocks::{bad, predict, xor, PAGE, ROWS};
 use game_files::{GameFiles, Index, Noted, Run};
-use old::{Blob, Content, Moment, Old, Page, PLACES, ZERO};
+use old::{Blob, Content, Moment, Old, Page, PICTURE, PLACES, ZERO};
 use packed::{Packed, What, Writer, KEY, PAGES, WIDEST};
 
 use crate::update;
@@ -208,7 +208,7 @@ fn rows(size: usize) -> impl Iterator<Item = usize> {
 
 fn places(moment: &Moment) -> impl Iterator<Item = u32> + '_ {
     let listed = moment.assets.iter().chain(&moment.pictures).map(|(_, at)| *at);
-    listed.chain(PLACES.iter().map(|place| moment.state[*place])).filter(|at| *at != 0)
+    listed.chain(PLACES.iter().map(|place| moment.state[*place])).filter(|at| *at != 0 && at & PICTURE == 0)
 }
 
 /// Everything that the game's files can have, each part once, in the order that `write` comes to it.
@@ -318,8 +318,8 @@ fn write(old: &mut Old, game: &GameFiles, mut runs: VecDeque<Vec<Run>>, file: Fi
             writer.pack(part, true, Vec::new())?;
         }
         let mut number = |at: u32| -> io::Result<u32> {
-            if at == 0 {
-                return Ok(0);
+            if at == 0 || at & PICTURE != 0 {
+                return Ok(at);
             }
             if let Some(number) = contents.get(&at) {
                 return Ok(*number);
@@ -444,8 +444,8 @@ fn check(old: &mut Old, path: &Path, game: &Path) -> io::Result<()> {
             }
         }
         let mut compare = |at: u32, number: u32| -> io::Result<()> {
-            if at == 0 {
-                return same(number == 0);
+            if at == 0 || at & PICTURE != 0 {
+                return same(number == at);
             }
             let next = contents.len() as u32 + 1;
             let known = *contents.entry(at).or_insert(number);

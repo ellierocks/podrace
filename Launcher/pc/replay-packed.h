@@ -18,14 +18,14 @@
 #include <stdlib.h>
 
 enum {
-    PACKED_VERSION = 8,
+    PACKED_VERSION = 9,
     PACKED_PAGE = 4096,
     PACKED_PAGES = 64,
     PACKED_KEY = 32,
     PACKED_BLOCK = 256, // What a run counts in.
     PACKED_ROWS = 64,
     PACKED_READ = 64 * 1024, // The most of a game file that is asked for at once.
-    PACKED_STATE = 44, // Words of a State, without its three counts.
+    PACKED_STATE = 45, // Words of a State, without its three counts.
     PACKED_CONTENT = 14,
     PACKED_COUNTS = 10,
 };
@@ -61,7 +61,7 @@ typedef struct {
     uint32_t *change_first, *asset_first, *picture_first;            // For each moment, and one more.
     const uint32_t *change_page, *asset, *picture;
     uint32_t *change_what;                                           // See PACKED_ZERO.
-    uint32_t *asset_content, *picture_content;                       // These count from 1. A picture can have none.
+    uint32_t *asset_content, *picture_content;                       // These count from 1. See packed_open().
     uint32_t *step_first, *step_pack;                                // For each moment, and one more.
     uint16_t *step_pages;
 } Packed;
@@ -299,7 +299,7 @@ static inline Packed *packed_open(uint32_t *words, uint32_t size, uint32_t pages
     packed_sum(p->asset_first, counts + p->moments, p->moments, &assets);
     packed_sum(p->picture_first, counts + 2 * p->moments, p->moments, &pictures);
     if (left || changes != p->changes || assets != p->assets || pictures != p->pictures ||
-        !packed_whats(p->change_what, what, p->changes, p->wholes) || !packed_numbers(p->asset_content, asset, p->assets, 1, p->contents) ||
+        !packed_whats(p->change_what, what, p->changes, p->wholes) || !packed_numbers(p->asset_content, asset, p->assets, 1, p->contents + p->pictures) ||
         !packed_numbers(p->picture_content, picture, p->pictures, 0, p->contents) || !packed_steps(p, pages))
         goto bad;
     return p;

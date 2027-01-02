@@ -156,7 +156,7 @@ typedef struct {
 } Header;
 _Static_assert(sizeof(Header) == FIRST * UNIT, "The first part follows the header");
 static const char magic[] = "PODRSEEK";
-enum { VERSION = 7, PART = 0x54524150 };
+enum { VERSION = 8, PART = 0x54524150 };
 extern IMAGE_DOS_HEADER __ImageBase;
 
 typedef struct {
@@ -175,16 +175,17 @@ typedef struct {
 typedef struct {
     uint32_t frame, hash, pages, assets, pictures; // hash: the game's state, as a recording has it.
     uint32_t mirrored, mirror, exposures, sound; // The step that the mirror is for, and where the contents are, or 0.
-    uint32_t why;                                // For the launcher, as it packs: see below.
+    uint32_t why;                                // See below.
+    uint32_t thawed;                             // When what the game froze last was gone again, or 0.
     int32_t flag;
     ReplayAudio audio;
     ReplayText text;
 } State; // Then a Change for each page, asset and frozen picture.
 _Static_assert(sizeof(State) == (PACKED_STATE + 3) * 4 && offsetof(State, mirrored) == 5 * 4, "The launcher takes it apart");
-// The moment is there for more than quicker jumps, or shows what the game froze.
-enum { WHY_NEEDED = 1, WHY_FROZEN = 2 };
+// The moment is there for more than quicker jumps, as where a room starts.
+enum { WHY_NEEDED = 1 };
 typedef struct {
-    uint32_t what, at; // what: a picture's step. at: 0 for a picture that the game has to draw again.
+    uint32_t what, at; // what: a picture's step. at: 0 for a picture that the game has to make again.
 } Change;
 
 typedef struct {
@@ -196,7 +197,7 @@ typedef struct {
     uint32_t count, room;
 } Versions;
 typedef struct {
-    uint32_t frame, hash, mirrored, mirror, exposures, sound;
+    uint32_t frame, hash, mirrored, mirror, exposures, sound, why, thawed;
     int32_t flag;
     ReplayAudio audio;
     ReplayText text;
@@ -384,7 +385,8 @@ static BOOL add_state(const State *s, uint32_t size) {
     }
     for (unsigned i = 0; i < s->pictures; ++i, ++change)
         store->pictures[store->picture_count++] = *change;
-    store->moments[store->moment_count++] = (Moment){s->frame, s->hash, s->mirrored, s->mirror, s->exposures, s->sound, s->flag, s->audio, s->text};
+    store->moments[store->moment_count++] = (Moment){s->frame, s->hash, s->mirrored, s->mirror, s->exposures, s->sound, s->why, s->thawed, s->flag,
+                                                       s->audio, s->text};
     return TRUE;
 }
 
@@ -645,9 +647,43 @@ static BOOL find_content(uint32_t at, GraphicsContent *out, BOOL data) {
     return TRUE;
 }
 
+// Pictures that the game froze and that aren't in the file, which it has made again on the way to a place that shows
+// them. Each is a megabyte, and only needed until the next one that it's in.
+typedef struct {
+    const Store *of;
+    unsigned step; // 0 for none.
+    GraphicsContent content; // Without data if it couldn't be made.
+} Again;
+static Again again[8];
+
+static const Again *made_again(const Store *of, unsigned step) {
+    for (unsigned i = 0; i < ARRAYSIZE(again); ++i)
+        if (again[i].step == step && again[i].of == of)
+            return &again[i];
+    return NULL;
+}
+
+void replay_cache_made(unsigned step, const GraphicsContent *c) {
+    static unsigned next;
+    if (made_again(store, step))
+        return;
+    BYTE *copy = c ? malloc(c->size) : NULL;
+    Again *a = &again[next++ % ARRAYSIZE(again)];
+    free((void *)a->content.data);
+    *a = (Again){store, step, copy ? *c : (GraphicsContent){0}};
+    a->content.data = copy ? memcpy(copy, c->data, c->size) : NULL;
+}
+
 static BOOL find_asset(unsigned asset, GraphicsContent *out, BOOL data) {
     if (asset >= store->asset_room || !store->asset_at[asset])
         return FALSE;
+    if (store->packed && store->asset_at[asset] > store->packed->contents) {
+        const Again *a = made_again(store, store->pictures[store->asset_at[asset] - store->packed->contents - 1].what);
+        if (!a || !a->content.data)
+            return FALSE;
+        *out = a->content;
+        return TRUE;
+    }
     BOOL good = find_content(store->asset_at[asset], out, data);
     if (!good)
         discard();
@@ -1080,6 +1116,20 @@ BOOL replay_cache_redraws(unsigned step) {
     return FALSE;
 }
 
+unsigned replay_cache_lacks(unsigned part, unsigned step) {
+    const Store *of = part < store_count ? &stores[part] : NULL;
+    const Change *froze = NULL;
+    for (unsigned i = 0; of && of->packed && of->fit == FITS && i < of->picture_count; ++i)
+        if (of->pictures[i].what < step && (!froze || of->pictures[i].what > froze->what))
+            froze = &of->pictures[i];
+    if (!froze || froze->at || made_again(of, froze->what))
+        return 0;
+    for (unsigned m = 0; m < of->moment_count; ++m)
+        if (of->moments[m].thawed > froze->what)
+            return step < of->moments[m].thawed + REPLAY_REFLECTED ? froze->what : 0;
+    return froze->what;
+}
+
 unsigned replay_cache_froze(unsigned step) {
     unsigned last = 0;
     for (unsigned i = 0; store && store->fit == FITS && i < store->picture_count; ++i)
@@ -1115,6 +1165,9 @@ static BOOL disk_is_full(void) {
         name[1] = 0;
     return GetDiskFreeSpaceExW(folder, &left, NULL, NULL) && left.QuadPart < 2ull << 30;
 }
+
+static BOOL was_frozen;
+static uint32_t thawed;
 
 static void save(unsigned frame, int flag, uint32_t hash, BOOL needed) {
     static Change *changed;
@@ -1170,8 +1223,8 @@ static void save(unsigned frame, int flag, uint32_t hash, BOOL needed) {
         stop_writing("out of memory");
         return;
     }
-    *s = (State){frame, hash, n, assets, kept_count - assets, mirrored, mirror, exposures, sound,
-                 (needed ? WHY_NEEDED : 0) | (replay_graphics_frozen() ? WHY_FROZEN : 0), flag, replay_audio, replay_text};
+    *s = (State){frame, hash, n, assets, kept_count - assets, mirrored, mirror, exposures, sound, needed ? WHY_NEEDED : 0, thawed, flag,
+                 replay_audio, replay_text};
     memcpy(s + 1, changed, n * sizeof(Change));
     memcpy((Change *)(s + 1) + n, kept, kept_count * sizeof(Change));
     unsigned state = at, state_size = part_size - (at - store->end) * UNIT;
@@ -1345,7 +1398,7 @@ static BOOL read_packed(void) {
         memcpy(&s.mirrored, state + 2, sizeof(s) - offsetof(State, mirrored));
         if (m && s.frame <= store->moments[m - 1].frame)
             return FALSE;
-        store->moments[m] = (Moment){s.frame, s.hash, s.mirrored, s.mirror, s.exposures, s.sound, s.flag, s.audio, s.text};
+        store->moments[m] = (Moment){s.frame, s.hash, s.mirrored, s.mirror, s.exposures, s.sound, s.why, s.thawed, s.flag, s.audio, s.text};
     }
     for (uint32_t i = 0; i < p->pictures; ++i)
         store->pictures[i] = (Change){p->picture[i], p->picture_content[i]};
@@ -1557,6 +1610,10 @@ unsigned replay_cache_nearest_in(unsigned part, unsigned target) {
 }
 
 void replay_cache_step(unsigned frame, int flag, uint32_t hash, BOOL needed) {
+    const BOOL is_frozen = replay_graphics_frozen();
+    if (was_frozen && !is_frozen)
+        thawed = frame;
+    was_frozen = is_frozen;
     if (!start() || !(needed || frame % REPLAY_CACHE_EVERY == 0))
         return;
     if ((writing && !store->given_up) || !opening.frame || use == CACHE_PREPARE)
@@ -1775,6 +1832,14 @@ static unsigned moment_from(unsigned frame) {
             high = mid;
     }
     return low;
+}
+
+BOOL replay_cache_starts(unsigned part, unsigned after, unsigned until) {
+    const Store *of = part < store_count ? &stores[part] : NULL;
+    for (unsigned m = 0; of && of->fit == FITS && m < of->moment_count; ++m)
+        if (of->moments[m].frame > after && of->moments[m].frame <= until && of->moments[m].why & WHY_NEEDED)
+            return TRUE;
+    return FALSE;
 }
 
 BOOL replay_cache_exposures(unsigned frame, GraphicsContent *c) {

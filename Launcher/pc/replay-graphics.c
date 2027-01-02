@@ -583,6 +583,8 @@ static void picture(void) {
         replay_cache_freeze(replay_current(), &c);
     else if (p && replay_skip_render() && replay_cache_frozen(replay_current(), &c))
         copy_contents(p, real_of(p), &c, TRUE);
+    else if (p && replay_makes_picture() && copy_contents(p, real_of(p), &c, FALSE))
+        replay_cache_made(replay_current(), &c);
 }
 
 // Behind a menu, as it wipes from there to the next room, or in between.

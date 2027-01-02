@@ -460,11 +460,11 @@ launcher [packs it](../Launcher/podrace/src/jump_pack.rs) to about a sixth in a 
   hard disk would need too long to go to hundreds of smaller places. Those files have to keep their size and time, or the
   moments are made again.
 - Pages that change are kept as the difference from the moment before, and in full for that at every 32nd moment.
-- Pictures of the screen are kept as the difference from a guess by the pixels around each.
-- Pauses and wipes of up to 120 frames are left out: their moments, and the picture that the game shows behind its menu, which takes as
-  much as ten moments. The file only says at which frame the game made that. A jump into such a pause starts at the last moment before
-  it, and the game makes the picture again. A pause stays if a room starts in it, or in a room with HDR, where each picture depends on
-  all before it.
+- Other pictures, such as what shiny characters reflect, are kept as the difference from a guess by the pixels around each.
+- The picture that the game froze for a pause or a wipe takes as much as ten moments, so it isn't kept. The file only says at which
+  frame that was, and the moments say when it was gone again. A jump to a place in between first goes to the last moment before
+  that frame, where the game makes the picture again, and then on to the place. In a room with HDR, where each picture depends on
+  all before it, they're kept.
 - All of that is in zstd, up to 64 pages together.
 
 On a slow disk the game reads what a jump needs in the order that it has there. Where the disk is slow it also reads, once and with

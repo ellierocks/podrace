@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 //! Reads the file of moments that the game writes (pc/replay-cache.c), from its start to its end.
 //!
-//! Half of a player's pauses are over within a second or two, and the picture behind each menu takes as much as ten
-//! moments. So those pauses are left out: a jump into one starts before it, and the game draws that picture again.
+//! The picture that the game froze for each pause and wipe is left out, as it takes as much as ten moments. On the way to
+//! a place that shows one, the game makes it again.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io;
 use std::path::Path;
@@ -14,12 +14,12 @@ use super::blocks::{bad, hash, long, read_at, unpack, word, xor, PAGE};
 pub const UNIT: usize = 16;
 pub const HEADER: usize = 64;
 pub const MAGIC: &[u8; 8] = b"PODRSEEK";
-const VERSION: u32 = 7;
+const VERSION: u32 = 8;
 /// A page that is all zeros has this place.
 pub const ZERO: u32 = 1;
 const PART: u32 = 0x5452_4150;
 /// A State's words, and which three of them count what follows it.
-const STATE: usize = 47;
+const STATE: usize = 48;
 const COUNTS: std::ops::Range<usize> = 2..5;
 /// Without the counts.
 pub const WORDS: usize = STATE - 3;
@@ -27,12 +27,9 @@ pub const WORDS: usize = STATE - 3;
 pub const PLACES: [usize; 3] = [3, 4, 5];
 pub const FRAME: usize = 0;
 pub const EXPOSURES: usize = 4;
-/// Why the moment is there.
-pub const WHY: usize = 6;
-pub const NEEDED: u32 = 1;
-pub const FROZEN: u32 = 2;
-/// The longest pause that is left out, in steps, and how far a jump may have to start before its place.
-const SHORT: u32 = 120;
+/// An asset with this in its place is the picture of that number, counted from 0, which isn't packed.
+pub const PICTURE: u32 = 1 << 31;
+/// How far before a picture's step the game may have to start to make it.
 const FAR: u32 = 360;
 /// The most that one content has, and that one moment adds to the file.
 const MOST_CONTENT: usize = 128 << 20;
@@ -63,18 +60,8 @@ pub struct Moment {
     /// Pages, and the place of what each has become.
     pub pages: Vec<(u32, u32)>,
     pub assets: Vec<(u32, u32)>,
-    /// The steps at which the game froze the screen. One without a place is drawn again.
+    /// The steps at which the game froze the screen. One without a place isn't packed.
     pub pictures: Vec<(u32, u32)>,
-}
-
-/// What of a file isn't packed.
-#[derive(Default)]
-pub struct LeftOut {
-    /// The frames of moments.
-    pub moments: HashSet<u32>,
-    /// The steps of pictures, and the places that no other picture has.
-    pub pictures: HashSet<u32>,
-    pub places: HashSet<u32>,
 }
 
 pub struct Old {
@@ -86,36 +73,30 @@ pub struct Old {
     part: Vec<u8>,
     part_at: u32,
     kept: Vec<Option<(u32, Box<Page>)>>,
-    left_out: LeftOut,
+    /// The places of pictures that aren't packed, how many there were up to now, and the last one with each place: its
+    /// step and number.
+    left_out: HashSet<u32>,
+    pictures: u32,
+    last: HashMap<u32, (u32, u32)>,
 }
 
-impl LeftOut {
-    pub fn find(all: &[Moment]) -> Self {
-        let frame = |m: usize| all[m].state[FRAME];
-        let has = |m: usize, why: u32| all[m].state[WHY] & why != 0;
-        // In a room with HDR, each picture comes from all before it.
-        let adapts = |m: usize| all[m].state[EXPOSURES] != all[m - 1].state[EXPOSURES];
-        let mut froze: Vec<(u32, u32)> = all.iter().flat_map(|moment| moment.pictures.iter().copied()).collect();
-        froze.sort();
-        let mut out = Self::default();
-        for (i, (step, _)) in froze.iter().enumerate() {
+/// The places of the pictures that the game can make again and that nothing else needs.
+pub fn left_out(all: &[Moment]) -> HashSet<u32> {
+    let frame = |m: usize| all[m].state[FRAME];
+    let (mut out, mut stays) = (HashSet::new(), HashSet::new());
+    for moment in all {
+        for (step, at) in &moment.pictures {
             // A moment is from before its step.
-            let up_to = |step: u32| all.partition_point(|moment| moment.state[FRAME] <= step);
-            let (first, next) = (up_to(*step), froze.get(i + 1).map_or(all.len(), |(next, _)| up_to(*next)));
-            let Some(before) = (0..first).rev().find(|m| !out.moments.contains(&frame(*m))) else { continue };
-            let shown: Vec<usize> = (first..next).filter(|m| has(*m, FROZEN)).collect();
-            let end = shown.last().map_or(*step, |m| frame(*m));
-            let short = end - step <= SHORT && end - frame(before) <= FAR;
-            let stays = |m: usize| has(m, NEEDED) || adapts(m) || m + 1 == all.len();
-            if short && first < all.len() && !adapts(first) && !shown.iter().any(|m| stays(*m)) {
-                out.moments.extend(shown.iter().map(|m| frame(*m)));
-                out.pictures.insert(*step);
-            }
+            let after = all.partition_point(|moment| moment.state[FRAME] <= *step);
+            let near = after > 0 && after < all.len() && step - frame(after - 1) <= FAR;
+            // In a room with HDR, each picture comes from all before it.
+            let adapts = near && all[after].state[EXPOSURES] != all[after - 1].state[EXPOSURES];
+            if near && !adapts { out.insert(*at) } else { stays.insert(*at) };
         }
-        let stays: HashSet<u32> = froze.iter().filter(|(step, _)| !out.pictures.contains(step)).map(|(_, at)| *at).collect();
-        out.places = froze.iter().map(|(_, at)| *at).filter(|at| !stays.contains(at)).collect();
-        out
+        stays.extend(moment.assets.iter().map(|(_, at)| *at).filter(|at| !out.contains(at)));
+        stays.extend(PLACES.iter().map(|place| moment.state[*place]));
     }
+    &out - &stays
 }
 
 impl Old {
@@ -131,18 +112,20 @@ impl Old {
             return Err(bad("it is cut off"));
         }
         let (kept, next) = ((0..KEPT).map(|_| None).collect(), (HEADER / UNIT) as u32);
-        Ok(Self { file, header, pages, end, next, part: Vec::new(), part_at: 0, kept, left_out: LeftOut::default() })
+        Ok(Self { file, header, pages, end, next, part: Vec::new(), part_at: 0, kept, left_out: HashSet::new(), pictures: 0, last: HashMap::new() })
     }
 
     /// With what of it isn't packed left out, which takes a look at all moments.
     pub fn to_pack(path: &Path) -> io::Result<Self> {
         let mut old = Self::open(path)?;
-        old.left_out = LeftOut::find(&old.briefly()?);
+        old.left_out = left_out(&old.briefly()?);
         Ok(old)
     }
 
     pub fn rewind(&mut self) {
         self.next = (HEADER / UNIT) as u32;
+        self.pictures = 0;
+        self.last.clear();
     }
 
     pub fn len(&self) -> u64 {
@@ -162,20 +145,22 @@ impl Old {
         read_at(&self.file, out, u64::from(at) * UNIT as u64)
     }
 
-    /// The next one that is packed, with all that has changed since the one before it.
+    /// The next one, without the pictures that aren't packed.
     pub fn moment(&mut self) -> io::Result<Option<Moment>> {
-        let mut pages = BTreeMap::new();
-        let (mut assets, mut pictures) = (Vec::new(), Vec::new());
-        while let Some(moment) = self.next()? {
-            let left_out = &self.left_out;
-            pages.extend(moment.pages);
-            assets.extend(moment.assets.into_iter().filter(|(_, at)| !left_out.places.contains(at)));
-            pictures.extend(moment.pictures.into_iter().map(|(step, at)| (step, if left_out.pictures.contains(&step) { 0 } else { at })));
-            if !left_out.moments.contains(&moment.state[FRAME]) {
-                return Ok(Some(Moment { state: moment.state, pages: pages.into_iter().collect(), assets, pictures }));
+        let Some(mut moment) = self.next()? else { return Ok(None) };
+        for (step, at) in &mut moment.pictures {
+            // They're in no order, and the game can freeze the same thing at each of several steps.
+            let last = self.last.entry(*at).or_default();
+            *last = (*last).max((*step, self.pictures));
+            self.pictures += 1;
+            if self.left_out.contains(at) {
+                *at = 0;
             }
         }
-        Ok(None)
+        for (_, at) in moment.assets.iter_mut().filter(|(_, at)| self.left_out.contains(at)) {
+            *at = PICTURE | self.last[at].1;
+        }
+        Ok(Some(moment))
     }
 
     /// How many units the next one has, and where its state is and how long.
