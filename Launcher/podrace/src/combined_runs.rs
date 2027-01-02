@@ -26,7 +26,7 @@ use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
 use crate::runs::{self, Category, Point, What};
-use crate::{pc_replays, replays};
+use crate::{kept, pc_replays, replays};
 
 pub const EXTENSION: &str = "podrace-run";
 pub const FORMAT_VERSION: u32 = 1;
@@ -520,8 +520,10 @@ fn write_archive(manifest: &Manifest, paths: &[PathBuf], dst: &Path) -> io::Resu
         for (seg, src) in manifest.segments.iter().zip(paths.iter()) {
             zip.start_file(&seg.entry, seg_opts)
                 .map_err(|e| io::Error::new(io::ErrorKind::Other, e))?;
-            let mut input = File::open(src)?;
-            io::copy(&mut input, &mut zip)?;
+            match manifest.platform {
+                Platform::Gc => _ = kept::copy_recording(src, &mut zip)?,
+                Platform::Pc => _ = io::copy(&mut File::open(src)?, &mut zip)?,
+            }
         }
         let file = zip.finish().map_err(|e| io::Error::new(io::ErrorKind::Other, e))?;
         file.sync_all()?;
@@ -632,6 +634,29 @@ pub fn extract_for_playback(path: &Path) -> io::Result<(Manifest, tempfile::Temp
         out_paths.push(dst);
     }
     Ok((manifest, temp, out_paths))
+}
+
+/// A GameCube recording of a combined run.
+#[derive(Clone)]
+pub struct Segment {
+    name: PathBuf,
+    pub bytes: Arc<Vec<u8>>,
+}
+
+impl Segment {
+    pub fn replay(&self) -> Option<replays::Replay> {
+        replays::load_part(&self.name, &self.bytes)
+    }
+}
+
+/// The recordings of a GameCube run, to play. They are only in memory.
+pub fn recordings(path: &Path) -> io::Result<(Manifest, Vec<Segment>)> {
+    let mut segments = Vec::new();
+    let manifest = read_segments(path, |name, bytes| {
+        segments.push(Segment { name: name.into(), bytes: bytes.into() });
+        Ok(())
+    })?;
+    Ok((manifest, segments))
 }
 
 /// Validates and copies an external `.podrace-run` archive into the appropriate replays folder.
@@ -1152,15 +1177,15 @@ mod tests {
                 (1000, 0, 49, 4, 3, "Darth Maul (Any% End)"),
             ],
         );
-        // Append trailing garbage after footer on a copy to verify single-pass SHA-256 drains EOF.
+        // What was cut off after the footer isn't part of it, and nor is what Podrace adds there (kept.rs).
         let gc_trailing = dir.path().join("trailing.podrace");
         let mut raw_gc = fs::read(&gc_solo).unwrap();
         raw_gc.extend_from_slice(&[0x03, 0xff, 0x00, 0x00, 0x00, 0x11, 0x22]);
         fs::write(&gc_trailing, &raw_gc).unwrap();
-        assert_eq!(
-            inspect_segment(Platform::Gc, &gc_trailing, 0).unwrap().sha256,
-            pc::sha256_file(&gc_trailing).unwrap()
-        );
+        let sum = pc::sha256_file(&gc_solo).unwrap();
+        assert_eq!(inspect_segment(Platform::Gc, &gc_trailing, 0).unwrap().sha256, sum);
+        kept::keep(&gc_trailing, &[7; 32], Some((0, b"states")), Some(b"{}")).unwrap();
+        assert_eq!(inspect_segment(Platform::Gc, &gc_trailing, 0).unwrap().sha256, sum);
 
         let corrupt_gc = dir.path().join("corrupt.podrace");
         fs::write(&corrupt_gc, b"NOT_A_REPLAY").unwrap();

@@ -36,7 +36,7 @@ pub(crate) enum FilmPlan {
     Gc(game::ReplayPlan),
     /// A combined GameCube run: each of its recordings with how many frames it has, and the folder they were
     /// taken out to.
-    GcRun(Vec<(game::ReplayPlan, u32)>, tempfile::TempDir),
+    GcRun(Vec<(game::ReplayPlan, u32)>),
     Pc(pc_watch::Setup),
 }
 
@@ -280,23 +280,23 @@ impl App {
             self.error = Some(why.into());
             return;
         }
-        let (files, paths) = match combined_runs::extract_for_playback(&run) {
-            Ok((_, files, paths)) => (files, paths),
+        let segments = match combined_runs::recordings(&run) {
+            Ok((_, segments)) => segments,
             Err(e) => {
                 self.error = Some(format!("Couldn't open combined run: {e}"));
                 return;
             }
         };
         let mut plans = Vec::new();
-        for path in &paths {
-            let Some(replay) = replays::load(path) else {
+        for segment in segments {
+            let Some(replay) = segment.replay() else {
                 self.error = Some("Couldn't open a recording of that run.".into());
                 return;
             };
             match self.replay_plan(&replay, None, 0, false) {
                 Ok((plan, note)) => {
                     self.notice = note;
-                    plans.push((plan, replay.frames));
+                    plans.push((game::ReplayPlan { part: Some(segment.bytes), ..plan }, replay.frames));
                 }
                 Err(why) => {
                     self.error = Some(why);
@@ -317,7 +317,7 @@ impl App {
             frames,
             parts: video::games_here().min(plans.len()),
             range: None,
-            plan: Some(FilmPlan::GcRun(plans, files)),
+            plan: Some(FilmPlan::GcRun(plans)),
             made: None,
         };
         self.begin_video(filming, || Ok(None));
@@ -402,7 +402,7 @@ impl App {
                 }
                 Ok((job, FilmGames::Gc(emulators)))
             }),
-            (Some(FilmPlan::GcRun(plans, files)), _) => {
+            (Some(FilmPlan::GcRun(plans)), _) => {
                 video::Job::start_apart(&self.dirs.data, ffmpeg, encoder, wish, plans.len(), move || wake()).map(|job| {
                     let film = GcRunFilm {
                         to: (0..plans.len()).map(|part| job.env(part)).collect(),

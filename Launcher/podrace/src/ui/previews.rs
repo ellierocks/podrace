@@ -826,6 +826,7 @@ fn render_page_previews() {
                     live: false,
                     keep: false,
                     recorded_with: None,
+                    part: None,
                 })),
                 made: None,
             });

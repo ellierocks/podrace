@@ -280,6 +280,11 @@ impl PlaybackFiles {
         Ok(files)
     }
 
+    /// Of one that is in a combined run.
+    pub fn of_part(bytes: &[u8]) -> io::Result<Self> {
+        Self::in_memory(bytes, 0, None, false)
+    }
+
     fn in_memory(bytes: &[u8], skipped: u32, part: Option<(u32, u32)>, states: bool) -> io::Result<Self> {
         let pads = MemoryFile::with(bytes)?;
         let mut files =
@@ -676,7 +681,17 @@ pub fn load(path: &Path) -> Option<Replay> {
         return crate::console_replays::read(path).ok().map(|run| run.replay());
     }
     let mut chunks = open_chunks(path).ok()??;
-    let held = Contents::read(&mut chunks, seek_skip);
+    let size = fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+    found_in(path, size, Contents::read(&mut chunks, seek_skip))
+}
+
+/// One that is in a combined run, by its name there.
+pub fn load_part(name: &Path, bytes: &[u8]) -> Option<Replay> {
+    let mut chunks = Chunks::new(Cursor::new(bytes), bytes.len() as u64).ok()??;
+    found_in(name, bytes.len() as u64, Contents::read(&mut chunks, skip_buffered))
+}
+
+fn found_in(path: &Path, size: u64, held: Contents) -> Option<Replay> {
     if held.frames == 0 {
         return None;
     }
@@ -713,7 +728,7 @@ pub fn load(path: &Path) -> Option<Replay> {
         path: path.to_path_buf(),
         frames: held.frames,
         length: clock.ms(held.frames).or(console_time.ms(held.frames)),
-        size: chunks.size,
+        size,
         progress: held.progress,
         code_names,
         attempts,
@@ -769,16 +784,13 @@ pub(crate) fn inspect_for_combine(path: &Path) -> io::Result<Option<(Replay, Vec
     if !path.is_file() || path.extension().and_then(|e| e.to_str()) != Some(EXTENSION) {
         return Ok(None);
     }
-    let file = File::open(path)?;
-    let size = file.metadata()?.len();
-    let reader = BufReader::with_capacity(BUF_CAPACITY, HashingReader::new(file));
-    let Some(mut chunks) = Chunks::new(reader, size)? else { return Ok(None) };
-    let held = Contents::read(&mut chunks, skip_buffered);
+    let size = fs::metadata(path)?.len();
+    let Some(mut chunks) = open_chunks(path)? else { return Ok(None) };
+    let held = Contents::read(&mut chunks, seek_skip);
     if held.frames == 0 {
         return Ok(None);
     }
-    drain_to_eof(&mut chunks.reader)?;
-    let sha256 = chunks.reader.into_inner().finalize_hex();
+    let sha256 = kept::sha256(path)?;
     let (_, rooms) = held.markers_and_rooms();
     let replay = Replay {
         check: None,

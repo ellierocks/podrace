@@ -60,6 +60,17 @@ pub struct ReplayPlan {
     pub keep: bool,
     /// The states that the run was recorded with, if that was just now.
     pub recorded_with: Option<Arc<MemoryFile>>,
+    /// The recording, if it is one in a combined run. Then `path` is only its name there.
+    pub part: Option<Arc<Vec<u8>>>,
+}
+
+impl ReplayPlan {
+    fn files(&self, settings: &Settings) -> std::io::Result<replays::PlaybackFiles> {
+        match &self.part {
+            Some(bytes) => replays::PlaybackFiles::of_part(bytes),
+            None => replays::PlaybackFiles::open(&self.path, self.attempt.as_ref(), &kept::key(&settings.recordings_key)),
+        }
+    }
 }
 
 /// Where the emulators of one replay share its states, in memory: `ReplayPlaces` in ReplayCache.h.
@@ -317,7 +328,7 @@ impl Checker {
     ) -> Result<Checker, String> {
         let emulator = find_emulator(settings).ok_or("The emulator isn't beside Podrace.")?;
         let disc = settings.disc.as_ref().ok_or("Choose your game disc first.")?;
-        let files = replays::PlaybackFiles::open(&plan.path, plan.attempt.as_ref(), &kept::key(&settings.recordings_key))
+        let files = plan.files(settings)
             .map_err(|error| format!("Couldn't open the replay: {error}"))?;
         let states = States::new(plan.recorded_with.clone()).map_err(|e| format!("Couldn't get the memory for it: {e}"))?;
         let mut ahead = PlayAhead::new(&emulator, settings, &states, disc, plan, &files, HELPERS, done, |command| {
@@ -383,7 +394,7 @@ impl Filming {
     ) -> Result<Filming, String> {
         let emulator = find_emulator(settings).ok_or("The emulator isn't beside Podrace.")?;
         let disc = settings.disc.as_ref().ok_or("Choose your game disc first.")?;
-        let files = replays::PlaybackFiles::open(&plan.path, plan.attempt.as_ref(), &kept::key(&settings.recordings_key))
+        let files = plan.files(settings)
             .map_err(|error| format!("Couldn't open the replay: {error}"))?;
         let states = States::new(plan.recorded_with.clone()).map_err(|e| format!("Couldn't get the memory for it: {e}"))?;
         // Every picture has to be right, so nothing is drawn before its shader is ready.
@@ -896,7 +907,7 @@ impl Game {
                 replay_files = Some((files, None));
             }
             Launch::Replay(plan) => {
-                let files = replays::PlaybackFiles::open(&plan.path, plan.attempt.as_ref(), &kept::key(&settings.recordings_key))
+                let files = plan.files(settings)
                     .map_err(|error| format!("Couldn't open the replay: {error}"))?;
                 command
                     .args(["-C", "Dolphin.Interface.CursorVisibility=1"])
@@ -1122,6 +1133,7 @@ mod tests {
                 live: false,
                 keep: false,
                 recorded_with: None,
+                part: None,
             };
             let (tx, rx) = std::sync::mpsc::channel();
             let began = std::time::Instant::now();
@@ -1422,6 +1434,7 @@ mod tests {
             live: false,
             keep: false,
             recorded_with: None,
+                part: None,
         };
         let out = run(&settings, Launch::Replay(&replay_sc));
         assert!(out.contains(&with_mods), "got:\n{out}");

@@ -147,6 +147,26 @@ pub fn keep(path: &Path, key: &Key, states: Option<(u32, &[u8])>, check: Option<
     file.sync_all()
 }
 
+/// The SHA-256 of a recording as it was made, which it keeps whatever is added to it. `copy_recording`'s file has it.
+pub fn sha256(path: &Path) -> io::Result<String> {
+    let mut all = Hashing(Sha256::new());
+    copy_recording(path, &mut all)?;
+    Ok(format!("{:x}", all.0.finalize()))
+}
+
+struct Hashing(Sha256);
+
+impl Write for Hashing {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.0.update(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
 /// Copies a recording as it was made, for somebody else. They can't use the states, and check it themselves.
 pub fn copy_recording(from: &Path, to: &mut impl Write) -> io::Result<u64> {
     let mut file = open(from)?;

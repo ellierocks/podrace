@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::{pc, pc_replays, replays};
+use crate::{kept, pc, pc_replays, replays};
 use super::{compute_any_percent, evaluate_continuity, overall_continuity, CombinedRun, Continuity, Platform, SegmentInfo};
 
 /// The longest break that a run goes on after in another recording (20 minutes). Podrace suggests combining
@@ -44,7 +44,11 @@ impl Details {
                 (found.rooms, found.start_saves, found.end_saves)
             }
         };
-        Some(Self { path: path.into(), rooms, start_saves, end_saves, sha256: pc::sha256_file(path).ok()? })
+        let sha256 = match platform {
+            Platform::Gc => kept::sha256(path),
+            Platform::Pc => pc::sha256_file(path),
+        };
+        Some(Self { path: path.into(), rooms, start_saves, end_saves, sha256: sha256.ok()? })
     }
 }
 
