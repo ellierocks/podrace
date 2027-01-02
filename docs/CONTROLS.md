@@ -58,7 +58,8 @@ GameCube game between a window and the whole screen.
 - **GameCube:** always your own **Port 1**, alone and in a room, whichever player you are. **Port 2** is for a second player at
   your computer, in solo.
 - **PC:** **Player 1** alone, when you host and as a guest. To have other controls as a guest, change something of **Player 2**:
-  from then on you play with those. Alone, Player 2 is for a second player at your computer.
+  from then on you play with those. On the keyboard, F2 is Start for a guest too, as the game shows it. Alone, Player 2 is for a
+  second player at your computer.
 
 ## Change them
 

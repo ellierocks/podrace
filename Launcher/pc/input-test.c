@@ -566,6 +566,22 @@ static void test_key_event(void) {
 }
 
 // Closing the window while the game waits for its partner.
+static void test_join_key(void) {
+    // A guest who changed nothing has Player 1's keys. The game tells them to press F2.
+    Bindings b = {0, {'A', 'D', 'W', 'S', 'K', 'J', 'L', 'I', VK_ESCAPE, 'Q', 'E'}};
+    assert(join_key(&b, TRUE) == VK_F2);
+    assert(!join_key(&b, FALSE));
+    // Player 2's own keys have it, and so may anyone's for something else.
+    b.code[START] = VK_F2;
+    assert(!join_key(&b, TRUE));
+    b.code[START] = VK_ESCAPE;
+    b.code[TAG] = VK_F2;
+    assert(!join_key(&b, TRUE));
+    b.code[TAG] = 'I';
+    b.device = DEV_XINPUT;
+    assert(!join_key(&b, TRUE));
+}
+
 static void test_asked_to_close(void) {
     const LPARAM alt = 1 | 1 << 29;
     HWND window = CreateWindowExW(0, L"STATIC", L"wait", 0, 0, 0, 0, 0, HWND_MESSAGE, NULL, NULL, NULL);
@@ -961,6 +977,7 @@ int main(void) {
     test_math();
     test_latch();
     test_key_event();
+    test_join_key();
     test_asked_to_close();
     // A held chord from the previous game must not retrigger on focus.
     assert(!take_reset(TRUE, FALSE));

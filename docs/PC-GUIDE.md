@@ -41,7 +41,7 @@ host.
 - **Alone:** click **Start a run** under **Solo**. There is no added input delay. A second player can join with F2, or with
   Start on a second controller.
 - **Together:** open a room, or join one with a code. [Playing co-op](CO-OP.md) has the steps. In the diner, the guest
-  presses Start to join, or Esc on the keyboard.
+  presses Start to join, or F2 or Esc on the keyboard.
 
 **Windows asks about the firewall the first time you play online.** Allow `LegoStarwars.exe`, or your partner can't reach
 you.
